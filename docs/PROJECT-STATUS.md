@@ -2,7 +2,7 @@
 
 **Language:** English · [Español](es/PROJECT-STATUS.md)
 
-> Updated: 2026-11-27. This is the public source of truth for shipped
+> Updated: 2026-11-28. This is the public source of truth for shipped
 > capabilities and release readiness. Internal prioritization, estimates, and
 > execution notes stay in an ignored private planning artifact.
 
@@ -307,18 +307,23 @@ The current validated candidate includes:
   and sale completion preserve non-sellable lot state and exact custody;
   ordinary transformations reject medicines rather than inventing a regulated
   preparation workflow;
-- customers, suppliers, quotations, catalog administration, launch imports with
-  versioned profiles for locally tested Loyverse, Alegra, Siigo, and World
-  Office export layouts plus fail-closed generic fallback, privacy
-  export/anonymization, and data-retention controls. An accepted quotation can
-  enter a term-locked POS workspace and convert exactly once through the normal
-  sale transaction; the immutable quotation-to-sale link, inventory effects,
-  status, and audit commit together. Supplier accounts expose
-  explicit invoices, opening balances, due-date aging, fully allocated payments
-  and credits, and a running statement to managers and administrators without
-  widening supplier-catalog administration. Historical purchases never become
-  debt through an inferred backfill. Importer names identify mapping fixtures,
-  not certified acceptance by an external importer;
+- customers, suppliers, quotations, catalog administration, launch imports of up
+  to 2,000 products per file (with three price levels and Windows-encoded CSV
+  support) with versioned profiles for locally tested Loyverse, Alegra, Siigo,
+  World Office, and Mónica export layouts plus fail-closed generic fallback,
+  privacy export/anonymization, and data-retention controls. An accepted
+  quotation can enter a term-locked POS workspace and convert exactly once
+  through the normal sale transaction; the immutable quotation-to-sale link,
+  inventory effects, status, and audit commit together. Purchase orders can be
+  printed for the supplier preserving the ordered unit; purchases can record the
+  receiving document and attach its image with in-app preview and audit logging.
+  Supplier accounts expose explicit invoices, consolidation of multiple purchases
+  into a single supplier invoice (netting returns before reconciling), opening
+  balances, due-date aging, fully allocated payments and credits, and a running
+  statement to managers and administrators without widening supplier-catalog
+  administration. Historical purchases never become debt through an inferred
+  backfill. Importer names identify mapping fixtures, not certified acceptance
+  by an external importer;
 - country-aware demo tax catalogs and one to four tenant-owned tax components
   frozen on product, sale, quotation, and fiscal-document lines. Legacy summary
   columns remain readable, while receipts and the unsigned local Colombia UBL
@@ -421,7 +426,9 @@ The current validated candidate includes:
   application core;
 - configurable COP cash rounding (`$ 50`) with balanced rounding-adjustment
   accounting export, simplified `/sales` dock with header shift menu, complete
-  `/touch` checkout, and dark-mode WCAG AA contrast parity.
+  `/touch` checkout, dark-mode WCAG AA contrast parity, cross-site sequential
+  prefix uniqueness, and an automated full-day accounting reconciliation suite
+  backed by an SQLite invariant auditor.
 
 ## Readiness verdict
 

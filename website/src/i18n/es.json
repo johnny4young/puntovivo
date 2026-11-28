@@ -400,20 +400,20 @@
       },
       {
         "when": "Construido",
-        "h": "Pagos divididos",
+        "h": "Pagos divididos y QR por sede",
         "bullets": [
-          "Combina efectivo, tarjeta, transferencia, crédito y otros medios.",
-          "Referencia opcional por pago para conciliación.",
-          "Validación de suma exacta antes de confirmar el cobro."
+          "Combina efectivo, tarjeta, transferencia, crédito y otros medios con validación de suma exacta.",
+          "Destinos de transferencia por sede (Bre-B, Nequi, Daviplata o banco) con QR en caja y pantalla del cliente.",
+          "Referencia del comprobante guardada con el pago e impresa en el recibo; confirmación manual hasta que exista integración real con billeteras."
         ]
       },
       {
         "when": "Construido",
-        "h": "Compras + devoluciones",
+        "h": "Compras, cuentas por pagar y devoluciones",
         "bullets": [
-          "Recibo escalonado con progreso por línea sobre el pedido.",
-          "Devoluciones de compra con reposición y motivo auditable.",
-          "Cotizaciones desde el mismo catálogo y unidad de venta."
+          "Órdenes de compra imprimibles para el proveedor y recepción escalonada con progreso por línea.",
+          "Registro del documento de recepción con imagen adjunta, vista previa en la app y devoluciones auditables.",
+          "Consolidación de varias compras en una sola factura de proveedor en cuentas por pagar, y cotizaciones desde el mismo catálogo."
         ]
       },
       {
@@ -450,17 +450,17 @@
         "when": "Construido",
         "h": "Restaurante y cocina",
         "bullets": [
-          "Mesas, cuentas abiertas y transferencia de cuenta entre mesas, todo dentro de una transacción.",
-          "Pantalla de cocina durable: cada línea sobrevive a un reinicio y conserva su orden de preparación.",
-          "División de cuenta por ítems hacia un ticket nuevo, con rastro de quién la dividió."
+          "Plano de mesas en vivo, rondas sobre cuentas abiertas, precuenta no fiscal y transferencia de cuenta dentro de una transacción.",
+          "Pantalla de cocina durable y comandas térmicas por estación (cocina/bar) con descuento automático de recetas y modificadores.",
+          "División de cuenta por comensal, en partes iguales o por plato compartido, con rastro de quién la dividió."
         ]
       },
       {
         "when": "Construido",
         "h": "Farmacia y trazabilidad de lote",
         "bullets": [
-          "Custodia por lote con vencimiento, cuarentena y retiros del mercado.",
-          "Autorizaciones y evidencia para productos de prescripción en Colombia, con aprobación y revocación auditadas. Los medicamentos controlados siguen bloqueados; estos controles no son una certificación regulatoria.",
+          "Custodia por lote con vencimiento, cuarentena, retiros, fraccionamiento regulado (caja a blíster/tableta) y comparador por dosis frente a genéricos.",
+          "Autorizaciones y evidencia para productos de prescripción en Colombia, bitácora diaria Resolución 1403 e importador CSV INVIMA/CUM. Los medicamentos controlados siguen bloqueados por defecto sin autorización FNE vigente; estos controles no son una certificación regulatoria.",
           "La recepción de inventario exige identidad de lote concreta en las líneas que la rastrean."
         ]
       },
@@ -793,6 +793,26 @@
     "shippedKicker": "Ya construido",
     "shippedTitle": "Lo que ya funciona en la consola.",
     "shipped": [
+      {
+        "when": "Construido",
+        "t": "Cobro QR por sede, relevo de caja y cierre guiado del día",
+        "area": "Caja"
+      },
+      {
+        "when": "Construido",
+        "t": "Promociones v2 (NxM), combos/kits y etiquetas de góndola",
+        "area": "Caja"
+      },
+      {
+        "when": "Construido",
+        "t": "Órdenes imprimibles, adjunto de recepción y cuentas por pagar consolidadas",
+        "area": "Compras"
+      },
+      {
+        "when": "Construido",
+        "t": "Operación de restaurante (rondas, comandas, precuenta) y droguería (fraccionamiento, Res. 1403, INVIMA/CUM y FNE)",
+        "area": "Verticales"
+      },
       {
         "when": "Validado",
         "t": "Recuperación cifrada empaquetada en tres sistemas operativos",
@@ -1331,7 +1351,7 @@
     "crumbEmpresa": "Empresa",
     "crumbEstado": "Estado",
     "builtTitle": "Construido y funcionando",
-    "builtDesc": "Caja con cierre ciego, inventario multi-sede, compras, transferencias, modelo de impuesto flexible (IVA/INC, precio con o sin impuesto), niveles de precio por cliente, servicios sin inventario, báscula GS1 y el núcleo IA opcional. Todo es código real en el repositorio, con suites de pruebas y presupuestos de rendimiento en la integración continua.",
+    "builtDesc": "Caja con cierre ciego, relevo de turno y cobro QR por sede, promociones v2 y combos, etiquetas de góndola, inventario multi-sede, compras con adjunto y cuentas por pagar consolidadas, transferencias, modelo de impuesto flexible (IVA/INC, precio con o sin impuesto), niveles de precio, perfiles operativos para restaurante, droguería y ferretería, báscula GS1 y el núcleo IA opcional. Todo es código real en el repositorio, con suites de pruebas, conciliación contable y presupuestos de rendimiento en la integración continua.",
     "builtCta": "Ver el detalle de lo construido",
     "pendingTitle": "Condiciones externas pendientes",
     "pending": [

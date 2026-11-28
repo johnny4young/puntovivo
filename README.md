@@ -51,36 +51,50 @@ de venta minorista pueda comercializarse de forma responsable.
   catálogos de identificación DIAN, validación del dígito de verificación del
   NIT, plantillas de recibos y una bandeja fiscal persistente. El documento, el
   avance de su numeración y su incorporación a la bandeja se confirman en una
-  sola transacción de escritura.
+  sola transacción de escritura. Incluye un motor DIAN directo en borrador
+  (UBL 2.1, `XAdES-EPES`, SOAP 1.2 y Contingencia tipo 08), aún sin
+  certificación de producción.
 - 📲 **Envío de recibos bajo control del operador**: una venta completada puede
   generar un recibo de texto para el cliente, preparar un PNG localmente y abrir
   WhatsApp para que el operador lo revise, adjunte y envíe. Puntovivo no carga ni
   envía el recibo en segundo plano.
-- 🛒 **Cobro con códigos de barras**: escaneo o ingreso de SKU, carrito controlado
-  por teclado (`Alt+P` para buscar, `Alt+C` para cantidad y `Alt+D` para descuento),
-  una barra de comandos y un solo botón de cobro, búsqueda de productos desde la
-  paleta de comandos (`Ctrl/⌘+K`), ventas suspendidas y resumen de pago con IVA
-  incluido.
-- 💵 **Control de caja**: una sesión abierta por caja, cierre ciego o con saldo
-  visible, libro de movimientos con una invariante de saldo esperado y cierre
-  diario de 60 segundos con margen bruto real y semáforo de conciliación.
-- 📦 **Inventario por sede**: autoridad de existencias por sede, agregado
-  materializado mantenido por triggers de SQLite, lotes FEFO y radar de
-  vencimientos que muestra el valor en riesgo. El mismo modelo incluye matrices
-  de variantes, logística por número de serie, consulta de garantías y
-  transferencias exactas entre sedes.
+- 🛒 **Cobro rápido, promociones y teléfono**: escaneo o ingreso de SKU,
+  carrito por teclado (`Alt+P` para buscar, `Alt+C` para cantidad y `Alt+D`
+  para descuento), barra de comandos, paleta (`Ctrl/⌘+K`), ventas suspendidas,
+  hoja de novedades (`F9`) y devolución por recibo sobre la caja. Incluye cobro
+  por transferencia con QR por sede, crédito y abonos en caja, promociones
+  (`NxM`, monto fijo y porcentaje), combos/kits multi-SKU, etiquetas de góndola
+  PDF/ZPL/TSPL, POS táctil (`/touch`) y venta móvil con escáner por cámara.
+- 💵 **Control de caja, relevos y cierre del día**: una sesión abierta por caja,
+  relevo de turno con conteo ciego por denominaciones, libro de movimientos con
+  invariante de saldo esperado, redondeo configurable COP (`$ 50`) y cierre
+  guiado desde `Hoy` con firma en pantalla o PIN y resumen para WhatsApp.
+- 📦 **Inventario por sede y compras**: autoridad de existencias por sede,
+  agregado materializado mantenido por triggers de SQLite, lotes FEFO y radar
+  de vencimientos. Incluye matrices de variantes, logística por número de serie,
+  transferencias exactas entre sedes, órdenes de compra imprimibles, registro
+  de documento de recepción con imagen adjunta y consolidación de compras en
+  cuentas por pagar de proveedores.
+- 🏪 **Perfiles por vertical y acompañamiento del dueño**: perfiles operativos
+  sobre el núcleo minorista para restaurante (rondas, comandas térmicas por
+  estación, precuenta y división de cuenta), droguería (fraccionamiento de
+  lotes, comparador por dosis, bitácora Resolución 1403, importación INVIMA/CUM
+  y libro FNE) y ferretería (unidades/cortes y entrega en obra), además de la
+  vista móvil del dueño en Companion con resumen matutino y avisos push.
 - 👥 **Personal y prevención de pérdidas**: cambio de empleado en terminal
   compartida, horarios, evidencia de asistencia, correcciones, clasificación de
-  horas extra, autorizaciones del gerente y alertas auditables por sede.
+  horas extra, autorizaciones del gerente con contexto de margen y alertas
+  auditables por sede.
 - 💾 **Recuperación operativa**: almacenamiento y paquetes de respaldo cifrados,
   instantáneas programadas, ensayos de restauración, carga a una bóveda compatible
   con S3, disposición de datos privados, controles de retención e importación
   guiada para iniciar operaciones.
-- 📥 **Importaciones según el origen**: perfiles versionados para fixtures
-  locales sin datos privados con estructuras de exportaciones de Loyverse,
-  Alegra, Siigo y World Office. Los formatos desconocidos o modificados usan el
-  mapeo genérico; cada importación requiere vista previa y confirmación. La
-  aceptación con cuentas reales de terceros sigue pendiente de validación externa.
+- 📥 **Importaciones según el origen**: hasta 2.000 productos por archivo con
+  tres niveles de precio y CSV codificados en Windows, con perfiles versionados
+  para exportaciones probadas de Loyverse, Alegra, Siigo, World Office y Mónica.
+  Los formatos desconocidos o modificados usan el mapeo genérico; cada
+  importación requiere vista previa y confirmación. La aceptación con cuentas
+  reales de terceros sigue pendiente de validación externa.
 - 🔒 **Aislamiento entre negocios**: cada consulta se limita al negocio; los
   controles de roles y sede son componentes compartidos, y las pruebas verifican
   el aislamiento entre negocios.
@@ -132,7 +146,7 @@ para releases están en [docs/PROJECT-STATUS.md](docs/es/PROJECT-STATUS.md).
   [ejecución 31264233582](https://github.com/johnny4young/puntovivo/actions/runs/31264233582).
   Esa matriz de validación es evidencia de regresión para v1.10.1; no valida
   binarios posteriores, firmas de releases ni promete tiempos de recuperación
-  en producción. La línea actual (`1.19.0`) y la [política activa de actualización](https://johnny4young.github.io/puntovivo/update-policy.json)
+  en producción. La línea actual (`1.20.0`) y la [política activa de actualización](https://johnny4young.github.io/puntovivo/update-policy.json)
   no sustituyen la evidencia de Gate 5 en equipos representativos.
 - El artefacto macOS es para Apple Silicon y declara macOS 15 Sequoia como
   mínimo. El workflow de candidatos prueba por separado Sequoia 15 y Tahoe 26;
@@ -143,8 +157,9 @@ para releases están en [docs/PROJECT-STATUS.md](docs/es/PROJECT-STATUS.md).
   implementada; no existe un servicio de monitoreo atendido por personal.
 - SaaS alojado, negocios de demostración públicos, clonación de negocios y
   microtiendas dependen de la investigación de la infraestructura de alojamiento.
-- La profundidad de restaurante, KDS, servicios o farmacia avanza cuando un
-  piloto define esa vertical como prioridad.
+- Restaurante, ferretería, carnicería y farmacia cuentan con perfiles operativos
+  sobre el núcleo minorista; su certificación legal o sectorial y validación en
+  campo siguen pendientes de un piloto.
 
 ## Tecnologías
 

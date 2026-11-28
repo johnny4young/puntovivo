@@ -400,20 +400,20 @@
       },
       {
         "when": "Built",
-        "h": "Split payments",
+        "h": "Split payments & per-site QR",
         "bullets": [
-          "Combine cash, card, transfer, credit and other methods.",
-          "Optional reference per payment for reconciliation.",
-          "Exact-sum validation before confirming the charge."
+          "Combine cash, card, transfer, credit and other methods with exact-sum validation.",
+          "Per-site transfer destinations (Bre-B, Nequi, Daviplata or bank) with QR at the register and on the customer display.",
+          "Voucher reference saved with the payment and printed on the receipt; confirmation stays manual until a live wallet integration exists."
         ]
       },
       {
         "when": "Built",
-        "h": "Purchasing + returns",
+        "h": "Purchasing, payables & returns",
         "bullets": [
-          "Staged receipt with per-line progress against the order.",
-          "Purchase returns with restock and an auditable reason.",
-          "Quotes from the same catalog and selling unit."
+          "Printable supplier purchase orders and staged receiving with per-line progress.",
+          "Receiving document recording with attached image, in-app preview and auditable purchase returns.",
+          "Consolidating multiple purchases into one supplier payable invoice, plus quotes from the same catalog."
         ]
       },
       {
@@ -450,17 +450,17 @@
         "when": "Built",
         "h": "Restaurant and kitchen",
         "bullets": [
-          "Tables, open checks and moving a check between tables, all inside one transaction.",
-          "Durable kitchen display: every line survives a restart and keeps its preparation order.",
-          "Split a check by items into a new ticket, with a trace of who split it."
+          "Live floor map, rounds on open checks, non-fiscal precheck and moving a check between tables inside one transaction.",
+          "Durable kitchen display and station thermal comandas (kitchen/bar) with automatic recipe and modifier ingredient deduction.",
+          "Split a check by diner, equal parts or shared dish, with a trace of who split it."
         ]
       },
       {
         "when": "Built",
         "h": "Pharmacy and lot traceability",
         "bullets": [
-          "Lot custody with expiry, quarantine and market recalls.",
-          "Authorisations and evidence for prescription products in Colombia, with audited approval and revocation. Controlled medicines remain blocked; these controls are not regulatory certification.",
+          "Lot custody with expiry, quarantine, recalls, regulated lot fractionation (box to blister/tablet) and per-dose generic comparison.",
+          "Authorisations and evidence for prescription products in Colombia, daily Resolution 1403 logbook and INVIMA/CUM CSV import. Controlled medicines remain blocked by default without an active FNE authorisation; these controls are not regulatory certification.",
           "Receiving demands concrete lot identity on the lines that track it."
         ]
       },
@@ -793,6 +793,26 @@
     "shippedKicker": "Already built",
     "shippedTitle": "What already works in the console.",
     "shipped": [
+      {
+        "when": "Built",
+        "t": "Per-site QR transfers, shift handoff and guided day close",
+        "area": "Register"
+      },
+      {
+        "when": "Built",
+        "t": "Promotions v2 (NxM), combo/kit bundles and shelf labels",
+        "area": "Register"
+      },
+      {
+        "when": "Built",
+        "t": "Printable purchase orders, receiving attachments and consolidated payables",
+        "area": "Purchasing"
+      },
+      {
+        "when": "Built",
+        "t": "Restaurant operations (rounds, comandas, precheck) and pharmacy controls (fractionation, Res. 1403, INVIMA/CUM and FNE)",
+        "area": "Verticals"
+      },
       {
         "when": "Validated",
         "t": "Packaged encrypted recovery on three operating systems",
@@ -1331,13 +1351,13 @@
     "crumbEmpresa": "Company",
     "crumbEstado": "Status",
     "builtTitle": "Built and working",
-    "builtDesc": "Register with blind close, multi-site inventory, purchasing, transfers, the flexible tax model (VAT/INC, tax-inclusive or not), customer price levels, no-inventory services, GS1 scales and the optional AI core. All of it is real code in the repository, with test suites and performance budgets in CI.",
+    "builtDesc": "Register with blind close, shift handoff and per-site QR transfers, promotions v2 and bundles, shelf labels, multi-site inventory, purchasing with attachments and consolidated payables, transfers, the flexible tax model (VAT/INC, tax-inclusive or not), customer price levels, operating profiles for restaurant, pharmacy and hardware, GS1 scales and the optional AI core. All of it is real code in the repository, with test suites, accounting reconciliation and performance budgets in CI.",
     "builtCta": "See what is built in detail",
     "pendingTitle": "External conditions pending",
     "pending": [
       {
         "h": "DIAN certification",
-        "p": "The fiscal engine (numbering, CUFE, per-line classification) is built, but enabling it with the DIAN through their test set is an external procedure not yet completed. Until then, Puntovivo does not issue legally valid electronic invoices."
+        "p": "The fiscal engine (numbering, CUFE/CUDE, UBL 2.1 XML, XAdES-EPES signer and SOAP transport with Contingencia tipo 08) is built, but enabling it with the DIAN through their test set is an external procedure not yet completed. Until then, Puntovivo does not issue legally valid electronic invoices."
       },
       {
         "h": "Windows code signing",
