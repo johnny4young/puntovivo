@@ -4,54 +4,6 @@ All notable product changes to Puntovivo are documented here.
 
 ---
 
-## Unreleased
-
-This work follows v1.9.0 and is validated on an isolated candidate branch. It
-is usable from source, but it is not a new packaged release yet.
-
-### What changes for store operators
-
-- **Safer catalog migration.** The importer recognizes the tested export
-  layouts for Loyverse, Alegra, Siigo, and World Office, selects a versioned
-  mapping profile, and still requires the operator to review every mapping and
-  preview before saving. Unknown or changed layouts fall back to the generic
-  importer instead of guessing.
-- **A practical WhatsApp receipt handoff.** From a completed sale, an operator
-  can prepare a receipt image locally and open WhatsApp with customer-facing
-  receipt text. Puntovivo does not send in the background: the operator reviews,
-  attaches the downloaded image when desired, and sends from WhatsApp.
-- **More trustworthy Co-pilot answers.** Administrators can choose a
-  verified-results-only mode that keeps the executed SQL, row count, table, and
-  deterministic chart visible while suppressing generated narrative.
-- **Real integration delivery.** A deliberately small business-event contract
-  can reach fixed HTTPS webhook destinations with signatures, stable
-  idempotency, bounded retries, dead-letter recovery, and operator-visible
-  evidence. This is not a general public REST API or a connector marketplace.
-- **Actionable external incident delivery.** Sync, fiscal, device, and payment
-  incidents can be delivered to a provisioned signed-HTTPS receiver, retried,
-  acknowledged, and audited without hiding the in-product incident when the
-  receiver fails.
-- **Complete local AI usage accounting.** Language, OCR, voice, catalog,
-  invoice-match, and semantic-query provider attempts now share the tenant
-  budget and audit path. Costs are labelled as estimates, local zero, unknown,
-  or not incurred; provider invoices and quotas remain authoritative.
-
-### Reliability work behind the scenes
-
-- Packaged encrypted recovery now has an automated rehearsal and evidence gate.
-  Candidate `fc0439d5` passed the real packaged runtime, first-login renderer,
-  and all nine recovery checks on Linux, macOS, and Windows in
-  [run 30764351491](https://github.com/johnny4young/puntovivo/actions/runs/30764351491).
-  These are manual candidate packages, not a newly signed release or a
-  production recovery-time guarantee.
-- The packaged renderer smoke now uses the shutdown path proven clean for each
-  operating system while still failing on every unexpected Electron warning or
-  error; no teardown diagnostic was hidden or allowlisted.
-- The public website and project status distinguish implemented software paths
-  from external proof. DIAN certification, representative hardware validation,
-  a real alert receiver with ownership, and an observed retail pilot remain
-  open gates.
-
 ## [1.20.0](https://github.com/johnny4young/puntovivo/compare/v1.19.0...v1.20.0) (2026-11-28)
 
 
@@ -262,6 +214,15 @@ is usable from source, but it is not a new packaged release yet.
 ### Rendimiento
 
 * **runtime:** trim polling, index hot queries, and cut desktop boot memory ([7040c7a](https://github.com/johnny4young/puntovivo/commit/7040c7ad1170d8ddf1d82befb0f57e4feb35f045))
+
+
+### Colaboraciones
+
+Agradecemos a [@Andresdotdev](https://github.com/Andresdotdev) por sus contribuciones en este release:
+
+* **orders:** print a purchase order for the supplier ([#525](https://github.com/johnny4young/puntovivo/pull/525))
+* **purchases:** record the receiving document and attach its image ([#526](https://github.com/johnny4young/puntovivo/pull/526))
+* **payables:** consolidate several purchases into one supplier invoice ([#527](https://github.com/johnny4young/puntovivo/pull/527))
 
 ## [1.19.0](https://github.com/johnny4young/puntovivo/compare/v1.18.1...v1.19.0) (2026-11-20)
 
