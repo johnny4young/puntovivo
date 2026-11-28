@@ -2,7 +2,7 @@
 
 **Idioma:** Español · [English](../PROJECT-STATUS.md)
 
-> Actualizado: 2026-11-27. Esta es la fuente pública de referencia sobre las
+> Actualizado: 2026-11-28. Esta es la fuente pública de referencia sobre las
 > capacidades entregadas y la preparación para publicar versiones. La priorización
 > interna, las estimaciones y las notas de ejecución permanecen en un archivo
 > privado de planificación ignorado por Git.
@@ -346,19 +346,25 @@ El candidato validado actual incluye:
   transformaciones ordinarias rechazan medicamentos sin inventar un flujo de
   preparación regulada;
 - clientes, proveedores, cotizaciones, administración de catálogos, importaciones
-  iniciales con perfiles versionados para diseños de exportación de Loyverse,
-  Alegra, Siigo y World Office probados localmente y alternativa genérica que
-  falla de forma segura, exportación/anonimización por privacidad y controles
-  de retención de datos. Una cotización aceptada puede entrar en un espacio de
-  POS con condiciones bloqueadas y convertirse exactamente una vez mediante la
-  transacción normal de venta; el vínculo inmutable cotización-venta, efectos
-  de inventario, estado y auditoría se confirman juntos. Las cuentas de proveedores
-  exponen facturas explícitas, saldos iniciales, antigüedad por vencimiento,
-  pagos y créditos totalmente asignados y un estado de cuenta continuo a gerentes
-  y administradores sin ampliar la administración del catálogo de proveedores.
-  Las compras históricas nunca se convierten en deuda por un relleno inferido.
-  Los nombres de importadores identifican fixtures de mapeo, no aceptación
-  certificada por un importador externo;
+  iniciales de hasta 2.000 productos por archivo (con tres niveles de precio y
+  lectura directa de CSV de Windows) con perfiles versionados para diseños de
+  exportación de Loyverse, Alegra, Siigo, World Office y Mónica probados
+  localmente y alternativa genérica que falla de forma segura, exportación/anonimización
+  por privacidad y controles de retención de datos. Una cotización aceptada puede
+  entrar en un espacio de POS con condiciones bloqueadas y convertirse exactamente
+  una vez mediante la transacción normal de venta; el vínculo inmutable
+  cotización-venta, efectos de inventario, estado y auditoría se confirman juntos.
+  Las órdenes de compra pueden imprimirse para el proveedor respetando la unidad
+  pedida; las compras permiten registrar el documento de recepción y adjuntar su
+  imagen con vista previa en la aplicación y rastro de auditoría. Las cuentas de
+  proveedores exponen facturas explícitas, consolidación de varias compras en una
+  sola factura por pagar (descontando devoluciones antes de conciliar), saldos
+  iniciales, antigüedad por vencimiento, pagos y créditos totalmente asignados y
+  un estado de cuenta continuo a gerentes y administradores sin ampliar la
+  administración del catálogo de proveedores. Las compras históricas nunca se
+  convierten en deuda por un relleno inferido. Los nombres de importadores
+  identifican fixtures de mapeo, no aceptación certificada por un importador
+  externo;
 - catálogos fiscales de demostración según el país y entre uno y cuatro
   componentes tributarios propios del negocio congelados en líneas de producto,
   venta, cotización y documento fiscal. Las columnas de resumen heredadas siguen
@@ -474,8 +480,10 @@ El candidato validado actual incluye:
   que comparten el mismo núcleo React, Fastify, tRPC y SQLite;
 - redondeo configurable de efectivo COP (`$ 50`) con cuadre de ajuste por
   redondeo en exportación contable, barra de cobro simplificada en `/sales` con
-  menú de turno en cabecera, cobro completo en `/touch` y contraste WCAG AA en
-  modo oscuro.
+  menú de turno en cabecera, cobro completo en `/touch`, contraste WCAG AA en
+  modo oscuro, unicidad de prefijos de numeración entre sedes y una suite
+  automatizada de conciliación contable de día completo respaldada por auditoría
+  de invariantes SQLite.
 
 ## Veredicto de preparación
 

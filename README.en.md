@@ -52,33 +52,46 @@ retail POS sellability.
   identification catalogs, NIT verification-digit validation, receipt
   templates, and a durable fiscal outbox. The document, its numbering
   advance, and the outbox enqueue commit in a single write transaction.
+  Includes a draft Colombia direct DIAN engine (UBL 2.1, `XAdES-EPES`, SOAP 1.2
+  and Contingencia tipo 08), not yet certified for production.
 - 📲 **Receipts that leave through a human-controlled handoff** — completed
   sales can render a customer-facing text receipt, prepare a PNG locally, and
   open WhatsApp for the operator to review, attach, and send. Puntovivo does not
   upload or send the receipt in the background.
-- 🛒 **Barcode-first checkout** — scan or type SKU, keyboard-driven cart
-  (`Alt+P` search, `Alt+C` quantity, `Alt+D` discount), one command bar and one
-  charge button, product lookup from the command palette (`Ctrl/⌘+K`),
-  suspended sales, and a live IVA-inclusive payment summary.
-- 💵 **Cash accountability** — one open cash session per register, blind or
-  sighted close, movement ledger with an expected-balance invariant, and a
-  60-second day-close ritual with real gross margin and a reconciliation
-  traffic light.
-- 📦 **Site-owned inventory** — per-site stock authority, a materialized stock
-  rollup maintained by SQLite triggers, FEFO lot tracking, and an expiry radar
-  that surfaces value-at-risk before shrinkage happens. Variant matrices,
-  serialized logistics, warranty lookup, and exact inter-site transfers are
-  part of the same inventory model.
+- 🛒 **Fast checkout, promotions, and phone selling** — scan or type SKU,
+  keyboard-driven cart (`Alt+P` search, `Alt+C` quantity, `Alt+D` discount),
+  command bar, command palette (`Ctrl/⌘+K`), suspended sales, incident sheet
+  (`F9`), and in-register receipt returns. Includes per-site QR transfers,
+  in-register credit and payments, promotions (`NxM`, fixed amount, and
+  percentage), multi-SKU combo/kit bundles, PDF/ZPL/TSPL shelf labels, touch
+  POS (`/touch`), and mobile selling with camera barcode scanning.
+- 💵 **Cash accountability, shift handoffs, and day close** — one open cash
+  session per register, mid-day shift handoff with blind denomination counts,
+  movement ledger with an expected-balance invariant, configurable COP cash
+  rounding (`$ 50`), and guided day close from `Hoy` with screen or PIN sign-off
+  and a WhatsApp totals summary.
+- 📦 **Site-owned inventory and purchasing** — per-site stock authority, a
+  materialized stock rollup maintained by SQLite triggers, FEFO lot tracking,
+  and an expiry radar. Variant matrices, serialized logistics, exact inter-site
+  transfers, printable purchase orders, receiving-document image capture, and
+  consolidated supplier payables are part of the same model.
+- 🏪 **Vertical profiles and owner companion** — operating profiles over the
+  retail core for restaurants (rounds, station thermal comandas, prechecks, and
+  check splits), pharmacies (lot fractionation, per-dose generic comparison,
+  Resolution 1403 logbook, INVIMA/CUM import, and FNE ledger), and hardware
+  stores (alternate units/cuts and job-site deliveries), plus the mobile owner
+  Companion view with morning recap and push alerts.
 - 👥 **Workforce and loss prevention** — shared-terminal staff switching,
   schedules, attendance evidence, corrections, overtime classification,
-  manager approval grants, and auditable site-level alerts.
+  manager approval grants with margin context, and auditable site-level alerts.
 - 💾 **Operational recovery** — encrypted storage, encrypted backup bundles,
   scheduled snapshots, restore drills, S3-compatible cloud-vault upload,
   privacy disposition, retention controls, and guided launch imports.
-- 📥 **Source-aware imports without blind guesses** — versioned profiles cover
-  redacted local fixtures shaped like Loyverse, Alegra, Siigo, and World Office
-  exports. Changed or unknown layouts fall back to generic mapping, and every
-  import still requires preview and confirmation. Acceptance by real
+- 📥 **Source-aware imports without blind guesses** — up to 2,000 products per
+  file with three price levels and Windows-encoded CSVs, with versioned
+  profiles covering tested export layouts for Loyverse, Alegra, Siigo, World
+  Office, and Mónica. Changed or unknown layouts fall back to generic mapping,
+  and every import still requires preview and confirmation. Acceptance by real
   third-party accounts remains an external validation gate.
 - 🔒 **Multi-tenant by construction** — every query is tenant-scoped, role
   guards and site-scope guards are shared primitives, and cross-tenant
@@ -131,7 +144,7 @@ The canonical capability inventory, remaining gaps, and release gates live in
   [run 31264233582](https://github.com/johnny4young/puntovivo/actions/runs/31264233582).
   That validation-only matrix is regression evidence for v1.10.1, not proof of
   later binaries, release signing, or a production recovery-time
-  promise. The current `1.19.0` line
+  promise. The current `1.20.0` line
   and [live update policy](https://johnny4young.github.io/puntovivo/update-policy.json)
   do not substitute for representative-machine Gate 5 evidence.
 - The macOS artifact is Apple Silicon and now declares macOS 15 Sequoia as its
@@ -143,8 +156,9 @@ The canonical capability inventory, remaining gaps, and release gates live in
   monitoring service is not.
 - Hosted SaaS, public demo tenants, tenant clone, and micro-storefronts depend
   on the hosted deployment substrate spike.
-- Restaurant / KDS / services / pharmacy depth moves only when a pilot makes
-  that vertical the wedge.
+- Restaurant, hardware, butchery, and pharmacy now have operating profiles over
+  the retail core; legal or vertical certification and field validation still
+  depend on a supervised pilot.
 
 ## Tech stack
 
