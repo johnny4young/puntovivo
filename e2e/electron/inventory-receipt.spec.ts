@@ -88,6 +88,7 @@ async function registerPurchase(page: Page): Promise<string> {
   await dialog.getByRole('button', { name: /register purchase|registrar compra/i }).click();
   await expect(dialog).toBeHidden({ timeout: 15_000 });
 
+  await page.getByRole('tab', { name: /history|historial/i }).click();
   const historyRow = page.locator('tbody tr').filter({ hasText: PROVIDER_NAME }).first();
   await expect(historyRow).toBeVisible({ timeout: 15_000 });
   await expect(historyRow).toContainText(/completed|completado/i);
@@ -128,7 +129,8 @@ async function expectInventoryEffects(page: Page, siteName: string): Promise<voi
   await expect(
     page.getByRole('heading', { name: /inventory|inventario/i, level: 1 })
   ).toBeVisible();
-  await page.getByRole('button', { name: /stock query|consulta de stock/i }).click();
+  await page.getByTestId('inventory-group-stock').click();
+  await page.getByTestId('inventory-tab-stock').click();
   await page
     .getByPlaceholder(/search stock by product|buscar stock por producto/i)
     .fill(PRODUCT_NAME);
@@ -136,7 +138,8 @@ async function expectInventoryEffects(page: Page, siteName: string): Promise<voi
   await expect(aggregateRow).toBeVisible({ timeout: 15_000 });
   await expect(aggregateRow.locator('td').nth(1)).toContainText(String(EXPECTED_STOCK));
 
-  await page.getByRole('button', { name: /by site|por sede/i }).click();
+  await page.getByTestId('inventory-group-stock').click();
+  await page.getByTestId('inventory-tab-balances').click();
   await page.locator('#inventory-balances-site').selectOption({ label: siteName });
   await page
     .getByPlaceholder(/search balances by product|buscar balances por producto/i)

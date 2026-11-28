@@ -81,11 +81,12 @@ export async function runFirstOwnerRetailJourney({
   await expect(taxDialog).toBeHidden();
 
   await goTo('/sequentials');
+  // Clean installation seeds default prefixes, leaving only the product catalog required.
   await expect(
     page.getByText(
       copy(
-        'Business setup: 2 required items still need attention.',
-        'Configuración del negocio: quedan 2 requisitos pendientes.'
+        'Business setup: 1 required item still needs attention.',
+        'Configuración del negocio: queda 1 requisito pendiente.'
       ),
       { exact: true }
     )
@@ -113,19 +114,6 @@ export async function runFirstOwnerRetailJourney({
       .getByRole('button', { name: copy('Create sequence', 'Crear consecutivo'), exact: true })
       .click();
     await expect(sequence).toBeHidden();
-    if (documentType === 'sale') {
-      // Only the catalog remains required. Purchase/order/quotation numbering
-      // is optional and the mutation must refresh this count immediately.
-      await expect(
-        page.getByText(
-          copy(
-            'Business setup: 1 required item still needs attention.',
-            'Configuración del negocio: queda 1 requisito pendiente.'
-          ),
-          { exact: true }
-        )
-      ).toBeVisible();
-    }
   }
 
   await goTo('/data-import');
@@ -215,10 +203,8 @@ export async function runFirstOwnerRetailJourney({
   await history.getByRole('button', { name: /^(Close modal|Cerrar modal)$/i }).click();
   await expect(history).toBeHidden();
 
-  await page
-    .getByRole('button', { name: /^(Close cash session|Cerrar caja)$/i })
-    .first()
-    .click();
+  await page.getByRole('button', { name: /^(Cash session|Caja)$/i }).click();
+  await page.getByRole('menuitem', { name: /^(Close cash session|Cerrar caja)$/i }).click();
   const close = page.getByRole('dialog', { name: /^(Close cash session|Cerrar caja)$/i });
   await close.locator('#cash-session-closing-count').fill('11900');
   for (const [index, quantity] of [
@@ -235,7 +221,8 @@ export async function runFirstOwnerRetailJourney({
   await expect(dayClose.getByTestId('day-close-summary')).toBeVisible();
   await dayClose.getByRole('button', { name: /^(Done|Terminar)$/i }).click();
   await goTo('/inventory');
-  await page.getByRole('button', { name: /^(Stock Query|Consulta de stock)$/i }).click();
+  await page.getByTestId('inventory-group-stock').click();
+  await page.getByTestId('inventory-tab-stock').click();
   await page
     .getByPlaceholder(/Search stock by product|Buscar stock por producto/i)
     .fill('Owner Notebook');
@@ -244,6 +231,7 @@ export async function runFirstOwnerRetailJourney({
   await expect(stock.getByText('4', { exact: true })).toBeVisible();
   await screenshot('stock-reconciled');
   await page.reload();
-  await page.getByRole('button', { name: /^(Stock Query|Consulta de stock)$/i }).click();
+  await page.getByTestId('inventory-group-stock').click();
+  await page.getByTestId('inventory-tab-stock').click();
   await expect(stock.getByText('4', { exact: true })).toBeVisible();
 }

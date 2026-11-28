@@ -513,6 +513,8 @@ export const SERVER_ERROR_CODES_A = {
   DOCUMENT_SEQUENTIAL_CHANGED: 'DOCUMENT_SEQUENTIAL_CHANGED',
   /** A manual counter would reissue a number already used; details.highestIssued. */
   SEQUENTIAL_BELOW_ISSUED: 'SEQUENTIAL_BELOW_ISSUED',
+  /** Another site in the tenant already owns this prefix for the same document type; details.siteName. */
+  SEQUENTIAL_PREFIX_DUPLICATE: 'SEQUENTIAL_PREFIX_DUPLICATE',
   /** The allocated sale number already exists, usually after a counter rewind. */
   SALE_NUMBER_COLLISION: 'SALE_NUMBER_COLLISION',
   /** The selected customer was not found or is inactive. */
