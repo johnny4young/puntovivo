@@ -427,4 +427,90 @@ describe('Sequentials tRPC Router', () => {
       await db.delete(tenants).where(eq(tenants.id, foreignTenantId));
     }
   });
+
+  it('rejects reusing the same prefix for the same document type across two sites of the same tenant', async () => {
+    const db = getDatabase();
+    const secondSiteId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(sites).values({
+      id: secondSiteId,
+      tenantId,
+      companyId,
+      name: 'Sede Norte',
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      const caller = appRouter.createCaller(createTestContext());
+      const siteASale = await caller.sequentials.upsert({
+        siteId,
+        documentType: 'sale',
+        prefix: 'DUP-',
+      });
+      expect(siteASale.prefix).toBe('DUP-');
+
+      // Same site can still update its own sequential cleanly.
+      const siteASaleUpdated = await caller.sequentials.upsert({
+        siteId,
+        documentType: 'sale',
+        prefix: 'DUP-',
+        currentValue: siteASale.currentValue,
+      });
+      expect(siteASaleUpdated.id).toBe(siteASale.id);
+
+      // Second site using the same prefix for the same document type must fail with CONFLICT.
+      await expect(
+        caller.sequentials.upsert({
+          siteId: secondSiteId,
+          documentType: 'sale',
+          prefix: 'DUP-',
+        })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        cause: {
+          errorCode: 'SEQUENTIAL_PREFIX_DUPLICATE',
+          details: expect.objectContaining({ prefix: 'DUP-', documentType: 'sale' }),
+        },
+      });
+
+      // Empty prefixes across two sites also collide because both would emit 000001.
+      await caller.sequentials.upsert({
+        siteId,
+        documentType: 'order',
+        prefix: '',
+      });
+      await expect(
+        caller.sequentials.upsert({
+          siteId: secondSiteId,
+          documentType: 'order',
+          prefix: '',
+        })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        cause: {
+          errorCode: 'SEQUENTIAL_PREFIX_DUPLICATE',
+          details: expect.objectContaining({ prefix: '', documentType: 'order' }),
+        },
+      });
+
+      // Distinct prefix on Site B succeeds, and reusing 'DUP-' on a different document type succeeds.
+      const siteBSale = await caller.sequentials.upsert({
+        siteId: secondSiteId,
+        documentType: 'sale',
+        prefix: 'DUP-B-',
+      });
+      expect(siteBSale.prefix).toBe('DUP-B-');
+      const siteBQuotation = await caller.sequentials.upsert({
+        siteId: secondSiteId,
+        documentType: 'quotation',
+        prefix: 'DUP-',
+      });
+      expect(siteBQuotation.prefix).toBe('DUP-');
+    } finally {
+      await db.delete(sequentials).where(eq(sequentials.siteId, secondSiteId));
+      await db.delete(sites).where(eq(sites.id, secondSiteId));
+    }
+  });
 });

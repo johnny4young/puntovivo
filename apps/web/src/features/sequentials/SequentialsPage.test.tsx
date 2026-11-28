@@ -145,6 +145,27 @@ describe('SequentialsPage', () => {
     ).toBeInTheDocument();
   });
 
+  it('shows the translated duplicate-prefix rejection with the conflicting site name', async () => {
+    upsertError = {
+      message: 'Another site (Sede Norte) already uses this prefix for sale numbering',
+      data: {
+        code: 'CONFLICT',
+        errorCode: 'SEQUENTIAL_PREFIX_DUPLICATE',
+        errorDetails: { siteName: 'Sede Norte', prefix: 'FAC-', documentType: 'sale' },
+      },
+    };
+    await i18next.changeLanguage('es');
+    render(<SequentialsPage />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Editar' }));
+
+    expect(
+      await screen.findByText(
+        'Otra sede (Sede Norte) ya usa este prefijo para este tipo de documento. Elija un prefijo distinto para evitar colisiones de numeración.'
+      )
+    ).toBeInTheDocument();
+  });
+
   it('catches a rejected upsert mutation without leaking an unhandled rejection', async () => {
     upsertMutateAsync.mockRejectedValueOnce(new Error('SEQUENTIAL_BELOW_ISSUED'));
     render(<SequentialsPage />);

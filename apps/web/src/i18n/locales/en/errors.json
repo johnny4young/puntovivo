@@ -114,6 +114,7 @@
     "SALE_SEQUENTIAL_MISSING": "Sale numbering missing.",
     "DOCUMENT_SEQUENTIAL_CHANGED": "Numbering changed. Retry.",
     "SEQUENTIAL_BELOW_ISSUED": "The last used number cannot be lower than {{highestIssued}}, which was already issued.",
+    "SEQUENTIAL_PREFIX_DUPLICATE": "Another site ({{siteName}}) already uses this prefix for this document type. Choose a distinct prefix to prevent numbering collisions.",
     "SALE_NUMBER_COLLISION": "This sale number was already used. Ask an administrator to review Sequentials.",
     "SALE_CUSTOMER_INVALID": "The selected customer could not be found or is inactive.",
     "SALE_PRODUCT_INVALID": "The product {{productName}} could not be found or is inactive.",

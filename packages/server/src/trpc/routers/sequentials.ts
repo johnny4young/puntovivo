@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, ne } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { router } from '../init.js';
 import { tenantProcedure } from '../middleware/tenant.js';
@@ -80,6 +80,32 @@ export const sequentialsRouter = router({
           .get();
 
         const prefix = input.prefix;
+        // Document numbers are unique per tenant, so two sites cannot share a prefix for the same type.
+        const colliding = tx
+          .select({
+            id: sequentials.id,
+            siteName: sites.name,
+          })
+          .from(sequentials)
+          .innerJoin(sites, eq(sites.id, sequentials.siteId))
+          .where(
+            and(
+              eq(sequentials.tenantId, ctx.tenantId),
+              eq(sequentials.documentType, input.documentType),
+              eq(sequentials.prefix, prefix),
+              ne(sequentials.siteId, input.siteId)
+            )
+          )
+          .get();
+        if (colliding) {
+          throwServerError({
+            trpcCode: 'CONFLICT',
+            errorCode: 'SEQUENTIAL_PREFIX_DUPLICATE',
+            message: `Another site (${colliding.siteName}) already uses this prefix for ${input.documentType} numbering`,
+            details: { siteName: colliding.siteName, prefix, documentType: input.documentType },
+          });
+        }
+
         const currentValue = input.currentValue ?? existing?.currentValue ?? 0;
         if (!existing || existing.prefix !== prefix || existing.currentValue !== currentValue) {
           // A counter below an issued number makes the next document collide.

@@ -49,7 +49,8 @@ function transferHistory(page: Page): Locator {
 }
 
 async function openSiteBalances(page: Page, siteName: string): Promise<void> {
-  await page.getByRole('button', { name: /by site|por sede/i }).click();
+  await page.getByTestId('inventory-group-stock').click();
+  await page.getByTestId('inventory-tab-balances').click();
   await page.locator('#inventory-balances-site').selectOption({ label: siteName });
   await page
     .getByPlaceholder(/search balances by product|buscar balances por producto/i)
@@ -64,7 +65,8 @@ async function expectSiteStock(page: Page, siteName: string, expected: number): 
 }
 
 async function expectAggregateStock(page: Page, expected: number): Promise<void> {
-  await page.getByRole('button', { name: /stock query|consulta de stock/i }).click();
+  await page.getByTestId('inventory-group-stock').click();
+  await page.getByTestId('inventory-tab-stock').click();
   await page
     .getByPlaceholder(/search stock by product|buscar stock por producto/i)
     .fill(PRODUCT_NAME);
@@ -143,7 +145,8 @@ async function expectPersistentTransferDetails(page: Page, transferId: string): 
   await expect(page.getByRole('heading', { name: /inventory|inventario/i, level: 1 })).toBeVisible({
     timeout: 30_000,
   });
-  await page.getByRole('button', { name: /by site|por sede/i }).click();
+  await page.getByTestId('inventory-group-stock').click();
+  await page.getByTestId('inventory-tab-balances').click();
   const row = transferHistory(page).locator(`tr[data-row-id="${transferId}"]`);
   await expect(row).toContainText(/completed|completada/i, { timeout: 15_000 });
   await expect(row).toContainText(/discrepancy|diferencia/i);
@@ -222,7 +225,8 @@ test.describe('inventory transfer on the desktop app', () => {
     await expectSiteStock(page, SECONDARY_SITE_NAME, 0);
     await expectAggregateStock(page, IN_TRANSIT_STOCK);
 
-    await page.getByRole('button', { name: /by site|por sede/i }).click();
+    await page.getByTestId('inventory-group-stock').click();
+    await page.getByTestId('inventory-tab-balances').click();
     await receiveWithShortage(page, transferId);
     await expectSiteStock(page, primarySiteName, IN_TRANSIT_STOCK);
     await expectSiteStock(page, SECONDARY_SITE_NAME, RECEIVED_QUANTITY);

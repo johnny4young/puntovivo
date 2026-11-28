@@ -114,6 +114,7 @@
     "SALE_SEQUENTIAL_MISSING": "Falta numeración de venta.",
     "DOCUMENT_SEQUENTIAL_CHANGED": "La numeración cambió. Reintente.",
     "SEQUENTIAL_BELOW_ISSUED": "El último número usado no puede ser menor que {{highestIssued}}, que ya fue emitido.",
+    "SEQUENTIAL_PREFIX_DUPLICATE": "Otra sede ({{siteName}}) ya usa este prefijo para este tipo de documento. Elija un prefijo distinto para evitar colisiones de numeración.",
     "SALE_NUMBER_COLLISION": "Este número de venta ya fue usado. Pida a un administrador que revise Consecutivos.",
     "SALE_CUSTOMER_INVALID": "El cliente seleccionado no existe o está inactivo.",
     "SALE_PRODUCT_INVALID": "El producto {{productName}} no existe o está inactivo.",

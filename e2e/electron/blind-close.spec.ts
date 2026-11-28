@@ -63,10 +63,8 @@ test.describe('blind close on the desktop app', () => {
     await chargeExactCash(page);
     await dismissVisibleToasts(page);
 
-    await page
-      .getByRole('button', { name: /close cash session|cerrar caja/i })
-      .first()
-      .click();
+    await page.getByRole('button', { name: /^(Cash session|Caja)$/i }).click();
+    await page.getByRole('menuitem', { name: /^(Close cash session|Cerrar caja)$/i }).click();
     const closeDialog = page
       .locator('[role="dialog"]')
       .filter({ has: page.getByRole('heading', { name: /close cash session|cerrar caja/i }) })
