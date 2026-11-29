@@ -4,6 +4,13 @@ All notable product changes to Puntovivo are documented here.
 
 ---
 
+## [1.20.1](https://github.com/johnny4young/puntovivo/compare/v1.20.0...v1.20.1) (2026-11-29)
+
+
+### Correcciones
+
+* **e2e:** open header shift menu before drawer actions in web E2E and curate v1.20.1 notes ([7a103d5](https://github.com/johnny4young/puntovivo/commit/7a103d513e2e339d4fd509cde02dc7063d7779f6))
+
 ## [1.20.0](https://github.com/johnny4young/puntovivo/compare/v1.19.0...v1.20.0) (2026-11-28)
 
 
