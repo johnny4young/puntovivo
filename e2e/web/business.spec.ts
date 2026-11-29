@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   attachClientIssueTracker,
+  clickCashSessionMenuAction,
   ensureLanguage,
   expectNoClientIssues,
   expectSuccessToast,
@@ -1483,7 +1484,7 @@ test.describe('web business flows', () => {
       // sites[1], so we must explicitly switch to ensure the Close button on
       // the Sales page targets the prepared session.
       await switchToSite(page, scenario.activeSite.name);
-      await page.getByRole('button', { name: 'Close cash session' }).first().click();
+      await clickCashSessionMenuAction(page, 'Close cash session');
 
       const closeDialog = page
         .locator('[role="dialog"]')
@@ -1557,7 +1558,7 @@ test.describe('web business flows', () => {
     });
     await page.goto('/sales');
     await switchToSite(page, scenario.activeSite.name);
-    await page.getByRole('button', { name: 'Close cash session' }).first().click();
+    await clickCashSessionMenuAction(page, 'Close cash session');
 
     const closeDialog = page
       .locator('[role="dialog"]')
@@ -1628,7 +1629,7 @@ test.describe('web business flows', () => {
     });
     await page.goto('/sales');
     await switchToSite(page, scenario.activeSite.name);
-    await page.getByRole('button', { name: 'Close cash session' }).first().click();
+    await clickCashSessionMenuAction(page, 'Close cash session');
 
     const closeDialog = page
       .locator('[role="dialog"]')
@@ -1926,7 +1927,7 @@ test.describe('web business flows', () => {
     });
     await openUserMenu(page);
 
-    await page.getByRole('button', { name: 'Close cash session' }).first().click();
+    await clickCashSessionMenuAction(page, 'Close cash session');
     const closeDialog = page
       .locator('[role="dialog"]')
       .filter({ has: page.getByRole('heading', { name: 'Close cash session' }) })
@@ -1992,7 +1993,7 @@ test.describe('web business flows', () => {
     await page.goto('/sales');
     await switchToSite(page, scenario.activeSite.name);
 
-    await page.getByRole('button', { name: 'Record movement' }).first().click();
+    await clickCashSessionMenuAction(page, 'Record movement');
     const movementDialog = page
       .locator('[role="dialog"]')
       .filter({ has: page.getByRole('heading', { name: 'Record cash movement' }) })
@@ -2343,7 +2344,7 @@ test.describe('web business flows', () => {
     await switchToSite(page, mainSite.name);
     const cashSession = getLatestCashSessionForCashierSite(scenario.cashier.id, mainSite.id);
     if (!cashSession) throw new Error('Expected the retail-day cash session');
-    await page.getByRole('button', { name: 'Close cash session' }).first().click();
+    await clickCashSessionMenuAction(page, 'Close cash session');
     const closeDialog = page.getByRole('dialog', { name: 'Close cash session' });
     await closeDialog
       .locator('#cash-session-closing-count')
