@@ -166,6 +166,9 @@ export type AuditLogAction =
   | 'payment.presentation_started'
   | 'payment.presentation_linked'
   | 'payment.presentation_closed_admin'
+  // a surplus either refunded externally or converted to store credit: closes
+  // the obligation without erasing the evidence.
+  | 'payment.surplus_resolved'
   // restaurant table catalog admin gestures.
   | 'restaurant_table.create'
   | 'restaurant_table.update'

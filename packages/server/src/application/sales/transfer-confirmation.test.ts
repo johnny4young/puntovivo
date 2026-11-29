@@ -9,6 +9,7 @@ import {
   sumSaleTenders,
   transferConfirmationColumns,
 } from './transfer-confirmation.js';
+import { planTransferAdjustment } from './transfer-adjustment.js';
 
 describe('transfer confirmation lifecycle', () => {
   it('treats a NULL (historical) transfer as received and superseded-never', () => {
@@ -176,5 +177,111 @@ describe('sumSaleTenders', () => {
     ]);
     expect(paid.receivedTotal).toBe(100);
     expect(paid.awaitingTotal).toBe(0);
+  });
+});
+
+describe('planTransferAdjustment', () => {
+  it('splits a $60 expected tender into $50 received plus $10 pending', () => {
+    const plan = planTransferAdjustment({
+      saleTotal: 100,
+      tenders: [
+        { method: 'cash', amount: 40, reference: null },
+        { method: 'transfer', amount: 60, reference: null },
+      ],
+      targetIndex: 1,
+      verifiedAmount: 50,
+      reference: 'NQU-8899',
+    });
+
+    expect(plan.appliedAmount).toBe(50);
+    expect(plan.remainingAmount).toBe(10);
+    expect(plan.surplusAmount).toBe(0);
+    expect(plan.activeTotal).toBe(100);
+    expect(plan.matchesSaleTotal).toBe(true);
+    expect(plan.tenders).toEqual([
+      { method: 'cash', amount: 40, reference: null },
+      {
+        method: 'transfer',
+        amount: 50,
+        reference: 'NQU-8899',
+        confirmationStatus: 'manual_confirmed',
+        confirmationSource: 'operator',
+      },
+      {
+        method: 'transfer',
+        amount: 10,
+        reference: null,
+        confirmationStatus: 'pending',
+        confirmationSource: null,
+      },
+    ]);
+  });
+
+  it('applies a surplus to the sale and reports the rest separately', () => {
+    const plan = planTransferAdjustment({
+      saleTotal: 100,
+      tenders: [
+        { method: 'cash', amount: 40, reference: null },
+        { method: 'transfer', amount: 60, reference: null },
+      ],
+      targetIndex: 1,
+      verifiedAmount: 70,
+      reference: 'NQU-1',
+    });
+
+    expect(plan.appliedAmount).toBe(60);
+    expect(plan.remainingAmount).toBe(0);
+    expect(plan.surplusAmount).toBe(10);
+    expect(plan.activeTotal).toBe(100);
+    expect(plan.matchesSaleTotal).toBe(true);
+  });
+
+  it('accumulates two legitimate instalments into one paid sale', () => {
+    const first = planTransferAdjustment({
+      saleTotal: 100,
+      tenders: [
+        { method: 'cash', amount: 40, reference: null },
+        { method: 'transfer', amount: 60, reference: null },
+      ],
+      targetIndex: 1,
+      verifiedAmount: 30,
+      reference: 'A',
+    });
+    expect(first.activeTotal).toBe(100);
+    expect(first.remainingAmount).toBe(30);
+
+    // Second instalment applies to the $30 row the first plan left pending.
+    const second = planTransferAdjustment({
+      saleTotal: 100,
+      tenders: first.tenders,
+      targetIndex: 2,
+      verifiedAmount: 30,
+      reference: 'B',
+    });
+    expect(second.remainingAmount).toBe(0);
+    expect(second.activeTotal).toBe(100);
+    expect(second.matchesSaleTotal).toBe(true);
+
+    const finalSums = sumSaleTenders(
+      second.tenders.map(tender => ({
+        method: tender.method,
+        amount: tender.amount,
+        confirmationStatus: tender.confirmationStatus ?? null,
+      }))
+    );
+    expect(finalSums.receivedTotal).toBe(100);
+    expect(finalSums.awaitingTotal).toBe(0);
+  });
+
+  it('rejects a non-positive verified amount instead of silently confirming zero', () => {
+    expect(() =>
+      planTransferAdjustment({
+        saleTotal: 100,
+        tenders: [{ method: 'transfer', amount: 60, reference: null }],
+        targetIndex: 0,
+        verifiedAmount: 0,
+        reference: 'X',
+      })
+    ).toThrow(/positive verified amount/);
   });
 });

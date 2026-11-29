@@ -54,6 +54,11 @@ import {
   listOpenPresentations,
   startPresentation,
 } from '../../services/payments/presentation.js';
+import {
+  listPendingTransfers,
+  registerManualDeposit,
+  transferReconciliationCounters,
+} from '../../services/payments/transfer-reconciliation.js';
 import { listSiteTransferDestinations } from '../../services/site-transfer-destinations.js';
 import { router } from '../init.js';
 import {
@@ -75,7 +80,9 @@ import {
   closePresentationInput,
   linkPresentationInput,
   openPresentationsInput,
+  pendingTransfersInput,
   presentationInput,
+  registerManualDepositInput,
   startPresentationInput,
 } from '../schemas/payments.js';
 
@@ -187,6 +194,61 @@ export const paymentsRouter = router({
         note: input.note,
       })
     ),
+
+  pendingTransfers: cashierManagerOrAdminProcedure
+    .input(pendingTransfersInput)
+    .query(async ({ ctx, input }) => {
+      if (input.siteId) await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      return listPendingTransfers(ctx.db, {
+        tenantId: ctx.tenantId,
+        siteId: input.siteId,
+        status: input.status,
+        from: input.from,
+        to: input.to,
+        limit: input.limit,
+      });
+    }),
+
+  transferReconciliation: managerOrAdminProcedure
+    .input(pendingTransfersInput)
+    .query(async ({ ctx, input }) => {
+      if (input.siteId) await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      return {
+        // The counters read the same window as the table, so the header and the
+        // rows below it always describe the same shift instead of a tenant-wide
+        // historical total.
+        counters: transferReconciliationCounters(ctx.db, ctx.tenantId, input.siteId ?? null, {
+          from: input.from,
+          to: input.to,
+        }),
+        rows: listPendingTransfers(ctx.db, {
+          tenantId: ctx.tenantId,
+          siteId: input.siteId,
+          status: input.status,
+          from: input.from,
+          to: input.to,
+          limit: input.limit,
+        }),
+      };
+    }),
+
+  registerManualDeposit: managerOrAdminProcedure
+    .input(registerManualDepositInput)
+    .mutation(async ({ ctx, input }) => {
+      await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      return registerManualDeposit(ctx.db, {
+        tenantId: ctx.tenantId,
+        siteId: input.siteId,
+        actorId: ctx.user!.id,
+        saleId: input.saleId,
+        salePaymentId: input.salePaymentId,
+        verifiedAmount: input.verifiedAmount,
+        reference: input.reference ?? null,
+        valueDate: input.valueDate ?? null,
+        note: input.note ?? null,
+        idempotencyKey: input.idempotencyKey,
+      });
+    }),
 
   getContract: managerOrAdminProcedure.query(() => {
     return buildPaymentRailsContract();
