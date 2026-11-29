@@ -54,10 +54,11 @@ test('prerelease workflow is reusable, manually dispatchable, and retains eviden
   assert.match(job, /if: \$\{\{ always\(\) \}\}/);
 });
 
-test('release artifacts wait for the exact-tag prerelease gate without enabling push CI', () => {
+test('release artifacts wait for the exact-tag prerelease gate and Web CI guards it on PRs', () => {
   const releaseWorkflow = readRepoFile('.github/workflows/release.yml');
   const ciWorkflow = readRepoFile('.github/workflows/ci.yml');
   const gate = extractJob(releaseWorkflow, 'e2e-web');
+  const webJob = extractJob(ciWorkflow, 'web');
   const releaseWeb = extractJob(releaseWorkflow, 'release-web');
   const releaseDesktop = extractJob(releaseWorkflow, 'release-desktop');
 
@@ -67,6 +68,7 @@ test('release artifacts wait for the exact-tag prerelease gate without enabling 
   assert.match(releaseDesktop, /^    needs: e2e-web$/m);
   assert.match(ciWorkflow, /^              - 'e2e\/web\/business\.spec\.ts'$/m);
   assert.match(ciWorkflow, /^              - '\.github\/workflows\/prerelease-e2e\.yml'$/m);
-  assert.doesNotMatch(ciWorkflow, /run: pnpm run test:e2e:web:prerelease/);
+  assert.match(webJob, /run: pnpm run test:e2e:web:prerelease/);
+  // Reuse the already-bootstrapped Web App job rather than spawning a second runner.
   assert.doesNotMatch(ciWorkflow, /uses: \.\/\.github\/workflows\/prerelease-e2e\.yml/);
 });

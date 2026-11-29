@@ -45,8 +45,10 @@ permissions:
 #
 # The full Playwright e2e suite is intentionally NOT in CI — it is the single
 # most expensive job and is run locally via `pnpm run test:e2e:web` when the
-# login/sales/inventory flows are touched. Web CI runs only the bounded,
-# four-journey `test:e2e:web:critical` contract after the workspace gate.
+# login/sales/inventory flows are touched. Web CI runs the bounded four-journey
+# `test:e2e:web:critical` contract plus the three-journey `test:e2e:web:prerelease`
+# money flows after the workspace gate so release-blocking selectors fail on PRs
+# rather than after a release tag is cut.
 #
 # Desktop app packaging (Mac/Windows/Linux artifacts) is likewise NOT here —
 # it lives in the manual workflow_dispatch workflows build-desktop.yml
@@ -365,6 +367,9 @@ jobs:
 
       - name: Run critical web journeys
         run: pnpm run test:e2e:web:critical
+
+      - name: Run prerelease money flows
+        run: pnpm run test:e2e:web:prerelease
 
       # This one-test supplement runs only when the affected role-handoff
       # journey changes. Keep the full Playwright suite local-only.
