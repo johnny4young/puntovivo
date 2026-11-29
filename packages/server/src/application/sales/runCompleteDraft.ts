@@ -115,8 +115,10 @@ import {
   prepareSaleFiscalIntent,
 } from '../../services/fiscal/orchestrator/intents.js';
 import type { ResolvedLine } from '../../services/fiscal/orchestrator/types.js';
+import { linkPresentationToTender } from '../../services/payments/presentation.js';
 import { linkWalletChargeToTender } from '../../services/payments/wallet-confirmation.js';
 import { resolveElectronicInvoiceBuyer } from './electronicInvoice.js';
+import { transferConfirmationColumns } from './transfer-confirmation.js';
 
 function assertDraftLotsRemainSellable(
   db: DatabaseInstance,
@@ -1007,11 +1009,27 @@ export async function runCompleteDraft(
               amount: tenderAmount,
               reference: payment.reference,
               loyaltyPoints: payment.loyaltyPoints ?? null,
+              ...transferConfirmationColumns({
+                method: payment.method,
+                reference: payment.reference,
+                actorId: ctx.user.id,
+                now,
+              }),
               syncStatus: 'pending',
               syncVersion: 1,
               createdAt: now,
             })
             .run();
+          if (payment.presentationId) {
+            linkPresentationToTender(tx, {
+              tenantId: ctx.tenantId,
+              siteId: activeCashSession.siteId,
+              saleId: input.saleId,
+              salePaymentId: paymentId,
+              presentationId: payment.presentationId,
+              amount: tenderAmount,
+            });
+          }
           paymentEffects.push({
             id: paymentId,
             method: payment.method,

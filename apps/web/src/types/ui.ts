@@ -151,6 +151,21 @@ export type AuditLogAction =
   | 'payment.mark_settled'
   | 'payment.proposal_approved'
   | 'payment.proposal_rejected'
+  // transfer confirmation lifecycle (static QR included): every transition
+  // lands in the immutable chain, so the activity feed can name it.
+  | 'sale_payment.transfer_customer_reported'
+  | 'sale_payment.transfer_manual_confirmed'
+  | 'sale_payment.transfer_rejected'
+  | 'sale_payment.transfer_needs_reconciliation'
+  | 'sale_payment.transfer_cancelled'
+  | 'payment.provider_response'
+  | 'sale_payment.manual_deposit'
+  // static QR presentation lifecycle: shown, linked to a sale, closed by an
+  // operator. A presentation is never a charge and never counts as money by
+  // itself.
+  | 'payment.presentation_started'
+  | 'payment.presentation_linked'
+  | 'payment.presentation_closed_admin'
   // restaurant table catalog admin gestures.
   | 'restaurant_table.create'
   | 'restaurant_table.update'

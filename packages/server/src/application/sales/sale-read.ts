@@ -600,6 +600,13 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
       loyaltyPoints: salePayments.loyaltyPoints,
       reference: salePayments.reference,
       createdAt: salePayments.createdAt,
+      // Transfer confirmation lifecycle (design V3.3). Receipts print the
+      // frozen destination, the reference and the confirmation state, so the
+      // read model has to carry them; historical rows stay NULL.
+      confirmationStatus: salePayments.confirmationStatus,
+      confirmationSource: salePayments.confirmationSource,
+      confirmedAt: salePayments.confirmedAt,
+      destinationSnapshot: salePayments.destinationSnapshot,
     })
     .from(salePayments)
     .where(and(eq(salePayments.tenantId, tenantId), eq(salePayments.saleId, saleId)))
