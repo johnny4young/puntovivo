@@ -60,6 +60,7 @@ import receipt from 'lucide-static/icons/receipt.svg?raw';
 import rotateCcw from 'lucide-static/icons/rotate-ccw.svg?raw';
 import trendingUp from 'lucide-static/icons/trending-up.svg?raw';
 import messageCircle from 'lucide-static/icons/message-circle.svg?raw';
+import menu from 'lucide-static/icons/menu.svg?raw';
 // The theme toggle used lucide's Sun/Moon directly in the React header.
 import moon from 'lucide-static/icons/moon.svg?raw';
 import sun from 'lucide-static/icons/sun.svg?raw';
@@ -150,6 +151,7 @@ const ICONS = {
   'rotate-ccw': rotateCcw,
   'trending-up': trendingUp,
   'message-circle': messageCircle,
+  menu,
   moon,
   newspaper,
   package: packageIcon,

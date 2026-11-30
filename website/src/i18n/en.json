@@ -11,7 +11,11 @@
     "github": "GitHub",
     "demo": "Talk to us",
     "themeToggle": "Toggle theme",
-    "langToggle": "Switch language"
+    "langToggle": "Switch language",
+    "ariaLabel": "Primary navigation",
+    "skipToContent": "Skip to main content",
+    "openMenu": "Open menu",
+    "closeMenu": "Close menu"
   },
   "download": {
     "source": "Build from source",
@@ -56,6 +60,10 @@
     "posCash": "Cash",
     "posCard": "Card",
     "posCharge": "Charge sale",
+    "posPaidFeedback": "Sale charged",
+    "posItemAddLabel": "Add one unit of {{item}}",
+    "posCartCountTpl": "4 items · {{units}} units",
+    "posPayGroupAria": "Payment method",
     "posKeyDiscount": "discount",
     "posKeyFastCash": "fast cash"
   },
@@ -288,6 +296,33 @@
     "filterToday": "Today",
     "filterWeek": "Week",
     "filterMonth": "Month",
+    "filterGroupAria": "Filter updates period",
+    "periods": {
+      "today": {
+        "badgeAlerts": "4 alerts today",
+        "salesLabel": "Sales today",
+        "salesValue": "$3.21M",
+        "salesDelta": "+18%",
+        "tickets": "112",
+        "pending": "4"
+      },
+      "week": {
+        "badgeAlerts": "6 updates in 7 days",
+        "salesLabel": "Sales this week",
+        "salesValue": "$19.4M",
+        "salesDelta": "+14%",
+        "tickets": "684",
+        "pending": "5"
+      },
+      "month": {
+        "badgeAlerts": "6 monthly updates",
+        "salesLabel": "Sales this month",
+        "salesValue": "$78.6M",
+        "salesDelta": "+21%",
+        "tickets": "2,740",
+        "pending": "6"
+      }
+    },
     "items": [
       {
         "sede": "Sede Centro",

@@ -26,12 +26,12 @@ const FEATURE_ICONS = [
 ];
 // Maps the alerts feed index to tone + icon (order matches alerts.items).
 const ALERT_META = [
-  { tone: 'warning', icon: 'alert-triangle' },
-  { tone: 'danger', icon: 'wallet' },
-  { tone: 'info', icon: 'arrow-left-right' },
-  { tone: 'info', icon: 'package' },
-  { tone: 'success', icon: 'trending-up' },
-  { tone: 'warning', icon: 'rotate-ccw' },
+  { tone: 'warning', icon: 'alert-triangle', periods: 'today week month' },
+  { tone: 'danger', icon: 'wallet', periods: 'week month' },
+  { tone: 'info', icon: 'arrow-left-right', periods: 'today week month' },
+  { tone: 'info', icon: 'package', periods: 'today week month' },
+  { tone: 'success', icon: 'trending-up', periods: 'today week month' },
+  { tone: 'warning', icon: 'rotate-ccw', periods: 'week month' },
 ];
 
 // Render a neutral open-source fallback; the latest real tag replaces it when
@@ -42,11 +42,16 @@ const trustItems = t('trust.items');
 const featureItems = t('features.items');
 const cajaChips = t('caja.chips');
 const alertItems = t('alerts.items');
+const alertPeriods = t('alerts.periods');
 const flowSteps = t('flow.steps');
 const modules = t('modules.items');
 const selfBullets = t('pricing.self.bullets');
 const cloudBullets = t('pricing.cloud.bullets');
 const faqItems = t('faq.items');
+
+const moneySep = lang === 'en' ? ',' : '.';
+const fmtMoney = value => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, moneySep);
+const posCartCountTpl = t('hero.posCartCountTpl');
 
 // Keys rendered on the mock's charge button need a transparent-on-dark style.
 const MOCK_KEY_STYLE =
@@ -114,17 +119,25 @@ const MOCK_KEY_STYLE =
     </div>
 
     {/* ---------- POS mock ---------- */}
-    <div class="pv-mock-wrap">
-      <div class="pv-mock-ribbon">
-        <span class="live"></span>
-        {t('hero.posTurn')}
-      </div>
+    <div
+      class="pv-mock-wrap"
+      data-pos-demo
+      data-lang={lang}
+      data-count-tpl={posCartCountTpl}
+      data-sale-num="2841"
+    >
+      <div class="pv-mock-floaters">
+        <div class="pv-mock-ribbon">
+          <span class="live"></span>
+          {t('hero.posTurn')}
+        </div>
 
-      <div class="pv-mock-stat">
-        <span class="glyph"><Icon raw name="trending-up" size={16} /></span>
-        <div class="col">
-          <span class="v">$&nbsp;1,84M</span>
-          <span class="l">{t('hero.posSold')}</span>
+        <div class="pv-mock-stat">
+          <span class="glyph"><Icon raw name="trending-up" size={16} /></span>
+          <div class="col">
+            <span class="v">{lang === 'en' ? '$ 1.84M' : '$ 1,84M'}</span>
+            <span class="l">{t('hero.posSold')}</span>
+          </div>
         </div>
       </div>
 
@@ -138,7 +151,9 @@ const MOCK_KEY_STYLE =
             </span>
           </span>
           <span class="spacer"></span>
-          <span class="turn">{t('hero.posSale')}&nbsp;·&nbsp;PV-002841</span>
+          <span class="turn"
+            >{t('hero.posSale')}&nbsp;·&nbsp;<span data-pos-sale-id>PV-002841</span></span
+          >
           <span class="who">
             <span class="ava">M</span>
             <span style="display:flex;flex-direction:column;line-height:1.1">
@@ -162,37 +177,58 @@ const MOCK_KEY_STYLE =
 
             <div class="pv-mock-cart-head">
               <span>{t('hero.posCart')}</span>
-              <span class="ct">{t('hero.posCartCount')}</span>
+              <span class="ct" data-pos-count>{t('hero.posCartCount')}</span>
             </div>
 
             <div class="pv-mock-rows">
-              <div class="pv-mock-row high">
-                <div class="glyph"><Icon raw name="package" size={16} /></div>
-                <div>
-                  <div class="ttl">{t('hero.posItem1')}</div>
-                  <div class="sub">SKU · ARQ-12-PV</div>
-                </div>
-                <div class="qty">×&nbsp;3</div>
-                <div class="price">$&nbsp;28.500</div>
-              </div>
-              <div class="pv-mock-row">
-                <div class="glyph"><Icon raw name="coffee" size={16} /></div>
-                <div>
-                  <div class="ttl">{t('hero.posItem2')}</div>
-                  <div class="sub">SKU · CAF-500-TIN</div>
-                </div>
-                <div class="qty">×&nbsp;2</div>
-                <div class="price">$&nbsp;39.800</div>
-              </div>
-              <div class="pv-mock-row">
-                <div class="glyph"><Icon raw name="shopping-bag" size={16} /></div>
-                <div>
-                  <div class="ttl">{t('hero.posItem3')}</div>
-                  <div class="sub">SKU · BLS-M-RCY</div>
-                </div>
-                <div class="qty">×&nbsp;1</div>
-                <div class="price">$&nbsp;1.200</div>
-              </div>
+              <button
+                type="button"
+                class="pv-mock-row is-interactive high"
+                data-pos-item
+                data-unit-price="9500"
+                data-qty="3"
+                aria-label={t('hero.posItemAddLabel', { item: t('hero.posItem1') })}
+              >
+                <span class="glyph"><Icon raw name="package" size={16} /></span>
+                <span class="info">
+                  <span class="ttl">{t('hero.posItem1')}</span>
+                  <span class="sub">SKU · ARQ-12-PV</span>
+                </span>
+                <span class="qty" data-pos-qty>×&nbsp;3</span>
+                <span class="price" data-pos-price>$&nbsp;{fmtMoney(28500)}</span>
+              </button>
+              <button
+                type="button"
+                class="pv-mock-row is-interactive"
+                data-pos-item
+                data-unit-price="19900"
+                data-qty="2"
+                aria-label={t('hero.posItemAddLabel', { item: t('hero.posItem2') })}
+              >
+                <span class="glyph"><Icon raw name="coffee" size={16} /></span>
+                <span class="info">
+                  <span class="ttl">{t('hero.posItem2')}</span>
+                  <span class="sub">SKU · CAF-500-TIN</span>
+                </span>
+                <span class="qty" data-pos-qty>×&nbsp;2</span>
+                <span class="price" data-pos-price>$&nbsp;{fmtMoney(39800)}</span>
+              </button>
+              <button
+                type="button"
+                class="pv-mock-row is-interactive"
+                data-pos-item
+                data-unit-price="1200"
+                data-qty="1"
+                aria-label={t('hero.posItemAddLabel', { item: t('hero.posItem3') })}
+              >
+                <span class="glyph"><Icon raw name="shopping-bag" size={16} /></span>
+                <span class="info">
+                  <span class="ttl">{t('hero.posItem3')}</span>
+                  <span class="sub">SKU · BLS-M-RCY</span>
+                </span>
+                <span class="qty" data-pos-qty>×&nbsp;1</span>
+                <span class="price" data-pos-price>$&nbsp;{fmtMoney(1200)}</span>
+              </button>
               <div class="pv-mock-row disc">
                 <div class="glyph"><Icon raw name="percent" size={16} /></div>
                 <div>
@@ -200,7 +236,7 @@ const MOCK_KEY_STYLE =
                   <div class="sub">{t('hero.posDiscountSub')}</div>
                 </div>
                 <div class="qty">—</div>
-                <div class="price">−$&nbsp;2.085</div>
+                <div class="price" data-pos-disc-row>−$&nbsp;{fmtMoney(2085)}</div>
               </div>
             </div>
           </div>
@@ -209,50 +245,63 @@ const MOCK_KEY_STYLE =
             <div class="pv-mock-totals">
               <div class="head">
                 <span>{t('hero.posSummary')}</span>
-                <span class="id">PV-002841</span>
+                <span class="id" data-pos-sale-id>PV-002841</span>
               </div>
               <div class="row">
                 <span>{t('hero.posSubtotal')}</span>
-                <span class="v">$&nbsp;69.500</span>
+                <span class="v" data-pos-subtotal>$&nbsp;{fmtMoney(69500)}</span>
               </div>
               <div class="row">
                 <span>{t('hero.posDiscounts')}</span>
-                <span class="v">−$&nbsp;2.085</span>
+                <span class="v" data-pos-discount>−$&nbsp;{fmtMoney(2085)}</span>
               </div>
               <div class="row">
                 <span>{t('hero.posTax')}</span>
-                <span class="v">$&nbsp;12.808</span>
+                <span class="v" data-pos-tax>$&nbsp;{fmtMoney(12808)}</span>
               </div>
               <div class="grand">
                 <div>
                   <div class="l">{t('hero.posTotalLabel')}</div>
                   <div class="lbl">{t('hero.posTotalItems')}</div>
                 </div>
-                <div class="amt">$80<em>.223</em></div>
+                <div class="amt" data-pos-grand aria-live="polite" aria-atomic="true">
+                  $80<em>{moneySep}223</em>
+                </div>
               </div>
             </div>
 
-            <div class="pv-mock-pay">
-              <div class="opt on">
+            <div class="pv-mock-pay" role="group" aria-label={t('hero.posPayGroupAria')}>
+              <button type="button" class="opt on" data-pos-pay aria-pressed="true">
                 <span class="ic"><Icon raw name="banknote" size={14} /></span>
                 {t('hero.posCash')}
-              </div>
-              <div class="opt">
+              </button>
+              <button type="button" class="opt" data-pos-pay aria-pressed="false">
                 <span class="ic"><Icon raw name="credit-card" size={14} /></span>
                 {t('hero.posCard')}
-              </div>
-              <div class="opt">
+              </button>
+              <button type="button" class="opt" data-pos-pay aria-pressed="false">
                 <span class="ic"><Icon raw name="qr-code" size={14} /></span>
                 Nequi
-              </div>
+              </button>
             </div>
 
-            <div class="pv-mock-cta">
-              <span class="l"><Icon raw name="receipt" size={18} /> {t('hero.posCharge')}</span>
+            <button
+              type="button"
+              class="pv-mock-cta"
+              data-pos-charge
+              data-idle-label={t('hero.posCharge')}
+              data-paid-label={t('hero.posPaidFeedback')}
+            >
+              <span class="l"
+                ><Icon raw name="receipt" size={18} />
+                <span data-pos-charge-label aria-live="polite" aria-atomic="true"
+                  >{t('hero.posCharge')}</span
+                ></span
+              >
               <span class="r">
                 <span class="pv-key" style={MOCK_KEY_STYLE}>F1</span>
               </span>
-            </div>
+            </button>
 
             <div class="pv-mock-keyhint">
               <span class="pv-key">⌥</span>
@@ -385,30 +434,36 @@ const MOCK_KEY_STYLE =
     <h2 class="pv-display">{t('alerts.title')}</h2>
     <p class="desc">{t('alerts.desc')}</p>
   </div>
-  <div class="pv-alerts-shell">
+  <div class="pv-alerts-shell" data-alerts-demo data-periods={JSON.stringify(alertPeriods)}>
     <div class="narrative">
-      <div style="display:inline-flex;gap:8px">
+      <div style="display:inline-flex;gap:8px;flex-wrap:wrap">
         <span class="pv-badge pv-badge-primary">
           <span class="dot"></span> {t('alerts.badgeSites')}
         </span>
         <span class="pv-badge pv-badge-warning">
-          <span class="dot"></span> {t('alerts.badgeAlerts')}
+          <span class="dot"></span>
+          <span data-alerts-badge aria-live="polite" aria-atomic="true"
+            >{t('alerts.badgeAlerts')}</span
+          >
         </span>
       </div>
-      <h2 class="pv-display">{t('alerts.narrativeTitle')}</h2>
+      <h3 class="pv-display">{t('alerts.narrativeTitle')}</h3>
       <p>{t('alerts.narrativeDesc')}</p>
       <div class="stats">
         <div class="stat">
-          <span class="l">{t('alerts.statSalesLabel')}</span>
-          <span class="v">{t('alerts.statSalesValue')} <em>{t('alerts.statSalesDelta')}</em></span>
+          <span class="l" data-alerts-sales-label>{t('alerts.statSalesLabel')}</span>
+          <span class="v"
+            ><span data-alerts-sales-val>{t('alerts.statSalesValue')}</span>
+            <em data-alerts-sales-delta>{t('alerts.statSalesDelta')}</em></span
+          >
         </div>
         <div class="stat">
           <span class="l">{t('alerts.statTicketsLabel')}</span>
-          <span class="v">112</span>
+          <span class="v" data-alerts-tickets>112</span>
         </div>
         <div class="stat">
           <span class="l">{t('alerts.statPendingLabel')}</span>
-          <span class="v">4</span>
+          <span class="v" data-alerts-pending>4</span>
         </div>
       </div>
     </div>
@@ -419,15 +474,25 @@ const MOCK_KEY_STYLE =
           <span class="ttl">{t('alerts.feedTitle')}</span>
           <span class="sub">{t('alerts.feedSub')}</span>
         </div>
-        <div class="filt">
-          <span class="seg on">{t('alerts.filterToday')}</span>
-          <span class="seg">{t('alerts.filterWeek')}</span>
-          <span class="seg">{t('alerts.filterMonth')}</span>
+        <div class="filt" role="group" aria-label={t('alerts.filterGroupAria')}>
+          <button type="button" class="seg on" data-alerts-period="today" aria-pressed="true">
+            {t('alerts.filterToday')}
+          </button>
+          <button type="button" class="seg" data-alerts-period="week" aria-pressed="false">
+            {t('alerts.filterWeek')}
+          </button>
+          <button type="button" class="seg" data-alerts-period="month" aria-pressed="false">
+            {t('alerts.filterMonth')}
+          </button>
         </div>
       </div>
       {
         alertItems.map((it, i) => (
-          <div class={`pv-alert-row ${ALERT_META[i].tone}`}>
+          <div
+            class={`pv-alert-row ${ALERT_META[i].tone}`}
+            data-alert-scope={ALERT_META[i].periods}
+            hidden={!ALERT_META[i].periods.includes('today')}
+          >
             <span class="dot">
               <Icon raw name={ALERT_META[i].icon} size={16} />
             </span>
@@ -484,7 +549,7 @@ const MOCK_KEY_STYLE =
         <div class="pv-card pv-module">
           <span class="when">{m.when}</span>
           <div>
-            <h4>{m.h}</h4>
+            <h3>{m.h}</h3>
             <ul>
               {m.bullets.map(li => (
                 <li>{li}</li>
@@ -598,3 +663,7 @@ const MOCK_KEY_STYLE =
     </div>
   </div>
 </section>
+
+<script>
+  import '../scripts/landing-interactive.js';
+</script>
