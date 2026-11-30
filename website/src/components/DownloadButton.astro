@@ -1,36 +1,54 @@
 ---
-// Smart download CTA.
-//
-// Renders a resilient source-code fallback first. Both icons and both labels
-// ship in the markup so src/scripts/release.js can upgrade the button to the
-// latest per-OS installer without building any DOM.
+/*
+ * Primary download CTA. Links cleanly to the project releases on GitHub and
+ * swaps label/href client-side via src/scripts/release.js when a binary asset
+ * is published.
+ */
 import { useTranslations } from '../i18n/index.js';
 import { REPO_URL } from '../lib/release.js';
 import Icon from './Icon.astro';
 
-const { lang, class: className = 'pv-btn pv-btn-primary', icon = true } = Astro.props;
+const {
+  lang,
+  class: className = 'btn btn--primary',
+  icon = false,
+  arrow = false,
+  label,
+  releaseLabel,
+} = Astro.props;
 const t = useTranslations(lang);
+const releasesUrl = `${REPO_URL}/releases/latest`;
+const defaultLabel = label || t('download.source');
+const relLabel = releaseLabel || t('download.release');
 ---
 
 <a
-  class={className}
-  href={REPO_URL}
+  href={releasesUrl}
   target="_blank"
-  rel="noopener noreferrer"
+  rel="noopener"
+  class={className}
   data-download-cta
-  data-label-release={t('download.release')}
+  data-label-release={relLabel}
 >
   {
     icon && (
-      <>
+      <span class="pv-dl-icon" aria-hidden="true">
         <span data-download-icon="source">
-          <Icon name="github" size={16} />
+          <Icon name="code-2" size={16} />
         </span>
         <span data-download-icon="release" hidden>
           <Icon name="download" size={16} />
         </span>
-      </>
+      </span>
     )
   }
-  <span data-download-label>{t('download.source')}</span>
+  <span data-download-label>{defaultLabel}</span>
+  {
+    arrow && (
+      <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true">
+        <path class="m-arrow__stem" d="M1 6h8" />
+        <path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5" />
+      </svg>
+    )
+  }
 </a>

@@ -1,11 +1,3 @@
-// Theme toggle. The anti-FOUC snippet in <head> has already put the right
-// class on <html> before paint; this only wires the button and keeps the
-// Sun/Moon icon and localStorage in sync.
-//
-// The two icons are both rendered server-side and swapped with `hidden`, so the
-// correct one is a single attribute flip rather than markup the browser has to
-// build.
-
 const THEME_STORAGE_KEY = 'pv-theme';
 
 function isDark() {
@@ -14,6 +6,7 @@ function isDark() {
 
 function reflect() {
   const dark = isDark();
+  document.documentElement.dataset.tone = dark ? 'dark' : 'light';
   for (const el of document.querySelectorAll('[data-theme-icon]')) {
     const showsFor = el.getAttribute('data-theme-icon');
     el.hidden = showsFor === 'dark' ? !dark : dark;
@@ -21,12 +14,11 @@ function reflect() {
 }
 
 function toggle() {
-  const dark = !isDark();
-  document.documentElement.classList.toggle('dark', dark);
+  const dark = document.documentElement.classList.toggle('dark');
   try {
     localStorage.setItem(THEME_STORAGE_KEY, dark ? 'dark' : 'light');
   } catch {
-    /* ignore persistence failures */
+    /* ignore storage quota or privacy-mode failures */
   }
   reflect();
 }

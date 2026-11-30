@@ -11,11 +11,44 @@
     "github": "GitHub",
     "demo": "Hable con nosotros",
     "themeToggle": "Cambiar tema",
-    "langToggle": "Cambiar idioma"
+    "langToggle": "Cambiar idioma",
+    "skipToContent": "Ir al contenido",
+    "ariaLabel": "Navegación principal",
+    "producto": "Producto",
+    "capturas": "Pantallas reales",
+    "capturasSub": "Seis vistas del producto",
+    "arquitectura": "Arquitectura local",
+    "arquitecturaSub": "SQLite offline y sedes",
+    "iaSub": "SQL auditable y OCR",
+    "modulos": "Módulos",
+    "modulosSub": "Siete giros y hardware",
+    "precios": "Licencia",
+    "docsSub": "Guía operativa paso a paso",
+    "atajos": "Atajos",
+    "atajosSub": "F1, F2 y teclado completo",
+    "migracion": "Migración",
+    "migracionSub": "Importe catálogo CSV o Excel",
+    "seguridad": "Seguridad",
+    "seguridadSub": "Cifrado SQLCipher y permisos",
+    "sobre": "Sobre el proyecto",
+    "sobreSub": "Alcance real y código abierto",
+    "roadmapSub": "Hitos cumplidos y próximos",
+    "releases": "Versiones",
+    "releasesSub": "Historial de lanzamientos",
+    "contacto": "Contacto",
+    "contactoSub": "Canal técnico en GitHub",
+    "menuSystem": "Sistema",
+    "menuGuides": "Guías",
+    "menuProject": "Proyecto",
+    "switchLangLabel": "Switch to English",
+    "githubAria": "Repositorio en GitHub",
+    "openMenu": "Abrir menú",
+    "installShort": "Instale",
+    "ia": "IA"
   },
   "download": {
-    "source": "Compile desde el código",
-    "release": "Descargue la app de escritorio"
+    "source": "Instale el código",
+    "release": "Descargue la app"
   },
   "hero": {
     "badgePos": "Punto de venta",
@@ -27,7 +60,7 @@
     "titleB": " para el comercio colombiano.",
     "lead": "Puntovivo une ventas, inventario y compras en una sola consola de escritorio. Escaneo rápido, cierre ciego, transferencias entre sedes y cobro dividido — todo bajo un mismo idioma de diseño, en español neutro. Open source, en desarrollo activo, con demo disponible.",
     "ctaDemo": "Solicite una demo guiada",
-    "ctaFlow": "Vea el flujo de caja",
+    "ctaFlow": "Vea las pantallas",
     "ctaAsk": "Pregúntele a la consola",
     "metaActions": "Acción principal visible",
     "metaCharge": "Cobrar venta",
@@ -51,13 +84,52 @@
     "posSubtotal": "Subtotal",
     "posDiscounts": "Descuentos",
     "posTax": "IVA 19 %",
-    "posTotalLabel": "Total a pagar",
+    "posTotalLabel": "Total a cobrar",
     "posTotalItems": "Cuatro ítems",
     "posCash": "Efectivo",
     "posCard": "Tarjeta",
     "posCharge": "Cobrar venta",
     "posKeyDiscount": "descuento",
-    "posKeyFastCash": "cobro rápido"
+    "posKeyFastCash": "cobro rápido",
+    "kicker": "POS open source · macOS, Linux y Windows",
+    "title": "POS local para tiendas y varias sedes",
+    "desc": "Caja, inventario y compras en SQLite local para 7 giros comerciales. Código MIT gratis en su equipo.",
+    "posShift": "Turno Norte · Caja 1",
+    "posStatus": "Abierta offline",
+    "posCartLabel": "Artículos de muestra en caja",
+    "posSampleItems": [
+      {
+        "name": "Arepa de queso x12",
+        "sku": "SKU-1042",
+        "qty": 3,
+        "price": 8900,
+        "lineTotal": "$ 26.700"
+      },
+      {
+        "name": "Café molido 500g",
+        "sku": "SKU-2081",
+        "qty": 1,
+        "price": 15800,
+        "lineTotal": "$ 15.800"
+      },
+      {
+        "name": "Yogurt natural x6",
+        "sku": "SKU-3115",
+        "qty": 1,
+        "price": 8400,
+        "lineTotal": "$ 8.400"
+      }
+    ],
+    "payLabel": "Medio de pago",
+    "payMethods": [
+      "Efectivo",
+      "Tarjeta",
+      "QR"
+    ],
+    "posHint": "Toque un ítem para sumar cantidad",
+    "posInitSubtotal": "$ 42.773",
+    "posInitTax": "$ 8.127",
+    "posInitTotal": "$ 50.900"
   },
   "trust": {
     "builtFor": "Construido para",
@@ -150,7 +222,7 @@
     "desc": "Pregunte en español, revise patrones inusuales por cajero, busque productos por significado o extraiga una factura de proveedor desde una imagen. Co-pilot, OCR, voz y embeddings semánticos ahora comparten una auditoría de uso aislada por negocio. Los montos siguen siendo estimaciones basadas en precios del proveedor, y las llamadas sin precio utilizable permanecen visibles como costo desconocido. Las cuatro capacidades vienen apagadas: actívelas desde Configuración › IA cuando lo decida.",
     "corePillDev": "Puntovivo IA · núcleo open source",
     "corePillTagged": "Puntovivo IA · núcleo {{version}}",
-    "coreMeta": "co-pilot · anomalías · búsqueda semántica · OCR · 4 capacidades opcionales",
+    "coreMeta": "Cuatro capacidades opcionales de IA para caja, inventario y facturas.",
     "copilotBadge": "Co-pilot",
     "copilotLabel": "Pregúntele a sus datos",
     "copilotTitleA": "Converse con su negocio. ",
@@ -197,7 +269,7 @@
       }
     },
     "cards": {
-      "anomaliesTitle": "Anomalías detectadas",
+      "anomaliesTitle": "Anomalías de caja en turno",
       "anomaliesLabel": "Outliers estadísticos por cajero",
       "anomaliesDesc": "Cruzamos cada cajero contra <b>su propio promedio de 30 días</b> y contra el resto del equipo. Cuando algo se sale del patrón — pico de tickets, devolución atípica, descuentos sospechosos — llega a su bandeja con severidad y el contexto crudo.",
       "anomaliesFoot": "Punto de partida, no acusación · silenciar 7 días · uso auditado",
@@ -205,14 +277,14 @@
       "sevMed": "Media",
       "anomTypeTickets": "Pico tickets/hora",
       "anomTypeReturn": "Monto devolución atípico",
-      "semanticTitle": "Búsqueda semántica",
+      "semanticTitle": "Búsqueda de productos",
       "semanticLabelA": "Productos por ",
       "semanticLabelEm": "significado",
       "semanticDesc": "Un administrador construye el índice vectorial local del catálogo con el proveedor de embeddings configurado y lo vuelve a generar cuando cambia el modelo o el texto del producto queda desactualizado. Al buscar <b>\"lácteo bajo en grasa\"</b> puede aparecer <b>Yogurt Alpina light</b> sin una coincidencia exacta; si los embeddings no están disponibles, el catálogo vuelve a la búsqueda de texto normal.",
       "semanticQuery": "lácteo bajo en grasa",
       "semanticTag": "SEMÁNTICA · IA",
       "semanticFoot": "Vectores almacenados localmente · generados por el proveedor configurado",
-      "ocrTitle": "OCR de factura",
+      "ocrTitle": "OCR de facturas de compra",
       "ocrLabel": "Foto → compra registrada",
       "ocrDesc": "Suba una imagen de la factura del proveedor. Un proveedor de IA compatible y configurado intenta extraer <b>proveedor, líneas, cantidades, IVA y total</b>, y prellena compras para que revise todo antes de confirmar.",
       "ocrFoot": "Requiere un proveedor compatible · revise cada campo extraído",
@@ -221,7 +293,46 @@
       "ocrFieldLines": "Líneas",
       "ocrFieldLinesValue": "3 · 96 unidades",
       "ocrFieldSubtotal": "Subtotal",
-      "ocrFieldTotal": "Total"
+      "ocrFieldTotal": "Total",
+      "ocrSampleProvider": "Lácteos del Valle",
+      "ocrSampleNit": "900.412.881-3",
+      "ocrSampleSubtotal": "$ 1.245.800",
+      "ocrSampleTotal": "$ 1.482.500",
+      "anomaliesShort": "Detecta descuentos o anulaciones fuera del promedio de 30 días de cada cajero.",
+      "anomaliesFootShort": "Silenciar 7 días · uso auditado",
+      "anomalyRows": [
+        {
+          "badge": "danger",
+          "badgeText": "Alta",
+          "who": "Anulación · Sede Sur",
+          "val": "$377.400"
+        },
+        {
+          "badge": "warn",
+          "badgeText": "Media",
+          "who": "Devolución · Centro",
+          "val": "$94.200"
+        },
+        {
+          "badge": "warn",
+          "badgeText": "Media",
+          "who": "Ticket pico · Centro",
+          "val": "2,4x"
+        },
+        {
+          "badge": "ok",
+          "badgeText": "Normal",
+          "who": "Descuentos · Norte",
+          "val": "1,8%"
+        }
+      ],
+      "semanticShort": "Busca productos por significado usando índice vectorial local con respaldo en texto.",
+      "semanticFootShort": "Índice local · respaldo en texto",
+      "semanticHit1": "Yogurt Alpina light 200g",
+      "semanticHit2": "Leche descremada x1L",
+      "semanticHit3": "Queso campesino 250g",
+      "ocrShort": "Extrae NIT, artículos, totales e impuestos desde la foto de una factura de compra.",
+      "ocrFootShort": "Prellena compra · revisión manual"
     },
     "roadmap": {
       "kicker": "Roadmap IA",
@@ -236,7 +347,9 @@
         "Cobro por voz al cliente",
         "Asistente de inventario físico"
       ]
-    }
+    },
+    "title": "Co-pilot SQL para su POS.",
+    "lead": "Consultas y OCR verificables."
   },
   "aiFaq": {
     "kicker": "FAQ IA",
@@ -333,33 +446,28 @@
     "desc": "Cada tarea muestra una acción principal clara y deja las herramientas avanzadas fuera del camino hasta que hagan falta.",
     "steps": [
       {
-        "t": "Abra la caja",
-        "p": "Cuente la base de apertura por denominaciones. El registro queda listo para cobrar de inmediato.",
-        "k": [
-          "denominaciones"
-        ]
+        "n": "01",
+        "t": "Abra turno",
+        "d": "Fondo inicial registrado y folio consecutivo por sede.",
+        "kbd": "Alt+A"
       },
       {
-        "t": "Escanee y arme la venta",
-        "p": "SKU, código de barras, cantidades y descuentos sin abrir modales innecesarios.",
-        "k": [
-          "Alt+P",
-          "F5"
-        ]
+        "n": "02",
+        "t": "Escanee y cobre",
+        "d": "Código de barras, peso en balanza o pago combinado.",
+        "kbd": "F1"
       },
       {
-        "t": "Cobre",
-        "p": "Efectivo, tarjeta, transferencia, crédito — o un pago dividido que sume el total. El recibo se imprime en 58 u 80 mm.",
-        "k": [
-          "F1"
-        ]
+        "n": "03",
+        "t": "Ajuste con control",
+        "d": "Descuentos, devoluciones o cambio con saldo neto.",
+        "kbd": "Alt+D"
       },
       {
+        "n": "04",
         "t": "Cierre ciego",
-        "p": "Cuente el cajón por denominaciones. El sistema oculta el saldo esperado hasta que envíe el conteo final.",
-        "k": [
-          "cierre ciego"
-        ]
+        "d": "El cajero declara el efectivo antes de ver el teórico.",
+        "kbd": "Alt+Shift+C"
       }
     ]
   },
@@ -489,32 +597,33 @@
     "title": "Código abierto. Ejecútelo en su propio computador, sin costo.",
     "desc": "Puntovivo es software libre con licencia MIT. La versión local es gratuita: descargue la aplicación de escritorio o compílela desde el código. Una nube gestionada está en camino, sin precios todavía.",
     "self": {
-      "name": "Su propio computador",
-      "badge": "Gratis · MIT",
+      "name": "POS local con licencia MIT",
+      "badge": "Escritorio · macOS, Linux y Windows",
       "price": "Gratis",
       "per": "open source",
-      "desc": "Ejecute Puntovivo en su propio computador o servidor. Incluye POS, inventario, compras, varias sedes y datos de cada negocio aislados, sin pagar una licencia.",
+      "desc": "Ejecute POS, inventario, compras y varias sedes en su propio computador sin pagar licencias.",
       "bullets": [
-        "Cajas y usuarios sin límite de licencia",
-        "POS, inventario, compras y transferencias",
-        "Cierre ciego + control de caja",
-        "Datos del negocio aislados por diseño",
+        "Cajas, productos y sedes sin límite",
+        "Cierre ciego y control por usuario",
         "IA opcional con su propio proveedor"
       ]
     },
     "cloud": {
-      "name": "Nube gestionada",
-      "badge": "Próximamente",
+      "name": "Sincronización POS en la nube",
+      "badge": "Sincronización gestionada",
       "price": "Próximamente",
       "desc": "Una versión hospedada para quien no quiere administrar su propio servidor: backups, actualizaciones y sincronización gestionadas. Aún no está lista y no tiene precio definido.",
       "bullets": [
-        "Hosting y backups gestionados",
-        "Actualizaciones automáticas",
-        "Sincronización entre sedes",
+        "Backups y actualizaciones gestionadas",
+        "Sincronización continua entre sedes",
         "Sin servidor propio que administrar"
       ],
-      "cta": "Avísame cuando salga"
-    }
+      "cta": "Avíseme cuando salga"
+    },
+    "shortTitle": "Licencia MIT del POS.",
+    "shortDesc": "Gratis en su computador hoy.",
+    "cloudPreviewLeft": "Sync · 3 sedes cifradas",
+    "cloudPreviewRight": "Estado: En desarrollo"
   },
   "faq": {
     "kicker": "Preguntas",
@@ -557,21 +666,23 @@
   "cta": {
     "title": "Una caja que respeta el ritmo de su sede.",
     "desc": "Pruébela hoy: descargue la app de escritorio o compílela desde el código. Es open source, está en desarrollo activo y hay una demo lista para que la vea funcionando.",
-    "demo": "Solicite una demo"
+    "demo": "Solicite una demo",
+    "shortTitle": "Instale Puntovivo en su equipo",
+    "shortDesc": "Código fuente abierto bajo licencia MIT para macOS, Linux y Windows."
   },
   "footer": {
     "tagline": "POS, inventario y compras para el comercio de LatAm. Open source, local-first, bilingüe.",
     "productTitle": "Producto",
     "productLinks": [
-      "Caja",
-      "Cierre ciego",
-      "Inventario",
-      "Compras",
-      "Transferencias"
+      "Pantallas",
+      "Arquitectura",
+      "Co-pilot IA",
+      "Módulos",
+      "Licencia"
     ],
-    "companyTitle": "Empresa",
+    "companyTitle": "Proyecto",
     "companyLinks": [
-      "Sobre el proyecto",
+      "Sobre",
       "Roadmap",
       "Estado",
       "Seguridad",
@@ -579,9 +690,9 @@
     ],
     "resourcesTitle": "Recursos",
     "resourcesLinks": [
-      "Documentación",
-      "Atajos de teclado",
-      "Guía de migración",
+      "Docs",
+      "Atajos",
+      "Migración",
       "Versiones",
       "GitHub"
     ],
@@ -1391,7 +1502,7 @@
   },
   "shots": {
     "kicker": "La consola por dentro",
-    "title": "Seis pantallas, ningún render.",
+    "title": "Pantallas de Puntovivo.",
     "desc": "Capturas reales de la consola corriendo contra un catálogo colombiano de demostración. Los precios, los consecutivos y los saldos que ve salieron del mismo código que puede ejecutar hoy.",
     "items": {
       "dashboard": {
@@ -1421,6 +1532,145 @@
     },
     "note": "Las capturas muestran la interfaz en español con datos de un negocio de demostración creado por el comando de desarrollo, no de un cliente real. La aplicación también está disponible en inglés. La interfaz, los cálculos y los estados son los que trae el código.",
     "open": "Ampliar captura",
-    "openLabel": "Ampliar captura: {{title}}"
+    "openLabel": "Ampliar captura: {{title}}",
+    "sub": "De la caja al cierre."
+  },
+  "arch": {
+    "title": "Sedes en SQLite.",
+    "sub": "Opera offline y sincroniza."
+  },
+  "multisite": {
+    "eyebrow": "Consolidado diario · 3 sedes",
+    "totalValue": "$ 3,21M",
+    "salesLabel": "Ventas hoy",
+    "branchesLabel": "Sedes activas",
+    "events": [
+      {
+        "branch": "Sede Norte",
+        "desc": "Cierre de turno aprobado sin diferencia",
+        "time": "hace 4 m"
+      },
+      {
+        "branch": "Sede Centro",
+        "desc": "Recepción OC-00412 ingresada al inventario",
+        "time": "hace 11 m"
+      },
+      {
+        "branch": "Sede Sur",
+        "desc": "Transferencia de 24 u recibida desde Centro",
+        "time": "hace 19 m"
+      },
+      {
+        "branch": "Sede Norte",
+        "desc": "Ticket PV-002840 cobrado offline",
+        "time": "hace 26 m"
+      }
+    ]
+  },
+  "moduleExplorer": {
+    "title": "Módulos de caja y tienda.",
+    "sub": "Siete giros en una consola.",
+    "groups": [
+      {
+        "id": "pos",
+        "icon": "shopping-cart",
+        "title": "Caja rápida y pagos mixtos",
+        "summary": "Cobro F1/F2, búsqueda F5, balanza y recibo local",
+        "detail": "Cobro combinado entre efectivo, tarjeta, transferencia y crédito en segundos.",
+        "bullets": [
+          "Tickets estacionados (Cmd/Ctrl+P) e historial rápido (Cmd/Ctrl+R)",
+          "Recibo térmico ESC/POS y entrega manual de comprobante PNG por WhatsApp",
+          "Control de cambio neto en devoluciones e intercambios"
+        ],
+        "link": "/atajos",
+        "linkLabel": "Ver tabla de atajos"
+      },
+      {
+        "id": "inventory",
+        "icon": "arrow-right-left",
+        "title": "Inventario, lotes y sucursales",
+        "summary": "Multi-sede con transferencias y conteo ciego",
+        "detail": "Stock por sucursal en tiempo real local con traslado entre puntos de venta.",
+        "bullets": [
+          "Variantes por talla, color, peso y listas mayoristas por cliente",
+          "Importación asistida CSV y Excel con validación previa de SKU",
+          "Transferencias con remisión y recepción confirmada en destino"
+        ],
+        "link": "/migracion",
+        "linkLabel": "Guía de migración"
+      },
+      {
+        "id": "verticals",
+        "icon": "building-2",
+        "title": "Siete giros en un mismo sistema",
+        "summary": "Retail, farmacia, restaurante, café y ferretería",
+        "detail": "Reglas específicas según el negocio sin instalar extensiones externas.",
+        "bullets": [
+          "Farmacia: vencimientos, lotes y recepción técnica bajo Res. 1403 / FNE",
+          "Restaurante y café: comandas por mesa, cocina y propina",
+          "Ferretería y mayoristas: precios por volumen y crédito autorizado"
+        ],
+        "link": "/docs",
+        "linkLabel": "Explorar manual por giro"
+      },
+      {
+        "id": "fiscal",
+        "icon": "file-check-2",
+        "title": "Impuestos y compras a proveedores",
+        "summary": "IVA, INC e ingreso de facturas de compra",
+        "detail": "Perfiles fiscales base con cuentas por pagar y validación de sumas.",
+        "bullets": [
+          "Perfil fiscal Colombia (IVA/INC, cola DIAN) y borradores para México y Chile",
+          "Órdenes de compra, recepciones parciales y saldo por proveedor",
+          "Cuentas por cobrar con recordatorios manuales verificables"
+        ],
+        "link": "/seguridad",
+        "linkLabel": "Revisar modelo de seguridad"
+      },
+      {
+        "id": "hardware",
+        "icon": "shield-check",
+        "title": "Escritorio offline y cifrado local",
+        "summary": "macOS 15+ Apple Silicon, Windows y Linux",
+        "detail": "Base SQLite cifrada con SQLCipher y respaldos automáticos verificables.",
+        "bullets": [
+          "Corre nativamente en macOS 15 con Apple Silicon, Windows 11 y Linux",
+          "Aislamiento estricto por empresa y registro inmutable de auditoría",
+          "Escáner USB, gaveta monedero e impresora térmica sin nube obligatoria"
+        ],
+        "link": "/estado",
+        "linkLabel": "Estado del proyecto"
+      }
+    ]
+  },
+  "faqSection": {
+    "title": "Preguntas sobre caja e IA.",
+    "items": [
+      {
+        "q": "¿Funciona la caja sin internet?",
+        "a": "Sí. Ventas, inventario y cierres se guardan en SQLite cifrado local."
+      },
+      {
+        "q": "¿Qué datos envía el Co-pilot POS?",
+        "a": "Solo esquema y consultas agregadas al proveedor elegido o a Ollama local."
+      },
+      {
+        "q": "¿Cómo verifico SQL y OCR del POS?",
+        "a": "Cada consulta muestra el SQL ejecutado; el OCR prellena facturas para aprobar."
+      },
+      {
+        "q": "¿Qué hace la caja si falla la IA?",
+        "a": "La búsqueda vuelve al texto del catálogo y la venta continúa igual."
+      }
+    ],
+    "moreLabel": "Vea alcance y seguridad POS",
+    "sub": "Alcance y operación real."
+  },
+  "statement": {
+    "heading": "Propiedad y licencia POS.",
+    "prefix": "Su ",
+    "strong": "puntovivo",
+    "suffix": ", sus datos en SQLite cifrado y sus cajas operando sin rentas por terminal.",
+    "sub": "Código abierto MIT en su computador o red local."
   }
 }

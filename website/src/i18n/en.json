@@ -11,11 +11,44 @@
     "github": "GitHub",
     "demo": "Talk to us",
     "themeToggle": "Toggle theme",
-    "langToggle": "Switch language"
+    "langToggle": "Switch language",
+    "skipToContent": "Skip to content",
+    "ariaLabel": "Main navigation",
+    "producto": "Product",
+    "capturas": "Live screens",
+    "capturasSub": "Six real console captures",
+    "arquitectura": "Local engine",
+    "arquitecturaSub": "Offline SQLite and sync",
+    "iaSub": "Auditable SQL and OCR",
+    "modulos": "Modules",
+    "modulosSub": "Seven store types and POS hardware",
+    "precios": "Pricing",
+    "docsSub": "Step-by-step user handbook",
+    "atajos": "Shortcuts",
+    "atajosSub": "Keyboard F1, F2 reference",
+    "migracion": "Migration",
+    "migracionSub": "Import catalog CSV or Excel",
+    "seguridad": "Security",
+    "seguridadSub": "SQLCipher encryption and roles",
+    "sobre": "About",
+    "sobreSub": "Honest scope and MIT code",
+    "roadmapSub": "Shipped and planned work",
+    "releases": "Releases",
+    "releasesSub": "Desktop release archive",
+    "contacto": "Contact",
+    "contactoSub": "GitHub issues and discussions",
+    "menuSystem": "System",
+    "menuGuides": "Guides",
+    "menuProject": "Project",
+    "switchLangLabel": "Cambiar a español",
+    "githubAria": "GitHub repository",
+    "openMenu": "Open menu",
+    "installShort": "Install",
+    "ia": "AI"
   },
   "download": {
-    "source": "Build from source",
-    "release": "Download the desktop app"
+    "source": "Build from code",
+    "release": "Download app"
   },
   "hero": {
     "badgePos": "Point of sale",
@@ -27,7 +60,7 @@
     "titleB": " for everyday retail.",
     "lead": "Puntovivo brings sales, inventory and purchasing into a single desktop console. Fast scanning, blind close, inter-site transfers and split payment — all under one design language. Open source, in active development, with a demo available.",
     "ctaDemo": "Book a guided demo",
-    "ctaFlow": "See the checkout flow",
+    "ctaFlow": "See live screens",
     "ctaAsk": "Ask the console",
     "metaActions": "Clear primary action",
     "metaCharge": "Charge a sale",
@@ -51,13 +84,52 @@
     "posSubtotal": "Subtotal",
     "posDiscounts": "Discounts",
     "posTax": "VAT 19%",
-    "posTotalLabel": "Total due",
+    "posTotalLabel": "Order total",
     "posTotalItems": "Four items",
     "posCash": "Cash",
     "posCard": "Card",
     "posCharge": "Charge sale",
     "posKeyDiscount": "discount",
-    "posKeyFastCash": "fast cash"
+    "posKeyFastCash": "fast cash",
+    "kicker": "Open-source POS · macOS, Linux and Windows",
+    "title": "Offline POS built for stores and teams",
+    "desc": "Register, inventory and purchasing in local SQLite across 7 store types. MIT licensed on your computer.",
+    "posShift": "North Shift · Register 1",
+    "posStatus": "Open offline",
+    "posCartLabel": "Sample register items",
+    "posSampleItems": [
+      {
+        "name": "Artisan cheese pack",
+        "sku": "SKU-1042",
+        "qty": 3,
+        "price": 8900,
+        "lineTotal": "$26,700"
+      },
+      {
+        "name": "Ground roast 500g",
+        "sku": "SKU-2081",
+        "qty": 1,
+        "price": 15800,
+        "lineTotal": "$15,800"
+      },
+      {
+        "name": "Plain yogurt x6",
+        "sku": "SKU-3115",
+        "qty": 1,
+        "price": 8400,
+        "lineTotal": "$8,400"
+      }
+    ],
+    "payLabel": "Payment method",
+    "payMethods": [
+      "Cash",
+      "Card",
+      "QR"
+    ],
+    "posHint": "Click an item row to increment quantity",
+    "posInitSubtotal": "$42,773",
+    "posInitTax": "$8,127",
+    "posInitTotal": "$50,900"
   },
   "trust": {
     "builtFor": "Built for",
@@ -150,7 +222,7 @@
     "desc": "Ask in plain language, review unusual cashier patterns, search products by meaning, or extract a supplier invoice from an image. Co-pilot, OCR, voice and semantic embeddings now share tenant-scoped usage accounting. Amounts remain provider-priced estimates, and calls without usable pricing stay visibly unknown. All four capabilities ship turned off: enable them from Settings › AI when you choose.",
     "corePillDev": "Puntovivo AI · open-source core",
     "corePillTagged": "Puntovivo AI · core {{version}}",
-    "coreMeta": "co-pilot · anomalies · semantic search · OCR · 4 optional capabilities",
+    "coreMeta": "Four optional AI features for checkout, stock, and invoices.",
     "copilotBadge": "Co-pilot",
     "copilotLabel": "Ask your data",
     "copilotTitleA": "Talk to your business. ",
@@ -197,7 +269,7 @@
       }
     },
     "cards": {
-      "anomaliesTitle": "Detected anomalies",
+      "anomaliesTitle": "Shift register anomalies",
       "anomaliesLabel": "Statistical outliers per cashier",
       "anomaliesDesc": "We cross each cashier against <b>their own 30-day average</b> and against the rest of the team. When something breaks the pattern — a ticket spike, an unusual return, suspicious discounts — it reaches your inbox with a severity and the raw context.",
       "anomaliesFoot": "A starting point, not an accusation · mute for 7 days · usage audited",
@@ -205,14 +277,14 @@
       "sevMed": "Medium",
       "anomTypeTickets": "Tickets/hour spike",
       "anomTypeReturn": "Atypical return amount",
-      "semanticTitle": "Semantic search",
+      "semanticTitle": "Catalog product search",
       "semanticLabelA": "Products by ",
       "semanticLabelEm": "meaning",
       "semanticDesc": "An administrator builds the catalog's local vector index with the configured embedding provider and rebuilds it when the model or product text becomes stale. Search <b>\"low-fat dairy\"</b> and <b>Yogurt Alpina light</b> can appear even without an exact name match; if embeddings are unavailable, the catalog returns to ordinary text search.",
       "semanticQuery": "low-fat dairy",
       "semanticTag": "SEMANTIC · AI",
       "semanticFoot": "Vectors stored locally · generated by the configured provider",
-      "ocrTitle": "Invoice OCR",
+      "ocrTitle": "Purchase invoice OCR",
       "ocrLabel": "Photo → logged purchase",
       "ocrDesc": "Upload an image of a supplier invoice. A compatible configured AI provider attempts to extract <b>supplier, lines, quantities, VAT and total</b> and pre-fills purchasing for you to review before confirming.",
       "ocrFoot": "Requires a compatible provider · review every extracted field",
@@ -221,7 +293,46 @@
       "ocrFieldLines": "Lines",
       "ocrFieldLinesValue": "3 · 96 units",
       "ocrFieldSubtotal": "Subtotal",
-      "ocrFieldTotal": "Total"
+      "ocrFieldTotal": "Total",
+      "ocrSampleProvider": "Valley Dairy Co.",
+      "ocrSampleNit": "900-412-881-3",
+      "ocrSampleSubtotal": "$1,245,800",
+      "ocrSampleTotal": "$1,482,500",
+      "anomaliesShort": "Flags refunds or discounts far outside each cashier 30-day rolling baseline.",
+      "anomaliesFootShort": "Mute 7 days · usage audited",
+      "anomalyRows": [
+        {
+          "badge": "danger",
+          "badgeText": "High",
+          "who": "Void · South",
+          "val": "$377,400"
+        },
+        {
+          "badge": "warn",
+          "badgeText": "Medium",
+          "who": "Return · Center",
+          "val": "$94,200"
+        },
+        {
+          "badge": "warn",
+          "badgeText": "Medium",
+          "who": "Ticket spike · Center",
+          "val": "2.4x"
+        },
+        {
+          "badge": "ok",
+          "badgeText": "Normal",
+          "who": "Discounts · North",
+          "val": "1.8%"
+        }
+      ],
+      "semanticShort": "Finds products by meaning using a local vector index with text search fallback.",
+      "semanticFootShort": "Local index · text fallback",
+      "semanticHit1": "Low-fat Greek yogurt 200g",
+      "semanticHit2": "Skim milk carton 1L",
+      "semanticHit3": "Reduced-fat cheese 250g",
+      "ocrShort": "Parses supplier tax ID, line items and VAT directly from a photographed invoice.",
+      "ocrFootShort": "Pre-fills purchase · manual confirm"
     },
     "roadmap": {
       "kicker": "AI roadmap",
@@ -236,7 +347,9 @@
         "Voice checkout for the customer",
         "Physical-inventory assistant"
       ]
-    }
+    },
+    "title": "SQL Co-pilot for your POS.",
+    "lead": "Inspectable queries and OCR."
   },
   "aiFaq": {
     "kicker": "AI FAQ",
@@ -333,33 +446,28 @@
     "desc": "Each task keeps one clear primary action visible and moves advanced tools out of the way until they are needed.",
     "steps": [
       {
-        "t": "Open the register",
-        "p": "Count the opening base by denomination. The register is ready to charge right away.",
-        "k": [
-          "denominations"
-        ]
+        "n": "01",
+        "t": "Open shift",
+        "d": "Starting float logged against per-branch sequences.",
+        "kbd": "Alt+A"
       },
       {
-        "t": "Scan and build the sale",
-        "p": "SKU, barcode, quantities and discounts without opening unnecessary modals.",
-        "k": [
-          "Alt+P",
-          "F5"
-        ]
+        "n": "02",
+        "t": "Scan and charge",
+        "d": "Barcode scan, scale weight, and split tender checkout.",
+        "kbd": "F1"
       },
       {
-        "t": "Charge",
-        "p": "Cash, card, transfer, credit — or a split payment that adds up to the total. The receipt prints at 58 or 80 mm.",
-        "k": [
-          "F1"
-        ]
+        "n": "03",
+        "t": "Authorized edits",
+        "d": "Price overrides and even exchanges with net balance.",
+        "kbd": "Alt+D"
       },
       {
-        "t": "Close blind",
-        "p": "Count the drawer by denomination. The system hides the expected balance until you submit the final count.",
-        "k": [
-          "blind close"
-        ]
+        "n": "04",
+        "t": "Blind close",
+        "d": "Cashier submits counted cash before seeing book total.",
+        "kbd": "Alt+Shift+C"
       }
     ]
   },
@@ -489,32 +597,33 @@
     "title": "Open source. Run it on your own computer, for free.",
     "desc": "Puntovivo is MIT-licensed open-source software. The local version is free forever: download the desktop app or build it from source. A managed cloud is on the way, with no pricing yet.",
     "self": {
-      "name": "Your own computer",
-      "badge": "Free · MIT",
+      "name": "Local POS with MIT license",
+      "badge": "Desktop · macOS, Linux and Windows",
       "price": "Free",
       "per": "open source",
-      "desc": "Run Puntovivo on your own computer or server. POS, inventory, purchasing, multiple sites, and isolated business data are all included, with no license to pay.",
+      "desc": "Run POS, inventory, purchasing and multiple branches locally on your hardware with no license fees.",
       "bullets": [
-        "Registers and users with no license cap",
-        "POS, inventory, purchasing and transfers",
-        "Blind close + cash control",
-        "Business data isolated by design",
+        "Unlimited registers, items and sites",
+        "Blind close and role permissions",
         "Optional AI with your own provider"
       ]
     },
     "cloud": {
-      "name": "Managed cloud",
-      "badge": "Coming soon",
+      "name": "Cloud POS branch sync",
+      "badge": "Managed branch sync",
       "price": "Coming soon",
-      "desc": "A hosted version for anyone who doesn't want to run their own server: managed backups, updates and syncing. It isn't ready yet and has no defined price.",
+      "desc": "Managed hosting for automated backups and branch sync. Still in development with no price set.",
       "bullets": [
-        "Managed hosting and backups",
-        "Automatic updates",
-        "Inter-site syncing",
-        "No server of your own to run"
+        "Managed hosting and daily backups",
+        "Automatic updates and branch sync",
+        "No local server maintenance"
       ],
       "cta": "Tell me when it ships"
-    }
+    },
+    "shortTitle": "MIT license for your POS.",
+    "shortDesc": "Free on your local computer.",
+    "cloudPreviewLeft": "Sync · 3 encrypted branches",
+    "cloudPreviewRight": "Status: Planned"
   },
   "faq": {
     "kicker": "Questions",
@@ -557,21 +666,23 @@
   "cta": {
     "title": "A register that respects your store's rhythm.",
     "desc": "Try it today: download the desktop app or build it from source. It's open source, in active development, and there's a demo ready for you to see it running.",
-    "demo": "Book a demo"
+    "demo": "Book a demo",
+    "shortTitle": "Run Puntovivo on your computer today",
+    "shortDesc": "MIT open source for macOS, Linux, and Windows."
   },
   "footer": {
     "tagline": "POS, inventory and purchasing for LatAm retail. Open source, local-first, bilingual.",
     "productTitle": "Product",
     "productLinks": [
-      "Register",
-      "Blind close",
-      "Inventory",
-      "Purchasing",
-      "Transfers"
+      "Screens",
+      "Architecture",
+      "AI Co-pilot",
+      "Modules",
+      "License"
     ],
-    "companyTitle": "Company",
+    "companyTitle": "Project",
     "companyLinks": [
-      "About the project",
+      "About",
       "Roadmap",
       "Status",
       "Security",
@@ -579,9 +690,9 @@
     ],
     "resourcesTitle": "Resources",
     "resourcesLinks": [
-      "Documentation",
-      "Keyboard shortcuts",
-      "Migration guide",
+      "Docs",
+      "Shortcuts",
+      "Migration",
       "Releases",
       "GitHub"
     ],
@@ -1391,7 +1502,7 @@
   },
   "shots": {
     "kicker": "Inside the console",
-    "title": "Six screens, no renders.",
+    "title": "Puntovivo screens.",
     "desc": "Real captures of the console running against a Colombian demo catalogue. The prices, sequentials and balances you see came out of the same code you can run today.",
     "items": {
       "dashboard": {
@@ -1421,6 +1532,145 @@
     },
     "note": "The screenshots show the Spanish interface with data from a demo business seeded by the development command, not a real customer. The app is also available in English. The interface, the maths and the states are the ones the code ships.",
     "open": "Enlarge screenshot",
-    "openLabel": "Enlarge screenshot: {{title}}"
+    "openLabel": "Enlarge screenshot: {{title}}",
+    "sub": "From checkout to close."
+  },
+  "arch": {
+    "title": "Branches in SQLite.",
+    "sub": "Offline first and synced."
+  },
+  "multisite": {
+    "eyebrow": "Daily rollup · 3 branches",
+    "totalValue": "$3.21M",
+    "salesLabel": "Sales today",
+    "branchesLabel": "Active branches",
+    "events": [
+      {
+        "branch": "North Branch",
+        "desc": "Shift close approved with zero variance",
+        "time": "4m ago"
+      },
+      {
+        "branch": "Downtown",
+        "desc": "Purchase order PO-00412 received into stock",
+        "time": "11m ago"
+      },
+      {
+        "branch": "South Branch",
+        "desc": "Transfer of 24 units confirmed from Downtown",
+        "time": "19m ago"
+      },
+      {
+        "branch": "North Branch",
+        "desc": "Ticket PV-002840 settled offline",
+        "time": "26m ago"
+      }
+    ]
+  },
+  "moduleExplorer": {
+    "title": "POS and store modules.",
+    "sub": "Seven trades in one terminal.",
+    "groups": [
+      {
+        "id": "pos",
+        "icon": "shopping-cart",
+        "title": "Fast checkout and split tender",
+        "summary": "F1/F2 checkout, F5 lookup, scales and receipt handoff",
+        "detail": "Accept cash, cards, transfers and store credit together with exact balance validation.",
+        "bullets": [
+          "Park open carts (Cmd/Ctrl+P) and recall suspended sales (Cmd/Ctrl+R)",
+          "ESC/POS thermal printing plus local PNG receipt staging for WhatsApp handoff",
+          "Partial returns and even exchanges calculated with net balance rules"
+        ],
+        "link": "/atajos",
+        "linkLabel": "See shortcut reference"
+      },
+      {
+        "id": "inventory",
+        "icon": "arrow-right-left",
+        "title": "Inventory, batches and branches",
+        "summary": "Per-branch stock, transfers and cycle counts",
+        "detail": "Track inventory across locations with explicit outbound and receiving verification.",
+        "bullets": [
+          "Size, color and pack variants with wholesale customer price tiers",
+          "Validated CSV and Excel catalog importer checking duplicate barcodes first",
+          "Inter-branch stock transfers with full transit audit trail"
+        ],
+        "link": "/migracion",
+        "linkLabel": "Read migration guide"
+      },
+      {
+        "id": "verticals",
+        "icon": "building-2",
+        "title": "Seven verticals out of the box",
+        "summary": "Retail, pharmacy, restaurant, coffee shop and hardware",
+        "detail": "Tailored workflows turn on per store configuration cleanly.",
+        "bullets": [
+          "Pharmacy batch expiry and technical receiving controls (Res. 1403 / FNE)",
+          "Kitchen ticket routing, table sections and bill splitting for restaurants",
+          "Bulk volume pricing, unit conversions and credit accounts for hardware"
+        ],
+        "link": "/docs",
+        "linkLabel": "Browse operation manual"
+      },
+      {
+        "id": "fiscal",
+        "icon": "file-check-2",
+        "title": "Tax rules and supplier bills",
+        "summary": "VAT (IVA), INC tax and purchase order receiving",
+        "detail": "Base fiscal profiles paired with supplier payables and cost history.",
+        "bullets": [
+          "Colombia fiscal pack (IVA/INC, DIAN outbox) with draft packs for Mexico and Chile",
+          "Purchase orders, partial deliveries and automated margin recalculation",
+          "Customer receivables ledger and credit limit checks at checkout"
+        ],
+        "link": "/seguridad",
+        "linkLabel": "Review security posture"
+      },
+      {
+        "id": "hardware",
+        "icon": "shield-check",
+        "title": "Offline desktop and encryption",
+        "summary": "macOS 15 Apple Silicon, Windows and Linux builds",
+        "detail": "SQLCipher encrypted SQLite runs inside the desktop worker process.",
+        "bullets": [
+          "Native support on macOS 15 Apple Silicon, Windows 11 and Linux",
+          "Tenant-scoped isolation and tamper-evident audit trails per terminal",
+          "USB barcode scanners, cash drawers and thermal printers without internet"
+        ],
+        "link": "/estado",
+        "linkLabel": "View project status"
+      }
+    ]
+  },
+  "faqSection": {
+    "title": "POS and AI questions.",
+    "items": [
+      {
+        "q": "Does the POS register work offline?",
+        "a": "Yes. Sales, stock updates, and blind closes write cleanly to local encrypted SQLite."
+      },
+      {
+        "q": "What data does the POS Co-pilot send?",
+        "a": "Only table schema and aggregated metrics go to your chosen provider or local Ollama."
+      },
+      {
+        "q": "How do managers verify POS SQL and OCR?",
+        "a": "Queries expose the exact SQL and rows; invoice OCR stages extracted fields for approval."
+      },
+      {
+        "q": "What keeps checkout running if AI fails?",
+        "a": "Catalog search falls back to plain text while checkout stays completely offline-capable."
+      }
+    ],
+    "moreLabel": "Review POS scope and security",
+    "sub": "Actual limits and offline rules."
+  },
+  "statement": {
+    "heading": "Open POS ownership.",
+    "prefix": "Your ",
+    "strong": "puntovivo",
+    "suffix": ", your encrypted SQLite ledger, and every register running without per-seat fees.",
+    "sub": "MIT open-source software running locally on your hardware."
   }
 }
