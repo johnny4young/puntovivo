@@ -36,61 +36,109 @@ const otherLang = lang === 'es' ? 'en' : 'es';
 const otherHref = localizedHref(base, otherLang, route);
 ---
 
-<nav class="pv-nav-wrap">
+<header class="pv-nav-wrap">
   <div class="pv-shell">
-    <div class="pv-nav">
-      <a href={localizedHref(base, lang, '/')} class="brand" style="text-decoration:none">
-        <PMark size={30} />
-        <span class="word">Puntovivo</span>
-      </a>
-      <div class="links">
-        {ANCHOR_LINKS.map(l => <a href={sectionHref(base, lang, l.hash)}>{t(l.key)}</a>)}
-        {
-          ROUTE_LINKS.map(l => (
-            <a href={localizedHref(base, lang, l.to)} class={route === l.to ? 'is-active' : ''}>
-              {t(l.key)}
-            </a>
-          ))
-        }
+    <nav aria-label={t('nav.ariaLabel')}>
+      <div class="pv-nav">
+        <a href={localizedHref(base, lang, '/')} class="brand" style="text-decoration:none">
+          <PMark size={30} />
+          <span class="word">Puntovivo</span>
+        </a>
+        <div class="links">
+          {ANCHOR_LINKS.map(l => <a href={sectionHref(base, lang, l.hash)}>{t(l.key)}</a>)}
+          {
+            ROUTE_LINKS.map(l => (
+              <a
+                href={localizedHref(base, lang, l.to)}
+                class={route === l.to ? 'is-active' : ''}
+                aria-current={route === l.to ? 'page' : undefined}
+              >
+                {t(l.key)}
+              </a>
+            ))
+          }
+        </div>
+        <div class="pv-cta-row">
+          <a
+            class="pv-ctrl pv-ctrl-lang"
+            href={otherHref}
+            {/* The control was a <button> before; as a link it would inherit the
+                nav's anchor underline. */}
+            style="text-decoration:none"
+            data-lang-switch={otherLang}
+            hreflang={otherLang}
+            aria-label={t('nav.langToggle')}
+            title={t('nav.langToggle')}
+          >
+            <span class={lang === 'es' ? 'on' : ''}>ES</span>
+            <span class="sep">/</span>
+            <span class={lang === 'en' ? 'on' : ''}>EN</span>
+          </a>
+          <button
+            type="button"
+            class="pv-ctrl"
+            data-theme-toggle
+            aria-label={t('nav.themeToggle')}
+            title={t('nav.themeToggle')}
+          >
+            <Icon raw name="sun" size={16} data-theme-icon="dark" hidden />
+            <Icon raw name="moon" size={16} data-theme-icon="light" />
+          </button>
+          <a class="pv-link" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            {t('nav.github')}
+          </a>
+          <a
+            class="pv-btn pv-btn-primary pv-btn-sm pv-nav-cta"
+            href={localizedHref(base, lang, '/contacto')}
+          >
+            {t('nav.demo')}
+          </a>
+          <button
+            type="button"
+            class="pv-ctrl pv-nav-toggle"
+            data-nav-toggle
+            aria-expanded="false"
+            aria-controls="pv-nav-drawer"
+            aria-label={t('nav.openMenu')}
+            data-open-label={t('nav.openMenu')}
+            data-close-label={t('nav.closeMenu')}
+          >
+            <Icon raw name="menu" size={18} data-nav-icon="open" />
+            <Icon raw name="x" size={18} data-nav-icon="close" hidden />
+          </button>
+        </div>
       </div>
-      <div class="pv-cta-row">
-        <a
-          class="pv-ctrl pv-ctrl-lang"
-          href={otherHref}
-          {/* The control was a <button> before; as a link it would inherit the
-              nav's anchor underline. */}
-          style="text-decoration:none"
-          data-lang-switch={otherLang}
-          hreflang={otherLang}
-          aria-label={t('nav.langToggle')}
-          title={t('nav.langToggle')}
-        >
-          <span class={lang === 'es' ? 'on' : ''}>ES</span>
-          <span class="sep">/</span>
-          <span class={lang === 'en' ? 'on' : ''}>EN</span>
-        </a>
-        <button
-          type="button"
-          class="pv-ctrl"
-          data-theme-toggle
-          aria-label={t('nav.themeToggle')}
-          title={t('nav.themeToggle')}
-        >
-          <Icon raw name="sun" size={16} data-theme-icon="dark" hidden />
-          <Icon raw name="moon" size={16} data-theme-icon="light" />
-        </button>
-        <a class="pv-link" href={REPO_URL} target="_blank" rel="noopener noreferrer">
-          {t('nav.github')}
-        </a>
-        <a class="pv-btn pv-btn-primary pv-btn-sm" href={localizedHref(base, lang, '/contacto')}>
-          {t('nav.demo')}
-        </a>
+
+      <div id="pv-nav-drawer" class="pv-nav-drawer" data-nav-drawer hidden>
+        <div class="pv-nav-drawer-links">
+          {ANCHOR_LINKS.map(l => <a href={sectionHref(base, lang, l.hash)}>{t(l.key)}</a>)}
+          {
+            ROUTE_LINKS.map(l => (
+              <a
+                href={localizedHref(base, lang, l.to)}
+                class={route === l.to ? 'is-active' : ''}
+                aria-current={route === l.to ? 'page' : undefined}
+              >
+                {t(l.key)}
+              </a>
+            ))
+          }
+        </div>
+        <div class="pv-nav-drawer-actions">
+          <a class="pv-btn pv-btn-outline" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            {t('nav.github')}
+          </a>
+          <a class="pv-btn pv-btn-primary" href={localizedHref(base, lang, '/contacto')}>
+            {t('nav.demo')}
+          </a>
+        </div>
       </div>
-    </div>
+    </nav>
   </div>
-</nav>
+</header>
 
 <script>
   import '../scripts/theme.js';
   import '../scripts/lang.js';
+  import '../scripts/nav.js';
 </script>
