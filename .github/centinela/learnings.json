@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "lastHarvestAt": "2026-11-30T22:44:52.581Z",
+  "learnings": [
+    {
+      "id": "tenant-scope-every-query",
+      "scope": "repo",
+      "stacks": [],
+      "paths": [
+        "packages/server/src"
+      ],
+      "category": "security",
+      "severity": "maintainer",
+      "rule": "Scope every query by tenantId, even after a requireX helper, and call ensureTenantSite when an input siteId is supplied.",
+      "pattern": null,
+      "origin": {
+        "pr": 577
+      },
+      "stats": {
+        "byRepo": {
+          "puntovivo": {
+            "shown": 0,
+            "accepted": 1,
+            "dismissed": 0
+          }
+        }
+      },
+      "status": "active"
+    },
+    {
+      "id": "verify-site-matches-target-record",
+      "scope": "repo",
+      "stacks": [],
+      "paths": [
+        "packages/server/src/services/payments"
+      ],
+      "category": "correctness",
+      "severity": "maintainer",
+      "rule": "When a service receives a siteId, verify the target sale or presentation belongs to that site before mutating it.",
+      "pattern": null,
+      "origin": {
+        "pr": 577
+      },
+      "stats": {
+        "byRepo": {
+          "puntovivo": {
+            "shown": 0,
+            "accepted": 1,
+            "dismissed": 0
+          }
+        }
+      },
+      "status": "active"
+    },
+    {
+      "id": "invoice-amount-includes-tax",
+      "scope": "repo",
+      "stacks": [],
+      "paths": [
+        "packages/server/src/application/provider-payables"
+      ],
+      "category": "correctness",
+      "severity": "suggestion",
+      "rule": "Require provider payable invoice amount to equal linesTotal + taxAmount, and name both parts in the mismatch error.",
+      "pattern": null,
+      "origin": {
+        "pr": 527
+      },
+      "stats": {
+        "byRepo": {
+          "puntovivo": {
+            "shown": 0,
+            "accepted": 1,
+            "dismissed": 0
+          }
+        }
+      },
+      "status": "active"
+    }
+  ],
+  "suppressions": [],
+  "glossary": {}
+}
