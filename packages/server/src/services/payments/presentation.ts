@@ -25,6 +25,7 @@ import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import { paymentOutbox, salePayments, sales } from '../../db/schema.js';
 import { resolveTenantCurrency } from '../../lib/currency.js';
+import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../audit-logs.js';
 
@@ -191,7 +192,11 @@ export function getPresentation(
     )
     .get();
   if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Presentation not found' });
+    throwServerError({
+      trpcCode: 'NOT_FOUND',
+      errorCode: 'PAYMENT_PRESENTATION_NOT_FOUND',
+      message: 'Presentation not found',
+    });
   }
   return toPresentation(row);
 }
@@ -220,26 +225,30 @@ export function linkPresentationToSale(
   const presentation = getPresentation(db, args.tenantId, args.presentationId);
 
   if (presentation.status === 'linked') {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_UNAVAILABLE',
       message: 'This presentation is already linked to a sale',
     });
   }
   if (presentation.status === 'closed_admin') {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_UNAVAILABLE',
       message: 'This presentation was closed administratively',
     });
   }
   if (presentation.siteId !== args.siteId) {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_OTHER_SITE',
       message: 'The presentation belongs to another site',
     });
   }
   if (Math.abs(roundMoney(presentation.amount) - roundMoney(args.amount)) >= 0.005) {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_AMOUNT_MISMATCH',
       message: 'The sale amount does not match the amount the customer was shown',
     });
   }
@@ -250,7 +259,11 @@ export function linkPresentationToSale(
     .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
     .get();
   if (!sale) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
+    throwServerError({
+      trpcCode: 'NOT_FOUND',
+      errorCode: 'SALE_NOT_FOUND',
+      message: 'Sale not found',
+    });
   }
   if (args.salePaymentId !== null) {
     const tender = db
@@ -265,8 +278,9 @@ export function linkPresentationToSale(
       )
       .get();
     if (tender?.method !== 'transfer') {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'PAYMENT_PRESENTATION_TENDER_INVALID',
         message: 'The tender is not a transfer of this sale',
       });
     }
@@ -297,8 +311,9 @@ export function linkPresentationToSale(
       )
       .run();
     if (Number(result.changes) !== 1) {
-      throw new TRPCError({
-        code: 'CONFLICT',
+      throwServerError({
+        trpcCode: 'CONFLICT',
+        errorCode: 'PAYMENT_PRESENTATION_UNAVAILABLE',
         message: 'This presentation is already linked to a sale',
       });
     }
@@ -337,8 +352,9 @@ export function closePresentationAdmin(
 ): Presentation {
   const presentation = getPresentation(db, args.tenantId, args.presentationId);
   if (presentation.status === 'linked') {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_LINKED',
       message: 'A linked presentation cannot be closed administratively',
     });
   }
@@ -469,22 +485,25 @@ export function linkPresentationToTender(
     )
     .get();
   if (!presentation) {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_NOT_FOUND',
       message: `Presentation ${args.presentationId} does not belong to this tenant`,
     });
   }
   if (Math.abs(roundMoney(presentation.amount) - roundMoney(args.amount)) >= 0.005) {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_AMOUNT_MISMATCH',
       message: 'The presentation amount does not match the tender being charged',
     });
   }
   // A QR shown at another till must never settle this sale: the customer paid
   // against a screen that belonged to a different site.
   if (String(presentation.payload?.siteId ?? '') !== args.siteId) {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_OTHER_SITE',
       message: 'The presentation was shown at another site; reopen the QR at this till',
     });
   }
@@ -512,8 +531,9 @@ export function linkPresentationToTender(
     .run();
 
   if (Number(result.changes) !== 1) {
-    throw new TRPCError({
-      code: 'CONFLICT',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PAYMENT_PRESENTATION_UNAVAILABLE',
       message: 'This presentation was already linked or closed; reopen the QR and charge again',
     });
   }
