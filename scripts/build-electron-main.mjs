@@ -25,7 +25,7 @@ const desktopRoot = resolve(repoRoot, 'apps/desktop');
 const mainOutput = resolve(desktopRoot, '.vite/build');
 const migrationsSource = resolve(repoRoot, 'packages/server/src/db/migrations');
 const migrationsOutput = resolve(mainOutput, 'migrations');
-const isDrizzleSnapshot = path => /(^|[\\/])meta[\\/]\d{4}_snapshot\.json$/.test(path);
+const isDrizzleSnapshot = path => /(^|[\\/])meta[\\/][^\\/]*_snapshot\.json$/.test(path);
 
 // Use the public plugin and its hook contract. Forge 8 intentionally stops
 // exporting its internal config generator; resolving a private file would
