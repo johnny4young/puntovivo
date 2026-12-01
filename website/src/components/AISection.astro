@@ -4,11 +4,12 @@ import RichText from './RichText.astro';
 import { useTranslations } from '../i18n/index.js';
 import {
   ANOMALIES,
-  OCR_FIELDS,
-  SCENARIO_DATA,
   SCENARIO_IDS,
-  SEM_RESULTS,
   STATUS_ITEMS,
+  getOcrFields,
+  getOcrPaper,
+  getScenarioData,
+  getSemResults,
 } from '../lib/aiScenarios.js';
 
 const { lang } = Astro.props;
@@ -18,11 +19,15 @@ const t = useTranslations(lang);
 // version. src/scripts/release.js swaps in the latest real tag when the GitHub
 // lookup succeeds.
 const corePillTemplate = t('ai.corePillTagged', { version: '__V__' });
+const scenarioData = getScenarioData(lang);
+const semResults = getSemResults(lang);
+const ocrFields = getOcrFields(lang);
+const ocrPaper = getOcrPaper(lang);
 
 const scenarios = SCENARIO_IDS.map((id, index) => ({
   id,
   index,
-  data: SCENARIO_DATA[id],
+  data: scenarioData[id],
   q: t(`ai.scenarios.${id}.q`),
   ans: t(`ai.scenarios.${id}.ans`),
   chips: t(`ai.scenarios.${id}.chips`),
@@ -138,13 +143,12 @@ const statusLabels = t('ai.roadmap.items');
               ))
             }
           </div>
-          <div class="ai-rotate-dots" role="tablist" aria-label={t('ai.scenarioAria')}>
+          <div class="ai-rotate-dots" role="group" aria-label={t('ai.scenarioAria')}>
             {
               scenarios.map(s => (
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={s.index === 0 ? 'true' : 'false'}
+                  aria-pressed={s.index === 0 ? 'true' : 'false'}
                   aria-label={t('ai.scenarioLabel', { n: s.index + 1 })}
                   class={`dot${s.index === 0 ? ' on' : ''}`}
                   data-scenario-dot
@@ -265,7 +269,7 @@ const statusLabels = t('ai.roadmap.items');
 
       <div class="ai-sem-results">
         {
-          SEM_RESULTS.map(r => (
+          semResults.map(r => (
             <div class="ai-sem-result">
               <span class="nm">
                 {r.nm} <small>{r.sku}</small>
@@ -296,25 +300,30 @@ const statusLabels = t('ai.roadmap.items');
       <RichText text={t('ai.cards.ocrDesc')} as="p" class="desc" />
 
       <div class="ai-ocr">
-        <div class="ai-ocr-paper">
+        <div class="ai-ocr-paper" aria-hidden="true">
           <div class="corner">F-2026-1842</div>
           <div style="font-weight:bold;font-size:8px">LÁCTEOS EL CAMPO S.A.S.</div>
-          <div>NIT 900.421.118-3</div>
+          <div>{ocrPaper.taxId}</div>
           <div>Cl 14 #28-30 · Bogotá</div>
           <hr />
-          <div class="row"><span>Crema leche 250ml × 24</span><span>$ 84.000</span></div>
-          <div class="row"><span>Yogurt fresa 200g × 60</span><span>$ 56.400</span></div>
-          <div class="row"><span>Queso campesino × 12</span><span>$ 24.200</span></div>
+          {
+            ocrPaper.items.map(([label, amount]) => (
+              <div class="row">
+                <span>{label}</span>
+                <span>{amount}</span>
+              </div>
+            ))
+          }
           <hr />
-          <div class="row"><span>SUBTOTAL</span><span>$ 164.600</span></div>
-          <div class="row"><span>IVA 19%</span><span>$ 10.000</span></div>
-          <div class="row" style="font-weight:bold"><span>TOTAL</span><span>$ 174.600</span></div>
+          <div class="row"><span>SUBTOTAL</span><span>{ocrPaper.subtotal}</span></div>
+          <div class="row"><span>{ocrPaper.taxLabel}</span><span>{ocrPaper.taxValue}</span></div>
+          <div class="row" style="font-weight:bold"><span>TOTAL</span><span>{ocrPaper.total}</span></div>
           <div class="scan-band"></div>
         </div>
 
         <div class="ai-ocr-fields">
           {
-            OCR_FIELDS.map(f => {
+            ocrFields.map(f => {
               const value = f.valueKey ? t(`ai.cards.${f.valueKey}`) : f.v;
               return (
                 <div class={`ai-ocr-field${f.match ? ' match' : ''}`}>

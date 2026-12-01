@@ -32,8 +32,18 @@ Antes de fusionar una PR de Release Please:
 2. Agrega a `main` `docs/es/releases/vX.Y.Z.md` y su espejo
    `docs/releases/vX.Y.Z.md`, con la estructura anterior.
 3. Contrasta afirmaciones con `docs/PROJECT-STATUS.md` y evidencia del candidato.
-4. Ejecuta `pnpm run ci:release`.
-5. Espera que pase el estado `Curated release notes` de la PR.
+4. Ejecuta `pnpm run ci:release` y `pnpm run test:e2e:web:prerelease` (este
+   último también corre en el trabajo `web` de `.github/workflows/ci.yml` para
+   atrapar selectores rotos antes de etiquetar).
+5. Si el ciclo cambió textos del menú de usuario, acceso, cabecera o copias en
+   español, ejecuta `.github/workflows/build-desktop.yml` en modo
+   `validate-only` antes de etiquetar para comprobar los smokes empaquetados.
+6. Espera que pase el estado `Curated release notes` de la PR.
+
+Evita editar `CHANGELOG.md` a mano en una PR `docs(release)` mientras siga
+abierta una PR de Release Please: los commits `docs(...)` están ocultos en el
+changelog y no regeneran la rama de release, lo que deja un conflicto que debe
+resolverse antes de fusionar.
 
 `ci:release` falla si falta alguna de las dos notas curadas para la versión de
 `.release-please-manifest.json`. Este control existe porque v1.11.0 a v1.14.1

@@ -18,7 +18,7 @@ const productLinks = t('footer.productLinks');
 const companyLinks = t('footer.companyLinks');
 const resourcesLinks = t('footer.resourcesLinks');
 
-const productHash = ['#features', '#caja', '#features', '#features', '#features'];
+const productHash = ['#features', '#caja', '#capturas', '#modules', '#alerts'];
 const companyTo = ['/sobre', '/roadmap', '/estado', '/seguridad', '/contacto'];
 const resourcesTo = ['/docs', '/atajos', '/migracion', '/releases', REPO_URL];
 
@@ -46,7 +46,7 @@ function targetFor(target) {
         </p>
       </div>
       <div>
-        <h5>{t('footer.productTitle')}</h5>
+        <h2 class="pv-foot-title">{t('footer.productTitle')}</h2>
         <ul>
           {
             productLinks.map((label, i) => (
@@ -58,7 +58,7 @@ function targetFor(target) {
         </ul>
       </div>
       <div>
-        <h5>{t('footer.companyTitle')}</h5>
+        <h2 class="pv-foot-title">{t('footer.companyTitle')}</h2>
         <ul>
           {
             companyLinks.map((label, i) => {
@@ -79,7 +79,7 @@ function targetFor(target) {
         </ul>
       </div>
       <div>
-        <h5>{t('footer.resourcesTitle')}</h5>
+        <h2 class="pv-foot-title">{t('footer.resourcesTitle')}</h2>
         <ul>
           {
             resourcesLinks.map((label, i) => {
