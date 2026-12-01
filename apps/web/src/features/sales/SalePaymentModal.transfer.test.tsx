@@ -13,7 +13,7 @@ const roleMock = vi.hoisted(() => vi.fn(() => 'cashier'));
 const startWalletMock = vi.hoisted(() => vi.fn());
 const cancelWalletMock = vi.hoisted(() => vi.fn());
 const startPresentationMock = vi.hoisted(() => vi.fn());
-const presentationStatusMock = vi.hoisted(() => vi.fn(() => 'presented'));
+const presentationStatusMock = vi.hoisted(() => vi.fn((_id?: string) => 'presented'));
 const walletStatusMock = vi.hoisted(() => vi.fn());
 const toastWarningMock = vi.hoisted(() => vi.fn());
 
@@ -49,8 +49,8 @@ vi.mock('@/lib/trpc', () => ({
       startPresentation: { useMutation: () => ({ mutateAsync: startPresentationMock }) },
       // The customer display follows the presentation lifecycle.
       presentation: {
-        useQuery: () => ({
-          data: { id: 'pres-1', status: presentationStatusMock() },
+        useQuery: ({ presentationId }: { presentationId: string }) => ({
+          data: { id: presentationId, status: presentationStatusMock(presentationId) },
           isLoading: false,
         }),
       },
@@ -152,6 +152,7 @@ beforeEach(() => {
   startWalletMock.mockReset();
   cancelWalletMock.mockReset();
   startPresentationMock.mockReset();
+  presentationStatusMock.mockReset();
   presentationStatusMock.mockReturnValue('presented');
   startPresentationMock.mockResolvedValue({ id: 'pres-1' });
   toastWarningMock.mockReset();
@@ -212,6 +213,26 @@ describe('SalePaymentModal — transfer', () => {
       { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-1' },
     ]);
     expect(values).not.toHaveProperty('transferReference');
+  });
+
+  it('replaces a presentation the server already closed before the sale uses it', async () => {
+    const user = userEvent.setup();
+    mockDestinations(destinations);
+    presentationStatusMock.mockImplementation(id =>
+      id === 'pres-1' ? 'closed_admin' : 'presented'
+    );
+    startPresentationMock
+      .mockResolvedValueOnce({ id: 'pres-1' })
+      .mockResolvedValueOnce({ id: 'pres-2' });
+    const onSubmit = renderTransfer();
+    await waitFor(() => expect(startPresentationMock).toHaveBeenCalledTimes(2));
+
+    await user.type(screen.getByTestId('sale-payment-transfer-reference'), '482190');
+    await user.click(await screen.findByRole('button', { name: /It arrived · confirm sale/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]![0].tenders).toEqual([
+      { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-2' },
+    ]);
   });
 
   it('stops showing the QR on the customer display once the presentation is no longer live', async () => {

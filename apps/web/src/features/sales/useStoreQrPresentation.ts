@@ -12,6 +12,8 @@ interface UseStoreQrPresentationParams {
   amount: number;
   /** True only when the store QR is the thing the customer is scanning. */
   enabled: boolean;
+  /** The server already linked or closed the presentation on screen. */
+  unlinkable?: boolean;
   onChange: (presentation: SaleTransferPresentation | null) => void;
 }
 
@@ -35,6 +37,7 @@ export function useStoreQrPresentation({
   destinationId,
   amount,
   enabled,
+  unlinkable = false,
   onChange,
 }: UseStoreQrPresentationParams): void {
   const start = trpc.payments.startPresentation.useMutation();
@@ -50,7 +53,12 @@ export function useStoreQrPresentation({
       : null;
   const [started, setStarted] = useState<StartedPresentation | null>(null);
   const [retryTick, setRetryTick] = useState(0);
-  const presentation = started && started.key === checkoutKey ? started : null;
+  // A tender carrying a presentation the server already linked or closed would
+  // abort the sale: drop it, and the start below rotates to a fresh key.
+  const [deadId, setDeadId] = useState<string | null>(null);
+  if (unlinkable && started !== null && started.id !== deadId) setDeadId(started.id);
+  const presentation =
+    started && started.key === checkoutKey && started.id !== deadId ? started : null;
 
   useEffect(() => {
     if (checkoutKey === null || destinationId === null || presentation) return;

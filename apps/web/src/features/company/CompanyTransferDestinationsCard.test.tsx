@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { crc16Ccitt } from '@puntovivo/shared/transfer-destinations';
 import i18n from '@/i18n';
 
 const setMutate = vi.fn();
@@ -186,9 +187,14 @@ describe('CompanyTransferDestinationsCard', () => {
     fireEvent.click(screen.getByTestId('transfer-destinations-add'));
     expect(screen.queryByTestId('transfer-destinations-qr-preview')).not.toBeInTheDocument();
 
-    change('transfer-destinations-qr-payload', '00020101BR..63XY');
+    change('transfer-destinations-qr-payload', 'not-a-qr');
+    expect(screen.queryByTestId('transfer-destinations-qr-preview')).not.toBeInTheDocument();
+
+    const body = '000201010211' + '2625' + '0013CO.EXAMPLE.QR' + '0104ABCD' + '5303170' + '5802CO';
+    const payload = `${body}6304${crc16Ccitt(`${body}6304`)}`;
+    change('transfer-destinations-qr-payload', payload);
     const preview = screen.getByTestId('transfer-destinations-qr-preview');
-    expect(preview).toHaveAttribute('data-payload', '00020101BR..63XY');
+    expect(preview).toHaveAttribute('data-payload', payload);
   });
 
   it('creates a destination with the normalized account, stores the list and refreshes the register read', () => {

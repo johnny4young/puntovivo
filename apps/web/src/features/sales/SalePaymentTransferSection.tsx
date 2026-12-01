@@ -79,14 +79,6 @@ export function SalePaymentTransferSection({
     },
     [onPresentationChange]
   );
-  // Record the store QR that is actually on screen. Never awaited by the sale.
-  useStoreQrPresentation({
-    siteId,
-    destinationId: storeQr?.id ?? null,
-    amount: qrAmount,
-    enabled: storeQr !== null && amountSettled && !providerCharge,
-    onChange: handlePresentationChange,
-  });
   // The customer display must not keep showing a QR the server no longer holds
   // as live: an expired or administratively closed presentation is exactly the
   // case where the customer would otherwise pay against a QR the till already
@@ -102,6 +94,17 @@ export function SalePaymentTransferSection({
       refetchOnReconnect: true,
     }
   );
+  // Record the store QR that is actually on screen. Never awaited by the sale.
+  useStoreQrPresentation({
+    siteId,
+    destinationId: storeQr?.id ?? null,
+    amount: qrAmount,
+    enabled: storeQr !== null && amountSettled && !providerCharge,
+    unlinkable:
+      presentationStatus.data?.status === 'linked' ||
+      presentationStatus.data?.status === 'closed_admin',
+    onChange: handlePresentationChange,
+  });
   // Fail closed once we know an id and cannot confirm it is live: a QR the
   // till would refuse to link must not stay on the customer screen. While the
   // first read is in flight we stay open, or the QR would blink on every mount.
