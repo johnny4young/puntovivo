@@ -281,6 +281,28 @@ jobs:
             throw "pnpm version mismatch"
           }
 
+      # Real-time Defender scans and Azure C: OS-disk throttling on %TEMP% SQLCipher
+      # WAL writes cause multi-second NTFS stalls during desktop validation on
+      # shared runners. Exclude canonical paths and route temp I/O to RUNNER_TEMP.
+      - name: Configure Windows Defender exclusions and temp directory
+        shell: pwsh
+        run: |
+          $localTemp = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Temp' } else { $null }
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:TMP, $localTemp) |
+            Where-Object { $_ } |
+            Select-Object -Unique
+          try {
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths
+            }
+          } catch {
+            Write-Warning "Could not add Windows Defender exclusions: $_"
+          }
+          if ($env:RUNNER_TEMP -and (Test-Path -LiteralPath $env:RUNNER_TEMP)) {
+            "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -522,6 +544,28 @@ jobs:
             throw "pnpm version mismatch"
           }
 
+      # Real-time Defender scans and Azure C: OS-disk throttling on %TEMP% SQLCipher
+      # WAL writes cause multi-second NTFS stalls during desktop validation on
+      # shared runners. Exclude canonical paths and route temp I/O to RUNNER_TEMP.
+      - name: Configure Windows Defender exclusions and temp directory
+        shell: pwsh
+        run: |
+          $localTemp = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Temp' } else { $null }
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:TMP, $localTemp) |
+            Where-Object { $_ } |
+            Select-Object -Unique
+          try {
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths
+            }
+          } catch {
+            Write-Warning "Could not add Windows Defender exclusions: $_"
+          }
+          if ($env:RUNNER_TEMP -and (Test-Path -LiteralPath $env:RUNNER_TEMP)) {
+            "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -655,6 +699,28 @@ jobs:
           npm install --global "pnpm@$pnpmVersion" --ignore-scripts --no-audit --no-fund
           if ((pnpm --version) -ne $pnpmVersion) {
             throw "pnpm version mismatch"
+          }
+
+      # Real-time Defender scans and Azure C: OS-disk throttling on %TEMP% SQLCipher
+      # WAL writes cause multi-second NTFS stalls during desktop validation on
+      # shared runners. Exclude canonical paths and route temp I/O to RUNNER_TEMP.
+      - name: Configure Windows Defender exclusions and temp directory
+        shell: pwsh
+        run: |
+          $localTemp = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Temp' } else { $null }
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:TMP, $localTemp) |
+            Where-Object { $_ } |
+            Select-Object -Unique
+          try {
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths
+            }
+          } catch {
+            Write-Warning "Could not add Windows Defender exclusions: $_"
+          }
+          if ($env:RUNNER_TEMP -and (Test-Path -LiteralPath $env:RUNNER_TEMP)) {
+            "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
 
       - name: Install dependencies

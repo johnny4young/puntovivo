@@ -5,7 +5,7 @@
  * @module scripts/electron-budget-fixture-round
  */
 
-import { copyFileSync, existsSync } from 'node:fs';
+import { copyFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 export default async ({ round }) => {
@@ -17,5 +17,7 @@ export default async ({ round }) => {
   const copy = join(workDir, `fixture-${round}.db`);
   copyFileSync(source, copy);
   if (existsSync(`${source}-wal`)) copyFileSync(`${source}-wal`, `${copy}-wal`);
+  else rmSync(`${copy}-wal`, { force: true });
+  rmSync(`${copy}-shm`, { force: true });
   return { env: { DATABASE_URL: copy } };
 };
