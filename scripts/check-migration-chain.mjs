@@ -10,12 +10,13 @@
  *    fails until boot, where the migrator reads a journal entry whose file
  *    does not exist.
  * 2. Two layers shipped their snapshot under the PREVIOUS migration's number.
- *    The stale content made `drizzle-kit generate` emit a table rebuild to
- *    correct a difference no real database has, and once two snapshots
- *    claimed the same parent, drizzle-kit refused to run at all.
+ *    meta/ now holds one canonical latest_snapshot.json written only by
+ *    db:generate, so a misfiled or second snapshot cannot exist by
+ *    construction; this gate rejects any other file in meta/.
  *
- * The checks below are structural only: they never read schema content, so
- * they stay fast and cannot drift with the schema.
+ * The checks below are structural only: they never compare schema content,
+ * so they stay fast and cannot drift with the schema. Content drift belongs
+ * to schema-snapshot-drift.test.ts and schema-vs-effective-db.test.ts.
  *
  * @module scripts/check-migration-chain
  */
@@ -24,15 +25,16 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const SNAPSHOT_PATTERN = /^(\d{4})_snapshot\.json$/;
+const LATEST_SNAPSHOT = 'latest_snapshot.json';
+const META_FILES = ['_journal.json', LATEST_SNAPSHOT];
+const REGENERATE = 'pnpm --filter @puntovivo/server run db:generate';
 
 /**
  * @param {{journal: {entries: Array<{idx: number, when: number, tag: string}>},
- *   sqlTags: Set<string>, snapshots: Array<{number: string, id: unknown,
- *   prevId: unknown}>}} input
+ *   sqlTags: Set<string>, metaFiles: string[], latestSnapshot: unknown}} input
  * @returns {string[]} One line per violation; empty means the chain is sound.
  */
-export function inspectMigrationChain({ journal, sqlTags, snapshots }) {
+export function inspectMigrationChain({ journal, sqlTags, metaFiles, latestSnapshot }) {
   const problems = [];
   const entries = journal.entries ?? [];
 
@@ -80,31 +82,37 @@ export function inspectMigrationChain({ journal, sqlTags, snapshots }) {
     }
   }
 
-  // A snapshot numbered past the journal is the misfiling that started this:
-  // it means a migration's schema state is recorded under someone else's
-  // number, so the next generate diffs against the wrong baseline.
-  const numbersInJournal = new Set(entries.map(entry => entry.tag.slice(0, 4)));
-  for (const snapshot of snapshots) {
-    if (!numbersInJournal.has(snapshot.number)) {
-      problems.push(
-        `meta/${snapshot.number}_snapshot.json has no migration ${snapshot.number} in the journal`
-      );
+  // Any other file is a snapshot drizzle-kit wrote that db:generate never
+  // promoted, or something the next generate would misread as one.
+  for (const name of metaFiles) {
+    if (!META_FILES.includes(name)) {
+      problems.push(`meta/${name} must not exist; run ${REGENERATE} to adopt it or remove it`);
     }
   }
-
-  // Two snapshots claiming one parent is the exact state drizzle-kit refuses
-  // to run against.
-  const byPrevId = new Map();
-  for (const snapshot of snapshots) {
-    if (snapshot.prevId === undefined || snapshot.prevId === null) continue;
-    if (byPrevId.has(snapshot.prevId)) {
-      problems.push(
-        `meta/${byPrevId.get(snapshot.prevId)}_snapshot.json and meta/${snapshot.number}_snapshot.json both claim the same parent`
-      );
-    }
-    byPrevId.set(snapshot.prevId, snapshot.number);
+  if (metaFiles.includes(LATEST_SNAPSHOT)) {
+    problems.push(...inspectLatestSnapshot(latestSnapshot));
+  } else {
+    problems.push(`meta/${LATEST_SNAPSHOT} is missing; restore it from main`);
   }
 
+  return problems;
+}
+
+/** The shape the next generate relies on; content is the drift test's job. */
+function inspectLatestSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return [`meta/${LATEST_SNAPSHOT} is not a JSON object`];
+  }
+  const problems = [];
+  if (snapshot.version !== '6') problems.push(`meta/${LATEST_SNAPSHOT} version is not 6`);
+  if (snapshot.dialect !== 'sqlite') problems.push(`meta/${LATEST_SNAPSHOT} dialect is not sqlite`);
+  if (typeof snapshot.id !== 'string' || snapshot.id === '') {
+    problems.push(`meta/${LATEST_SNAPSHOT} has no id`);
+  }
+  const { tables } = snapshot;
+  if (!tables || typeof tables !== 'object' || Array.isArray(tables)) {
+    problems.push(`meta/${LATEST_SNAPSHOT} has no tables object`);
+  }
   return problems;
 }
 
@@ -120,14 +128,18 @@ export function readMigrationChain(migrationsFolder) {
       .filter(name => name.endsWith('.sql'))
       .map(name => name.slice(0, -'.sql'.length))
   );
-  const snapshots = readdirSync(resolve(migrationsFolder, 'meta'))
-    .map(name => SNAPSHOT_PATTERN.exec(name))
-    .filter(Boolean)
-    .map(match => {
-      const content = JSON.parse(readFileSync(resolve(migrationsFolder, 'meta', match[0]), 'utf8'));
-      return { number: match[1], id: content.id, prevId: content.prevId };
-    });
-  return { journal, sqlTags, snapshots };
+  const metaFiles = readdirSync(resolve(migrationsFolder, 'meta'));
+  let latestSnapshot = null;
+  if (metaFiles.includes(LATEST_SNAPSHOT)) {
+    try {
+      latestSnapshot = JSON.parse(
+        readFileSync(resolve(migrationsFolder, 'meta', LATEST_SNAPSHOT), 'utf8')
+      );
+    } catch {
+      // Reported as "not a JSON object" instead of crashing the gate.
+    }
+  }
+  return { journal, sqlTags, metaFiles, latestSnapshot };
 }
 
 const MIGRATIONS_FOLDER = resolve(process.cwd(), 'packages/server/src/db/migrations');

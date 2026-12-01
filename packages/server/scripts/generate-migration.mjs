@@ -1,0 +1,235 @@
+#!/usr/bin/env node
+/**
+ * The only supported way to generate a Drizzle migration.
+ *
+ * meta/ keeps one canonical latest_snapshot.json instead of a full snapshot per
+ * migration. drizzle-kit reads it as the previous snapshot because it is the
+ * only meta/ file without a leading underscore, writes the new numbered
+ * snapshot beside it, and this wrapper promotes that snapshot over
+ * latest_snapshot.json in canonical form, so the diff shows only the schema
+ * change. See docs/architecture/0041-single-canonical-drizzle-snapshot.md.
+ *
+ * @module scripts/generate-migration
+ */
+
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export const LATEST_SNAPSHOT = 'latest_snapshot.json';
+export const JOURNAL = '_journal.json';
+const NUMBERED_SNAPSHOT = /^(\d{4})_snapshot\.json$/;
+// These would point drizzle-kit at another meta/ folder, schema or file naming
+// than the one promoted here.
+const FORBIDDEN_FLAGS = [
+  '--config',
+  '--out',
+  '--schema',
+  '--dialect',
+  '--prefix',
+  '--driver',
+  '--casing',
+];
+const REGENERATE_HINT =
+  'Regenerate the migration on top of main with: pnpm --filter @puntovivo/server run db:generate -- --name=<name>';
+
+export class GenerateMigrationError extends Error {}
+
+/** Object keys sorted recursively; array order is meaningful and kept. */
+export function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map(key => [key, canonicalize(value[key])])
+    );
+  }
+  return value;
+}
+
+export function serializeSnapshot(snapshot) {
+  return `${JSON.stringify(canonicalize(snapshot), null, 2)}\n`;
+}
+
+/** Forwarded drizzle-kit arguments, or a refusal for flags that move meta/. */
+export function parseArguments(argv) {
+  const forwarded = argv.filter(arg => arg !== '--');
+  for (const arg of forwarded) {
+    const flag = arg.split('=')[0];
+    if (FORBIDDEN_FLAGS.includes(flag)) {
+      throw new GenerateMigrationError(
+        `${flag} is not supported: db:generate always uses drizzle.config.ts and src/db/migrations.`
+      );
+    }
+  }
+  return forwarded;
+}
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function padIndex(idx) {
+  return String(idx).padStart(4, '0');
+}
+
+/** The files db:generate owns; fails closed when the canonical pair is missing. */
+export function readMeta(metaDir) {
+  const journalPath = join(metaDir, JOURNAL);
+  const latestPath = join(metaDir, LATEST_SNAPSHOT);
+  if (!existsSync(journalPath)) {
+    throw new GenerateMigrationError(`No migration journal at ${journalPath}.`);
+  }
+  // Without it drizzle-kit would diff against an empty schema and emit every table again.
+  if (!existsSync(latestPath)) {
+    throw new GenerateMigrationError(
+      `No ${LATEST_SNAPSHOT} in ${metaDir}; refusing to generate against an empty schema.`
+    );
+  }
+  const numbered = readdirSync(metaDir)
+    .map(name => NUMBERED_SNAPSHOT.exec(name))
+    .filter(Boolean)
+    .map(match => ({ file: match[0], number: match[1] }))
+    .sort((a, b) => a.file.localeCompare(b.file));
+  return { journal: readJson(journalPath), latest: readJson(latestPath), numbered };
+}
+
+/**
+ * Checks that `file` is the snapshot of the newest journal entry and descends
+ * from latest_snapshot.json. Throws without touching anything otherwise.
+ */
+function assertPromotable(metaDir, { journal, latest }, file) {
+  const entries = journal.entries ?? [];
+  const newest = entries.at(-1);
+  const number = file.slice(0, 4);
+  if (!newest || number !== padIndex(newest.idx) || number !== newest.tag.slice(0, 4)) {
+    throw new GenerateMigrationError(
+      `meta/${file} does not belong to the newest journal entry (${newest?.tag ?? 'none'}). ${REGENERATE_HINT}`
+    );
+  }
+  if (!existsSync(join(dirname(metaDir), `${newest.tag}.sql`))) {
+    throw new GenerateMigrationError(`meta/${file} has no ${newest.tag}.sql beside it.`);
+  }
+  const snapshot = readJson(join(metaDir, file));
+  if (snapshot.prevId !== latest.id) {
+    throw new GenerateMigrationError(
+      `meta/${file} was generated from ${snapshot.prevId}, not from ${LATEST_SNAPSHOT} (${latest.id}). ${REGENERATE_HINT}`
+    );
+  }
+  return snapshot;
+}
+
+function promote(metaDir, file, snapshot) {
+  // Underscore prefix: drizzle-kit never reads a leftover temp file as a snapshot.
+  const temp = join(metaDir, `_${LATEST_SNAPSHOT}.tmp.${process.pid}`);
+  try {
+    writeFileSync(temp, serializeSnapshot(snapshot));
+    // rename replaces the target atomically, Windows included.
+    renameSync(temp, join(metaDir, LATEST_SNAPSHOT));
+  } finally {
+    rmSync(temp, { force: true });
+  }
+  rmSync(join(metaDir, file));
+}
+
+/**
+ * Adopts the numbered snapshot an old-format branch carries after a rebase.
+ * Returns the adopted file name, or null when meta/ is already canonical.
+ */
+export function reconcileMeta(metaDir) {
+  const meta = readMeta(metaDir);
+  if (meta.numbered.length === 0) return null;
+  if (meta.numbered.length > 1) {
+    throw new GenerateMigrationError(
+      `meta/ holds ${meta.numbered.map(entry => entry.file).join(', ')}; only one pending snapshot can be adopted. ${REGENERATE_HINT}`
+    );
+  }
+  const [{ file }] = meta.numbered;
+  promote(metaDir, file, assertPromotable(metaDir, meta, file));
+  return file;
+}
+
+function drizzleKitBin(packageDir) {
+  const require = createRequire(join(packageDir, 'package.json'));
+  return join(dirname(require.resolve('drizzle-kit/api')), 'bin.cjs');
+}
+
+/**
+ * Reconcile, run drizzle-kit generate in place, then promote what it wrote.
+ * Returns the process exit code.
+ */
+export function generateMigration({
+  packageDir,
+  migrationsDir,
+  drizzleArgs,
+  spawn = spawnSync,
+  log = console.log,
+}) {
+  const metaDir = join(migrationsDir, 'meta');
+  const adopted = reconcileMeta(metaDir);
+  if (adopted) log(`[db:generate] adopted meta/${adopted} into ${LATEST_SNAPSHOT}`);
+
+  const before = readMeta(metaDir).journal.entries?.length ?? 0;
+  const result = spawn(process.execPath, [drizzleKitBin(packageDir), 'generate', ...drizzleArgs], {
+    cwd: packageDir,
+    stdio: 'inherit',
+  });
+  if (result.error) throw result.error;
+  // drizzle-kit writes only once it succeeds; a failed or cancelled run leaves meta/ as it was.
+  if (result.status !== 0) return result.status ?? 1;
+
+  const meta = readMeta(metaDir);
+  const after = meta.journal.entries?.length ?? 0;
+  if (after === before) {
+    if (meta.numbered.length > 0) {
+      throw new GenerateMigrationError(
+        `drizzle-kit left meta/${meta.numbered[0].file} without a journal entry.`
+      );
+    }
+    return 0;
+  }
+  if (after !== before + 1 || meta.numbered.length !== 1) {
+    throw new GenerateMigrationError(
+      `Expected one new journal entry and one new snapshot, found ${after - before} and ${meta.numbered.length}.`
+    );
+  }
+  const [{ file }] = meta.numbered;
+  promote(metaDir, file, assertPromotable(metaDir, meta, file));
+  log(`[db:generate] promoted meta/${file} into ${LATEST_SNAPSHOT}`);
+  return 0;
+}
+
+export function isMainModule(entryPath, moduleUrl = import.meta.url) {
+  if (!entryPath) return false;
+  try {
+    return moduleUrl === pathToFileURL(realpathSync(entryPath)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(process.argv[1])) {
+  const packageDir = resolve(import.meta.dirname, '..');
+  try {
+    process.exitCode = generateMigration({
+      packageDir,
+      migrationsDir: join(packageDir, 'src', 'db', 'migrations'),
+      drizzleArgs: parseArguments(process.argv.slice(2)),
+    });
+  } catch (error) {
+    if (!(error instanceof GenerateMigrationError)) throw error;
+    console.error(`[db:generate] ${error.message}`);
+    process.exitCode = 1;
+  }
+}
