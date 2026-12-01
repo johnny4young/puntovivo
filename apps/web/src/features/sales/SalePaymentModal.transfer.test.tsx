@@ -273,7 +273,7 @@ describe('SalePaymentModal — transfer', () => {
     await user.click(screen.getByTestId('sale-payment-transfer-destination-d-nequi'));
     expect(screen.getByText(/The customer types the amount in their app\./)).toBeInTheDocument();
     expect(screen.getByTestId('sale-payment-transfer-static-warning')).toHaveTextContent(
-      /does not carry this sale/
+      /exactly this total/
     );
     await waitFor(() =>
       expect(useCheckoutTransferDisplay.getState().transfer).toEqual(

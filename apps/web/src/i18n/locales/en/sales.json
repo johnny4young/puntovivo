@@ -387,7 +387,7 @@
       "configure": "Set up",
       "loadError": "The transfer accounts could not be loaded.",
       "approvalNeedsReference": "Type the transfer reference before asking for approval.",
-      "staticWarning": "Static QR: this code identifies the payment destination but does not carry this sale’s amount. Verify the customer sent exactly the total shown and confirm the deposit in your account before closing the sale. A transfer already sent cannot be reverted here."
+      "staticWarning": "Confirm a deposit of exactly this total in your account before closing the sale. A transfer already sent cannot be reverted here."
     },
     "wallet": {
       "providerQrTitle": "Show the {{rail}} QR",
