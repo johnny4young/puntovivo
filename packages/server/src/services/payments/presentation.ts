@@ -1,5 +1,5 @@
 /**
- * Static QR presentations (design V3.3 §4).
+ * Static QR presentations.
  *
  * A static store QR is shown to the customer before any sale exists. The bank
  * never tells Puntovivo anything about it, so the durable record of "this QR,
@@ -23,7 +23,7 @@ import { TRPCError } from '@trpc/server';
 import { nanoid } from 'nanoid';
 
 import type { DatabaseInstance } from '../../db/index.js';
-import { paymentOutbox, salePayments } from '../../db/schema.js';
+import { paymentOutbox, salePayments, sales } from '../../db/schema.js';
 import { resolveTenantCurrency } from '../../lib/currency.js';
 import { roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../audit-logs.js';
@@ -147,7 +147,7 @@ export function startPresentation(
       tenantId: input.tenantId,
       actorId: input.userId,
       action: 'payment.presentation_started',
-      resourceType: 'sale',
+      resourceType: 'payment_outbox',
       resourceId: id,
       before: null,
       after: {
@@ -243,10 +243,39 @@ export function linkPresentationToSale(
       message: 'The sale amount does not match the amount the customer was shown',
     });
   }
+  // The ids come from the client: both must be a real transfer of this tenant.
+  const sale = db
+    .select({ id: sales.id })
+    .from(sales)
+    .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
+    .get();
+  if (!sale) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
+  }
+  if (args.salePaymentId !== null) {
+    const tender = db
+      .select({ method: salePayments.method })
+      .from(salePayments)
+      .where(
+        and(
+          eq(salePayments.id, args.salePaymentId),
+          eq(salePayments.tenantId, args.tenantId),
+          eq(salePayments.saleId, args.saleId)
+        )
+      )
+      .get();
+    if (tender?.method !== 'transfer') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'The tender is not a transfer of this sale',
+      });
+    }
+  }
 
   const now = new Date().toISOString();
   db.transaction(tx => {
-    tx.update(paymentOutbox)
+    const result = tx
+      .update(paymentOutbox)
       .set({
         status: 'linked',
         salePaymentId: args.salePaymentId,
@@ -263,16 +292,22 @@ export function linkPresentationToSale(
         and(
           eq(paymentOutbox.id, args.presentationId),
           eq(paymentOutbox.tenantId, args.tenantId),
-          eq(paymentOutbox.status, 'presented')
+          sql`${paymentOutbox.status} IN ('presented', 'timeout')`
         )
       )
       .run();
+    if (Number(result.changes) !== 1) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'This presentation is already linked to a sale',
+      });
+    }
     writeAuditLog({
       tx,
       tenantId: args.tenantId,
       actorId: args.actorId,
       action: 'payment.presentation_linked',
-      resourceType: 'sale',
+      resourceType: 'payment_outbox',
       resourceId: args.presentationId,
       before: { status: presentation.status },
       after: { status: 'linked', saleId: args.saleId, salePaymentId: args.salePaymentId },
@@ -325,7 +360,7 @@ export function closePresentationAdmin(
       tenantId: args.tenantId,
       actorId: args.actorId,
       action: 'payment.presentation_closed_admin',
-      resourceType: 'sale',
+      resourceType: 'payment_outbox',
       resourceId: args.presentationId,
       before: { status: presentation.status },
       after: { status: 'closed_admin', note: args.note },
@@ -419,6 +454,7 @@ export function linkPresentationToTender(
     salePaymentId: string;
     presentationId: string;
     amount: number;
+    actorId: string;
   }
 ): void {
   const presentation = (tx as unknown as DatabaseInstance)
@@ -495,4 +531,14 @@ export function linkPresentationToTender(
     })
     .where(and(eq(salePayments.id, args.salePaymentId), eq(salePayments.tenantId, args.tenantId)))
     .run();
+  writeAuditLog({
+    tx: tx as unknown as DatabaseInstance,
+    tenantId: args.tenantId,
+    actorId: args.actorId,
+    action: 'payment.presentation_linked',
+    resourceType: 'payment_outbox',
+    resourceId: args.presentationId,
+    before: { status: presentation.status },
+    after: { status: 'linked', saleId: args.saleId, salePaymentId: args.salePaymentId },
+  });
 }

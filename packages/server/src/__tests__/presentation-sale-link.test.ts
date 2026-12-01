@@ -93,6 +93,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId,
         presentationId: presentation.id,
         amount: 45000,
+        actorId: userId,
       });
     });
 
@@ -129,6 +130,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
           salePaymentId,
           presentationId: presentation.id,
           amount: 20000,
+          actorId: userId,
         });
       })
     ).toThrow(/another site/);
@@ -158,6 +160,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId,
         presentationId: presentation.id,
         amount: 30000,
+        actorId: userId,
       });
     });
     const row = getDatabase()
@@ -179,6 +182,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId: first.salePaymentId,
         presentationId: presentation.id,
         amount: 20000,
+        actorId: userId,
       });
     });
 
@@ -194,6 +198,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
           salePaymentId: second.salePaymentId,
           presentationId: presentation.id,
           amount: 20000,
+          actorId: userId,
         });
         tx.delete(sales).where(eq(sales.id, second.saleId)).run();
       })
@@ -215,6 +220,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
           salePaymentId,
           presentationId: presentation.id,
           amount: 49000,
+          actorId: userId,
         });
       })
     ).toThrow(/does not match/i);
@@ -235,6 +241,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId: first.salePaymentId,
         presentationId: a.id,
         amount: 60000,
+        actorId: userId,
       });
     });
     getDatabase().transaction(tx => {
@@ -245,6 +252,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId: second.salePaymentId,
         presentationId: b.id,
         amount: 60000,
+        actorId: userId,
       });
     });
 

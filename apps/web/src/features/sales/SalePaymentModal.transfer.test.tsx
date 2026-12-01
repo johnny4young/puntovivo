@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { render } from '@/test/utils';
 import { SalePaymentModal, type SalePaymentValues } from './SalePaymentModal';
 import { useCheckoutTransferDisplay } from './checkoutTransferDisplay';
+import { useWalletCharge } from './useWalletCharge';
 
 const forChargeMock = vi.hoisted(() => vi.fn());
 const moduleActiveMock = vi.hoisted(() => vi.fn(() => false));
@@ -46,7 +47,7 @@ vi.mock('@/lib/trpc', () => ({
       cancelWalletCharge: { useMutation: () => ({ mutate: cancelWalletMock }) },
       walletChargeStatus: { useQuery: walletStatusMock },
       startPresentation: { useMutation: () => ({ mutateAsync: startPresentationMock }) },
-      // Fase 5.2: el display sigue el ciclo de vida de la presentación.
+      // The customer display follows the presentation lifecycle.
       presentation: {
         useQuery: () => ({
           data: { id: 'pres-1', status: presentationStatusMock() },
@@ -366,6 +367,40 @@ describe('SalePaymentModal — transfer', () => {
     const note = await screen.findByTestId('sale-payment-wallet-status');
     expect(note).toHaveAttribute('data-state', 'manual');
     expect(screen.queryByTestId('sale-payment-wallet-cancel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('sale-payment-transfer-qr')).toBeInTheDocument();
+  });
+
+  it('cancels only the superseded charge when an older start resolves last', async () => {
+    const deferred = () => {
+      let resolve!: (value: unknown) => void;
+      const promise = new Promise(next => {
+        resolve = next;
+      });
+      return { promise, resolve };
+    };
+    const first = deferred();
+    const second = deferred();
+    startWalletMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    walletStatusMock.mockReturnValue({ data: undefined });
+
+    const { rerender, unmount } = renderHook(
+      ({ amount }) =>
+        useWalletCharge({ siteId: 'site-1', amount, enabled: true, keepOnLeave: false }),
+      { initialProps: { amount: 100 } }
+    );
+    rerender({ amount: 120 });
+    await act(async () => {
+      second.resolve({ ...liveCharge, chargeId: 'charge-2' });
+      await second.promise;
+    });
+    await act(async () => {
+      first.resolve({ ...liveCharge, chargeId: 'charge-1' });
+      await first.promise;
+    });
+    expect(cancelWalletMock.mock.calls.map(call => call[0])).toEqual([{ chargeId: 'charge-1' }]);
+
+    unmount();
+    expect(cancelWalletMock).toHaveBeenLastCalledWith({ chargeId: 'charge-2' }, expect.anything());
   });
 
   it('confirms the sale by itself with the provider reference once approved', async () => {
@@ -488,6 +523,21 @@ describe('SalePaymentModal — transfer', () => {
     const keys = startPresentationMock.mock.calls.map(call => call[0].idempotencyKey);
     expect(keys).toEqual([firstKey, firstKey]);
     expect(startPresentationMock.mock.calls[1]![0]).toMatchObject({ amount: 100 });
+  });
+
+  it('starts a fresh presentation when the stored key already closed', async () => {
+    mockDestinations(destinations);
+    startPresentationMock
+      .mockResolvedValueOnce({ id: 'pres-old', status: 'linked' })
+      .mockResolvedValueOnce({ id: 'pres-new', status: 'presented' });
+    vi.spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('00000000-0000-4000-8000-000000000001')
+      .mockReturnValueOnce('00000000-0000-4000-8000-000000000002');
+    renderTransfer();
+
+    await waitFor(() => expect(startPresentationMock).toHaveBeenCalledTimes(2));
+    const [first, second] = startPresentationMock.mock.calls.map(call => call[0].idempotencyKey);
+    expect(second).not.toBe(first);
   });
 
   it('creates a different presentation when the total changes', async () => {

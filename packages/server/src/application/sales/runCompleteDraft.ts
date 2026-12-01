@@ -1028,6 +1028,7 @@ export async function runCompleteDraft(
               salePaymentId: paymentId,
               presentationId: payment.presentationId,
               amount: tenderAmount,
+              actorId: ctx.user.id,
             });
           }
           paymentEffects.push({

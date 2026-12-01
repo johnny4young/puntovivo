@@ -75,7 +75,7 @@ export function getPaymentStatus({
    */
   creditAmount?: number;
   /**
-   * Money actually confirmed for this sale (design V3.3). Omitted on the
+   * Money actually confirmed for this sale. Omitted on the
    * historical single-tender paths, which keep their exact behaviour. A
    * split sale whose confirmed total is short of the sale total is
    * `partial` (some money arrived) or `pending` (none did) — a transfer the
@@ -171,6 +171,7 @@ export function resolveSalePayments(args: {
       method: payment.method,
       amount: roundMoney(payment.amount),
       reference: payment.reference ?? null,
+      ...(payment.presentationId ? { presentationId: payment.presentationId } : {}),
       ...(payment.loyaltyPoints !== undefined ? { loyaltyPoints: payment.loyaltyPoints } : {}),
       ...(payment.confirmationStatus !== undefined
         ? { confirmationStatus: payment.confirmationStatus }

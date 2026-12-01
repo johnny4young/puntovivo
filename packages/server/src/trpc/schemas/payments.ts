@@ -115,7 +115,7 @@ export const walletChargeInput = z
   })
   .strict();
 
-// ── Static QR presentations (Fase 5) ────────────────────────────────────────
+// ── Static QR presentations ────────────────────────────────────────
 //
 // The client supplies what the cashier chose and nothing else: tenant, actor
 // and currency come from the session and the database.

@@ -766,6 +766,7 @@ export async function runFreshSale(
               salePaymentId: paymentId,
               presentationId: payment.presentationId,
               amount: tenderAmount,
+              actorId: ctx.user.id,
             });
           }
           linkWalletChargeToTender(tx, {

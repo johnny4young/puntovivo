@@ -62,6 +62,17 @@ export function getOrCreatePresentationKey(input: PresentationKeyInput): string 
   return created;
 }
 
+/** Forget one attempt whose presentation can no longer be linked. */
+export function forgetPresentationKey(input: PresentationKeyInput): void {
+  const storageKey = storageKeyFor(input);
+  memoryKeys.delete(storageKey);
+  try {
+    window.sessionStorage.removeItem(storageKey);
+  } catch {
+    // The memory entry is already gone.
+  }
+}
+
 /** Forget every stored attempt once a sale has actually been submitted. */
 export function clearPresentationKeys(): void {
   memoryKeys.clear();

@@ -122,7 +122,7 @@ export const paymentStatusEnum = [
 ] as const;
 
 /**
- * Confirmation lifecycle of a transfer tender (design V3.3). Historical rows
+ * Confirmation lifecycle of a transfer tender. Historical rows
  * stay NULL and keep their current presentation; every transfer tender
  * created after the migration is born explicitly as 'pending'. Only the
  * confirmations count as received money; 'customer_reported', 'pending' and
@@ -442,7 +442,7 @@ export const auditLogActionEnum = [
   'payment.mark_settled',
   'payment.proposal_approved',
   'payment.proposal_rejected',
-  // Transfer confirmation lifecycle (design V3.3). Every transition carries
+  // Transfer confirmation lifecycle. Every transition carries
   // the actor, the previous state and the evidence (verified amounts,
   // fingerprints, notes) in the immutable chain; the tender columns hold only
   // the current state for fast reads.

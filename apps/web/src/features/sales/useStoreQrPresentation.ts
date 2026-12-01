@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { roundMoney } from '@/lib/money';
 import { trpc } from '@/lib/trpc';
 import type { SaleTransferPresentation } from './salePaymentModal.types';
-import { getOrCreatePresentationKey } from './transferPresentation';
+import { forgetPresentationKey, getOrCreatePresentationKey } from './transferPresentation';
 
 interface UseStoreQrPresentationParams {
   siteId: string;
@@ -63,9 +63,15 @@ export function useStoreQrPresentation({
     startRef
       .current({ siteId, destinationId, amount: roundedAmount, idempotencyKey })
       .then(result => {
-        if (active) {
-          setStarted({ key: checkoutKey, id: result.id, destinationId, amount: roundedAmount });
+        if (!active) return;
+        // A reused key can return a presentation that a sale or a manager
+        // already closed; linking it would fail, so start a fresh attempt.
+        if (result.status === 'linked' || result.status === 'closed_admin') {
+          forgetPresentationKey({ siteId, destinationId, amount: roundedAmount });
+          setRetryTick(tick => tick + 1);
+          return;
         }
+        setStarted({ key: checkoutKey, id: result.id, destinationId, amount: roundedAmount });
       })
       .catch(() => {
         // Keep today's behaviour: the QR stays visible and the sale stays

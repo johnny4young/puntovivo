@@ -125,7 +125,7 @@ export const paymentsRouter = router({
       cancelWalletCharge(ctx.db, { tenantId: ctx.tenantId, chargeId: input.chargeId })
     ),
 
-  // ── Static QR presentations (Fase 5) ────────────────────────────────────
+  // ── Static QR presentations ────────────────────────────────────
   //
   // The QR shown at the register is a presentation, not a charge: it is
   // recorded locally so a payment that arrives later can still be matched,
