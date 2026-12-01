@@ -18,12 +18,12 @@
  *
  * @module services/payments/presentation
  */
-import { and, eq, lt, sql } from 'drizzle-orm';
+import { and, eq, lt, ne, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { nanoid } from 'nanoid';
 
 import type { DatabaseInstance } from '../../db/index.js';
-import { paymentOutbox, salePayments, sales } from '../../db/schema.js';
+import { cashSessions, paymentOutbox, salePayments, sales, sites } from '../../db/schema.js';
 import { resolveTenantCurrency } from '../../lib/currency.js';
 import { roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../audit-logs.js';
@@ -60,6 +60,25 @@ export interface Presentation {
   createdAt: string;
 }
 
+function readDestination(value: unknown): PresentationDestination {
+  if (typeof value === 'object' && value !== null) {
+    const candidate = value as Record<string, unknown>;
+    if (
+      typeof candidate.id === 'string' &&
+      typeof candidate.label === 'string' &&
+      typeof candidate.kind === 'string'
+    ) {
+      return { id: candidate.id, label: candidate.label, kind: candidate.kind };
+    }
+  }
+  return { id: '', label: '', kind: '' };
+}
+
+function sameCents(left: number, right: number): boolean {
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
+  return Math.round(roundMoney(left) * 100) === Math.round(roundMoney(right) * 100);
+}
+
 function toPresentation(row: {
   id: string;
   tenantId: string;
@@ -73,12 +92,12 @@ function toPresentation(row: {
   return {
     id: row.id,
     tenantId: row.tenantId,
-    siteId: String(payload.siteId ?? ''),
+    siteId: typeof payload.siteId === 'string' ? payload.siteId : '',
     amount: row.amount,
     currencyCode: row.currencyCode,
-    destination: payload.destination as PresentationDestination,
+    destination: readDestination(payload.destination),
     status: row.status,
-    startedBy: (payload.startedBy as string | undefined) ?? null,
+    startedBy: typeof payload.startedBy === 'string' ? payload.startedBy : null,
     createdAt: row.createdAt,
   };
 }
@@ -94,83 +113,118 @@ export function startPresentation(
   db: DatabaseInstance,
   input: StartPresentationInput
 ): Presentation {
-  const scope = `presentation:${input.tenantId}:${input.idempotencyKey}`;
-
-  const existing = db
-    .select()
-    .from(paymentOutbox)
-    .where(
-      and(
-        eq(paymentOutbox.tenantId, input.tenantId),
-        eq(paymentOutbox.kind, 'presentation'),
-        eq(paymentOutbox.idempotencyKey, scope)
-      )
-    )
-    .get();
-  if (existing) return toPresentation(existing);
-
+  const idempotencyKey = input.idempotencyKey.trim();
+  if (idempotencyKey.length === 0) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'A presentation needs an idempotency key',
+    });
+  }
+  const siteId = input.siteId.trim();
+  if (siteId.length === 0) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'A presentation needs a site' });
+  }
   const amount = roundMoney(input.amount);
-  if (amount <= 0) {
+  if (!Number.isFinite(amount) || amount <= 0) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'A presentation needs an amount' });
   }
+  const scope = `presentation:${input.tenantId}:${idempotencyKey}`;
 
-  const id = nanoid();
-  const now = new Date().toISOString();
-  const currencyCode = resolveTenantCurrency(db, input.tenantId);
+  return db.transaction(
+    tx => {
+      const site = tx
+        .select({ id: sites.id })
+        .from(sites)
+        .where(and(eq(sites.id, siteId), eq(sites.tenantId, input.tenantId)))
+        .get();
+      if (!site) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Site not found for this tenant' });
+      }
 
-  db.transaction(tx => {
-    tx.insert(paymentOutbox)
-      .values({
-        id,
+      const existing = tx
+        .select()
+        .from(paymentOutbox)
+        .where(
+          and(
+            eq(paymentOutbox.tenantId, input.tenantId),
+            eq(paymentOutbox.kind, 'presentation'),
+            eq(paymentOutbox.idempotencyKey, scope)
+          )
+        )
+        .get();
+      if (existing) {
+        const stored = toPresentation(existing);
+        if (
+          stored.siteId !== siteId ||
+          !sameCents(stored.amount, amount) ||
+          stored.destination.id !== input.destination.id
+        ) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This idempotency key already belongs to a different QR presentation',
+          });
+        }
+        return stored;
+      }
+
+      const id = nanoid();
+      const now = new Date().toISOString();
+      const currencyCode = resolveTenantCurrency(tx, input.tenantId);
+
+      tx.insert(paymentOutbox)
+        .values({
+          id,
+          tenantId: input.tenantId,
+          // No rail: a static QR is shown, never charged through a provider.
+          railId: 'static_qr',
+          kind: 'presentation',
+          status: 'presented',
+          amount,
+          currencyCode,
+          reference: idempotencyKey,
+          payload: {
+            source: 'register',
+            siteId,
+            startedBy: input.userId,
+            destination: input.destination,
+          },
+          attempts: 0,
+          idempotencyKey: scope,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+      writeAuditLog({
+        tx,
         tenantId: input.tenantId,
-        // No rail: a static QR is shown, never charged through a provider.
-        railId: 'static_qr',
-        kind: 'presentation',
-        status: 'presented',
-        amount,
-        currencyCode,
-        reference: input.idempotencyKey,
-        payload: {
-          source: 'register',
-          siteId: input.siteId,
-          startedBy: input.userId,
+        actorId: input.userId,
+        action: 'payment.presentation_started',
+        resourceType: 'payment_outbox',
+        resourceId: id,
+        before: null,
+        after: {
+          amount,
+          currencyCode,
+          siteId,
           destination: input.destination,
         },
-        attempts: 0,
-        idempotencyKey: scope,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
-    writeAuditLog({
-      tx,
-      tenantId: input.tenantId,
-      actorId: input.userId,
-      action: 'payment.presentation_started',
-      resourceType: 'sale',
-      resourceId: id,
-      before: null,
-      after: {
+        ...(input.operationId !== undefined ? { operationId: input.operationId } : {}),
+      });
+
+      return {
+        id,
+        tenantId: input.tenantId,
+        siteId,
         amount,
         currencyCode,
-        siteId: input.siteId,
         destination: input.destination,
-      },
-      ...(input.operationId !== undefined ? { operationId: input.operationId } : {}),
-    });
-  });
-
-  return {
-    id,
-    tenantId: input.tenantId,
-    siteId: input.siteId,
-    amount,
-    currencyCode,
-    destination: input.destination,
-    status: 'presented',
-    startedBy: input.userId,
-    createdAt: now,
-  };
+        status: 'presented',
+        startedBy: input.userId,
+        createdAt: now,
+      };
+    },
+    { behavior: 'immediate' }
+  );
 }
 
 /** Read one presentation inside its tenant. */
@@ -217,102 +271,190 @@ export function linkPresentationToSale(
     operationId?: string | undefined;
   }
 ): Presentation {
-  const presentation = getPresentation(db, args.tenantId, args.presentationId);
-
-  if (presentation.status === 'linked') {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'This presentation is already linked to a sale',
-    });
-  }
-  if (presentation.status === 'closed_admin') {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'This presentation was closed administratively',
-    });
-  }
-  if (presentation.siteId !== args.siteId) {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'The presentation belongs to another site',
-    });
-  }
-  if (Math.abs(roundMoney(presentation.amount) - roundMoney(args.amount)) >= 0.005) {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'The sale amount does not match the amount the customer was shown',
-    });
-  }
-
-  const sale = db
-    .select({ id: sales.id })
-    .from(sales)
-    .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
-    .get();
-  if (!sale) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found for this tenant' });
-  }
-  if (args.salePaymentId !== null) {
-    const tender = db
-      .select({ id: salePayments.id })
-      .from(salePayments)
-      .where(
-        and(
-          eq(salePayments.id, args.salePaymentId),
-          eq(salePayments.tenantId, args.tenantId),
-          eq(salePayments.saleId, args.saleId)
-        )
-      )
-      .get();
-    if (!tender) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Tender not found for this sale' });
-    }
-  }
-
   const now = new Date().toISOString();
-  db.transaction(tx => {
-    const result = tx
-      .update(paymentOutbox)
-      .set({
-        status: 'linked',
-        salePaymentId: args.salePaymentId,
-        payload: {
-          source: 'register',
-          siteId: presentation.siteId,
-          startedBy: presentation.startedBy,
-          destination: presentation.destination,
-          saleId: args.saleId,
-        },
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(paymentOutbox.id, args.presentationId),
-          eq(paymentOutbox.tenantId, args.tenantId),
-          sql`${paymentOutbox.status} IN ('presented', 'timeout')`
+  return db.transaction(
+    tx => {
+      const row = tx
+        .select()
+        .from(paymentOutbox)
+        .where(
+          and(
+            eq(paymentOutbox.id, args.presentationId),
+            eq(paymentOutbox.tenantId, args.tenantId),
+            eq(paymentOutbox.kind, 'presentation')
+          )
         )
-      )
-      .run();
-    if (Number(result.changes) !== 1) {
-      throw new TRPCError({
-        code: 'CONFLICT',
-        message: 'This presentation was already linked or closed',
-      });
-    }
-    writeAuditLog({
-      tx,
-      tenantId: args.tenantId,
-      actorId: args.actorId,
-      action: 'payment.presentation_linked',
-      resourceType: 'sale',
-      resourceId: args.presentationId,
-      before: { status: presentation.status },
-      after: { status: 'linked', saleId: args.saleId, salePaymentId: args.salePaymentId },
-      ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
-    });
-  });
+        .get();
+      if (!row) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Presentation not found' });
+      }
+      const presentation = toPresentation(row);
 
-  return { ...presentation, status: 'linked' };
+      if (presentation.status === 'linked') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This presentation is already linked to a sale',
+        });
+      }
+      if (presentation.status === 'closed_admin') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This presentation was closed administratively',
+        });
+      }
+      if (presentation.siteId !== args.siteId) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The presentation belongs to another site',
+        });
+      }
+      if (!sameCents(presentation.amount, args.amount)) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The sale amount does not match the amount the customer was shown',
+        });
+      }
+
+      const sale = tx
+        .select({ id: sales.id, cashSessionId: sales.cashSessionId })
+        .from(sales)
+        .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
+        .get();
+      if (!sale) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found for this tenant' });
+      }
+      if (sale.cashSessionId) {
+        const saleSiteId =
+          tx
+            .select({ siteId: cashSessions.siteId })
+            .from(cashSessions)
+            .where(
+              and(eq(cashSessions.id, sale.cashSessionId), eq(cashSessions.tenantId, args.tenantId))
+            )
+            .get()?.siteId ?? null;
+        if (saleSiteId !== null && saleSiteId !== args.siteId) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'The sale belongs to another site',
+          });
+        }
+      }
+
+      if (args.salePaymentId !== null) {
+        const tender = tx
+          .select({
+            id: salePayments.id,
+            method: salePayments.method,
+            amount: salePayments.amount,
+          })
+          .from(salePayments)
+          .where(
+            and(
+              eq(salePayments.id, args.salePaymentId),
+              eq(salePayments.tenantId, args.tenantId),
+              eq(salePayments.saleId, args.saleId)
+            )
+          )
+          .get();
+        if (!tender) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Tender not found for this sale' });
+        }
+        if (tender.method !== 'transfer') {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'The tender is not a transfer of this sale',
+          });
+        }
+        if (!sameCents(presentation.amount, tender.amount)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'The tender amount does not match the amount the customer was shown',
+          });
+        }
+        const alreadyLinked = tx
+          .select({ id: paymentOutbox.id })
+          .from(paymentOutbox)
+          .where(
+            and(
+              eq(paymentOutbox.tenantId, args.tenantId),
+              eq(paymentOutbox.kind, 'presentation'),
+              eq(paymentOutbox.salePaymentId, args.salePaymentId),
+              ne(paymentOutbox.id, args.presentationId)
+            )
+          )
+          .get();
+        if (alreadyLinked) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'This tender already has a linked QR presentation',
+          });
+        }
+      }
+
+      const result = tx
+        .update(paymentOutbox)
+        .set({
+          status: 'linked',
+          salePaymentId: args.salePaymentId,
+          payload: {
+            ...(row.payload ?? {}),
+            saleId: args.saleId,
+          },
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(paymentOutbox.id, args.presentationId),
+            eq(paymentOutbox.tenantId, args.tenantId),
+            eq(paymentOutbox.kind, 'presentation'),
+            sql`${paymentOutbox.status} IN ('presented', 'timeout')`
+          )
+        )
+        .run();
+      if (Number(result.changes) !== 1) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This presentation was already linked or closed',
+        });
+      }
+
+      if (args.salePaymentId !== null) {
+        const destination = readDestination(row.payload?.destination);
+        const tenderUpdate = tx
+          .update(salePayments)
+          .set({
+            destinationSnapshot: destination.id ? destination : null,
+            transferDestinationId: destination.id || null,
+          })
+          .where(
+            and(
+              eq(salePayments.id, args.salePaymentId),
+              eq(salePayments.tenantId, args.tenantId),
+              eq(salePayments.saleId, args.saleId)
+            )
+          )
+          .run();
+        if (Number(tenderUpdate.changes) !== 1) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'Tender could not be linked' });
+        }
+      }
+
+      writeAuditLog({
+        tx,
+        tenantId: args.tenantId,
+        actorId: args.actorId,
+        action: 'payment.presentation_linked',
+        resourceType: 'payment_outbox',
+        resourceId: args.presentationId,
+        before: { status: presentation.status },
+        after: { status: 'linked', saleId: args.saleId, salePaymentId: args.salePaymentId },
+        ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
+      });
+
+      return { ...presentation, status: 'linked' };
+    },
+    { behavior: 'immediate' }
+  );
 }
 
 /**
@@ -332,40 +474,57 @@ export function closePresentationAdmin(
     operationId?: string | undefined;
   }
 ): Presentation {
-  const presentation = getPresentation(db, args.tenantId, args.presentationId);
-  if (presentation.status === 'linked') {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'A linked presentation cannot be closed administratively',
-    });
-  }
-
   const now = new Date().toISOString();
-  db.transaction(tx => {
-    tx.update(paymentOutbox)
-      .set({ status: 'closed_admin', updatedAt: now })
-      .where(
-        and(
-          eq(paymentOutbox.id, args.presentationId),
-          eq(paymentOutbox.tenantId, args.tenantId),
-          eq(paymentOutbox.kind, 'presentation')
-        )
-      )
-      .run();
-    writeAuditLog({
-      tx,
-      tenantId: args.tenantId,
-      actorId: args.actorId,
-      action: 'payment.presentation_closed_admin',
-      resourceType: 'sale',
-      resourceId: args.presentationId,
-      before: { status: presentation.status },
-      after: { status: 'closed_admin', note: args.note },
-      ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
-    });
-  });
+  return db.transaction(
+    tx => {
+      const presentation = getPresentation(tx, args.tenantId, args.presentationId);
+      if (presentation.status === 'linked') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'A linked presentation cannot be closed administratively',
+        });
+      }
+      if (presentation.status === 'closed_admin') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This presentation was already closed administratively',
+        });
+      }
 
-  return { ...presentation, status: 'closed_admin' };
+      const result = tx
+        .update(paymentOutbox)
+        .set({ status: 'closed_admin', updatedAt: now })
+        .where(
+          and(
+            eq(paymentOutbox.id, args.presentationId),
+            eq(paymentOutbox.tenantId, args.tenantId),
+            eq(paymentOutbox.kind, 'presentation'),
+            sql`${paymentOutbox.status} IN ('presented', 'timeout')`
+          )
+        )
+        .run();
+      if (Number(result.changes) !== 1) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This presentation was already linked or closed',
+        });
+      }
+      writeAuditLog({
+        tx,
+        tenantId: args.tenantId,
+        actorId: args.actorId,
+        action: 'payment.presentation_closed_admin',
+        resourceType: 'payment_outbox',
+        resourceId: args.presentationId,
+        before: { status: presentation.status },
+        after: { status: 'closed_admin', note: args.note },
+        ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
+      });
+
+      return { ...presentation, status: 'closed_admin' };
+    },
+    { behavior: 'immediate' }
+  );
 }
 
 /**
@@ -382,20 +541,8 @@ export function expirePresentations(
   const now = args.now ?? new Date();
   const cutoff = new Date(now.getTime() - (args.ttlMs ?? PRESENTATION_TTL_MS)).toISOString();
 
-  const expired = db
-    .select({ id: paymentOutbox.id })
-    .from(paymentOutbox)
-    .where(
-      and(
-        eq(paymentOutbox.kind, 'presentation'),
-        eq(paymentOutbox.status, 'presented'),
-        lt(paymentOutbox.createdAt, cutoff)
-      )
-    )
-    .all();
-  if (expired.length === 0) return 0;
-
-  db.update(paymentOutbox)
+  const result = db
+    .update(paymentOutbox)
     .set({ status: 'timeout', updatedAt: now.toISOString() })
     .where(
       and(
@@ -405,7 +552,7 @@ export function expirePresentations(
       )
     )
     .run();
-  return expired.length;
+  return Number(result.changes);
 }
 
 /** Presentations still open for one site, for the register and reconciliation. */
@@ -421,7 +568,8 @@ export function listOpenPresentations(
       and(
         eq(paymentOutbox.tenantId, tenantId),
         eq(paymentOutbox.kind, 'presentation'),
-        eq(paymentOutbox.status, 'presented')
+        eq(paymentOutbox.status, 'presented'),
+        sql`json_extract(${paymentOutbox.payload}, '$.siteId') = ${siteId}`
       )
     )
     .all()
@@ -442,7 +590,7 @@ export function listOpenPresentations(
  * reconciliation exists for.
  */
 export function linkPresentationToTender(
-  tx: Pick<DatabaseInstance, 'update'>,
+  tx: Pick<DatabaseInstance, 'select' | 'update' | 'insert'>,
   args: {
     tenantId: string;
     /** Site of the sale, resolved by the caller from its cash session. */
@@ -451,9 +599,11 @@ export function linkPresentationToTender(
     salePaymentId: string;
     presentationId: string;
     amount: number;
+    actorId: string;
+    operationId?: string | undefined;
   }
 ): void {
-  const presentation = (tx as unknown as DatabaseInstance)
+  const presentation = tx
     .select()
     .from(paymentOutbox)
     .where(
@@ -470,7 +620,7 @@ export function linkPresentationToTender(
       message: `Presentation ${args.presentationId} does not belong to this tenant`,
     });
   }
-  if (Math.abs(roundMoney(presentation.amount) - roundMoney(args.amount)) >= 0.005) {
+  if (!sameCents(presentation.amount, args.amount)) {
     throw new TRPCError({
       code: 'CONFLICT',
       message: 'The presentation amount does not match the tender being charged',
@@ -482,6 +632,25 @@ export function linkPresentationToTender(
     throw new TRPCError({
       code: 'CONFLICT',
       message: 'The presentation was shown at another site; reopen the QR at this till',
+    });
+  }
+
+  const alreadyLinked = tx
+    .select({ id: paymentOutbox.id })
+    .from(paymentOutbox)
+    .where(
+      and(
+        eq(paymentOutbox.tenantId, args.tenantId),
+        eq(paymentOutbox.kind, 'presentation'),
+        eq(paymentOutbox.salePaymentId, args.salePaymentId),
+        ne(paymentOutbox.id, args.presentationId)
+      )
+    )
+    .get();
+  if (alreadyLinked) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'This tender already has a linked QR presentation',
     });
   }
 
@@ -518,13 +687,37 @@ export function linkPresentationToTender(
   // day close read a frozen snapshot instead of the live configuration. Both
   // columns are written in this same transaction: a half-linked tender would
   // print no destination and group the sale under a snapshotless key.
-  tx.update(salePayments)
+  const destination = readDestination(presentation.payload?.destination);
+  const tenderUpdate = tx
+    .update(salePayments)
     .set({
-      destinationSnapshot: (presentation.payload?.destination ??
-        null) as PresentationDestination | null,
-      transferDestinationId:
-        (presentation.payload?.destination as PresentationDestination | undefined)?.id ?? null,
+      destinationSnapshot: destination.id ? destination : null,
+      transferDestinationId: destination.id || null,
     })
-    .where(and(eq(salePayments.id, args.salePaymentId), eq(salePayments.tenantId, args.tenantId)))
+    .where(
+      and(
+        eq(salePayments.id, args.salePaymentId),
+        eq(salePayments.tenantId, args.tenantId),
+        eq(salePayments.saleId, args.saleId)
+      )
+    )
     .run();
+  if (Number(tenderUpdate.changes) !== 1) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Transfer tender not found for this sale',
+    });
+  }
+
+  writeAuditLog({
+    tx: tx as unknown as DatabaseInstance,
+    tenantId: args.tenantId,
+    actorId: args.actorId,
+    action: 'payment.presentation_linked',
+    resourceType: 'payment_outbox',
+    resourceId: args.presentationId,
+    before: { status: presentation.status },
+    after: { status: 'linked', saleId: args.saleId, salePaymentId: args.salePaymentId },
+    ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
+  });
 }

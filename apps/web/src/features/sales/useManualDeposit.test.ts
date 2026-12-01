@@ -207,8 +207,7 @@ describe('useManualDeposit', () => {
     const { result } = mount();
     const keyOf = (call: number): unknown => {
       const payload = state.mutation.mutateAsync.mock.calls[call]?.[0] as
-        | { idempotencyKey: string }
-        | undefined;
+        { idempotencyKey: string } | undefined;
       return payload?.idempotencyKey;
     };
 
@@ -448,6 +447,32 @@ describe('useManualDeposit', () => {
       expect(result.current.currentState.phase).toBe('loading');
       expect(result.current.currentState.appliedAmount).toBeNull();
       expect(result.current.currentState.confirmationStatus).toBeNull();
+    });
+
+    it('reports notRefreshed instead of absent when the pending list hits its cap', () => {
+      state.query.data = Array.from({ length: 200 }, (_, index) =>
+        row({ saleId: `other-${index}`, salePaymentId: `pay-other-${index}` })
+      );
+      const { result } = mount();
+
+      expect(result.current.currentState.phase).toBe('notRefreshed');
+    });
+
+    it('attributes a settled mutation to the submitted tender when the selected tender changed', async () => {
+      const { result, rerender } = mount();
+      rerender({ tenderArg: { ...tender, salePaymentId: 'pay-2' } });
+
+      await act(async () => {
+        (
+          state.mutationOptions?.onSuccess as
+            ((answer: unknown, variables?: unknown) => void) | undefined
+        )?.(
+          { appliedAmount: 40, surplusAmount: 0, status: 'needs_reconciliation' },
+          { siteId: 'site-1', saleId: 'sale-1', salePaymentId: 'pay-1', idempotencyKey: 'k-1' }
+        );
+      });
+
+      expect(result.current.result).toBeNull();
     });
   });
 });

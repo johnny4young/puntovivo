@@ -122,47 +122,47 @@ export const walletChargeInput = z
 
 export const startPresentationInput = z
   .object({
-    siteId: z.string().min(1).max(64),
-    destinationId: z.string().min(1).max(64),
+    siteId: z.string().trim().min(1).max(64),
+    destinationId: z.string().trim().min(1).max(64),
     amount: z.number().positive().max(1_000_000_000),
     /** Stable per checkout attempt, so a re-render or offline retry reuses it. */
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
 export const presentationInput = z
   .object({
-    presentationId: z.string().min(1).max(64),
+    presentationId: z.string().trim().min(1).max(64),
   })
   .strict();
 
 export const openPresentationsInput = z
   .object({
-    siteId: z.string().min(1).max(64),
+    siteId: z.string().trim().min(1).max(64),
   })
   .strict();
 
 export const linkPresentationInput = z
   .object({
-    presentationId: z.string().min(1).max(64),
-    siteId: z.string().min(1).max(64),
+    presentationId: z.string().trim().min(1).max(64),
+    siteId: z.string().trim().min(1).max(64),
     amount: z.number().positive().max(1_000_000_000),
-    saleId: z.string().min(1).max(64),
-    salePaymentId: z.string().min(1).max(64).nullish(),
+    saleId: z.string().trim().min(1).max(64),
+    salePaymentId: z.string().trim().min(1).max(64).nullish(),
   })
   .strict();
 
 export const closePresentationInput = z
   .object({
-    presentationId: z.string().min(1).max(64),
-    note: z.string().min(1).max(500),
+    presentationId: z.string().trim().min(1).max(64),
+    note: z.string().trim().min(1).max(500),
   })
   .strict();
 
 /** Pending transfer tenders, with the filters the reconciliation centre needs. */
 export const pendingTransfersInput = z
   .object({
-    siteId: z.string().min(1).max(64).optional(),
+    siteId: z.string().trim().min(1).max(64).optional(),
     status: z
       .enum([
         'pending',
@@ -171,6 +171,7 @@ export const pendingTransfersInput = z
         'provider_confirmed',
         'rejected',
         'needs_reconciliation',
+        'cancelled',
       ])
       .optional(),
     from: z.string().min(1).max(40).optional(),
@@ -182,14 +183,14 @@ export const pendingTransfersInput = z
 /** Money the operator verified against the bank statement. */
 export const registerManualDepositInput = z
   .object({
-    siteId: z.string().min(1).max(64),
-    saleId: z.string().min(1).max(64),
-    salePaymentId: z.string().min(1).max(64),
+    siteId: z.string().trim().min(1).max(64),
+    saleId: z.string().trim().min(1).max(64),
+    salePaymentId: z.string().trim().min(1).max(64),
     verifiedAmount: z.number().positive().max(1_000_000_000),
-    reference: z.string().min(1).max(120).optional(),
-    valueDate: z.string().min(1).max(40).optional(),
-    note: z.string().min(1).max(500).optional(),
-    idempotencyKey: z.string().min(1).max(128).optional(),
+    reference: z.string().trim().min(1).max(120).optional(),
+    valueDate: z.string().trim().min(1).max(40).optional(),
+    note: z.string().trim().min(1).max(500).optional(),
+    idempotencyKey: z.string().trim().min(1).max(128).optional(),
   })
   .strict();
 

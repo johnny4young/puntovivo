@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { keepPreviousData } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, Clock, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -79,14 +79,6 @@ export function SalePaymentTransferSection({
     },
     [onPresentationChange]
   );
-  // Record the store QR that is actually on screen. Never awaited by the sale.
-  useStoreQrPresentation({
-    siteId,
-    destinationId: storeQr?.id ?? null,
-    amount: qrAmount,
-    enabled: storeQr !== null && amountSettled && !providerCharge,
-    onChange: handlePresentationChange,
-  });
   // The customer display must not keep showing a QR the server no longer holds
   // as live: an expired or administratively closed presentation is exactly the
   // case where the customer would otherwise pay against a QR the till already
@@ -102,6 +94,17 @@ export function SalePaymentTransferSection({
       refetchOnReconnect: true,
     }
   );
+  // Record the store QR that is actually on screen. Never awaited by the sale.
+  useStoreQrPresentation({
+    siteId,
+    destinationId: storeQr?.id ?? null,
+    amount: qrAmount,
+    enabled: storeQr !== null && amountSettled && !providerCharge,
+    unlinkable:
+      presentationStatus.data?.status === 'linked' ||
+      presentationStatus.data?.status === 'closed_admin',
+    onChange: handlePresentationChange,
+  });
   // Fail closed once we know an id and cannot confirm it is live: a QR the
   // till would refuse to link must not stay on the customer screen. While the
   // first read is in flight we stay open, or the QR would blink on every mount.
@@ -144,7 +147,7 @@ export function SalePaymentTransferSection({
     autoConfirmedRef.current = approvedReference;
     onConfirm();
   }, [approvedReference, canSubmit, onConfirm, referenceValid]);
-  const displayOwner = presentationId ?? 'static-qr';
+  const displayOwner = useId();
   useEffect(() => {
     if (!presentationLive) {
       clearDisplayTransfer(displayOwner);
@@ -372,6 +375,7 @@ function WalletStatusNote({
           type="button"
           className="ml-auto shrink-0 font-semibold text-primary-700 underline"
           title={t('payment.wallet.cancelAttemptHint')}
+          disabled={autoConfirming}
           onClick={onCancelAttempt}
           data-testid="sale-payment-wallet-cancel"
         >

@@ -30,7 +30,6 @@ import { roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../audit-logs.js';
 
 const PENDING_STATUSES = ['pending', 'customer_reported', 'needs_reconciliation'] as const;
-type PendingTransferStatus = (typeof PENDING_STATUSES)[number];
 
 /** The immutable audit action that records one deposit movement. */
 const DEPOSIT_AUDIT_ACTION = 'sale_payment.transfer_manual_confirmed';
@@ -246,7 +245,11 @@ export function accumulateSaleDeposits(
   args: {
     tenantId: string;
     saleId: string;
-    tenders: readonly { id: string; amount: number }[];
+    tenders: readonly {
+      id: string;
+      amount: number;
+      confirmationStatus?: TransferConfirmationStatus | null;
+    }[];
   }
 ): Map<string, DepositAccumulation> {
   const accumulationByTender = new Map<string, DepositAccumulation>();
@@ -257,6 +260,7 @@ export function accumulateSaleDeposits(
   );
 
   for (const tender of args.tenders) {
+    if (notAppliedReasonFor(tender.confirmationStatus) !== null) continue;
     const deposits = amountsByTender.get(tender.id);
     if (!deposits) continue;
     accumulationByTender.set(tender.id, summarizeDeposits(tender.amount, deposits));
@@ -274,7 +278,7 @@ export function listPendingTransfers(
   args: {
     tenantId: string;
     siteId?: string | undefined;
-    status?: string | undefined;
+    status?: TransferConfirmationStatus | undefined;
     from?: string | undefined;
     to?: string | undefined;
     limit?: number | undefined;
@@ -284,18 +288,22 @@ export function listPendingTransfers(
     eq(salePayments.tenantId, args.tenantId),
     eq(salePayments.method, 'transfer'),
     args.status
-      ? eq(salePayments.confirmationStatus, args.status as PendingTransferStatus)
+      ? eq(salePayments.confirmationStatus, args.status)
       : inArray(salePayments.confirmationStatus, [...PENDING_STATUSES]),
   ];
   if (args.from) conditions.push(gte(salePayments.createdAt, args.from));
   if (args.to) conditions.push(lte(salePayments.createdAt, args.to));
+
+  const resolvedSiteId = sql<
+    string | null
+  >`coalesce(${cashSessions.siteId}, ${siteTransferDestinations.siteId})`;
 
   const rows = db
     .select({
       salePaymentId: salePayments.id,
       saleId: salePayments.saleId,
       saleNumber: sales.saleNumber,
-      siteId: siteTransferDestinations.siteId,
+      siteId: resolvedSiteId,
       amount: salePayments.amount,
       reference: salePayments.reference,
       confirmationStatus: salePayments.confirmationStatus,
@@ -305,17 +313,21 @@ export function listPendingTransfers(
       createdAt: salePayments.createdAt,
     })
     .from(salePayments)
-    .innerJoin(sales, eq(sales.id, salePayments.saleId))
-    //  carries no site column, so the site is the destination's. Tenders
-    // written before destinations existed have none and only appear when the
-    // surface is not filtered by site.
+    .innerJoin(sales, and(eq(sales.id, salePayments.saleId), eq(sales.tenantId, args.tenantId)))
+    .leftJoin(
+      cashSessions,
+      and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, args.tenantId))
+    )
+    // `sale_payments` carries no site column, so the site is resolved from the
+    // sale's cash session first and falls back to the frozen destination's site.
     .leftJoin(
       siteTransferDestinations,
-      eq(siteTransferDestinations.id, salePayments.transferDestinationId)
+      and(
+        eq(siteTransferDestinations.id, salePayments.transferDestinationId),
+        eq(siteTransferDestinations.tenantId, args.tenantId)
+      )
     )
-    .where(
-      and(...conditions, ...(args.siteId ? [eq(siteTransferDestinations.siteId, args.siteId)] : []))
-    )
+    .where(and(...conditions, ...(args.siteId ? [sql`${resolvedSiteId} = ${args.siteId}`] : [])))
     .orderBy(desc(salePayments.createdAt))
     .limit(args.limit ?? 100)
     .all();
@@ -333,6 +345,14 @@ export function listPendingTransfers(
   );
 
   return rows.map(row => {
+    const dead = notAppliedReasonFor(row.confirmationStatus) !== null;
+    if (dead) {
+      return {
+        ...row,
+        appliedAmount: 0,
+        surplusAmount: 0,
+      };
+    }
     const accumulation = summarizeDeposits(
       row.amount,
       depositsByTender.get(row.salePaymentId) ?? []
@@ -380,16 +400,20 @@ export function saleTransferTotals(
     if (row.status === 'rejected' || row.status === 'cancelled') continue;
     const amount = roundMoney(row.amount);
     if (row.method !== 'transfer') {
-      confirmed += amount;
+      confirmed = roundMoney(confirmed + amount);
       continue;
     }
-    if (row.status === 'manual_confirmed' || row.status === 'provider_confirmed') {
-      confirmed += amount;
+    if (isTransferConfirmed(row.status)) {
+      confirmed = roundMoney(confirmed + amount);
     } else {
-      pending += amount;
+      pending = roundMoney(pending + amount);
     }
   }
-  return { total: roundMoney(sale.total), confirmed, pending };
+  return {
+    total: roundMoney(sale.total),
+    confirmed: roundMoney(confirmed),
+    pending: roundMoney(pending),
+  };
 }
 
 /**
@@ -474,6 +498,7 @@ export function registerManualDeposit(
           amount: salePayments.amount,
           reference: salePayments.reference,
           confirmationStatus: salePayments.confirmationStatus,
+          transferDestinationId: salePayments.transferDestinationId,
         })
         .from(salePayments)
         .where(and(eq(salePayments.saleId, args.saleId), eq(salePayments.tenantId, args.tenantId)))
@@ -490,17 +515,26 @@ export function registerManualDeposit(
           message: 'Only transfer tenders take a deposit',
         });
       }
-      if (target.confirmationStatus === 'provider_confirmed') {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'This transfer was already confirmed by the provider',
-        });
-      }
 
-      const recorded = readRecordedDeposits(tx, {
-        tenantId: args.tenantId,
-        saleIds: [args.saleId],
-      }).filter(entry => entry.salePaymentId === args.salePaymentId);
+      if (saleSiteId === null && target.transferDestinationId) {
+        const destinationSiteId =
+          tx
+            .select({ siteId: siteTransferDestinations.siteId })
+            .from(siteTransferDestinations)
+            .where(
+              and(
+                eq(siteTransferDestinations.id, target.transferDestinationId),
+                eq(siteTransferDestinations.tenantId, args.tenantId)
+              )
+            )
+            .get()?.siteId ?? null;
+        if (destinationSiteId !== null && destinationSiteId !== args.siteId) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'The sale belongs to another site',
+          });
+        }
+      }
 
       const verifiedAmount = roundMoney(args.verifiedAmount);
       if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
@@ -512,12 +546,8 @@ export function registerManualDeposit(
 
       // A retried movement is not new money: answer with what was already
       // recorded for that key, without a second audit row or tender update.
-      // The key is resolved across the tenant, not across the tender being
-      // written, because a key names ONE movement (one tender of one sale). A
-      // retry replays the same tender and the same amount; anything else — the
-      // key used against another tender or sale, or for another amount — would
-      // write money for a movement that never happened, so it is refused inside
-      // this transaction instead of being applied.
+      // Checked before terminal-status guards so a retry whose tender settled
+      // in the meantime still returns the recorded movement outcome.
       if (args.idempotencyKey !== undefined) {
         const replay = findRecordedDepositByKey(tx, {
           tenantId: args.tenantId,
@@ -540,6 +570,29 @@ export function registerManualDeposit(
           };
         }
       }
+
+      if (target.confirmationStatus === 'provider_confirmed') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This transfer was already confirmed by the provider',
+        });
+      }
+
+      // A tender that is already closed (manual_confirmed or historical NULL)
+      // is terminal: accepting another deposit — even an exact-amount one —
+      // would overwrite confirmation metadata or double-record settled money.
+      if (isTransferConfirmed(target.confirmationStatus)) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message:
+            'This transfer is already closed; record the movement through reconciliation instead of reopening it',
+        });
+      }
+
+      const recorded = readRecordedDeposits(tx, {
+        tenantId: args.tenantId,
+        saleIds: [args.saleId],
+      }).filter(entry => entry.salePaymentId === args.salePaymentId);
 
       // The tender can be dead before the money lands: a replacement plan
       // rejected it, or the operator cancelled it. Rewriting it would resurrect
@@ -582,25 +635,6 @@ export function registerManualDeposit(
       const appliedAmounts = appliedDepositsByTender(recorded).get(args.salePaymentId) ?? [];
       const accumulation = summarizeDeposits(target.amount, [...appliedAmounts, verifiedAmount]);
       const status = accumulation.status;
-
-      // A tender that is already closed must never be reopened by a deposit:
-      // a partial instalment would otherwise downgrade a confirmed tender — or
-      // a historical NULL one, whose money the business already counts — to
-      // `needs_reconciliation`. The money is real, so it is refused here and
-      // left for the manual reconciliation path instead of silently rewriting
-      // a closed sale.
-      if (
-        status !== 'manual_confirmed' &&
-        (target.confirmationStatus === 'manual_confirmed' ||
-          target.confirmationStatus === null ||
-          target.confirmationStatus === undefined)
-      ) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message:
-            'This transfer is already closed; record the movement through reconciliation instead of reopening it',
-        });
-      }
 
       tx.update(salePayments)
         .set({
@@ -665,18 +699,29 @@ export function transferReconciliationCounters(
   const windowConditions = [];
   if (window?.from) windowConditions.push(gte(salePayments.createdAt, window.from));
   if (window?.to) windowConditions.push(lte(salePayments.createdAt, window.to));
+  const resolvedSiteId = sql<
+    string | null
+  >`coalesce(${cashSessions.siteId}, ${siteTransferDestinations.siteId})`;
   const rows = db
     .select({ status: salePayments.confirmationStatus, count: sql<number>`count(*)` })
     .from(salePayments)
+    .innerJoin(sales, and(eq(sales.id, salePayments.saleId), eq(sales.tenantId, tenantId)))
+    .leftJoin(
+      cashSessions,
+      and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, tenantId))
+    )
     .leftJoin(
       siteTransferDestinations,
-      eq(siteTransferDestinations.id, salePayments.transferDestinationId)
+      and(
+        eq(siteTransferDestinations.id, salePayments.transferDestinationId),
+        eq(siteTransferDestinations.tenantId, tenantId)
+      )
     )
     .where(
       and(
         eq(salePayments.tenantId, tenantId),
         eq(salePayments.method, 'transfer'),
-        ...(siteId ? [eq(siteTransferDestinations.siteId, siteId)] : []),
+        ...(siteId ? [sql`${resolvedSiteId} = ${siteId}`] : []),
         ...windowConditions
       )
     )

@@ -627,7 +627,11 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
   // lifecycle existed, pays no extra read for this.
   const lifecycleTenders = paymentRows
     .filter(payment => payment.method === 'transfer' && payment.confirmationStatus !== null)
-    .map(payment => ({ id: payment.id, amount: payment.amount }));
+    .map(payment => ({
+      id: payment.id,
+      amount: payment.amount,
+      confirmationStatus: payment.confirmationStatus,
+    }));
   const depositsByTender: Map<string, DepositAccumulation> =
     lifecycleTenders.length > 0
       ? accumulateSaleDeposits(db, { tenantId, saleId, tenders: lifecycleTenders })

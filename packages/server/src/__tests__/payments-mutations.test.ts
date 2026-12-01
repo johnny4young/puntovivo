@@ -495,4 +495,41 @@ describe('payments.markSettled', () => {
       TRPCError
     );
   });
+
+  it('refuses retrying an expired static QR presentation and omits presentations from methodBreakdown', async () => {
+    const h = await seedHarness('pres-guard');
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    await db.insert(paymentOutbox).values({
+      id: 'pres-timeout-1',
+      tenantId: h.tenantId,
+      salePaymentId: null,
+      railId: 'static_qr',
+      kind: 'presentation',
+      status: 'timeout',
+      amount: 55_000,
+      currencyCode: 'COP',
+      reference: 'pres-timeout-1',
+      providerTransactionId: null,
+      payload: { siteId: 'site-1' },
+      payloadVersion: 1,
+      attempts: 0,
+      nextRetryAt: null,
+      lastError: null,
+      priority: 0,
+      claimToken: null,
+      lockedAt: null,
+      idempotencyKey: 'presentation:pres-guard:1',
+      createdAt: now,
+      updatedAt: now,
+    });
+    const caller = appRouter.createCaller(buildCtx(h.tenantId, h.adminId, 'admin'));
+    await expect(caller.payments.retryOutbox({ outboxId: 'pres-timeout-1' })).rejects.toMatchObject(
+      {
+        cause: expect.objectContaining({ errorCode: 'PAYMENT_OUTBOX_NOT_RETRIABLE' }),
+      }
+    );
+    const breakdown = await caller.payments.methodBreakdown({ windowDays: 7 });
+    expect(breakdown.entries.some(entry => entry.railId === 'static_qr')).toBe(false);
+  });
 });

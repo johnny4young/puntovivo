@@ -56,17 +56,21 @@ export function useWalletCharge({
       toast.warning({ title: t('payment.wallet.leftApproved', { rail }) });
   });
 
+  const cancelCharge = useCallback((charge: { chargeId: string; railLabel: string }) => {
+    cancelRef.current(
+      { chargeId: charge.chargeId },
+      { onSuccess: left => left.status === 'approved' && warnPaidRef.current(charge.railLabel) }
+    );
+  }, []);
+
   // One shared guard for both leaving paths: the sheet closes (amount, method
   // or unmount) and the explicit operator cancellation.
   const leave = useCallback(() => {
     const charge = chargeRef.current;
     if (!charge || keepRef.current) return;
     chargeRef.current = null;
-    cancelRef.current(
-      { chargeId: charge.chargeId },
-      { onSuccess: left => left.status === 'approved' && warnPaidRef.current(charge.railLabel) }
-    );
-  }, []);
+    cancelCharge(charge);
+  }, [cancelCharge]);
 
   useEffect(() => {
     if (key === null) return;
@@ -74,10 +78,16 @@ export function useWalletCharge({
     startRef
       .current({ siteId, amount })
       .then(state => {
-        if (state.mode === 'live')
-          chargeRef.current = { chargeId: state.chargeId, railLabel: state.railLabel };
-        if (active) setResult({ key, state });
-        else leave();
+        const charge =
+          state.mode === 'live' ? { chargeId: state.chargeId, railLabel: state.railLabel } : null;
+        // A superseded run cancels only its own charge: the shared ref may
+        // already track the newer one on screen.
+        if (!active) {
+          if (charge && !keepRef.current) cancelCharge(charge);
+          return;
+        }
+        chargeRef.current = charge;
+        setResult({ key, state });
       })
       .catch(() => {
         if (active) setResult({ key, state: { mode: 'manual', providerUnavailable: true } });
@@ -86,12 +96,15 @@ export function useWalletCharge({
       active = false;
       leave();
     };
-  }, [amount, key, leave, siteId]);
+  }, [amount, cancelCharge, key, leave, siteId]);
 
+  // Falls back to manual so the store QR shows again; idle would hide it
+  // until the amount changes. Never drop the UI while a submission is keeping the charge.
   const cancelAttempt = useCallback(() => {
+    if (keepRef.current) return;
     leave();
-    setResult(null);
-  }, [leave]);
+    if (key !== null) setResult({ key, state: { mode: 'manual', providerUnavailable: false } });
+  }, [key, leave]);
 
   const started: WalletChargeState = result && result.key === key ? result.state : { mode: 'idle' };
   const live = started.mode === 'live' ? started : null;

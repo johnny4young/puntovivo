@@ -93,6 +93,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId,
         presentationId: presentation.id,
         amount: 45000,
+        actorId: userId,
       });
     });
 
@@ -129,6 +130,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
           salePaymentId,
           presentationId: presentation.id,
           amount: 20000,
+          actorId: userId,
         });
       })
     ).toThrow(/another site/);
@@ -158,6 +160,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId,
         presentationId: presentation.id,
         amount: 30000,
+        actorId: userId,
       });
     });
     const row = getDatabase()
@@ -179,6 +182,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId: first.salePaymentId,
         presentationId: presentation.id,
         amount: 20000,
+        actorId: userId,
       });
     });
 
@@ -194,6 +198,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
           salePaymentId: second.salePaymentId,
           presentationId: presentation.id,
           amount: 20000,
+          actorId: userId,
         });
         tx.delete(sales).where(eq(sales.id, second.saleId)).run();
       })
@@ -215,9 +220,55 @@ describe('linking a presentation to its tender inside the sale transaction', () 
           salePaymentId,
           presentationId: presentation.id,
           amount: 49000,
+          actorId: userId,
         });
       })
     ).toThrow(/does not match/i);
+    expect(() =>
+      getDatabase().transaction(tx => {
+        linkPresentationToTender(tx, {
+          tenantId,
+          siteId,
+          saleId,
+          salePaymentId,
+          presentationId: presentation.id,
+          amount: Number.NaN,
+          actorId: userId,
+        });
+      })
+    ).toThrow(/does not match/i);
+  });
+
+  it('refuses linking a second presentation to the same tender', () => {
+    const first = show(25000);
+    const second = show(25000);
+    const { saleId, salePaymentId } = saleWithTender(25000);
+
+    getDatabase().transaction(tx => {
+      linkPresentationToTender(tx, {
+        tenantId,
+        siteId,
+        saleId,
+        salePaymentId,
+        presentationId: first.id,
+        amount: 25000,
+        actorId: userId,
+      });
+    });
+
+    expect(() =>
+      getDatabase().transaction(tx => {
+        linkPresentationToTender(tx, {
+          tenantId,
+          siteId,
+          saleId,
+          salePaymentId,
+          presentationId: second.id,
+          amount: 25000,
+          actorId: userId,
+        });
+      })
+    ).toThrow(/already has a linked/i);
   });
 
   it('keeps two simultaneous checkouts independent', () => {
@@ -235,6 +286,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId: first.salePaymentId,
         presentationId: a.id,
         amount: 60000,
+        actorId: userId,
       });
     });
     getDatabase().transaction(tx => {
@@ -245,6 +297,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
         salePaymentId: second.salePaymentId,
         presentationId: b.id,
         amount: 60000,
+        actorId: userId,
       });
     });
 

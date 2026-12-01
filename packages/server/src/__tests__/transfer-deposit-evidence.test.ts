@@ -122,7 +122,10 @@ function saleTotal(saleId: string): number | undefined {
     .get()?.total;
 }
 
-function pendingRow(salePaymentId: string, status?: string) {
+function pendingRow(
+  salePaymentId: string,
+  status?: Parameters<typeof listPendingTransfers>[1]['status']
+) {
   return listPendingTransfers(getDatabase(), {
     tenantId,
     limit: 200,

@@ -2,6 +2,7 @@ import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 
 import type { ManualDepositTender } from '@/features/sales/useManualDeposit';
+import { roundMoney } from '@/lib/money';
 
 export type TransferReconciliationRow =
   inferRouterOutputs<AppRouter>['payments']['transferReconciliation']['rows'][number];
@@ -55,6 +56,7 @@ export interface DeriveTransferBucketsArgs {
   rows: TransferReconciliationRow[];
   outboxRows: PaymentOutboxRow[];
   outboxLimit: number;
+  outboxResolved?: boolean | undefined;
   pendingPresentations: number | null;
 }
 
@@ -69,12 +71,13 @@ export function deriveTransferBuckets({
   rows,
   outboxRows,
   outboxLimit,
+  outboxResolved = true,
   pendingPresentations,
 }: DeriveTransferBucketsArgs): TransferReconciliationTotals {
   const counter = (status: string): number => counters[status] ?? 0;
 
   const rowsTruncated = rows.length >= TRANSFER_ROW_LIMIT;
-  const outboxTruncated = outboxRows.length >= outboxLimit;
+  const outboxTruncated = !outboxResolved || outboxRows.length >= outboxLimit;
 
   const presentations = outboxRows.filter(row => row.kind === 'presentation');
   const expired = presentations.filter(row => row.status === 'timeout');
@@ -85,10 +88,10 @@ export function deriveTransferBuckets({
   // A deposit chain that does not match the tender exactly: short of the
   // expected amount, or over it.
   const partialOrOver = rows.filter(
-    row => row.appliedAmount > 0 && (row.appliedAmount < row.amount || row.surplusAmount > 0)
+    row => row.surplusAmount > 0 || (row.appliedAmount > 0 && row.appliedAmount < row.amount)
   );
   const withSurplus = rows.filter(row => row.surplusAmount > 0);
-  const surplusTotal = rows.reduce((total, row) => total + row.surplusAmount, 0);
+  const surplusTotal = rows.reduce((total, row) => roundMoney(total + row.surplusAmount), 0);
 
   return {
     reported: counter('customer_reported'),
@@ -107,7 +110,7 @@ export function deriveTransferBuckets({
   };
 }
 
-/** The 5.5 contract, fed from the row the server returned. */
+/** Adapt a reconciliation row into the ManualDepositTender contract. */
 export function toManualDepositTender(row: TransferReconciliationRow): ManualDepositTender {
   return {
     saleId: row.saleId,

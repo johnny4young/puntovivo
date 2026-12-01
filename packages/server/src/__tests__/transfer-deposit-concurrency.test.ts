@@ -164,7 +164,7 @@ class SecondConnection {
   }
 }
 
-/** Narrow a worker reply, failing loudly instead of mis-reading it. */
+/** Narrow a worker reply, failing loudly instead of misreading it. */
 function replyOf<Kind extends WorkerReplyBody['kind']>(
   reply: WorkerReplyBody,
   kind: Kind
@@ -288,7 +288,10 @@ function saleTotal(saleId: string): number | undefined {
     .get()?.total;
 }
 
-function transferRow(salePaymentId: string, status: string) {
+function transferRow(
+  salePaymentId: string,
+  status: NonNullable<Parameters<typeof listPendingTransfers>[1]['status']>
+) {
   return listPendingTransfers(getDatabase(), { tenantId, status, limit: 500 }).find(
     row => row.salePaymentId === salePaymentId
   );

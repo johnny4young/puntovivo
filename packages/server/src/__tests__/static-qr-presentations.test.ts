@@ -309,4 +309,27 @@ describe('static QR presentations', () => {
     const presentation = show();
     expect(() => getPresentation(getDatabase(), nanoid(), presentation.id)).toThrow(/not found/i);
   });
+
+  it('rejects closing an already closed presentation twice and rejects mismatched idempotency replay', () => {
+    const key = `replay-${nanoid()}`;
+    show(key, 30000);
+    expect(() => show(key, 35000)).toThrow(/different QR presentation/i);
+    expect(() => show(nanoid(), Number.NaN)).toThrow(/amount/i);
+
+    const presentation = show(undefined, 18000);
+    closePresentationAdmin(getDatabase(), {
+      tenantId,
+      presentationId: presentation.id,
+      actorId: userId,
+      note: 'Closed once',
+    });
+    expect(() =>
+      closePresentationAdmin(getDatabase(), {
+        tenantId,
+        presentationId: presentation.id,
+        actorId: userId,
+        note: 'Closed twice',
+      })
+    ).toThrow(/already closed/i);
+  });
 });

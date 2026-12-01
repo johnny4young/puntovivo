@@ -28,7 +28,7 @@ const CONFIRMED_STATUSES: ReadonlySet<TransferConfirmationStatus> = new Set([
   'provider_confirmed',
 ]);
 
-/** Tenders that still count toward the sale total (sum invariant). */
+/** Superseded tenders: excluded from active and received sums, kept as history. */
 const SUPERSEDED_STATUSES: ReadonlySet<TransferConfirmationStatus> = new Set([
   'rejected',
   'cancelled',
@@ -77,6 +77,7 @@ const ALLOWED_TRANSITIONS: Readonly<
     'manual_confirmed',
     'provider_confirmed',
     'needs_reconciliation',
+    'rejected',
     'cancelled',
   ],
   customer_reported: ['manual_confirmed', 'provider_confirmed', 'rejected', 'needs_reconciliation'],
@@ -109,18 +110,25 @@ export function canTransition(
     return { allowed: false, reason: 'same_state' };
   }
   const next = ALLOWED_TRANSITIONS[from];
+  if (!next) {
+    return { allowed: false, reason: 'not_permitted' };
+  }
   if (next.length === 0) {
     return { allowed: false, reason: 'terminal' };
   }
   return next.includes(to) ? { allowed: true } : { allowed: false, reason: 'not_permitted' };
 }
 
-/** A source is only ever legal together with an effective confirmation. */
+/** A source is only ever legal together with a matching effective confirmation. */
 export function isValidConfirmationSource(
   status: TransferConfirmationStatus,
   source: TransferConfirmationSource | null | undefined
 ): boolean {
-  return isTransferConfirmed(status) ? source != null : source == null;
+  if (status === 'manual_confirmed') return source === 'operator';
+  if (status === 'provider_confirmed') {
+    return source === 'provider_api' || source === 'provider_webhook';
+  }
+  return source == null;
 }
 
 /** Minimal shape this module needs from a tender row. */
@@ -192,7 +200,7 @@ export function sumSaleTenders(tenders: readonly TenderForSums[]): TenderSums {
  * or a provider confirms it.
  *
  * Every other method returns `null`: the lifecycle is transfer-only, and the
- * column is CHECKed to stay NULL for them.
+ * column is constrained to stay NULL for them.
  */
 export function resolveInitialTransferState(args: {
   method: string;

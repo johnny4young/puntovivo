@@ -340,7 +340,14 @@ export const paymentsRouter = router({
           totalAmount: sumMoneySql(paymentOutbox.amount).as('total_amount'),
         })
         .from(paymentOutbox)
-        .where(and(eq(paymentOutbox.tenantId, ctx.tenantId), gte(paymentOutbox.createdAt, since)))
+        .where(
+          and(
+            eq(paymentOutbox.tenantId, ctx.tenantId),
+            // A static QR presentation never counts as payment volume.
+            eq(paymentOutbox.kind, 'charge'),
+            gte(paymentOutbox.createdAt, since)
+          )
+        )
         .groupBy(paymentOutbox.railId, paymentOutbox.status)
         .orderBy(paymentOutbox.railId, paymentOutbox.status)
         .all();
@@ -385,6 +392,7 @@ export const paymentsRouter = router({
     const existing = await ctx.db
       .select({
         id: paymentOutbox.id,
+        kind: paymentOutbox.kind,
         status: paymentOutbox.status,
         attempts: paymentOutbox.attempts,
         railId: paymentOutbox.railId,
@@ -409,8 +417,12 @@ export const paymentsRouter = router({
       'retrying',
       'dead_letter',
     ]);
-    // A register charge belongs to a checkout that already ended; re-sending it would charge again.
-    if (!RETRIABLE_STATUSES.has(existing.status) || existing.payload.source === 'register') {
+    // Static QR presentations and register charges cannot be re-dispatched by the worker.
+    if (
+      existing.kind !== 'charge' ||
+      !RETRIABLE_STATUSES.has(existing.status) ||
+      existing.payload.source === 'register'
+    ) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
         errorCode: 'PAYMENT_OUTBOX_NOT_RETRIABLE',

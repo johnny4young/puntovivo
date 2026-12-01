@@ -514,10 +514,10 @@ function DestinationForm({ destination, saving, onClose, onSave }: DestinationFo
             {t('operations:transferDestinations.qrHint')}
           </p>
           {error('qrPayload', t('operations:transferDestinations.errors.qrPayload'))}
-          {qr.trim() !== '' && (
+          {qr !== '' && !errors.qrPayload && (
             <div className="mt-3 flex items-start gap-3 rounded-lg border border-secondary-200 bg-secondary-50 p-3">
               <TransferQrCode
-                payload={qr.trim()}
+                payload={qr}
                 label={t('operations:transferDestinations.qrPreviewLabel')}
                 className="transfer-qr"
                 testId={`${TID}-qr-preview`}

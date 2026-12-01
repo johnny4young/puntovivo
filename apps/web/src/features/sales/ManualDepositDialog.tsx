@@ -69,14 +69,18 @@ export function ManualDepositDialog({
 }: ManualDepositDialogProps) {
   const { t } = useTranslation('transferDeposits');
   const form = useForm<ManualDepositValues>({ defaultValues: createDefaultValues() });
-  // A fresh draft per opening; a failed deposit keeps the typed movement
-  // because only opening the dialog again clears it.
+  const { reset } = form;
+  // A fresh draft per opening or tender change; a failed deposit keeps the typed movement.
   useEffect(() => {
-    if (isOpen) form.reset(createDefaultValues());
-  }, [form, isOpen]);
+    if (isOpen) reset(createDefaultValues());
+  }, [isOpen, reset, tender.saleId, tender.salePaymentId]);
 
   const canSubmit = deposit.canDeposit && !deposit.isSubmitting;
-  const handleSubmit = form.handleSubmit(useSingleFlightSubmit(canSubmit, deposit.submit));
+  const submitWithReset = async (values: ManualDepositValues) => {
+    const succeeded = await deposit.submit(values);
+    if (succeeded === true) reset(createDefaultValues());
+  };
+  const handleSubmit = form.handleSubmit(useSingleFlightSubmit(canSubmit, submitWithReset));
   const statusLabel = (status: string | null | undefined): string => {
     if (!status) return '—';
     return (CONFIRMATION_STATUSES as readonly string[]).includes(status)
@@ -94,7 +98,7 @@ export function ManualDepositDialog({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={deposit.isSubmitting ? () => {} : onClose}
       size="lg"
       title={t('title')}
       footer={
@@ -239,7 +243,10 @@ export function ManualDepositDialog({
               </div>
             </dl>
           ) : (
-            <p className="mt-2 text-sm text-secondary-500" data-testid="manual-deposit-state-pending">
+            <p
+              className="mt-2 text-sm text-secondary-500"
+              data-testid="manual-deposit-state-pending"
+            >
               {t('state.pending')}
             </p>
           )}
@@ -256,13 +263,16 @@ export function ManualDepositDialog({
               autoComplete="off"
               spellCheck={false}
               maxLength={120}
+              disabled={!canSubmit}
+              aria-invalid={form.formState.errors.reference ? true : undefined}
               {...form.register('reference', {
                 required: t('validation.referenceRequired'),
+                validate: value => value.trim().length > 0 || t('validation.referenceRequired'),
               })}
             />
             <p className="mt-1 text-xs text-secondary-500">{t('fields.referenceHint')}</p>
             {form.formState.errors.reference && (
-              <p className="mt-1 text-sm text-danger-500">
+              <p className="mt-1 text-sm text-danger-500" role="alert">
                 {form.formState.errors.reference.message}
               </p>
             )}
@@ -278,14 +288,19 @@ export function ManualDepositDialog({
               min={0.01}
               step="0.01"
               className="input mt-1"
+              disabled={!canSubmit}
+              aria-invalid={form.formState.errors.verifiedAmount ? true : undefined}
               {...form.register('verifiedAmount', {
                 valueAsNumber: true,
                 required: t('validation.amountRequired'),
                 min: { value: 0.01, message: t('validation.amountRequired') },
+                validate: value =>
+                  (Number.isFinite(value) && value >= 0.01 && Number(value.toFixed(2)) === value) ||
+                  t('validation.amountRequired'),
               })}
             />
             {form.formState.errors.verifiedAmount && (
-              <p className="mt-1 text-sm text-danger-500">
+              <p className="mt-1 text-sm text-danger-500" role="alert">
                 {form.formState.errors.verifiedAmount.message}
               </p>
             )}
@@ -302,12 +317,14 @@ export function ManualDepositDialog({
               id="manual-deposit-value-date"
               type="date"
               className="input mt-1"
+              disabled={!canSubmit}
+              aria-invalid={form.formState.errors.valueDate ? true : undefined}
               {...form.register('valueDate', {
                 required: t('validation.valueDateRequired'),
               })}
             />
             {form.formState.errors.valueDate && (
-              <p className="mt-1 text-sm text-danger-500">
+              <p className="mt-1 text-sm text-danger-500" role="alert">
                 {form.formState.errors.valueDate.message}
               </p>
             )}
@@ -321,12 +338,16 @@ export function ManualDepositDialog({
               rows={2}
               className="input mt-1"
               maxLength={500}
+              disabled={!canSubmit}
+              aria-invalid={form.formState.errors.note ? true : undefined}
               {...form.register('note', {
                 maxLength: { value: 500, message: t('validation.noteTooLong') },
               })}
             />
             {form.formState.errors.note && (
-              <p className="mt-1 text-sm text-danger-500">{form.formState.errors.note.message}</p>
+              <p className="mt-1 text-sm text-danger-500" role="alert">
+                {form.formState.errors.note.message}
+              </p>
             )}
           </div>
         </div>
@@ -350,7 +371,7 @@ export function ManualDepositDialog({
               type="button"
               className="text-sm font-semibold text-primary-700 underline"
               onClick={deposit.history.refetch}
-              disabled={deposit.history.isLoading}
+              disabled={deposit.history.isLoading || Boolean(deposit.history.isFetching)}
             >
               {t('history.refresh')}
             </button>

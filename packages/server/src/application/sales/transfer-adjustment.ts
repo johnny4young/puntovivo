@@ -13,15 +13,19 @@
  *
  * @module application/sales/transfer-adjustment
  */
+import type {
+  TransferConfirmationSource,
+  TransferConfirmationStatus,
+} from '../../db/schema/base.js';
 import { roundMoney } from '../../lib/money.js';
-import { PAYMENT_SUM_EPSILON } from './policies.js';
+import { isTransferAwaitingConfirmation, isTransferSuperseded } from './transfer-confirmation.js';
 
 export interface PlannedTender {
   method: string;
   amount: number;
   reference: string | null;
-  confirmationStatus?: 'pending' | 'manual_confirmed' | 'provider_confirmed' | null;
-  confirmationSource?: 'operator' | 'provider_api' | 'provider_webhook' | null;
+  confirmationStatus?: TransferConfirmationStatus | null;
+  confirmationSource?: TransferConfirmationSource | null;
 }
 
 export interface TransferAdjustmentPlan {
@@ -113,7 +117,16 @@ export function summarizeDeposits(
     if (!Number.isFinite(cents) || cents <= 0) continue;
     receivedCents += cents;
   }
-  const appliedCents = Math.min(receivedCents, Math.max(targetCents, 0));
+  if (!Number.isFinite(targetCents) || targetCents <= 0) {
+    return {
+      receivedAmount: receivedCents / 100,
+      appliedAmount: 0,
+      remainingAmount: 0,
+      surplusAmount: receivedCents / 100,
+      status: 'needs_reconciliation',
+    };
+  }
+  const appliedCents = Math.min(receivedCents, targetCents);
   const remainingCents = Math.max(0, targetCents - receivedCents);
   const surplusCents = Math.max(0, receivedCents - targetCents);
   // "Covered" is an integer-cent comparison and nothing else. The previous
@@ -154,13 +167,28 @@ export function planTransferAdjustment(input: TransferAdjustmentInput): Transfer
   if (!row) {
     throw new Error(`Transfer adjustment target index ${input.targetIndex} is out of range`);
   }
+  if (row.method !== 'transfer') {
+    throw new Error('Transfer adjustment requires a transfer tender');
+  }
+  if (
+    row.confirmationStatus !== undefined &&
+    !isTransferAwaitingConfirmation(row.confirmationStatus)
+  ) {
+    throw new Error(
+      `Transfer tender in status '${String(row.confirmationStatus)}' cannot be adjusted`
+    );
+  }
   const target = roundMoney(row.amount);
   const verified = roundMoney(input.verifiedAmount);
-  if (target <= 0) {
+  const saleTotal = roundMoney(input.saleTotal);
+  if (!Number.isFinite(target) || target <= 0) {
     throw new Error('Transfer adjustment requires a positive target amount');
   }
-  if (verified <= 0) {
+  if (!Number.isFinite(verified) || verified <= 0) {
     throw new Error('Transfer adjustment requires a positive verified amount');
+  }
+  if (!Number.isFinite(saleTotal) || saleTotal < 0) {
+    throw new Error('Transfer adjustment requires a finite sale total');
   }
 
   const accumulation = summarizeDeposits(target, [verified]);
@@ -168,7 +196,11 @@ export function planTransferAdjustment(input: TransferAdjustmentInput): Transfer
   const remainingAmount = accumulation.remainingAmount;
   const surplusAmount = accumulation.surplusAmount;
 
-  const others = input.tenders.filter((_, index) => index !== input.targetIndex);
+  const others = input.tenders.filter(
+    (tender, index) =>
+      index !== input.targetIndex &&
+      !(tender.method === 'transfer' && isTransferSuperseded(tender.confirmationStatus))
+  );
 
   const tenders: PlannedTender[] = [
     ...others,
@@ -193,9 +225,8 @@ export function planTransferAdjustment(input: TransferAdjustmentInput): Transfer
 
   // The caller supersedes the original row (rejected) in the same transaction;
   // it is never part of this plan, so every planned row is active.
-  const activeTotal = roundMoney(
-    tenders.reduce((sum, tender) => roundMoney(sum + tender.amount), 0)
-  );
+  const activeTotalCents = tenders.reduce((sum, tender) => sum + toCents(tender.amount), 0);
+  const activeTotal = activeTotalCents / 100;
 
   return {
     appliedAmount,
@@ -203,6 +234,6 @@ export function planTransferAdjustment(input: TransferAdjustmentInput): Transfer
     surplusAmount,
     tenders,
     activeTotal,
-    matchesSaleTotal: Math.abs(activeTotal - roundMoney(input.saleTotal)) < PAYMENT_SUM_EPSILON,
+    matchesSaleTotal: activeTotalCents === toCents(saleTotal),
   };
 }

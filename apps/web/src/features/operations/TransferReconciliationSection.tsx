@@ -20,7 +20,7 @@
  * 1. A figure the reads cannot total is rendered as *unavailable*, never as
  *    zero. When a read hits its row cap the derived totals are lower bounds,
  *    so they are withheld instead of shown as if they were complete.
- * 2. Recording money reuses the 5.5 component: the row is adapted into a
+ * 2. Recording money reuses `ManualDepositDialog`: the row is adapted into a
  *    `ManualDepositTender` and handed to `ManualDepositDialog` over
  *    `useManualDeposit`, so deposits, accumulation and the confirmation verdict
  *    stay server-owned. The client never sums deposits.
@@ -72,11 +72,14 @@ export interface TransferReconciliationSectionProps {
   outboxRows: PaymentOutboxRow[];
   /** Cap of that read, so a full window is never reported as a total. */
   outboxLimit: number;
+  /** False while the outbox query is still loading or failed, so zeros are withheld. */
+  outboxResolved?: boolean | undefined;
 }
 
 export function TransferReconciliationSection({
   outboxRows,
   outboxLimit,
+  outboxResolved = true,
 }: TransferReconciliationSectionProps): React.ReactElement {
   const { t } = useTranslation('operations');
   const [selectedTarget, setSelectedTarget] = useState<TransferReconciliationRow | null>(null);
@@ -94,7 +97,9 @@ export function TransferReconciliationSection({
   // the per-site reads the user is allowed to see (same fan-out as
   // DeviceHealthPanel), never a fabrication from one site.
   const presentationQueries = trpc.useQueries(builder =>
-    siteIds.map(siteId => builder.payments.openPresentations({ siteId }, { staleTime: 30_000 }))
+    siteIds.map(siteId =>
+      builder.payments.openPresentations({ siteId }, { staleTime: 30_000, refetchInterval: 30_000 })
+    )
   );
   const presentationsResolved =
     sitesQuery.isSuccess && presentationQueries.every(query => query.isSuccess);
@@ -109,18 +114,20 @@ export function TransferReconciliationSection({
     rows,
     outboxRows,
     outboxLimit,
+    outboxResolved,
     pendingPresentations,
   });
   const pagination = usePaginatedRows(rows, 8);
 
-  // The dialog is driven by the row the operator picked. The picked row is kept
-  // in state, not derived from the live read: a full deposit settles the tender
-  // out of the open list on the next poll, and deriving it would close the
-  // dialog before the outcome can be read. Fresher fields still win while the
-  // row remains listed, so the dialog never shows stale figures.
-  const depositTarget = selectedTarget
-    ? (rows.find(row => row.salePaymentId === selectedTarget.salePaymentId) ?? selectedTarget)
+  // Keep the latest live snapshot of the picked row so settling out of `rows`
+  // never snaps the still-open dialog back to the initial click snapshot.
+  const liveSelectedRow = selectedTarget
+    ? (rows.find(row => row.salePaymentId === selectedTarget.salePaymentId) ?? null)
     : null;
+  if (liveSelectedRow && liveSelectedRow !== selectedTarget) {
+    setSelectedTarget(liveSelectedRow);
+  }
+  const depositTarget = liveSelectedRow ?? selectedTarget;
   const depositTender = depositTarget ? toManualDepositTender(depositTarget) : NO_TENDER;
   const deposit = useManualDeposit({
     siteId: depositTarget?.siteId ?? '',
@@ -228,7 +235,13 @@ export function TransferReconciliationSection({
                       ? unavailableHint
                       : t('payments.transfers.bucketHints.expiredPresentations')
                   }
-                  tone={totals.expiredPresentations ? 'warning' : 'success'}
+                  tone={
+                    totals.expiredPresentations === null
+                      ? 'ink'
+                      : totals.expiredPresentations > 0
+                        ? 'warning'
+                        : 'success'
+                  }
                 />
               </div>
               <div className="contents" data-testid="transfer-bucket-unlinkedPresentations">
@@ -262,7 +275,14 @@ export function TransferReconciliationSection({
                   icon={AlertTriangle}
                   label={t('payments.transfers.buckets.excess')}
                   value={bucketCount(totals.excessTenders)}
-                  tone={totals.excessTenders ? 'warning' : 'success'}
+                  context={totals.excessTenders === null ? unavailableHint : undefined}
+                  tone={
+                    totals.excessTenders === null
+                      ? 'ink'
+                      : totals.excessTenders > 0
+                        ? 'warning'
+                        : 'success'
+                  }
                 />
               </div>
               <div className="contents" data-testid="transfer-bucket-unappliedAmount">
@@ -279,7 +299,13 @@ export function TransferReconciliationSection({
                       ? unavailableHint
                       : t('payments.transfers.bucketHints.unappliedAmount')
                   }
-                  tone={totals.unappliedAmount ? 'warning' : 'success'}
+                  tone={
+                    totals.unappliedAmount === null
+                      ? 'ink'
+                      : totals.unappliedAmount > 0
+                        ? 'warning'
+                        : 'success'
+                  }
                   mono
                 />
               </div>
@@ -339,6 +365,7 @@ export function TransferReconciliationSection({
                                 type="button"
                                 disabled={blocked}
                                 title={disabledReason}
+                                aria-description={disabledReason}
                                 onClick={() => {
                                   if (blocked) return;
                                   setSelectedTarget(row);
