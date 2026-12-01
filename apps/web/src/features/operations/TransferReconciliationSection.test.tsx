@@ -17,13 +17,13 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
 import { formatCurrency } from '@/lib/utils';
+import { TransferReconciliationSection } from './TransferReconciliationSection';
 import {
   deriveTransferBuckets,
   TRANSFER_ROW_LIMIT,
-  TransferReconciliationSection,
   type PaymentOutboxRow,
   type TransferReconciliationRow,
-} from './TransferReconciliationSection';
+} from './transferReconciliationBuckets';
 
 const OUTBOX_LIMIT = 20;
 const depositMutate = vi.fn();
@@ -163,9 +163,7 @@ function outboxRow(overrides: Partial<PaymentOutboxRow> = {}): PaymentOutboxRow 
 }
 
 function renderSection(): void {
-  render(
-    <TransferReconciliationSection outboxRows={mockOutboxRows} outboxLimit={OUTBOX_LIMIT} />
-  );
+  render(<TransferReconciliationSection outboxRows={mockOutboxRows} outboxLimit={OUTBOX_LIMIT} />);
 }
 
 /** The rendered figure of one bucket tile, from the tile's own value node. */
