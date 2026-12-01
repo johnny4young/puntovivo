@@ -21,7 +21,15 @@
 
 import { describe, it, before, after } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { createWriteStream, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  createWriteStream,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,6 +66,17 @@ before(() => {
 after(() => {
   rmSync(scratchDir, { recursive: true, force: true });
 });
+
+function openDescriptorsFor(path: string): string[] {
+  if (process.platform !== 'linux') return [];
+  return readdirSync('/proc/self/fd').filter(fd => {
+    try {
+      return readlinkSync(`/proc/self/fd/${fd}`) === path;
+    } catch {
+      return false;
+    }
+  });
+}
 
 function seedSourceDb(path: string): { count: number } {
   const db = new Database(path);
@@ -320,6 +339,9 @@ describe('createBackupBundle + assertSqliteIntegrity', () => {
       }),
       /file is not a database|backup integrity check failed|not a database/i
     );
+    // A leaked connection locks live.db on Windows and shows up in /proc on Linux.
+    assert.deepEqual(openDescriptorsFor(corruptedDb), []);
+    await rm(dir, { recursive: true });
   });
 });
 
