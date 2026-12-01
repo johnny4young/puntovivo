@@ -120,7 +120,7 @@
 .pv-stat-tile {
   padding: 14px 16px;
   border-radius: 18px;
-  background: color-mix(in oklch, var(--surface) 92%, white);
+  background: color-mix(in oklch, var(--surface) 92%, var(--surface-lift));
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
   display: flex;
   flex-direction: column;
@@ -185,7 +185,7 @@
   padding: 22px;
   border-radius: 22px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -495,7 +495,7 @@
   padding: 18px 20px;
   border-radius: 22px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -702,7 +702,7 @@
   padding: 14px 16px;
   border-radius: 16px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -881,7 +881,7 @@
   padding: 0 16px;
   border-radius: 16px;
   border: 1px solid color-mix(in oklch, var(--primary) 30%, transparent);
-  background: color-mix(in oklch, var(--surface) 96%, white);
+  background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
   box-shadow: 0 0 0 4px color-mix(in oklch, var(--primary-100) 45%, transparent);
 }
 .rm-vote-input .ph {
@@ -897,7 +897,7 @@
   padding: 22px;
   border-radius: 22px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -978,7 +978,7 @@
   padding: 36px 40px;
   border-radius: 24px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
 }
 @media (max-width: 880px) {
@@ -1037,7 +1037,7 @@
   padding: 18px 20px;
   border-radius: 20px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   text-decoration: none;
   transition:
@@ -1097,7 +1097,7 @@
   gap: 0;
   border-radius: 28px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-panel);
   overflow: hidden;
 }
@@ -1153,7 +1153,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in oklch, var(--surface) 92%, white);
+  background: color-mix(in oklch, var(--surface) 92%, var(--surface-lift));
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
   color: var(--fg2);
 }
@@ -1276,7 +1276,7 @@
   padding: 11px 14px;
   border-radius: 12px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--surface) 96%, white);
+  background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
   color: var(--fg1);
   font-family: var(--font-ui);
   font-size: 14px;
@@ -1495,7 +1495,7 @@
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--secondary-950);
-  background: color-mix(in oklch, var(--surface) 96%, white);
+  background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
   padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
@@ -1513,7 +1513,7 @@
   gap: 6px;
   padding: 4px 10px;
   border-radius: 999px;
-  background: color-mix(in oklch, var(--surface) 92%, white);
+  background: color-mix(in oklch, var(--surface) 92%, var(--surface-lift));
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
 }
 
@@ -1524,7 +1524,7 @@
   padding: 20px;
   border-radius: 22px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -1552,7 +1552,7 @@
   font-weight: 500;
 }
 .ks-platform-row .plat.on {
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   color: var(--primary-700);
   box-shadow: 0 1px 0 color-mix(in oklch, var(--line-strong) 50%, transparent);
 }
@@ -1605,7 +1605,7 @@
   justify-content: center;
   padding: 0 8px;
   border-radius: 8px;
-  background: color-mix(in oklch, var(--surface) 96%, white);
+  background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
   border: 1px solid color-mix(in oklch, var(--line-strong) 50%, transparent);
   box-shadow:
     0 2px 0 color-mix(in oklch, var(--line-strong) 50%, transparent),
@@ -1675,7 +1675,7 @@
   padding: 0 14px;
   border-radius: 14px;
   border: 1px solid color-mix(in oklch, var(--primary) 30%, transparent);
-  background: color-mix(in oklch, var(--surface) 96%, white);
+  background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
   box-shadow: 0 0 0 4px color-mix(in oklch, var(--primary-100) 45%, transparent);
   flex: 1;
   min-width: 280px;
@@ -1720,7 +1720,7 @@
   font-weight: 500;
 }
 .ks-area:hover {
-  background: color-mix(in oklch, var(--card) 70%, white);
+  background: color-mix(in oklch, var(--card) 70%, var(--surface-lift));
   color: var(--primary-700);
 }
 .ks-area.on {
@@ -1743,7 +1743,7 @@
   padding: 22px;
   border-radius: 22px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -1829,7 +1829,7 @@
   padding: 20px;
   border-radius: 22px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -1992,7 +1992,7 @@
   font-size: 13px;
   padding: 6px 12px;
   border-radius: 999px;
-  background: color-mix(in oklch, var(--surface) 96%, white);
+  background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
   width: max-content;
 }
@@ -2010,7 +2010,7 @@
 .mg-mapping {
   border-radius: 24px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   overflow: auto;
 }
@@ -2072,7 +2072,7 @@
 .mg-sample {
   border-radius: 24px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }
@@ -2092,7 +2092,7 @@
   color: var(--fg3);
 }
 .mg-sample-head .tab.on {
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   color: var(--primary-700);
   font-weight: 600;
   box-shadow: 0 -1px 0 color-mix(in oklch, var(--primary) 25%, transparent);
@@ -2120,7 +2120,7 @@
   font-size: 12.5px;
   line-height: 1.7;
   color: var(--fg1);
-  background: color-mix(in oklch, var(--surface) 96%, white);
+  background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
   overflow: auto;
   white-space: pre;
 }
@@ -2154,7 +2154,7 @@
   background: color-mix(in oklch, var(--surface) 90%, transparent);
 }
 .mg-faq details[open] {
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   border-color: color-mix(in oklch, var(--primary) 22%, transparent);
 }
 .mg-faq summary {
@@ -2225,7 +2225,7 @@
   padding: 20px;
   border-radius: 22px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
@@ -2287,7 +2287,7 @@
       color-mix(in oklch, var(--success-500) 14%, transparent),
       transparent 50%
     ),
-    color-mix(in oklch, var(--surface) 92%, white);
+    color-mix(in oklch, var(--surface) 92%, var(--surface-lift));
   box-shadow: var(--shadow-card);
 }
 @media (max-width: 880px) {
@@ -2368,7 +2368,7 @@
 .st-services {
   border-radius: 26px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   padding: 8px 26px;
 }
@@ -2544,7 +2544,7 @@
 .st-incident {
   border-radius: 22px;
   border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }
@@ -2715,7 +2715,7 @@
   font-weight: 500;
 }
 .st-sub-tabs .tab.on {
-  background: color-mix(in oklch, var(--card) 96%, white);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
   color: var(--primary-700);
   box-shadow: 0 1px 0 color-mix(in oklch, var(--line-strong) 50%, transparent);
 }
@@ -2727,7 +2727,7 @@
   padding: 6px 6px 6px 14px;
   border-radius: 16px;
   border: 1px solid color-mix(in oklch, var(--primary) 30%, transparent);
-  background: color-mix(in oklch, var(--surface) 96%, white);
+  background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
   box-shadow: 0 0 0 4px color-mix(in oklch, var(--primary-100) 45%, transparent);
 }
 .st-sub-input .ph {

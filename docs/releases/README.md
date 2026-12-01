@@ -35,8 +35,18 @@ Before merging a Release Please PR:
    to `main` with the structure above;
 3. verify every claim against `docs/PROJECT-STATUS.md` and the release-candidate
    evidence;
-4. run `pnpm run ci:release`;
-5. wait for the `Curated release notes` status on the PR to pass.
+4. run `pnpm run ci:release` and `pnpm run test:e2e:web:prerelease` (which also
+   runs in the `web` job of `.github/workflows/ci.yml` so broken selectors fail
+   on PRs before a tag is cut);
+5. when a cycle changes login, user-menu, header, or Spanish chrome copy, run
+   `.github/workflows/build-desktop.yml` in `validate-only` mode before tagging
+   so packaged desktop smokes are verified first;
+6. wait for the `Curated release notes` status on the PR to pass.
+
+Avoid editing `CHANGELOG.md` by hand in a `docs(release)` PR while a Release
+Please PR is open: `docs(...)` commits are hidden from the changelog and do not
+rewrite the release branch, which creates a merge conflict that has to be
+resolved manually before merging.
 
 `ci:release` fails while either curated note is missing for the version in
 `.release-please-manifest.json`. That check exists because v1.11.0 through

@@ -8,6 +8,7 @@ import { headTagsFor } from '../lib/routeMeta.js';
 import { getAnalyticsConfig } from '../lib/leads.js';
 import { assetHref } from '../lib/paths.js';
 import { DEFAULT_LANG } from '../i18n/config.js';
+import { useTranslations } from '../i18n/index.js';
 import Nav from '../components/Nav.astro';
 import Footer from '../components/Footer.astro';
 
@@ -23,6 +24,7 @@ import '../styles/pages.css';
 // in routeMeta. The 404 page has no route in the site's information
 // architecture, so it passes its own title and asks not to be indexed.
 const { lang = DEFAULT_LANG, route, title, description, noindex = false } = Astro.props;
+const t = useTranslations(lang);
 const base = import.meta.env.BASE_URL;
 const head = route
   ? headTagsFor(lang, route)
@@ -46,6 +48,12 @@ const analytics = getAnalyticsConfig({
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href={assetHref(base, '/favicon.svg')} />
     <meta name="theme-color" content="#2F6BE0" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Source+Serif+4:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    />
     {noindex && <meta name="robots" content="noindex" />}
     <Fragment set:html={head} />
     {/* is:inline keeps Astro from treating this as one of its own bundled
@@ -83,8 +91,11 @@ const analytics = getAnalyticsConfig({
   </style>
   <body>
     <div id="app">
+      <a class="pv-skip-link" href="#main-content">{t('nav.skipToContent')}</a>
       <Nav lang={lang} route={route} />
-      <slot />
+      <main id="main-content" tabindex="-1">
+        <slot />
+      </main>
       <Footer lang={lang} />
     </div>
   </body>

@@ -234,6 +234,11 @@ export async function openUserMenu(page: Page) {
     .click();
 }
 
+export async function clickCashSessionMenuAction(page: Page, name: RegExp | string) {
+  await page.getByRole('button', { name: /^(Cash session|Caja)$/i }).click();
+  await page.getByRole('menuitem', { name }).click();
+}
+
 /**
  * Puntovivo success toasts auto-dismiss after ~4 s. Under heavy parallel
  * load a worker can arrive at `toBeVisible` just after that window, which

@@ -1,5 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
-import { attachClientIssueTracker, expectNoClientIssues, login } from './support/app';
+import {
+  attachClientIssueTracker,
+  clickCashSessionMenuAction,
+  expectNoClientIssues,
+  login,
+} from './support/app';
 import { seedSaleScenario } from './support/db';
 import { addProductToCartViaKeyboard } from './support/sales-keyboard';
 
@@ -10,7 +15,7 @@ async function openCloseWithSuspendedSale(page: Page, sku: string) {
   await page.getByRole('button', { name: 'Suspend', exact: true }).click();
   await expect(page.getByTestId('sales-suspended-count')).toHaveText('1');
 
-  await page.getByRole('button', { name: 'Close cash session' }).first().click();
+  await clickCashSessionMenuAction(page, 'Close cash session');
   const closeDialog = page
     .locator('[role="dialog"]')
     .filter({ has: page.getByRole('heading', { name: 'Close cash session' }) })
