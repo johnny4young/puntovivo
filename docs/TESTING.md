@@ -121,6 +121,23 @@ file. Tested development CLIs under `src/scripts/` are part of the aggregate. A
 green aggregate does not prove every tenant, fiscal or rollback path is
 covered; focused invariant tests remain mandatory for those changes.
 
+### Migration snapshot guards
+
+`meta/` holds only `_journal.json` and the canonical `latest_snapshot.json`
+([ADR-0041](./architecture/0041-single-canonical-drizzle-snapshot.md)). Four
+checks keep it consistent with the schema and the SQL:
+
+- `scripts/check-migration-chain.mjs` and its tests (`ci:shared`): journal and
+  SQL files match one to one, and `meta/` contains nothing else.
+- `schema-snapshot-drift.test.ts` (`ci:server`): `schema.ts` diffed against
+  `latest_snapshot.json` with `drizzle-kit/api` yields zero statements.
+- `schema-vs-effective-db.test.ts` (`ci:server`): the SQL replayed into an
+  empty database matches the snapshot.
+- `packages/server/scripts/generate-migration.test.mjs` (`ci:server` and
+  `ci:desktop`, so it also runs on Windows): adoption, promotion, refusals that
+  leave `meta/` untouched, and a real `drizzle-kit` run whose `--custom`
+  snapshot diff is two lines.
+
 ## Responsive operator shell
 
 `e2e/web/header-responsive.spec.ts` exercises real, isolated tenants with long
@@ -980,7 +997,7 @@ contracts rather than by a standalone manual checklist:
 | Light/dark theme token contrast           | `scripts/check-contrast.mjs` measures the cascaded light (`:root`) and dark (`:root` + `.dark`, source order) token maps after resolving `var()` aliases; tests reject missing scopes/pairs, unsupported or translucent colors, non-finite conversions, CSS clamp semantics and light- or dark-only regressions | `ci:web` static gate; not a substitute for rendered accessibility checks   |
 | Dense data behavior                       | `e2e/web/design-system-scale.spec.ts`, including the 1,000-row bounded table contract                                                                                                                                                                                                                           | `test:e2e:web`                                                             |
 | Same-renderer retained memory             | `e2e/web/long-shift-soak.spec.ts`, its pure growth comparator, and `perf-budget.json::longShiftSoak`                                                                                                                                                                                                            | `ci:web` contracts plus opt-in `test:e2e:web:soak`                         |
-| Migration journal integrity               | `migrations-parity.test.ts`, `migration-tracking.test.ts`, and `scripts/ensure-migrations-bundled.mjs`                                                                                                                                                                                                          | `ci:server` plus `ci:desktop`                                              |
+| Migration journal integrity               | `migrations-parity.test.ts`, `migration-tracking.test.ts`, `scripts/ensure-migrations-bundled.mjs`, and the migration snapshot guards                                                                                                                                                                           | `ci:server` plus `ci:desktop`                                              |
 | Query plans and store/search/audit scale  | `perf-store-profile.test.ts`, `perf-product-search-profile.test.ts`, `perf-audit-chain-profile.test.ts`, `perf-trpc-latency.test.ts`, and `perf-budget.json`                                                                                                                                                    | `ci:server`                                                                |
 | Promotions and customer-value liabilities | `promotions.test.ts`, `customer-value-tenders.test.ts`, and `e2e/web/retail-promotions-loyalty.spec.ts`                                                                                                                                                                                                         | `ci:server`, `ci:web`, and `test:e2e:web`                                  |
 | Vertical profiles and site GS1 semantics  | shared profile/template/GS1 tests, module/catalog-safety tests, thousandth sale/procurement tests, barcode authority tests, and live UI evidence                                                                                                                                                                | `ci:shared`, `ci:server`, `ci:web`, and `test:e2e:web`                     |
