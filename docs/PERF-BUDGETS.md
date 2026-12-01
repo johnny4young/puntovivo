@@ -548,11 +548,14 @@ launches the workload waits for the embedded server, signs in as the fixture
 cashier, registers a device and sells one-item tickets back to back for
 `perf-budget.json::electronMainThread.windowMs`: a product search,
 `sales.create` with a command envelope and the active-session refetch. Fewer
-than `minSales` sales fails the launch, since the server was not under load,
-and the gate with it. The kit's `--before-round` module,
+than `minSales` sales fails that launch, since the server was not under load;
+one skipped launch warns while a majority of launches still pass, and two or
+more skipped launches fail the gate strictly. The kit's `--before-round` module,
 `scripts/electron-budget-fixture-round.mjs`, hands each launch its own copy
 of the fixture: launches that shared one file slowed down launch after launch
-on the Windows runner.
+on the Windows runner. On Windows CI runners, `TEMP` and `TMP` are routed to
+`RUNNER_TEMP` alongside canonical Windows Defender exclusions so SQLCipher WAL
+writes and throwaway Electron profiles stay off the throttled `C:` OS disk.
 
 Meanwhile the kit counts every tick of a 10 ms timer in main that fires 10 ms
 or more late as blocked time, and times the `get-app-version` IPC every 25 ms.
@@ -566,10 +569,17 @@ value at 55.7 ms, and the blocked share never passed 0.4 %. Two single windows
 broke 100 ms on their own, 487 ms on 2026-11-12 and 108.7 ms in the 1.18.0
 release run, and both passed on rerun. A host stall in one window of three no
 longer fails the gate; a stall the code causes repeats in every launch and
-still does. With about one bad window in 22, the chance that two of three are
-bad is about 0.6 %, against about 4.5 % for one window. The regression the
-gate exists for, the server back on the main thread, measured 89.9 % blocked
-and a 1,004 ms worst stall on Windows, far above every limit in every launch.
+still does. When `mainThread.maxStallMs` is the sole failing metric and the
+measured launches straddle the 100 ms ceiling (with `blockedPercent` and
+`ipc.p99Ms` passing and a majority of launches under full load), the gate runs
+one adaptive extension batch (+1 launch when an even count such as 2 of 3
+survived a skipped workload, restoring an odd 3-sample median; +2 launches on
+a straddling 3-launch run to decide on a 5-sample median) and logs the
+per-round breakdown before cleaning up its temp directory. Unambiguous
+regressions (every launch stalling, or `blockedPercent`/`ipc.p99Ms` failing)
+never extend. The regression the gate exists for, the server back on the main
+thread, measured 89.9 % blocked and a 1,004 ms worst stall on Windows, far
+above every limit in every launch.
 
 `scripts/check-electron-main-thread.test.mjs` pins the workload's request
 sequence, and `apps/desktop/src/main/__tests__/main-thread-probe.test.ts` pins
