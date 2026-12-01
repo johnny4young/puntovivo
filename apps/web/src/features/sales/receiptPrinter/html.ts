@@ -87,7 +87,7 @@ function isPendingTransfer(status: SalePayment['confirmationStatus']): boolean {
 }
 
 /**
- * Transfer-confirmation evidence for the customer copy (Fase 5.7).
+ * Transfer-confirmation evidence for the customer copy.
  *
  * Renders nothing unless at least one tender actually carries a confirmation
  * state, so a receipt reprinted from a sale recorded before the lifecycle
@@ -104,28 +104,32 @@ function buildTransferConfirmationSection(sale: ReceiptSale, t: TFunction): stri
   }
 
   // A tender repays what its movements actually added up to. A partially
-  // deposited transfer leaves the rest pending, and money that arrived above
-  // the tender is never counted as sale revenue.
+  // deposited transfer counts what arrived as confirmed and leaves the rest
+  // pending; money above the tender is reported separately as unapplied.
   let confirmed = 0;
   let pending = 0;
   let reportedUnapplied = 0;
   let hasReportedUnapplied = false;
   for (const transfer of transfers) {
     const confirmedStatus = isConfirmedTransfer(transfer.confirmationStatus);
-    const applied =
-      typeof transfer.appliedAmount === 'number'
+    const rawApplied =
+      typeof transfer.appliedAmount === 'number' && Number.isFinite(transfer.appliedAmount)
         ? transfer.appliedAmount
-        : confirmedStatus
-          ? transfer.amount
-          : 0;
+        : null;
     if (confirmedStatus) {
+      const applied =
+        rawApplied !== null && rawApplied > 0
+          ? Math.min(rawApplied, transfer.amount)
+          : transfer.amount;
       confirmed = roundMoney(confirmed + applied);
     } else if (isPendingTransfer(transfer.confirmationStatus)) {
+      const applied = Math.min(Math.max(0, rawApplied ?? 0), transfer.amount);
+      confirmed = roundMoney(confirmed + applied);
       pending = roundMoney(pending + Math.max(0, roundMoney(transfer.amount - applied)));
     }
-    if (typeof transfer.surplusAmount === 'number') {
+    if (typeof transfer.surplusAmount === 'number' && Number.isFinite(transfer.surplusAmount)) {
       hasReportedUnapplied = true;
-      reportedUnapplied = roundMoney(reportedUnapplied + transfer.surplusAmount);
+      reportedUnapplied = roundMoney(reportedUnapplied + Math.max(0, transfer.surplusAmount));
     }
   }
 

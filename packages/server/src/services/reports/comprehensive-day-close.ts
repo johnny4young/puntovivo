@@ -101,7 +101,7 @@ export interface TransferTenderRow {
 }
 
 /**
- * Why a deposit was recorded without applying it to a tender (contract K6).
+ * Why a deposit was recorded without applying it to a tender.
  *
  * The contract treats the reason as open-ended: any non-empty value means
  * "recorded, never applied". These are the values this build knows how to name;
@@ -200,8 +200,10 @@ function readReason(after: Record<string, unknown>): string | null {
  * money.
  */
 function parseMovement(row: DepositMovementRow): ParsedMovement | null {
-  const after = (row.after ?? null) as Record<string, unknown> | null;
-  if (!after) return null;
+  if (row.after === null || typeof row.after !== 'object' || Array.isArray(row.after)) {
+    return null;
+  }
+  const after = row.after as Record<string, unknown>;
   const salePaymentId = after['salePaymentId'];
   if (typeof salePaymentId !== 'string' || salePaymentId.length === 0) return null;
   const verified = after['verifiedAmount'];
@@ -216,13 +218,23 @@ function parseMovement(row: DepositMovementRow): ParsedMovement | null {
     verifiedAmount,
     notAppliedReason: readReason(after),
     surplusAmount:
-      typeof surplus === 'number' && Number.isFinite(surplus) ? roundMoney(surplus) : 0,
+      typeof surplus === 'number' && Number.isFinite(surplus) && surplus > 0
+        ? roundMoney(surplus)
+        : 0,
   };
 }
 
-/** Chronological order, with the id as the deterministic tie-break. */
+/** Deterministic chronological order, with code-unit id as tie-break. */
 function compareMovements(left: ParsedMovement, right: ParsedMovement): number {
-  return left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id);
+  const leftMs = Date.parse(left.createdAt);
+  const rightMs = Date.parse(right.createdAt);
+  if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
+    return leftMs - rightMs;
+  }
+  if (left.createdAt !== right.createdAt) {
+    return left.createdAt < right.createdAt ? -1 : 1;
+  }
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
 function isRecordedAfter(candidate: ParsedMovement, reference: ParsedMovement): boolean {
@@ -259,10 +271,14 @@ export function summarizeDepositEvidence(input: {
   const deadTenderIds = new Set<string>();
   let unapplied = 0;
 
-  const history = input.tenderHistory
-    .map(parseMovement)
-    .filter((movement): movement is ParsedMovement => movement !== null)
-    .sort(compareMovements);
+  // Merge and deduplicate `tenderHistory` with `dayMovements` so same-day rows
+  // lacking a sale link still enter the running-surplus and dead-tender state.
+  const mergedById = new Map<string, ParsedMovement>();
+  for (const row of [...input.tenderHistory, ...input.dayMovements]) {
+    const parsed = parseMovement(row);
+    if (parsed && !mergedById.has(parsed.id)) mergedById.set(parsed.id, parsed);
+  }
+  const history = [...mergedById.values()].sort(compareMovements);
   const appliedByTender = new Map<string, ParsedMovement[]>();
   // `surplusAmount` in the payload is the tender's running surplus at the
   // moment of the movement, not the money that movement added. Summing it per
@@ -272,13 +288,13 @@ export function summarizeDepositEvidence(input: {
   const surplusDeltaById = new Map<string, number>();
   const runningSurplus = new Map<string, number>();
   for (const movement of history) {
-    const prior = runningSurplus.get(movement.salePaymentId) ?? 0;
-    surplusDeltaById.set(movement.id, roundMoney(Math.max(0, movement.surplusAmount - prior)));
-    runningSurplus.set(movement.salePaymentId, movement.surplusAmount);
     if (movement.notAppliedReason !== null) {
       deadTenderIds.add(movement.salePaymentId);
       continue;
     }
+    const prior = runningSurplus.get(movement.salePaymentId) ?? 0;
+    surplusDeltaById.set(movement.id, roundMoney(Math.max(0, movement.surplusAmount - prior)));
+    runningSurplus.set(movement.salePaymentId, Math.max(prior, movement.surplusAmount));
     const applied = appliedByTender.get(movement.salePaymentId);
     if (applied) applied.push(movement);
     else appliedByTender.set(movement.salePaymentId, [movement]);
@@ -391,10 +407,13 @@ interface SaleDistribution {
   saleTotal: number;
   /** Money of this sale that no candidate claims: what it always keeps. */
   liveTotal: number;
-  /** The transfer part of `liveTotal`: what the transfer buckets already state. */
-  transferLiveTotal: number;
-  /** Rows that only the distribution can settle, in row order. */
-  candidates: Array<{ id: string; amount: number }>;
+  /** Rows that only the distribution can settle, in priority then row order. */
+  candidates: Array<{
+    id: string;
+    amount: number;
+    status: TransferConfirmationStatus | null;
+    order: number;
+  }>;
 }
 
 /**
@@ -445,55 +464,61 @@ export function summarizeTransferConfirmations(
   // the sale, the second one is the copy.
   const isSupersededCandidate = (row: TransferTenderRow): boolean => {
     if (row.method !== 'transfer') return false;
-    if (
-      row.confirmationStatus !== null &&
-      SUPERSEDED_CANDIDATE_STATUSES.includes(row.confirmationStatus)
-    ) {
+    if (row.confirmationStatus === null) return false;
+    // Proven bank money is never superseded by historical dead-tender markers.
+    if (CONFIRMED_TRANSFER_STATUSES.includes(row.confirmationStatus)) return false;
+    if (SUPERSEDED_CANDIDATE_STATUSES.includes(row.confirmationStatus)) {
       return true;
     }
     return evidence.deadTenderIds.has(row.id);
   };
   const perSale = new Map<string, SaleDistribution>();
-  for (const row of tenders) {
+  for (let index = 0; index < tenders.length; index += 1) {
+    const row = tenders[index]!;
     const amount = roundMoney(row.amount);
     let aggregate = perSale.get(row.saleId);
     if (!aggregate) {
       aggregate = {
         saleTotal: roundMoney(row.saleTotal),
         liveTotal: 0,
-        transferLiveTotal: 0,
         candidates: [],
       };
       perSale.set(row.saleId, aggregate);
     }
     if (isSupersededCandidate(row)) {
-      aggregate.candidates.push({ id: row.id, amount });
+      aggregate.candidates.push({
+        id: row.id,
+        amount,
+        status: row.confirmationStatus,
+        order: index,
+      });
       continue;
     }
     aggregate.liveTotal = roundMoney(aggregate.liveTotal + amount);
-    if (row.method === 'transfer') {
-      aggregate.transferLiveTotal = roundMoney(aggregate.transferLiveTotal + amount);
-    }
   }
+  const candidatePriority = (status: TransferConfirmationStatus | null): number =>
+    status === 'needs_reconciliation' ? 0 : 1;
   const supersededTenderIds = new Set<string>();
   for (const aggregate of perSale.values()) {
     if (aggregate.candidates.length === 0) continue;
     // A zero-total sale gives the comparison nothing to hold on to.
     if (aggregate.saleTotal <= 0) continue;
+    // Active/reconciling candidates claim room before abandoned rejected/cancelled rows.
+    const orderedCandidates = [...aggregate.candidates].sort(
+      (left, right) =>
+        candidatePriority(left.status) - candidatePriority(right.status) || left.order - right.order
+    );
     let liveTotal = aggregate.liveTotal;
-    let transferTotal = aggregate.transferLiveTotal;
-    for (const candidate of aggregate.candidates) {
+    for (const candidate of orderedCandidates) {
       // Covered without it: this is the copy a replacement left behind.
       const saleCovered = liveTotal + PAYMENT_SUM_EPSILON >= aggregate.saleTotal;
-      // Or the sale has no room for it: no money bucket may state more transfer
-      // money than the sale asked for.
-      const noRoom = transferTotal + candidate.amount > aggregate.saleTotal + PAYMENT_SUM_EPSILON;
+      // Or the sale has no room left once all live tenders are counted.
+      const noRoom = liveTotal + candidate.amount > aggregate.saleTotal + PAYMENT_SUM_EPSILON;
       if (saleCovered || noRoom) {
         supersededTenderIds.add(candidate.id);
         continue;
       }
       liveTotal = roundMoney(liveTotal + candidate.amount);
-      transferTotal = roundMoney(transferTotal + candidate.amount);
     }
   }
 
@@ -506,10 +531,11 @@ export function summarizeTransferConfirmations(
     saleTotals.set(row.saleId, roundMoney(row.saleTotal));
 
     const status = row.confirmationStatus;
+    const knownStatus = status !== null && Object.hasOwn(byStatus, status);
     if (supersededTenderIds.has(row.id)) {
       // The row is still counted in its lifecycle state…
-      if (status === null) byStatus.legacy += 1;
-      else byStatus[status] += 1;
+      if (knownStatus) byStatus[status] += 1;
+      else byStatus.legacy += 1;
       // …but its amount is evidence, never a second copy of the money.
       superseded = roundMoney(superseded + amount);
       continue;
@@ -517,7 +543,7 @@ export function summarizeTransferConfirmations(
 
     reported = roundMoney(reported + amount);
 
-    if (status === null) {
+    if (!knownStatus) {
       legacy = roundMoney(legacy + amount);
       byStatus.legacy += 1;
     } else {
@@ -533,21 +559,34 @@ export function summarizeTransferConfirmations(
 
     // The frozen destination id, falling back to the snapshot's own id so a
     // tender whose indexed column is missing still groups with its snapshot.
-    const destinationId = row.transferDestinationId ?? row.destinationSnapshot?.id ?? null;
+    const rawDestinationId =
+      row.transferDestinationId?.trim() || row.destinationSnapshot?.id?.trim() || '';
+    const destinationId = rawDestinationId.length > 0 ? rawDestinationId : null;
+    const snapshotLabel = row.destinationSnapshot?.label?.trim() || null;
+    const snapshotKind = row.destinationSnapshot?.kind?.trim() || null;
     const key = destinationId ?? `snapshotless:${row.saleId}`;
-    const group = destinations.get(key) ?? {
+    const existingGroup = destinations.get(key);
+    const group = existingGroup ?? {
       destinationId,
-      label: row.destinationSnapshot?.label ?? null,
-      kind: row.destinationSnapshot?.kind ?? null,
+      label: snapshotLabel,
+      kind: snapshotKind,
       confirmed: 0,
       pending: 0,
       count: 0,
       references: [],
     };
+    if (existingGroup) {
+      if (group.label === null && snapshotLabel) {
+        group.label = snapshotLabel;
+      }
+      if (group.kind === null && snapshotKind) {
+        group.kind = snapshotKind;
+      }
+    }
     group.count += 1;
-    if (status !== null && CONFIRMED_TRANSFER_STATUSES.includes(status)) {
+    if (knownStatus && CONFIRMED_TRANSFER_STATUSES.includes(status)) {
       group.confirmed = roundMoney(group.confirmed + amount);
-    } else if (status !== null && PENDING_TRANSFER_STATUSES.includes(status)) {
+    } else if (knownStatus && PENDING_TRANSFER_STATUSES.includes(status)) {
       group.pending = roundMoney(group.pending + amount);
     }
     destinations.set(key, group);
@@ -807,16 +846,17 @@ export async function computeComprehensiveDayCloseReport(
       saleTotal: sales.total,
     })
     .from(salePayments)
-    .innerJoin(sales, eq(salePayments.saleId, sales.id))
+    .innerJoin(sales, and(eq(salePayments.saleId, sales.id), eq(sales.tenantId, input.tenantId)))
     .where(and(eq(salePayments.tenantId, input.tenantId), saleFilter))
     // Oldest first, so the first frozen snapshot seen for a destination is the
     // earliest one the store printed.
     .orderBy(salePayments.createdAt, salePayments.id)
     .all();
 
-  // The movements themselves, on any date: a tender's history is a property of
-  // the tender, not of the day being closed.
-  const daySaleIds = [...new Set(tenderRows.map(row => row.saleId))];
+  // The movements themselves up to day-end so historical closes stay reproducible.
+  const daySaleIds = [
+    ...new Set(tenderRows.filter(row => row.method === 'transfer').map(row => row.saleId)),
+  ];
   const depositColumns = {
     id: auditLogs.id,
     createdAt: auditLogs.createdAt,
@@ -844,23 +884,32 @@ export async function computeComprehensiveDayCloseReport(
     .map(row => row.resourceId)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
   const historySaleIds = [...new Set([...daySaleIds, ...priorDaySaleIds])];
-  // Proof: everything ever recorded against the day's sales and the sales that
-  // were paid today.
-  const tenderHistoryRows =
-    historySaleIds.length === 0
-      ? []
-      : db
-          .select(depositColumns)
-          .from(auditLogs)
-          .where(
-            and(
-              eq(auditLogs.tenantId, input.tenantId),
-              eq(auditLogs.action, 'sale_payment.transfer_manual_confirmed'),
-              inArray(auditLogs.resourceId, historySaleIds)
-            )
+  // Chunk `IN (...)` reads to stay well below SQLite's bind-variable ceiling.
+  const HISTORY_ID_CHUNK_SIZE = 500;
+  const tenderHistoryRows: Array<{
+    id: string;
+    createdAt: string;
+    resourceId: string;
+    after: Record<string, unknown> | null;
+  }> = [];
+  for (let offset = 0; offset < historySaleIds.length; offset += HISTORY_ID_CHUNK_SIZE) {
+    const chunk = historySaleIds.slice(offset, offset + HISTORY_ID_CHUNK_SIZE);
+    tenderHistoryRows.push(
+      ...db
+        .select(depositColumns)
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.tenantId, input.tenantId),
+            eq(auditLogs.action, 'sale_payment.transfer_manual_confirmed'),
+            inArray(auditLogs.resourceId, chunk),
+            lt(auditLogs.createdAt, endExclusiveIso)
           )
-          .orderBy(auditLogs.createdAt, auditLogs.id)
-          .all();
+        )
+        .orderBy(auditLogs.createdAt, auditLogs.id)
+        .all()
+    );
+  }
   const transferConfirmations = summarizeTransferConfirmations(
     tenderRows,
     summarizeDepositEvidence({ dayMovements: dayDepositRows, tenderHistory: tenderHistoryRows })

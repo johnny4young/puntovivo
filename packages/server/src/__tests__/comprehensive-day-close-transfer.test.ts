@@ -1,5 +1,5 @@
 /**
- * Comprehensive day-close report — transfer confirmation section (Fase 5.7 / T4).
+ * Comprehensive day-close report — transfer confirmation section.
  *
  * The managerial close reports confirmed and pending transfers as two separate
  * figures: summing them would tell a manager that unreceived money is cash in
@@ -1761,5 +1761,304 @@ describe('comprehensive day close — transfer confirmations', () => {
       .where(and(eq(salePayments.tenantId, e.tenantId), eq(salePayments.id, 'tfr-pay-e')))
       .get();
     expect(storedE?.id).toBe('tfr-pay-e');
+  });
+
+  it('keeps running surplus monotonic when a not-applied row sits between applied deposits', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('surplus-interleaved');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-surplus-gap',
+      tenantId: tenant.tenantId,
+      saleNumber: 'TFR-SUR-1',
+      total: 100,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values({
+      id: 'pay-surplus-gap',
+      tenantId: tenant.tenantId,
+      saleId: 'sale-surplus-gap',
+      method: 'transfer',
+      amount: 100,
+      reference: 'REF-SUR',
+      confirmationStatus: 'needs_reconciliation',
+      destinationSnapshot: BANK,
+      transferDestinationId: BANK.id,
+      createdAt: at,
+    });
+
+    db.transaction(tx => {
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-surplus-gap',
+        after: {
+          salePaymentId: 'pay-surplus-gap',
+          verifiedAmount: 110,
+          appliedAmount: 100,
+          surplusAmount: 10,
+          status: 'needs_reconciliation',
+          reference: 'REF-SUR-1',
+          valueDate: '2026-07-14T14:05:00.000Z',
+        },
+        createdAt: '2026-07-14T14:05:00.000Z',
+      });
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-surplus-gap',
+        after: {
+          salePaymentId: 'pay-surplus-gap',
+          verifiedAmount: 25,
+          appliedAmount: 0,
+          surplusAmount: 0,
+          status: 'needs_reconciliation',
+          notAppliedReason: 'other',
+          reference: 'REF-SUR-NA',
+          valueDate: '2026-07-14T14:10:00.000Z',
+        },
+        createdAt: '2026-07-14T14:10:00.000Z',
+      });
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-surplus-gap',
+        after: {
+          salePaymentId: 'pay-surplus-gap',
+          verifiedAmount: 5,
+          appliedAmount: 100,
+          surplusAmount: 15,
+          status: 'needs_reconciliation',
+          reference: 'REF-SUR-2',
+          valueDate: '2026-07-14T14:15:00.000Z',
+        },
+        createdAt: '2026-07-14T14:15:00.000Z',
+      });
+    });
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    // 10 initial surplus + 5 incremental surplus = 15 (not 10 + 15 = 25).
+    // The later applied movement suppresses the intermediate not-applied row.
+    expect(report.transferConfirmations?.unapplied).toBe(15);
+    expect(report.transferConfirmations?.notApplied?.amount).toBe(0);
+  });
+
+  it('never supersedes a confirmed transfer even if an earlier dead-tender log references it', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('confirmed-not-superseded');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-conf-stay',
+      tenantId: tenant.tenantId,
+      saleNumber: 'TFR-CONF-1',
+      total: 100,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values([
+      {
+        id: 'pay-conf-orig',
+        tenantId: tenant.tenantId,
+        saleId: 'sale-conf-stay',
+        method: 'transfer',
+        amount: 60,
+        reference: 'REF-CONF-1',
+        confirmationStatus: 'manual_confirmed',
+        destinationSnapshot: BANK,
+        transferDestinationId: BANK.id,
+        createdAt: at,
+      },
+      {
+        id: 'pay-conf-cash',
+        tenantId: tenant.tenantId,
+        saleId: 'sale-conf-stay',
+        method: 'cash',
+        amount: 40,
+        createdAt: at,
+      },
+    ]);
+
+    db.transaction(tx =>
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-conf-stay',
+        after: {
+          salePaymentId: 'pay-conf-orig',
+          verifiedAmount: 60,
+          appliedAmount: 0,
+          surplusAmount: 0,
+          status: 'rejected',
+          notAppliedReason: 'tender_rejected',
+          reference: 'REF-CONF-OLD',
+          valueDate: '2026-07-14T14:05:00.000Z',
+        },
+        createdAt: '2026-07-14T14:05:00.000Z',
+      })
+    );
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.transferConfirmations?.confirmed).toBe(60);
+    expect(report.transferConfirmations?.superseded).toBe(0);
+  });
+
+  it('prefers a needs_reconciliation candidate over an older rejected row and checks live room with cash', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('reopen-priority');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-prio',
+      tenantId: tenant.tenantId,
+      saleNumber: 'TFR-PRIO-1',
+      total: 100,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values([
+      {
+        id: 'pay-prio-rej',
+        tenantId: tenant.tenantId,
+        saleId: 'sale-prio',
+        method: 'transfer',
+        amount: 40,
+        reference: 'REF-REJ',
+        confirmationStatus: 'rejected',
+        destinationSnapshot: BANK,
+        transferDestinationId: BANK.id,
+        createdAt: '2026-07-14T14:00:00.000Z',
+      },
+      {
+        id: 'pay-prio-reopened',
+        tenantId: tenant.tenantId,
+        saleId: 'sale-prio',
+        method: 'transfer',
+        amount: 60,
+        reference: 'REF-REOPEN',
+        confirmationStatus: 'needs_reconciliation',
+        destinationSnapshot: BANK,
+        transferDestinationId: BANK.id,
+        createdAt: '2026-07-14T14:01:00.000Z',
+      },
+      {
+        id: 'pay-prio-cash',
+        tenantId: tenant.tenantId,
+        saleId: 'sale-prio',
+        method: 'cash',
+        amount: 40,
+        createdAt: '2026-07-14T14:02:00.000Z',
+      },
+      {
+        id: 'pay-prio-new-tfr',
+        tenantId: tenant.tenantId,
+        saleId: 'sale-prio',
+        method: 'transfer',
+        amount: 60,
+        reference: 'REF-NEW',
+        confirmationStatus: 'manual_confirmed',
+        destinationSnapshot: BANK,
+        transferDestinationId: BANK.id,
+        createdAt: '2026-07-14T14:03:00.000Z',
+      },
+    ]);
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    // Live cash (40) + live transfer (60) = 100 = sale total. Both the 60
+    // reopened tender and the 40 rejected tender cannot fit alongside liveTotal.
+    expect(report.transferConfirmations?.confirmed).toBe(60);
+    expect(report.transferConfirmations?.pending).toBe(0);
+    expect(report.transferConfirmations?.rejected).toBe(0);
+    expect(report.transferConfirmations?.superseded).toBe(100);
+  });
+
+  it('normalizes blank destination ids to null so unlabelled rows merge cleanly', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('blank-dest');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-blank-dest',
+      tenantId: tenant.tenantId,
+      saleNumber: 'TFR-BLANK-1',
+      total: 80,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values({
+      id: 'pay-blank-dest',
+      tenantId: tenant.tenantId,
+      saleId: 'sale-blank-dest',
+      method: 'transfer',
+      amount: 80,
+      reference: 'REF-BLANK',
+      confirmationStatus: 'manual_confirmed',
+      destinationSnapshot: { id: '   ', label: '   ', kind: '   ' },
+      transferDestinationId: null,
+      createdAt: at,
+    });
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.transferConfirmations?.destinations).toEqual([
+      {
+        destinationId: null,
+        label: null,
+        kind: null,
+        confirmed: 80,
+        pending: 0,
+        count: 1,
+        references: ['REF-BLANK'],
+      },
+    ]);
   });
 });

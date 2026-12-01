@@ -467,7 +467,9 @@ describe('DayCloseReportPage (-141b)', () => {
   });
 
   it('renders an older snapshot that lacks the newer transfer fields', () => {
-    const { superseded: _superseded, notApplied: _notApplied, ...older } = transferFixture();
+    const older = { ...transferFixture() };
+    delete older.superseded;
+    delete older.notApplied;
     mockData = { ...reportFixture(), transferConfirmations: older };
     render(<DayCloseReportPage />);
 

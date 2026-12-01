@@ -1,5 +1,5 @@
 /**
- * Transfer confirmation block on the printed receipt (Fase 5.7 / T4).
+ * Transfer confirmation block on the printed receipt.
  *
  * The receipt is the customer-facing copy of the transfer evidence: the frozen
  * destination, the bank reference, the confirmation state and the split between
@@ -193,8 +193,26 @@ describe('receipt transfer confirmation', () => {
       ],
     });
 
-    expect(html).toContain('<span class="muted">Confirmed total</span><span>$0.00</span>');
+    expect(html).toContain('<span class="muted">Confirmed total</span><span>$60.00</span>');
     expect(html).toContain('<span class="muted">Pending confirmation</span><span>$54.00</span>');
+  });
+
+  it('counts the tender amount as confirmed when a confirmed tender has zero recorded deposits', async () => {
+    const html = await buildSaleReceiptHtml({
+      ...baseSale,
+      payments: [
+        transferPayment({
+          amount: 114,
+          confirmationStatus: 'manual_confirmed',
+          destinationSnapshot: frozenDestination,
+          appliedAmount: 0,
+          surplusAmount: 0,
+        }),
+      ],
+    });
+
+    expect(html).toContain('<span class="muted">Confirmed total</span><span>$114.00</span>');
+    expect(html).toContain('<span class="muted">Pending confirmation</span><span>$0.00</span>');
   });
 
   it('prints the surplus the server reported, not the tender amount, as unapplied', async () => {

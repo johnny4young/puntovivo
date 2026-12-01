@@ -70,7 +70,9 @@ describe('deriveDayCloseTransferSection', () => {
   });
 
   it('leaves out superseded when an older snapshot does not carry it', () => {
-    const { superseded: _superseded, notApplied: _notApplied, ...older } = block();
+    const older = { ...block() };
+    delete older.superseded;
+    delete older.notApplied;
     const view = deriveDayCloseTransferSection(older);
     expect(view?.figures.map(figure => figure.key)).toEqual([
       'saleTotal',
@@ -184,5 +186,56 @@ describe('deriveDayCloseTransferSection', () => {
       ],
     });
     expect(view?.hasTransfers).toBe(true);
+  });
+
+  it('normalizes blank or duplicate destination keys and tolerates sparse legacy snapshots', () => {
+    const sparse = {
+      ...block({
+        destinations: [
+          {
+            destinationId: '   ',
+            label: null,
+            kind: null,
+            confirmed: 10_000,
+            pending: 0,
+            count: 1,
+            references: ['R-1'],
+          },
+          {
+            destinationId: 'dest-dup',
+            label: 'Bank A',
+            kind: 'bank_account',
+            confirmed: 20_000,
+            pending: 0,
+            count: 1,
+            references: [],
+          },
+          {
+            destinationId: 'dest-dup',
+            label: 'Bank A (second)',
+            kind: 'bank_account',
+            confirmed: 30_000,
+            pending: 0,
+            count: 1,
+            references: [],
+          },
+        ],
+      }),
+      notApplied: {
+        count: 1,
+        amount: 5_000,
+        byReason: {
+          tender_rejected: { count: 1, amount: 5_000 },
+        },
+      },
+    } as unknown as DayCloseTransferConfirmations;
+
+    const view = deriveDayCloseTransferSection(sparse);
+    expect(view?.destinations.map(d => d.key)).toEqual(['unlabelled-0', 'dest-dup', 'dest-dup-1']);
+    expect(view?.notApplied?.byReason).toEqual([
+      { reason: 'tender_rejected', count: 1, amount: 5_000 },
+      { reason: 'tender_cancelled', count: 0, amount: 0 },
+      { reason: 'other', count: 0, amount: 0 },
+    ]);
   });
 });

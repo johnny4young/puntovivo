@@ -101,6 +101,10 @@ export type ServerBlockSatisfiesView = AssertExtends<
   ServerTransferConfirmations,
   DayCloseTransferConfirmations
 >;
+export type ServerBlockCarriesAdditiveFields = AssertExtends<
+  'superseded' | 'notApplied',
+  keyof ServerTransferConfirmations
+>;
 
 /**
  * Turns the served block into what the day close renders, or `null` when the
@@ -126,19 +130,26 @@ export function deriveDayCloseTransferSection(
           amount: notAppliedSource.amount,
           byReason: TRANSFER_NOT_APPLIED_REASONS.map(reason => ({
             reason,
-            count: notAppliedSource.byReason[reason].count,
-            amount: notAppliedSource.byReason[reason].amount,
+            count: notAppliedSource.byReason?.[reason]?.count ?? 0,
+            amount: notAppliedSource.byReason?.[reason]?.amount ?? 0,
           })),
         }
       : null;
-  const destinations = block.destinations.map((destination, index) => ({
-    key: destination.destinationId ?? `unlabelled-${index}`,
-    label: destination.label,
-    confirmed: destination.confirmed,
-    pending: destination.pending,
-    count: destination.count,
-    references: destination.references,
-  }));
+  const seenKeys = new Map<string, number>();
+  const destinations = (block.destinations ?? []).map((destination, index) => {
+    const trimmedId = destination.destinationId?.trim();
+    const baseKey = trimmedId && trimmedId.length > 0 ? trimmedId : `unlabelled-${index}`;
+    const seen = seenKeys.get(baseKey) ?? 0;
+    seenKeys.set(baseKey, seen + 1);
+    return {
+      key: seen === 0 ? baseKey : `${baseKey}-${seen}`,
+      label: destination.label,
+      confirmed: destination.confirmed,
+      pending: destination.pending,
+      count: destination.count,
+      references: destination.references ?? [],
+    };
+  });
   return {
     figures,
     notApplied,
