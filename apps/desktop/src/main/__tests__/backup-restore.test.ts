@@ -21,7 +21,17 @@
 
 import { describe, it, before, after } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { createWriteStream, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  createWriteStream,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,8 +66,25 @@ before(() => {
 });
 
 after(() => {
-  // Windows can hold a just-closed SQLite or ZIP handle for a moment.
-  rmSync(scratchDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  try {
+    rmSync(scratchDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (error) {
+    // Temporary diagnostic: name what survives and why before failing.
+    const left = readdirSync(scratchDir, { recursive: true }).map(String);
+    console.error('SCRATCH_LEFT', JSON.stringify(left));
+    for (const name of left) {
+      const path = join(scratchDir, name);
+      try {
+        const info = statSync(path);
+        if (info.isDirectory()) rmdirSync(path);
+        else unlinkSync(path);
+        console.error('SCRATCH_REMOVED', name);
+      } catch (inner) {
+        console.error('SCRATCH_STUCK', name, (inner as NodeJS.ErrnoException).code);
+      }
+    }
+    throw error;
+  }
 });
 
 function seedSourceDb(path: string): { count: number } {
