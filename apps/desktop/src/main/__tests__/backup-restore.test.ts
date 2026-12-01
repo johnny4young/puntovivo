@@ -70,20 +70,19 @@ after(() => {
     rmSync(scratchDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   } catch (error) {
     // Temporary diagnostic: name what survives and why before failing.
-    const left = readdirSync(scratchDir, { recursive: true }).map(String);
-    console.error('SCRATCH_LEFT', JSON.stringify(left));
-    for (const name of left) {
-      const path = join(scratchDir, name);
-      try {
-        const info = statSync(path);
-        if (info.isDirectory()) rmdirSync(path);
-        else unlinkSync(path);
-        console.error('SCRATCH_REMOVED', name);
-      } catch (inner) {
-        console.error('SCRATCH_STUCK', name, (inner as NodeJS.ErrnoException).code);
-      }
-    }
-    throw error;
+    const report = readdirSync(scratchDir, { recursive: true })
+      .map(String)
+      .map(name => {
+        const path = join(scratchDir, name);
+        try {
+          if (statSync(path).isDirectory()) rmdirSync(path);
+          else unlinkSync(path);
+          return `${name}: removed`;
+        } catch (inner) {
+          return `${name}: ${(inner as NodeJS.ErrnoException).code}`;
+        }
+      });
+    throw new Error(`SCRATCH_LEFT ${JSON.stringify(report)}`, { cause: error });
   }
 });
 
