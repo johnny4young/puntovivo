@@ -600,11 +600,16 @@ inicios `cold` la carga espera al servidor embebido, inicia sesión como el
 cajero del fixture, registra un dispositivo y vende tiquetes de un artículo
 seguidos durante `perf-budget.json::electronMainThread.windowMs`: una búsqueda
 de producto, `sales.create` con un sobre de comando y la consulta de la sesión
-activa. Menos de `minSales` ventas hace fallar el inicio, porque el servidor
-no estuvo bajo carga, y con él falla el gate. El módulo `--before-round` del
-kit, `scripts/electron-budget-fixture-round.mjs`, le da a cada inicio su
-propia copia del fixture: los inicios que compartían un archivo se volvían
-más lentos uno tras otro en el runner Windows.
+activa. Menos de `minSales` ventas hace fallar ese inicio, porque el servidor
+no estuvo bajo carga; un inicio descartado advierte mientras la mayoría de
+inicios siga pasando, y dos o más inicios descartados hacen fallar el gate de
+forma estricta. El módulo `--before-round` del kit,
+`scripts/electron-budget-fixture-round.mjs`, le da a cada inicio su propia
+copia del fixture: los inicios que compartían un archivo se volvían más lentos
+uno tras otro en el runner Windows. En los runners Windows de CI, `TEMP` y
+`TMP` apuntan a `RUNNER_TEMP` junto con exclusiones canónicas de Windows
+Defender para mantener las escrituras WAL de SQLCipher y los perfiles
+desechables de Electron fuera del disco OS `C:`.
 
 Mientras tanto el kit cuenta como tiempo bloqueado cada tick de un temporizador
 de 10 ms en main que llega 10 ms tarde o más, y mide el IPC `get-app-version`
@@ -619,11 +624,18 @@ el mayor valor que pasó en 55.7 ms, y la fracción bloqueada nunca pasó de
 2026-11-12 y 108.7 ms en la corrida del release 1.18.0, y las dos pasaron al
 repetirse. Un bloqueo del host en una ventana de tres ya no hace fallar el
 gate; un bloqueo que causa el código se repite en cada inicio y sí lo hace
-fallar. Con cerca de una ventana mala de cada 22, la probabilidad de que dos
-de tres lo sean es de cerca de 0.6 %, contra cerca de 4.5 % con una sola
-ventana. La regresión para la que existe el gate, el servidor de vuelta en el
-hilo principal, midió 89.9 % bloqueado y un peor bloqueo de 1,004 ms en
-Windows, muy por encima de cada límite en cada inicio.
+fallar. Cuando `mainThread.maxStallMs` es la única métrica que falla y los
+inicios medidos cruzan el techo de 100 ms (con `blockedPercent` e `ipc.p99Ms`
+en verde y una mayoría de inicios bajo carga completa), el gate ejecuta una
+extensión adaptativa (+1 inicio cuando sobrevive un conteo par como 2 de 3
+tras un descarte de carga, restaurando una mediana impar de 3 muestras; +2
+inicios en una corrida de 3 que cruza el límite para decidir con mediana de 5)
+e imprime el desglose por ronda antes de limpiar su directorio temporal. Las
+regresiones inequívocas (todos los inicios bloqueados, o fallos en
+`blockedPercent`/`ipc.p99Ms`) nunca se extienden. La regresión para la que
+existe el gate, el servidor de vuelta en el hilo principal, midió 89.9 %
+bloqueado y un peor bloqueo de 1,004 ms en Windows, muy por encima de cada
+límite en cada inicio.
 
 `scripts/check-electron-main-thread.test.mjs` fija la secuencia de peticiones
 de la carga, y `apps/desktop/src/main/__tests__/main-thread-probe.test.ts` fija

@@ -151,7 +151,7 @@ test('the sales workload waits for the embedded server before signing in', async
 });
 
 test('each launch gets its own copy of the seeded fixture', async () => {
-  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
   const { default: fixtureRound } = await import('./electron-budget-fixture-round.mjs');
@@ -166,6 +166,12 @@ test('each launch gets its own copy of the seeded fixture', async () => {
     const second = await fixtureRound({ round: 2, profile: '/p' });
     assert.notEqual(first.env.DATABASE_URL, second.env.DATABASE_URL);
     assert.equal(readFileSync(`${second.env.DATABASE_URL}-wal`, 'utf8'), 'wal');
+    // Reusing a round slot against a clean fixture clears stale WAL/SHM sidecars.
+    rmSync(join(dir, 'seed.db-wal'));
+    writeFileSync(`${second.env.DATABASE_URL}-shm`, 'stale-shm');
+    await fixtureRound({ round: 2, profile: '/p' });
+    assert.equal(existsSync(`${second.env.DATABASE_URL}-wal`), false);
+    assert.equal(existsSync(`${second.env.DATABASE_URL}-shm`), false);
     delete process.env.PUNTOVIVO_BUDGET_FIXTURE;
     await assert.rejects(fixtureRound({ round: 3, profile: '/p' }), /PUNTOVIVO_BUDGET_FIXTURE/);
   } finally {
