@@ -128,7 +128,10 @@ import {
 } from '../../services/fiscal/orchestrator/intents.js';
 import type { ResolvedLine } from '../../services/fiscal/orchestrator/types.js';
 import { linkPresentationToTender } from '../../services/payments/presentation.js';
-import { linkWalletChargeToTender } from '../../services/payments/wallet-confirmation.js';
+import {
+  findLinkableWalletCharge,
+  linkWalletChargeToTender,
+} from '../../services/payments/wallet-confirmation.js';
 import { resolveElectronicInvoiceBuyer } from './electronicInvoice.js';
 import { transferConfirmationColumns } from './transfer-confirmation.js';
 
@@ -732,6 +735,15 @@ export async function runFreshSale(
         // resolvers can compute fractional shares
         // (`total * weight`) that leave sub-cent drift.
         const tenderAmount = roundMoney(payment.amount);
+        const walletChargeId =
+          input.status === 'completed'
+            ? findLinkableWalletCharge(tx, {
+                tenantId: ctx.tenantId,
+                method: payment.method,
+                reference: payment.reference ?? null,
+                amount: tenderAmount,
+              })
+            : null;
         tx.insert(salePayments)
           .values({
             id: paymentId,
@@ -744,6 +756,7 @@ export async function runFreshSale(
             ...transferConfirmationColumns({
               method: payment.method,
               reference: payment.reference,
+              providerConfirmed: walletChargeId !== null,
               actorId: ctx.user.id,
               now,
             }),
@@ -769,13 +782,13 @@ export async function runFreshSale(
               actorId: ctx.user.id,
             });
           }
-          linkWalletChargeToTender(tx, {
-            tenantId: ctx.tenantId,
-            salePaymentId: paymentId,
-            method: payment.method,
-            reference: payment.reference ?? null,
-            amount: tenderAmount,
-          });
+          if (walletChargeId) {
+            linkWalletChargeToTender(tx, {
+              tenantId: ctx.tenantId,
+              chargeId: walletChargeId,
+              salePaymentId: paymentId,
+            });
+          }
           redeemCustomerValueTender(tx, {
             tenantId: ctx.tenantId,
             customerId: resolvedCustomer.customerId,

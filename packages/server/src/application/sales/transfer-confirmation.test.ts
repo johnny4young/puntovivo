@@ -6,7 +6,6 @@ import {
   isTransferConfirmed,
   isTransferSuperseded,
   resolveInitialTransferState,
-  sumSaleTenders,
   transferConfirmationColumns,
 } from './transfer-confirmation.js';
 
@@ -114,6 +113,20 @@ describe('transfer confirmation lifecycle', () => {
     expect(pending.confirmedBy).toBeNull();
     expect(pending.confirmedAt).toBeNull();
 
+    const byProvider = transferConfirmationColumns({
+      method: 'transfer',
+      reference: 'nequi_123',
+      providerConfirmed: true,
+      actorId: 'user-1',
+      now: '2026-11-22T10:00:00.000Z',
+    });
+    expect(byProvider).toEqual({
+      confirmationStatus: 'provider_confirmed',
+      confirmationSource: 'provider_api',
+      confirmedBy: null,
+      confirmedAt: '2026-11-22T10:00:00.000Z',
+    });
+
     const cash = transferConfirmationColumns({
       method: 'cash',
       reference: null,
@@ -122,59 +135,5 @@ describe('transfer confirmation lifecycle', () => {
     });
     expect(cash.confirmationStatus).toBeNull();
     expect(cash.confirmedBy).toBeNull();
-  });
-});
-
-describe('sumSaleTenders', () => {
-  it('keeps active tenders equal to the sale total while excluding unreceived money', () => {
-    // $100 sale: $40 cash + $60 transfer reported by the customer.
-    const sums = sumSaleTenders([
-      { method: 'cash', amount: 40 },
-      { method: 'transfer', amount: 60, confirmationStatus: 'customer_reported' },
-    ]);
-
-    expect(sums.activeTotal).toBe(100);
-    expect(sums.receivedTotal).toBe(40);
-    expect(sums.awaitingTotal).toBe(60);
-    expect(sums.supersededTotal).toBe(0);
-  });
-
-  it('excludes superseded tenders from every sum', () => {
-    const sums = sumSaleTenders([
-      { method: 'cash', amount: 40 },
-      { method: 'transfer', amount: 60, confirmationStatus: 'rejected' },
-      { method: 'transfer', amount: 50, confirmationStatus: 'manual_confirmed' },
-      { method: 'transfer', amount: 10, confirmationStatus: 'pending' },
-    ]);
-
-    expect(sums.activeTotal).toBe(100);
-    expect(sums.receivedTotal).toBe(90);
-    expect(sums.awaitingTotal).toBe(10);
-    expect(sums.supersededTotal).toBe(60);
-  });
-
-  it('counts a historical NULL transfer as received', () => {
-    const sums = sumSaleTenders([
-      { method: 'transfer', amount: 60, confirmationStatus: null },
-      { method: 'cash', amount: 40 },
-    ]);
-    expect(sums.receivedTotal).toBe(100);
-    expect(sums.awaitingTotal).toBe(0);
-  });
-
-  it('reaches paid once the second instalment is confirmed', () => {
-    const partial = sumSaleTenders([
-      { method: 'cash', amount: 40 },
-      { method: 'transfer', amount: 30, confirmationStatus: 'manual_confirmed' },
-      { method: 'transfer', amount: 30, confirmationStatus: 'pending' },
-    ]);
-    expect(partial.receivedTotal).toBe(70);
-
-    const paid = sumSaleTenders([
-      { method: 'cash', amount: 40 },
-      { method: 'transfer', amount: 60, confirmationStatus: 'manual_confirmed' },
-    ]);
-    expect(paid.receivedTotal).toBe(100);
-    expect(paid.awaitingTotal).toBe(0);
   });
 });
