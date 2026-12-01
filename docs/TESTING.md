@@ -135,7 +135,8 @@ checks keep it consistent with the schema and the SQL:
   empty database matches the snapshot.
 - `packages/server/scripts/generate-migration.test.mjs` (`ci:server` and
   `ci:desktop`, so it also runs on Windows): adoption, promotion, refusals that
-  leave `meta/` untouched, and a real `drizzle-kit` run whose `--custom`
+  leave `meta/` untouched (including a snapshot whose content changes objects
+  its SQL never names), and a real `drizzle-kit` run whose `--custom`
   snapshot diff is two lines.
 
 ## Responsive operator shell

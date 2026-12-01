@@ -57,7 +57,7 @@ El alcance medido incluye cada archivo fuente del servidor que carga la suite, e
 - `scripts/check-migration-chain.mjs` y sus pruebas (`ci:shared`): el journal y los archivos SQL coinciden uno a uno, y `meta/` no contiene nada más.
 - `schema-snapshot-drift.test.ts` (`ci:server`): comparar `schema.ts` con `latest_snapshot.json` mediante `drizzle-kit/api` produce cero sentencias.
 - `schema-vs-effective-db.test.ts` (`ci:server`): el SQL aplicado a una base vacía coincide con el snapshot.
-- `packages/server/scripts/generate-migration.test.mjs` (`ci:server` y `ci:desktop`, así que también corre en Windows): adopción, promoción, rechazos que dejan `meta/` sin cambios y una ejecución real de `drizzle-kit` cuyo diff de snapshot con `--custom` es de dos líneas.
+- `packages/server/scripts/generate-migration.test.mjs` (`ci:server` y `ci:desktop`, así que también corre en Windows): adopción, promoción, rechazos que dejan `meta/` sin cambios (incluido un snapshot cuyo contenido cambia objetos que su SQL nunca nombra) y una ejecución real de `drizzle-kit` cuyo diff de snapshot con `--custom` es de dos líneas.
 
 ## Shell adaptable del operador
 

@@ -82,8 +82,11 @@ pnpm --filter @puntovivo/server run db:generate
 ```
 
 The wrapper adopts the numbered snapshot when it belongs to the newest journal
-entry, its SQL file exists and its `prevId` equals the `id` of
-`latest_snapshot.json`. drizzle-kit then reports no schema changes. The `.sql`
+entry, its SQL file exists, its `prevId` equals the `id` of
+`latest_snapshot.json`, and every table, index and column its content changes
+on top of `latest_snapshot.json` is named in that SQL. A matching `prevId` alone
+does not prove a branch snapshot carries what `main` changed since. drizzle-kit
+then reports no schema changes. The `.sql`
 file is never regenerated, so hand-written data changes and the journal
 `tag`/`when` are kept. Otherwise the wrapper stops without changing anything,
 and the migration has to be generated again on top of `main`. A branch stacked

@@ -26,6 +26,8 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { renameAmbiguities, unexplainedObjects } from './snapshot-diff.mjs';
+
 export const LATEST_SNAPSHOT = 'latest_snapshot.json';
 export const JOURNAL = '_journal.json';
 const NUMBERED_SNAPSHOT = /^(\d{4})_snapshot\.json$/;
@@ -130,6 +132,44 @@ function assertPromotable(metaDir, { journal, latest }, file) {
   return snapshot;
 }
 
+/**
+ * A matching prevId does not prove the content: a branch snapshot built on an
+ * older main still carries what main changed since. Everything it adds on top
+ * of latest_snapshot.json must be something the branch SQL touches.
+ */
+async function assertDescends(metaDir, { journal, latest }, file, snapshot) {
+  const tag = journal.entries.at(-1).tag;
+  const invalid = error =>
+    new GenerateMigrationError(
+      `meta/${file} is not a drizzle-kit sqlite snapshot: ${String(error?.message ?? error).split('\n')[0]}`
+    );
+  let ambiguities;
+  try {
+    ambiguities = renameAmbiguities(latest.tables, snapshot.tables);
+  } catch (error) {
+    throw invalid(error);
+  }
+  if (ambiguities.length > 0) {
+    throw new GenerateMigrationError(
+      `meta/${file} cannot be verified against ${LATEST_SNAPSHOT} (${ambiguities.join('; ')}). ${REGENERATE_HINT}`
+    );
+  }
+  const { generateSQLiteMigration } = await import('drizzle-kit/api');
+  let statements;
+  try {
+    statements = await generateSQLiteMigration(latest, snapshot);
+  } catch (error) {
+    throw invalid(error);
+  }
+  const sql = readFileSync(join(dirname(metaDir), `${tag}.sql`), 'utf8');
+  const unexplained = unexplainedObjects(statements, sql);
+  if (unexplained.length > 0) {
+    throw new GenerateMigrationError(
+      `meta/${file} changes ${unexplained.join(', ')}, which ${tag}.sql never touches: the snapshot predates main. ${REGENERATE_HINT}`
+    );
+  }
+}
+
 function promote(metaDir, file, snapshot) {
   // Underscore prefix: drizzle-kit never reads a leftover temp file as a snapshot.
   const temp = join(metaDir, `_${LATEST_SNAPSHOT}.tmp.${process.pid}`);
@@ -147,7 +187,7 @@ function promote(metaDir, file, snapshot) {
  * Adopts the numbered snapshot an old-format branch carries after a rebase.
  * Returns the adopted file name, or null when meta/ is already canonical.
  */
-export function reconcileMeta(metaDir) {
+export async function reconcileMeta(metaDir) {
   const meta = readMeta(metaDir);
   if (meta.numbered.length === 0) return null;
   if (meta.numbered.length > 1) {
@@ -162,7 +202,9 @@ export function reconcileMeta(metaDir) {
     rmSync(join(metaDir, file));
     return file;
   }
-  promote(metaDir, file, assertPromotable(metaDir, meta, file));
+  const snapshot = assertPromotable(metaDir, meta, file);
+  await assertDescends(metaDir, meta, file, snapshot);
+  promote(metaDir, file, snapshot);
   return file;
 }
 
@@ -175,7 +217,7 @@ function drizzleKitBin(packageDir) {
  * Reconcile, run drizzle-kit generate in place, then promote what it wrote.
  * Returns the process exit code.
  */
-export function generateMigration({
+export async function generateMigration({
   packageDir,
   migrationsDir,
   drizzleArgs,
@@ -183,7 +225,7 @@ export function generateMigration({
   log = console.log,
 }) {
   const metaDir = join(migrationsDir, 'meta');
-  const adopted = reconcileMeta(metaDir);
+  const adopted = await reconcileMeta(metaDir);
   if (adopted) log(`[db:generate] adopted meta/${adopted} into ${LATEST_SNAPSHOT}`);
 
   const before = readMeta(metaDir).journal.entries?.length ?? 0;
@@ -228,7 +270,7 @@ export function isMainModule(entryPath, moduleUrl = import.meta.url) {
 if (isMainModule(process.argv[1])) {
   const packageDir = resolve(import.meta.dirname, '..');
   try {
-    process.exitCode = generateMigration({
+    process.exitCode = await generateMigration({
       packageDir,
       migrationsDir: join(packageDir, 'src', 'db', 'migrations'),
       drizzleArgs: parseArguments(process.argv.slice(2)),
