@@ -1,5 +1,5 @@
 /**
- * Fase 5.4 / T6 — presentation mappings for the transfer reconciliation
+ * presentation mappings for the transfer reconciliation
  * subsection. Only the transfer-confirmation tone belongs here: the surface
  * reuses `paymentStatusTone` for outbox rows and never restates it.
  */

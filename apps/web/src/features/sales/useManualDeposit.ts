@@ -1,5 +1,5 @@
 /**
- * Manual deposit (abono) controller for transfer tenders — Fase 5.5 / T3.
+ * Manual deposit (abono) controller for transfer tenders.
  *
  * One deposit is one call to `payments.registerManualDeposit`, which the
  * server guards with `managerOrAdminProcedure`. The hook owns three things:
@@ -16,7 +16,7 @@
  *   the dialog was opened for, so partial deposits and several movements on
  *   the same tender stay visible;
  * - the tender's *current* state, which only ever comes from a read that
- *   started after the last submit (S12). The mutation's answer is the outcome
+ *   started after the last submit. The mutation's answer is the outcome
  *   recorded for that movement; on an idempotent replay the server returns the
  *   outcome stored back then, which can be older than today's balance, so the
  *   hook never presents it as the tender's state.
@@ -92,12 +92,13 @@ export interface ManualDepositHistoryRow {
 export interface ManualDepositHistory {
   rows: ManualDepositHistoryRow[];
   isLoading: boolean;
+  isFetching?: boolean | undefined;
   isError: boolean;
   refetch: () => void;
 }
 
 /**
- * Where the tender's *current* state stands (S12).
+ * Where the tender's *current* state stands.
  *
  * - `idle`: no read was requested yet (the owner has reads disabled).
  * - `loading`: a read is in flight — including the re-read a submit triggers,
@@ -135,7 +136,7 @@ export interface ManualDepositController {
   error: string | null;
   /**
    * The answer `registerManualDeposit` gave for THIS tender: the outcome
-   * recorded for that movement, never the tender's balance (S12).
+   * recorded for that movement, never the tender's balance.
    */
   result: ManualDepositResult | null;
   /**
@@ -145,7 +146,7 @@ export interface ManualDepositController {
    */
   currentState?: ManualDepositCurrentState | undefined;
   history: ManualDepositHistory;
-  submit: (values: ManualDepositValues) => void;
+  submit: (values: ManualDepositValues) => void | Promise<boolean | void>;
 }
 
 /**
@@ -186,8 +187,19 @@ interface DepositReread {
   phase: 'idle' | 'rereading' | 'failed';
 }
 
-function tenderKey(tender: ManualDepositTender): string {
-  return `${tender.saleId}:${tender.salePaymentId}`;
+function tenderKey(
+  siteId: string,
+  tender: Pick<ManualDepositTender, 'saleId' | 'salePaymentId'>
+): string {
+  return `${siteId}:${tender.saleId}:${tender.salePaymentId}`;
+}
+
+function readHttpStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null || !('data' in error)) return undefined;
+  const data = (error as { data?: unknown }).data;
+  if (typeof data !== 'object' || data === null || !('httpStatus' in data)) return undefined;
+  const status = (data as { httpStatus?: unknown }).httpStatus;
+  return typeof status === 'number' ? status : undefined;
 }
 
 function finiteOrNull(value: number | undefined): number | null {
@@ -206,22 +218,26 @@ export function useManualDeposit({
   // The procedure is `managerOrAdminProcedure`; a cashier must not be offered
   // an action the server will refuse.
   const canDeposit = canAccessRole(user?.role, managerOrAdminRoles);
-  const key = tenderKey(tender);
+  const key = tenderKey(siteId, tender);
   const [outcome, setOutcome] = useState<DepositOutcome>({ key, result: null, error: null });
   const current: DepositOutcome =
     outcome.key === key ? outcome : { key, result: null, error: null };
   const [reread, setReread] = useState<DepositReread>({ key, phase: 'idle' });
+  const rereadSeqRef = useRef(0);
   /**
-   * One idempotency key per attempt. A rapid double-click or an offline retry
-   * must replay the same movement; a fresh key per call would let the second
-   * click record a second deposit. It is dropped when the write settles, so the
-   * next attempt — with values the operator may have corrected — is a new
-   * movement and cannot collide with the previous key.
+   * One idempotency key per attempt. A rapid double-click or a retry after a
+   * lost response must replay the same movement; a fresh key would record the
+   * deposit twice. It is dropped when the server answers (success or a definite
+   * rejection), and a retry with different values is a new movement.
    */
-  const attemptKey = useRef<{ key: string; id: string } | null>(null);
-  const idempotencyKeyForAttempt = (): string => {
-    if (!attemptKey.current || attemptKey.current.key !== key) {
-      attemptKey.current = { key, id: generateUuid() };
+  const attemptKey = useRef<{ key: string; id: string; signature: string } | null>(null);
+  const idempotencyKeyForAttempt = (signature: string): string => {
+    if (
+      !attemptKey.current ||
+      attemptKey.current.key !== key ||
+      attemptKey.current.signature !== signature
+    ) {
+      attemptKey.current = { key, id: generateUuid(), signature };
     }
     return attemptKey.current.id;
   };
@@ -233,51 +249,85 @@ export function useManualDeposit({
   );
 
   /**
-   * Re-reads the two reads this hook already depends on. The mutations' answer
-   * is never stored as state here: until this resolves the tender's balance is
-   * unknown, and if it fails the balance stays withheld rather than reusing
-   * the numbers the reader could not refresh (S12).
+   * Re-reads the two reads this hook already depends on. Forces a fresh fetch
+   * with `cancelRefetch: true` so an in-flight pre-deposit request cannot be
+   * mistaken for post-deposit truth, and sequences overlapping rereads.
    */
-  const rereadTender = async (): Promise<void> => {
-    setReread({ key, phase: 'rereading' });
+  const rereadTender = async (targetKey: string = key): Promise<void> => {
+    const seq = ++rereadSeqRef.current;
+    setReread({ key: targetKey, phase: 'rereading' });
     try {
-      await Promise.all([
+      const [refetchResult] = await Promise.all([
+        historyQuery.refetch({ cancelRefetch: true }),
         utils.payments.pendingTransfers.invalidate(),
         utils.payments.transferReconciliation.invalidate(),
       ]);
-      setReread({ key, phase: 'idle' });
+      if (rereadSeqRef.current !== seq) return;
+      setReread({ key: targetKey, phase: refetchResult?.isError ? 'failed' : 'idle' });
     } catch {
+      if (rereadSeqRef.current !== seq) return;
       // The query's own error state carries the reason; this only keeps the
       // phase honest so stale numbers are never presented as current.
-      setReread({ key, phase: 'failed' });
+      setReread({ key: targetKey, phase: 'failed' });
     }
   };
 
   const mutation = trpc.payments.registerManualDeposit.useMutation({
-    onSuccess: answer => {
-      attemptKey.current = null;
+    onSuccess: (answer, variables) => {
+      const submittedKey = variables
+        ? tenderKey(variables.siteId, {
+            saleId: variables.saleId,
+            salePaymentId: variables.salePaymentId,
+          })
+        : key;
+      if (
+        !variables?.idempotencyKey ||
+        attemptKey.current?.id === variables.idempotencyKey ||
+        attemptKey.current?.key === submittedKey
+      ) {
+        attemptKey.current = null;
+      }
       // Kept as the record of THIS movement: accumulated applied amount,
       // surplus and status are the server's verdict for that deposit, so
       // nothing here is recomputed or capped. It is not the tender's balance.
-      setOutcome({ key, result: answer, error: null });
-      void onDeposited?.(answer);
+      setOutcome({ key: submittedKey, result: answer, error: null });
+      void Promise.resolve(onDeposited?.(answer)).catch(() => undefined);
       // The previous read predates the deposit, so the current state is
       // unknown from here until a read that started after it settles.
-      void rereadTender();
+      void rereadTender(submittedKey);
     },
-    onError: error => {
-      attemptKey.current = null;
+    onError: (error, variables) => {
+      const submittedKey = variables
+        ? tenderKey(variables.siteId, {
+            saleId: variables.saleId,
+            salePaymentId: variables.salePaymentId,
+          })
+        : key;
+      // Definite non-committing 4xx rejections wrote nothing. Keep the key on
+      // network failures, 5xx, 408 (timeout), 409 (in-flight conflict) and 429.
+      const status = readHttpStatus(error);
+      if (
+        status !== undefined &&
+        status >= 400 &&
+        status < 500 &&
+        status !== 408 &&
+        status !== 409 &&
+        status !== 429 &&
+        (!variables?.idempotencyKey || attemptKey.current?.id === variables.idempotencyKey)
+      ) {
+        attemptKey.current = null;
+      }
       setOutcome(previous => ({
-        key,
-        result: previous.key === key ? previous.result : null,
+        key: submittedKey,
+        result: previous.key === submittedKey ? previous.result : null,
         error: translateServerError(error, t, t('errors.failed')),
       }));
     },
   });
 
-  const submit = (values: ManualDepositValues) => {
-    if (!canDeposit || mutation.isPending) return;
-    if (!Number.isFinite(values.verifiedAmount) || values.verifiedAmount <= 0) return;
+  const submit = async (values: ManualDepositValues): Promise<boolean> => {
+    if (!canDeposit || mutation.isPending) return false;
+    if (!Number.isFinite(values.verifiedAmount) || values.verifiedAmount <= 0) return false;
     // A new attempt drops the previous error but keeps the last server answer
     // until the server replaces it.
     setOutcome(previous => ({
@@ -285,11 +335,18 @@ export function useManualDeposit({
       result: previous.key === key ? previous.result : null,
       error: null,
     }));
-    const idempotencyKey = idempotencyKeyForAttempt();
+    const idempotencyKey = idempotencyKeyForAttempt(
+      JSON.stringify([
+        values.verifiedAmount,
+        values.reference.trim(),
+        values.valueDate.trim(),
+        values.note.trim(),
+      ])
+    );
     // mutateAsync so the single-flight guard holds until the server answered;
     // the rejection is surfaced by onError, so it is swallowed here on purpose.
-    return mutation
-      .mutateAsync({
+    try {
+      await mutation.mutateAsync({
         siteId,
         saleId: tender.saleId,
         salePaymentId: tender.salePaymentId,
@@ -300,8 +357,11 @@ export function useManualDeposit({
         ...(values.valueDate.trim().length > 0 ? { valueDate: values.valueDate.trim() } : {}),
         ...(values.note.trim().length > 0 ? { note: values.note.trim() } : {}),
         idempotencyKey,
-      })
-      .catch(() => undefined);
+      });
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const rows: ManualDepositHistoryRow[] = (historyQuery.data ?? []).filter(
@@ -309,20 +369,23 @@ export function useManualDeposit({
   );
 
   // The fresh row for the selected tender, if the readable list still carries
-  // it. Settled tenders leave that list, which is itself information.
+  // it. Settled tenders leave that list, unless the page hit HISTORY_LIMIT.
   const tenderRow = (historyQuery.data ?? []).find(
     row => row.salePaymentId === tender.salePaymentId && row.saleId === tender.saleId
   );
-  const readFailed = fresh.phase === 'failed' || historyQuery.isError;
-  const phase: ManualDepositCurrentPhase = readFailed
-    ? 'notRefreshed'
-    : fresh.phase === 'rereading' || historyQuery.isLoading
+  const historyTruncated =
+    !tenderRow && historyQuery.data !== undefined && historyQuery.data.length >= HISTORY_LIMIT;
+  const readFailed = fresh.phase === 'failed' || historyQuery.isError || historyTruncated;
+  const phase: ManualDepositCurrentPhase =
+    fresh.phase === 'rereading' || historyQuery.isLoading
       ? 'loading'
-      : tenderRow
-        ? 'ready'
-        : historyQuery.data !== undefined
-          ? 'absent'
-          : 'idle';
+      : readFailed
+        ? 'notRefreshed'
+        : tenderRow
+          ? 'ready'
+          : historyQuery.data !== undefined
+            ? 'absent'
+            : 'idle';
   const currentState: ManualDepositCurrentState = {
     phase,
     appliedAmount: phase === 'ready' ? finiteOrNull(tenderRow?.appliedAmount) : null,
@@ -347,6 +410,7 @@ export function useManualDeposit({
     history: {
       rows,
       isLoading: historyQuery.isLoading,
+      isFetching: historyQuery.isFetching,
       isError: historyQuery.isError,
       refetch: () => {
         void historyQuery.refetch();

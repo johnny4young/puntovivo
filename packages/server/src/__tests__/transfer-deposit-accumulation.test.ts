@@ -1,5 +1,5 @@
 /**
- * Deposit accumulation on one transfer tender (S10 / T10).
+ * Deposit accumulation on one transfer tender.
  *
  * The confirmed amount of a transfer tender is the SUM of the deposits applied
  * to it, never the last reported instalment: 100.000 expected with two 50.000
@@ -594,6 +594,42 @@ describe('transfer deposit accumulation', () => {
     expect(secondTender?.surplusAmount).toBe(0);
     // The tender is paid; the sale total never moved.
     expect(afterSecond.total).toBe(100000);
+  });
+
+  it('rejects an exact-amount deposit on an already manual_confirmed or legacy NULL tender', () => {
+    const confirmed = saleWithTransfer(100000);
+    getDatabase()
+      .update(salePayments)
+      .set({ confirmationStatus: 'manual_confirmed', confirmationSource: 'operator' })
+      .where(and(eq(salePayments.id, confirmed.salePaymentId), eq(salePayments.tenantId, tenantId)))
+      .run();
+    expect(() => deposit(confirmed.saleId, confirmed.salePaymentId, 100000)).toThrow(
+      /already closed/i
+    );
+    expect(depositPayloads(confirmed.saleId)).toHaveLength(0);
+
+    const legacy = saleWithTransfer(75000);
+    getDatabase()
+      .update(salePayments)
+      .set({ confirmationStatus: null, confirmationSource: null })
+      .where(and(eq(salePayments.id, legacy.salePaymentId), eq(salePayments.tenantId, tenantId)))
+      .run();
+    expect(() => deposit(legacy.saleId, legacy.salePaymentId, 75000)).toThrow(/already closed/i);
+    expect(tenderStatus(legacy.salePaymentId)).toBeNull();
+    expect(depositPayloads(legacy.saleId)).toHaveLength(0);
+  });
+
+  it('replays a recorded idempotency key even if a provider confirmed the tender later', () => {
+    const { saleId, salePaymentId } = saleWithTransfer(100000);
+    const key = `late-replay-${nanoid()}`;
+    const first = deposit(saleId, salePaymentId, 40000, { idempotencyKey: key });
+    getDatabase()
+      .update(salePayments)
+      .set({ confirmationStatus: 'provider_confirmed', confirmationSource: 'provider_webhook' })
+      .where(and(eq(salePayments.id, salePaymentId), eq(salePayments.tenantId, tenantId)))
+      .run();
+
+    expect(deposit(saleId, salePaymentId, 40000, { idempotencyKey: key })).toEqual(first);
   });
 
   it('reads the frozen destination from the sale so a receipt never shows today config', async () => {

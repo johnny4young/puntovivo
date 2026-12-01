@@ -1,5 +1,5 @@
 /**
- * Deposits received against a tender that is dead (S11).
+ * Deposits received against a tender that is dead.
  *
  * A transfer tender can be superseded (`rejected`) or cancelled before the
  * money shows up in the store account. The money is real, so it cannot be
@@ -122,7 +122,10 @@ function saleTotal(saleId: string): number | undefined {
     .get()?.total;
 }
 
-function pendingRow(salePaymentId: string, status?: string) {
+function pendingRow(
+  salePaymentId: string,
+  status?: Parameters<typeof listPendingTransfers>[1]['status']
+) {
   return listPendingTransfers(getDatabase(), {
     tenantId,
     limit: 200,

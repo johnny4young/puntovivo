@@ -54,7 +54,8 @@
     "manual_confirmed": "Confirmada manualmente",
     "provider_confirmed": "Confirmada por el proveedor",
     "rejected": "Rechazada",
-    "needs_reconciliation": "Requiere conciliación"
+    "needs_reconciliation": "Requiere conciliación",
+    "cancelled": "Cancelada"
   },
   "history": {
     "heading": "Historial de abonos",

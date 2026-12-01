@@ -1,5 +1,5 @@
 /**
- * Fase 5.4 / T6 — transfer reconciliation subsection inside the Payments tab.
+ * transfer reconciliation subsection inside the Payments tab.
  *
  * Asserts:
  * - Every bucket is fed by the procedure it claims: tender counters from
@@ -10,7 +10,7 @@
  * - A figure that cannot be totalled honestly (the read hit its row limit) is
  *   rendered as unavailable, never as zero.
  * - An empty day renders the empty state, not a table with headers.
- * - Only a role the server allows can open the 5.5 deposit dialog.
+ * - Only a role the server allows can open the manual deposit dialog.
  */
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +23,7 @@ import {
   TRANSFER_ROW_LIMIT,
   type PaymentOutboxRow,
   type TransferReconciliationRow,
-} from './transferReconciliationBuckets';
+} from './transferReconciliationPresentation';
 
 const OUTBOX_LIMIT = 20;
 const depositMutate = vi.fn();
@@ -368,7 +368,20 @@ describe('TransferReconciliationSection — tenders', () => {
     expect(within(table).getByText('To reconcile')).toBeInTheDocument();
   });
 
-  it('opens the 5.5 deposit dialog for an administrator over the selected tender', () => {
+  it('withholds outbox presentation buckets when outbox has not resolved yet', () => {
+    const buckets = deriveTransferBuckets({
+      counters: {},
+      rows: [],
+      outboxRows: [],
+      outboxLimit: OUTBOX_LIMIT,
+      outboxResolved: false,
+      pendingPresentations: 0,
+    });
+    expect(buckets.expiredPresentations).toBeNull();
+    expect(buckets.unlinkedPresentations).toBeNull();
+  });
+
+  it('opens the manual deposit dialog for an administrator over the selected tender', () => {
     mockTransferRows = [transferRow()];
     renderSection();
 

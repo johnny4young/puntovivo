@@ -206,10 +206,14 @@ export function PaymentHealthPanel({
 
       <PaymentProposalSection isAdmin={isAdmin} />
 
-      {/* Fase 5.4: transfer reconciliation lives inside this tab, not in a
+      {/* transfer reconciliation lives inside this tab, not in a
           navigation entry of its own, and reads the outbox window above so an
           expired presentation is counted where expiry is recorded. */}
-      <TransferReconciliationSection outboxRows={outboxRows} outboxLimit={OUTBOX_ROW_LIMIT} />
+      <TransferReconciliationSection
+        outboxRows={outboxRows}
+        outboxLimit={OUTBOX_ROW_LIMIT}
+        outboxResolved={outboxQuery.isSuccess}
+      />
 
       <section className="card p-6 space-y-4">
         <h3 className="pv-title text-lg">{t('payments.outbox.title')}</h3>

@@ -324,6 +324,25 @@ describe('payments.retryOutbox', () => {
 });
 
 describe('payments.markSettled', () => {
+  it('never settles a QR presentation row', async () => {
+    const h = await seedHarness('settle-presentation');
+    await insertOutboxRow({
+      tenantId: h.tenantId,
+      id: 'settle-pres',
+      railId: 'wompi',
+      status: 'timeout',
+    });
+    await getDatabase()
+      .update(paymentOutbox)
+      .set({ kind: 'presentation' })
+      .where(eq(paymentOutbox.id, 'settle-pres'));
+    const caller = appRouter.createCaller(buildCtx(h.tenantId, h.adminId, 'admin'));
+    await expect(caller.payments.markSettled({ outboxId: 'settle-pres' })).rejects.toThrow(
+      /not found/i
+    );
+    expect((await readOutbox('settle-pres'))?.status).toBe('timeout');
+  });
+
   it('admin flips an approved row to settled and writes audit', async () => {
     const h = await seedHarness('settle-approved');
     await insertOutboxRow({
@@ -475,5 +494,42 @@ describe('payments.markSettled', () => {
     await expect(caller.payments.markSettled({ outboxId: 'settle-mgr' })).rejects.toBeInstanceOf(
       TRPCError
     );
+  });
+
+  it('refuses retrying an expired static QR presentation and omits presentations from methodBreakdown', async () => {
+    const h = await seedHarness('pres-guard');
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    await db.insert(paymentOutbox).values({
+      id: 'pres-timeout-1',
+      tenantId: h.tenantId,
+      salePaymentId: null,
+      railId: 'static_qr',
+      kind: 'presentation',
+      status: 'timeout',
+      amount: 55_000,
+      currencyCode: 'COP',
+      reference: 'pres-timeout-1',
+      providerTransactionId: null,
+      payload: { siteId: 'site-1' },
+      payloadVersion: 1,
+      attempts: 0,
+      nextRetryAt: null,
+      lastError: null,
+      priority: 0,
+      claimToken: null,
+      lockedAt: null,
+      idempotencyKey: 'presentation:pres-guard:1',
+      createdAt: now,
+      updatedAt: now,
+    });
+    const caller = appRouter.createCaller(buildCtx(h.tenantId, h.adminId, 'admin'));
+    await expect(caller.payments.retryOutbox({ outboxId: 'pres-timeout-1' })).rejects.toMatchObject(
+      {
+        cause: expect.objectContaining({ errorCode: 'PAYMENT_OUTBOX_NOT_RETRIABLE' }),
+      }
+    );
+    const breakdown = await caller.payments.methodBreakdown({ windowDays: 7 });
+    expect(breakdown.entries.some(entry => entry.railId === 'static_qr')).toBe(false);
   });
 });

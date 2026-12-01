@@ -602,7 +602,7 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
       loyaltyPoints: salePayments.loyaltyPoints,
       reference: salePayments.reference,
       createdAt: salePayments.createdAt,
-      // Transfer confirmation lifecycle (design V3.3). Receipts print the
+      // Transfer confirmation lifecycle. Receipts print the
       // frozen destination, the reference and the confirmation state, so the
       // read model has to carry them; historical rows stay NULL.
       confirmationStatus: salePayments.confirmationStatus,
@@ -627,7 +627,11 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
   // lifecycle existed, pays no extra read for this.
   const lifecycleTenders = paymentRows
     .filter(payment => payment.method === 'transfer' && payment.confirmationStatus !== null)
-    .map(payment => ({ id: payment.id, amount: payment.amount }));
+    .map(payment => ({
+      id: payment.id,
+      amount: payment.amount,
+      confirmationStatus: payment.confirmationStatus,
+    }));
   const depositsByTender: Map<string, DepositAccumulation> =
     lifecycleTenders.length > 0
       ? accumulateSaleDeposits(db, { tenantId, saleId, tenders: lifecycleTenders })

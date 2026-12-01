@@ -1020,7 +1020,7 @@ export async function runCompleteDraft(
               createdAt: now,
             })
             .run();
-          if (payment.presentationId) {
+          if (payment.method === 'transfer' && payment.presentationId) {
             linkPresentationToTender(tx, {
               tenantId: ctx.tenantId,
               siteId: activeCashSession.siteId,
@@ -1028,6 +1028,7 @@ export async function runCompleteDraft(
               salePaymentId: paymentId,
               presentationId: payment.presentationId,
               amount: tenderAmount,
+              actorId: ctx.user.id,
             });
           }
           paymentEffects.push({

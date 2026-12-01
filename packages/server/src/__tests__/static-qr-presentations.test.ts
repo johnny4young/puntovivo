@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
-import { auditLogs, paymentOutbox, sites, users } from '../db/schema.js';
+import { auditLogs, paymentOutbox, sales, sites, users } from '../db/schema.js';
 import {
   PRESENTATION_TTL_MS,
   closePresentationAdmin,
@@ -21,6 +21,27 @@ let siteId: string;
 let userId: string;
 
 const destination = { id: 'dest-nequi', label: 'Nequi principal', kind: 'nequi' };
+
+function insertSale(): string {
+  const id = nanoid();
+  const now = new Date().toISOString();
+  getDatabase()
+    .insert(sales)
+    .values({
+      id,
+      tenantId,
+      saleNumber: `S-${nanoid(6)}`,
+      status: 'draft',
+      paymentStatus: 'pending',
+      subtotal: 1000,
+      total: 1000,
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .run();
+  return id;
+}
 
 describe('static QR presentations', () => {
   beforeAll(async () => {
@@ -132,7 +153,7 @@ describe('static QR presentations', () => {
 
   it('links to the sale that finally happened, once', () => {
     const presentation = show(undefined, 45000);
-    const saleId = nanoid();
+    const saleId = insertSale();
 
     const linked = linkPresentationToSale(getDatabase(), {
       tenantId,
@@ -152,7 +173,7 @@ describe('static QR presentations', () => {
         presentationId: presentation.id,
         siteId,
         amount: 45000,
-        saleId: nanoid(),
+        saleId: insertSale(),
         salePaymentId: null,
         actorId: userId,
       })
@@ -169,7 +190,7 @@ describe('static QR presentations', () => {
         presentationId: presentation.id,
         siteId: otherSiteId,
         amount: 30000,
-        saleId: nanoid(),
+        saleId: insertSale(),
         salePaymentId: null,
         actorId: userId,
       })
@@ -181,11 +202,59 @@ describe('static QR presentations', () => {
         presentationId: presentation.id,
         siteId,
         amount: 29999,
-        saleId: nanoid(),
+        saleId: insertSale(),
         salePaymentId: null,
         actorId: userId,
       })
     ).toThrow(/does not match/i);
+  });
+
+  it('refuses a sale that belongs to no tenant sale and leaves the presentation open', () => {
+    const presentation = show(undefined, 21000);
+
+    expect(() =>
+      linkPresentationToSale(getDatabase(), {
+        tenantId,
+        presentationId: presentation.id,
+        siteId,
+        amount: 21000,
+        saleId: nanoid(),
+        salePaymentId: null,
+        actorId: userId,
+      })
+    ).toThrow(/sale not found/i);
+    expect(getPresentation(getDatabase(), tenantId, presentation.id).status).toBe('presented');
+
+    expect(() =>
+      linkPresentationToSale(getDatabase(), {
+        tenantId,
+        presentationId: presentation.id,
+        siteId,
+        amount: 21000,
+        saleId: insertSale(),
+        salePaymentId: nanoid(),
+        actorId: userId,
+      })
+    ).toThrow(/tender not found/i);
+  });
+
+  it('links an expired presentation instead of reporting a link that never happened', () => {
+    const presentation = show(undefined, 22000);
+    expirePresentations(getDatabase(), {
+      now: new Date(Date.now() + PRESENTATION_TTL_MS + 60_000),
+    });
+    expect(getPresentation(getDatabase(), tenantId, presentation.id).status).toBe('timeout');
+
+    linkPresentationToSale(getDatabase(), {
+      tenantId,
+      presentationId: presentation.id,
+      siteId,
+      amount: 22000,
+      saleId: insertSale(),
+      salePaymentId: null,
+      actorId: userId,
+    });
+    expect(getPresentation(getDatabase(), tenantId, presentation.id).status).toBe('linked');
   });
 
   it('expires locally without deleting the record', () => {
@@ -239,5 +308,28 @@ describe('static QR presentations', () => {
   it('isolates tenants', () => {
     const presentation = show();
     expect(() => getPresentation(getDatabase(), nanoid(), presentation.id)).toThrow(/not found/i);
+  });
+
+  it('rejects closing an already closed presentation twice and rejects mismatched idempotency replay', () => {
+    const key = `replay-${nanoid()}`;
+    show(key, 30000);
+    expect(() => show(key, 35000)).toThrow(/different QR presentation/i);
+    expect(() => show(nanoid(), Number.NaN)).toThrow(/amount/i);
+
+    const presentation = show(undefined, 18000);
+    closePresentationAdmin(getDatabase(), {
+      tenantId,
+      presentationId: presentation.id,
+      actorId: userId,
+      note: 'Closed once',
+    });
+    expect(() =>
+      closePresentationAdmin(getDatabase(), {
+        tenantId,
+        presentationId: presentation.id,
+        actorId: userId,
+        note: 'Closed twice',
+      })
+    ).toThrow(/already closed/i);
   });
 });

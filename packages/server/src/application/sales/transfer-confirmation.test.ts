@@ -5,6 +5,7 @@ import {
   isTransferAwaitingConfirmation,
   isTransferConfirmed,
   isTransferSuperseded,
+  isValidConfirmationSource,
   resolveInitialTransferState,
   sumSaleTenders,
   transferConfirmationColumns,
@@ -63,8 +64,17 @@ describe('transfer confirmation lifecycle', () => {
     expect(canTransition('pending', 'customer_reported').allowed).toBe(true);
     expect(canTransition('pending', 'manual_confirmed').allowed).toBe(true);
     expect(canTransition('pending', 'provider_confirmed').allowed).toBe(true);
+    expect(canTransition('pending', 'rejected').allowed).toBe(true);
     expect(canTransition('needs_reconciliation', 'provider_confirmed').allowed).toBe(true);
     expect(canTransition('customer_reported', 'provider_confirmed').allowed).toBe(true);
+    expect(canTransition('unknown_future_state' as never, 'manual_confirmed')).toEqual({
+      allowed: false,
+      reason: 'not_permitted',
+    });
+    expect(isValidConfirmationSource('manual_confirmed', 'operator')).toBe(true);
+    expect(isValidConfirmationSource('manual_confirmed', 'provider_webhook')).toBe(false);
+    expect(isValidConfirmationSource('provider_confirmed', 'provider_api')).toBe(true);
+    expect(isValidConfirmationSource('provider_confirmed', 'operator')).toBe(false);
   });
 
   it('never writes a new transfer without a state', () => {
@@ -283,5 +293,40 @@ describe('planTransferAdjustment', () => {
         reference: 'X',
       })
     ).toThrow(/positive verified amount/);
+    expect(() =>
+      planTransferAdjustment({
+        saleTotal: 100,
+        tenders: [{ method: 'transfer', amount: 60, reference: null }],
+        targetIndex: 0,
+        verifiedAmount: Number.NaN,
+        reference: 'X',
+      })
+    ).toThrow(/positive verified amount/);
+    expect(() =>
+      planTransferAdjustment({
+        saleTotal: 100,
+        tenders: [{ method: 'cash', amount: 60, reference: null }],
+        targetIndex: 0,
+        verifiedAmount: 60,
+        reference: 'X',
+      })
+    ).toThrow(/transfer tender/i);
+  });
+
+  it('excludes previously superseded rows when planning a follow-up adjustment', () => {
+    const plan = planTransferAdjustment({
+      saleTotal: 100,
+      tenders: [
+        { method: 'transfer', amount: 100, reference: null, confirmationStatus: 'rejected' },
+        { method: 'transfer', amount: 60, reference: 'A', confirmationStatus: 'manual_confirmed' },
+        { method: 'transfer', amount: 40, reference: null, confirmationStatus: 'pending' },
+      ],
+      targetIndex: 2,
+      verifiedAmount: 40,
+      reference: 'B',
+    });
+    expect(plan.activeTotal).toBe(100);
+    expect(plan.matchesSaleTotal).toBe(true);
+    expect(plan.tenders.every(tender => tender.confirmationStatus !== 'rejected')).toBe(true);
   });
 });

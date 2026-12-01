@@ -139,17 +139,22 @@ export const PAYMENT_RAILS_MANIFEST = {
 
 export interface PaymentRailsContract {
   version: number;
-  railIds: readonly PaymentRailId[];
-  rails: Record<PaymentRailId, PaymentRailManifestEntry>;
+  railIds: readonly ProviderRailId[];
+  rails: Record<ProviderRailId, PaymentRailManifestEntry>;
 }
 
 export function buildPaymentRailsContract(): PaymentRailsContract {
   // This contract is what the settings UI offers as payment providers, so it
   // is projected from PAYMENT_RAIL_IDS. `static_qr` carries an outbox identity
   // but is not a provider and never appears here.
-  const rails = Object.fromEntries(
-    PAYMENT_RAIL_IDS.map(railId => [railId, PAYMENT_RAILS_MANIFEST[railId]])
-  ) as unknown as PaymentRailsContract['rails'];
+  const rails: Record<ProviderRailId, PaymentRailManifestEntry> = {
+    wompi: PAYMENT_RAILS_MANIFEST.wompi,
+    mercado_pago: PAYMENT_RAILS_MANIFEST.mercado_pago,
+    epayco: PAYMENT_RAILS_MANIFEST.epayco,
+    bold: PAYMENT_RAILS_MANIFEST.bold,
+    nequi: PAYMENT_RAILS_MANIFEST.nequi,
+    daviplata: PAYMENT_RAILS_MANIFEST.daviplata,
+  };
   return {
     version: PAYMENT_RAILS_VERSION,
     railIds: PAYMENT_RAIL_IDS,

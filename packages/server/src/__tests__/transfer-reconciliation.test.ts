@@ -86,7 +86,7 @@ describe('transfer reconciliation', () => {
       verifiedAmount: 50000,
       reference: 'REF-001',
       valueDate: null,
-      note: 'Verificado en el extracto',
+      note: 'Verified on bank statement',
     });
     expect(result.status).toBe('manual_confirmed');
 

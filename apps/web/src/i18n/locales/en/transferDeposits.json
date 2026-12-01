@@ -54,7 +54,8 @@
     "manual_confirmed": "Confirmed manually",
     "provider_confirmed": "Confirmed by the provider",
     "rejected": "Rejected",
-    "needs_reconciliation": "Needs reconciliation"
+    "needs_reconciliation": "Needs reconciliation",
+    "cancelled": "Cancelled"
   },
   "history": {
     "heading": "Deposit history",

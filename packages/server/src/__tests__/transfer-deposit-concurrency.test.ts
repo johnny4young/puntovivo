@@ -1,7 +1,7 @@
 /**
- * Two independent connections to one SQLite file (S14, `odd/tasks/qr-pagos-fase5.md` L10).
+ * Two independent connections to one SQLite file.
  *
- * S10 was proved arithmetically: two deposits of 50.000 on a 100.000 tender
+ * Deposits were first proved arithmetically: two deposits of 50.000 on a 100.000 tender
  * accumulate to `manual_confirmed`. That proof ran on `:memory:`, which cannot
  * be shared by a second connection — so it could never show what happens when
  * two *connections* write the same tender. This suite opens one real file under
@@ -164,7 +164,7 @@ class SecondConnection {
   }
 }
 
-/** Narrow a worker reply, failing loudly instead of mis-reading it. */
+/** Narrow a worker reply, failing loudly instead of misreading it. */
 function replyOf<Kind extends WorkerReplyBody['kind']>(
   reply: WorkerReplyBody,
   kind: Kind
@@ -288,7 +288,10 @@ function saleTotal(saleId: string): number | undefined {
     .get()?.total;
 }
 
-function transferRow(salePaymentId: string, status: string) {
+function transferRow(
+  salePaymentId: string,
+  status: NonNullable<Parameters<typeof listPendingTransfers>[1]['status']>
+) {
   return listPendingTransfers(getDatabase(), { tenantId, status, limit: 500 }).find(
     row => row.salePaymentId === salePaymentId
   );

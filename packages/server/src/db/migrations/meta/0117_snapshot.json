@@ -17772,10 +17772,11 @@
         }
       },
       "indexes": {
-        "idx_sale_returns_tenant": {
-          "name": "idx_sale_returns_tenant",
+        "idx_sale_returns_tenant_created": {
+          "name": "idx_sale_returns_tenant_created",
           "columns": [
-            "tenant_id"
+            "tenant_id",
+            "created_at"
           ],
           "isUnique": false
         },

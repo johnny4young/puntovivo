@@ -1,5 +1,5 @@
 /**
- * Second connection for `transfer-deposit-concurrency.test.ts` (S14).
+ * Second connection for `transfer-deposit-concurrency.test.ts`.
  *
  * `better-sqlite3` is synchronous: a second connection opened inside the test's
  * own thread could only ever be *interleaved* between two calls, never running

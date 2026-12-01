@@ -423,9 +423,11 @@
       "epayco": "ePayco",
       "mercado_pago": "Mercado Pago",
       "nequi": "Nequi",
-      "daviplata": "Daviplata"
+      "daviplata": "Daviplata",
+      "static_qr": "QR estático"
     },
     "kind": {
+      "presentation": "QR mostrado",
       "charge": "Cobro",
       "refund": "Devolución",
       "get_status": "Consulta de estado"

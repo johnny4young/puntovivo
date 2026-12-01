@@ -758,7 +758,7 @@ export async function runFreshSale(
           amount: tenderAmount,
         });
         if (input.status === 'completed') {
-          if (payment.presentationId) {
+          if (payment.method === 'transfer' && payment.presentationId) {
             linkPresentationToTender(tx, {
               tenantId: ctx.tenantId,
               siteId: saleSiteId,
@@ -766,6 +766,7 @@ export async function runFreshSale(
               salePaymentId: paymentId,
               presentationId: payment.presentationId,
               amount: tenderAmount,
+              actorId: ctx.user.id,
             });
           }
           linkWalletChargeToTender(tx, {

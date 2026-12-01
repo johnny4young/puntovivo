@@ -108,7 +108,12 @@ describe('ManualDepositDialog', () => {
     const submit = vi.fn();
 
     render(
-      <ManualDepositDialog isOpen onClose={vi.fn()} tender={tender} deposit={controller({ submit })} />
+      <ManualDepositDialog
+        isOpen
+        onClose={vi.fn()}
+        tender={tender}
+        deposit={controller({ submit })}
+      />
     );
 
     await user.clear(screen.getByLabelText('Actual amount'));
@@ -123,9 +128,7 @@ describe('ManualDepositDialog', () => {
     const user = userEvent.setup();
     const props = { isOpen: true, onClose: vi.fn(), tender };
 
-    const { rerender } = render(
-      <ManualDepositDialog {...props} deposit={controller()} />
-    );
+    const { rerender } = render(<ManualDepositDialog {...props} deposit={controller()} />);
     await fillDeposit(user);
 
     rerender(
@@ -182,14 +185,41 @@ describe('ManualDepositDialog', () => {
         deposit={controller({ canDeposit: false, submit })}
       />
     );
-    await fillDeposit(user);
 
     expect(screen.getByTestId('manual-deposit-denied')).toHaveTextContent(
       'Only a manager or an administrator can record a deposit.'
     );
+    expect(screen.getByLabelText('Bank reference')).toBeDisabled();
+    expect(screen.getByLabelText('Actual amount')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Record deposit' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Record deposit' }));
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('rejects a whitespace-only reference and resets inputs after a confirmed deposit', async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn(async () => true);
+
+    render(
+      <ManualDepositDialog
+        isOpen
+        onClose={vi.fn()}
+        tender={tender}
+        deposit={controller({ submit })}
+      />
+    );
+
+    await user.type(screen.getByLabelText('Bank reference'), '   ');
+    await user.clear(screen.getByLabelText('Actual amount'));
+    await user.type(screen.getByLabelText('Actual amount'), '40');
+    await user.click(screen.getByRole('button', { name: 'Record deposit' }));
+    expect(submit).not.toHaveBeenCalled();
+
+    await user.clear(screen.getByLabelText('Bank reference'));
+    await user.type(screen.getByLabelText('Bank reference'), 'REF-502');
+    await user.click(screen.getByRole('button', { name: 'Record deposit' }));
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('Bank reference')).toHaveValue('');
   });
 
   it('blocks the confirm button while the server call is in flight', () => {
@@ -207,7 +237,7 @@ describe('ManualDepositDialog', () => {
 });
 
 /**
- * S12: the dialog must show the tender's live balance from the server, and it
+ * The dialog must show the tender's live balance from the server, and it
  * must never pass the movement's recorded answer off as that balance. These
  * cover the branches the hook-only tests cannot reach: what the operator sees.
  */
@@ -253,7 +283,11 @@ describe('ManualDepositDialog current tender state', () => {
         tender={tender}
         deposit={controller({
           result: { appliedAmount: 100, surplusAmount: 0, status: 'manual_confirmed' },
-          currentState: currentState({ phase: 'loading', appliedAmount: null, surplusAmount: null }),
+          currentState: currentState({
+            phase: 'loading',
+            appliedAmount: null,
+            surplusAmount: null,
+          }),
         })}
       />
     );
