@@ -244,7 +244,7 @@ export function resolveSalePaymentPlan(args: {
     .filter(row => row.method === 'credit')
     .reduce((sum, row) => roundMoney(sum + row.amount), 0);
 
-  // Transfer confirmation lifecycle (design V3.3): only money actually
+  // Transfer confirmation lifecycle: only money actually
   // confirmed may count as received. The aggregate is computed only when the
   // caller actually stated a confirmation state, so every traditional path
   // (cash, card, credit, historic callers) keeps its exact behaviour.

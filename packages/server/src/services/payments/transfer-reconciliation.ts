@@ -1,5 +1,5 @@
 /**
- * Transfer reconciliation surface (Fase 5.4 / 5.5).
+ * Transfer reconciliation surface.
  *
  * Everything here reads and writes the tables that already exist. A manual
  * deposit is not a separate kind of record: it is the transfer tender itself,
@@ -25,9 +25,7 @@ import {
   type DepositAccumulation,
   type DepositAccumulationStatus,
 } from '../../application/sales/transfer-adjustment.js';
-import {
-  isTransferConfirmed,
-} from '../../application/sales/transfer-confirmation.js';
+import { isTransferConfirmed } from '../../application/sales/transfer-confirmation.js';
 import { roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../audit-logs.js';
 

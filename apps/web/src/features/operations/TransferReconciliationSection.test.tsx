@@ -1,5 +1,5 @@
 /**
- * Fase 5.4 / T6 — transfer reconciliation subsection inside the Payments tab.
+ * transfer reconciliation subsection inside the Payments tab.
  *
  * Asserts:
  * - Every bucket is fed by the procedure it claims: tender counters from
@@ -17,13 +17,13 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
 import { formatCurrency } from '@/lib/utils';
+import { TransferReconciliationSection } from './TransferReconciliationSection';
 import {
   deriveTransferBuckets,
   TRANSFER_ROW_LIMIT,
-  TransferReconciliationSection,
   type PaymentOutboxRow,
   type TransferReconciliationRow,
-} from './TransferReconciliationSection';
+} from './transferReconciliationPresentation';
 
 const OUTBOX_LIMIT = 20;
 const depositMutate = vi.fn();

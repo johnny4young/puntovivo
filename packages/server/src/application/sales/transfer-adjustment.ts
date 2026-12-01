@@ -1,5 +1,5 @@
 /**
- * Transfer tender adjustments (design V3.3 §1).
+ * Transfer tender adjustments.
  *
  * A verified deposit rarely matches the expected tender to the cent. When it
  * does not, the sale's tender distribution has to be rewritten so the sum

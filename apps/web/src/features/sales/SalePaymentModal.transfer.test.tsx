@@ -46,7 +46,7 @@ vi.mock('@/lib/trpc', () => ({
       cancelWalletCharge: { useMutation: () => ({ mutate: cancelWalletMock }) },
       walletChargeStatus: { useQuery: walletStatusMock },
       startPresentation: { useMutation: () => ({ mutateAsync: startPresentationMock }) },
-      // Fase 5.2: el display sigue el ciclo de vida de la presentación.
+      // el display sigue el ciclo de vida de la presentación.
       presentation: {
         useQuery: () => ({
           data: { id: 'pres-1', status: presentationStatusMock() },

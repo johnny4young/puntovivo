@@ -199,6 +199,43 @@ describe('useManualDeposit', () => {
     expect(result.current.result).toEqual(answer);
   });
 
+  it('replays the same idempotency key after a lost response, not after a rejection', async () => {
+    let issued = 0;
+    const uuid = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockImplementation(() => `00000000-0000-4000-8000-${String(++issued).padStart(12, '0')}`);
+    const { result } = mount();
+    const keyOf = (call: number): unknown => {
+      const payload = state.mutation.mutateAsync.mock.calls[call]?.[0] as
+        | { idempotencyKey: string }
+        | undefined;
+      return payload?.idempotencyKey;
+    };
+
+    await act(async () => {
+      await result.current.submit(partialDeposit);
+    });
+    // No `data`: the connection dropped, so the deposit may have been recorded.
+    act(() => state.mutationOptions?.onError?.(new Error('Failed to fetch')));
+    await act(async () => {
+      await result.current.submit(partialDeposit);
+    });
+    expect(keyOf(1)).toBe(keyOf(0));
+
+    // Corrected values are a new movement.
+    await act(async () => {
+      await result.current.submit({ ...partialDeposit, verifiedAmount: 45 });
+    });
+    expect(keyOf(2)).not.toBe(keyOf(1));
+
+    act(() => state.mutationOptions?.onError?.({ data: { httpStatus: 400 } }));
+    await act(async () => {
+      await result.current.submit({ ...partialDeposit, verifiedAmount: 45 });
+    });
+    expect(keyOf(3)).not.toBe(keyOf(2));
+    uuid.mockRestore();
+  });
+
   it('refuses the deposit for a role the server does not authorise', async () => {
     state.user = { id: 'user-2', role: 'cashier' };
     const { result } = mount();
@@ -275,13 +312,13 @@ describe('useManualDeposit', () => {
   });
 
   /**
-   * S12 — the replay is not state. `registerManualDeposit` answers with the
+   * The replay is not state. `registerManualDeposit` answers with the
    * outcome recorded for *that* movement; on an idempotent replay the server
    * returns the outcome stored back when the original movement was recorded,
    * which can be older than today's balance. Only a read that starts after the
    * submit may be presented as the tender's current state.
    */
-  describe('current tender state comes from a fresh read (S12)', () => {
+  describe('current tender state comes from a fresh read', () => {
     const replayAnswer = {
       appliedAmount: 40,
       surplusAmount: 0,

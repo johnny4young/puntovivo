@@ -207,7 +207,7 @@ describe('ManualDepositDialog', () => {
 });
 
 /**
- * S12: the dialog must show the tender's live balance from the server, and it
+ * The dialog must show the tender's live balance from the server, and it
  * must never pass the movement's recorded answer off as that balance. These
  * cover the branches the hook-only tests cannot reach: what the operator sees.
  */

@@ -132,7 +132,7 @@ export const paymentsRouter = router({
       cancelWalletCharge(ctx.db, { tenantId: ctx.tenantId, chargeId: input.chargeId })
     ),
 
-  // ── Static QR presentations (Fase 5) ────────────────────────────────────
+  // ── Static QR presentations ────────────────────────────────────
   //
   // The QR shown at the register is a presentation, not a charge: it is
   // recorded locally so a payment that arrives later can still be matched,
@@ -474,7 +474,14 @@ export const paymentsRouter = router({
           providerTransactionId: paymentOutbox.providerTransactionId,
         })
         .from(paymentOutbox)
-        .where(and(eq(paymentOutbox.id, input.outboxId), eq(paymentOutbox.tenantId, ctx.tenantId)))
+        .where(
+          and(
+            eq(paymentOutbox.id, input.outboxId),
+            eq(paymentOutbox.tenantId, ctx.tenantId),
+            // A QR presentation has no provider lifecycle to settle.
+            eq(paymentOutbox.kind, 'charge')
+          )
+        )
         .get();
 
       if (!existing) {

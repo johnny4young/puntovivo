@@ -1,5 +1,5 @@
 /**
- * Manual deposit (abono) dialog — Fase 5.5 / T3.
+ * Manual deposit (abono) dialog.
  *
  * Presentational on purpose: every read and write arrives through the
  * `deposit` controller (`useManualDeposit`), so the register/cashier flow and
@@ -9,7 +9,7 @@
  * shown after a deposit is the server's accumulated answer. A shortfall or an
  * excess is rendered as whatever `status` the server returned.
  *
- * Two separate panels keep the two sources apart (S12). The current state is
+ * Two separate panels keep the two sources apart. The current state is
  * whatever a read that started after the last submit returned — loading,
  * settled out of the list, or not refreshed are each said out loud. The
  * recorded outcome is the mutation's own answer: evidence of that movement,
@@ -47,6 +47,7 @@ const CONFIRMATION_STATUSES = [
   'provider_confirmed',
   'rejected',
   'needs_reconciliation',
+  'cancelled',
 ] as const;
 
 function todayLocalDate(): string {

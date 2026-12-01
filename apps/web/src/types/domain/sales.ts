@@ -145,7 +145,7 @@ export interface SalePayment {
   remainingAmount?: number;
 }
 
-/** Mirrors the server `transferConfirmationStatusEnum` (design V3.3). */
+/** Mirrors the server `transferConfirmationStatusEnum`. */
 export type TransferConfirmationStatus =
   | 'pending'
   | 'customer_reported'

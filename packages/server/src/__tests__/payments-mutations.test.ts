@@ -324,6 +324,25 @@ describe('payments.retryOutbox', () => {
 });
 
 describe('payments.markSettled', () => {
+  it('never settles a QR presentation row', async () => {
+    const h = await seedHarness('settle-presentation');
+    await insertOutboxRow({
+      tenantId: h.tenantId,
+      id: 'settle-pres',
+      railId: 'wompi',
+      status: 'timeout',
+    });
+    await getDatabase()
+      .update(paymentOutbox)
+      .set({ kind: 'presentation' })
+      .where(eq(paymentOutbox.id, 'settle-pres'));
+    const caller = appRouter.createCaller(buildCtx(h.tenantId, h.adminId, 'admin'));
+    await expect(caller.payments.markSettled({ outboxId: 'settle-pres' })).rejects.toThrow(
+      /not found/i
+    );
+    expect((await readOutbox('settle-pres'))?.status).toBe('timeout');
+  });
+
   it('admin flips an approved row to settled and writes audit', async () => {
     const h = await seedHarness('settle-approved');
     await insertOutboxRow({

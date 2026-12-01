@@ -1,5 +1,5 @@
 /**
- * Transfer confirmation domain (design V3.3).
+ * Transfer confirmation domain.
  *
  * Three concepts stay separate by design:
  *   - the tender's confirmation STATE (what happened to this payment);
@@ -19,7 +19,7 @@ import type {
   TransferConfirmationStatus,
 } from '../../db/schema/base.js';
 
-/** Every transfer tender created after migration 0108 starts here. */
+/** Every transfer tender created after migration 0117 starts here. */
 export const INITIAL_TRANSFER_STATUS: TransferConfirmationStatus = 'pending';
 
 /** Confirmations that count as received money. */
@@ -37,7 +37,7 @@ const SUPERSEDED_STATUSES: ReadonlySet<TransferConfirmationStatus> = new Set([
 /**
  * A NULL status is a pre-migration transfer: it predates the lifecycle and
  * keeps the historical behaviour (counted as received). Every transfer
- * created after 0108 is written with an explicit 'pending', so NULL can only
+ * created after migration 0117 is written with an explicit 'pending', so NULL can only
  * ever mean "historical".
  */
 export function isTransferConfirmed(
@@ -226,7 +226,7 @@ export function resolveInitialTransferState(args: {
  * insert. One helper keeps every write point (fresh sale, completed draft,
  * split draft placeholders) on the same rule: a transfer is never written
  * with a NULL state by omission, so NULL can only ever mean "historical row
- * from before migration 0108".
+ * from before migration 0117".
  */
 export function transferConfirmationColumns(args: {
   method: string;

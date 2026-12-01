@@ -1,5 +1,5 @@
 /**
- * Deposit accumulation on one transfer tender (S10 / T10).
+ * Deposit accumulation on one transfer tender.
  *
  * The confirmed amount of a transfer tender is the SUM of the deposits applied
  * to it, never the last reported instalment: 100.000 expected with two 50.000

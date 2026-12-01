@@ -1,5 +1,5 @@
 /**
- * Manual deposit (abono) controller for transfer tenders — Fase 5.5 / T3.
+ * Manual deposit (abono) controller for transfer tenders.
  *
  * One deposit is one call to `payments.registerManualDeposit`, which the
  * server guards with `managerOrAdminProcedure`. The hook owns three things:
@@ -16,7 +16,7 @@
  *   the dialog was opened for, so partial deposits and several movements on
  *   the same tender stay visible;
  * - the tender's *current* state, which only ever comes from a read that
- *   started after the last submit (S12). The mutation's answer is the outcome
+ *   started after the last submit. The mutation's answer is the outcome
  *   recorded for that movement; on an idempotent replay the server returns the
  *   outcome stored back then, which can be older than today's balance, so the
  *   hook never presents it as the tender's state.
@@ -97,7 +97,7 @@ export interface ManualDepositHistory {
 }
 
 /**
- * Where the tender's *current* state stands (S12).
+ * Where the tender's *current* state stands.
  *
  * - `idle`: no read was requested yet (the owner has reads disabled).
  * - `loading`: a read is in flight — including the re-read a submit triggers,
@@ -135,7 +135,7 @@ export interface ManualDepositController {
   error: string | null;
   /**
    * The answer `registerManualDeposit` gave for THIS tender: the outcome
-   * recorded for that movement, never the tender's balance (S12).
+   * recorded for that movement, never the tender's balance.
    */
   result: ManualDepositResult | null;
   /**
@@ -212,16 +212,19 @@ export function useManualDeposit({
     outcome.key === key ? outcome : { key, result: null, error: null };
   const [reread, setReread] = useState<DepositReread>({ key, phase: 'idle' });
   /**
-   * One idempotency key per attempt. A rapid double-click or an offline retry
-   * must replay the same movement; a fresh key per call would let the second
-   * click record a second deposit. It is dropped when the write settles, so the
-   * next attempt — with values the operator may have corrected — is a new
-   * movement and cannot collide with the previous key.
+   * One idempotency key per attempt. A rapid double-click or a retry after a
+   * lost response must replay the same movement; a fresh key would record the
+   * deposit twice. It is dropped when the server answers (success or a definite
+   * rejection), and a retry with different values is a new movement.
    */
-  const attemptKey = useRef<{ key: string; id: string } | null>(null);
-  const idempotencyKeyForAttempt = (): string => {
-    if (!attemptKey.current || attemptKey.current.key !== key) {
-      attemptKey.current = { key, id: generateUuid() };
+  const attemptKey = useRef<{ key: string; id: string; signature: string } | null>(null);
+  const idempotencyKeyForAttempt = (signature: string): string => {
+    if (
+      !attemptKey.current ||
+      attemptKey.current.key !== key ||
+      attemptKey.current.signature !== signature
+    ) {
+      attemptKey.current = { key, id: generateUuid(), signature };
     }
     return attemptKey.current.id;
   };
@@ -236,7 +239,7 @@ export function useManualDeposit({
    * Re-reads the two reads this hook already depends on. The mutations' answer
    * is never stored as state here: until this resolves the tender's balance is
    * unknown, and if it fails the balance stays withheld rather than reusing
-   * the numbers the reader could not refresh (S12).
+   * the numbers the reader could not refresh.
    */
   const rereadTender = async (): Promise<void> => {
     setReread({ key, phase: 'rereading' });
@@ -266,7 +269,10 @@ export function useManualDeposit({
       void rereadTender();
     },
     onError: error => {
-      attemptKey.current = null;
+      // A definite server rejection (4xx) wrote nothing. A dropped connection
+      // or a 5xx may have committed the deposit, so the key stays for the retry.
+      const status = (error as { data?: { httpStatus?: number } | null } | null)?.data?.httpStatus;
+      if (status !== undefined && status >= 400 && status < 500) attemptKey.current = null;
       setOutcome(previous => ({
         key,
         result: previous.key === key ? previous.result : null,
@@ -285,7 +291,14 @@ export function useManualDeposit({
       result: previous.key === key ? previous.result : null,
       error: null,
     }));
-    const idempotencyKey = idempotencyKeyForAttempt();
+    const idempotencyKey = idempotencyKeyForAttempt(
+      JSON.stringify([
+        values.verifiedAmount,
+        values.reference.trim(),
+        values.valueDate.trim(),
+        values.note.trim(),
+      ])
+    );
     // mutateAsync so the single-flight guard holds until the server answered;
     // the rejection is surfaced by onError, so it is swallowed here on purpose.
     return mutation

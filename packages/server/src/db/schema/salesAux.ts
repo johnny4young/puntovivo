@@ -461,7 +461,7 @@ export const salePayments = sqliteTable(
      * method and for historical payments. The money amount remains in
      * `amount`, freezing the configured point value used at checkout. */
     loyaltyPoints: integer('loyalty_points'),
-    // Transfer confirmation lifecycle (design V3.3). Historical rows stay
+    // Transfer confirmation lifecycle. Historical rows stay
     // NULL; every transfer tender created after the migration is born
     // explicitly as 'pending'. Non-transfer methods never carry a state.
     confirmationStatus: text('confirmation_status', {
@@ -541,7 +541,7 @@ export const paymentRailIdEnum = [
   'daviplata',
   /**
    * Not a provider rail: a static store QR is shown, never charged through an
-   * API.  is NOT NULL, so presentations need an
+   * API. `rail_id` is NOT NULL, so presentations need an
    * identity here; every charge processor filters kind='charge', which keeps
    * this value out of all rail logic. No SQL change: the column has no CHECK.
    */
@@ -564,7 +564,7 @@ export const paymentOutboxStatusEnum = [
   'retrying',
   'settled',
   'dead_letter',
-  // Presentation lifecycle (design V3.3). These rows live under
+  // Presentation lifecycle. These rows live under
   // kind='presentation' and are never claimed by the charge worker.
   'presented',
   'linked',
@@ -576,7 +576,7 @@ export const paymentOutboxKindEnum = [
   'charge',
   'refund',
   'get_status',
-  // Static QR shown to a customer before any sale exists (design V3.3).
+  // Static QR shown to a customer before any sale exists.
   // Durable pre-sale presentation: never sent to any provider, never claimed
   // by the payment worker — every charge processor filters kind='charge'.
   'presentation',

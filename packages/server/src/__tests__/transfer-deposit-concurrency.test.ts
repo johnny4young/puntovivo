@@ -1,7 +1,7 @@
 /**
- * Two independent connections to one SQLite file (S14, `odd/tasks/qr-pagos-fase5.md` L10).
+ * Two independent connections to one SQLite file.
  *
- * S10 was proved arithmetically: two deposits of 50.000 on a 100.000 tender
+ * Deposits were first proved arithmetically: two deposits of 50.000 on a 100.000 tender
  * accumulate to `manual_confirmed`. That proof ran on `:memory:`, which cannot
  * be shared by a second connection — so it could never show what happens when
  * two *connections* write the same tender. This suite opens one real file under
