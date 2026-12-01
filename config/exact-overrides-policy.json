@@ -115,6 +115,16 @@
         "glob@>=9.0.0 <14.0.6": "14.0.6",
         "minimatch@<11.0.1": "11.0.3"
       }
+    },
+    {
+      "category": "security-floor",
+      "reviewedOn": "2026-12-01",
+      "reviewBy": "2026-12-31",
+      "reason": "Patch cross-spawn GHSA-ghv9-86vm-4v8m, command injection on Windows when spawning batch files, runtime-reachable through @ai-sdk/mcp in the web app, cross-env under argon2 in the server and desktop-embedded server, and @electron/rebuild. Every owner declares a ^7.0 range that accepts the patched 7.1 line.",
+      "removalCriteria": "Remove this selector once every owner resolves cross-spawn 7.1.0 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
+      "pins": {
+        "cross-spawn@>=7.0.0 <7.1.0": "7.1.2"
+      }
     }
   ]
 }
