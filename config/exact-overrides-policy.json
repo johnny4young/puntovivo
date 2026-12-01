@@ -107,12 +107,12 @@
     },
     {
       "category": "security-floor",
-      "reviewedOn": "2026-11-02",
-      "reviewBy": "2026-12-02",
-      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4 and minimatch GHSA-g3hv-75wg-m249 across archiver, exceljs, Sentry and the lint and packaging tools. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors.",
+      "reviewedOn": "2026-12-01",
+      "reviewBy": "2026-12-31",
+      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4 and GHSA-qxr8-q827-836c and minimatch GHSA-g3hv-75wg-m249 across archiver, exceljs, Sentry and the lint and packaging tools. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors.",
       "removalCriteria": "Remove a selector once every owner declares a patched glob or minimatch range and the full dependency audit plus the web, server and desktop gates pass without it.",
       "pins": {
-        "glob@>=9.0.0 <14.0.2": "14.0.3",
+        "glob@>=9.0.0 <14.0.6": "14.0.6",
         "minimatch@<11.0.1": "11.0.3"
       }
     }
