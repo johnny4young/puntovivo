@@ -56,7 +56,8 @@ before(() => {
 });
 
 after(() => {
-  rmSync(scratchDir, { recursive: true, force: true });
+  // Windows can hold a just-closed SQLite or ZIP handle for a moment.
+  rmSync(scratchDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function seedSourceDb(path: string): { count: number } {
