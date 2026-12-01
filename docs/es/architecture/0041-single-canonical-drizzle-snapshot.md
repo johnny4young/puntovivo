@@ -87,7 +87,9 @@ journal, su archivo SQL existe y su `prevId` es igual al `id` de
 esquema. El `.sql` nunca se regenera, así que se conservan los cambios de datos
 escritos a mano y el `tag`/`when` del journal. En cualquier otro caso el
 wrapper se detiene sin cambiar nada y la migración se debe generar de nuevo
-sobre `main`.
+sobre `main`. Una rama apilada sobre otra ya adoptada puede traer el mismo
+snapshot de vuelta después del rebase; el wrapper lo borra si coincide con
+`latest_snapshot.json`.
 
 Dos ramas que agregan una migración cada una siguen chocando, ahora en las
 líneas `id`/`prevId` de `latest_snapshot.json` y en `_journal.json`. La segunda

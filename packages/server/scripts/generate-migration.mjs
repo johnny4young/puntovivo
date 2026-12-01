@@ -156,6 +156,12 @@ export function reconcileMeta(metaDir) {
     );
   }
   const [{ file }] = meta.numbered;
+  // A branch stacked on one already adopted brings the same snapshot back.
+  const latestText = readFileSync(join(metaDir, LATEST_SNAPSHOT), 'utf8');
+  if (serializeSnapshot(readJson(join(metaDir, file))) === latestText) {
+    rmSync(join(metaDir, file));
+    return file;
+  }
   promote(metaDir, file, assertPromotable(metaDir, meta, file));
   return file;
 }

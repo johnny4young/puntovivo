@@ -86,7 +86,9 @@ entry, its SQL file exists and its `prevId` equals the `id` of
 `latest_snapshot.json`. drizzle-kit then reports no schema changes. The `.sql`
 file is never regenerated, so hand-written data changes and the journal
 `tag`/`when` are kept. Otherwise the wrapper stops without changing anything,
-and the migration has to be generated again on top of `main`.
+and the migration has to be generated again on top of `main`. A branch stacked
+on an adopted one can bring the same snapshot back after its rebase; the
+wrapper deletes it when it matches `latest_snapshot.json`.
 
 Two branches that each add a migration still conflict, now on the `id`/`prevId`
 lines of `latest_snapshot.json` and on `_journal.json`. The second branch

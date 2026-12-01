@@ -135,6 +135,25 @@ test('adopts the numbered snapshot an old-format branch carries', () => {
   });
 });
 
+test('drops a numbered snapshot that was already promoted', () => {
+  // A branch stacked on an adopted one replays the same snapshot after its rebase.
+  withFixture(dir => {
+    addMigration(dir, '0002_branch', snapshot('c', 'b', { tables: { t: { z: 1, a: 2 } } }));
+    reconcileMeta(join(dir, 'meta'));
+    const latest = readFileSync(join(dir, 'meta', 'latest_snapshot.json'), 'utf8');
+    writeFileSync(
+      join(dir, 'meta', '0002_snapshot.json'),
+      JSON.stringify(snapshot('c', 'b', { tables: { t: { z: 1, a: 2 } } }))
+    );
+    assert.equal(reconcileMeta(join(dir, 'meta')), '0002_snapshot.json');
+    assert.deepEqual(readdirSync(join(dir, 'meta')).sort(), [
+      '_journal.json',
+      'latest_snapshot.json',
+    ]);
+    assert.equal(readFileSync(join(dir, 'meta', 'latest_snapshot.json'), 'utf8'), latest);
+  });
+});
+
 test('refuses to adopt without mutating anything', async t => {
   const cases = {
     'a snapshot generated from another parent': dir =>
