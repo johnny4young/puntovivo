@@ -159,7 +159,6 @@ export type AuditLogAction =
   | 'sale_payment.transfer_needs_reconciliation'
   | 'sale_payment.transfer_cancelled'
   | 'payment.provider_response'
-  | 'sale_payment.manual_deposit'
   // static QR presentation lifecycle: shown, linked to a sale, closed by an
   // operator. A presentation is never a charge and never counts as money by
   // itself.
