@@ -17,6 +17,21 @@
       "grossMargin": "Gross margin",
       "salesLines": "{{sales}} sales · {{lines}} lines"
     },
+    "byPaymentMethod": {
+      "title": "By payment method",
+      "note": "Net product revenue excluding taxes, tips and returns; split-tender sales prorate cost and profit by each tender's share.",
+      "emptyTitle": "No profitability by payment method",
+      "emptyState": "There are no completed sales in the selected dates to compute gross profit by payment method.",
+      "total": "Total",
+      "columns": {
+        "method": "Payment method",
+        "sales": "Sales",
+        "revenue": "Net revenue",
+        "cogs": "COGS",
+        "grossProfit": "Gross profit",
+        "margin": "Margin"
+      }
+    },
     "byProduct": {
       "title": "By product",
       "emptyTitle": "No sales in this range",
@@ -98,6 +113,7 @@
     "sections": {
       "sales": "Sales composition",
       "payments": "Payment settlement",
+      "paymentProfitability": "Profitability by payment method",
       "cash": "Cash reconciliation",
       "fiscal": "Fiscal documents",
       "adjustments": "Voids and refunds",
@@ -130,6 +146,8 @@
       "card": "Card",
       "transfer": "Transfer",
       "credit": "Credit",
+      "loyalty": "Loyalty points",
+      "store_credit": "Store credit",
       "other": "Other"
     },
     "fiscalStatuses": {

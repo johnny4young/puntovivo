@@ -7,16 +7,25 @@ import { setActiveTenantLocale } from '@/lib/utils';
 
 const refetch = vi.fn();
 const signoffRefetch = vi.fn();
+const profitRefetch = vi.fn();
 const invalidateSignoff = vi.fn();
 const signOff = vi.fn();
 let mockPending = false;
 let mockError: Error | null = null;
 type DayCloseReadinessCode =
   inferRouterOutputs<AppRouter>['reports']['dayClose']['preview']['readiness']['blockers'][number];
+type ProfitMarginData = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
 let mockData: ReturnType<typeof reportFixture> | undefined;
 let mockSignoff: ReturnType<typeof signoffFixture> | null = null;
 let mockSignoffPending = false;
 let mockSignoffError: Error | null = null;
+let mockProfitData: ProfitMarginData | undefined;
+let mockProfitPending = false;
+let mockProfitError: Error | null = null;
+let lastProfitQueryArgs: {
+  input: Record<string, unknown>;
+  options: { enabled?: boolean } | undefined;
+} | null = null;
 
 let mockUserRole = 'admin';
 vi.mock('@/features/auth/AuthProvider', () => ({
@@ -51,6 +60,20 @@ vi.mock('@/lib/trpc', async () => ({
             isFetching: false,
             refetch,
           }),
+        },
+      },
+      profit: {
+        margin: {
+          useQuery: (input: Record<string, unknown>, options?: { enabled?: boolean }) => {
+            lastProfitQueryArgs = { input, options };
+            return {
+              data: mockProfitData,
+              isPending: mockProfitPending,
+              error: mockProfitError,
+              isFetching: false,
+              refetch: profitRefetch,
+            };
+          },
         },
       },
     },
@@ -175,8 +198,44 @@ beforeEach(() => {
   mockSignoff = null;
   mockSignoffPending = false;
   mockSignoffError = null;
+  mockProfitData = {
+    summary: {
+      revenue: 870_000,
+      cogs: 580_000,
+      cogsFromLots: 0,
+      cogsFromSnapshot: 580_000,
+      grossProfit: 290_000,
+      grossMarginPct: 33.33,
+      salesCount: 12,
+      lineCount: 18,
+    },
+    products: [],
+    byPaymentMethod: [
+      {
+        method: 'cash',
+        salesCount: 7,
+        revenue: 510_000,
+        cogs: 340_000,
+        grossProfit: 170_000,
+        grossMarginPct: 33.33,
+      },
+      {
+        method: 'card',
+        salesCount: 5,
+        revenue: 360_000,
+        cogs: 240_000,
+        grossProfit: 120_000,
+        grossMarginPct: 33.33,
+      },
+    ],
+  };
+  mockProfitPending = false;
+  mockProfitError = null;
+  lastProfitQueryArgs = null;
+  mockUserRole = 'admin';
   refetch.mockReset();
   signoffRefetch.mockReset();
+  profitRefetch.mockReset();
   invalidateSignoff.mockReset();
   signOff.mockReset();
 });
@@ -355,5 +414,28 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(screen.getByTestId('day-close-readiness')).toHaveTextContent(/firmada|signed evidence/i);
     expect(screen.getByTestId('day-close-report-page')).not.toHaveTextContent(/99 sales/i);
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('shows profitability by payment method for admins and hides it from managers', () => {
+    mockData = reportFixture();
+    const { rerender } = render(<DayCloseReportPage />);
+
+    expect(lastProfitQueryArgs?.options?.enabled).toBe(true);
+    expect(lastProfitQueryArgs?.input).toMatchObject({
+      fromDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      toDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      limit: 1,
+    });
+    const profitSection = screen.getByTestId('day-close-payment-profitability-section');
+    expect(profitSection).toHaveTextContent(/Efectivo|Cash/);
+    expect(profitSection).toHaveTextContent(/Tarjeta|Card/);
+    expect(profitSection).toHaveTextContent(/170/);
+    expect(profitSection).toHaveTextContent(/120/);
+    expect(profitSection).toHaveTextContent(/290/);
+
+    mockUserRole = 'manager';
+    rerender(<DayCloseReportPage />);
+    expect(lastProfitQueryArgs?.options?.enabled).toBe(false);
+    expect(screen.queryByTestId('day-close-payment-profitability-section')).not.toBeInTheDocument();
   });
 });

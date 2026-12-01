@@ -30,17 +30,22 @@
  */
 
 import { normalizedQuantity, roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, asc, eq, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, lt, lte, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  paymentMethodEnum,
   products,
   saleItemLots,
   saleItems,
+  salePayments,
   saleReturnItems,
+  saleReturnPaymentAllocations,
   saleReturns,
   sales,
 } from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
+
+type PaymentMethod = (typeof paymentMethodEnum)[number];
 
 /** Query parameters for {@link computeProfitMarginReport}. */
 export interface ProfitMarginReportInput {
@@ -48,8 +53,10 @@ export interface ProfitMarginReportInput {
   tenantId: string;
   /** Inclusive lower bound on checkout/return event time (ISO 8601). */
   fromDate: string;
-  /** Inclusive upper bound on checkout/return event time (ISO 8601). */
+  /** Upper bound on checkout/return event time (ISO 8601); inclusive unless `toDateExclusive` is true. */
   toDate: string;
+  /** When true, treat `toDate` as a half-open exclusive upper bound `[fromDate, toDate)`. */
+  toDateExclusive?: boolean;
   /** Max product rows returned, ordered by gross profit descending. */
   limit: number;
 }
@@ -64,6 +71,20 @@ export interface ProfitMarginProductRow {
   name: string;
   sku: string;
   quantity: number;
+  revenue: number;
+  cogs: number;
+  grossProfit: number;
+  grossMarginPct: number;
+}
+
+/**
+ * Realized gross margin attributed to one payment method over the range.
+ * Split-tender tickets prorate net product revenue and COGS proportionally to
+ * each method's remaining tender share; the sum across methods equals `summary`.
+ */
+export interface ProfitMarginPaymentMethodRow {
+  method: PaymentMethod;
+  salesCount: number;
   revenue: number;
   cogs: number;
   grossProfit: number;
@@ -88,16 +109,74 @@ export interface ProfitMarginReportSummary {
   lineCount: number;
 }
 
-/** Full report payload: range-wide summary + per-product breakdown. */
+/** Full report payload: range-wide summary + per-product and per-payment-method breakdowns. */
 export interface ProfitMarginReport {
   summary: ProfitMarginReportSummary;
   products: ProfitMarginProductRow[];
+  byPaymentMethod: ProfitMarginPaymentMethodRow[];
 }
 
 /** Gross margin percentage, guarding the revenue ≤ 0 (incl. divide-by-zero) case. */
 function marginPct(grossProfit: number, revenue: number): number {
   if (revenue <= 0) return 0;
   return roundMoney((grossProfit / revenue) * 100);
+}
+
+interface MethodWeight {
+  method: PaymentMethod;
+  weight: number;
+}
+
+/** Allocate a money total across weighted methods using cumulative rounded cents so totals conserve exactly. */
+function allocateByWeights(
+  totalAmount: number,
+  weights: readonly MethodWeight[]
+): Map<PaymentMethod, number> {
+  const result = new Map<PaymentMethod, number>();
+  if (weights.length === 0 || totalAmount === 0) return result;
+  const totalWeight = weights.reduce((sum, entry) => roundMoney(sum + entry.weight), 0);
+  if (totalWeight <= 0) return result;
+  let cumulativeWeight = 0;
+  let allocated = 0;
+  for (let i = 0; i < weights.length; i += 1) {
+    const entry = weights[i]!;
+    cumulativeWeight = roundMoney(cumulativeWeight + entry.weight);
+    const target =
+      i === weights.length - 1
+        ? totalAmount
+        : roundMoney((totalAmount * cumulativeWeight) / totalWeight);
+    const share = roundMoney(target - allocated);
+    if (share !== 0) {
+      result.set(entry.method, roundMoney((result.get(entry.method) ?? 0) + share));
+    }
+    allocated = target;
+  }
+  return result;
+}
+
+function buildPositiveWeights(amountsByMethod: ReadonlyMap<PaymentMethod, number>): MethodWeight[] {
+  const weights: MethodWeight[] = [];
+  for (const method of paymentMethodEnum) {
+    const amount = roundMoney(amountsByMethod.get(method) ?? 0);
+    if (amount > 0) weights.push({ method, weight: amount });
+  }
+  return weights;
+}
+
+function subtractReturnAllocations(
+  baseTenders: ReadonlyMap<PaymentMethod, number>,
+  allocations: ReadonlyMap<PaymentMethod, number>,
+  fallbackWeights: readonly MethodWeight[]
+): MethodWeight[] {
+  if (allocations.size === 0) return [...fallbackWeights];
+  const remaining = new Map<PaymentMethod, number>(baseTenders);
+  for (const [method, refunded] of allocations) {
+    const current = remaining.get(method) ?? 0;
+    const next = roundMoney(current - refunded);
+    remaining.set(method, next > 0 ? next : 0);
+  }
+  const weights = buildPositiveWeights(remaining);
+  return weights.length > 0 ? weights : [...fallbackWeights];
 }
 
 /**
@@ -121,12 +200,22 @@ function readProfitMarginSnapshot(
   db: Pick<DatabaseInstance, 'select'>,
   input: ProfitMarginReportInput
 ): ProfitMarginReport {
-  const { tenantId, fromDate, toDate, limit } = input;
+  const { tenantId, fromDate, toDate, toDateExclusive = false, limit } = input;
   const completedAt = sql<string>`coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt})`;
+  const upperCompletedCondition = toDateExclusive
+    ? lt(completedAt, toDate)
+    : lte(completedAt, toDate);
+  const upperReturnCondition = toDateExclusive
+    ? lt(saleReturns.createdAt, toDate)
+    : lte(saleReturns.createdAt, toDate);
+  const datedReturnUpperSql = toDateExclusive
+    ? sql`dated_return.created_at < ${toDate}`
+    : sql`dated_return.created_at <= ${toDate}`;
+
   const eligibleSaleConditions = and(
     eq(sales.tenantId, tenantId),
     eq(sales.status, 'completed'),
-    lte(completedAt, toDate),
+    upperCompletedCondition,
     // A return in this period may refer to a ticket completed years earlier.
     // Its sale remains eligible even after becoming fully refunded.
     sql`(${completedAt} >= ${fromDate} or exists (
@@ -134,7 +223,7 @@ function readProfitMarginSnapshot(
       where dated_return.tenant_id = ${tenantId}
         and dated_return.sale_id = ${sales.id}
         and dated_return.created_at >= ${fromDate}
-        and dated_return.created_at <= ${toDate}
+        and ${datedReturnUpperSql}
     ))`
   );
 
@@ -150,6 +239,9 @@ function readProfitMarginSnapshot(
       total: saleItems.total,
       taxAmount: saleItems.taxAmount,
       discountAmount: sales.discountAmount,
+      saleTotal: sales.total,
+      salePaymentMethod: sales.paymentMethod,
+      salePaymentStatus: sales.paymentStatus,
       completedAt,
       costAtSale: saleItems.costAtSale,
       cogsCostCents: saleItems.cogsCostCents,
@@ -209,9 +301,41 @@ function readProfitMarginSnapshot(
     )
     .innerJoin(sales, and(eq(saleReturns.saleId, sales.id), eq(sales.tenantId, tenantId)))
     .where(
+      and(eq(saleReturnItems.tenantId, tenantId), upperReturnCondition, eligibleSaleConditions)
+    )
+    .all();
+
+  const paymentRows = db
+    .select({
+      saleId: salePayments.saleId,
+      method: salePayments.method,
+      amount: salePayments.amount,
+    })
+    .from(salePayments)
+    .innerJoin(sales, and(eq(salePayments.saleId, sales.id), eq(sales.tenantId, tenantId)))
+    .where(and(eq(salePayments.tenantId, tenantId), eligibleSaleConditions))
+    .all();
+
+  const returnAllocations = db
+    .select({
+      saleId: saleReturns.saleId,
+      createdAt: saleReturns.createdAt,
+      originalMethod: saleReturnPaymentAllocations.originalMethod,
+      amount: saleReturnPaymentAllocations.amount,
+    })
+    .from(saleReturnPaymentAllocations)
+    .innerJoin(
+      saleReturns,
       and(
-        eq(saleReturnItems.tenantId, tenantId),
-        lte(saleReturns.createdAt, toDate),
+        eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id),
+        eq(saleReturns.tenantId, tenantId)
+      )
+    )
+    .innerJoin(sales, and(eq(saleReturns.saleId, sales.id), eq(sales.tenantId, tenantId)))
+    .where(
+      and(
+        eq(saleReturnPaymentAllocations.tenantId, tenantId),
+        upperReturnCondition,
         eligibleSaleConditions
       )
     )
@@ -221,7 +345,16 @@ function readProfitMarginSnapshot(
   const positions = new Map<string, { opening: Position; closing: Position }>();
   const tickets = new Map<
     string,
-    { lines: typeof lines; openingDiscount: number; closingDiscount: number }
+    {
+      saleId: string;
+      completedAt: string;
+      saleTotal: number;
+      salePaymentMethod: PaymentMethod;
+      salePaymentStatus: string;
+      lines: typeof lines;
+      openingDiscount: number;
+      closingDiscount: number;
+    }
   >();
   for (const line of lines) {
     const quantity = roundQuantity(normalizedQuantity(line.originalQuantity, line.unitEquivalence));
@@ -245,6 +378,11 @@ function readProfitMarginSnapshot(
     if (ticket) ticket.lines.push(line);
     else
       tickets.set(line.saleId, {
+        saleId: line.saleId,
+        completedAt: line.completedAt,
+        saleTotal: line.saleTotal,
+        salePaymentMethod: line.salePaymentMethod,
+        salePaymentStatus: line.salePaymentStatus,
         lines: [line],
         openingDiscount: existedAtOpening ? (line.discountAmount ?? 0) : 0,
         closingDiscount: line.discountAmount ?? 0,
@@ -298,6 +436,34 @@ function readProfitMarginSnapshot(
     }
   }
 
+  const tendersBySale = new Map<string, Map<PaymentMethod, number>>();
+  for (const row of paymentRows) {
+    let byMethod = tendersBySale.get(row.saleId);
+    if (!byMethod) {
+      byMethod = new Map<PaymentMethod, number>();
+      tendersBySale.set(row.saleId, byMethod);
+    }
+    byMethod.set(row.method, roundMoney((byMethod.get(row.method) ?? 0) + row.amount));
+  }
+
+  const openingAllocBySale = new Map<string, Map<PaymentMethod, number>>();
+  const closingAllocBySale = new Map<string, Map<PaymentMethod, number>>();
+  for (const row of returnAllocations) {
+    const addTo = (target: Map<string, Map<PaymentMethod, number>>) => {
+      let byMethod = target.get(row.saleId);
+      if (!byMethod) {
+        byMethod = new Map<PaymentMethod, number>();
+        target.set(row.saleId, byMethod);
+      }
+      byMethod.set(
+        row.originalMethod,
+        roundMoney((byMethod.get(row.originalMethod) ?? 0) + row.amount)
+      );
+    };
+    addTo(closingAllocBySale);
+    if (row.createdAt < fromDate) addTo(openingAllocBySale);
+  }
+
   const perProduct = new Map<string, ProfitMarginProductRow>();
   const saleIds = new Set<string>();
   let totalRevenue = 0;
@@ -343,6 +509,101 @@ function readProfitMarginSnapshot(
     }
   }
 
+  const perMethod = new Map<
+    PaymentMethod,
+    { salesIds: Set<string>; revenue: number; cogs: number }
+  >();
+  const getMethodBucket = (method: PaymentMethod) => {
+    let bucket = perMethod.get(method);
+    if (!bucket) {
+      bucket = { salesIds: new Set<string>(), revenue: 0, cogs: 0 };
+      perMethod.set(method, bucket);
+    }
+    return bucket;
+  };
+
+  for (const ticket of tickets.values()) {
+    const baseTenders = new Map<PaymentMethod, number>(tendersBySale.get(ticket.saleId) ?? []);
+    const positiveBase = buildPositiveWeights(baseTenders);
+    if (positiveBase.length > 0) {
+      const paidTotal = positiveBase.reduce((sum, entry) => roundMoney(sum + entry.weight), 0);
+      const unpaidCredit = roundMoney(ticket.saleTotal - paidTotal);
+      if (
+        (ticket.salePaymentStatus === 'partial' || ticket.salePaymentStatus === 'pending') &&
+        unpaidCredit > 0.009
+      ) {
+        baseTenders.set('credit', roundMoney((baseTenders.get('credit') ?? 0) + unpaidCredit));
+      }
+    }
+
+    let initialWeights = buildPositiveWeights(baseTenders);
+    if (initialWeights.length === 0) {
+      const fallbackWeight = ticket.saleTotal > 0 ? ticket.saleTotal : 1;
+      baseTenders.set(ticket.salePaymentMethod, fallbackWeight);
+      initialWeights = [{ method: ticket.salePaymentMethod, weight: fallbackWeight }];
+    }
+
+    const openingWeights =
+      ticket.completedAt < fromDate
+        ? subtractReturnAllocations(
+            baseTenders,
+            openingAllocBySale.get(ticket.saleId) ?? new Map<PaymentMethod, number>(),
+            initialWeights
+          )
+        : [];
+    const closingWeights = subtractReturnAllocations(
+      baseTenders,
+      closingAllocBySale.get(ticket.saleId) ?? new Map<PaymentMethod, number>(),
+      initialWeights
+    );
+
+    let openingRevenue = 0;
+    let openingCogs = 0;
+    let closingRevenue = 0;
+    let closingCogs = 0;
+    let hasRemainingQty = false;
+    for (const line of ticket.lines) {
+      const position = positions.get(line.saleItemId);
+      if (!position) continue;
+      openingRevenue = roundMoney(openingRevenue + position.opening.revenue);
+      openingCogs = roundMoney(openingCogs + position.opening.cogs);
+      closingRevenue = roundMoney(closingRevenue + position.closing.revenue);
+      closingCogs = roundMoney(closingCogs + position.closing.cogs);
+      if (position.closing.quantity > 0) hasRemainingQty = true;
+    }
+
+    const openingRevMap = allocateByWeights(openingRevenue, openingWeights);
+    const openingCogsMap = allocateByWeights(openingCogs, openingWeights);
+    const closingRevMap = allocateByWeights(closingRevenue, closingWeights);
+    const closingCogsMap = allocateByWeights(closingCogs, closingWeights);
+
+    const touchedMethods = new Set<PaymentMethod>([
+      ...openingRevMap.keys(),
+      ...openingCogsMap.keys(),
+      ...closingRevMap.keys(),
+      ...closingCogsMap.keys(),
+    ]);
+    for (const method of touchedMethods) {
+      const revDelta = roundMoney(
+        (closingRevMap.get(method) ?? 0) - (openingRevMap.get(method) ?? 0)
+      );
+      const cogsDelta = roundMoney(
+        (closingCogsMap.get(method) ?? 0) - (openingCogsMap.get(method) ?? 0)
+      );
+      if (revDelta !== 0 || cogsDelta !== 0) {
+        const bucket = getMethodBucket(method);
+        bucket.revenue = roundMoney(bucket.revenue + revDelta);
+        bucket.cogs = roundMoney(bucket.cogs + cogsDelta);
+      }
+    }
+
+    if (ticket.completedAt >= fromDate && hasRemainingQty) {
+      for (const entry of closingWeights) {
+        getMethodBucket(entry.method).salesIds.add(ticket.saleId);
+      }
+    }
+  }
+
   const productRows = [...perProduct.values()]
     .filter(row => row.quantity !== 0 || row.revenue !== 0 || row.cogs !== 0)
     .map(row => {
@@ -350,6 +611,24 @@ function readProfitMarginSnapshot(
       return { ...row, grossProfit, grossMarginPct: marginPct(grossProfit, row.revenue) };
     });
   productRows.sort((a, b) => b.grossProfit - a.grossProfit || a.name.localeCompare(b.name));
+
+  const byPaymentMethod: ProfitMarginPaymentMethodRow[] = [];
+  for (const [method, bucket] of perMethod) {
+    if (bucket.salesIds.size === 0 && bucket.revenue === 0 && bucket.cogs === 0) continue;
+    const grossProfit = roundMoney(bucket.revenue - bucket.cogs);
+    byPaymentMethod.push({
+      method,
+      salesCount: bucket.salesIds.size,
+      revenue: bucket.revenue,
+      cogs: bucket.cogs,
+      grossProfit,
+      grossMarginPct: marginPct(grossProfit, bucket.revenue),
+    });
+  }
+  byPaymentMethod.sort(
+    (a, b) =>
+      b.grossProfit - a.grossProfit || b.revenue - a.revenue || a.method.localeCompare(b.method)
+  );
 
   const totalCogs = roundMoney(totalCogsFromLots + totalCogsFromSnapshot);
   const grossProfit = roundMoney(totalRevenue - totalCogs);
@@ -366,5 +645,6 @@ function readProfitMarginSnapshot(
       lineCount: remainingLineCount,
     },
     products: productRows.slice(0, limit),
+    byPaymentMethod,
   };
 }

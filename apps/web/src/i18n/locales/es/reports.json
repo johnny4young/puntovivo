@@ -17,6 +17,21 @@
       "grossMargin": "Margen bruto",
       "salesLines": "{{sales}} ventas · {{lines}} líneas"
     },
+    "byPaymentMethod": {
+      "title": "Por medio de pago",
+      "note": "Ingresos netos por productos sin impuestos, propinas ni devoluciones; en pagos mixtos el costo y la ganancia se prorratean según el monto de cada medio.",
+      "emptyTitle": "Sin rentabilidad por medio de pago",
+      "emptyState": "No hay ventas completadas en las fechas seleccionadas para calcular la ganancia por medio de pago.",
+      "total": "Total",
+      "columns": {
+        "method": "Medio de pago",
+        "sales": "Ventas",
+        "revenue": "Ingresos netos",
+        "cogs": "Costo",
+        "grossProfit": "Ganancia bruta",
+        "margin": "Margen"
+      }
+    },
     "byProduct": {
       "title": "Por producto",
       "emptyTitle": "Sin ventas en este rango",
@@ -98,6 +113,7 @@
     "sections": {
       "sales": "Composición de ventas",
       "payments": "Conciliación de pagos",
+      "paymentProfitability": "Rentabilidad por medio de pago",
       "cash": "Conciliación de caja",
       "fiscal": "Documentos fiscales",
       "adjustments": "Anulaciones y devoluciones",
@@ -130,6 +146,8 @@
       "card": "Tarjeta",
       "transfer": "Transferencia",
       "credit": "Crédito",
+      "loyalty": "Puntos de fidelidad",
+      "store_credit": "Crédito en tienda",
       "other": "Otro"
     },
     "fiscalStatuses": {

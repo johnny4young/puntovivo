@@ -15,22 +15,36 @@
 import { router } from '../../init.js';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
 import { profitMarginInput } from '../../schemas/reports.js';
+import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
 import { computeProfitMarginReport } from '../../../services/reports/profit-margin.js';
+import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
 export const profitReportsRouter = router({
   /**
    * Realized gross margin over a date range: a range-wide summary
    * (revenue / COGS / gross profit / margin %, plus the lot-vs-snapshot COGS
-   * split) and a per-product breakdown ordered by gross profit descending.
+   * split), per-product breakdown, and per-payment-method breakdown.
    */
-  margin: managerOrAdminProcedure.input(profitMarginInput).query(({ ctx, input }) =>
-    computeProfitMarginReport(ctx.db, {
+  margin: managerOrAdminProcedure.input(profitMarginInput).query(async ({ ctx, input }) => {
+    if (input.fromDay && input.toDay) {
+      const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
+      const { startIso } = resolveUtcDayWindow(input.fromDay, locale.timezone);
+      const { endExclusiveIso } = resolveUtcDayWindow(input.toDay, locale.timezone);
+      return computeProfitMarginReport(ctx.db, {
+        tenantId: ctx.tenantId,
+        fromDate: startIso,
+        toDate: endExclusiveIso,
+        toDateExclusive: true,
+        limit: input.limit,
+      });
+    }
+    return computeProfitMarginReport(ctx.db, {
       tenantId: ctx.tenantId,
-      fromDate: input.fromDate,
-      toDate: input.toDate,
+      fromDate: input.fromDate!,
+      toDate: input.toDate!,
       limit: input.limit,
-    })
-  ),
+    });
+  }),
 });
 
 export type ProfitReportsRouter = typeof profitReportsRouter;

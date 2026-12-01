@@ -36,22 +36,34 @@ interface MockData {
     grossProfit: number;
     grossMarginPct: number;
   }>;
+  byPaymentMethod: Array<{
+    method: 'cash' | 'card' | 'transfer' | 'credit' | 'loyalty' | 'store_credit' | 'other';
+    salesCount: number;
+    revenue: number;
+    cogs: number;
+    grossProfit: number;
+    grossMarginPct: number;
+  }>;
 }
 
 let mockData: MockData | null = null;
 let mockLoading = false;
 let mockError: { message: string } | null = null;
+let lastMarginInput: Record<string, unknown> | null = null;
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     reports: {
       profit: {
         margin: {
-          useQuery: () => ({
-            data: mockData,
-            isLoading: mockLoading,
-            error: mockError,
-          }),
+          useQuery: (input: Record<string, unknown>) => {
+            lastMarginInput = input;
+            return {
+              data: mockData,
+              isLoading: mockLoading,
+              error: mockError,
+            };
+          },
         },
       },
     },
@@ -66,6 +78,7 @@ beforeEach(() => {
   mockData = null;
   mockLoading = false;
   mockError = null;
+  lastMarginInput = null;
 });
 
 function makeData(overrides: Partial<MockData> = {}): MockData {
@@ -81,6 +94,7 @@ function makeData(overrides: Partial<MockData> = {}): MockData {
       lineCount: 0,
     },
     products: [],
+    byPaymentMethod: [],
     ...overrides,
   };
 }
@@ -170,5 +184,56 @@ describe('ProfitMarginReportPage', () => {
     expect(
       screen.getAllByText(/Sin ventas en este rango|No sales in this range/i).length
     ).toBeGreaterThan(0);
+    expect(screen.getByTestId('margin-by-payment-method')).toHaveTextContent(
+      /Sin rentabilidad por medio de pago|No profitability by payment method/i
+    );
+  });
+
+  it('queries tenant-local calendar days and renders the payment-method profitability table', () => {
+    mockData = makeData({
+      summary: {
+        revenue: 1_500_000,
+        cogs: 1_050_000,
+        cogsFromLots: 0,
+        cogsFromSnapshot: 1_050_000,
+        grossProfit: 450_000,
+        grossMarginPct: 30,
+        salesCount: 9,
+        lineCount: 12,
+      },
+      byPaymentMethod: [
+        {
+          method: 'transfer',
+          salesCount: 5,
+          revenue: 900_000,
+          cogs: 630_000,
+          grossProfit: 270_000,
+          grossMarginPct: 30,
+        },
+        {
+          method: 'cash',
+          salesCount: 4,
+          revenue: 600_000,
+          cogs: 420_000,
+          grossProfit: 180_000,
+          grossMarginPct: 30,
+        },
+      ],
+    });
+    render(<ProfitMarginReportPage />);
+
+    expect(lastMarginInput).toMatchObject({
+      fromDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      toDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      limit: 50,
+    });
+    expect(lastMarginInput).not.toHaveProperty('fromDate');
+
+    const section = screen.getByTestId('margin-by-payment-method');
+    expect(section).toHaveTextContent(/Transferencia|Transfer/);
+    expect(section).toHaveTextContent(/Efectivo|Cash/);
+    expect(section).toHaveTextContent(/270/);
+    expect(section).toHaveTextContent(/180/);
+    expect(section).toHaveTextContent('30.0%');
   });
 });

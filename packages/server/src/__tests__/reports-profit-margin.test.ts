@@ -21,7 +21,9 @@ import {
   products,
   saleItemLots,
   saleItems,
+  salePayments,
   saleReturnItems,
+  saleReturnPaymentAllocations,
   saleReturns,
   sales,
   sites,
@@ -799,5 +801,573 @@ describe('reports.profit.margin', () => {
       expect(roundMoney(productPeriods.reduce((sum, row) => sum + row!.cogs, 0))).toBe(0);
     }
     expect(read('2026-09-01', '2026-09-03').products).toEqual([]);
+  });
+
+  it('breaks down net revenue, COGS, and gross profit by payment method with exact cent conservation', async () => {
+    const db = getDatabase();
+    const site = await db
+      .select()
+      .from(sites)
+      .where(and(eq(sites.tenantId, tenantId), eq(sites.isActive, true)))
+      .get();
+    if (!site) throw new Error('Expected active site');
+    const sessionId = await seedCommittedSaleSession({
+      tenantId,
+      cashierId: userId,
+      siteId: site.id,
+    });
+
+    const prodId = nanoid();
+    const saleDay = '2026-10-05T15:00:00.000Z';
+    await db.insert(products).values({
+      id: prodId,
+      tenantId,
+      name: 'Payment Split Coat',
+      sku: `PM-SPLIT-${nanoid(4)}`,
+      price: 100,
+      cost: 60,
+      tracksLots: false,
+      isActive: true,
+      createdAt: saleDay,
+      updatedAt: saleDay,
+    });
+
+    // S-cash: single cash sale (rev 100, cogs 60, profit 40)
+    const cashSaleId = nanoid();
+    // S-split: 3-way split (cash 1/3, card 1/3, transfer 1/3) on total 100, rev 100, cogs 61
+    // exercises indivisible cent proration: 100 / 3 = 33.33 + 33.33 + 33.34.
+    const splitSaleId = nanoid();
+    // S-partial: partial credit sale (total 100, cash 40 paid, credit 60 unpaid; rev 100, cogs 50)
+    const partialSaleId = nanoid();
+
+    await db.insert(sales).values([
+      {
+        id: cashSaleId,
+        tenantId,
+        saleNumber: `PM-CASH-${nanoid(4)}`,
+        subtotal: 100,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: 100,
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        status: 'completed',
+        cashSessionId: sessionId,
+        createdBy: userId,
+        checkoutCompletedAt: saleDay,
+        createdAt: saleDay,
+        updatedAt: saleDay,
+      },
+      {
+        id: splitSaleId,
+        tenantId,
+        saleNumber: `PM-SPLIT-${nanoid(4)}`,
+        subtotal: 100,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: 100,
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        status: 'completed',
+        cashSessionId: sessionId,
+        createdBy: userId,
+        checkoutCompletedAt: saleDay,
+        createdAt: saleDay,
+        updatedAt: saleDay,
+      },
+      {
+        id: partialSaleId,
+        tenantId,
+        saleNumber: `PM-PARTIAL-${nanoid(4)}`,
+        subtotal: 100,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: 100,
+        paymentMethod: 'credit',
+        paymentStatus: 'partial',
+        status: 'completed',
+        cashSessionId: sessionId,
+        createdBy: userId,
+        checkoutCompletedAt: saleDay,
+        createdAt: saleDay,
+        updatedAt: saleDay,
+      },
+    ]);
+
+    await db.insert(saleItems).values([
+      {
+        id: nanoid(),
+        saleId: cashSaleId,
+        productId: prodId,
+        quantity: 1,
+        unitEquivalence: 1,
+        unitPrice: 100,
+        total: 100,
+        taxAmount: 0,
+        costAtSale: 60,
+        inventoryCostCents: 6000,
+        cogsCostCents: 6000,
+      },
+      {
+        id: nanoid(),
+        saleId: splitSaleId,
+        productId: prodId,
+        quantity: 1,
+        unitEquivalence: 1,
+        unitPrice: 100,
+        total: 100,
+        taxAmount: 0,
+        costAtSale: 61,
+        inventoryCostCents: 6100,
+        cogsCostCents: 6100,
+      },
+      {
+        id: nanoid(),
+        saleId: partialSaleId,
+        productId: prodId,
+        quantity: 1,
+        unitEquivalence: 1,
+        unitPrice: 100,
+        total: 100,
+        taxAmount: 0,
+        costAtSale: 50,
+        inventoryCostCents: 5000,
+        cogsCostCents: 5000,
+      },
+    ]);
+
+    await db.insert(salePayments).values([
+      {
+        id: nanoid(),
+        tenantId,
+        saleId: cashSaleId,
+        method: 'cash',
+        amount: 100,
+        createdAt: saleDay,
+      },
+      {
+        id: nanoid(),
+        tenantId,
+        saleId: splitSaleId,
+        method: 'cash',
+        amount: 33.33,
+        createdAt: saleDay,
+      },
+      {
+        id: nanoid(),
+        tenantId,
+        saleId: splitSaleId,
+        method: 'card',
+        amount: 33.33,
+        createdAt: saleDay,
+      },
+      {
+        id: nanoid(),
+        tenantId,
+        saleId: splitSaleId,
+        method: 'transfer',
+        amount: 33.34,
+        createdAt: saleDay,
+      },
+      {
+        id: nanoid(),
+        tenantId,
+        saleId: partialSaleId,
+        method: 'cash',
+        amount: 40,
+        createdAt: saleDay,
+      },
+    ]);
+
+    const report = computeProfitMarginReport(db, {
+      tenantId,
+      fromDate: '2026-10-05T00:00:00.000Z',
+      toDate: '2026-10-05T23:59:59.999Z',
+      limit: 50,
+    });
+
+    const sumRev = roundMoney(report.byPaymentMethod.reduce((s, r) => s + r.revenue, 0));
+    const sumCogs = roundMoney(report.byPaymentMethod.reduce((s, r) => s + r.cogs, 0));
+    const sumProfit = roundMoney(report.byPaymentMethod.reduce((s, r) => s + r.grossProfit, 0));
+
+    expect(sumRev).toBe(report.summary.revenue);
+    expect(sumCogs).toBe(report.summary.cogs);
+    expect(sumProfit).toBe(report.summary.grossProfit);
+
+    const byMethod = new Map(report.byPaymentMethod.map(row => [row.method, row]));
+    expect(byMethod.get('cash')).toMatchObject({
+      salesCount: 3,
+      revenue: 173.33,
+      cogs: 100.33,
+      grossProfit: 73,
+    });
+    expect(byMethod.get('credit')).toMatchObject({
+      salesCount: 1,
+      revenue: 60,
+      cogs: 30,
+      grossProfit: 30,
+      grossMarginPct: 50,
+    });
+    expect(byMethod.get('card')).toMatchObject({
+      salesCount: 1,
+      revenue: 33.33,
+      cogs: 20.33,
+      grossProfit: 13,
+    });
+    expect(byMethod.get('transfer')).toMatchObject({
+      salesCount: 1,
+      revenue: 33.34,
+      cogs: 20.34,
+      grossProfit: 13,
+    });
+  });
+
+  it('attributes dated returns to refunded payment methods time-additively', async () => {
+    const db = getDatabase();
+    const site = await db
+      .select()
+      .from(sites)
+      .where(and(eq(sites.tenantId, tenantId), eq(sites.isActive, true)))
+      .get();
+    if (!site) throw new Error('Expected active site');
+    const sessionId = await seedCommittedSaleSession({
+      tenantId,
+      cashierId: userId,
+      siteId: site.id,
+    });
+
+    const prodId = nanoid();
+    const saleAt = '2026-10-10T15:00:00.000Z';
+    const returnAt = '2026-10-12T15:00:00.000Z';
+    await db.insert(products).values({
+      id: prodId,
+      tenantId,
+      name: 'Returnable Jacket',
+      sku: `PM-RET-${nanoid(4)}`,
+      price: 50,
+      cost: 30,
+      tracksLots: false,
+      isActive: true,
+      createdAt: saleAt,
+      updatedAt: saleAt,
+    });
+
+    const saleId = nanoid();
+    const saleItemId = nanoid();
+    const cashPayId = nanoid();
+    const cardPayId = nanoid();
+    await db.insert(sales).values({
+      id: saleId,
+      tenantId,
+      saleNumber: `PM-RET-${nanoid(4)}`,
+      subtotal: 100,
+      taxAmount: 0,
+      discountAmount: 0,
+      total: 100,
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      status: 'completed',
+      cashSessionId: sessionId,
+      createdBy: userId,
+      checkoutCompletedAt: saleAt,
+      createdAt: saleAt,
+      updatedAt: saleAt,
+    });
+    await db.insert(saleItems).values({
+      id: saleItemId,
+      saleId,
+      productId: prodId,
+      quantity: 2,
+      unitEquivalence: 1,
+      unitPrice: 50,
+      total: 100,
+      taxAmount: 0,
+      costAtSale: 30,
+      inventoryCostCents: 6000,
+      cogsCostCents: 6000,
+    });
+    await db.insert(salePayments).values([
+      { id: cashPayId, tenantId, saleId, method: 'cash', amount: 40, createdAt: saleAt },
+      { id: cardPayId, tenantId, saleId, method: 'card', amount: 60, createdAt: saleAt },
+    ]);
+
+    // Two days later, customer returns 1 unit (rev 50, cogs 30), refunded 40 cash + 10 card.
+    const returnId = nanoid();
+    await db.insert(saleReturns).values({
+      id: returnId,
+      tenantId,
+      saleId,
+      subtotal: 50,
+      discountAmount: 0,
+      taxAmount: 0,
+      refundAmount: 50,
+      createdBy: userId,
+      createdAt: returnAt,
+    });
+    await db.insert(saleReturnItems).values({
+      id: nanoid(),
+      tenantId,
+      saleReturnId: returnId,
+      saleItemId,
+      productId: prodId,
+      quantity: 1,
+      baseQuantity: 1,
+      unitEquivalence: 1,
+      unitPrice: 50,
+      subtotal: 50,
+      total: 50,
+      taxAmount: 0,
+      costAmount: 30,
+      createdAt: returnAt,
+    });
+    await db.insert(saleReturnPaymentAllocations).values([
+      {
+        id: nanoid(),
+        tenantId,
+        saleReturnId: returnId,
+        salePaymentId: cashPayId,
+        originalMethod: 'cash',
+        destination: 'cash',
+        amount: 40,
+        createdAt: returnAt,
+      },
+      {
+        id: nanoid(),
+        tenantId,
+        saleReturnId: returnId,
+        salePaymentId: cardPayId,
+        originalMethod: 'card',
+        destination: 'external',
+        amount: 10,
+        createdAt: returnAt,
+      },
+    ]);
+
+    const day1 = computeProfitMarginReport(db, {
+      tenantId,
+      fromDate: '2026-10-10T00:00:00.000Z',
+      toDate: '2026-10-10T23:59:59.999Z',
+      limit: 50,
+    });
+    const day2 = computeProfitMarginReport(db, {
+      tenantId,
+      fromDate: '2026-10-12T00:00:00.000Z',
+      toDate: '2026-10-12T23:59:59.999Z',
+      limit: 50,
+    });
+    const full = computeProfitMarginReport(db, {
+      tenantId,
+      fromDate: '2026-10-10T00:00:00.000Z',
+      toDate: '2026-10-12T23:59:59.999Z',
+      limit: 50,
+    });
+
+    // Day 1 is unaffected by Day 2's return.
+    expect(new Map(day1.byPaymentMethod.map(r => [r.method, r])).get('cash')).toMatchObject({
+      revenue: 40,
+      cogs: 24,
+      grossProfit: 16,
+    });
+    expect(new Map(day1.byPaymentMethod.map(r => [r.method, r])).get('card')).toMatchObject({
+      revenue: 60,
+      cogs: 36,
+      grossProfit: 24,
+    });
+
+    // Day 2 records the negative delta on each refunded method.
+    expect(new Map(day2.byPaymentMethod.map(r => [r.method, r])).get('cash')).toMatchObject({
+      salesCount: 0,
+      revenue: -40,
+      cogs: -24,
+      grossProfit: -16,
+    });
+    expect(new Map(day2.byPaymentMethod.map(r => [r.method, r])).get('card')).toMatchObject({
+      salesCount: 0,
+      revenue: -10,
+      cogs: -6,
+      grossProfit: -4,
+    });
+
+    // Full range leaves only the remaining card share (exact sum of Day 1 + Day 2).
+    expect(full.byPaymentMethod).toEqual([
+      {
+        method: 'card',
+        salesCount: 1,
+        revenue: 50,
+        cogs: 30,
+        grossProfit: 20,
+        grossMarginPct: 40,
+      },
+    ]);
+  });
+
+  it('resolves fromDay/toDay using the tenant timezone with half-open [start, end) boundaries', async () => {
+    const db = getDatabase();
+    const tzTenantId = nanoid();
+    const tzUserId = nanoid();
+    await db.insert(tenants).values({
+      id: tzTenantId,
+      name: 'Bogota Store',
+      slug: `bogota-${nanoid(6)}`,
+      settings: { timezone: 'America/Bogota', currency: 'COP', locale: 'es-CO' },
+      createdAt: IN_RANGE_AT,
+      updatedAt: IN_RANGE_AT,
+    });
+    await db.insert(users).values({
+      id: tzUserId,
+      tenantId: tzTenantId,
+      email: `bogota-${nanoid(4)}@example.test`,
+      passwordHash: 'not-used-in-direct-caller-test',
+      name: 'Bogota Owner',
+      role: 'admin',
+      isActive: true,
+      createdAt: IN_RANGE_AT,
+      updatedAt: IN_RANGE_AT,
+    });
+    const sessionId = await seedCommittedSaleSession({
+      tenantId: tzTenantId,
+      cashierId: tzUserId,
+    });
+    const prodId = nanoid();
+    await db.insert(products).values({
+      id: prodId,
+      tenantId: tzTenantId,
+      name: 'Evening Coffee',
+      sku: `COF-${nanoid(4)}`,
+      price: 20,
+      cost: 8,
+      tracksLots: false,
+      isActive: true,
+      createdAt: IN_RANGE_AT,
+      updatedAt: IN_RANGE_AT,
+    });
+
+    // 2026-10-15T03:00:00.000Z = 2026-10-14 22:00 America/Bogota (belongs to Oct 14)
+    const lateOct14Utc = '2026-10-15T03:00:00.000Z';
+    // 2026-10-15T05:00:00.000Z = 2026-10-15 00:00 America/Bogota (exact boundary -> Oct 15)
+    const midnightOct15Utc = '2026-10-15T05:00:00.000Z';
+    const saleOct14Id = nanoid();
+    const saleOct15Id = nanoid();
+    await db.insert(sales).values([
+      {
+        id: saleOct14Id,
+        tenantId: tzTenantId,
+        saleNumber: 'TZ-1',
+        subtotal: 20,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: 20,
+        paymentMethod: 'transfer',
+        paymentStatus: 'paid',
+        status: 'completed',
+        cashSessionId: sessionId,
+        createdBy: tzUserId,
+        checkoutCompletedAt: lateOct14Utc,
+        createdAt: lateOct14Utc,
+        updatedAt: lateOct14Utc,
+      },
+      {
+        id: saleOct15Id,
+        tenantId: tzTenantId,
+        saleNumber: 'TZ-2',
+        subtotal: 40,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: 40,
+        paymentMethod: 'card',
+        paymentStatus: 'paid',
+        status: 'completed',
+        cashSessionId: sessionId,
+        createdBy: tzUserId,
+        checkoutCompletedAt: midnightOct15Utc,
+        createdAt: midnightOct15Utc,
+        updatedAt: midnightOct15Utc,
+      },
+    ]);
+    await db.insert(saleItems).values([
+      {
+        id: nanoid(),
+        saleId: saleOct14Id,
+        productId: prodId,
+        quantity: 1,
+        unitEquivalence: 1,
+        unitPrice: 20,
+        total: 20,
+        taxAmount: 0,
+        costAtSale: 8,
+        inventoryCostCents: 800,
+        cogsCostCents: 800,
+      },
+      {
+        id: nanoid(),
+        saleId: saleOct15Id,
+        productId: prodId,
+        quantity: 2,
+        unitEquivalence: 1,
+        unitPrice: 20,
+        total: 40,
+        taxAmount: 0,
+        costAtSale: 8,
+        inventoryCostCents: 1600,
+        cogsCostCents: 1600,
+      },
+    ]);
+    await db.insert(salePayments).values([
+      {
+        id: nanoid(),
+        tenantId: tzTenantId,
+        saleId: saleOct14Id,
+        method: 'transfer',
+        amount: 20,
+        createdAt: lateOct14Utc,
+      },
+      {
+        id: nanoid(),
+        tenantId: tzTenantId,
+        saleId: saleOct15Id,
+        method: 'card',
+        amount: 40,
+        createdAt: midnightOct15Utc,
+      },
+    ]);
+
+    const caller = appRouter.createCaller(buildContext('admin', tzTenantId));
+    const oct14 = await caller.reports.profit.margin({
+      fromDay: '2026-10-14',
+      toDay: '2026-10-14',
+    });
+    const oct15 = await caller.reports.profit.margin({
+      fromDay: '2026-10-15',
+      toDay: '2026-10-15',
+    });
+
+    expect(oct14.summary).toMatchObject({ revenue: 20, cogs: 8, grossProfit: 12, salesCount: 1 });
+    expect(oct14.byPaymentMethod).toEqual([
+      {
+        method: 'transfer',
+        salesCount: 1,
+        revenue: 20,
+        cogs: 8,
+        grossProfit: 12,
+        grossMarginPct: 60,
+      },
+    ]);
+
+    expect(oct15.summary).toMatchObject({ revenue: 40, cogs: 16, grossProfit: 24, salesCount: 1 });
+    expect(oct15.byPaymentMethod).toEqual([
+      { method: 'card', salesCount: 1, revenue: 40, cogs: 16, grossProfit: 24, grossMarginPct: 60 },
+    ]);
+
+    await expect(
+      caller.reports.profit.margin({ fromDay: '2026-10-15', toDay: '2026-10-14' })
+    ).rejects.toThrow();
+    await expect(
+      caller.reports.profit.margin({
+        fromDate: RANGE_FROM,
+        toDate: RANGE_TO,
+        fromDay: '2026-10-14',
+        toDay: '2026-10-14',
+      })
+    ).rejects.toThrow();
   });
 });

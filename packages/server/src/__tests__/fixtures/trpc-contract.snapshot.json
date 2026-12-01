@@ -2720,7 +2720,7 @@
   {
     "path": "reports.profit.margin",
     "kind": "query",
-    "input": "object{fromDate:string[format=date-time],limit?:integer[min=1,max=500]=50,toDate:string[format=date-time]}",
+    "input": "object{fromDate?:string[format=date-time],fromDay?:string,limit?:integer[min=1,max=500]=50,toDate?:string[format=date-time],toDay?:string}",
     "output": "inferred"
   },
   {

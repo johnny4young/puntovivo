@@ -3,52 +3,48 @@ import { useTranslation } from 'react-i18next';
 import { keepPreviousData } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
-import { AlertTriangle, Banknote, BadgePercent, PieChart, Receipt, TrendingUp } from 'lucide-react';
+import {
+  AlertTriangle,
+  Banknote,
+  BadgePercent,
+  Landmark,
+  PieChart,
+  Receipt,
+  TrendingUp,
+} from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
-import { formatCurrency, formatPercent } from '@/lib/utils';
+import { calendarDayAt, formatCurrency, formatPercent } from '@/lib/utils';
+import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { KpiTile, StatusStrip } from '@/components/ui';
 import { EmptyState } from '@/components/feedback/EmptyState';
+import { PaymentMethodProfitTable } from './PaymentMethodProfitTable';
 
 type ProfitMarginReport = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
-
-/** Local calendar day as `YYYY-MM-DD` (what `<input type="date">` expects). */
-function isoDay(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function firstOfThisMonth(): string {
-  const now = new Date();
-  return isoDay(new Date(now.getFullYear(), now.getMonth(), 1));
-}
 
 /** `grossProfit ≥ 0 → success`, otherwise `danger` — the operator's "am I making money" glance. */
 function profitTone(value: number): 'success' | 'danger' {
   return value >= 0 ? 'success' : 'danger';
 }
 
-/**
- * admin Profitability report.
- *
- * Realized gross margin over a date range, sourcing COGS from the per-lot
- * ledger (`sale_item_lots`) for lot-tracked lines and the `cost_at_sale`
- * snapshot otherwise. Reads `reports.profit.margin` (managerOrAdmin); the
- * surface is admin-only via the finance workspace. Read-only — margin is an
- * accounting view, not a state-advancing action.
- */
+/** Realized gross margin over tenant-local calendar days (admin-only finance surface). */
 export function ProfitMarginReportPage() {
   const { t } = useTranslation('reports');
+  const locale = useResolvedLocale();
 
-  const [fromDate, setFromDate] = useState<string>(firstOfThisMonth);
-  const [toDate, setToDate] = useState<string>(() => isoDay(new Date()));
+  const today = useMemo(() => calendarDayAt(new Date(), locale.timezone), [locale.timezone]);
+  const defaultFromDate = `${today.slice(0, 7)}-01`;
+  // Follow the tenant timezone while locale hydrates; once the operator picks
+  // explicit dates, preserve those choices.
+  const [selectedFromDate, setSelectedFromDate] = useState<string | null>(null);
+  const [selectedToDate, setSelectedToDate] = useState<string | null>(null);
+  const fromDate = selectedFromDate ?? defaultFromDate;
+  const toDate = selectedToDate ?? today;
 
   const input = useMemo(
     () => ({
-      fromDate: `${fromDate}T00:00:00.000Z`,
-      toDate: `${toDate}T23:59:59.999Z`,
+      fromDay: fromDate,
+      toDay: toDate,
       limit: 50,
     }),
     [fromDate, toDate]
@@ -62,6 +58,7 @@ export function ProfitMarginReportPage() {
   const data: ProfitMarginReport | undefined = marginQuery.data;
   const summary = data?.summary;
   const products = data?.products ?? [];
+  const byPaymentMethod = data?.byPaymentMethod ?? [];
 
   return (
     <div className="space-y-6">
@@ -82,7 +79,11 @@ export function ProfitMarginReportPage() {
               className="input mt-1"
               value={fromDate}
               max={toDate}
-              onChange={event => setFromDate(event.target.value)}
+              onChange={event => {
+                const next = event.target.value || defaultFromDate;
+                setSelectedFromDate(next);
+                if (next > toDate) setSelectedToDate(next);
+              }}
             />
           </label>
           <label className="block">
@@ -92,7 +93,11 @@ export function ProfitMarginReportPage() {
               className="input mt-1"
               value={toDate}
               min={fromDate}
-              onChange={event => setToDate(event.target.value)}
+              onChange={event => {
+                const next = event.target.value || today;
+                setSelectedToDate(next);
+                if (next < fromDate) setSelectedFromDate(next);
+              }}
             />
           </label>
         </div>
@@ -149,6 +154,24 @@ export function ProfitMarginReportPage() {
               mono
             />
           </div>
+
+          <section className="card space-y-4 p-6" data-testid="margin-by-payment-method">
+            <div className="space-y-1">
+              <h2 className="pv-title text-lg">{t('margin.byPaymentMethod.title')}</h2>
+              <p className="text-xs leading-5 text-secondary-500">
+                {t('margin.byPaymentMethod.note')}
+              </p>
+            </div>
+            {byPaymentMethod.length === 0 ? (
+              <EmptyState
+                icon={Landmark}
+                title={t('margin.byPaymentMethod.emptyTitle')}
+                description={t('margin.byPaymentMethod.emptyState')}
+              />
+            ) : (
+              <PaymentMethodProfitTable rows={byPaymentMethod} />
+            )}
+          </section>
 
           <section className="card p-6 space-y-4">
             <h2 className="pv-title text-lg">{t('margin.byProduct.title')}</h2>
