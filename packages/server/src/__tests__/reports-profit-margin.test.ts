@@ -1634,7 +1634,7 @@ describe('reports.profit.margin', () => {
     expect(cardPay.feeAmount).toBe(12);
     expect(nequiPay.feeRatePct).toBe(0.5);
     expect(nequiPay.feeAmount).toBe(3);
-    expect(nequiPay.transferDestinationId).toBeNull();
+    expect(nequiPay.transferDestinationId).toBe(nequiId);
     expect(nequiPay.transferDestinationLabel).toBe('Nequi Caja');
 
     const day1 = computeProfitMarginReport(db, {

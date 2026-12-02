@@ -434,6 +434,7 @@ function readProfitMarginSnapshot(
       amount: salePayments.amount,
       transferDestinationId: salePayments.transferDestinationId,
       transferDestinationLabel: salePayments.transferDestinationLabel,
+      destinationSnapshot: salePayments.destinationSnapshot,
       feeAmount: salePayments.feeAmount,
     })
     .from(salePayments)
@@ -563,7 +564,12 @@ function readProfitMarginSnapshot(
   const paymentChannelByPaymentId = new Map<string, string>();
   const channelsBySale = new Map<string, Map<string, SaleChannelBase>>();
   for (const row of paymentRows) {
-    const meta = resolveChannelMeta(row);
+    const meta = resolveChannelMeta({
+      method: row.method,
+      transferDestinationId: row.transferDestinationId,
+      transferDestinationLabel:
+        row.transferDestinationLabel ?? row.destinationSnapshot?.label ?? null,
+    });
     paymentChannelByPaymentId.set(row.id, meta.channelKey);
     let saleMap = channelsBySale.get(row.saleId);
     if (!saleMap) {

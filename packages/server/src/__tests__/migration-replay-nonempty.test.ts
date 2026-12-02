@@ -121,10 +121,10 @@ const FIXTURES: HistoricalFixture[] = [
     },
   },
   {
-    name: 'existing sale_payments referenced by return allocations through 0117 table rebuild',
-    afterIdx: 116,
+    name: 'existing sale_payments referenced by return allocations through 0118 table rebuild',
+    afterIdx: 117,
     because:
-      '0117 rebuilds sale_payments to add transfer destination snapshot and commission columns with CHECK constraints; populated rows and return allocations must survive intact with zero defaults',
+      '0118 rebuilds sale_payments to add transfer destination label and commission columns with CHECK constraints; populated rows and return allocations must survive intact with zero defaults',
     seed: sqlite => {
       sqlite.exec(`
         INSERT INTO tenants (id, name, slug) VALUES ('t-pay-117', 'Pay117', 'pay-117');
@@ -187,8 +187,8 @@ afterEach(() => {
 });
 
 /** A migrations folder whose journal stops after `afterIdx`. */
-function migrationsPrefix(afterIdx: number): string {
-  const prefix = join(workdir!, 'migrations');
+function migrationsPrefix(afterIdx: number, baseDir = workdir!): string {
+  const prefix = join(baseDir, 'migrations');
   cpSync(MIGRATIONS, prefix, { recursive: true });
   const journalPath = join(prefix, 'meta/_journal.json');
   const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
@@ -208,6 +208,72 @@ function migrationsPrefix(afterIdx: number): string {
 
 function rawClient(): DatabaseType.Database {
   return (getDatabase() as unknown as { $client: DatabaseType.Database }).$client;
+}
+
+function quoteSqliteIdentifier(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
+interface SchemaObject {
+  table: string;
+  sql: string | null;
+  columns: Array<Record<string, unknown> & { name: string }>;
+  foreignKeys?: Array<Record<string, unknown>>;
+  unique?: boolean;
+  partial?: boolean;
+}
+
+const shapes = new Map<number, { objects: Map<string, SchemaObject> }>();
+
+/** The schema an empty database has after replaying the journal through `afterIdx`. */
+async function schemaAfter(afterIdx: number): Promise<{ objects: Map<string, SchemaObject> }> {
+  const cached = shapes.get(afterIdx);
+  if (cached) return cached;
+  const dir = mkdtempSync(join(tmpdir(), 'puntovivo-replay-shape-'));
+  try {
+    await initDatabase({
+      dbPath: join(dir, 'shape.db'),
+      seedData: false,
+      migrationsFolder: migrationsPrefix(afterIdx, dir),
+    });
+    const sqlite = rawClient();
+    const rows = sqlite
+      .prepare(
+        `SELECT type, name, tbl_name AS tableName, sql FROM sqlite_master
+         WHERE name NOT LIKE 'sqlite_%' AND name <> '__drizzle_migrations'`
+      )
+      .all() as Array<{ type: string; name: string; tableName: string; sql: string | null }>;
+    const objects = new Map<string, SchemaObject>();
+    for (const row of rows) {
+      const object: SchemaObject = { table: row.tableName, sql: row.sql, columns: [] };
+      if (row.type === 'table') {
+        const quoted = quoteSqliteIdentifier(row.name);
+        object.columns = sqlite
+          .prepare(`PRAGMA table_xinfo(${quoted})`)
+          .all() as SchemaObject['columns'];
+        object.foreignKeys = sqlite.prepare(`PRAGMA foreign_key_list(${quoted})`).all() as Array<
+          Record<string, unknown>
+        >;
+      } else if (row.type === 'index') {
+        object.columns = sqlite
+          .prepare(`PRAGMA index_info(${quoteSqliteIdentifier(row.name)})`)
+          .all() as SchemaObject['columns'];
+        const listed = sqlite
+          .prepare(`PRAGMA index_list(${quoteSqliteIdentifier(row.tableName)})`)
+          .all() as Array<{ name: string; unique: number; partial: number }>;
+        const entry = listed.find(index => index.name === row.name);
+        object.unique = entry?.unique === 1;
+        object.partial = entry?.partial === 1;
+      }
+      objects.set(`${row.type}:${row.name}`, object);
+    }
+    const shape = { objects };
+    shapes.set(afterIdx, shape);
+    return shape;
+  } finally {
+    closeDatabase();
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 describe('migration replay against a non-empty database', () => {
@@ -230,19 +296,19 @@ describe('migration replay against a non-empty database', () => {
     }, 180_000);
   }
 
-  it('replays 0117 sale_payments rebuild cleanly on a SQLCipher-encrypted populated DB', async () => {
+  it('replays 0118 sale_payments rebuild cleanly on a SQLCipher-encrypted populated DB', async () => {
     workdir = mkdtempSync(join(tmpdir(), 'puntovivo-replay-cipher-'));
-    const dbPath = join(workdir, 'cipher-117.db');
+    const dbPath = join(workdir, 'cipher-118.db');
     const encryptionKey = '0123456789abcdef'.repeat(4);
 
     await initDatabase({
       dbPath,
       encryptionKey,
       seedData: false,
-      migrationsFolder: migrationsPrefix(116),
+      migrationsFolder: migrationsPrefix(117),
     });
-    const fixture117 = FIXTURES.find(f => f.afterIdx === 116)!;
-    fixture117.seed(rawClient());
+    const fixture118 = FIXTURES.find(f => f.afterIdx === 117)!;
+    fixture118.seed(rawClient());
     closeDatabase();
 
     await initDatabase({
@@ -251,7 +317,7 @@ describe('migration replay against a non-empty database', () => {
       seedData: false,
       migrationsFolder: MIGRATIONS,
     });
-    fixture117.survives(rawClient());
+    fixture118.survives(rawClient());
   }, 180_000);
 
   it('adds the proposal inbox without changing existing payment state or inventing reviews', async () => {
@@ -375,56 +441,76 @@ describe('migration replay against a non-empty database', () => {
     180_000
   );
 
-  it('extends the payment snapshot rather than replacing its migration with analytics scope', () => {
-    const previous = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/0091_snapshot.json'), 'utf8'));
-    const current = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/0092_snapshot.json'), 'utf8'));
-    expect(current.prevId).toBe(previous.id);
-    expect(previous.tables.payment_reconciliation_proposals).toBeDefined();
-    expect(Object.keys(current.tables).sort()).toEqual(Object.keys(previous.tables).sort());
-    for (const [name, table] of Object.entries(previous.tables)) {
-      if (name !== 'ai_audit_log') expect(current.tables[name]).toEqual(table);
+  it('extends payment history with only the analytics scope column at 0092', async () => {
+    const previous = await schemaAfter(91);
+    const current = await schemaAfter(92);
+    expect(previous.objects.has('table:payment_reconciliation_proposals')).toBe(true);
+    expect([...current.objects.keys()].sort()).toEqual([...previous.objects.keys()].sort());
+    for (const [name, shape] of previous.objects) {
+      if (name !== 'table:ai_audit_log') expect(current.objects.get(name), name).toEqual(shape);
     }
-    expect(current.tables.payment_reconciliation_proposals).toEqual(
-      previous.tables.payment_reconciliation_proposals
-    );
-    expect(current.tables.ai_audit_log.columns.scope_site_ids).toMatchObject({
-      name: 'scope_site_ids',
-      type: 'text',
-      notNull: false,
-    });
-    expect(previous.tables.ai_audit_log.columns).not.toHaveProperty('scope_site_ids');
+    const beforeTable = previous.objects.get('table:ai_audit_log')!;
+    const afterTable = current.objects.get('table:ai_audit_log')!;
+    const before = beforeTable.columns;
+    const after = afterTable.columns;
+    expect(before.map(column => column.name)).not.toContain('scope_site_ids');
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after.slice(before.length)).toEqual([
+      expect.objectContaining({
+        name: 'scope_site_ids',
+        type: 'TEXT',
+        notnull: 0,
+        dflt_value: null,
+        pk: 0,
+      }),
+    ]);
+    expect(afterTable.foreignKeys).toEqual(beforeTable.foreignKeys);
     const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8')) as {
       entries: Array<{ idx: number; tag: string; when: number }>;
     };
-    expect(journal.entries[91]?.tag).toBe('0091_puzzling_sunfire');
-    expect(journal.entries[92]?.tag).toBe('0092_ai_copilot_scope_sites');
+    const entry91 = journal.entries.find(entry => entry.idx === 91);
+    const entry92 = journal.entries.find(entry => entry.idx === 92);
+    expect(entry91?.tag).toBe('0091_puzzling_sunfire');
+    expect(entry92?.tag).toBe('0092_ai_copilot_scope_sites');
     expect(journal.entries.map(entry => entry.idx)).toEqual(
       journal.entries.map((_entry, index) => index)
     );
     expect(new Set(journal.entries.map(entry => entry.tag)).size).toBe(journal.entries.length);
-    expect(journal.entries[92]!.when).toBeGreaterThan(journal.entries[91]!.when);
-  });
+    expect(entry92!.when).toBeGreaterThan(entry91!.when);
+  }, 180_000);
 
-  it('extends analytics scope and payment history with only the budget reservation table', () => {
-    const previous = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/0092_snapshot.json'), 'utf8'));
-    const current = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/0093_snapshot.json'), 'utf8'));
-    expect(current.prevId).toBe(previous.id);
-    expect(previous.tables.payment_reconciliation_proposals).toBeDefined();
-    expect(previous.tables.ai_audit_log.columns.scope_site_ids).toBeDefined();
-    expect(Object.keys(current.tables).sort()).toEqual(
-      [...Object.keys(previous.tables), 'ai_budget_reservations'].sort()
-    );
-    for (const [name, table] of Object.entries(previous.tables)) {
-      expect(current.tables[name], name).toEqual(table);
-    }
-    expect(current.tables.ai_budget_reservations.columns).toHaveProperty('audit_log_id');
+  it('extends analytics scope and payment history with only the budget reservation table at 0093', async () => {
+    const previous = await schemaAfter(92);
+    const current = await schemaAfter(93);
+    expect(previous.objects.has('table:payment_reconciliation_proposals')).toBe(true);
     expect(
-      current.tables.ai_budget_reservations.indexes.idx_ai_budget_reservations_tenant_month
-    ).toMatchObject({ isUnique: true, columns: ['tenant_id', 'month_start'] });
-    const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8'));
-    expect(journal.entries[93]).toMatchObject({ idx: 93, tag: '0093_ai_budget_reservations' });
-    expect(journal.entries[93].when).toBeGreaterThan(journal.entries[92].when);
-  });
+      previous.objects.get('table:ai_audit_log')!.columns.map(column => column.name)
+    ).toContain('scope_site_ids');
+    const added = [...current.objects.keys()].filter(name => !previous.objects.has(name)).sort();
+    expect(added).toEqual([
+      'index:idx_ai_budget_reservations_tenant_month',
+      'table:ai_budget_reservations',
+    ]);
+    for (const [name, shape] of previous.objects) {
+      expect(current.objects.get(name), name).toEqual(shape);
+    }
+    expect(
+      current.objects.get('table:ai_budget_reservations')!.columns.map(column => column.name)
+    ).toContain('audit_log_id');
+    expect(current.objects.get('index:idx_ai_budget_reservations_tenant_month')).toMatchObject({
+      table: 'ai_budget_reservations',
+      unique: true,
+      partial: false,
+      columns: [{ name: 'tenant_id' }, { name: 'month_start' }],
+    });
+    const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8')) as {
+      entries: Array<{ idx: number; tag: string; when: number }>;
+    };
+    const entry92 = journal.entries.find(entry => entry.idx === 92);
+    const entry93 = journal.entries.find(entry => entry.idx === 93);
+    expect(entry93).toMatchObject({ idx: 93, tag: '0093_ai_budget_reservations' });
+    expect(entry93!.when).toBeGreaterThan(entry92!.when);
+  }, 180_000);
 
   it('declares a fixture for every point the chain is seeded at', () => {
     // A fixture pinned past the end of the journal would silently replay

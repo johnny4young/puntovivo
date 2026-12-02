@@ -30,7 +30,7 @@
 
 import { eq } from 'drizzle-orm';
 
-import { tenants, type PaymentRailId } from '../../db/schema.js';
+import { tenants } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import type { PaymentRailValidationResult } from '../../services/payments/contracts.js';
 import {
@@ -44,6 +44,7 @@ import {
   CREDENTIAL_FIELDS_BY_RAIL,
   PAYMENT_RAIL_IDS,
   PAYMENT_RAILS_MANIFEST,
+  type ProviderRailId,
 } from '../../services/payments/manifest.js';
 import { isPaymentRailLive, validatePaymentRail } from '../../services/payments/registry.js';
 import { router } from '../init.js';
@@ -51,7 +52,11 @@ import { adminProcedure } from '../middleware/roles.js';
 import { updatePaymentRailSettingsInput } from '../schemas/payments.js';
 
 export interface PaymentRailSettingsEntry {
-  railId: PaymentRailId;
+  /**
+   * Only real providers reach the settings UI. `static_qr` carries an outbox
+   * identity for presentations, never credentials nor a charge.
+   */
+  railId: ProviderRailId;
   label: string;
   countryFocus: readonly string[];
   liveIntegration: boolean;
@@ -60,7 +65,7 @@ export interface PaymentRailSettingsEntry {
 }
 
 async function buildRailEntry(
-  railId: PaymentRailId,
+  railId: ProviderRailId,
   tenantId: string,
   settings: Record<string, unknown>
 ): Promise<PaymentRailSettingsEntry> {

@@ -61,6 +61,15 @@ export interface SalePaymentTenderValue {
   loyaltyPoints?: number | undefined;
   /** Configured site transfer destination ID for transfer tenders. */
   transferDestinationId?: string | undefined;
+  /** Static QR presentation shown for this transfer. Transfer tenders only. */
+  presentationId?: string | undefined;
+}
+
+/** Identity of the store QR presentation the register is showing. */
+export interface SaleTransferPresentation {
+  destinationId: string;
+  amount: number;
+  id: string;
 }
 
 export interface SaleElectronicInvoiceBuyer {

@@ -131,8 +131,13 @@ import {
   prepareSaleFiscalIntent,
 } from '../../services/fiscal/orchestrator/intents.js';
 import type { ResolvedLine } from '../../services/fiscal/orchestrator/types.js';
-import { linkWalletChargeToTender } from '../../services/payments/wallet-confirmation.js';
+import { linkPresentationToTender } from '../../services/payments/presentation.js';
+import {
+  findLinkableWalletCharge,
+  linkWalletChargeToTender,
+} from '../../services/payments/wallet-confirmation.js';
 import { resolveElectronicInvoiceBuyer } from './electronicInvoice.js';
+import { transferConfirmationColumns } from './transfer-confirmation.js';
 
 /**
  * Fresh-sale path (formerly `sales.create`): resolve the cart from scratch,
@@ -742,6 +747,15 @@ export async function runFreshSale(
           transferDestinationId: payment.transferDestinationId,
           feeRates: cashCloseSettings.paymentFeeRates,
         });
+        const walletChargeId =
+          input.status === 'completed'
+            ? findLinkableWalletCharge(tx, {
+                tenantId: ctx.tenantId,
+                method: payment.method,
+                reference: payment.reference ?? null,
+                amount: tenderAmount,
+              })
+            : null;
         tx.insert(salePayments)
           .values({
             id: paymentId,
@@ -755,6 +769,13 @@ export async function runFreshSale(
             transferDestinationLabel: paymentSnapshot.transferDestinationLabel,
             feeRatePct: paymentSnapshot.feeRatePct,
             feeAmount: paymentSnapshot.feeAmount,
+            ...transferConfirmationColumns({
+              method: payment.method,
+              reference: payment.reference,
+              providerConfirmed: walletChargeId !== null,
+              actorId: ctx.user.id,
+              now,
+            }),
             syncStatus: 'pending',
             syncVersion: 1,
             createdAt: now,
@@ -766,13 +787,24 @@ export async function runFreshSale(
           amount: tenderAmount,
         });
         if (input.status === 'completed') {
-          linkWalletChargeToTender(tx, {
-            tenantId: ctx.tenantId,
-            salePaymentId: paymentId,
-            method: payment.method,
-            reference: payment.reference ?? null,
-            amount: tenderAmount,
-          });
+          if (payment.presentationId) {
+            linkPresentationToTender(tx, {
+              tenantId: ctx.tenantId,
+              siteId: saleSiteId,
+              saleId,
+              salePaymentId: paymentId,
+              presentationId: payment.presentationId,
+              amount: tenderAmount,
+              actorId: ctx.user.id,
+            });
+          }
+          if (walletChargeId) {
+            linkWalletChargeToTender(tx, {
+              tenantId: ctx.tenantId,
+              chargeId: walletChargeId,
+              salePaymentId: paymentId,
+            });
+          }
           redeemCustomerValueTender(tx, {
             tenantId: ctx.tenantId,
             customerId: resolvedCustomer.customerId,

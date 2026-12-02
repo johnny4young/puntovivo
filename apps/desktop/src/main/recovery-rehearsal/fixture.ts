@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type Database from 'better-sqlite3';
 
@@ -63,22 +63,6 @@ export async function buildHistoricalMigrationFixture(
       throw new Error(`historical migration ${entry.tag} no longer matches the fixture contract`);
     }
     await writeFile(join(migrationsFolder, `${entry.tag}.sql`), sql, { mode: 0o600 });
-    // Snapshot names use the numeric migration index, not the descriptive tag.
-    const snapshotByIndex = join(
-      sourceFolder,
-      'meta',
-      `${String(entry.idx).padStart(4, '0')}_snapshot.json`
-    );
-    try {
-      await cp(
-        snapshotByIndex,
-        join(migrationsFolder, 'meta', `${String(entry.idx).padStart(4, '0')}_snapshot.json`)
-      );
-    } catch (error) {
-      // Drizzle runtime only requires SQL + journal. Keep fixture compatible
-      // with histories where an intermediate snapshot was intentionally absent.
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
   }
   await writeFile(
     join(migrationsFolder, 'meta', '_journal.json'),

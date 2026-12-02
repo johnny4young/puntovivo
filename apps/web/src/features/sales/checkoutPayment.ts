@@ -30,6 +30,8 @@ export interface CheckoutForwardTender {
   reference?: string;
   loyaltyPoints?: number;
   transferDestinationId?: string;
+  /** Static QR presentation behind a transfer tender. Transfer only. */
+  presentationId?: string;
 }
 
 export function checkoutUsesCreditTender(values: SalePaymentValues): boolean {
@@ -110,6 +112,10 @@ export function getCheckoutPaymentState(
             : {}),
           ...(tender.method === 'transfer' && trimmedDestinationId
             ? { transferDestinationId: trimmedDestinationId }
+            : {}),
+          // Only the transfer tender can be backed by a shown QR presentation.
+          ...(tender.method === 'transfer' && tender.presentationId
+            ? { presentationId: tender.presentationId }
             : {}),
           // Omit the field entirely when blank — the server schema treats
           // `reference` as optional and an empty string would survive the

@@ -119,6 +119,7 @@ jobs:
               # policy; config-only edits must run their owning gates too.
               - '.gitattributes'
               - '.prettierrc'
+              - '.prettierignore'
             docs:
               - '**/*.md'
               - 'docs/translations.json'

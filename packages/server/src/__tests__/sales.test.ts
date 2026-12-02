@@ -7,6 +7,7 @@ import { getDatabase } from '../db/index.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
 import { makeEnvelopeHeadersProxy } from './utils/criticalCommandFixture.js';
 import {
+  auditLogs,
   cashMovements,
   cashSessions,
   customers,
@@ -32,6 +33,7 @@ import {
   vatRates,
 } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
+import { startPresentation } from '../services/payments/presentation.js';
 import { getProductStockTotal } from '../services/inventory-balances.js';
 import type { Context } from '../trpc/context.js';
 
@@ -2346,7 +2348,7 @@ describe('Sales tRPC Router', () => {
         payments: [{ method: 'transfer', amount: 42, reference: 'nequi_link_ok' }],
       });
       const tender = await db
-        .select({ id: salePayments.id })
+        .select()
         .from(salePayments)
         .where(eq(salePayments.saleId, sale.id))
         .get();
@@ -2356,8 +2358,15 @@ describe('Sales tRPC Router', () => {
         .where(eq(paymentOutbox.id, approved.id))
         .get();
       expect(linked?.salePaymentId).toBe(tender?.id);
+      // The provider approved it, so no cashier is recorded as confirming it.
+      expect(tender).toMatchObject({
+        confirmationStatus: 'provider_confirmed',
+        confirmationSource: 'provider_api',
+        confirmedBy: null,
+      });
+      expect(tender?.confirmedAt).toEqual(expect.any(String));
 
-      await caller.sales.create({
+      const manual = await caller.sales.create({
         items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 42, discount: 0 }],
         paymentMethod: 'transfer',
         paymentStatus: 'paid',
@@ -2371,6 +2380,74 @@ describe('Sales tRPC Router', () => {
         .where(eq(paymentOutbox.id, pending.id))
         .get();
       expect(unlinked?.salePaymentId).toBeNull();
+      const manualTender = await db
+        .select()
+        .from(salePayments)
+        .where(eq(salePayments.saleId, manual.id))
+        .get();
+      expect(manualTender).toMatchObject({
+        confirmationStatus: 'manual_confirmed',
+        confirmationSource: 'operator',
+        confirmedBy: userId,
+      });
+    });
+
+    it('links the static QR presentation sent with a transfer tender', async () => {
+      const caller = appRouter.createCaller(createTestContext());
+      const db = getDatabase();
+      const productId = await createPaymentTestProduct({
+        name: 'Payment Presentation',
+        sku: 'PAY-PRESENTATION',
+        barcode: 'PAY-10008',
+        price: 37,
+        stock: 5,
+      });
+      const destination = { id: 'dest-nequi', label: 'Nequi', kind: 'nequi' };
+      const presentation = startPresentation(db, {
+        tenantId,
+        siteId,
+        userId,
+        amount: 37,
+        destination,
+        idempotencyKey: nanoid(),
+      });
+
+      const sale = await caller.sales.create({
+        items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 37, discount: 0 }],
+        paymentMethod: 'transfer',
+        paymentStatus: 'paid',
+        status: 'completed',
+        discountAmount: 0,
+        payments: [
+          { method: 'transfer', amount: 37, reference: 'QR-1', presentationId: presentation.id },
+        ],
+      });
+      const tender = await db
+        .select({
+          id: salePayments.id,
+          transferDestinationId: salePayments.transferDestinationId,
+        })
+        .from(salePayments)
+        .where(eq(salePayments.saleId, sale.id))
+        .get();
+      const linked = await db
+        .select({ status: paymentOutbox.status, salePaymentId: paymentOutbox.salePaymentId })
+        .from(paymentOutbox)
+        .where(eq(paymentOutbox.id, presentation.id))
+        .get();
+      expect(linked).toEqual({ status: 'linked', salePaymentId: tender?.id });
+      expect(tender?.transferDestinationId).toBe(destination.id);
+      const audit = await db
+        .select({ resourceType: auditLogs.resourceType })
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.action, 'payment.presentation_linked'),
+            eq(auditLogs.resourceId, presentation.id)
+          )
+        )
+        .all();
+      expect(audit).toEqual([{ resourceType: 'payment_outbox' }]);
     });
 
     it('sales.getById returns the payments array for split and legacy sales', async () => {

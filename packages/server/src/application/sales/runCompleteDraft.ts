@@ -115,8 +115,13 @@ import {
   prepareSaleFiscalIntent,
 } from '../../services/fiscal/orchestrator/intents.js';
 import type { ResolvedLine } from '../../services/fiscal/orchestrator/types.js';
-import { linkWalletChargeToTender } from '../../services/payments/wallet-confirmation.js';
+import { linkPresentationToTender } from '../../services/payments/presentation.js';
+import {
+  findLinkableWalletCharge,
+  linkWalletChargeToTender,
+} from '../../services/payments/wallet-confirmation.js';
 import { resolveElectronicInvoiceBuyer } from './electronicInvoice.js';
+import { transferConfirmationColumns } from './transfer-confirmation.js';
 
 function assertDraftLotsRemainSellable(
   db: DatabaseInstance,
@@ -1006,6 +1011,12 @@ export async function runCompleteDraft(
             transferDestinationId: payment.transferDestinationId,
             feeRates: cashCloseSettings.paymentFeeRates,
           });
+          const walletChargeId = findLinkableWalletCharge(tx, {
+            tenantId: ctx.tenantId,
+            method: payment.method,
+            reference: payment.reference ?? null,
+            amount: tenderAmount,
+          });
           tx.insert(salePayments)
             .values({
               id: paymentId,
@@ -1019,23 +1030,41 @@ export async function runCompleteDraft(
               transferDestinationLabel: paymentSnapshot.transferDestinationLabel,
               feeRatePct: paymentSnapshot.feeRatePct,
               feeAmount: paymentSnapshot.feeAmount,
+              ...transferConfirmationColumns({
+                method: payment.method,
+                reference: payment.reference,
+                providerConfirmed: walletChargeId !== null,
+                actorId: ctx.user.id,
+                now,
+              }),
               syncStatus: 'pending',
               syncVersion: 1,
               createdAt: now,
             })
             .run();
+          if (payment.presentationId) {
+            linkPresentationToTender(tx, {
+              tenantId: ctx.tenantId,
+              siteId: activeCashSession.siteId,
+              saleId: input.saleId,
+              salePaymentId: paymentId,
+              presentationId: payment.presentationId,
+              amount: tenderAmount,
+              actorId: ctx.user.id,
+            });
+          }
           paymentEffects.push({
             id: paymentId,
             method: payment.method,
             amount: tenderAmount,
           });
-          linkWalletChargeToTender(tx, {
-            tenantId: ctx.tenantId,
-            salePaymentId: paymentId,
-            method: payment.method,
-            reference: payment.reference ?? null,
-            amount: tenderAmount,
-          });
+          if (walletChargeId) {
+            linkWalletChargeToTender(tx, {
+              tenantId: ctx.tenantId,
+              chargeId: walletChargeId,
+              salePaymentId: paymentId,
+            });
+          }
           redeemCustomerValueTender(tx, {
             tenantId: ctx.tenantId,
             customerId: finalCustomerId,

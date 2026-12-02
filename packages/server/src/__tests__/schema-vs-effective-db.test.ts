@@ -10,7 +10,7 @@
  * schema says `restrict`.
  *
  * This gate migrates a real empty database and reads its shape back out of
- * `sqlite_master` / `PRAGMA`, then compares that against the newest snapshot —
+ * `sqlite_master` / `PRAGMA`, then compares that against the canonical snapshot —
  * the artifact drizzle will generate the NEXT migration from. Any place they
  * disagree is a place a future `drizzle-kit generate` will emit a surprise.
  *
@@ -76,17 +76,10 @@ const KNOWN_DIVERGENCES: Array<{ table: string; column: string; because: string 
 let workdir: string;
 let sqlite: DatabaseType.Database;
 
-/** The newest snapshot: what drizzle will generate the next migration from. */
+/** The canonical snapshot: what drizzle will generate the next migration from. */
 function latestSnapshot(): Record<string, SnapshotTable> {
-  const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8')) as {
-    entries: Array<{ idx: number }>;
-  };
-  const newest = Math.max(...journal.entries.map(entry => entry.idx));
   const snapshot = JSON.parse(
-    readFileSync(
-      join(MIGRATIONS, 'meta', `${String(newest).padStart(4, '0')}_snapshot.json`),
-      'utf8'
-    )
+    readFileSync(join(MIGRATIONS, 'meta', 'latest_snapshot.json'), 'utf8')
   ) as { tables: Record<string, SnapshotTable> };
   return snapshot.tables;
 }
