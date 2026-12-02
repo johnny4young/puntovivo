@@ -70,6 +70,7 @@
     "description": "Review the complete business-day evidence before manager sign-off: sales, tenders, cash sessions, fiscal documents, adjustments, and anomaly signals.",
     "dateLabel": "Business day",
     "refresh": "Refresh report",
+    "paymentProfitabilityLive": "Live, not part of the sign-off",
     "loading": "Building the day-close report…",
     "error": "The day-close report could not be loaded.",
     "readiness": {

@@ -1,21 +1,23 @@
 /**
  * Profit / margin reports sub-router (`reports.profit.*`).
  *
- * Read-only gross-margin surface for the admin Profitability page. COGS is
+ * Read-only gross-margin surface for Profitability and Day Close. COGS is
  * sourced from the per-lot ledger (`sale_item_lots`) for lot-tracked lines and
  * the `cost_at_sale` snapshot otherwise — see
  * `services/reports/profit-margin.ts` for the correctness invariants.
  *
- * Manager + admin gated (consistent with the cash / inventory / fiscal report
- * procedures); the web surface is admin-only via the finance workspace.
+ * Admin-only by default: managers are rejected unless the tenant explicitly
+ * opts in via `cashClose.allowManagersProfitInDayClose`.
  *
  * @module trpc/routers/reports/profit
  */
 
+import { TRPCError } from '@trpc/server';
 import { router } from '../../init.js';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
 import { ensureTenantSite } from '../../middleware/tenantSite.js';
 import { profitMarginInput } from '../../schemas/reports.js';
+import { resolveCashCloseSettings } from '../../../services/cash-close-settings.js';
 import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
 import { computeProfitMarginReport } from '../../../services/reports/profit-margin.js';
 import { resolveTenantLocale } from '../../../services/tenant-locale.js';
@@ -27,6 +29,15 @@ export const profitReportsRouter = router({
    * per-payment-method breakdown, and per-channel breakdown (e.g. Nequi vs bank).
    */
   margin: managerOrAdminProcedure.input(profitMarginInput).query(async ({ ctx, input }) => {
+    if (ctx.user?.role !== 'admin') {
+      const cashCloseSettings = await resolveCashCloseSettings(ctx.db, ctx.tenantId);
+      if (!cashCloseSettings.allowManagersProfitInDayClose) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Profitability report is restricted to admins by default',
+        });
+      }
+    }
     if (input.siteId) {
       await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
     }

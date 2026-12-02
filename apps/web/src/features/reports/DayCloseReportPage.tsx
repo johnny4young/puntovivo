@@ -106,7 +106,7 @@ export function DayCloseReportPage() {
   );
   const report = signoff?.report ?? reportQuery.data;
   // Profitability split queried separately so the signed day-close evidence hash
-  // stays untouched and access honors admin-only default or tenant opt-in for managers.
+  // stays untouched; access honors the admin-only default or tenant manager opt-in.
   const profitQuery = trpc.reports.profit.margin.useQuery(
     {
       fromDay: date,
@@ -151,8 +151,8 @@ export function DayCloseReportPage() {
     (canSeeProfitability && profitQuery.isFetching);
   const refresh = async () => {
     const refreshedSignoff = await signoffQuery.refetch();
-    if (!refreshedSignoff.data) await reportQuery.refetch();
-    if (canSeeProfitability) await profitQuery.refetch();
+    const refreshedReport = refreshedSignoff.data?.report ?? (await reportQuery.refetch()).data;
+    if (canSeeProfitability && refreshedReport) await profitQuery.refetch();
   };
   const downloadSignedPdf = async () => {
     if (!signoff?.pdf) return;
@@ -437,10 +437,20 @@ export function DayCloseReportPage() {
                 className={`${SECTION_CLASS} xl:col-span-2`}
                 data-testid="day-close-payment-profitability-section"
               >
-                <SectionTitle
-                  icon={TrendingUp}
-                  title={t('dayClose.sections.paymentProfitability')}
-                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SectionTitle
+                    icon={TrendingUp}
+                    title={t('dayClose.sections.paymentProfitability')}
+                  />
+                  {signoff && (
+                    <span
+                      className="rounded-full bg-warning-50 px-2 py-0.5 text-xs font-medium text-warning-700"
+                      data-testid="day-close-payment-profitability-live"
+                    >
+                      {t('dayClose.paymentProfitabilityLive')}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs leading-5 text-secondary-500">
                   {t('margin.byPaymentMethod.note')}
                 </p>

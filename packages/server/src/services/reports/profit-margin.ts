@@ -292,9 +292,9 @@ function computeRemainingChannels(
 }
 
 /**
- * Compute the profit/margin report for a tenant over a date range. Pure read —
- * no writes, no side effects. Runs inside a deferred WAL read transaction so
- * lines, lots, payments, and returns observe one consistent committed snapshot.
+ * Read-only profit/margin report for a tenant over a date range. Runs inside a
+ * deferred WAL transaction; closing minus opening positions keeps each ticket's
+ * discount cents and books refunds on their own dates.
  */
 export function computeProfitMarginReport(
   db: DatabaseInstance,
@@ -636,8 +636,10 @@ function readProfitMarginSnapshot(
     const saleChannelMap = new Map<string, SaleChannelBase>(
       [...(channelsBySale.get(ticket.saleId)?.entries() ?? [])].map(([k, v]) => [k, { ...v }])
     );
-    const positiveInitial = [...saleChannelMap.values()].filter(ch => ch.amount > 0);
-    if (positiveInitial.length > 0) {
+    // Any persisted tender row, even a zero one, means the untendered rest is
+    // credit, matching the return planner.
+    if (saleChannelMap.size > 0) {
+      const positiveInitial = [...saleChannelMap.values()].filter(ch => ch.amount > 0);
       const paidTotal = positiveInitial.reduce((sum, ch) => roundMoney(sum + ch.amount), 0);
       const unpaidCredit = roundMoney(ticket.saleTotal - paidTotal);
       if (

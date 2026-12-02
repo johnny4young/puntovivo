@@ -8,7 +8,7 @@
  * - Sales and their frozen returns are booked in their own periods; fully
  * refunded tickets cancel only when both events are inside the window.
  * - Voided, draft, and out-of-range events are excluded.
- * - Tenant isolation and the manager/admin role gate.
+ * - Tenant isolation and the admin-only role gate.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -397,7 +397,7 @@ describe('reports.profit.margin', () => {
   });
 
   it('breaks down per product, ordered by gross profit descending', async () => {
-    const caller = appRouter.createCaller(buildContext('manager'));
+    const caller = appRouter.createCaller(buildContext('admin'));
     const report = await caller.reports.profit.margin(marginInput);
 
     expect(report.products).toHaveLength(2);
@@ -558,9 +558,28 @@ describe('reports.profit.margin', () => {
     expect(reportB.products[0]?.sku).toBe('B-1');
   });
 
-  it('rejects a cashier — manager/admin gated', async () => {
-    const caller = appRouter.createCaller(buildContext('cashier'));
-    await expect(caller.reports.profit.margin(marginInput)).rejects.toThrow();
+  it('rejects managers and cashiers by default, and allows managers only when tenant opts in', async () => {
+    for (const role of ['manager', 'cashier'] as const) {
+      const caller = appRouter.createCaller(buildContext(role));
+      await expect(caller.reports.profit.margin(marginInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+
+    const adminCaller = appRouter.createCaller(buildContext('admin'));
+    await adminCaller.cashCloseSettings.update({ allowManagersProfitInDayClose: true });
+    try {
+      const managerCaller = appRouter.createCaller(buildContext('manager'));
+      const report = await managerCaller.reports.profit.margin(marginInput);
+      expect(report.summary.revenue).toBe(170);
+
+      const cashierCaller = appRouter.createCaller(buildContext('cashier'));
+      await expect(cashierCaller.reports.profit.margin(marginInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    } finally {
+      await adminCaller.cashCloseSettings.update({ allowManagersProfitInDayClose: false });
+    }
   });
 
   it('books discounted, tax-exclusive returns on their dates without restating checkout', async () => {
@@ -1026,6 +1045,86 @@ describe('reports.profit.margin', () => {
       cogs: 20.34,
       grossProfit: 13,
     });
+  });
+
+  it('books an unpaid ticket with only a zero-amount tender row as credit', async () => {
+    const db = getDatabase();
+    const site = await db
+      .select()
+      .from(sites)
+      .where(and(eq(sites.tenantId, tenantId), eq(sites.isActive, true)))
+      .get();
+    if (!site) throw new Error('Expected active site');
+    const sessionId = await seedCommittedSaleSession({
+      tenantId,
+      cashierId: userId,
+      siteId: site.id,
+    });
+
+    const prodId = nanoid();
+    const saleId = nanoid();
+    const saleDay = '2026-10-07T15:00:00.000Z';
+    await db.insert(products).values({
+      id: prodId,
+      tenantId,
+      name: 'Pending Zero Tender',
+      sku: `PM-ZERO-${nanoid(4)}`,
+      price: 100,
+      cost: 70,
+      tracksLots: false,
+      isActive: true,
+      createdAt: saleDay,
+      updatedAt: saleDay,
+    });
+    await db.insert(sales).values({
+      id: saleId,
+      tenantId,
+      saleNumber: `PM-ZERO-${nanoid(4)}`,
+      subtotal: 100,
+      taxAmount: 0,
+      discountAmount: 0,
+      total: 100,
+      paymentMethod: 'cash',
+      paymentStatus: 'pending',
+      status: 'completed',
+      cashSessionId: sessionId,
+      createdBy: userId,
+      checkoutCompletedAt: saleDay,
+      createdAt: saleDay,
+      updatedAt: saleDay,
+    });
+    await db.insert(saleItems).values({
+      id: nanoid(),
+      saleId,
+      productId: prodId,
+      quantity: 1,
+      unitEquivalence: 1,
+      unitPrice: 100,
+      total: 100,
+      taxAmount: 0,
+      costAtSale: 70,
+      inventoryCostCents: 7000,
+      cogsCostCents: 7000,
+    });
+    await db.insert(salePayments).values({
+      id: nanoid(),
+      tenantId,
+      saleId,
+      method: 'cash',
+      amount: 0,
+      createdAt: saleDay,
+    });
+
+    const report = computeProfitMarginReport(db, {
+      tenantId,
+      fromDate: '2026-10-07T00:00:00.000Z',
+      toDate: '2026-10-07T23:59:59.999Z',
+      limit: 50,
+    });
+
+    expect(report.byPaymentMethod).toEqual([
+      expect.objectContaining({ method: 'credit', salesCount: 1, revenue: 100, cogs: 70 }),
+    ]);
   });
 
   it('attributes dated returns to refunded payment methods time-additively', async () => {
