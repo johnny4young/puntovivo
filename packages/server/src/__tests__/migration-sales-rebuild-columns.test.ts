@@ -88,13 +88,9 @@ function declaredColumns(sql: string, table: string): string[] | null {
   return [...create[1]!.matchAll(/^\t\`([a-z_]+)\`/gm)].map(match => match[1]!);
 }
 
-/** Columns the newest drizzle snapshot believes `table` has. */
+/** Columns the canonical drizzle snapshot believes `table` has. */
 function columnsInLatestSnapshot(table: string): string[] | null {
-  const journal = JSON.parse(readFileSync(resolve(MIGRATIONS, 'meta/_journal.json'), 'utf8')) as {
-    entries: Array<{ idx: number }>;
-  };
-  const newest = Math.max(...journal.entries.map(entry => entry.idx));
-  const snapshotPath = resolve(MIGRATIONS, `meta/${String(newest).padStart(4, '0')}_snapshot.json`);
+  const snapshotPath = resolve(MIGRATIONS, 'meta/latest_snapshot.json');
   const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
     tables: Record<string, { columns: Record<string, unknown> }>;
   };

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { join, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import {
   readMigrationChain,
 } from './check-migration-chain.mjs';
 
-/** A minimal sound chain: two migrations, two snapshots, linked. */
+/** A minimal sound chain: two migrations, the journal and one canonical snapshot. */
 function soundChain() {
   return {
     journal: {
@@ -21,10 +21,17 @@ function soundChain() {
       ],
     },
     sqlTags: new Set(['0054_split_return_state', '0055_retail_inventory_counts']),
-    snapshots: [
-      { number: '0054', id: 'a', prevId: 'root' },
-      { number: '0055', id: 'b', prevId: 'a' },
-    ],
+    metaFiles: ['_journal.json', 'latest_snapshot.json'],
+    latestSnapshot: {
+      version: '6',
+      dialect: 'sqlite',
+      id: 'b',
+      prevId: 'a',
+      tables: {},
+      views: {},
+      enums: {},
+      _meta: { tables: {}, columns: {} },
+    },
   };
 }
 
@@ -43,24 +50,57 @@ test('catches a journal entry whose file does not exist', () => {
   assert.match(problems.join('\n'), /0054_retail_inventory_counts\.sql is not referenced/);
 });
 
-test('catches two snapshots claiming the same parent', () => {
-  // Incident 2: a layer filed its snapshot under the previous number, so both
-  // pointed at the same ancestor. drizzle-kit refuses to run in this state.
+test('catches a numbered snapshot that db:generate never promoted', () => {
+  // A direct drizzle-kit generate leaves the old per-migration file behind.
   const chain = soundChain();
-  chain.snapshots[1].prevId = 'root';
+  chain.metaFiles.push('0056_snapshot.json');
   assert.match(
     inspectMigrationChain(chain).join('\n'),
-    /0054_snapshot\.json and meta\/0055_snapshot\.json both claim the same parent/
+    /meta\/0056_snapshot\.json must not exist; run pnpm --filter @puntovivo\/server run db:generate/
   );
 });
 
-test('catches a snapshot filed against a migration that does not exist', () => {
+test('catches any other file in meta/', () => {
+  for (const extra of ['notes.txt', '_latest_snapshot.json.tmp.42', '0055_snapshot.json']) {
+    const chain = soundChain();
+    chain.metaFiles.push(extra);
+    assert.match(
+      inspectMigrationChain(chain).join('\n'),
+      new RegExp(`meta/${extra.replace(/\./g, '\\.')} must not exist`)
+    );
+  }
+});
+
+test('catches a missing canonical snapshot', () => {
   const chain = soundChain();
-  chain.snapshots.push({ number: '0056', id: 'c', prevId: 'b' });
-  assert.match(
-    inspectMigrationChain(chain).join('\n'),
-    /0056_snapshot\.json has no migration 0056 in the journal/
-  );
+  chain.metaFiles = ['_journal.json'];
+  chain.latestSnapshot = null;
+  const problems = inspectMigrationChain(chain);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /latest_snapshot\.json is missing/);
+});
+
+test('catches a canonical snapshot with the wrong shape', () => {
+  for (const [patch, pattern] of [
+    [{ version: '7' }, /version is not 6/],
+    [{ dialect: 'postgresql' }, /dialect is not sqlite/],
+    [{ id: '' }, /has no id/],
+    [{ id: '   ' }, /has no id/],
+    [{ tables: [] }, /has no tables object/],
+    [{ tables: null }, /has no tables object/],
+    [{ views: null }, /has no views object/],
+    [{ enums: [] }, /has no enums object/],
+    [{ _meta: {} }, /has no _meta object/],
+  ]) {
+    const chain = soundChain();
+    chain.latestSnapshot = { ...chain.latestSnapshot, ...patch };
+    assert.match(inspectMigrationChain(chain).join('\n'), pattern);
+  }
+  for (const badRoot of [null, [], 'not-an-object']) {
+    const chain = soundChain();
+    chain.latestSnapshot = badRoot;
+    assert.match(inspectMigrationChain(chain).join('\n'), /is not a JSON object/);
+  }
 });
 
 test('catches a duplicated index, timestamp, or tag', () => {
@@ -118,6 +158,36 @@ test('reading a folder without a chain fails instead of reporting a sound one', 
   const dir = mkdtempSync(join(tmpdir(), 'chain-gate-empty-'));
   try {
     assert.throws(() => readMigrationChain(dir));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readMigrationChain handles missing, malformed, and non-object latest_snapshot.json on disk', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chain-gate-disk-'));
+  try {
+    const meta = join(dir, 'meta');
+    mkdirSync(meta);
+    writeFileSync(
+      join(meta, '_journal.json'),
+      JSON.stringify({
+        version: '7',
+        dialect: 'sqlite',
+        entries: [{ idx: 0, when: 100, tag: '0000_base' }],
+      })
+    );
+    writeFileSync(join(dir, '0000_base.sql'), 'SELECT 1;');
+
+    assert.match(
+      inspectMigrationChain(readMigrationChain(dir)).join('\n'),
+      /latest_snapshot\.json is missing/
+    );
+
+    writeFileSync(join(meta, 'latest_snapshot.json'), '{not valid json');
+    assert.match(inspectMigrationChain(readMigrationChain(dir)).join('\n'), /is not a JSON object/);
+
+    writeFileSync(join(meta, 'latest_snapshot.json'), '[]');
+    assert.match(inspectMigrationChain(readMigrationChain(dir)).join('\n'), /is not a JSON object/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
