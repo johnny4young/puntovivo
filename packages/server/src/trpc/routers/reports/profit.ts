@@ -6,14 +6,14 @@
  * the `cost_at_sale` snapshot otherwise — see
  * `services/reports/profit-margin.ts` for the correctness invariants.
  *
- * Manager + admin gated (consistent with the cash / inventory / fiscal report
- * procedures); the web surface is admin-only via the finance workspace.
+ * Admin-only: COGS and margin are owner decision data, so the server gate
+ * matches every web surface that reads them.
  *
  * @module trpc/routers/reports/profit
  */
 
 import { router } from '../../init.js';
-import { managerOrAdminProcedure } from '../../middleware/roles.js';
+import { adminProcedure } from '../../middleware/roles.js';
 import { profitMarginInput } from '../../schemas/reports.js';
 import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
 import { computeProfitMarginReport } from '../../../services/reports/profit-margin.js';
@@ -25,7 +25,7 @@ export const profitReportsRouter = router({
    * (revenue / COGS / gross profit / margin %, plus the lot-vs-snapshot COGS
    * split), per-product breakdown, and per-payment-method breakdown.
    */
-  margin: managerOrAdminProcedure.input(profitMarginInput).query(async ({ ctx, input }) => {
+  margin: adminProcedure.input(profitMarginInput).query(async ({ ctx, input }) => {
     if (input.fromDay && input.toDay) {
       const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
       const { startIso } = resolveUtcDayWindow(input.fromDay, locale.timezone);

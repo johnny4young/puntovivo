@@ -7,7 +7,7 @@ type ProfitMarginReport = inferRouterOutputs<AppRouter>['reports']['profit']['ma
 export type PaymentMethodProfitRow = ProfitMarginReport['byPaymentMethod'][number];
 export type PaymentMethodProfitSummary = Pick<
   ProfitMarginReport['summary'],
-  'salesCount' | 'revenue' | 'cogs' | 'grossProfit' | 'grossMarginPct'
+  'revenue' | 'cogs' | 'grossProfit' | 'grossMarginPct'
 >;
 
 interface PaymentMethodProfitTableProps {
@@ -56,7 +56,8 @@ export function PaymentMethodProfitTable({
           <tfoot>
             <tr className="border-t border-secondary-200 font-semibold text-secondary-950">
               <td className="pname">{t('margin.byPaymentMethod.total')}</td>
-              <td className="num">{summary.salesCount}</td>
+              {/* Split-tender sales appear in several rows, so counts do not sum. */}
+              <td className="num" />
               <td className="num">{formatMoney(summary.revenue)}</td>
               <td className="num">{formatMoney(summary.cogs)}</td>
               <td className={`num ${summary.grossProfit < 0 ? 'text-danger-700' : ''}`}>

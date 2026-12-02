@@ -439,6 +439,21 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(screen.queryByTestId('day-close-payment-profitability-section')).not.toBeInTheDocument();
   });
 
+  it('leaves the total sales count blank and labels live profitability on signed days', () => {
+    mockData = reportFixture();
+    const { rerender } = render(<DayCloseReportPage />);
+
+    const totalRow = screen
+      .getByTestId('day-close-payment-profitability-section')
+      .querySelector('tfoot tr');
+    expect(totalRow?.children[1]).toHaveTextContent('');
+    expect(screen.queryByTestId('day-close-payment-profitability-live')).not.toBeInTheDocument();
+
+    mockSignoff = signoffFixture();
+    rerender(<DayCloseReportPage />);
+    expect(screen.getByTestId('day-close-payment-profitability-live')).toBeInTheDocument();
+  });
+
   it('refreshes profitability only when a day-close report loads', async () => {
     mockData = reportFixture();
     signoffRefetch.mockResolvedValue({ data: null });

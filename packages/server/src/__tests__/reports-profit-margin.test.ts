@@ -8,7 +8,7 @@
  * - Sales and their frozen returns are booked in their own periods; fully
  * refunded tickets cancel only when both events are inside the window.
  * - Voided, draft, and out-of-range events are excluded.
- * - Tenant isolation and the manager/admin role gate.
+ * - Tenant isolation and the admin-only role gate.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -391,7 +391,7 @@ describe('reports.profit.margin', () => {
   });
 
   it('breaks down per product, ordered by gross profit descending', async () => {
-    const caller = appRouter.createCaller(buildContext('manager'));
+    const caller = appRouter.createCaller(buildContext('admin'));
     const report = await caller.reports.profit.margin(marginInput);
 
     expect(report.products).toHaveLength(2);
@@ -552,9 +552,13 @@ describe('reports.profit.margin', () => {
     expect(reportB.products[0]?.sku).toBe('B-1');
   });
 
-  it('rejects a cashier — manager/admin gated', async () => {
-    const caller = appRouter.createCaller(buildContext('cashier'));
-    await expect(caller.reports.profit.margin(marginInput)).rejects.toThrow();
+  it('rejects managers and cashiers — admin gated', async () => {
+    for (const role of ['manager', 'cashier'] as const) {
+      const caller = appRouter.createCaller(buildContext(role));
+      await expect(caller.reports.profit.margin(marginInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
   });
 
   it('books discounted, tax-exclusive returns on their dates without restating checkout', async () => {

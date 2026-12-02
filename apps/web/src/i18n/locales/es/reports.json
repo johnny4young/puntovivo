@@ -52,6 +52,7 @@
     "description": "Revise la evidencia completa del día del negocio antes de la firma del responsable: ventas, medios de pago, cajas, documentos fiscales, ajustes y señales de anomalía.",
     "dateLabel": "Día comercial",
     "refresh": "Actualizar reporte",
+    "paymentProfitabilityLive": "En vivo, no forma parte del cierre firmado",
     "loading": "Preparando el reporte de cierre…",
     "error": "No se pudo cargar el reporte de cierre.",
     "readiness": {

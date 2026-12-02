@@ -180,12 +180,9 @@ function subtractReturnAllocations(
 }
 
 /**
- * Compute the profit/margin report for a tenant over a date range. Pure read —
- * no writes, no side effects. Set-based queries load affected sale lines,
- * their lot costs, dated frozen returns, tenders and return payment
- * allocations. Subtracting opening from
- * closing positions preserves the existing per-ticket discount allocation,
- * including its final cent, without moving refunds back to the sale date.
+ * Read-only profit/margin report for a tenant over a date range. Closing minus
+ * opening positions keeps each ticket's discount cents and books refunds on
+ * their own dates.
  */
 export function computeProfitMarginReport(
   db: DatabaseInstance,
