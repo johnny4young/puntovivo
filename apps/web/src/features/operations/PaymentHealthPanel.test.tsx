@@ -61,14 +61,14 @@ vi.mock('@/lib/trpc', () => ({
         peekOutbox: { invalidate: peekOutboxInvalidate },
         reconciliation: { invalidate: reconciliationInvalidate },
         methodBreakdown: { invalidate: methodBreakdownInvalidate },
-        // 5.4: the reconciliation subsection's deposit controller invalidates
+        // The reconciliation subsection's deposit controller invalidates
         // these two reads after a deposit; this panel never calls them itself.
         transferReconciliation: { invalidate: vi.fn(async () => undefined) },
         pendingTransfers: { invalidate: vi.fn(async () => undefined) },
       },
       operations: { needsAttention: { invalidate: attentionInvalidate } },
     }),
-    // 5.4: `TransferReconciliationSection` fans one `openPresentations` read out
+    // `TransferReconciliationSection` fans one `openPresentations` read out
     // per visible site. This file declares no site, so the list stays empty.
     useQueries: () => [],
     sites: {
@@ -149,12 +149,17 @@ vi.mock('@/lib/trpc', () => ({
           error: null,
         }),
       },
-      // 5.4: reads the mounted reconciliation subsection reaches. Empty on
+      // Reads the mounted reconciliation subsection reaches. Empty on
       // purpose — this file asserts the payment panel itself, and the
       // subsection has its own test file.
       transferReconciliation: {
         useQuery: () => ({
-          data: { counters: {}, rows: [] },
+          data: {
+            counters: {},
+            presentationCounters: { expired: 0, unlinked: 0 },
+            depositMetrics: { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 },
+            rows: [],
+          },
           isLoading: false,
           error: null,
           isSuccess: true,
@@ -170,7 +175,7 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
       registerManualDeposit: {
-        useMutation: () => ({ isPending: false, mutate: vi.fn() }),
+        useMutation: () => ({ isPending: false, mutateAsync: vi.fn() }),
       },
       retryOutbox: {
         useMutation: (options: {

@@ -2,6 +2,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
+import { formatCurrency } from '@/lib/utils';
 import { render } from '@/test/utils';
 import { ManualDepositDialog } from './ManualDepositDialog';
 import type { ManualDepositController, ManualDepositTender } from './useManualDeposit';
@@ -94,10 +95,12 @@ describe('ManualDepositDialog', () => {
     );
 
     const statePanel = screen.getByTestId('manual-deposit-server-state');
-    expect(within(statePanel).getByTestId('manual-deposit-applied-amount')).toHaveTextContent(
-      '120'
+    expect(within(statePanel).getByTestId('manual-deposit-applied-amount').textContent).toBe(
+      formatCurrency(120)
     );
-    expect(within(statePanel).getByTestId('manual-deposit-surplus-amount')).toHaveTextContent('20');
+    expect(within(statePanel).getByTestId('manual-deposit-surplus-amount').textContent).toBe(
+      formatCurrency(20)
+    );
     expect(within(statePanel).getByTestId('manual-deposit-result-status')).toHaveTextContent(
       'Needs reconciliation'
     );
@@ -166,7 +169,9 @@ describe('ManualDepositDialog', () => {
     );
 
     const history = screen.getByTestId('manual-deposit-history');
-    expect(within(history).getByTestId('manual-deposit-row-pay-1')).toHaveTextContent('40');
+    expect(within(history).getByTestId('manual-deposit-row-pay-1')).toHaveTextContent(
+      formatCurrency(40)
+    );
     expect(within(history).getByTestId('manual-deposit-row-pay-3')).toHaveTextContent(
       'Not reported'
     );
@@ -271,8 +276,12 @@ describe('ManualDepositDialog current tender state', () => {
     );
 
     const current = screen.getByTestId('manual-deposit-current-state');
-    expect(within(current).getByTestId('manual-deposit-current-applied')).toHaveTextContent('60');
-    expect(within(current).getByTestId('manual-deposit-current-surplus')).toHaveTextContent('25');
+    expect(within(current).getByTestId('manual-deposit-current-applied').textContent).toBe(
+      formatCurrency(60)
+    );
+    expect(within(current).getByTestId('manual-deposit-current-surplus').textContent).toBe(
+      formatCurrency(25)
+    );
   });
 
   it('says it is reading instead of reusing the last known figures', () => {

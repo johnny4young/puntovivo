@@ -18,7 +18,6 @@
     "status": "Estado de confirmación",
     "pending": "El servidor todavía no informa un abono para este pago.",
     "outcomeHeading": "Resultado de este movimiento",
-    "outcomeHint": "Grabado cuando el servidor aceptó este movimiento. Es evidencia de ese abono, no la deuda actual del pago.",
     "reading": "Consultando el estado actual del pago…",
     "refreshing": "Actualizando el estado actual…",
     "absent": "Este pago ya no aparece en la lista actual de transferencias del servidor, así que no se muestra un saldo en vivo. Puede estar ya confirmado.",
@@ -56,7 +55,6 @@
   },
   "history": {
     "heading": "Historial de abonos",
-    "description": "Movimientos que esta venta reporta al servidor.",
     "loading": "Cargando el historial…",
     "error": "No se pudo cargar el historial.",
     "refresh": "Actualizar",

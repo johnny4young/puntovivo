@@ -6,17 +6,13 @@ import { roundMoney } from '@/lib/money';
 
 export type TransferReconciliationRow =
   inferRouterOutputs<AppRouter>['payments']['transferReconciliation']['rows'][number];
-export type PaymentOutboxRow = inferRouterOutputs<AppRouter>['payments']['peekOutbox'][number];
 
 /**
  * Server cap of `pendingTransfersInput.limit`. Reading the whole page is what
- * makes the derived totals trustworthy: a full page means there may be more
- * tenders, so the totals are withheld instead of under-reported.
+ * makes fallback derived totals trustworthy: a full page means there may be
+ * more tenders, so fallback totals are withheld instead of under-reported.
  */
 export const TRANSFER_ROW_LIMIT = 200;
-
-/** Presentation statuses that are still open or already tied to a sale. */
-const PRESENTATION_OPEN_OR_LINKED = new Set(['presented', 'linked']);
 
 export interface TransferReconciliationTotals {
   /** `customer_reported` tenders. */
@@ -31,36 +27,27 @@ export interface TransferReconciliationTotals {
   pending: number;
   /** QRs open right now, or null when that read has not resolved. */
   pendingPresentations: number | null;
-  /** Presentations that expired in the outbox window, or null when truncated. */
+  /** Presentations that expired, or null when unavailable. */
   expiredPresentations: number | null;
   /** Presentations that ended without ever becoming a sale tender. */
   unlinkedPresentations: number | null;
-  /**
-   * Tenders whose deposit chain does not match the tender exactly: partially
-   * applied, or applied with a surplus. The rows carry no movement count, so
-   * this can never claim "more than one deposit" on its own.
-   */
+  /** Tenders with partial deposits or settled across multiple deposits. */
   partialOrMultipleDeposits: number | null;
-  /** Tenders whose deposit chain left money above the tender. */
+  /** Tenders whose deposit chain left unapplied money. */
   excessTenders: number | null;
-  /** Surplus received that was never applied to a sale. */
+  /** Unapplied money received (surplus or deposits on dead tenders). */
   unappliedAmount: number | null;
-  /** The tender read hit its cap: the row-derived figures are lower bounds. */
+  /** The tender read hit its cap without server deposit metrics. */
   rowsTruncated: boolean;
-  /** The outbox window hit its cap: the presentation figures are lower bounds. */
-  outboxTruncated: boolean;
 }
 
 export interface DeriveTransferBucketsArgs {
   counters: Record<string, number>;
   rows: TransferReconciliationRow[];
-  outboxRows: PaymentOutboxRow[];
-  outboxLimit: number;
-  outboxResolved?: boolean | undefined;
   pendingPresentations: number | null;
-  /** Exact server-side counts across all presentations; avoids the 20-row outbox window cap. */
-  presentationCounters?: { expired: number; unlinked: number } | undefined;
-  /** Exact server-side deposit chain KPIs across the full window (never truncated at 200 rows). */
+  /** Exact server-side counts across all presentations. */
+  presentationCounters?: { expired: number; unlinked: number } | null | undefined;
+  /** Exact server-side deposit chain KPIs across the full window. */
   depositMetrics?:
     | {
         partialOrMultipleDeposits: number;
@@ -79,9 +66,6 @@ export interface DeriveTransferBucketsArgs {
 export function deriveTransferBuckets({
   counters,
   rows,
-  outboxRows,
-  outboxLimit,
-  outboxResolved = true,
   pendingPresentations,
   presentationCounters,
   depositMetrics,
@@ -90,16 +74,6 @@ export function deriveTransferBuckets({
 
   const hasServerDepositMetrics = depositMetrics !== undefined;
   const rowsTruncated = hasServerDepositMetrics ? false : rows.length >= TRANSFER_ROW_LIMIT;
-  const hasServerPresentationCounters = presentationCounters !== undefined;
-  const outboxTruncated = hasServerPresentationCounters
-    ? false
-    : !outboxResolved || outboxRows.length >= outboxLimit;
-
-  const presentations = outboxRows.filter(row => row.kind === 'presentation');
-  const expired = presentations.filter(row => row.status === 'timeout');
-  const unlinked = presentations.filter(
-    row => !PRESENTATION_OPEN_OR_LINKED.has(row.status) && row.salePaymentId === null
-  );
 
   // Fallback when server depositMetrics are not supplied: derive from visible rows.
   const partialOrOver = rows.filter(
@@ -115,16 +89,8 @@ export function deriveTransferBuckets({
     awaitingReconciliation: counter('needs_reconciliation'),
     pending: counter('pending'),
     pendingPresentations,
-    expiredPresentations: hasServerPresentationCounters
-      ? presentationCounters.expired
-      : outboxTruncated
-        ? null
-        : expired.length,
-    unlinkedPresentations: hasServerPresentationCounters
-      ? presentationCounters.unlinked
-      : outboxTruncated
-        ? null
-        : unlinked.length,
+    expiredPresentations: presentationCounters ? presentationCounters.expired : null,
+    unlinkedPresentations: presentationCounters ? presentationCounters.unlinked : null,
     partialOrMultipleDeposits: hasServerDepositMetrics
       ? depositMetrics.partialOrMultipleDeposits
       : rowsTruncated
@@ -141,7 +107,6 @@ export function deriveTransferBuckets({
         ? null
         : surplusTotal,
     rowsTruncated,
-    outboxTruncated,
   };
 }
 

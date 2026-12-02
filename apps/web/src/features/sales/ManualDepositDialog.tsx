@@ -220,7 +220,6 @@ export function ManualDepositDialog({
 
         <section className="surface-panel-muted p-4" data-testid="manual-deposit-server-state">
           <p className="sales-cap">{t('state.outcomeHeading')}</p>
-          <p className="mt-1 text-xs text-secondary-500">{t('state.outcomeHint')}</p>
           {deposit.result ? (
             <dl className="mt-2 grid gap-x-4 gap-y-2 text-sm md:grid-cols-3">
               <div>
@@ -374,7 +373,6 @@ export function ManualDepositDialog({
               {t('history.refresh')}
             </button>
           </div>
-          <p className="mt-1 text-xs text-secondary-500">{t('history.description')}</p>
           {deposit.history.isLoading ? (
             <p className="mt-2 text-sm text-secondary-500" role="status">
               {t('history.loading')}

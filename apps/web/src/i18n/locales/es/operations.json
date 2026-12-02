@@ -623,7 +623,6 @@
     "transfers": {
       "title": "Conciliación de transferencias",
       "kicker": "Conciliación",
-      "description": "Cada cobro por transferencia según su estado, las presentaciones QR abiertas o vencidas y el dinero que la cadena de abonos todavía no aplicó. La tabla lista todos los cobros aún abiertos, no solo los de hoy, para que el dinero pendiente de un día anterior siga visible.",
       "countersTitle": "Estado de los cobros",
       "derivedTitle": "Presentaciones y dinero",
       "unavailable": "No disponible",

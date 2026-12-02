@@ -623,7 +623,6 @@
     "transfers": {
       "title": "Transfer reconciliation",
       "kicker": "Reconciliation",
-      "description": "Every transfer tender by status, the QR presentations that are open or expired, and the money the deposit chain has not applied yet. The table lists every tender still open, not only today's, so pending money from an earlier day stays visible.",
       "countersTitle": "Tender status",
       "derivedTitle": "Presentations and money",
       "unavailable": "Unavailable",

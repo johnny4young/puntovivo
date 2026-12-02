@@ -6,14 +6,12 @@
  * panels around it. Nothing here reads or writes a table of its own — every
  * figure comes from a procedure the server already exposes:
  *
- * - tender status counts ← `payments.transferReconciliation` (`counters`);
+ * - tender status counts, expired/unlinked presentations and deposit metrics ←
+ *   `payments.transferReconciliation`;
  * - the tender rows ← the same read (`rows`), which already carry the
  *   accumulated `appliedAmount` and the `surplusAmount` per tender;
  * - presentations still open right now ← `payments.openPresentations`, one
- *   tenant-scoped read per visible site (the procedure needs a site);
- * - expired presentations and QRs that never became a sale ← the
- *   `payments.peekOutbox` window the panel already read, filtered client-side
- *   (expiry flips a presentation row to `timeout`; a link flips it to `linked`).
+ *   tenant-scoped read per visible site (the procedure needs a site).
  *
  * Two rules keep the surface honest:
  *
@@ -57,30 +55,13 @@ import {
   deriveTransferBuckets,
   toManualDepositTender,
   TRANSFER_ROW_LIMIT,
-  type PaymentOutboxRow,
   type TransferReconciliationRow,
 } from './transferReconciliationPresentation';
 
 /** A hook-safe tender used while no row is selected. */
 const NO_TENDER: ManualDepositTender = { saleId: '', salePaymentId: '', expectedAmount: 0 };
 
-export interface TransferReconciliationSectionProps {
-  /**
-   * Outbox rows the panel already read. Expiry and linking are recorded there,
-   * so this window is the only read that can see an expired presentation.
-   */
-  outboxRows: PaymentOutboxRow[];
-  /** Cap of that read, so a full window is never reported as a total. */
-  outboxLimit: number;
-  /** False while the outbox query is still loading or failed, so zeros are withheld. */
-  outboxResolved?: boolean | undefined;
-}
-
-export function TransferReconciliationSection({
-  outboxRows,
-  outboxLimit,
-  outboxResolved = true,
-}: TransferReconciliationSectionProps): React.ReactElement {
+export function TransferReconciliationSection(): React.ReactElement {
   const { t } = useTranslation('operations');
   const [selectedTarget, setSelectedTarget] = useState<TransferReconciliationRow | null>(null);
 
@@ -112,9 +93,6 @@ export function TransferReconciliationSection({
   const totals = deriveTransferBuckets({
     counters,
     rows,
-    outboxRows,
-    outboxLimit,
-    outboxResolved,
     pendingPresentations,
     presentationCounters: transferQuery.data?.presentationCounters,
     depositMetrics: transferQuery.data?.depositMetrics,
@@ -151,7 +129,6 @@ export function TransferReconciliationSection({
       <header>
         <p className="pv-kicker">{t('payments.transfers.kicker')}</p>
         <h3 className="pv-title text-lg">{t('payments.transfers.title')}</h3>
-        <p className="mt-1 text-sm text-secondary-500">{t('payments.transfers.description')}</p>
       </header>
 
       {transferQuery.isLoading && (
