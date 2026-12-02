@@ -367,22 +367,18 @@ export async function expireAbandonedWalletCharges(
 }
 
 /**
- * Link an approved register charge to the transfer tender that carries its
- * provider reference, so reconciliation sees it matched instead of orphaned.
+ * The approved, still unlinked register charge whose provider reference and
+ * amount match a transfer tender. Read inside the sale transaction so the
+ * tender is born provider-confirmed only when the link below will land.
  */
-export function linkWalletChargeToTender(
-  tx: Pick<DatabaseInstance, 'update'>,
-  args: {
-    tenantId: string;
-    salePaymentId: string;
-    method: string;
-    reference: string | null;
-    amount: number;
-  }
-): void {
-  if (args.method !== 'transfer' || !args.reference) return;
-  tx.update(paymentOutbox)
-    .set({ salePaymentId: args.salePaymentId, updatedAt: new Date().toISOString() })
+export function findLinkableWalletCharge(
+  tx: Pick<DatabaseInstance, 'select'>,
+  args: { tenantId: string; method: string; reference: string | null; amount: number }
+): string | null {
+  if (args.method !== 'transfer' || !args.reference) return null;
+  const row = tx
+    .select({ id: paymentOutbox.id })
+    .from(paymentOutbox)
     .where(
       and(
         eq(paymentOutbox.tenantId, args.tenantId),
@@ -392,6 +388,27 @@ export function linkWalletChargeToTender(
         sql`${paymentOutbox.status} IN ('approved', 'settled')`,
         isNull(paymentOutbox.salePaymentId),
         sql`abs(${paymentOutbox.amount} - ${args.amount}) <= ${AMOUNT_EPSILON}`
+      )
+    )
+    .get();
+  return row?.id ?? null;
+}
+
+/**
+ * Link an approved register charge to the transfer tender it paid, so
+ * reconciliation sees it matched instead of orphaned.
+ */
+export function linkWalletChargeToTender(
+  tx: Pick<DatabaseInstance, 'update'>,
+  args: { tenantId: string; chargeId: string; salePaymentId: string }
+): void {
+  tx.update(paymentOutbox)
+    .set({ salePaymentId: args.salePaymentId, updatedAt: new Date().toISOString() })
+    .where(
+      and(
+        eq(paymentOutbox.id, args.chargeId),
+        eq(paymentOutbox.tenantId, args.tenantId),
+        isNull(paymentOutbox.salePaymentId)
       )
     )
     .run();

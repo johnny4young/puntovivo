@@ -37,7 +37,7 @@ import type {
  * mismatch — do NOT widen it; see the PAYMENT_SUM_EPSILON regression
  * tests in application-sales-completeSale.test.ts ( context).
  */
-const PAYMENT_SUM_EPSILON = 0.005;
+export const PAYMENT_SUM_EPSILON = 0.005;
 
 /**
  * Decide the persisted `paymentStatus` of a sale at completion time.
@@ -156,6 +156,7 @@ export function resolveSalePayments(args: {
       method: payment.method,
       amount: roundMoney(payment.amount),
       reference: payment.reference ?? null,
+      ...(payment.presentationId ? { presentationId: payment.presentationId } : {}),
       ...(payment.loyaltyPoints !== undefined ? { loyaltyPoints: payment.loyaltyPoints } : {}),
     }));
     const sum = rows.reduce((acc, payment) => roundMoney(acc + payment.amount), 0);
