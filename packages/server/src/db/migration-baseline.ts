@@ -232,7 +232,7 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         // restaurant_services and 0106 manager_approval_requests, which it lacks;
         // 0107 creates push_subscriptions, a child of tenants and users;
         // 0108 alters sales and sale_returns; 0111 rebuilds 0110's bundle snapshots;
-        // 0114 rebuilds 0113's FNE ledger.
+        // 0114 rebuilds 0113's FNE ledger; 0117 rebuilds sale_payments.
         '0096_account_recovery_codes',
         '0097_fiscal_numbering_ranges',
         '0098_drop_desktop_sync_config',
@@ -254,6 +254,7 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         '0114_pharmacy_fne_ledger_movements',
         '0115_provider_payable_invoice_purchases',
         '0116_purchase_document_type',
+        '0117_transfer_confirmation',
       ].includes(entry.tag)
     ) {
       // A later marker skips every earlier entry in Drizzle. The exact

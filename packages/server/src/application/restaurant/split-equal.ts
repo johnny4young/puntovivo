@@ -570,6 +570,8 @@ function recalculateDraftHeaderFromLines(
   tx: DatabaseInstance,
   args: {
     tenantId: string;
+    /** Actor of the mutation: a provisional tender still records who created it. */
+    actorId: string;
     saleId: string;
     discountAmount: number;
     tipAmount: number;
@@ -633,6 +635,7 @@ function recalculateDraftHeaderFromLines(
     saleId: args.saleId,
     method: args.paymentMethod,
     amount: total,
+    actorId: args.actorId,
     now: args.now,
   });
   return total;
@@ -988,6 +991,7 @@ export function splitRestaurantCheckEqualInTransaction(
     const syncVersion = target.created ? 1 : (sourceSale.syncVersion ?? 0) + 1;
     const total = recalculateDraftHeaderFromLines(tx, {
       tenantId,
+      actorId,
       saleId: target.saleId,
       discountAmount: fromCents(discountShares[index]!),
       tipAmount: fromCents(tipShares[index]!),
@@ -1426,6 +1430,7 @@ export function splitRestaurantSharedLineInTransaction(
       const syncVersion = (existing.sale.syncVersion ?? 0) + 1;
       const total = recalculateDraftHeaderFromLines(tx, {
         tenantId,
+        actorId,
         saleId: existing.sale.id,
         discountAmount,
         tipAmount,
@@ -1479,6 +1484,7 @@ export function splitRestaurantSharedLineInTransaction(
     } else if (created) {
       const total = recalculateDraftHeaderFromLines(tx, {
         tenantId,
+        actorId,
         saleId: created.saleId,
         discountAmount,
         tipAmount,

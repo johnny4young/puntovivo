@@ -945,6 +945,7 @@ export async function addRestaurantRound(
         saleId: sale.id,
         method: sale.paymentMethod,
         amount: nextTotal,
+        actorId: ctx.user.id,
         now,
       });
 
