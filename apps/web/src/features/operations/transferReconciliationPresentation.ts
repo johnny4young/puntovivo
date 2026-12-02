@@ -9,6 +9,13 @@ export type TransferReconciliationRow =
 /** Server cap of `pendingTransfersInput.limit`; the table shows at most this many rows. */
 export const TRANSFER_ROW_LIMIT = 200;
 
+/** Local midnight as ISO, the lower bound of the header counters. */
+export function startOfLocalDayIso(now: Date = new Date()): string {
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  return day.toISOString();
+}
+
 export interface TransferReconciliationTotals {
   /** `customer_reported` tenders. */
   reported: number;

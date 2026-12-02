@@ -52,6 +52,7 @@ import { trpc } from '@/lib/trpc';
 import { transferConfirmationTone } from './paymentHealthPresentation';
 import {
   deriveTransferBuckets,
+  startOfLocalDayIso,
   toManualDepositTender,
   TRANSFER_ROW_LIMIT,
   type TransferReconciliationRow,
@@ -65,7 +66,8 @@ export function TransferReconciliationSection(): React.ReactElement {
   const [selectedTarget, setSelectedTarget] = useState<TransferReconciliationRow | null>(null);
 
   const transferQuery = trpc.payments.transferReconciliation.useQuery(
-    { limit: TRANSFER_ROW_LIMIT },
+    // Counters cover today; the rows keep every pending tender, whatever its day.
+    { limit: TRANSFER_ROW_LIMIT, countersFrom: startOfLocalDayIso() },
     { staleTime: 30_000, refetchInterval: 30_000 }
   );
   const sitesQuery = trpc.sites.list.useQuery();

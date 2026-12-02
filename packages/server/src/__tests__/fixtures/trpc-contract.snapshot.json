@@ -1832,7 +1832,7 @@
   {
     "path": "payments.transferReconciliation",
     "kind": "query",
-    "input": "object{from?:string[minLength=1,maxLength=40],limit?:integer[max=200,min>0]=100,siteId?:string[minLength=1,maxLength=64],status?:enum(\"pending\"|\"customer_reported\"|\"manual_confirmed\"|\"provider_confirmed\"|\"rejected\"|\"needs_reconciliation\"|\"cancelled\"),to?:string[minLength=1,maxLength=40]}",
+    "input": "object{countersFrom?:string[minLength=1,maxLength=40],countersTo?:string[minLength=1,maxLength=40],from?:string[minLength=1,maxLength=40],limit?:integer[max=200,min>0]=100,siteId?:string[minLength=1,maxLength=64],status?:enum(\"pending\"|\"customer_reported\"|\"manual_confirmed\"|\"provider_confirmed\"|\"rejected\"|\"needs_reconciliation\"|\"cancelled\"),to?:string[minLength=1,maxLength=40]}",
     "output": "inferred"
   },
   {

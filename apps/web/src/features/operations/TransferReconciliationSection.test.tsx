@@ -22,6 +22,7 @@ import { formatCurrency } from '@/lib/utils';
 import { TransferReconciliationSection } from './TransferReconciliationSection';
 import {
   deriveTransferBuckets,
+  startOfLocalDayIso,
   TRANSFER_ROW_LIMIT,
   type TransferReconciliationRow,
 } from './transferReconciliationPresentation';
@@ -39,6 +40,7 @@ let mockDepositMetrics:
 let mockTransferRows: TransferReconciliationRow[] = [];
 let mockOpenPresentations: Record<string, unknown[]> = {};
 let mockSites: Array<{ id: string }> = [{ id: 'site-1' }];
+let lastReconciliationInput: Record<string, unknown> | undefined;
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
@@ -78,19 +80,22 @@ vi.mock('@/lib/trpc', () => ({
     },
     payments: {
       transferReconciliation: {
-        useQuery: () => ({
-          data: {
-            counters: mockCounters,
-            ...(mockPresentationCounters !== undefined
-              ? { presentationCounters: mockPresentationCounters }
-              : {}),
-            ...(mockDepositMetrics !== undefined ? { depositMetrics: mockDepositMetrics } : {}),
-            rows: mockTransferRows,
-          },
-          isLoading: false,
-          error: null,
-          isSuccess: true,
-        }),
+        useQuery: (input: Record<string, unknown>) => {
+          lastReconciliationInput = input;
+          return {
+            data: {
+              counters: mockCounters,
+              ...(mockPresentationCounters !== undefined
+                ? { presentationCounters: mockPresentationCounters }
+                : {}),
+              ...(mockDepositMetrics !== undefined ? { depositMetrics: mockDepositMetrics } : {}),
+              rows: mockTransferRows,
+            },
+            isLoading: false,
+            error: null,
+            isSuccess: true,
+          };
+        },
       },
       pendingTransfers: {
         useQuery: () => ({
@@ -182,6 +187,13 @@ beforeAll(async () => {
   await i18n.changeLanguage('en');
 });
 
+describe('startOfLocalDayIso', () => {
+  it('returns local midnight of the given day', () => {
+    const iso = startOfLocalDayIso(new Date(2026, 11, 2, 15, 30));
+    expect(new Date(iso).getTime()).toBe(new Date(2026, 11, 2, 0, 0, 0, 0).getTime());
+  });
+});
+
 describe('deriveTransferBuckets', () => {
   const base = {
     pendingPresentations: 0,
@@ -251,6 +263,16 @@ describe('deriveTransferBuckets', () => {
 });
 
 describe('TransferReconciliationSection — buckets', () => {
+  it('bounds the header counters to today while the rows keep every pending tender', () => {
+    renderSection();
+
+    expect(lastReconciliationInput).toEqual({
+      limit: TRANSFER_ROW_LIMIT,
+      countersFrom: startOfLocalDayIso(),
+    });
+    expect(screen.getByText("Today's tender status")).toBeInTheDocument();
+  });
+
   it('renders every tender counter from the reconciliation read', () => {
     mockCounters = {
       pending: 2,

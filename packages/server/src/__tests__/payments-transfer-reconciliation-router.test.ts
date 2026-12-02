@@ -543,4 +543,28 @@ describe('payments transfer reconciliation router procedures', () => {
       unappliedAmount: 40_000,
     });
   });
+
+  it('bounds the header counters by countersFrom while the rows keep older pending tenders', async () => {
+    const db = getDatabase();
+    const windowStart = new Date(Date.now() + 10 * 60_000).toISOString();
+    const older = seedSaleWithTransfer({ confirmationStatus: 'pending' });
+    const today = seedSaleWithTransfer({ confirmationStatus: 'customer_reported' });
+    db.update(salePayments)
+      .set({ createdAt: '2020-01-01T00:00:00.000Z' })
+      .where(and(eq(salePayments.id, older.salePaymentId), eq(salePayments.tenantId, tenantId)))
+      .run();
+    db.update(salePayments)
+      .set({ createdAt: windowStart })
+      .where(and(eq(salePayments.id, today.salePaymentId), eq(salePayments.tenantId, tenantId)))
+      .run();
+
+    const recon = await as('admin').payments.transferReconciliation({
+      siteId,
+      countersFrom: windowStart,
+      limit: 200,
+    });
+
+    expect(recon.counters).toEqual({ customer_reported: 1 });
+    expect(recon.rows.map(row => row.salePaymentId)).toContain(older.salePaymentId);
+  });
 });

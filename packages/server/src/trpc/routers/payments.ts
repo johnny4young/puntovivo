@@ -84,6 +84,7 @@ import {
   presentationInput,
   registerManualDepositInput,
   startPresentationInput,
+  transferReconciliationInput,
 } from '../schemas/payments.js';
 
 /**
@@ -214,14 +215,11 @@ export const paymentsRouter = router({
     }),
 
   transferReconciliation: managerOrAdminProcedure
-    .input(pendingTransfersInput)
+    .input(transferReconciliationInput)
     .query(async ({ ctx, input }) => {
       if (input.siteId) await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
-      const window = { from: input.from, to: input.to };
+      const window = { from: input.countersFrom ?? input.from, to: input.countersTo ?? input.to };
       return {
-        // The counters read the same window as the table, so the header and the
-        // rows below it always describe the same shift instead of a tenant-wide
-        // historical total.
         counters: transferReconciliationCounters(
           ctx.db,
           ctx.tenantId,

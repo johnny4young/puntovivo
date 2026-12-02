@@ -623,8 +623,8 @@
     "transfers": {
       "title": "Transfer reconciliation",
       "kicker": "Reconciliation",
-      "countersTitle": "Tender status",
-      "derivedTitle": "Presentations and money",
+      "countersTitle": "Today's tender status",
+      "derivedTitle": "Today's presentations and money",
       "unavailable": "Unavailable",
       "truncatedHint": "The read is at its row limit, so this total is not complete.",
       "buckets": {
