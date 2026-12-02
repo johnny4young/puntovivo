@@ -284,6 +284,29 @@ describe('ManualDepositDialog current tender state', () => {
     );
   });
 
+  it('scopes the empty outcome to this dialog when the tender already has deposits', () => {
+    render(
+      <ManualDepositDialog
+        isOpen
+        onClose={vi.fn()}
+        tender={tender}
+        deposit={controller({
+          result: null,
+          currentState: currentState({ appliedAmount: 40, surplusAmount: 0 }),
+        })}
+      />
+    );
+
+    expect(
+      within(screen.getByTestId('manual-deposit-current-state')).getByTestId(
+        'manual-deposit-current-applied'
+      ).textContent
+    ).toBe(formatCurrency(40));
+    expect(screen.getByTestId('manual-deposit-state-pending').textContent).toBe(
+      'No deposit has been recorded from this dialog yet.'
+    );
+  });
+
   it('says it is reading instead of reusing the last known figures', () => {
     render(
       <ManualDepositDialog

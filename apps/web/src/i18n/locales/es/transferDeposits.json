@@ -16,7 +16,7 @@
     "appliedAmount": "Aplicado a este pago",
     "surplusAmount": "Excedente no aplicado",
     "status": "Estado de confirmación",
-    "pending": "El servidor todavía no informa un abono para este pago.",
+    "pending": "Aún no se ha registrado un abono desde este diálogo.",
     "outcomeHeading": "Resultado de este movimiento",
     "reading": "Consultando el estado actual del pago…",
     "refreshing": "Actualizando el estado actual…",

@@ -16,7 +16,7 @@
     "appliedAmount": "Applied to this tender",
     "surplusAmount": "Unapplied surplus",
     "status": "Confirmation status",
-    "pending": "The server has not reported a deposit for this tender yet.",
+    "pending": "No deposit has been recorded from this dialog yet.",
     "outcomeHeading": "Outcome of this movement",
     "reading": "Reading the tender's current state…",
     "refreshing": "Refreshing the current state…",
