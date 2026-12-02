@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "7bd27fee-1313-4bb7-a4be-81c3642b2794",
+  "id": "cdd7c79d-21a8-451e-b5e1-26b41bdc410c",
   "internal": {
     "indexes": {}
   },
-  "prevId": "e8519c75-c51d-489f-8b07-12b05886d9fa",
+  "prevId": "7bd27fee-1313-4bb7-a4be-81c3642b2794",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {},
@@ -33687,6 +33687,10 @@
           "name": "chk_sale_payments_amount_2dec",
           "value": "round(\"sale_payments\".\"amount\", 2) = \"sale_payments\".\"amount\""
         },
+        "chk_sale_payments_confirmation_transfer_only": {
+          "name": "chk_sale_payments_confirmation_transfer_only",
+          "value": "(\"sale_payments\".\"method\" = 'transfer') OR (\"sale_payments\".\"confirmation_status\" IS NULL)"
+        },
         "chk_sale_payments_loyalty_points": {
           "name": "chk_sale_payments_loyalty_points",
           "value": "(\"sale_payments\".\"method\" = 'loyalty' AND \"sale_payments\".\"loyalty_points\" IS NOT NULL AND \"sale_payments\".\"loyalty_points\" > 0) OR (\"sale_payments\".\"method\" <> 'loyalty' AND \"sale_payments\".\"loyalty_points\" IS NULL)"
@@ -33700,11 +33704,46 @@
           "primaryKey": false,
           "type": "real"
         },
+        "confirmation_source": {
+          "autoincrement": false,
+          "name": "confirmation_source",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "confirmation_status": {
+          "autoincrement": false,
+          "name": "confirmation_status",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "confirmed_at": {
+          "autoincrement": false,
+          "name": "confirmed_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "confirmed_by": {
+          "autoincrement": false,
+          "name": "confirmed_by",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "created_at": {
           "autoincrement": false,
           "default": "(datetime('now'))",
           "name": "created_at",
           "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "destination_snapshot": {
+          "autoincrement": false,
+          "name": "destination_snapshot",
+          "notNull": false,
           "primaryKey": false,
           "type": "text"
         },
@@ -33765,10 +33804,30 @@
           "notNull": true,
           "primaryKey": false,
           "type": "text"
+        },
+        "transfer_destination_id": {
+          "autoincrement": false,
+          "name": "transfer_destination_id",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
         }
       },
       "compositePrimaryKeys": {},
       "foreignKeys": {
+        "sale_payments_confirmed_by_users_id_fk": {
+          "columnsFrom": [
+            "confirmed_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "sale_payments_confirmed_by_users_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "sale_payments",
+          "tableTo": "users"
+        },
         "sale_payments_sale_id_sales_id_fk": {
           "columnsFrom": [
             "sale_id"
@@ -33817,6 +33876,14 @@
           ],
           "isUnique": false,
           "name": "idx_sale_payments_tenant"
+        },
+        "idx_sale_payments_transfer_destination": {
+          "columns": [
+            "tenant_id",
+            "transfer_destination_id"
+          ],
+          "isUnique": false,
+          "name": "idx_sale_payments_transfer_destination"
         }
       },
       "name": "sale_payments",
