@@ -122,7 +122,7 @@ export async function runReconciliationPass(
         gte(paymentOutbox.createdAt, sinceIso),
         // A static QR presentation is not a charge: it must never enter the
         // statement pass or any provider reconciliation.
-        eq(paymentOutbox.kind, 'charge')
+        ne(paymentOutbox.kind, 'presentation')
       )
     )
     .all();
@@ -571,7 +571,7 @@ async function settleOutboxRow(
     .where(
       and(
         eq(paymentOutbox.tenantId, tenantId),
-        eq(paymentOutbox.kind, 'charge'),
+        ne(paymentOutbox.kind, 'presentation'),
         eq(paymentOutbox.railId, statement.railId),
         eq(paymentOutbox.providerTransactionId, statement.providerTransactionId),
         eq(paymentOutbox.status, 'settled'),

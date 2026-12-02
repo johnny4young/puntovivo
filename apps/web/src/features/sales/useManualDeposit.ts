@@ -254,6 +254,7 @@ export function useManualDeposit({
    * mistaken for post-deposit truth, and sequences overlapping rereads.
    */
   const rereadTender = async (targetKey: string = key): Promise<void> => {
+    if (!enabled || siteId.length === 0) return;
     const seq = ++rereadSeqRef.current;
     setReread({ key: targetKey, phase: 'rereading' });
     try {
@@ -413,7 +414,7 @@ export function useManualDeposit({
       isFetching: historyQuery.isFetching,
       isError: historyQuery.isError,
       refetch: () => {
-        void historyQuery.refetch();
+        void rereadTender();
       },
     },
     submit,

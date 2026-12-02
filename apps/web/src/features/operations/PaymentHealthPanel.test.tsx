@@ -442,6 +442,57 @@ describe('PaymentHealthPanel —  row actions', () => {
       });
     });
   });
+
+  it('disables Retry and Mark settled on static QR presentation rows and translates their statuses', () => {
+    mockOutboxRows = [
+      {
+        id: 'pres-timeout-1',
+        railId: 'static_qr',
+        kind: 'presentation',
+        status: 'timeout',
+        salePaymentId: null,
+        amount: 45_000,
+        currencyCode: 'COP',
+        reference: 'QR-EXP',
+        providerTransactionId: null,
+        payloadVersion: 1,
+        attempts: 0,
+        nextRetryAt: null,
+        lastError: null,
+        priority: 0,
+        idempotencyKey: null,
+        createdAt: '2026-05-10T10:30:00.000Z',
+        updatedAt: '2026-05-10T10:35:00.000Z',
+      },
+      {
+        id: 'pres-open-1',
+        railId: 'static_qr',
+        kind: 'presentation',
+        status: 'presented',
+        salePaymentId: null,
+        amount: 25_000,
+        currencyCode: 'COP',
+        reference: 'QR-OPEN',
+        providerTransactionId: null,
+        payloadVersion: 1,
+        attempts: 0,
+        nextRetryAt: null,
+        lastError: null,
+        priority: 0,
+        idempotencyKey: null,
+        createdAt: '2026-05-10T10:36:00.000Z',
+        updatedAt: '2026-05-10T10:36:00.000Z',
+      },
+    ];
+
+    render(<PaymentHealthPanel />);
+
+    expect(screen.getByTestId('payment-retry-pres-timeout-1')).toBeDisabled();
+    expect(screen.getByTestId('payment-mark-settled-pres-timeout-1')).toBeDisabled();
+    expect(screen.getByTestId('payment-retry-pres-open-1')).toBeDisabled();
+    expect(screen.getByTestId('payment-mark-settled-pres-open-1')).toBeDisabled();
+    expect(screen.getByText('Presented')).toBeInTheDocument();
+  });
 });
 
 describe('PaymentHealthPanel —  breakdown card', () => {

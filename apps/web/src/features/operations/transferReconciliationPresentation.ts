@@ -58,6 +58,8 @@ export interface DeriveTransferBucketsArgs {
   outboxLimit: number;
   outboxResolved?: boolean | undefined;
   pendingPresentations: number | null;
+  /** Exact server-side counts across all presentations; avoids the 20-row outbox window cap. */
+  presentationCounters?: { expired: number; unlinked: number } | undefined;
 }
 
 /**
@@ -73,11 +75,15 @@ export function deriveTransferBuckets({
   outboxLimit,
   outboxResolved = true,
   pendingPresentations,
+  presentationCounters,
 }: DeriveTransferBucketsArgs): TransferReconciliationTotals {
   const counter = (status: string): number => counters[status] ?? 0;
 
   const rowsTruncated = rows.length >= TRANSFER_ROW_LIMIT;
-  const outboxTruncated = !outboxResolved || outboxRows.length >= outboxLimit;
+  const hasServerPresentationCounters = presentationCounters !== undefined;
+  const outboxTruncated = hasServerPresentationCounters
+    ? false
+    : !outboxResolved || outboxRows.length >= outboxLimit;
 
   const presentations = outboxRows.filter(row => row.kind === 'presentation');
   const expired = presentations.filter(row => row.status === 'timeout');
@@ -100,8 +106,16 @@ export function deriveTransferBuckets({
     awaitingReconciliation: counter('needs_reconciliation'),
     pending: counter('pending'),
     pendingPresentations,
-    expiredPresentations: outboxTruncated ? null : expired.length,
-    unlinkedPresentations: outboxTruncated ? null : unlinked.length,
+    expiredPresentations: hasServerPresentationCounters
+      ? presentationCounters.expired
+      : outboxTruncated
+        ? null
+        : expired.length,
+    unlinkedPresentations: hasServerPresentationCounters
+      ? presentationCounters.unlinked
+      : outboxTruncated
+        ? null
+        : unlinked.length,
     partialOrMultipleDeposits: rowsTruncated ? null : partialOrOver.length,
     excessTenders: rowsTruncated ? null : withSurplus.length,
     unappliedAmount: rowsTruncated ? null : surplusTotal,
@@ -120,5 +134,6 @@ export function toManualDepositTender(row: TransferReconciliationRow): ManualDep
     reference: row.reference,
     confirmationStatus: row.confirmationStatus,
     destination: row.destinationSnapshot,
+    presentationId: row.presentationId,
   };
 }

@@ -116,6 +116,7 @@ export function TransferReconciliationSection({
     outboxLimit,
     outboxResolved,
     pendingPresentations,
+    presentationCounters: transferQuery.data?.presentationCounters,
   });
   const pagination = usePaginatedRows(rows, 8);
 
@@ -373,7 +374,7 @@ export function TransferReconciliationSection({
                                 data-testid={`transfer-deposit-${row.salePaymentId}`}
                                 variant="ghost"
                               >
-                                <HandCoins />
+                                <HandCoins aria-hidden="true" />
                                 {t('payments.transfers.actions.deposit')}
                               </Button>
                             </div>

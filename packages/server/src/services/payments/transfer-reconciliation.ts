@@ -3,18 +3,19 @@
  *
  * Everything here reads and writes the tables that already exist. A manual
  * deposit is not a separate kind of record: it is the transfer tender itself,
- * moved along the confirmation lifecycle by `planTransferAdjustment`, with an
+ * accumulated across immutable audit rows via `summarizeDeposits`, with an
  * audit row naming the operator who verified the money.
  *
  * @module services/payments/transfer-reconciliation
  */
-import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lte, notInArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
   cashSessions,
+  paymentOutbox,
   salePayments,
   sales,
   siteTransferDestinations,
@@ -64,6 +65,8 @@ export interface PendingTransferRow {
   confirmedAt: string | null;
   destinationSnapshot: { id: string; label: string; kind: string } | null;
   createdAt: string;
+  /** Linked static QR presentation id when this tender was paid against one. */
+  presentationId: string | null;
   /**
    * Money the deposit chain applied to this tender, accumulated across every
    * movement and capped at `amount`. Not the last reported instalment.
@@ -157,6 +160,7 @@ function readRecordedDeposits(
       and(
         eq(auditLogs.tenantId, args.tenantId),
         eq(auditLogs.action, DEPOSIT_AUDIT_ACTION),
+        eq(auditLogs.resourceType, 'sale'),
         inArray(auditLogs.resourceId, [...args.saleIds])
       )
     )
@@ -263,7 +267,20 @@ export function accumulateSaleDeposits(
     if (notAppliedReasonFor(tender.confirmationStatus) !== null) continue;
     const deposits = amountsByTender.get(tender.id);
     if (!deposits) continue;
-    accumulationByTender.set(tender.id, summarizeDeposits(tender.amount, deposits));
+    const accumulation = summarizeDeposits(tender.amount, deposits);
+    // Stay aligned with listPendingTransfers when a tender with prior manual
+    // deposits later settles via provider or manual confirmation.
+    if (isTransferConfirmed(tender.confirmationStatus)) {
+      accumulationByTender.set(tender.id, {
+        receivedAmount: accumulation.receivedAmount,
+        appliedAmount: roundMoney(tender.amount),
+        remainingAmount: 0,
+        surplusAmount: 0,
+        status: 'manual_confirmed',
+      });
+      continue;
+    }
+    accumulationByTender.set(tender.id, accumulation);
   }
   return accumulationByTender;
 }
@@ -287,6 +304,7 @@ export function listPendingTransfers(
   const conditions = [
     eq(salePayments.tenantId, args.tenantId),
     eq(salePayments.method, 'transfer'),
+    notInArray(sales.status, ['voided', 'cancelled']),
     args.status
       ? eq(salePayments.confirmationStatus, args.status)
       : inArray(salePayments.confirmationStatus, [...PENDING_STATUSES]),
@@ -344,11 +362,40 @@ export function listPendingTransfers(
     })
   );
 
+  // Batch-read linked static QR presentations in one indexed query so the
+  // reconciliation dialog reports the actual presentation instead of guessing.
+  const linkedPresentations = db
+    .select({
+      id: paymentOutbox.id,
+      salePaymentId: paymentOutbox.salePaymentId,
+    })
+    .from(paymentOutbox)
+    .where(
+      and(
+        eq(paymentOutbox.tenantId, args.tenantId),
+        eq(paymentOutbox.kind, 'presentation'),
+        inArray(
+          paymentOutbox.salePaymentId,
+          rows.map(row => row.salePaymentId)
+        )
+      )
+    )
+    .orderBy(desc(paymentOutbox.createdAt))
+    .all();
+  const presentationByTender = new Map<string, string>();
+  for (const presentation of linkedPresentations) {
+    if (presentation.salePaymentId && !presentationByTender.has(presentation.salePaymentId)) {
+      presentationByTender.set(presentation.salePaymentId, presentation.id);
+    }
+  }
+
   return rows.map(row => {
+    const presentationId = presentationByTender.get(row.salePaymentId) ?? null;
     const dead = notAppliedReasonFor(row.confirmationStatus) !== null;
     if (dead) {
       return {
         ...row,
+        presentationId,
         appliedAmount: 0,
         surplusAmount: 0,
       };
@@ -363,6 +410,7 @@ export function listPendingTransfers(
     const settled = isTransferConfirmed(row.confirmationStatus);
     return {
       ...row,
+      presentationId,
       appliedAmount: settled ? roundMoney(row.amount) : accumulation.appliedAmount,
       surplusAmount: settled ? 0 : accumulation.surplusAmount,
     };
@@ -465,11 +513,17 @@ export function registerManualDeposit(
   return db.transaction(
     tx => {
       const sale = tx
-        .select({ total: sales.total, cashSessionId: sales.cashSessionId })
+        .select({ total: sales.total, cashSessionId: sales.cashSessionId, status: sales.status })
         .from(sales)
         .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
         .get();
       if (!sale) throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
+      if (sale.status === 'voided' || sale.status === 'cancelled') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Cannot record a deposit on a voided or cancelled sale',
+        });
+      }
 
       // A sale belongs to the site of its cash session. Registering the deposit
       // from another site's reconciliation view would tie the money to the
@@ -607,7 +661,11 @@ export function registerManualDeposit(
           action: DEPOSIT_AUDIT_ACTION,
           resourceType: 'sale',
           resourceId: args.saleId,
-          before: { confirmationStatus: target.confirmationStatus, amount: target.amount },
+          before: {
+            confirmationStatus: target.confirmationStatus,
+            amount: target.amount,
+            reference: target.reference,
+          },
           after: {
             salePaymentId: args.salePaymentId,
             verifiedAmount,
@@ -664,7 +722,11 @@ export function registerManualDeposit(
         action: DEPOSIT_AUDIT_ACTION,
         resourceType: 'sale',
         resourceId: args.saleId,
-        before: { confirmationStatus: target.confirmationStatus, amount: target.amount },
+        before: {
+          confirmationStatus: target.confirmationStatus,
+          amount: target.amount,
+          reference: target.reference,
+        },
         after: {
           salePaymentId: args.salePaymentId,
           verifiedAmount,
@@ -721,6 +783,7 @@ export function transferReconciliationCounters(
       and(
         eq(salePayments.tenantId, tenantId),
         eq(salePayments.method, 'transfer'),
+        notInArray(sales.status, ['voided', 'cancelled']),
         ...(siteId ? [sql`${resolvedSiteId} = ${siteId}`] : []),
         ...windowConditions
       )
@@ -733,4 +796,43 @@ export function transferReconciliationCounters(
     counters[row.status ?? 'legacy_null'] = Number(row.count);
   }
   return counters;
+}
+
+/** Server-computed static QR presentation counters for the reconciliation centre. */
+export interface PresentationReconciliationCounters {
+  expired: number;
+  unlinked: number;
+}
+
+/**
+ * Exact expired and unlinked presentation counts across the full presentation
+ * table, scoped to the tenant (and optional site/window). Computing these on
+ * the server avoids depending on the 20-row operator outbox tail.
+ */
+export function presentationReconciliationCounters(
+  db: DatabaseInstance,
+  tenantId: string,
+  siteId: string | null,
+  window?: { from?: string | undefined; to?: string | undefined }
+): PresentationReconciliationCounters {
+  const conditions = [eq(paymentOutbox.tenantId, tenantId), eq(paymentOutbox.kind, 'presentation')];
+  if (siteId) {
+    conditions.push(sql`json_extract(${paymentOutbox.payload}, '$.siteId') = ${siteId}`);
+  }
+  if (window?.from) conditions.push(gte(paymentOutbox.createdAt, window.from));
+  if (window?.to) conditions.push(lte(paymentOutbox.createdAt, window.to));
+
+  const row = db
+    .select({
+      expired: sql<number>`coalesce(sum(case when ${paymentOutbox.status} = 'timeout' then 1 else 0 end), 0)`,
+      unlinked: sql<number>`coalesce(sum(case when ${paymentOutbox.status} not in ('presented', 'linked') and ${paymentOutbox.salePaymentId} is null then 1 else 0 end), 0)`,
+    })
+    .from(paymentOutbox)
+    .where(and(...conditions))
+    .get();
+
+  return {
+    expired: Number(row?.expired ?? 0),
+    unlinked: Number(row?.unlinked ?? 0),
+  };
 }

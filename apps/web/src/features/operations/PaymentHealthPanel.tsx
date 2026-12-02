@@ -256,8 +256,11 @@ export function PaymentHealthPanel({
                 </thead>
                 <tbody>
                   {outboxPagination.pageRows.map(row => {
+                    const isPresentation = row.kind === 'presentation';
                     const isSettled = row.status === 'settled';
-                    const canRetryStatus = RETRIABLE_PAYMENT_STATUSES.has(row.status);
+                    const canRetryStatus =
+                      !isPresentation && RETRIABLE_PAYMENT_STATUSES.has(row.status);
+                    const canMarkSettled = !isPresentation && !isSettled;
                     const isRetryPending = retryMutation.isPending && retryTargetId === row.id;
                     const isMarkSettledPending =
                       markSettledMutation.isPending && markSettledTargetId === row.id;
@@ -301,12 +304,12 @@ export function PaymentHealthPanel({
                             </Button>
                             <Button
                               type="button"
-                              disabled={!isAdmin || isSettled || isMarkSettledPending}
+                              disabled={!isAdmin || !canMarkSettled || isMarkSettledPending}
                               title={
                                 !isAdmin ? t('payments.outbox.actions.noPermission') : undefined
                               }
                               onClick={() => {
-                                if (!isAdmin || isSettled) return;
+                                if (!isAdmin || !canMarkSettled) return;
                                 setProviderTxInput('');
                                 setMarkSettledTargetId(row.id);
                               }}

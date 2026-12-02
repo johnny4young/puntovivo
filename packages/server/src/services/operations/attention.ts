@@ -18,7 +18,7 @@
  *
  * @module services/operations/attention
  */
-import { and, count, eq, inArray, not } from 'drizzle-orm';
+import { and, count, eq, inArray, ne, not } from 'drizzle-orm';
 import { OPERATIONAL_READINESS_CONTRACT } from '@puntovivo/shared/operational-readiness';
 
 import type { DatabaseInstance } from '../../db/index.js';
@@ -132,7 +132,8 @@ export async function countPaymentOutboxFailures(
     .where(
       and(
         eq(paymentOutbox.tenantId, tenantId),
-        eq(paymentOutbox.kind, 'charge'),
+        // An expired static QR presentation was never a charge to retry.
+        ne(paymentOutbox.kind, 'presentation'),
         inArray(paymentOutbox.status, [...PAYMENT_OUTBOX_FAILURE_STATUSES]),
         not(isCancelledByRegister())
       )

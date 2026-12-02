@@ -275,7 +275,7 @@ describe('useManualDeposit', () => {
     expect(result.current.history.rows[1]?.appliedAmount).toBeUndefined();
   });
 
-  it('forwards the server read state and the refetch the surface offers', () => {
+  it('forwards the server read state and the refetch the surface offers', async () => {
     state.query.data = [];
     state.query.isLoading = true;
     state.query.isError = true;
@@ -283,7 +283,9 @@ describe('useManualDeposit', () => {
 
     expect(result.current.history.isLoading).toBe(true);
     expect(result.current.history.isError).toBe(true);
-    act(() => result.current.history.refetch());
+    await act(async () => {
+      result.current.history.refetch();
+    });
     expect(state.query.refetch).toHaveBeenCalledTimes(1);
   });
 
@@ -473,6 +475,35 @@ describe('useManualDeposit', () => {
       });
 
       expect(result.current.result).toBeNull();
+    });
+
+    it('recovers currentState from notRefreshed when history.refetch succeeds and skips refetch when disabled', async () => {
+      state.query.data = [row({ appliedAmount: 40, surplusAmount: 0 })];
+      state.query.refetch.mockRejectedValueOnce(new Error('network'));
+      const { result } = mount();
+
+      await act(async () => {
+        state.mutationOptions?.onSuccess?.({
+          appliedAmount: 40,
+          surplusAmount: 0,
+          status: 'needs_reconciliation',
+        });
+      });
+      expect(result.current.currentState.phase).toBe('notRefreshed');
+
+      state.query.refetch.mockResolvedValueOnce({ isError: false });
+      await act(async () => {
+        result.current.history.refetch();
+      });
+      expect(result.current.currentState.phase).toBe('ready');
+
+      state.query.refetch.mockClear();
+      const disabled = mount({ enabled: false, siteId: '' });
+      await act(async () => {
+        disabled.result.current.history.refetch();
+        disabled.result.current.currentState.refetch();
+      });
+      expect(state.query.refetch).not.toHaveBeenCalled();
     });
   });
 });

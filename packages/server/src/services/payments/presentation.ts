@@ -329,7 +329,7 @@ export function linkPresentationToSale(
       }
 
       const sale = tx
-        .select({ id: sales.id, cashSessionId: sales.cashSessionId })
+        .select({ id: sales.id, cashSessionId: sales.cashSessionId, status: sales.status })
         .from(sales)
         .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
         .get();
@@ -338,6 +338,13 @@ export function linkPresentationToSale(
           trpcCode: 'NOT_FOUND',
           errorCode: 'SALE_NOT_FOUND',
           message: 'Sale not found for this tenant',
+        });
+      }
+      if (sale.status === 'voided' || sale.status === 'cancelled') {
+        throwServerError({
+          trpcCode: 'CONFLICT',
+          errorCode: 'SALE_UPDATE_VOIDED_FORBIDDEN',
+          message: 'Cannot link a presentation to a voided or cancelled sale',
         });
       }
       if (sale.cashSessionId) {

@@ -30,6 +30,7 @@ const depositMutate = vi.fn();
 
 let mockRole: 'admin' | 'manager' | 'cashier' = 'admin';
 let mockCounters: Record<string, number> = {};
+let mockPresentationCounters: { expired: number; unlinked: number } | undefined;
 let mockTransferRows: TransferReconciliationRow[] = [];
 let mockOutboxRows: PaymentOutboxRow[] = [];
 let mockOpenPresentations: Record<string, unknown[]> = {};
@@ -74,7 +75,13 @@ vi.mock('@/lib/trpc', () => ({
     payments: {
       transferReconciliation: {
         useQuery: () => ({
-          data: { counters: mockCounters, rows: mockTransferRows },
+          data: {
+            counters: mockCounters,
+            ...(mockPresentationCounters !== undefined
+              ? { presentationCounters: mockPresentationCounters }
+              : {}),
+            rows: mockTransferRows,
+          },
           isLoading: false,
           error: null,
           isSuccess: true,
@@ -133,6 +140,7 @@ function transferRow(
     confirmedAt: null,
     destinationSnapshot: { id: 'dest-1', label: 'Bancolombia', kind: 'bank_account' },
     createdAt: '2026-11-20T14:05:00.000Z',
+    presentationId: null,
     appliedAmount: 0,
     surplusAmount: 0,
     ...overrides,
@@ -176,6 +184,7 @@ beforeEach(() => {
   depositMutate.mockClear();
   mockRole = 'admin';
   mockCounters = {};
+  mockPresentationCounters = undefined;
   mockTransferRows = [];
   mockOutboxRows = [];
   mockOpenPresentations = {};
@@ -382,7 +391,7 @@ describe('TransferReconciliationSection — tenders', () => {
   });
 
   it('opens the manual deposit dialog for an administrator over the selected tender', () => {
-    mockTransferRows = [transferRow()];
+    mockTransferRows = [transferRow({ presentationId: 'pres-42' })];
     renderSection();
 
     fireEvent.click(screen.getByTestId('transfer-deposit-pay-1'));
@@ -392,6 +401,18 @@ describe('TransferReconciliationSection — tenders', () => {
       formatCurrency(100_000)
     );
     expect(screen.getByTestId('manual-deposit-reported-reference')).toHaveTextContent('REF-77');
+    expect(screen.getByTestId('manual-deposit-presentation')).toHaveTextContent('pres-42');
+  });
+
+  it('uses server presentationCounters even when the 20-row outbox tail is saturated', () => {
+    mockPresentationCounters = { expired: 4, unlinked: 7 };
+    mockOutboxRows = Array.from({ length: OUTBOX_LIMIT }, (_, index) =>
+      outboxRow({ id: `chg-${index}`, kind: 'charge', status: 'settled' })
+    );
+    renderSection();
+
+    expect(bucketValue('expiredPresentations')).toBe('4');
+    expect(bucketValue('unlinkedPresentations')).toBe('7');
   });
 
   it('keeps the deposit dialog closed for a role the server would refuse', () => {

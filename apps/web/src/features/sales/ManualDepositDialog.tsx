@@ -22,7 +22,7 @@ import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { useSingleFlightSubmit } from '@/lib/useSingleFlightSubmit';
 import type {
   ManualDepositController,
@@ -138,12 +138,14 @@ export function ManualDepositDialog({
               <dt className="text-secondary-500">{t('tender.reportedReference')}</dt>
               <dd data-testid="manual-deposit-reported-reference">{tender.reference ?? '—'}</dd>
             </div>
-            <div>
-              <dt className="text-secondary-500">{t('tender.presentation')}</dt>
-              <dd data-testid="manual-deposit-presentation">
-                {tender.presentationId ?? t('tender.presentationMissing')}
-              </dd>
-            </div>
+            {tender.presentationId !== undefined && (
+              <div>
+                <dt className="text-secondary-500">{t('tender.presentation')}</dt>
+                <dd data-testid="manual-deposit-presentation">
+                  {tender.presentationId ?? t('tender.presentationMissing')}
+                </dd>
+              </div>
+            )}
             <div>
               <dt className="text-secondary-500">{t('tender.confirmationStatus')}</dt>
               <dd data-testid="manual-deposit-tender-status">
@@ -421,7 +423,7 @@ export function ManualDepositDialog({
                     </div>
                     <div>
                       <dt>{t('history.columns.confirmedAt')}</dt>
-                      <dd>{item.confirmedAt ?? '—'}</dd>
+                      <dd>{item.confirmedAt ? formatDateTime(item.confirmedAt) : '—'}</dd>
                     </div>
                   </dl>
                 </li>

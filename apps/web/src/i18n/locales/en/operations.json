@@ -441,7 +441,10 @@
       "timeout": "Timeout",
       "retrying": "Retrying",
       "settled": "Settled",
-      "dead_letter": "Dead letter"
+      "dead_letter": "Dead letter",
+      "presented": "Presented",
+      "linked": "Linked",
+      "closed_admin": "Closed by admin"
     },
     "byRail": {
       "title": "Summary by provider",

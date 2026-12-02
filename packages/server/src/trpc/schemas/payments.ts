@@ -220,6 +220,8 @@ export const pendingTransferRowOutput = z
       .object({ id: z.string(), label: z.string(), kind: z.string() })
       .nullable(),
     createdAt: z.string(),
+    /** Linked static QR presentation id when this tender was paid against one. */
+    presentationId: z.string().nullable(),
     /** Money the deposit chain applied to the tender, accumulated and capped. */
     appliedAmount: z.number().nonnegative(),
     /** Received money above the tender: reported, never applied to the sale. */

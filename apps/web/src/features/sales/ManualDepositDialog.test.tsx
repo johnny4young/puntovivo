@@ -335,4 +335,43 @@ describe('ManualDepositDialog current tender state', () => {
     expect(screen.getByTestId('manual-deposit-current-error')).toBeInTheDocument();
     expect(screen.queryByTestId('manual-deposit-current-applied')).not.toBeInTheDocument();
   });
+
+  it('formats confirmedAt instead of printing raw ISO and hides presentation when unknown', () => {
+    const unknownPresentationTender: ManualDepositTender = {
+      saleId: 'sale-1',
+      salePaymentId: 'pay-1',
+      saleNumber: 'V-000123',
+      expectedAmount: 100,
+    };
+    const { rerender } = render(
+      <ManualDepositDialog
+        isOpen
+        onClose={vi.fn()}
+        tender={unknownPresentationTender}
+        deposit={controller({
+          history: {
+            rows: [row({ confirmedAt: '2026-11-20T14:00:00.000Z' })],
+            isLoading: false,
+            isError: false,
+            refetch: vi.fn(),
+          },
+        })}
+      />
+    );
+
+    expect(screen.queryByTestId('manual-deposit-presentation')).not.toBeInTheDocument();
+    expect(screen.queryByText('2026-11-20T14:00:00.000Z')).not.toBeInTheDocument();
+
+    rerender(
+      <ManualDepositDialog
+        isOpen
+        onClose={vi.fn()}
+        tender={{ ...unknownPresentationTender, presentationId: null }}
+        deposit={controller()}
+      />
+    );
+    expect(screen.getByTestId('manual-deposit-presentation')).toHaveTextContent(
+      'No presentation linked'
+    );
+  });
 });

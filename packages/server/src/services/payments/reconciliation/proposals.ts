@@ -126,7 +126,7 @@ export async function savePaymentProposal(
         .where(
           and(
             eq(paymentOutbox.tenantId, tenantId),
-            eq(paymentOutbox.kind, 'charge'),
+            ne(paymentOutbox.kind, 'presentation'),
             inArray(
               paymentOutbox.id,
               candidates.map(row => row.id)
@@ -165,7 +165,7 @@ export async function savePaymentProposal(
         .where(
           and(
             eq(paymentOutbox.tenantId, tenantId),
-            eq(paymentOutbox.kind, 'charge'),
+            ne(paymentOutbox.kind, 'presentation'),
             eq(paymentOutbox.railId, statement.railId),
             eq(paymentOutbox.status, 'settled'),
             eq(paymentOutbox.providerTransactionId, statement.providerTransactionId),
