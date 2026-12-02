@@ -157,7 +157,11 @@ export function ProfitMarginReportPage() {
         { key: 'netProfit', header: t('margin.byPaymentMethod.columns.netProfit') },
         { key: 'marginPct', header: t('margin.byPaymentMethod.columns.margin') },
       ],
-      generateFilename(`rentabilidad-medios-${fromDate}-${toDate}`, 'csv', false)
+      generateFilename(
+        `${t('margin.byPaymentMethod.filename')}-${fromDate}-${toDate}`,
+        'csv',
+        false
+      )
     );
   };
 
@@ -167,14 +171,14 @@ export function ProfitMarginReportPage() {
       products,
       [
         { key: 'name', header: t('margin.byProduct.columns.product') },
-        { key: 'sku', header: 'SKU' },
+        { key: 'sku', header: t('margin.byProduct.skuHeader') },
         { key: 'quantity', header: t('margin.byProduct.columns.quantity') },
         { key: 'revenue', header: t('margin.byProduct.columns.revenue') },
         { key: 'cogs', header: t('margin.byProduct.columns.cogs') },
         { key: 'grossProfit', header: t('margin.byProduct.columns.grossProfit') },
         { key: 'grossMarginPct', header: t('margin.byProduct.columns.margin') },
       ],
-      generateFilename(`rentabilidad-productos-${fromDate}-${toDate}`, 'csv', false)
+      generateFilename(`${t('margin.byProduct.filename')}-${fromDate}-${toDate}`, 'csv', false)
     );
   };
 

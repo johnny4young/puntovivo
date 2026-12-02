@@ -12,7 +12,7 @@
  * @module trpc/routers/reports/profit
  */
 
-import { TRPCError } from '@trpc/server';
+import { throwServerError } from '../../../lib/errorCodes.js';
 import { router } from '../../init.js';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
 import { ensureTenantSite } from '../../middleware/tenantSite.js';
@@ -32,8 +32,9 @@ export const profitReportsRouter = router({
     if (ctx.user?.role !== 'admin') {
       const cashCloseSettings = await resolveCashCloseSettings(ctx.db, ctx.tenantId);
       if (!cashCloseSettings.allowManagersProfitInDayClose) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
+        throwServerError({
+          trpcCode: 'FORBIDDEN',
+          errorCode: 'PROFIT_REPORT_FORBIDDEN',
           message: 'Profitability report is restricted to admins by default',
         });
       }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '@/test/utils';
+import { act, fireEvent, render, screen } from '@/test/utils';
 import { ProfitMarginReportPage } from './ProfitMarginReportPage';
+import i18n from '@/i18n';
 
 interface MockSummary {
   revenue: number;
@@ -221,7 +222,7 @@ describe('ProfitMarginReportPage', () => {
     );
   });
 
-  it('supports local-day presets, site filter, payment cross-filter, transfer sub-channels, commissions, and CSV export', () => {
+  it('supports local-day presets, site filter, payment cross-filter, transfer sub-channels, commissions, and CSV export', async () => {
     mockSites = [
       { id: 's-1', name: 'Sede Norte', isActive: true },
       { id: 's-2', name: 'Sede Sur', isActive: true },
@@ -342,5 +343,20 @@ describe('ProfitMarginReportPage', () => {
     fireEvent.click(screen.getByTestId('margin-export-methods-csv'));
     fireEvent.click(screen.getByTestId('margin-export-products-csv'));
     expect(exportToCSVMock).toHaveBeenCalledTimes(2);
+    const [methodsCall, productsCall] = exportToCSVMock.mock.calls as [
+      unknown[],
+      [unknown, Array<{ key: string; header: string }>, string],
+    ];
+    expect(methodsCall[2]).toMatch(/^(rentabilidad-medios|profitability-by-method)-/);
+    expect(productsCall[2]).toMatch(/^(rentabilidad-productos|profitability-by-product)-/);
+    expect(productsCall[1].find(column => column.key === 'sku')?.header).toBe('SKU');
+
+    await act(() => i18n.changeLanguage('en'));
+    try {
+      fireEvent.click(screen.getByTestId('margin-export-methods-csv'));
+      expect(exportToCSVMock.mock.calls.at(-1)?.[2]).toMatch(/^profitability-by-method-/);
+    } finally {
+      await act(() => i18n.changeLanguage('es'));
+    }
   });
 });

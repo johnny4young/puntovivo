@@ -115,6 +115,7 @@ describe('linking a presentation to its tender inside the sale transaction', () 
       .get();
     expect(tender?.destinationSnapshot).toEqual(destination);
     expect(tender?.transferDestinationId).toBe(destination.id);
+    expect(tender?.transferDestinationLabel).toBe(destination.label);
   });
 
   it('refuses a presentation shown at another site', () => {

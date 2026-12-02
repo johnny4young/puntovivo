@@ -38,6 +38,7 @@
       "unassignedChannel": "Sin destino asignado",
       "filterActive": "Filtrado por {{method}}",
       "exportCsv": "Exportar CSV",
+      "filename": "rentabilidad-medios",
       "columns": {
         "method": "Medio de pago",
         "sales": "Ventas",
@@ -52,6 +53,8 @@
     "byProduct": {
       "title": "Por producto",
       "exportCsv": "Exportar CSV",
+      "filename": "rentabilidad-productos",
+      "skuHeader": "SKU",
       "emptyTitle": "Sin ventas en este rango",
       "emptyState": "No hay ventas completadas en las fechas seleccionadas. Ajuste el rango para ver la rentabilidad por producto.",
       "columns": {

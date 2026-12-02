@@ -565,6 +565,11 @@ describe('reports.profit.margin', () => {
         code: 'FORBIDDEN',
       });
     }
+    await expect(
+      appRouter.createCaller(buildContext('manager')).reports.profit.margin(marginInput)
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({ errorCode: 'PROFIT_REPORT_FORBIDDEN' }),
+    });
 
     const adminCaller = appRouter.createCaller(buildContext('admin'));
     await adminCaller.cashCloseSettings.update({ allowManagersProfitInDayClose: true });
@@ -1125,6 +1130,208 @@ describe('reports.profit.margin', () => {
     expect(report.byPaymentMethod).toEqual([
       expect.objectContaining({ method: 'credit', salesCount: 1, revenue: 100, cogs: 70 }),
     ]);
+  });
+
+  it('keeps zero-value lines out of a payment-method-filtered product split', async () => {
+    const db = getDatabase();
+    const sessionId = await seedCommittedSaleSession({ tenantId, cashierId: userId });
+    const saleAt = '2026-10-14T15:00:00.000Z';
+    const freeId = nanoid();
+    const paidId = nanoid();
+    await db.insert(products).values([
+      {
+        id: freeId,
+        tenantId,
+        name: 'Comped Bag',
+        sku: `PM-FREE-${nanoid(4)}`,
+        price: 0,
+        cost: 0,
+        tracksLots: false,
+        isActive: true,
+        createdAt: saleAt,
+        updatedAt: saleAt,
+      },
+      {
+        id: paidId,
+        tenantId,
+        name: 'Paid Scarf',
+        sku: `PM-PAID-${nanoid(4)}`,
+        price: 10,
+        cost: 6,
+        tracksLots: false,
+        isActive: true,
+        createdAt: saleAt,
+        updatedAt: saleAt,
+      },
+    ]);
+    const saleId = nanoid();
+    await db.insert(sales).values({
+      id: saleId,
+      tenantId,
+      saleNumber: `PM-FREE-${nanoid(4)}`,
+      subtotal: 10,
+      taxAmount: 0,
+      discountAmount: 0,
+      total: 10,
+      paymentMethod: 'card',
+      paymentStatus: 'paid',
+      status: 'completed',
+      cashSessionId: sessionId,
+      createdBy: userId,
+      checkoutCompletedAt: saleAt,
+      createdAt: saleAt,
+      updatedAt: saleAt,
+    });
+    await db.insert(saleItems).values([
+      {
+        id: nanoid(),
+        saleId,
+        productId: freeId,
+        quantity: 1,
+        unitEquivalence: 1,
+        unitPrice: 0,
+        total: 0,
+        taxAmount: 0,
+        costAtSale: 0,
+        inventoryCostCents: 0,
+        cogsCostCents: 0,
+      },
+      {
+        id: nanoid(),
+        saleId,
+        productId: paidId,
+        quantity: 1,
+        unitEquivalence: 1,
+        unitPrice: 10,
+        total: 10,
+        taxAmount: 0,
+        costAtSale: 6,
+        inventoryCostCents: 600,
+        cogsCostCents: 600,
+      },
+    ]);
+    await db.insert(salePayments).values({
+      id: nanoid(),
+      tenantId,
+      saleId,
+      method: 'card',
+      amount: 10,
+      createdAt: saleAt,
+    });
+
+    const report = computeProfitMarginReport(db, {
+      tenantId,
+      fromDate: '2026-10-14T00:00:00.000Z',
+      toDate: '2026-10-14T23:59:59.999Z',
+      limit: 50,
+      paymentMethod: 'card',
+    });
+
+    const byProduct = new Map(report.products.map(row => [row.productId, row]));
+    expect(byProduct.get(paidId)).toMatchObject({ revenue: 10, cogs: 6 });
+    expect(byProduct.get(freeId)?.revenue ?? 0).toBe(0);
+    expect(byProduct.get(freeId)?.cogs ?? 0).toBe(0);
+  });
+
+  it('books a commission once when comped lines remain across a later return', async () => {
+    const db = getDatabase();
+    const sessionId = await seedCommittedSaleSession({ tenantId, cashierId: userId });
+    const saleAt = '2026-10-15T15:00:00.000Z';
+    const returnAt = '2026-10-17T15:00:00.000Z';
+    const freeId = nanoid();
+    await db.insert(products).values({
+      id: freeId,
+      tenantId,
+      name: 'Comped Coffee',
+      sku: `PM-TIP-${nanoid(4)}`,
+      price: 0,
+      cost: 0,
+      tracksLots: false,
+      isActive: true,
+      createdAt: saleAt,
+      updatedAt: saleAt,
+    });
+    const saleId = nanoid();
+    const saleItemId = nanoid();
+    await db.insert(sales).values({
+      id: saleId,
+      tenantId,
+      saleNumber: `PM-TIP-${nanoid(4)}`,
+      subtotal: 0,
+      taxAmount: 0,
+      discountAmount: 0,
+      tipAmount: 10,
+      total: 10,
+      paymentMethod: 'card',
+      paymentStatus: 'paid',
+      status: 'completed',
+      cashSessionId: sessionId,
+      createdBy: userId,
+      checkoutCompletedAt: saleAt,
+      createdAt: saleAt,
+      updatedAt: saleAt,
+    });
+    await db.insert(saleItems).values({
+      id: saleItemId,
+      saleId,
+      productId: freeId,
+      quantity: 2,
+      unitEquivalence: 1,
+      unitPrice: 0,
+      total: 0,
+      taxAmount: 0,
+      costAtSale: 0,
+      inventoryCostCents: 0,
+      cogsCostCents: 0,
+    });
+    await db.insert(salePayments).values({
+      id: nanoid(),
+      tenantId,
+      saleId,
+      method: 'card',
+      amount: 10,
+      feeRatePct: 3,
+      feeAmount: 0.3,
+      createdAt: saleAt,
+    });
+    const returnId = nanoid();
+    await db.insert(saleReturns).values({
+      id: returnId,
+      tenantId,
+      saleId,
+      subtotal: 0,
+      discountAmount: 0,
+      taxAmount: 0,
+      refundAmount: 0,
+      createdBy: userId,
+      createdAt: returnAt,
+    });
+    await db.insert(saleReturnItems).values({
+      id: nanoid(),
+      tenantId,
+      saleReturnId: returnId,
+      saleItemId,
+      productId: freeId,
+      quantity: 1,
+      baseQuantity: 1,
+      unitEquivalence: 1,
+      unitPrice: 0,
+      subtotal: 0,
+      total: 0,
+      taxAmount: 0,
+      costAmount: 0,
+      createdAt: returnAt,
+    });
+
+    const fees = (fromDate: string, toDate: string) =>
+      computeProfitMarginReport(db, { tenantId, fromDate, toDate, limit: 50 }).summary.fees;
+    const saleDay = fees('2026-10-15T00:00:00.000Z', '2026-10-15T23:59:59.999Z');
+    const returnDay = fees('2026-10-17T00:00:00.000Z', '2026-10-17T23:59:59.999Z');
+    const full = fees('2026-10-15T00:00:00.000Z', '2026-10-17T23:59:59.999Z');
+
+    expect(saleDay).toBe(0.3);
+    expect(returnDay).toBe(0);
+    expect(roundMoney(saleDay + returnDay)).toBe(full);
   });
 
   it('attributes dated returns to refunded payment methods time-additively', async () => {

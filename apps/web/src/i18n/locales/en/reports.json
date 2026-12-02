@@ -38,6 +38,7 @@
       "unassignedChannel": "Unassigned destination",
       "filterActive": "Filtered by {{method}}",
       "exportCsv": "Export CSV",
+      "filename": "profitability-by-method",
       "columns": {
         "method": "Payment method",
         "sales": "Sales",
@@ -52,6 +53,8 @@
     "byProduct": {
       "title": "By product",
       "exportCsv": "Export CSV",
+      "filename": "profitability-by-product",
+      "skuHeader": "SKU",
       "emptyTitle": "No sales in this range",
       "emptyState": "There are no completed sales in the selected dates. Adjust the range to see profitability by product.",
       "columns": {

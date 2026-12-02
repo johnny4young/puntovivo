@@ -100,7 +100,8 @@ export function CompanyCashCloseSettingsCard() {
   };
 
   const handleSaveCommissions = () => {
-    const nextRates: Partial<Record<CommissionMethod, number>> = {};
+    // The server replaces the whole map, so keep rates this card does not edit.
+    const nextRates: Record<string, number> = { ...serverFeeRates };
     for (const method of COMMISSION_METHODS) {
       const raw = getFeeDisplay(method).trim().replace(',', '.');
       if (!raw) {
@@ -108,7 +109,10 @@ export function CompanyCashCloseSettingsCard() {
         continue;
       }
       const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) return;
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+        toast.error({ title: t('settings:company.cashClose.toast.invalidCommission') });
+        return;
+      }
       nextRates[method] = Math.round(parsed * 100) / 100;
     }
     updateMutation.mutate({ paymentFeeRates: nextRates });

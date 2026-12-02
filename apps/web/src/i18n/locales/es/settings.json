@@ -652,7 +652,8 @@
       "sessionNote": "Los cambios llegan a cada registro en el próximo inicio de sesión o al refrescar la página.",
       "toast": {
         "saved": "Ajustes de cierre de caja guardados",
-        "saveError": "No se pudieron guardar los ajustes de cierre de caja"
+        "saveError": "No se pudieron guardar los ajustes de cierre de caja",
+        "invalidCommission": "Las comisiones deben estar entre 0 y 100 %"
       }
     },
     "lossPrevention": {

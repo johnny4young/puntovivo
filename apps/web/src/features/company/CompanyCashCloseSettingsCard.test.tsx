@@ -145,4 +145,24 @@ describe('CompanyCashCloseSettingsCard', () => {
       paymentFeeRates: { card: 2.95, transfer: 0, cash: 0, credit: 0, other: 0 },
     });
   });
+
+  it('keeps rates this card does not edit and rejects an out-of-range commission', () => {
+    getResponse = {
+      ...getResponse,
+      paymentFeeRates: { loyalty: 1.5 } as typeof getResponse.paymentFeeRates,
+    };
+    render(<CompanyCashCloseSettingsCard />);
+
+    const cardInput = screen.getByTestId('commission-rate-card') as HTMLInputElement;
+    fireEvent.change(cardInput, { target: { value: '150' } });
+    fireEvent.click(screen.getByTestId('cash-close-commissions-save'));
+    expect(updateMutate).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(cardInput, { target: { value: '3' } });
+    fireEvent.click(screen.getByTestId('cash-close-commissions-save'));
+    expect(updateMutate).toHaveBeenCalledWith({
+      paymentFeeRates: { loyalty: 1.5, card: 3, transfer: 0, cash: 0, credit: 0, other: 0 },
+    });
+  });
 });

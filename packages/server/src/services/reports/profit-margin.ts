@@ -194,6 +194,20 @@ function allocateAmount<K extends string>(
   return result;
 }
 
+/** Value-weighted line split; equal weights only when every line is zero. */
+function lineSplitWeights(
+  lines: ReadonlyArray<{ saleItemId: string }>,
+  valueOf: (line: { saleItemId: string }) => number | undefined
+): Array<{ key: string; weight: number }> {
+  const weighted = lines.map(line => ({
+    key: line.saleItemId,
+    weight: Math.abs(valueOf(line) ?? 0),
+  }));
+  return weighted.some(entry => entry.weight > 0)
+    ? weighted
+    : weighted.map(entry => ({ ...entry, weight: 1 }));
+}
+
 function allocateQuantity<K extends string>(
   totalQty: number,
   entries: ReadonlyArray<{ key: K; weight: number }>
@@ -697,10 +711,12 @@ function readProfitMarginSnapshot(
     let openingCogs = 0;
     let closingRevenue = 0;
     let closingCogs = 0;
+    let hasOpeningQty = false;
     let hasRemainingQty = false;
     for (const line of ticket.lines) {
       const position = positions.get(line.saleItemId);
       if (!position) continue;
+      if (position.opening.quantity > 0) hasOpeningQty = true;
       openingRevenue = roundMoney(openingRevenue + position.opening.revenue);
       openingCogs = roundMoney(openingCogs + position.opening.cogs);
       closingRevenue = roundMoney(closingRevenue + position.closing.revenue);
@@ -752,7 +768,7 @@ function readProfitMarginSnapshot(
       const oCogs = openingCogsMap.get(channelKey) ?? 0;
       const cCogs = closingCogsMap.get(channelKey) ?? 0;
       const oFee =
-        openingRevenue === 0 && openingCogs === 0
+        !hasOpeningQty && openingRevenue === 0 && openingCogs === 0
           ? 0
           : (openingState.feesByChannel.get(channelKey) ?? 0);
       const cFee =
@@ -831,31 +847,19 @@ function readProfitMarginSnapshot(
       totalFees = roundMoney(totalFees + ticketMethodFeesDelta);
       const openingLineRev = allocateAmount(
         ticketMethodOpeningRev,
-        ticket.lines.map(l => ({
-          key: l.saleItemId,
-          weight: Math.abs(positions.get(l.saleItemId)?.opening.revenue ?? 0) || 1,
-        }))
+        lineSplitWeights(ticket.lines, line => positions.get(line.saleItemId)?.opening.revenue)
       );
       const closingLineRev = allocateAmount(
         ticketMethodClosingRev,
-        ticket.lines.map(l => ({
-          key: l.saleItemId,
-          weight: Math.abs(positions.get(l.saleItemId)?.closing.revenue ?? 0) || 1,
-        }))
+        lineSplitWeights(ticket.lines, line => positions.get(line.saleItemId)?.closing.revenue)
       );
       const openingLineCogs = allocateAmount(
         ticketMethodOpeningCogs,
-        ticket.lines.map(l => ({
-          key: l.saleItemId,
-          weight: Math.abs(positions.get(l.saleItemId)?.opening.cogs ?? 0) || 1,
-        }))
+        lineSplitWeights(ticket.lines, line => positions.get(line.saleItemId)?.opening.cogs)
       );
       const closingLineCogs = allocateAmount(
         ticketMethodClosingCogs,
-        ticket.lines.map(l => ({
-          key: l.saleItemId,
-          weight: Math.abs(positions.get(l.saleItemId)?.closing.cogs ?? 0) || 1,
-        }))
+        lineSplitWeights(ticket.lines, line => positions.get(line.saleItemId)?.closing.cogs)
       );
 
       const openingTotalW = openingState.weights.reduce((s, w) => roundMoney(s + w.weight), 0);
