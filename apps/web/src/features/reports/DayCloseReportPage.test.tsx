@@ -1,7 +1,7 @@
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@/test/utils';
+import { fireEvent, render, screen, waitFor } from '@/test/utils';
 import { DayCloseReportPage } from './DayCloseReportPage';
 import { setActiveTenantLocale } from '@/lib/utils';
 
@@ -437,5 +437,20 @@ describe('DayCloseReportPage (-141b)', () => {
     rerender(<DayCloseReportPage />);
     expect(lastProfitQueryArgs?.options?.enabled).toBe(false);
     expect(screen.queryByTestId('day-close-payment-profitability-section')).not.toBeInTheDocument();
+  });
+
+  it('refreshes profitability only when a day-close report loads', async () => {
+    mockData = reportFixture();
+    signoffRefetch.mockResolvedValue({ data: null });
+    refetch.mockResolvedValue({ data: undefined });
+    render(<DayCloseReportPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: /actualizar|refresh/i }));
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+    expect(profitRefetch).not.toHaveBeenCalled();
+
+    refetch.mockResolvedValue({ data: reportFixture() });
+    fireEvent.click(screen.getByRole('button', { name: /actualizar|refresh/i }));
+    await waitFor(() => expect(profitRefetch).toHaveBeenCalledTimes(1));
   });
 });

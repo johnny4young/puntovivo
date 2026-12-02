@@ -1022,6 +1022,86 @@ describe('reports.profit.margin', () => {
     });
   });
 
+  it('books an unpaid ticket with only a zero-amount tender row as credit', async () => {
+    const db = getDatabase();
+    const site = await db
+      .select()
+      .from(sites)
+      .where(and(eq(sites.tenantId, tenantId), eq(sites.isActive, true)))
+      .get();
+    if (!site) throw new Error('Expected active site');
+    const sessionId = await seedCommittedSaleSession({
+      tenantId,
+      cashierId: userId,
+      siteId: site.id,
+    });
+
+    const prodId = nanoid();
+    const saleId = nanoid();
+    const saleDay = '2026-10-07T15:00:00.000Z';
+    await db.insert(products).values({
+      id: prodId,
+      tenantId,
+      name: 'Pending Zero Tender',
+      sku: `PM-ZERO-${nanoid(4)}`,
+      price: 100,
+      cost: 70,
+      tracksLots: false,
+      isActive: true,
+      createdAt: saleDay,
+      updatedAt: saleDay,
+    });
+    await db.insert(sales).values({
+      id: saleId,
+      tenantId,
+      saleNumber: `PM-ZERO-${nanoid(4)}`,
+      subtotal: 100,
+      taxAmount: 0,
+      discountAmount: 0,
+      total: 100,
+      paymentMethod: 'cash',
+      paymentStatus: 'pending',
+      status: 'completed',
+      cashSessionId: sessionId,
+      createdBy: userId,
+      checkoutCompletedAt: saleDay,
+      createdAt: saleDay,
+      updatedAt: saleDay,
+    });
+    await db.insert(saleItems).values({
+      id: nanoid(),
+      saleId,
+      productId: prodId,
+      quantity: 1,
+      unitEquivalence: 1,
+      unitPrice: 100,
+      total: 100,
+      taxAmount: 0,
+      costAtSale: 70,
+      inventoryCostCents: 7000,
+      cogsCostCents: 7000,
+    });
+    await db.insert(salePayments).values({
+      id: nanoid(),
+      tenantId,
+      saleId,
+      method: 'cash',
+      amount: 0,
+      createdAt: saleDay,
+    });
+
+    const report = computeProfitMarginReport(db, {
+      tenantId,
+      fromDate: '2026-10-07T00:00:00.000Z',
+      toDate: '2026-10-07T23:59:59.999Z',
+      limit: 50,
+    });
+
+    expect(report.byPaymentMethod).toEqual([
+      expect.objectContaining({ method: 'credit', salesCount: 1, revenue: 100, cogs: 70 }),
+    ]);
+  });
+
   it('attributes dated returns to refunded payment methods time-additively', async () => {
     const db = getDatabase();
     const site = await db

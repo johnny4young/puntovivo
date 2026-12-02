@@ -181,8 +181,9 @@ function subtractReturnAllocations(
 
 /**
  * Compute the profit/margin report for a tenant over a date range. Pure read —
- * no writes, no side effects. Three set-based queries load affected sale
- * lines, their lot costs, and dated frozen returns. Subtracting opening from
+ * no writes, no side effects. Set-based queries load affected sale lines,
+ * their lot costs, dated frozen returns, tenders and return payment
+ * allocations. Subtracting opening from
  * closing positions preserves the existing per-ticket discount allocation,
  * including its final cent, without moving refunds back to the sale date.
  */
@@ -524,8 +525,10 @@ function readProfitMarginSnapshot(
 
   for (const ticket of tickets.values()) {
     const baseTenders = new Map<PaymentMethod, number>(tendersBySale.get(ticket.saleId) ?? []);
-    const positiveBase = buildPositiveWeights(baseTenders);
-    if (positiveBase.length > 0) {
+    // Any persisted tender row, even a zero one, means the untendered rest is
+    // credit, matching the return planner.
+    if (baseTenders.size > 0) {
+      const positiveBase = buildPositiveWeights(baseTenders);
       const paidTotal = positiveBase.reduce((sum, entry) => roundMoney(sum + entry.weight), 0);
       const unpaidCredit = roundMoney(ticket.saleTotal - paidTotal);
       if (

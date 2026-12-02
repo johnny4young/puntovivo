@@ -102,7 +102,7 @@ export function DayCloseReportPage() {
   );
   const report = signoff?.report ?? reportQuery.data;
   // Admin-only profitability split queried separately so the signed day-close
-  // evidence hash stays untouched and non-admin managers never see COGS/margin.
+  // evidence hash stays untouched; this page shows COGS/margin to admins only.
   const profitQuery = trpc.reports.profit.margin.useQuery(
     {
       fromDay: date,
@@ -145,8 +145,8 @@ export function DayCloseReportPage() {
     signoffQuery.isFetching || reportQuery.isFetching || (isAdmin && profitQuery.isFetching);
   const refresh = async () => {
     const refreshedSignoff = await signoffQuery.refetch();
-    if (!refreshedSignoff.data) await reportQuery.refetch();
-    if (isAdmin) await profitQuery.refetch();
+    const refreshedReport = refreshedSignoff.data?.report ?? (await reportQuery.refetch()).data;
+    if (isAdmin && refreshedReport) await profitQuery.refetch();
   };
   const downloadSignedPdf = async () => {
     if (!signoff?.pdf) return;
