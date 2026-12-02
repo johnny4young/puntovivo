@@ -86,9 +86,9 @@ journal, su archivo SQL existe, su `prevId` es igual al `id` de
 `latest_snapshot.json` y cada tabla, índice y columna que su contenido cambia
 sobre `latest_snapshot.json` aparece en ese SQL. Un `prevId` correcto no
 demuestra por sí solo que el snapshot de la rama incluya lo que `main` cambió
-desde entonces. Después drizzle-kit informa que no hay cambios de esquema. El `.sql` nunca se regenera, así que se conservan los cambios de datos
-escritos a mano y el `tag`/`when` del journal. En cualquier otro caso el
-wrapper se detiene sin cambiar nada y la migración se debe generar de nuevo
+desde entonces. Después drizzle-kit informa que no hay cambios de esquema. El
+`.sql` nunca se regenera, así que se conservan los cambios de datos escritos a
+mano y el `tag`/`when` del journal. En cualquier otro caso el wrapper se detiene sin cambiar nada y la migración se debe generar de nuevo
 sobre `main`. Una rama apilada sobre otra ya adoptada puede traer el mismo
 snapshot de vuelta después del rebase; el wrapper lo borra si coincide con
 `latest_snapshot.json`.

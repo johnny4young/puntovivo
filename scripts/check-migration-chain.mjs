@@ -23,7 +23,7 @@
 
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const LATEST_SNAPSHOT = 'latest_snapshot.json';
 const META_FILES = ['_journal.json', LATEST_SNAPSHOT];
@@ -98,20 +98,36 @@ export function inspectMigrationChain({ journal, sqlTags, metaFiles, latestSnaps
   return problems;
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** The shape the next generate relies on; content is the drift test's job. */
 function inspectLatestSnapshot(snapshot) {
-  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+  if (!isPlainObject(snapshot)) {
     return [`meta/${LATEST_SNAPSHOT} is not a JSON object`];
   }
   const problems = [];
   if (snapshot.version !== '6') problems.push(`meta/${LATEST_SNAPSHOT} version is not 6`);
   if (snapshot.dialect !== 'sqlite') problems.push(`meta/${LATEST_SNAPSHOT} dialect is not sqlite`);
-  if (typeof snapshot.id !== 'string' || snapshot.id === '') {
+  if (typeof snapshot.id !== 'string' || snapshot.id.trim() === '') {
     problems.push(`meta/${LATEST_SNAPSHOT} has no id`);
   }
-  const { tables } = snapshot;
-  if (!tables || typeof tables !== 'object' || Array.isArray(tables)) {
+  if (!isPlainObject(snapshot.tables)) {
     problems.push(`meta/${LATEST_SNAPSHOT} has no tables object`);
+  }
+  if (!isPlainObject(snapshot.views)) {
+    problems.push(`meta/${LATEST_SNAPSHOT} has no views object`);
+  }
+  if (!isPlainObject(snapshot.enums)) {
+    problems.push(`meta/${LATEST_SNAPSHOT} has no enums object`);
+  }
+  if (
+    !isPlainObject(snapshot._meta) ||
+    !isPlainObject(snapshot._meta.tables) ||
+    !isPlainObject(snapshot._meta.columns)
+  ) {
+    problems.push(`meta/${LATEST_SNAPSHOT} has no _meta object`);
   }
   return problems;
 }
@@ -144,12 +160,12 @@ export function readMigrationChain(migrationsFolder) {
 
 const MIGRATIONS_FOLDER = resolve(process.cwd(), 'packages/server/src/db/migrations');
 
-// import.meta.url is symlink-resolved, argv[1] is not: compare real paths so a
-// symlinked checkout still runs the gate instead of exiting 0 silently.
+// Compare real paths on both sides so symlinked checkouts and Windows drive-letter
+// casing still run the gate instead of exiting 0 silently.
 export function isMainModule(entryPath, moduleUrl = import.meta.url) {
   if (!entryPath) return false;
   try {
-    return moduleUrl === pathToFileURL(realpathSync(entryPath)).href;
+    return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(entryPath);
   } catch {
     return false;
   }

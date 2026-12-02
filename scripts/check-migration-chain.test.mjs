@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { join, resolve } from 'node:path';
@@ -22,7 +22,16 @@ function soundChain() {
     },
     sqlTags: new Set(['0054_split_return_state', '0055_retail_inventory_counts']),
     metaFiles: ['_journal.json', 'latest_snapshot.json'],
-    latestSnapshot: { version: '6', dialect: 'sqlite', id: 'b', prevId: 'a', tables: {} },
+    latestSnapshot: {
+      version: '6',
+      dialect: 'sqlite',
+      id: 'b',
+      prevId: 'a',
+      tables: {},
+      views: {},
+      enums: {},
+      _meta: { tables: {}, columns: {} },
+    },
   };
 }
 
@@ -66,7 +75,9 @@ test('catches a missing canonical snapshot', () => {
   const chain = soundChain();
   chain.metaFiles = ['_journal.json'];
   chain.latestSnapshot = null;
-  assert.match(inspectMigrationChain(chain).join('\n'), /latest_snapshot\.json is missing/);
+  const problems = inspectMigrationChain(chain);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /latest_snapshot\.json is missing/);
 });
 
 test('catches a canonical snapshot with the wrong shape', () => {
@@ -74,15 +85,22 @@ test('catches a canonical snapshot with the wrong shape', () => {
     [{ version: '7' }, /version is not 6/],
     [{ dialect: 'postgresql' }, /dialect is not sqlite/],
     [{ id: '' }, /has no id/],
+    [{ id: '   ' }, /has no id/],
     [{ tables: [] }, /has no tables object/],
+    [{ tables: null }, /has no tables object/],
+    [{ views: null }, /has no views object/],
+    [{ enums: [] }, /has no enums object/],
+    [{ _meta: {} }, /has no _meta object/],
   ]) {
     const chain = soundChain();
     chain.latestSnapshot = { ...chain.latestSnapshot, ...patch };
     assert.match(inspectMigrationChain(chain).join('\n'), pattern);
   }
-  const chain = soundChain();
-  chain.latestSnapshot = null;
-  assert.match(inspectMigrationChain(chain).join('\n'), /is not a JSON object/);
+  for (const badRoot of [null, [], 'not-an-object']) {
+    const chain = soundChain();
+    chain.latestSnapshot = badRoot;
+    assert.match(inspectMigrationChain(chain).join('\n'), /is not a JSON object/);
+  }
 });
 
 test('catches a duplicated index, timestamp, or tag', () => {
@@ -140,6 +158,36 @@ test('reading a folder without a chain fails instead of reporting a sound one', 
   const dir = mkdtempSync(join(tmpdir(), 'chain-gate-empty-'));
   try {
     assert.throws(() => readMigrationChain(dir));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readMigrationChain handles missing, malformed, and non-object latest_snapshot.json on disk', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chain-gate-disk-'));
+  try {
+    const meta = join(dir, 'meta');
+    mkdirSync(meta);
+    writeFileSync(
+      join(meta, '_journal.json'),
+      JSON.stringify({
+        version: '7',
+        dialect: 'sqlite',
+        entries: [{ idx: 0, when: 100, tag: '0000_base' }],
+      })
+    );
+    writeFileSync(join(dir, '0000_base.sql'), 'SELECT 1;');
+
+    assert.match(
+      inspectMigrationChain(readMigrationChain(dir)).join('\n'),
+      /latest_snapshot\.json is missing/
+    );
+
+    writeFileSync(join(meta, 'latest_snapshot.json'), '{not valid json');
+    assert.match(inspectMigrationChain(readMigrationChain(dir)).join('\n'), /is not a JSON object/);
+
+    writeFileSync(join(meta, 'latest_snapshot.json'), '[]');
+    assert.match(inspectMigrationChain(readMigrationChain(dir)).join('\n'), /is not a JSON object/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

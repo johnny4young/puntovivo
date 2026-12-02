@@ -131,8 +131,8 @@ afterEach(() => {
 });
 
 /** A migrations folder whose journal stops after `afterIdx`. */
-function migrationsPrefix(afterIdx: number): string {
-  const prefix = join(workdir!, 'migrations');
+function migrationsPrefix(afterIdx: number, baseDir = workdir!): string {
+  const prefix = join(baseDir, 'migrations');
   cpSync(MIGRATIONS, prefix, { recursive: true });
   const journalPath = join(prefix, 'meta/_journal.json');
   const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
@@ -154,11 +154,17 @@ function rawClient(): DatabaseType.Database {
   return (getDatabase() as unknown as { $client: DatabaseType.Database }).$client;
 }
 
+function quoteSqliteIdentifier(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
 interface SchemaObject {
   table: string;
   sql: string | null;
   columns: Array<Record<string, unknown> & { name: string }>;
+  foreignKeys?: Array<Record<string, unknown>>;
   unique?: boolean;
+  partial?: boolean;
 }
 
 const shapes = new Map<number, { objects: Map<string, SchemaObject> }>();
@@ -167,12 +173,12 @@ const shapes = new Map<number, { objects: Map<string, SchemaObject> }>();
 async function schemaAfter(afterIdx: number): Promise<{ objects: Map<string, SchemaObject> }> {
   const cached = shapes.get(afterIdx);
   if (cached) return cached;
-  workdir = mkdtempSync(join(tmpdir(), 'puntovivo-replay-shape-'));
+  const dir = mkdtempSync(join(tmpdir(), 'puntovivo-replay-shape-'));
   try {
     await initDatabase({
-      dbPath: join(workdir, 'shape.db'),
+      dbPath: join(dir, 'shape.db'),
       seedData: false,
-      migrationsFolder: migrationsPrefix(afterIdx),
+      migrationsFolder: migrationsPrefix(afterIdx, dir),
     });
     const sqlite = rawClient();
     const rows = sqlite
@@ -185,17 +191,23 @@ async function schemaAfter(afterIdx: number): Promise<{ objects: Map<string, Sch
     for (const row of rows) {
       const object: SchemaObject = { table: row.tableName, sql: row.sql, columns: [] };
       if (row.type === 'table') {
+        const quoted = quoteSqliteIdentifier(row.name);
         object.columns = sqlite
-          .prepare(`PRAGMA table_info(${JSON.stringify(row.name)})`)
+          .prepare(`PRAGMA table_xinfo(${quoted})`)
           .all() as SchemaObject['columns'];
+        object.foreignKeys = sqlite.prepare(`PRAGMA foreign_key_list(${quoted})`).all() as Array<
+          Record<string, unknown>
+        >;
       } else if (row.type === 'index') {
         object.columns = sqlite
-          .prepare(`PRAGMA index_info(${JSON.stringify(row.name)})`)
+          .prepare(`PRAGMA index_info(${quoteSqliteIdentifier(row.name)})`)
           .all() as SchemaObject['columns'];
         const listed = sqlite
-          .prepare(`PRAGMA index_list(${JSON.stringify(row.tableName)})`)
-          .all() as Array<{ name: string; unique: number }>;
-        object.unique = listed.find(index => index.name === row.name)?.unique === 1;
+          .prepare(`PRAGMA index_list(${quoteSqliteIdentifier(row.tableName)})`)
+          .all() as Array<{ name: string; unique: number; partial: number }>;
+        const entry = listed.find(index => index.name === row.name);
+        object.unique = entry?.unique === 1;
+        object.partial = entry?.partial === 1;
       }
       objects.set(`${row.type}:${row.name}`, object);
     }
@@ -204,8 +216,7 @@ async function schemaAfter(afterIdx: number): Promise<{ objects: Map<string, Sch
     return shape;
   } finally {
     closeDatabase();
-    rmSync(workdir, { recursive: true, force: true });
-    workdir = null;
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -358,23 +369,34 @@ describe('migration replay against a non-empty database', () => {
     for (const [name, shape] of previous.objects) {
       if (name !== 'table:ai_audit_log') expect(current.objects.get(name), name).toEqual(shape);
     }
-    const before = previous.objects.get('table:ai_audit_log')!.columns;
-    const after = current.objects.get('table:ai_audit_log')!.columns;
+    const beforeTable = previous.objects.get('table:ai_audit_log')!;
+    const afterTable = current.objects.get('table:ai_audit_log')!;
+    const before = beforeTable.columns;
+    const after = afterTable.columns;
     expect(before.map(column => column.name)).not.toContain('scope_site_ids');
     expect(after.slice(0, before.length)).toEqual(before);
     expect(after.slice(before.length)).toEqual([
-      expect.objectContaining({ name: 'scope_site_ids', type: 'TEXT', notnull: 0 }),
+      expect.objectContaining({
+        name: 'scope_site_ids',
+        type: 'TEXT',
+        notnull: 0,
+        dflt_value: null,
+        pk: 0,
+      }),
     ]);
+    expect(afterTable.foreignKeys).toEqual(beforeTable.foreignKeys);
     const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8')) as {
       entries: Array<{ idx: number; tag: string; when: number }>;
     };
-    expect(journal.entries[91]?.tag).toBe('0091_puzzling_sunfire');
-    expect(journal.entries[92]?.tag).toBe('0092_ai_copilot_scope_sites');
+    const entry91 = journal.entries.find(entry => entry.idx === 91);
+    const entry92 = journal.entries.find(entry => entry.idx === 92);
+    expect(entry91?.tag).toBe('0091_puzzling_sunfire');
+    expect(entry92?.tag).toBe('0092_ai_copilot_scope_sites');
     expect(journal.entries.map(entry => entry.idx)).toEqual(
       journal.entries.map((_entry, index) => index)
     );
     expect(new Set(journal.entries.map(entry => entry.tag)).size).toBe(journal.entries.length);
-    expect(journal.entries[92]!.when).toBeGreaterThan(journal.entries[91]!.when);
+    expect(entry92!.when).toBeGreaterThan(entry91!.when);
   }, 180_000);
 
   it('extends analytics scope and payment history with only the budget reservation table at 0093', async () => {
@@ -398,11 +420,16 @@ describe('migration replay against a non-empty database', () => {
     expect(current.objects.get('index:idx_ai_budget_reservations_tenant_month')).toMatchObject({
       table: 'ai_budget_reservations',
       unique: true,
+      partial: false,
       columns: [{ name: 'tenant_id' }, { name: 'month_start' }],
     });
-    const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8'));
-    expect(journal.entries[93]).toMatchObject({ idx: 93, tag: '0093_ai_budget_reservations' });
-    expect(journal.entries[93].when).toBeGreaterThan(journal.entries[92].when);
+    const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8')) as {
+      entries: Array<{ idx: number; tag: string; when: number }>;
+    };
+    const entry92 = journal.entries.find(entry => entry.idx === 92);
+    const entry93 = journal.entries.find(entry => entry.idx === 93);
+    expect(entry93).toMatchObject({ idx: 93, tag: '0093_ai_budget_reservations' });
+    expect(entry93!.when).toBeGreaterThan(entry92!.when);
   }, 180_000);
 
   it('declares a fixture for every point the chain is seeded at', () => {

@@ -24,7 +24,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { renameAmbiguities, unexplainedObjects } from './snapshot-diff.mjs';
 
@@ -43,7 +43,7 @@ const FORBIDDEN_FLAGS = [
   '--casing',
 ];
 const REGENERATE_HINT =
-  'Regenerate the migration on top of main with: pnpm --filter @puntovivo/server run db:generate -- --name=<name>';
+  'Remove the stale migration SQL, journal entry, and numbered snapshot, then regenerate on top of main with: pnpm --filter @puntovivo/server run db:generate -- --name=<name>';
 
 export class GenerateMigrationError extends Error {}
 
@@ -79,14 +79,20 @@ export function parseArguments(argv) {
 }
 
 function readJson(path) {
-  return JSON.parse(readFileSync(path, 'utf8'));
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    throw new GenerateMigrationError(
+      `Invalid JSON at ${path}: ${String(error?.message ?? error).split('\n')[0]}`
+    );
+  }
 }
 
 function padIndex(idx) {
   return String(idx).padStart(4, '0');
 }
 
-/** The files db:generate owns; fails closed when the canonical pair is missing. */
+/** The files db:generate owns; fails closed when the canonical pair is missing or stray files exist. */
 export function readMeta(metaDir) {
   const journalPath = join(metaDir, JOURNAL);
   const latestPath = join(metaDir, LATEST_SNAPSHOT);
@@ -99,11 +105,25 @@ export function readMeta(metaDir) {
       `No ${LATEST_SNAPSHOT} in ${metaDir}; refusing to generate against an empty schema.`
     );
   }
-  const numbered = readdirSync(metaDir)
-    .map(name => NUMBERED_SNAPSHOT.exec(name))
-    .filter(Boolean)
-    .map(match => ({ file: match[0], number: match[1] }))
-    .sort((a, b) => a.file.localeCompare(b.file));
+  const entries = readdirSync(metaDir);
+  const numbered = [];
+  const unexpected = [];
+  for (const name of entries) {
+    if (name === JOURNAL || name === LATEST_SNAPSHOT) continue;
+    const match = NUMBERED_SNAPSHOT.exec(name);
+    if (match) {
+      numbered.push({ file: match[0], number: match[1] });
+    } else {
+      unexpected.push(name);
+    }
+  }
+  // drizzle-kit reads every non-underscore file in meta/ as a snapshot; reject any stray entry.
+  if (unexpected.length > 0) {
+    throw new GenerateMigrationError(
+      `meta/ holds unexpected file(s) (${unexpected.sort().join(', ')}); remove them before running db:generate.`
+    );
+  }
+  numbered.sort((a, b) => a.file.localeCompare(b.file));
   return { journal: readJson(journalPath), latest: readJson(latestPath), numbered };
 }
 
@@ -112,10 +132,15 @@ export function readMeta(metaDir) {
  * from latest_snapshot.json. Throws without touching anything otherwise.
  */
 function assertPromotable(metaDir, { journal, latest }, file) {
-  const entries = journal.entries ?? [];
+  const entries = Array.isArray(journal?.entries) ? journal.entries : [];
   const newest = entries.at(-1);
   const number = file.slice(0, 4);
-  if (!newest || number !== padIndex(newest.idx) || number !== newest.tag.slice(0, 4)) {
+  if (
+    !newest ||
+    typeof newest.tag !== 'string' ||
+    number !== padIndex(newest.idx) ||
+    number !== newest.tag.slice(0, 4)
+  ) {
     throw new GenerateMigrationError(
       `meta/${file} does not belong to the newest journal entry (${newest?.tag ?? 'none'}). ${REGENERATE_HINT}`
     );
@@ -123,7 +148,15 @@ function assertPromotable(metaDir, { journal, latest }, file) {
   if (!existsSync(join(dirname(metaDir), `${newest.tag}.sql`))) {
     throw new GenerateMigrationError(`meta/${file} has no ${newest.tag}.sql beside it.`);
   }
+  if (typeof latest?.id !== 'string' || latest.id.trim() === '') {
+    throw new GenerateMigrationError(
+      `meta/${LATEST_SNAPSHOT} has no id; restore it from main before running db:generate.`
+    );
+  }
   const snapshot = readJson(join(metaDir, file));
+  if (typeof snapshot?.id !== 'string' || snapshot.id.trim() === '') {
+    throw new GenerateMigrationError(`meta/${file} has no id. ${REGENERATE_HINT}`);
+  }
   if (snapshot.prevId !== latest.id) {
     throw new GenerateMigrationError(
       `meta/${file} was generated from ${snapshot.prevId}, not from ${LATEST_SNAPSHOT} (${latest.id}). ${REGENERATE_HINT}`
@@ -145,7 +178,7 @@ async function assertDescends(metaDir, { journal, latest }, file, snapshot) {
     );
   let ambiguities;
   try {
-    ambiguities = renameAmbiguities(latest.tables, snapshot.tables);
+    ambiguities = renameAmbiguities(latest.tables, snapshot.tables, latest.views, snapshot.views);
   } catch (error) {
     throw invalid(error);
   }
@@ -197,8 +230,7 @@ export async function reconcileMeta(metaDir) {
   }
   const [{ file }] = meta.numbered;
   // A branch stacked on one already adopted brings the same snapshot back.
-  const latestText = readFileSync(join(metaDir, LATEST_SNAPSHOT), 'utf8');
-  if (serializeSnapshot(readJson(join(metaDir, file))) === latestText) {
+  if (serializeSnapshot(readJson(join(metaDir, file))) === serializeSnapshot(meta.latest)) {
     rmSync(join(metaDir, file));
     return file;
   }
@@ -261,7 +293,7 @@ export async function generateMigration({
 export function isMainModule(entryPath, moduleUrl = import.meta.url) {
   if (!entryPath) return false;
   try {
-    return moduleUrl === pathToFileURL(realpathSync(entryPath)).href;
+    return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(entryPath);
   } catch {
     return false;
   }

@@ -86,7 +86,11 @@ function scriptFilters(jobs, scripts) {
 // The script test files a package script runs, including nested, workspace
 // package and .mts tests, as repository-relative paths.
 function scriptTests(scriptText) {
-  return scriptText.match(/(?<![\w./-])(?:[\w.-]+\/)*scripts\/[\w./-]+\.test\.m[jt]s/gu) ?? [];
+  return [
+    ...scriptText.matchAll(
+      /(?<![\w./-])(?:\.\/)?((?:(?!\.\.?\/)[\w.-]+\/)*scripts\/[\w./-]+\.test\.m[jt]s)(?![\w./-])/gu
+    ),
+  ].map(match => match[1]);
 }
 
 // dorny/paths-filter matches with picomatch (dot: true). The filters use * and
@@ -357,9 +361,14 @@ test('step-gated pharmacy journeys are scheduled by every input they import', ()
 test('the filters, jobs, globs and references are read the way CI resolves them', () => {
   assert.deepEqual(
     scriptTests(
-      'node --test scripts/a.test.mjs packages/server/scripts/b.test.mjs scripts/lib/c.test.mts'
+      'node --test scripts/a.test.mjs ./scripts/d.test.mjs packages/server/scripts/b.test.mjs scripts/lib/c.test.mts ../scripts/out.test.mjs my-scripts/e.test.mjs scripts/f.test.mjs.bak'
     ),
-    ['scripts/a.test.mjs', 'packages/server/scripts/b.test.mjs', 'scripts/lib/c.test.mts']
+    [
+      'scripts/a.test.mjs',
+      'scripts/d.test.mjs',
+      'packages/server/scripts/b.test.mjs',
+      'scripts/lib/c.test.mts',
+    ]
   );
   const workflow = [
     '          filters: |',

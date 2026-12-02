@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
 import { renameAmbiguities } from '../../scripts/snapshot-diff.mjs';
 import * as schema from '../db/schema.js';
 
-const SNAPSHOT = resolve(process.cwd(), 'src/db/migrations/meta/latest_snapshot.json');
+const SNAPSHOT = resolve(import.meta.dirname, '../db/migrations/meta/latest_snapshot.json');
 const FIX = 'pnpm --filter @puntovivo/server run db:generate -- --name=<name>';
 
 type Snapshot = Parameters<typeof generateSQLiteMigration>[0];
@@ -27,7 +27,12 @@ describe('schema.ts and latest_snapshot.json', () => {
     const latest = JSON.parse(readFileSync(SNAPSHOT, 'utf8')) as Snapshot;
     const current = await generateSQLiteDrizzleJson(schema as Record<string, unknown>, latest.id);
 
-    const ambiguities = renameAmbiguities(latest.tables, current.tables);
+    const ambiguities = renameAmbiguities(
+      latest.tables,
+      current.tables,
+      latest.views,
+      current.views
+    );
     expect(ambiguities, `schema.ts drifted from the snapshot. Run ${FIX}`).toEqual([]);
 
     const pending = await generateSQLiteMigration(latest, current);

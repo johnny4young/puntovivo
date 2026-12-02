@@ -18,11 +18,12 @@ import {
   GenerateMigrationError,
   canonicalize,
   generateMigration,
+  isMainModule,
   parseArguments,
   reconcileMeta,
   serializeSnapshot,
 } from './generate-migration.mjs';
-import { touchedObjects, unexplainedObjects } from './snapshot-diff.mjs';
+import { renameAmbiguities, touchedObjects, unexplainedObjects } from './snapshot-diff.mjs';
 
 const PACKAGE_DIR = resolve(import.meta.dirname, '..');
 const REAL_MIGRATIONS = join(PACKAGE_DIR, 'src', 'db', 'migrations');
@@ -110,11 +111,10 @@ function addMigration(dir, tag, content, sql = 'SELECT 1;') {
 
 function tree(dir) {
   const files = {};
-  for (const name of readdirSync(dir, { recursive: true })) {
-    const path = join(dir, name);
-    if (name.endsWith('.json') || name.endsWith('.sql') || name.includes('.tmp')) {
-      files[name] = readFileSync(path, 'utf8');
-    }
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const fullPath = join(entry.parentPath, entry.name);
+    files[relative(dir, fullPath)] = readFileSync(fullPath, 'utf8');
   }
   return files;
 }
@@ -149,6 +149,8 @@ test('flags that move meta/ or rename snapshots are refused in both spellings', 
   ]) {
     assert.throws(() => parseArguments([`${flag}=x`]), GenerateMigrationError, flag);
     assert.throws(() => parseArguments([flag, 'x']), GenerateMigrationError, flag);
+    assert.throws(() => parseArguments([flag]), GenerateMigrationError, `${flag} bare`);
+    assert.throws(() => parseArguments(['--', `${flag}=x`]), GenerateMigrationError, `-- ${flag}`);
   }
   assert.deepEqual(parseArguments(['--', '--name=probe', '--custom']), [
     '--name=probe',
@@ -180,45 +182,75 @@ test('adopts the numbered snapshot an old-format branch carries', async () => {
   });
 });
 
-test('drops a numbered snapshot that was already promoted', async () => {
+test('drops a numbered snapshot that was already promoted (including CRLF latest)', async () => {
   // A branch stacked on an adopted one replays the same snapshot after its rebase.
   await withFixture(async dir => {
     const branch = snapshot('c', 'b', { tables: BRANCH_TABLES });
     addMigration(dir, '0002_branch', branch, BRANCH_SQL);
     await reconcileMeta(join(dir, 'meta'));
-    const latest = readFileSync(join(dir, 'meta', 'latest_snapshot.json'), 'utf8');
+    const latestPath = join(dir, 'meta', 'latest_snapshot.json');
+    const latestCrlf = readFileSync(latestPath, 'utf8').replaceAll('\n', '\r\n');
+    writeFileSync(latestPath, latestCrlf);
     writeFileSync(join(dir, 'meta', '0002_snapshot.json'), JSON.stringify(branch));
     assert.equal(await reconcileMeta(join(dir, 'meta')), '0002_snapshot.json');
     assert.deepEqual(readdirSync(join(dir, 'meta')).sort(), [
       '_journal.json',
       'latest_snapshot.json',
     ]);
-    assert.equal(readFileSync(join(dir, 'meta', 'latest_snapshot.json'), 'utf8'), latest);
+    assert.equal(readFileSync(latestPath, 'utf8'), latestCrlf);
   });
 });
 
 test('refuses to adopt without mutating anything', async t => {
   const cases = {
     'a snapshot generated from another parent': dir =>
-      addMigration(dir, '0002_branch', snapshot('c', 'stale')),
+      addMigration(
+        dir,
+        '0002_branch',
+        snapshot('c', 'stale', { tables: BRANCH_TABLES }),
+        BRANCH_SQL
+      ),
     'two numbered snapshots': dir => {
-      addMigration(dir, '0002_branch', snapshot('c', 'b'));
-      writeFileSync(join(dir, 'meta', '0001_snapshot.json'), JSON.stringify(snapshot('b', 'a')));
+      addMigration(dir, '0002_branch', snapshot('c', 'b', { tables: BRANCH_TABLES }), BRANCH_SQL);
+      writeFileSync(
+        join(dir, 'meta', '0001_snapshot.json'),
+        JSON.stringify(snapshot('b', 'a', { tables: BASE_TABLES }))
+      );
     },
     'a number that is not the newest journal entry': dir =>
-      writeFileSync(join(dir, 'meta', '0005_snapshot.json'), JSON.stringify(snapshot('c', 'b'))),
+      writeFileSync(
+        join(dir, 'meta', '0005_snapshot.json'),
+        JSON.stringify(snapshot('c', 'b', { tables: BRANCH_TABLES }))
+      ),
     'a tag whose prefix disagrees with its index': dir => {
-      addMigration(dir, '0002_branch', snapshot('c', 'b'));
+      addMigration(dir, '0002_branch', snapshot('c', 'b', { tables: BRANCH_TABLES }), BRANCH_SQL);
       const journalPath = join(dir, 'meta', '_journal.json');
       const journal = JSON.parse(readFileSync(journalPath, 'utf8'));
       journal.entries.at(-1).tag = '0003_branch';
       writeFileSync(journalPath, JSON.stringify(journal));
-      writeFileSync(join(dir, '0003_branch.sql'), '');
+      writeFileSync(join(dir, '0003_branch.sql'), BRANCH_SQL);
     },
     'a snapshot without its SQL file': dir => {
-      addMigration(dir, '0002_branch', snapshot('c', 'b'));
+      addMigration(dir, '0002_branch', snapshot('c', 'b', { tables: BRANCH_TABLES }), BRANCH_SQL);
       rmSync(join(dir, '0002_branch.sql'));
     },
+    'an unexpected non-underscore file in meta/': dir =>
+      writeFileSync(join(dir, 'meta', 'old_snapshot.json'), JSON.stringify(snapshot('x', 'a'))),
+    'corrupt JSON in the pending snapshot': dir => {
+      addMigration(dir, '0002_branch', snapshot('c', 'b', { tables: BRANCH_TABLES }), BRANCH_SQL);
+      writeFileSync(join(dir, 'meta', '0002_snapshot.json'), '<<<<<<< HEAD\n{');
+    },
+    'a latest_snapshot.json missing its id': dir => {
+      const latestPath = join(dir, 'meta', 'latest_snapshot.json');
+      const broken = JSON.parse(readFileSync(latestPath, 'utf8'));
+      delete broken.id;
+      writeFileSync(latestPath, JSON.stringify(broken));
+      const branch = snapshot('c', 'b', { tables: BRANCH_TABLES });
+      delete branch.prevId;
+      addMigration(dir, '0002_branch', branch, BRANCH_SQL);
+    },
+    'a pending snapshot missing its id': dir =>
+      addMigration(dir, '0002_branch', snapshot('', 'b', { tables: BRANCH_TABLES }), BRANCH_SQL),
     'a snapshot that also carries changes main made since': dir =>
       // Right prevId, but built on an older main: it still lacks table u's rename to v.
       addMigration(
@@ -227,6 +259,36 @@ test('refuses to adopt without mutating anything', async t => {
         snapshot('c', 'b', { tables: { ...BRANCH_TABLES, u: table('u', ['id']) } }),
         BRANCH_SQL
       ),
+    'a snapshot that adds an unexplained column on the touched table': dir =>
+      addMigration(
+        dir,
+        '0002_branch',
+        snapshot('c', 'b', {
+          tables: {
+            t: table('t', ['id', 'extra', 'leaked'], BRANCH_TABLES.t.indexes),
+          },
+        }),
+        BRANCH_SQL
+      ),
+    'a snapshot that reverts a main column type via table rebuild when SQL did not rebuild':
+      dir => {
+        const latestPath = join(dir, 'meta', 'latest_snapshot.json');
+        const mainTable = table('t', ['id', 'amount']);
+        mainTable.columns.amount.type = 'integer';
+        writeFileSync(
+          latestPath,
+          serializeSnapshot(snapshot('b', 'a', { tables: { t: mainTable } }))
+        );
+        const staleTable = table('t', ['id', 'amount', 'extra'], BRANCH_TABLES.t.indexes);
+        staleTable.columns.amount.type = 'text';
+        staleTable.columns.amount.notNull = false;
+        addMigration(
+          dir,
+          '0002_branch',
+          snapshot('c', 'b', { tables: { t: staleTable } }),
+          BRANCH_SQL
+        );
+      },
     'a snapshot whose drops and adds could be renames': dir =>
       addMigration(
         dir,
@@ -234,6 +296,31 @@ test('refuses to adopt without mutating anything', async t => {
         snapshot('c', 'b', { tables: { t: table('t', ['renamed']) } }),
         BRANCH_SQL
       ),
+    'a snapshot whose view drops and adds could be renames': dir => {
+      const latestPath = join(dir, 'meta', 'latest_snapshot.json');
+      writeFileSync(
+        latestPath,
+        serializeSnapshot(
+          snapshot('b', 'a', {
+            tables: BASE_TABLES,
+            views: {
+              old_v: { name: 'old_v', columns: {}, definition: 'SELECT 1', isExisting: false },
+            },
+          })
+        )
+      );
+      addMigration(
+        dir,
+        '0002_branch',
+        snapshot('c', 'b', {
+          tables: BRANCH_TABLES,
+          views: {
+            new_v: { name: 'new_v', columns: {}, definition: 'SELECT 1', isExisting: false },
+          },
+        }),
+        BRANCH_SQL
+      );
+    },
     'a snapshot drizzle-kit cannot read': dir =>
       addMigration(
         dir,
@@ -243,20 +330,37 @@ test('refuses to adopt without mutating anything', async t => {
       ),
   };
   const messages = {
+    'a snapshot generated from another parent':
+      /generated from stale, not from latest_snapshot\.json/,
+    'two numbered snapshots': /only one pending snapshot can be adopted/,
+    'a number that is not the newest journal entry': /does not belong to the newest journal entry/,
+    'a tag whose prefix disagrees with its index': /does not belong to the newest journal entry/,
+    'a snapshot without its SQL file': /has no 0002_branch\.sql beside it/,
+    'an unexpected non-underscore file in meta/': /unexpected file\(s\) \(old_snapshot\.json\)/,
+    'corrupt JSON in the pending snapshot': /Invalid JSON at .*0002_snapshot\.json/,
+    'a latest_snapshot.json missing its id': /latest_snapshot\.json has no id/,
+    'a pending snapshot missing its id': /0002_snapshot\.json has no id/,
     'a snapshot that also carries changes main made since':
       /changes u, which 0002_branch\.sql never touches/,
+    'a snapshot that adds an unexplained column on the touched table':
+      /changes leaked, which 0002_branch\.sql never touches/,
+    'a snapshot that reverts a main column type via table rebuild when SQL did not rebuild':
+      /changes t, which 0002_branch\.sql never touches/,
     'a snapshot whose drops and adds could be renames':
       /cannot be verified.*t has columns both dropped and created/,
+    'a snapshot whose view drops and adds could be renames':
+      /cannot be verified.*views were both dropped and created/,
     'a snapshot drizzle-kit cannot read': /is not a drizzle-kit sqlite snapshot/,
   };
   for (const [name, arrange] of Object.entries(cases)) {
+    assert.ok(messages[name], `missing expected message regex for "${name}"`);
     await t.test(name, () =>
       withFixture(async dir => {
         arrange(dir);
         const before = tree(dir);
         await assert.rejects(reconcileMeta(join(dir, 'meta')), error => {
           assert.ok(error instanceof GenerateMigrationError, error.stack);
-          if (messages[name]) assert.match(error.message, messages[name]);
+          assert.match(error.message, messages[name]);
           return true;
         });
         assert.deepEqual(tree(dir), before);
@@ -309,6 +413,10 @@ test('promotes what drizzle-kit wrote and propagates its failures', async () => 
 
     assert.equal(await run(() => ({ status: 7 })), 7, 'drizzle-kit failure');
     assert.equal(await run(() => ({ status: null, signal: 'SIGINT' })), 1, 'cancelled prompt');
+    await assert.rejects(
+      run(() => ({ error: new Error('ENOENT') })),
+      /ENOENT/
+    );
     assert.deepEqual(tree(dir), before);
 
     assert.equal(
@@ -368,12 +476,15 @@ test('real drizzle-kit generates in place and the snapshot diff stays minimal', 
       'latest_snapshot.json',
     ]);
 
-    const previous = before[join('meta', 'latest_snapshot.json')].split('\n');
-    const current = readFileSync(join(dir, 'meta', 'latest_snapshot.json'), 'utf8').split('\n');
+    const previousText = before[join('meta', 'latest_snapshot.json')].replaceAll('\r\n', '\n');
+    const currentText = readFileSync(join(dir, 'meta', 'latest_snapshot.json'), 'utf8');
+    const previous = previousText.split('\n');
+    const current = currentText.split('\n');
     assert.equal(current.length, previous.length);
     const changed = current.filter((line, index) => line !== previous[index]);
     assert.equal(changed.length, 2, `only id and prevId change, got ${changed.join(' | ')}`);
     assert.ok(changed.every(line => /^ {2}"(id|prevId)": /.test(line)));
+    assert.equal(JSON.parse(currentText).prevId, JSON.parse(previousText).id);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -383,25 +494,66 @@ test('real drizzle-kit generates in place and the snapshot diff stays minimal', 
 test('objects a statement touches are matched as whole names in the SQL', () => {
   const statements = [
     'DROP INDEX `idx_sale_returns_tenant_created`;',
-    'CREATE INDEX IF NOT EXISTS `idx_sale_returns_tenant` ON `sale_returns` (`tenant_id`);',
-    'CREATE TABLE `__new_sale_payments` (\n\t`id` text PRIMARY KEY NOT NULL\n);\n',
+    'CREATE UNIQUE INDEX IF NOT EXISTS `idx_sale_returns_tenant` ON `sale_returns` (`tenant_id`);',
+    "CREATE TABLE `__new_sale_payments` (\n\t`id` text PRIMARY KEY NOT NULL DEFAULT 'SEND TO `admin`'\n);\n",
     'INSERT INTO `__new_sale_payments`("id") SELECT "id" FROM `sale_payments`;',
     'ALTER TABLE `__new_sale_payments` RENAME TO `sale_payments`;',
+    'ALTER TABLE `t` ADD `added_col` text NOT NULL;',
     'ALTER TABLE `t` DROP COLUMN `gone`;',
+    'CREATE VIEW `v_active` AS SELECT 1;',
+    'DROP TABLE `obsolete`;',
   ];
   assert.deepEqual(touchedObjects(statements).sort(), [
+    'added_col',
     'gone',
     'idx_sale_returns_tenant',
     'idx_sale_returns_tenant_created',
+    'obsolete',
     'sale_payments',
     'sale_returns',
     't',
+    'v_active',
   ]);
-  // IF EXISTS, a rebuild table or bare names still explain an object; a longer name does not.
-  const sql =
-    'DROP INDEX IF EXISTS `idx_sale_returns_tenant_created`;\nCREATE TABLE `__new_sale_payments` (`id` text);\nALTER TABLE t DROP COLUMN gone;';
-  assert.deepEqual(unexplainedObjects(statements, sql), [
+  // Comments and string literals never explain an object; a rebuild requires __new_<table>.
+  const sql = [
+    '-- idx_sale_returns_tenant and sale_returns only appear in a comment',
+    "/* v_active and obsolete in block comment */ SELECT 'added_col';",
+    'DROP INDEX IF EXISTS `idx_sale_returns_tenant_created`;',
+    'CREATE TABLE `__new_sale_payments` (`id` text);',
+    'ALTER TABLE t DROP COLUMN gone;',
+  ].join('\n');
+  assert.deepEqual(unexplainedObjects(statements, sql).sort(), [
+    'added_col',
     'idx_sale_returns_tenant',
+    'obsolete',
     'sale_returns',
+    'v_active',
   ]);
+  // A rebuild statement is NOT explained by a non-rebuild reference to the table.
+  assert.deepEqual(
+    unexplainedObjects(
+      ['CREATE TABLE `__new_t` (`id` text);', 'ALTER TABLE `__new_t` RENAME TO `t`;'],
+      'ALTER TABLE `t` ADD `extra` text;'
+    ),
+    ['t']
+  );
+});
+
+test('renameAmbiguities flags table, column, and view drops+adds but ignores pure adds or drops', () => {
+  assert.deepEqual(renameAmbiguities(BASE_TABLES, BRANCH_TABLES), []);
+  assert.deepEqual(renameAmbiguities({ a: table('a', ['id']) }, { b: table('b', ['id']) }), [
+    'tables were both dropped and created',
+  ]);
+  assert.deepEqual(renameAmbiguities(BASE_TABLES, BASE_TABLES, { v1: {} }, { v2: {} }), [
+    'views were both dropped and created',
+  ]);
+  assert.deepEqual(renameAmbiguities(BASE_TABLES, BASE_TABLES, {}, { v2: {} }), []);
+});
+
+test('isMainModule matches the script realpath and rejects unrelated files', () => {
+  const scriptPath = resolve(import.meta.dirname, 'generate-migration.mjs');
+  const scriptUrl = new URL('./generate-migration.mjs', import.meta.url).href;
+  assert.equal(isMainModule(scriptPath, scriptUrl), true);
+  assert.equal(isMainModule(undefined, scriptUrl), false);
+  assert.equal(isMainModule(import.meta.filename, scriptUrl), false);
 });

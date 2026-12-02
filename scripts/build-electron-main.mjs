@@ -16,7 +16,7 @@
 import { Listr } from 'listr2';
 import forgeConfig from '../apps/desktop/forge.config.js';
 import { cp, mkdir, rm } from 'node:fs/promises';
-import { dirname, relative, resolve } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -25,7 +25,15 @@ const desktopRoot = resolve(repoRoot, 'apps/desktop');
 const mainOutput = resolve(desktopRoot, '.vite/build');
 const migrationsSource = resolve(repoRoot, 'packages/server/src/db/migrations');
 const migrationsOutput = resolve(mainOutput, 'migrations');
-const isDrizzleSnapshot = path => /(^|[\\/])meta[\\/][^\\/]*_snapshot\.json$/.test(path);
+const isRuntimeMigrationFile = source => {
+  const path = relative(migrationsSource, source);
+  return (
+    path === '' ||
+    path === 'meta' ||
+    path === `meta${sep}_journal.json` ||
+    (!path.includes(sep) && path.endsWith('.sql'))
+  );
+};
 
 // Use the public plugin and its hook contract. Forge 8 intentionally stops
 // exporting its internal config generator; resolving a private file would
@@ -54,7 +62,7 @@ await mkdir(dirname(migrationsOutput), { recursive: true });
 // journal and the SQL files.
 await cp(migrationsSource, migrationsOutput, {
   recursive: true,
-  filter: source => !isDrizzleSnapshot(source),
+  filter: isRuntimeMigrationFile,
 });
 process.stdout.write(
   `[electron-main-build] Copied ${relative(repoRoot, migrationsSource)} -> ${relative(repoRoot, migrationsOutput)}\n`
