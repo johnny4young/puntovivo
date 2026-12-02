@@ -22,7 +22,7 @@ Un mantenedor revisa igualmente cada contribución; el bot solo se asegura de qu
 Los issues que reportan un error necesitan pasos para reproducirlo, comportamiento esperado y actual, la versión de Puntovivo y el sistema operativo.
 Los reportes que parecen una vulnerabilidad se dirigen al proceso privado de [SECURITY](../SECURITY.md).
 
-Los chequeos de higiene comparan la pull request con `main` y con las demás pull requests abiertas. Un choque de migraciones significa que la pull request agrega una migración en `packages/server/src/db/migrations/` cuyo número secuencial ya está ocupado en `main` o queda detrás del más reciente allí; el autor debe generar de nuevo la migración sobre el `main` actual.
+Los chequeos de higiene comparan la pull request con `main` y con las demás pull requests abiertas. Un choque de migraciones significa que la pull request agrega una migración en `packages/server/src/db/migrations/` cuyo número secuencial ya está ocupado en `main` o queda detrás del más reciente allí; el autor debe generar de nuevo la migración sobre el `main` actual con `pnpm --filter @puntovivo/server run db:generate -- --name=<name>`. Una rama cuya migración todavía trae `meta/NNNN_snapshot.json` hace rebase y corre `db:generate`, que adopta ese snapshot sin tocar el SQL ([ADR-0041](../architecture/0041-single-canonical-drizzle-snapshot.md)).
 
 ## Resultados
 
@@ -76,7 +76,7 @@ Un mantenedor puede pedir a Centinela una revisión con IA con la etiqueta `cent
 
 **Base de datos**
 
-- Los cambios de esquema van en `packages/server/src/db/schema.ts` con una migración generada por `drizzle-kit`. El SQL escrito a mano usa `IF NOT EXISTS`.
+- Los cambios de esquema van en `packages/server/src/db/schema.ts` con una migración generada por `pnpm --filter @puntovivo/server run db:generate -- --name=<name>`, nunca por `drizzle-kit generate` directo. `meta/` contiene solo `_journal.json` y `latest_snapshot.json`. El SQL escrito a mano usa `IF NOT EXISTS`.
 - Nunca `.default(null)` en una columna de texto `{ mode: 'json' }`: guarda el texto `null`.
 - El código de la aplicación nunca escribe `product_stock_totals`; lo mantienen los triggers de la base de datos.
 - Las actualizaciones del catálogo usan la actualización versionada que lanza `STALE_VERSION` ante un conflicto.

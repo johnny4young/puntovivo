@@ -135,7 +135,9 @@ display.
 
 ## Persistence invariants
 
-- Drizzle migrations are the only schema-change path.
+- Drizzle migrations are the only schema-change path. They are generated only
+  with `db:generate`, and `meta/` keeps one canonical `latest_snapshot.json`
+  ([ADR-0041](./architecture/0041-single-canonical-drizzle-snapshot.md)).
 - Every business query is tenant scoped. Site-owned workflows add site scope.
 - Money is stored and validated under the shared rounding contract.
 - Sale completion requires an active cash session for tenant, site, and
