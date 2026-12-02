@@ -228,7 +228,7 @@ export function rebuildProvisionalDraftPayment(
       reference: null,
       loyaltyPoints: null,
       // A provisional draft tender still records its transfer lifecycle: the
-      // state is never left NULL by omission (the transfer confirmation design invariant).
+      // state is never left NULL by omission.
       ...transferConfirmationColumns({
         method: args.method,
         reference: null,

@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
-import { auditLogs, paymentOutbox, sales, sites, users } from '../db/schema.js';
+import { auditLogs, paymentOutbox, salePayments, sales, sites, users } from '../db/schema.js';
+import { countPaymentOutboxFailures } from '../services/operations/attention.js';
 import {
   PRESENTATION_TTL_MS,
   closePresentationAdmin,
@@ -73,6 +74,33 @@ describe('static QR presentations', () => {
       destination,
       idempotencyKey: key,
     });
+  }
+
+  /** A persisted sale, optionally with one tender, for the standalone link. */
+  function saleRow(amount: number, method: 'transfer' | 'cash' = 'transfer') {
+    const now = new Date().toISOString();
+    const saleId = nanoid();
+    const salePaymentId = nanoid();
+    getDatabase()
+      .insert(sales)
+      .values({
+        id: saleId,
+        tenantId,
+        saleNumber: `QR-${nanoid(6)}`,
+        status: 'draft',
+        paymentStatus: 'pending',
+        subtotal: amount,
+        total: amount,
+        createdBy: userId,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    getDatabase()
+      .insert(salePayments)
+      .values({ id: salePaymentId, tenantId, saleId, method, amount, createdAt: now })
+      .run();
+    return { saleId, salePaymentId };
   }
 
   it('records a durable presentation with its facts and no provider rail', () => {
@@ -180,6 +208,44 @@ describe('static QR presentations', () => {
     ).toThrow(/already linked/i);
   });
 
+  it('refuses a sale or tender the caller cannot prove', () => {
+    const presentation = show(undefined, 41000);
+    const link = (saleId: string, salePaymentId: string | null) =>
+      linkPresentationToSale(getDatabase(), {
+        tenantId,
+        presentationId: presentation.id,
+        siteId,
+        amount: 41000,
+        saleId,
+        salePaymentId,
+        actorId: userId,
+      });
+
+    expect(() => link(nanoid(), null)).toThrow(/sale not found/i);
+    const cash = saleRow(41000, 'cash');
+    expect(() => link(cash.saleId, cash.salePaymentId)).toThrow(/not a transfer/i);
+    const other = saleRow(41000);
+    expect(() => link(cash.saleId, other.salePaymentId)).toThrow(/not a transfer/i);
+    expect(getPresentation(getDatabase(), tenantId, presentation.id).status).toBe('presented');
+  });
+
+  it('links an expired presentation instead of reporting a link it never wrote', () => {
+    const presentation = show(undefined, 43000);
+    expirePresentations(getDatabase(), { now: new Date(Date.now() + PRESENTATION_TTL_MS * 2) });
+    const { saleId, salePaymentId } = saleRow(43000);
+
+    linkPresentationToSale(getDatabase(), {
+      tenantId,
+      presentationId: presentation.id,
+      siteId,
+      amount: 43000,
+      saleId,
+      salePaymentId,
+      actorId: userId,
+    });
+    expect(getPresentation(getDatabase(), tenantId, presentation.id).status).toBe('linked');
+  });
+
   it('refuses to link across sites or with a mismatched amount', () => {
     const presentation = show(undefined, 30000);
     const otherSiteId = nanoid();
@@ -235,7 +301,7 @@ describe('static QR presentations', () => {
         salePaymentId: nanoid(),
         actorId: userId,
       })
-    ).toThrow(/tender not found/i);
+    ).toThrow(/not a transfer/i);
   });
 
   it('links an expired presentation instead of reporting a link that never happened', () => {
@@ -271,6 +337,13 @@ describe('static QR presentations', () => {
     // The record survives so a late payment can still be reconciled.
     expect(row).toBeDefined();
     expect(row?.status).toBe('timeout');
+  });
+
+  it('never reports an expired presentation as a payment failure', async () => {
+    show();
+    expirePresentations(getDatabase(), { now: new Date(Date.now() + PRESENTATION_TTL_MS * 2) });
+
+    expect(await countPaymentOutboxFailures(getDatabase(), tenantId)).toBe(0);
   });
 
   it('closes administratively with a note, keeping the row consultable', () => {

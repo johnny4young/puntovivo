@@ -14,7 +14,7 @@ import { trpc } from '@/lib/trpc';
 import { useCheckoutTransferDisplay } from './checkoutTransferDisplay';
 import type { SalePaymentValues, SaleTransferPresentation } from './salePaymentModal.types';
 import { TransferQrCode } from './TransferQrCode';
-import { useStoreQrPresentation } from './useStoreQrPresentation';
+import { isClosedPresentationStatus, useStoreQrPresentation } from './useStoreQrPresentation';
 import { useWalletCharge, type WalletChargeState } from './useWalletCharge';
 
 interface SalePaymentTransferSectionProps {
@@ -100,9 +100,7 @@ export function SalePaymentTransferSection({
     destinationId: storeQr?.id ?? null,
     amount: qrAmount,
     enabled: storeQr !== null && amountSettled && !providerCharge,
-    unlinkable:
-      presentationStatus.data?.status === 'linked' ||
-      presentationStatus.data?.status === 'closed_admin',
+    unlinkable: isClosedPresentationStatus(presentationStatus.data?.status),
     onChange: handlePresentationChange,
   });
   // Fail closed once we know an id and cannot confirm it is live: a QR the

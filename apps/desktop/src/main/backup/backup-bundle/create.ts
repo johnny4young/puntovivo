@@ -57,12 +57,14 @@ export async function createBackupBundle(
     // post-condition is what guarantees the restore is usable. The
     // module stays pure (no logger) so the caller can decide whether
     // to surface the partial result via its own observability stack.
+    // Configure inside the try: a corrupt file fails its first PRAGMA, and an
+    // unclosed connection keeps the file locked on Windows until GC.
     const checkpointer = new Database(dbPath, { fileMustExist: true });
-    applySqlCipherKey(checkpointer, encryptionKey);
-    applyBoundedBackupResources(checkpointer);
-    checkpointer.pragma('busy_timeout = 5000');
-    checkpointer.pragma('synchronous = FULL');
     try {
+      applySqlCipherKey(checkpointer, encryptionKey);
+      applyBoundedBackupResources(checkpointer);
+      checkpointer.pragma('busy_timeout = 5000');
+      checkpointer.pragma('synchronous = FULL');
       checkpointer.pragma('wal_checkpoint(FULL)');
     } finally {
       checkpointer.close();
@@ -76,9 +78,9 @@ export async function createBackupBundle(
     // VACUUM INTO from a keyed connection, which produces an encrypted
     // destination with the same SQLCipher v4 key.
     const sourceDb = new Database(dbPath, { readonly: true, fileMustExist: true });
-    applySqlCipherKey(sourceDb, encryptionKey);
-    applyBoundedBackupResources(sourceDb);
     try {
+      applySqlCipherKey(sourceDb, encryptionKey);
+      applyBoundedBackupResources(sourceDb);
       if (encryptionKey === undefined) {
         await sourceDb.backup(stagingDbPath);
       } else {

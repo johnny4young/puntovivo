@@ -152,6 +152,7 @@ beforeEach(() => {
   startWalletMock.mockReset();
   cancelWalletMock.mockReset();
   startPresentationMock.mockReset();
+  presentationStatusMock.mockReset();
   presentationStatusMock.mockReturnValue('presented');
   startPresentationMock.mockResolvedValue({ id: 'pres-1' });
   toastWarningMock.mockReset();
@@ -214,20 +215,40 @@ describe('SalePaymentModal — transfer', () => {
     expect(values).not.toHaveProperty('transferReference');
   });
 
-  it('stops showing the QR on the customer display once the presentation is no longer live', async () => {
+  it('starts a fresh presentation when a reused key returns an expired one', async () => {
+    const user = userEvent.setup();
+    mockDestinations(destinations);
+    startPresentationMock
+      .mockResolvedValueOnce({ id: 'pres-old', status: 'timeout' })
+      .mockResolvedValueOnce({ id: 'pres-2', status: 'presented' });
+    const onSubmit = renderTransfer();
+    await waitFor(() => expect(startPresentationMock).toHaveBeenCalledTimes(2));
+
+    await user.type(screen.getByTestId('sale-payment-transfer-reference'), '482190');
+    await user.click(await screen.findByRole('button', { name: /It arrived · confirm sale/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]![0].tenders).toEqual([
+      { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-2' },
+    ]);
+  });
+
+  it('replaces a presentation that expires on screen with a fresh one', async () => {
     moduleActiveMock.mockReturnValue(true);
     mockDestinations(destinations);
+    startPresentationMock
+      .mockResolvedValueOnce({ id: 'pres-1', status: 'presented' })
+      .mockResolvedValueOnce({ id: 'pres-1', status: 'timeout' })
+      .mockResolvedValueOnce({ id: 'pres-2', status: 'presented' });
     renderTransfer();
-    // The QR really is on screen first: this is a live -> dead transition, not
-    // a component that never published anything.
     await waitFor(() => expect(useCheckoutTransferDisplay.getState().transfer).not.toBeNull());
 
-    presentationStatusMock.mockReturnValue('timeout');
+    presentationStatusMock.mockImplementation(id => (id === 'pres-1' ? 'timeout' : 'presented'));
     act(() => {
       window.dispatchEvent(new Event('focus'));
     });
 
-    await waitFor(() => expect(useCheckoutTransferDisplay.getState().transfer).toBeNull());
+    await waitFor(() => expect(startPresentationMock).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(useCheckoutTransferDisplay.getState().transfer).not.toBeNull());
   });
 
   it('mirrors the picked destination to the customer display and says so', async () => {
@@ -252,7 +273,7 @@ describe('SalePaymentModal — transfer', () => {
     await user.click(screen.getByTestId('sale-payment-transfer-destination-d-nequi'));
     expect(screen.getByText(/The customer types the amount in their app\./)).toBeInTheDocument();
     expect(screen.getByTestId('sale-payment-transfer-static-warning')).toHaveTextContent(
-      /does not carry this sale/
+      /exactly this total/
     );
     await waitFor(() =>
       expect(useCheckoutTransferDisplay.getState().transfer).toEqual(
@@ -545,6 +566,21 @@ describe('SalePaymentModal — transfer', () => {
     const keys = startPresentationMock.mock.calls.map(call => call[0].idempotencyKey);
     expect(keys).toEqual([firstKey, firstKey]);
     expect(startPresentationMock.mock.calls[1]![0]).toMatchObject({ amount: 100 });
+  });
+
+  it('starts a fresh presentation when the stored key already closed', async () => {
+    mockDestinations(destinations);
+    startPresentationMock
+      .mockResolvedValueOnce({ id: 'pres-old', status: 'linked' })
+      .mockResolvedValueOnce({ id: 'pres-new', status: 'presented' });
+    vi.spyOn(globalThis.crypto, 'randomUUID')
+      .mockReturnValueOnce('00000000-0000-4000-8000-000000000001')
+      .mockReturnValueOnce('00000000-0000-4000-8000-000000000002');
+    renderTransfer();
+
+    await waitFor(() => expect(startPresentationMock).toHaveBeenCalledTimes(2));
+    const [first, second] = startPresentationMock.mock.calls.map(call => call[0].idempotencyKey);
+    expect(second).not.toBe(first);
   });
 
   it('creates a different presentation when the total changes', async () => {

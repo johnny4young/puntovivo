@@ -27,8 +27,6 @@
  * @module trpc/routers/payments
  */
 
-import { TRPCError } from '@trpc/server';
-
 import { sumMoneySql } from '../../lib/money.js';
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import {
@@ -101,7 +99,11 @@ function requireDestination(
     destination => destination.id === destinationId
   );
   if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Transfer destination not found' });
+    throwServerError({
+      trpcCode: 'NOT_FOUND',
+      errorCode: 'TRANSFER_DESTINATION_NOT_FOUND',
+      message: 'Transfer destination not found',
+    });
   }
   return { id: row.id, label: row.label, kind: row.kind };
 }

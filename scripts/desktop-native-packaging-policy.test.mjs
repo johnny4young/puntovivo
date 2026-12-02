@@ -110,7 +110,9 @@ test('packaged migrations carry the journal and SQL but no Drizzle snapshots', (
     /from: \.\.\/\.\.\/packages\/server\/dist\/db\/migrations\n {4}to: migrations\n(?: {4}#.*\n)* {4}filter:\n {6}- '\*\*\/\*'\n {6}- '!meta\/\*_snapshot\.json'/
   );
   const mainBuild = readFileSync(new URL('./build-electron-main.mjs', import.meta.url), 'utf8');
-  assert.match(mainBuild, /filter: source => !isDrizzleSnapshot\(source\)/);
+  assert.match(mainBuild, /filter: isRuntimeMigrationFile,/);
+  assert.match(mainBuild, /path === `meta\$\{sep\}_journal\.json`/);
+  assert.match(mainBuild, /\(!path\.includes\(sep\) && path\.endsWith\('\.sql'\)\)/);
 });
 
 test('packaging prunes non-target bundled SQLite prebuilds', () => {

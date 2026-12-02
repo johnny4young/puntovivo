@@ -12,9 +12,14 @@ interface UseStoreQrPresentationParams {
   amount: number;
   /** True only when the store QR is the thing the customer is scanning. */
   enabled: boolean;
-  /** The server already linked or closed the presentation on screen. */
+  /** The presentation on screen is no longer `presented` (linked, closed or expired). */
   unlinkable?: boolean;
   onChange: (presentation: SaleTransferPresentation | null) => void;
+}
+
+/** Statuses a tender can no longer carry to the customer screen. */
+export function isClosedPresentationStatus(status: string | undefined): boolean {
+  return status === 'linked' || status === 'closed_admin' || status === 'timeout';
 }
 
 interface StartedPresentation {
@@ -75,8 +80,8 @@ export function useStoreQrPresentation({
       .then(result => {
         if (!active) return;
         // A reused key can return a presentation that a sale or a manager
-        // already closed; linking it would fail, so start a fresh attempt.
-        if (result.status === 'linked' || result.status === 'closed_admin') {
+        // already closed, or one that expired; start a fresh attempt instead.
+        if (isClosedPresentationStatus(result.status)) {
           forgetPresentationKey({ siteId, destinationId, amount: roundedAmount });
           setRetryTick(tick => tick + 1);
           return;

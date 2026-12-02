@@ -6,14 +6,11 @@
  *   - the confirmation SOURCE (how it was obtained);
  *   - the ACTOR (recorded in the immutable audit chain, never inferred).
  *
- * The financial rules implemented here are the ones a POS must never get
- * wrong: reported money is not received money, a superseded tender stops
- * counting for everything, and the active tenders must keep adding up to the
- * sale total so the existing sum invariant keeps holding.
+ * Reported money is not received money and a superseded tender stops
+ * counting. The sale's payment status does not read this state yet.
  *
  * @module application/sales/transfer-confirmation
  */
-import { roundMoney } from '../../lib/money.js';
 import type {
   TransferConfirmationSource,
   TransferConfirmationStatus,
@@ -131,62 +128,6 @@ export function isValidConfirmationSource(
   return source == null;
 }
 
-/** Minimal shape this module needs from a tender row. */
-export interface TenderForSums {
-  method: string;
-  amount: number;
-  confirmationStatus?: TransferConfirmationStatus | null;
-}
-
-export interface TenderSums {
-  /** Σ active tenders — must equal the sale total. */
-  activeTotal: number;
-  /** Σ money actually received (confirmed transfers + every non-transfer). */
-  receivedTotal: number;
-  /** Σ transfers still awaiting reconciliation. */
-  awaitingTotal: number;
-  /** Σ superseded tenders, excluded from both sums above. */
-  supersededTotal: number;
-}
-
-/**
- * Compute the four financial aggregates from one sale's tenders.
- *
- * Non-transfer methods are always received (cash, card, credit are settled by
- * their own rules). Transfers depend on the confirmation lifecycle.
- */
-export function sumSaleTenders(tenders: readonly TenderForSums[]): TenderSums {
-  let activeTotal = 0;
-  let receivedTotal = 0;
-  let awaitingTotal = 0;
-  let supersededTotal = 0;
-
-  for (const tender of tenders) {
-    const amount = roundMoney(tender.amount);
-    const isTransfer = tender.method === 'transfer';
-
-    if (isTransfer && isTransferSuperseded(tender.confirmationStatus)) {
-      supersededTotal = roundMoney(supersededTotal + amount);
-      continue;
-    }
-
-    activeTotal = roundMoney(activeTotal + amount);
-
-    if (!isTransfer) {
-      receivedTotal = roundMoney(receivedTotal + amount);
-      continue;
-    }
-
-    if (isTransferConfirmed(tender.confirmationStatus)) {
-      receivedTotal = roundMoney(receivedTotal + amount);
-    } else {
-      awaitingTotal = roundMoney(awaitingTotal + amount);
-    }
-  }
-
-  return { activeTotal, receivedTotal, awaitingTotal, supersededTotal };
-}
-
 /**
  * Initial confirmation state for a tender captured at sale creation.
  *
@@ -197,7 +138,9 @@ export function sumSaleTenders(tenders: readonly TenderForSums[]): TenderSums {
  * operator-supplied reference is born `manual_confirmed`, attributed to the
  * cashier who entered it. A transfer *without* a reference was never verified
  * by anyone, so it is born `pending` and stays out of `received` until a human
- * or a provider confirms it.
+ * or a provider confirms it. A reference that matches an approved register
+ * wallet charge is born `provider_confirmed`: the provider, not the cashier,
+ * confirmed it.
  *
  * Every other method returns `null`: the lifecycle is transfer-only, and the
  * column is constrained to stay NULL for them.
@@ -205,6 +148,7 @@ export function sumSaleTenders(tenders: readonly TenderForSums[]): TenderSums {
 export function resolveInitialTransferState(args: {
   method: string;
   reference?: string | null | undefined;
+  providerConfirmed?: boolean;
 }): {
   confirmationStatus: TransferConfirmationStatus | null;
   confirmationSource: TransferConfirmationSource | null;
@@ -215,6 +159,13 @@ export function resolveInitialTransferState(args: {
     return { confirmationStatus: null, confirmationSource: null, isConfirmedAtCreation: false };
   }
   const hasReference = (args.reference ?? '').trim().length > 0;
+  if (hasReference && args.providerConfirmed) {
+    return {
+      confirmationStatus: 'provider_confirmed',
+      confirmationSource: 'provider_api',
+      isConfirmedAtCreation: true,
+    };
+  }
   if (hasReference) {
     return {
       confirmationStatus: 'manual_confirmed',
@@ -239,6 +190,8 @@ export function resolveInitialTransferState(args: {
 export function transferConfirmationColumns(args: {
   method: string;
   reference?: string | null | undefined;
+  /** The reference matched an approved register wallet charge. */
+  providerConfirmed?: boolean;
   actorId: string;
   now: string;
 }): {
@@ -247,11 +200,16 @@ export function transferConfirmationColumns(args: {
   confirmedBy: string | null;
   confirmedAt: string | null;
 } {
-  const state = resolveInitialTransferState({ method: args.method, reference: args.reference });
+  const state = resolveInitialTransferState({
+    method: args.method,
+    reference: args.reference,
+    providerConfirmed: args.providerConfirmed ?? false,
+  });
   return {
     confirmationStatus: state.confirmationStatus,
     confirmationSource: state.confirmationSource,
-    confirmedBy: state.isConfirmedAtCreation ? args.actorId : null,
+    // Only a person is ever recorded as the confirming user.
+    confirmedBy: state.confirmationSource === 'operator' ? args.actorId : null,
     confirmedAt: state.isConfirmedAtCreation ? args.now : null,
   };
 }

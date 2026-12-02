@@ -59,7 +59,6 @@ export function getPaymentStatus({
   total,
   isSplit,
   creditAmount,
-  confirmedAmount,
 }: {
   amountReceived: number | undefined;
   paymentMethod: SalePaymentMethod;
@@ -75,22 +74,7 @@ export function getPaymentStatus({
    * the legacy `'paid'` outcome.
    */
   creditAmount?: number;
-  /**
-   * Money actually confirmed for this sale. Omitted on the
-   * historical single-tender paths, which keep their exact behaviour. A
-   * split sale whose confirmed total is short of the sale total is
-   * `partial` (some money arrived) or `pending` (none did) — a transfer the
-   * customer reported but nobody verified never counts as received.
-   */
-  confirmedAmount?: number;
 }): SalePaymentStatus {
-  if (confirmedAmount !== undefined) {
-    const confirmed = roundMoney(confirmedAmount);
-    if (confirmed + PAYMENT_SUM_EPSILON < roundMoney(total)) {
-      return confirmed > 0 ? 'partial' : 'pending';
-    }
-  }
-
   if (isSplit) {
     return (creditAmount ?? 0) > 0 ? 'partial' : 'paid';
   }
@@ -170,19 +154,11 @@ export function resolveSalePayments(args: {
 }): ResolvedSalePayments {
   if (args.payments && args.payments.length > 0) {
     const rows = args.payments.map(payment => {
-      if (payment.method !== 'transfer') {
-        if (payment.presentationId != null) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Only transfer tenders carry a QR presentation',
-          });
-        }
-        if (payment.confirmationStatus != null) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Only transfer tenders carry a confirmation status',
-          });
-        }
+      if (payment.method !== 'transfer' && payment.presentationId != null) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only transfer tenders carry a QR presentation',
+        });
       }
       return {
         method: payment.method,
@@ -190,9 +166,6 @@ export function resolveSalePayments(args: {
         reference: payment.reference ?? null,
         ...(payment.presentationId ? { presentationId: payment.presentationId } : {}),
         ...(payment.loyaltyPoints !== undefined ? { loyaltyPoints: payment.loyaltyPoints } : {}),
-        ...(payment.confirmationStatus != null
-          ? { confirmationStatus: payment.confirmationStatus }
-          : {}),
       };
     });
     const sum = rows.reduce((acc, payment) => roundMoney(acc + payment.amount), 0);
