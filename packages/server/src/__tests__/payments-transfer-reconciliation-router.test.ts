@@ -558,6 +558,17 @@ describe('payments transfer reconciliation router procedures', () => {
       .where(and(eq(salePayments.id, today.salePaymentId), eq(salePayments.tenantId, tenantId)))
       .run();
 
+    const before = await as('admin').payments.transferReconciliation({
+      siteId,
+      countersFrom: windowStart,
+    });
+    await as('cashier').payments.startPresentation({
+      siteId,
+      destinationId,
+      amount: 12_000,
+      idempotencyKey: nanoid(),
+    });
+
     const recon = await as('admin').payments.transferReconciliation({
       siteId,
       countersFrom: windowStart,
@@ -566,5 +577,10 @@ describe('payments transfer reconciliation router procedures', () => {
 
     expect(recon.counters).toEqual({ customer_reported: 1 });
     expect(recon.rows.map(row => row.salePaymentId)).toContain(older.salePaymentId);
+    // A QR shown before the window is still on screen, so it counts as open.
+    expect(recon.presentationCounters.open).toBe(before.presentationCounters.open + 1);
+    expect(recon.presentationCounters.open).toBe(
+      (await as('cashier').payments.openPresentations({ siteId })).length
+    );
   });
 });

@@ -625,8 +625,6 @@
       "kicker": "Conciliación",
       "countersTitle": "Estado de los cobros de hoy",
       "derivedTitle": "Presentaciones y dinero de hoy",
-      "unavailable": "No disponible",
-      "truncatedHint": "La lectura llegó a su límite de filas, así que este total no está completo.",
       "buckets": {
         "reported": "Reportados",
         "confirmed": "Confirmados",

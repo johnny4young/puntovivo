@@ -625,8 +625,6 @@
       "kicker": "Reconciliation",
       "countersTitle": "Today's tender status",
       "derivedTitle": "Today's presentations and money",
-      "unavailable": "Unavailable",
-      "truncatedHint": "The read is at its row limit, so this total is not complete.",
       "buckets": {
         "reported": "Reported",
         "confirmed": "Confirmed",

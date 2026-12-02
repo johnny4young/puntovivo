@@ -753,14 +753,15 @@ export function transferReconciliationCounters(
 
 /** Server-computed static QR presentation counters for the reconciliation centre. */
 export interface PresentationReconciliationCounters {
+  /** QRs on screen right now; ignores the window, since a 24 h QR can predate it. */
+  open: number;
   expired: number;
   unlinked: number;
 }
 
 /**
- * Exact expired and unlinked presentation counts across the full presentation
- * table, scoped to the tenant (and optional site/window). Computing these on
- * the server avoids depending on the 20-row operator outbox tail.
+ * Exact presentation counts scoped to the tenant (and optional site). Expired
+ * and unlinked follow the window; open counts every QR still on screen.
  */
 export function presentationReconciliationCounters(
   db: DatabaseInstance,
@@ -772,6 +773,11 @@ export function presentationReconciliationCounters(
   if (siteId) {
     conditions.push(sql`json_extract(${paymentOutbox.payload}, '$.siteId') = ${siteId}`);
   }
+  const open = db
+    .select({ count: sql<number>`count(*)` })
+    .from(paymentOutbox)
+    .where(and(...conditions, eq(paymentOutbox.status, 'presented')))
+    .get();
   if (window?.from) conditions.push(gte(paymentOutbox.createdAt, window.from));
   if (window?.to) conditions.push(lte(paymentOutbox.createdAt, window.to));
 
@@ -785,6 +791,7 @@ export function presentationReconciliationCounters(
     .get();
 
   return {
+    open: Number(open?.count ?? 0),
     expired: Number(row?.expired ?? 0),
     unlinked: Number(row?.unlinked ?? 0),
   };

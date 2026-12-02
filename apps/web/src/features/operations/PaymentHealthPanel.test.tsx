@@ -68,19 +68,6 @@ vi.mock('@/lib/trpc', () => ({
       },
       operations: { needsAttention: { invalidate: attentionInvalidate } },
     }),
-    // `TransferReconciliationSection` fans one `openPresentations` read out
-    // per visible site. This file declares no site, so the list stays empty.
-    useQueries: () => [],
-    sites: {
-      list: {
-        useQuery: () => ({
-          data: { items: [] },
-          isLoading: false,
-          error: null,
-          isSuccess: true,
-        }),
-      },
-    },
     payments: {
       listProposals: { useQuery: () => ({ data: [], isLoading: false, error: null }) },
       reviewProposal: { useMutation: () => ({ isPending: false, mutate: vi.fn() }) },
@@ -156,7 +143,7 @@ vi.mock('@/lib/trpc', () => ({
         useQuery: () => ({
           data: {
             counters: {},
-            presentationCounters: { expired: 0, unlinked: 0 },
+            presentationCounters: { open: 0, expired: 0, unlinked: 0 },
             depositMetrics: { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 },
             rows: [],
           },

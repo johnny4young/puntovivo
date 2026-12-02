@@ -2,14 +2,10 @@
  * Transfer reconciliation subsection inside the Payments tab.
  *
  * Asserts:
- * - Every bucket is fed by the procedure it claims: tender counters, expired
- *   and unlinked presentations, and deposit metrics from
- *   `payments.transferReconciliation`, plus open QRs from
- *   `payments.openPresentations`.
+ * - Every bucket is fed by `payments.transferReconciliation`: tender counters,
+ *   open, expired and unlinked presentations, and deposit metrics.
  * - A tender whose deposit chain left a surplus shows up in the excess bucket
  *   and in the money-not-applied figure.
- * - A figure the server has not answered yet is rendered as unavailable, never
- *   as zero.
  * - An empty day renders the empty state, not a table with headers.
  * - Only a role the server allows can open and submit the manual deposit dialog.
  */
@@ -34,12 +30,9 @@ const refetchPendingTransfers = vi.fn(async () => ({ isError: false }));
 
 let mockRole: 'admin' | 'manager' | 'cashier' = 'admin';
 let mockCounters: Record<string, number> = {};
-let mockPresentationCounters: { expired: number; unlinked: number } | undefined;
-let mockDepositMetrics:
-  { partialOrMultipleDeposits: number; excessTenders: number; unappliedAmount: number } | undefined;
+let mockPresentationCounters = { open: 0, expired: 0, unlinked: 0 };
+let mockDepositMetrics = { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
 let mockTransferRows: TransferReconciliationRow[] = [];
-let mockOpenPresentations: Record<string, unknown[]> = {};
-let mockSites: Array<{ id: string }> = [{ id: 'site-1' }];
 let lastReconciliationInput: Record<string, unknown> | undefined;
 
 vi.mock('@/lib/trpc', () => ({
@@ -50,34 +43,6 @@ vi.mock('@/lib/trpc', () => ({
         pendingTransfers: { invalidate: invalidatePendingTransfers },
       },
     }),
-    useQueries: (build: (client: unknown) => unknown[]) => {
-      const siteIds: string[] = [];
-      const client = {
-        payments: {
-          openPresentations: (input: { siteId: string }) => {
-            siteIds.push(input.siteId);
-            return { siteId: input.siteId };
-          },
-        },
-      };
-      build(client);
-      return siteIds.map(siteId => ({
-        data: mockOpenPresentations[siteId] ?? [],
-        isLoading: false,
-        error: null,
-        isSuccess: true,
-      }));
-    },
-    sites: {
-      list: {
-        useQuery: () => ({
-          data: { items: mockSites },
-          isLoading: false,
-          error: null,
-          isSuccess: true,
-        }),
-      },
-    },
     payments: {
       transferReconciliation: {
         useQuery: (input: Record<string, unknown>) => {
@@ -85,10 +50,8 @@ vi.mock('@/lib/trpc', () => ({
           return {
             data: {
               counters: mockCounters,
-              ...(mockPresentationCounters !== undefined
-                ? { presentationCounters: mockPresentationCounters }
-                : {}),
-              ...(mockDepositMetrics !== undefined ? { depositMetrics: mockDepositMetrics } : {}),
+              presentationCounters: mockPresentationCounters,
+              depositMetrics: mockDepositMetrics,
               rows: mockTransferRows,
             },
             isLoading: false,
@@ -176,11 +139,9 @@ beforeEach(() => {
   refetchPendingTransfers.mockClear();
   mockRole = 'admin';
   mockCounters = {};
-  mockPresentationCounters = { expired: 0, unlinked: 0 };
+  mockPresentationCounters = { open: 0, expired: 0, unlinked: 0 };
   mockDepositMetrics = { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
   mockTransferRows = [];
-  mockOpenPresentations = {};
-  mockSites = [{ id: 'site-1' }];
 });
 
 beforeAll(async () => {
@@ -196,8 +157,8 @@ describe('startOfLocalDayIso', () => {
 
 describe('deriveTransferBuckets', () => {
   const base = {
-    pendingPresentations: 0,
-    presentationCounters: { expired: 0, unlinked: 0 },
+    counters: {},
+    presentationCounters: { open: 0, expired: 0, unlinked: 0 },
     depositMetrics: { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 },
   };
 
@@ -224,7 +185,6 @@ describe('deriveTransferBuckets', () => {
   it('reads the deposit chain figures from the server depositMetrics', () => {
     const totals = deriveTransferBuckets({
       ...base,
-      counters: {},
       depositMetrics: { partialOrMultipleDeposits: 3, excessTenders: 2, unappliedAmount: 45_000 },
     });
 
@@ -233,32 +193,15 @@ describe('deriveTransferBuckets', () => {
     expect(totals.unappliedAmount).toBe(45_000);
   });
 
-  it('reads expired and unlinked presentation counts from server presentationCounters', () => {
+  it('reads open, expired and unlinked presentation counts from server presentationCounters', () => {
     const totals = deriveTransferBuckets({
       ...base,
-      pendingPresentations: 2,
-      presentationCounters: { expired: 3, unlinked: 5 },
-      counters: {},
+      presentationCounters: { open: 2, expired: 3, unlinked: 5 },
     });
 
+    expect(totals.pendingPresentations).toBe(2);
     expect(totals.expiredPresentations).toBe(3);
     expect(totals.unlinkedPresentations).toBe(5);
-    expect(totals.pendingPresentations).toBe(2);
-  });
-
-  it('withholds the server figures until the read resolves instead of showing zero', () => {
-    const totals = deriveTransferBuckets({
-      counters: {},
-      pendingPresentations: 0,
-      presentationCounters: undefined,
-      depositMetrics: undefined,
-    });
-
-    expect(totals.expiredPresentations).toBeNull();
-    expect(totals.unlinkedPresentations).toBeNull();
-    expect(totals.partialOrMultipleDeposits).toBeNull();
-    expect(totals.excessTenders).toBeNull();
-    expect(totals.unappliedAmount).toBeNull();
   });
 });
 
@@ -300,8 +243,7 @@ describe('TransferReconciliationSection — buckets', () => {
   });
 
   it('shows expired, unlinked and open QR presentation counts from server counters', () => {
-    mockPresentationCounters = { expired: 4, unlinked: 7 };
-    mockOpenPresentations = { 'site-1': [{}, {}] };
+    mockPresentationCounters = { open: 2, expired: 4, unlinked: 7 };
     renderSection();
 
     expect(bucketValue('expiredPresentations')).toBe('4');
@@ -314,15 +256,6 @@ describe('TransferReconciliationSection — buckets', () => {
 
     expect(screen.getByText('No transfers to reconcile')).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
-  });
-
-  it('renders unavailable instead of zero when the server has not sent depositMetrics', () => {
-    mockDepositMetrics = undefined;
-    renderSection();
-
-    expect(bucketValue('unappliedAmount')).toBe('Unavailable');
-    expect(bucketValue('unappliedAmount')).not.toBe(formatCurrency(0));
-    expect(bucketValue('excess')).toBe('Unavailable');
   });
 
   it('uses server depositMetrics even when the 200-row tender table hits its limit', () => {

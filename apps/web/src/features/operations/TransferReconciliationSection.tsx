@@ -6,18 +6,12 @@
  * panels around it. Nothing here reads or writes a table of its own — every
  * figure comes from a procedure the server already exposes:
  *
- * - tender status counts, expired/unlinked presentations and deposit metrics ←
- *   `payments.transferReconciliation`;
+ * - tender status counts, open/expired/unlinked presentations and deposit
+ *   metrics ← `payments.transferReconciliation`;
  * - the tender rows ← the same read (`rows`), which already carry the
- *   accumulated `appliedAmount` and the `surplusAmount` per tender;
- * - presentations still open right now ← `payments.openPresentations`, one
- *   tenant-scoped read per visible site (the procedure needs a site).
+ *   accumulated `appliedAmount` and the `surplusAmount` per tender.
  *
- * Two rules keep the surface honest:
- *
- * 1. A figure the reads cannot total is rendered as *unavailable*, never as
- *    zero, until the server totals resolve.
- * 2. Recording money reuses `ManualDepositDialog`: the row is adapted into a
+ * Recording money reuses `ManualDepositDialog`: the row is adapted into a
  *    `ManualDepositTender` and handed to `ManualDepositDialog` over
  *    `useManualDeposit`, so deposits, accumulation and the confirmation verdict
  *    stay server-owned. The client never sums deposits.
@@ -70,33 +64,8 @@ export function TransferReconciliationSection(): React.ReactElement {
     { limit: TRANSFER_ROW_LIMIT, countersFrom: startOfLocalDayIso() },
     { staleTime: 30_000, refetchInterval: 30_000 }
   );
-  const sitesQuery = trpc.sites.list.useQuery();
-  const siteIds = useMemo(
-    () => (sitesQuery.data?.items ?? []).map(site => site.id),
-    [sitesQuery.data]
-  );
-  // `openPresentations` is site-scoped, so the tenant-wide figure is the sum of
-  // the per-site reads the user is allowed to see (same fan-out as
-  // DeviceHealthPanel), never a fabrication from one site.
-  const presentationQueries = trpc.useQueries(builder =>
-    siteIds.map(siteId =>
-      builder.payments.openPresentations({ siteId }, { staleTime: 30_000, refetchInterval: 30_000 })
-    )
-  );
-  const presentationsResolved =
-    sitesQuery.isSuccess && presentationQueries.every(query => query.isSuccess);
-  const pendingPresentations = presentationsResolved
-    ? presentationQueries.reduce((total, query) => total + (query.data?.length ?? 0), 0)
-    : null;
-
   const rows = useMemo(() => transferQuery.data?.rows ?? [], [transferQuery.data]);
-  const counters = transferQuery.data?.counters ?? {};
-  const totals = deriveTransferBuckets({
-    counters,
-    pendingPresentations,
-    presentationCounters: transferQuery.data?.presentationCounters,
-    depositMetrics: transferQuery.data?.depositMetrics,
-  });
+  const totals = transferQuery.data ? deriveTransferBuckets(transferQuery.data) : null;
   const pagination = usePaginatedRows(rows, 8);
 
   // Keep the latest live snapshot of the picked row so settling out of `rows`
@@ -115,10 +84,6 @@ export function TransferReconciliationSection(): React.ReactElement {
     enabled: depositTarget !== null && Boolean(depositTarget.siteId),
   });
 
-  /** Counts stay numeric; a figure the reads cannot total is withheld. */
-  const bucketCount = (value: number | null): string =>
-    value === null ? t('payments.transfers.unavailable') : String(value);
-  const unavailableHint = t('payments.transfers.truncatedHint');
   const statusLabel = (status: string | null): string =>
     status
       ? t(`payments.transfers.status.${status}`, { defaultValue: status })
@@ -144,7 +109,7 @@ export function TransferReconciliationSection(): React.ReactElement {
         />
       )}
 
-      {transferQuery.data && (
+      {totals && (
         <>
           <div className="space-y-3">
             <p className="pv-kicker">{t('payments.transfers.countersTitle')}</p>
@@ -153,7 +118,7 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={HandCoins}
                   label={t('payments.transfers.buckets.reported')}
-                  value={bucketCount(totals.reported)}
+                  value={String(totals.reported)}
                   tone={totals.reported > 0 ? 'primary' : 'ink'}
                 />
               </div>
@@ -161,7 +126,7 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={CheckCircle2}
                   label={t('payments.transfers.buckets.confirmed')}
-                  value={bucketCount(totals.confirmed)}
+                  value={String(totals.confirmed)}
                   context={t('payments.transfers.bucketHints.confirmed')}
                   tone="success"
                 />
@@ -170,7 +135,7 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={XCircle}
                   label={t('payments.transfers.buckets.rejected')}
-                  value={bucketCount(totals.rejected)}
+                  value={String(totals.rejected)}
                   tone={totals.rejected > 0 ? 'danger' : 'ink'}
                 />
               </div>
@@ -178,7 +143,7 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={Scale}
                   label={t('payments.transfers.buckets.awaitingReconciliation')}
-                  value={bucketCount(totals.awaitingReconciliation)}
+                  value={String(totals.awaitingReconciliation)}
                   tone={totals.awaitingReconciliation > 0 ? 'warning' : 'success'}
                 />
               </div>
@@ -186,7 +151,7 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={Clock}
                   label={t('payments.transfers.buckets.pending')}
-                  value={bucketCount(totals.pending)}
+                  value={String(totals.pending)}
                   tone="ink"
                 />
               </div>
@@ -200,7 +165,7 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={QrCode}
                   label={t('payments.transfers.buckets.pendingPresentations')}
-                  value={bucketCount(totals.pendingPresentations)}
+                  value={String(totals.pendingPresentations)}
                   tone="primary"
                 />
               </div>
@@ -208,31 +173,17 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={CircleSlash}
                   label={t('payments.transfers.buckets.expiredPresentations')}
-                  value={bucketCount(totals.expiredPresentations)}
-                  context={
-                    totals.expiredPresentations === null
-                      ? unavailableHint
-                      : t('payments.transfers.bucketHints.expiredPresentations')
-                  }
-                  tone={
-                    totals.expiredPresentations === null
-                      ? 'ink'
-                      : totals.expiredPresentations > 0
-                        ? 'warning'
-                        : 'success'
-                  }
+                  value={String(totals.expiredPresentations)}
+                  context={t('payments.transfers.bucketHints.expiredPresentations')}
+                  tone={totals.expiredPresentations > 0 ? 'warning' : 'success'}
                 />
               </div>
               <div className="contents" data-testid="transfer-bucket-unlinkedPresentations">
                 <KpiTile
                   icon={ScanLine}
                   label={t('payments.transfers.buckets.unlinkedPresentations')}
-                  value={bucketCount(totals.unlinkedPresentations)}
-                  context={
-                    totals.unlinkedPresentations === null
-                      ? unavailableHint
-                      : t('payments.transfers.bucketHints.unlinkedPresentations')
-                  }
+                  value={String(totals.unlinkedPresentations)}
+                  context={t('payments.transfers.bucketHints.unlinkedPresentations')}
                   tone="ink"
                 />
               </div>
@@ -240,12 +191,8 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={Banknote}
                   label={t('payments.transfers.buckets.partialDeposits')}
-                  value={bucketCount(totals.partialOrMultipleDeposits)}
-                  context={
-                    totals.partialOrMultipleDeposits === null
-                      ? unavailableHint
-                      : t('payments.transfers.bucketHints.partialDeposits')
-                  }
+                  value={String(totals.partialOrMultipleDeposits)}
+                  context={t('payments.transfers.bucketHints.partialDeposits')}
                   tone="ink"
                 />
               </div>
@@ -253,38 +200,17 @@ export function TransferReconciliationSection(): React.ReactElement {
                 <KpiTile
                   icon={AlertTriangle}
                   label={t('payments.transfers.buckets.excess')}
-                  value={bucketCount(totals.excessTenders)}
-                  context={totals.excessTenders === null ? unavailableHint : undefined}
-                  tone={
-                    totals.excessTenders === null
-                      ? 'ink'
-                      : totals.excessTenders > 0
-                        ? 'warning'
-                        : 'success'
-                  }
+                  value={String(totals.excessTenders)}
+                  tone={totals.excessTenders > 0 ? 'warning' : 'success'}
                 />
               </div>
               <div className="contents" data-testid="transfer-bucket-unappliedAmount">
                 <KpiTile
                   icon={Wallet}
                   label={t('payments.transfers.buckets.unappliedAmount')}
-                  value={
-                    totals.unappliedAmount === null
-                      ? t('payments.transfers.unavailable')
-                      : formatCurrency(totals.unappliedAmount)
-                  }
-                  context={
-                    totals.unappliedAmount === null
-                      ? unavailableHint
-                      : t('payments.transfers.bucketHints.unappliedAmount')
-                  }
-                  tone={
-                    totals.unappliedAmount === null
-                      ? 'ink'
-                      : totals.unappliedAmount > 0
-                        ? 'warning'
-                        : 'success'
-                  }
+                  value={formatCurrency(totals.unappliedAmount)}
+                  context={t('payments.transfers.bucketHints.unappliedAmount')}
+                  tone={totals.unappliedAmount > 0 ? 'warning' : 'success'}
                   mono
                 />
               </div>

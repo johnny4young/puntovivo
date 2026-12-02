@@ -27,47 +27,31 @@ export interface TransferReconciliationTotals {
   awaitingReconciliation: number;
   /** `pending` tenders. */
   pending: number;
-  /** QRs open right now, or null when that read has not resolved. */
-  pendingPresentations: number | null;
-  /** Presentations that expired, or null when unavailable. */
-  expiredPresentations: number | null;
+  /** QRs on screen right now. */
+  pendingPresentations: number;
+  /** Presentations that expired. */
+  expiredPresentations: number;
   /** Presentations that ended without ever becoming a sale tender. */
-  unlinkedPresentations: number | null;
+  unlinkedPresentations: number;
   /** Tenders with partial deposits or settled across multiple deposits. */
-  partialOrMultipleDeposits: number | null;
+  partialOrMultipleDeposits: number;
   /** Tenders whose deposit chain left unapplied money. */
-  excessTenders: number | null;
+  excessTenders: number;
   /** Unapplied money received (surplus or deposits on dead tenders). */
-  unappliedAmount: number | null;
+  unappliedAmount: number;
 }
 
-export interface DeriveTransferBucketsArgs {
-  counters: Record<string, number>;
-  pendingPresentations: number | null;
-  /** Exact server-side counts across all presentations; undefined until the read resolves. */
-  presentationCounters?: { expired: number; unlinked: number } | undefined;
-  /** Exact server-side deposit chain KPIs; undefined until the read resolves. */
-  depositMetrics?:
-    | {
-        partialOrMultipleDeposits: number;
-        excessTenders: number;
-        unappliedAmount: number;
-      }
-    | undefined;
-}
+export type TransferReconciliationAnswer = Pick<
+  inferRouterOutputs<AppRouter>['payments']['transferReconciliation'],
+  'counters' | 'presentationCounters' | 'depositMetrics'
+>;
 
-/**
- * Turn the procedures' answers into the reconciliation buckets.
- *
- * Pure on purpose: the surface must not invent a number, and this is the one
- * place where a figure becomes `null` (unavailable) instead of a plausible zero.
- */
+/** Turn the reconciliation read into the header buckets; every figure is server-computed. */
 export function deriveTransferBuckets({
   counters,
-  pendingPresentations,
   presentationCounters,
   depositMetrics,
-}: DeriveTransferBucketsArgs): TransferReconciliationTotals {
+}: TransferReconciliationAnswer): TransferReconciliationTotals {
   const counter = (status: string): number => counters[status] ?? 0;
 
   return {
@@ -76,12 +60,12 @@ export function deriveTransferBuckets({
     rejected: counter('rejected'),
     awaitingReconciliation: counter('needs_reconciliation'),
     pending: counter('pending'),
-    pendingPresentations,
-    expiredPresentations: presentationCounters?.expired ?? null,
-    unlinkedPresentations: presentationCounters?.unlinked ?? null,
-    partialOrMultipleDeposits: depositMetrics?.partialOrMultipleDeposits ?? null,
-    excessTenders: depositMetrics?.excessTenders ?? null,
-    unappliedAmount: depositMetrics?.unappliedAmount ?? null,
+    pendingPresentations: presentationCounters.open,
+    expiredPresentations: presentationCounters.expired,
+    unlinkedPresentations: presentationCounters.unlinked,
+    partialOrMultipleDeposits: depositMetrics.partialOrMultipleDeposits,
+    excessTenders: depositMetrics.excessTenders,
+    unappliedAmount: depositMetrics.unappliedAmount,
   };
 }
 
