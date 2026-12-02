@@ -8,8 +8,8 @@
  *   `payments.openPresentations`.
  * - A tender whose deposit chain left a surplus shows up in the excess bucket
  *   and in the money-not-applied figure.
- * - A figure that cannot be totalled honestly (missing server counters or
- *   truncated fallback read) is rendered as unavailable, never as zero.
+ * - A figure the server has not answered yet is rendered as unavailable, never
+ *   as zero.
  * - An empty day renders the empty state, not a table with headers.
  * - Only a role the server allows can open and submit the manual deposit dialog.
  */
@@ -172,7 +172,7 @@ beforeEach(() => {
   mockRole = 'admin';
   mockCounters = {};
   mockPresentationCounters = { expired: 0, unlinked: 0 };
-  mockDepositMetrics = undefined;
+  mockDepositMetrics = { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
   mockTransferRows = [];
   mockOpenPresentations = {};
   mockSites = [{ id: 'site-1' }];
@@ -186,6 +186,7 @@ describe('deriveTransferBuckets', () => {
   const base = {
     pendingPresentations: 0,
     presentationCounters: { expired: 0, unlinked: 0 },
+    depositMetrics: { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 },
   };
 
   it('reads every tender counter from the reconciliation counters', () => {
@@ -199,7 +200,6 @@ describe('deriveTransferBuckets', () => {
         rejected: 1,
         needs_reconciliation: 5,
       },
-      rows: [],
     });
 
     expect(totals.reported).toBe(3);
@@ -209,35 +209,24 @@ describe('deriveTransferBuckets', () => {
     expect(totals.pending).toBe(2);
   });
 
-  it('derives the excess bucket and the unapplied money from fallback tender rows', () => {
+  it('reads the deposit chain figures from the server depositMetrics', () => {
     const totals = deriveTransferBuckets({
       ...base,
       counters: {},
-      rows: [transferRow({ appliedAmount: 100_000, surplusAmount: 5_000 })],
+      depositMetrics: { partialOrMultipleDeposits: 3, excessTenders: 2, unappliedAmount: 45_000 },
     });
 
-    expect(totals.excessTenders).toBe(1);
-    expect(totals.unappliedAmount).toBe(5_000);
-  });
-
-  it('counts a tender whose deposits do not cover it as a pending deposit chain', () => {
-    const totals = deriveTransferBuckets({
-      ...base,
-      counters: {},
-      rows: [transferRow({ appliedAmount: 40_000, surplusAmount: 0 })],
-    });
-
-    expect(totals.partialOrMultipleDeposits).toBe(1);
-    expect(totals.excessTenders).toBe(0);
-    expect(totals.unappliedAmount).toBe(0);
+    expect(totals.partialOrMultipleDeposits).toBe(3);
+    expect(totals.excessTenders).toBe(2);
+    expect(totals.unappliedAmount).toBe(45_000);
   });
 
   it('reads expired and unlinked presentation counts from server presentationCounters', () => {
     const totals = deriveTransferBuckets({
+      ...base,
       pendingPresentations: 2,
       presentationCounters: { expired: 3, unlinked: 5 },
       counters: {},
-      rows: [],
     });
 
     expect(totals.expiredPresentations).toBe(3);
@@ -245,27 +234,18 @@ describe('deriveTransferBuckets', () => {
     expect(totals.pendingPresentations).toBe(2);
   });
 
-  it('withholds presentation buckets when presentationCounters are unavailable', () => {
+  it('withholds the server figures until the read resolves instead of showing zero', () => {
     const totals = deriveTransferBuckets({
       counters: {},
-      rows: [],
       pendingPresentations: 0,
       presentationCounters: undefined,
+      depositMetrics: undefined,
     });
 
     expect(totals.expiredPresentations).toBeNull();
     expect(totals.unlinkedPresentations).toBeNull();
-  });
-
-  it('reports fallback row totals as unavailable when the tender read hits its limit', () => {
-    const rows = Array.from({ length: TRANSFER_ROW_LIMIT }, (_, index) =>
-      transferRow({ salePaymentId: `pay-${index}`, surplusAmount: 100 })
-    );
-    const totals = deriveTransferBuckets({ ...base, counters: {}, rows });
-
-    expect(totals.rowsTruncated).toBe(true);
-    expect(totals.excessTenders).toBeNull();
     expect(totals.partialOrMultipleDeposits).toBeNull();
+    expect(totals.excessTenders).toBeNull();
     expect(totals.unappliedAmount).toBeNull();
   });
 });
@@ -289,8 +269,8 @@ describe('TransferReconciliationSection — buckets', () => {
     expect(bucketValue('pending')).toBe('2');
   });
 
-  it('shows a tender with a surplus in the excess bucket and its unapplied money', () => {
-    mockTransferRows = [transferRow({ appliedAmount: 100_000, surplusAmount: 5_000 })];
+  it('shows the excess bucket and its unapplied money from the server depositMetrics', () => {
+    mockDepositMetrics = { partialOrMultipleDeposits: 0, excessTenders: 1, unappliedAmount: 5_000 };
     renderSection();
 
     expect(bucketValue('excess')).toBe('1');
@@ -314,10 +294,8 @@ describe('TransferReconciliationSection — buckets', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
-  it('renders unavailable instead of zero when the fallback tender read is truncated', () => {
-    mockTransferRows = Array.from({ length: TRANSFER_ROW_LIMIT }, (_, index) =>
-      transferRow({ salePaymentId: `pay-${index}`, surplusAmount: 100 })
-    );
+  it('renders unavailable instead of zero when the server has not sent depositMetrics', () => {
+    mockDepositMetrics = undefined;
     renderSection();
 
     expect(bucketValue('unappliedAmount')).toBe('Unavailable');

@@ -24,7 +24,7 @@ import {
   RETRIABLE_PAYMENT_STATUSES,
 } from './paymentHealthPresentation';
 
-/** Outbox rows the panel tails; the reconciliation subsection reuses this window. */
+/** Outbox rows the panel tails. */
 const OUTBOX_ROW_LIMIT = 20;
 
 interface PaymentHealthPanelProps {

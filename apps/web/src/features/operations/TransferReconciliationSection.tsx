@@ -16,8 +16,7 @@
  * Two rules keep the surface honest:
  *
  * 1. A figure the reads cannot total is rendered as *unavailable*, never as
- *    zero. When a read hits its row cap the derived totals are lower bounds,
- *    so they are withheld instead of shown as if they were complete.
+ *    zero, until the server totals resolve.
  * 2. Recording money reuses `ManualDepositDialog`: the row is adapted into a
  *    `ManualDepositTender` and handed to `ManualDepositDialog` over
  *    `useManualDeposit`, so deposits, accumulation and the confirmation verdict
@@ -92,7 +91,6 @@ export function TransferReconciliationSection(): React.ReactElement {
   const counters = transferQuery.data?.counters ?? {};
   const totals = deriveTransferBuckets({
     counters,
-    rows,
     pendingPresentations,
     presentationCounters: transferQuery.data?.presentationCounters,
     depositMetrics: transferQuery.data?.depositMetrics,
