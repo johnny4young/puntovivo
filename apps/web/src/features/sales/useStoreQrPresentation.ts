@@ -47,7 +47,8 @@ export function useStoreQrPresentation({
 }: UseStoreQrPresentationParams): void {
   const start = trpc.payments.startPresentation.useMutation();
   const startRef = useRef(start.mutateAsync);
-  const inFlightKeyRef = useRef<string | null>(null);
+  const inFlightRef = useRef<{ key: string; seq: number } | null>(null);
+  const inFlightSeqRef = useRef(0);
   useEffect(() => {
     startRef.current = start.mutateAsync;
   });
@@ -69,7 +70,8 @@ export function useStoreQrPresentation({
   useEffect(() => {
     if (checkoutKey === null || destinationId === null || presentation) return;
     let active = true;
-    inFlightKeyRef.current = checkoutKey;
+    const seq = ++inFlightSeqRef.current;
+    inFlightRef.current = { key: checkoutKey, seq };
     const idempotencyKey = getOrCreatePresentationKey({
       siteId,
       destinationId,
@@ -93,7 +95,7 @@ export function useStoreQrPresentation({
         // possible. The next focus or checkout change retries silently.
       })
       .finally(() => {
-        if (inFlightKeyRef.current === checkoutKey) inFlightKeyRef.current = null;
+        if (inFlightRef.current?.seq === seq) inFlightRef.current = null;
       });
     return () => {
       active = false;
@@ -103,7 +105,7 @@ export function useStoreQrPresentation({
   useEffect(() => {
     if (checkoutKey === null || presentation) return;
     const retry = () => {
-      if (inFlightKeyRef.current === checkoutKey) return;
+      if (inFlightRef.current?.key === checkoutKey) return;
       setRetryTick(tick => tick + 1);
     };
     window.addEventListener('focus', retry);

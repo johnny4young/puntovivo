@@ -1,6 +1,5 @@
 {
   "title": "Manual deposit",
-  "subtitle": "Record the money the bank actually credited for this transfer.",
   "tender": {
     "heading": "Transfer tender",
     "sale": "Sale",
@@ -28,9 +27,7 @@
   },
   "fields": {
     "reference": "Bank reference",
-    "referenceHint": "The reference that appears on the bank statement.",
     "amount": "Actual amount",
-    "amountHint": "Exactly what the bank credited; the server totals the deposits.",
     "valueDate": "Value date",
     "note": "Notes"
   },

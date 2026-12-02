@@ -629,9 +629,9 @@
       "unavailable": "No disponible",
       "truncatedHint": "La lectura llegó a su límite de filas, así que este total no está completo.",
       "buckets": {
-        "reported": "Reportadas",
-        "confirmed": "Confirmadas",
-        "rejected": "Rechazadas",
+        "reported": "Reportados",
+        "confirmed": "Confirmados",
+        "rejected": "Rechazados",
         "awaitingReconciliation": "Por conciliar",
         "pending": "Pendientes",
         "pendingPresentations": "Presentaciones QR abiertas",
@@ -642,11 +642,11 @@
         "unappliedAmount": "Dinero no aplicado"
       },
       "bucketHints": {
-        "confirmed": "Confirmadas por el operador o por el proveedor",
+        "confirmed": "Confirmados por el operador o por el proveedor",
         "expiredPresentations": "Vencidas y aún pendientes de cruce bancario",
         "unlinkedPresentations": "Presentaciones que terminaron sin una venta asociada",
-        "partialDeposits": "Abonos acumulados por debajo del importe esperado o por encima",
-        "unappliedAmount": "Excedente recibido que nunca se aplicó a una venta"
+        "partialDeposits": "Cobros con abonos parciales o cubiertos en varios abonos",
+        "unappliedAmount": "Excedentes o abonos sobre cobros anulados que no se aplicaron a una venta"
       },
       "columns": {
         "sale": "Venta",
@@ -660,12 +660,12 @@
       },
       "status": {
         "pending": "Pendiente",
-        "customer_reported": "Reportada por el cliente",
-        "manual_confirmed": "Confirmada manualmente",
-        "provider_confirmed": "Confirmada por el proveedor",
-        "rejected": "Rechazada",
+        "customer_reported": "Reportado por el cliente",
+        "manual_confirmed": "Confirmado manualmente",
+        "provider_confirmed": "Confirmado por el proveedor",
+        "rejected": "Rechazado",
         "needs_reconciliation": "Por conciliar",
-        "cancelled": "Cancelada",
+        "cancelled": "Cancelado",
         "missing": "Sin registrar"
       },
       "actions": {

@@ -645,8 +645,8 @@
         "confirmed": "Manually or provider confirmed",
         "expiredPresentations": "Expired and still waiting for a bank match",
         "unlinkedPresentations": "Presentations that ended without a sale tender",
-        "partialDeposits": "Accumulated deposits below the expected amount, or above it",
-        "unappliedAmount": "Surplus received that was never applied to a sale"
+        "partialDeposits": "Tenders with partial deposits or settled across multiple deposits",
+        "unappliedAmount": "Surplus or deposits on dead tenders never applied to a sale"
       },
       "columns": {
         "sale": "Sale",

@@ -417,53 +417,6 @@ export function listPendingTransfers(
   });
 }
 
-/** Totals for one sale, so the surface can show confirmed vs pending money. */
-export function saleTransferTotals(
-  db: DatabaseInstance,
-  tenantId: string,
-  saleId: string
-): { total: number; confirmed: number; pending: number } {
-  const sale = db
-    .select({ total: sales.total })
-    .from(sales)
-    .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
-    .get();
-  if (!sale) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
-  }
-  const rows = db
-    .select({
-      amount: salePayments.amount,
-      status: salePayments.confirmationStatus,
-      method: salePayments.method,
-    })
-    .from(salePayments)
-    .where(and(eq(salePayments.saleId, saleId), eq(salePayments.tenantId, tenantId)))
-    .all();
-
-  let confirmed = 0;
-  let pending = 0;
-  for (const row of rows) {
-    // Superseded tenders were replaced: counting them would double the money.
-    if (row.status === 'rejected' || row.status === 'cancelled') continue;
-    const amount = roundMoney(row.amount);
-    if (row.method !== 'transfer') {
-      confirmed = roundMoney(confirmed + amount);
-      continue;
-    }
-    if (isTransferConfirmed(row.status)) {
-      confirmed = roundMoney(confirmed + amount);
-    } else {
-      pending = roundMoney(pending + amount);
-    }
-  }
-  return {
-    total: roundMoney(sale.total),
-    confirmed: roundMoney(confirmed),
-    pending: roundMoney(pending),
-  };
-}
-
 /**
  * Record money the operator actually verified against the bank.
  *
@@ -834,5 +787,120 @@ export function presentationReconciliationCounters(
   return {
     expired: Number(row?.expired ?? 0),
     unlinked: Number(row?.unlinked ?? 0),
+  };
+}
+
+/** Server-computed deposit chain KPIs across the full matching window. */
+export interface TransferDepositMetrics {
+  /** Tenders with >= 2 applied deposits (open or settled) or a partial deposit. */
+  partialOrMultipleDeposits: number;
+  /** Tenders carrying unapplied money (surplus or deposits on dead tenders). */
+  excessTenders: number;
+  /** Total unapplied money across surplus and dead-tender deposits. */
+  unappliedAmount: number;
+}
+
+/**
+ * Exact deposit KPIs across all transfer tenders in the window (never capped
+ * by the 200-row table limit), separating partial/multi-deposit tenders from
+ * single overpayments and including deposits recorded on dead tenders.
+ */
+export function transferDepositMetrics(
+  db: DatabaseInstance,
+  tenantId: string,
+  siteId: string | null,
+  window?: { from?: string | undefined; to?: string | undefined }
+): TransferDepositMetrics {
+  const windowConditions = [];
+  if (window?.from) windowConditions.push(gte(salePayments.createdAt, window.from));
+  if (window?.to) windowConditions.push(lte(salePayments.createdAt, window.to));
+  const resolvedSiteId = sql<
+    string | null
+  >`coalesce(${cashSessions.siteId}, ${siteTransferDestinations.siteId})`;
+
+  const tenders = db
+    .select({
+      id: salePayments.id,
+      saleId: salePayments.saleId,
+      amount: salePayments.amount,
+      confirmationStatus: salePayments.confirmationStatus,
+    })
+    .from(salePayments)
+    .innerJoin(sales, and(eq(sales.id, salePayments.saleId), eq(sales.tenantId, tenantId)))
+    .leftJoin(
+      cashSessions,
+      and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, tenantId))
+    )
+    .leftJoin(
+      siteTransferDestinations,
+      and(
+        eq(siteTransferDestinations.id, salePayments.transferDestinationId),
+        eq(siteTransferDestinations.tenantId, tenantId)
+      )
+    )
+    .where(
+      and(
+        eq(salePayments.tenantId, tenantId),
+        eq(salePayments.method, 'transfer'),
+        notInArray(sales.status, ['voided', 'cancelled']),
+        ...(siteId ? [sql`${resolvedSiteId} = ${siteId}`] : []),
+        ...windowConditions
+      )
+    )
+    .all();
+
+  if (tenders.length === 0) {
+    return { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
+  }
+
+  const deposits = readRecordedDeposits(db, {
+    tenantId,
+    saleIds: [...new Set(tenders.map(tender => tender.saleId))],
+  });
+  const appliedByTender = appliedDepositsByTender(deposits);
+  const deadMoneyByTender = new Map<string, number>();
+  for (const deposit of deposits) {
+    if (deposit.notAppliedReason === null) continue;
+    deadMoneyByTender.set(
+      deposit.salePaymentId,
+      roundMoney((deadMoneyByTender.get(deposit.salePaymentId) ?? 0) + deposit.verifiedAmount)
+    );
+  }
+
+  let partialOrMultipleDeposits = 0;
+  let excessTenders = 0;
+  let unappliedAmount = 0;
+
+  for (const tender of tenders) {
+    if (notAppliedReasonFor(tender.confirmationStatus) !== null) {
+      const deadMoney = deadMoneyByTender.get(tender.id) ?? 0;
+      if (deadMoney > 0) {
+        excessTenders += 1;
+        unappliedAmount = roundMoney(unappliedAmount + deadMoney);
+      }
+      continue;
+    }
+
+    const applied = appliedByTender.get(tender.id);
+    if (!applied || applied.length === 0) continue;
+
+    const accumulation = summarizeDeposits(tender.amount, applied);
+    const expected = roundMoney(tender.amount);
+    if (
+      applied.length >= 2 ||
+      (accumulation.appliedAmount > 0 && accumulation.appliedAmount < expected)
+    ) {
+      partialOrMultipleDeposits += 1;
+    }
+    if (accumulation.surplusAmount > 0) {
+      excessTenders += 1;
+      unappliedAmount = roundMoney(unappliedAmount + accumulation.surplusAmount);
+    }
+  }
+
+  return {
+    partialOrMultipleDeposits,
+    excessTenders,
+    unappliedAmount: roundMoney(unappliedAmount),
   };
 }

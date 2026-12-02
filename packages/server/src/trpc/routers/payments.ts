@@ -56,6 +56,7 @@ import {
   listPendingTransfers,
   presentationReconciliationCounters,
   registerManualDeposit,
+  transferDepositMetrics,
   transferReconciliationCounters,
 } from '../../services/payments/transfer-reconciliation.js';
 import { listSiteTransferDestinations } from '../../services/site-transfer-destinations.js';
@@ -233,6 +234,7 @@ export const paymentsRouter = router({
           input.siteId ?? null,
           window
         ),
+        depositMetrics: transferDepositMetrics(ctx.db, ctx.tenantId, input.siteId ?? null, window),
         rows: listPendingTransfers(ctx.db, {
           tenantId: ctx.tenantId,
           siteId: input.siteId,

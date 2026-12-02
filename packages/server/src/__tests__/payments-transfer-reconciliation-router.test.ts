@@ -482,4 +482,65 @@ describe('payments transfer reconciliation router procedures', () => {
       /not found/i
     );
   });
+
+  it('computes exact server depositMetrics separating multi-deposit tenders from single overpayments and counting dead-tender money', async () => {
+    const windowStart = new Date(Date.now() + 60_000).toISOString();
+    const db = getDatabase();
+
+    // 1) Two deposits that settle a 100k tender -> counts in partialOrMultipleDeposits only.
+    const multi = seedSaleWithTransfer({ amount: 100_000 });
+    await as('admin').payments.registerManualDeposit({
+      siteId,
+      saleId: multi.saleId,
+      salePaymentId: multi.salePaymentId,
+      verifiedAmount: 40_000,
+    });
+    await as('admin').payments.registerManualDeposit({
+      siteId,
+      saleId: multi.saleId,
+      salePaymentId: multi.salePaymentId,
+      verifiedAmount: 60_000,
+    });
+
+    // 2) Single overpayment (115k on 100k) -> counts in excessTenders + 15k unapplied, NOT partialOrMultipleDeposits.
+    const over = seedSaleWithTransfer({ amount: 100_000 });
+    await as('admin').payments.registerManualDeposit({
+      siteId,
+      saleId: over.saleId,
+      salePaymentId: over.salePaymentId,
+      verifiedAmount: 115_000,
+    });
+
+    // 3) Deposit recorded against a rejected dead tender -> counts in excessTenders + 25k unapplied.
+    const dead = seedSaleWithTransfer({ amount: 25_000 });
+    db.update(salePayments)
+      .set({ confirmationStatus: 'rejected' })
+      .where(and(eq(salePayments.id, dead.salePaymentId), eq(salePayments.tenantId, tenantId)))
+      .run();
+    await as('admin').payments.registerManualDeposit({
+      siteId,
+      saleId: dead.saleId,
+      salePaymentId: dead.salePaymentId,
+      verifiedAmount: 25_000,
+    });
+
+    // Pin the three tenders into a clean isolated time window.
+    for (const salePaymentId of [multi.salePaymentId, over.salePaymentId, dead.salePaymentId]) {
+      db.update(salePayments)
+        .set({ createdAt: windowStart })
+        .where(and(eq(salePayments.id, salePaymentId), eq(salePayments.tenantId, tenantId)))
+        .run();
+    }
+
+    const recon = await as('admin').payments.transferReconciliation({
+      siteId,
+      from: windowStart,
+      to: windowStart,
+    });
+    expect(recon.depositMetrics).toEqual({
+      partialOrMultipleDeposits: 1,
+      excessTenders: 2,
+      unappliedAmount: 40_000,
+    });
+  });
 });

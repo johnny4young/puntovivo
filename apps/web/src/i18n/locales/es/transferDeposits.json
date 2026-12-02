@@ -1,6 +1,5 @@
 {
   "title": "Abono manual",
-  "subtitle": "Registre el dinero que el banco acreditó realmente para esta transferencia.",
   "tender": {
     "heading": "Pago por transferencia",
     "sale": "Venta",
@@ -28,9 +27,7 @@
   },
   "fields": {
     "reference": "Referencia bancaria",
-    "referenceHint": "La referencia que aparece en el extracto bancario.",
     "amount": "Importe real",
-    "amountHint": "Exactamente lo que acreditó el banco; el servidor suma los abonos.",
     "valueDate": "Fecha de valor",
     "note": "Notas"
   },
@@ -50,12 +47,12 @@
   },
   "statuses": {
     "pending": "Pendiente",
-    "customer_reported": "Reportada por el cliente",
-    "manual_confirmed": "Confirmada manualmente",
-    "provider_confirmed": "Confirmada por el proveedor",
-    "rejected": "Rechazada",
+    "customer_reported": "Reportado por el cliente",
+    "manual_confirmed": "Confirmado manualmente",
+    "provider_confirmed": "Confirmado por el proveedor",
+    "rejected": "Rechazado",
     "needs_reconciliation": "Requiere conciliación",
-    "cancelled": "Cancelada"
+    "cancelled": "Cancelado"
   },
   "history": {
     "heading": "Historial de abonos",

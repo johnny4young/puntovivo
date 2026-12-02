@@ -117,6 +117,7 @@ export function TransferReconciliationSection({
     outboxResolved,
     pendingPresentations,
     presentationCounters: transferQuery.data?.presentationCounters,
+    depositMetrics: transferQuery.data?.depositMetrics,
   });
   const pagination = usePaginatedRows(rows, 8);
 

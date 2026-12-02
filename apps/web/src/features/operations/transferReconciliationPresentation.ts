@@ -60,6 +60,14 @@ export interface DeriveTransferBucketsArgs {
   pendingPresentations: number | null;
   /** Exact server-side counts across all presentations; avoids the 20-row outbox window cap. */
   presentationCounters?: { expired: number; unlinked: number } | undefined;
+  /** Exact server-side deposit chain KPIs across the full window (never truncated at 200 rows). */
+  depositMetrics?:
+    | {
+        partialOrMultipleDeposits: number;
+        excessTenders: number;
+        unappliedAmount: number;
+      }
+    | undefined;
 }
 
 /**
@@ -76,10 +84,12 @@ export function deriveTransferBuckets({
   outboxResolved = true,
   pendingPresentations,
   presentationCounters,
+  depositMetrics,
 }: DeriveTransferBucketsArgs): TransferReconciliationTotals {
   const counter = (status: string): number => counters[status] ?? 0;
 
-  const rowsTruncated = rows.length >= TRANSFER_ROW_LIMIT;
+  const hasServerDepositMetrics = depositMetrics !== undefined;
+  const rowsTruncated = hasServerDepositMetrics ? false : rows.length >= TRANSFER_ROW_LIMIT;
   const hasServerPresentationCounters = presentationCounters !== undefined;
   const outboxTruncated = hasServerPresentationCounters
     ? false
@@ -91,8 +101,7 @@ export function deriveTransferBuckets({
     row => !PRESENTATION_OPEN_OR_LINKED.has(row.status) && row.salePaymentId === null
   );
 
-  // A deposit chain that does not match the tender exactly: short of the
-  // expected amount, or over it.
+  // Fallback when server depositMetrics are not supplied: derive from visible rows.
   const partialOrOver = rows.filter(
     row => row.surplusAmount > 0 || (row.appliedAmount > 0 && row.appliedAmount < row.amount)
   );
@@ -116,9 +125,21 @@ export function deriveTransferBuckets({
       : outboxTruncated
         ? null
         : unlinked.length,
-    partialOrMultipleDeposits: rowsTruncated ? null : partialOrOver.length,
-    excessTenders: rowsTruncated ? null : withSurplus.length,
-    unappliedAmount: rowsTruncated ? null : surplusTotal,
+    partialOrMultipleDeposits: hasServerDepositMetrics
+      ? depositMetrics.partialOrMultipleDeposits
+      : rowsTruncated
+        ? null
+        : partialOrOver.length,
+    excessTenders: hasServerDepositMetrics
+      ? depositMetrics.excessTenders
+      : rowsTruncated
+        ? null
+        : withSurplus.length,
+    unappliedAmount: hasServerDepositMetrics
+      ? depositMetrics.unappliedAmount
+      : rowsTruncated
+        ? null
+        : surplusTotal,
     rowsTruncated,
     outboxTruncated,
   };

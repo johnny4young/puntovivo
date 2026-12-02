@@ -113,8 +113,6 @@ export function ManualDepositDialog({
       }
     >
       <form className="space-y-5" onSubmit={handleSubmit} noValidate>
-        <p className="text-sm text-secondary-700">{t('subtitle')}</p>
-
         <section className="surface-panel-muted p-4" data-testid="manual-deposit-tender">
           <p className="sales-cap">{t('tender.heading')}</p>
           <dl className="mt-2 grid gap-x-4 gap-y-2 text-sm md:grid-cols-2">
@@ -272,7 +270,6 @@ export function ManualDepositDialog({
                 validate: value => value.trim().length > 0 || t('validation.referenceRequired'),
               })}
             />
-            <p className="mt-1 text-xs text-secondary-500">{t('fields.referenceHint')}</p>
             {form.formState.errors.reference && (
               <p className="mt-1 text-sm text-danger-500" role="alert">
                 {form.formState.errors.reference.message}
@@ -308,7 +305,6 @@ export function ManualDepositDialog({
             )}
           </div>
         </div>
-        <p className="text-xs text-secondary-500">{t('fields.amountHint')}</p>
 
         <div className="grid gap-4 md:grid-cols-2">
           <div>

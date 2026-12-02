@@ -8,7 +8,6 @@ import { auditLogs, salePayments, sales, sites, users } from '../db/schema.js';
 import {
   listPendingTransfers,
   registerManualDeposit,
-  saleTransferTotals,
   transferReconciliationCounters,
 } from '../services/payments/transfer-reconciliation.js';
 
@@ -127,13 +126,17 @@ describe('transfer reconciliation', () => {
       note: 'Llegó más de lo esperado',
     });
     // The surplus never rewrites the sale: it is parked for a human decision.
-    expect(result.surplusAmount).toBeGreaterThan(0);
+    expect(result.appliedAmount).toBe(80000);
+    expect(result.surplusAmount).toBe(20000);
     expect(result.status).toBe('needs_reconciliation');
 
-    const totals = saleTransferTotals(getDatabase(), tenantId, saleId);
-    expect(totals.total).toBe(80000);
-    expect(totals.confirmed).toBe(0);
-    expect(totals.pending).toBe(80000);
+    const stored = getDatabase()
+      .select({ amount: salePayments.amount, status: salePayments.confirmationStatus })
+      .from(salePayments)
+      .where(eq(salePayments.id, salePaymentId))
+      .get();
+    expect(stored?.amount).toBe(80000);
+    expect(stored?.status).toBe('needs_reconciliation');
   });
 
   it('accepts a second legitimate deposit on the same tender', () => {

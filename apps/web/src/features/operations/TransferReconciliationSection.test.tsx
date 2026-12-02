@@ -31,6 +31,8 @@ const depositMutate = vi.fn();
 let mockRole: 'admin' | 'manager' | 'cashier' = 'admin';
 let mockCounters: Record<string, number> = {};
 let mockPresentationCounters: { expired: number; unlinked: number } | undefined;
+let mockDepositMetrics:
+  { partialOrMultipleDeposits: number; excessTenders: number; unappliedAmount: number } | undefined;
 let mockTransferRows: TransferReconciliationRow[] = [];
 let mockOutboxRows: PaymentOutboxRow[] = [];
 let mockOpenPresentations: Record<string, unknown[]> = {};
@@ -80,6 +82,7 @@ vi.mock('@/lib/trpc', () => ({
             ...(mockPresentationCounters !== undefined
               ? { presentationCounters: mockPresentationCounters }
               : {}),
+            ...(mockDepositMetrics !== undefined ? { depositMetrics: mockDepositMetrics } : {}),
             rows: mockTransferRows,
           },
           isLoading: false,
@@ -185,6 +188,7 @@ beforeEach(() => {
   mockRole = 'admin';
   mockCounters = {};
   mockPresentationCounters = undefined;
+  mockDepositMetrics = undefined;
   mockTransferRows = [];
   mockOutboxRows = [];
   mockOpenPresentations = {};
@@ -413,6 +417,22 @@ describe('TransferReconciliationSection — tenders', () => {
 
     expect(bucketValue('expiredPresentations')).toBe('4');
     expect(bucketValue('unlinkedPresentations')).toBe('7');
+  });
+
+  it('uses server depositMetrics even when the 200-row tender table hits its limit', () => {
+    mockDepositMetrics = {
+      partialOrMultipleDeposits: 3,
+      excessTenders: 2,
+      unappliedAmount: 45_000,
+    };
+    mockTransferRows = Array.from({ length: TRANSFER_ROW_LIMIT }, (_, index) =>
+      transferRow({ salePaymentId: `pay-${index}` })
+    );
+    renderSection();
+
+    expect(bucketValue('partialDeposits')).toBe('3');
+    expect(bucketValue('excess')).toBe('2');
+    expect(bucketValue('unappliedAmount')).toBe(formatCurrency(45_000));
   });
 
   it('keeps the deposit dialog closed for a role the server would refuse', () => {
