@@ -64,6 +64,13 @@ export function SalePaymentTransferSection({
     : wallet.mode === 'idle' && query.data?.autoConfirm === true;
   const storeQr = storeQrHidden ? null : selected;
 
+  // Keep the chosen store transfer destination (Nequi, bank, Bre-B) synced to the
+  // checkout form so the payment row freezes its destination label for reports.
+  const activeDestinationId = storeQr?.id ?? '';
+  useEffect(() => {
+    form.setValue('transferDestinationId', activeDestinationId);
+  }, [activeDestinationId, form]);
+
   const label = providerCharge ? providerCharge.railLabel : storeQr?.label;
   const account = providerCharge ? '' : storeQr?.account;
   const qrPayload = providerCharge?.qrPayload ?? storeQr?.qr.payload;

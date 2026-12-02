@@ -636,6 +636,19 @@
       "cashRoundingLabel": "Redondear efectivo a múltiplos de {{step}}",
       "cashRoundingOnHint": "Los cobros en efectivo se redondean al múltiplo de {{step}} para cuadrar con monedas físicas; tarjeta y transferencia siguen al peso exacto.",
       "cashRoundingOffHint": "Todos los cobros usan la unidad exacta de la moneda sin ajuste a moneda física.",
+      "allowManagersProfitLabel": "Mostrar rentabilidad por medio de pago a gerentes en el cierre del día",
+      "allowManagersProfitOnHint": "Gerentes y administradores ven el desglose de costos y ganancia por medio de pago en el Cierre del día.",
+      "allowManagersProfitOffHint": "Solo administradores ven costos y ganancia por medio de pago en el Cierre del día.",
+      "commissionsTitle": "Comisiones por medio de pago (%)",
+      "commissionsHint": "Se congelan en cada venta nueva para calcular la ganancia neta; cambiar una tarifa nunca modifica ventas pasadas.",
+      "commissionsSave": "Guardar comisiones",
+      "commissionMethods": {
+        "card": "Tarjeta",
+        "transfer": "Transferencia",
+        "cash": "Efectivo",
+        "credit": "Crédito",
+        "other": "Otro"
+      },
       "sessionNote": "Los cambios llegan a cada registro en el próximo inicio de sesión o al refrescar la página.",
       "toast": {
         "saved": "Ajustes de cierre de caja guardados",

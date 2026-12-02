@@ -36,6 +36,7 @@ import { purchaseItems } from './purchasing.js';
 import { sales } from './sales.js';
 import { inventoryLots, transferOrderItems } from './inventory.js';
 import { currencyCatalog } from './config.js';
+import { siteTransferDestinations } from './transferDestinations.js';
 
 // ============================================================================
 // SALE ITEMS
@@ -459,6 +460,17 @@ export const salePayments = sqliteTable(
      * method and for historical payments. The money amount remains in
      * `amount`, freezing the configured point value used at checkout. */
     loyaltyPoints: integer('loyalty_points'),
+    /** Configured transfer destination (Nequi, Daviplata, bank, Bre-B) picked at checkout. */
+    transferDestinationId: text('transfer_destination_id').references(
+      () => siteTransferDestinations.id,
+      { onDelete: 'set null' }
+    ),
+    /** Frozen destination label at checkout so later renames or deletes do not rewrite reports. */
+    transferDestinationLabel: text('transfer_destination_label'),
+    /** Frozen processing commission rate (%) active for this payment method at checkout. */
+    feeRatePct: real('fee_rate_pct').notNull().default(0),
+    /** Frozen processing commission amount deducted from gross profit to yield net profit. */
+    feeAmount: real('fee_amount').notNull().default(0),
     syncStatus: text('sync_status', { enum: syncStatusEnum }).default('pending'),
     syncVersion: integer('sync_version').default(0),
     createdAt: text('created_at').notNull().default(sqliteNow).$defaultFn(nowIso),
@@ -471,6 +483,15 @@ export const salePayments = sqliteTable(
     // signed (reverse-payment + split-refund flows). Only precision
     // enforced; application rounds via roundMoney() before writing.
     moneyTwoDecimalCheck('sale_payments_amount', table.amount),
+    ...moneyPositiveChecks('sale_payments_fee_amount', table.feeAmount),
+    check(
+      'chk_sale_payments_fee_rate',
+      sql`(${table.feeRatePct} >= 0 AND ${table.feeRatePct} <= 100 AND round(${table.feeRatePct}, 2) = ${table.feeRatePct})`
+    ),
+    check(
+      'chk_sale_payments_transfer_destination',
+      sql`(${table.method} = 'transfer' OR (${table.transferDestinationId} IS NULL AND ${table.transferDestinationLabel} IS NULL))`
+    ),
     check(
       'chk_sale_payments_loyalty_points',
       sql`(${table.method} = 'loyalty' AND ${table.loyaltyPoints} IS NOT NULL AND ${table.loyaltyPoints} > 0) OR (${table.method} <> 'loyalty' AND ${table.loyaltyPoints} IS NULL)`

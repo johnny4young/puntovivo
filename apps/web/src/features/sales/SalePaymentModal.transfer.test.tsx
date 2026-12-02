@@ -192,8 +192,11 @@ describe('SalePaymentModal — transfer', () => {
     const values = onSubmit.mock.calls[0]![0];
     expect(values.paymentMethod).toBe('transfer');
     expect(values.amountReceived).toBe(100);
-    expect(values.tenders).toEqual([{ method: 'transfer', amount: 100, reference: '482190' }]);
+    expect(values.tenders).toEqual([
+      { method: 'transfer', amount: 100, reference: '482190', transferDestinationId: 'd-breb' },
+    ]);
     expect(values).not.toHaveProperty('transferReference');
+    expect(values).not.toHaveProperty('transferDestinationId');
   });
 
   it('mirrors the picked destination to the customer display and says so', async () => {

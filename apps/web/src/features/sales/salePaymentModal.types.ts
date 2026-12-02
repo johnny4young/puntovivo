@@ -59,6 +59,8 @@ export interface SalePaymentTenderValue {
   reference: string;
   /** Whole points whose server-priced value equals amount. Loyalty only. */
   loyaltyPoints?: number | undefined;
+  /** Configured site transfer destination ID for transfer tenders. */
+  transferDestinationId?: string | undefined;
 }
 
 export interface SaleElectronicInvoiceBuyer {
@@ -104,6 +106,8 @@ export interface SalePaymentValues extends ElectronicInvoiceFormValues {
   creditDownPayment?: number | undefined;
   /** Last digits or reference of a single transfer; it travels as that tender's reference. */
   transferReference?: string | undefined;
+  /** Selected site transfer destination ID for a single transfer tender. */
+  transferDestinationId?: string | undefined;
   /**
    * restaurant service charge / propina sugerida. Auto
    * applied from the tenant's `serviceChargeRate` (a per-tenant

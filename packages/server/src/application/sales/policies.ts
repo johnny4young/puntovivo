@@ -157,6 +157,9 @@ export function resolveSalePayments(args: {
       amount: roundMoney(payment.amount),
       reference: payment.reference ?? null,
       ...(payment.loyaltyPoints !== undefined ? { loyaltyPoints: payment.loyaltyPoints } : {}),
+      ...(payment.transferDestinationId
+        ? { transferDestinationId: payment.transferDestinationId }
+        : {}),
     }));
     const sum = rows.reduce((acc, payment) => roundMoney(acc + payment.amount), 0);
     if (Math.abs(sum - args.total) >= PAYMENT_SUM_EPSILON) {

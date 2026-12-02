@@ -5,7 +5,18 @@
     "description": "Product revenue after discounts and returns, excluding taxes, tips and service charges. Costs use the lots consumed or the product cost frozen at sale time, never today's catalog cost.",
     "filters": {
       "from": "From",
-      "to": "To"
+      "to": "To",
+      "site": "Site",
+      "allSites": "All sites",
+      "paymentMethod": "Payment method",
+      "allPaymentMethods": "All methods",
+      "clearPaymentMethod": "Show all",
+      "presets": {
+        "today": "Today",
+        "thisWeek": "This week",
+        "thisMonth": "This month",
+        "lastMonth": "Last month"
+      }
     },
     "loading": "Loading the report…",
     "error": "The profitability report could not be loaded.",
@@ -15,6 +26,7 @@
       "cogsSplit": "Lots {{lots}} · Product cost {{snapshot}}",
       "grossProfit": "Gross profit",
       "grossMargin": "Gross margin",
+      "netProfitContext": "Fees {{fees}} · Net {{net}} ({{margin}})",
       "salesLines": "{{sales}} sales · {{lines}} lines"
     },
     "byPaymentMethod": {
@@ -23,17 +35,23 @@
       "emptyTitle": "No profitability by payment method",
       "emptyState": "There are no completed sales in the selected dates to compute gross profit by payment method.",
       "total": "Total",
+      "unassignedChannel": "Unassigned destination",
+      "filterActive": "Filtered by {{method}}",
+      "exportCsv": "Export CSV",
       "columns": {
         "method": "Payment method",
         "sales": "Sales",
         "revenue": "Net revenue",
         "cogs": "COGS",
         "grossProfit": "Gross profit",
+        "fees": "Fees",
+        "netProfit": "Net profit",
         "margin": "Margin"
       }
     },
     "byProduct": {
       "title": "By product",
+      "exportCsv": "Export CSV",
       "emptyTitle": "No sales in this range",
       "emptyState": "There are no completed sales in the selected dates. Adjust the range to see profitability by product.",
       "columns": {

@@ -29,6 +29,7 @@ export interface CheckoutForwardTender {
   amount: number;
   reference?: string;
   loyaltyPoints?: number;
+  transferDestinationId?: string;
 }
 
 export function checkoutUsesCreditTender(values: SalePaymentValues): boolean {
@@ -100,11 +101,15 @@ export function getCheckoutPaymentState(
       amountReceived: total,
       payments: values.tenders.map(tender => {
         const trimmedReference = tender.reference?.trim();
+        const trimmedDestinationId = tender.transferDestinationId?.trim();
         return {
           method: tender.method,
           amount: tender.amount,
           ...(tender.method === 'loyalty' && tender.loyaltyPoints
             ? { loyaltyPoints: tender.loyaltyPoints }
+            : {}),
+          ...(tender.method === 'transfer' && trimmedDestinationId
+            ? { transferDestinationId: trimmedDestinationId }
             : {}),
           // Omit the field entirely when blank — the server schema treats
           // `reference` as optional and an empty string would survive the

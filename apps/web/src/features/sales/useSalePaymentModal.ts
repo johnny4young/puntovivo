@@ -222,6 +222,10 @@ export function useSalePaymentModal({
   const watchedCustomerId = useWatch({ control: form.control, name: 'customerId' }) ?? '';
   const creditDownPaymentWatch = useWatch({ control: form.control, name: 'creditDownPayment' });
   const transferReferenceWatch = useWatch({ control: form.control, name: 'transferReference' });
+  const transferDestinationIdWatch = useWatch({
+    control: form.control,
+    name: 'transferDestinationId',
+  });
   const watchedPharmacyEvidenceIdsRaw = useWatch({
     control: form.control,
     name: 'pharmacyEvidenceIds',
@@ -406,12 +410,20 @@ export function useSalePaymentModal({
         : [],
     [creditDownPayment, creditDownPaymentInvalid, grandTotal]
   );
+  const transferDestinationId = isTransfer ? (transferDestinationIdWatch ?? '').trim() : '';
   const singleTenders = useMemo(
     () =>
       isTransfer
-        ? [{ method: 'transfer' as const, amount: grandTotal, reference: transferReference }]
+        ? [
+            {
+              method: 'transfer' as const,
+              amount: grandTotal,
+              reference: transferReference,
+              ...(transferDestinationId ? { transferDestinationId } : {}),
+            },
+          ]
         : creditDownPaymentTenders,
-    [creditDownPaymentTenders, grandTotal, isTransfer, transferReference]
+    [creditDownPaymentTenders, grandTotal, isTransfer, transferDestinationId, transferReference]
   );
 
   // F2 fast-cash apply. Shared by mount-time F2 open
@@ -923,6 +935,7 @@ export function useSalePaymentModal({
     const { invoiceRequested, invoiceBuyer, ...submittedValues } = values;
     delete submittedValues.creditDownPayment;
     delete submittedValues.transferReference;
+    delete submittedValues.transferDestinationId;
     return onSubmit({
       ...submittedValues,
       electronicInvoice: buildElectronicInvoiceRequest(electronicInvoice.available, {

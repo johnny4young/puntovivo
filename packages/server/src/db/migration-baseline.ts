@@ -254,6 +254,7 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         '0114_pharmacy_fne_ledger_movements',
         '0115_provider_payable_invoice_purchases',
         '0116_purchase_document_type',
+        '0117_sale_payments_fees_and_destinations',
       ].includes(entry.tag)
     ) {
       // A later marker skips every earlier entry in Drizzle. The exact

@@ -120,6 +120,62 @@ const FIXTURES: HistoricalFixture[] = [
       );
     },
   },
+  {
+    name: 'existing sale_payments referenced by return allocations through 0117 table rebuild',
+    afterIdx: 116,
+    because:
+      '0117 rebuilds sale_payments to add transfer destination snapshot and commission columns with CHECK constraints; populated rows and return allocations must survive intact with zero defaults',
+    seed: sqlite => {
+      sqlite.exec(`
+        INSERT INTO tenants (id, name, slug) VALUES ('t-pay-117', 'Pay117', 'pay-117');
+        INSERT INTO companies (id, tenant_id, name) VALUES ('c-pay-117', 't-pay-117', 'Pay117');
+        INSERT INTO sites (id, tenant_id, company_id, name)
+          VALUES ('s-pay-117', 't-pay-117', 'c-pay-117', 'Central');
+        INSERT INTO users (id, tenant_id, name, email, password_hash, role)
+          VALUES ('u-pay-117', 't-pay-117', 'Owner', 'pay117@example.test', 'unused', 'admin');
+        INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name, opening_count_denominations)
+          VALUES ('cs-pay-117', 't-pay-117', 's-pay-117', 'u-pay-117', 'Caja 1', '[]');
+        INSERT INTO sales (id, tenant_id, sale_number, total, status, created_by, cash_session_id)
+          VALUES ('sale-117', 't-pay-117', 'V-117', 100, 'completed', 'u-pay-117', 'cs-pay-117');
+        INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, reference)
+          VALUES ('sp-117', 't-pay-117', 'sale-117', 'card', 100, 'AUTH-1');
+        INSERT INTO sale_returns (id, tenant_id, sale_id, refund_amount, created_by)
+          VALUES ('sr-117', 't-pay-117', 'sale-117', 50, 'u-pay-117');
+        INSERT INTO sale_return_payment_allocations (id, tenant_id, sale_return_id, sale_payment_id, original_method, destination, amount)
+          VALUES ('srpa-117', 't-pay-117', 'sr-117', 'sp-117', 'card', 'external', 50);
+      `);
+    },
+    survives: sqlite => {
+      const payment = sqlite
+        .prepare(
+          'SELECT id, method, amount, transfer_destination_id, transfer_destination_label, fee_rate_pct, fee_amount FROM sale_payments WHERE id = ?'
+        )
+        .get('sp-117') as Record<string, unknown>;
+      expect(payment).toEqual({
+        id: 'sp-117',
+        method: 'card',
+        amount: 100,
+        transfer_destination_id: null,
+        transfer_destination_label: null,
+        fee_rate_pct: 0,
+        fee_amount: 0,
+      });
+      expect(sqlite.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+      expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(() =>
+        sqlite.exec(
+          `INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, fee_rate_pct)
+           VALUES ('sp-bad-rate', 't-pay-117', 'sale-117', 'card', 10, 101)`
+        )
+      ).toThrow(/chk_sale_payments_fee_rate/);
+      expect(() =>
+        sqlite.exec(
+          `INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, transfer_destination_label)
+           VALUES ('sp-bad-dest', 't-pay-117', 'sale-117', 'cash', 10, 'Nequi')`
+        )
+      ).toThrow(/chk_sale_payments_transfer_destination/);
+    },
+  },
 ];
 
 let workdir: string | null = null;
@@ -173,6 +229,30 @@ describe('migration replay against a non-empty database', () => {
       fixture.survives(rawClient());
     }, 180_000);
   }
+
+  it('replays 0117 sale_payments rebuild cleanly on a SQLCipher-encrypted populated DB', async () => {
+    workdir = mkdtempSync(join(tmpdir(), 'puntovivo-replay-cipher-'));
+    const dbPath = join(workdir, 'cipher-117.db');
+    const encryptionKey = '0123456789abcdef'.repeat(4);
+
+    await initDatabase({
+      dbPath,
+      encryptionKey,
+      seedData: false,
+      migrationsFolder: migrationsPrefix(116),
+    });
+    const fixture117 = FIXTURES.find(f => f.afterIdx === 116)!;
+    fixture117.seed(rawClient());
+    closeDatabase();
+
+    await initDatabase({
+      dbPath,
+      encryptionKey,
+      seedData: false,
+      migrationsFolder: MIGRATIONS,
+    });
+    fixture117.survives(rawClient());
+  }, 180_000);
 
   it('adds the proposal inbox without changing existing payment state or inventing reviews', async () => {
     workdir = mkdtempSync(join(tmpdir(), 'puntovivo-payment-upgrade-'));

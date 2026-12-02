@@ -636,6 +636,19 @@
       "cashRoundingLabel": "Round cash to multiples of {{step}}",
       "cashRoundingOnHint": "Cash sales round to the nearest {{step}} so drawers match physical coins; card and transfer stay on the exact currency unit.",
       "cashRoundingOffHint": "Every sale uses the currency's exact payable unit without coin rounding.",
+      "allowManagersProfitLabel": "Show payment-method profitability to managers on Day close",
+      "allowManagersProfitOnHint": "Managers and admins see cost and profit by payment method on the Day close report.",
+      "allowManagersProfitOffHint": "Only admins see cost and profit by payment method on the Day close report.",
+      "commissionsTitle": "Processing commissions by payment method (%)",
+      "commissionsHint": "Frozen on each new sale to compute net profit; updating a rate never rewrites past sales.",
+      "commissionsSave": "Save commissions",
+      "commissionMethods": {
+        "card": "Card",
+        "transfer": "Transfer",
+        "cash": "Cash",
+        "credit": "Credit",
+        "other": "Other"
+      },
       "sessionNote": "Changes reach each register on the next login or page refresh.",
       "toast": {
         "saved": "Cash close settings saved",

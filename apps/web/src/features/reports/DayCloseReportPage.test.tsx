@@ -28,8 +28,19 @@ let lastProfitQueryArgs: {
 } | null = null;
 
 let mockUserRole = 'admin';
+let mockAllowManagersProfit = false;
 vi.mock('@/features/auth/AuthProvider', () => ({
   useAuth: () => ({ user: { id: 'u-1', role: mockUserRole } }),
+}));
+vi.mock('@/features/tenant/TenantProvider', () => ({
+  useTenant: () => ({
+    tenantSettings: {
+      cashClose: {
+        blindClose: true,
+        allowManagersProfitInDayClose: mockAllowManagersProfit,
+      },
+    },
+  }),
 }));
 
 vi.mock('@/lib/trpc', async () => ({
@@ -206,6 +217,9 @@ beforeEach(() => {
       cogsFromSnapshot: 580_000,
       grossProfit: 290_000,
       grossMarginPct: 33.33,
+      fees: 10_800,
+      netProfit: 279_200,
+      netMarginPct: 32.09,
       salesCount: 12,
       lineCount: 18,
     },
@@ -218,6 +232,9 @@ beforeEach(() => {
         cogs: 340_000,
         grossProfit: 170_000,
         grossMarginPct: 33.33,
+        fees: 0,
+        netProfit: 170_000,
+        netMarginPct: 33.33,
       },
       {
         method: 'card',
@@ -226,13 +243,18 @@ beforeEach(() => {
         cogs: 240_000,
         grossProfit: 120_000,
         grossMarginPct: 33.33,
+        fees: 10_800,
+        netProfit: 109_200,
+        netMarginPct: 30.33,
       },
     ],
+    byPaymentChannel: [],
   };
   mockProfitPending = false;
   mockProfitError = null;
   lastProfitQueryArgs = null;
   mockUserRole = 'admin';
+  mockAllowManagersProfit = false;
   refetch.mockReset();
   signoffRefetch.mockReset();
   profitRefetch.mockReset();
@@ -437,5 +459,10 @@ describe('DayCloseReportPage (-141b)', () => {
     rerender(<DayCloseReportPage />);
     expect(lastProfitQueryArgs?.options?.enabled).toBe(false);
     expect(screen.queryByTestId('day-close-payment-profitability-section')).not.toBeInTheDocument();
+
+    mockAllowManagersProfit = true;
+    rerender(<DayCloseReportPage />);
+    expect(lastProfitQueryArgs?.options?.enabled).toBe(true);
+    expect(screen.getByTestId('day-close-payment-profitability-section')).toHaveTextContent(/109/);
   });
 });

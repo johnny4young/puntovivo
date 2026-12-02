@@ -195,6 +195,10 @@ export const profitMarginInput = z
     fromDay: accountingCalendarDay.optional(),
     /** Inclusive tenant-local calendar day (YYYY-MM-DD). */
     toDay: accountingCalendarDay.optional(),
+    /** Optional site scope (matches sales whose cash session belongs to this site). */
+    siteId: z.string().min(1).optional(),
+    /** Optional payment-method cross-filter applied to `summary` and `products`. */
+    paymentMethod: z.enum(paymentMethodEnum).optional(),
     /**
      * Maximum product rows returned in the breakdown, ordered by gross
      * profit descending. The summary tiles always cover the full range;

@@ -14,6 +14,7 @@
 
 import { router } from '../../init.js';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
+import { ensureTenantSite } from '../../middleware/tenantSite.js';
 import { profitMarginInput } from '../../schemas/reports.js';
 import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
 import { computeProfitMarginReport } from '../../../services/reports/profit-margin.js';
@@ -21,11 +22,18 @@ import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
 export const profitReportsRouter = router({
   /**
-   * Realized gross margin over a date range: a range-wide summary
-   * (revenue / COGS / gross profit / margin %, plus the lot-vs-snapshot COGS
-   * split), per-product breakdown, and per-payment-method breakdown.
+   * Realized gross & net margin over a date range: summary (revenue / COGS /
+   * gross profit / commissions / net profit / margins), per-product breakdown,
+   * per-payment-method breakdown, and per-channel breakdown (e.g. Nequi vs bank).
    */
   margin: managerOrAdminProcedure.input(profitMarginInput).query(async ({ ctx, input }) => {
+    if (input.siteId) {
+      await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+    }
+    const filterFields = {
+      ...(input.siteId ? { siteId: input.siteId } : {}),
+      ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
+    };
     if (input.fromDay && input.toDay) {
       const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
       const { startIso } = resolveUtcDayWindow(input.fromDay, locale.timezone);
@@ -36,6 +44,7 @@ export const profitReportsRouter = router({
         toDate: endExclusiveIso,
         toDateExclusive: true,
         limit: input.limit,
+        ...filterFields,
       });
     }
     return computeProfitMarginReport(ctx.db, {
@@ -43,6 +52,7 @@ export const profitReportsRouter = router({
       fromDate: input.fromDate!,
       toDate: input.toDate!,
       limit: input.limit,
+      ...filterFields,
     });
   }),
 });

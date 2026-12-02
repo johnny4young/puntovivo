@@ -7,47 +7,86 @@ import {
   AlertTriangle,
   Banknote,
   BadgePercent,
+  Download,
   Landmark,
   PieChart,
   Receipt,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { calendarDayAt, formatCurrency, formatPercent } from '@/lib/utils';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
-import { KpiTile, StatusStrip } from '@/components/ui';
+import { Button, KpiTile, StatusStrip } from '@/components/ui';
 import { EmptyState } from '@/components/feedback/EmptyState';
+import { exportToCSV, generateFilename } from '@/services/export/exportService';
 import { PaymentMethodProfitTable } from './PaymentMethodProfitTable';
 
 type ProfitMarginReport = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
+type PaymentMethodFilter = ProfitMarginReport['byPaymentMethod'][number]['method'];
 
-/** `grossProfit ≥ 0 → success`, otherwise `danger` — the operator's "am I making money" glance. */
 function profitTone(value: number): 'success' | 'danger' {
   return value >= 0 ? 'success' : 'danger';
 }
 
-/** Realized gross margin over tenant-local calendar days (admin-only finance surface). */
+function shiftCalendarDay(day: string, deltaDays: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const next = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
+  return next.toISOString().slice(0, 10);
+}
+
+function presetRange(
+  preset: 'today' | 'thisWeek' | 'thisMonth' | 'lastMonth',
+  today: string
+): { from: string; to: string } {
+  const [year, month, day] = today.split('-').map(Number);
+  if (preset === 'today') return { from: today, to: today };
+  if (preset === 'thisWeek') {
+    const weekday = new Date(Date.UTC(year!, month! - 1, day!)).getUTCDay();
+    const mondayOffset = weekday === 0 ? -6 : 1 - weekday;
+    return { from: shiftCalendarDay(today, mondayOffset), to: today };
+  }
+  if (preset === 'thisMonth') {
+    return { from: `${today.slice(0, 7)}-01`, to: today };
+  }
+  const prevMonthStart = new Date(Date.UTC(year!, month! - 2, 1));
+  const prevMonthEnd = new Date(Date.UTC(year!, month! - 1, 0));
+  return {
+    from: prevMonthStart.toISOString().slice(0, 10),
+    to: prevMonthEnd.toISOString().slice(0, 10),
+  };
+}
+
+/** Realized gross & net margin over tenant-local calendar days (admin-only finance surface). */
 export function ProfitMarginReportPage() {
   const { t } = useTranslation('reports');
   const locale = useResolvedLocale();
 
   const today = useMemo(() => calendarDayAt(new Date(), locale.timezone), [locale.timezone]);
   const defaultFromDate = `${today.slice(0, 7)}-01`;
-  // Follow the tenant timezone while locale hydrates; once the operator picks
-  // explicit dates, preserve those choices.
   const [selectedFromDate, setSelectedFromDate] = useState<string | null>(null);
   const [selectedToDate, setSelectedToDate] = useState<string | null>(null);
+  const [selectedSiteId, setSelectedSiteId] = useState<string>('');
+  const [selectedMethod, setSelectedMethod] = useState<PaymentMethodFilter | null>(null);
   const fromDate = selectedFromDate ?? defaultFromDate;
   const toDate = selectedToDate ?? today;
+
+  const sitesQuery = trpc.sites.list.useQuery(undefined, { staleTime: 5 * 60_000 });
+  const activeSites = useMemo(
+    () => (sitesQuery.data?.items ?? []).filter(site => Boolean(site.isActive)),
+    [sitesQuery.data]
+  );
 
   const input = useMemo(
     () => ({
       fromDay: fromDate,
       toDay: toDate,
+      ...(selectedSiteId ? { siteId: selectedSiteId } : {}),
+      ...(selectedMethod ? { paymentMethod: selectedMethod } : {}),
       limit: 50,
     }),
-    [fromDate, toDate]
+    [fromDate, toDate, selectedSiteId, selectedMethod]
   );
 
   const marginQuery = trpc.reports.profit.margin.useQuery(input, {
@@ -59,6 +98,85 @@ export function ProfitMarginReportPage() {
   const summary = data?.summary;
   const products = data?.products ?? [];
   const byPaymentMethod = data?.byPaymentMethod ?? [];
+  const byPaymentChannel = data?.byPaymentChannel ?? [];
+
+  const applyPreset = (preset: 'today' | 'thisWeek' | 'thisMonth' | 'lastMonth') => {
+    const range = presetRange(preset, today);
+    setSelectedFromDate(range.from);
+    setSelectedToDate(range.to);
+  };
+
+  const handleExportPaymentMethods = () => {
+    if (byPaymentMethod.length === 0) return;
+    const rows: Array<{
+      label: string;
+      salesCount: number;
+      revenue: number;
+      cogs: number;
+      grossProfit: number;
+      fees: number;
+      netProfit: number;
+      marginPct: number;
+    }> = [];
+    for (const row of byPaymentMethod) {
+      rows.push({
+        label: t(`dayClose.paymentMethods.${row.method}`),
+        salesCount: row.salesCount,
+        revenue: row.revenue,
+        cogs: row.cogs,
+        grossProfit: row.grossProfit,
+        fees: row.fees,
+        netProfit: row.netProfit,
+        marginPct: row.fees !== 0 ? row.netMarginPct : row.grossMarginPct,
+      });
+      const subChannels = byPaymentChannel.filter(ch => ch.method === row.method);
+      if (subChannels.some(ch => ch.channelLabel !== null)) {
+        for (const ch of subChannels) {
+          rows.push({
+            label: `  ${ch.channelLabel ?? t('margin.byPaymentMethod.unassignedChannel')}`,
+            salesCount: ch.salesCount,
+            revenue: ch.revenue,
+            cogs: ch.cogs,
+            grossProfit: ch.grossProfit,
+            fees: ch.fees,
+            netProfit: ch.netProfit,
+            marginPct: ch.fees !== 0 ? ch.netMarginPct : ch.grossMarginPct,
+          });
+        }
+      }
+    }
+    exportToCSV(
+      rows,
+      [
+        { key: 'label', header: t('margin.byPaymentMethod.columns.method') },
+        { key: 'salesCount', header: t('margin.byPaymentMethod.columns.sales') },
+        { key: 'revenue', header: t('margin.byPaymentMethod.columns.revenue') },
+        { key: 'cogs', header: t('margin.byPaymentMethod.columns.cogs') },
+        { key: 'grossProfit', header: t('margin.byPaymentMethod.columns.grossProfit') },
+        { key: 'fees', header: t('margin.byPaymentMethod.columns.fees') },
+        { key: 'netProfit', header: t('margin.byPaymentMethod.columns.netProfit') },
+        { key: 'marginPct', header: t('margin.byPaymentMethod.columns.margin') },
+      ],
+      generateFilename(`rentabilidad-medios-${fromDate}-${toDate}`, 'csv', false)
+    );
+  };
+
+  const handleExportProducts = () => {
+    if (products.length === 0) return;
+    exportToCSV(
+      products,
+      [
+        { key: 'name', header: t('margin.byProduct.columns.product') },
+        { key: 'sku', header: 'SKU' },
+        { key: 'quantity', header: t('margin.byProduct.columns.quantity') },
+        { key: 'revenue', header: t('margin.byProduct.columns.revenue') },
+        { key: 'cogs', header: t('margin.byProduct.columns.cogs') },
+        { key: 'grossProfit', header: t('margin.byProduct.columns.grossProfit') },
+        { key: 'grossMarginPct', header: t('margin.byProduct.columns.margin') },
+      ],
+      generateFilename(`rentabilidad-productos-${fromDate}-${toDate}`, 'csv', false)
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -70,8 +188,8 @@ export function ProfitMarginReportPage() {
         <p className="mt-2 text-sm text-secondary-500">{t('margin.description')}</p>
       </header>
 
-      <div className="card p-4">
-        <div className="flex flex-wrap gap-4">
+      <div className="card space-y-4 p-4">
+        <div className="flex flex-wrap items-end gap-4">
           <label className="block">
             <span className="label">{t('margin.filters.from')}</span>
             <input
@@ -100,7 +218,64 @@ export function ProfitMarginReportPage() {
               }}
             />
           </label>
+          {activeSites.length > 1 && (
+            <label className="block">
+              <span className="label">{t('margin.filters.site')}</span>
+              <select
+                className="input mt-1 min-w-[11rem]"
+                value={selectedSiteId}
+                data-testid="margin-site-filter"
+                onChange={event => setSelectedSiteId(event.target.value)}
+              >
+                <option value="">{t('margin.filters.allSites')}</option>
+                {activeSites.map(site => (
+                  <option key={site.id} value={site.id}>
+                    {site.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="flex flex-wrap gap-2" role="group" aria-label={t('margin.filters.from')}>
+            {(['today', 'thisWeek', 'thisMonth', 'lastMonth'] as const).map(preset => {
+              const range = presetRange(preset, today);
+              const active = fromDate === range.from && toDate === range.to;
+              return (
+                <Button
+                  key={preset}
+                  type="button"
+                  size="compact"
+                  variant={active ? 'primary' : 'outline'}
+                  data-testid={`margin-preset-${preset}`}
+                  onClick={() => applyPreset(preset)}
+                >
+                  {t(`margin.filters.presets.${preset}`)}
+                </Button>
+              );
+            })}
+          </div>
         </div>
+
+        {selectedMethod && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-200 bg-primary-50/60 px-3 py-2 text-xs text-secondary-900"
+            data-testid="margin-active-method-filter"
+          >
+            <span>
+              {t('margin.byPaymentMethod.filterActive', {
+                method: t(`dayClose.paymentMethods.${selectedMethod}`),
+              })}
+            </span>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 font-semibold text-primary-700 hover:underline"
+              onClick={() => setSelectedMethod(null)}
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('margin.filters.clearPaymentMethod')}
+            </button>
+          </div>
+        )}
       </div>
 
       {marginQuery.isLoading && <p className="text-sm text-secondary-500">{t('margin.loading')}</p>}
@@ -139,11 +314,19 @@ export function ProfitMarginReportPage() {
               icon={TrendingUp}
               label={t('margin.summary.grossProfit')}
               value={formatCurrency(summary.grossProfit)}
-              context={t('margin.summary.salesLines', {
-                sales: summary.salesCount,
-                lines: summary.lineCount,
-              })}
-              tone={profitTone(summary.grossProfit)}
+              context={
+                summary.fees !== 0
+                  ? t('margin.summary.netProfitContext', {
+                      fees: formatCurrency(summary.fees),
+                      net: formatCurrency(summary.netProfit),
+                      margin: formatPercent(summary.netMarginPct),
+                    })
+                  : t('margin.summary.salesLines', {
+                      sales: summary.salesCount,
+                      lines: summary.lineCount,
+                    })
+              }
+              tone={profitTone(summary.fees !== 0 ? summary.netProfit : summary.grossProfit)}
               mono
             />
             <KpiTile
@@ -156,11 +339,25 @@ export function ProfitMarginReportPage() {
           </div>
 
           <section className="card space-y-4 p-6" data-testid="margin-by-payment-method">
-            <div className="space-y-1">
-              <h2 className="pv-title text-lg">{t('margin.byPaymentMethod.title')}</h2>
-              <p className="text-xs leading-5 text-secondary-500">
-                {t('margin.byPaymentMethod.note')}
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="pv-title text-lg">{t('margin.byPaymentMethod.title')}</h2>
+                <p className="text-xs leading-5 text-secondary-500">
+                  {t('margin.byPaymentMethod.note')}
+                </p>
+              </div>
+              {byPaymentMethod.length > 0 && (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="outline"
+                  data-testid="margin-export-methods-csv"
+                  onClick={handleExportPaymentMethods}
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('margin.byPaymentMethod.exportCsv')}
+                </Button>
+              )}
             </div>
             {byPaymentMethod.length === 0 ? (
               <EmptyState
@@ -169,12 +366,31 @@ export function ProfitMarginReportPage() {
                 description={t('margin.byPaymentMethod.emptyState')}
               />
             ) : (
-              <PaymentMethodProfitTable rows={byPaymentMethod} />
+              <PaymentMethodProfitTable
+                rows={byPaymentMethod}
+                channels={byPaymentChannel}
+                selectedMethod={selectedMethod}
+                onSelectMethod={setSelectedMethod}
+              />
             )}
           </section>
 
-          <section className="card p-6 space-y-4">
-            <h2 className="pv-title text-lg">{t('margin.byProduct.title')}</h2>
+          <section className="card space-y-4 p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="pv-title text-lg">{t('margin.byProduct.title')}</h2>
+              {products.length > 0 && (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="outline"
+                  data-testid="margin-export-products-csv"
+                  onClick={handleExportProducts}
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('margin.byProduct.exportCsv')}
+                </Button>
+              )}
+            </div>
             {products.length === 0 ? (
               <EmptyState
                 icon={PieChart}

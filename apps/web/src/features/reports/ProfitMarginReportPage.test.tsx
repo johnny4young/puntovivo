@@ -1,16 +1,5 @@
-/**
- * Tests for ProfitMarginReportPage.
- *
- * Asserts:
- * - Loading state shows the localized loading copy.
- * - Error state renders the translated fallback.
- * - Summary tiles render revenue / COGS / gross profit / margin values.
- * - The per-product table renders rows (name + sku + figures).
- * - An empty product list surfaces the localized empty-state copy.
- */
-
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen } from '@/test/utils';
+import { fireEvent, render, screen } from '@/test/utils';
 import { ProfitMarginReportPage } from './ProfitMarginReportPage';
 
 interface MockSummary {
@@ -20,8 +9,29 @@ interface MockSummary {
   cogsFromSnapshot: number;
   grossProfit: number;
   grossMarginPct: number;
+  fees: number;
+  netProfit: number;
+  netMarginPct: number;
   salesCount: number;
   lineCount: number;
+}
+
+interface MockPaymentRow {
+  method: 'cash' | 'card' | 'transfer' | 'credit' | 'loyalty' | 'store_credit' | 'other';
+  salesCount: number;
+  revenue: number;
+  cogs: number;
+  grossProfit: number;
+  grossMarginPct: number;
+  fees: number;
+  netProfit: number;
+  netMarginPct: number;
+}
+
+interface MockChannelRow extends MockPaymentRow {
+  channelKey: string;
+  channelLabel: string | null;
+  transferDestinationId: string | null;
 }
 
 interface MockData {
@@ -36,23 +46,33 @@ interface MockData {
     grossProfit: number;
     grossMarginPct: number;
   }>;
-  byPaymentMethod: Array<{
-    method: 'cash' | 'card' | 'transfer' | 'credit' | 'loyalty' | 'store_credit' | 'other';
-    salesCount: number;
-    revenue: number;
-    cogs: number;
-    grossProfit: number;
-    grossMarginPct: number;
-  }>;
+  byPaymentMethod: MockPaymentRow[];
+  byPaymentChannel: MockChannelRow[];
 }
 
 let mockData: MockData | null = null;
 let mockLoading = false;
 let mockError: { message: string } | null = null;
+let mockSites: Array<{ id: string; name: string; isActive: boolean }> = [];
 let lastMarginInput: Record<string, unknown> | null = null;
+const exportToCSVMock = vi.fn();
+
+vi.mock('@/services/export/exportService', () => ({
+  exportToCSV: (...args: unknown[]) => exportToCSVMock(...args),
+  generateFilename: (name: string, ext: string) => `${name}.${ext}`,
+}));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    sites: {
+      list: {
+        useQuery: () => ({
+          data: { items: mockSites, activeSiteId: null },
+          isLoading: false,
+          error: null,
+        }),
+      },
+    },
     reports: {
       profit: {
         margin: {
@@ -78,7 +98,9 @@ beforeEach(() => {
   mockData = null;
   mockLoading = false;
   mockError = null;
+  mockSites = [{ id: 's-1', name: 'Sede Principal', isActive: true }];
   lastMarginInput = null;
+  exportToCSVMock.mockReset();
 });
 
 function makeData(overrides: Partial<MockData> = {}): MockData {
@@ -90,11 +112,15 @@ function makeData(overrides: Partial<MockData> = {}): MockData {
       cogsFromSnapshot: 0,
       grossProfit: 0,
       grossMarginPct: 0,
+      fees: 0,
+      netProfit: 0,
+      netMarginPct: 0,
       salesCount: 0,
       lineCount: 0,
     },
     products: [],
     byPaymentMethod: [],
+    byPaymentChannel: [],
     ...overrides,
   };
 }
@@ -121,6 +147,9 @@ describe('ProfitMarginReportPage', () => {
         cogsFromSnapshot: 15,
         grossProfit: 107,
         grossMarginPct: 62.94,
+        fees: 0,
+        netProfit: 107,
+        netMarginPct: 62.94,
         salesCount: 1,
         lineCount: 2,
       },
@@ -146,6 +175,9 @@ describe('ProfitMarginReportPage', () => {
         cogsFromSnapshot: 15,
         grossProfit: 107,
         grossMarginPct: 62.94,
+        fees: 0,
+        netProfit: 107,
+        netMarginPct: 62.94,
         salesCount: 1,
         lineCount: 2,
       },
@@ -189,7 +221,11 @@ describe('ProfitMarginReportPage', () => {
     );
   });
 
-  it('queries tenant-local calendar days and renders the payment-method profitability table', () => {
+  it('supports local-day presets, site filter, payment cross-filter, transfer sub-channels, commissions, and CSV export', () => {
+    mockSites = [
+      { id: 's-1', name: 'Sede Norte', isActive: true },
+      { id: 's-2', name: 'Sede Sur', isActive: true },
+    ];
     mockData = makeData({
       summary: {
         revenue: 1_500_000,
@@ -198,9 +234,24 @@ describe('ProfitMarginReportPage', () => {
         cogsFromSnapshot: 1_050_000,
         grossProfit: 450_000,
         grossMarginPct: 30,
+        fees: 21_000,
+        netProfit: 429_000,
+        netMarginPct: 28.6,
         salesCount: 9,
         lineCount: 12,
       },
+      products: [
+        {
+          productId: 'p-1',
+          name: 'Chaqueta Urbana',
+          sku: 'CHQ-1',
+          quantity: 5,
+          revenue: 1_500_000,
+          cogs: 1_050_000,
+          grossProfit: 450_000,
+          grossMarginPct: 30,
+        },
+      ],
       byPaymentMethod: [
         {
           method: 'transfer',
@@ -209,14 +260,50 @@ describe('ProfitMarginReportPage', () => {
           cogs: 630_000,
           grossProfit: 270_000,
           grossMarginPct: 30,
+          fees: 0,
+          netProfit: 270_000,
+          netMarginPct: 30,
         },
         {
-          method: 'cash',
+          method: 'card',
           salesCount: 4,
           revenue: 600_000,
           cogs: 420_000,
           grossProfit: 180_000,
           grossMarginPct: 30,
+          fees: 21_000,
+          netProfit: 159_000,
+          netMarginPct: 26.5,
+        },
+      ],
+      byPaymentChannel: [
+        {
+          channelKey: 'transfer:dest:d-nequi',
+          method: 'transfer',
+          channelLabel: 'Nequi Caja',
+          transferDestinationId: 'd-nequi',
+          salesCount: 3,
+          revenue: 500_000,
+          cogs: 350_000,
+          grossProfit: 150_000,
+          grossMarginPct: 30,
+          fees: 0,
+          netProfit: 150_000,
+          netMarginPct: 30,
+        },
+        {
+          channelKey: 'transfer:dest:d-bank',
+          method: 'transfer',
+          channelLabel: 'Bancolombia',
+          transferDestinationId: 'd-bank',
+          salesCount: 2,
+          revenue: 400_000,
+          cogs: 280_000,
+          grossProfit: 120_000,
+          grossMarginPct: 30,
+          fees: 0,
+          netProfit: 120_000,
+          netMarginPct: 30,
         },
       ],
     });
@@ -230,10 +317,30 @@ describe('ProfitMarginReportPage', () => {
     expect(lastMarginInput).not.toHaveProperty('fromDate');
 
     const section = screen.getByTestId('margin-by-payment-method');
-    expect(section).toHaveTextContent(/Transferencia|Transfer/);
-    expect(section).toHaveTextContent(/Efectivo|Cash/);
-    expect(section).toHaveTextContent(/270/);
-    expect(section).toHaveTextContent(/180/);
-    expect(section).toHaveTextContent('30.0%');
+    expect(section).toHaveTextContent('Nequi Caja');
+    expect(section).toHaveTextContent('Bancolombia');
+    expect(section).toHaveTextContent(/21/);
+    expect(section).toHaveTextContent(/159/);
+
+    // Site filter updates query
+    fireEvent.change(screen.getByTestId('margin-site-filter'), { target: { value: 's-2' } });
+    expect(lastMarginInput).toMatchObject({ siteId: 's-2' });
+
+    // Date preset "Today" sets fromDay === toDay
+    fireEvent.click(screen.getByTestId('margin-preset-today'));
+    expect(lastMarginInput?.fromDay).toBe(lastMarginInput?.toDay);
+
+    // Click payment method row to cross-filter, then clear
+    fireEvent.click(screen.getByTestId('payment-method-row-card'));
+    expect(lastMarginInput).toMatchObject({ paymentMethod: 'card' });
+    expect(screen.getByTestId('margin-active-method-filter')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('payment-method-row-card'));
+    expect(lastMarginInput).not.toHaveProperty('paymentMethod');
+
+    // CSV exports
+    fireEvent.click(screen.getByTestId('margin-export-methods-csv'));
+    fireEvent.click(screen.getByTestId('margin-export-products-csv'));
+    expect(exportToCSVMock).toHaveBeenCalledTimes(2);
   });
 });

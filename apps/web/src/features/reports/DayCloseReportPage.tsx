@@ -20,6 +20,7 @@ import { EmptyState } from '@/components/feedback/EmptyState';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { KpiTile, StatusStrip, Button } from '@/components/ui';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { useTenant } from '@/features/tenant/TenantProvider';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { useIsModuleActive } from '@/features/modules';
 import { calendarDayAt, formatCurrency, formatDate, getActiveTenantLocale } from '@/lib/utils';
@@ -72,7 +73,10 @@ export function DayCloseReportPage() {
   const toast = useToast();
   const utils = trpc.useUtils();
   const { user } = useAuth();
-  const isAdmin = user?.role === 'admin';
+  const { tenantSettings } = useTenant();
+  const canSeeProfitability =
+    user?.role === 'admin' ||
+    (user?.role === 'manager' && Boolean(tenantSettings?.cashClose?.allowManagersProfitInDayClose));
   const locale = useResolvedLocale();
   const anomalyModuleActive = useIsModuleActive('anomaly-detection');
   const dayCloseMeasurement = useTaskMeasurementController();
@@ -101,8 +105,8 @@ export function DayCloseReportPage() {
     }
   );
   const report = signoff?.report ?? reportQuery.data;
-  // Admin-only profitability split queried separately so the signed day-close
-  // evidence hash stays untouched and non-admin managers never see COGS/margin.
+  // Profitability split queried separately so the signed day-close evidence hash
+  // stays untouched and access honors admin-only default or tenant opt-in for managers.
   const profitQuery = trpc.reports.profit.margin.useQuery(
     {
       fromDay: date,
@@ -110,7 +114,7 @@ export function DayCloseReportPage() {
       limit: 1,
     },
     {
-      enabled: isAdmin && Boolean(report),
+      enabled: canSeeProfitability && Boolean(report),
       staleTime: 30_000,
     }
   );
@@ -142,11 +146,13 @@ export function DayCloseReportPage() {
     signoffQuery.isPending || (signoffQuery.isSuccess && !signoff && reportQuery.isPending);
   const queryError = signoffQuery.error ?? reportQuery.error;
   const isRefreshing =
-    signoffQuery.isFetching || reportQuery.isFetching || (isAdmin && profitQuery.isFetching);
+    signoffQuery.isFetching ||
+    reportQuery.isFetching ||
+    (canSeeProfitability && profitQuery.isFetching);
   const refresh = async () => {
     const refreshedSignoff = await signoffQuery.refetch();
     if (!refreshedSignoff.data) await reportQuery.refetch();
-    if (isAdmin) await profitQuery.refetch();
+    if (canSeeProfitability) await profitQuery.refetch();
   };
   const downloadSignedPdf = async () => {
     if (!signoff?.pdf) return;
@@ -426,7 +432,7 @@ export function DayCloseReportPage() {
               )}
             </section>
 
-            {isAdmin && (
+            {canSeeProfitability && (
               <section
                 className={`${SECTION_CLASS} xl:col-span-2`}
                 data-testid="day-close-payment-profitability-section"
@@ -456,6 +462,7 @@ export function DayCloseReportPage() {
                 ) : (
                   <PaymentMethodProfitTable
                     rows={profitQuery.data!.byPaymentMethod}
+                    channels={profitQuery.data!.byPaymentChannel}
                     summary={profitQuery.data!.summary}
                     formatMoney={amount => formatReportMoney(amount, report.currencyCode)}
                   />
