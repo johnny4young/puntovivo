@@ -323,6 +323,9 @@ export function useManualDeposit({
         result: previous.key === submittedKey ? previous.result : null,
         error: translateServerError(error, t, t('errors.failed')),
       }));
+      // A conflict means the tender changed under this screen (another operator
+      // or a deposit in flight), so what the operator sees must be read again.
+      if (status === 409) void rereadTender(submittedKey);
     },
   });
 

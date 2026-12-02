@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -95,6 +95,21 @@ function seedSaleWithTransfer(
     })
     .run();
   return { saleId, salePaymentId };
+}
+
+/** Move the recorded deposits of these sales to one instant, isolating a window. */
+function pinDeposits(saleIds: string[], at: string) {
+  getDatabase()
+    .update(auditLogs)
+    .set({ createdAt: at })
+    .where(
+      and(
+        eq(auditLogs.tenantId, tenantId),
+        eq(auditLogs.action, 'sale_payment.transfer_manual_confirmed'),
+        inArray(auditLogs.resourceId, saleIds)
+      )
+    )
+    .run();
 }
 
 describe('payments transfer reconciliation router procedures', () => {
@@ -524,18 +539,13 @@ describe('payments transfer reconciliation router procedures', () => {
       verifiedAmount: 25_000,
     });
 
-    // Pin the three tenders into a clean isolated time window.
-    for (const salePaymentId of [multi.salePaymentId, over.salePaymentId, dead.salePaymentId]) {
-      db.update(salePayments)
-        .set({ createdAt: windowStart })
-        .where(and(eq(salePayments.id, salePaymentId), eq(salePayments.tenantId, tenantId)))
-        .run();
-    }
+    // Pin the deposits of the three sales into a clean isolated time window.
+    pinDeposits([multi.saleId, over.saleId, dead.saleId], windowStart);
 
     const recon = await as('admin').payments.transferReconciliation({
       siteId,
-      from: windowStart,
-      to: windowStart,
+      countersFrom: windowStart,
+      countersTo: windowStart,
     });
     expect(recon.depositMetrics).toEqual({
       partialOrMultipleDeposits: 1,
@@ -582,5 +592,49 @@ describe('payments transfer reconciliation router procedures', () => {
     expect(recon.presentationCounters.open).toBe(
       (await as('cashier').payments.openPresentations({ siteId })).length
     );
+  });
+
+  it('windows depositMetrics by when the deposit was recorded and skips provider-confirmed tenders', async () => {
+    const db = getDatabase();
+    const windowStart = new Date(Date.now() + 20 * 60_000).toISOString();
+
+    // A sale from long ago whose partial deposit arrives inside the window.
+    const older = seedSaleWithTransfer({ amount: 100_000 });
+    db.update(salePayments)
+      .set({ createdAt: '2020-01-01T00:00:00.000Z' })
+      .where(and(eq(salePayments.id, older.salePaymentId), eq(salePayments.tenantId, tenantId)))
+      .run();
+    await as('admin').payments.registerManualDeposit({
+      siteId,
+      saleId: older.saleId,
+      salePaymentId: older.salePaymentId,
+      verifiedAmount: 40_000,
+    });
+
+    // An overpaid tender the provider later confirmed: settled in full, no surplus.
+    const provider = seedSaleWithTransfer({ amount: 100_000 });
+    await as('admin').payments.registerManualDeposit({
+      siteId,
+      saleId: provider.saleId,
+      salePaymentId: provider.salePaymentId,
+      verifiedAmount: 115_000,
+    });
+    db.update(salePayments)
+      .set({ confirmationStatus: 'provider_confirmed' })
+      .where(and(eq(salePayments.id, provider.salePaymentId), eq(salePayments.tenantId, tenantId)))
+      .run();
+
+    pinDeposits([older.saleId, provider.saleId], windowStart);
+
+    const recon = await as('admin').payments.transferReconciliation({
+      siteId,
+      countersFrom: windowStart,
+      countersTo: windowStart,
+    });
+    expect(recon.depositMetrics).toEqual({
+      partialOrMultipleDeposits: 1,
+      excessTenders: 0,
+      unappliedAmount: 0,
+    });
   });
 });

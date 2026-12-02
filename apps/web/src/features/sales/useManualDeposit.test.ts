@@ -199,6 +199,21 @@ describe('useManualDeposit', () => {
     expect(result.current.result).toEqual(answer);
   });
 
+  it('re-reads the tender when the server answers a conflict, and not on other rejections', async () => {
+    mount();
+
+    await act(async () => {
+      state.mutationOptions?.onError?.({ data: { httpStatus: 400 } });
+    });
+    expect(state.invalidateHistory).not.toHaveBeenCalled();
+
+    await act(async () => {
+      state.mutationOptions?.onError?.({ data: { httpStatus: 409 } });
+    });
+    expect(state.invalidateHistory).toHaveBeenCalledTimes(1);
+    expect(state.invalidateReconciliation).toHaveBeenCalledTimes(1);
+  });
+
   it('replays the same idempotency key after a lost response, not after a rejection', async () => {
     let issued = 0;
     const uuid = vi

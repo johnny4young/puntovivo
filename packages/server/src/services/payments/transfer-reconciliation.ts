@@ -93,6 +93,8 @@ interface RecordedDeposit {
    * future build adds is read the conservative way instead of as money.
    */
   notAppliedReason: string | null;
+  /** When the movement was recorded; set by `readRecordedDeposits` only. */
+  recordedAt?: string;
 }
 
 /**
@@ -154,7 +156,7 @@ function readRecordedDeposits(
 ): RecordedDeposit[] {
   if (args.saleIds.length === 0) return [];
   const rows = db
-    .select({ after: auditLogs.after })
+    .select({ after: auditLogs.after, createdAt: auditLogs.createdAt })
     .from(auditLogs)
     .where(
       and(
@@ -169,7 +171,7 @@ function readRecordedDeposits(
   const deposits: RecordedDeposit[] = [];
   for (const row of rows) {
     const deposit = readDepositPayload(row.after);
-    if (deposit) deposits.push(deposit);
+    if (deposit) deposits.push({ ...deposit, recordedAt: row.createdAt });
   }
   return deposits;
 }
@@ -808,9 +810,11 @@ export interface TransferDepositMetrics {
 }
 
 /**
- * Exact deposit KPIs across all transfer tenders in the window (never capped
- * by the 200-row table limit), separating partial/multi-deposit tenders from
- * single overpayments and including deposits recorded on dead tenders.
+ * Exact deposit KPIs, never capped by the 200-row table limit. The window
+ * selects tenders by when their deposits were recorded, not when the sale was
+ * made, so money that arrives today for yesterday's sale counts today. A
+ * provider verdict settles the tender in full, as in the rows, so it never
+ * counts as partial or surplus.
  */
 export function transferDepositMetrics(
   db: DatabaseInstance,
@@ -818,9 +822,32 @@ export function transferDepositMetrics(
   siteId: string | null,
   window?: { from?: string | undefined; to?: string | undefined }
 ): TransferDepositMetrics {
-  const windowConditions = [];
-  if (window?.from) windowConditions.push(gte(salePayments.createdAt, window.from));
-  if (window?.to) windowConditions.push(lte(salePayments.createdAt, window.to));
+  const windowed = Boolean(window?.from || window?.to);
+  const inWindow = (recordedAt: string | undefined): boolean =>
+    !windowed ||
+    (recordedAt !== undefined &&
+      (!window?.from || recordedAt >= window.from) &&
+      (!window?.to || recordedAt <= window.to));
+  let windowSaleIds: string[] | null = null;
+  if (windowed) {
+    const depositConditions = [
+      eq(auditLogs.tenantId, tenantId),
+      eq(auditLogs.action, DEPOSIT_AUDIT_ACTION),
+      eq(auditLogs.resourceType, 'sale'),
+    ];
+    if (window?.from) depositConditions.push(gte(auditLogs.createdAt, window.from));
+    if (window?.to) depositConditions.push(lte(auditLogs.createdAt, window.to));
+    windowSaleIds = db
+      .selectDistinct({ saleId: auditLogs.resourceId })
+      .from(auditLogs)
+      .where(and(...depositConditions))
+      .all()
+      .map(row => row.saleId)
+      .filter((saleId): saleId is string => saleId !== null);
+    if (windowSaleIds.length === 0) {
+      return { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
+    }
+  }
   const resolvedSiteId = sql<
     string | null
   >`coalesce(${cashSessions.siteId}, ${siteTransferDestinations.siteId})`;
@@ -851,7 +878,7 @@ export function transferDepositMetrics(
         eq(salePayments.method, 'transfer'),
         notInArray(sales.status, ['voided', 'cancelled']),
         ...(siteId ? [sql`${resolvedSiteId} = ${siteId}`] : []),
-        ...windowConditions
+        ...(windowSaleIds ? [inArray(salePayments.saleId, windowSaleIds)] : [])
       )
     )
     .all();
@@ -865,9 +892,12 @@ export function transferDepositMetrics(
     saleIds: [...new Set(tenders.map(tender => tender.saleId))],
   });
   const appliedByTender = appliedDepositsByTender(deposits);
+  const touchedInWindow = new Set(
+    deposits.filter(deposit => inWindow(deposit.recordedAt)).map(deposit => deposit.salePaymentId)
+  );
   const deadMoneyByTender = new Map<string, number>();
   for (const deposit of deposits) {
-    if (deposit.notAppliedReason === null) continue;
+    if (deposit.notAppliedReason === null || !inWindow(deposit.recordedAt)) continue;
     deadMoneyByTender.set(
       deposit.salePaymentId,
       roundMoney((deadMoneyByTender.get(deposit.salePaymentId) ?? 0) + deposit.verifiedAmount)
@@ -879,6 +909,7 @@ export function transferDepositMetrics(
   let unappliedAmount = 0;
 
   for (const tender of tenders) {
+    if (!touchedInWindow.has(tender.id)) continue;
     if (notAppliedReasonFor(tender.confirmationStatus) !== null) {
       const deadMoney = deadMoneyByTender.get(tender.id) ?? 0;
       if (deadMoney > 0) {
@@ -888,6 +919,7 @@ export function transferDepositMetrics(
       continue;
     }
 
+    if (tender.confirmationStatus === 'provider_confirmed') continue;
     const applied = appliedByTender.get(tender.id);
     if (!applied || applied.length === 0) continue;
 
