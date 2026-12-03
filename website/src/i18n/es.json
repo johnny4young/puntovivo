@@ -1102,8 +1102,8 @@
       },
       {
         "id": "excel",
-        "t": "Excel / CSV",
-        "d": "Catálogo en planilla, formato libre.",
+        "t": "Excel / Cuaderno",
+        "d": "Planilla libre, celdas pegadas o cuaderno de tienda.",
         "level": "manual"
       },
       {
@@ -1298,6 +1298,34 @@
     "sampleDownload": "Descargar plantilla",
     "sampleFootA": "¿IVA cero? Deje la columna en",
     "sampleFootB": ". Para exentos use",
+    "notebookKicker": "Desde cuaderno o Excel",
+    "notebookTitle": "Cómo pasar del papel y la hoja de cálculo sin descuadrar saldos.",
+    "notebookDesc": "Cuando el negocio viene de cuaderno o de hojas sueltas, el corte separa existencia física, cartera pendiente y efectivo real en tres pasos auditados independientes.",
+    "notebookCards": [
+      {
+        "icon": "package",
+        "kicker": "01 · Inventario contado",
+        "title": "Productos y stock de apertura",
+        "body": "Cuente la mercancía real al cierre y suba el archivo o pegue las celdas directamente desde su hoja de cálculo. Cada fila con stock mayor que cero registra su movimiento inicial.",
+        "example": "Ejemplo: Café molido 500 g · 24 und · costo COP 12.200 · venta COP 19.900"
+      },
+      {
+        "icon": "users",
+        "kicker": "02 · Fiado pendiente",
+        "title": "Clientes y cartera viva",
+        "body": "Importe primero el directorio de clientes y luego únicamente el saldo neto positivo que cada uno debe al día del corte, sin transcribir cuentas ya saldadas en el cuaderno.",
+        "example": "Ejemplo: Tienda El Parque · saldo inicial por cobrar COP 185.000"
+      },
+      {
+        "icon": "wallet",
+        "kicker": "03 · Efectivo en cajón",
+        "title": "Base inicial por denominación",
+        "body": "Cuente billetes y monedas por denominación al abrir el primer turno de cada caja para que la base inicial quede registrada antes de la primera venta.",
+        "example": "Ejemplo: Caja principal · base contada de apertura COP 200.000"
+      }
+    ],
+    "invariantTitle": "Ningún saldo de inventario, caja o cartera cambia sin un movimiento registrado y auditado.",
+    "invariantBody": "Desde el corte inicial, cada ajuste de existencias, entrada o salida de efectivo, venta a crédito, abono o devolución conserva autor, marca de tiempo y trazabilidad verificable en la base local.",
     "faqKicker": "Preguntas frecuentes",
     "faqTitle": "Lo que preguntan antes de empezar.",
     "faq": [
@@ -1363,6 +1391,7 @@
       {
         "h": "Auditoría de lo sensible",
         "bullets": [
+          "Ningún saldo de inventario, caja o cartera cambia sin un movimiento registrado y auditado.",
           "Dinero, privacidad y accesos dejan rastro: quién, cuándo, antes y después.",
           "El visor de auditoría agrupa por categorías de revisión para que lo urgente no se pierda en el ruido."
         ]

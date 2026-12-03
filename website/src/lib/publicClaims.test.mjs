@@ -298,3 +298,55 @@ test('Spanish website and manual copy stay in neutral Latin American usted regis
   assert.doesNotMatch(esLocale, disallowed, 'es.json must use neutral LATAM usted register');
   assert.doesNotMatch(esManual, disallowed, 'manual/es.json must use neutral LATAM usted register');
 });
+
+test('notebook cutover and audited-movement invariant match the persisted movement tables without overclaiming documents', () => {
+  const read = rel => readFileSync(path.join(repoRoot, rel), 'utf8');
+  const inventoryCore = read('packages/server/src/db/schema/inventory/core.ts');
+  const salesSchema = read('packages/server/src/db/schema/sales.ts');
+  const ledgerSchema = read('packages/server/src/db/schema/types.ts');
+
+  assert.match(inventoryCore, /sqliteTable\(\s*'inventory_movements'/);
+  assert.match(inventoryCore, /text\('created_by'\)/);
+  assert.match(inventoryCore, /text\('created_at'\)/);
+
+  assert.match(salesSchema, /sqliteTable\(\s*'cash_movements'/);
+  assert.match(salesSchema, /text\('created_by'\)/);
+  assert.match(salesSchema, /text\('created_at'\)/);
+
+  assert.match(ledgerSchema, /sqliteTable\(\s*'customer_ledger_entries'/);
+  assert.match(ledgerSchema, /text\('created_by'\)/);
+  assert.match(ledgerSchema, /text\('created_at'\)/);
+
+  const expectedInvariantByLang = {
+    es: /movimiento registrado y auditado/i,
+    en: /recorded, audited movement/i,
+  };
+
+  for (const [lang, locale] of Object.entries(locales)) {
+    assert.equal(locale.migracion.notebookCards.length, 3, `${lang} needs 3 cutover cards`);
+    const invariant = `${locale.migracion.invariantTitle} ${locale.migracion.invariantBody}`;
+    const expectedRegex = expectedInvariantByLang[lang];
+    assert.ok(expectedRegex, `unexpected locale ${lang}`);
+    assert.match(invariant, expectedRegex, `${lang} must state the audited-movement invariant`);
+
+    const securityCopy = JSON.stringify(locale.seguridad.pillars);
+    assert.match(
+      securityCopy,
+      expectedRegex,
+      `${lang} security pillars must include the audited-movement invariant`
+    );
+
+    const allAddedCopy = JSON.stringify({
+      desc: locale.migracion.notebookDesc,
+      cards: locale.migracion.notebookCards,
+      invariantTitle: locale.migracion.invariantTitle,
+      invariantBody: locale.migracion.invariantBody,
+      securityPillars: locale.seguridad.pillars,
+    });
+    assert.doesNotMatch(
+      allAddedCopy,
+      /without a document|sin un documento/i,
+      `${lang} must not claim manual adjustments require a commercial document`
+    );
+  }
+});

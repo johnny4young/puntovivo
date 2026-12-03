@@ -2195,6 +2195,87 @@
   line-height: 1.6;
 }
 
+.pv-features.mg-notebook-grid {
+  margin-top: 22px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 900px) {
+  .pv-features.mg-notebook-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.mg-notebook-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mg-notebook-kicker {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--primary-700);
+}
+.mg-notebook-card .mg-notebook-example {
+  margin-top: auto;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklch, var(--line) 75%, transparent);
+  background: color-mix(in oklch, var(--surface-2) 72%, transparent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg1);
+}
+.mg-invariant {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 18px;
+  align-items: start;
+  padding: 24px 28px;
+  border-radius: 24px;
+  border: 1px solid color-mix(in oklch, var(--primary) 24%, var(--line));
+  background:
+    radial-gradient(
+      circle at 100% 0%,
+      color-mix(in oklch, var(--primary) 10%, transparent),
+      transparent 55%
+    ),
+    color-mix(in oklch, var(--surface) 94%, transparent);
+}
+.mg-invariant-glyph {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--primary-700);
+  background: color-mix(in oklch, var(--primary) 12%, var(--surface-2));
+  border: 1px solid color-mix(in oklch, var(--primary) 20%, transparent);
+}
+.mg-invariant h3 {
+  margin: 0 0 4px;
+  font-size: 16.5px;
+  font-weight: 600;
+  color: var(--fg1);
+  line-height: 1.35;
+}
+.mg-invariant p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--fg2);
+}
+@media (max-width: 640px) {
+  .mg-invariant {
+    grid-template-columns: 1fr;
+    padding: 20px;
+  }
+}
+
 .mg-cta {
   display: grid;
   grid-template-columns: 1fr auto;
