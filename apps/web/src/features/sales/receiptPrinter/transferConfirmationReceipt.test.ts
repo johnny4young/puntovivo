@@ -137,7 +137,7 @@ describe('receipt transfer confirmation', () => {
     expect(html).toContain('<span class="muted">Status</span><span>Rejected</span>');
   });
 
-  it('prints unapplied money only when the sale recorded it', async () => {
+  it('prints unapplied money only when a tender reported it', async () => {
     const surplus = await buildSaleReceiptHtml({
       ...baseSale,
       payments: [
@@ -145,9 +145,9 @@ describe('receipt transfer confirmation', () => {
           amount: 114,
           confirmationStatus: 'needs_reconciliation',
           destinationSnapshot: frozenDestination,
+          surplusAmount: 6,
         }),
       ],
-      unappliedTransferAmount: 6,
     });
     expect(surplus).toContain('<span class="muted">Unapplied money</span><span>$6.00</span>');
 
@@ -170,9 +170,9 @@ describe('receipt transfer confirmation', () => {
           amount: 114,
           confirmationStatus: 'manual_confirmed',
           destinationSnapshot: frozenDestination,
+          surplusAmount: 0,
         }),
       ],
-      unappliedTransferAmount: 0,
     });
     expect(zeroCaptured).toContain('<span class="muted">Unapplied money</span><span>$0.00</span>');
   });
@@ -307,9 +307,9 @@ describe('receipt transfer confirmation', () => {
           transferPayment({
             confirmationStatus: 'manual_confirmed',
             destinationSnapshot: frozenDestination,
+            surplusAmount: 0,
           }),
         ],
-        unappliedTransferAmount: 0,
       });
 
       expect(html).toContain('Confirmación de transferencia');

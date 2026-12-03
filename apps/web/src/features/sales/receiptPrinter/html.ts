@@ -155,12 +155,9 @@ function buildTransferConfirmationSection(sale: ReceiptSale, t: TFunction): stri
     .join('');
 
   // A known zero is evidence; an absent figure is not, so it prints nothing.
-  // The per-tender surplus the server reports wins over any sale-level figure.
-  const unappliedAmount = hasReportedUnapplied ? reportedUnapplied : sale.unappliedTransferAmount;
-  const unappliedRow =
-    typeof unappliedAmount === 'number'
-      ? row(t('receipts:transfer.unapplied'), escapeHtml(formatCurrency(unappliedAmount)))
-      : '';
+  const unappliedRow = hasReportedUnapplied
+    ? row(t('receipts:transfer.unapplied'), escapeHtml(formatCurrency(reportedUnapplied)))
+    : '';
 
   return `
     <section class="summary transfer-confirmation">

@@ -2061,4 +2061,166 @@ describe('comprehensive day close — transfer confirmations', () => {
       },
     ]);
   });
+
+  it('merges transfers without a destination from different sales into one row', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('snapshotless-merge');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    for (const suffix of ['a', 'b']) {
+      await db.insert(sales).values({
+        id: `sale-nodest-${suffix}`,
+        tenantId: tenant.tenantId,
+        saleNumber: `TFR-NODEST-${suffix}`,
+        total: 40,
+        paymentMethod: 'transfer',
+        status: 'completed',
+        createdBy: tenant.userId,
+        cashSessionId: tenant.sessionId,
+        createdAt: at,
+        updatedAt: at,
+      });
+      await db.insert(salePayments).values({
+        id: `pay-nodest-${suffix}`,
+        tenantId: tenant.tenantId,
+        saleId: `sale-nodest-${suffix}`,
+        method: 'transfer',
+        amount: 40,
+        reference: `REF-NODEST-${suffix}`,
+        confirmationStatus: 'manual_confirmed',
+        destinationSnapshot: null,
+        transferDestinationId: null,
+        createdAt: at,
+      });
+    }
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.transferConfirmations?.destinations).toEqual([
+      {
+        destinationId: null,
+        label: null,
+        kind: null,
+        confirmed: 80,
+        pending: 0,
+        count: 2,
+        references: ['REF-NODEST-a', 'REF-NODEST-b'],
+      },
+    ]);
+  });
+
+  it('drops unproven transfer money of a voided sale but keeps money that arrived', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('voided-transfer');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    const seed = async (suffix: string, confirmationStatus: 'pending' | 'manual_confirmed') => {
+      await db.insert(sales).values({
+        id: `sale-voided-${suffix}`,
+        tenantId: tenant.tenantId,
+        saleNumber: `TFR-VOID-${suffix}`,
+        total: 50,
+        paymentMethod: 'transfer',
+        status: 'voided',
+        createdBy: tenant.userId,
+        cashSessionId: tenant.sessionId,
+        createdAt: at,
+        updatedAt: at,
+      });
+      await db.insert(salePayments).values({
+        id: `pay-voided-${suffix}`,
+        tenantId: tenant.tenantId,
+        saleId: `sale-voided-${suffix}`,
+        method: 'transfer',
+        amount: 50,
+        reference: null,
+        confirmationStatus,
+        destinationSnapshot: BANK,
+        transferDestinationId: BANK.id,
+        createdAt: at,
+      });
+    };
+    await seed('pending', 'pending');
+    await seed('confirmed', 'manual_confirmed');
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.transferConfirmations?.pending).toBe(0);
+    expect(report.transferConfirmations?.confirmed).toBe(50);
+    expect(report.transferConfirmations?.reported).toBe(50);
+    expect(report.transferConfirmations?.destinations).toEqual([
+      expect.objectContaining({ destinationId: BANK.id, confirmed: 50, pending: 0, count: 1 }),
+    ]);
+  });
+
+  it('counts deposits applied to an unconfirmed tender as confirmed, like the receipt', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('partial-applied');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-partial-applied',
+      tenantId: tenant.tenantId,
+      saleNumber: 'TFR-PART-1',
+      total: 100,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values({
+      id: 'pay-partial-applied',
+      tenantId: tenant.tenantId,
+      saleId: 'sale-partial-applied',
+      method: 'transfer',
+      amount: 100,
+      reference: 'REF-PART',
+      confirmationStatus: 'needs_reconciliation',
+      destinationSnapshot: BANK,
+      transferDestinationId: BANK.id,
+      createdAt: at,
+    });
+    db.transaction(tx => {
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-partial-applied',
+        after: {
+          salePaymentId: 'pay-partial-applied',
+          verifiedAmount: 60,
+          appliedAmount: 60,
+          surplusAmount: 0,
+          status: 'needs_reconciliation',
+          reference: 'REF-PART-1',
+          valueDate: '2026-07-14T14:05:00.000Z',
+        },
+        createdAt: '2026-07-14T14:05:00.000Z',
+      });
+    });
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.transferConfirmations?.confirmed).toBe(60);
+    expect(report.transferConfirmations?.pending).toBe(40);
+    expect(report.transferConfirmations?.destinations).toEqual([
+      expect.objectContaining({ destinationId: BANK.id, confirmed: 60, pending: 40, count: 1 }),
+    ]);
+  });
 });

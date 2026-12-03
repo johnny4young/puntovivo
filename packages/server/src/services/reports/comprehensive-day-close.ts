@@ -21,6 +21,7 @@ import {
 } from '../../db/schema.js';
 import { roundMoney, sumMoneySql } from '../../lib/money.js';
 import { PAYMENT_SUM_EPSILON } from '../../application/sales/policies.js';
+import { summarizeDeposits } from '../../application/sales/transfer-adjustment.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { detectAnomalies, type AnomalyKind } from '../ai/index.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
@@ -55,15 +56,9 @@ const PENDING_TRANSFER_STATUSES: readonly TransferConfirmationStatus[] = [
 const REJECTED_TRANSFER_STATUSES: readonly TransferConfirmationStatus[] = ['rejected', 'cancelled'];
 
 /**
- * Transfer states a replacement can leave behind, and therefore the only states
- * a superseded row is ever judged from.
- *
- * `rejected`/`cancelled` are the rows the adjustment planner abandons. A late
- * authentic provider verdict reopens such a row — only ever into
- * `needs_reconciliation` (`application/sales/transfer-confirmation.ts`), which
- * is why that state is here too — and `needs_reconciliation` is ALSO where a
- * legitimately parked shortfall lives. The state alone never decides anything:
- * see `summarizeTransferConfirmations`.
+ * States a replacement can leave behind. A late provider verdict reopens a dead
+ * row into `needs_reconciliation`, so that state is a candidate too; the sale's
+ * distribution decides (see `summarizeTransferConfirmations`).
  */
 const SUPERSEDED_CANDIDATE_STATUSES: readonly TransferConfirmationStatus[] = [
   'rejected',
@@ -98,6 +93,8 @@ export interface TransferTenderRow {
   destinationSnapshot: { id: string; label: string; kind: string } | null;
   transferDestinationId: string | null;
   saleTotal: number;
+  /** A voided sale no longer owes its unproven transfer money. */
+  saleStatus: string;
 }
 
 /**
@@ -152,6 +149,8 @@ export interface DepositEvidenceSummary {
    * still evidence of what happened.
    */
   deadTenderIds: ReadonlySet<string>;
+  /** Applied deposit amounts per tender up to day end, for the confirmed split. */
+  appliedDepositsByTender: ReadonlyMap<string, readonly number[]>;
 }
 
 /** One parsed movement. Corrupt evidence never becomes a movement. */
@@ -242,26 +241,10 @@ function isRecordedAfter(candidate: ParsedMovement, reference: ParsedMovement): 
 }
 
 /**
- * Split the day's deposit movements into money above a tender (`unapplied`) and
- * money no tender absorbed (`notApplied`).
- *
- * The two are different facts and never merge: `unapplied` is money the sale did
- * not need and the store kept, while `notApplied` is money the sale could not
- * accept because the tender it arrived for was already rejected or cancelled.
- *
- * Two rules keep the same pesos from being stated twice:
- *  - a movement that declares a reason is never surplus — there is no tender
- *    behind it that could be exceeded — and an unknown reason is still money, so
- *    it lands in `other` instead of being dropped;
- *  - a not-applied movement is NOT counted when the same tender recorded an
- *    applied movement afterwards: that later movement absorbed the money, and
- *    the not-applied row is the history of a movement that was re-applied. The
- *    comparison is chronological because the opposite order is a different fact
- *    (money applied first, more money arriving later against a dead tender).
- *
- * Only `dayMovements` are money. `tenderHistory` is the wider read of the day's
- * sales: it supplies the dead-tender proof and the "applied later" fact, both of
- * which are properties of the tender rather than of the day being closed.
+ * Split the day's deposit movements into money above an applied tender
+ * (`unapplied`) and money no tender absorbed (`notApplied`). A not-applied
+ * movement drops out once the same tender applies money afterwards, and only
+ * `dayMovements` are money: `tenderHistory` supplies the tender facts.
  */
 export function summarizeDepositEvidence(input: {
   dayMovements: readonly DepositMovementRow[];
@@ -324,7 +307,14 @@ export function summarizeDepositEvidence(input: {
     bucket.amount = roundMoney(bucket.amount + movement.verifiedAmount);
   }
 
-  return { unapplied, notApplied, deadTenderIds };
+  const appliedDepositsByTender = new Map<string, number[]>();
+  for (const [tenderId, movements] of appliedByTender) {
+    appliedDepositsByTender.set(
+      tenderId,
+      movements.map(movement => movement.verifiedAmount)
+    );
+  }
+  return { unapplied, notApplied, deadTenderIds, appliedDepositsByTender };
 }
 
 export interface TransferConfirmationDestinationSummary {
@@ -442,26 +432,9 @@ export function summarizeTransferConfirmations(
   let legacy = 0;
   let superseded = 0;
 
-  // Pass 1 — who could be the leftover of a replacement, and whether the sale's
-  // own money already covers its total without them.
-  //
-  // Two proofs are combined, because neither is enough on its own:
-  //  - EVIDENCE places a row in the candidate set: its current state is dead
-  //    (`rejected`/`cancelled`) or the audit chain recorded money on it while it
-  //    was dead (`deadTenderIds`). Both survive a late provider verdict, which
-  //    reopens a rejected tender into `needs_reconciliation` — and a reopen that
-  //    left no audit row at all is still a reopen, so the state counts too.
-  //  - DISTRIBUTION decides it, on the invariant the adjustment planner asserts
-  //    before writing a replacement (`activeTotal` must match the sale total). A
-  //    candidate is superseded exactly when the sale has no room for it: the
-  //    other tenders already cover the total, or counting it would state more
-  //    transfer money than the sale ever asked for. A candidate the sale still
-  //    needs — a rejection with nothing behind it, a shortfall parked for a
-  //    human — keeps its money visible in its own bucket.
-  //
-  // Candidates are released one at a time, in row order, so two dead rows that
-  // each state the whole sale cannot be two debts: once the first one settles
-  // the sale, the second one is the copy.
+  // Pass 1: a dead-state or dead-evidence row is a candidate, and it is
+  // superseded only when the sale has no room left for it, so a replacement's
+  // leftover never counts twice while a needed rejection keeps its money visible.
   const isSupersededCandidate = (row: TransferTenderRow): boolean => {
     if (row.method !== 'transfer') return false;
     if (row.confirmationStatus === null) return false;
@@ -528,10 +501,25 @@ export function summarizeTransferConfirmations(
     if (row.method !== 'transfer') continue;
 
     const amount = roundMoney(row.amount);
-    saleTotals.set(row.saleId, roundMoney(row.saleTotal));
-
     const status = row.confirmationStatus;
     const knownStatus = status !== null && Object.hasOwn(byStatus, status);
+    // Proven money on a voided sale did reach the bank; anything else is not owed.
+    if (
+      row.saleStatus === 'voided' &&
+      knownStatus &&
+      !CONFIRMED_TRANSFER_STATUSES.includes(status)
+    ) {
+      continue;
+    }
+    saleTotals.set(row.saleId, roundMoney(row.saleTotal));
+    // Deposits applied to an unconfirmed tender are proven money, as on the receipt.
+    const applied =
+      knownStatus && PENDING_TRANSFER_STATUSES.includes(status)
+        ? roundMoney(
+            summarizeDeposits(amount, evidence.appliedDepositsByTender.get(row.id) ?? [])
+              .appliedAmount
+          )
+        : 0;
     if (supersededTenderIds.has(row.id)) {
       // The row is still counted in its lifecycle state…
       if (knownStatus) byStatus[status] += 1;
@@ -551,7 +539,8 @@ export function summarizeTransferConfirmations(
       if (CONFIRMED_TRANSFER_STATUSES.includes(status)) {
         confirmed = roundMoney(confirmed + amount);
       } else if (PENDING_TRANSFER_STATUSES.includes(status)) {
-        pending = roundMoney(pending + amount);
+        confirmed = roundMoney(confirmed + applied);
+        pending = roundMoney(pending + amount - applied);
       } else if (REJECTED_TRANSFER_STATUSES.includes(status)) {
         rejected = roundMoney(rejected + amount);
       }
@@ -564,7 +553,7 @@ export function summarizeTransferConfirmations(
     const destinationId = rawDestinationId.length > 0 ? rawDestinationId : null;
     const snapshotLabel = row.destinationSnapshot?.label?.trim() || null;
     const snapshotKind = row.destinationSnapshot?.kind?.trim() || null;
-    const key = destinationId ?? `snapshotless:${row.saleId}`;
+    const key = destinationId ?? 'snapshotless';
     const existingGroup = destinations.get(key);
     const group = existingGroup ?? {
       destinationId,
@@ -587,7 +576,8 @@ export function summarizeTransferConfirmations(
     if (knownStatus && CONFIRMED_TRANSFER_STATUSES.includes(status)) {
       group.confirmed = roundMoney(group.confirmed + amount);
     } else if (knownStatus && PENDING_TRANSFER_STATUSES.includes(status)) {
-      group.pending = roundMoney(group.pending + amount);
+      group.confirmed = roundMoney(group.confirmed + applied);
+      group.pending = roundMoney(group.pending + amount - applied);
     }
     destinations.set(key, group);
 
@@ -844,6 +834,7 @@ export async function computeComprehensiveDayCloseReport(
       destinationSnapshot: salePayments.destinationSnapshot,
       transferDestinationId: salePayments.transferDestinationId,
       saleTotal: sales.total,
+      saleStatus: sales.status,
     })
     .from(salePayments)
     .innerJoin(sales, and(eq(salePayments.saleId, sales.id), eq(sales.tenantId, input.tenantId)))
@@ -902,6 +893,7 @@ export async function computeComprehensiveDayCloseReport(
           and(
             eq(auditLogs.tenantId, input.tenantId),
             eq(auditLogs.action, 'sale_payment.transfer_manual_confirmed'),
+            eq(auditLogs.resourceType, 'sale'),
             inArray(auditLogs.resourceId, chunk),
             lt(auditLogs.createdAt, endExclusiveIso)
           )
