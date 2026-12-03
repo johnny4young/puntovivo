@@ -1103,7 +1103,7 @@
       {
         "id": "excel",
         "t": "Excel / Cuaderno",
-        "d": "Planilla libre, celdas pegadas o cuaderno de tienda.",
+        "d": "Planilla libre o cuaderno de tienda.",
         "level": "manual"
       },
       {
@@ -1306,15 +1306,15 @@
         "icon": "package",
         "kicker": "01 · Inventario contado",
         "title": "Productos y stock de apertura",
-        "body": "Cuente la mercancía real al cierre y suba el archivo o pegue las celdas directamente desde su hoja de cálculo. Cada fila con stock mayor que cero registra su movimiento inicial.",
+        "body": "Cuente la mercancía real al cierre y suba su hoja de cálculo en CSV o Excel. Cada fila con stock mayor que cero registra su movimiento inicial.",
         "example": "Ejemplo: Café molido 500 g · 24 und · costo COP 12.200 · venta COP 19.900"
       },
       {
         "icon": "users",
         "kicker": "02 · Fiado pendiente",
         "title": "Clientes y cartera viva",
-        "body": "Importe primero el directorio de clientes y luego únicamente el saldo neto positivo que cada uno debe al día del corte, sin transcribir cuentas ya saldadas en el cuaderno.",
-        "example": "Ejemplo: Tienda El Parque · saldo inicial por cobrar COP 185.000"
+        "body": "Importe primero el directorio de clientes con documento o correo y luego únicamente el saldo neto positivo que cada uno debe al día del corte, sin transcribir cuentas ya saldadas.",
+        "example": "Ejemplo: NIT 900123456 (Tienda El Parque) · saldo inicial COP 185.000"
       },
       {
         "icon": "wallet",

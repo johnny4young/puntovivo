@@ -1103,7 +1103,7 @@
       {
         "id": "excel",
         "t": "Excel / Notebook",
-        "d": "Free-form sheet, pasted cells or store notebook.",
+        "d": "Free-form spreadsheet or store notebook.",
         "level": "manual"
       },
       {
@@ -1306,15 +1306,15 @@
         "icon": "package",
         "kicker": "01 · Counted stock",
         "title": "Products and opening stock",
-        "body": "Count physical merchandise at close and upload the file or paste cells directly from your spreadsheet. Every row with opening stock above zero records its initial stock movement.",
+        "body": "Count physical merchandise at close and upload your spreadsheet exported to CSV or Excel. Every row with opening stock above zero records its initial stock movement.",
         "example": "Example: Ground coffee 500 g · 24 units · cost COP 12,200 · price COP 19,900"
       },
       {
         "icon": "users",
         "kicker": "02 · Open receivables",
         "title": "Customers and live balances",
-        "body": "Import your customer directory first and then only the net positive balance each customer still owes at cutover, without transcribing already-settled notebook accounts.",
-        "example": "Example: Tienda El Parque · opening receivable COP 185,000"
+        "body": "Import your customer directory with tax ID or email first, then upload only the net positive balance each customer still owes at cutover without transcribing settled notebook accounts.",
+        "example": "Example: NIT 900123456 (Tienda El Parque) · opening receivable COP 185,000"
       },
       {
         "icon": "wallet",
