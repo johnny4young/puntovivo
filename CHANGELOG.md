@@ -15,16 +15,13 @@ All notable product changes to Puntovivo are documented here.
 * **reports:** agregar filtros, comisiones y sub-canales a rentabilidad por medio de pago ([77c451d](https://github.com/johnny4young/puntovivo/commit/77c451de5fb4799136480cd3ffc4e314c3aba1e0))
 * **reports:** break down profitability by payment method and align local dates ([2db1590](https://github.com/johnny4young/puntovivo/commit/2db1590b41ac48f723c89cb717aa43b0bba5a133))
 * **reports:** gate profitability to admins and clarify the payment-method totals ([028d998](https://github.com/johnny4young/puntovivo/commit/028d9984ecd3ebcedf8aa1a07253b3258e36f576))
-* **reports:** print the transfer evidence and split it in the day close ([c33a4a8](https://github.com/johnny4young/puntovivo/commit/c33a4a8edd0eb9d498ec3c6a40b0f4d2d938f704))
 * **reports:** print the transfer evidence and split it in the day close ([0b0fa5f](https://github.com/johnny4young/puntovivo/commit/0b0fa5f71f148038f7eb516e2f2fd6b6b90d5337))
 * **reports:** rentabilidad por medio de pago, sub-canales, comisiones y filtros ([97434cc](https://github.com/johnny4young/puntovivo/commit/97434ccb2ab24ae31c2284d71079c43f07c94ee0))
 
 
 ### Correcciones
 
-* **backup:** close the backup source connection when its setup throws ([4aaed02](https://github.com/johnny4young/puntovivo/commit/4aaed02de3ba6c10468e059a5092f63096bc6f38))
 * **backup:** close the backup source connection when its setup throws ([d4feafe](https://github.com/johnny4young/puntovivo/commit/d4feafe1a63177d3f16c1d238f77064b4ee785bc))
-* **ci:** harden Windows Electron main-thread gate against host I/O stalls ([2fd2ead](https://github.com/johnny4young/puntovivo/commit/2fd2ead1b161c365d3e10ce36a5dfec4d4691308))
 * **ci:** harden Windows Electron main-thread gate against host I/O stalls ([3d94a53](https://github.com/johnny4young/puntovivo/commit/3d94a535878180586878f1a6954cbf2b6fd14d6c))
 * combinar comisiones por medio de pago y normalizar fechas de rentabilidad ([8ec3c8f](https://github.com/johnny4young/puntovivo/commit/8ec3c8fb196ce088ffd25f7bf38e7de550eff69e))
 * **deps:** adapt to the i18next 27 and xmldom 0.9 types ([3c74b04](https://github.com/johnny4young/puntovivo/commit/3c74b04df34c7dfb589eaca59819035bc2e5bf8a))
@@ -52,7 +49,6 @@ All notable product changes to Puntovivo are documented here.
 * **reports:** lazy-load the day-close transfer panel to keep the page chunk in budget ([0594d17](https://github.com/johnny4young/puntovivo/commit/0594d175215e6af044ab8e6d7afed8cb6d814008))
 * **reports:** split filtered profit by value and book comped-ticket fees once ([ad3c65a](https://github.com/johnny4young/puntovivo/commit/ad3c65a42d2ae9d298eaaeccb3dee1fa08554ef2))
 * **settings:** merge payment fee rate updates instead of replacing the map ([18db07e](https://github.com/johnny4young/puntovivo/commit/18db07e3d5b997330e1862e85c4d344e8928274c))
-* **website:** polish dark mode, mobile layout, a11y, and interactive demos ([f3adfb7](https://github.com/johnny4young/puntovivo/commit/f3adfb751ae51e33a669029c14b4047cc988c1b7))
 * **website:** polish dark mode, mobile layout, a11y, and interactive demos ([5f02088](https://github.com/johnny4young/puntovivo/commit/5f0208883cea68bfc8e546fd243784d033e05653))
 
 ## [1.20.1](https://github.com/johnny4young/puntovivo/compare/v1.20.0...v1.20.1) (2026-11-29)
