@@ -8,6 +8,7 @@ import { ModulesSync } from '@/features/modules';
 import { PricingSync } from '@/features/pricing/PricingContext';
 import { SurfaceShellRoute } from '@/features/surfaces/SurfaceShellRoute';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
+import { PasswordExpiredGate } from '@/features/auth/PasswordExpiredGate';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { EmbeddedServerRecovery } from '@/features/desktop-server/EmbeddedServerRecovery';
 import {
@@ -99,6 +100,7 @@ function App() {
         <PricingSync />
         <LocaleSync />
         <EmbeddedServerRecovery />
+        <PasswordExpiredGate />
         <CommandPaletteProvider>
           <Suspense fallback={null}>
             <GlobalShortcutsProvider />

@@ -10,6 +10,7 @@ import { protectedProcedure } from '../../middleware/auth.js';
 import { cashierManagerOrAdminProcedure } from '../../middleware/roles.js';
 import { users, tenants } from '../../../db/schema.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
+import { resolvePasswordChangeStateSync } from '../../../services/password-policy.js';
 import { projectTenantSettingsForClient } from '../../../services/tenant-settings-projection.js';
 
 export const authQueryProcedures = {
@@ -57,6 +58,12 @@ export const authQueryProcedures = {
 
     // Get tenant info
     const tenant = await ctx.db.select().from(tenants).where(eq(tenants.id, user.tenantId)).get();
+    const passwordState = resolvePasswordChangeStateSync(ctx.db, {
+      userId: user.id,
+      tenantId: user.tenantId,
+      authMethod: ctx.user.authMethod,
+      readCreatedAt: () => user.createdAt,
+    });
 
     return {
       user: {
@@ -66,6 +73,9 @@ export const authQueryProcedures = {
         role: user.role,
         tenantId: user.tenantId,
         isActive: user.isActive,
+        passwordExpired: passwordState.expired,
+        passwordExpiresAt: passwordState.expiresAt,
+        passwordChangeRequired: passwordState.mustChange,
         createdAt: user.createdAt,
         updatedAt: user.updatedAt,
       },

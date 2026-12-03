@@ -17,7 +17,7 @@
     "presetId": "Perfil del negocio",
     "presetHelp": "Un conjunto inicial de herramientas, no una autorización regulatoria. Puede ajustar las herramientas después.",
     "confirmPassword": "Confirme la contraseña",
-    "passwordHelp": "Al menos 12 caracteres, con mayúscula, minúscula, un número y un símbolo.",
+    "passwordHelp": "Al menos 4 caracteres. Puede exigir mayor complejidad después en Configuración → Empresa.",
     "passwordMismatch": "Las contraseñas no coinciden.",
     "token": "Código de instalación",
     "tokenHelp": "En este equipo, copie el código privado que muestra el servidor de Puntovivo al iniciar. No lo comparta. Al reiniciar el servidor se genera un código nuevo.",

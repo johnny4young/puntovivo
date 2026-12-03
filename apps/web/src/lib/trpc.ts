@@ -35,6 +35,9 @@ let refreshRequest: {
   controller: AbortController;
 } | null = null;
 let authSessionExpiredHandler: (() => void) | null = null;
+let passwordChangeRequiredHandler: ((reason: PasswordChangeReason) => void) | null = null;
+
+export type PasswordChangeReason = 'expired' | 'assigned';
 
 function getCsrfCookie(): string | null {
   const encodedName = `${CSRF_COOKIE_NAME}=`;
@@ -151,6 +154,24 @@ export function clearAccessToken(): void {
 
 export function setAuthSessionExpiredHandler(handler: (() => void) | null): void {
   authSessionExpiredHandler = handler;
+}
+
+export function setPasswordChangeRequiredHandler(
+  handler: ((reason: PasswordChangeReason) => void) | null
+): void {
+  passwordChangeRequiredHandler = handler;
+}
+
+/** Query/mutation cache hook: a password can expire mid-session, after `auth.me` was read. */
+export function reportPasswordChangeRequiredError(error: unknown): void {
+  const code = (error as { data?: { errorCode?: unknown } } | null)?.data?.errorCode;
+  const reason =
+    code === 'AUTH_PASSWORD_EXPIRED'
+      ? 'expired'
+      : code === 'AUTH_PASSWORD_CHANGE_REQUIRED'
+        ? 'assigned'
+        : null;
+  if (reason) passwordChangeRequiredHandler?.(reason);
 }
 
 /** Fail the active renderer session through the same path as an exhausted refresh. */

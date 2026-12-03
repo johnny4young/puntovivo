@@ -15,6 +15,7 @@ import {
   invalidateAuthSessionWork,
   setAccessToken,
   setAuthSessionExpiredHandler,
+  setPasswordChangeRequiredHandler,
   vanillaClient,
 } from '@/lib/trpc';
 import { ensureApiBootstrap } from '@/lib/apiBootstrap';
@@ -105,6 +106,8 @@ function mapSession(payload: AuthMePayload): { user: User; tenant: Tenant | null
       name: user.name,
       role: user.role,
       tenantId: user.tenantId,
+      ...(user.passwordExpired ? { passwordExpired: true } : {}),
+      ...(user.passwordChangeRequired ? { passwordChangeRequired: true } : {}),
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     },
@@ -278,6 +281,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     return () => {
       setAuthSessionExpiredHandler(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    setPasswordChangeRequiredHandler(reason => {
+      const flag = reason === 'expired' ? 'passwordExpired' : 'passwordChangeRequired';
+      setUser(current => (current && !current[flag] ? { ...current, [flag]: true } : current));
+    });
+    return () => {
+      setPasswordChangeRequiredHandler(null);
     };
   }, []);
 

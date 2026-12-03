@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../db/index.js';
 import { accountRecoveryCodes, devices, users } from '../db/schema.js';
 import { parkDraftsForIdentityChange } from '../application/sales/parkDraftsForIdentityChange.js';
+import { recordPasswordChangedAt } from '../services/password-policy.js';
 import { revokeRefreshFamiliesForUser } from './refreshTokenFamilies.js';
 
 // Crockford base32: no I, L, O or U, so a handwritten code survives retyping.
@@ -55,6 +56,7 @@ export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPass
     .where(and(eq(users.id, userId), eq(users.tenantId, tenantId), eq(users.isActive, true)))
     .run();
   if (updated.changes !== 1) return false;
+  recordPasswordChangedAt(tx, { userId, tenantId, changedAt: now });
 
   parkDraftsForIdentityChange(tx, { tenantId, actorId: userId, reason: 'password_change', now });
   tx.update(devices)

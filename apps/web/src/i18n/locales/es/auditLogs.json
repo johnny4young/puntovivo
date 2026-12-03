@@ -268,6 +268,7 @@
     "customer.ledger.adjust": "Saldo de cliente ajustado",
     "fiscal.settings.update": "Ajustes fiscales actualizados",
     "cash_close.settings.update": "Ajustes de cierre de caja actualizados",
+    "password_policy.update": "Política de contraseñas actualizada",
     "product.delete": "Producto desactivado",
     "product.variant_matrix.create": "Matriz de variantes creada",
     "inventory.serial.receive": "Seriales recibidos en inventario",

@@ -89,11 +89,20 @@
     "pageDescription": "Preparando el módulo solicitado del espacio de trabajo."
   },
   "passwordPolicy": {
-    "minLength": "La contraseña debe tener al menos 12 caracteres",
+    "minLength": "La contraseña debe tener al menos {{min}} caracteres",
+    "maxLength": "La contraseña debe tener como máximo {{max}} caracteres",
     "uppercase": "La contraseña debe contener al menos una letra mayúscula",
     "lowercase": "La contraseña debe contener al menos una letra minúscula",
     "number": "La contraseña debe contener al menos un número",
-    "specialCharacter": "La contraseña debe contener al menos un carácter especial"
+    "specialCharacter": "La contraseña debe contener al menos un carácter especial",
+    "summaryMinOnly": "Use una contraseña de al menos {{min}} caracteres.",
+    "summaryWithRules": "Use una contraseña de al menos {{min}} caracteres, con {{rules}}.",
+    "rules": {
+      "uppercase": "mayúsculas",
+      "lowercase": "minúsculas",
+      "number": "números",
+      "specialCharacter": "caracteres especiales"
+    }
   },
   "toast": {
     "dismiss": "Descartar {{title}}",

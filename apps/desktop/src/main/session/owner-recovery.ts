@@ -1,11 +1,15 @@
-import type { EmbeddedServerHost, OwnerRecoveryResult } from '../server-host/contract.ts';
+import type {
+  EmbeddedServerHost,
+  OwnerRecoveryResult,
+  OwnerRecoveryStatus,
+} from '../server-host/contract.ts';
 import { isTrustedMainFrame, type MainFrameTrust, type SetupEvent } from './installation-claim.ts';
 
 interface OwnerRecoveryDependencies extends MainFrameTrust {
-  getServerHost: () => Pick<EmbeddedServerHost, 'isOwnerRecoveryAvailable' | 'recoverOwner'> | null;
+  getServerHost: () => Pick<EmbeddedServerHost, 'getOwnerRecoveryStatus' | 'recoverOwner'> | null;
 }
 
-export type { OwnerRecoveryResult };
+export type { OwnerRecoveryResult, OwnerRecoveryStatus };
 
 /**
  * Being at this computer is the proof for owners who never saved a recovery
@@ -14,10 +18,10 @@ export type { OwnerRecoveryResult };
  */
 export function createOwnerRecoveryHandlers(options: OwnerRecoveryDependencies) {
   return {
-    status: async (event: SetupEvent): Promise<{ available: boolean }> => {
+    status: async (event: SetupEvent): Promise<OwnerRecoveryStatus> => {
       if (!isTrustedMainFrame(event, options)) return { available: false };
       try {
-        return { available: (await options.getServerHost()?.isOwnerRecoveryAvailable()) ?? false };
+        return (await options.getServerHost()?.getOwnerRecoveryStatus()) ?? { available: false };
       } catch {
         return { available: false };
       }

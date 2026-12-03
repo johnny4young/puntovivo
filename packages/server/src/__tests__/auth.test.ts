@@ -903,13 +903,13 @@ describe('Auth tRPC Router', () => {
       try {
         await caller.auth.changePassword({
           currentPassword: 'TestPassword123!',
-          newPassword: 'weakpassword1',
+          newPassword: '123',
         });
         expect.unreachable('Should have thrown');
       } catch (err) {
         expect(err).toBeInstanceOf(TRPCError);
         expect((err as TRPCError).code).toBe('BAD_REQUEST');
-        expect((err as TRPCError).message).toContain('uppercase letter');
+        expect((err as TRPCError).message).toContain('at least 4 characters');
       }
     });
 

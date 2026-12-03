@@ -32,6 +32,10 @@ import {
   recoveryAttemptKey,
 } from '../../../security/accountRecovery.js';
 import { writeAuditLog } from '../../../services/audit-logs.js';
+import {
+  assertPasswordMeetsPolicy,
+  resolvePasswordPolicySync,
+} from '../../../services/password-policy.js';
 
 function invalidRecovery(): never {
   throwServerError({
@@ -150,6 +154,11 @@ export const recoveryProcedures = {
       registerLoginFailure(ctx.db, ip, attemptKey);
       invalidRecovery();
     }
+
+    // Enforce the tenant's configured password policy only after the recovery
+    // code verified, so unauthenticated probes cannot enumerate tenant policy.
+    const policy = resolvePasswordPolicySync(ctx.db, target.tenantId);
+    assertPasswordMeetsPolicy(newPassword, policy);
 
     const passwordHash = await hashPasswordSecurely(newPassword);
     ctx.db.transaction(

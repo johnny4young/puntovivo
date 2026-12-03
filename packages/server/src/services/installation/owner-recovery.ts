@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import type { PasswordPolicy } from '@puntovivo/shared/password-policy';
 import type { DatabaseInstance } from '../../db/index.js';
 import { accountRecoveryCodes, tenants, users } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
@@ -7,10 +8,15 @@ import { registerSuccess as registerLoginSuccess } from '../../security/loginRat
 import { applyRecoveredPassword } from '../../security/accountRecovery.js';
 import { localOwnerRecoveryInput } from '../../trpc/schemas/auth.js';
 import { writeAuditLog } from '../audit-logs.js';
+import { assertPasswordMeetsPolicy, resolvePasswordPolicySync } from '../password-policy.js';
+
+export type LocalOwnerRecoveryStatus =
+  { available: false } | { available: true; passwordPolicy: PasswordPolicy };
 
 /** Process-owned capability; only privileged launchers may call it, never HTTP handlers. */
 export interface LocalOwnerRecoveryController {
   isAvailable: () => boolean;
+  getStatus: () => LocalOwnerRecoveryStatus;
   recover: (input: unknown) => Promise<{ recovered: true }>;
 }
 
@@ -65,6 +71,14 @@ export function createLocalOwnerRecovery(db: DatabaseInstance): LocalOwnerRecove
 
   return {
     isAvailable: () => findEligibleOwner(db) !== null,
+    getStatus: () => {
+      const owner = findEligibleOwner(db);
+      if (!owner) return { available: false };
+      return {
+        available: true,
+        passwordPolicy: resolvePasswordPolicySync(db, owner.tenantId),
+      };
+    },
     async recover(input) {
       const parsed = localOwnerRecoveryInput.safeParse(input);
       if (!parsed.success) {
@@ -87,10 +101,15 @@ export function createLocalOwnerRecovery(db: DatabaseInstance): LocalOwnerRecove
           message: 'Password recovery is busy; retry shortly',
         });
       }
-      attempts += 1;
 
       const owner = findEligibleOwner(db);
       if (!owner) unavailable();
+      // Policy rejections are input validation, so they must not spend the attempt budget.
+      assertPasswordMeetsPolicy(
+        parsed.data.newPassword,
+        resolvePasswordPolicySync(db, owner.tenantId)
+      );
+      attempts += 1;
       if (owner.email.toLowerCase() !== parsed.data.email) {
         throwServerError({
           trpcCode: 'UNAUTHORIZED',

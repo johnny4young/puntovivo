@@ -25,6 +25,7 @@
  */
 
 import type { VerticalPresetId } from '@puntovivo/shared/vertical-presets';
+import { normalizePasswordPolicy, type PasswordPolicy } from '@puntovivo/shared/password-policy';
 import {
   sanitizeRegisterZoneOverrides,
   type RegisterZoneOverrides,
@@ -51,6 +52,7 @@ export interface ClientTenantSettings {
   };
   discount?: { expiryTiers: Array<{ maxDays: number; pct: number }> };
   registerZones?: RegisterZoneOverrides;
+  passwordPolicy?: PasswordPolicy;
 }
 
 /** Every top-level key this projection will publish. Exported for the test. */
@@ -63,6 +65,7 @@ export const CLIENT_TENANT_SETTING_KEYS = [
   'cashClose',
   'discount',
   'registerZones',
+  'passwordPolicy',
 ] as const;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -152,6 +155,10 @@ export function projectTenantSettingsForClient(settings: unknown): ClientTenantS
 
   const zones = sanitizeRegisterZoneOverrides(source.registerZones);
   if (Object.keys(zones).length > 0) projected.registerZones = zones;
+
+  if (asRecord(source.passwordPolicy)) {
+    projected.passwordPolicy = normalizePasswordPolicy(source.passwordPolicy);
+  }
 
   return projected as ClientTenantSettings;
 }

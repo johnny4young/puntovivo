@@ -114,6 +114,11 @@
       "types": "./src/purchase-documents.ts",
       "import": "./dist/purchase-documents.js",
       "default": "./dist/purchase-documents.js"
+    },
+    "./password-policy": {
+      "types": "./src/password-policy.ts",
+      "import": "./dist/password-policy.js",
+      "default": "./dist/password-policy.js"
     }
   },
   "scripts": {

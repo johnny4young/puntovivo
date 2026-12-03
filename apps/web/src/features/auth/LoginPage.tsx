@@ -231,10 +231,6 @@ export function LoginPage() {
                         placeholder="••••••••"
                         {...register('password', {
                           required: t('login.passwordRequired'),
-                          minLength: {
-                            value: 6,
-                            message: t('login.passwordMinLength'),
-                          },
                         })}
                       />
                       <button
