@@ -1782,6 +1782,12 @@
     "output": "inferred"
   },
   {
+    "path": "payments.pendingTransfers",
+    "kind": "query",
+    "input": "object{from?:string[minLength=1,maxLength=40],limit?:integer[max=200,min>0]=100,siteId?:string[minLength=1,maxLength=64],status?:enum(\"pending\"|\"customer_reported\"|\"manual_confirmed\"|\"provider_confirmed\"|\"rejected\"|\"needs_reconciliation\"|\"cancelled\"),to?:string[minLength=1,maxLength=40]}",
+    "output": "inferred"
+  },
+  {
     "path": "payments.presentation",
     "kind": "query",
     "input": "object{presentationId:string[minLength=1,maxLength=64]}",
@@ -1791,6 +1797,12 @@
     "path": "payments.reconciliation",
     "kind": "query",
     "input": "object{limit?:integer[max=200,min>0]=50}",
+    "output": "inferred"
+  },
+  {
+    "path": "payments.registerManualDeposit",
+    "kind": "mutation",
+    "input": "object{idempotencyKey?:string[minLength=1,maxLength=128],note?:string[minLength=1,maxLength=500],reference?:string[minLength=1,maxLength=120],saleId:string[minLength=1,maxLength=64],salePaymentId:string[minLength=1,maxLength=64],siteId:string[minLength=1,maxLength=64],valueDate?:string[minLength=1,maxLength=40],verifiedAmount:number[max=1000000000,min>0]}",
     "output": "inferred"
   },
   {
@@ -1815,6 +1827,12 @@
     "path": "payments.startWalletCharge",
     "kind": "mutation",
     "input": "object{amount:number[max=1000000000,min>0],siteId:string[minLength=1,maxLength=64]}",
+    "output": "inferred"
+  },
+  {
+    "path": "payments.transferReconciliation",
+    "kind": "query",
+    "input": "object{countersFrom?:string[minLength=1,maxLength=40],countersTo?:string[minLength=1,maxLength=40],from?:string[minLength=1,maxLength=40],limit?:integer[max=200,min>0]=100,siteId?:string[minLength=1,maxLength=64],status?:enum(\"pending\"|\"customer_reported\"|\"manual_confirmed\"|\"provider_confirmed\"|\"rejected\"|\"needs_reconciliation\"|\"cancelled\"),to?:string[minLength=1,maxLength=40]}",
     "output": "inferred"
   },
   {

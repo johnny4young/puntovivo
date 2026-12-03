@@ -28,7 +28,7 @@
  */
 
 import { sumMoneySql } from '../../lib/money.js';
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ne, sql } from 'drizzle-orm';
 import {
   paymentOutbox,
   paymentReconciliationProposals,
@@ -52,6 +52,13 @@ import {
   listOpenPresentations,
   startPresentation,
 } from '../../services/payments/presentation.js';
+import {
+  listPendingTransfers,
+  presentationReconciliationCounters,
+  registerManualDeposit,
+  transferDepositMetrics,
+  transferReconciliationCounters,
+} from '../../services/payments/transfer-reconciliation.js';
 import { listSiteTransferDestinations } from '../../services/site-transfer-destinations.js';
 import { router } from '../init.js';
 import {
@@ -73,8 +80,11 @@ import {
   closePresentationInput,
   linkPresentationInput,
   openPresentationsInput,
+  pendingTransfersInput,
   presentationInput,
+  registerManualDepositInput,
   startPresentationInput,
+  transferReconciliationInput,
 } from '../schemas/payments.js';
 
 /**
@@ -190,6 +200,68 @@ export const paymentsRouter = router({
       })
     ),
 
+  pendingTransfers: cashierManagerOrAdminProcedure
+    .input(pendingTransfersInput)
+    .query(async ({ ctx, input }) => {
+      if (input.siteId) await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      return listPendingTransfers(ctx.db, {
+        tenantId: ctx.tenantId,
+        siteId: input.siteId,
+        status: input.status,
+        from: input.from,
+        to: input.to,
+        limit: input.limit,
+      });
+    }),
+
+  transferReconciliation: managerOrAdminProcedure
+    .input(transferReconciliationInput)
+    .query(async ({ ctx, input }) => {
+      if (input.siteId) await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      const window = { from: input.countersFrom ?? input.from, to: input.countersTo ?? input.to };
+      return {
+        counters: transferReconciliationCounters(
+          ctx.db,
+          ctx.tenantId,
+          input.siteId ?? null,
+          window
+        ),
+        presentationCounters: presentationReconciliationCounters(
+          ctx.db,
+          ctx.tenantId,
+          input.siteId ?? null,
+          window
+        ),
+        depositMetrics: transferDepositMetrics(ctx.db, ctx.tenantId, input.siteId ?? null, window),
+        rows: listPendingTransfers(ctx.db, {
+          tenantId: ctx.tenantId,
+          siteId: input.siteId,
+          status: input.status,
+          from: input.from,
+          to: input.to,
+          limit: input.limit,
+        }),
+      };
+    }),
+
+  registerManualDeposit: managerOrAdminProcedure
+    .input(registerManualDepositInput)
+    .mutation(async ({ ctx, input }) => {
+      await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      return registerManualDeposit(ctx.db, {
+        tenantId: ctx.tenantId,
+        siteId: input.siteId,
+        actorId: ctx.user!.id,
+        saleId: input.saleId,
+        salePaymentId: input.salePaymentId,
+        verifiedAmount: input.verifiedAmount,
+        reference: input.reference ?? null,
+        valueDate: input.valueDate ?? null,
+        note: input.note ?? null,
+        idempotencyKey: input.idempotencyKey,
+      });
+    }),
+
   getContract: managerOrAdminProcedure.query(() => {
     return buildPaymentRailsContract();
   }),
@@ -280,7 +352,14 @@ export const paymentsRouter = router({
           totalAmount: sumMoneySql(paymentOutbox.amount).as('total_amount'),
         })
         .from(paymentOutbox)
-        .where(and(eq(paymentOutbox.tenantId, ctx.tenantId), gte(paymentOutbox.createdAt, since)))
+        .where(
+          and(
+            eq(paymentOutbox.tenantId, ctx.tenantId),
+            // A static QR presentation never counts as payment volume.
+            ne(paymentOutbox.kind, 'presentation'),
+            gte(paymentOutbox.createdAt, since)
+          )
+        )
         .groupBy(paymentOutbox.railId, paymentOutbox.status)
         .orderBy(paymentOutbox.railId, paymentOutbox.status)
         .all();
@@ -325,6 +404,7 @@ export const paymentsRouter = router({
     const existing = await ctx.db
       .select({
         id: paymentOutbox.id,
+        kind: paymentOutbox.kind,
         status: paymentOutbox.status,
         attempts: paymentOutbox.attempts,
         railId: paymentOutbox.railId,
@@ -349,8 +429,12 @@ export const paymentsRouter = router({
       'retrying',
       'dead_letter',
     ]);
-    // A register charge belongs to a checkout that already ended; re-sending it would charge again.
-    if (!RETRIABLE_STATUSES.has(existing.status) || existing.payload.source === 'register') {
+    // Static QR presentations and register charges cannot be re-dispatched by the worker.
+    if (
+      existing.kind === 'presentation' ||
+      !RETRIABLE_STATUSES.has(existing.status) ||
+      existing.payload.source === 'register'
+    ) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
         errorCode: 'PAYMENT_OUTBOX_NOT_RETRIABLE',
@@ -414,7 +498,14 @@ export const paymentsRouter = router({
           providerTransactionId: paymentOutbox.providerTransactionId,
         })
         .from(paymentOutbox)
-        .where(and(eq(paymentOutbox.id, input.outboxId), eq(paymentOutbox.tenantId, ctx.tenantId)))
+        .where(
+          and(
+            eq(paymentOutbox.id, input.outboxId),
+            eq(paymentOutbox.tenantId, ctx.tenantId),
+            // A QR presentation has no provider lifecycle to settle.
+            ne(paymentOutbox.kind, 'presentation')
+          )
+        )
         .get();
 
       if (!existing) {

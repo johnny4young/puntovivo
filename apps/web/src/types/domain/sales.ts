@@ -129,6 +129,17 @@ export interface SalePayment {
    * what a historical receipt printed.
    */
   destinationSnapshot?: TransferDestinationSnapshot | null;
+  /**
+   * Received money the tender can absorb, as the server accumulated it from the
+   * recorded deposits. Absent when the tender has no manual deposit chain, in
+   * which case `amount` is the applied figure.
+   */
+  appliedAmount?: number | null;
+  /**
+   * Received money above the tender. Reported separately, never added to the
+   * sale total; absent means the server reported no surplus for this tender.
+   */
+  surplusAmount?: number | null;
   createdAt: string;
   returnedAmount?: number;
   remainingAmount?: number;

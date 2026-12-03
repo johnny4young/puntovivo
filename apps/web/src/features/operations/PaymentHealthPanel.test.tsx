@@ -61,6 +61,10 @@ vi.mock('@/lib/trpc', () => ({
         peekOutbox: { invalidate: peekOutboxInvalidate },
         reconciliation: { invalidate: reconciliationInvalidate },
         methodBreakdown: { invalidate: methodBreakdownInvalidate },
+        // The reconciliation subsection's deposit controller invalidates
+        // these two reads after a deposit; this panel never calls them itself.
+        transferReconciliation: { invalidate: vi.fn(async () => undefined) },
+        pendingTransfers: { invalidate: vi.fn(async () => undefined) },
       },
       operations: { needsAttention: { invalidate: attentionInvalidate } },
     }),
@@ -131,6 +135,34 @@ vi.mock('@/lib/trpc', () => ({
           isLoading: false,
           error: null,
         }),
+      },
+      // Reads the mounted reconciliation subsection reaches. Empty on
+      // purpose — this file asserts the payment panel itself, and the
+      // subsection has its own test file.
+      transferReconciliation: {
+        useQuery: () => ({
+          data: {
+            counters: {},
+            presentationCounters: { open: 0, expired: 0, unlinked: 0 },
+            depositMetrics: { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 },
+            rows: [],
+          },
+          isLoading: false,
+          error: null,
+          isSuccess: true,
+        }),
+      },
+      pendingTransfers: {
+        useQuery: () => ({
+          data: [],
+          isLoading: false,
+          isError: false,
+          isSuccess: true,
+          refetch: vi.fn(),
+        }),
+      },
+      registerManualDeposit: {
+        useMutation: () => ({ isPending: false, mutateAsync: vi.fn() }),
       },
       retryOutbox: {
         useMutation: (options: {
@@ -401,6 +433,57 @@ describe('PaymentHealthPanel —  row actions', () => {
         outboxId: 'payment-outbox-1',
       });
     });
+  });
+
+  it('disables Retry and Mark settled on static QR presentation rows and translates their statuses', () => {
+    mockOutboxRows = [
+      {
+        id: 'pres-timeout-1',
+        railId: 'static_qr',
+        kind: 'presentation',
+        status: 'timeout',
+        salePaymentId: null,
+        amount: 45_000,
+        currencyCode: 'COP',
+        reference: 'QR-EXP',
+        providerTransactionId: null,
+        payloadVersion: 1,
+        attempts: 0,
+        nextRetryAt: null,
+        lastError: null,
+        priority: 0,
+        idempotencyKey: null,
+        createdAt: '2026-05-10T10:30:00.000Z',
+        updatedAt: '2026-05-10T10:35:00.000Z',
+      },
+      {
+        id: 'pres-open-1',
+        railId: 'static_qr',
+        kind: 'presentation',
+        status: 'presented',
+        salePaymentId: null,
+        amount: 25_000,
+        currencyCode: 'COP',
+        reference: 'QR-OPEN',
+        providerTransactionId: null,
+        payloadVersion: 1,
+        attempts: 0,
+        nextRetryAt: null,
+        lastError: null,
+        priority: 0,
+        idempotencyKey: null,
+        createdAt: '2026-05-10T10:36:00.000Z',
+        updatedAt: '2026-05-10T10:36:00.000Z',
+      },
+    ];
+
+    render(<PaymentHealthPanel />);
+
+    expect(screen.getByTestId('payment-retry-pres-timeout-1')).toBeDisabled();
+    expect(screen.getByTestId('payment-mark-settled-pres-timeout-1')).toBeDisabled();
+    expect(screen.getByTestId('payment-retry-pres-open-1')).toBeDisabled();
+    expect(screen.getByTestId('payment-mark-settled-pres-open-1')).toBeDisabled();
+    expect(screen.getByText('Presented')).toBeInTheDocument();
   });
 });
 

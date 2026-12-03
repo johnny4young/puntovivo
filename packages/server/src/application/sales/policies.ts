@@ -15,6 +15,7 @@
  * @module application/sales/policies
  */
 
+import { TRPCError } from '@trpc/server';
 import {
   normalizedQuantity as resolveNormalizedQuantity,
   roundQuantity,
@@ -152,13 +153,21 @@ export function resolveSalePayments(args: {
   total: number;
 }): ResolvedSalePayments {
   if (args.payments && args.payments.length > 0) {
-    const rows = args.payments.map(payment => ({
-      method: payment.method,
-      amount: roundMoney(payment.amount),
-      reference: payment.reference ?? null,
-      ...(payment.presentationId ? { presentationId: payment.presentationId } : {}),
-      ...(payment.loyaltyPoints !== undefined ? { loyaltyPoints: payment.loyaltyPoints } : {}),
-    }));
+    const rows = args.payments.map(payment => {
+      if (payment.method !== 'transfer' && payment.presentationId != null) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only transfer tenders carry a QR presentation',
+        });
+      }
+      return {
+        method: payment.method,
+        amount: roundMoney(payment.amount),
+        reference: payment.reference ?? null,
+        ...(payment.presentationId ? { presentationId: payment.presentationId } : {}),
+        ...(payment.loyaltyPoints !== undefined ? { loyaltyPoints: payment.loyaltyPoints } : {}),
+      };
+    });
     const sum = rows.reduce((acc, payment) => roundMoney(acc + payment.amount), 0);
     if (Math.abs(sum - args.total) >= PAYMENT_SUM_EPSILON) {
       throwServerError({

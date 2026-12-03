@@ -1,0 +1,74 @@
+{
+  "title": "Abono manual",
+  "tender": {
+    "heading": "Pago por transferencia",
+    "sale": "Venta",
+    "expectedAmount": "Importe esperado",
+    "destination": "Destino",
+    "destinationMissing": "Sin destino registrado",
+    "reportedReference": "Referencia reportada",
+    "presentation": "Presentación",
+    "presentationMissing": "Sin presentación vinculada",
+    "confirmationStatus": "Estado de confirmación"
+  },
+  "state": {
+    "heading": "Estado informado por el servidor",
+    "appliedAmount": "Aplicado a este pago",
+    "surplusAmount": "Excedente no aplicado",
+    "status": "Estado de confirmación",
+    "pending": "Aún no se ha registrado un abono desde este diálogo.",
+    "outcomeHeading": "Resultado de este movimiento",
+    "reading": "Consultando el estado actual del pago…",
+    "refreshing": "Actualizando el estado actual…",
+    "absent": "Este pago ya no aparece en la lista actual de transferencias del servidor, así que no se muestra un saldo en vivo. Puede estar ya confirmado.",
+    "notRefreshed": "No se pudo actualizar el estado actual del pago, así que no se muestra un saldo en vivo.",
+    "retry": "Reintentar"
+  },
+  "fields": {
+    "reference": "Referencia bancaria",
+    "amount": "Importe real",
+    "valueDate": "Fecha de valor",
+    "note": "Notas"
+  },
+  "validation": {
+    "referenceRequired": "Escriba la referencia bancaria.",
+    "amountRequired": "Escriba el importe que acreditó el banco.",
+    "valueDateRequired": "Escriba la fecha de valor.",
+    "noteTooLong": "La nota no puede superar los 500 caracteres."
+  },
+  "actions": {
+    "cancel": "Cancelar",
+    "submit": "Registrar abono",
+    "saving": "Registrando…"
+  },
+  "permission": {
+    "denied": "Solo un gerente o un administrador puede registrar un abono."
+  },
+  "statuses": {
+    "pending": "Pendiente",
+    "customer_reported": "Reportado por el cliente",
+    "manual_confirmed": "Confirmado manualmente",
+    "provider_confirmed": "Confirmado por el proveedor",
+    "rejected": "Rechazado",
+    "needs_reconciliation": "Requiere conciliación",
+    "cancelled": "Cancelado"
+  },
+  "history": {
+    "heading": "Historial de abonos",
+    "loading": "Cargando el historial…",
+    "error": "No se pudo cargar el historial.",
+    "refresh": "Actualizar",
+    "empty": "El servidor no reporta movimientos de transferencia para esta venta todavía.",
+    "notReported": "Sin informar",
+    "columns": {
+      "tenderAmount": "Importe del pago",
+      "appliedAmount": "Aplicado",
+      "surplusAmount": "Excedente",
+      "reference": "Referencia",
+      "confirmedAt": "Confirmado el"
+    }
+  },
+  "errors": {
+    "failed": "No se pudo registrar el abono."
+  }
+}

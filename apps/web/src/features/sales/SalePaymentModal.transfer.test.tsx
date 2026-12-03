@@ -215,26 +215,6 @@ describe('SalePaymentModal — transfer', () => {
     expect(values).not.toHaveProperty('transferReference');
   });
 
-  it('replaces a presentation the server already closed before the sale uses it', async () => {
-    const user = userEvent.setup();
-    mockDestinations(destinations);
-    presentationStatusMock.mockImplementation(id =>
-      id === 'pres-1' ? 'closed_admin' : 'presented'
-    );
-    startPresentationMock
-      .mockResolvedValueOnce({ id: 'pres-1' })
-      .mockResolvedValueOnce({ id: 'pres-2' });
-    const onSubmit = renderTransfer();
-    await waitFor(() => expect(startPresentationMock).toHaveBeenCalledTimes(2));
-
-    await user.type(screen.getByTestId('sale-payment-transfer-reference'), '482190');
-    await user.click(await screen.findByRole('button', { name: /It arrived · confirm sale/ }));
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
-    expect(onSubmit.mock.calls[0]![0].tenders).toEqual([
-      { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-2' },
-    ]);
-  });
-
   it('starts a fresh presentation when a reused key returns an expired one', async () => {
     const user = userEvent.setup();
     mockDestinations(destinations);
@@ -404,7 +384,7 @@ describe('SalePaymentModal — transfer', () => {
       { chargeId: 'charge-1' },
       expect.objectContaining({})
     );
-    // The sheet stays usable: the attempt is gone and the manual note returns.
+    // The sheet stays usable: the attempt is gone and the manual note + store QR return.
     const note = await screen.findByTestId('sale-payment-wallet-status');
     expect(note).toHaveAttribute('data-state', 'manual');
     expect(screen.queryByTestId('sale-payment-wallet-cancel')).not.toBeInTheDocument();
@@ -442,6 +422,28 @@ describe('SalePaymentModal — transfer', () => {
 
     unmount();
     expect(cancelWalletMock).toHaveBeenLastCalledWith({ chargeId: 'charge-2' }, expect.anything());
+  });
+
+  it('replaces a presentation the server already closed before the sale uses it', async () => {
+    const user = userEvent.setup();
+    mockDestinations(destinations);
+    presentationStatusMock.mockImplementation(id =>
+      id === 'pres-1' ? 'closed_admin' : 'presented'
+    );
+    startPresentationMock
+      .mockResolvedValueOnce({ id: 'pres-1' })
+      .mockResolvedValueOnce({ id: 'pres-2' });
+    const onSubmit = renderTransfer();
+    await waitFor(() => expect(startPresentationMock).toHaveBeenCalledTimes(2));
+
+    await user.type(screen.getByTestId('sale-payment-transfer-reference'), '482190');
+    await user.click(await screen.findByRole('button', { name: /It arrived · confirm sale/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]![0].tenders).toEqual([
+      { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-2' },
+    ]);
+    presentationStatusMock.mockReset();
+    presentationStatusMock.mockReturnValue('presented');
   });
 
   it('confirms the sale by itself with the provider reference once approved', async () => {

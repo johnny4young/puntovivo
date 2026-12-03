@@ -47,6 +47,8 @@ export function useStoreQrPresentation({
 }: UseStoreQrPresentationParams): void {
   const start = trpc.payments.startPresentation.useMutation();
   const startRef = useRef(start.mutateAsync);
+  const inFlightRef = useRef<{ key: string; seq: number } | null>(null);
+  const inFlightSeqRef = useRef(0);
   useEffect(() => {
     startRef.current = start.mutateAsync;
   });
@@ -68,6 +70,8 @@ export function useStoreQrPresentation({
   useEffect(() => {
     if (checkoutKey === null || destinationId === null || presentation) return;
     let active = true;
+    const seq = ++inFlightSeqRef.current;
+    inFlightRef.current = { key: checkoutKey, seq };
     const idempotencyKey = getOrCreatePresentationKey({
       siteId,
       destinationId,
@@ -89,6 +93,9 @@ export function useStoreQrPresentation({
       .catch(() => {
         // Keep today's behaviour: the QR stays visible and the sale stays
         // possible. The next focus or checkout change retries silently.
+      })
+      .finally(() => {
+        if (inFlightRef.current?.seq === seq) inFlightRef.current = null;
       });
     return () => {
       active = false;
@@ -97,7 +104,10 @@ export function useStoreQrPresentation({
 
   useEffect(() => {
     if (checkoutKey === null || presentation) return;
-    const retry = () => setRetryTick(tick => tick + 1);
+    const retry = () => {
+      if (inFlightRef.current?.key === checkoutKey) return;
+      setRetryTick(tick => tick + 1);
+    };
     window.addEventListener('focus', retry);
     return () => window.removeEventListener('focus', retry);
   }, [checkoutKey, presentation]);

@@ -541,7 +541,7 @@ export const paymentRailIdEnum = [
   'daviplata',
   /**
    * Not a provider rail: a static store QR is shown, never charged through an
-   * API.  is NOT NULL, so presentations need an
+   * API. `rail_id` is NOT NULL, so presentations need an
    * identity here; every charge processor filters kind='charge', which keeps
    * this value out of all rail logic. No SQL change: the column has no CHECK.
    */
