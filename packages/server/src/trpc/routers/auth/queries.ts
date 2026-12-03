@@ -6,18 +6,11 @@
  * @module trpc/routers/auth/queries
  */
 import { and, asc, eq, ne } from 'drizzle-orm';
-import {
-  evaluatePasswordExpiration,
-  normalizePasswordPolicy,
-} from '@puntovivo/shared/password-policy';
 import { protectedProcedure } from '../../middleware/auth.js';
 import { cashierManagerOrAdminProcedure } from '../../middleware/roles.js';
 import { users, tenants } from '../../../db/schema.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
-import {
-  PASSWORD_EXPIRATION_STARTED_AT_KEY,
-  readPasswordChangedAtSync,
-} from '../../../services/password-policy.js';
+import { resolvePasswordChangeStateSync } from '../../../services/password-policy.js';
 import { projectTenantSettingsForClient } from '../../../services/tenant-settings-projection.js';
 
 export const authQueryProcedures = {
@@ -65,19 +58,12 @@ export const authQueryProcedures = {
 
     // Get tenant info
     const tenant = await ctx.db.select().from(tenants).where(eq(tenants.id, user.tenantId)).get();
-    const rawSettings = (tenant?.settings ?? {}) as Record<string, unknown>;
-    const passwordPolicy = normalizePasswordPolicy(rawSettings.passwordPolicy);
-    const passwordChangedAt = readPasswordChangedAtSync(ctx.db, user.id, user.tenantId);
-    const startedAt = rawSettings[PASSWORD_EXPIRATION_STARTED_AT_KEY];
-    const passwordExpiration =
-      ctx.user.authMethod === 'staff_pin'
-        ? { expired: false, expiresAt: null }
-        : evaluatePasswordExpiration({
-            passwordChangedAt,
-            createdAt: user.createdAt,
-            expirationStartedAt: typeof startedAt === 'string' ? startedAt : null,
-            expirationDays: passwordPolicy.expirationDays,
-          });
+    const passwordState = resolvePasswordChangeStateSync(ctx.db, {
+      userId: user.id,
+      tenantId: user.tenantId,
+      authMethod: ctx.user.authMethod,
+      readCreatedAt: () => user.createdAt,
+    });
 
     return {
       user: {
@@ -87,8 +73,9 @@ export const authQueryProcedures = {
         role: user.role,
         tenantId: user.tenantId,
         isActive: user.isActive,
-        passwordExpired: passwordExpiration.expired,
-        passwordExpiresAt: passwordExpiration.expiresAt,
+        passwordExpired: passwordState.expired,
+        passwordExpiresAt: passwordState.expiresAt,
+        passwordChangeRequired: passwordState.mustChange,
         createdAt: user.createdAt,
         updatedAt: user.updatedAt,
       },

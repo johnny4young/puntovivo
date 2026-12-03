@@ -15,14 +15,14 @@ import { createNavigationGuardController } from './components/navigation/navigat
 import { NavigationGuardProvider } from './components/navigation/NavigationGuardProvider';
 import { createGuardedHistory } from './components/navigation/guardedHistory';
 import { waitForDesktopServer } from './lib/runtimeConfigClient';
-import { createTrpcBatchLink, reportPasswordExpiredError, trpc } from './lib/trpc';
+import { createTrpcBatchLink, reportPasswordChangeRequiredError, trpc } from './lib/trpc';
 import { CustomerDisplayHomePlaceholder, CustomerDisplayShell } from './appLazyPages';
 import { isCustomerDisplayEntryLocation } from './features/surfaces/customerDisplayEntry';
 import App from './App';
 
 const queryClient = new QueryClient({
-  queryCache: new QueryCache({ onError: reportPasswordExpiredError }),
-  mutationCache: new MutationCache({ onError: reportPasswordExpiredError }),
+  queryCache: new QueryCache({ onError: reportPasswordChangeRequiredError }),
+  mutationCache: new MutationCache({ onError: reportPasswordChangeRequiredError }),
   defaultOptions: {
     queries: {
       staleTime: 1000 * 60 * 5,

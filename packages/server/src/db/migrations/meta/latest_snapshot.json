@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "4665c35d-633b-4f64-9be9-693feae40ced",
+  "id": "4bbce8ac-c6f1-4393-a21c-796e8cfb8ffc",
   "internal": {
     "indexes": {}
   },
-  "prevId": "02eac3e1-67a2-41bd-9d4c-8f549e8f4492",
+  "prevId": "4665c35d-633b-4f64-9be9-693feae40ced",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {},
@@ -39287,6 +39287,14 @@
     "user_password_metadata": {
       "checkConstraints": {},
       "columns": {
+        "must_change_password": {
+          "autoincrement": false,
+          "default": false,
+          "name": "must_change_password",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "integer"
+        },
         "password_changed_at": {
           "autoincrement": false,
           "default": "(datetime('now'))",

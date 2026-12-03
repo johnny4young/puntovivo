@@ -44,6 +44,7 @@ export const updatePasswordPolicyInput = z
       .max(PASSWORD_EXPIRATION_MAX_DAYS)
       .nullable()
       .optional(),
+    requireChangeAfterAdminSet: z.boolean().optional(),
   })
   .strict();
 
@@ -66,6 +67,9 @@ export const passwordPolicyRouter = router({
         ? { requireSpecialChar: input.requireSpecialChar }
         : {}),
       ...(input.expirationDays !== undefined ? { expirationDays: input.expirationDays } : {}),
+      ...(input.requireChangeAfterAdminSet !== undefined
+        ? { requireChangeAfterAdminSet: input.requireChangeAfterAdminSet }
+        : {}),
     };
     const policy = ctx.db.transaction(tx => {
       const { before, after, changed } = writePasswordPolicySync(tx, ctx.tenantId, patch);

@@ -93,6 +93,7 @@ describe('CompanyPasswordPolicyCard', () => {
       requireNumber: true,
       requireSpecialChar: true,
       expirationDays: 90,
+      requireChangeAfterAdminSet: true,
     });
     expect(updateTenantSettings).toHaveBeenCalledWith({
       passwordPolicy: {
@@ -102,6 +103,7 @@ describe('CompanyPasswordPolicyCard', () => {
         requireNumber: true,
         requireSpecialChar: true,
         expirationDays: 90,
+        requireChangeAfterAdminSet: true,
       },
     });
     expect(toastSuccess).toHaveBeenCalledTimes(1);
@@ -121,6 +123,7 @@ describe('CompanyPasswordPolicyCard', () => {
     fireEvent.change(screen.getByTestId('password-policy-expiration-days'), {
       target: { value: '60' },
     });
+    fireEvent.click(screen.getByTestId('password-policy-change-after-admin-set'));
     fireEvent.click(screen.getByTestId('password-policy-save'));
 
     expect(updateMutate).toHaveBeenCalledWith({
@@ -130,6 +133,7 @@ describe('CompanyPasswordPolicyCard', () => {
       requireNumber: true,
       requireSpecialChar: false,
       expirationDays: 60,
+      requireChangeAfterAdminSet: true,
     });
   });
 });

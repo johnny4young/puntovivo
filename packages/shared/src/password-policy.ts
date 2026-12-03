@@ -14,6 +14,8 @@ export interface PasswordPolicy {
   requireNumber: boolean;
   requireSpecialChar: boolean;
   expirationDays: number | null;
+  /** Passwords an administrator assigns (new account or reset) must be changed at next sign-in. */
+  requireChangeAfterAdminSet: boolean;
 }
 
 export type PasswordRequirementKey =
@@ -29,6 +31,7 @@ export const PASSWORD_POLICY_PRESETS: Readonly<Record<PasswordPolicyPresetId, Pa
       requireNumber: false,
       requireSpecialChar: false,
       expirationDays: null,
+      requireChangeAfterAdminSet: false,
     }),
     standard: Object.freeze({
       minLength: 8,
@@ -37,6 +40,7 @@ export const PASSWORD_POLICY_PRESETS: Readonly<Record<PasswordPolicyPresetId, Pa
       requireNumber: true,
       requireSpecialChar: false,
       expirationDays: null,
+      requireChangeAfterAdminSet: false,
     }),
     strict: Object.freeze({
       minLength: 12,
@@ -45,6 +49,7 @@ export const PASSWORD_POLICY_PRESETS: Readonly<Record<PasswordPolicyPresetId, Pa
       requireNumber: true,
       requireSpecialChar: true,
       expirationDays: 90,
+      requireChangeAfterAdminSet: true,
     }),
   });
 
@@ -106,6 +111,10 @@ export function normalizePasswordPolicy(raw: unknown): PasswordPolicy {
       : isValidPasswordExpirationDays(record.expirationDays)
         ? record.expirationDays
         : DEFAULT_PASSWORD_POLICY.expirationDays;
+  const requireChangeAfterAdminSet =
+    typeof record.requireChangeAfterAdminSet === 'boolean'
+      ? record.requireChangeAfterAdminSet
+      : DEFAULT_PASSWORD_POLICY.requireChangeAfterAdminSet;
 
   return {
     minLength,
@@ -114,6 +123,7 @@ export function normalizePasswordPolicy(raw: unknown): PasswordPolicy {
     requireNumber,
     requireSpecialChar,
     expirationDays,
+    requireChangeAfterAdminSet,
   };
 }
 
@@ -124,7 +134,8 @@ export function arePasswordPoliciesEqual(a: PasswordPolicy, b: PasswordPolicy): 
     a.requireLowercase === b.requireLowercase &&
     a.requireNumber === b.requireNumber &&
     a.requireSpecialChar === b.requireSpecialChar &&
-    a.expirationDays === b.expirationDays
+    a.expirationDays === b.expirationDays &&
+    a.requireChangeAfterAdminSet === b.requireChangeAfterAdminSet
   );
 }
 

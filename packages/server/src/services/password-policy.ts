@@ -11,6 +11,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import {
   arePasswordPoliciesEqual,
   DEFAULT_PASSWORD_POLICY,
+  evaluatePasswordExpiration,
   getPasswordViolations,
   isValidPasswordExpirationDays,
   normalizePasswordPolicy,
@@ -90,16 +91,21 @@ export const PASSWORD_EXPIRATION_STARTED_AT_KEY = 'passwordExpirationStartedAt';
 
 /**
  * Hot-path reader for `protectedProcedure` middleware: extracts only the
- * expiration fields inside SQLite so every authenticated request avoids
+ * enforcement fields inside SQLite so every authenticated request avoids
  * transferring and JSON-parsing the full `tenants.settings` blob.
  */
-export function readTenantPasswordExpirationSync(
+function readTenantPasswordEnforcementSync(
   db: DatabaseInstance,
   tenantId: string
-): { expirationDays: number | null; startedAt: string | null } {
+): {
+  expirationDays: number | null;
+  startedAt: string | null;
+  requireChangeAfterAdminSet: boolean;
+} {
   const row = db
     .select({
       expirationDays: sql<unknown>`json_extract(${tenants.settings}, '$.passwordPolicy.expirationDays')`,
+      requireChangeAfterAdminSet: sql<unknown>`json_extract(${tenants.settings}, '$.passwordPolicy.requireChangeAfterAdminSet')`,
       startedAt: sql<unknown>`json_extract(${tenants.settings}, '$.passwordExpirationStartedAt')`,
     })
     .from(tenants)
@@ -108,37 +114,81 @@ export function readTenantPasswordExpirationSync(
   return {
     expirationDays: isValidPasswordExpirationDays(row?.expirationDays) ? row.expirationDays : null,
     startedAt: typeof row?.startedAt === 'string' ? row.startedAt : null,
+    // json_extract yields 1/0 for JSON booleans.
+    requireChangeAfterAdminSet: row?.requireChangeAfterAdminSet === 1,
   };
 }
 
-export function readPasswordChangedAtSync(
-  db: DatabaseInstance,
-  userId: string,
-  tenantId: string
-): string | null {
-  const row = db
-    .select({ passwordChangedAt: userPasswordMetadata.passwordChangedAt })
-    .from(userPasswordMetadata)
-    .where(
-      and(eq(userPasswordMetadata.userId, userId), eq(userPasswordMetadata.tenantId, tenantId))
-    )
-    .get();
-  return row?.passwordChangedAt ?? null;
+export interface PasswordChangeState {
+  expired: boolean;
+  expiresAt: string | null;
+  /** An administrator assigned the password and the tenant requires users to replace it. */
+  mustChange: boolean;
 }
 
+const NO_PASSWORD_CHANGE: PasswordChangeState = {
+  expired: false,
+  expiresAt: null,
+  mustChange: false,
+};
+
+/** Single evaluation shared by the request guard and `auth.me`. */
+export function resolvePasswordChangeStateSync(
+  db: DatabaseInstance,
+  args: {
+    userId: string;
+    tenantId: string;
+    authMethod?: string | undefined;
+    readCreatedAt: () => string | null | undefined;
+  }
+): PasswordChangeState {
+  // Staff who switched in by PIN never type their account password at the till.
+  if (args.authMethod === 'staff_pin') return NO_PASSWORD_CHANGE;
+  const enforcement = readTenantPasswordEnforcementSync(db, args.tenantId);
+  if (enforcement.expirationDays === null && !enforcement.requireChangeAfterAdminSet) {
+    return NO_PASSWORD_CHANGE;
+  }
+  const metadata = db
+    .select({
+      passwordChangedAt: userPasswordMetadata.passwordChangedAt,
+      mustChangePassword: userPasswordMetadata.mustChangePassword,
+    })
+    .from(userPasswordMetadata)
+    .where(
+      and(
+        eq(userPasswordMetadata.userId, args.userId),
+        eq(userPasswordMetadata.tenantId, args.tenantId)
+      )
+    )
+    .get();
+  const expiration = evaluatePasswordExpiration({
+    passwordChangedAt: metadata?.passwordChangedAt ?? null,
+    createdAt: metadata ? null : (args.readCreatedAt() ?? null),
+    expirationStartedAt: enforcement.startedAt,
+    expirationDays: enforcement.expirationDays,
+  });
+  return {
+    ...expiration,
+    mustChange: enforcement.requireChangeAfterAdminSet && metadata?.mustChangePassword === true,
+  };
+}
+
+/** `mustChange` marks a password an administrator assigned; any other change clears it. */
 export function recordPasswordChangedAt(
   db: Pick<DatabaseInstance, 'insert'>,
-  args: { userId: string; tenantId: string; changedAt: string }
+  args: { userId: string; tenantId: string; changedAt: string; mustChange?: boolean }
 ): void {
+  const mustChangePassword = args.mustChange ?? false;
   db.insert(userPasswordMetadata)
     .values({
       userId: args.userId,
       tenantId: args.tenantId,
       passwordChangedAt: args.changedAt,
+      mustChangePassword,
     })
     .onConflictDoUpdate({
       target: userPasswordMetadata.userId,
-      set: { passwordChangedAt: args.changedAt },
+      set: { passwordChangedAt: args.changedAt, mustChangePassword },
     })
     .run();
 }

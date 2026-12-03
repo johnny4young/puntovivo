@@ -8,10 +8,15 @@ const ChangePasswordModal = lazy(() =>
 /** Root-level so touch, kitchen, mobile and companion shells outside MainLayout are covered too. */
 export function PasswordExpiredGate() {
   const { user } = useAuth();
-  if (user?.passwordExpired !== true) return null;
+  const reason = user?.passwordChangeRequired
+    ? 'assigned'
+    : user?.passwordExpired
+      ? 'expired'
+      : null;
+  if (!reason) return null;
   return (
     <Suspense fallback={null}>
-      <ChangePasswordModal isOpen required onClose={() => {}} />
+      <ChangePasswordModal isOpen required requiredReason={reason} onClose={() => {}} />
     </Suspense>
   );
 }

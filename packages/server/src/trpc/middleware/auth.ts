@@ -6,16 +6,12 @@
 
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
-import { evaluatePasswordExpiration } from '@puntovivo/shared/password-policy';
 import { middleware, publicProcedure } from '../init.js';
 import { users } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
-import {
-  readPasswordChangedAtSync,
-  readTenantPasswordExpirationSync,
-} from '../../services/password-policy.js';
+import { resolvePasswordChangeStateSync } from '../../services/password-policy.js';
 
-/** Procedures that must remain reachable while a user's password is expired. */
+/** Procedures that must remain reachable while a user must change their password. */
 const PASSWORD_EXPIRED_EXEMPT_PATHS = new Set([
   'auth.me',
   'auth.changePassword',
@@ -33,39 +29,33 @@ const isAuthenticated = middleware(async ({ ctx, path, next }) => {
     });
   }
 
-  // Staff who switched in by PIN never type their account password at the till.
-  if (
-    ctx.user.authMethod !== 'staff_pin' &&
-    !PASSWORD_EXPIRED_EXEMPT_PATHS.has(path) &&
-    typeof ctx.db?.select === 'function'
-  ) {
-    const { expirationDays, startedAt } = readTenantPasswordExpirationSync(
-      ctx.db,
-      ctx.user.tenantId
-    );
-    if (expirationDays !== null) {
-      const account = ctx.db
-        .select({ createdAt: users.createdAt })
-        .from(users)
-        .where(and(eq(users.id, ctx.user.id), eq(users.tenantId, ctx.user.tenantId)))
-        .get();
-      if (account) {
-        const passwordChangedAt = readPasswordChangedAtSync(ctx.db, ctx.user.id, ctx.user.tenantId);
-        if (
-          evaluatePasswordExpiration({
-            passwordChangedAt,
-            createdAt: account.createdAt,
-            expirationStartedAt: startedAt,
-            expirationDays,
-          }).expired
-        ) {
-          throwServerError({
-            trpcCode: 'FORBIDDEN',
-            errorCode: 'AUTH_PASSWORD_EXPIRED',
-            message: 'Your password has expired and must be changed before continuing',
-          });
-        }
-      }
+  if (!PASSWORD_EXPIRED_EXEMPT_PATHS.has(path) && typeof ctx.db?.select === 'function') {
+    const db = ctx.db;
+    const { id: userId, tenantId } = ctx.user;
+    const state = resolvePasswordChangeStateSync(db, {
+      userId,
+      tenantId,
+      authMethod: ctx.user.authMethod,
+      readCreatedAt: () =>
+        db
+          .select({ createdAt: users.createdAt })
+          .from(users)
+          .where(and(eq(users.id, userId), eq(users.tenantId, tenantId)))
+          .get()?.createdAt,
+    });
+    if (state.mustChange) {
+      throwServerError({
+        trpcCode: 'FORBIDDEN',
+        errorCode: 'AUTH_PASSWORD_CHANGE_REQUIRED',
+        message: 'Your password was set by an administrator and must be changed before continuing',
+      });
+    }
+    if (state.expired) {
+      throwServerError({
+        trpcCode: 'FORBIDDEN',
+        errorCode: 'AUTH_PASSWORD_EXPIRED',
+        message: 'Your password has expired and must be changed before continuing',
+      });
     }
   }
 

@@ -22,6 +22,7 @@
     "AUTH_CURRENT_PASSWORD_INCORRECT": "Su contraseña actual es incorrecta.",
     "AUTH_PASSWORD_POLICY": "Su nueva contraseña no cumple con la política de seguridad del negocio.",
     "AUTH_PASSWORD_EXPIRED": "Su contraseña ha vencido. Cámbiela antes de continuar.",
+    "AUTH_PASSWORD_CHANGE_REQUIRED": "Un administrador asignó su contraseña. Cámbiela antes de continuar.",
     "AUTH_PASSWORD_REUSE": "La nueva contraseña debe ser diferente de la actual.",
     "EMPLOYEE_SHIFT_ALREADY_CLOCKED_IN": "Ya registró su entrada.",
     "EMPLOYEE_SHIFT_NOT_CLOCKED_IN": "No tiene un turno abierto.",

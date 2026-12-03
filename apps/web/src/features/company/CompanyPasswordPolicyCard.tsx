@@ -42,6 +42,7 @@ interface PolicyDraft {
   requireSpecialChar: boolean;
   expirationEnabled: boolean;
   expirationDaysInput: string;
+  requireChangeAfterAdminSet: boolean;
 }
 
 function toDraft(policy: PasswordPolicy): PolicyDraft {
@@ -53,6 +54,7 @@ function toDraft(policy: PasswordPolicy): PolicyDraft {
     requireSpecialChar: policy.requireSpecialChar,
     expirationEnabled: policy.expirationDays !== null,
     expirationDaysInput: String(policy.expirationDays ?? DEFAULT_EXPIRATION_DAYS),
+    requireChangeAfterAdminSet: policy.requireChangeAfterAdminSet,
   };
 }
 
@@ -68,6 +70,7 @@ function parseDraftPolicy(draft: PolicyDraft): PasswordPolicy | null {
     requireNumber: draft.requireNumber,
     requireSpecialChar: draft.requireSpecialChar,
     expirationDays,
+    requireChangeAfterAdminSet: draft.requireChangeAfterAdminSet,
   };
 }
 
@@ -86,6 +89,7 @@ export function CompanyPasswordPolicyCard() {
         requireNumber: query.data.requireNumber,
         requireSpecialChar: query.data.requireSpecialChar,
         expirationDays: query.data.expirationDays,
+        requireChangeAfterAdminSet: query.data.requireChangeAfterAdminSet,
       }
     : DEFAULT_PASSWORD_POLICY;
 
@@ -157,6 +161,7 @@ export function CompanyPasswordPolicyCard() {
       requireNumber: activeDraft.requireNumber,
       requireSpecialChar: activeDraft.requireSpecialChar,
       expirationDays,
+      requireChangeAfterAdminSet: activeDraft.requireChangeAfterAdminSet,
     });
   };
 
@@ -317,6 +322,20 @@ export function CompanyPasswordPolicyCard() {
               </div>
             )}
           </div>
+
+          <label className="flex items-center gap-2.5 text-sm font-medium text-fg1">
+            <input
+              type="checkbox"
+              className="h-4 w-4 rounded border-line accent-[var(--primary)]"
+              checked={activeDraft.requireChangeAfterAdminSet}
+              disabled={disabled}
+              data-testid="password-policy-change-after-admin-set"
+              onChange={event =>
+                updateDraftField({ requireChangeAfterAdminSet: event.target.checked })
+              }
+            />
+            {t('settings:company.passwordPolicy.requireChangeAfterAdminSet')}
+          </label>
         </div>
 
         <div className="border-t border-line pt-5">

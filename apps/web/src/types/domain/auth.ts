@@ -16,7 +16,8 @@ export interface User {
   tenantId: string;
   isActive?: boolean | null;
   passwordExpired?: boolean;
-  passwordExpiresAt?: string | null;
+  /** An administrator assigned the password and the business requires replacing it. */
+  passwordChangeRequired?: boolean;
   createdAt: string;
   updatedAt: string;
 }

@@ -676,6 +676,7 @@
       "expirationToggle": "Password expiration",
       "expirationDaysLabel": "Expires every (days)",
       "expirationDaysRange": "Between {{min}} and {{max}} days.",
+      "requireChangeAfterAdminSet": "Require a new password when an administrator sets it",
       "activeSummaryLabel": "Active rule:",
       "save": "Save policy",
       "saving": "Saving…",

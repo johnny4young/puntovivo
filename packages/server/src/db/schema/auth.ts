@@ -168,6 +168,10 @@ export const userPasswordMetadata = sqliteTable(
       .notNull()
       .references(() => tenants.id),
     passwordChangedAt: text('password_changed_at').notNull().default(sqliteNow).$defaultFn(nowIso),
+    // Set when an administrator assigned the password; cleared by any self-chosen change.
+    mustChangePassword: integer('must_change_password', { mode: 'boolean' })
+      .notNull()
+      .default(false),
   },
   table => [index('idx_user_password_metadata_tenant').on(table.tenantId)]
 );

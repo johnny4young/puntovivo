@@ -676,6 +676,7 @@
       "expirationToggle": "Caducidad de contraseña",
       "expirationDaysLabel": "Vence cada (días)",
       "expirationDaysRange": "Entre {{min}} y {{max}} días.",
+      "requireChangeAfterAdminSet": "Pedir una contraseña nueva cuando un administrador la asigna",
       "activeSummaryLabel": "Regla vigente:",
       "save": "Guardar política",
       "saving": "Guardando…",

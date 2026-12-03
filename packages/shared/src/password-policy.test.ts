@@ -21,6 +21,7 @@ test('default policy allows a 4-character offline test password such as a birth 
     requireNumber: false,
     requireSpecialChar: false,
     expirationDays: null,
+    requireChangeAfterAdminSet: false,
   });
   assert.deepEqual(getPasswordViolations('1990'), []);
   assert.equal(getFirstPasswordViolation('1990'), null);
@@ -69,6 +70,7 @@ test('normalizes missing or out-of-range settings safely back to defaults', () =
       requireNumber: true,
       requireSpecialChar: false,
       expirationDays: 90,
+      requireChangeAfterAdminSet: true,
     }),
     {
       minLength: 10,
@@ -77,6 +79,7 @@ test('normalizes missing or out-of-range settings safely back to defaults', () =
       requireNumber: true,
       requireSpecialChar: false,
       expirationDays: 90,
+      requireChangeAfterAdminSet: true,
     }
   );
 });

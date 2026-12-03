@@ -216,6 +216,7 @@ describe('tenant password policy', () => {
       requireNumber: true,
       requireSpecialChar: true,
       expirationDays: 90,
+      requireChangeAfterAdminSet: false,
     });
 
     const audit = server.db
@@ -438,5 +439,67 @@ describe('tenant password policy', () => {
       appRouter.createCaller(context(cashier)).auth.switchableCashiers(),
       'AUTH_PASSWORD_EXPIRED'
     );
+  });
+
+  it('makes users replace an administrator-assigned password only when the policy asks for it', async () => {
+    const admin = await insertUser({ role: 'admin', password: '1990' });
+    const deviceId = registerActiveDevice(admin.id);
+    // Critical commands need a fresh idempotency envelope per call.
+    const adminCaller = () => appRouter.createCaller(context(admin, criticalHeaders(deviceId)));
+
+    // Policy off: an admin-assigned password is not flagged.
+    const relaxed = await adminCaller().users.create({
+      email: 'relaxed@example.com',
+      name: 'Relaxed',
+      password: '2024',
+      role: 'cashier',
+      isActive: true,
+    });
+    const relaxedUser: TestUser = { id: relaxed.id, email: relaxed.email, role: 'cashier' };
+    expect((await appRouter.createCaller(context(relaxedUser)).auth.me()).user).toMatchObject({
+      passwordChangeRequired: false,
+    });
+
+    await adminCaller().passwordPolicy.update({ requireChangeAfterAdminSet: true });
+    const created = await adminCaller().users.create({
+      email: 'assigned@example.com',
+      name: 'Assigned',
+      password: '2025',
+      role: 'cashier',
+      isActive: true,
+    });
+    const assigned: TestUser = { id: created.id, email: created.email, role: 'cashier' };
+    const assignedCaller = appRouter.createCaller(context(assigned));
+    expect((await assignedCaller.auth.me()).user.passwordChangeRequired).toBe(true);
+    await expectErrorCode(
+      assignedCaller.auth.switchableCashiers(),
+      'AUTH_PASSWORD_CHANGE_REQUIRED'
+    );
+
+    // PIN sessions stay usable at the till.
+    const pinContext = context(assigned);
+    pinContext.user = { ...pinContext.user!, authMethod: 'staff_pin' };
+    await expect(
+      appRouter.createCaller(pinContext).auth.switchableCashiers()
+    ).resolves.toBeDefined();
+
+    // Choosing their own password clears the requirement.
+    const assignedDevice = registerActiveDevice(assigned.id);
+    await appRouter
+      .createCaller(context(assigned, criticalHeaders(assignedDevice)))
+      .auth.changePassword({ currentPassword: '2025', newPassword: '2026' });
+    expect((await assignedCaller.auth.me()).user.passwordChangeRequired).toBe(false);
+
+    // An admin reset flags the target, never the admin resetting their own password.
+    await adminCaller().users.resetPassword({ id: assigned.id, newPassword: '3030' });
+    expect((await assignedCaller.auth.me()).user.passwordChangeRequired).toBe(true);
+    await adminCaller().users.resetPassword({ id: admin.id, newPassword: '4040' });
+    expect((await adminCaller().auth.me()).user.passwordChangeRequired).toBe(false);
+
+    // Turning the policy off releases anyone still flagged.
+    await appRouter
+      .createCaller(context(admin, criticalHeaders(deviceId)))
+      .passwordPolicy.update({ requireChangeAfterAdminSet: false });
+    await expect(assignedCaller.auth.switchableCashiers()).resolves.toBeDefined();
   });
 });

@@ -125,6 +125,7 @@ export const usersRouter = router({
           userId: id,
           tenantId: ctx.tenantId,
           changedAt: now,
+          mustChange: policy.requireChangeAfterAdminSet,
         });
 
         // New-account snapshot — PII stays in `after` only because `before`
@@ -324,6 +325,8 @@ export const usersRouter = router({
           userId: input.id,
           tenantId: ctx.tenantId,
           changedAt: now,
+          // An admin resetting their own password chose it themselves.
+          mustChange: policy.requireChangeAfterAdminSet && input.id !== ctx.user!.id,
         });
       });
 

@@ -23,6 +23,8 @@ interface ChangePasswordModalProps {
   onClose: () => void;
   /** When true (expired password), the modal cannot be dismissed without changing password or signing out. */
   required?: boolean;
+  /** Why the change is required: the window ran out, or an administrator assigned the password. */
+  requiredReason?: 'expired' | 'assigned';
 }
 
 const defaultValues: ChangePasswordFormValues = {
@@ -35,6 +37,7 @@ export function ChangePasswordModal({
   isOpen,
   onClose,
   required = false,
+  requiredReason = 'expired',
 }: ChangePasswordModalProps) {
   const { runSessionRevocation, tenant, logout } = useAuth();
   const { t, i18n } = useTranslation(['auth', 'common', 'errors']);
@@ -79,7 +82,11 @@ export function ChangePasswordModal({
       closeOnBackdrop={!required}
       closeOnEsc={!required}
       showCloseButton={!required}
-      title={required ? t('changePassword.expiredTitle') : t('changePassword.title')}
+      title={
+        required && requiredReason === 'expired'
+          ? t('changePassword.expiredTitle')
+          : t('changePassword.title')
+      }
       footer={
         <>
           {required ? (

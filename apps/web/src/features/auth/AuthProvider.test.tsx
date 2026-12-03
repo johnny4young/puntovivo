@@ -10,7 +10,7 @@ const {
   clearAccessTokenMock,
   invalidateAuthSessionWorkMock,
   setSessionExpiredHandlerMock,
-  setPasswordExpiredHandlerMock,
+  setPasswordChangeRequiredHandlerMock,
   persistSessionMock,
   clearSessionMock,
   resetWorkspacesMock,
@@ -33,7 +33,7 @@ const {
   clearAccessTokenMock: vi.fn(),
   invalidateAuthSessionWorkMock: vi.fn(),
   setSessionExpiredHandlerMock: vi.fn(),
-  setPasswordExpiredHandlerMock: vi.fn(),
+  setPasswordChangeRequiredHandlerMock: vi.fn(),
   persistSessionMock: vi.fn(),
   clearSessionMock: vi.fn(),
   resetWorkspacesMock: vi.fn(),
@@ -76,7 +76,7 @@ vi.mock('@/lib/trpc', () => ({
   clearAccessToken: clearAccessTokenMock,
   invalidateAuthSessionWork: invalidateAuthSessionWorkMock,
   setAuthSessionExpiredHandler: setSessionExpiredHandlerMock,
-  setPasswordExpiredHandler: setPasswordExpiredHandlerMock,
+  setPasswordChangeRequiredHandler: setPasswordChangeRequiredHandlerMock,
   vanillaClient: {
     setupReadiness: { get: { query: async () => ({ blockerCount: 0, acknowledgedAt: null }) } },
     health: { check: { query: () => healthCheckMock() } },
@@ -312,8 +312,10 @@ describe('AuthProvider — bootstrap', () => {
     );
     await waitFor(() => expect(screen.getByTestId('expired')).toHaveTextContent('no'));
 
-    const handler = setPasswordExpiredHandlerMock.mock.calls.at(-1)?.[0] as () => void;
-    act(() => handler());
+    const handler = setPasswordChangeRequiredHandlerMock.mock.calls.at(-1)?.[0] as (
+      reason: 'expired' | 'assigned'
+    ) => void;
+    act(() => handler('expired'));
     expect(screen.getByTestId('expired')).toHaveTextContent('yes');
   });
 
