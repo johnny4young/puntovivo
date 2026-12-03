@@ -1,7 +1,12 @@
 import { ClipboardPaste, LoaderCircle, RotateCcw, Upload } from 'lucide-react';
 import { useState, type ClipboardEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CLIPBOARD_IMPORT_MIME, MAX_IMPORT_ROWS, type ParsedImportFile } from './fileParser';
+import {
+  CLIPBOARD_IMPORT_MIME,
+  MAX_IMPORT_FILE_BYTES,
+  MAX_IMPORT_ROWS,
+  type ParsedImportFile,
+} from './fileParser';
 import { Button, buttonVariants } from '@/components/ui';
 import { cn } from '@/lib/utils';
 
@@ -41,6 +46,7 @@ export function ImportSourcePanel({
 
   const submitPastedCells = (rawText: string) => {
     if (isBusy || rawText.trim().length === 0) return;
+    if (inputRef.current) inputRef.current.value = '';
     const rawName = t('paste.sourceName');
     const sourceName = rawName.toLocaleLowerCase().endsWith('.tsv') ? rawName : `${rawName}.tsv`;
     const sourceFile = new File([rawText], sourceName, {
@@ -57,7 +63,9 @@ export function ImportSourcePanel({
     const text = event.clipboardData.getData('text/plain');
     if (text.trim().length === 0) return;
     event.preventDefault();
-    setPasteText(text);
+    if (new Blob([text]).size <= MAX_IMPORT_FILE_BYTES) {
+      setPasteText(text);
+    }
     submitPastedCells(text);
   };
 

@@ -185,7 +185,7 @@
     "hint": "Obligatorio: nombre y SKU. Las demás columnas son opcionales."
   },
   "fileErrors": {
-    "unsupported_file": "Elija un archivo .csv o .xlsx.",
+    "unsupported_file": "Elija un archivo .csv, .tsv o .xlsx.",
     "file_too_large": "El archivo supera el límite de 10 MB.",
     "empty_file": "El archivo no contiene filas de datos.",
     "empty_header": "Cada columna de origen necesita un encabezado.",

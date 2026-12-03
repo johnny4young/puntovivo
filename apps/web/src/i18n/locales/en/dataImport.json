@@ -185,7 +185,7 @@
     "hint": "Required: name and SKU. Every other column is optional."
   },
   "fileErrors": {
-    "unsupported_file": "Choose a .csv or .xlsx file.",
+    "unsupported_file": "Choose a .csv, .tsv, or .xlsx file.",
     "file_too_large": "The file exceeds the 10 MB limit.",
     "empty_file": "The file does not contain data rows.",
     "empty_header": "Every source column needs a header.",

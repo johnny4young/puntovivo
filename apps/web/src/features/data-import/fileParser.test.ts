@@ -176,6 +176,31 @@ describe(' import file parser', () => {
       rows: [{ rowNumber: 2, values: { Nombre: 'Café, 500g' } }],
     });
 
+    // Valid multiline quoted CSV headers and TSV headers containing `,"` parse without cross-mode confusion.
+    expect(
+      parseClipboardTableText('"Precio\nde venta",SKU,Nombre\n12500,CAF-1,Café', 'pasted.tsv')
+    ).toEqual({
+      sourceName: 'pasted.tsv',
+      headers: ['Precio\nde venta', 'SKU', 'Nombre'],
+      rows: [
+        { rowNumber: 2, values: { 'Precio\nde venta': '12500', SKU: 'CAF-1', Nombre: 'Café' } },
+      ],
+    });
+    expect(
+      parseClipboardTableText('Medida,"pulgada\tSKU\r\nTubo\tTUB-01\r\n', 'medidas.tsv', {
+        allowCsvFallback: false,
+      })
+    ).toEqual({
+      sourceName: 'medidas.tsv',
+      headers: ['Medida,"pulgada', 'SKU'],
+      rows: [{ rowNumber: 2, values: { 'Medida,"pulgada': 'Tubo', SKU: 'TUB-01' } }],
+    });
+    expect(parseClipboardTableText('Col1,"A\tCol2\r\nVal1\tVal2"\r\n', 'tabla.tsv')).toEqual({
+      sourceName: 'tabla.tsv',
+      headers: ['Col1,"A', 'Col2'],
+      rows: [{ rowNumber: 2, values: { 'Col1,"A': 'Val1', Col2: 'Val2"' } }],
+    });
+
     // Non-empty cell under a trimmed trailing empty header must still fail closed.
     expect(() =>
       parseClipboardTableText('Nombre\tSKU\t\r\nTubería\tTUB-01\textra\r\n', 'celdas-pegadas.tsv')

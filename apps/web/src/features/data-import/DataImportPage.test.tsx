@@ -473,6 +473,11 @@ describe(' through  DataImportPage', () => {
     const user = userEvent.setup();
     render(<DataImportPage />);
     await user.click(screen.getByRole('radio', { name: /Real business data/ }));
+    // Uploading a CSV file, switching to pasted cells, and re-selecting the same CSV file still fires onChange.
+    const sameCsv = new File(['Name,SKU\nCoffee,CAF-9\n'], 'repeat.csv', { type: 'text/csv' });
+    await user.upload(screen.getByLabelText('Choose CSV or Excel'), sameCsv);
+    expect(await screen.findByText('repeat.csv')).toBeInTheDocument();
+
     await user.click(screen.getByRole('button', { name: /Paste cells/i }));
 
     // Invalid paste (header only, 0 data rows) preserves pasted text for correction;
@@ -508,5 +513,8 @@ describe(' through  DataImportPage', () => {
         ],
       })
     );
+
+    await user.upload(screen.getByLabelText('Choose CSV or Excel'), sameCsv);
+    expect(await screen.findByText('repeat.csv')).toBeInTheDocument();
   });
 });

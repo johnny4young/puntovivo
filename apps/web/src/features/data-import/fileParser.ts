@@ -155,57 +155,54 @@ function readQuotedTsvCell(
   throw new ImportFileError('malformed_csv');
 }
 
-function scanHeaderDelimiters(text: string): { hasTab: boolean; hasCsvDelimiter: boolean } {
-  let hasTab = false;
-  let hasCsvDelimiter = false;
+function hasTsvHeaderTab(text: string): boolean {
   let atCellStart = true;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index]!;
     if (char === '"' && atCellStart) {
-      const quoted = readQuotedTsvCell(text, index);
-      if (quoted) {
-        index = quoted.nextIndex;
-        atCellStart = false;
-        continue;
-      }
-      // Also skip standard CSV quoted header cell when followed by `,` or `;`.
-      let cursor = index + 1;
-      let closedCsvQuote = false;
-      while (cursor < text.length) {
-        const inner = text[cursor]!;
-        if (inner === '"' && text[cursor + 1] === '"') {
-          cursor += 2;
+      try {
+        const quoted = readQuotedTsvCell(text, index);
+        if (quoted) {
+          index = quoted.nextIndex;
+          atCellStart = false;
           continue;
         }
-        if (inner === '"') {
-          const after = text[cursor + 1];
-          if (after === ',' || after === ';') {
-            index = cursor;
-            closedCsvQuote = true;
-          }
-          break;
-        }
-        cursor += 1;
-      }
-      if (closedCsvQuote) {
-        atCellStart = false;
-        continue;
+      } catch {
+        return false;
       }
     }
-    if (char === '\n' || char === '\r') break;
-    if (char === '\t') {
-      hasTab = true;
-      atCellStart = true;
-      continue;
-    }
-    if (char === ',' || char === ';') {
-      hasCsvDelimiter = true;
-      atCellStart = true;
-      continue;
-    }
+    if (char === '\n' || char === '\r') return false;
+    if (char === '\t') return true;
     atCellStart = false;
   }
-  return { hasTab, hasCsvDelimiter };
+  return false;
+}
+
+function hasCsvHeaderDelimiter(text: string): boolean {
+  let atCellStart = true;
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (quoted) {
+      if (char === '"' && text[index + 1] === '"') {
+        index += 1;
+        continue;
+      }
+      if (char === '"') {
+        quoted = false;
+        atCellStart = false;
+      }
+      continue;
+    }
+    if (char === '"' && atCellStart) {
+      quoted = true;
+      continue;
+    }
+    if (char === '\n' || char === '\r') return false;
+    if (char === ',' || char === ';') return true;
+    atCellStart = false;
+  }
+  return false;
 }
 
 export function parseClipboardTableText(
@@ -215,8 +212,7 @@ export function parseClipboardTableText(
 ): ParsedImportFile {
   const clean = text.replace(/^\uFEFF/, '');
   if (!clean.trim()) throw new ImportFileError('empty_file');
-  const { hasTab, hasCsvDelimiter } = scanHeaderDelimiters(clean);
-  if (allowCsvFallback && !hasTab && hasCsvDelimiter) {
+  if (allowCsvFallback && !hasTsvHeaderTab(clean) && hasCsvHeaderDelimiter(clean)) {
     return parseCsvText(clean, sourceName, { maxRows, trimTrailingBlankHeaders: true });
   }
 
