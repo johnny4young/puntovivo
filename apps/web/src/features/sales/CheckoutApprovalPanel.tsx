@@ -36,6 +36,8 @@ export function CheckoutApprovalPanel<Action extends ManagerApprovalAction>({
   requestBlockedReason,
 }: CheckoutApprovalPanelProps<Action>) {
   const { t } = useTranslation('sales');
+  // The generic action cannot be checked against the locale keys, so widen it to the full union.
+  const actionLabel = (action: ManagerApprovalAction) => t(`approval.actions.${action}`);
   const [reasons, setReasons] = useState<Partial<Record<ManagerApprovalAction, string>>>({});
 
   if (views.length === 0 && !isLoading && !hasError) return null;
@@ -90,9 +92,7 @@ export function CheckoutApprovalPanel<Action extends ManagerApprovalAction>({
               data-testid={`checkout-approval-${view.action}`}
             >
               <div className="flex items-center justify-between gap-3">
-                <p className="text-sm font-medium text-secondary-950">
-                  {t(`approval.actions.${view.action}`)}
-                </p>
+                <p className="text-sm font-medium text-secondary-950">{actionLabel(view.action)}</p>
                 <span
                   className={
                     view.status === 'approved'
@@ -146,7 +146,7 @@ export function CheckoutApprovalPanel<Action extends ManagerApprovalAction>({
                   <label className="block">
                     <span className="text-xs font-medium text-secondary-800">
                       {t('approval.reasonLabel', {
-                        action: t(`approval.actions.${view.action}`),
+                        action: actionLabel(view.action),
                       })}
                     </span>
                     <textarea

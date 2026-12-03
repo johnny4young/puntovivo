@@ -9,7 +9,7 @@
  */
 
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
-import { DOMParser } from '@xmldom/xmldom';
+import { DOMParser, type Document, type Element } from '@xmldom/xmldom';
 import { SignedXml } from 'xml-crypto';
 
 export const DIAN_SIGNATURE_POLICY_ID =
@@ -279,7 +279,8 @@ export function verifyDianXadesSignature(
   }
 
   const verifier = new SignedXml({ publicCert: cert.toString() });
-  verifier.loadSignature(signature);
+  // xml-crypto types its input as the DOM Node, which xmldom's own Element no longer aliases.
+  verifier.loadSignature(signature as unknown as Parameters<SignedXml['loadSignature']>[0]);
   try {
     if (!verifier.checkSignature(signedXml)) {
       return { valid: false, reason: 'reference_digest_mismatch' };
