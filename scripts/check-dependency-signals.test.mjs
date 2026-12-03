@@ -262,7 +262,7 @@ test('TypeScript 7 compiler stays isolated from the TypeScript 6 tooling API', (
   assert.equal(compatibilityPackage.name, '@typescript/typescript6');
   assert.equal(compatibilityPackage.version, '6.0.2');
   assert.equal(typeof require('typescript').createProgram, 'function');
-  assert.equal(typescriptEslintPackage.version, '8.72.1');
+  assert.equal(typescriptEslintPackage.version, '8.74.0');
   assert.equal(typescriptEslintPackage.peerDependencies.typescript, '>=4.8.4 <6.1.0');
 });
 
@@ -293,16 +293,16 @@ test('Vitest 5 and its coverage provider share the reviewed Vite and Node contra
     const runner = ownerRequire('vitest/package.json');
     const coverage = ownerRequire('@vitest/coverage-v8/package.json');
     const vite = ownerRequire('vite/package.json');
-    assert.equal(manifest.devDependencies.vitest, '^5.0.5');
-    assert.equal(manifest.devDependencies['@vitest/coverage-v8'], '^5.0.5');
-    assert.equal(runner.version, '5.0.5');
+    assert.equal(manifest.devDependencies.vitest, '^5.1.2');
+    assert.equal(manifest.devDependencies['@vitest/coverage-v8'], '^5.1.2');
+    assert.equal(runner.version, '5.1.2');
     assert.equal(coverage.version, runner.version);
     assert.equal(coverage.peerDependencies.vitest, runner.version);
-    assert.equal(vite.version, '8.3.5');
+    assert.equal(vite.version, '8.4.0');
     // Node 24 remains a supported execution target, even with Node 26 declarations.
     assert.equal(runner.engines.node, '^22.12.0 || ^24.0.0 || >=26.0.0');
     assert.equal(runner.peerDependencies.vite, '^6.4.0 || ^7.0.0 || ^8.0.0');
-    assert.equal(ownerRequire('@types/node/package.json').version, '26.6.6');
+    assert.equal(ownerRequire('@types/node/package.json').version, '26.6.11');
   }
 });
 
