@@ -19,7 +19,10 @@
  * @module application/sales/pricing
  */
 
+import { and, eq } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
+import { siteTransferDestinations } from '../../db/schema.js';
+import { computePaymentFee, type PaymentFeeRates } from '../../services/cash-close-settings.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { resolvePayableTotal, roundMoney, roundPayable } from '../../lib/money.js';
 import { assertServiceChargeMatchesTenant } from '../../services/restaurant/settings.js';
@@ -229,6 +232,9 @@ export function resolveSalePaymentPlan(args: {
     reference: payment.reference ?? null,
     ...(payment.presentationId ? { presentationId: payment.presentationId } : {}),
     ...(payment.loyaltyPoints !== undefined ? { loyaltyPoints: payment.loyaltyPoints } : {}),
+    ...(payment.transferDestinationId
+      ? { transferDestinationId: payment.transferDestinationId }
+      : {}),
   }));
   const resolvedPayments = resolveSalePayments({
     payments: tenderInputs,
@@ -305,5 +311,68 @@ export function resolveSalePaymentPlan(args: {
     cashReceivedSnapshot:
       collectCash && !isSplitPayment && paymentMethod === 'cash' ? (amountReceived ?? total) : null,
     cashChangeSnapshot: collectCash && !isSplitPayment && paymentMethod === 'cash' ? change : null,
+  };
+}
+
+/** Freeze destination snapshot and active commission rate/amount for one persisted tender. */
+export function resolveSalePaymentSnapshot(
+  db: Pick<DatabaseInstance, 'select'>,
+  args: {
+    tenantId: string;
+    siteId: string;
+    method: SalePaymentMethod;
+    amount: number;
+    transferDestinationId?: string | null | undefined;
+    feeRates: PaymentFeeRates;
+  }
+): {
+  transferDestinationId: string | null;
+  transferDestinationLabel: string | null;
+  feeRatePct: number;
+  feeAmount: number;
+} {
+  let transferDestinationId: string | null = null;
+  let transferDestinationLabel: string | null = null;
+
+  if (args.transferDestinationId) {
+    if (args.method !== 'transfer') {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'TRANSFER_DESTINATION_NOT_FOUND',
+        message: 'Transfer destination is only allowed on transfer tenders',
+      });
+    }
+    const destination = db
+      .select({
+        id: siteTransferDestinations.id,
+        label: siteTransferDestinations.label,
+      })
+      .from(siteTransferDestinations)
+      .where(
+        and(
+          eq(siteTransferDestinations.id, args.transferDestinationId),
+          eq(siteTransferDestinations.tenantId, args.tenantId),
+          eq(siteTransferDestinations.siteId, args.siteId)
+        )
+      )
+      .get();
+    if (!destination) {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'TRANSFER_DESTINATION_NOT_FOUND',
+        message: 'Selected transfer destination does not belong to this site',
+        details: { transferDestinationId: args.transferDestinationId, siteId: args.siteId },
+      });
+    }
+    transferDestinationId = destination.id;
+    transferDestinationLabel = destination.label;
+  }
+
+  const { feeRatePct, feeAmount } = computePaymentFee(args.amount, args.method, args.feeRates);
+  return {
+    transferDestinationId,
+    transferDestinationLabel,
+    feeRatePct,
+    feeAmount,
   };
 }

@@ -54,6 +54,9 @@ describe('Transfer confirmation upgrade', () => {
               confirmed_at: null,
               destination_snapshot: null,
               transfer_destination_id: null,
+              transfer_destination_label: null,
+              fee_rate_pct: 0,
+              fee_amount: 0,
             }))
           );
           expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

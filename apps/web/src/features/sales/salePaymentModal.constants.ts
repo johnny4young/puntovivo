@@ -56,6 +56,7 @@ export function getDefaultValues(
     creditOverride: false,
     creditDownPayment: 0,
     transferReference: '',
+    transferDestinationId: '',
     approvalRequests: [],
     pharmacyEvidenceIds: [],
     invoiceRequested: false,

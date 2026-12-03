@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "cdd7c79d-21a8-451e-b5e1-26b41bdc410c",
+  "id": "02eac3e1-67a2-41bd-9d4c-8f549e8f4492",
   "internal": {
     "indexes": {}
   },
-  "prevId": "7bd27fee-1313-4bb7-a4be-81c3642b2794",
+  "prevId": "cdd7c79d-21a8-451e-b5e1-26b41bdc410c",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {},
@@ -33691,9 +33691,25 @@
           "name": "chk_sale_payments_confirmation_transfer_only",
           "value": "(\"sale_payments\".\"method\" = 'transfer') OR (\"sale_payments\".\"confirmation_status\" IS NULL)"
         },
+        "chk_sale_payments_fee_amount_2dec": {
+          "name": "chk_sale_payments_fee_amount_2dec",
+          "value": "round(\"sale_payments\".\"fee_amount\", 2) = \"sale_payments\".\"fee_amount\""
+        },
+        "chk_sale_payments_fee_amount_nonneg": {
+          "name": "chk_sale_payments_fee_amount_nonneg",
+          "value": "\"sale_payments\".\"fee_amount\" >= 0"
+        },
+        "chk_sale_payments_fee_rate": {
+          "name": "chk_sale_payments_fee_rate",
+          "value": "(\"sale_payments\".\"fee_rate_pct\" >= 0 AND \"sale_payments\".\"fee_rate_pct\" <= 100 AND round(\"sale_payments\".\"fee_rate_pct\", 2) = \"sale_payments\".\"fee_rate_pct\")"
+        },
         "chk_sale_payments_loyalty_points": {
           "name": "chk_sale_payments_loyalty_points",
           "value": "(\"sale_payments\".\"method\" = 'loyalty' AND \"sale_payments\".\"loyalty_points\" IS NOT NULL AND \"sale_payments\".\"loyalty_points\" > 0) OR (\"sale_payments\".\"method\" <> 'loyalty' AND \"sale_payments\".\"loyalty_points\" IS NULL)"
+        },
+        "chk_sale_payments_transfer_destination": {
+          "name": "chk_sale_payments_transfer_destination",
+          "value": "(\"sale_payments\".\"method\" = 'transfer' OR (\"sale_payments\".\"transfer_destination_id\" IS NULL AND \"sale_payments\".\"transfer_destination_label\" IS NULL))"
         }
       },
       "columns": {
@@ -33746,6 +33762,22 @@
           "notNull": false,
           "primaryKey": false,
           "type": "text"
+        },
+        "fee_amount": {
+          "autoincrement": false,
+          "default": 0,
+          "name": "fee_amount",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "real"
+        },
+        "fee_rate_pct": {
+          "autoincrement": false,
+          "default": 0,
+          "name": "fee_rate_pct",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "real"
         },
         "id": {
           "autoincrement": false,
@@ -33808,6 +33840,13 @@
         "transfer_destination_id": {
           "autoincrement": false,
           "name": "transfer_destination_id",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "transfer_destination_label": {
+          "autoincrement": false,
+          "name": "transfer_destination_label",
           "notNull": false,
           "primaryKey": false,
           "type": "text"

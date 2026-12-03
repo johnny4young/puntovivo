@@ -620,6 +620,7 @@ export const KNOWN_SERVER_ERROR_CODES = [
   'SALE_CARRY_OVER_INVALID',
   'PURCHASE_VOID_PAYABLE_LINKED',
   'VAT_RATE_NAME_DUPLICATE',
+  'PROFIT_REPORT_FORBIDDEN',
 ] as const;
 
 export type KnownServerErrorCode = (typeof KNOWN_SERVER_ERROR_CODES)[number];

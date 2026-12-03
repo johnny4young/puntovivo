@@ -1,26 +1,51 @@
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@/test/utils';
+import { fireEvent, render, screen, waitFor } from '@/test/utils';
 import { DayCloseReportPage } from './DayCloseReportPage';
+import type { DayCloseTransferConfirmations } from './dayCloseTransferSection';
 import { setActiveTenantLocale } from '@/lib/utils';
 
 const refetch = vi.fn();
 const signoffRefetch = vi.fn();
+const profitRefetch = vi.fn();
 const invalidateSignoff = vi.fn();
 const signOff = vi.fn();
 let mockPending = false;
 let mockError: Error | null = null;
 type DayCloseReadinessCode =
   inferRouterOutputs<AppRouter>['reports']['dayClose']['preview']['readiness']['blockers'][number];
-let mockData: ReturnType<typeof reportFixture> | undefined;
+type ProfitMarginData = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
+let mockData:
+  | (ReturnType<typeof reportFixture> & {
+      transferConfirmations?: DayCloseTransferConfirmations;
+    })
+  | undefined;
 let mockSignoff: ReturnType<typeof signoffFixture> | null = null;
 let mockSignoffPending = false;
 let mockSignoffError: Error | null = null;
+let mockProfitData: ProfitMarginData | undefined;
+let mockProfitPending = false;
+let mockProfitError: Error | null = null;
+let lastProfitQueryArgs: {
+  input: Record<string, unknown>;
+  options: { enabled?: boolean } | undefined;
+} | null = null;
 
 let mockUserRole = 'admin';
+let mockAllowManagersProfit = false;
 vi.mock('@/features/auth/AuthProvider', () => ({
   useAuth: () => ({ user: { id: 'u-1', role: mockUserRole } }),
+}));
+vi.mock('@/features/tenant/TenantProvider', () => ({
+  useTenant: () => ({
+    tenantSettings: {
+      cashClose: {
+        blindClose: true,
+        allowManagersProfitInDayClose: mockAllowManagersProfit,
+      },
+    },
+  }),
 }));
 
 vi.mock('@/lib/trpc', async () => ({
@@ -51,6 +76,20 @@ vi.mock('@/lib/trpc', async () => ({
             isFetching: false,
             refetch,
           }),
+        },
+      },
+      profit: {
+        margin: {
+          useQuery: (input: Record<string, unknown>, options?: { enabled?: boolean }) => {
+            lastProfitQueryArgs = { input, options };
+            return {
+              data: mockProfitData,
+              isPending: mockProfitPending,
+              error: mockProfitError,
+              isFetching: false,
+              refetch: profitRefetch,
+            };
+          },
         },
       },
     },
@@ -144,6 +183,53 @@ function reportFixture() {
   };
 }
 
+// The served block: confirmed and pending are separate figures on purpose, and
+// superseded money is evidence that was already replaced, not extra income.
+function transferFixture(
+  overrides: Partial<DayCloseTransferConfirmations> = {}
+): DayCloseTransferConfirmations {
+  return {
+    saleTotal: 400_000,
+    reported: 350_000,
+    confirmed: 200_000,
+    pending: 100_000,
+    rejected: 30_000,
+    legacy: 20_000,
+    unapplied: 15_000,
+    superseded: 25_000,
+    notApplied: {
+      count: 2,
+      amount: 52_000,
+      byReason: {
+        tender_rejected: { count: 1, amount: 40_000 },
+        tender_cancelled: { count: 0, amount: 0 },
+        other: { count: 1, amount: 12_000 },
+      },
+    },
+    destinations: [
+      {
+        destinationId: 'dest-bank',
+        label: 'Bancolombia ****1234',
+        kind: 'bank_account',
+        confirmed: 200_000,
+        pending: 100_000,
+        count: 3,
+        references: ['REF-2', 'REF-7'],
+      },
+      {
+        destinationId: null,
+        label: null,
+        kind: null,
+        confirmed: 0,
+        pending: 50_000,
+        count: 1,
+        references: [],
+      },
+    ],
+    ...overrides,
+  };
+}
+
 function signoffFixture() {
   return {
     id: 'signoff-1',
@@ -175,8 +261,55 @@ beforeEach(() => {
   mockSignoff = null;
   mockSignoffPending = false;
   mockSignoffError = null;
+  mockProfitData = {
+    summary: {
+      revenue: 870_000,
+      cogs: 580_000,
+      cogsFromLots: 0,
+      cogsFromSnapshot: 580_000,
+      grossProfit: 290_000,
+      grossMarginPct: 33.33,
+      fees: 10_800,
+      netProfit: 279_200,
+      netMarginPct: 32.09,
+      salesCount: 12,
+      lineCount: 18,
+    },
+    products: [],
+    byPaymentMethod: [
+      {
+        method: 'cash',
+        salesCount: 7,
+        revenue: 510_000,
+        cogs: 340_000,
+        grossProfit: 170_000,
+        grossMarginPct: 33.33,
+        fees: 0,
+        netProfit: 170_000,
+        netMarginPct: 33.33,
+      },
+      {
+        method: 'card',
+        salesCount: 5,
+        revenue: 360_000,
+        cogs: 240_000,
+        grossProfit: 120_000,
+        grossMarginPct: 33.33,
+        fees: 10_800,
+        netProfit: 109_200,
+        netMarginPct: 30.33,
+      },
+    ],
+    byPaymentChannel: [],
+  };
+  mockProfitPending = false;
+  mockProfitError = null;
+  lastProfitQueryArgs = null;
+  mockUserRole = 'admin';
+  mockAllowManagersProfit = false;
   refetch.mockReset();
   signoffRefetch.mockReset();
+  profitRefetch.mockReset();
   invalidateSignoff.mockReset();
   signOff.mockReset();
 });
@@ -355,5 +488,190 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(screen.getByTestId('day-close-readiness')).toHaveTextContent(/firmada|signed evidence/i);
     expect(screen.getByTestId('day-close-report-page')).not.toHaveTextContent(/99 sales/i);
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('shows profitability by payment method for admins and hides it from managers', () => {
+    mockData = reportFixture();
+    const { rerender } = render(<DayCloseReportPage />);
+
+    expect(lastProfitQueryArgs?.options?.enabled).toBe(true);
+    expect(lastProfitQueryArgs?.input).toMatchObject({
+      fromDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      toDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      limit: 1,
+    });
+    const profitSection = screen.getByTestId('day-close-payment-profitability-section');
+    expect(profitSection).toHaveTextContent(/Efectivo|Cash/);
+    expect(profitSection).toHaveTextContent(/Tarjeta|Card/);
+    expect(profitSection).toHaveTextContent(/170/);
+    expect(profitSection).toHaveTextContent(/120/);
+    expect(profitSection).toHaveTextContent(/290/);
+
+    mockUserRole = 'manager';
+    rerender(<DayCloseReportPage />);
+    expect(lastProfitQueryArgs?.options?.enabled).toBe(false);
+    expect(screen.queryByTestId('day-close-payment-profitability-section')).not.toBeInTheDocument();
+
+    mockAllowManagersProfit = true;
+    rerender(<DayCloseReportPage />);
+    expect(lastProfitQueryArgs?.options?.enabled).toBe(true);
+    expect(screen.getByTestId('day-close-payment-profitability-section')).toHaveTextContent(/109/);
+  });
+
+  it('leaves the total sales count blank and labels live profitability on signed days', () => {
+    mockData = reportFixture();
+    const { rerender } = render(<DayCloseReportPage />);
+
+    const totalRow = screen
+      .getByTestId('day-close-payment-profitability-section')
+      .querySelector('tfoot tr');
+    expect(totalRow?.children[1]).toHaveTextContent('');
+    expect(screen.queryByTestId('day-close-payment-profitability-live')).not.toBeInTheDocument();
+
+    mockSignoff = signoffFixture();
+    rerender(<DayCloseReportPage />);
+    expect(screen.getByTestId('day-close-payment-profitability-live')).toBeInTheDocument();
+  });
+
+  it('refreshes profitability only when a day-close report loads', async () => {
+    mockData = reportFixture();
+    signoffRefetch.mockResolvedValue({ data: null });
+    refetch.mockResolvedValue({ data: undefined });
+    render(<DayCloseReportPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: /actualizar|refresh/i }));
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+    expect(profitRefetch).not.toHaveBeenCalled();
+
+    refetch.mockResolvedValue({ data: reportFixture() });
+    fireEvent.click(screen.getByRole('button', { name: /actualizar|refresh/i }));
+    await waitFor(() => expect(profitRefetch).toHaveBeenCalledTimes(1));
+  });
+
+  it('reports every transfer figure as its own value and never adds confirmed to pending', async () => {
+    mockData = { ...reportFixture(), transferConfirmations: transferFixture() };
+    render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
+
+    const figures: Array<[string, RegExp]> = [
+      ['saleTotal', /400[.,]?000/],
+      ['reported', /350[.,]?000/],
+      ['confirmed', /200[.,]?000/],
+      ['pending', /100[.,]?000/],
+      ['rejected', /30[.,]?000/],
+      ['legacy', /20[.,]?000/],
+      ['unapplied', /15[.,]?000/],
+      ['superseded', /25[.,]?000/],
+    ];
+    for (const [key, expected] of figures) {
+      expect(screen.getByTestId(`day-close-transfer-figure-${key}`)).toHaveTextContent(expected);
+    }
+
+    const section = screen.getByTestId('day-close-transfer-confirmation-section');
+    // confirmed (200.000) + pending (100.000) is a figure this page must never print.
+    expect(section).not.toHaveTextContent(/300[.,]?000/);
+    // superseded (25.000) is already inside reported (350.000); never added twice.
+    expect(section).not.toHaveTextContent(/375[.,]?000/);
+  });
+
+  it('splits not-applied money by reason instead of folding it into any total', async () => {
+    mockData = { ...reportFixture(), transferConfirmations: transferFixture() };
+    render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
+
+    const bucket = screen.getByTestId('day-close-transfer-not-applied');
+    expect(bucket).toHaveTextContent(/2 movimientos|2 movements/);
+    expect(
+      screen.getByTestId('day-close-transfer-not-applied-reason-tender_rejected')
+    ).toHaveTextContent(/40[.,]?000/);
+    expect(
+      screen.getByTestId('day-close-transfer-not-applied-reason-tender_cancelled')
+    ).toHaveTextContent(/0/);
+    expect(screen.getByTestId('day-close-transfer-not-applied-reason-other')).toHaveTextContent(
+      /12[.,]?000/
+    );
+  });
+
+  it('keeps the frozen destination label and its bank references', async () => {
+    mockData = { ...reportFixture(), transferConfirmations: transferFixture() };
+    render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
+
+    const bank = screen.getByTestId('day-close-transfer-destination-dest-bank');
+    expect(bank).toHaveTextContent('Bancolombia ****1234');
+    expect(bank).toHaveTextContent('REF-2');
+    expect(bank).toHaveTextContent('REF-7');
+    expect(bank).toHaveTextContent(/200[.,]?000/);
+    expect(bank).toHaveTextContent(/100[.,]?000/);
+    expect(screen.getByTestId('day-close-transfer-destination-unlabelled-1')).toHaveTextContent(
+      /Destino sin etiqueta|Unlabelled destination/
+    );
+  });
+
+  it('renders an older snapshot that lacks the newer transfer fields', async () => {
+    const older = { ...transferFixture() };
+    delete older.superseded;
+    delete older.notApplied;
+    mockData = { ...reportFixture(), transferConfirmations: older };
+    render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
+
+    expect(screen.getByTestId('day-close-transfer-figure-confirmed')).toHaveTextContent(
+      /200[.,]?000/
+    );
+    expect(screen.getByTestId('day-close-transfer-figure-unapplied')).toHaveTextContent(
+      /15[.,]?000/
+    );
+    expect(screen.queryByTestId('day-close-transfer-figure-superseded')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('day-close-transfer-not-applied')).not.toBeInTheDocument();
+    expect(screen.getByTestId('day-close-transfer-destination-dest-bank')).toBeInTheDocument();
+  });
+
+  it('renders no transfer section when the report carries no block', () => {
+    mockData = reportFixture();
+    render(<DayCloseReportPage />);
+    expect(screen.queryByTestId('day-close-transfer-confirmation-section')).not.toBeInTheDocument();
+  });
+
+  it('shows an empty state on a day without transfers instead of a header-only table', async () => {
+    mockData = {
+      ...reportFixture(),
+      transferConfirmations: {
+        saleTotal: 0,
+        reported: 0,
+        confirmed: 0,
+        pending: 0,
+        rejected: 0,
+        legacy: 0,
+        unapplied: 0,
+        notApplied: {
+          count: 0,
+          amount: 0,
+          byReason: {
+            tender_rejected: { count: 0, amount: 0 },
+            tender_cancelled: { count: 0, amount: 0 },
+            other: { count: 0, amount: 0 },
+          },
+        },
+        destinations: [],
+      },
+    };
+    render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
+
+    const section = screen.getByTestId('day-close-transfer-confirmation-section');
+    expect(section).toHaveTextContent(/Sin transferencias este d[ií]a|No transfers on this day/i);
+    expect(screen.queryByTestId('day-close-transfer-destinations')).not.toBeInTheDocument();
+  });
+
+  it('leaves cash, expected cash and net revenue untouched when transfers are present', () => {
+    mockData = { ...reportFixture(), transferConfirmations: transferFixture() };
+    render(<DayCloseReportPage />);
+
+    const cash = screen.getByTestId('day-close-cash-section');
+    expect(cash).toHaveTextContent(/600[.,]?000/);
+    expect(cash).toHaveTextContent(/595[.,]?000/);
+    expect(screen.getByTestId('day-close-report-page')).toHaveTextContent(/1[.,]?021[.,]?000/);
+    expect(screen.getByTestId('day-close-sales-section')).toHaveTextContent(/900[.,]?000/);
   });
 });

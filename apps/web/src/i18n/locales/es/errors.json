@@ -319,6 +319,7 @@
     "FISCAL_NUMBERING_RANGE_LOCKED": "El rango no admite ese cambio en su estado actual.",
     "FISCAL_NUMBERING_RANGE_NOT_FOUND": "No se encontró el rango de numeración.",
     "PURCHASE_VOID_PAYABLE_LINKED": "Esta compra está vinculada a una factura de proveedor por pagar y no puede anularse.",
-    "VAT_RATE_NAME_DUPLICATE": "Ya existe una tarifa de impuesto con ese nombre."
+    "VAT_RATE_NAME_DUPLICATE": "Ya existe una tarifa de impuesto con ese nombre.",
+    "PROFIT_REPORT_FORBIDDEN": "Solo los administradores pueden ver la rentabilidad, salvo que se habilite para gerentes en la configuración de la empresa."
   }
 }

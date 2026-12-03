@@ -71,7 +71,11 @@ import {
   resolveSaleCustomer,
   resolveSaleItems,
 } from './item-resolution.js';
-import { resolveFreshSaleTotals, resolveSalePaymentPlan } from './pricing.js';
+import {
+  resolveFreshSaleTotals,
+  resolveSalePaymentPlan,
+  resolveSalePaymentSnapshot,
+} from './pricing.js';
 import { earnPointsForSale, resolveLoyaltySettings } from '../../services/loyalty.js';
 import {
   enforceCreditLimit,
@@ -735,6 +739,14 @@ export async function runFreshSale(
         // resolvers can compute fractional shares
         // (`total * weight`) that leave sub-cent drift.
         const tenderAmount = roundMoney(payment.amount);
+        const paymentSnapshot = resolveSalePaymentSnapshot(tx, {
+          tenantId: ctx.tenantId,
+          siteId: saleSiteId,
+          method: payment.method,
+          amount: tenderAmount,
+          transferDestinationId: payment.transferDestinationId,
+          feeRates: cashCloseSettings.paymentFeeRates,
+        });
         const walletChargeId =
           input.status === 'completed'
             ? findLinkableWalletCharge(tx, {
@@ -753,6 +765,10 @@ export async function runFreshSale(
             amount: tenderAmount,
             reference: payment.reference,
             loyaltyPoints: payment.loyaltyPoints ?? null,
+            transferDestinationId: paymentSnapshot.transferDestinationId,
+            transferDestinationLabel: paymentSnapshot.transferDestinationLabel,
+            feeRatePct: paymentSnapshot.feeRatePct,
+            feeAmount: paymentSnapshot.feeAmount,
             ...transferConfirmationColumns({
               method: payment.method,
               reference: payment.reference,

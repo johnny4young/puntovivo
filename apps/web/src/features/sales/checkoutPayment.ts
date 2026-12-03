@@ -29,6 +29,7 @@ export interface CheckoutForwardTender {
   amount: number;
   reference?: string;
   loyaltyPoints?: number;
+  transferDestinationId?: string;
   /** Static QR presentation behind a transfer tender. Transfer only. */
   presentationId?: string;
 }
@@ -102,11 +103,15 @@ export function getCheckoutPaymentState(
       amountReceived: total,
       payments: values.tenders.map(tender => {
         const trimmedReference = tender.reference?.trim();
+        const trimmedDestinationId = tender.transferDestinationId?.trim();
         return {
           method: tender.method,
           amount: tender.amount,
           ...(tender.method === 'loyalty' && tender.loyaltyPoints
             ? { loyaltyPoints: tender.loyaltyPoints }
+            : {}),
+          ...(tender.method === 'transfer' && trimmedDestinationId
+            ? { transferDestinationId: trimmedDestinationId }
             : {}),
           // Only the transfer tender can be backed by a shown QR presentation.
           ...(tender.method === 'transfer' && tender.presentationId

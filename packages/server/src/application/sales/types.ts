@@ -62,6 +62,8 @@ export interface CompleteSaleTender {
   presentationId?: string | null | undefined;
   /** Required only for a loyalty tender; the server prices the points. */
   loyaltyPoints?: number | undefined;
+  /** Optional site transfer destination chosen for a transfer tender. */
+  transferDestinationId?: string | null | undefined;
 }
 
 export interface CompleteSaleApprovalReference {

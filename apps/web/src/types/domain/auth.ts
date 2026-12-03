@@ -61,6 +61,7 @@ export interface TenantSettings {
   cashClose?: {
     blindClose: boolean;
     cashRoundingStep?: number | null;
+    allowManagersProfitInDayClose?: boolean;
   };
   /**
    * tenant-tuned expiry-discount ladder (first match wins,

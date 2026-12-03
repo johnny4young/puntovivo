@@ -12,11 +12,25 @@ let currency = 'COP';
 let getResponse: {
   blindClose: boolean;
   cashRoundingStep: number | null;
-  defaults: { blindClose: boolean; cashRoundingStep: number | null };
+  allowManagersProfitInDayClose: boolean;
+  paymentFeeRates: Partial<Record<'cash' | 'card' | 'transfer' | 'credit' | 'other', number>>;
+  defaults: {
+    blindClose: boolean;
+    cashRoundingStep: number | null;
+    allowManagersProfitInDayClose: boolean;
+    paymentFeeRates: Record<string, number>;
+  };
 } = {
   blindClose: true,
   cashRoundingStep: null,
-  defaults: { blindClose: true, cashRoundingStep: null },
+  allowManagersProfitInDayClose: false,
+  paymentFeeRates: {},
+  defaults: {
+    blindClose: true,
+    cashRoundingStep: null,
+    allowManagersProfitInDayClose: false,
+    paymentFeeRates: {},
+  },
 };
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
@@ -79,7 +93,14 @@ describe('CompanyCashCloseSettingsCard', () => {
     getResponse = {
       blindClose: true,
       cashRoundingStep: null,
-      defaults: { blindClose: true, cashRoundingStep: null },
+      allowManagersProfitInDayClose: false,
+      paymentFeeRates: {},
+      defaults: {
+        blindClose: true,
+        cashRoundingStep: null,
+        allowManagersProfitInDayClose: false,
+        paymentFeeRates: {},
+      },
     };
     await i18n.changeLanguage('es');
   });
@@ -106,5 +127,42 @@ describe('CompanyCashCloseSettingsCard', () => {
     currency = 'USD';
     render(<CompanyCashCloseSettingsCard />);
     expect(screen.queryByTestId('cash-close-rounding-toggle')).not.toBeInTheDocument();
+  });
+
+  it('toggles manager profitability visibility and saves per-method commission rates', () => {
+    render(<CompanyCashCloseSettingsCard />);
+    const managerToggle = screen.getByTestId(
+      'cash-close-managers-profit-toggle'
+    ) as HTMLInputElement;
+    expect(managerToggle.checked).toBe(false);
+    fireEvent.click(managerToggle);
+    expect(updateMutate).toHaveBeenCalledWith({ allowManagersProfitInDayClose: true });
+
+    const cardInput = screen.getByTestId('commission-rate-card') as HTMLInputElement;
+    fireEvent.change(cardInput, { target: { value: '2.95' } });
+    fireEvent.click(screen.getByTestId('cash-close-commissions-save'));
+    expect(updateMutate).toHaveBeenCalledWith({
+      paymentFeeRates: { card: 2.95, transfer: 0, cash: 0, credit: 0, other: 0 },
+    });
+  });
+
+  it('keeps rates this card does not edit and rejects an out-of-range commission', () => {
+    getResponse = {
+      ...getResponse,
+      paymentFeeRates: { loyalty: 1.5 } as typeof getResponse.paymentFeeRates,
+    };
+    render(<CompanyCashCloseSettingsCard />);
+
+    const cardInput = screen.getByTestId('commission-rate-card') as HTMLInputElement;
+    fireEvent.change(cardInput, { target: { value: '150' } });
+    fireEvent.click(screen.getByTestId('cash-close-commissions-save'));
+    expect(updateMutate).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(cardInput, { target: { value: '3' } });
+    fireEvent.click(screen.getByTestId('cash-close-commissions-save'));
+    expect(updateMutate).toHaveBeenCalledWith({
+      paymentFeeRates: { loyalty: 1.5, card: 3, transfer: 0, cash: 0, credit: 0, other: 0 },
+    });
   });
 });
