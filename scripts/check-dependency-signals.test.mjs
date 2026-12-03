@@ -231,7 +231,7 @@ test('native install uses the bundled Node-API SQLite contract', () => {
 test('React 19 virtualizer batches lifecycle updates without flushSync', () => {
   const packageJson = require('@tanstack/react-virtual/package.json');
 
-  assert.equal(packageJson.version, '3.14.25');
+  assert.equal(packageJson.version, '3.14.29');
   assert.doesNotMatch(workspaceManifest, /^\s+'@tanstack\/react-virtual': '3\.14\.8'$/m);
   assert.match(dataTableSource, /useFlushSync:\s*false/);
 });
