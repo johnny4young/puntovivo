@@ -315,6 +315,51 @@ export function getCartItemListPrice(
 }
 
 /**
+ * True when the register should expose the `P1 / P2 / P3` tier selector:
+ * either a non-default tier is already active, or at least one cart line has a
+ * distinct positive wholesale/alternate tier price (`P2` or `P3`) relative to
+ * its tier-1 price. Avoids showing dead `P1/P2/P3` chips when `price2`/`price3`
+ * merely duplicate `price`.
+ */
+export function hasCartTierPricing(
+  activePriceTier: PriceTier,
+  items: readonly Pick<
+    SaleCartItem,
+    | 'tierPrices'
+    | 'catalogUnitPrice'
+    | 'catalogUnitPrice2'
+    | 'catalogUnitPrice3'
+    | 'isBaseUnit'
+    | 'priceEdited'
+    | 'unitPrice'
+  >[]
+): boolean {
+  if (activePriceTier > 1) return true;
+  return items.some(item => {
+    if (item.priceEdited === true || !item.tierPrices || item.catalogUnitPrice === undefined) {
+      return false;
+    }
+    const priceAtTier = (candidate: PriceTier) =>
+      resolveTierUnitPrice({
+        tier: candidate,
+        assignmentPrice: item.catalogUnitPrice!,
+        assignmentPrice2: item.catalogUnitPrice2,
+        assignmentPrice3: item.catalogUnitPrice3,
+        isBaseUnit: item.isBaseUnit === true,
+        productPrices: item.tierPrices!,
+      });
+    const p1 = priceAtTier(1);
+    const p2 = priceAtTier(2);
+    const p3 = priceAtTier(3);
+    const validTiers = [p1, ...(p2 > 0 ? [p2] : []), ...(p3 > 0 ? [p3] : [])];
+    if (item.unitPrice !== undefined && !validTiers.includes(item.unitPrice)) {
+      return false;
+    }
+    return (p2 > 0 && p2 !== p1) || (p3 > 0 && p3 !== p1);
+  });
+}
+
+/**
  * Reprice every eligible line to the given customer price tier through
  * the SAME shared resolver the server uses as its override reference, so
  * a tier-priced line is never flagged as a manual override. Lines the

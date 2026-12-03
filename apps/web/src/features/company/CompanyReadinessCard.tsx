@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import type { LucideIcon } from 'lucide-react';
@@ -8,6 +8,7 @@ import {
   Banknote,
   Building2,
   Check,
+  ChevronDown,
   ChevronRight,
   Landmark,
   MonitorSmartphone,
@@ -36,6 +37,7 @@ import {
   buildCompanyGuidedSteps,
   findNextRequiredSection,
   isCompanyGuidedStepId,
+  isDayOnePrimaryGuidedStep,
   isGuidedStepRequired,
   resolveInitialGuidedStep,
   summarizeGuidedSteps,
@@ -78,6 +80,8 @@ export function CompanyReadinessCard({ onAcknowledged }: CompanyReadinessCardPro
   const navigate = useNavigate();
   const { route: sellingRoute, isResolving: isResolvingSellingRoute } = useSellingRoute();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [optionalStepsExpanded, setOptionalStepsExpanded] = useState(false);
+  const [prevActiveStepId, setPrevActiveStepId] = useState<CompanyGuidedStepId | null>(null);
   const readinessQuery = trpc.setupReadiness.get.useQuery(undefined, {
     staleTime: 60_000,
   });
@@ -101,7 +105,9 @@ export function CompanyReadinessCard({ onAcknowledged }: CompanyReadinessCardPro
     return {
       steps,
       nextRequired,
-      initialStep: resolveInitialGuidedStep(steps, nextRequired),
+      initialStep: resolveInitialGuidedStep(steps, nextRequired, {
+        dayOneCalm: readinessQuery.data.acknowledgedAt === null,
+      }),
     };
   }, [readinessQuery.data]);
 
@@ -192,6 +198,59 @@ export function CompanyReadinessCard({ onAcknowledged }: CompanyReadinessCardPro
         ? tGuide('selected.actionWarning')
         : tGuide('selected.actionOptional')
     : tGuide(`steps.${activeStep.id}.action`);
+
+  const isFirstTimeSetup = readinessQuery.data.acknowledgedAt === null;
+  const indexedSteps = guidedState.steps.map((step, index) => ({
+    step,
+    stepNumber: String(index + 1).padStart(2, '0'),
+  }));
+  const primarySteps = isFirstTimeSetup
+    ? indexedSteps.filter(({ step }) => isDayOnePrimaryGuidedStep(step))
+    : indexedSteps;
+  const deferredOptionalSteps = isFirstTimeSetup
+    ? indexedSteps.filter(({ step }) => !isDayOnePrimaryGuidedStep(step))
+    : [];
+  const activeIsDeferredOptional = deferredOptionalSteps.some(
+    ({ step }) => step.id === activeStep.id
+  );
+  if (activeStep.id !== prevActiveStepId) {
+    setPrevActiveStepId(activeStep.id);
+    if (activeIsDeferredOptional) {
+      setOptionalStepsExpanded(true);
+    }
+  }
+  const showDeferredOptionalSteps = optionalStepsExpanded || activeIsDeferredOptional;
+
+  const renderStepButton = ({
+    step,
+    stepNumber,
+  }: {
+    step: CompanyGuidedStep;
+    stepNumber: string;
+  }) => {
+    const Icon = STEP_ICONS[step.id];
+    const isActive = step.id === activeStep.id;
+    return (
+      <SetupStepButton
+        key={step.id}
+        icon={Icon}
+        index={stepNumber}
+        title={tGuide(`steps.${step.id}.title`)}
+        statusLabel={
+          step.status === 'optional'
+            ? tGuide('kind.optional')
+            : step.status === 'blocker'
+              ? tGuide('kind.required')
+              : `${tGuide(isGuidedStepRequired(step) ? 'kind.required' : 'kind.optional')} · ${tGuide(`status.${step.status}`)}`
+        }
+        tone={STEP_TONES[step.status]}
+        active={isActive}
+        status={step.status}
+        onClick={() => selectStep(step.id)}
+        data-testid={`company-guided-step-${step.id}`}
+      />
+    );
+  };
 
   return (
     <div className="space-y-5" data-testid="company-readiness-card">
@@ -313,32 +372,63 @@ export function CompanyReadinessCard({ onAcknowledged }: CompanyReadinessCardPro
         className="rounded-[1.5rem] border border-line bg-card p-3 shadow-[0_22px_60px_-50px_rgba(15,23,42,0.7)]"
         aria-label={tGuide('title')}
       >
-        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-6">
-          {guidedState.steps.map((step, index) => {
-            const Icon = STEP_ICONS[step.id];
-            const isActive = step.id === activeStep.id;
-            return (
-              <SetupStepButton
-                key={step.id}
-                icon={Icon}
-                index={String(index + 1).padStart(2, '0')}
-                title={tGuide(`steps.${step.id}.title`)}
-                statusLabel={
-                  step.status === 'optional'
-                    ? tGuide('kind.optional')
-                    : step.status === 'blocker'
-                      ? tGuide('kind.required')
-                      : `${tGuide(isGuidedStepRequired(step) ? 'kind.required' : 'kind.optional')} · ${tGuide(`status.${step.status}`)}`
-                }
-                tone={STEP_TONES[step.status]}
-                active={isActive}
-                status={step.status}
-                onClick={() => selectStep(step.id)}
-                data-testid={`company-guided-step-${step.id}`}
-              />
-            );
-          })}
+        <div
+          className={cn(
+            'grid gap-2 sm:grid-cols-2',
+            primarySteps.length <= 3
+              ? 'xl:grid-cols-3'
+              : primarySteps.length === 4
+                ? 'xl:grid-cols-4'
+                : primarySteps.length === 5
+                  ? 'xl:grid-cols-5'
+                  : 'xl:grid-cols-6'
+          )}
+        >
+          {primarySteps.map(renderStepButton)}
         </div>
+
+        {deferredOptionalSteps.length > 0 && (
+          <div className="mt-3 border-t border-line pt-3">
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-secondary-700 transition-colors hover:bg-secondary-100 hover:text-secondary-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+              aria-expanded={showDeferredOptionalSteps}
+              aria-controls={
+                showDeferredOptionalSteps ? 'company-guided-optional-steps' : undefined
+              }
+              data-testid="company-guided-optional-toggle"
+              onClick={() => {
+                if (activeIsDeferredOptional && showDeferredOptionalSteps) {
+                  setOptionalStepsExpanded(false);
+                  selectStep(guidedState.initialStep);
+                  return;
+                }
+                setOptionalStepsExpanded(open => !open);
+              }}
+            >
+              <ChevronDown
+                className={cn(
+                  'h-4 w-4 transition-transform',
+                  showDeferredOptionalSteps && 'rotate-180'
+                )}
+                aria-hidden="true"
+              />
+              {tGuide(showDeferredOptionalSteps ? 'optionalGroup.hide' : 'optionalGroup.show', {
+                count: deferredOptionalSteps.length,
+              })}
+            </button>
+
+            {showDeferredOptionalSteps && (
+              <div
+                id="company-guided-optional-steps"
+                className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
+                data-testid="company-guided-optional-steps"
+              >
+                {deferredOptionalSteps.map(renderStepButton)}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {activeStep.id === 'businessType' ? (
