@@ -106,6 +106,10 @@
       "es": "docs/es/releases/README.md"
     },
     {
+      "en": "docs/RELEASING.md",
+      "es": "docs/es/RELEASING.md"
+    },
+    {
       "en": "packages/server/__fixtures__/invoice-ocr/README.md",
       "es": "packages/server/__fixtures__/invoice-ocr/README.es.md"
     },

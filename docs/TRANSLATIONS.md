@@ -2,7 +2,7 @@
 
 ## English
 
-All 72 maintained English source documents have complete neutral Latin American
+All 73 maintained English source documents have complete neutral Latin American
 Spanish counterparts, listed below. The policy itself is bilingual. Generated
 changelog entries and versioned historical release notes retain their original
 language and are explicitly classified as history in the registry.
@@ -77,6 +77,7 @@ language and are explicitly classified as history in the registry.
 | Pattern: Operation Journal / Patrón: Diario de operaciones                                                                                 | [English](architecture/patterns/operation-journal.md)                              | [Español](es/architecture/patterns/operation-journal.md)                              |
 | Pattern: Outbox Kernel / Patrón: núcleo de outbox                                                                                          | [English](architecture/patterns/outbox-kernel.md)                                  | [Español](es/architecture/patterns/outbox-kernel.md)                                  |
 | Human-first release notes / Notas de release centradas en las personas                                                                     | [English](releases/README.md)                                                      | [Español](es/releases/README.md)                                                      |
+| Releasing Puntovivo / Publicar un release de Puntovivo                                                                                     | [English](RELEASING.md)                                                            | [Español](es/RELEASING.md)                                                            |
 | End-to-end validation / Validación de extremo a extremo                                                                                    | [English](../e2e/README.md)                                                        | [Español](../e2e/README.es.md)                                                        |
 | OCR benchmark fixtures / Fixtures del benchmark OCR                                                                                        | [English](../packages/server/__fixtures__/invoice-ocr/README.md)                   | [Español](../packages/server/__fixtures__/invoice-ocr/README.es.md)                   |
 | `application/` — use-case boundary / `application/`: límite de casos de uso                                                                | [English](../packages/server/src/application/README.md)                            | [Español](../packages/server/src/application/README.es.md)                            |
@@ -132,7 +133,7 @@ and addresses the user as usted. Never use voseo or the tú register.
 
 ## Español
 
-Los 72 documentos fuente vigentes en inglés tienen versiones completas en
+Los 73 documentos fuente vigentes en inglés tienen versiones completas en
 español latinoamericano neutro, enumeradas en la tabla anterior. Esta política
 es bilingüe. Las entradas generadas del changelog y las notas históricas de
 releases versionadas conservan su idioma original y están clasificadas
