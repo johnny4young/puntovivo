@@ -45,7 +45,7 @@ test('every exact registry override has a current bounded review', () => {
 
   // A literal on purpose: this is the tripwire for a pin added or dropped
   // without a matching policy entry, so it must NOT be derived.
-  assert.equal(result.exactOverrideCount, 35);
+  assert.equal(result.exactOverrideCount, 27);
   assert.equal(result.owner, 'platform-maintainers');
   assert.equal(result.nextReviewBy, earliestReviewBy);
 });
@@ -71,7 +71,7 @@ test('a newly added exact override fails until it has review metadata', () => {
 });
 
 test('changing a pin target requires a fresh bound review', () => {
-  const changedOverrides = new Map(overrides).set('postcss', '8.5.26');
+  const changedOverrides = new Map(overrides).set('esbuild@0.27.7', '0.28.2');
   assert.throws(
     () =>
       validateExactOverridePolicy({
@@ -79,13 +79,13 @@ test('changing a pin target requires a fresh bound review', () => {
         policy,
         now: insideReviewWindow,
       }),
-    /postcss changed from reviewed target 8\.5\.25 to 8\.5\.26/
+    /esbuild@0\.27\.7 changed from reviewed target 0\.28\.1 to 0\.28\.2/
   );
 });
 
 test('removed overrides cannot leave stale policy entries', () => {
   const changedOverrides = new Map(overrides);
-  changedOverrides.delete('postcss');
+  changedOverrides.delete('esbuild@0.27.7');
   assert.throws(
     () =>
       validateExactOverridePolicy({
@@ -93,7 +93,7 @@ test('removed overrides cannot leave stale policy entries', () => {
         policy,
         now: insideReviewWindow,
       }),
-    /stale or non-registry selector postcss/
+    /stale or non-registry selector esbuild@0\.27\.7/
   );
 });
 

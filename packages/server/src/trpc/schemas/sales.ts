@@ -116,7 +116,7 @@ export const salePaymentInput = z
      * id travels: the amount and destination are re-read server-side, so a
      * client cannot latch a tender onto someone else's presentation.
      */
-    presentationId: z.string().min(1).max(64).optional(),
+    presentationId: z.string().trim().min(1).max(64).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

@@ -423,9 +423,11 @@
       "epayco": "ePayco",
       "mercado_pago": "Mercado Pago",
       "nequi": "Nequi",
-      "daviplata": "Daviplata"
+      "daviplata": "Daviplata",
+      "static_qr": "QR estático"
     },
     "kind": {
+      "presentation": "QR mostrado",
       "charge": "Cobro",
       "refund": "Devolución",
       "get_status": "Consulta de estado"
@@ -439,7 +441,10 @@
       "timeout": "Timeout",
       "retrying": "Reintentando",
       "settled": "Liquidado",
-      "dead_letter": "Dead letter"
+      "dead_letter": "Dead letter",
+      "presented": "Presentado",
+      "linked": "Vinculado",
+      "closed_admin": "Cerrado"
     },
     "byRail": {
       "title": "Resumen por proveedor",
@@ -614,7 +619,60 @@
         }
       }
     },
-    "kicker": "Pagos"
+    "kicker": "Pagos",
+    "transfers": {
+      "title": "Conciliación de transferencias",
+      "kicker": "Conciliación",
+      "countersTitle": "Estado de los cobros de hoy",
+      "derivedTitle": "Presentaciones y dinero de hoy",
+      "buckets": {
+        "reported": "Reportados",
+        "confirmed": "Confirmados",
+        "rejected": "Rechazados",
+        "awaitingReconciliation": "Por conciliar",
+        "pending": "Pendientes",
+        "pendingPresentations": "Presentaciones QR abiertas",
+        "expiredPresentations": "Presentaciones vencidas",
+        "unlinkedPresentations": "Sin venta vinculada",
+        "partialDeposits": "Abonos parciales o múltiples",
+        "excess": "Cobros con excedente",
+        "unappliedAmount": "Dinero no aplicado"
+      },
+      "bucketHints": {
+        "confirmed": "Confirmados por el operador o por el proveedor",
+        "expiredPresentations": "Vencidas y aún pendientes de cruce bancario",
+        "unlinkedPresentations": "Presentaciones que terminaron sin una venta asociada",
+        "partialDeposits": "Cobros con abonos parciales o cubiertos en varios abonos",
+        "unappliedAmount": "Excedentes o abonos sobre cobros anulados que no se aplicaron a una venta"
+      },
+      "columns": {
+        "sale": "Venta",
+        "reference": "Referencia",
+        "amount": "Esperado",
+        "applied": "Aplicado",
+        "surplus": "Excedente",
+        "status": "Estado",
+        "createdAt": "Creado",
+        "actions": "Acciones"
+      },
+      "status": {
+        "pending": "Pendiente",
+        "customer_reported": "Reportado por el cliente",
+        "manual_confirmed": "Confirmado manualmente",
+        "provider_confirmed": "Confirmado por el proveedor",
+        "rejected": "Rechazado",
+        "needs_reconciliation": "Por conciliar",
+        "cancelled": "Cancelado",
+        "missing": "Sin registrar"
+      },
+      "actions": {
+        "deposit": "Registrar abono",
+        "noPermission": "Solo un gerente o un administrador puede registrar un abono",
+        "noSite": "Este cobro no tiene sede de destino, así que no se puede conciliar desde aquí"
+      },
+      "emptyTitle": "No hay transferencias por conciliar",
+      "emptyState": "Ningún cobro por transferencia está esperando cruce bancario en este momento."
+    }
   },
   "authority": {
     "hub": {

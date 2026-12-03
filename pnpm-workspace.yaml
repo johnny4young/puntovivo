@@ -104,26 +104,18 @@ overrides:
   '@codemirror/theme-one-dark>@codemirror/language': '6.13.1'
   'plist>@xmldom/xmldom': '0.9.12'
   filelist: '2.0.2'
-  postcss: '8.5.25'
   tmp: '0.2.7'
   # Security floors for transitive toolchain/runtime dependencies. Keep the
   # narrow parent or vulnerable-version selectors so unrelated dependency
   # lines can continue following their owners' compatible ranges.
   'jspdf>dompurify': '3.4.17'
-  'nanoid@3.3.16': '3.3.18'
-  'find-my-way@9.6.0': '9.7.0'
   'esbuild@0.27.7': '0.28.1'
-  'esbuild@0.28.0': '0.28.1'
-  'js-yaml@4.3.0': '4.3.2'
-  'js-yaml@4.3.1': '4.3.2'
   'fast-uri@>=3.0.0 <3.1.9': '3.1.9'
   'fast-uri@>=4.0.0 <4.2.3': '4.2.3'
   'undici@>=6.0.0 <6.29.1': '6.29.1'
   'undici@>=7.0.0 <7.30.1': '7.30.1'
   'undici@>=8.0.0 <8.12.3': '8.12.3'
   'ip-address@>=10.0.0 <10.7.4': '10.7.4'
-  'source-map-js@1.2.1': '1.2.2'
-  'fast-jwt@6.3.2': '6.3.4'
   'glob@>=9.0.0 <14.0.6': '14.0.6'
   'cross-spawn@>=7.0.0 <7.1.0': '7.1.2'
   'ws@>=8.0.0 <8.23.0': '8.23.1'
@@ -134,7 +126,7 @@ overrides:
 # 0.9.12 is the published fix for the EntityReference serialization advisory
 # and supersedes 0.9.11, which upstream marked vulnerable. It is still the
 # newest published release; its bounded deprecation-floor review expires
-# 2026-12-02.
+# 2027-01-01.
 minimumReleaseAgeExclude:
   - '@xmldom/xmldom@0.9.12'
   # Same owner's kit, published the day it was adopted; drop once 0.2.0 ages past the window.

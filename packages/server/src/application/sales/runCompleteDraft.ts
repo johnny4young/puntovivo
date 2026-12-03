@@ -1042,7 +1042,7 @@ export async function runCompleteDraft(
               createdAt: now,
             })
             .run();
-          if (payment.presentationId) {
+          if (payment.method === 'transfer' && payment.presentationId) {
             linkPresentationToTender(tx, {
               tenantId: ctx.tenantId,
               siteId: activeCashSession.siteId,

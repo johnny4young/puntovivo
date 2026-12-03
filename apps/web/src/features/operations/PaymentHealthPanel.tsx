@@ -16,12 +16,16 @@ import { PaymentBreakdownSection } from './PaymentBreakdownSection';
 import { PaymentHealthSummary, PaymentRailSummary } from './PaymentHealthOverview';
 import { PaymentMismatchSection } from './PaymentMismatchSection';
 import { PaymentProposalSection } from './PaymentProposalSection';
+import { TransferReconciliationSection } from './TransferReconciliationSection';
 import {
   getPaymentErrorMessage,
   PAYMENT_BREAKDOWN_WINDOW_DAYS,
   paymentStatusTone,
   RETRIABLE_PAYMENT_STATUSES,
 } from './paymentHealthPresentation';
+
+/** Outbox rows the panel tails. */
+const OUTBOX_ROW_LIMIT = 20;
 
 interface PaymentHealthPanelProps {
   /** Counts a deliberate control activation inside a measured recovery. */
@@ -74,7 +78,7 @@ export function PaymentHealthPanel({
   );
   const outboxQuery = trpc.payments.peekOutbox.useQuery(
     {
-      limit: 20,
+      limit: OUTBOX_ROW_LIMIT,
     },
     {
       staleTime: 30_000,
@@ -202,6 +206,10 @@ export function PaymentHealthPanel({
 
       <PaymentProposalSection isAdmin={isAdmin} />
 
+      {/* Transfer reconciliation lives inside this tab instead of a separate
+          navigation entry, backed directly by payments.transferReconciliation. */}
+      <TransferReconciliationSection />
+
       <section className="card p-6 space-y-4">
         <h3 className="pv-title text-lg">{t('payments.outbox.title')}</h3>
 
@@ -243,8 +251,11 @@ export function PaymentHealthPanel({
                 </thead>
                 <tbody>
                   {outboxPagination.pageRows.map(row => {
+                    const isPresentation = row.kind === 'presentation';
                     const isSettled = row.status === 'settled';
-                    const canRetryStatus = RETRIABLE_PAYMENT_STATUSES.has(row.status);
+                    const canRetryStatus =
+                      !isPresentation && RETRIABLE_PAYMENT_STATUSES.has(row.status);
+                    const canMarkSettled = !isPresentation && !isSettled;
                     const isRetryPending = retryMutation.isPending && retryTargetId === row.id;
                     const isMarkSettledPending =
                       markSettledMutation.isPending && markSettledTargetId === row.id;
@@ -288,12 +299,12 @@ export function PaymentHealthPanel({
                             </Button>
                             <Button
                               type="button"
-                              disabled={!isAdmin || isSettled || isMarkSettledPending}
+                              disabled={!isAdmin || !canMarkSettled || isMarkSettledPending}
                               title={
                                 !isAdmin ? t('payments.outbox.actions.noPermission') : undefined
                               }
                               onClick={() => {
-                                if (!isAdmin || isSettled) return;
+                                if (!isAdmin || !canMarkSettled) return;
                                 setProviderTxInput('');
                                 setMarkSettledTargetId(row.id);
                               }}

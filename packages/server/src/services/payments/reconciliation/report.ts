@@ -4,7 +4,7 @@
  * @module services/payments/reconciliation/report
  */
 
-import { and, eq, gte, not } from 'drizzle-orm';
+import { and, eq, gte, ne, not } from 'drizzle-orm';
 import { paymentOutbox, salePayments } from '../../../db/schema.js';
 import type { PaymentOutboxStatus, PaymentRailId } from '../../../db/schema.js';
 import type { DatabaseInstance } from '../../../db/index.js';
@@ -91,6 +91,7 @@ export async function getPaymentReconciliation(
     .where(
       and(
         eq(paymentOutbox.tenantId, tenantId),
+        ne(paymentOutbox.kind, 'presentation'),
         gte(paymentOutbox.createdAt, since),
         // A charge the register left was never money owed to the store.
         not(isCancelledByRegister())

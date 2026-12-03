@@ -1,4 +1,9 @@
 import i18next from '@/i18n';
+// Primed explicitly: a namespace file added after the glob was first resolved is
+// not always picked up by the eager glob, and the deposit dialog must never
+// suspend in a unit test.
+import enTransferDeposits from '../i18n/locales/en/transferDeposits.json';
+import esTransferDeposits from '../i18n/locales/es/transferDeposits.json';
 
 /**
  * test-only synchronous priming of every i18n namespace.
@@ -28,4 +33,6 @@ export function registerAllNamespacesForTest(): void {
     if (!language || !namespace) continue;
     i18next.addResourceBundle(language, namespace, resource, true, true);
   }
+  i18next.addResourceBundle('en', 'transferDeposits', enTransferDeposits, true, true);
+  i18next.addResourceBundle('es', 'transferDeposits', esTransferDeposits, true, true);
 }

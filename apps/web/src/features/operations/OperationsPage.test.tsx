@@ -174,6 +174,34 @@ vi.mock('@/lib/trpc', () => ({
           error: null,
         }),
       },
+      // Reads the mounted reconciliation subsection reaches on the
+      // `?tab=payments` path. Empty on purpose — this file asserts the page
+      // navigation, and the subsection has its own test file.
+      transferReconciliation: {
+        useQuery: () => ({
+          data: {
+            counters: {},
+            presentationCounters: { open: 0, expired: 0, unlinked: 0 },
+            depositMetrics: { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 },
+            rows: [],
+          },
+          isLoading: false,
+          error: null,
+          isSuccess: true,
+        }),
+      },
+      pendingTransfers: {
+        useQuery: () => ({
+          data: [],
+          isLoading: false,
+          isError: false,
+          isSuccess: true,
+          refetch: vi.fn(),
+        }),
+      },
+      registerManualDeposit: {
+        useMutation: () => ({ isPending: false, mutateAsync: vi.fn() }),
+      },
       retryOutbox: {
         useMutation: () => ({ isPending: false, mutateAsync: vi.fn() }),
       },

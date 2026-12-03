@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { keepPreviousData } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, Clock, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -152,7 +152,7 @@ export function SalePaymentTransferSection({
     autoConfirmedRef.current = approvedReference;
     onConfirm();
   }, [approvedReference, canSubmit, onConfirm, referenceValid]);
-  const displayOwner = presentationId ?? 'static-qr';
+  const displayOwner = useId();
   useEffect(() => {
     if (!presentationLive) {
       clearDisplayTransfer(displayOwner);
@@ -380,6 +380,7 @@ function WalletStatusNote({
           type="button"
           className="ml-auto shrink-0 font-semibold text-primary-700 underline"
           title={t('payment.wallet.cancelAttemptHint')}
+          disabled={autoConfirming}
           onClick={onCancelAttempt}
           data-testid="sale-payment-wallet-cancel"
         >

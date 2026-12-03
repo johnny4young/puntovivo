@@ -787,7 +787,7 @@ export async function runFreshSale(
           amount: tenderAmount,
         });
         if (input.status === 'completed') {
-          if (payment.presentationId) {
+          if (payment.method === 'transfer' && payment.presentationId) {
             linkPresentationToTender(tx, {
               tenantId: ctx.tenantId,
               siteId: saleSiteId,

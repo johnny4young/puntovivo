@@ -23,24 +23,18 @@
     },
     {
       "category": "security-floor",
-      "reviewedOn": "2026-11-02",
-      "reviewBy": "2026-12-02",
-      "reason": "Force vulnerable transitive versions to patched releases through the narrowest known selector instead of suppressing low-severity advisories.",
+      "reviewedOn": "2026-12-02",
+      "reviewBy": "2027-01-01",
+      "reason": "Force the vulnerable esbuild 0.27.7 line, still pinned exactly by an owner, to the patched 0.28.1 release through the narrowest known selector instead of suppressing low-severity advisories.",
       "removalCriteria": "Remove a selector when the lockfile has no vulnerable path without it; otherwise advance the floor to the newest owner-compatible patched release and rerun the full dependency audit.",
       "pins": {
-        "postcss": "8.5.25",
-        "nanoid@3.3.16": "3.3.18",
-        "find-my-way@9.6.0": "9.7.0",
-        "esbuild@0.27.7": "0.28.1",
-        "esbuild@0.28.0": "0.28.1",
-        "js-yaml@4.3.0": "4.3.2",
-        "js-yaml@4.3.1": "4.3.2"
+        "esbuild@0.27.7": "0.28.1"
       }
     },
     {
       "category": "deprecation-floor",
-      "reviewedOn": "2026-11-02",
-      "reviewBy": "2026-12-02",
+      "reviewedOn": "2026-12-02",
+      "reviewBy": "2027-01-01",
       "reason": "Replace upstream-deprecated runtime and packaging transitives with the narrowest maintained owner-compatible releases.",
       "removalCriteria": "Remove a selector after every owner resolves a non-deprecated release without it and the dependency, desktop packaging, and applicable workspace gates remain clean.",
       "pins": {
@@ -66,32 +60,12 @@
     },
     {
       "category": "compatibility",
-      "reviewedOn": "2026-11-02",
-      "reviewBy": "2026-12-02",
+      "reviewedOn": "2026-12-02",
+      "reviewBy": "2027-01-01",
       "reason": "Remove got and its unpatched cache dependency from app-builder-lib using the maintained fetch downloader, paired with the compatibility patch that preserves request deadlines, environment proxies, progress and checksum validation under the pinned Node line. Forge 8 independently removes got and fast-glob.",
       "removalCriteria": "Remove this selector and the compatibility patch when app-builder-lib owns @electron/get 5 or later with fetch-compatible deadlines and proxy handling and the downloader plus packaging gates pass without them.",
       "pins": {
         "app-builder-lib>@electron/get": "5.1.0"
-      }
-    },
-    {
-      "category": "security-floor",
-      "reviewedOn": "2026-11-02",
-      "reviewBy": "2026-12-02",
-      "reason": "Patch source-map-js 1.2.1 (GHSA-68fv-2mgg-jv7q, indexed source-map section offsets, reachable through sanitize-html>postcss) to its first patched release on the same major line. The http-cache-semantics floor carried on the base branch is not needed here: this graph no longer contains got, cacheable-request or http-cache-semantics.",
-      "removalCriteria": "Remove this selector once postcss and @tailwindcss/node resolve the patched floor without it and the full dependency audit plus all applicable workspace gates pass.",
-      "pins": {
-        "source-map-js@1.2.1": "1.2.2"
-      }
-    },
-    {
-      "category": "security-floor",
-      "reviewedOn": "2026-11-02",
-      "reviewBy": "2026-12-02",
-      "reason": "Patch fast-jwt 6.3.2 (GHSA-x937-hj6v-793p, the verifier cache accepting expired tokens that carry no iat, runtime-reachable through @fastify/jwt in the server and the desktop-embedded server) to its first patched release on the same major line, inside the range @fastify/jwt already accepts.",
-      "removalCriteria": "Remove this selector once @fastify/jwt resolves fast-jwt 6.3.4 or later without it and the full dependency audit plus the server and desktop gates pass.",
-      "pins": {
-        "fast-jwt@6.3.2": "6.3.4"
       }
     },
     {
