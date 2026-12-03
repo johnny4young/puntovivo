@@ -340,7 +340,7 @@ test('HTTP consumers keep patched undici releases within their existing major li
     ['app-builder-lib', '7.30.1'],
     ['node-gyp', '6.29.1'],
     ['@ai-sdk/provider-utils', '7.30.1'],
-    ['jsdom', '8.12.3'],
+    ['jsdom', '8.14.0'],
   ];
   for (const [owner, version] of owners) {
     const ownerRequire = createRequire(require.resolve(owner + '/package.json'));
