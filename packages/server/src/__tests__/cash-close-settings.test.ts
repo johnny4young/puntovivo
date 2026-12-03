@@ -69,6 +69,21 @@ describe('cashCloseSettings', () => {
     expect(restored.blindClose).toBe(true);
   });
 
+  it('merges a paymentFeeRates patch and clears a rate sent as zero', async () => {
+    const caller = appRouter.createCaller(buildContext('admin'));
+    await caller.cashCloseSettings.update({ paymentFeeRates: { card: 3, loyalty: 1.5 } });
+
+    const merged = await caller.cashCloseSettings.update({ paymentFeeRates: { transfer: 0.8 } });
+    expect(merged.paymentFeeRates).toEqual({ card: 3, loyalty: 1.5, transfer: 0.8 });
+
+    const cleared = await caller.cashCloseSettings.update({ paymentFeeRates: { card: 0 } });
+    expect(cleared.paymentFeeRates).toEqual({ loyalty: 1.5, transfer: 0.8 });
+
+    await caller.cashCloseSettings.update({
+      paymentFeeRates: { loyalty: 0, transfer: 0 },
+    });
+  });
+
   it('treats an empty patch as a true no-op (no tenants write, updated_at untouched)', async () => {
     const caller = appRouter.createCaller(buildContext('admin'));
     const db = getDatabase();

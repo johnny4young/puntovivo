@@ -146,7 +146,7 @@ describe('CompanyCashCloseSettingsCard', () => {
     });
   });
 
-  it('keeps rates this card does not edit and rejects an out-of-range commission', () => {
+  it('sends only the rates it edits and rejects an out-of-range commission', () => {
     getResponse = {
       ...getResponse,
       paymentFeeRates: { loyalty: 1.5 } as typeof getResponse.paymentFeeRates,
@@ -162,7 +162,7 @@ describe('CompanyCashCloseSettingsCard', () => {
     fireEvent.change(cardInput, { target: { value: '3' } });
     fireEvent.click(screen.getByTestId('cash-close-commissions-save'));
     expect(updateMutate).toHaveBeenCalledWith({
-      paymentFeeRates: { loyalty: 1.5, card: 3, transfer: 0, cash: 0, credit: 0, other: 0 },
+      paymentFeeRates: { card: 3, transfer: 0, cash: 0, credit: 0, other: 0 },
     });
   });
 });
