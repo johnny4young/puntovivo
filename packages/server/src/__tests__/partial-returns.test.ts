@@ -2051,4 +2051,69 @@ describe('normalized partial returns', () => {
       ])
     );
   });
+
+  it('does not mint store credit when returning a legacy credit sale that never booked a customer ledger entry', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const customerId = nanoid();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name: 'Cliente Legacy Sin Asiento',
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({ name: 'Legacy Fiado', price: 15_000, stock: 3 });
+    const completed = await completeSale(context(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId, quantity: 1, unitPrice: 15_000, discount: 0 }],
+      payments: [{ method: 'credit', amount: 15_000, reference: null }],
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    const lineId = await saleLineId(saleId);
+
+    // Simulate a pre-ledger legacy credit sale: no sale_payments row and no sale ledger row.
+    await db.delete(salePayments).where(eq(salePayments.saleId, saleId));
+    await db.delete(customerLedgerEntries).where(eq(customerLedgerEntries.referenceSaleId, saleId));
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
+
+    await returnSale(context({ deviceId }), {
+      id: saleId,
+      items: [{ saleItemId: lineId, quantity: 1 }],
+      destination: 'original',
+    });
+
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
+    const creditAccount = await db
+      .select()
+      .from(storeCreditAccounts)
+      .where(
+        and(
+          eq(storeCreditAccounts.tenantId, tenantId),
+          eq(storeCreditAccounts.customerId, customerId)
+        )
+      )
+      .get();
+    expect(creditAccount).toBeUndefined();
+    const allocations = await db
+      .select({
+        originalMethod: saleReturnPaymentAllocations.originalMethod,
+        destination: saleReturnPaymentAllocations.destination,
+        amount: saleReturnPaymentAllocations.amount,
+      })
+      .from(saleReturnPaymentAllocations)
+      .innerJoin(saleReturns, eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id))
+      .where(and(eq(saleReturns.tenantId, tenantId), eq(saleReturns.saleId, saleId)))
+      .all();
+    expect(allocations).toEqual([
+      { originalMethod: 'credit', destination: 'receivable', amount: 15_000 },
+    ]);
+  });
 });

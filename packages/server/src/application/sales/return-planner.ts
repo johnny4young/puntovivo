@@ -12,6 +12,7 @@ import { readCustomerBalance } from '../../services/credit-limit.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  customerLedgerEntries,
   products,
   saleItemLots,
   saleItemSerials,
@@ -1039,6 +1040,21 @@ export function buildReturnPlan(
   }
   const fullyReturned = remainingSaleAmount - refundAmount <= EPSILON && allLineQuantitiesReturned;
 
+  const hasSaleCustomerLedgerBooking =
+    sale.customerId !== null &&
+    db
+      .select({ amount: customerLedgerEntries.amount })
+      .from(customerLedgerEntries)
+      .where(
+        and(
+          eq(customerLedgerEntries.tenantId, tenantId),
+          eq(customerLedgerEntries.customerId, sale.customerId),
+          eq(customerLedgerEntries.referenceSaleId, sale.id),
+          eq(customerLedgerEntries.kind, 'sale')
+        )
+      )
+      .all()
+      .some(row => row.amount > 0);
   const persistedPaymentSources =
     payments.length > 0
       ? payments.map(payment => ({
@@ -1046,7 +1062,7 @@ export function buildReturnPlan(
           method: payment.method,
           amount: payment.amount,
           loyaltyPoints: payment.loyaltyPoints,
-          affectsCustomerLedger: payment.method === 'credit',
+          affectsCustomerLedger: payment.method === 'credit' && hasSaleCustomerLedgerBooking,
         }))
       : [
           {
@@ -1054,7 +1070,7 @@ export function buildReturnPlan(
             method: sale.paymentMethod,
             amount: sale.total,
             loyaltyPoints: null,
-            affectsCustomerLedger: sale.paymentMethod === 'credit',
+            affectsCustomerLedger: sale.paymentMethod === 'credit' && hasSaleCustomerLedgerBooking,
           },
         ];
   const invalidCustomerValueSource = persistedPaymentSources.find(

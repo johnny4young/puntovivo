@@ -18,6 +18,12 @@ const state = vi.hoisted(() => ({
   lookupFails: false,
   commitFails: false,
   approvalInput: null as null | { summary: { amount?: number } },
+  customAllocations: null as null | Array<{
+    salePaymentId: string | null;
+    originalMethod: string;
+    destination: string;
+    amount: number;
+  }>,
 }));
 const refetchApproval = vi.hoisted(() => vi.fn());
 const returnSale = vi.hoisted(() => vi.fn());
@@ -37,9 +43,11 @@ vi.mock('@/lib/trpc', () => ({
           const refundAmount = input.items.reduce((sum, item) => sum + item.quantity * 1000, 0);
           return {
             data: {
-              refundAmount,
-              cashAmount: refundAmount,
-              allocations: [
+              refundAmount: state.customAllocations
+                ? state.customAllocations.reduce((sum, row) => sum + row.amount, 0)
+                : refundAmount,
+              cashAmount: state.customAllocations ? 0 : refundAmount,
+              allocations: state.customAllocations ?? [
                 {
                   salePaymentId: 'pay-1',
                   originalMethod: 'cash',
@@ -430,5 +438,40 @@ describe('TillReturnSheet', () => {
     expect(await screen.findByTestId('till-return-nothing')).toHaveTextContent(
       'This sale has already been fully returned.'
     );
+  });
+
+  it('aggregates duplicate store-credit allocation segments in the refund breakdown', async () => {
+    const user = userEvent.setup();
+    state.customAllocations = [
+      {
+        salePaymentId: 'pay-cash',
+        originalMethod: 'cash',
+        destination: 'store_credit',
+        amount: 5_000,
+      },
+      {
+        salePaymentId: 'pay-credit',
+        originalMethod: 'credit',
+        destination: 'receivable',
+        amount: 5_000,
+      },
+      {
+        salePaymentId: 'pay-credit',
+        originalMethod: 'credit',
+        destination: 'store_credit',
+        amount: 10_000,
+      },
+    ];
+    try {
+      render(<TillReturnSheet onClose={vi.fn()} />);
+      await scan(user);
+      await user.click(await screen.findByTestId('till-return-check-l-oil'));
+      const amountBox = screen.getByTestId('till-return-amount');
+      expect(amountBox.textContent?.match(/Store credit/gi)).toHaveLength(1);
+      expect(amountBox).toHaveTextContent(/15[.,]000/);
+      expect(amountBox).toHaveTextContent(/5[.,]000/);
+    } finally {
+      state.customAllocations = null;
+    }
   });
 });
