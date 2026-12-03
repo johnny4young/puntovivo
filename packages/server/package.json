@@ -83,7 +83,7 @@
     "@fastify/rate-limit": "^11.3.0",
     "@puntovivo/shared": "workspace:*",
     "@sentry/node": "^11.20.0",
-    "@trpc/server": "^11.32.2",
+    "@trpc/server": "^11.28.5",
     "@xmldom/xmldom": "0.9.12",
     "ai": "^7.0.185",
     "argon2": "^0.45.2",

@@ -255,14 +255,14 @@ importers:
         specifier: ^3.14.29
         version: 3.14.29(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@trpc/client':
-        specifier: ^11.32.2
-        version: 11.32.2(@trpc/server@11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)
+        specifier: ^11.28.5
+        version: 11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)
       '@trpc/react-query':
         specifier: ^11.28.5
-        version: 11.28.5(@tanstack/react-query@5.108.4(@types/react@19.3.0)(react@19.3.1))(@trpc/client@11.32.2(@trpc/server@11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2))(@trpc/server@11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)(react@19.3.1)
+        version: 11.28.5(@tanstack/react-query@5.108.4(@types/react@19.3.0)(react@19.3.1))(@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2))(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)(react@19.3.1)
       '@trpc/server':
-        specifier: ^11.32.2
-        version: 11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8)
+        specifier: ^11.28.5
+        version: 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)
       '@uiw/react-codemirror':
         specifier: ^4.25.13
         version: 4.25.13(@codemirror/autocomplete@6.20.4)(@codemirror/language@6.13.1)(@codemirror/lint@6.9.8)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2)(codemirror@6.0.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -288,8 +288,8 @@ importers:
         specifier: ^1.4.1
         version: 1.4.1
       i18next:
-        specifier: ^27.2.10
-        version: 27.2.10(@typescript/typescript6@6.0.2)
+        specifier: ^26.4.0
+        version: 26.4.0(@typescript/typescript6@6.0.2)
       i18next-resources-to-backend:
         specifier: ^1.3.0
         version: 1.3.0
@@ -303,8 +303,8 @@ importers:
         specifier: ^3.10.2
         version: 3.10.2
       lucide-react:
-        specifier: ^1.84.0
-        version: 1.84.0(@types/react@19.3.0)(react@19.3.1)
+        specifier: ^1.34.0
+        version: 1.34.0(react@19.3.1)
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -315,11 +315,11 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       react-hook-form:
-        specifier: ^7.92.0
-        version: 7.92.0(@types/react@19.3.0)(react@19.3.1)
+        specifier: ^7.86.0
+        version: 7.86.0(react@19.3.1)
       react-i18next:
-        specifier: ^18.0.3
-        version: 18.0.3(@types/react@19.3.0)(@typescript/typescript6@6.0.2)(i18next@27.2.10(@typescript/typescript6@6.0.2))(react@19.3.1)
+        specifier: ^17.0.12
+        version: 17.0.12(@typescript/typescript6@6.0.2)(i18next@26.4.0(@typescript/typescript6@6.0.2))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react-router:
         specifier: ^8.5.3
         version: 8.5.3(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -442,8 +442,8 @@ importers:
         specifier: ^11.20.0
         version: 11.20.0
       '@trpc/server':
-        specifier: ^11.32.2
-        version: 11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8)
+        specifier: ^11.28.5
+        version: 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)
       '@xmldom/xmldom':
         specifier: 0.9.12
         version: 0.9.12
@@ -2307,10 +2307,10 @@ packages:
     peerDependencies:
       '@testing-library/dom': '>=7.21.4'
 
-  '@trpc/client@11.32.2':
-    resolution: {integrity: sha512-YPpPQ7QBZzAHKIZZzy6XggezCTyo3PQ0CuY3JvV1gk9XFywHIHkypBdIgSfrruDU0wczoK+Tky+0S/1a7EyU0w==}
+  '@trpc/client@11.28.5':
+    resolution: {integrity: sha512-vJgiu8pmiitsX0IMpIybiaBl798jhhQ5vtqf62svjkdVbv5aHJZNNuazTGYLFTjmHoCjLuwMKeY1qlVr0a7VSQ==}
     peerDependencies:
-      '@trpc/server': 11.32.2
+      '@trpc/server': 11.28.5
       typescript: '>=5.7.2'
 
   '@trpc/react-query@11.28.5':
@@ -2322,8 +2322,8 @@ packages:
       react: '>=18.2.0'
       typescript: '>=5.7.2'
 
-  '@trpc/server@11.32.2':
-    resolution: {integrity: sha512-4DEsVi9Y0IY9kYaofrUCXOL/B4MYutTTnfSknxi00VEXyANxZZFZYIF+XKpI1Z5zQQoSGAnB9NolF7ghiYM6uQ==}
+  '@trpc/server@11.28.5':
+    resolution: {integrity: sha512-j7e+BuqHr7AEwLfUdBMT1Ph9JlKtBfOYdg2tix7SJbpSQK0a+8xVlgVK7XkTy0PY/8JI+DHQrplhlblSoiEd/Q==}
     peerDependencies:
       '@types/aws-lambda': '*'
       '@types/express': '*'
@@ -3916,9 +3916,8 @@ packages:
   i18next-resources-to-backend@1.3.0:
     resolution: {integrity: sha512-tpSsuGjgK146b9XkCZuaZCDHRc2UMudpNpFFD8grJLUq7vIz1AkXrSlZhaWCtjvgMnGmAXNBuzcUFm0i71O/pA==}
 
-  i18next@27.2.10:
-    resolution: {integrity: sha512-v2hQPOZ4yvfhK5CNyXevVjneTX85rDxgTKSV96tftmp89yrF1MEFIDV0i6jYKEnzR3lnWDe62HktDFy6624/UQ==}
-    engines: {node: '>=22'}
+  i18next@26.4.0:
+    resolution: {integrity: sha512-rsmK5bFqsD1AetSFSIa43wtNR4WpvvH4p0tLEsTxkC7QTrfdFm06nbQ95bh8Og4wwaCnUEcm9DVYL2cgxitiQg==}
     peerDependencies:
       typescript: ^5 || ^6 || ^7
     peerDependenciesMeta:
@@ -4411,14 +4410,10 @@ packages:
     resolution: {integrity: sha512-Jo6dJ04CmSjuznwJSS3pUeWmd/H0ffTlkXXgwZi+eq1UCmqQwCh+eLsYOYCwY991i2Fah4h1BEMCx4qThGbsiA==}
     engines: {node: '>=10'}
 
-  lucide-react@1.84.0:
-    resolution: {integrity: sha512-kTIK/SVxMHW/d7hpjgleufRON3s6iWOvv7w9C8AeGQDYM4tDyWp58xltDHzlh7+x2uydNevrr7FgiAv0/dynLA==}
+  lucide-react@1.34.0:
+    resolution: {integrity: sha512-vnjGJNI7Htk5+oWW8gXGuaLgwgAb0T6/iZbBrp9JCfRFwdNWZ0YTm3eyxjOLgwN6r8iyAf3UA70zNmBRBNv7yg==}
     peerDependencies:
-      '@types/react': '*'
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
-    peerDependenciesMeta:
-      '@types/react':
-        optional: true
 
   lz-string@1.5.0:
     resolution: {integrity: sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ==}
@@ -4862,26 +4857,24 @@ packages:
     peerDependencies:
       react: ^19.3.1
 
-  react-hook-form@7.92.0:
-    resolution: {integrity: sha512-O5ILyY5fYHN7N13Pfxpe55KboyNFsJdM03BHpshQkClJd8raugiAUGY7VjifITrfhVxyx81ko25azXCoayhf1w==}
+  react-hook-form@7.86.0:
+    resolution: {integrity: sha512-4kbWJrh5jPZt1+YqVcXcGKffGcXV/XVbozknLh0Yjh0KhpoAkus21TAQhzRYqNwFkkObmnSvRlZZ3GT+ehoIrA==}
     engines: {node: '>=18.0.0'}
     peerDependencies:
-      '@types/react': '*'
       react: ^16.8.0 || ^17 || ^18 || ^19
-    peerDependenciesMeta:
-      '@types/react':
-        optional: true
 
-  react-i18next@18.0.3:
-    resolution: {integrity: sha512-S84rtVuaKuiRtoCOspbGEaDlFjka+KvK/A5YCOr4LQ41XF3iJOrJ5rqQTD/jJHFVUf6X1i4ZMN5PGGgpz8NN6g==}
-    engines: {node: '>=22'}
+  react-i18next@17.0.12:
+    resolution: {integrity: sha512-lFWPEGkxQ6RhusdUkysFBD58VHfSSzvHBzqMgN0SvfVpdQGfwtNkStTqdy08/sJd7s807qqutgx93fRpD0DJ3Q==}
     peerDependencies:
-      '@types/react': '*'
-      i18next: '>= 27.0.1'
-      react: '>= 18.0.0'
+      i18next: '>= 26.2.0'
+      react: '>= 16.8.0'
+      react-dom: '*'
+      react-native: '*'
       typescript: ^5 || ^6 || ^7
     peerDependenciesMeta:
-      '@types/react':
+      react-dom:
+        optional: true
+      react-native:
         optional: true
       typescript:
         optional: true
@@ -7532,20 +7525,20 @@ snapshots:
     dependencies:
       '@testing-library/dom': 10.4.2
 
-  '@trpc/client@11.32.2(@trpc/server@11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)':
+  '@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)':
     dependencies:
-      '@trpc/server': 11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8)
+      '@trpc/server': 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)
       typescript: '@typescript/typescript6@6.0.2'
 
-  '@trpc/react-query@11.28.5(@tanstack/react-query@5.108.4(@types/react@19.3.0)(react@19.3.1))(@trpc/client@11.32.2(@trpc/server@11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2))(@trpc/server@11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)(react@19.3.1)':
+  '@trpc/react-query@11.28.5(@tanstack/react-query@5.108.4(@types/react@19.3.0)(react@19.3.1))(@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2))(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)(react@19.3.1)':
     dependencies:
       '@tanstack/react-query': 5.108.4(@types/react@19.3.0)(react@19.3.1)
-      '@trpc/client': 11.32.2(@trpc/server@11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)
-      '@trpc/server': 11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8)
+      '@trpc/client': 11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)
+      '@trpc/server': 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)
       react: 19.3.1
       typescript: '@typescript/typescript6@6.0.2'
 
-  '@trpc/server@11.32.2(@typescript/typescript6@6.0.2)(fastify@5.12.8)':
+  '@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)':
     dependencies:
       typescript: '@typescript/typescript6@6.0.2'
     optionalDependencies:
@@ -9238,7 +9231,7 @@ snapshots:
     dependencies:
       '@babel/runtime': 7.29.16
 
-  i18next@27.2.10(@typescript/typescript6@6.0.2):
+  i18next@26.4.0(@typescript/typescript6@6.0.2):
     optionalDependencies:
       typescript: '@typescript/typescript6@6.0.2'
 
@@ -9698,11 +9691,9 @@ snapshots:
     dependencies:
       yallist: 4.0.0
 
-  lucide-react@1.84.0(@types/react@19.3.0)(react@19.3.1):
+  lucide-react@1.34.0(react@19.3.1):
     dependencies:
       react: 19.3.1
-    optionalDependencies:
-      '@types/react': 19.3.0
 
   lz-string@1.5.0: {}
 
@@ -10134,19 +10125,19 @@ snapshots:
       react: 19.3.1
       scheduler: 0.28.0
 
-  react-hook-form@7.92.0(@types/react@19.3.0)(react@19.3.1):
+  react-hook-form@7.86.0(react@19.3.1):
     dependencies:
       react: 19.3.1
-    optionalDependencies:
-      '@types/react': 19.3.0
 
-  react-i18next@18.0.3(@types/react@19.3.0)(@typescript/typescript6@6.0.2)(i18next@27.2.10(@typescript/typescript6@6.0.2))(react@19.3.1):
+  react-i18next@17.0.12(@typescript/typescript6@6.0.2)(i18next@26.4.0(@typescript/typescript6@6.0.2))(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
+      '@babel/runtime': 7.29.7
       html-parse-stringify: 4.0.1
-      i18next: 27.2.10(@typescript/typescript6@6.0.2)
+      i18next: 26.4.0(@typescript/typescript6@6.0.2)
       react: 19.3.1
+      use-sync-external-store: 1.6.0(react@19.3.1)
     optionalDependencies:
-      '@types/react': 19.3.0
+      react-dom: 19.3.1(react@19.3.1)
       typescript: '@typescript/typescript6@6.0.2'
 
   react-is@17.0.2: {}
