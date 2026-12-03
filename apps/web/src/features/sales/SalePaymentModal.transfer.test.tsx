@@ -210,9 +210,16 @@ describe('SalePaymentModal — transfer', () => {
     expect(values.paymentMethod).toBe('transfer');
     expect(values.amountReceived).toBe(100);
     expect(values.tenders).toEqual([
-      { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-1' },
+      {
+        method: 'transfer',
+        amount: 100,
+        reference: '482190',
+        transferDestinationId: 'd-breb',
+        presentationId: 'pres-1',
+      },
     ]);
     expect(values).not.toHaveProperty('transferReference');
+    expect(values).not.toHaveProperty('transferDestinationId');
   });
 
   it('starts a fresh presentation when a reused key returns an expired one', async () => {
@@ -228,7 +235,13 @@ describe('SalePaymentModal — transfer', () => {
     await user.click(await screen.findByRole('button', { name: /It arrived · confirm sale/ }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0]![0].tenders).toEqual([
-      { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-2' },
+      {
+        method: 'transfer',
+        amount: 100,
+        reference: '482190',
+        transferDestinationId: 'd-breb',
+        presentationId: 'pres-2',
+      },
     ]);
   });
 
@@ -440,7 +453,13 @@ describe('SalePaymentModal — transfer', () => {
     await user.click(await screen.findByRole('button', { name: /It arrived · confirm sale/ }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0]![0].tenders).toEqual([
-      { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-2' },
+      {
+        method: 'transfer',
+        amount: 100,
+        reference: '482190',
+        transferDestinationId: 'd-breb',
+        presentationId: 'pres-2',
+      },
     ]);
     presentationStatusMock.mockReset();
     presentationStatusMock.mockReturnValue('presented');
@@ -615,7 +634,7 @@ describe('SalePaymentModal — transfer', () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0]![0].tenders).toEqual([
-      { method: 'transfer', amount: 100, reference: '482190' },
+      { method: 'transfer', amount: 100, reference: '482190', transferDestinationId: 'd-breb' },
     ]);
   });
 
@@ -632,7 +651,13 @@ describe('SalePaymentModal — transfer', () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     expect(onSubmit.mock.calls[0]![0].tenders).toEqual([
-      { method: 'transfer', amount: 100, reference: '482190', presentationId: 'pres-1' },
+      {
+        method: 'transfer',
+        amount: 100,
+        reference: '482190',
+        transferDestinationId: 'd-breb',
+        presentationId: 'pres-1',
+      },
     ]);
   });
 

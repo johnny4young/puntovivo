@@ -87,9 +87,8 @@ export function ProductsPage() {
   const pharmacyMode = tenant?.settings.businessType === 'pharmacy';
 
   // realized 30-day gross margin per product for the owner-mode
-  // traffic light. Admin-only: the procedure is managerOrAdmin on the server,
-  // and the column is an owner decision surface, so `enabled` keeps every
-  // other role from even issuing the query.
+  // traffic light. Admin-only here; managers are refused by the server unless
+  // the tenant opts in, so `enabled` keeps other roles from issuing the query.
   const [marginWindow] = useState(createMarginWindow);
   const marginQuery = trpc.reports.profit.margin.useQuery(marginWindow, {
     enabled: isAdmin,

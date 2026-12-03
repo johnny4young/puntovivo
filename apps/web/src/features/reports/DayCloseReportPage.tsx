@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 import {
@@ -13,14 +13,17 @@ import {
   RotateCcw,
   Scale,
   ShoppingBag,
+  TrendingUp,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '@/components/feedback/EmptyState';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { KpiTile, StatusStrip, Button } from '@/components/ui';
+import { useAuth } from '@/features/auth/AuthProvider';
+import { useTenant } from '@/features/tenant/TenantProvider';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { useIsModuleActive } from '@/features/modules';
-import { calendarDayAt, formatCurrency, formatDate, getActiveTenantLocale } from '@/lib/utils';
+import { calendarDayAt, formatDate } from '@/lib/utils';
 import { translateServerError } from '@/lib/translateServerError';
 import { DayCloseChecklist } from './DayCloseChecklist';
 import { fetchProtectedApi, trpc } from '@/lib/trpc';
@@ -29,56 +32,27 @@ import { isTaskActivationKey, useTaskMeasurementController } from '@/lib/taskMea
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { downloadFile } from '@/services/export/exportService';
 import { DayCloseSignoffCard } from './DayCloseSignoffCard';
-import { deriveDayCloseTransferSection } from './dayCloseTransferSection';
+import { PaymentMethodProfitTable } from './PaymentMethodProfitTable';
+import { formatReportMoney, SECTION_CLASS } from './dayCloseReportFormat';
+import { Metric, SectionTitle } from './DayCloseReportParts';
+
+const DayCloseTransferPanel = lazy(() =>
+  import('./DayCloseTransferPanel').then(module => ({
+    default: module.DayCloseTransferPanel,
+  }))
+);
 type DayCloseReport = inferRouterOutputs<AppRouter>['reports']['dayClose']['preview'];
 type ReadinessCode = DayCloseReport['readiness']['warnings'][number];
-const SECTION_CLASS = 'card space-y-4 p-5 sm:p-6';
-const METRIC_CLASS = 'rounded-2xl border border-secondary-200 bg-secondary-50/70 p-4';
-// A whole amount drops the empty cents, and real cents always stay visible on this evidence.
-function formatReportMoney(amount: number, currencyCode: string): string {
-  return formatCurrency(
-    amount,
-    currencyCode,
-    undefined,
-    Number.isInteger(amount) ? getActiveTenantLocale()?.displayDecimals : 2
-  );
-}
-
-function Metric({
-  label,
-  value,
-  detail,
-  testId,
-}: {
-  label: string;
-  value: string;
-  detail?: string;
-  testId?: string;
-}) {
-  return (
-    <div className={METRIC_CLASS} data-testid={testId}>
-      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-secondary-500">
-        {label}
-      </p>
-      <p className="mt-1.5 font-display text-xl tabular-nums text-secondary-950">{value}</p>
-      {detail && <p className="mt-1 text-xs text-secondary-500">{detail}</p>}
-    </div>
-  );
-}
-function SectionTitle({ icon: Icon, title }: { icon: typeof ShoppingBag; title: string }) {
-  return (
-    <h2 className="flex items-center gap-2 text-base font-semibold text-secondary-950">
-      <Icon className="h-4 w-4 text-primary-600" aria-hidden="true" />
-      {title}
-    </h2>
-  );
-}
-
 /** -141b — manager report with immutable sign-off evidence. */
 export function DayCloseReportPage() {
   const { t } = useTranslation(['reports', 'errors']);
   const toast = useToast();
   const utils = trpc.useUtils();
+  const { user } = useAuth();
+  const { tenantSettings } = useTenant();
+  const canSeeProfitability =
+    user?.role === 'admin' ||
+    (user?.role === 'manager' && Boolean(tenantSettings?.cashClose?.allowManagersProfitInDayClose));
   const locale = useResolvedLocale();
   const anomalyModuleActive = useIsModuleActive('anomaly-detection');
   const dayCloseMeasurement = useTaskMeasurementController();
@@ -107,11 +81,18 @@ export function DayCloseReportPage() {
     }
   );
   const report = signoff?.report ?? reportQuery.data;
-  // The transfer split is derived once per report and only ever appears next to
-  // the payments it explains; it never feeds cash or revenue figures.
-  const transferSection = useMemo(
-    () => deriveDayCloseTransferSection(report?.transferConfirmations),
-    [report]
+  // Profitability split queried separately so the signed day-close evidence hash
+  // stays untouched; access honors the admin-only default or tenant manager opt-in.
+  const profitQuery = trpc.reports.profit.margin.useQuery(
+    {
+      fromDay: date,
+      toDay: date,
+      limit: 1,
+    },
+    {
+      enabled: canSeeProfitability && Boolean(report),
+      staleTime: 30_000,
+    }
   );
   useEffect(() => {
     if (signoffQuery.isSuccess && !signoff) {
@@ -140,10 +121,14 @@ export function DayCloseReportPage() {
   const isLoading =
     signoffQuery.isPending || (signoffQuery.isSuccess && !signoff && reportQuery.isPending);
   const queryError = signoffQuery.error ?? reportQuery.error;
-  const isRefreshing = signoffQuery.isFetching || reportQuery.isFetching;
+  const isRefreshing =
+    signoffQuery.isFetching ||
+    reportQuery.isFetching ||
+    (canSeeProfitability && profitQuery.isFetching);
   const refresh = async () => {
     const refreshedSignoff = await signoffQuery.refetch();
-    if (!refreshedSignoff.data) await reportQuery.refetch();
+    const refreshedReport = refreshedSignoff.data?.report ?? (await reportQuery.refetch()).data;
+    if (canSeeProfitability && refreshedReport) await profitQuery.refetch();
   };
   const downloadSignedPdf = async () => {
     if (!signoff?.pdf) return;
@@ -423,129 +408,61 @@ export function DayCloseReportPage() {
               )}
             </section>
 
-            {transferSection && (
+            {canSeeProfitability && (
               <section
-                className={SECTION_CLASS}
-                data-testid="day-close-transfer-confirmation-section"
+                className={`${SECTION_CLASS} xl:col-span-2`}
+                data-testid="day-close-payment-profitability-section"
               >
-                <SectionTitle icon={Landmark} title={t('dayClose.transferConfirmations.title')} />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SectionTitle
+                    icon={TrendingUp}
+                    title={t('dayClose.sections.paymentProfitability')}
+                  />
+                  {signoff && (
+                    <span
+                      className="rounded-full bg-warning-50 px-2 py-0.5 text-xs font-medium text-warning-700"
+                      data-testid="day-close-payment-profitability-live"
+                    >
+                      {t('dayClose.paymentProfitabilityLive')}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs leading-5 text-secondary-500">
-                  {t('dayClose.transferConfirmations.description')}
+                  {t('margin.byPaymentMethod.note')}
                 </p>
-                {!transferSection.hasTransfers ? (
+                {profitQuery.isPending ? (
+                  <p className="text-sm text-secondary-500">{t('margin.loading')}</p>
+                ) : profitQuery.error ? (
+                  <StatusStrip
+                    tone="danger"
+                    icon={AlertTriangle}
+                    title={translateServerError(profitQuery.error, t, t('reports:margin.error'))}
+                    role="alert"
+                  />
+                ) : (profitQuery.data?.byPaymentMethod.length ?? 0) === 0 ? (
                   <EmptyState
-                    icon={Landmark}
-                    title={t('dayClose.transferConfirmations.emptyTitle')}
-                    description={t('dayClose.transferConfirmations.emptyDescription')}
+                    icon={TrendingUp}
+                    title={t('margin.byPaymentMethod.emptyTitle')}
+                    description={t('margin.byPaymentMethod.emptyState')}
                   />
                 ) : (
-                  <>
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      {transferSection.figures.map(figure => (
-                        <Metric
-                          key={figure.key}
-                          testId={`day-close-transfer-figure-${figure.key}`}
-                          label={t(`dayClose.transferConfirmations.${figure.key}`)}
-                          value={formatReportMoney(figure.amount, report.currencyCode)}
-                        />
-                      ))}
-                    </div>
-                    {transferSection.notApplied && (
-                      <div
-                        className="space-y-3 rounded-2xl border border-warning-200 bg-warning-50/60 p-4"
-                        data-testid="day-close-transfer-not-applied"
-                      >
-                        <div>
-                          <p className="text-sm font-semibold text-secondary-950">
-                            {t('dayClose.transferConfirmations.notApplied.title')}
-                          </p>
-                          <p className="mt-1 text-xs leading-5 text-secondary-600">
-                            {t('dayClose.transferConfirmations.notApplied.description')}
-                          </p>
-                        </div>
-                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                          <Metric
-                            testId="day-close-transfer-not-applied-amount"
-                            label={t('dayClose.transferConfirmations.notApplied.amount')}
-                            value={formatReportMoney(
-                              transferSection.notApplied.amount,
-                              report.currencyCode
-                            )}
-                            detail={t('dayClose.transferConfirmations.notApplied.count', {
-                              count: transferSection.notApplied.count,
-                            })}
-                          />
-                          {transferSection.notApplied.byReason.map(bucket => (
-                            <Metric
-                              key={bucket.reason}
-                              testId={`day-close-transfer-not-applied-reason-${bucket.reason}`}
-                              label={t(
-                                `dayClose.transferConfirmations.notApplied.reasons.${bucket.reason}`
-                              )}
-                              value={formatReportMoney(bucket.amount, report.currencyCode)}
-                              detail={t('dayClose.transferConfirmations.notApplied.count', {
-                                count: bucket.count,
-                              })}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {transferSection.destinations.length > 0 && (
-                      <div
-                        className="overflow-x-auto"
-                        data-testid="day-close-transfer-destinations"
-                      >
-                        <table className="pv-table [&_td:first-child]:min-w-0 [&_td]:px-2 [&_th:first-child]:min-w-0 [&_th]:px-2 sm:[&_td]:px-3 sm:[&_th]:px-3">
-                          <thead>
-                            <tr>
-                              <th>{t('dayClose.transferConfirmations.destination')}</th>
-                              <th className="num">
-                                {t('dayClose.transferConfirmations.transfers')}
-                              </th>
-                              <th className="num">
-                                {t('dayClose.transferConfirmations.confirmed')}
-                              </th>
-                              <th className="num">{t('dayClose.transferConfirmations.pending')}</th>
-                              <th>{t('dayClose.transferConfirmations.references')}</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {transferSection.destinations.map(destination => (
-                              <tr
-                                key={destination.key}
-                                data-testid={`day-close-transfer-destination-${destination.key}`}
-                              >
-                                <td className="pname">
-                                  {destination.label?.trim()
-                                    ? destination.label
-                                    : t('dayClose.transferConfirmations.unknownDestination')}
-                                </td>
-                                <td className="num">
-                                  {t('dayClose.transferConfirmations.count', {
-                                    count: destination.count,
-                                  })}
-                                </td>
-                                <td className="num">
-                                  {formatReportMoney(destination.confirmed, report.currencyCode)}
-                                </td>
-                                <td className="num">
-                                  {formatReportMoney(destination.pending, report.currencyCode)}
-                                </td>
-                                <td className="text-xs text-secondary-500">
-                                  {destination.references.length > 0
-                                    ? destination.references.join(' · ')
-                                    : '—'}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </>
+                  <PaymentMethodProfitTable
+                    rows={profitQuery.data!.byPaymentMethod}
+                    channels={profitQuery.data!.byPaymentChannel}
+                    summary={profitQuery.data!.summary}
+                    formatMoney={amount => formatReportMoney(amount, report.currencyCode)}
+                  />
                 )}
               </section>
+            )}
+
+            {report.transferConfirmations && (
+              <Suspense fallback={null}>
+                <DayCloseTransferPanel
+                  confirmations={report.transferConfirmations}
+                  currencyCode={report.currencyCode}
+                />
+              </Suspense>
             )}
 
             <section className={SECTION_CLASS} data-testid="day-close-cash-section">

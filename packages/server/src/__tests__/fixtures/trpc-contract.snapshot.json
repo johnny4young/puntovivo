@@ -230,7 +230,7 @@
   {
     "path": "cashCloseSettings.update",
     "kind": "mutation",
-    "input": "object{blindClose?:boolean,cashRoundingStep?:integer[min=-9007199254740991,max=9007199254740991]|null}",
+    "input": "object{allowManagersProfitInDayClose?:boolean,blindClose?:boolean,cashRoundingStep?:integer[min=-9007199254740991,max=9007199254740991]|null,paymentFeeRates?:object{card?:number[min=0,max=100],cash?:number[min=0,max=100],credit?:number[min=0,max=100],loyalty?:number[min=0,max=100],other?:number[min=0,max=100],store_credit?:number[min=0,max=100],transfer?:number[min=0,max=100]}}",
     "output": "inferred"
   },
   {
@@ -2768,7 +2768,7 @@
   {
     "path": "reports.profit.margin",
     "kind": "query",
-    "input": "object{fromDate:string[format=date-time],limit?:integer[min=1,max=500]=50,toDate:string[format=date-time]}",
+    "input": "object{fromDate?:string[format=date-time],fromDay?:string,limit?:integer[min=1,max=500]=50,paymentMethod?:enum(\"cash\"|\"card\"|\"transfer\"|\"credit\"|\"loyalty\"|\"store_credit\"|\"other\"),siteId?:string[minLength=1],toDate?:string[format=date-time],toDay?:string}",
     "output": "inferred"
   },
   {

@@ -5,7 +5,18 @@
     "description": "Ingresos por productos después de descuentos y devoluciones, sin impuestos, propinas ni cargos de servicio. El costo corresponde a los lotes consumidos o al costo del producto guardado al vender, nunca al catálogo actual.",
     "filters": {
       "from": "Desde",
-      "to": "Hasta"
+      "to": "Hasta",
+      "site": "Sede",
+      "allSites": "Todas las sedes",
+      "paymentMethod": "Medio de pago",
+      "allPaymentMethods": "Todos los medios",
+      "clearPaymentMethod": "Ver todos",
+      "presets": {
+        "today": "Hoy",
+        "thisWeek": "Esta semana",
+        "thisMonth": "Mes actual",
+        "lastMonth": "Mes anterior"
+      }
     },
     "loading": "Cargando el reporte…",
     "error": "No se pudo cargar el reporte de rentabilidad.",
@@ -15,10 +26,35 @@
       "cogsSplit": "Lotes {{lots}} · Costo de producto {{snapshot}}",
       "grossProfit": "Ganancia bruta",
       "grossMargin": "Margen bruto",
+      "netProfitContext": "Comisiones {{fees}} · Neta {{net}} ({{margin}})",
       "salesLines": "{{sales}} ventas · {{lines}} líneas"
+    },
+    "byPaymentMethod": {
+      "title": "Por medio de pago",
+      "note": "Ingresos netos por productos sin impuestos, propinas ni devoluciones; en pagos mixtos el costo y la ganancia se prorratean según el monto de cada medio.",
+      "emptyTitle": "Sin rentabilidad por medio de pago",
+      "emptyState": "No hay ventas completadas en las fechas seleccionadas para calcular la ganancia por medio de pago.",
+      "total": "Total",
+      "unassignedChannel": "Sin destino asignado",
+      "filterActive": "Filtrado por {{method}}",
+      "exportCsv": "Exportar CSV",
+      "filename": "rentabilidad-medios",
+      "columns": {
+        "method": "Medio de pago",
+        "sales": "Ventas",
+        "revenue": "Ingresos netos",
+        "cogs": "Costo",
+        "grossProfit": "Ganancia bruta",
+        "fees": "Comisiones",
+        "netProfit": "Ganancia neta",
+        "margin": "Margen"
+      }
     },
     "byProduct": {
       "title": "Por producto",
+      "exportCsv": "Exportar CSV",
+      "filename": "rentabilidad-productos",
+      "skuHeader": "SKU",
       "emptyTitle": "Sin ventas en este rango",
       "emptyState": "No hay ventas completadas en las fechas seleccionadas. Ajuste el rango para ver la rentabilidad por producto.",
       "columns": {
@@ -37,6 +73,7 @@
     "description": "Revise la evidencia completa del día del negocio antes de la firma del responsable: ventas, medios de pago, cajas, documentos fiscales, ajustes y señales de anomalía.",
     "dateLabel": "Día comercial",
     "refresh": "Actualizar reporte",
+    "paymentProfitabilityLive": "En vivo, no forma parte del cierre firmado",
     "loading": "Preparando el reporte de cierre…",
     "error": "No se pudo cargar el reporte de cierre.",
     "readiness": {
@@ -98,6 +135,7 @@
     "sections": {
       "sales": "Composición de ventas",
       "payments": "Conciliación de pagos",
+      "paymentProfitability": "Rentabilidad por medio de pago",
       "cash": "Conciliación de caja",
       "fiscal": "Documentos fiscales",
       "adjustments": "Anulaciones y devoluciones",
@@ -162,6 +200,8 @@
       "card": "Tarjeta",
       "transfer": "Transferencia",
       "credit": "Crédito",
+      "loyalty": "Puntos de fidelidad",
+      "store_credit": "Crédito en tienda",
       "other": "Otro"
     },
     "fiscalStatuses": {

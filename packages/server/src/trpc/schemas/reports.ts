@@ -185,9 +185,20 @@ export type DiagnosticsExportInput = z.infer<typeof diagnosticsExportInput>;
 export const profitMarginInput = z
   .object({
     /** Inclusive lower bound on checkout/return event time (ISO 8601 with offset). */
-    fromDate: isoDateTime,
+    fromDate: isoDateTime.optional(),
     /** Inclusive upper bound on checkout/return event time (ISO 8601 with offset). */
-    toDate: isoDateTime,
+    toDate: isoDateTime.optional(),
+    /**
+     * Inclusive tenant-local calendar day (YYYY-MM-DD). Resolved server-side
+     * with the tenant timezone into a half-open [start, endExclusive) UTC window.
+     */
+    fromDay: accountingCalendarDay.optional(),
+    /** Inclusive tenant-local calendar day (YYYY-MM-DD). */
+    toDay: accountingCalendarDay.optional(),
+    /** Optional site scope (matches sales whose cash session belongs to this site). */
+    siteId: z.string().min(1).optional(),
+    /** Optional payment-method cross-filter applied to `summary` and `products`. */
+    paymentMethod: z.enum(paymentMethodEnum).optional(),
     /**
      * Maximum product rows returned in the breakdown, ordered by gross
      * profit descending. The summary tiles always cover the full range;
@@ -196,9 +207,47 @@ export const profitMarginInput = z
      */
     limit: z.number().int().min(1).max(500).default(50),
   })
-  .refine(isChronologicalRange, {
-    message: 'fromDate must be on or before toDate',
-    path: ['toDate'],
+  .superRefine((value, ctx) => {
+    const hasIso = value.fromDate !== undefined || value.toDate !== undefined;
+    const hasDays = value.fromDay !== undefined || value.toDay !== undefined;
+    if (hasIso && hasDays) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Specify either fromDate/toDate or fromDay/toDay, not both',
+      });
+      return;
+    }
+    if (hasDays) {
+      if (!value.fromDay || !value.toDay) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Both fromDay and toDay are required when using calendar days',
+        });
+        return;
+      }
+      if (value.fromDay > value.toDay) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'fromDay must not be after toDay',
+          path: ['toDay'],
+        });
+      }
+      return;
+    }
+    if (!value.fromDate || !value.toDate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Either fromDate/toDate or fromDay/toDay is required',
+      });
+      return;
+    }
+    if (!isChronologicalRange({ fromDate: value.fromDate, toDate: value.toDate })) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'fromDate must be on or before toDate',
+        path: ['toDate'],
+      });
+    }
   });
 export type ProfitMarginInput = z.infer<typeof profitMarginInput>;
 

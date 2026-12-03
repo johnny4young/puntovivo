@@ -1,36 +1,72 @@
 /**
  * Profit / margin reports sub-router (`reports.profit.*`).
  *
- * Read-only gross-margin surface for the admin Profitability page. COGS is
+ * Read-only gross-margin surface for Profitability and Day Close. COGS is
  * sourced from the per-lot ledger (`sale_item_lots`) for lot-tracked lines and
  * the `cost_at_sale` snapshot otherwise — see
  * `services/reports/profit-margin.ts` for the correctness invariants.
  *
- * Manager + admin gated (consistent with the cash / inventory / fiscal report
- * procedures); the web surface is admin-only via the finance workspace.
+ * Admin-only by default: managers are rejected unless the tenant explicitly
+ * opts in via `cashClose.allowManagersProfitInDayClose`.
  *
  * @module trpc/routers/reports/profit
  */
 
+import { throwServerError } from '../../../lib/errorCodes.js';
 import { router } from '../../init.js';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
+import { ensureTenantSite } from '../../middleware/tenantSite.js';
 import { profitMarginInput } from '../../schemas/reports.js';
+import { resolveCashCloseSettings } from '../../../services/cash-close-settings.js';
+import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
 import { computeProfitMarginReport } from '../../../services/reports/profit-margin.js';
+import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
 export const profitReportsRouter = router({
   /**
-   * Realized gross margin over a date range: a range-wide summary
-   * (revenue / COGS / gross profit / margin %, plus the lot-vs-snapshot COGS
-   * split) and a per-product breakdown ordered by gross profit descending.
+   * Realized gross & net margin over a date range: summary (revenue / COGS /
+   * gross profit / commissions / net profit / margins), per-product breakdown,
+   * per-payment-method breakdown, and per-channel breakdown (e.g. Nequi vs bank).
    */
-  margin: managerOrAdminProcedure.input(profitMarginInput).query(({ ctx, input }) =>
-    computeProfitMarginReport(ctx.db, {
+  margin: managerOrAdminProcedure.input(profitMarginInput).query(async ({ ctx, input }) => {
+    if (ctx.user?.role !== 'admin') {
+      const cashCloseSettings = await resolveCashCloseSettings(ctx.db, ctx.tenantId);
+      if (!cashCloseSettings.allowManagersProfitInDayClose) {
+        throwServerError({
+          trpcCode: 'FORBIDDEN',
+          errorCode: 'PROFIT_REPORT_FORBIDDEN',
+          message: 'Profitability report is restricted to admins by default',
+        });
+      }
+    }
+    if (input.siteId) {
+      await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+    }
+    const filterFields = {
+      ...(input.siteId ? { siteId: input.siteId } : {}),
+      ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
+    };
+    if (input.fromDay && input.toDay) {
+      const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
+      const { startIso } = resolveUtcDayWindow(input.fromDay, locale.timezone);
+      const { endExclusiveIso } = resolveUtcDayWindow(input.toDay, locale.timezone);
+      return computeProfitMarginReport(ctx.db, {
+        tenantId: ctx.tenantId,
+        fromDate: startIso,
+        toDate: endExclusiveIso,
+        toDateExclusive: true,
+        limit: input.limit,
+        ...filterFields,
+      });
+    }
+    return computeProfitMarginReport(ctx.db, {
       tenantId: ctx.tenantId,
-      fromDate: input.fromDate,
-      toDate: input.toDate,
+      fromDate: input.fromDate!,
+      toDate: input.toDate!,
       limit: input.limit,
-    })
-  ),
+      ...filterFields,
+    });
+  }),
 });
 
 export type ProfitReportsRouter = typeof profitReportsRouter;

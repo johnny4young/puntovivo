@@ -44,7 +44,11 @@ export interface ClientTenantSettings {
   logo?: string;
   theme?: 'light' | 'dark' | 'system';
   restaurant?: { serviceChargeRate: number };
-  cashClose?: { blindClose: boolean; cashRoundingStep?: number | null };
+  cashClose?: {
+    blindClose: boolean;
+    cashRoundingStep?: number | null;
+    allowManagersProfitInDayClose?: boolean;
+  };
   discount?: { expiryTiers: Array<{ maxDays: number; pct: number }> };
   registerZones?: RegisterZoneOverrides;
 }
@@ -131,6 +135,9 @@ export function projectTenantSettingsForClient(settings: unknown): ClientTenantS
       blindClose: cashClose.blindClose,
       ...(isValidCashRoundingStep(cashClose.cashRoundingStep) || cashClose.cashRoundingStep === null
         ? { cashRoundingStep: cashClose.cashRoundingStep }
+        : {}),
+      ...(typeof cashClose.allowManagersProfitInDayClose === 'boolean'
+        ? { allowManagersProfitInDayClose: cashClose.allowManagersProfitInDayClose }
         : {}),
     };
   }

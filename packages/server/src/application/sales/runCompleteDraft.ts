@@ -59,7 +59,7 @@ import {
   type PriceOverrideCandidate,
 } from './item-resolution.js';
 import { isPriceTier, resolveTierUnitPrice } from '@puntovivo/shared/price-tier';
-import { resolveSalePaymentPlan } from './pricing.js';
+import { resolveSalePaymentPlan, resolveSalePaymentSnapshot } from './pricing.js';
 import {
   enforceCreditLimit,
   recordCreditSaleLedgerInTransaction,
@@ -1003,6 +1003,14 @@ export async function runCompleteDraft(
         for (const payment of resolvedPayments.rows) {
           const paymentId = nanoid();
           const tenderAmount = roundMoney(payment.amount);
+          const paymentSnapshot = resolveSalePaymentSnapshot(tx, {
+            tenantId: ctx.tenantId,
+            siteId: activeCashSession.siteId,
+            method: payment.method,
+            amount: tenderAmount,
+            transferDestinationId: payment.transferDestinationId,
+            feeRates: cashCloseSettings.paymentFeeRates,
+          });
           const walletChargeId = findLinkableWalletCharge(tx, {
             tenantId: ctx.tenantId,
             method: payment.method,
@@ -1018,6 +1026,10 @@ export async function runCompleteDraft(
               amount: tenderAmount,
               reference: payment.reference,
               loyaltyPoints: payment.loyaltyPoints ?? null,
+              transferDestinationId: paymentSnapshot.transferDestinationId,
+              transferDestinationLabel: paymentSnapshot.transferDestinationLabel,
+              feeRatePct: paymentSnapshot.feeRatePct,
+              feeAmount: paymentSnapshot.feeAmount,
               ...transferConfirmationColumns({
                 method: payment.method,
                 reference: payment.reference,

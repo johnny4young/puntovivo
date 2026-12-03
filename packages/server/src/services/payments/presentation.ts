@@ -716,8 +716,8 @@ export function linkPresentationToTender(
   }
 
   // The tender keeps the destination that was on screen, so receipts and the
-  // day close read a frozen snapshot instead of the live configuration. Both
-  // columns are written in this same transaction: a half-linked tender would
+  // day close read a frozen snapshot instead of the live configuration. All
+  // three columns are written in this same transaction: a half-linked tender would
   // print no destination and group the sale under a snapshotless key.
   const destination = readDestination(presentation.payload?.destination);
   const tenderUpdate = tx
@@ -725,6 +725,7 @@ export function linkPresentationToTender(
     .set({
       destinationSnapshot: destination.id ? destination : null,
       transferDestinationId: destination.id || null,
+      transferDestinationLabel: destination.id ? destination.label : null,
     })
     .where(
       and(

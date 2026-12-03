@@ -166,6 +166,9 @@ export function resolveSalePayments(args: {
         reference: payment.reference ?? null,
         ...(payment.presentationId ? { presentationId: payment.presentationId } : {}),
         ...(payment.loyaltyPoints !== undefined ? { loyaltyPoints: payment.loyaltyPoints } : {}),
+        ...(payment.transferDestinationId
+          ? { transferDestinationId: payment.transferDestinationId }
+          : {}),
       };
     });
     const sum = rows.reduce((acc, payment) => roundMoney(acc + payment.amount), 0);

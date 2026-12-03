@@ -109,6 +109,8 @@ export const salePaymentInput = z
     reference: z.string().trim().max(120).optional(),
     /** Required for loyalty and forbidden for every other tender. */
     loyaltyPoints: z.number().int().positive().optional(),
+    /** Optional site transfer destination (Nequi, Daviplata, Bre-B, bank) for transfer tenders. */
+    transferDestinationId: z.string().trim().min(1).max(128).optional(),
     /**
      * Static QR presentation the register showed for this transfer. Only the
      * id travels: the amount and destination are re-read server-side, so a
@@ -130,6 +132,13 @@ export const salePaymentInput = z
         code: 'custom',
         path: ['loyaltyPoints'],
         message: 'Loyalty tenders require a positive whole-points amount',
+      });
+    }
+    if (value.method !== 'transfer' && value.transferDestinationId !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['transferDestinationId'],
+        message: 'Transfer destination is only allowed on transfer tenders',
       });
     }
   });
