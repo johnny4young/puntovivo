@@ -32,6 +32,11 @@
     }
   },
   "fileSummary": "Data rows: {{rows}} · Columns: {{columns}}",
+  "paste": {
+    "label": "Spreadsheet cells",
+    "placeholder": "Name\tSKU\tPrice\nGround coffee 500 g\tCAF-500\t12.50",
+    "sourceName": "pasted-cells.tsv"
+  },
   "steps": {
     "upload": {
       "kicker": "Step 1",
@@ -84,6 +89,9 @@
   },
   "actions": {
     "chooseFile": "Choose CSV or Excel",
+    "pasteCells": "Paste cells",
+    "hidePaste": "Hide paste",
+    "usePastedCells": "Use pasted cells",
     "downloadTemplate": "Download template",
     "reset": "Start over",
     "preview": "Validate and preview",

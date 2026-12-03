@@ -427,6 +427,7 @@ describe(' through  DataImportPage', () => {
     view.rerender(<DataImportPage />);
 
     expect(screen.getByLabelText('Choose CSV or Excel')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Paste cells' })).toBeDisabled();
     expect(screen.getByText('Choose CSV or Excel').closest('label')).toHaveAttribute(
       'aria-disabled',
       'true'
@@ -466,5 +467,46 @@ describe(' through  DataImportPage', () => {
     );
     expect(screen.queryByRole('button', { name: /Import 1 ready row/ })).not.toBeInTheDocument();
     expect(mocks.importMutate).not.toHaveBeenCalled();
+  });
+
+  it('parses spreadsheet cells pasted directly from the clipboard and feeds column mapping and preview', async () => {
+    const user = userEvent.setup();
+    render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Real business data/ }));
+    await user.click(screen.getByRole('button', { name: /Paste cells/i }));
+
+    // Invalid paste (header only, 0 data rows) preserves pasted text for correction;
+    // valid paste closes the panel and feeds column mapping + preview.
+    const pasteArea = screen.getByLabelText(/Spreadsheet cells/i);
+    await user.click(pasteArea);
+    await user.paste('Name\tSKU\tPrice\r\n');
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Spreadsheet cells/i)).toHaveValue('Name\tSKU\tPrice\n');
+
+    // Selecting all (Ctrl+A) and pasting valid cells replaces and auto-submits directly.
+    const populatedArea = screen.getByLabelText<HTMLTextAreaElement>(/Spreadsheet cells/i);
+    populatedArea.setSelectionRange(0, populatedArea.value.length);
+    await user.paste('Name\tSKU\tPrice\r\nTubería 1/2"\tIMP-001\t12.50\r\n');
+
+    expect(await screen.findByText('pasted-cells.tsv')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Spreadsheet cells/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Validate and preview' }));
+
+    expect(mocks.previewMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dataMode: 'real',
+        sourceName: 'pasted-cells.tsv',
+        rows: [
+          {
+            rowNumber: 2,
+            values: expect.objectContaining({
+              name: 'Tubería 1/2"',
+              sku: 'IMP-001',
+              price: '12.50',
+            }),
+          },
+        ],
+      })
+    );
   });
 });

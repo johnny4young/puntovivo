@@ -32,6 +32,11 @@
     }
   },
   "fileSummary": "Filas de datos: {{rows}} · Columnas: {{columns}}",
+  "paste": {
+    "label": "Celdas de hoja de cálculo",
+    "placeholder": "Nombre\tSKU\tPrecio\nCafé molido 500 g\tCAF-500\t19900",
+    "sourceName": "celdas-pegadas.tsv"
+  },
   "steps": {
     "upload": {
       "kicker": "Paso 1",
@@ -84,6 +89,9 @@
   },
   "actions": {
     "chooseFile": "Elegir CSV o Excel",
+    "pasteCells": "Pegar celdas",
+    "hidePaste": "Ocultar pegado",
+    "usePastedCells": "Usar celdas pegadas",
     "downloadTemplate": "Descargar plantilla",
     "reset": "Comenzar de nuevo",
     "preview": "Validar y previsualizar",

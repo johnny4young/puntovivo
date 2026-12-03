@@ -4,6 +4,7 @@ export const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 500;
 export const MAX_PRODUCT_IMPORT_ROWS = 2_000;
 export const MAX_IMPORT_COLUMNS = 50;
+export const CLIPBOARD_IMPORT_MIME = 'application/x-puntovivo-clipboard-table';
 
 export type ImportFileErrorCode =
   | 'unsupported_file'
@@ -111,10 +112,158 @@ function detectDelimiter(text: string): ',' | ';' | '\t' {
   );
 }
 
+function trimTrailingEmptyHeaders(rawHeaders: string[]): string[] {
+  let end = rawHeaders.length;
+  while (end > 1 && (rawHeaders[end - 1]?.trim().length ?? 0) === 0) {
+    end -= 1;
+  }
+  return rawHeaders.slice(0, end);
+}
+
+function readQuotedTsvCell(
+  text: string,
+  startIndex: number
+): { value: string; nextIndex: number } | null {
+  let value = '';
+  let crossedSeparator = false;
+  for (let index = startIndex + 1; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (char === '"' && text[index + 1] === '"') {
+      value += '"';
+      index += 1;
+      continue;
+    }
+    if (char === '"') {
+      const next = text[index + 1];
+      if (next === undefined || next === '\t' || next === '\n' || next === '\r') {
+        return { value, nextIndex: index };
+      }
+      if (!crossedSeparator) return null;
+      throw new ImportFileError('malformed_csv');
+    }
+    if (char === '\r') {
+      if (text[index + 1] === '\n') index += 1;
+      value += '\n';
+      crossedSeparator = true;
+      continue;
+    }
+    if (char === '\t' || char === '\n') {
+      crossedSeparator = true;
+    }
+    value += char;
+  }
+  throw new ImportFileError('malformed_csv');
+}
+
+function scanHeaderDelimiters(text: string): { hasTab: boolean; hasCsvDelimiter: boolean } {
+  let hasTab = false;
+  let hasCsvDelimiter = false;
+  let atCellStart = true;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (char === '"' && atCellStart) {
+      const quoted = readQuotedTsvCell(text, index);
+      if (quoted) {
+        index = quoted.nextIndex;
+        atCellStart = false;
+        continue;
+      }
+      // Also skip standard CSV quoted header cell when followed by `,` or `;`.
+      let cursor = index + 1;
+      let closedCsvQuote = false;
+      while (cursor < text.length) {
+        const inner = text[cursor]!;
+        if (inner === '"' && text[cursor + 1] === '"') {
+          cursor += 2;
+          continue;
+        }
+        if (inner === '"') {
+          const after = text[cursor + 1];
+          if (after === ',' || after === ';') {
+            index = cursor;
+            closedCsvQuote = true;
+          }
+          break;
+        }
+        cursor += 1;
+      }
+      if (closedCsvQuote) {
+        atCellStart = false;
+        continue;
+      }
+    }
+    if (char === '\n' || char === '\r') break;
+    if (char === '\t') {
+      hasTab = true;
+      atCellStart = true;
+      continue;
+    }
+    if (char === ',' || char === ';') {
+      hasCsvDelimiter = true;
+      atCellStart = true;
+      continue;
+    }
+    atCellStart = false;
+  }
+  return { hasTab, hasCsvDelimiter };
+}
+
+export function parseClipboardTableText(
+  text: string,
+  sourceName = 'pasted-cells.tsv',
+  { maxRows, allowCsvFallback = true }: ParseImportOptions & { allowCsvFallback?: boolean } = {}
+): ParsedImportFile {
+  const clean = text.replace(/^\uFEFF/, '');
+  if (!clean.trim()) throw new ImportFileError('empty_file');
+  const { hasTab, hasCsvDelimiter } = scanHeaderDelimiters(clean);
+  if (allowCsvFallback && !hasTab && hasCsvDelimiter) {
+    return parseCsvText(clean, sourceName, { maxRows, trimTrailingBlankHeaders: true });
+  }
+
+  const matrix: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+
+  for (let index = 0; index < clean.length; index += 1) {
+    const char = clean[index]!;
+    if (char === '"' && cell.length === 0) {
+      const quotedCell = readQuotedTsvCell(clean, index);
+      if (quotedCell) {
+        cell = quotedCell.value;
+        index = quotedCell.nextIndex;
+        continue;
+      }
+      cell += char;
+    } else if (char === '\t') {
+      row.push(cell);
+      cell = '';
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && clean[index + 1] === '\n') index += 1;
+      row.push(cell);
+      matrix.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += char;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    matrix.push(row);
+  }
+  if (matrix[0]) {
+    matrix[0] = trimTrailingEmptyHeaders(matrix[0]);
+  }
+  return buildRows(sourceName, matrix, undefined, maxRows);
+}
+
 export function parseCsvText(
   text: string,
   sourceName = 'import.csv',
-  { maxRows }: ParseImportOptions = {}
+  {
+    maxRows,
+    trimTrailingBlankHeaders = false,
+  }: ParseImportOptions & { trimTrailingBlankHeaders?: boolean } = {}
 ): ParsedImportFile {
   const clean = text.replace(/^\uFEFF/, '');
   if (!clean.trim()) throw new ImportFileError('empty_file');
@@ -164,6 +313,9 @@ export function parseCsvText(
   if (cell.length > 0 || row.length > 0) {
     row.push(cell);
     matrix.push(row);
+  }
+  if (trimTrailingBlankHeaders && matrix[0]) {
+    matrix[0] = trimTrailingEmptyHeaders(matrix[0]);
   }
   return buildRows(sourceName, matrix, undefined, maxRows);
 }
@@ -240,6 +392,18 @@ export async function parseImportFile(
   const extension = file.name.split('.').at(-1)?.toLocaleLowerCase();
   if (extension === 'csv') {
     return parseCsvText(decodeCsvBytes(await file.arrayBuffer()), file.name, { maxRows });
+  }
+  if (file.type === CLIPBOARD_IMPORT_MIME) {
+    return parseClipboardTableText(decodeCsvBytes(await file.arrayBuffer()), file.name, {
+      maxRows,
+      allowCsvFallback: true,
+    });
+  }
+  if (extension === 'tsv' || file.type === 'text/tab-separated-values') {
+    return parseClipboardTableText(decodeCsvBytes(await file.arrayBuffer()), file.name, {
+      maxRows,
+      allowCsvFallback: false,
+    });
   }
   if (extension === 'xlsx') return parseXlsxFile(file, maxRows);
   throw new ImportFileError('unsupported_file');
