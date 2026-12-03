@@ -81,7 +81,7 @@ export function CompanyReadinessCard({ onAcknowledged }: CompanyReadinessCardPro
   const { route: sellingRoute, isResolving: isResolvingSellingRoute } = useSellingRoute();
   const [searchParams, setSearchParams] = useSearchParams();
   const [optionalStepsExpanded, setOptionalStepsExpanded] = useState(false);
-  const [prevActiveStepId, setPrevActiveStepId] = useState<CompanyGuidedStepId | null>(null);
+  const [prevActiveDeferredOptional, setPrevActiveDeferredOptional] = useState(false);
   const readinessQuery = trpc.setupReadiness.get.useQuery(undefined, {
     staleTime: 60_000,
   });
@@ -200,21 +200,25 @@ export function CompanyReadinessCard({ onAcknowledged }: CompanyReadinessCardPro
     : tGuide(`steps.${activeStep.id}.action`);
 
   const isFirstTimeSetup = readinessQuery.data.acknowledgedAt === null;
-  const indexedSteps = guidedState.steps.map((step, index) => ({
+  const rawPrimarySteps = isFirstTimeSetup
+    ? guidedState.steps.filter(isDayOnePrimaryGuidedStep)
+    : guidedState.steps;
+  const rawDeferredSteps = isFirstTimeSetup
+    ? guidedState.steps.filter(step => !isDayOnePrimaryGuidedStep(step))
+    : [];
+  const primarySteps = rawPrimarySteps.map((step, index) => ({
     step,
     stepNumber: String(index + 1).padStart(2, '0'),
   }));
-  const primarySteps = isFirstTimeSetup
-    ? indexedSteps.filter(({ step }) => isDayOnePrimaryGuidedStep(step))
-    : indexedSteps;
-  const deferredOptionalSteps = isFirstTimeSetup
-    ? indexedSteps.filter(({ step }) => !isDayOnePrimaryGuidedStep(step))
-    : [];
+  const deferredOptionalSteps = rawDeferredSteps.map((step, index) => ({
+    step,
+    stepNumber: String(rawPrimarySteps.length + index + 1).padStart(2, '0'),
+  }));
   const activeIsDeferredOptional = deferredOptionalSteps.some(
     ({ step }) => step.id === activeStep.id
   );
-  if (activeStep.id !== prevActiveStepId) {
-    setPrevActiveStepId(activeStep.id);
+  if (activeIsDeferredOptional !== prevActiveDeferredOptional) {
+    setPrevActiveDeferredOptional(activeIsDeferredOptional);
     if (activeIsDeferredOptional) {
       setOptionalStepsExpanded(true);
     }
