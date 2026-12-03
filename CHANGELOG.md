@@ -51,6 +51,15 @@ All notable product changes to Puntovivo are documented here.
 * **settings:** merge payment fee rate updates instead of replacing the map ([18db07e](https://github.com/johnny4young/puntovivo/commit/18db07e3d5b997330e1862e85c4d344e8928274c))
 * **website:** polish dark mode, mobile layout, a11y, and interactive demos ([5f02088](https://github.com/johnny4young/puntovivo/commit/5f0208883cea68bfc8e546fd243784d033e05653))
 
+
+### Colaboraciones
+
+Agradecemos a [@Andresdotdev](https://github.com/Andresdotdev) por sus contribuciones en este release:
+
+* **payments:** record the static QR on screen and give transfer tenders a lifecycle ([#592](https://github.com/johnny4young/puntovivo/pull/592))
+* **payments:** accumulate manual transfer deposits and reconcile them in Operations ([#594](https://github.com/johnny4young/puntovivo/pull/594))
+* **reports:** print the transfer evidence and split it in the day close ([#595](https://github.com/johnny4young/puntovivo/pull/595))
+
 ## [1.20.1](https://github.com/johnny4young/puntovivo/compare/v1.20.0...v1.20.1) (2026-11-29)
 
 
