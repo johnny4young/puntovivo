@@ -180,7 +180,7 @@ export function writeCashCloseSettingsSync(
     paymentFeeRates:
       patch.paymentFeeRates === undefined
         ? before.paymentFeeRates
-        : normalizePaymentFeeRates(patch.paymentFeeRates),
+        : normalizePaymentFeeRates({ ...before.paymentFeeRates, ...patch.paymentFeeRates }),
   };
   const changed =
     before.blindClose !== after.blindClose ||
