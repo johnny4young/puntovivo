@@ -54,6 +54,8 @@ import { computeCashierPace } from '../services/cashier-pace.js';
 import { computeDayCloseSummary } from '../services/reports/day-close.js';
 import { computeCashierPace as computeCheckoutPace } from '../services/reports/cashier-pace.js';
 import { recordOperationStart } from '../services/operation-journal/journal.js';
+import { addCustomerTillPayment } from '../application/customers/addCustomerTillPayment.js';
+import { readCustomerBalance } from '../services/credit-limit.js';
 import { calendarDayInTimeZone } from '../services/reports/day-window.js';
 import { resolveTenantLocale } from '../services/tenant-locale.js';
 
@@ -1893,4 +1895,160 @@ describe('normalized partial returns', () => {
       expect(readProfit()).toBeUndefined();
     }
   );
+
+  it('caps receivable reduction at remaining customer debt and issues store credit for already-paid excess', async () => {
+    const db = getDatabase();
+    const customerId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name: 'Rosa Cartera Abonada',
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({ name: 'Insumo Crédito', price: 20_000, stock: 4 });
+    const completed = await completeSale(context(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId, quantity: 2, unitPrice: 20_000, discount: 0 }],
+      payments: [{ method: 'credit', amount: 40_000, reference: null }],
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    const lineId = await saleLineId(saleId);
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(40_000);
+
+    await addCustomerTillPayment(
+      { db, tenantId, siteId, user: { id: userId, role: 'admin' }, envelope: null },
+      { customerId, amount: 35_000, note: 'Abono parcial mostrador' }
+    );
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(5_000);
+
+    await returnSale(context({ deviceId }), {
+      id: saleId,
+      items: [{ saleItemId: lineId, quantity: 1 }],
+      destination: 'original',
+    });
+
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
+    const storeAccountAfterFirst = await db
+      .select({ balance: storeCreditAccounts.balance })
+      .from(storeCreditAccounts)
+      .where(
+        and(
+          eq(storeCreditAccounts.tenantId, tenantId),
+          eq(storeCreditAccounts.customerId, customerId)
+        )
+      )
+      .get();
+    expect(storeAccountAfterFirst).toMatchObject({ balance: 15_000 });
+
+    const firstAllocations = await db
+      .select({
+        originalMethod: saleReturnPaymentAllocations.originalMethod,
+        destination: saleReturnPaymentAllocations.destination,
+        amount: saleReturnPaymentAllocations.amount,
+      })
+      .from(saleReturnPaymentAllocations)
+      .innerJoin(saleReturns, eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id))
+      .where(and(eq(saleReturns.tenantId, tenantId), eq(saleReturns.saleId, saleId)))
+      .all();
+    expect(firstAllocations).toEqual(
+      expect.arrayContaining([
+        { originalMethod: 'credit', destination: 'receivable', amount: 5_000 },
+        { originalMethod: 'credit', destination: 'store_credit', amount: 15_000 },
+      ])
+    );
+
+    await returnSale(context({ deviceId }), {
+      id: saleId,
+      items: [{ saleItemId: lineId, quantity: 1 }],
+      destination: 'original',
+    });
+
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
+    const storeAccountAfterSecond = await db
+      .select({ balance: storeCreditAccounts.balance })
+      .from(storeCreditAccounts)
+      .where(
+        and(
+          eq(storeCreditAccounts.tenantId, tenantId),
+          eq(storeCreditAccounts.customerId, customerId)
+        )
+      )
+      .get();
+    expect(storeAccountAfterSecond).toMatchObject({ balance: 35_000 });
+  });
+
+  it('leaves negative or zero customer ledger balance untouched and splits mixed cash+credit returns cleanly', async () => {
+    const db = getDatabase();
+    const customerId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name: 'Cliente Mixto Con Saldo',
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({ name: 'Mixto Abonado', price: 20_000, stock: 4 });
+    const completed = await completeSale(context(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId, quantity: 2, unitPrice: 20_000, discount: 0 }],
+      payments: [
+        { method: 'cash', amount: 10_000, reference: null },
+        { method: 'credit', amount: 30_000, reference: null },
+      ],
+      paymentMethod: 'cash',
+      paymentStatus: 'partial',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    const lineId = await saleLineId(saleId);
+
+    // Overpay by 2,000 via backoffice account payment so customer ledger sits at -2,000.
+    await db.insert(customerLedgerEntries).values({
+      id: nanoid(),
+      tenantId,
+      customerId,
+      kind: 'payment',
+      amount: -32_000,
+    });
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(-2_000);
+
+    await returnSale(context({ deviceId }), {
+      id: saleId,
+      items: [{ saleItemId: lineId, quantity: 1 }],
+      destination: 'original',
+    });
+
+    // Ledger balance must remain -2,000 (0 receivable adjustment); 5,000 cash + 15,000 store credit.
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(-2_000);
+    const allocations = await db
+      .select({
+        originalMethod: saleReturnPaymentAllocations.originalMethod,
+        destination: saleReturnPaymentAllocations.destination,
+        amount: saleReturnPaymentAllocations.amount,
+      })
+      .from(saleReturnPaymentAllocations)
+      .innerJoin(saleReturns, eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id))
+      .where(and(eq(saleReturns.tenantId, tenantId), eq(saleReturns.saleId, saleId)))
+      .all();
+    expect(allocations).toEqual(
+      expect.arrayContaining([
+        { originalMethod: 'cash', destination: 'cash', amount: 5_000 },
+        { originalMethod: 'credit', destination: 'store_credit', amount: 15_000 },
+      ])
+    );
+  });
 });

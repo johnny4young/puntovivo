@@ -993,7 +993,10 @@ export async function returnSale(
         committedPlan = buildReturnPlan(tx, ctx.tenantId, current, planInput);
         if (
           committedPlan.refundAmount !== previewPlan.refundAmount ||
-          committedPlan.cashAmount !== previewPlan.cashAmount
+          committedPlan.cashAmount !== previewPlan.cashAmount ||
+          committedPlan.customerLedgerReceivableAmount !==
+            previewPlan.customerLedgerReceivableAmount ||
+          committedPlan.storeCreditIssueAmount !== previewPlan.storeCreditIssueAmount
         ) {
           throwServerError({
             trpcCode: 'CONFLICT',
@@ -1191,9 +1194,16 @@ export async function returnSale(
           }
         }
         if (committedPlan.storeCreditIssueAmount > 0) {
+          if (!current.customerId) {
+            throwServerError({
+              trpcCode: 'CONFLICT',
+              errorCode: 'SALE_RETURN_CUSTOMER_REQUIRED',
+              message: 'Store credit requires a customer on the original sale',
+            });
+          }
           const credit = issueStoreCreditForReturn(tx, {
             tenantId: ctx.tenantId,
-            customerId: current.customerId!,
+            customerId: current.customerId,
             saleReturnId: returnId,
             saleId: input.id,
             amount: committedPlan.storeCreditIssueAmount,

@@ -62,7 +62,8 @@ import { reverseBundleComponentsInTransaction } from '../../services/product-bun
 import { reverseModifierBomInTransaction } from '../../services/restaurant/modifier-bom.js';
 import { broadcastSaleRetracted, materializeCommittedFiscalIntent } from './fiscalPostHook.js';
 import { restorePointsForVoid, revertPointsForSale } from '../../services/loyalty.js';
-import { restoreStoreCreditForVoid } from '../../services/store-credit.js';
+import { readCustomerBalance } from '../../services/credit-limit.js';
+import { issueStoreCreditForVoid, restoreStoreCreditForVoid } from '../../services/store-credit.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import {
   enqueueInventoryLotUpdatesForSaleInTransaction,
@@ -268,6 +269,7 @@ export async function voidSale(
   let restoredLotIds: string[] = [];
   let fiscalIntentId: string | null = null;
   const customerLedgerEntryIds: string[] = [];
+  let storeCreditMovementIds: string[] = [];
   const syncOutboxIds: string[] = [];
   const refundCashAmount = await getPersistedSaleCashContribution(ctx.db, {
     tenantId: ctx.tenantId,
@@ -495,23 +497,48 @@ export async function voidSale(
             );
           }
         }
+        const createdStoreCreditAccountIds = new Set<string>();
         for (const [customerId, creditAmount] of creditByCustomer) {
           if (creditAmount <= 0) continue;
-          const ledgerEntryId = nanoid();
-          tx.insert(customerLedgerEntries)
-            .values({
-              id: ledgerEntryId,
+          // Cap receivable cancellation at remaining debt; already-paid portions
+          // become store credit rather than negative debt or unauthorized drawer cash.
+          const currentOwed = roundMoney(
+            Math.max(0, readCustomerBalance(tx, ctx.tenantId, customerId))
+          );
+          const receivableReversal = roundMoney(Math.min(creditAmount, currentOwed));
+          const paidCreditExcess = roundMoney(creditAmount - receivableReversal);
+          if (receivableReversal > 0) {
+            const ledgerEntryId = nanoid();
+            tx.insert(customerLedgerEntries)
+              .values({
+                id: ledgerEntryId,
+                tenantId: ctx.tenantId,
+                customerId,
+                kind: 'adjustment',
+                amount: -receivableReversal,
+                referenceSaleId: input.id,
+                note: `Voided sale ${existing.saleNumber}`,
+                createdBy: ctx.user.id,
+                createdAt: now,
+              })
+              .run();
+            customerLedgerEntryIds.push(ledgerEntryId);
+          }
+          if (paidCreditExcess > 0) {
+            const issued = issueStoreCreditForVoid(tx, {
               tenantId: ctx.tenantId,
               customerId,
-              kind: 'adjustment',
-              amount: -creditAmount,
-              referenceSaleId: input.id,
-              note: `Voided sale ${existing.saleNumber}`,
+              saleId: input.id,
+              amount: paidCreditExcess,
+              currencyCode: existing.currencyCode,
               createdBy: ctx.user.id,
-              createdAt: now,
-            })
-            .run();
-          customerLedgerEntryIds.push(ledgerEntryId);
+              note: input.reason ?? `Voided sale ${existing.saleNumber}`,
+              now,
+            });
+            if (issued.accountCreated) {
+              createdStoreCreditAccountIds.add(issued.accountId);
+            }
+          }
         }
 
         const syncCtx = {
@@ -582,10 +609,12 @@ export async function voidSale(
             and(
               eq(storeCreditMovements.tenantId, ctx.tenantId),
               eq(storeCreditMovements.saleId, input.id),
-              eq(storeCreditMovements.kind, 'revert')
+              isNull(storeCreditMovements.saleReturnId),
+              inArray(storeCreditMovements.kind, ['revert', 'issue'])
             )
           )
           .all();
+        storeCreditMovementIds = creditRows.map(row => row.id);
         const creditAccountIds = [...new Set(creditRows.map(row => row.accountId))];
         if (creditAccountIds.length > 0) {
           const rows = tx
@@ -603,7 +632,7 @@ export async function voidSale(
               enqueueSyncInTransaction(syncCtx, {
                 entityType: 'store_credit_accounts',
                 entityId: row.id,
-                operation: 'update',
+                operation: createdStoreCreditAccountIds.has(row.id) ? 'create' : 'update',
                 data: row,
               }).id
             );
@@ -759,6 +788,13 @@ export async function voidSale(
         kind: 'customer_ledger_entry',
         resourceType: 'customer_ledger_entries',
         resourceId: ledgerEntryId,
+      });
+    }
+    for (const resourceId of storeCreditMovementIds) {
+      effects.push({
+        kind: 'store_credit_movement',
+        resourceType: 'store_credit_movements',
+        resourceId,
       });
     }
     if (auditLogId) {

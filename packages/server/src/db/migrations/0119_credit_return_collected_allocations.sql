@@ -1,0 +1,3 @@
+DROP INDEX `idx_sale_return_allocations_return_payment`;--> statement-breakpoint
+CREATE UNIQUE INDEX `idx_sale_return_allocations_return_payment` ON `sale_return_payment_allocations` (`sale_return_id`,`sale_payment_id`,`destination`);--> statement-breakpoint
+CREATE UNIQUE INDEX `idx_store_credit_movements_void_issue` ON `store_credit_movements` (`tenant_id`,`account_id`,`sale_id`) WHERE "store_credit_movements"."kind" = 'issue' and "store_credit_movements"."sale_return_id" is null and "store_credit_movements"."sale_id" is not null;

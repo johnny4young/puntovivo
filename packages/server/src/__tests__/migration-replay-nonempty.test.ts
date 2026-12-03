@@ -176,6 +176,59 @@ const FIXTURES: HistoricalFixture[] = [
       ).toThrow(/chk_sale_payments_transfer_destination/);
     },
   },
+  {
+    name: 'credit return allocations and store-credit movements upgraded through 0119 index rules',
+    afterIdx: 118,
+    because:
+      '0119 widens idx_sale_return_allocations_return_payment to include destination and adds idx_store_credit_movements_void_issue so collected credit sales split cleanly without losing duplicate-allocation or duplicate-void-issue guards',
+    seed: sqlite => {
+      sqlite.exec(`
+        INSERT INTO tenants (id, name, slug) VALUES ('t-ret-118', 'Ret118', 'ret-118');
+        INSERT INTO companies (id, tenant_id, name) VALUES ('c-ret-118', 't-ret-118', 'Ret118');
+        INSERT INTO sites (id, tenant_id, company_id, name)
+          VALUES ('s-ret-118', 't-ret-118', 'c-ret-118', 'Principal');
+        INSERT INTO users (id, tenant_id, name, email, password_hash, role)
+          VALUES ('u-ret-118', 't-ret-118', 'Admin', 'ret118@example.test', 'unused', 'admin');
+        INSERT INTO customers (id, tenant_id, name) VALUES ('cust-ret-118', 't-ret-118', 'Cliente 118');
+        INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name, opening_count_denominations)
+          VALUES ('cs-ret-118', 't-ret-118', 's-ret-118', 'u-ret-118', 'Caja 1', '[]');
+        INSERT INTO sales (id, tenant_id, sale_number, customer_id, total, status, created_by, cash_session_id)
+          VALUES ('sale-118', 't-ret-118', 'V-118', 'cust-ret-118', 40000, 'completed', 'u-ret-118', 'cs-ret-118');
+        INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount)
+          VALUES ('sp-credit-118', 't-ret-118', 'sale-118', 'credit', 40000);
+        INSERT INTO sale_returns (id, tenant_id, sale_id, refund_amount, created_by)
+          VALUES ('sr-118', 't-ret-118', 'sale-118', 20000, 'u-ret-118');
+        INSERT INTO sale_return_payment_allocations (id, tenant_id, sale_return_id, sale_payment_id, original_method, destination, amount)
+          VALUES ('srpa-118-rec', 't-ret-118', 'sr-118', 'sp-credit-118', 'credit', 'receivable', 5000);
+      `);
+    },
+    survives: sqlite => {
+      sqlite.exec(`
+        INSERT INTO sale_return_payment_allocations (id, tenant_id, sale_return_id, sale_payment_id, original_method, destination, amount)
+          VALUES ('srpa-118-sc', 't-ret-118', 'sr-118', 'sp-credit-118', 'credit', 'store_credit', 15000);
+      `);
+      expect(() =>
+        sqlite.exec(`
+          INSERT INTO sale_return_payment_allocations (id, tenant_id, sale_return_id, sale_payment_id, original_method, destination, amount)
+            VALUES ('srpa-118-dup', 't-ret-118', 'sr-118', 'sp-credit-118', 'credit', 'store_credit', 1000);
+        `)
+      ).toThrow(/UNIQUE constraint failed/);
+      sqlite.exec(`
+        INSERT INTO store_credit_accounts (id, tenant_id, customer_id, currency_code, balance)
+          VALUES ('sca-118', 't-ret-118', 'cust-ret-118', 'COP', 35000);
+        INSERT INTO store_credit_movements (id, tenant_id, account_id, customer_id, sale_return_id, sale_id, kind, amount, balance_after, currency_code, created_by)
+          VALUES ('scm-void-1', 't-ret-118', 'sca-118', 'cust-ret-118', NULL, 'sale-118', 'issue', 35000, 35000, 'COP', 'u-ret-118');
+      `);
+      expect(() =>
+        sqlite.exec(`
+          INSERT INTO store_credit_movements (id, tenant_id, account_id, customer_id, sale_return_id, sale_id, kind, amount, balance_after, currency_code, created_by)
+            VALUES ('scm-void-dup', 't-ret-118', 'sca-118', 'cust-ret-118', NULL, 'sale-118', 'issue', 35000, 70000, 'COP', 'u-ret-118');
+        `)
+      ).toThrow(/UNIQUE constraint failed/);
+      expect(sqlite.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+      expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    },
+  },
 ];
 
 let workdir: string | null = null;

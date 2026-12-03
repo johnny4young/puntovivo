@@ -417,7 +417,9 @@ export function buildJournalEntries(
               ? accounts.loyalty
               : payment.destination === 'receivable'
                 ? accounts.receivable
-                : paymentAccount(accounts, payment.method);
+                : payment.destination === 'cash'
+                  ? accounts.paymentMethods.cash
+                  : paymentAccount(accounts, payment.method);
         rows.push({
           ...base,
           account,

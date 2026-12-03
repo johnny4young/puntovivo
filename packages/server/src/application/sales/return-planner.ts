@@ -1,5 +1,6 @@
 import { resolveSerialReturnValue } from './serial-return-value.js';
 import { allocateReturnTenderCents } from './return-tender-allocation.js';
+import { readCustomerBalance } from '../../services/credit-limit.js';
 /**
  * Pure, tenant-scoped planning for partial returns.
  *
@@ -1159,15 +1160,51 @@ export function buildReturnPlan(
     );
   }
   const allocations: PlannedReturnPaymentAllocation[] = [];
+  let remainingCustomerDebt =
+    sale.customerId &&
+    paymentSources.some(source => source.method === 'credit' && source.affectsCustomerLedger)
+      ? roundMoney(Math.max(0, readCustomerBalance(db, tenantId, sale.customerId)))
+      : null;
   for (const [index, source] of paymentSources.entries()) {
     const key = source.id ?? `legacy:${source.method}`;
     const prior = priorByPayment.get(key) ?? 0;
     const amount = roundMoney(allocationCents[index]! / 100);
     const target = roundMoney(prior + amount);
     if (amount <= 0) continue;
-    // A credit tender is an unpaid receivable, not money the customer paid.
-    // Returning it must reduce that debt even when the paid portions are sent
-    // to store credit; converting debt into a new asset would double-benefit.
+    // Cap receivable cancellation at what the customer still owes; any already-paid
+    // credit portion becomes store credit instead of pushing the debt ledger negative.
+    if (
+      source.method === 'credit' &&
+      source.affectsCustomerLedger &&
+      remainingCustomerDebt !== null
+    ) {
+      const receivablePart = roundMoney(Math.min(amount, remainingCustomerDebt));
+      remainingCustomerDebt = roundMoney(remainingCustomerDebt - receivablePart);
+      const paidExcess = roundMoney(amount - receivablePart);
+      if (receivablePart > 0) {
+        allocations.push({
+          salePaymentId: source.id,
+          originalMethod: source.method,
+          destination: 'receivable',
+          amount: receivablePart,
+          loyaltyPoints: null,
+          externalReference: null,
+          affectsCustomerLedger: true,
+        });
+      }
+      if (paidExcess > 0) {
+        allocations.push({
+          salePaymentId: source.id,
+          originalMethod: source.method,
+          destination: 'store_credit',
+          amount: paidExcess,
+          loyaltyPoints: null,
+          externalReference: null,
+          affectsCustomerLedger: false,
+        });
+      }
+      continue;
+    }
     const allocationDestination =
       source.method === 'credit'
         ? ('receivable' as const)

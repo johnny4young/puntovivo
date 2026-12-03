@@ -390,6 +390,30 @@ describe('journal entries for partial and refunded sales', () => {
     expect(rows.find(row => row.account === '130505' && row.credit > 0)?.credit).toBe(60);
   });
 
+  it('credits cash or store-credit accounts when a collected credit sale is refunded beyond remaining debt', () => {
+    const rows = buildJournalEntries([
+      makeVoucher({
+        kind: 'refund',
+        eventId: 'return-collected-credit-split',
+        subtotal: 20_000,
+        taxAmount: 0,
+        total: 20_000,
+        ivaAmount: 0,
+        incAmount: 0,
+        refundAmount: 20_000,
+        payments: [
+          { method: 'credit', destination: 'receivable', amount: 5_000 },
+          { method: 'credit', destination: 'store_credit', amount: 10_000 },
+          { method: 'credit', destination: 'cash', amount: 5_000 },
+        ],
+      }),
+    ]);
+
+    expect(rows.find(row => row.account === '130505' && row.credit > 0)?.credit).toBe(5_000);
+    expect(rows.find(row => row.account === '280505' && row.credit > 0)?.credit).toBe(10_000);
+    expect(rows.find(row => row.account === '110505' && row.credit > 0)?.credit).toBe(5_000);
+  });
+
   it('fails closed instead of inventing the missing refund allocation', () => {
     const corruptRefund = makeVoucher({
       kind: 'refund',
