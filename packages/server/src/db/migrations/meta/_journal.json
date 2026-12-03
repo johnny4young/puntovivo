@@ -834,6 +834,13 @@
       "when": 1796182229183,
       "tag": "0118_sale_payments_fees_and_destinations",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "6",
+      "when": 1796307030717,
+      "tag": "0119_user_password_metadata",
+      "breakpoints": true
     }
   ]
 }

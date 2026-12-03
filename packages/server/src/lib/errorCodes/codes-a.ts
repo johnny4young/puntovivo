@@ -83,6 +83,10 @@ export const SERVER_ERROR_CODES_A = {
   AUTH_USER_NOT_FOUND: 'AUTH_USER_NOT_FOUND',
   AUTH_CURRENT_PASSWORD_INCORRECT: 'AUTH_CURRENT_PASSWORD_INCORRECT',
   AUTH_PASSWORD_POLICY: 'AUTH_PASSWORD_POLICY',
+  /** The user's password reached the tenant's configured expiration window. */
+  AUTH_PASSWORD_EXPIRED: 'AUTH_PASSWORD_EXPIRED',
+  /** The new password matches the user's current password. */
+  AUTH_PASSWORD_REUSE: 'AUTH_PASSWORD_REUSE',
   /**
    * the `auth.login` procedure refused the attempt because the
    * per-IP or per-username rate-limit bucket is saturated. `details` carries

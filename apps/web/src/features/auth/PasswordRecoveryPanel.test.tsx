@@ -120,10 +120,12 @@ describe('forgotten password with a recovery code', () => {
     fireEvent.change(screen.getByLabelText('Código de recuperación'), {
       target: { value: 'AB12C-DE34F-GH56J-KM78N' },
     });
-    fireEvent.change(screen.getByLabelText('Nueva contraseña'), { target: { value: 'short' } });
+    fireEvent.change(screen.getByLabelText('Nueva contraseña'), { target: { value: '123' } });
     fireEvent.click(screen.getByRole('button', { name: 'Guardar contraseña' }));
 
-    await waitFor(() => expect(screen.getAllByText(/12/).length).toBeGreaterThan(0));
+    await waitFor(() =>
+      expect(screen.getByText('La contraseña debe tener al menos 4 caracteres')).toBeInTheDocument()
+    );
     expect(mocks.recoverWithCode).not.toHaveBeenCalled();
   });
 });

@@ -91,6 +91,19 @@ export interface VerifiedAccessToken {
 /** Only a stable error code ever reaches the renderer. */
 export type OwnerRecoveryResult = { ok: true } | { ok: false; errorCode: string };
 
+/** Structural copy of tenant PasswordPolicy returned with local owner recovery status. */
+export interface OwnerRecoveryPasswordPolicy {
+  minLength: number;
+  requireUppercase: boolean;
+  requireLowercase: boolean;
+  requireNumber: boolean;
+  requireSpecialChar: boolean;
+  expirationDays: number | null;
+}
+
+export type OwnerRecoveryStatus =
+  { available: false } | { available: true; passwordPolicy: OwnerRecoveryPasswordPolicy };
+
 /** Pending sync work and conflicts for the desktop status badge. */
 export interface DesktopSyncStatusResult {
   isOnline: boolean;
@@ -112,7 +125,7 @@ export interface EmbeddedServerOperations {
   verifyAccessToken(token: string): Promise<VerifiedAccessToken | null>;
   /** Launcher-only first-run capability; null once an owner exists. */
   getSetupToken(): Promise<string | null>;
-  isOwnerRecoveryAvailable(): Promise<boolean>;
+  getOwnerRecoveryStatus(): Promise<OwnerRecoveryStatus>;
   recoverOwner(input: unknown): Promise<OwnerRecoveryResult>;
   recordAudit(event: MainAuditEvent): Promise<void>;
   readAppSetting(key: MainAppSettingKey): Promise<unknown>;
@@ -128,7 +141,7 @@ export const EMBEDDED_SERVER_OPERATIONS = [
   'inject',
   'verifyAccessToken',
   'getSetupToken',
-  'isOwnerRecoveryAvailable',
+  'getOwnerRecoveryStatus',
   'recoverOwner',
   'recordAudit',
   'readAppSetting',

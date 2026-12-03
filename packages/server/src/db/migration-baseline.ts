@@ -902,6 +902,9 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
     if (entry.tag === '0054_split_return_state') {
       return !tableExists('sales');
     }
+    if (entry.tag === '0119_user_password_metadata') {
+      return !tableExists('users');
+    }
     return false;
   };
   const adoptionEntries = orderedEntries.filter(

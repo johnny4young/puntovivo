@@ -133,7 +133,7 @@ describe('first-use ownership over real tRPC and SQLite', () => {
   });
 
   it.each([
-    { password: 'short' },
+    { password: '123' },
     { password: 'a'.repeat(129) },
     { email: 'admin@localhost' },
     { tenantId: 'attacker-supplied' },

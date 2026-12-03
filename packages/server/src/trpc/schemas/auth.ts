@@ -7,8 +7,15 @@
  */
 
 import { z } from 'zod';
+import {
+  DEFAULT_PASSWORD_POLICY,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH_FLOOR,
+  type PasswordPolicy,
+} from '@puntovivo/shared/password-policy';
 import { emailField } from './common.js';
 import { STAFF_PIN_PATTERN } from '../../security/staffPins.js';
+import { validatePasswordAgainstPolicy } from '../../services/password-policy.js';
 
 // ============================================================================
 // Input Schemas
@@ -24,25 +31,24 @@ export const loginInput = z
   })
   .strict();
 
-export const strongPasswordSchema = z.string().superRefine((password, ctx) => {
-  const validation = validatePasswordStrength(password);
+/**
+ * Baseline password input bounds (4–128 chars). Tenant-specific complexity
+ * rules are enforced inside each procedure using `resolvePasswordPolicySync`.
+ */
+export const passwordInputSchema = z
+  .string()
+  .min(
+    PASSWORD_MIN_LENGTH_FLOOR,
+    `Password must be at least ${PASSWORD_MIN_LENGTH_FLOOR} characters`
+  )
+  .max(PASSWORD_MAX_LENGTH, `Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
 
-  if (validation.valid) {
-    return;
-  }
-
-  for (const error of validation.errors) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: error,
-    });
-  }
-});
+export const strongPasswordSchema = passwordInputSchema;
 
 export const changePasswordInput = z
   .object({
     currentPassword: z.string().min(1, 'Current password is required'),
-    newPassword: strongPasswordSchema,
+    newPassword: passwordInputSchema,
   })
   .strict();
 
@@ -56,14 +62,14 @@ export const recoverWithCodeInput = z
   .object({
     email: emailField('Invalid email address', { strict: false }),
     recoveryCode: z.string().trim().min(1, 'Recovery code is required').max(64),
-    newPassword: strongPasswordSchema,
+    newPassword: passwordInputSchema,
   })
   .strict();
 
 export const localOwnerRecoveryInput = z
   .object({
     email: emailField('Invalid email address', { strict: false }),
-    newPassword: strongPasswordSchema,
+    newPassword: passwordInputSchema,
   })
   .strict();
 
@@ -136,33 +142,16 @@ export const successOutput = z.object({
 // ============================================================================
 
 /**
- * Validate password strength
- * Extracted from routes/auth.ts so it can be reused
+ * Validate password strength against the supplied tenant policy
+ * (defaults to the flexible baseline policy).
  */
-export function validatePasswordStrength(password: string): {
+export function validatePasswordStrength(
+  password: string,
+  policy: PasswordPolicy = DEFAULT_PASSWORD_POLICY
+): {
   valid: boolean;
   errors: string[];
 } {
-  const errors: string[] = [];
-
-  if (password.length < 12) {
-    errors.push('Password must be at least 12 characters');
-  }
-  if (!/[A-Z]/.test(password)) {
-    errors.push('Password must contain at least one uppercase letter');
-  }
-  if (!/[a-z]/.test(password)) {
-    errors.push('Password must contain at least one lowercase letter');
-  }
-  if (!/[0-9]/.test(password)) {
-    errors.push('Password must contain at least one number');
-  }
-  if (!/[^A-Za-z0-9]/.test(password)) {
-    errors.push('Password must contain at least one special character');
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors,
-  };
+  const { valid, errors } = validatePasswordAgainstPolicy(password, policy);
+  return { valid, errors };
 }

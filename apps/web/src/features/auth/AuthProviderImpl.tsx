@@ -105,6 +105,10 @@ function mapSession(payload: AuthMePayload): { user: User; tenant: Tenant | null
       name: user.name,
       role: user.role,
       tenantId: user.tenantId,
+      ...(user.passwordExpired !== undefined ? { passwordExpired: user.passwordExpired } : {}),
+      ...(user.passwordExpiresAt !== undefined
+        ? { passwordExpiresAt: user.passwordExpiresAt }
+        : {}),
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     },

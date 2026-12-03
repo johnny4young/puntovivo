@@ -99,8 +99,8 @@ export function createServerOperations(server: PuntovivoServer): EmbeddedServerO
     async getSetupToken() {
       return server.getSetupToken();
     },
-    async isOwnerRecoveryAvailable() {
-      return server.localOwnerRecovery.isAvailable();
+    async getOwnerRecoveryStatus() {
+      return server.localOwnerRecovery.getStatus();
     },
     async recoverOwner(input) {
       try {

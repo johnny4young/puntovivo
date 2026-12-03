@@ -9,7 +9,11 @@ import { BrandMark } from '@/components/brand/BrandMark';
 import { vanillaClient } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useAuth } from './AuthProvider';
-import { getPasswordRequirementMessage } from './passwordPolicy';
+import {
+  DEFAULT_PASSWORD_POLICY,
+  getPasswordRequirementMessage,
+  translatePasswordRequirement,
+} from './passwordPolicy';
 
 /** Transient two-step form data; credentials are cleared after a successful or closed claim. */
 interface SetupValues {
@@ -323,8 +327,10 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
                           aria-describedby="setup-password-help setup-password-error"
                           {...register('password', {
                             validate: value =>
-                              getPasswordRequirementMessage(value, key =>
-                                t(`common:passwordPolicy.${key}`)
+                              getPasswordRequirementMessage(
+                                value,
+                                (key, params) => translatePasswordRequirement(t, key, params),
+                                DEFAULT_PASSWORD_POLICY
                               ) ?? true,
                           })}
                         />

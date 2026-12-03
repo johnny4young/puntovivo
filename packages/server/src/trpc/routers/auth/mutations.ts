@@ -17,12 +17,12 @@ import { criticalCommandProcedure } from '../../middleware/criticalCommand.js';
 import { asCriticalCommandContext } from '../../middleware/commandEnvelope.js';
 import { cashierManagerOrAdminProcedure } from '../../middleware/roles.js';
 import { devices, users, tenants } from '../../../db/schema.js';
+import { loginInput, changePasswordInput, switchStaffInput } from '../../schemas/auth.js';
 import {
-  loginInput,
-  changePasswordInput,
-  switchStaffInput,
-  validatePasswordStrength,
-} from '../../schemas/auth.js';
+  assertPasswordMeetsPolicy,
+  recordPasswordChangedAt,
+  resolvePasswordPolicySync,
+} from '../../../services/password-policy.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
   findActiveDevice,
@@ -631,16 +631,9 @@ export const authMutationProcedures = {
       }
       const actorId = ctx.user.id;
 
-      // Validate password strength
-      const validation = validatePasswordStrength(newPassword);
-      if (!validation.valid) {
-        throwServerError({
-          trpcCode: 'BAD_REQUEST',
-          errorCode: 'AUTH_PASSWORD_POLICY',
-          message: `Password does not meet security requirements: ${validation.errors.join(', ')}`,
-          details: { errors: validation.errors },
-        });
-      }
+      // Validate password against the tenant's active password policy
+      const policy = resolvePasswordPolicySync(ctx.db, ctx.tenantId);
+      assertPasswordMeetsPolicy(newPassword, policy);
 
       // Get user
       const user = await ctx.db.select().from(users).where(eq(users.id, actorId)).get();
@@ -660,6 +653,14 @@ export const authMutationProcedures = {
           trpcCode: 'UNAUTHORIZED',
           errorCode: 'AUTH_CURRENT_PASSWORD_INCORRECT',
           message: 'Current password is incorrect',
+        });
+      }
+
+      if (newPassword === currentPassword) {
+        throwServerError({
+          trpcCode: 'BAD_REQUEST',
+          errorCode: 'AUTH_PASSWORD_REUSE',
+          message: 'New password must be different from your current password',
         });
       }
 
@@ -738,6 +739,11 @@ export const authMutationProcedures = {
               message: 'The authenticated user changed during password update',
             });
           }
+          recordPasswordChangedAt(tx, {
+            userId: actorId,
+            tenantId: ctx.tenantId,
+            changedAt: now,
+          });
           revokeRefreshFamiliesForUser(tx as unknown as typeof ctx.db, actorId);
         },
         { behavior: 'immediate' }

@@ -5,7 +5,12 @@ import { useToast } from '@/components/feedback/ToastProvider';
 import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { useAuth } from './AuthProvider';
-import { getPasswordRequirementMessage, type PasswordRequirementKey } from './passwordPolicy';
+import {
+  formatPasswordPolicyRequirements,
+  getPasswordRequirementMessage,
+  normalizePasswordPolicy,
+  translatePasswordRequirement,
+} from './passwordPolicy';
 
 interface ChangePasswordFormValues {
   currentPassword: string;
@@ -16,6 +21,8 @@ interface ChangePasswordFormValues {
 interface ChangePasswordModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** When true (expired password), the modal cannot be dismissed without changing password or signing out. */
+  required?: boolean;
 }
 
 const defaultValues: ChangePasswordFormValues = {
@@ -24,18 +31,22 @@ const defaultValues: ChangePasswordFormValues = {
   confirmPassword: '',
 };
 
-export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProps) {
-  const { runSessionRevocation } = useAuth();
-  const { t } = useTranslation(['auth', 'common', 'errors']);
+export function ChangePasswordModal({
+  isOpen,
+  onClose,
+  required = false,
+}: ChangePasswordModalProps) {
+  const { runSessionRevocation, tenant, logout } = useAuth();
+  const { t, i18n } = useTranslation(['auth', 'common', 'errors']);
   const toast = useToast();
   const form = useForm<ChangePasswordFormValues>({
     defaultValues,
   });
   const changePasswordMutation = useCriticalMutation('auth.changePassword');
-  const translatePasswordRequirement = (key: PasswordRequirementKey) =>
-    t(`common:passwordPolicy.${key}`);
+  const activePolicy = normalizePasswordPolicy(tenant?.settings?.passwordPolicy);
 
   const handleClose = () => {
+    if (required) return;
     form.reset(defaultValues);
     onClose();
   };
@@ -53,7 +64,8 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
       return;
     }
 
-    handleClose();
+    form.reset(defaultValues);
+    onClose();
     toast.success({
       title: t('changePassword.success'),
       description: t('changePassword.successDescription'),
@@ -64,12 +76,21 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
-      title={t('changePassword.title')}
+      closeOnBackdrop={!required}
+      closeOnEsc={!required}
+      showCloseButton={!required}
+      title={required ? t('changePassword.expiredTitle') : t('changePassword.title')}
       footer={
         <>
-          <ModalButton onClick={handleClose} disabled={changePasswordMutation.isPending}>
-            {t('changePassword.cancel')}
-          </ModalButton>
+          {required ? (
+            <ModalButton onClick={() => void logout()} disabled={changePasswordMutation.isPending}>
+              {t('changePassword.signOutInstead')}
+            </ModalButton>
+          ) : (
+            <ModalButton onClick={handleClose} disabled={changePasswordMutation.isPending}>
+              {t('changePassword.cancel')}
+            </ModalButton>
+          )}
           <ModalButton
             variant="primary"
             onClick={handleSubmit}
@@ -83,7 +104,17 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
       }
     >
       <form className="space-y-4" onSubmit={handleSubmit}>
-        <p className="text-sm text-secondary-600">{t('changePassword.requirements')}</p>
+        {required && (
+          <p
+            role="status"
+            className="rounded-xl border border-warning-500/30 bg-warning-50 px-3.5 py-2.5 text-sm text-warning-800"
+          >
+            {t('changePassword.expiredDescription')}
+          </p>
+        )}
+        <p className="text-sm text-secondary-600">
+          {formatPasswordPolicyRequirements(activePolicy, t, i18n.language)}
+        </p>
 
         <div>
           <label htmlFor="current-password" className="label">
@@ -117,7 +148,11 @@ export function ChangePasswordModal({ isOpen, onClose }: ChangePasswordModalProp
             {...form.register('newPassword', {
               required: t('changePassword.newRequired'),
               validate: value =>
-                getPasswordRequirementMessage(value, translatePasswordRequirement) ?? true,
+                getPasswordRequirementMessage(
+                  value,
+                  (key, params) => translatePasswordRequirement(t, key, params),
+                  activePolicy
+                ) ?? true,
             })}
           />
           {form.formState.errors.newPassword && (

@@ -257,7 +257,7 @@ describe('auth.recoverWithCode', () => {
       appRouter.createCaller(context()).auth.recoverWithCode({
         email: owner.email,
         recoveryCode: code,
-        newPassword: 'short',
+        newPassword: '123',
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(server.db.select().from(accountRecoveryCodes).all()).toHaveLength(1);
@@ -349,7 +349,7 @@ describe('local owner recovery', () => {
       'AUTH_LOCAL_RECOVERY_EMAIL_MISMATCH'
     );
     await expectErrorCode(
-      server.localOwnerRecovery.recover({ email: owner.email, newPassword: 'weak' }),
+      server.localOwnerRecovery.recover({ email: owner.email, newPassword: '123' }),
       'AUTH_PASSWORD_POLICY'
     );
     await insertUser({ role: 'cashier' });

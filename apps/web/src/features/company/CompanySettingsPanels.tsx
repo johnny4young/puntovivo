@@ -57,6 +57,11 @@ const CompanyLossPreventionCard = lazy(() =>
     default: module.CompanyLossPreventionCard,
   }))
 );
+const CompanyPasswordPolicyCard = lazy(() =>
+  import('./CompanyPasswordPolicyCard').then(module => ({
+    default: module.CompanyPasswordPolicyCard,
+  }))
+);
 
 // The guided landing is the default admin view, but its visual projection and
 // icon set do not need to inflate the Company route shell. Load it immediately
@@ -180,6 +185,13 @@ export function CompanySettingsPanels({
 
       {activeTab === 'controls' && (
         <div className="space-y-6">
+          <Suspense
+            fallback={
+              <CardSkeleton heightClass="h-64" label={t('company.passwordPolicy.loading')} />
+            }
+          >
+            <CompanyPasswordPolicyCard />
+          </Suspense>
           <Suspense
             fallback={
               <CardSkeleton

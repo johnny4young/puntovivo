@@ -108,6 +108,9 @@ vi.mock('../CompanyLocaleSettingsCard', () => ({
 vi.mock('../CompanyLossPreventionCard', () => ({
   CompanyLossPreventionCard: () => <div data-testid="card-loss-prevention">Loss prevention</div>,
 }));
+vi.mock('../CompanyPasswordPolicyCard', () => ({
+  CompanyPasswordPolicyCard: () => <div data-testid="card-password-policy">Password policy</div>,
+}));
 vi.mock('../CompanyAutoUpdateCard', () => ({
   CompanyAutoUpdateCard: () => <div data-testid="card-autoupdate">AutoUpdate</div>,
 }));

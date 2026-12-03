@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "02eac3e1-67a2-41bd-9d4c-8f549e8f4492",
+  "id": "4665c35d-633b-4f64-9be9-693feae40ced",
   "internal": {
     "indexes": {}
   },
-  "prevId": "cdd7c79d-21a8-451e-b5e1-26b41bdc410c",
+  "prevId": "02eac3e1-67a2-41bd-9d4c-8f549e8f4492",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {},
@@ -39282,6 +39282,73 @@
         }
       },
       "name": "units",
+      "uniqueConstraints": {}
+    },
+    "user_password_metadata": {
+      "checkConstraints": {},
+      "columns": {
+        "password_changed_at": {
+          "autoincrement": false,
+          "default": "(datetime('now'))",
+          "name": "password_changed_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "tenant_id": {
+          "autoincrement": false,
+          "name": "tenant_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "user_id": {
+          "autoincrement": false,
+          "name": "user_id",
+          "notNull": true,
+          "primaryKey": true,
+          "type": "text"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "user_password_metadata_tenant_id_tenants_id_fk": {
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "user_password_metadata_tenant_id_tenants_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "user_password_metadata",
+          "tableTo": "tenants"
+        },
+        "user_password_metadata_user_id_users_id_fk": {
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "user_password_metadata_user_id_users_id_fk",
+          "onDelete": "cascade",
+          "onUpdate": "no action",
+          "tableFrom": "user_password_metadata",
+          "tableTo": "users"
+        }
+      },
+      "indexes": {
+        "idx_user_password_metadata_tenant": {
+          "columns": [
+            "tenant_id"
+          ],
+          "isUnique": false,
+          "name": "idx_user_password_metadata_tenant"
+        }
+      },
+      "name": "user_password_metadata",
       "uniqueConstraints": {}
     },
     "users": {

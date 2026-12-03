@@ -656,6 +656,37 @@
         "invalidCommission": "Las comisiones deben estar entre 0 y 100 %"
       }
     },
+    "passwordPolicy": {
+      "title": "Política de contraseñas",
+      "description": "Defina los requisitos mínimos y la vigencia de las contraseñas de su negocio.",
+      "loading": "Cargando política de contraseñas",
+      "presetsLabel": "Niveles sugeridos",
+      "presets": {
+        "flexible": "Inicial (4+)",
+        "standard": "Estándar (8+)",
+        "strict": "Estricta (12+)"
+      },
+      "minLengthLabel": "Longitud mínima",
+      "minLengthRange": "Entre {{min}} y {{max}} caracteres.",
+      "rulesLabel": "Requisitos de caracteres",
+      "requireUppercase": "Exigir al menos una mayúscula (A–Z)",
+      "requireLowercase": "Exigir al menos una minúscula (a–z)",
+      "requireNumber": "Exigir al menos un número (0–9)",
+      "requireSpecialChar": "Exigir al menos un carácter especial (!@#$…)",
+      "expirationToggle": "Caducidad de contraseña",
+      "expirationDaysLabel": "Vence cada (días)",
+      "expirationDaysRange": "Entre {{min}} y {{max}} días.",
+      "activeSummaryLabel": "Regla vigente:",
+      "save": "Guardar política",
+      "saving": "Guardando…",
+      "applyNote": "Las nuevas reglas se aplican al crear o cambiar contraseñas. Si activa caducidad, las claves vencidas pedirán cambio al iniciar sesión.",
+      "toast": {
+        "saved": "Política de contraseñas guardada",
+        "saveError": "No se pudo guardar la política de contraseñas",
+        "invalidMinLength": "La longitud mínima debe estar entre {{min}} y {{max}} caracteres",
+        "invalidExpirationDays": "La caducidad debe estar entre {{min}} y {{max}} días"
+      }
+    },
     "lossPrevention": {
       "title": "Prevención de pérdidas",
       "description": "Configure límites de cobro por rol. Una venta que supere un límite queda bloqueada hasta que otra persona autorizada apruebe ese cobro exacto.",

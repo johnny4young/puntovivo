@@ -19,6 +19,7 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { hashPasswordSecurely } from '../../security/passwords.js';
 import type { CompleteInstallationInput } from '../../trpc/schemas/installation.js';
 import { writeAuditLog } from '../audit-logs.js';
+import { recordPasswordChangedAt } from '../password-policy.js';
 import { RING1_RETAIL_PROFILE } from '../modules/manifest.js';
 import { resolvePresetPatch } from '../modules/presets.js';
 
@@ -189,6 +190,7 @@ export function createInstallationSetup(db: DatabaseInstance): InstallationSetup
                 updatedAt: now,
               })
               .run();
+            recordPasswordChangedAt(tx, { userId: ownerId, tenantId, changedAt: now });
             tx.insert(companies)
               .values({
                 id: companyId,

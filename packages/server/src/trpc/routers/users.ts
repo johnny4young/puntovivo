@@ -18,6 +18,11 @@ import { writeAuditLog } from '../../services/audit-logs.js';
 import { hashPasswordSecurely } from '../../security/passwords.js';
 import { rateLimitFor } from '../middleware/procedureRateLimit.js';
 import { hashStaffPin } from '../../security/staffPins.js';
+import {
+  assertPasswordMeetsPolicy,
+  recordPasswordChangedAt,
+  resolvePasswordPolicySync,
+} from '../../services/password-policy.js';
 
 export const usersRouter = router({
   list: adminProcedure.input(listUsersInput).query(async ({ ctx, input }) => {
@@ -82,6 +87,9 @@ export const usersRouter = router({
     )
     .input(createUserInput)
     .mutation(async ({ ctx, input }) => {
+      const policy = resolvePasswordPolicySync(ctx.db, ctx.tenantId);
+      assertPasswordMeetsPolicy(input.password, policy);
+
       const existing = await ctx.db.select().from(users).where(eq(users.email, input.email)).get();
       if (existing) {
         throw new TRPCError({
@@ -113,6 +121,11 @@ export const usersRouter = router({
             updatedAt: now,
           })
           .run();
+        recordPasswordChangedAt(tx, {
+          userId: id,
+          tenantId: ctx.tenantId,
+          changedAt: now,
+        });
 
         // New-account snapshot — PII stays in `after` only because `before`
         // is null for a create. Password hash is intentionally never recorded.
@@ -292,17 +305,27 @@ export const usersRouter = router({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
       }
 
+      const policy = resolvePasswordPolicySync(ctx.db, ctx.tenantId);
+      assertPasswordMeetsPolicy(input.newPassword, policy);
+
       const now = new Date().toISOString();
       const passwordHash = await hashPasswordSecurely(input.newPassword);
 
-      await ctx.db
-        .update(users)
-        .set({
-          passwordHash,
-          sessionVersion: sql`${users.sessionVersion} + 1`,
-          updatedAt: now,
-        })
-        .where(and(eq(users.id, input.id), eq(users.tenantId, ctx.tenantId)));
+      ctx.db.transaction(tx => {
+        tx.update(users)
+          .set({
+            passwordHash,
+            sessionVersion: sql`${users.sessionVersion} + 1`,
+            updatedAt: now,
+          })
+          .where(and(eq(users.id, input.id), eq(users.tenantId, ctx.tenantId)))
+          .run();
+        recordPasswordChangedAt(tx, {
+          userId: input.id,
+          tenantId: ctx.tenantId,
+          changedAt: now,
+        });
+      });
 
       if (input.id === ctx.user!.id) {
         clearRefreshCookie(ctx.req, ctx.res);
