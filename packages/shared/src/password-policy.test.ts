@@ -129,4 +129,14 @@ test('evaluates password expiration from passwordChangedAt with createdAt fallba
     now,
   });
   assert.equal(sqliteDefault.expiresAt, '2026-12-20T12:00:00.000Z');
+
+  const graceFromEnablement = evaluatePasswordExpiration({
+    passwordChangedAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    expirationStartedAt: '2026-11-25T00:00:00.000Z',
+    expirationDays: 30,
+    now,
+  });
+  assert.equal(graceFromEnablement.expired, false);
+  assert.equal(graceFromEnablement.expiresAt, '2026-12-25T00:00:00.000Z');
 });

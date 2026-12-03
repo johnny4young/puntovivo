@@ -85,23 +85,30 @@ export function resolvePasswordPolicySync(db: DatabaseInstance, tenantId: string
   return normalizePasswordPolicy(blob.passwordPolicy);
 }
 
+/** Sibling of `passwordPolicy` in tenant settings; set when expiration goes from off to on. */
+export const PASSWORD_EXPIRATION_STARTED_AT_KEY = 'passwordExpirationStartedAt';
+
 /**
- * Hot-path reader for `protectedProcedure` middleware: extracts only
- * `expirationDays` inside SQLite so every authenticated request avoids
+ * Hot-path reader for `protectedProcedure` middleware: extracts only the
+ * expiration fields inside SQLite so every authenticated request avoids
  * transferring and JSON-parsing the full `tenants.settings` blob.
  */
-export function readTenantPasswordExpirationDaysSync(
+export function readTenantPasswordExpirationSync(
   db: DatabaseInstance,
   tenantId: string
-): number | null {
+): { expirationDays: number | null; startedAt: string | null } {
   const row = db
     .select({
       expirationDays: sql<unknown>`json_extract(${tenants.settings}, '$.passwordPolicy.expirationDays')`,
+      startedAt: sql<unknown>`json_extract(${tenants.settings}, '$.passwordExpirationStartedAt')`,
     })
     .from(tenants)
     .where(eq(tenants.id, tenantId))
     .get();
-  return isValidPasswordExpirationDays(row?.expirationDays) ? row.expirationDays : null;
+  return {
+    expirationDays: isValidPasswordExpirationDays(row?.expirationDays) ? row.expirationDays : null,
+    startedAt: typeof row?.startedAt === 'string' ? row.startedAt : null,
+  };
 }
 
 export function readPasswordChangedAtSync(
@@ -162,11 +169,12 @@ export function writePasswordPolicySync(
   const changed = !arePasswordPoliciesEqual(before, after);
   if (!changed) return { before, after: before, changed: false };
 
+  const now = new Date().toISOString();
   settings.passwordPolicy = after;
-  db.update(tenants)
-    .set({ settings, updatedAt: new Date().toISOString() })
-    .where(eq(tenants.id, tenantId))
-    .run();
+  // Turning expiration on starts every account's window now instead of expiring old passwords at once.
+  if (after.expirationDays === null) delete settings[PASSWORD_EXPIRATION_STARTED_AT_KEY];
+  else if (before.expirationDays === null) settings[PASSWORD_EXPIRATION_STARTED_AT_KEY] = now;
+  db.update(tenants).set({ settings, updatedAt: now }).where(eq(tenants.id, tenantId)).run();
 
   return { before, after, changed: true };
 }

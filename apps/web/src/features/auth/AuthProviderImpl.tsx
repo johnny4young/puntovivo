@@ -15,6 +15,7 @@ import {
   invalidateAuthSessionWork,
   setAccessToken,
   setAuthSessionExpiredHandler,
+  setPasswordExpiredHandler,
   vanillaClient,
 } from '@/lib/trpc';
 import { ensureApiBootstrap } from '@/lib/apiBootstrap';
@@ -282,6 +283,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     return () => {
       setAuthSessionExpiredHandler(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    setPasswordExpiredHandler(() => {
+      setUser(current =>
+        current && !current.passwordExpired ? { ...current, passwordExpired: true } : current
+      );
+    });
+    return () => {
+      setPasswordExpiredHandler(null);
     };
   }, []);
 

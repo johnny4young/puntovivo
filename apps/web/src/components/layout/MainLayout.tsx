@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { useState } from 'react';
 import { Outlet, useLocation } from 'react-router';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
@@ -6,22 +6,13 @@ import { GlobalStatusStrip } from './GlobalStatusStrip';
 import { WhatsNewOverlay } from '@/features/whats-new/WhatsNewOverlay';
 import { FirstSaleGuide } from '@/features/onboarding/FirstSaleGuide';
 import { AutoUpdateBanner } from '@/features/company/AutoUpdateBanner';
-import { useAuth } from '@/features/auth/AuthProvider';
 import { cn } from '@/lib/utils';
-
-const ChangePasswordModal = lazy(() =>
-  import('@/features/auth/ChangePasswordModal').then(module => ({
-    default: module.ChangePasswordModal,
-  }))
-);
 
 export function MainLayout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [firstSaleGuideRequest, setFirstSaleGuideRequest] = useState(0);
   const location = useLocation();
-  const { user } = useAuth();
-  const mustChangePassword = user?.passwordExpired === true;
 
   return (
     <div className="app-shell">
@@ -58,11 +49,6 @@ export function MainLayout() {
         returns rows; persists dismissals via markSeen so the same
         entry does not reappear. */}
       <WhatsNewOverlay />
-      {mustChangePassword && (
-        <Suspense fallback={null}>
-          <ChangePasswordModal isOpen required onClose={() => {}} />
-        </Suspense>
-      )}
     </div>
   );
 }

@@ -14,7 +14,10 @@ import { protectedProcedure } from '../../middleware/auth.js';
 import { cashierManagerOrAdminProcedure } from '../../middleware/roles.js';
 import { users, tenants } from '../../../db/schema.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
-import { readPasswordChangedAtSync } from '../../../services/password-policy.js';
+import {
+  PASSWORD_EXPIRATION_STARTED_AT_KEY,
+  readPasswordChangedAtSync,
+} from '../../../services/password-policy.js';
 import { projectTenantSettingsForClient } from '../../../services/tenant-settings-projection.js';
 
 export const authQueryProcedures = {
@@ -65,11 +68,16 @@ export const authQueryProcedures = {
     const rawSettings = (tenant?.settings ?? {}) as Record<string, unknown>;
     const passwordPolicy = normalizePasswordPolicy(rawSettings.passwordPolicy);
     const passwordChangedAt = readPasswordChangedAtSync(ctx.db, user.id, user.tenantId);
-    const passwordExpiration = evaluatePasswordExpiration({
-      passwordChangedAt,
-      createdAt: user.createdAt,
-      expirationDays: passwordPolicy.expirationDays,
-    });
+    const startedAt = rawSettings[PASSWORD_EXPIRATION_STARTED_AT_KEY];
+    const passwordExpiration =
+      ctx.user.authMethod === 'staff_pin'
+        ? { expired: false, expiresAt: null }
+        : evaluatePasswordExpiration({
+            passwordChangedAt,
+            createdAt: user.createdAt,
+            expirationStartedAt: typeof startedAt === 'string' ? startedAt : null,
+            expirationDays: passwordPolicy.expirationDays,
+          });
 
     return {
       user: {

@@ -679,7 +679,7 @@
       "activeSummaryLabel": "Active rule:",
       "save": "Save policy",
       "saving": "Saving…",
-      "applyNote": "New rules apply when creating or changing passwords. If expiration is enabled, expired passwords prompt for a change on sign-in.",
+      "applyNote": "New rules apply when creating or changing passwords. If you enable expiration, the period starts counting from that moment, and an expired password must be changed before continuing.",
       "toast": {
         "saved": "Password policy saved",
         "saveError": "The password policy could not be saved",

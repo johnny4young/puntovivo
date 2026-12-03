@@ -12,7 +12,7 @@ import { users } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import {
   readPasswordChangedAtSync,
-  readTenantPasswordExpirationDaysSync,
+  readTenantPasswordExpirationSync,
 } from '../../services/password-policy.js';
 
 /** Procedures that must remain reachable while a user's password is expired. */
@@ -33,8 +33,16 @@ const isAuthenticated = middleware(async ({ ctx, path, next }) => {
     });
   }
 
-  if (!PASSWORD_EXPIRED_EXEMPT_PATHS.has(path) && typeof ctx.db?.select === 'function') {
-    const expirationDays = readTenantPasswordExpirationDaysSync(ctx.db, ctx.user.tenantId);
+  // Staff who switched in by PIN never type their account password at the till.
+  if (
+    ctx.user.authMethod !== 'staff_pin' &&
+    !PASSWORD_EXPIRED_EXEMPT_PATHS.has(path) &&
+    typeof ctx.db?.select === 'function'
+  ) {
+    const { expirationDays, startedAt } = readTenantPasswordExpirationSync(
+      ctx.db,
+      ctx.user.tenantId
+    );
     if (expirationDays !== null) {
       const account = ctx.db
         .select({ createdAt: users.createdAt })
@@ -47,6 +55,7 @@ const isAuthenticated = middleware(async ({ ctx, path, next }) => {
           evaluatePasswordExpiration({
             passwordChangedAt,
             createdAt: account.createdAt,
+            expirationStartedAt: startedAt,
             expirationDays,
           }).expired
         ) {

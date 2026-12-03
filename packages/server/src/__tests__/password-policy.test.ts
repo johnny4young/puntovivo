@@ -378,4 +378,65 @@ describe('tenant password policy', () => {
       appRouter.createCaller(context(admin)).users.list({ page: 1, perPage: 10 })
     ).resolves.toMatchObject({ totalItems: 1 });
   });
+
+  it('starts every account window when expiration is turned on instead of expiring old passwords', async () => {
+    const longAgo = new Date(Date.now() - 120 * 86_400_000).toISOString();
+    const admin = await insertUser({ passwordChangedAt: null, createdAt: longAgo });
+    const caller = appRouter.createCaller(context(admin));
+
+    await caller.passwordPolicy.update({ expirationDays: 90 });
+    expect((await caller.auth.me()).user.passwordExpired).toBe(false);
+    await expect(caller.users.list({ page: 1, perPage: 10 })).resolves.toMatchObject({
+      totalItems: 1,
+    });
+
+    const settings = server.db
+      .select({ settings: tenants.settings })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .get()!.settings as Record<string, unknown>;
+    expect(typeof settings.passwordExpirationStartedAt).toBe('string');
+    server.db
+      .update(tenants)
+      .set({ settings: { ...settings, passwordExpirationStartedAt: longAgo } })
+      .where(eq(tenants.id, tenantId))
+      .run();
+    await expectErrorCode(caller.users.list({ page: 1, perPage: 10 }), 'AUTH_PASSWORD_EXPIRED');
+
+    const freshAdmin = await insertUser();
+    await appRouter
+      .createCaller(context(freshAdmin))
+      .passwordPolicy.update({ expirationDays: null });
+    const cleared = server.db
+      .select({ settings: tenants.settings })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .get()!.settings as Record<string, unknown>;
+    expect(cleared.passwordExpirationStartedAt).toBeUndefined();
+  });
+
+  it('does not block staff who switched in by PIN when their account password expired', async () => {
+    const oldDate = new Date(Date.now() - 45 * 86_400_000).toISOString();
+    const cashier = await insertUser({
+      role: 'cashier',
+      passwordChangedAt: oldDate,
+      createdAt: oldDate,
+    });
+    server.db
+      .update(tenants)
+      .set({ settings: { passwordPolicy: { ...DEFAULT_PASSWORD_POLICY, expirationDays: 30 } } })
+      .where(eq(tenants.id, tenantId))
+      .run();
+
+    const pinContext = context(cashier);
+    pinContext.user = { ...pinContext.user!, authMethod: 'staff_pin' };
+    const pinCaller = appRouter.createCaller(pinContext);
+    expect((await pinCaller.auth.me()).user.passwordExpired).toBe(false);
+    await expect(pinCaller.auth.switchableCashiers()).resolves.toBeDefined();
+
+    await expectErrorCode(
+      appRouter.createCaller(context(cashier)).auth.switchableCashiers(),
+      'AUTH_PASSWORD_EXPIRED'
+    );
+  });
 });

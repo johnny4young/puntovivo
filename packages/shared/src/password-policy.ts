@@ -177,9 +177,19 @@ export interface PasswordExpirationEvaluation {
   expiresAt: string | null;
 }
 
+// SQLite `datetime('now')` defaults carry no zone; read them as UTC, not local time.
+function parseStoredTimestamp(value: string | null | undefined): number {
+  if (!value) return Number.NaN;
+  return Date.parse(
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? `${value.replace(' ', 'T')}Z` : value
+  );
+}
+
 export function evaluatePasswordExpiration(input: {
   passwordChangedAt?: string | null;
   createdAt?: string | null;
+  /** When the tenant turned expiration on: no password expires sooner than one window after it. */
+  expirationStartedAt?: string | null;
   expirationDays: number | null;
   now?: Date;
 }): PasswordExpirationEvaluation {
@@ -187,18 +197,12 @@ export function evaluatePasswordExpiration(input: {
     return { expired: false, expiresAt: null };
   }
 
-  const anchor = input.passwordChangedAt ?? input.createdAt ?? null;
-  if (!anchor) {
+  const changedMs = parseStoredTimestamp(input.passwordChangedAt ?? input.createdAt);
+  if (!Number.isFinite(changedMs)) {
     return { expired: false, expiresAt: null };
   }
-
-  // SQLite `datetime('now')` defaults carry no zone; read them as UTC, not local time.
-  const baseMs = Date.parse(
-    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(anchor) ? `${anchor.replace(' ', 'T')}Z` : anchor
-  );
-  if (!Number.isFinite(baseMs)) {
-    return { expired: false, expiresAt: null };
-  }
+  const startedMs = parseStoredTimestamp(input.expirationStartedAt);
+  const baseMs = Number.isFinite(startedMs) ? Math.max(changedMs, startedMs) : changedMs;
 
   const expiresAtMs = baseMs + input.expirationDays * MS_PER_DAY;
   const nowMs = (input.now ?? new Date()).getTime();

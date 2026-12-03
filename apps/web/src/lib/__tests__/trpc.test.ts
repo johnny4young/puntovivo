@@ -7,7 +7,9 @@ import {
   getTrpcHeaders,
   invalidateAuthSessionWork,
   setAccessToken,
+  reportPasswordExpiredError,
   setAuthSessionExpiredHandler,
+  setPasswordExpiredHandler,
 } from '../trpc';
 import { COMMAND_ENVELOPE_HEADER, DEVICE_ID_HEADER } from '../commandEnvelope';
 import { clearStoredSiteId, persistSiteId } from '@/features/tenant/siteStorage';
@@ -57,6 +59,23 @@ describe('trpc site header', () => {
     stored.set('active_site_id:tenant-next', 'site-next');
 
     expect(getTrpcHeaders()['x-site-id']).toBe('site-next');
+  });
+});
+
+describe('trpc password expiry signal', () => {
+  afterEach(() => setPasswordExpiredHandler(null));
+
+  it('notifies only for the expired-password server code', () => {
+    const handler = vi.fn();
+    setPasswordExpiredHandler(handler);
+
+    reportPasswordExpiredError({ data: { errorCode: 'AUTH_PASSWORD_POLICY' } });
+    reportPasswordExpiredError(new Error('offline'));
+    reportPasswordExpiredError(null);
+    expect(handler).not.toHaveBeenCalled();
+
+    reportPasswordExpiredError({ data: { errorCode: 'AUTH_PASSWORD_EXPIRED' } });
+    expect(handler).toHaveBeenCalledOnce();
   });
 });
 

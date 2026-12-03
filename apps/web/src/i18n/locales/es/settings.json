@@ -679,7 +679,7 @@
       "activeSummaryLabel": "Regla vigente:",
       "save": "Guardar política",
       "saving": "Guardando…",
-      "applyNote": "Las nuevas reglas se aplican al crear o cambiar contraseñas. Si activa caducidad, las claves vencidas pedirán cambio al iniciar sesión.",
+      "applyNote": "Las nuevas reglas se aplican al crear o cambiar contraseñas. Si activa la caducidad, el plazo empieza a contar desde ese momento y, al vencer, se pedirá el cambio antes de continuar.",
       "toast": {
         "saved": "Política de contraseñas guardada",
         "saveError": "No se pudo guardar la política de contraseñas",

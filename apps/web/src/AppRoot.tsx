@@ -1,6 +1,6 @@
 import { StrictMode, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   UNSAFE_createBrowserHistory,
   UNSAFE_createHashHistory,
@@ -15,12 +15,14 @@ import { createNavigationGuardController } from './components/navigation/navigat
 import { NavigationGuardProvider } from './components/navigation/NavigationGuardProvider';
 import { createGuardedHistory } from './components/navigation/guardedHistory';
 import { waitForDesktopServer } from './lib/runtimeConfigClient';
-import { createTrpcBatchLink, trpc } from './lib/trpc';
+import { createTrpcBatchLink, reportPasswordExpiredError, trpc } from './lib/trpc';
 import { CustomerDisplayHomePlaceholder, CustomerDisplayShell } from './appLazyPages';
 import { isCustomerDisplayEntryLocation } from './features/surfaces/customerDisplayEntry';
 import App from './App';
 
 const queryClient = new QueryClient({
+  queryCache: new QueryCache({ onError: reportPasswordExpiredError }),
+  mutationCache: new MutationCache({ onError: reportPasswordExpiredError }),
   defaultOptions: {
     queries: {
       staleTime: 1000 * 60 * 5,
