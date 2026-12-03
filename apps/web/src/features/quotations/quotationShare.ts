@@ -1,17 +1,22 @@
 import { formatCalendarDay, formatCurrency, formatDate, formatNumber } from '@/lib/utils';
 import type { QuotationDetail } from '@/types';
 
-export const MAX_QUOTATION_WHATSAPP_ENCODED_CHARS = 3_600;
+// Windows shell.openExternal enforces a 2,081-character total URL limit ('https://wa.me/?text=' is 20 chars).
+export const MAX_QUOTATION_WHATSAPP_ENCODED_CHARS = 1_900;
 
 export function formatQuotationValidity(validUntil: string): string {
-  const calendarDayPrefix = validUntil.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
-  // Bare dates and end-of-day/midnight UTC timestamps from date pickers represent
-  // a calendar date; format the calendar day directly when no sub-day shift is intended.
-  if (calendarDayPrefix && /^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.000)?Z)?$/.test(validUntil)) {
-    const formatted = formatCalendarDay(calendarDayPrefix);
-    if (formatted) return formatted;
+  const trimmed = validUntil.trim();
+  if (!trimmed) return '';
+  const calendarDayPrefix = trimmed.match(/^(\d{4}-\d{2}-\d{2})/)?.[1];
+  if (calendarDayPrefix) {
+    const formattedDay = formatCalendarDay(calendarDayPrefix);
+    // Reject impossible ISO calendar dates (e.g. 2026-02-30) before V8 Date rolls them over.
+    if (!formattedDay) return '';
+    if (/^\d{4}-\d{2}-\d{2}(?:T(?:00:00:00|23:59:59)(?:\.\d{3})?Z)?$/.test(trimmed)) {
+      return formattedDay;
+    }
   }
-  return formatDate(validUntil);
+  return formatDate(trimmed);
 }
 
 export type ShareableQuotation = Pick<
@@ -92,9 +97,10 @@ function composeQuotationShareText(
     }
   }
   lines.push(`${labels.total}: ${formatCurrency(quotation.total)}`);
-  lines.push(
-    `${labels.validity}: ${quotation.validUntil ? formatQuotationValidity(quotation.validUntil) : labels.openValidity}`
-  );
+  const formattedValidity = quotation.validUntil
+    ? formatQuotationValidity(quotation.validUntil)
+    : '';
+  lines.push(`${labels.validity}: ${formattedValidity || labels.openValidity}`);
   lines.push(labels.disclaimer);
   return lines.join('\n');
 }

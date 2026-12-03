@@ -331,9 +331,9 @@ export function QuotationDetailsModal({
                   {t('details.validityKicker', { defaultValue: 'Vigencia' })}
                 </p>
                 <p className="mt-2 text-xl font-bold tracking-[-0.02em] text-secondary-950">
-                  {detailQuery.data.validUntil
-                    ? formatQuotationValidity(detailQuery.data.validUntil)
-                    : t('history.validUntilNever')}
+                  {(detailQuery.data.validUntil &&
+                    formatQuotationValidity(detailQuery.data.validUntil)) ||
+                    t('history.validUntilNever')}
                 </p>
                 <p className="mt-1 text-[0.62rem] uppercase tracking-[0.18em] text-secondary-500">
                   {t('details.validUntil')}

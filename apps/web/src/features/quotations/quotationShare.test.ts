@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import i18n from '@/i18n';
+import { setActiveTenantLocale } from '@/lib/utils';
 import {
   buildQuotationShareText,
   buildQuotationWhatsAppUrl,
+  formatQuotationValidity,
+  MAX_QUOTATION_WHATSAPP_ENCODED_CHARS,
   type QuotationShareLabels,
   type ShareableQuotation,
 } from './quotationShare';
@@ -65,6 +68,10 @@ describe('quotationShare', () => {
     await i18n.changeLanguage('es');
   });
 
+  afterEach(() => {
+    setActiveTenantLocale(null);
+  });
+
   it('formats commercial lines, totals, validity, and non-fiscal disclaimer without leaking internal or stock data', () => {
     const quotationWithInternalFields = {
       ...makeQuotation(),
@@ -110,5 +117,49 @@ describe('quotationShare', () => {
     expect(decoded).toContain('Cotización COT-000105');
     expect(decoded).toContain('líneas más');
     expect(decoded).toContain('Total:');
+  });
+
+  it('keeps default wa.me URLs strictly within Windows shell.openExternal 2,081-character ceiling', () => {
+    expect('https://wa.me/?text='.length + MAX_QUOTATION_WHATSAPP_ENCODED_CHARS).toBeLessThanOrEqual(
+      2_081
+    );
+    const manyItems = Array.from({ length: 45 }, (_, index) => ({
+      ...makeQuotation().items[0]!,
+      id: `item-${index + 1}`,
+      productName: `Tubería galvanizada pesada × tramo #${index + 1}`,
+    }));
+    const url = buildQuotationWhatsAppUrl(makeQuotation({ items: manyItems }), ES_LABELS);
+    expect(url.length).toBeLessThanOrEqual(2_081);
+  });
+
+  it('formats calendar-day and zoned validity dates in America/Bogota and falls back cleanly on invalid or impossible dates', () => {
+    setActiveTenantLocale({
+      locale: 'es-CO',
+      currency: 'COP',
+      displayDecimals: 0,
+      timezone: 'America/Bogota',
+      dateFormatShort: 'dd/MM/yyyy',
+    });
+
+    expect(formatQuotationValidity('2026-12-15')).toBe('15/12/2026');
+    expect(formatQuotationValidity('2026-12-15T00:00:00.000Z')).toBe('15/12/2026');
+    expect(formatQuotationValidity('2026-12-15T23:59:59.000Z')).toBe('15/12/2026');
+    expect(formatQuotationValidity('2026-12-16T04:59:59.000Z')).toBe('15/12/2026');
+
+    expect(formatQuotationValidity('2026-02-30')).toBe('');
+    expect(formatQuotationValidity('2026-02-30T23:59:59.000Z')).toBe('');
+    expect(formatQuotationValidity('invalid')).toBe('');
+
+    const impossibleText = buildQuotationShareText(
+      makeQuotation({ validUntil: '2026-02-30' }),
+      ES_LABELS
+    );
+    expect(impossibleText).toContain(`Válida hasta: ${ES_LABELS.openValidity}`);
+
+    const malformedText = buildQuotationShareText(
+      makeQuotation({ validUntil: 'invalid' }),
+      ES_LABELS
+    );
+    expect(malformedText).toContain(`Válida hasta: ${ES_LABELS.openValidity}`);
   });
 });
