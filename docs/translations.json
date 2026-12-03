@@ -322,6 +322,10 @@
       "es": "docs/es/architecture/0040-owner-web-push.md"
     },
     {
+      "en": "docs/architecture/0041-single-canonical-drizzle-snapshot.md",
+      "es": "docs/es/architecture/0041-single-canonical-drizzle-snapshot.md"
+    },
+    {
       "en": "docs/architecture/patterns/operation-journal.md",
       "es": "docs/es/architecture/patterns/operation-journal.md"
     },

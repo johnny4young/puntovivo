@@ -441,7 +441,10 @@
       "timeout": "Timeout",
       "retrying": "Retrying",
       "settled": "Settled",
-      "dead_letter": "Dead letter"
+      "dead_letter": "Dead letter",
+      "presented": "Presented",
+      "linked": "Linked",
+      "closed_admin": "Closed by admin"
     },
     "byRail": {
       "title": "Summary by provider",
@@ -620,11 +623,8 @@
     "transfers": {
       "title": "Transfer reconciliation",
       "kicker": "Reconciliation",
-      "description": "Every transfer tender by status, the QR presentations that are open or expired, and the money the deposit chain has not applied yet. The table lists every tender still open, not only today's, so pending money from an earlier day stays visible.",
-      "countersTitle": "Tender status",
-      "derivedTitle": "Presentations and money",
-      "unavailable": "Unavailable",
-      "truncatedHint": "The read is at its row limit, so this total is not complete.",
+      "countersTitle": "Today's tender status",
+      "derivedTitle": "Today's presentations and money",
       "buckets": {
         "reported": "Reported",
         "confirmed": "Confirmed",
@@ -642,8 +642,8 @@
         "confirmed": "Manually or provider confirmed",
         "expiredPresentations": "Expired and still waiting for a bank match",
         "unlinkedPresentations": "Presentations that ended without a sale tender",
-        "partialDeposits": "Accumulated deposits below the expected amount, or above it",
-        "unappliedAmount": "Surplus received that was never applied to a sale"
+        "partialDeposits": "Tenders with partial deposits or settled across multiple deposits",
+        "unappliedAmount": "Surplus or deposits on dead tenders never applied to a sale"
       },
       "columns": {
         "sale": "Sale",
@@ -899,8 +899,7 @@
       "accountType": "Choose the account type.",
       "qrPayload": "That is not a complete bank QR. Scan it again."
     },
-    "qrPreviewLabel": "QR preview",
-    "qrPreviewNote": "Preview of the QR exactly as the customer scans it. The content is kept unmodified."
+    "qrPreviewLabel": "QR preview"
   },
   "server": {
     "TRANSFER_DESTINATION_ACCOUNT_INVALID": "That account does not fit this destination. Bre-B takes an @ key, an email or a number; Nequi and Daviplata take a 10-digit mobile number; a bank account takes digits only.",

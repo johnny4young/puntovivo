@@ -1,3 +1,6 @@
 # Keep text checkouts consistent with the strict LF formatter on every host.
 # Automatic text detection leaves binary assets unchanged.
 * text=auto eol=lf
+
+# The canonical Drizzle snapshot is generated; db:generate is its only writer.
+packages/server/src/db/migrations/meta/latest_snapshot.json linguist-generated=true

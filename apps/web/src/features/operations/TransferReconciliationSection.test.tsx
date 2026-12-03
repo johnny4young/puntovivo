@@ -1,18 +1,16 @@
 /**
- * transfer reconciliation subsection inside the Payments tab.
+ * Transfer reconciliation subsection inside the Payments tab.
  *
  * Asserts:
- * - Every bucket is fed by the procedure it claims: tender counters from
- *   `payments.transferReconciliation`, open QRs from `payments.openPresentations`,
- *   expired QRs from the outbox window the panel already read.
+ * - Every bucket is fed by `payments.transferReconciliation`: tender counters,
+ *   open, expired and unlinked presentations, and deposit metrics.
  * - A tender whose deposit chain left a surplus shows up in the excess bucket
  *   and in the money-not-applied figure.
- * - A figure that cannot be totalled honestly (the read hit its row limit) is
- *   rendered as unavailable, never as zero.
  * - An empty day renders the empty state, not a table with headers.
- * - Only a role the server allows can open the manual deposit dialog.
+ * - Only a role the server allows can open and submit the manual deposit dialog.
  */
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
@@ -20,91 +18,75 @@ import { formatCurrency } from '@/lib/utils';
 import { TransferReconciliationSection } from './TransferReconciliationSection';
 import {
   deriveTransferBuckets,
+  startOfLocalDayIso,
   TRANSFER_ROW_LIMIT,
-  type PaymentOutboxRow,
   type TransferReconciliationRow,
 } from './transferReconciliationPresentation';
 
-const OUTBOX_LIMIT = 20;
 const depositMutate = vi.fn();
+const invalidateReconciliation = vi.fn(async () => undefined);
+const invalidatePendingTransfers = vi.fn(async () => undefined);
+const refetchPendingTransfers = vi.fn(async () => ({ isError: false }));
 
 let mockRole: 'admin' | 'manager' | 'cashier' = 'admin';
 let mockCounters: Record<string, number> = {};
+let mockPresentationCounters = { open: 0, expired: 0, unlinked: 0 };
+let mockDepositMetrics = { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
 let mockTransferRows: TransferReconciliationRow[] = [];
-let mockOutboxRows: PaymentOutboxRow[] = [];
-let mockOpenPresentations: Record<string, unknown[]> = {};
-let mockSites: Array<{ id: string }> = [{ id: 'site-1' }];
+let lastReconciliationInput: Record<string, unknown> | undefined;
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({
       payments: {
-        transferReconciliation: { invalidate: vi.fn(async () => undefined) },
-        pendingTransfers: { invalidate: vi.fn(async () => undefined) },
+        transferReconciliation: { invalidate: invalidateReconciliation },
+        pendingTransfers: { invalidate: invalidatePendingTransfers },
       },
     }),
-    useQueries: (build: (client: unknown) => unknown[]) => {
-      const siteIds: string[] = [];
-      const client = {
-        payments: {
-          openPresentations: (input: { siteId: string }) => {
-            siteIds.push(input.siteId);
-            return { siteId: input.siteId };
-          },
-        },
-      };
-      build(client);
-      return siteIds.map(siteId => ({
-        data: mockOpenPresentations[siteId] ?? [],
-        isLoading: false,
-        error: null,
-        isSuccess: true,
-      }));
-    },
-    sites: {
-      list: {
-        useQuery: () => ({
-          data: { items: mockSites },
-          isLoading: false,
-          error: null,
-          isSuccess: true,
-        }),
-      },
-    },
     payments: {
       transferReconciliation: {
-        useQuery: () => ({
-          data: { counters: mockCounters, rows: mockTransferRows },
-          isLoading: false,
-          error: null,
-          isSuccess: true,
-        }),
+        useQuery: (input: Record<string, unknown>) => {
+          lastReconciliationInput = input;
+          return {
+            data: {
+              counters: mockCounters,
+              presentationCounters: mockPresentationCounters,
+              depositMetrics: mockDepositMetrics,
+              rows: mockTransferRows,
+            },
+            isLoading: false,
+            error: null,
+            isSuccess: true,
+          };
+        },
       },
       pendingTransfers: {
         useQuery: () => ({
-          data: [],
+          data: mockTransferRows,
           isLoading: false,
+          isFetching: false,
           isError: false,
           isSuccess: true,
-          refetch: vi.fn(),
+          refetch: refetchPendingTransfers,
         }),
       },
       registerManualDeposit: {
         useMutation: (options: {
-          onSuccess?: (answer: {
-            appliedAmount: number;
-            surplusAmount: number;
-            status: string;
-          }) => void;
+          onSuccess?: (
+            answer: { appliedAmount: number; surplusAmount: number; status: string },
+            variables: Record<string, unknown>
+          ) => void;
         }) => ({
           isPending: false,
-          mutate: (input: Record<string, unknown>) => {
+          mutateAsync: async (input: Record<string, unknown>) => {
             depositMutate(input);
-            options.onSuccess?.({
+            const answer = {
               appliedAmount: 100_000,
               surplusAmount: 0,
               status: 'manual_confirmed',
-            });
+            };
+            options.onSuccess?.(answer, input);
+            return answer;
           },
         }),
       },
@@ -133,37 +115,15 @@ function transferRow(
     confirmedAt: null,
     destinationSnapshot: { id: 'dest-1', label: 'Bancolombia', kind: 'bank_account' },
     createdAt: '2026-11-20T14:05:00.000Z',
+    presentationId: null,
     appliedAmount: 0,
     surplusAmount: 0,
     ...overrides,
   };
 }
 
-function outboxRow(overrides: Partial<PaymentOutboxRow> = {}): PaymentOutboxRow {
-  return {
-    id: 'outbox-1',
-    railId: 'static_qr',
-    kind: 'presentation',
-    status: 'timeout',
-    salePaymentId: null,
-    amount: 100_000,
-    currencyCode: 'COP',
-    reference: 'QR-1',
-    providerTransactionId: null,
-    payloadVersion: 1,
-    attempts: 0,
-    nextRetryAt: null,
-    lastError: null,
-    priority: 0,
-    idempotencyKey: null,
-    createdAt: '2026-11-20T13:00:00.000Z',
-    updatedAt: '2026-11-20T13:10:00.000Z',
-    ...overrides,
-  };
-}
-
-function renderSection(): void {
-  render(<TransferReconciliationSection outboxRows={mockOutboxRows} outboxLimit={OUTBOX_LIMIT} />);
+function renderSection() {
+  return render(<TransferReconciliationSection />);
 }
 
 /** The rendered figure of one bucket tile, from the tile's own value node. */
@@ -174,20 +134,33 @@ function bucketValue(bucket: string): string {
 
 beforeEach(() => {
   depositMutate.mockClear();
+  invalidateReconciliation.mockClear();
+  invalidatePendingTransfers.mockClear();
+  refetchPendingTransfers.mockClear();
   mockRole = 'admin';
   mockCounters = {};
+  mockPresentationCounters = { open: 0, expired: 0, unlinked: 0 };
+  mockDepositMetrics = { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
   mockTransferRows = [];
-  mockOutboxRows = [];
-  mockOpenPresentations = {};
-  mockSites = [{ id: 'site-1' }];
 });
 
 beforeAll(async () => {
   await i18n.changeLanguage('en');
 });
 
+describe('startOfLocalDayIso', () => {
+  it('returns local midnight of the given day', () => {
+    const iso = startOfLocalDayIso(new Date(2026, 11, 2, 15, 30));
+    expect(new Date(iso).getTime()).toBe(new Date(2026, 11, 2, 0, 0, 0, 0).getTime());
+  });
+});
+
 describe('deriveTransferBuckets', () => {
-  const base = { outboxRows: [], outboxLimit: OUTBOX_LIMIT, pendingPresentations: 0 };
+  const base = {
+    counters: {},
+    presentationCounters: { open: 0, expired: 0, unlinked: 0 },
+    depositMetrics: { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 },
+  };
 
   it('reads every tender counter from the reconciliation counters', () => {
     const totals = deriveTransferBuckets({
@@ -200,7 +173,6 @@ describe('deriveTransferBuckets', () => {
         rejected: 1,
         needs_reconciliation: 5,
       },
-      rows: [],
     });
 
     expect(totals.reported).toBe(3);
@@ -210,86 +182,40 @@ describe('deriveTransferBuckets', () => {
     expect(totals.pending).toBe(2);
   });
 
-  it('derives the excess bucket and the unapplied money from the tender rows', () => {
+  it('reads the deposit chain figures from the server depositMetrics', () => {
     const totals = deriveTransferBuckets({
       ...base,
-      counters: {},
-      rows: [transferRow({ appliedAmount: 100_000, surplusAmount: 5_000 })],
+      depositMetrics: { partialOrMultipleDeposits: 3, excessTenders: 2, unappliedAmount: 45_000 },
     });
 
-    expect(totals.excessTenders).toBe(1);
-    expect(totals.unappliedAmount).toBe(5_000);
+    expect(totals.partialOrMultipleDeposits).toBe(3);
+    expect(totals.excessTenders).toBe(2);
+    expect(totals.unappliedAmount).toBe(45_000);
   });
 
-  it('counts a tender whose deposits do not cover it as a pending deposit chain', () => {
+  it('reads open, expired and unlinked presentation counts from server presentationCounters', () => {
     const totals = deriveTransferBuckets({
       ...base,
-      counters: {},
-      rows: [transferRow({ appliedAmount: 40_000, surplusAmount: 0 })],
+      presentationCounters: { open: 2, expired: 3, unlinked: 5 },
     });
 
-    expect(totals.partialOrMultipleDeposits).toBe(1);
-    expect(totals.excessTenders).toBe(0);
-    expect(totals.unappliedAmount).toBe(0);
-  });
-
-  it('counts expired presentations from the outbox and never a live one', () => {
-    const totals = deriveTransferBuckets({
-      ...base,
-      pendingPresentations: 2,
-      counters: {},
-      rows: [],
-      outboxRows: [
-        outboxRow(),
-        outboxRow({ id: 'outbox-2', status: 'presented' }),
-        outboxRow({ id: 'outbox-3', kind: 'charge', status: 'declined', salePaymentId: 'pay-9' }),
-      ],
-    });
-
-    expect(totals.expiredPresentations).toBe(1);
     expect(totals.pendingPresentations).toBe(2);
-  });
-
-  it('counts presentations that ended without a linked sale and skips linked ones', () => {
-    const totals = deriveTransferBuckets({
-      ...base,
-      counters: {},
-      rows: [],
-      outboxRows: [
-        outboxRow(),
-        outboxRow({ id: 'outbox-2', status: 'linked', salePaymentId: 'pay-9' }),
-        outboxRow({ id: 'outbox-3', status: 'presented' }),
-      ],
-    });
-
-    expect(totals.unlinkedPresentations).toBe(1);
-  });
-
-  it('reports row totals as unavailable when the tender read hits its limit', () => {
-    const rows = Array.from({ length: TRANSFER_ROW_LIMIT }, (_, index) =>
-      transferRow({ salePaymentId: `pay-${index}`, surplusAmount: 100 })
-    );
-    const totals = deriveTransferBuckets({ ...base, counters: {}, rows });
-
-    expect(totals.rowsTruncated).toBe(true);
-    expect(totals.excessTenders).toBeNull();
-    expect(totals.partialOrMultipleDeposits).toBeNull();
-    expect(totals.unappliedAmount).toBeNull();
-  });
-
-  it('reports presentation totals as unavailable when the outbox window is full', () => {
-    const outboxRows = Array.from({ length: OUTBOX_LIMIT }, (_, index) =>
-      outboxRow({ id: `outbox-${index}` })
-    );
-    const totals = deriveTransferBuckets({ ...base, counters: {}, rows: [], outboxRows });
-
-    expect(totals.outboxTruncated).toBe(true);
-    expect(totals.expiredPresentations).toBeNull();
-    expect(totals.unlinkedPresentations).toBeNull();
+    expect(totals.expiredPresentations).toBe(3);
+    expect(totals.unlinkedPresentations).toBe(5);
   });
 });
 
 describe('TransferReconciliationSection — buckets', () => {
+  it('bounds the header counters to today while the rows keep every pending tender', () => {
+    renderSection();
+
+    expect(lastReconciliationInput).toEqual({
+      limit: TRANSFER_ROW_LIMIT,
+      countersFrom: startOfLocalDayIso(),
+    });
+    expect(screen.getByText("Today's tender status")).toBeInTheDocument();
+  });
+
   it('renders every tender counter from the reconciliation read', () => {
     mockCounters = {
       pending: 2,
@@ -308,26 +234,21 @@ describe('TransferReconciliationSection — buckets', () => {
     expect(bucketValue('pending')).toBe('2');
   });
 
-  it('shows a tender with a surplus in the excess bucket and its unapplied money', () => {
-    mockTransferRows = [transferRow({ appliedAmount: 100_000, surplusAmount: 5_000 })];
+  it('shows the excess bucket and its unapplied money from the server depositMetrics', () => {
+    mockDepositMetrics = { partialOrMultipleDeposits: 0, excessTenders: 1, unappliedAmount: 5_000 };
     renderSection();
 
     expect(bucketValue('excess')).toBe('1');
     expect(bucketValue('unappliedAmount')).toBe(formatCurrency(5_000));
   });
 
-  it('counts expired presentations from the outbox while the live one stays open', () => {
-    mockOutboxRows = [
-      outboxRow(),
-      outboxRow({ id: 'outbox-2', status: 'presented' }),
-      outboxRow({ id: 'outbox-3', status: 'linked', salePaymentId: 'pay-9' }),
-    ];
-    mockOpenPresentations = { 'site-1': [{}, {}] };
+  it('shows expired, unlinked and open QR presentation counts from server counters', () => {
+    mockPresentationCounters = { open: 2, expired: 4, unlinked: 7 };
     renderSection();
 
-    expect(bucketValue('expiredPresentations')).toBe('1');
+    expect(bucketValue('expiredPresentations')).toBe('4');
     expect(bucketValue('pendingPresentations')).toBe('2');
-    expect(bucketValue('unlinkedPresentations')).toBe('1');
+    expect(bucketValue('unlinkedPresentations')).toBe('7');
   });
 
   it('renders the empty state instead of a table with headers when nothing is pending', () => {
@@ -337,15 +258,20 @@ describe('TransferReconciliationSection — buckets', () => {
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 
-  it('renders unavailable instead of zero when the tender read is truncated', () => {
+  it('uses server depositMetrics even when the 200-row tender table hits its limit', () => {
+    mockDepositMetrics = {
+      partialOrMultipleDeposits: 3,
+      excessTenders: 2,
+      unappliedAmount: 45_000,
+    };
     mockTransferRows = Array.from({ length: TRANSFER_ROW_LIMIT }, (_, index) =>
-      transferRow({ salePaymentId: `pay-${index}`, surplusAmount: 100 })
+      transferRow({ salePaymentId: `pay-${index}` })
     );
     renderSection();
 
-    expect(bucketValue('unappliedAmount')).toBe('Unavailable');
-    expect(bucketValue('unappliedAmount')).not.toBe(formatCurrency(0));
-    expect(bucketValue('excess')).toBe('Unavailable');
+    expect(bucketValue('partialDeposits')).toBe('3');
+    expect(bucketValue('excess')).toBe('2');
+    expect(bucketValue('unappliedAmount')).toBe(formatCurrency(45_000));
   });
 });
 
@@ -368,30 +294,47 @@ describe('TransferReconciliationSection — tenders', () => {
     expect(within(table).getByText('To reconcile')).toBeInTheDocument();
   });
 
-  it('withholds outbox presentation buckets when outbox has not resolved yet', () => {
-    const buckets = deriveTransferBuckets({
-      counters: {},
-      rows: [],
-      outboxRows: [],
-      outboxLimit: OUTBOX_LIMIT,
-      outboxResolved: false,
-      pendingPresentations: 0,
-    });
-    expect(buckets.expiredPresentations).toBeNull();
-    expect(buckets.unlinkedPresentations).toBeNull();
-  });
+  it('opens the manual deposit dialog, submits a deposit and keeps the outcome visible after the row settles', async () => {
+    const user = userEvent.setup();
+    mockTransferRows = [transferRow({ presentationId: 'pres-42' })];
+    const { rerender } = renderSection();
 
-  it('opens the manual deposit dialog for an administrator over the selected tender', () => {
-    mockTransferRows = [transferRow()];
-    renderSection();
-
-    fireEvent.click(screen.getByTestId('transfer-deposit-pay-1'));
+    await user.click(screen.getByTestId('transfer-deposit-pay-1'));
 
     expect(screen.getByTestId('manual-deposit-tender')).toBeInTheDocument();
-    expect(screen.getByTestId('manual-deposit-expected-amount')).toHaveTextContent(
+    expect(screen.getByTestId('manual-deposit-expected-amount').textContent).toBe(
       formatCurrency(100_000)
     );
     expect(screen.getByTestId('manual-deposit-reported-reference')).toHaveTextContent('REF-77');
+    expect(screen.getByTestId('manual-deposit-presentation')).toHaveTextContent('pres-42');
+
+    await user.type(screen.getByLabelText('Bank reference'), 'BANK-99');
+    await user.clear(screen.getByLabelText('Actual amount'));
+    await user.type(screen.getByLabelText('Actual amount'), '100000');
+    await user.click(screen.getByRole('button', { name: 'Record deposit' }));
+
+    await waitFor(() => {
+      expect(depositMutate).toHaveBeenCalledTimes(1);
+    });
+    expect(depositMutate.mock.calls[0]?.[0]).toMatchObject({
+      siteId: 'site-1',
+      saleId: 'sale-1',
+      salePaymentId: 'pay-1',
+      verifiedAmount: 100_000,
+      reference: 'BANK-99',
+    });
+    expect(invalidateReconciliation).toHaveBeenCalledTimes(1);
+    expect(invalidatePendingTransfers).toHaveBeenCalledTimes(1);
+
+    // Even after the confirmed row leaves the open table, the dialog stays open showing the outcome.
+    mockTransferRows = [];
+    rerender(<TransferReconciliationSection />);
+    expect(screen.getByTestId('manual-deposit-applied-amount').textContent).toBe(
+      formatCurrency(100_000)
+    );
+    expect(screen.getByTestId('manual-deposit-result-status')).toHaveTextContent(
+      'Confirmed manually'
+    );
   });
 
   it('keeps the deposit dialog closed for a role the server would refuse', () => {

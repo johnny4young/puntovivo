@@ -15,6 +15,8 @@ import {
   ELECTRON_MAIN_ENTRY,
   buildKitBudget,
   buildMeasureInvocation,
+  extensionRoundsNeeded,
+  formatRoundDiagnostics,
   gateExitCode,
   judgeRun,
   resolveBudgetCli,
@@ -363,4 +365,162 @@ test('a CLI that cannot start is a usage error, not a pass', async () => {
     output: quiet,
   });
   assert.equal(code, 2);
+});
+
+test('an even surviving main-thread run straddling maxStallMs extends by one launch to restore an odd median', async () => {
+  const calls = [];
+  const spawnImpl = (command, args, options) => {
+    calls.push({ args, workDir: options.env.PUNTOVIVO_BUDGET_WORK_DIR });
+    if (calls.length === 1) {
+      appendFileSync(options.env.PUNTOVIVO_BUDGET_REJECT_FILE, 'only 90 sales in the window\n');
+      return fakeSpawn(0, launches(14, 219.4), [])(command, args);
+    }
+    return fakeSpawn(0, launches(15), [])(command, args);
+  };
+  const logs = [];
+  const warnings = [];
+  const code = await runBudgetGate({
+    check: 'main-thread',
+    label: 'test',
+    env: {},
+    argv: ['--strict', '--require-measurement'],
+    processEnv: {},
+    spawnImpl,
+    output: {
+      ...quiet,
+      log: message => logs.push(message),
+      warn: message => warnings.push(message),
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].args[calls[1].args.indexOf('--rounds') + 1], '1');
+  assert.notEqual(calls[0].workDir, calls[1].workDir);
+  assert.match(warnings.join('\n'), /extending by 1 launch/);
+  assert.match(logs.join('\n'), /round 1 \(cold\): blocked 0\.2%.*maxStall 14 ms/);
+  assert.match(logs.join('\n'), /round 3 \(cold\): blocked 0\.2%.*maxStall 15 ms/);
+});
+
+test('an extended run still fails when the replenishment launch also stalls or fails workload', async () => {
+  let attempt = 0;
+  const stallingSpawn = (command, args, options) => {
+    attempt += 1;
+    if (attempt === 1) {
+      appendFileSync(options.env.PUNTOVIVO_BUDGET_REJECT_FILE, 'only 90 sales in the window\n');
+      return fakeSpawn(0, launches(14, 219.4), [])(command, args);
+    }
+    return fakeSpawn(0, launches(180), [])(command, args);
+  };
+  assert.equal(
+    await runBudgetGate({
+      check: 'main-thread',
+      label: 'test',
+      env: {},
+      argv: ['--strict', '--require-measurement'],
+      processEnv: {},
+      spawnImpl: stallingSpawn,
+      output: quiet,
+    }),
+    1
+  );
+
+  let rejectAttempt = 0;
+  const rejectedSpawn = (command, args, options) => {
+    rejectAttempt += 1;
+    if (rejectAttempt === 1) {
+      appendFileSync(options.env.PUNTOVIVO_BUDGET_REJECT_FILE, 'only 90 sales in the window\n');
+      return fakeSpawn(0, launches(14, 219.4), [])(command, args);
+    }
+    appendFileSync(options.env.PUNTOVIVO_BUDGET_REJECT_FILE, 'only 80 sales in the window\n');
+    return fakeSpawn(1, null, [])(command, args);
+  };
+  assert.equal(
+    await runBudgetGate({
+      check: 'main-thread',
+      label: 'test',
+      env: {},
+      argv: ['--strict', '--require-measurement'],
+      processEnv: {},
+      spawnImpl: rejectedSpawn,
+      output: quiet,
+    }),
+    1
+  );
+});
+
+test('three rounds straddling maxStallMs extend by two launches for a five-sample median', async () => {
+  const calls = [];
+  const spawnImpl = (command, args) => {
+    calls.push(args);
+    if (calls.length === 1) return fakeSpawn(0, launches(14, 110, 120), [])(command, args);
+    return fakeSpawn(0, launches(15, 16), [])(command, args);
+  };
+  const code = await runBudgetGate({
+    check: 'main-thread',
+    label: 'test',
+    env: {},
+    argv: ['--strict', '--require-measurement'],
+    processEnv: {},
+    spawnImpl,
+    output: quiet,
+  });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][calls[1].indexOf('--rounds') + 1], '2');
+});
+
+test('unambiguous regressions never trigger extension rounds', async () => {
+  const mode = { rounds: 3, requireMeasurement: true };
+
+  // Every launch stalled above ceiling.
+  const allStalled = launches(300, 300, 300);
+  assert.equal(
+    extensionRoundsNeeded(
+      allStalled,
+      judgeRun(allStalled, mainThreadBudget, mode),
+      mainThreadBudget,
+      mode
+    ),
+    0
+  );
+
+  // blockedPercent also failed.
+  const blockedRun = createRun({
+    rounds: [
+      {
+        ...round(14, 1),
+        measurement: {
+          ...round(14, 1).measurement,
+          mainThread: { ...round(14, 1).measurement.mainThread, blockedPercent: 12 },
+        },
+      },
+      {
+        ...round(150, 2),
+        measurement: {
+          ...round(150, 2).measurement,
+          mainThread: { ...round(150, 2).measurement.mainThread, blockedPercent: 14 },
+        },
+      },
+      {
+        ...round(160, 3),
+        measurement: {
+          ...round(160, 3).measurement,
+          mainThread: { ...round(160, 3).measurement.mainThread, blockedPercent: 16 },
+        },
+      },
+    ],
+  });
+  assert.equal(
+    extensionRoundsNeeded(
+      blockedRun,
+      judgeRun(blockedRun, mainThreadBudget, mode),
+      mainThreadBudget,
+      mode
+    ),
+    0
+  );
+
+  // Diagnostic formatter stays empty for memory-only runs and formats main-thread rounds.
+  assert.deepEqual(formatRoundDiagnostics(null), []);
+  assert.equal(formatRoundDiagnostics(launches(14, 219.4)).length, 2);
 });

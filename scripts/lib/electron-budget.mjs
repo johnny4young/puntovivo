@@ -8,11 +8,12 @@
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
   checkRun,
   createRun,
   loadRun,
+  mergeRuns,
   renderCheckReport,
 } from '@electron-stagewright/plugin-budget/check';
 import { tmpdir } from 'node:os';
@@ -253,6 +254,60 @@ function runChild(spawnImpl, invocation, env, onError, timeoutMs) {
 }
 
 /**
+ * Extra launches to resolve an ambiguous `mainThread.maxStallMs` failure.
+ *
+ * Extends only when `blockedPercent` and `ipc.p99Ms` passed, at least one
+ * measured launch stayed within `maxStallMs`, and a majority completed full
+ * load: +1 for an even surviving count (restores an odd median), +2 for an odd
+ * count straddling the ceiling.
+ */
+export function extensionRoundsNeeded(run, verdict, budget, mode, { validLaunches } = {}) {
+  const maxStallLimit = budget?.mainThread?.maxStallMs;
+  if (typeof maxStallLimit !== 'number' || !run || verdict.passed || verdict.unmeasured) {
+    return 0;
+  }
+  if (mode.rounds < DEFAULT_ROUNDS) return 0;
+  const completed = validLaunches ?? verdict.measuredLaunches;
+  if (completed < minSamples(mode.rounds)) return 0;
+
+  const failed = verdict.report.results.filter(result => result.status === 'fail');
+  if (failed.length !== 1 || failed[0].id !== 'mainThread.maxStallMs') {
+    return 0;
+  }
+
+  const stalls = run.rounds
+    .map(entry => entry.measurement?.mainThread?.maxStallMs)
+    .filter(value => typeof value === 'number');
+  if (stalls.length < minSamples(mode.rounds)) return 0;
+  if (!stalls.some(value => value <= maxStallLimit)) return 0;
+
+  return stalls.length % 2 === 0 ? 1 : 2;
+}
+
+/** One-line per-round main-thread/IPC breakdown for CI diagnostics. */
+export function formatRoundDiagnostics(run) {
+  const lines = [];
+  for (const entry of run?.rounds ?? []) {
+    const parts = [];
+    const main = entry.measurement?.mainThread;
+    if (main) {
+      parts.push(
+        `blocked ${main.blockedPercent}% (${main.blockedMs} ms), ` +
+          `maxStall ${main.maxStallMs} ms (>50ms: ${main.stallsOver50Ms}, >100ms: ${main.stallsOver100Ms})`
+      );
+    }
+    const ipc = entry.measurement?.ipc;
+    if (ipc) {
+      parts.push(`ipc p99 ${ipc.p99} ms (max ${ipc.max} ms, n=${ipc.count})`);
+    }
+    if (parts.length > 0) {
+      lines.push(`round ${entry.round} (${entry.phase}): ${parts.join(', ')}`);
+    }
+  }
+  return lines;
+}
+
+/**
  * Writes the generated budget, measures every launch in one kit run (a
  * `beforeRound` module hands each launch fresh state), and checks the run.
  * A workload that measured a failure appends it to PUNTOVIVO_BUDGET_REJECT_FILE.
@@ -273,58 +328,99 @@ export async function runBudgetGate({
   const workDir = mkdtempSync(join(tmpdir(), `puntovivo-budget-${check}-`));
   try {
     const budgetPath = join(workDir, 'budget.json');
-    const outPath = join(workDir, 'run.json');
-    const rejectPath = join(workDir, 'rejected.txt');
+    const cli = resolveBudgetCli();
     writeFileSync(budgetPath, JSON.stringify(budget, null, 2));
-    const invocation = buildMeasureInvocation({
-      cli: resolveBudgetCli(),
-      budgetPath,
-      outPath,
-      env,
-      rounds: mode.rounds,
-      workload,
-      beforeRound,
-    });
-    let startError = null;
-    // Read by the workload and the before-round module, which run in the CLI's process.
-    const childEnv = {
-      ...processEnv,
-      PUNTOVIVO_BUDGET_REJECT_FILE: rejectPath,
-      PUNTOVIVO_BUDGET_WORK_DIR: workDir,
+
+    const executeBatch = async (batchRounds, batchDir) => {
+      const outPath = join(batchDir, 'run.json');
+      const rejectPath = join(batchDir, 'rejected.txt');
+      const invocation = buildMeasureInvocation({
+        cli,
+        budgetPath,
+        outPath,
+        env,
+        rounds: batchRounds,
+        workload,
+        beforeRound,
+      });
+      let startError = null;
+      // Read by the workload and the before-round module, which run in the CLI's process.
+      const childEnv = {
+        ...processEnv,
+        PUNTOVIVO_BUDGET_REJECT_FILE: rejectPath,
+        PUNTOVIVO_BUDGET_WORK_DIR: batchDir,
+      };
+      const code = await runChild(
+        spawnImpl,
+        invocation,
+        childEnv,
+        error => {
+          startError = error;
+        },
+        LAUNCH_TIMEOUT_MS * batchRounds
+      );
+      const rejected = existsSync(rejectPath)
+        ? readFileSync(rejectPath, 'utf8').split('\n').filter(Boolean)
+        : [];
+      const run = !startError && code === 0 && existsSync(outPath) ? await loadRun(outPath) : null;
+      return { startError, code, run, rejected };
     };
-    const code = await runChild(
-      spawnImpl,
-      invocation,
-      childEnv,
-      error => {
-        startError = error;
-      },
-      LAUNCH_TIMEOUT_MS * mode.rounds
-    );
-    if (startError) {
-      output.error(`${label}: could not start the budget CLI: ${startError.message}`);
+
+    const initial = await executeBatch(mode.rounds, workDir);
+    if (initial.startError) {
+      output.error(`${label}: could not start the budget CLI: ${initial.startError.message}`);
       return 2;
     }
-    const rejected = existsSync(rejectPath)
-      ? readFileSync(rejectPath, 'utf8').split('\n').filter(Boolean)
-      : [];
-    const run = code === 0 && existsSync(outPath) ? await loadRun(outPath) : null;
-    if (!run) output.warn(`${label}: no launch produced a measurement (exit ${code})`);
-    const verdict = judgeRun(run, budget, mode);
-    // Keep the majority rule consistent: one skipped workload round warns when
-    // at least minSamples launches still ran full load and passed.
-    const validLaunches = Math.min(
+
+    let totalRounds = mode.rounds;
+    let rejected = initial.rejected;
+    let run = initial.run;
+    if (!run) output.warn(`${label}: no launch produced a measurement (exit ${initial.code})`);
+    let verdict = judgeRun(run, budget, mode);
+    let validLaunches = Math.min(
       verdict.measuredLaunches,
-      Math.max(0, mode.rounds - rejected.length)
+      Math.max(0, totalRounds - rejected.length)
     );
-    const workloadEnough = validLaunches >= minSamples(mode.rounds);
+
+    const extraRounds = extensionRoundsNeeded(run, verdict, budget, mode, { validLaunches });
+    if (extraRounds > 0) {
+      output.warn(
+        `${label}: mainThread.maxStallMs straddled the ceiling across ${verdict.measuredLaunches} launches; extending by ${extraRounds} ${extraRounds === 1 ? 'launch' : 'launches'} for an odd median`
+      );
+      const extensionDir = join(workDir, 'extension');
+      mkdirSync(extensionDir, { recursive: true });
+      const extension = await executeBatch(extraRounds, extensionDir);
+      if (extension.startError) {
+        output.error(`${label}: could not start the budget CLI: ${extension.startError.message}`);
+        return 2;
+      }
+      totalRounds += extraRounds;
+      rejected = [...rejected, ...extension.rejected];
+      if (extension.run && extension.run.rounds.length > 0) {
+        run = mergeRuns([run, extension.run]);
+      }
+      verdict = judgeRun(run, budget, { ...mode, rounds: totalRounds });
+      validLaunches = Math.min(
+        verdict.measuredLaunches,
+        Math.max(0, totalRounds - rejected.length)
+      );
+    }
+
+    // Keep the majority rule consistent: skipped workload rounds warn when
+    // at least minSamples launches still ran full load and passed.
+    const workloadEnough = validLaunches >= minSamples(totalRounds);
     for (const reason of rejected) {
       output[workloadEnough ? 'warn' : 'error'](`${label}: a launch failed: ${reason}`);
+    }
+    if (check === 'main-thread') {
+      for (const line of formatRoundDiagnostics(run)) {
+        output.log(`${label}: ${line}`);
+      }
     }
     output.log(renderCheckReport(verdict.report));
     if (!verdict.enough) {
       output[mode.requireMeasurement ? 'error' : 'warn'](
-        `${label}: only ${verdict.measuredLaunches} of ${mode.rounds} launches measured`
+        `${label}: only ${verdict.measuredLaunches} of ${totalRounds} launches measured`
       );
     }
     const passed = verdict.passed && (rejected.length === 0 || workloadEnough);

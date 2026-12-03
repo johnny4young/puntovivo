@@ -2,21 +2,19 @@ import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 
 import type { ManualDepositTender } from '@/features/sales/useManualDeposit';
-import { roundMoney } from '@/lib/money';
 
 export type TransferReconciliationRow =
   inferRouterOutputs<AppRouter>['payments']['transferReconciliation']['rows'][number];
-export type PaymentOutboxRow = inferRouterOutputs<AppRouter>['payments']['peekOutbox'][number];
 
-/**
- * Server cap of `pendingTransfersInput.limit`. Reading the whole page is what
- * makes the derived totals trustworthy: a full page means there may be more
- * tenders, so the totals are withheld instead of under-reported.
- */
+/** Server cap of `pendingTransfersInput.limit`; the table shows at most this many rows. */
 export const TRANSFER_ROW_LIMIT = 200;
 
-/** Presentation statuses that are still open or already tied to a sale. */
-const PRESENTATION_OPEN_OR_LINKED = new Set(['presented', 'linked']);
+/** Local midnight as ISO, the lower bound of the header counters. */
+export function startOfLocalDayIso(now: Date = new Date()): string {
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  return day.toISOString();
+}
 
 export interface TransferReconciliationTotals {
   /** `customer_reported` tenders. */
@@ -29,69 +27,32 @@ export interface TransferReconciliationTotals {
   awaitingReconciliation: number;
   /** `pending` tenders. */
   pending: number;
-  /** QRs open right now, or null when that read has not resolved. */
-  pendingPresentations: number | null;
-  /** Presentations that expired in the outbox window, or null when truncated. */
-  expiredPresentations: number | null;
+  /** QRs on screen right now. */
+  pendingPresentations: number;
+  /** Presentations that expired. */
+  expiredPresentations: number;
   /** Presentations that ended without ever becoming a sale tender. */
-  unlinkedPresentations: number | null;
-  /**
-   * Tenders whose deposit chain does not match the tender exactly: partially
-   * applied, or applied with a surplus. The rows carry no movement count, so
-   * this can never claim "more than one deposit" on its own.
-   */
-  partialOrMultipleDeposits: number | null;
-  /** Tenders whose deposit chain left money above the tender. */
-  excessTenders: number | null;
-  /** Surplus received that was never applied to a sale. */
-  unappliedAmount: number | null;
-  /** The tender read hit its cap: the row-derived figures are lower bounds. */
-  rowsTruncated: boolean;
-  /** The outbox window hit its cap: the presentation figures are lower bounds. */
-  outboxTruncated: boolean;
+  unlinkedPresentations: number;
+  /** Tenders with partial deposits or settled across multiple deposits. */
+  partialOrMultipleDeposits: number;
+  /** Tenders whose deposit chain left unapplied money. */
+  excessTenders: number;
+  /** Unapplied money received (surplus or deposits on dead tenders). */
+  unappliedAmount: number;
 }
 
-export interface DeriveTransferBucketsArgs {
-  counters: Record<string, number>;
-  rows: TransferReconciliationRow[];
-  outboxRows: PaymentOutboxRow[];
-  outboxLimit: number;
-  outboxResolved?: boolean | undefined;
-  pendingPresentations: number | null;
-}
+export type TransferReconciliationAnswer = Pick<
+  inferRouterOutputs<AppRouter>['payments']['transferReconciliation'],
+  'counters' | 'presentationCounters' | 'depositMetrics'
+>;
 
-/**
- * Turn the procedures' answers into the reconciliation buckets.
- *
- * Pure on purpose: the surface must not invent a number, and this is the one
- * place where a figure becomes `null` (unavailable) instead of a plausible zero.
- */
+/** Turn the reconciliation read into the header buckets; every figure is server-computed. */
 export function deriveTransferBuckets({
   counters,
-  rows,
-  outboxRows,
-  outboxLimit,
-  outboxResolved = true,
-  pendingPresentations,
-}: DeriveTransferBucketsArgs): TransferReconciliationTotals {
+  presentationCounters,
+  depositMetrics,
+}: TransferReconciliationAnswer): TransferReconciliationTotals {
   const counter = (status: string): number => counters[status] ?? 0;
-
-  const rowsTruncated = rows.length >= TRANSFER_ROW_LIMIT;
-  const outboxTruncated = !outboxResolved || outboxRows.length >= outboxLimit;
-
-  const presentations = outboxRows.filter(row => row.kind === 'presentation');
-  const expired = presentations.filter(row => row.status === 'timeout');
-  const unlinked = presentations.filter(
-    row => !PRESENTATION_OPEN_OR_LINKED.has(row.status) && row.salePaymentId === null
-  );
-
-  // A deposit chain that does not match the tender exactly: short of the
-  // expected amount, or over it.
-  const partialOrOver = rows.filter(
-    row => row.surplusAmount > 0 || (row.appliedAmount > 0 && row.appliedAmount < row.amount)
-  );
-  const withSurplus = rows.filter(row => row.surplusAmount > 0);
-  const surplusTotal = rows.reduce((total, row) => roundMoney(total + row.surplusAmount), 0);
 
   return {
     reported: counter('customer_reported'),
@@ -99,14 +60,12 @@ export function deriveTransferBuckets({
     rejected: counter('rejected'),
     awaitingReconciliation: counter('needs_reconciliation'),
     pending: counter('pending'),
-    pendingPresentations,
-    expiredPresentations: outboxTruncated ? null : expired.length,
-    unlinkedPresentations: outboxTruncated ? null : unlinked.length,
-    partialOrMultipleDeposits: rowsTruncated ? null : partialOrOver.length,
-    excessTenders: rowsTruncated ? null : withSurplus.length,
-    unappliedAmount: rowsTruncated ? null : surplusTotal,
-    rowsTruncated,
-    outboxTruncated,
+    pendingPresentations: presentationCounters.open,
+    expiredPresentations: presentationCounters.expired,
+    unlinkedPresentations: presentationCounters.unlinked,
+    partialOrMultipleDeposits: depositMetrics.partialOrMultipleDeposits,
+    excessTenders: depositMetrics.excessTenders,
+    unappliedAmount: depositMetrics.unappliedAmount,
   };
 }
 
@@ -120,5 +79,6 @@ export function toManualDepositTender(row: TransferReconciliationRow): ManualDep
     reference: row.reference,
     confirmationStatus: row.confirmationStatus,
     destination: row.destinationSnapshot,
+    presentationId: row.presentationId,
   };
 }

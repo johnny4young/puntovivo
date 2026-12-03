@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AppRouter } from '@puntovivo/server';
 import type { inferRouterOutputs } from '@trpc/server';
 import { useTranslation } from 'react-i18next';
@@ -48,7 +48,7 @@ export function useWalletCharge({
   const { t } = useTranslation('sales');
   const toast = useToast();
   const warnPaidRef = useRef((_rail: string) => {});
-  useEffect(() => {
+  useLayoutEffect(() => {
     startRef.current = start.mutateAsync;
     cancelRef.current = cancel.mutate;
     keepRef.current = keepOnLeave;

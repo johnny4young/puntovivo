@@ -1,0 +1,2 @@
+# db:generate writes these in canonical form; reformatting would churn the snapshot.
+packages/server/src/db/migrations/meta/

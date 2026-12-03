@@ -387,7 +387,7 @@
       "configure": "Configurar",
       "loadError": "No se pudieron cargar las cuentas de transferencia.",
       "approvalNeedsReference": "Escriba la referencia de la transferencia antes de pedir la aprobación.",
-      "staticWarning": "QR estático: este código identifica el destino de pago, pero no fija el valor de esta venta. Verifique que el cliente haya enviado exactamente el importe indicado y confirme el abono en la cuenta del comercio antes de cerrar la venta. Una transferencia ya enviada no se puede revertir desde aquí."
+      "staticWarning": "Confirme en la cuenta del comercio un abono por exactamente este total antes de cerrar la venta. Una transferencia ya enviada no se puede revertir desde aquí."
     },
     "wallet": {
       "providerQrTitle": "Muestre el QR de {{rail}}",

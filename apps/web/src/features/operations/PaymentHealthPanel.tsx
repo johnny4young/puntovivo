@@ -24,7 +24,7 @@ import {
   RETRIABLE_PAYMENT_STATUSES,
 } from './paymentHealthPresentation';
 
-/** Outbox rows the panel tails; the reconciliation subsection reuses this window. */
+/** Outbox rows the panel tails. */
 const OUTBOX_ROW_LIMIT = 20;
 
 interface PaymentHealthPanelProps {
@@ -206,14 +206,9 @@ export function PaymentHealthPanel({
 
       <PaymentProposalSection isAdmin={isAdmin} />
 
-      {/* transfer reconciliation lives inside this tab, not in a
-          navigation entry of its own, and reads the outbox window above so an
-          expired presentation is counted where expiry is recorded. */}
-      <TransferReconciliationSection
-        outboxRows={outboxRows}
-        outboxLimit={OUTBOX_ROW_LIMIT}
-        outboxResolved={outboxQuery.isSuccess}
-      />
+      {/* Transfer reconciliation lives inside this tab instead of a separate
+          navigation entry, backed directly by payments.transferReconciliation. */}
+      <TransferReconciliationSection />
 
       <section className="card p-6 space-y-4">
         <h3 className="pv-title text-lg">{t('payments.outbox.title')}</h3>
@@ -256,8 +251,11 @@ export function PaymentHealthPanel({
                 </thead>
                 <tbody>
                   {outboxPagination.pageRows.map(row => {
+                    const isPresentation = row.kind === 'presentation';
                     const isSettled = row.status === 'settled';
-                    const canRetryStatus = RETRIABLE_PAYMENT_STATUSES.has(row.status);
+                    const canRetryStatus =
+                      !isPresentation && RETRIABLE_PAYMENT_STATUSES.has(row.status);
+                    const canMarkSettled = !isPresentation && !isSettled;
                     const isRetryPending = retryMutation.isPending && retryTargetId === row.id;
                     const isMarkSettledPending =
                       markSettledMutation.isPending && markSettledTargetId === row.id;
@@ -301,12 +299,12 @@ export function PaymentHealthPanel({
                             </Button>
                             <Button
                               type="button"
-                              disabled={!isAdmin || isSettled || isMarkSettledPending}
+                              disabled={!isAdmin || !canMarkSettled || isMarkSettledPending}
                               title={
                                 !isAdmin ? t('payments.outbox.actions.noPermission') : undefined
                               }
                               onClick={() => {
-                                if (!isAdmin || isSettled) return;
+                                if (!isAdmin || !canMarkSettled) return;
                                 setProviderTxInput('');
                                 setMarkSettledTargetId(row.id);
                               }}

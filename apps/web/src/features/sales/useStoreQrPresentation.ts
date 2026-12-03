@@ -12,9 +12,14 @@ interface UseStoreQrPresentationParams {
   amount: number;
   /** True only when the store QR is the thing the customer is scanning. */
   enabled: boolean;
-  /** The server already linked or closed the presentation on screen. */
+  /** The presentation on screen is no longer `presented` (linked, closed or expired). */
   unlinkable?: boolean;
   onChange: (presentation: SaleTransferPresentation | null) => void;
+}
+
+/** Statuses a tender can no longer carry to the customer screen. */
+export function isClosedPresentationStatus(status: string | undefined): boolean {
+  return status === 'linked' || status === 'closed_admin' || status === 'timeout';
 }
 
 interface StartedPresentation {
@@ -42,7 +47,8 @@ export function useStoreQrPresentation({
 }: UseStoreQrPresentationParams): void {
   const start = trpc.payments.startPresentation.useMutation();
   const startRef = useRef(start.mutateAsync);
-  const inFlightKeyRef = useRef<string | null>(null);
+  const inFlightRef = useRef<{ key: string; seq: number } | null>(null);
+  const inFlightSeqRef = useRef(0);
   useEffect(() => {
     startRef.current = start.mutateAsync;
   });
@@ -64,7 +70,8 @@ export function useStoreQrPresentation({
   useEffect(() => {
     if (checkoutKey === null || destinationId === null || presentation) return;
     let active = true;
-    inFlightKeyRef.current = checkoutKey;
+    const seq = ++inFlightSeqRef.current;
+    inFlightRef.current = { key: checkoutKey, seq };
     const idempotencyKey = getOrCreatePresentationKey({
       siteId,
       destinationId,
@@ -75,8 +82,8 @@ export function useStoreQrPresentation({
       .then(result => {
         if (!active) return;
         // A reused key can return a presentation that a sale or a manager
-        // already closed; linking it would fail, so start a fresh attempt.
-        if (result.status === 'linked' || result.status === 'closed_admin') {
+        // already closed, or one that expired; start a fresh attempt instead.
+        if (isClosedPresentationStatus(result.status)) {
           forgetPresentationKey({ siteId, destinationId, amount: roundedAmount });
           setRetryTick(tick => tick + 1);
           return;
@@ -88,7 +95,7 @@ export function useStoreQrPresentation({
         // possible. The next focus or checkout change retries silently.
       })
       .finally(() => {
-        if (inFlightKeyRef.current === checkoutKey) inFlightKeyRef.current = null;
+        if (inFlightRef.current?.seq === seq) inFlightRef.current = null;
       });
     return () => {
       active = false;
@@ -98,7 +105,7 @@ export function useStoreQrPresentation({
   useEffect(() => {
     if (checkoutKey === null || presentation) return;
     const retry = () => {
-      if (inFlightKeyRef.current === checkoutKey) return;
+      if (inFlightRef.current?.key === checkoutKey) return;
       setRetryTick(tick => tick + 1);
     };
     window.addEventListener('focus', retry);

@@ -180,6 +180,18 @@ export const pendingTransfersInput = z
   })
   .strict();
 
+/**
+ * The reconciliation centre: `from`/`to` filter the rows, while
+ * `countersFrom`/`countersTo` bound the header counters (defaulting to the row
+ * window), so the header can show today while the table keeps older pending tenders.
+ */
+export const transferReconciliationInput = pendingTransfersInput
+  .extend({
+    countersFrom: z.string().min(1).max(40).optional(),
+    countersTo: z.string().min(1).max(40).optional(),
+  })
+  .strict();
+
 /** Money the operator verified against the bank statement. */
 export const registerManualDepositInput = z
   .object({
@@ -220,6 +232,8 @@ export const pendingTransferRowOutput = z
       .object({ id: z.string(), label: z.string(), kind: z.string() })
       .nullable(),
     createdAt: z.string(),
+    /** Linked static QR presentation id when this tender was paid against one. */
+    presentationId: z.string().nullable(),
     /** Money the deposit chain applied to the tender, accumulated and capped. */
     appliedAmount: z.number().nonnegative(),
     /** Received money above the tender: reported, never applied to the sale. */

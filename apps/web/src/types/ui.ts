@@ -159,16 +159,12 @@ export type AuditLogAction =
   | 'sale_payment.transfer_needs_reconciliation'
   | 'sale_payment.transfer_cancelled'
   | 'payment.provider_response'
-  | 'sale_payment.manual_deposit'
   // static QR presentation lifecycle: shown, linked to a sale, closed by an
   // operator. A presentation is never a charge and never counts as money by
   // itself.
   | 'payment.presentation_started'
   | 'payment.presentation_linked'
   | 'payment.presentation_closed_admin'
-  // a surplus either refunded externally or converted to store credit: closes
-  // the obligation without erasing the evidence.
-  | 'payment.surplus_resolved'
   // restaurant table catalog admin gestures.
   | 'restaurant_table.create'
   | 'restaurant_table.update'

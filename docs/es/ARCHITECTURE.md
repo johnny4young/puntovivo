@@ -145,7 +145,10 @@ conserva la pantalla activa.
 
 ## Invariantes de persistencia
 
-- Las migraciones de Drizzle son la única vía para cambiar el esquema.
+- Las migraciones de Drizzle son la única vía para cambiar el esquema. Se
+  generan solo con `db:generate`, y `meta/` guarda un único
+  `latest_snapshot.json` canónico
+  ([ADR-0041](./architecture/0041-single-canonical-drizzle-snapshot.md)).
 - Toda consulta comercial se limita al negocio. Los flujos propios de una sede
   añaden alcance de sede.
 - El dinero se almacena y valida según el contrato compartido de redondeo.

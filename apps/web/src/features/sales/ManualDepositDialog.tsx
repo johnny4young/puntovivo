@@ -22,7 +22,7 @@ import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { useSingleFlightSubmit } from '@/lib/useSingleFlightSubmit';
 import type {
   ManualDepositController,
@@ -113,8 +113,6 @@ export function ManualDepositDialog({
       }
     >
       <form className="space-y-5" onSubmit={handleSubmit} noValidate>
-        <p className="text-sm text-secondary-700">{t('subtitle')}</p>
-
         <section className="surface-panel-muted p-4" data-testid="manual-deposit-tender">
           <p className="sales-cap">{t('tender.heading')}</p>
           <dl className="mt-2 grid gap-x-4 gap-y-2 text-sm md:grid-cols-2">
@@ -138,12 +136,14 @@ export function ManualDepositDialog({
               <dt className="text-secondary-500">{t('tender.reportedReference')}</dt>
               <dd data-testid="manual-deposit-reported-reference">{tender.reference ?? '—'}</dd>
             </div>
-            <div>
-              <dt className="text-secondary-500">{t('tender.presentation')}</dt>
-              <dd data-testid="manual-deposit-presentation">
-                {tender.presentationId ?? t('tender.presentationMissing')}
-              </dd>
-            </div>
+            {tender.presentationId !== undefined && (
+              <div>
+                <dt className="text-secondary-500">{t('tender.presentation')}</dt>
+                <dd data-testid="manual-deposit-presentation">
+                  {tender.presentationId ?? t('tender.presentationMissing')}
+                </dd>
+              </div>
+            )}
             <div>
               <dt className="text-secondary-500">{t('tender.confirmationStatus')}</dt>
               <dd data-testid="manual-deposit-tender-status">
@@ -220,7 +220,6 @@ export function ManualDepositDialog({
 
         <section className="surface-panel-muted p-4" data-testid="manual-deposit-server-state">
           <p className="sales-cap">{t('state.outcomeHeading')}</p>
-          <p className="mt-1 text-xs text-secondary-500">{t('state.outcomeHint')}</p>
           {deposit.result ? (
             <dl className="mt-2 grid gap-x-4 gap-y-2 text-sm md:grid-cols-3">
               <div>
@@ -270,7 +269,6 @@ export function ManualDepositDialog({
                 validate: value => value.trim().length > 0 || t('validation.referenceRequired'),
               })}
             />
-            <p className="mt-1 text-xs text-secondary-500">{t('fields.referenceHint')}</p>
             {form.formState.errors.reference && (
               <p className="mt-1 text-sm text-danger-500" role="alert">
                 {form.formState.errors.reference.message}
@@ -306,7 +304,6 @@ export function ManualDepositDialog({
             )}
           </div>
         </div>
-        <p className="text-xs text-secondary-500">{t('fields.amountHint')}</p>
 
         <div className="grid gap-4 md:grid-cols-2">
           <div>
@@ -376,7 +373,6 @@ export function ManualDepositDialog({
               {t('history.refresh')}
             </button>
           </div>
-          <p className="mt-1 text-xs text-secondary-500">{t('history.description')}</p>
           {deposit.history.isLoading ? (
             <p className="mt-2 text-sm text-secondary-500" role="status">
               {t('history.loading')}
@@ -421,7 +417,7 @@ export function ManualDepositDialog({
                     </div>
                     <div>
                       <dt>{t('history.columns.confirmedAt')}</dt>
-                      <dd>{item.confirmedAt ?? '—'}</dd>
+                      <dd>{item.confirmedAt ? formatDateTime(item.confirmedAt) : '—'}</dd>
                     </div>
                   </dl>
                 </li>

@@ -2348,7 +2348,7 @@ describe('Sales tRPC Router', () => {
         payments: [{ method: 'transfer', amount: 42, reference: 'nequi_link_ok' }],
       });
       const tender = await db
-        .select({ id: salePayments.id })
+        .select()
         .from(salePayments)
         .where(eq(salePayments.saleId, sale.id))
         .get();
@@ -2358,8 +2358,15 @@ describe('Sales tRPC Router', () => {
         .where(eq(paymentOutbox.id, approved.id))
         .get();
       expect(linked?.salePaymentId).toBe(tender?.id);
+      // The provider approved it, so no cashier is recorded as confirming it.
+      expect(tender).toMatchObject({
+        confirmationStatus: 'provider_confirmed',
+        confirmationSource: 'provider_api',
+        confirmedBy: null,
+      });
+      expect(tender?.confirmedAt).toEqual(expect.any(String));
 
-      await caller.sales.create({
+      const manual = await caller.sales.create({
         items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 42, discount: 0 }],
         paymentMethod: 'transfer',
         paymentStatus: 'paid',
@@ -2373,6 +2380,16 @@ describe('Sales tRPC Router', () => {
         .where(eq(paymentOutbox.id, pending.id))
         .get();
       expect(unlinked?.salePaymentId).toBeNull();
+      const manualTender = await db
+        .select()
+        .from(salePayments)
+        .where(eq(salePayments.saleId, manual.id))
+        .get();
+      expect(manualTender).toMatchObject({
+        confirmationStatus: 'manual_confirmed',
+        confirmationSource: 'operator',
+        confirmedBy: userId,
+      });
     });
 
     it('links the static QR presentation sent with a transfer tender', async () => {

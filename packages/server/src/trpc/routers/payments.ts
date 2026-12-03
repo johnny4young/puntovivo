@@ -27,10 +27,8 @@
  * @module trpc/routers/payments
  */
 
-import { TRPCError } from '@trpc/server';
-
 import { sumMoneySql } from '../../lib/money.js';
-import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ne, sql } from 'drizzle-orm';
 import {
   paymentOutbox,
   paymentReconciliationProposals,
@@ -56,7 +54,9 @@ import {
 } from '../../services/payments/presentation.js';
 import {
   listPendingTransfers,
+  presentationReconciliationCounters,
   registerManualDeposit,
+  transferDepositMetrics,
   transferReconciliationCounters,
 } from '../../services/payments/transfer-reconciliation.js';
 import { listSiteTransferDestinations } from '../../services/site-transfer-destinations.js';
@@ -84,6 +84,7 @@ import {
   presentationInput,
   registerManualDepositInput,
   startPresentationInput,
+  transferReconciliationInput,
 } from '../schemas/payments.js';
 
 /**
@@ -101,7 +102,11 @@ function requireDestination(
     destination => destination.id === destinationId
   );
   if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Transfer destination not found' });
+    throwServerError({
+      trpcCode: 'NOT_FOUND',
+      errorCode: 'TRANSFER_DESTINATION_NOT_FOUND',
+      message: 'Transfer destination not found',
+    });
   }
   return { id: row.id, label: row.label, kind: row.kind };
 }
@@ -210,17 +215,24 @@ export const paymentsRouter = router({
     }),
 
   transferReconciliation: managerOrAdminProcedure
-    .input(pendingTransfersInput)
+    .input(transferReconciliationInput)
     .query(async ({ ctx, input }) => {
       if (input.siteId) await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      const window = { from: input.countersFrom ?? input.from, to: input.countersTo ?? input.to };
       return {
-        // The counters read the same window as the table, so the header and the
-        // rows below it always describe the same shift instead of a tenant-wide
-        // historical total.
-        counters: transferReconciliationCounters(ctx.db, ctx.tenantId, input.siteId ?? null, {
-          from: input.from,
-          to: input.to,
-        }),
+        counters: transferReconciliationCounters(
+          ctx.db,
+          ctx.tenantId,
+          input.siteId ?? null,
+          window
+        ),
+        presentationCounters: presentationReconciliationCounters(
+          ctx.db,
+          ctx.tenantId,
+          input.siteId ?? null,
+          window
+        ),
+        depositMetrics: transferDepositMetrics(ctx.db, ctx.tenantId, input.siteId ?? null, window),
         rows: listPendingTransfers(ctx.db, {
           tenantId: ctx.tenantId,
           siteId: input.siteId,
@@ -344,7 +356,7 @@ export const paymentsRouter = router({
           and(
             eq(paymentOutbox.tenantId, ctx.tenantId),
             // A static QR presentation never counts as payment volume.
-            eq(paymentOutbox.kind, 'charge'),
+            ne(paymentOutbox.kind, 'presentation'),
             gte(paymentOutbox.createdAt, since)
           )
         )
@@ -419,7 +431,7 @@ export const paymentsRouter = router({
     ]);
     // Static QR presentations and register charges cannot be re-dispatched by the worker.
     if (
-      existing.kind !== 'charge' ||
+      existing.kind === 'presentation' ||
       !RETRIABLE_STATUSES.has(existing.status) ||
       existing.payload.source === 'register'
     ) {
@@ -491,7 +503,7 @@ export const paymentsRouter = router({
             eq(paymentOutbox.id, input.outboxId),
             eq(paymentOutbox.tenantId, ctx.tenantId),
             // A QR presentation has no provider lifecycle to settle.
-            eq(paymentOutbox.kind, 'charge')
+            ne(paymentOutbox.kind, 'presentation')
           )
         )
         .get();

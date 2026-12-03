@@ -18,7 +18,6 @@
         "@electron/rebuild": "4.2.0",
         "@electron/universal": "3.0.6",
         "filelist": "2.0.2",
-        "tar": "7.5.21",
         "tmp": "0.2.7"
       }
     },
@@ -109,11 +108,11 @@
       "category": "security-floor",
       "reviewedOn": "2026-12-01",
       "reviewBy": "2026-12-31",
-      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4 and GHSA-qxr8-q827-836c and minimatch GHSA-g3hv-75wg-m249 across archiver, exceljs, Sentry and the lint and packaging tools. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors.",
+      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4 and GHSA-qxr8-q827-836c and minimatch GHSA-g3hv-75wg-m249 and GHSA-cf2h-pxjq-68xw across archiver, exceljs, Sentry and the lint and packaging tools. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors.",
       "removalCriteria": "Remove a selector once every owner declares a patched glob or minimatch range and the full dependency audit plus the web, server and desktop gates pass without it.",
       "pins": {
         "glob@>=9.0.0 <14.0.6": "14.0.6",
-        "minimatch@<11.0.1": "11.0.3"
+        "minimatch@<11.0.7": "11.0.9"
       }
     },
     {
@@ -124,6 +123,26 @@
       "removalCriteria": "Remove this selector once every owner resolves cross-spawn 7.1.0 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
       "pins": {
         "cross-spawn@>=7.0.0 <7.1.0": "7.1.2"
+      }
+    },
+    {
+      "category": "security-floor",
+      "reviewedOn": "2026-12-01",
+      "reviewBy": "2026-12-31",
+      "reason": "Patch ws GHSA-37g9-w4hg-h9qr, memory exhaustion DoS via unbounded automatic pong responses, reached through puppeteer-core under lighthouse and ink under @electron-forge/cli. Both owners declare ^8.20 / ^8.22 ranges that accept 8.23.1.",
+      "removalCriteria": "Remove this selector once every owner resolves ws 8.23.0 or later without it and the full dependency audit plus the web and desktop gates pass.",
+      "pins": {
+        "ws@>=8.0.0 <8.23.0": "8.23.1"
+      }
+    },
+    {
+      "category": "security-floor",
+      "reviewedOn": "2026-12-02",
+      "reviewBy": "2027-01-01",
+      "reason": "Patch the 14 node-tar 7.x advisories (13 high, 1 moderate — symlink containment, PAX header parsing/smuggling, NUL truncation, and path-reservation DoS; GHSA-7c32-79xj-j3jp requires >=8.0.2) reached through app-builder-lib and node-gyp under @electron/rebuild. app-builder-lib only calls file-based tar.extract and tar.create (compatible with tar 8), and Puntovivo disables native rebuilds so node-gyp's streaming extract path is never invoked.",
+      "removalCriteria": "Remove this selector once app-builder-lib and node-gyp under @electron/rebuild resolve tar 8.0.2 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
+      "pins": {
+        "tar@<8.0.2": "8.0.4"
       }
     }
   ]

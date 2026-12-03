@@ -254,6 +254,7 @@ export function useManualDeposit({
    * mistaken for post-deposit truth, and sequences overlapping rereads.
    */
   const rereadTender = async (targetKey: string = key): Promise<void> => {
+    if (!enabled || siteId.length === 0) return;
     const seq = ++rereadSeqRef.current;
     setReread({ key: targetKey, phase: 'rereading' });
     try {
@@ -322,6 +323,9 @@ export function useManualDeposit({
         result: previous.key === submittedKey ? previous.result : null,
         error: translateServerError(error, t, t('errors.failed')),
       }));
+      // A conflict means the tender changed under this screen (another operator
+      // or a deposit in flight), so what the operator sees must be read again.
+      if (status === 409) void rereadTender(submittedKey);
     },
   });
 
@@ -413,7 +417,7 @@ export function useManualDeposit({
       isFetching: historyQuery.isFetching,
       isError: historyQuery.isError,
       refetch: () => {
-        void historyQuery.refetch();
+        void rereadTender();
       },
     },
     submit,

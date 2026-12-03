@@ -454,17 +454,11 @@ export const auditLogActionEnum = [
   // Authentic provider responses, persisted once per distinct verdict
   // (fingerprint = providerTxnId|status|amount|currency|reference).
   'payment.provider_response',
-  // A deposit the cashier verified against the store account (static QR:
-  // the bank never tells Puntovivo; the human evidence lives here).
-  'sale_payment.manual_deposit',
   // Static QR presentation lifecycle: durable pre-sale record kept in the
   // payment outbox under kind='presentation'.
   'payment.presentation_started',
   'payment.presentation_linked',
   'payment.presentation_closed_admin',
-  // Resolution of unapplied money (surplus refunded externally or converted
-  // to store credit). Closes the obligation without erasing the evidence.
-  'payment.surplus_resolved',
   // restaurant table catalog admin gestures. Every CRUD on
   // a `restaurant_tables` row emits an audit entry carrying the row's
   // prior + post-action snapshot so forensics can replay the catalog

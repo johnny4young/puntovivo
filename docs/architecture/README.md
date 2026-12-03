@@ -61,6 +61,7 @@ estimates, and private work queues do not belong in ADRs.
 | [ADR-0038](./0038-register-zones-by-profile.md)                          | Register zones by business profile         | Accepted |
 | [ADR-0039](./0039-serial-scale-reader.md)                                | Serial scale reader in the main process    | Accepted |
 | [ADR-0040](./0040-owner-web-push.md)                                     | Owner web push from the local server       | Accepted |
+| [ADR-0041](./0041-single-canonical-drizzle-snapshot.md)                  | Single canonical Drizzle snapshot          | Accepted |
 
 ## Reusable implementation patterns
 

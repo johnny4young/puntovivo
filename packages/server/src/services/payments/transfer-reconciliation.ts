@@ -3,18 +3,19 @@
  *
  * Everything here reads and writes the tables that already exist. A manual
  * deposit is not a separate kind of record: it is the transfer tender itself,
- * moved along the confirmation lifecycle by `planTransferAdjustment`, with an
+ * accumulated across immutable audit rows via `summarizeDeposits`, with an
  * audit row naming the operator who verified the money.
  *
  * @module services/payments/transfer-reconciliation
  */
-import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lte, notInArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
   cashSessions,
+  paymentOutbox,
   salePayments,
   sales,
   siteTransferDestinations,
@@ -64,6 +65,8 @@ export interface PendingTransferRow {
   confirmedAt: string | null;
   destinationSnapshot: { id: string; label: string; kind: string } | null;
   createdAt: string;
+  /** Linked static QR presentation id when this tender was paid against one. */
+  presentationId: string | null;
   /**
    * Money the deposit chain applied to this tender, accumulated across every
    * movement and capped at `amount`. Not the last reported instalment.
@@ -90,6 +93,8 @@ interface RecordedDeposit {
    * future build adds is read the conservative way instead of as money.
    */
   notAppliedReason: string | null;
+  /** When the movement was recorded; set by `readRecordedDeposits` only. */
+  recordedAt?: string;
 }
 
 /**
@@ -151,12 +156,13 @@ function readRecordedDeposits(
 ): RecordedDeposit[] {
   if (args.saleIds.length === 0) return [];
   const rows = db
-    .select({ after: auditLogs.after })
+    .select({ after: auditLogs.after, createdAt: auditLogs.createdAt })
     .from(auditLogs)
     .where(
       and(
         eq(auditLogs.tenantId, args.tenantId),
         eq(auditLogs.action, DEPOSIT_AUDIT_ACTION),
+        eq(auditLogs.resourceType, 'sale'),
         inArray(auditLogs.resourceId, [...args.saleIds])
       )
     )
@@ -165,7 +171,7 @@ function readRecordedDeposits(
   const deposits: RecordedDeposit[] = [];
   for (const row of rows) {
     const deposit = readDepositPayload(row.after);
-    if (deposit) deposits.push(deposit);
+    if (deposit) deposits.push({ ...deposit, recordedAt: row.createdAt });
   }
   return deposits;
 }
@@ -263,7 +269,20 @@ export function accumulateSaleDeposits(
     if (notAppliedReasonFor(tender.confirmationStatus) !== null) continue;
     const deposits = amountsByTender.get(tender.id);
     if (!deposits) continue;
-    accumulationByTender.set(tender.id, summarizeDeposits(tender.amount, deposits));
+    const accumulation = summarizeDeposits(tender.amount, deposits);
+    // Stay aligned with listPendingTransfers when a tender with prior manual
+    // deposits later settles via provider or manual confirmation.
+    if (isTransferConfirmed(tender.confirmationStatus)) {
+      accumulationByTender.set(tender.id, {
+        receivedAmount: accumulation.receivedAmount,
+        appliedAmount: roundMoney(tender.amount),
+        remainingAmount: 0,
+        surplusAmount: 0,
+        status: 'manual_confirmed',
+      });
+      continue;
+    }
+    accumulationByTender.set(tender.id, accumulation);
   }
   return accumulationByTender;
 }
@@ -287,6 +306,7 @@ export function listPendingTransfers(
   const conditions = [
     eq(salePayments.tenantId, args.tenantId),
     eq(salePayments.method, 'transfer'),
+    notInArray(sales.status, ['voided', 'cancelled']),
     args.status
       ? eq(salePayments.confirmationStatus, args.status)
       : inArray(salePayments.confirmationStatus, [...PENDING_STATUSES]),
@@ -344,11 +364,40 @@ export function listPendingTransfers(
     })
   );
 
+  // Batch-read linked static QR presentations in one indexed query so the
+  // reconciliation dialog reports the actual presentation instead of guessing.
+  const linkedPresentations = db
+    .select({
+      id: paymentOutbox.id,
+      salePaymentId: paymentOutbox.salePaymentId,
+    })
+    .from(paymentOutbox)
+    .where(
+      and(
+        eq(paymentOutbox.tenantId, args.tenantId),
+        eq(paymentOutbox.kind, 'presentation'),
+        inArray(
+          paymentOutbox.salePaymentId,
+          rows.map(row => row.salePaymentId)
+        )
+      )
+    )
+    .orderBy(desc(paymentOutbox.createdAt))
+    .all();
+  const presentationByTender = new Map<string, string>();
+  for (const presentation of linkedPresentations) {
+    if (presentation.salePaymentId && !presentationByTender.has(presentation.salePaymentId)) {
+      presentationByTender.set(presentation.salePaymentId, presentation.id);
+    }
+  }
+
   return rows.map(row => {
+    const presentationId = presentationByTender.get(row.salePaymentId) ?? null;
     const dead = notAppliedReasonFor(row.confirmationStatus) !== null;
     if (dead) {
       return {
         ...row,
+        presentationId,
         appliedAmount: 0,
         surplusAmount: 0,
       };
@@ -363,57 +412,11 @@ export function listPendingTransfers(
     const settled = isTransferConfirmed(row.confirmationStatus);
     return {
       ...row,
+      presentationId,
       appliedAmount: settled ? roundMoney(row.amount) : accumulation.appliedAmount,
       surplusAmount: settled ? 0 : accumulation.surplusAmount,
     };
   });
-}
-
-/** Totals for one sale, so the surface can show confirmed vs pending money. */
-export function saleTransferTotals(
-  db: DatabaseInstance,
-  tenantId: string,
-  saleId: string
-): { total: number; confirmed: number; pending: number } {
-  const sale = db
-    .select({ total: sales.total })
-    .from(sales)
-    .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
-    .get();
-  if (!sale) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
-  }
-  const rows = db
-    .select({
-      amount: salePayments.amount,
-      status: salePayments.confirmationStatus,
-      method: salePayments.method,
-    })
-    .from(salePayments)
-    .where(and(eq(salePayments.saleId, saleId), eq(salePayments.tenantId, tenantId)))
-    .all();
-
-  let confirmed = 0;
-  let pending = 0;
-  for (const row of rows) {
-    // Superseded tenders were replaced: counting them would double the money.
-    if (row.status === 'rejected' || row.status === 'cancelled') continue;
-    const amount = roundMoney(row.amount);
-    if (row.method !== 'transfer') {
-      confirmed = roundMoney(confirmed + amount);
-      continue;
-    }
-    if (isTransferConfirmed(row.status)) {
-      confirmed = roundMoney(confirmed + amount);
-    } else {
-      pending = roundMoney(pending + amount);
-    }
-  }
-  return {
-    total: roundMoney(sale.total),
-    confirmed: roundMoney(confirmed),
-    pending: roundMoney(pending),
-  };
 }
 
 /**
@@ -465,11 +468,17 @@ export function registerManualDeposit(
   return db.transaction(
     tx => {
       const sale = tx
-        .select({ total: sales.total, cashSessionId: sales.cashSessionId })
+        .select({ total: sales.total, cashSessionId: sales.cashSessionId, status: sales.status })
         .from(sales)
         .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
         .get();
       if (!sale) throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
+      if (sale.status === 'voided' || sale.status === 'cancelled') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Cannot record a deposit on a voided or cancelled sale',
+        });
+      }
 
       // A sale belongs to the site of its cash session. Registering the deposit
       // from another site's reconciliation view would tie the money to the
@@ -607,7 +616,11 @@ export function registerManualDeposit(
           action: DEPOSIT_AUDIT_ACTION,
           resourceType: 'sale',
           resourceId: args.saleId,
-          before: { confirmationStatus: target.confirmationStatus, amount: target.amount },
+          before: {
+            confirmationStatus: target.confirmationStatus,
+            amount: target.amount,
+            reference: target.reference,
+          },
           after: {
             salePaymentId: args.salePaymentId,
             verifiedAmount,
@@ -664,7 +677,11 @@ export function registerManualDeposit(
         action: DEPOSIT_AUDIT_ACTION,
         resourceType: 'sale',
         resourceId: args.saleId,
-        before: { confirmationStatus: target.confirmationStatus, amount: target.amount },
+        before: {
+          confirmationStatus: target.confirmationStatus,
+          amount: target.amount,
+          reference: target.reference,
+        },
         after: {
           salePaymentId: args.salePaymentId,
           verifiedAmount,
@@ -721,6 +738,7 @@ export function transferReconciliationCounters(
       and(
         eq(salePayments.tenantId, tenantId),
         eq(salePayments.method, 'transfer'),
+        notInArray(sales.status, ['voided', 'cancelled']),
         ...(siteId ? [sql`${resolvedSiteId} = ${siteId}`] : []),
         ...windowConditions
       )
@@ -733,4 +751,195 @@ export function transferReconciliationCounters(
     counters[row.status ?? 'legacy_null'] = Number(row.count);
   }
   return counters;
+}
+
+/** Server-computed static QR presentation counters for the reconciliation centre. */
+export interface PresentationReconciliationCounters {
+  /** QRs on screen right now; ignores the window, since a 24 h QR can predate it. */
+  open: number;
+  expired: number;
+  unlinked: number;
+}
+
+/**
+ * Exact presentation counts scoped to the tenant (and optional site). Expired
+ * and unlinked follow the window; open counts every QR still on screen.
+ */
+export function presentationReconciliationCounters(
+  db: DatabaseInstance,
+  tenantId: string,
+  siteId: string | null,
+  window?: { from?: string | undefined; to?: string | undefined }
+): PresentationReconciliationCounters {
+  const conditions = [eq(paymentOutbox.tenantId, tenantId), eq(paymentOutbox.kind, 'presentation')];
+  if (siteId) {
+    conditions.push(sql`json_extract(${paymentOutbox.payload}, '$.siteId') = ${siteId}`);
+  }
+  const open = db
+    .select({ count: sql<number>`count(*)` })
+    .from(paymentOutbox)
+    .where(and(...conditions, eq(paymentOutbox.status, 'presented')))
+    .get();
+  if (window?.from) conditions.push(gte(paymentOutbox.createdAt, window.from));
+  if (window?.to) conditions.push(lte(paymentOutbox.createdAt, window.to));
+
+  const row = db
+    .select({
+      expired: sql<number>`coalesce(sum(case when ${paymentOutbox.status} = 'timeout' then 1 else 0 end), 0)`,
+      unlinked: sql<number>`coalesce(sum(case when ${paymentOutbox.status} not in ('presented', 'linked') and ${paymentOutbox.salePaymentId} is null then 1 else 0 end), 0)`,
+    })
+    .from(paymentOutbox)
+    .where(and(...conditions))
+    .get();
+
+  return {
+    open: Number(open?.count ?? 0),
+    expired: Number(row?.expired ?? 0),
+    unlinked: Number(row?.unlinked ?? 0),
+  };
+}
+
+/** Server-computed deposit chain KPIs across the full matching window. */
+export interface TransferDepositMetrics {
+  /** Tenders with >= 2 applied deposits (open or settled) or a partial deposit. */
+  partialOrMultipleDeposits: number;
+  /** Tenders carrying unapplied money (surplus or deposits on dead tenders). */
+  excessTenders: number;
+  /** Total unapplied money across surplus and dead-tender deposits. */
+  unappliedAmount: number;
+}
+
+/**
+ * Exact deposit KPIs, never capped by the 200-row table limit. The window
+ * selects tenders by when their deposits were recorded, not when the sale was
+ * made, so money that arrives today for yesterday's sale counts today. A
+ * provider verdict settles the tender in full, as in the rows, so it never
+ * counts as partial or surplus.
+ */
+export function transferDepositMetrics(
+  db: DatabaseInstance,
+  tenantId: string,
+  siteId: string | null,
+  window?: { from?: string | undefined; to?: string | undefined }
+): TransferDepositMetrics {
+  const windowed = Boolean(window?.from || window?.to);
+  const inWindow = (recordedAt: string | undefined): boolean =>
+    !windowed ||
+    (recordedAt !== undefined &&
+      (!window?.from || recordedAt >= window.from) &&
+      (!window?.to || recordedAt <= window.to));
+  let windowSaleIds: string[] | null = null;
+  if (windowed) {
+    const depositConditions = [
+      eq(auditLogs.tenantId, tenantId),
+      eq(auditLogs.action, DEPOSIT_AUDIT_ACTION),
+      eq(auditLogs.resourceType, 'sale'),
+    ];
+    if (window?.from) depositConditions.push(gte(auditLogs.createdAt, window.from));
+    if (window?.to) depositConditions.push(lte(auditLogs.createdAt, window.to));
+    windowSaleIds = db
+      .selectDistinct({ saleId: auditLogs.resourceId })
+      .from(auditLogs)
+      .where(and(...depositConditions))
+      .all()
+      .map(row => row.saleId)
+      .filter((saleId): saleId is string => saleId !== null);
+    if (windowSaleIds.length === 0) {
+      return { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
+    }
+  }
+  const resolvedSiteId = sql<
+    string | null
+  >`coalesce(${cashSessions.siteId}, ${siteTransferDestinations.siteId})`;
+
+  const tenders = db
+    .select({
+      id: salePayments.id,
+      saleId: salePayments.saleId,
+      amount: salePayments.amount,
+      confirmationStatus: salePayments.confirmationStatus,
+    })
+    .from(salePayments)
+    .innerJoin(sales, and(eq(sales.id, salePayments.saleId), eq(sales.tenantId, tenantId)))
+    .leftJoin(
+      cashSessions,
+      and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, tenantId))
+    )
+    .leftJoin(
+      siteTransferDestinations,
+      and(
+        eq(siteTransferDestinations.id, salePayments.transferDestinationId),
+        eq(siteTransferDestinations.tenantId, tenantId)
+      )
+    )
+    .where(
+      and(
+        eq(salePayments.tenantId, tenantId),
+        eq(salePayments.method, 'transfer'),
+        notInArray(sales.status, ['voided', 'cancelled']),
+        ...(siteId ? [sql`${resolvedSiteId} = ${siteId}`] : []),
+        ...(windowSaleIds ? [inArray(salePayments.saleId, windowSaleIds)] : [])
+      )
+    )
+    .all();
+
+  if (tenders.length === 0) {
+    return { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
+  }
+
+  const deposits = readRecordedDeposits(db, {
+    tenantId,
+    saleIds: [...new Set(tenders.map(tender => tender.saleId))],
+  });
+  const appliedByTender = appliedDepositsByTender(deposits);
+  const touchedInWindow = new Set(
+    deposits.filter(deposit => inWindow(deposit.recordedAt)).map(deposit => deposit.salePaymentId)
+  );
+  const deadMoneyByTender = new Map<string, number>();
+  for (const deposit of deposits) {
+    if (deposit.notAppliedReason === null || !inWindow(deposit.recordedAt)) continue;
+    deadMoneyByTender.set(
+      deposit.salePaymentId,
+      roundMoney((deadMoneyByTender.get(deposit.salePaymentId) ?? 0) + deposit.verifiedAmount)
+    );
+  }
+
+  let partialOrMultipleDeposits = 0;
+  let excessTenders = 0;
+  let unappliedAmount = 0;
+
+  for (const tender of tenders) {
+    if (!touchedInWindow.has(tender.id)) continue;
+    if (notAppliedReasonFor(tender.confirmationStatus) !== null) {
+      const deadMoney = deadMoneyByTender.get(tender.id) ?? 0;
+      if (deadMoney > 0) {
+        excessTenders += 1;
+        unappliedAmount = roundMoney(unappliedAmount + deadMoney);
+      }
+      continue;
+    }
+
+    if (tender.confirmationStatus === 'provider_confirmed') continue;
+    const applied = appliedByTender.get(tender.id);
+    if (!applied || applied.length === 0) continue;
+
+    const accumulation = summarizeDeposits(tender.amount, applied);
+    const expected = roundMoney(tender.amount);
+    if (
+      applied.length >= 2 ||
+      (accumulation.appliedAmount > 0 && accumulation.appliedAmount < expected)
+    ) {
+      partialOrMultipleDeposits += 1;
+    }
+    if (accumulation.surplusAmount > 0) {
+      excessTenders += 1;
+      unappliedAmount = roundMoney(unappliedAmount + accumulation.surplusAmount);
+    }
+  }
+
+  return {
+    partialOrMultipleDeposits,
+    excessTenders,
+    unappliedAmount: roundMoney(unappliedAmount),
+  };
 }

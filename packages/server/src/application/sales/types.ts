@@ -1,4 +1,3 @@
-import type { TransferConfirmationStatus } from '../../db/schema/base.js';
 import type { ExternalAcceptanceReference } from '../external-orders/quote.js';
 /**
  * Public types for the `completeSale` application service.
@@ -63,12 +62,6 @@ export interface CompleteSaleTender {
   presentationId?: string | null | undefined;
   /** Required only for a loyalty tender; the server prices the points. */
   loyaltyPoints?: number | undefined;
-  /**
-   * Transfer confirmation state. Absent for every non-transfer
-   * method and for callers that predate the lifecycle; the persistence layer
-   * resolves the initial state through `resolveInitialTransferState`.
-   */
-  confirmationStatus?: TransferConfirmationStatus | null | undefined;
 }
 
 export interface CompleteSaleApprovalReference {
