@@ -548,9 +548,10 @@ describe('DayCloseReportPage (-141b)', () => {
     await waitFor(() => expect(profitRefetch).toHaveBeenCalledTimes(1));
   });
 
-  it('reports every transfer figure as its own value and never adds confirmed to pending', () => {
+  it('reports every transfer figure as its own value and never adds confirmed to pending', async () => {
     mockData = { ...reportFixture(), transferConfirmations: transferFixture() };
     render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
 
     const figures: Array<[string, RegExp]> = [
       ['saleTotal', /400[.,]?000/],
@@ -573,9 +574,10 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(section).not.toHaveTextContent(/375[.,]?000/);
   });
 
-  it('splits not-applied money by reason instead of folding it into any total', () => {
+  it('splits not-applied money by reason instead of folding it into any total', async () => {
     mockData = { ...reportFixture(), transferConfirmations: transferFixture() };
     render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
 
     const bucket = screen.getByTestId('day-close-transfer-not-applied');
     expect(bucket).toHaveTextContent(/2 movimientos|2 movements/);
@@ -590,9 +592,10 @@ describe('DayCloseReportPage (-141b)', () => {
     );
   });
 
-  it('keeps the frozen destination label and its bank references', () => {
+  it('keeps the frozen destination label and its bank references', async () => {
     mockData = { ...reportFixture(), transferConfirmations: transferFixture() };
     render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
 
     const bank = screen.getByTestId('day-close-transfer-destination-dest-bank');
     expect(bank).toHaveTextContent('Bancolombia ****1234');
@@ -605,12 +608,13 @@ describe('DayCloseReportPage (-141b)', () => {
     );
   });
 
-  it('renders an older snapshot that lacks the newer transfer fields', () => {
+  it('renders an older snapshot that lacks the newer transfer fields', async () => {
     const older = { ...transferFixture() };
     delete older.superseded;
     delete older.notApplied;
     mockData = { ...reportFixture(), transferConfirmations: older };
     render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
 
     expect(screen.getByTestId('day-close-transfer-figure-confirmed')).toHaveTextContent(
       /200[.,]?000/
@@ -629,7 +633,7 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(screen.queryByTestId('day-close-transfer-confirmation-section')).not.toBeInTheDocument();
   });
 
-  it('shows an empty state on a day without transfers instead of a header-only table', () => {
+  it('shows an empty state on a day without transfers instead of a header-only table', async () => {
     mockData = {
       ...reportFixture(),
       transferConfirmations: {
@@ -653,6 +657,7 @@ describe('DayCloseReportPage (-141b)', () => {
       },
     };
     render(<DayCloseReportPage />);
+    await screen.findByTestId('day-close-transfer-confirmation-section');
 
     const section = screen.getByTestId('day-close-transfer-confirmation-section');
     expect(section).toHaveTextContent(/Sin transferencias este d[ií]a|No transfers on this day/i);
