@@ -220,11 +220,11 @@ jobs:
             echo "$APPLE_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/puntovivo-cert.p12"
             export CSC_LINK="$RUNNER_TEMP/puntovivo-cert.p12"
             export CSC_KEY_PASSWORD="$APPLE_CERT_PASSWORD"
-            npx electron-builder --mac --publish never -c.mac.notarize=true
+            pnpm exec electron-builder --mac --publish never -c.mac.notarize=true
             echo "distributable=true" >> "$GITHUB_OUTPUT"
           else
             echo "macOS packaging: no Apple secrets — ad-hoc signing (validation only, not distributable)"
-            npx electron-builder --mac --publish never -c.mac.identity=-
+            pnpm exec electron-builder --mac --publish never -c.mac.identity=-
             echo "distributable=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -234,7 +234,7 @@ jobs:
         run: |
           set -euo pipefail
           cd apps/desktop
-          npx electron-builder --${{ matrix.platform }} --publish never
+          pnpm exec electron-builder --${{ matrix.platform }} --publish never
 
       # Gate the upload on the packaged app loading its native modules under the
       # target Electron runtime. Presence-only checks cannot detect a wrong or
