@@ -5,6 +5,7 @@ import { useToast } from '@/components/feedback/ToastProvider';
 import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { useAuth } from './AuthProvider';
+import { usePasswordPolicyRefresh } from './usePasswordPolicyRefresh';
 import {
   formatPasswordPolicyRequirements,
   getPasswordRequirementMessage,
@@ -46,6 +47,7 @@ export function ChangePasswordModal({
     defaultValues,
   });
   const changePasswordMutation = useCriticalMutation('auth.changePassword');
+  const refreshPasswordPolicy = usePasswordPolicyRefresh();
   const activePolicy = normalizePasswordPolicy(tenant?.settings?.passwordPolicy);
 
   const handleClose = () => {
@@ -63,7 +65,8 @@ export function ChangePasswordModal({
         })
       );
       if (!closed) return;
-    } catch {
+    } catch (error) {
+      refreshPasswordPolicy(error);
       return;
     }
 

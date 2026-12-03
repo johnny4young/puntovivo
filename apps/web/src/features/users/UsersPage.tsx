@@ -19,6 +19,7 @@ import {
   translatePasswordRequirement,
   type PasswordPolicy,
 } from '@/features/auth/passwordPolicy';
+import { usePasswordPolicyRefresh } from '@/features/auth/usePasswordPolicyRefresh';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { translateServerError } from '@/lib/translateServerError';
 import { RolePermissionAudit } from './RolePermissionAudit';
@@ -270,6 +271,7 @@ export function UsersPage() {
   const passwordPolicy = normalizePasswordPolicy(tenant?.settings?.passwordPolicy);
   const toast = useToast();
   const utils = trpc.useUtils();
+  const refreshPasswordPolicy = usePasswordPolicyRefresh();
   const usersQuery = trpc.users.list.useQuery({
     page: 1,
     perPage: 50,
@@ -293,9 +295,10 @@ export function UsersPage() {
         title: t('users.toast.created'),
       });
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'settings:users.toast.createError',
-    }),
+    onError: error => {
+      refreshPasswordPolicy(error);
+      onErrorToast(toast, t, { titleKey: 'settings:users.toast.createError' })(error);
+    },
   });
   const updateMutation = useCriticalMutation('users.update', {
     onSuccess: async (_data, variables) => {
@@ -318,9 +321,10 @@ export function UsersPage() {
         title: t('users.toast.updated'),
       });
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'settings:users.toast.updateError',
-    }),
+    onError: error => {
+      refreshPasswordPolicy(error);
+      onErrorToast(toast, t, { titleKey: 'settings:users.toast.updateError' })(error);
+    },
   });
   const resetPasswordMutation = trpc.users.resetPassword.useMutation({
     onSuccess: async (_data, variables) => {
@@ -337,9 +341,10 @@ export function UsersPage() {
         title: t('users.toast.passwordReset'),
       });
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'settings:users.toast.updateError',
-    }),
+    onError: error => {
+      refreshPasswordPolicy(error);
+      onErrorToast(toast, t, { titleKey: 'settings:users.toast.updateError' })(error);
+    },
   });
   const setStaffPinMutation = useCriticalMutation('users.setStaffPin', {
     onSuccess: async data => {
