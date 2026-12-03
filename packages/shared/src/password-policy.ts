@@ -19,32 +19,34 @@ export interface PasswordPolicy {
 export type PasswordRequirementKey =
   'minLength' | 'maxLength' | 'uppercase' | 'lowercase' | 'number' | 'specialCharacter';
 
-export const PASSWORD_POLICY_PRESETS: Record<PasswordPolicyPresetId, PasswordPolicy> = {
-  flexible: {
-    minLength: 4,
-    requireUppercase: false,
-    requireLowercase: false,
-    requireNumber: false,
-    requireSpecialChar: false,
-    expirationDays: null,
-  },
-  standard: {
-    minLength: 8,
-    requireUppercase: false,
-    requireLowercase: true,
-    requireNumber: true,
-    requireSpecialChar: false,
-    expirationDays: null,
-  },
-  strict: {
-    minLength: 12,
-    requireUppercase: true,
-    requireLowercase: true,
-    requireNumber: true,
-    requireSpecialChar: true,
-    expirationDays: 90,
-  },
-};
+// Frozen: the default is shared by reference across every caller in the process.
+export const PASSWORD_POLICY_PRESETS: Readonly<Record<PasswordPolicyPresetId, PasswordPolicy>> =
+  Object.freeze({
+    flexible: Object.freeze({
+      minLength: 4,
+      requireUppercase: false,
+      requireLowercase: false,
+      requireNumber: false,
+      requireSpecialChar: false,
+      expirationDays: null,
+    }),
+    standard: Object.freeze({
+      minLength: 8,
+      requireUppercase: false,
+      requireLowercase: true,
+      requireNumber: true,
+      requireSpecialChar: false,
+      expirationDays: null,
+    }),
+    strict: Object.freeze({
+      minLength: 12,
+      requireUppercase: true,
+      requireLowercase: true,
+      requireNumber: true,
+      requireSpecialChar: true,
+      expirationDays: 90,
+    }),
+  });
 
 export const DEFAULT_PASSWORD_POLICY: PasswordPolicy = PASSWORD_POLICY_PRESETS.flexible;
 
@@ -190,7 +192,10 @@ export function evaluatePasswordExpiration(input: {
     return { expired: false, expiresAt: null };
   }
 
-  const baseMs = Date.parse(anchor);
+  // SQLite `datetime('now')` defaults carry no zone; read them as UTC, not local time.
+  const baseMs = Date.parse(
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(anchor) ? `${anchor.replace(' ', 'T')}Z` : anchor
+  );
   if (!Number.isFinite(baseMs)) {
     return { expired: false, expiresAt: null };
   }

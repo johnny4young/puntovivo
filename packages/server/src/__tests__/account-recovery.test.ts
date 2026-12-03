@@ -9,6 +9,7 @@ import {
   tenants,
   users,
 } from '../db/schema.js';
+import { PASSWORD_POLICY_PRESETS } from '@puntovivo/shared/password-policy';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 import { hashPasswordSecurely, verifyPasswordSecurely } from '../security/passwords.js';
@@ -358,5 +359,21 @@ describe('local owner recovery', () => {
       'AUTH_LOCAL_RECOVERY_UNAVAILABLE'
     );
     expect(await passwordIs(owner.id, OLD_PASSWORD)).toBe(true);
+  });
+
+  it('does not spend the attempt budget on passwords the policy rejects', async () => {
+    const owner = await insertUser();
+    await appRouter
+      .createCaller(context(owner))
+      .passwordPolicy.update(PASSWORD_POLICY_PRESETS.strict);
+    for (let i = 0; i < 6; i += 1) {
+      await expectErrorCode(
+        server.localOwnerRecovery.recover({ email: owner.email, newPassword: '1995' }),
+        'AUTH_PASSWORD_POLICY'
+      );
+    }
+    await expect(
+      server.localOwnerRecovery.recover({ email: owner.email, newPassword: NEW_PASSWORD })
+    ).resolves.toEqual({ recovered: true });
   });
 });

@@ -87,6 +87,7 @@ describe('cash-receipt migration adoption', () => {
           '0093_ai_budget_reservations',
           '0094_ocr_confirmation_idempotency',
           '0095_mighty_raza',
+          '0119_user_password_metadata',
         ]) {
           const hash = createHash('sha256')
             .update(readFileSync(join(folder, `${tag}.sql`)))

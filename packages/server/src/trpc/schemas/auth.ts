@@ -7,15 +7,9 @@
  */
 
 import { z } from 'zod';
-import {
-  DEFAULT_PASSWORD_POLICY,
-  PASSWORD_MAX_LENGTH,
-  PASSWORD_MIN_LENGTH_FLOOR,
-  type PasswordPolicy,
-} from '@puntovivo/shared/password-policy';
+import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH_FLOOR } from '@puntovivo/shared/password-policy';
 import { emailField } from './common.js';
 import { STAFF_PIN_PATTERN } from '../../security/staffPins.js';
-import { validatePasswordAgainstPolicy } from '../../services/password-policy.js';
 
 // ============================================================================
 // Input Schemas
@@ -42,8 +36,6 @@ export const passwordInputSchema = z
     `Password must be at least ${PASSWORD_MIN_LENGTH_FLOOR} characters`
   )
   .max(PASSWORD_MAX_LENGTH, `Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
-
-export const strongPasswordSchema = passwordInputSchema;
 
 export const changePasswordInput = z
   .object({
@@ -136,22 +128,3 @@ export const successOutput = z.object({
   success: z.boolean(),
   message: z.string(),
 });
-
-// ============================================================================
-// Password Validation
-// ============================================================================
-
-/**
- * Validate password strength against the supplied tenant policy
- * (defaults to the flexible baseline policy).
- */
-export function validatePasswordStrength(
-  password: string,
-  policy: PasswordPolicy = DEFAULT_PASSWORD_POLICY
-): {
-  valid: boolean;
-  errors: string[];
-} {
-  const { valid, errors } = validatePasswordAgainstPolicy(password, policy);
-  return { valid, errors };
-}

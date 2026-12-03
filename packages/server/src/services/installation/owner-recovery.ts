@@ -101,10 +101,15 @@ export function createLocalOwnerRecovery(db: DatabaseInstance): LocalOwnerRecove
           message: 'Password recovery is busy; retry shortly',
         });
       }
-      attempts += 1;
 
       const owner = findEligibleOwner(db);
       if (!owner) unavailable();
+      // Policy rejections are input validation, so they must not spend the attempt budget.
+      assertPasswordMeetsPolicy(
+        parsed.data.newPassword,
+        resolvePasswordPolicySync(db, owner.tenantId)
+      );
+      attempts += 1;
       if (owner.email.toLowerCase() !== parsed.data.email) {
         throwServerError({
           trpcCode: 'UNAUTHORIZED',
@@ -112,8 +117,6 @@ export function createLocalOwnerRecovery(db: DatabaseInstance): LocalOwnerRecove
           message: 'This email does not belong to the owner of this installation',
         });
       }
-      const policy = resolvePasswordPolicySync(db, owner.tenantId);
-      assertPasswordMeetsPolicy(parsed.data.newPassword, policy);
 
       hashing = true;
       try {

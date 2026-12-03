@@ -232,7 +232,8 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         // restaurant_services and 0106 manager_approval_requests, which it lacks;
         // 0107 creates push_subscriptions, a child of tenants and users;
         // 0108 alters sales and sale_returns; 0111 rebuilds 0110's bundle snapshots;
-        // 0114 rebuilds 0113's FNE ledger; 0117 rebuilds sale_payments.
+        // 0114 rebuilds 0113's FNE ledger; 0117 rebuilds sale_payments;
+        // 0119 creates user_password_metadata, a child of users and tenants.
         '0096_account_recovery_codes',
         '0097_fiscal_numbering_ranges',
         '0098_drop_desktop_sync_config',
@@ -256,6 +257,7 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         '0116_purchase_document_type',
         '0117_transfer_confirmation',
         '0118_sale_payments_fees_and_destinations',
+        '0119_user_password_metadata',
       ].includes(entry.tag)
     ) {
       // A later marker skips every earlier entry in Drizzle. The exact
@@ -901,9 +903,6 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
     // as 0001_eng177c_sales_cash_session_check above.
     if (entry.tag === '0054_split_return_state') {
       return !tableExists('sales');
-    }
-    if (entry.tag === '0119_user_password_metadata') {
-      return !tableExists('users');
     }
     return false;
   };

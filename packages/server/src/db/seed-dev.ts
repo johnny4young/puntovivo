@@ -96,12 +96,7 @@ export const DEV_COMPANY_NAME = 'Demo Retail Colombia S.A.S.';
 export const DEV_ADMIN_EMAIL = 'admin@demo.co';
 const LEGACY_FISCAL_TEMPLATE_NAME = 'DEE fiscal placeholder — 80mm';
 const FISCAL_TEMPLATE_NAME = 'Documento equivalente electrónico — 80mm';
-/**
- * The shared dev password for every seeded user. Satisfies the
- * server's `strongPasswordSchema` (≥12 chars, upper, lower, digit,
- * symbol). Documented in `docs/DEV-SEED.md` so the operator knows
- * exactly what to type at the login screen.
- */
+/** Shared dev password for every seeded user; meets even the strict preset (see docs/DEV-SEED.md). */
 export const DEV_USER_PASSWORD = 'Admin123!Dev';
 
 const DEV_QUICK_KEYS: ReadonlyArray<readonly [string, 'product' | 'open_value', string | null]> = [

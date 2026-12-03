@@ -27,6 +27,13 @@ test('default policy allows a 4-character offline test password such as a birth 
   assert.deepEqual(getPasswordViolations('199'), ['minLength']);
 });
 
+test('presets cannot be mutated through the shared default reference', () => {
+  assert.throws(() => {
+    (DEFAULT_PASSWORD_POLICY as { minLength: number }).minLength = 8;
+  }, TypeError);
+  assert.equal(PASSWORD_POLICY_PRESETS.flexible.minLength, 4);
+});
+
 test('enforces configured complexity requirements and max length', () => {
   const strict = PASSWORD_POLICY_PRESETS.strict;
   assert.deepEqual(getPasswordViolations('short', strict), [
@@ -115,4 +122,11 @@ test('evaluates password expiration from passwordChangedAt with createdAt fallba
   });
   assert.equal(expired.expired, true);
   assert.equal(expired.expiresAt, '2026-11-30T12:00:00.000Z');
+
+  const sqliteDefault = evaluatePasswordExpiration({
+    passwordChangedAt: '2026-11-20 12:00:00',
+    expirationDays: 30,
+    now,
+  });
+  assert.equal(sqliteDefault.expiresAt, '2026-12-20T12:00:00.000Z');
 });

@@ -20,6 +20,7 @@ import {
   type PasswordPolicy,
 } from '@/features/auth/passwordPolicy';
 import { onErrorToast } from '@/lib/mutationHelpers';
+import { translateServerError } from '@/lib/translateServerError';
 import { RolePermissionAudit } from './RolePermissionAudit';
 import { StaffPinModal } from './StaffPinModal';
 import { Badge } from '@/components/ui';
@@ -264,7 +265,7 @@ function canManageUsers(role: UserRole | undefined): boolean {
   return role === 'admin';
 }
 export function UsersPage() {
-  const { t } = useTranslation('settings');
+  const { t } = useTranslation(['settings', 'errors']);
   const { user: currentUser, tenant, logout } = useAuth();
   const passwordPolicy = normalizePasswordPolicy(tenant?.settings?.passwordPolicy);
   const toast = useToast();
@@ -533,7 +534,15 @@ export function UsersPage() {
           user={editingUser}
           passwordPolicy={passwordPolicy}
           isSaving={createMutation.isPending || updateMutation.isPending}
-          error={createMutation.error?.message ?? updateMutation.error?.message ?? null}
+          error={
+            createMutation.error || updateMutation.error
+              ? translateServerError(
+                  createMutation.error ?? updateMutation.error,
+                  t,
+                  t('errors:server.unknown')
+                )
+              : null
+          }
           onClose={() => {
             setIsUserModalOpen(false);
             setEditingUser(null);
@@ -548,7 +557,11 @@ export function UsersPage() {
         user={passwordUser}
         passwordPolicy={passwordPolicy}
         isSaving={resetPasswordMutation.isPending}
-        error={resetPasswordMutation.error?.message ?? null}
+        error={
+          resetPasswordMutation.error
+            ? translateServerError(resetPasswordMutation.error, t, t('errors:server.unknown'))
+            : null
+        }
         onClose={() => setPasswordUser(null)}
         onSubmit={async password => {
           if (!passwordUser) {

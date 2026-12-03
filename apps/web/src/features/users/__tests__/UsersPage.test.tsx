@@ -1,0 +1,77 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '@/i18n';
+
+const policyError = Object.assign(
+  new Error('Password does not meet security requirements: Password must be at least 8 characters'),
+  { data: { errorCode: 'AUTH_PASSWORD_POLICY' } }
+);
+const idleMutation = { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, error: null };
+
+vi.mock('@/components/feedback/ToastProvider', () => ({
+  useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }),
+}));
+
+vi.mock('@/features/auth/AuthProvider', () => ({
+  useAuth: () => ({
+    user: { id: 'admin-1', role: 'admin', email: 'admin@example.com' },
+    tenant: null,
+    logout: vi.fn(),
+  }),
+}));
+
+vi.mock('@/lib/useCriticalMutation', () => ({
+  useCriticalMutation: () => idleMutation,
+}));
+
+vi.mock('../RolePermissionAudit', () => ({ RolePermissionAudit: () => null }));
+
+vi.mock('@/lib/trpc', () => ({
+  trpc: {
+    useUtils: () => ({ users: { list: { invalidate: vi.fn() } } }),
+    users: {
+      list: {
+        useQuery: () => ({
+          data: {
+            items: [
+              {
+                id: 'cashier-1',
+                name: 'Ana Caja',
+                email: 'ana@example.com',
+                role: 'cashier',
+                isActive: true,
+                hasPin: false,
+              },
+            ],
+          },
+          isLoading: false,
+          error: null,
+        }),
+      },
+      resetPassword: {
+        useMutation: () => ({ ...idleMutation, error: policyError }),
+      },
+    },
+  },
+}));
+
+import { UsersPage } from '../UsersPage';
+
+describe('UsersPage', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('es');
+  });
+
+  it('shows a password policy rejection in the operator language', async () => {
+    render(<UsersPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restablecer la contraseña de Ana Caja' }));
+
+    expect(
+      await screen.findByText(
+        'Su nueva contraseña no cumple con la política de seguridad del negocio.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Password does not meet/)).not.toBeInTheDocument();
+  });
+});
