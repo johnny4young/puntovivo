@@ -2,7 +2,7 @@
 
 **Language:** English · [Español](es/PROJECT-STATUS.md)
 
-> Updated: 2026-11-28. This is the public source of truth for shipped
+> Updated: 2026-12-03. This is the public source of truth for shipped
 > capabilities and release readiness. Internal prioritization, estimates, and
 > execution notes stay in an ignored private planning artifact.
 
@@ -207,10 +207,24 @@ The current validated candidate includes:
   own EMVCo QR read with the scanner is shown as stored, otherwise the QR spells
   out the destination and the amount. The cashier types the last digits or the
   voucher reference before confirming, and it is saved with the payment and
-  printed on the receipt. Transfers are still confirmed by hand: the drawer
-  confirms by itself only when a wallet provider ships a live integration and
-  has its credentials, and no provider does yet. A site with a destination no
-  longer reports that only cash is configured;
+  printed on the receipt. Every QR shown is recorded with its site, amount and
+  destination, and the completed sale links its transfer payment to it with
+  that destination frozen; unused QRs expire after 24 hours. Each transfer
+  payment carries a status, Operations records manual deposits and adds them up
+  in exact cents (surplus and deposits against rejected or cancelled charges
+  are kept as evidence, never applied), and the receipt and the day close show
+  what is confirmed, pending and unapplied per destination. Transfers are still
+  confirmed by hand: the drawer confirms by itself only when a wallet provider
+  ships a live integration and has its credentials, and no provider does yet,
+  and no bank feed brings deposits in. A site with a destination no longer
+  reports that only cash is configured;
+- profitability by payment method: revenue, cost of goods sold, gross profit,
+  fees, net profit and margin per payment method and per transfer destination,
+  with mixed payments split to the cent and returns subtracted on their own
+  date, filtered by site, payment method and local date presets, and exported
+  to CSV. Per-method fee rates are frozen on each payment at sale time. The day
+  close shows the same split live, outside the signed evidence, to
+  administrators by default and to managers only when the owner allows it;
 - site-scoped reservations with capacity/overlap checks, explicit arrival and
   reservation-to-check seating without empty sales; versioned delivery creation,
   courier dispatch and cancellation from UI, with no implicit charge or refund;
