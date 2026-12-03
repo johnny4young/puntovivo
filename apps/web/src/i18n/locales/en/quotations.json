@@ -92,7 +92,18 @@
       "total": "Line total"
     },
     "convertedSale": "Converted to sale {{saleNumber}}",
-    "convertedAt": "Converted {{date}}"
+    "convertedAt": "Converted {{date}}",
+    "share": {
+      "header": "Quotation",
+      "copyText": "Copy text",
+      "openWhatsApp": "Open WhatsApp",
+      "copiedToast": "Quotation text copied",
+      "copyErrorToast": "Unable to copy the quotation",
+      "openValidity": "No expiration date set",
+      "moreLines_one": "… (+{{count}} more line)",
+      "moreLines_other": "… (+{{count}} more lines)",
+      "disclaimer": "Informational quotation subject to validity; not a fiscal invoice."
+    }
   },
   "create": {
     "title": "New quotation",

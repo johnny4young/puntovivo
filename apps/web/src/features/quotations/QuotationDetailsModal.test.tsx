@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import i18n from '@/i18n';
 import { render } from '@/test/utils';
 import type { QuotationDetail } from '@/types';
 import { QuotationDetailsModal } from './QuotationDetailsModal';
 
-const { detailUseQuery, balanceUseQuery } = vi.hoisted(() => ({
+const { detailUseQuery, balanceUseQuery, toastSuccess, toastError } = vi.hoisted(() => ({
   detailUseQuery: vi.fn(),
   balanceUseQuery: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -18,7 +20,12 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
-  useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }),
+  useToast: () => ({
+    success: toastSuccess,
+    error: toastError,
+    info: vi.fn(),
+    warning: vi.fn(),
+  }),
 }));
 
 function quotation(overrides: Partial<QuotationDetail> = {}): QuotationDetail {
@@ -140,6 +147,48 @@ describe('QuotationDetailsModal customer account', () => {
 
     expect(screen.getByTestId('quotation-converted-sale')).toHaveTextContent(
       'Converted to sale VTA-000042'
+    );
+  });
+
+  it('copies customer-safe quotation text and exposes a manual WhatsApp handoff link without internal notes', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    detailUseQuery.mockReturnValue({
+      data: quotation({
+        validUntil: '2026-09-15',
+        notes: 'INTERNAL ONLY: special supplier rebate',
+      }),
+      isLoading: false,
+      error: null,
+    });
+
+    render(<QuotationDetailsModal isOpen quotationId="quotation-1" onClose={vi.fn()} />);
+
+    const whatsappLink = screen.getByTestId('quotation-share-whatsapp');
+    expect(whatsappLink).toHaveAttribute('target', '_blank');
+    expect(whatsappLink).toHaveAttribute('rel', 'noopener noreferrer');
+    const href = whatsappLink.getAttribute('href') ?? '';
+    expect(href.startsWith('https://wa.me/?text=')).toBe(true);
+    const decoded = decodeURIComponent(href.slice('https://wa.me/?text='.length));
+    expect(decoded).toContain('Quotation COT-000042 · Sede Centro');
+    expect(decoded).toContain('Customer: Tienda Rosa');
+    expect(decoded).toContain('Café');
+    expect(decoded).toContain('Valid until:');
+    expect(decoded).not.toContain('INTERNAL ONLY');
+    expect(decoded).not.toContain('725');
+    expect(decoded).not.toContain('2,000');
+
+    fireEvent.click(screen.getByTestId('quotation-copy-text'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(decoded));
+    expect(toastSuccess).toHaveBeenCalledWith({ title: 'Quotation text copied' });
+
+    writeText.mockRejectedValueOnce(new Error('Permission denied'));
+    fireEvent.click(screen.getByTestId('quotation-copy-text'));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith({ title: 'Unable to copy the quotation' })
     );
   });
 });
