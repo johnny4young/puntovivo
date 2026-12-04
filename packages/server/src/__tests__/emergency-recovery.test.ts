@@ -31,7 +31,7 @@ import {
   __resetForTests as resetLoginRateLimit,
   registerFailure as registerLoginFailure,
 } from '../security/loginRateLimit.js';
-import { normalizeRecoveryCode, recoveryAttemptKey } from '../security/accountRecovery.js';
+import { recoveryAttemptKey } from '../security/accountRecovery.js';
 import {
   EMERGENCY_RECOVERY_ENV_FLAG,
   issueEmergencyRecoveryCode,
@@ -312,29 +312,21 @@ describe('emergency recovery code lifecycle', () => {
     ).resolves.toMatchObject({ success: true });
   });
 
-  it('never accepts an emergency code that has no expiry', async () => {
+  it('never stores an emergency code without an expiry or an unknown kind', async () => {
     const admin = await insertUser();
-    const code = 'ABCDE-FGHJK-MNPQR-STVWX';
-    server.db
-      .insert(accountRecoveryCodes)
-      .values({
-        id: nanoid(),
-        userId: admin.id,
-        tenantId,
-        codeHash: await hashPasswordSecurely(normalizeRecoveryCode(code)),
-        kind: 'emergency',
-        confirmedAt: new Date().toISOString(),
-        expiresAt: null,
-      })
-      .run();
-
-    await expect(
-      appRouter.createCaller(context()).auth.recoverWithCode({
-        email: admin.email,
-        recoveryCode: code,
-        newPassword: NEW_PASSWORD,
-      })
-    ).rejects.toMatchObject({ cause: { errorCode: 'AUTH_RECOVERY_INVALID' } });
+    const row = { userId: admin.id, tenantId, codeHash: 'h' };
+    expect(() =>
+      server.db
+        .insert(accountRecoveryCodes)
+        .values({ ...row, id: nanoid(), kind: 'emergency', expiresAt: null })
+        .run()
+    ).toThrow(/chk_account_recovery_codes_emergency_expiry/);
+    expect(() =>
+      server.db
+        .insert(accountRecoveryCodes)
+        .values({ ...row, id: nanoid(), kind: 'master' as 'standard' })
+        .run()
+    ).toThrow(/chk_account_recovery_codes_kind/);
   });
 
   it('shows the notice to every admin until each one dismisses their own view', async () => {
@@ -733,3 +725,129 @@ describe('emergency recovery code lifecycle', () => {
     }
   });
 });
+
+for (const encrypted of [false, true]) {
+  describe(`0122_emergency_recovery_codes migration (encrypted=${encrypted})`, () => {
+    function migratedPostBatchDatabase() {
+      const directory = mkdtempSync(join(tmpdir(), 'puntovivo-recovery-0122-'));
+      const db = new Database(join(directory, 'n-1.db'));
+      if (encrypted) {
+        db.pragma("cipher = 'sqlcipher'");
+        db.pragma('legacy = 4');
+        db.pragma(`key = "x'${'cd'.repeat(32)}'"`);
+      }
+      db.pragma('foreign_keys = ON');
+      // The 0121 shape of both tables 0122 touches.
+      db.exec(`
+        CREATE TABLE tenants (id TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE users (id TEXT PRIMARY KEY NOT NULL, tenant_id TEXT NOT NULL REFERENCES tenants(id));
+        CREATE TABLE account_recovery_codes (
+          id TEXT PRIMARY KEY NOT NULL,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE cascade,
+          tenant_id TEXT NOT NULL REFERENCES tenants(id),
+          code_hash TEXT NOT NULL,
+          created_at TEXT DEFAULT (datetime('now')) NOT NULL,
+          confirmed_at TEXT
+        );
+        CREATE INDEX idx_account_recovery_codes_user ON account_recovery_codes (user_id);
+        CREATE INDEX idx_account_recovery_codes_tenant ON account_recovery_codes (tenant_id);
+        CREATE TABLE user_password_metadata (
+          user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id),
+          tenant_id TEXT NOT NULL REFERENCES tenants(id)
+        );
+      `);
+      db.prepare('INSERT INTO tenants (id) VALUES (?)').run('t1');
+      db.prepare('INSERT INTO users (id, tenant_id) VALUES (?, ?)').run('u1', 't1');
+      db.prepare('INSERT INTO user_password_metadata (user_id, tenant_id) VALUES (?, ?)').run(
+        'u1',
+        't1'
+      );
+      db.prepare(
+        'INSERT INTO account_recovery_codes (id, user_id, tenant_id, code_hash, created_at, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run('c1', 'u1', 't1', '$argon2id$batch-hash', '2026-11-01T12:00:00.000Z', null);
+
+      const migrationSql = readFileSync(
+        join(import.meta.dirname, '../db/migrations/0122_emergency_recovery_codes.sql'),
+        'utf8'
+      );
+      for (const statement of migrationSql.split('--> statement-breakpoint')) {
+        const trimmed = statement.trim();
+        if (trimmed) db.exec(trimmed);
+      }
+      return {
+        db,
+        cleanup: () => {
+          db.close();
+          rmSync(directory, { recursive: true, force: true });
+        },
+      };
+    }
+
+    it('rebuilds a populated 0121 table keeping every column, row and FK', () => {
+      const { db, cleanup } = migratedPostBatchDatabase();
+      try {
+        expect(db.pragma('foreign_key_check')).toEqual([]);
+        const columns = (db.pragma('table_info(account_recovery_codes)') as { name: string }[])
+          .map(column => column.name)
+          .sort();
+        expect(columns).toEqual([
+          'code_hash',
+          'confirmed_at',
+          'created_at',
+          'expires_at',
+          'id',
+          'kind',
+          'tenant_id',
+          'user_id',
+        ]);
+        expect(db.prepare('SELECT * FROM account_recovery_codes').all()).toEqual([
+          {
+            id: 'c1',
+            user_id: 'u1',
+            tenant_id: 't1',
+            code_hash: '$argon2id$batch-hash',
+            kind: 'standard',
+            created_at: '2026-11-01T12:00:00.000Z',
+            confirmed_at: null,
+            expires_at: null,
+          },
+        ]);
+        const indexes = (db.pragma('index_list(account_recovery_codes)') as { name: string }[])
+          .map(index => index.name)
+          .filter(name => !name.startsWith('sqlite_autoindex'))
+          .sort();
+        expect(indexes).toEqual([
+          'idx_account_recovery_codes_tenant',
+          'idx_account_recovery_codes_user',
+        ]);
+        expect(
+          (db.pragma('table_info(user_password_metadata)') as { name: string }[]).map(c => c.name)
+        ).toContain('emergency_recovery_notice_at');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('rejects an emergency row without expires_at and an unknown kind', () => {
+      const { db, cleanup } = migratedPostBatchDatabase();
+      try {
+        const insert = db.prepare(
+          'INSERT INTO account_recovery_codes (id, user_id, tenant_id, code_hash, kind, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        expect(() => insert.run('e-no-expiry', 'u1', 't1', 'h', 'emergency', null)).toThrow(
+          /CHECK constraint failed: chk_account_recovery_codes_emergency_expiry/
+        );
+        expect(() => insert.run('bad-kind', 'u1', 't1', 'h', 'master', null)).toThrow(
+          /CHECK constraint failed: chk_account_recovery_codes_kind/
+        );
+        insert.run('e-ok', 'u1', 't1', 'h', 'emergency', '2026-12-04T12:15:00.000Z');
+        insert.run('s-ok', 'u1', 't1', 'h', 'standard', null);
+        expect(
+          db.prepare('SELECT COUNT(*) AS n FROM account_recovery_codes').get() as { n: number }
+        ).toEqual({ n: 3 });
+      } finally {
+        cleanup();
+      }
+    });
+  });
+}
