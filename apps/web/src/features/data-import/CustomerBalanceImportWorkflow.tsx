@@ -320,6 +320,7 @@ export function CustomerBalanceImportWorkflow({
               disabled={!canPreview || isBusy}
               onClick={handlePreview}
               variant="primary"
+              data-import-primary-action
             >
               {previewMutation.isPending ? (
                 <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />

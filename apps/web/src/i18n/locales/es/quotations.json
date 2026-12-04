@@ -63,6 +63,7 @@
     "priceTier": "Tarifa",
     "priceTierValue": "Tarifa {{tier}}",
     "validUntil": "Válida hasta",
+    "validityUnavailable": "Fecha de vigencia no disponible",
     "validityKicker": "Vigencia",
     "statusChangedAt": "Estado cambiado",
     "lineItems": "Líneas",
@@ -92,7 +93,19 @@
       "total": "Total línea"
     },
     "convertedSale": "Convertida en la venta {{saleNumber}}",
-    "convertedAt": "Convertida {{date}}"
+    "convertedAt": "Convertida {{date}}",
+    "share": {
+      "header": "Cotización",
+      "copyText": "Copiar texto",
+      "openWhatsApp": "Abrir WhatsApp",
+      "copiedToast": "Texto de la cotización copiado",
+      "copyErrorToast": "No se pudo copiar la cotización",
+      "expired": "Esta cotización está vencida.",
+      "openValidity": "Sin fecha límite definida",
+      "moreLines_one": "… (+{{count}} línea más)",
+      "moreLines_other": "… (+{{count}} líneas más)",
+      "disclaimer": "Cotización informativa sujeta a vigencia; no constituye factura."
+    }
   },
   "create": {
     "title": "Nueva cotización",

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -297,4 +297,163 @@ test('Spanish website and manual copy stay in neutral Latin American usted regis
 
   assert.doesNotMatch(esLocale, disallowed, 'es.json must use neutral LATAM usted register');
   assert.doesNotMatch(esManual, disallowed, 'manual/es.json must use neutral LATAM usted register');
+});
+
+test('notebook cutover and audited-movement invariant match the persisted movement tables without overclaiming documents', () => {
+  const read = rel => readFileSync(path.join(repoRoot, rel), 'utf8');
+  const extractTableBlock = (source, tableName) => {
+    const start = source.indexOf(`'${tableName}'`);
+    assert.notEqual(start, -1, `missing sqliteTable('${tableName}')`);
+    const end = source.indexOf('\n);', start);
+    assert.notEqual(end, -1, `unclosed sqliteTable('${tableName}')`);
+    return source.slice(start, end);
+  };
+
+  for (const [rel, tableName, actorRequired] of [
+    ['packages/server/src/db/schema/inventory/core.ts', 'inventory_movements', true],
+    ['packages/server/src/db/schema/sales.ts', 'cash_movements', true],
+    ['packages/server/src/db/schema/types.ts', 'customer_ledger_entries', false],
+  ]) {
+    const source = read(rel);
+    assert.match(source, new RegExp(`sqliteTable\\(\\s*'${tableName}'`));
+    const block = extractTableBlock(source, tableName);
+    assert.match(block, /text\('created_by'\)/, `${tableName} must persist created_by`);
+    assert.match(
+      block,
+      /text\('created_at'\)\s*\.notNull\(\)/,
+      `${tableName}.created_at must be NOT NULL`
+    );
+    if (actorRequired) {
+      assert.match(
+        block,
+        /text\('created_by'\)\s*\.notNull\(\)/,
+        `${tableName}.created_by must be NOT NULL`
+      );
+    }
+  }
+
+  // The ledger column is nullable, so the actor guarantee lives in the application writers.
+  const serverSrc = path.join(repoRoot, 'packages/server/src');
+  const ledgerWriters = [];
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && entry.name !== '__tests__') walk(full);
+      } else if (/\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name)) {
+        const source = readFileSync(full, 'utf8');
+        let at = source.indexOf('insert(customerLedgerEntries)');
+        while (at !== -1) {
+          const end = source.indexOf('.run()', at);
+          assert.notEqual(end, -1, `${full}: ledger insert without .run()`);
+          ledgerWriters.push([path.relative(repoRoot, full), source.slice(at, end)]);
+          at = source.indexOf('insert(customerLedgerEntries)', end);
+        }
+      }
+    }
+  };
+  walk(serverSrc);
+  assert.ok(
+    ledgerWriters.length >= 7,
+    'expected every customer_ledger_entries writer to be scanned'
+  );
+  for (const [file, insertBlock] of ledgerWriters) {
+    assert.match(
+      insertBlock,
+      /createdBy:\s*(?!null\b|undefined\b)\S/,
+      `${file} must set createdBy`
+    );
+    assert.doesNotMatch(
+      insertBlock,
+      /createdBy:[^,\n]*\?\?/,
+      `${file} must not default a missing actor`
+    );
+  }
+  const creditLedgerHelper = read(
+    'packages/server/src/application/sales/recordCreditSaleLedger.ts'
+  );
+  assert.match(
+    creditLedgerHelper,
+    /\n\s*createdBy: string;/,
+    'credit ledger helper must require createdBy'
+  );
+
+  assert.match(
+    read('packages/server/src/application/launch-migration/products.ts'),
+    /recordInventoryEntryForImport/
+  );
+  const customerBalancesHandler = read(
+    'packages/server/src/application/launch-migration/customer-balances.ts'
+  );
+  assert.match(customerBalancesHandler, /importOpeningCustomerBalance/);
+  assert.match(customerBalancesHandler, /identity_required/);
+  assert.match(
+    read('packages/server/src/application/cash-sessions/openCashSession.ts'),
+    /openingCountDenominations/
+  );
+
+  const importSourcePanel = read('apps/web/src/features/data-import/ImportSourcePanel.tsx');
+  const supportsClipboardPaste = /<textarea\b/.test(importSourcePanel);
+
+  const expectedInvariantByLang = {
+    es: /movimiento registrado y auditado/i,
+    en: /recorded, audited movement/i,
+  };
+  const expectedCustomerMatchByLang = {
+    es: /documento.*correo/i,
+    en: /tax ID.*email/i,
+  };
+
+  for (const [lang, locale] of Object.entries(locales)) {
+    assert.equal(locale.migracion.notebookCards.length, 3, `${lang} needs 3 cutover cards`);
+    const receivableCard = locale.migracion.notebookCards.find(card => card.icon === 'users');
+    assert.ok(receivableCard, `${lang} needs a receivable cutover card (icon users)`);
+    assert.match(
+      receivableCard.body,
+      expectedCustomerMatchByLang[lang],
+      `${lang} receivable cutover card must state customer matching by tax ID/document or email`
+    );
+    assert.match(
+      receivableCard.example,
+      /NIT\s+\d+/,
+      `${lang} receivable cutover example must include a tax ID so it passes CustomerBalanceImportWorkflow`
+    );
+
+    const invariant = `${locale.migracion.invariantTitle} ${locale.migracion.invariantBody}`;
+    const expectedRegex = expectedInvariantByLang[lang];
+    assert.ok(expectedRegex, `unexpected locale ${lang}`);
+    assert.match(invariant, expectedRegex, `${lang} must state the audited-movement invariant`);
+
+    const securityCopy = JSON.stringify(locale.seguridad.pillars);
+    assert.match(
+      securityCopy,
+      expectedRegex,
+      `${lang} security pillars must include the audited-movement invariant`
+    );
+    assert.ok(
+      securityCopy.includes(locale.migracion.invariantTitle),
+      `${lang} security pillar must repeat migracion.invariantTitle verbatim`
+    );
+
+    const allAddedCopy = JSON.stringify({
+      sources: locale.migracion.sources,
+      desc: locale.migracion.notebookDesc,
+      cards: locale.migracion.notebookCards,
+      invariantTitle: locale.migracion.invariantTitle,
+      invariantBody: locale.migracion.invariantBody,
+      securityPillars: locale.seguridad.pillars,
+    });
+    if (!supportsClipboardPaste) {
+      assert.doesNotMatch(
+        allAddedCopy,
+        /paste cells|pasted cells|pegue las celdas|celdas pegadas/i,
+        `${lang} must not advertise spreadsheet cell paste when ImportSourcePanel lacks a paste textarea`
+      );
+    }
+    assert.doesNotMatch(
+      allAddedCopy,
+      /without a document|sin un documento/i,
+      `${lang} must not claim manual adjustments require a commercial document`
+    );
+  }
 });

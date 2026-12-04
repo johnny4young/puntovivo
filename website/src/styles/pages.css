@@ -2028,12 +2028,12 @@
   border-bottom: 0;
 }
 .mg-tr.hd {
-  background: color-mix(in oklch, var(--surface-2) 80%, transparent);
-  font-size: 10.5px;
+  background: color-mix(in oklab, var(--surface-2) 80%, transparent);
+  font-size: 0.65625rem;
   font-weight: 600;
   letter-spacing: 0.22em;
   text-transform: uppercase;
-  color: var(--secondary-500);
+  color: var(--fg2);
 }
 .mg-tr .from {
   font-family: var(--font-display);
@@ -2193,6 +2193,127 @@
   font-size: 14px;
   color: var(--fg2);
   line-height: 1.6;
+}
+
+#cuaderno-excel {
+  scroll-margin-block-start: 6rem;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34rem;
+}
+#cuaderno-excel .head h2 {
+  text-wrap: balance;
+}
+#cuaderno-excel .head .desc {
+  text-wrap: pretty;
+}
+.pv-features.mg-notebook-grid {
+  margin-block-start: 1.375rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.mg-notebook-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+@media (min-width: 901px) {
+  .pv-features.mg-notebook-grid {
+    grid-template-rows: auto auto auto 1fr auto;
+  }
+  .mg-notebook-card {
+    display: grid;
+    grid-row: span 5;
+    grid-template-rows: auto auto auto 1fr auto;
+    grid-template-rows: subgrid;
+    row-gap: 0.625rem;
+  }
+}
+@media (max-width: 900px) {
+  .pv-features.mg-notebook-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.mg-notebook-card p:not(.mg-notebook-example) {
+  text-wrap: pretty;
+}
+.mg-notebook-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--primary-700);
+}
+.mg-notebook-card .mg-notebook-example {
+  margin-block-start: auto;
+  padding-block: 0.625rem;
+  padding-inline: 0.75rem;
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklab, var(--line) 75%, transparent);
+  background: color-mix(in oklab, var(--surface-2) 72%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--fg1);
+  overflow-wrap: break-word;
+}
+.mg-invariant {
+  margin-block-start: 1.125rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1.125rem;
+  align-items: start;
+  padding-block: 1.5rem;
+  padding-inline: 1.75rem;
+  border-radius: 24px;
+  border: 1px solid color-mix(in oklab, var(--primary) 24%, var(--line));
+  background:
+    radial-gradient(
+      circle at 100% 0%,
+      color-mix(in oklab, var(--primary) 10%, transparent),
+      transparent 55%
+    ),
+    color-mix(in oklab, var(--surface) 94%, transparent);
+}
+.mg-invariant-glyph {
+  inline-size: 2.5rem;
+  min-block-size: 2.5rem;
+  aspect-ratio: 1;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--primary-700);
+  background: color-mix(in oklab, var(--primary) 12%, var(--surface-2));
+  border: 1px solid color-mix(in oklab, var(--primary) 20%, transparent);
+}
+.mg-invariant h3 {
+  margin-block: 0 0.25rem;
+  margin-inline: 0;
+  font-size: 1.03125rem;
+  font-weight: 600;
+  color: var(--fg1);
+  line-height: 1.35;
+}
+.mg-invariant p {
+  margin: 0;
+  max-inline-size: 72ch;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--fg2);
+  text-wrap: pretty;
+}
+@media (max-width: 640px) {
+  .mg-invariant {
+    grid-template-columns: 1fr;
+    padding: 1.25rem;
+  }
+}
+@media (forced-colors: active) {
+  .mg-notebook-card .mg-notebook-example,
+  .mg-invariant,
+  .mg-invariant-glyph {
+    border-color: CanvasText;
+  }
 }
 
 .mg-cta {

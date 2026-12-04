@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { hashStaffPin } from '../../../packages/server/src/security/staffPins.js';
+import { getSqliteBusyTimeoutMs } from '../../shared/sqlite-busy-timeout';
 
 const DB_PATH = join(process.cwd(), 'packages/server/data/local.db');
-const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 
 export const E2E_MANAGER_APPROVAL_PIN = '975310';
 
@@ -23,7 +23,7 @@ export interface ManagerApprovalState {
 
 function openDb() {
   const db = new Database(DB_PATH);
-  db.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+  db.pragma(`busy_timeout = ${getSqliteBusyTimeoutMs()}`);
   return db;
 }
 
@@ -118,7 +118,7 @@ export async function seedManagerApprovalRequest(
         requestedAt,
         requestedAt
       );
-    })();
+    }).immediate();
 
     return { requestId, managerId: manager.id };
   } finally {
@@ -160,7 +160,7 @@ export function resetManagerApprovalScenario(): void {
         new Date().toISOString(),
         manager.id
       );
-    })();
+    }).immediate();
   } finally {
     db.close();
   }
