@@ -9,6 +9,7 @@ import {
   getSaleMinimumQuantity,
   getSaleQuantityStep,
   getBarcodeCartItemKey,
+  hasCartTierPricing,
   mergeBarcodeCartItem,
   mergeCartItem,
   resolveRegisterAddQuantity,
@@ -657,5 +658,31 @@ describe('saleCart units and list prices', () => {
     expect(getCartItemListPrice(applyPriceTier([cement], 3)[0]!, 3)).toBeNull();
     // A hand-typed price is not the tier's.
     expect(getCartItemListPrice({ ...atTier2, priceEdited: true }, 2)).toBeNull();
+  });
+
+  it('hides register price-tier controls when price2/price3 equal the retail price or cannot reprice the line', () => {
+    const singlePriceDuped = buildCartItem(createSelection({ price: 10, price2: 10, price3: 10 }));
+    const singlePriceZero = buildCartItem(createSelection({ price: 10, price2: 0, price3: 0 }));
+    expect(hasCartTierPricing(1, [singlePriceDuped, singlePriceZero])).toBe(false);
+    expect(hasCartTierPricing(2, [singlePriceDuped])).toBe(true);
+
+    const wholesaleLine = buildCartItem(createSelection({ price: 10, price2: 8.5, price3: 0 }));
+    expect(hasCartTierPricing(1, [wholesaleLine])).toBe(true);
+    expect(hasCartTierPricing(1, [{ ...wholesaleLine, priceEdited: true }])).toBe(false);
+    expect(hasCartTierPricing(1, [{ ...wholesaleLine, catalogUnitPrice: undefined }])).toBe(false);
+    expect(hasCartTierPricing(1, [{ ...wholesaleLine, unitPrice: 0 }])).toBe(false);
+
+    const nonBaseWithoutUnitTier: SaleCartItem = {
+      ...wholesaleLine,
+      isBaseUnit: false,
+      catalogUnitPrice: 120000,
+      catalogUnitPrice2: 0,
+      catalogUnitPrice3: 0,
+      unitPrice: 120000,
+    };
+    expect(hasCartTierPricing(1, [nonBaseWithoutUnitTier])).toBe(false);
+    expect(hasCartTierPricing(1, [{ ...nonBaseWithoutUnitTier, catalogUnitPrice2: 110000 }])).toBe(
+      true
+    );
   });
 });
