@@ -54,6 +54,7 @@ de idioma de cada guía o el [índice bilingüe](../TRANSLATIONS.md).
 | [`TROUBLESHOOTING.md` (español)](./TROUBLESHOOTING.md)                     | Procedimientos de recuperación para el operador.                                                                                       |
 | [`OPERATIONS-RUNBOOKS.md` (español)](./OPERATIONS-RUNBOOKS.md)             | Recuperación operativa, responsables y umbrales de escalamiento.                                                                       |
 | [`TESTING.md`](TESTING.md)                                                 | Contrato de CI, E2E, comprobaciones en vivo y validación de candidatos a release.                                                      |
+| [`RELEASING.md` (español)](./RELEASING.md)                                 | Publicar un release de punta a punta: validaciones, OK del autor, publicación, verificación, rollout y reversión.                      |
 | [`PERF-BUDGETS.md`](PERF-BUDGETS.md)                                       | Presupuestos de tamaño del bundle y latencia p95 tRPC de CI definidos en `perf-budget.json`.                                           |
 | [`TARGET-HARDWARE.md` (español)](./TARGET-HARDWARE.md)                     | Medición de un build empaquetado en el equipo J1900: arnés, umbrales U1 a U8 y comparación de builds.                                  |
 | [`A11Y.md`](A11Y.md)                                                       | Contrato de accesibilidad: auxiliar axe-core, contraste de tokens y convenciones ARIA.                                                 |
@@ -64,8 +65,8 @@ de idioma de cada guía o el [índice bilingüe](../TRANSLATIONS.md).
 
 ## Contribución y comunidad
 
-| Archivo                                                       | Uso                                                        |
-| ------------------------------------------------------------- | ---------------------------------------------------------- |
+| Archivo                                                    | Uso                                                        |
+| ---------------------------------------------------------- | ---------------------------------------------------------- |
 | [`CONTRIBUTING.md` (español)](../../CONTRIBUTING.md)       | Preparación, convenciones y verificaciones para colaborar. |
 | [`CODE_OF_CONDUCT.md` (español)](../../CODE_OF_CONDUCT.md) | Compromisos, estándares y contacto de la comunidad.        |
 
