@@ -2,17 +2,18 @@
  * Auth router — forgotten-password recovery codes.
  *
  * Admins hold a batch of one-use recovery codes while signed in; anyone holding
- * a code can set a new password from the sign-in screen without consuming the
- * rest of the batch. Every failure branch returns the same error and pays the
- * same Argon2 cost, so the procedure cannot enumerate accounts.
+ * a code (or a time-bounded local-CLI emergency code) can set a new password
+ * from the sign-in screen without consuming the rest of the batch. Every
+ * failure branch returns the same error and pays the same Argon2 cost, so the
+ * procedure cannot enumerate accounts.
  *
  * @module trpc/routers/auth/recovery
  */
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { publicProcedure } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import { rateLimitFor } from '../../middleware/procedureRateLimit.js';
-import { accountRecoveryCodes, tenants, users } from '../../../db/schema.js';
+import { accountRecoveryCodes, tenants, userPasswordMetadata, users } from '../../../db/schema.js';
 import { generateRecoveryCodeInput, recoverWithCodeInput } from '../../schemas/auth.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
@@ -60,7 +61,8 @@ export const recoveryProcedures = {
       .where(
         and(
           eq(accountRecoveryCodes.userId, ctx.user!.id),
-          eq(accountRecoveryCodes.tenantId, ctx.tenantId)
+          eq(accountRecoveryCodes.tenantId, ctx.tenantId),
+          eq(accountRecoveryCodes.kind, 'standard')
         )
       )
       .orderBy(desc(accountRecoveryCodes.createdAt))
@@ -75,6 +77,17 @@ export const recoveryProcedures = {
       .where(and(eq(users.tenantId, ctx.tenantId), eq(users.isActive, true)))
       .get();
 
+    const passwordMeta = ctx.db
+      .select({ emergencyRecoveryNoticeAt: userPasswordMetadata.emergencyRecoveryNoticeAt })
+      .from(userPasswordMetadata)
+      .where(
+        and(
+          eq(userPasswordMetadata.userId, ctx.user!.id),
+          eq(userPasswordMetadata.tenantId, ctx.tenantId)
+        )
+      )
+      .get();
+
     const remainingCount = rows.length;
     const confirmedRow = rows.find(row => row.confirmedAt !== null);
 
@@ -87,7 +100,22 @@ export const recoveryProcedures = {
       confirmedAt: confirmedRow?.confirmedAt ?? null,
       activeAdminCount: Number(activeCounts?.activeAdminCount ?? 0),
       activeUserCount: Number(activeCounts?.activeUserCount ?? 0),
+      emergencyRecoveryNoticeAt: passwordMeta?.emergencyRecoveryNoticeAt ?? null,
     };
+  }),
+
+  acknowledgeEmergencyRecovery: adminProcedure.mutation(({ ctx }) => {
+    ctx.db
+      .update(userPasswordMetadata)
+      .set({ emergencyRecoveryNoticeAt: null })
+      .where(
+        and(
+          eq(userPasswordMetadata.userId, ctx.user!.id),
+          eq(userPasswordMetadata.tenantId, ctx.tenantId)
+        )
+      )
+      .run();
+    return { acknowledged: true as const };
   }),
 
   generateRecoveryCode: adminProcedure
@@ -154,6 +182,7 @@ export const recoveryProcedures = {
             and(
               eq(accountRecoveryCodes.userId, actorId),
               eq(accountRecoveryCodes.tenantId, ctx.tenantId),
+              eq(accountRecoveryCodes.kind, 'standard'),
               isNull(accountRecoveryCodes.confirmedAt)
             )
           )
@@ -180,7 +209,8 @@ export const recoveryProcedures = {
           .where(
             and(
               eq(accountRecoveryCodes.userId, actorId),
-              eq(accountRecoveryCodes.tenantId, ctx.tenantId)
+              eq(accountRecoveryCodes.tenantId, ctx.tenantId),
+              eq(accountRecoveryCodes.kind, 'standard')
             )
           )
           .get();
@@ -214,11 +244,14 @@ export const recoveryProcedures = {
       .where(eq(users.email, email))
       .get();
 
+    const checkNowIso = new Date().toISOString();
     const candidateRows = target
       ? ctx.db
           .select({
             id: accountRecoveryCodes.id,
             codeHash: accountRecoveryCodes.codeHash,
+            kind: accountRecoveryCodes.kind,
+            expiresAt: accountRecoveryCodes.expiresAt,
           })
           .from(accountRecoveryCodes)
           .where(
@@ -228,13 +261,14 @@ export const recoveryProcedures = {
             )
           )
           .all()
+          .filter(row => row.expiresAt === null || row.expiresAt > checkNowIso)
       : [];
 
     const normalizedCode = normalizeRecoveryCode(recoveryCode);
-    // Evaluate a fixed number of sequential Argon2id verifications without
-    // short-circuiting so timing cannot enumerate accounts while peak native
-    // memory stays bounded to one hash slot (64 MiB).
-    const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE, candidateRows.length);
+    // Evaluate a fixed number of sequential Argon2id verifications (5 standard +
+    // 1 emergency slot) without short-circuiting so timing cannot enumerate
+    // accounts or emergency-code presence while peak RAM stays at 64 MiB.
+    const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE + 1, candidateRows.length);
     let matchedIndex = -1;
     for (let index = 0; index < slotCount; index += 1) {
       const matched = await verifyPasswordSecurely(
@@ -264,10 +298,15 @@ export const recoveryProcedures = {
     assertPasswordMeetsPolicy(newPassword, policy);
 
     const passwordHash = await hashPasswordSecurely(newPassword);
+    const consumedCodeKind = matchedRow.kind === 'emergency' ? 'emergency' : 'standard';
     const remainingCount = ctx.db.transaction(
       tx => {
+        const now = new Date().toISOString();
         const current = tx
-          .select({ codeHash: accountRecoveryCodes.codeHash })
+          .select({
+            codeHash: accountRecoveryCodes.codeHash,
+            expiresAt: accountRecoveryCodes.expiresAt,
+          })
           .from(accountRecoveryCodes)
           .where(
             and(
@@ -277,9 +316,13 @@ export const recoveryProcedures = {
             )
           )
           .get();
-        // A concurrent regeneration or recovery already replaced or consumed this code.
-        if (current?.codeHash !== matchedRow.codeHash) invalidRecovery();
-        const now = new Date().toISOString();
+        // A concurrent regeneration, consumption or expiry invalidated this code.
+        if (
+          current?.codeHash !== matchedRow.codeHash ||
+          (current.expiresAt !== null && current.expiresAt <= now)
+        ) {
+          invalidRecovery();
+        }
         if (
           !applyRecoveredPassword(tx, {
             tenantId: target.tenantId,
@@ -287,6 +330,7 @@ export const recoveryProcedures = {
             passwordHash,
             now,
             consumedCodeId: matchedRow.id,
+            consumedCodeKind,
           })
         ) {
           invalidRecovery();
@@ -298,7 +342,7 @@ export const recoveryProcedures = {
             and(
               eq(accountRecoveryCodes.userId, target.id),
               eq(accountRecoveryCodes.tenantId, target.tenantId),
-              isNotNull(accountRecoveryCodes.confirmedAt)
+              eq(accountRecoveryCodes.kind, 'standard')
             )
           )
           .get();
@@ -310,7 +354,7 @@ export const recoveryProcedures = {
           action: 'auth.recovered_with_code',
           resourceType: 'user',
           resourceId: target.id,
-          metadata: { remainingCount: remainingAfter },
+          metadata: { remainingCount: remainingAfter, codeKind: consumedCodeKind },
         });
         return remainingAfter;
       },

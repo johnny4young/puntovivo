@@ -150,6 +150,7 @@ describe('auth.generateRecoveryCode', () => {
       confirmedAt: null,
       activeAdminCount: 1,
       activeUserCount: 1,
+      emergencyRecoveryNoticeAt: null,
     });
     const { code, codes } = await caller.auth.generateRecoveryCode({
       currentPassword: OLD_PASSWORD,

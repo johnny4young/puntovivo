@@ -28,6 +28,11 @@
     "lowRemaining": "Only {{count}} recovery code left for your administrator account. Generate a fresh batch soon.",
     "action": "Generate codes"
   },
+  "emergencyNotice": {
+    "message": "Your administrator password was reset using a local emergency recovery code on {{date}}. Review the audit log if you did not authorize this change.",
+    "viewAudit": "View audit log",
+    "acknowledge": "Got it"
+  },
   "card": {
     "title": "Account recovery",
     "description": "Keep offline recovery codes and a backup administrator ready so this business never gets locked out without email.",

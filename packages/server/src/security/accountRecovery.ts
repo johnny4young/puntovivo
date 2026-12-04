@@ -9,7 +9,7 @@ import {
   RECOVERY_CODE_GROUPS,
 } from '@puntovivo/shared/account-recovery';
 import type { DatabaseInstance } from '../db/index.js';
-import { accountRecoveryCodes, devices, users } from '../db/schema.js';
+import { accountRecoveryCodes, devices, userPasswordMetadata, users } from '../db/schema.js';
 import { parkDraftsForIdentityChange } from '../application/sales/parkDraftsForIdentityChange.js';
 import { throwServerError } from '../lib/errorCodes.js';
 import { recordPasswordChangedAt } from '../services/password-policy.js';
@@ -89,8 +89,10 @@ export function replaceRecoveryCodeBatch(
         userId,
         tenantId,
         codeHash: entry.codeHash,
+        kind: 'standard',
         createdAt: now,
         confirmedAt,
+        expiresAt: null,
       }))
     )
     .run();
@@ -108,6 +110,8 @@ export interface RecoveredPasswordArgs {
   now: string;
   /** When set, removes only this matched code and leaves the remaining batch usable. */
   consumedCodeId?: string;
+  /** Marks that this recovery used a CLI-issued emergency code so the next login alerts the admin. */
+  consumedCodeKind?: 'standard' | 'emergency';
 }
 
 /**
@@ -118,7 +122,7 @@ export interface RecoveredPasswordArgs {
  * omitted (local owner recovery), all stale recovery codes for the user are removed.
  */
 export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPasswordArgs): boolean {
-  const { tenantId, userId, passwordHash, now, consumedCodeId } = args;
+  const { tenantId, userId, passwordHash, now, consumedCodeId, consumedCodeKind } = args;
   const updated = tx
     .update(users)
     .set({
@@ -158,16 +162,33 @@ export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPass
         )
       )
       .run();
-    tx.update(accountRecoveryCodes)
-      .set({ confirmedAt: now })
-      .where(
-        and(
-          eq(accountRecoveryCodes.userId, userId),
-          eq(accountRecoveryCodes.tenantId, tenantId),
-          isNull(accountRecoveryCodes.confirmedAt)
+    if (consumedCodeKind === 'emergency') {
+      tx.insert(userPasswordMetadata)
+        .values({
+          userId,
+          tenantId,
+          passwordChangedAt: now,
+          mustChangePassword: false,
+          emergencyRecoveryNoticeAt: now,
+        })
+        .onConflictDoUpdate({
+          target: userPasswordMetadata.userId,
+          set: { emergencyRecoveryNoticeAt: now },
+        })
+        .run();
+    } else {
+      tx.update(accountRecoveryCodes)
+        .set({ confirmedAt: now })
+        .where(
+          and(
+            eq(accountRecoveryCodes.userId, userId),
+            eq(accountRecoveryCodes.tenantId, tenantId),
+            eq(accountRecoveryCodes.kind, 'standard'),
+            isNull(accountRecoveryCodes.confirmedAt)
+          )
         )
-      )
-      .run();
+        .run();
+    }
   } else {
     tx.delete(accountRecoveryCodes)
       .where(
@@ -242,6 +263,7 @@ function assertAdminHasConfirmedRecoveryCode(
       and(
         eq(accountRecoveryCodes.userId, adminUserId),
         eq(accountRecoveryCodes.tenantId, tenantId),
+        eq(accountRecoveryCodes.kind, 'standard'),
         isNotNull(accountRecoveryCodes.confirmedAt)
       )
     )

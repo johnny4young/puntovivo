@@ -149,8 +149,10 @@ export const accountRecoveryCodes = sqliteTable(
       .notNull()
       .references(() => tenants.id),
     codeHash: text('code_hash').notNull(),
+    kind: text('kind').notNull().default('standard'),
     createdAt: text('created_at').notNull().default(sqliteNow).$defaultFn(nowIso),
     confirmedAt: text('confirmed_at'),
+    expiresAt: text('expires_at'),
   },
   table => [
     index('idx_account_recovery_codes_user').on(table.userId),
@@ -177,6 +179,7 @@ export const userPasswordMetadata = sqliteTable(
     mustChangePassword: integer('must_change_password', { mode: 'boolean' })
       .notNull()
       .default(false),
+    emergencyRecoveryNoticeAt: text('emergency_recovery_notice_at'),
   },
   table => [index('idx_user_password_metadata_tenant').on(table.tenantId)]
 );

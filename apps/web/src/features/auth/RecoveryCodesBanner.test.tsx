@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import i18n from '@/i18n';
 import { render } from '@/test/utils';
 
 const mocks = vi.hoisted(() => ({
   role: 'admin' as 'admin' | 'cashier',
+  acknowledgeMutate: vi.fn(),
+  invalidateStatus: vi.fn(),
   status: {
     data: {
       configured: true,
@@ -15,6 +17,7 @@ const mocks = vi.hoisted(() => ({
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
+      emergencyRecoveryNoticeAt: null as string | null,
     },
   },
 }));
@@ -25,9 +28,18 @@ vi.mock('./AuthProvider', () => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ auth: { recoveryCodeStatus: { invalidate: vi.fn() } } }),
+    useUtils: () => ({ auth: { recoveryCodeStatus: { invalidate: mocks.invalidateStatus } } }),
     auth: {
       recoveryCodeStatus: { useQuery: () => mocks.status },
+      acknowledgeEmergencyRecovery: {
+        useMutation: (opts?: { onSuccess?: () => void }) => ({
+          mutate: () => {
+            mocks.acknowledgeMutate();
+            opts?.onSuccess?.();
+          },
+          isPending: false,
+        }),
+      },
       generateRecoveryCode: {
         useMutation: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
       },
@@ -40,6 +52,8 @@ import { RecoveryCodesBanner } from './RecoveryCodesBanner';
 beforeEach(async () => {
   await i18n.changeLanguage('es');
   mocks.role = 'admin';
+  mocks.acknowledgeMutate.mockReset();
+  mocks.invalidateStatus.mockReset();
   mocks.status = {
     data: {
       configured: true,
@@ -50,6 +64,7 @@ beforeEach(async () => {
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
+      emergencyRecoveryNoticeAt: null,
     },
   };
 });
@@ -58,6 +73,7 @@ describe('RecoveryCodesBanner', () => {
   it('stays hidden when the admin has healthy confirmed codes or during a single-user trial', () => {
     const { rerender } = render(<RecoveryCodesBanner />);
     expect(screen.queryByTestId('recovery-codes-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('emergency-recovery-notice-banner')).not.toBeInTheDocument();
 
     mocks.status = {
       data: { ...mocks.status.data, confirmed: false, activeUserCount: 1 },
@@ -98,12 +114,39 @@ describe('RecoveryCodesBanner', () => {
     );
   });
 
+  it('renders and acknowledges the post-login emergency recovery notice banner', () => {
+    mocks.status = {
+      data: {
+        ...mocks.status.data,
+        emergencyRecoveryNoticeAt: '2026-12-03T15:30:00.000Z',
+      },
+    };
+    render(<RecoveryCodesBanner />);
+    const notice = screen.getByTestId('emergency-recovery-notice-banner');
+    expect(notice).toHaveTextContent(/código de emergencia local/);
+    expect(screen.getByTestId('emergency-recovery-notice-audit-link')).toHaveAttribute(
+      'href',
+      '/audit-logs'
+    );
+
+    fireEvent.click(screen.getByTestId('emergency-recovery-notice-acknowledge'));
+    expect(mocks.acknowledgeMutate).toHaveBeenCalledTimes(1);
+    expect(mocks.invalidateStatus).toHaveBeenCalledTimes(1);
+  });
+
   it('never renders for non-admin staff', () => {
     mocks.role = 'cashier';
     mocks.status = {
-      data: { ...mocks.status.data, confirmed: false, remainingCount: 0, activeUserCount: 2 },
+      data: {
+        ...mocks.status.data,
+        confirmed: false,
+        remainingCount: 0,
+        activeUserCount: 2,
+        emergencyRecoveryNoticeAt: '2026-12-03T15:30:00.000Z',
+      },
     };
     render(<RecoveryCodesBanner />);
     expect(screen.queryByTestId('recovery-codes-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('emergency-recovery-notice-banner')).not.toBeInTheDocument();
   });
 });

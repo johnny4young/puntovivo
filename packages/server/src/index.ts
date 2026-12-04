@@ -84,6 +84,13 @@ export {
 // flushServerTelemetry drains the SDK buffer before app.exit(1).
 export { captureProcessCrash, flushServerTelemetry } from './observability/index.js';
 export { drainPasswordWork } from './security/passwords.js';
+export {
+  EMERGENCY_RECOVERY_ENV_FLAG,
+  issueEmergencyRecoveryCode,
+  type EmergencyRecoveryCodeResult,
+  type EmergencyRecoverySource,
+  type IssueEmergencyRecoveryCodeArgs,
+} from './services/installation/emergency-recovery.js';
 // ESC/POS transport resolver. The Electron main imports
 // this so the hub_client local hardware bridge can dispatch bytes
 // returned from `peripherals.buildReceiptBytes` /

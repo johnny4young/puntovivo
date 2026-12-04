@@ -142,6 +142,7 @@ export {
   type PasswordRequirementKey,
 } from './password-policy.js';
 export {
+  EMERGENCY_RECOVERY_TTL_MINUTES,
   extractRecoveryCodesFromText,
   formatRecoveryCode,
   formatRecoveryCodesFile,

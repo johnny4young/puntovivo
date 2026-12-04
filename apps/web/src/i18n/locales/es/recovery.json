@@ -28,6 +28,11 @@
     "lowRemaining": "Solo le queda {{count}} código de recuperación en su cuenta de administrador. Genere un lote nuevo pronto.",
     "action": "Generar códigos"
   },
+  "emergencyNotice": {
+    "message": "Su contraseña de administrador fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si usted no autorizó este cambio.",
+    "viewAudit": "Ver auditoría",
+    "acknowledge": "Entendido"
+  },
   "card": {
     "title": "Recuperación de cuentas",
     "description": "Mantenga códigos de recuperación sin conexión y un administrador de respaldo para que su negocio nunca quede bloqueado sin correo electrónico.",

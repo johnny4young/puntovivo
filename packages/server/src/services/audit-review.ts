@@ -33,6 +33,7 @@ export const AUDIT_REVIEW_CATEGORY_ACTIONS = {
     'auth.staff_switch',
     'auth.recovery_code.generated',
     'auth.recovery_code.confirmed',
+    'auth.emergency_recovery_issued',
     'auth.recovered_with_code',
     'auth.owner_recovered_locally',
     'device.revoke',

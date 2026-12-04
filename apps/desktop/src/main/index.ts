@@ -10,6 +10,7 @@ import {
   session,
   type OpenDialogOptions,
 } from 'electron';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { memoryWatch, type HostStats } from '@electron-stagewright/host-supervisor';
 import {
@@ -98,6 +99,12 @@ import {
   parsePackagedRecoveryRequest,
   type PackagedRecoveryRequest,
 } from './packaged-recovery/mode.js';
+import {
+  isEmergencyRecoveryRequested,
+  parseEmergencyRecoveryRequest,
+  type DesktopEmergencyRecoveryRequest,
+} from './emergency-recovery/mode.js';
+import { runDesktopEmergencyRecovery } from './emergency-recovery/run.js';
 
 // structured main/renderer/backup child loggers.
 const mainLog = createModuleLogger('electron-main');
@@ -136,9 +143,27 @@ try {
   packagedRecoveryRequestError =
     error instanceof Error ? error : new Error('invalid packaged recovery request');
 }
+const emergencyRecoveryRequested = isEmergencyRecoveryRequested(process.argv);
+let emergencyRecoveryRequest: DesktopEmergencyRecoveryRequest | null = null;
+let emergencyRecoveryRequestError: Error | null = null;
+try {
+  emergencyRecoveryRequest = parseEmergencyRecoveryRequest({
+    argv: process.argv,
+    env: process.env,
+  });
+} catch (error) {
+  emergencyRecoveryRequestError =
+    error instanceof Error ? error : new Error('invalid emergency recovery request');
+}
 // Exit before Electron opens Local State: on a fresh Windows profile a second
 // copy would otherwise create its own safeStorage key and save it over ours.
 if (!packagedRecoveryRequested && !app.requestSingleInstanceLock()) {
+  if (emergencyRecoveryRequested) {
+    process.stderr.write(
+      '[emergency-recovery] Puntovivo is currently running. Close it before issuing an emergency recovery code.\n'
+    );
+    app.exit(2);
+  }
   process.stderr.write('Puntovivo is already running for this user; switching to it.\n');
   app.exit(0);
 }
@@ -272,6 +297,11 @@ function handleFatalServerExit({ cause, error }: FatalWorkerExit): void {
   isQuitting = true;
   const code = ['PV-WORKER', cause.toUpperCase(), crashErrorCode(error)].filter(Boolean).join('-');
   mainLog.fatal({ cause, code }, 'embedded server worker cannot be restarted');
+  if (emergencyRecoveryRequested) {
+    process.stderr.write(`[emergency-recovery] embedded server fatal error (${code})\n`);
+    app.exit(1);
+    return;
+  }
   dialog.showErrorBox(t('app.name'), t(FATAL_DIALOG_KEYS[cause], { code }));
   void flushServerTelemetry()
     .catch(() => undefined)
@@ -529,6 +559,45 @@ app.whenReady().then(async () => {
         'packaged recovery rehearsal could not produce evidence'
       );
       app.exit(2);
+    }
+    return;
+  }
+
+  if (emergencyRecoveryRequested) {
+    if (emergencyRecoveryRequestError || !emergencyRecoveryRequest) {
+      const reason = emergencyRecoveryRequestError?.message ?? 'request missing';
+      mainLog.error({ reason }, 'emergency recovery CLI request rejected');
+      process.stderr.write(`[emergency-recovery] ${reason}\n`);
+      app.exit(2);
+      return;
+    }
+    if (authorityRuntime.authorityMode === 'hub_client') {
+      const reason =
+        'emergency recovery must be run on the authority computer, not a hub client terminal';
+      mainLog.error({ reason }, 'emergency recovery CLI request rejected');
+      process.stderr.write(`[emergency-recovery] ${reason}\n`);
+      app.exit(2);
+      return;
+    }
+    if (!existsSync(encryptionSetup.dbPath)) {
+      const reason = `no Puntovivo database exists at ${encryptionSetup.dbPath}`;
+      mainLog.error({ reason }, 'emergency recovery CLI request rejected');
+      process.stderr.write(`[emergency-recovery] ${reason}\n`);
+      app.exit(2);
+      return;
+    }
+    try {
+      await runDesktopEmergencyRecovery({
+        request: emergencyRecoveryRequest,
+        startServer: () => serverLifecycle.start(),
+        stopServer: () => serverLifecycle.stop(),
+      });
+      app.exit(0);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'emergency recovery failed';
+      mainLog.error({ reason }, 'emergency recovery CLI failed');
+      process.stderr.write(`[emergency-recovery] ${reason}\n`);
+      app.exit(1);
     }
     return;
   }
