@@ -26,9 +26,9 @@ export const LEGACY_HASH_MAP = {
 
 export const SEARCH_SYNONYMS = {
   'admin-recovery':
-    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia',
+    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia touch id windows hello biometria huella',
   'forgot-admin-password':
-    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia',
+    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia touch id windows hello biometria huella',
   'payment-profitability':
     'ganancia utilidad nequi bancolombia daviplata transferencia tarjeta efectivo',
   'profitability-report': 'ganancia utilidad margen csv reporte productos nequi bancolombia',
