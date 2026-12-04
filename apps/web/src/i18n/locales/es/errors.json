@@ -17,6 +17,7 @@
     "AUTH_LOCAL_RECOVERY_UNAVAILABLE": "Esta instalación tiene otros usuarios o un código de recuperación. Use su código o pida a un administrador que restablezca su contraseña.",
     "AUTH_LOCAL_RECOVERY_EMAIL_MISMATCH": "Ese correo no corresponde al propietario de esta instalación.",
     "AUTH_LOCAL_RECOVERY_BUSY": "Demasiados intentos. Espere un minuto y vuelva a intentarlo.",
+    "AUTH_RECOVERY_CODES_REQUIRED": "Genere y guarde sus códigos de recuperación antes de agregar cuentas activas de personal.",
     "AUTH_REFRESH_INVALID": "Su sesión expiró. Por favor inicie sesión de nuevo.",
     "AUTH_USER_NOT_FOUND": "No se encontró su cuenta de usuario.",
     "AUTH_CURRENT_PASSWORD_INCORRECT": "Su contraseña actual es incorrecta.",

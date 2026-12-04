@@ -168,7 +168,7 @@
     {
       "step": "02",
       "title": "Complete guided setup",
-      "desc": "Confirm site, document numbering, real tax rates, initial catalog, and generate your recovery code.",
+      "desc": "Confirm site, document numbering, real tax rates, initial catalog, and confirm your 5 recovery codes.",
       "route": "/docs/empezar",
       "hash": "setup"
     },
@@ -207,7 +207,7 @@
             "Choose your language (Spanish or English) on first launch. Enter business name, first site, country, and business profile. Country proposes currency and locale only; it never creates fiscal authorizations.",
             "Enter the owner's name and email, then create and confirm a password of at least 12 characters with uppercase, lowercase, a number, and a special character.",
             "On desktop, complete the wizard in the main Puntovivo window. On standalone web, start the server and open Puntovivo on that same computer using the private 64-character installation code printed at startup (not remote registration).",
-            "Sign in with your new owner account and immediately generate a recovery code from the user menu so you can recover access if you ever forget your password."
+            "When the setup wizard finishes, Puntovivo issues a batch of 5 one-use recovery codes for your owner account: copy them, download the .txt sheet, or print them, keep them off this computer, and click I saved my codes before operating."
           ],
           "check": "Creating the owner account does not mean the business is ready to sell. Continue through guided setup. If you forget your password later, use Forgot your password? on the sign-in screen; never delete the database.",
           "screenshot": {
@@ -533,7 +533,7 @@
           "where": "Manage business → Users and Employees · admin",
           "intro": "Puntovivo includes four built-in roles: admin, manager, cashier, and viewer. There is no general custom-role editor.",
           "steps": [
-            "Create an individual account under Users with a role and a strong password meeting business policy. Avoid sharing the owner account across cashiers.",
+            "Before creating your first staff account, make sure you have generated and confirmed your 5 recovery codes: adding another user disables single-user local recovery on that computer, and Puntovivo prompts you to confirm your backup without losing your form fields. Then create each individual account under Users with its role and password; avoid sharing the owner account across cashiers.",
             "Assign each employee to the sites where they work. Admin manages company, users, and modules; manager runs operations; cashier sells and manages registers; viewer accesses read-only views.",
             "Set a 6-digit staff PIN under Employees when multiple cashiers share one workstation and need quick operator switches.",
             "When using Switch cashier via PIN, verify the operator name displayed. PIN sessions expire after 8 hours and never grant manager or admin permissions.",
@@ -557,15 +557,15 @@
           "id": "admin-recovery",
           "title": "Recover a forgotten administrator password",
           "where": "Sign-in screen → Forgot your password? · desktop or web",
-          "intro": "Puntovivo runs locally and does not send recovery emails. If an administrator forgets their password, there are exactly three safe recovery paths that keep your database intact.",
+          "intro": "Puntovivo runs locally and does not send recovery emails. If an administrator forgets their password, safe recovery paths keep your entire database intact without losing sales or inventory.",
           "steps": [
-            "Preventive step (do this now): while signed in as an admin, open the top-right user menu, choose Recovery code, confirm your current password, and store the one-time code off the computer (e.g., password manager or safe). It is shown once and stored only as an Argon2id hash.",
-            "Path 1 — Another active administrator: if a second admin exists, they sign in, open Manage business → Users, and reset your password using a strong new password.",
-            "Path 2 — Use your recovery code: on the sign-in screen click Forgot your password?, enter your email and saved code (format XXXXX-XXXXX-XXXXX-XXXXX), and set a new password. The code is consumed on use—generate a fresh one once back in.",
-            "Path 3 — Local recovery on this computer (desktop only): when the installation has exactly one active user, that user is an admin, and no recovery code exists, click Forgot your password? in the desktop app on the machine holding the database to set a new password locally.",
+            "Preventive step (do this now): during initial setup or under Business settings → Controls → Account recovery (or the top-right user menu), generate your batch of 5 one-use recovery codes. Copy, download as .txt, or print them outside this computer and click I saved my codes; they are shown once and stored only as Argon2id hashes.",
+            "Path 1 — Another active administrator: Account recovery shows how many active admins your business has. If you designate a trusted second administrator, they can open Manage business → Users and reset your password according to your policy.",
+            "Path 2 — Use a code from your batch: on the sign-in screen click Forgot your password?, enter your email, and paste a saved code (format XXXXX-XXXXX-XXXXX-XXXXX) or click Load .txt file to pick an unused code from your saved sheet. Only the code you use is consumed while the rest stay active; when 1 or 0 remain, a banner reminds you to generate a fresh batch.",
+            "Path 3 — Single-user local recovery (desktop only): while the installation has exactly one active user, that user is an admin, and no recovery codes are confirmed yet, click Forgot your password? in the desktop app on the machine holding the database to set a new password locally.",
             "Every recovery ends active sessions, parks open drafts without deleting them, and logs a security audit entry."
           ],
-          "check": "Never delete the database or wipe app data to recover a password: doing so destroys sales, inventory, and customers. Local desktop recovery (step 4) is unavailable over HTTP or from a remote Store Hub client (a Hub client recovers with a recovery code).",
+          "check": "Never delete the database or wipe app data to recover a password: doing so destroys sales, inventory, and customers. Single-user local recovery turns off as soon as you create your first staff account and is unavailable over HTTP or from a remote Store Hub client.",
           "related": [
             { "route": "/docs/administracion", "hash": "users", "label": "Create users and roles" },
             { "route": "/docs/administracion", "hash": "backup", "label": "Back up and restore your business" }
@@ -1238,8 +1238,8 @@
           "a": "Puntovivo runs locally and does not send recovery emails. Click Forgot your password? on the sign-in screen and follow the path that applies (checked in this order):",
           "steps": [
             "If another active administrator exists, ask them to reset your password under Manage business → Users.",
-            "If you previously generated a Recovery code (from the user menu), enter your email and code under Forgot your password? to set a new password. Each code works once.",
-            "On the desktop app, if you are the only active user, hold the admin role, and have no recovery code, you can create a new password directly from the computer holding the database."
+            "If you saved your batch of 5 recovery codes, click Forgot your password?, enter your email, and paste a code or import your sheet with Load .txt file to set a new password. Only the code you use is consumed.",
+            "On the desktop app, if you are the only active user, hold the admin role, and have not confirmed recovery codes yet, you can create a new password directly from the computer holding the database."
           ],
           "note": "Never delete the database or wipe app data to reopen the setup wizard: that destroys your sales, inventory, and customers. Official recovery preserves everything and simply signs out older sessions.",
           "link": {
@@ -1251,8 +1251,8 @@
         {
           "id": "recovery-code-how",
           "featured": false,
-          "q": "How do I generate a recovery code before an emergency happens?",
-          "a": "While signed in as an admin, open the top-right user menu, click Recovery code, confirm your current password, and store the code off the computer. It is displayed only once, and regenerating replaces any previous code.",
+          "q": "How do I generate and store my recovery codes before an emergency happens?",
+          "a": "When initial setup finishes, Puntovivo displays your first batch of 5 one-use codes. You can also regenerate a batch anytime from the user menu or under Business settings → Controls → Account recovery by confirming your current password: copy, download as .txt, or print them outside this computer and click I saved my codes. Generating a new batch invalidates previous codes.",
           "link": {
             "route": "/docs/administracion",
             "hash": "admin-recovery",

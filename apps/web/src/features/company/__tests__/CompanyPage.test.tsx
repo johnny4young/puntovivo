@@ -160,6 +160,9 @@ vi.mock('../VerticalReadinessCard', () => ({
 vi.mock('../CompanyTelemetryCard', () => ({
   CompanyTelemetryCard: () => <div data-testid="card-telemetry">Telemetry</div>,
 }));
+vi.mock('../CompanyAccountRecoveryCard', () => ({
+  CompanyAccountRecoveryCard: () => <div data-testid="card-account-recovery">Account recovery</div>,
+}));
 
 // Import after mocks so the page picks up the stubbed children.
 import { CompanyPage } from '../CompanyPage';

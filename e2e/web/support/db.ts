@@ -1135,6 +1135,29 @@ function seedIsolatedAdminTenant(
           role, is_active, created_at, updated_at
         ) values (?, ?, ?, ?, ?, 1, 'admin', 1, ?, ?)`
       ).run(adminId, tenantId, email, `E2E ${label} Admin ${suffix}`, passwordHash, now, now);
+      // Seed confirmed recovery codes so isolated single-admin journeys can create
+      // staff accounts without hitting the multi-user recovery guardrail or low-code banner.
+      const insertRecovery = db.prepare(
+        `insert into account_recovery_codes (
+          id, user_id, tenant_id, code_hash, created_at, confirmed_at
+        ) values (?, ?, ?, ?, ?, ?)`
+      );
+      insertRecovery.run(
+        makeId(`e2e_${namespace}_recovery`),
+        adminId,
+        tenantId,
+        'e2e-seeded-confirmed-recovery-code-1',
+        now,
+        now
+      );
+      insertRecovery.run(
+        makeId(`e2e_${namespace}_recovery`),
+        adminId,
+        tenantId,
+        'e2e-seeded-confirmed-recovery-code-2',
+        now,
+        now
+      );
     }).immediate();
 
     return {
