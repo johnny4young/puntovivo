@@ -20,7 +20,7 @@ import { calendarDayAt, formatCurrency, formatPercent } from '@/lib/utils';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { Button, KpiTile, StatusStrip } from '@/components/ui';
 import { EmptyState } from '@/components/feedback/EmptyState';
-import { exportToCSV, generateFilename } from '@/services/export/exportService';
+import { exportToCSV } from '@/services/export/exportService';
 import { PaymentMethodProfitTable } from './PaymentMethodProfitTable';
 
 type ProfitMarginReport = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
@@ -157,11 +157,8 @@ export function ProfitMarginReportPage() {
         { key: 'netProfit', header: t('margin.byPaymentMethod.columns.netProfit') },
         { key: 'marginPct', header: t('margin.byPaymentMethod.columns.margin') },
       ],
-      generateFilename(
-        `${t('margin.byPaymentMethod.filename')}-${fromDate}-${toDate}`,
-        'csv',
-        false
-      )
+      `${t('margin.byPaymentMethod.filename')}-${fromDate}-${toDate}`,
+      { includeTimestamp: false }
     );
   };
 
@@ -178,7 +175,8 @@ export function ProfitMarginReportPage() {
         { key: 'grossProfit', header: t('margin.byProduct.columns.grossProfit') },
         { key: 'grossMarginPct', header: t('margin.byProduct.columns.margin') },
       ],
-      generateFilename(`${t('margin.byProduct.filename')}-${fromDate}-${toDate}`, 'csv', false)
+      `${t('margin.byProduct.filename')}-${fromDate}-${toDate}`,
+      { includeTimestamp: false }
     );
   };
 

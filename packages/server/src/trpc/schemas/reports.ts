@@ -128,6 +128,19 @@ export const inventoryDiscrepanciesInput = z
 export type InventoryDiscrepanciesInput = z.infer<typeof inventoryDiscrepanciesInput>;
 
 // ─────────────────────────────────────────────────────────────────
+// reports.receivables.negativeBalances
+// ─────────────────────────────────────────────────────────────────
+
+// `all` serves the CSV export, which must carry every row the summary counts.
+export const negativeBalancesInput = z
+  .object({
+    limit: z.union([z.number().int().min(1).max(500), z.literal('all')]).default(100),
+  })
+  .default({ limit: 100 });
+
+export type NegativeBalancesInput = z.infer<typeof negativeBalancesInput>;
+
+// ─────────────────────────────────────────────────────────────────
 // reports.diagnostics.preview / reports.diagnostics.export
 // Operations Center diagnostic export.
 // ─────────────────────────────────────────────────────────────────

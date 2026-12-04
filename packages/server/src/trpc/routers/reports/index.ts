@@ -16,6 +16,8 @@
  * - `reports.profit.*` () — realized margin / COGS report over
  * the `sale_item_lots` ledger, surfaced as the admin Profitability
  * page.
+ * - `reports.receivables.*` — read-only listing of customers whose
+ * receivable ledger sums below zero.
  *
  * @module trpc/routers/reports
  */
@@ -28,6 +30,7 @@ import { diagnosticsReportsRouter } from './diagnostics/index.js';
 import { fiscalReportsRouter } from './fiscal.js';
 import { inventoryReportsRouter } from './inventory.js';
 import { profitReportsRouter } from './profit.js';
+import { receivablesReportsRouter } from './receivables.js';
 
 export const reportsRouter = router({
   accounting: accountingReportsRouter,
@@ -37,6 +40,7 @@ export const reportsRouter = router({
   fiscal: fiscalReportsRouter,
   inventory: inventoryReportsRouter,
   profit: profitReportsRouter,
+  receivables: receivablesReportsRouter,
 });
 
 export type ReportsRouter = typeof reportsRouter;

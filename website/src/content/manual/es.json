@@ -551,6 +551,24 @@
           "source": "apps/web/src/i18n/locales/es/reports.json"
         },
         {
+          "id": "negative-balances",
+          "title": "Revisar clientes con saldo negativo",
+          "where": "Clientes → Saldos negativos · gerente o administrador",
+          "intro": "Este reporte, solo de consulta, lista los clientes cuyo estado de cuenta suma menos de cero. Un saldo negativo suele ser un anticipo o un abono de más. En movimientos antiguos también puede venir de una devolución o anulación de una venta a crédito que revirtió más de lo que el cliente debía; hoy las devoluciones y anulaciones solo revierten lo que el cliente debe.",
+          "steps": [
+            "Abra Clientes → Saldos negativos. La lista va del saldo más negativo al menos negativo.",
+            "Revise las tarjetas superiores: cuántos clientes tienen saldo negativo y la suma de esos saldos.",
+            "Revise en cada fila el cliente y su documento, el saldo, y el tipo y la fecha del último movimiento.",
+            "La columna Incluye devolución o anulación muestra Sí cuando una devolución o anulación de una venta a crédito está entre los movimientos desde que el saldo bajó de cero. En ese caso, revise la cuenta corriente del cliente antes de tratar el saldo como un anticipo.",
+            "Use Exportar CSV para descargar la lista."
+          ],
+          "check": "El reporte no modifica ningún saldo. Mientras un saldo siga negativo, se muestra como saldo a favor y se descuenta de la siguiente venta a crédito del cliente. Para corregirlo, un administrador registra un ajuste desde la cuenta corriente del cliente.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "returns", "label": "Devolver o anular una venta" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/receivables.json"
+        },
+        {
           "id": "commissions-managers",
           "title": "Configurar comisiones de medios de pago y acceso a gerentes",
           "where": "Configurar el negocio → General → Cierre de caja · administrador",

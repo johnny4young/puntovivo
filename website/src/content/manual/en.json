@@ -551,6 +551,24 @@
           "source": "apps/web/src/i18n/locales/es/reports.json"
         },
         {
+          "id": "negative-balances",
+          "title": "Review customers with a negative balance",
+          "where": "Customers → Negative balances · manager or admin",
+          "intro": "This read-only report lists the customers whose account sums below zero. A negative balance is usually an advance or an overpayment. On older entries it can also come from a return or void of a credit sale that reversed more than the customer owed; returns and voids now reverse only what the customer owes.",
+          "steps": [
+            "Open Customers → Negative balances. The list runs from the most negative balance to the least negative.",
+            "Check the cards at the top: how many customers have a negative balance and the sum of those balances.",
+            "Review each row for the customer and their document, the balance, and the type and date of the last entry.",
+            "The Includes return or void column shows Yes when a return or void of a credit sale is among the entries since the balance dropped below zero. In that case, review the customer's account before treating the balance as an advance.",
+            "Use Export CSV to download the list."
+          ],
+          "check": "The report never changes a balance. While a balance stays negative, it shows as customer credit and is deducted from the customer's next credit sale. To correct it, an admin records an adjustment from the customer's account.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "returns", "label": "Return or void a sale" }
+          ],
+          "source": "apps/web/src/i18n/locales/en/receivables.json"
+        },
+        {
           "id": "commissions-managers",
           "title": "Configure payment commissions and manager visibility",
           "where": "Manage business → General → Cash close · admin",

@@ -76,6 +76,10 @@
       "kicker": "Catalog",
       "title": "Customers"
     },
+    "negativeBalances": {
+      "kicker": "Customers",
+      "title": "Negative balances"
+    },
     "products": {
       "kicker": "Catalog",
       "title": "Products"
@@ -201,6 +205,7 @@
     "quotations": "Quotations",
     "delivery": "Delivery",
     "customers": "Customers",
+    "negativeBalances": "Negative balances",
     "products": "Products",
     "promotions": "Promotions",
     "providers": "Providers",

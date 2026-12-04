@@ -57,10 +57,28 @@ let mockError: { message: string } | null = null;
 let mockSites: Array<{ id: string; name: string; isActive: boolean }> = [];
 let lastMarginInput: Record<string, unknown> | null = null;
 const exportToCSVMock = vi.fn();
+const downloadFileMock = vi.fn();
 
-vi.mock('@/services/export/exportService', () => ({
-  exportToCSV: (...args: unknown[]) => exportToCSVMock(...args),
-  generateFilename: (name: string, ext: string) => `${name}.${ext}`,
+// The real CSV exporter runs so the asserted filename is the downloaded one.
+vi.mock('@/services/export/exportService', async () => {
+  const csv = await vi.importActual<typeof import('@/services/export/exportService/csv')>(
+    '@/services/export/exportService/csv'
+  );
+  const filename = await vi.importActual<typeof import('@/services/export/exportService/filename')>(
+    '@/services/export/exportService/filename'
+  );
+  return {
+    exportToCSV: (...args: Parameters<typeof csv.exportToCSV>) => {
+      exportToCSVMock(...args);
+      csv.exportToCSV(...args);
+    },
+    generateFilename: filename.generateFilename,
+  };
+});
+
+vi.mock('@/services/export/exportService/filename', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/services/export/exportService/filename')>()),
+  downloadFile: (...args: unknown[]) => downloadFileMock(...args),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -102,6 +120,7 @@ beforeEach(() => {
   mockSites = [{ id: 's-1', name: 'Sede Principal', isActive: true }];
   lastMarginInput = null;
   exportToCSVMock.mockReset();
+  downloadFileMock.mockReset();
 });
 
 function makeData(overrides: Partial<MockData> = {}): MockData {
@@ -350,6 +369,15 @@ describe('ProfitMarginReportPage', () => {
     expect(methodsCall[2]).toMatch(/^(rentabilidad-medios|profitability-by-method)-/);
     expect(productsCall[2]).toMatch(/^(rentabilidad-productos|profitability-by-product)-/);
     expect(productsCall[1].find(column => column.key === 'sku')?.header).toBe('SKU');
+    // One extension and no timestamp: the date range already names the file.
+    expect(downloadFileMock.mock.calls.map(call => call[1])).toEqual([
+      expect.stringMatching(
+        /^(rentabilidad-medios|profitability-by-method)-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.csv$/
+      ),
+      expect.stringMatching(
+        /^(rentabilidad-productos|profitability-by-product)-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.csv$/
+      ),
+    ]);
 
     await act(() => i18n.changeLanguage('en'));
     try {

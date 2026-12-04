@@ -83,6 +83,7 @@ const ROUTE_KEY_CASES = [
   ['/fiscal-reports', 'nav:header.fiscalReports.kicker', 'nav:header.fiscalReports.title'],
   ['/profitability', 'nav:header.profitability.kicker', 'nav:header.profitability.title'],
   ['/accounting-export', 'nav:header.accountingExport.kicker', 'nav:header.accountingExport.title'],
+  ['/negative-balances', 'nav:header.negativeBalances.kicker', 'nav:header.negativeBalances.title'],
   ['/company', 'nav:header.company.kicker', 'nav:header.company.title'],
   ['/design-system', 'nav:header.designSystem.kicker', 'nav:header.designSystem.title'],
   ['/data-import', 'nav:header.dataImport.kicker', 'nav:header.dataImport.title'],

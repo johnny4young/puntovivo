@@ -29,9 +29,10 @@ export interface EmptyStateProps {
   title: string;
   /**
    * Descripción imperativa de una frase que indica el siguiente paso
-   * (p. ej. "Agrega una impresora para que esta sede la reconozca").
+   * (p. ej. "Agrega una impresora para que esta sede la reconozca"). Se omite
+   * cuando el título basta.
    */
-  description: string;
+  description?: string | undefined;
   /**
    * Acción / CTA opcional. El caller pasa su propio `Button` o enlace con
    * `buttonVariants`, ya cableado a su handler o navegación. Se omite cuando
@@ -54,7 +55,7 @@ export function EmptyState({ icon: Icon, title, description, action, className }
         <Icon aria-hidden="true" />
       </span>
       <h4>{title}</h4>
-      <p>{description}</p>
+      {description && <p>{description}</p>}
       {action}
     </div>
   );
