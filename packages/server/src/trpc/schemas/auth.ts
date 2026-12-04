@@ -50,6 +50,26 @@ export const generateRecoveryCodeInput = z
   })
   .strict();
 
+export const updateAccountRecoveryPolicyInput = z
+  .object({
+    allowOsAuth: z.boolean(),
+    currentPassword: z.string().min(1).optional(),
+  })
+  .strict();
+
+export const acknowledgeEmergencyRecoveryInput = z
+  .object({
+    notices: z
+      .array(
+        z
+          .object({ recoveredUserId: z.string().min(1).max(64), at: z.string().min(1).max(64) })
+          .strict()
+      )
+      .min(1)
+      .max(100),
+  })
+  .strict();
+
 export const recoverWithCodeInput = z
   .object({
     email: emailField('Invalid email address', { strict: false }),

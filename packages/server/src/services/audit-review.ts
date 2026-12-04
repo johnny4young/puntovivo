@@ -37,6 +37,8 @@ export const AUDIT_REVIEW_CATEGORY_ACTIONS = {
     'auth.emergency_recovery_acknowledged',
     'auth.recovered_with_code',
     'auth.owner_recovered_locally',
+    'auth.owner_recovered_via_os_auth',
+    'account_recovery.policy_update',
     'device.revoke',
     'device.pairing.claimed',
     'module.toggle',

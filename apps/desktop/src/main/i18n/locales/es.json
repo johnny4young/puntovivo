@@ -65,6 +65,10 @@
     "fatalKey": "Puntovivo no pudo abrir la base de datos con la llave de este equipo y se cerró. Contacte a soporte antes de volver a abrirlo. Código de soporte: {{code}}",
     "fatalRestartLoop": "El servidor interno de Puntovivo se detuvo varias veces en pocos minutos y la aplicación se cerró. Ábrala de nuevo; si vuelve a pasar, contacte a soporte. Código de soporte: {{code}}"
   },
+  "recovery": {
+    "osAuthPromptDarwin": "restablecer su contraseña de administrador en Puntovivo",
+    "osAuthPromptWindows": "Verifique su identidad para restablecer su contraseña de administrador en Puntovivo"
+  },
   "emergencyRecovery": {
     "savedTitle": "Código de recuperación de emergencia guardado",
     "savedDetail": "El código de un solo uso está en este archivo:\n{{path}}\n\nVence en {{minutes}} minutos. Abra Puntovivo, elija ¿Olvidó su contraseña?, ingrese el código y luego elimine el archivo.",

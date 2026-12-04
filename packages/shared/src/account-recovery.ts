@@ -13,6 +13,25 @@ export const RECOVERY_CODE_LOW_THRESHOLD = 1;
 export const RECOVERY_CODE_FILE_MAX_BYTES = 64 * 1024;
 export const EMERGENCY_RECOVERY_TTL_MINUTES = 15;
 
+export interface AccountRecoveryPolicy {
+  /** Opt-in Touch ID / Windows Hello recovery on Puntovivo Desktop (off by default). */
+  allowOsAuth: boolean;
+}
+
+export const DEFAULT_ACCOUNT_RECOVERY_POLICY: Readonly<AccountRecoveryPolicy> = Object.freeze({
+  allowOsAuth: false,
+});
+
+export function normalizeAccountRecoveryPolicy(raw: unknown): AccountRecoveryPolicy {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ...DEFAULT_ACCOUNT_RECOVERY_POLICY };
+  }
+  const record = raw as Record<string, unknown>;
+  return {
+    allowOsAuth: record.allowOsAuth === true,
+  };
+}
+
 export interface RecoveryGuardrailState {
   activeUserCount: number;
   activeAdminCount: number;

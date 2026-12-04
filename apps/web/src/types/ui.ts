@@ -110,6 +110,8 @@ export type AuditLogAction =
   | 'auth.emergency_recovery_issued'
   | 'auth.emergency_recovery_acknowledged'
   | 'auth.owner_recovered_locally'
+  | 'auth.owner_recovered_via_os_auth'
+  | 'account_recovery.policy_update'
   | 'employee_shift.clock_in'
   | 'employee_shift.clock_out'
   | 'employee_shift.correct'

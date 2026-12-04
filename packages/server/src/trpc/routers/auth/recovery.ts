@@ -21,7 +21,13 @@ import {
   users,
 } from '../../../db/schema.js';
 import type { DatabaseInstance } from '../../../db/index.js';
-import { generateRecoveryCodeInput, recoverWithCodeInput } from '../../schemas/auth.js';
+import {
+  acknowledgeEmergencyRecoveryInput,
+  generateRecoveryCodeInput,
+  recoverWithCodeInput,
+  updateAccountRecoveryPolicyInput,
+} from '../../schemas/auth.js';
+import { readAccountRecoveryPolicyFromSettings } from '../../../services/installation/owner-recovery.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
   getDummyPasswordHash,
@@ -63,19 +69,20 @@ interface EmergencyRecoveryNotice {
   email: string;
   self: boolean;
   recoveredUserId: string;
+  method: 'emergency_code' | 'os_auth';
 }
 
 /**
- * Latest emergency recovery in the tenant that this admin has not acknowledged
- * yet. Every admin sees it until they dismiss it themselves, so the recovered
- * session cannot hide it from the others.
+ * Every recovery in the tenant this admin has not acknowledged yet. Each ack names
+ * the recovered user and the notice timestamp, so a later recovery (even of the
+ * actor's own account) can never hide an earlier one from the other admins.
  */
-function pendingEmergencyRecoveryNotice(
+function pendingEmergencyRecoveryNotices(
   db: DatabaseInstance,
   tenantId: string,
   viewerId: string
-): EmergencyRecoveryNotice | null {
-  const latest = db
+): EmergencyRecoveryNotice[] {
+  const rows = db
     .select({
       at: userPasswordMetadata.emergencyRecoveryNoticeAt,
       userId: users.id,
@@ -91,29 +98,49 @@ function pendingEmergencyRecoveryNotice(
       )
     )
     .orderBy(desc(userPasswordMetadata.emergencyRecoveryNoticeAt))
-    .limit(1)
-    .get();
-  if (!latest?.at) return null;
-  const acknowledged = db
-    .select({ id: auditLogs.id })
-    .from(auditLogs)
-    .where(
-      and(
-        eq(auditLogs.tenantId, tenantId),
-        eq(auditLogs.action, 'auth.emergency_recovery_acknowledged'),
-        eq(auditLogs.actorId, viewerId),
-        gte(auditLogs.createdAt, latest.at)
+    .all();
+
+  const notices: EmergencyRecoveryNotice[] = [];
+  for (const row of rows) {
+    if (!row.at) continue;
+    const acknowledged = db
+      .select({ id: auditLogs.id })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.action, 'auth.emergency_recovery_acknowledged'),
+          eq(auditLogs.actorId, viewerId),
+          eq(auditLogs.resourceId, row.userId),
+          sql`json_extract(${auditLogs.metadata}, '$.noticeAt') = ${row.at}`
+        )
       )
-    )
-    .limit(1)
-    .get();
-  if (acknowledged) return null;
-  return {
-    at: latest.at,
-    email: latest.email,
-    self: latest.userId === viewerId,
-    recoveredUserId: latest.userId,
-  };
+      .limit(1)
+      .get();
+    if (acknowledged) continue;
+    // The OS-auth reset writes its audit row in the same transaction that raised the notice.
+    const viaOsAuth = db
+      .select({ id: auditLogs.id })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.action, 'auth.owner_recovered_via_os_auth'),
+          eq(auditLogs.resourceId, row.userId),
+          gte(auditLogs.createdAt, row.at)
+        )
+      )
+      .limit(1)
+      .get();
+    notices.push({
+      at: row.at,
+      email: row.email,
+      self: row.userId === viewerId,
+      recoveredUserId: row.userId,
+      method: viaOsAuth ? 'os_auth' : 'emergency_code',
+    });
+  }
+  return notices;
 }
 
 function invalidRecovery(): never {
@@ -159,10 +186,17 @@ export const recoveryProcedures = {
       .where(and(eq(users.tenantId, ctx.tenantId), eq(users.isActive, true)))
       .get();
 
-    const notice = pendingEmergencyRecoveryNotice(ctx.db, ctx.tenantId, ctx.user!.id);
+    const notices = pendingEmergencyRecoveryNotices(ctx.db, ctx.tenantId, ctx.user!.id);
+
+    const tenant = ctx.db
+      .select({ settings: tenants.settings })
+      .from(tenants)
+      .where(eq(tenants.id, ctx.tenantId))
+      .get();
 
     const remainingCount = rows.length;
     const confirmedRow = rows.find(row => row.confirmedAt !== null);
+    const policy = readAccountRecoveryPolicyFromSettings(tenant?.settings);
 
     return {
       configured: remainingCount > 0,
@@ -173,33 +207,113 @@ export const recoveryProcedures = {
       confirmedAt: confirmedRow?.confirmedAt ?? null,
       activeAdminCount: Number(activeCounts?.activeAdminCount ?? 0),
       activeUserCount: Number(activeCounts?.activeUserCount ?? 0),
-      emergencyRecoveryNotice: notice
-        ? { at: notice.at, email: notice.email, self: notice.self }
-        : null,
+      emergencyRecoveryNotices: notices.map(notice => ({
+        at: notice.at,
+        email: notice.email,
+        self: notice.self,
+        method: notice.method,
+        recoveredUserId: notice.recoveredUserId,
+      })),
+      allowOsAuth: policy.allowOsAuth,
     };
   }),
 
-  acknowledgeEmergencyRecovery: adminProcedure.mutation(({ ctx }) => {
-    const actorId = ctx.user!.id;
-    ctx.db.transaction(
-      tx => {
-        const notice = pendingEmergencyRecoveryNotice(tx, ctx.tenantId, actorId);
-        if (!notice) return;
-        // The audit row is the per-admin dismissal record and the evidence a reviewer sees.
-        writeAuditLog({
-          tx,
-          tenantId: ctx.tenantId,
-          actorId,
-          action: 'auth.emergency_recovery_acknowledged',
-          resourceType: 'user',
-          resourceId: notice.recoveredUserId,
-          metadata: { noticeAt: notice.at },
-        });
-      },
-      { behavior: 'immediate' }
-    );
-    return { acknowledged: true as const };
-  }),
+  updateAccountRecoveryPolicy: adminProcedure
+    .use(
+      rateLimitFor({
+        name: 'auth.updateAccountRecoveryPolicy',
+        max: 10,
+        windowMs: 15 * 60_000,
+        keyBy: ['userId'],
+      })
+    )
+    .input(updateAccountRecoveryPolicyInput)
+    .mutation(async ({ ctx, input }) => {
+      const actorId = ctx.user!.id;
+      if (input.allowOsAuth) {
+        const user = ctx.db
+          .select({ passwordHash: users.passwordHash })
+          .from(users)
+          .where(and(eq(users.id, actorId), eq(users.tenantId, ctx.tenantId)))
+          .get();
+        if (
+          !input.currentPassword ||
+          !user ||
+          !(await verifyPasswordSecurely(user.passwordHash, input.currentPassword))
+        ) {
+          throwServerError({
+            trpcCode: 'UNAUTHORIZED',
+            errorCode: 'AUTH_CURRENT_PASSWORD_INCORRECT',
+            message: 'Current password is incorrect',
+          });
+        }
+      }
+
+      ctx.db.transaction(
+        tx => {
+          const tenant = tx
+            .select({ settings: tenants.settings })
+            .from(tenants)
+            .where(eq(tenants.id, ctx.tenantId))
+            .get();
+          const currentSettings =
+            typeof tenant?.settings === 'object' &&
+            tenant.settings !== null &&
+            !Array.isArray(tenant.settings)
+              ? (tenant.settings as Record<string, unknown>)
+              : {};
+          const before = readAccountRecoveryPolicyFromSettings(currentSettings);
+          const nextSettings = {
+            ...currentSettings,
+            accountRecovery: { allowOsAuth: input.allowOsAuth },
+          };
+          tx.update(tenants)
+            .set({ settings: nextSettings, updatedAt: new Date().toISOString() })
+            .where(eq(tenants.id, ctx.tenantId))
+            .run();
+          writeAuditLog({
+            tx,
+            tenantId: ctx.tenantId,
+            actorId,
+            action: 'account_recovery.policy_update',
+            resourceType: 'tenant',
+            resourceId: ctx.tenantId,
+            before: { allowOsAuth: before.allowOsAuth },
+            after: { allowOsAuth: input.allowOsAuth },
+          });
+        },
+        { behavior: 'immediate' }
+      );
+      return { allowOsAuth: input.allowOsAuth };
+    }),
+
+  acknowledgeEmergencyRecovery: adminProcedure
+    .input(acknowledgeEmergencyRecoveryInput)
+    .mutation(({ ctx, input }) => {
+      const actorId = ctx.user!.id;
+      ctx.db.transaction(
+        tx => {
+          // Only notices the admin was shown and that are still current; a newer
+          // recovery of the same user keeps its own notice until it is seen.
+          const seen = new Set(input.notices.map(n => `${n.recoveredUserId}\u0000${n.at}`));
+          for (const notice of pendingEmergencyRecoveryNotices(tx, ctx.tenantId, actorId)) {
+            if (!seen.has(`${notice.recoveredUserId}\u0000${notice.at}`)) continue;
+            // The audit row is the per-admin dismissal record and the evidence a reviewer sees.
+            writeAuditLog({
+              tx,
+              tenantId: ctx.tenantId,
+              actorId,
+              action: 'auth.emergency_recovery_acknowledged',
+              resourceType: 'user',
+              resourceId: notice.recoveredUserId,
+              metadata: { noticeAt: notice.at },
+            });
+          }
+        },
+        { behavior: 'immediate' }
+      );
+      return { acknowledged: true as const };
+    }),
 
   generateRecoveryCode: adminProcedure
     .use(

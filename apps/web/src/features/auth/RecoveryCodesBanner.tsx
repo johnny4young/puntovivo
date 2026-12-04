@@ -24,8 +24,8 @@ function readDismissed(key: string): string | null {
 
 /**
  * Surfaces actionable admin recovery notices:
- * 1. Post-login security notice whenever the account was recently recovered via
- *    a local-CLI emergency code (until acknowledged).
+ * 1. Post-login security notice for every admin account recovered via a local-CLI
+ *    emergency code or OS authentication, until this admin acknowledges them.
  * 2. Coverage reminder when recovery codes are low (<= 1) or missing in a
  *    multi-user installation where single-owner local recovery is disabled.
  */
@@ -50,12 +50,12 @@ export function RecoveryCodesBanner() {
 
   if (!isAdmin || !statusQuery.data) return null;
 
-  const { configured, confirmed, remainingCount, activeUserCount, emergencyRecoveryNotice } =
+  const { configured, confirmed, remainingCount, activeUserCount, emergencyRecoveryNotices } =
     statusQuery.data;
   const multiUserExhausted = activeUserCount > 1 && remainingCount === 0;
   const multiUserUnconfirmed = activeUserCount > 1 && configured && !confirmed;
   const runningLow = confirmed && remainingCount <= RECOVERY_CODE_LOW_THRESHOLD;
-  const showEmergencyNotice = Boolean(emergencyRecoveryNotice);
+  const showEmergencyNotice = emergencyRecoveryNotices.length > 0;
 
   // Only the low-count warning can be dismissed; it is remembered per user and batch state,
   // so it returns when the count changes. Exhausted or unconfirmed coverage always shows.
@@ -69,15 +69,24 @@ export function RecoveryCodesBanner() {
 
   if (!showEmergencyNotice && !showCoverageBanner) return null;
 
-  const emergencyMessage = emergencyRecoveryNotice
-    ? t(emergencyRecoveryNotice.self ? 'emergencyNotice.message' : 'emergencyNotice.messageOther', {
-        email: emergencyRecoveryNotice.email,
-        date: new Intl.DateTimeFormat(i18n.language || undefined, {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        }).format(new Date(emergencyRecoveryNotice.at)),
-      })
-    : '';
+  const dateFormat = new Intl.DateTimeFormat(i18n.language || undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+  const emergencyMessages = emergencyRecoveryNotices.map(notice => {
+    const viaOsAuth = notice.method === 'os_auth';
+    const key = notice.self
+      ? viaOsAuth
+        ? 'emergencyNotice.messageOsAuth'
+        : 'emergencyNotice.message'
+      : viaOsAuth
+        ? 'emergencyNotice.messageOtherOsAuth'
+        : 'emergencyNotice.messageOther';
+    return {
+      id: `${notice.recoveredUserId}:${notice.at}`,
+      text: t(key, { email: notice.email, date: dateFormat.format(new Date(notice.at)) }),
+    };
+  });
 
   const coverageMessage = multiUserExhausted
     ? t('banner.exhausted')
@@ -93,9 +102,17 @@ export function RecoveryCodesBanner() {
           data-testid="emergency-recovery-notice-banner"
           className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger-500/30 bg-danger-50 px-4 py-2.5 text-sm text-danger-700 sm:mx-6 xl:mx-8"
         >
-          <div className="flex items-center gap-2.5">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-danger-700" aria-hidden="true" />
-            <span>{emergencyMessage}</span>
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger-700" aria-hidden="true" />
+            {emergencyMessages.length === 1 ? (
+              <span>{emergencyMessages[0]!.text}</span>
+            ) : (
+              <ul className="space-y-1">
+                {emergencyMessages.map(message => (
+                  <li key={message.id}>{message.text}</li>
+                ))}
+              </ul>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <Link
@@ -108,7 +125,14 @@ export function RecoveryCodesBanner() {
             <Button
               variant="secondary"
               size="compact"
-              onClick={() => acknowledgeMutation.mutate()}
+              onClick={() =>
+                acknowledgeMutation.mutate({
+                  notices: emergencyRecoveryNotices.map(({ recoveredUserId, at }) => ({
+                    recoveredUserId,
+                    at,
+                  })),
+                })
+              }
               disabled={acknowledgeMutation.isPending}
               data-testid="emergency-recovery-notice-acknowledge"
             >

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, FileUp, KeyRound } from 'lucide-react';
+import { ArrowLeft, FileUp, Fingerprint, KeyRound } from 'lucide-react';
 import { vanillaClient } from '@/lib/trpc';
 import { ensureApiBootstrap } from '@/lib/apiBootstrap';
 import { translateServerError } from '@/lib/translateServerError';
@@ -16,7 +16,7 @@ import {
   type PasswordPolicy,
 } from './passwordPolicy';
 
-type RecoveryMode = 'checking' | 'local' | 'code';
+type RecoveryMode = 'checking' | 'local' | 'os_auth' | 'code';
 
 interface RecoveryFormValues {
   email: string;
@@ -31,8 +31,13 @@ interface PasswordRecoveryPanelProps {
   onRecovered: (email: string) => void;
 }
 
-function codeError(errorCode: string): Error {
-  return Object.assign(new Error(errorCode), { data: { errorCode } });
+function codeError(errorCode: string, passwordPolicy?: PasswordPolicy): Error {
+  return Object.assign(new Error(errorCode), {
+    data: {
+      errorCode,
+      ...(passwordPolicy ? { details: { policy: passwordPolicy } } : {}),
+    },
+  });
 }
 
 export function PasswordRecoveryPanel({
@@ -44,6 +49,7 @@ export function PasswordRecoveryPanel({
   const [mode, setMode] = useState<RecoveryMode>(() =>
     localOwnerRecovery() ? 'checking' : 'code'
   );
+  const [osAuthAvailable, setOsAuthAvailable] = useState(false);
   const [activePolicy, setActivePolicy] = useState<PasswordPolicy>(DEFAULT_PASSWORD_POLICY);
   const [error, setError] = useState<unknown>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -62,7 +68,14 @@ export function PasswordRecoveryPanel({
     bridge.status().then(
       status => {
         if (cancelled) return;
-        setMode(status.available ? 'local' : 'code');
+        const canUseOsAuth =
+          status.mode === 'os_auth' && typeof bridge.recoverWithOsAuth === 'function';
+        setOsAuthAvailable(canUseOsAuth);
+        if (canUseOsAuth) {
+          setMode('os_auth');
+        } else {
+          setMode(status.available && status.mode !== 'os_auth' ? 'local' : 'code');
+        }
         if (status.available && status.passwordPolicy) {
           setActivePolicy(normalizePasswordPolicy(status.passwordPolicy));
         }
@@ -110,7 +123,15 @@ export function PasswordRecoveryPanel({
           email: values.email,
           newPassword: values.newPassword,
         });
-        if (!result.ok) throw codeError(result.errorCode);
+        if (!result.ok) throw codeError(result.errorCode, result.passwordPolicy);
+      } else if (mode === 'os_auth') {
+        const recoverWithOsAuth = localOwnerRecovery()?.recoverWithOsAuth;
+        if (!recoverWithOsAuth) throw codeError('AUTH_OS_AUTH_UNAVAILABLE');
+        const result = await recoverWithOsAuth({
+          email: values.email,
+          newPassword: values.newPassword,
+        });
+        if (!result.ok) throw codeError(result.errorCode, result.passwordPolicy);
       } else {
         await ensureApiBootstrap();
         await vanillaClient.auth.recoverWithCode.mutate({
@@ -137,15 +158,16 @@ export function PasswordRecoveryPanel({
     );
   }
 
+  const description =
+    mode === 'local'
+      ? t('passwordRecovery.localDescription')
+      : mode === 'os_auth'
+        ? t('recovery:osAuth.panelDescription')
+        : t('passwordRecovery.codeDescription');
+
   return (
     <form className="mt-6 space-y-5" onSubmit={onSubmit} noValidate>
-      <p className="text-sm leading-6 text-fg2">
-        {t(
-          mode === 'local'
-            ? 'passwordRecovery.localDescription'
-            : 'passwordRecovery.codeDescription'
-        )}
-      </p>
+      <p className="text-sm leading-6 text-fg2">{description}</p>
 
       {error !== null && (
         <div
@@ -299,10 +321,50 @@ export function PasswordRecoveryPanel({
         type="submit"
         disabled={isSubmitting}
         className="btn-primary h-12 w-full justify-center"
+        data-testid={mode === 'os_auth' ? 'recovery-os-auth-submit' : 'recovery-submit'}
       >
-        <KeyRound className="h-4 w-4" />
-        {isSubmitting ? t('passwordRecovery.submitting') : t('passwordRecovery.submit')}
+        {mode === 'os_auth' ? (
+          <Fingerprint className="h-4 w-4" aria-hidden="true" />
+        ) : (
+          <KeyRound className="h-4 w-4" aria-hidden="true" />
+        )}
+        {isSubmitting
+          ? t('passwordRecovery.submitting')
+          : mode === 'os_auth'
+            ? t('recovery:osAuth.panelSubmit')
+            : t('passwordRecovery.submit')}
       </button>
+
+      {osAuthAvailable && mode === 'os_auth' && (
+        <button
+          type="button"
+          className="btn-secondary w-full justify-center"
+          disabled={isSubmitting}
+          data-testid="recovery-switch-to-code"
+          onClick={() => {
+            setError(null);
+            setMode('code');
+          }}
+        >
+          {t('recovery:osAuth.useCodeInstead')}
+        </button>
+      )}
+
+      {osAuthAvailable && mode === 'code' && (
+        <button
+          type="button"
+          className="btn-secondary w-full justify-center"
+          disabled={isSubmitting}
+          data-testid="recovery-switch-to-os-auth"
+          onClick={() => {
+            setError(null);
+            setMode('os_auth');
+          }}
+        >
+          <Fingerprint className="h-4 w-4" aria-hidden="true" />
+          {t('recovery:osAuth.useOsAuthInstead')}
+        </button>
+      )}
 
       {mode === 'code' && <p className="text-sm text-fg2">{t('passwordRecovery.noCode')}</p>}
 

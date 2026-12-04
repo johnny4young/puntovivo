@@ -24,11 +24,13 @@ function fixture(overrides: Partial<Dependencies> = {}, recover?: (input: unknow
     localOwnerRecovery: {
       isAvailable: () => true,
       getStatus: () => ({ available: true as const, passwordPolicy }),
+      getOsAuthStatus: () => ({ enabled: false as const }),
       recover: async (input: unknown) => {
         calls.push(input);
         if (recover) return recover(input);
         return { recovered: true };
       },
+      recoverWithOsAuth: async () => ({ recovered: true }),
     },
   };
   const deps: Dependencies = {
@@ -47,6 +49,9 @@ test('forwards the request from the local main window to the embedded server', a
   const f = fixture();
   assert.deepEqual(await f.handlers.status(f.event), {
     available: true,
+    mode: 'single_owner',
+    osAuthSupported: false,
+    osAuthEnabled: false,
     passwordPolicy: {
       minLength: 4,
       requireUppercase: false,
@@ -77,7 +82,11 @@ test('refuses hub clients, foreign frames and untrusted origins without calling 
       label === 'subframe'
         ? { ...f.event, senderFrame: { url: f.event.senderFrame.url } }
         : f.event;
-    assert.deepEqual(await f.handlers.status(event), { available: false }, label);
+    assert.deepEqual(
+      await f.handlers.status(event),
+      { available: false, mode: 'none', osAuthSupported: false, osAuthEnabled: false },
+      label
+    );
     assert.deepEqual(
       await f.handlers.recover(event, {}),
       { ok: false, errorCode: 'AUTH_LOCAL_RECOVERY_UNAVAILABLE' },

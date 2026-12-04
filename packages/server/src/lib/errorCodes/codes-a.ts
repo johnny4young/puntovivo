@@ -110,6 +110,14 @@ export const SERVER_ERROR_CODES_A = {
   AUTH_LOCAL_RECOVERY_BUSY: 'AUTH_LOCAL_RECOVERY_BUSY',
   /** Sole admin must confirm recovery codes before adding active non-admin staff. */
   AUTH_RECOVERY_CODES_REQUIRED: 'AUTH_RECOVERY_CODES_REQUIRED',
+  /** OS authentication prompt (Touch ID / Windows Hello) was cancelled or failed. */
+  AUTH_OS_AUTH_CANCELLED: 'AUTH_OS_AUTH_CANCELLED',
+  /** OS authentication is not available on this computer. */
+  AUTH_OS_AUTH_UNAVAILABLE: 'AUTH_OS_AUTH_UNAVAILABLE',
+  /** Opt-in OS authentication recovery is disabled for this tenant. */
+  AUTH_OS_AUTH_DISABLED: 'AUTH_OS_AUTH_DISABLED',
+  /** Email does not belong to an eligible administrator for OS-auth recovery. */
+  AUTH_OS_AUTH_EMAIL_MISMATCH: 'AUTH_OS_AUTH_EMAIL_MISMATCH',
 
   // --- employee shifts domain () ---
   EMPLOYEE_SHIFT_ALREADY_CLOCKED_IN: 'EMPLOYEE_SHIFT_ALREADY_CLOCKED_IN',

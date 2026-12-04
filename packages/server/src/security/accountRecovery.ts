@@ -124,17 +124,31 @@ export interface RecoveredPasswordArgs {
   consumedCodeId?: string;
   /** Marks that this recovery used a CLI-issued emergency code so the next login alerts the admin. */
   consumedCodeKind?: 'standard' | 'emergency';
+  /** When true (OS-auth recovery), keeps the admin's confirmed standard recovery codes intact. */
+  preserveRecoveryCodes?: boolean;
+  /** Raises the sign-in notice every admin must acknowledge (emergency codes always do). */
+  alertAdmins?: boolean;
 }
 
 /**
  * Replaces a forgotten password inside the caller's write transaction and ends
  * every session and device binding the old identity held. When `consumedCodeId`
  * is provided, only that one-use code is removed (and any remaining unconfirmed
- * sibling codes are marked confirmed because the user proved possession). When
- * omitted (local owner recovery), all stale recovery codes for the user are removed.
+ * sibling codes are marked confirmed because the user proved possession). With
+ * `preserveRecoveryCodes` only emergency codes are removed; otherwise (local owner
+ * recovery) every recovery code for the user is removed.
  */
 export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPasswordArgs): boolean {
-  const { tenantId, userId, passwordHash, now, consumedCodeId, consumedCodeKind } = args;
+  const {
+    tenantId,
+    userId,
+    passwordHash,
+    now,
+    consumedCodeId,
+    consumedCodeKind,
+    preserveRecoveryCodes,
+    alertAdmins,
+  } = args;
   const updated = tx
     .update(users)
     .set({
@@ -174,21 +188,7 @@ export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPass
         )
       )
       .run();
-    if (consumedCodeKind === 'emergency') {
-      tx.insert(userPasswordMetadata)
-        .values({
-          userId,
-          tenantId,
-          passwordChangedAt: now,
-          mustChangePassword: false,
-          emergencyRecoveryNoticeAt: now,
-        })
-        .onConflictDoUpdate({
-          target: userPasswordMetadata.userId,
-          set: { emergencyRecoveryNoticeAt: now },
-        })
-        .run();
-    } else {
+    if (consumedCodeKind !== 'emergency') {
       tx.update(accountRecoveryCodes)
         .set({ confirmedAt: now })
         .where(
@@ -201,11 +201,36 @@ export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPass
         )
         .run();
     }
+  } else if (preserveRecoveryCodes) {
+    tx.delete(accountRecoveryCodes)
+      .where(
+        and(
+          eq(accountRecoveryCodes.userId, userId),
+          eq(accountRecoveryCodes.tenantId, tenantId),
+          eq(accountRecoveryCodes.kind, 'emergency')
+        )
+      )
+      .run();
   } else {
     tx.delete(accountRecoveryCodes)
       .where(
         and(eq(accountRecoveryCodes.userId, userId), eq(accountRecoveryCodes.tenantId, tenantId))
       )
+      .run();
+  }
+  if (alertAdmins || (consumedCodeId && consumedCodeKind === 'emergency')) {
+    tx.insert(userPasswordMetadata)
+      .values({
+        userId,
+        tenantId,
+        passwordChangedAt: now,
+        mustChangePassword: false,
+        emergencyRecoveryNoticeAt: now,
+      })
+      .onConflictDoUpdate({
+        target: userPasswordMetadata.userId,
+        set: { emergencyRecoveryNoticeAt: now },
+      })
       .run();
   }
   return true;

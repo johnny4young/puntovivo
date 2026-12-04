@@ -36,6 +36,8 @@
   "emergencyNotice": {
     "message": "Su contraseña de administrador fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si usted no autorizó este cambio.",
     "messageOther": "La contraseña de administrador de {{email}} fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si este cambio no fue autorizado.",
+    "messageOsAuth": "Su contraseña de administrador fue restablecida en este equipo con Touch ID o Windows Hello el {{date}}. Revise el registro de auditoría si usted no autorizó este cambio.",
+    "messageOtherOsAuth": "La contraseña de administrador de {{email}} fue restablecida en un equipo con Touch ID o Windows Hello el {{date}}. Revise el registro de auditoría si este cambio no fue autorizado.",
     "viewAudit": "Ver auditoría",
     "acknowledge": "Entendido"
   },
@@ -59,5 +61,24 @@
     "expirationRecoveryWarning": "La caducidad de contraseñas aumenta el riesgo de olvidos. Genere y guarde sus códigos en Recuperación de cuentas abajo antes de exigir cambios periódicos.",
     "staffGuardrailDescription": "Agregar la primera cuenta de personal desactiva la recuperación local de usuario único en este equipo. Genere y guarde sus códigos de recuperación primero.",
     "staffGuardrailAction": "Generar códigos de recuperación ahora"
+  },
+  "osAuth": {
+    "heading": "Recuperación con biometría o clave del equipo",
+    "description": "Permita restablecer contraseñas de administrador en este equipo de escritorio tras verificar con Touch ID o Windows Hello.",
+    "statusEnabled": "Activada",
+    "statusDisabled": "Desactivada",
+    "statusUnavailable": "No disponible",
+    "warning": "Cualquier persona que conozca el PIN de Windows o la contraseña del Mac de este equipo puede restablecer la contraseña de cualquier administrador de este negocio. Active esta opción solo si ese PIN o contraseña no se comparte con los cajeros.",
+    "unavailableHint": "Disponible solo en Puntovivo Desktop en equipos con Touch ID o Windows Hello configurado.",
+    "enableAction": "Activar recuperación biométrica",
+    "disableAction": "Desactivar",
+    "confirmPasswordLabel": "Confirme su contraseña actual",
+    "confirmPasswordPlaceholder": "Ingrese su contraseña actual",
+    "confirmEnableAction": "Confirmar y activar",
+    "saving": "Guardando…",
+    "panelDescription": "Verifique su identidad con Touch ID o Windows Hello en este equipo para crear una nueva contraseña de administrador.",
+    "panelSubmit": "Verificar con el equipo y guardar contraseña",
+    "useCodeInstead": "Usar un código de recuperación",
+    "useOsAuthInstead": "Verificar con Touch ID o Windows Hello"
   }
 }

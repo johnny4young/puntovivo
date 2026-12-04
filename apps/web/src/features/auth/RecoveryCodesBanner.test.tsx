@@ -18,7 +18,13 @@ const mocks = vi.hoisted(() => ({
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
-      emergencyRecoveryNotice: null as { at: string; email: string; self: boolean } | null,
+      emergencyRecoveryNotices: [] as Array<{
+        at: string;
+        email: string;
+        self: boolean;
+        method: 'emergency_code' | 'os_auth';
+        recoveredUserId: string;
+      }>,
     },
   },
 }));
@@ -34,8 +40,8 @@ vi.mock('@/lib/trpc', () => ({
       recoveryCodeStatus: { useQuery: () => mocks.status },
       acknowledgeEmergencyRecovery: {
         useMutation: (opts?: { onSuccess?: () => void }) => ({
-          mutate: () => {
-            mocks.acknowledgeMutate();
+          mutate: (input: unknown) => {
+            mocks.acknowledgeMutate(input);
             opts?.onSuccess?.();
           },
           isPending: false,
@@ -68,7 +74,7 @@ beforeEach(async () => {
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
-      emergencyRecoveryNotice: null,
+      emergencyRecoveryNotices: [],
     },
   };
 });
@@ -122,11 +128,15 @@ describe('RecoveryCodesBanner', () => {
     mocks.status = {
       data: {
         ...mocks.status.data,
-        emergencyRecoveryNotice: {
-          at: '2026-12-03T15:30:00.000Z',
-          email: 'owner@example.com',
-          self: true,
-        },
+        emergencyRecoveryNotices: [
+          {
+            at: '2026-12-03T15:30:00.000Z',
+            email: 'owner@example.com',
+            self: true,
+            method: 'emergency_code',
+            recoveredUserId: 'u1',
+          },
+        ],
       },
     };
     render(<RecoveryCodesBanner />);
@@ -138,7 +148,9 @@ describe('RecoveryCodesBanner', () => {
     );
 
     fireEvent.click(screen.getByTestId('emergency-recovery-notice-acknowledge'));
-    expect(mocks.acknowledgeMutate).toHaveBeenCalledTimes(1);
+    expect(mocks.acknowledgeMutate).toHaveBeenCalledWith({
+      notices: [{ recoveredUserId: 'u1', at: '2026-12-03T15:30:00.000Z' }],
+    });
     expect(mocks.invalidateStatus).toHaveBeenCalledTimes(1);
   });
 
@@ -146,11 +158,15 @@ describe('RecoveryCodesBanner', () => {
     mocks.status = {
       data: {
         ...mocks.status.data,
-        emergencyRecoveryNotice: {
-          at: '2026-12-03T15:30:00.000Z',
-          email: 'owner@example.com',
-          self: false,
-        },
+        emergencyRecoveryNotices: [
+          {
+            at: '2026-12-03T15:30:00.000Z',
+            email: 'owner@example.com',
+            self: false,
+            method: 'emergency_code',
+            recoveredUserId: 'u1',
+          },
+        ],
       },
     };
     render(<RecoveryCodesBanner />);
@@ -161,6 +177,66 @@ describe('RecoveryCodesBanner', () => {
     expect(notice.querySelector('svg')).toHaveClass('lucide-shield-alert');
   });
 
+  it('names Touch ID or Windows Hello when the reset used OS authentication', () => {
+    mocks.status = {
+      data: {
+        ...mocks.status.data,
+        emergencyRecoveryNotices: [
+          {
+            at: '2026-12-03T15:30:00.000Z',
+            email: 'owner@example.com',
+            self: false,
+            method: 'os_auth',
+            recoveredUserId: 'u1',
+          },
+        ],
+      },
+    };
+    render(<RecoveryCodesBanner />);
+    const notice = screen.getByTestId('emergency-recovery-notice-banner');
+    expect(notice).toHaveTextContent(
+      /La contraseña de administrador de owner@example.com fue restablecida en un equipo con Touch ID o Windows Hello/
+    );
+    expect(notice).not.toHaveTextContent(/código de emergencia/);
+  });
+
+  it('lists every pending recovery and acknowledges all of them together', () => {
+    mocks.status = {
+      data: {
+        ...mocks.status.data,
+        emergencyRecoveryNotices: [
+          {
+            at: '2026-12-03T16:00:00.000Z',
+            email: 'actor@example.com',
+            self: false,
+            method: 'emergency_code',
+            recoveredUserId: 'u2',
+          },
+          {
+            at: '2026-12-03T15:30:00.000Z',
+            email: 'victim@example.com',
+            self: false,
+            method: 'os_auth',
+            recoveredUserId: 'u3',
+          },
+        ],
+      },
+    };
+    render(<RecoveryCodesBanner />);
+    const items = screen.getByTestId('emergency-recovery-notice-banner').querySelectorAll('li');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent(/actor@example.com/);
+    expect(items[1]).toHaveTextContent(/victim@example.com.*Touch ID o Windows Hello/);
+
+    fireEvent.click(screen.getByTestId('emergency-recovery-notice-acknowledge'));
+    expect(mocks.acknowledgeMutate).toHaveBeenCalledWith({
+      notices: [
+        { recoveredUserId: 'u2', at: '2026-12-03T16:00:00.000Z' },
+        { recoveredUserId: 'u3', at: '2026-12-03T15:30:00.000Z' },
+      ],
+    });
+  });
+
   it('never renders for non-admin staff', () => {
     mocks.role = 'cashier';
     mocks.status = {
@@ -169,11 +245,15 @@ describe('RecoveryCodesBanner', () => {
         confirmed: false,
         remainingCount: 0,
         activeUserCount: 2,
-        emergencyRecoveryNotice: {
-          at: '2026-12-03T15:30:00.000Z',
-          email: 'owner@example.com',
-          self: true,
-        },
+        emergencyRecoveryNotices: [
+          {
+            at: '2026-12-03T15:30:00.000Z',
+            email: 'owner@example.com',
+            self: true,
+            method: 'emergency_code',
+            recoveredUserId: 'u1',
+          },
+        ],
       },
     };
     render(<RecoveryCodesBanner />);

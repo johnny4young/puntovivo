@@ -26,9 +26,9 @@ export const LEGACY_HASH_MAP = {
 
 export const SEARCH_SYNONYMS = {
   'admin-recovery':
-    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia',
+    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia touch id windows hello biometria huella',
   'forgot-admin-password':
-    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia',
+    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia touch id windows hello biometria huella',
   'password-policy':
     'politica contrasena clave caducidad vencimiento sin friccion recomendada estricta controles',
   'password-policy-how':

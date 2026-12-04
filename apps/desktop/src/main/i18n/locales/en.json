@@ -65,6 +65,10 @@
     "fatalKey": "Puntovivo could not open the database with this computer's key and closed. Contact support before opening it again. Support code: {{code}}",
     "fatalRestartLoop": "Puntovivo's internal server stopped several times within a few minutes, so the app closed. Open it again; if it happens again, contact support. Support code: {{code}}"
   },
+  "recovery": {
+    "osAuthPromptDarwin": "reset your Puntovivo administrator password",
+    "osAuthPromptWindows": "Verify your identity to reset your Puntovivo administrator password"
+  },
   "emergencyRecovery": {
     "savedTitle": "Emergency recovery code saved",
     "savedDetail": "The one-time code is in this file:\n{{path}}\n\nIt expires in {{minutes}} minutes. Open Puntovivo, choose Forgot your password?, enter the code, then delete the file.",

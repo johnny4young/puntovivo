@@ -347,6 +347,8 @@ export const auditLogActionEnum = [
   'auth.emergency_recovery_acknowledged',
   'auth.recovered_with_code',
   'auth.owner_recovered_locally',
+  'auth.owner_recovered_via_os_auth',
+  'account_recovery.policy_update',
   // self-service attendance baseline. The actor is always the
   // employee whose shift is targeted; schedule edits remain in .
   'employee_shift.clock_in',

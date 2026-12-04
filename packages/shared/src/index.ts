@@ -142,11 +142,13 @@ export {
   type PasswordRequirementKey,
 } from './password-policy.js';
 export {
+  DEFAULT_ACCOUNT_RECOVERY_POLICY,
   EMERGENCY_RECOVERY_TTL_MINUTES,
   extractRecoveryCodesFromText,
   formatRecoveryCode,
   formatRecoveryCodesFile,
   isValidRecoveryCode,
+  normalizeAccountRecoveryPolicy,
   normalizeRecoveryCode,
   RECOVERY_CODE_ALPHABET,
   RECOVERY_CODE_BATCH_SIZE,
@@ -155,5 +157,6 @@ export {
   RECOVERY_CODE_GROUP_LENGTH,
   RECOVERY_CODE_GROUPS,
   RECOVERY_CODE_LOW_THRESHOLD,
+  type AccountRecoveryPolicy,
   type RecoveryCodesFileArgs,
 } from './account-recovery.js';
