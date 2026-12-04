@@ -303,8 +303,8 @@ vulnerabilidad.
 
 ## Apoyar el proyecto
 
-Si Puntovivo resulta útil para su negocio o equipo, puede apoyar su mantenimiento en [GitHub Sponsors](https://github.com/sponsors/johnny4young).
+Si Puntovivo resulta útil para tu negocio o equipo, puedes apoyar su mantenimiento en [GitHub Sponsors](https://github.com/sponsors/johnny4young).
 
 ## Licencia
 
-[GNU AGPLv3](./LICENSE) © Johnny IV Young Ospino. También disponible bajo [licencia comercial](./COMMERCIAL-LICENSE.md) para despliegues cerrados o SaaS.
+[GNU AGPLv3](./LICENSE) © Johnny IV Young Ospino. También disponible bajo [licencia comercial](./COMMERCIAL-LICENSE.es.md) para despliegues cerrados o SaaS.
