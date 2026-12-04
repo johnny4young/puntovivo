@@ -93,7 +93,7 @@ export function CompanyAccountRecoveryCard() {
                     total: batchSize,
                     date: createdAt,
                   })
-                : t('card.codesDetailMissing')}
+                : t('card.codesDetailMissing', { total: batchSize })}
             </p>
           </div>
 
@@ -112,17 +112,20 @@ export function CompanyAccountRecoveryCard() {
                 })}
               </Badge>
             </div>
-            <p className="mt-2 text-xs leading-5 text-fg3">
-              {activeAdminCount >= 2
-                ? t('card.backupAdminConfigured')
-                : t('card.backupAdminRecommended')}
-            </p>
             {activeAdminCount < 2 && (
-              <div className="mt-3">
-                <Link to="/users" className={buttonVariants({ variant: 'ghost', size: 'compact' })}>
-                  {t('card.manageUsers')}
-                </Link>
-              </div>
+              <>
+                <p className="mt-2 text-xs leading-5 text-fg3">
+                  {t('card.backupAdminRecommended')}
+                </p>
+                <div className="mt-3">
+                  <Link
+                    to="/users"
+                    className={buttonVariants({ variant: 'ghost', size: 'compact' })}
+                  >
+                    {t('card.manageUsers')}
+                  </Link>
+                </div>
+              </>
             )}
           </div>
         </div>

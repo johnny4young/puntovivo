@@ -550,6 +550,20 @@ describe('multi-user recovery codes guardrail', () => {
       'AUTH_RECOVERY_CODES_REQUIRED'
     );
 
+    // Two active admins let staff in; deactivating the backup admin afterwards must still be
+    // rejected because it would leave a sole admin without confirmed codes next to active staff.
+    await adminCaller().users.create({
+      email: 'cashier-with-backup@example.com',
+      name: 'Cashier With Backup',
+      password: NEW_PASSWORD,
+      role: 'cashier',
+      isActive: true,
+    });
+    await expectErrorCode(
+      adminCaller().users.update({ id: backupAdmin.id, isActive: false }),
+      'AUTH_RECOVERY_CODES_REQUIRED'
+    );
+
     // Removing the backup admin restores single-admin state; generating codes unlocks staff creation.
     server.db.update(users).set({ isActive: false }).where(eq(users.id, backupAdmin.id)).run();
     await adminCaller().auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });

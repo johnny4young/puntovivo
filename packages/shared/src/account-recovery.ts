@@ -36,7 +36,11 @@ export function formatRecoveryCode(input: string): string {
   const canonical = normalizeRecoveryCode(input);
   if (!CANONICAL_CODE_PATTERN.test(canonical)) return input.trim();
   const groups: string[] = [];
-  for (let offset = 0; offset < RECOVERY_CODE_CANONICAL_LENGTH; offset += RECOVERY_CODE_GROUP_LENGTH) {
+  for (
+    let offset = 0;
+    offset < RECOVERY_CODE_CANONICAL_LENGTH;
+    offset += RECOVERY_CODE_GROUP_LENGTH
+  ) {
     groups.push(canonical.slice(offset, offset + RECOVERY_CODE_GROUP_LENGTH));
   }
   return groups.join('-');
@@ -52,9 +56,8 @@ export function isValidRecoveryCode(input: string): boolean {
  */
 export function extractRecoveryCodesFromText(raw: string, maxCodes = 20): string[] {
   if (!raw) return [];
-  const text = raw.length > RECOVERY_CODE_FILE_MAX_BYTES
-    ? raw.slice(0, RECOVERY_CODE_FILE_MAX_BYTES)
-    : raw;
+  const text =
+    raw.length > RECOVERY_CODE_FILE_MAX_BYTES ? raw.slice(0, RECOVERY_CODE_FILE_MAX_BYTES) : raw;
   const seen = new Set<string>();
   const results: string[] = [];
 

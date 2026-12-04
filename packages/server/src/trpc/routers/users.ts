@@ -249,7 +249,9 @@ export const usersRouter = router({
           updates.role !== undefined &&
           updates.role !== 'admin' &&
           (updates.isActive ?? existing.isActive);
-        if (activatesNonAdmin || demotesActiveAdmin) {
+        const deactivatesActiveAdmin =
+          existing.role === 'admin' && existing.isActive && updates.isActive === false;
+        if (activatesNonAdmin || demotesActiveAdmin || deactivatesActiveAdmin) {
           assertSingleAdminHasRecoveryCodesAfterUpdate(tx, ctx.tenantId);
         }
 

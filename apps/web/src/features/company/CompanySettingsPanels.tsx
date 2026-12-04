@@ -198,9 +198,7 @@ export function CompanySettingsPanels({
             <CompanyPasswordPolicyCard />
           </Suspense>
           <Suspense
-            fallback={
-              <CardSkeleton heightClass="h-48" label={t('recovery:card.loading')} />
-            }
+            fallback={<CardSkeleton heightClass="h-48" label={t('recovery:card.loading')} />}
           >
             <CompanyAccountRecoveryCard />
           </Suspense>
