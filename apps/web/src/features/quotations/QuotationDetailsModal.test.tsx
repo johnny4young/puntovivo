@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import i18n from '@/i18n';
 import { render } from '@/test/utils';
@@ -89,6 +89,16 @@ function quotation(overrides: Partial<QuotationDetail> = {}): QuotationDetail {
 }
 
 describe('QuotationDetailsModal customer account', () => {
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+  afterEach(() => {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    } else {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   beforeEach(async () => {
     vi.clearAllMocks();
     await i18n.changeLanguage('en');

@@ -163,8 +163,9 @@ export function buildQuotationWhatsAppUrl(
     return `https://wa.me/?text=${encodeURIComponent(best)}`;
   }
 
-  // Even 0 items exceeded budget (e.g. pathological customer/site strings);
-  // drop optional customer/site metadata first so Total + Validity + Disclaimer survive.
+  // Even 0 items exceeded budget (e.g. pathological customer/site strings): drop the
+  // optional customer/site metadata first. Only if the fixed lines alone still overflow
+  // does the tail (Total, Validity, Disclaimer) get truncated.
   const minimal = composeQuotationShareText(
     { ...quotation, customerName: null, siteName: '' },
     labels,
