@@ -862,6 +862,13 @@
       "when": 1796391387068,
       "tag": "0122_emergency_recovery_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "6",
+      "when": 1796402072850,
+      "tag": "0123_credit_return_collected_allocations",
+      "breakpoints": true
     }
   ]
 }

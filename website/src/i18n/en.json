@@ -1299,6 +1299,34 @@
     "sampleDownload": "Download template",
     "sampleFootA": "VAT zero? Leave the column at",
     "sampleFootB": ". For exempt items use",
+    "notebookKicker": "From a notebook or Excel",
+    "notebookTitle": "How to move from paper and spreadsheets without drifting balances.",
+    "notebookDesc": "When a store moves from a notebook or loose spreadsheets, the cutover separates physical stock, open receivables and drawer cash into three independent audited steps.",
+    "notebookCards": [
+      {
+        "icon": "package",
+        "kicker": "01 · Counted stock",
+        "title": "Products and opening stock",
+        "body": "Count physical merchandise at close and upload your spreadsheet exported to CSV or Excel. Every row with opening stock above zero records its initial stock movement, and any row that cannot is flagged in the import report.",
+        "example": "Example: Ground coffee 500 g · 24 units · cost COP 12,200 · price COP 19,900"
+      },
+      {
+        "icon": "users",
+        "kicker": "02 · Open receivables",
+        "title": "Customers and live balances",
+        "body": "Import your customer directory with tax ID or email first, then upload only the net positive balance each customer still owes at cutover without transcribing settled notebook accounts.",
+        "example": "Example: NIT 900123456 (Tienda El Parque) · opening receivable COP 185,000"
+      },
+      {
+        "icon": "wallet",
+        "kicker": "03 · Drawer cash",
+        "title": "Opening base by denomination",
+        "body": "Count bills and coins by denomination when opening each register's first shift so the starting cash balance is recorded before the store's first sale.",
+        "example": "Example: Main register · counted opening base COP 200,000"
+      }
+    ],
+    "invariantTitle": "No inventory, cash or receivable balance changes without a recorded, audited movement.",
+    "invariantBody": "From the opening cutover onward, every stock adjustment, cash entry or withdrawal, credit sale, customer payment or return keeps its actor, timestamp and verifiable trail in the local database.",
     "faqKicker": "Frequently asked",
     "faqTitle": "What people ask before starting.",
     "faq": [
@@ -1364,6 +1392,7 @@
       {
         "h": "Auditing what matters",
         "bullets": [
+          "No inventory, cash or receivable balance changes without a recorded, audited movement.",
           "Money, privacy and access leave a trail: who, when, before and after.",
           "The audit viewer groups by review category so the urgent never drowns in noise."
         ]

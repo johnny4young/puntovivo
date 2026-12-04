@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 
 const createSubscription = vi.fn();
 const acknowledgeAlert = vi.fn();
@@ -86,6 +87,8 @@ vi.mock('@/components/feedback/ToastProvider', () => ({
 import { ExternalAlertsPanel } from './ExternalAlertsPanel';
 
 describe('ExternalAlertsPanel', () => {
+  afterEach(() => restoreClipboard());
+
   beforeEach(async () => {
     await i18n.changeLanguage('en');
     await i18n.loadNamespaces('operationalAlerts');
@@ -175,12 +178,20 @@ describe('ExternalAlertsPanel', () => {
     ).toBeGreaterThan(0);
   });
 
-  it('shows the signing secret once and handles denied clipboard access safely', async () => {
-    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard denied'));
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
+  it('copies the signing secret through the legacy fallback without a secure context', async () => {
+    const { legacyCopied } = stubClipboard({ asyncApi: 'missing', legacyCopy: true });
+    render(<ExternalAlertsPanel />);
+
+    await act(async () => {
+      await createOnSuccess?.({ signingSecret: 'pvwhsec_test_once' });
     });
+    fireEvent.click(screen.getByRole('button', { name: /Copy secret/i }));
+    expect(await screen.findByRole('button', { name: /Copied/i })).toBeInTheDocument();
+    expect(legacyCopied).toEqual(['pvwhsec_test_once']);
+  });
+
+  it('shows the signing secret once and handles denied clipboard access safely', async () => {
+    const { writeText } = stubClipboard({ asyncApi: 'reject', legacyCopy: false });
     render(<ExternalAlertsPanel />);
 
     await act(async () => {

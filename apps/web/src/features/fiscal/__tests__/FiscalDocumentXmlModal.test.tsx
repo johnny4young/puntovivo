@@ -9,8 +9,9 @@
  */
 import { render, screen } from '@/test/utils';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18next from '@/i18n';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 import { FiscalDocumentXmlModal } from '../FiscalDocumentXmlModal';
 
 const toastSuccess = vi.fn();
@@ -136,22 +137,49 @@ describe('FiscalDocumentXmlModal ( + )', () => {
     expect(screen.getByRole('button', { name: /download/i })).toBeDisabled();
   });
 
-  it('emits a toast when Copy is clicked (clipboard write attempt)', async () => {
-    xmlQueryRef.current = { data: sampleEnvelope, isLoading: false };
-    const user = userEvent.setup();
-    render(
-      <FiscalDocumentXmlModal
-        isOpen
-        onClose={vi.fn()}
-        documentId="doc-5"
-        cufe="abc"
-        documentNumber="F1"
-      />
-    );
-    await user.click(screen.getByRole('button', { name: /copy/i }));
-    const successCalls = toastSuccess.mock.calls.length;
-    const errorCalls = toastError.mock.calls.length;
-    expect(successCalls + errorCalls).toBeGreaterThan(0);
+  describe('Copy', () => {
+    afterEach(() => restoreClipboard());
+
+    function renderLoaded() {
+      xmlQueryRef.current = { data: sampleEnvelope, isLoading: false };
+      const user = userEvent.setup();
+      render(
+        <FiscalDocumentXmlModal
+          isOpen
+          onClose={vi.fn()}
+          documentId="doc-5"
+          cufe="abc"
+          documentNumber="F1"
+        />
+      );
+      return user;
+    }
+
+    it('copies the XML through the Clipboard API', async () => {
+      const user = renderLoaded();
+      const { writeText } = stubClipboard({ asyncApi: 'resolve', legacyCopy: false });
+      await user.click(screen.getByRole('button', { name: /copy/i }));
+      expect(writeText).toHaveBeenCalledWith(sampleXml);
+      expect(toastSuccess).toHaveBeenCalledTimes(1);
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it('copies through the legacy fallback when the page is not a secure context', async () => {
+      const user = renderLoaded();
+      const { legacyCopied } = stubClipboard({ asyncApi: 'missing', legacyCopy: true });
+      await user.click(screen.getByRole('button', { name: /copy/i }));
+      expect(legacyCopied).toEqual([sampleXml]);
+      expect(toastSuccess).toHaveBeenCalledTimes(1);
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it('shows the error toast when no clipboard path works', async () => {
+      const user = renderLoaded();
+      stubClipboard({ asyncApi: 'reject', legacyCopy: false });
+      await user.click(screen.getByRole('button', { name: /copy/i }));
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastSuccess).not.toHaveBeenCalled();
+    });
   });
 
   it('triggers a Blob download with the server-suggested filename when Download is clicked', async () => {

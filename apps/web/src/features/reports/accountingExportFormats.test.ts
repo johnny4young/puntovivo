@@ -390,6 +390,63 @@ describe('journal entries for partial and refunded sales', () => {
     expect(rows.find(row => row.account === '130505' && row.credit > 0)?.credit).toBe(60);
   });
 
+  it('credits cash or store-credit accounts when a collected credit sale is refunded beyond remaining debt', () => {
+    const voucher = makeVoucher({
+      kind: 'refund',
+      eventId: 'return-collected-credit-split',
+      subtotal: 20_000,
+      taxAmount: 0,
+      total: 20_000,
+      ivaAmount: 0,
+      incAmount: 0,
+      refundAmount: 20_000,
+      payments: [
+        { method: 'credit', destination: 'receivable', amount: 5_000 },
+        { method: 'credit', destination: 'store_credit', amount: 10_000 },
+        { method: 'credit', destination: 'cash', amount: 5_000 },
+      ],
+    });
+    const rows = buildJournalEntries([voucher]);
+
+    expect(rows.find(row => row.account === '130505' && row.credit > 0)?.credit).toBe(5_000);
+    expect(rows.find(row => row.account === '280505' && row.credit > 0)?.credit).toBe(10_000);
+    expect(rows.find(row => row.account === '110505' && row.credit > 0)?.credit).toBe(5_000);
+    expect(buildGenericVoucherRows([voucher])[0]?.paymentMethods).toBe(
+      'receivable:-5000 | store_credit:-10000 | cash:-5000'
+    );
+  });
+
+  it('books void-issued store credit as a receivable-to-liability reclassification', () => {
+    const voucher = makeVoucher({
+      kind: 'void_store_credit',
+      eventId: 'movement-void-credit-0001',
+      subtotal: 0,
+      discountAmount: 0,
+      taxAmount: 0,
+      tipAmount: 0,
+      total: 0,
+      ivaAmount: 0,
+      incAmount: 0,
+      refundAmount: 0,
+      lines: [],
+      payments: [{ method: 'credit', destination: 'store_credit', amount: 6_000 }],
+    });
+    const rows = buildJournalEntries([voucher]);
+
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.account === '130505')).toMatchObject({ debit: 6_000, credit: 0 });
+    expect(rows.find(row => row.account === '280505')).toMatchObject({ debit: 0, credit: 6_000 });
+    expect(rows.every(row => row.voucher.includes('-ANU-'))).toBe(true);
+    expect(buildSiigoInvoiceRows([voucher])).toEqual([]);
+    const generic = buildGenericVoucherRows([voucher]);
+    expect(generic).toHaveLength(1);
+    expect(generic[0]).toMatchObject({
+      eventType: 'void_store_credit',
+      saleTotal: 0,
+      paymentMethods: 'store_credit:-6000',
+    });
+  });
+
   it('fails closed instead of inventing the missing refund allocation', () => {
     const corruptRefund = makeVoucher({
       kind: 'refund',

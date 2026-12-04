@@ -14,6 +14,7 @@ import {
 import { QueryErrorState } from '@/components/feedback/QueryErrorState';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { Badge, Button } from '@/components/ui';
+import { copyText } from '@/lib/clipboard';
 import { trpc } from '@/lib/trpc';
 
 const ALERT_EVENT_TYPES = [
@@ -146,11 +147,7 @@ export function ExternalAlertsPanel(): React.ReactElement {
               type="button"
               variant="outline"
               onClick={() => {
-                if (!navigator.clipboard?.writeText) return;
-                void navigator.clipboard
-                  .writeText(oneTimeSecret)
-                  .then(() => setSecretCopied(true))
-                  .catch(() => setSecretCopied(false));
+                void copyText(oneTimeSecret).then(setSecretCopied);
               }}
             >
               <Copy className="h-4 w-4" aria-hidden="true" />

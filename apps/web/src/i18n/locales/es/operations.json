@@ -708,6 +708,7 @@
       "created": "Código listo",
       "error": "No se pudo crear el código",
       "copied": "Código copiado",
+      "copyError": "No se pudo copiar el código",
       "copy": "Copiar",
       "latest": "Último código",
       "expiresAt": "Expira {{value}}",

@@ -3,7 +3,8 @@
  *
  * Read-only admin surface feeding the accountant hand-off page: one
  * voucher per accounting event in a date range: completed sales are
- * dated by checkout completion and returns by their own creation time.
+ * dated by checkout completion, returns by their own creation time, and
+ * store credit issued by a void by its movement time.
  * Each event carries the source sale's frozen lines and tenders plus the
  * event's emitted fiscal document reference when one exists. The client builds the vendor-specific
  * files (Siigo template, balanced journal entries, generic CSV) from
@@ -23,7 +24,7 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { router } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import {
@@ -37,6 +38,7 @@ import {
   saleItems,
   saleReturns,
   sales,
+  storeCreditMovements,
 } from '../../../db/schema.js';
 import {
   accountingPucAccountsInput,
@@ -94,8 +96,9 @@ export interface AccountingVoucherPayment {
 }
 
 export interface AccountingVoucher {
-  kind: 'sale' | 'refund';
-  /** Sale id for sales, sale-return id for refund events. */
+  /** `void_store_credit`: credit issued for abonos on a voided sale, which itself is not exported. */
+  kind: 'sale' | 'refund' | 'void_store_credit';
+  /** Sale id for sales, sale-return id for refunds, movement id for void credit. */
   eventId: string;
   saleNumber: string;
   createdAt: string;
@@ -298,14 +301,65 @@ export const accountingReportsRouter = router({
       .orderBy(asc(saleReturns.createdAt), asc(sales.saleNumber))
       .limit(input.limit + 1);
 
+    const voidCreditRows = await ctx.db
+      .select({
+        eventId: storeCreditMovements.id,
+        saleId: sales.id,
+        saleNumber: sales.saleNumber,
+        createdAt: storeCreditMovements.createdAt,
+        siteNameSnapshot: sales.siteNameSnapshot,
+        customerNameSnapshot: sales.customerNameSnapshot,
+        customerTaxIdSnapshot: sales.customerTaxIdSnapshot,
+        currencyCode: storeCreditMovements.currencyCode,
+        amount: storeCreditMovements.amount,
+      })
+      .from(storeCreditMovements)
+      .innerJoin(
+        sales,
+        and(eq(storeCreditMovements.saleId, sales.id), eq(sales.tenantId, ctx.tenantId))
+      )
+      .innerJoin(
+        cashSessions,
+        and(eq(sales.cashSessionId, cashSessions.id), eq(cashSessions.tenantId, ctx.tenantId))
+      )
+      .where(
+        and(
+          eq(storeCreditMovements.tenantId, ctx.tenantId),
+          eq(storeCreditMovements.kind, 'issue'),
+          isNull(storeCreditMovements.saleReturnId),
+          gte(storeCreditMovements.createdAt, startIso),
+          lt(storeCreditMovements.createdAt, endExclusiveIso),
+          ...(input.siteId ? [eq(cashSessions.siteId, input.siteId)] : [])
+        )
+      )
+      .orderBy(asc(storeCreditMovements.createdAt), asc(sales.saleNumber))
+      .limit(input.limit + 1);
+
+    const zeroHeader = {
+      subtotal: 0,
+      discountAmount: 0,
+      taxAmount: 0,
+      tipAmount: 0,
+      serviceChargeAmount: 0,
+      roundingAdjustment: 0,
+      total: 0,
+      refundAmount: 0,
+    };
     const eventCandidates = [
       ...saleHeaderRows.map(row => ({
         ...row,
         kind: 'sale' as const,
         eventId: row.saleId,
         refundAmount: 0,
+        voidCreditAmount: 0,
       })),
-      ...refundHeaderRows.map(row => ({ ...row, kind: 'refund' as const })),
+      ...refundHeaderRows.map(row => ({ ...row, kind: 'refund' as const, voidCreditAmount: 0 })),
+      ...voidCreditRows.map(({ amount, ...row }) => ({
+        ...row,
+        ...zeroHeader,
+        kind: 'void_store_credit' as const,
+        voidCreditAmount: roundMoney(amount),
+      })),
     ].sort(
       (a, b) =>
         a.createdAt.localeCompare(b.createdAt) ||
@@ -314,7 +368,9 @@ export const accountingReportsRouter = router({
     );
     const truncated = eventCandidates.length > input.limit;
     const headers = eventCandidates.slice(0, input.limit);
-    const saleIds = [...new Set(headers.map(row => row.saleId))];
+    const saleIds = [
+      ...new Set(headers.filter(row => row.kind !== 'void_store_credit').map(row => row.saleId)),
+    ];
     const returnIds = headers.filter(row => row.kind === 'refund').map(row => row.eventId);
 
     const [
@@ -633,29 +689,42 @@ export const accountingReportsRouter = router({
       const lines =
         row.kind === 'sale'
           ? (linesBySale.get(row.saleId) ?? [])
-          : (linesByReturn.get(row.eventId) ?? []);
+          : row.kind === 'refund'
+            ? (linesByReturn.get(row.eventId) ?? [])
+            : [];
       // Split by the frozen normalized components when present; legacy lines
       // fall back to their single summary tax kind.
       const { ivaAmount, incAmount } =
-        (row.kind === 'sale' ? taxBySale.get(row.saleId) : taxByReturn.get(row.eventId)) ??
-        ({ ivaAmount: 0, incAmount: 0 } satisfies TaxSplit);
+        (row.kind === 'sale'
+          ? taxBySale.get(row.saleId)
+          : row.kind === 'refund'
+            ? taxByReturn.get(row.eventId)
+            : undefined) ?? ({ ivaAmount: 0, incAmount: 0 } satisfies TaxSplit);
       const fiscal =
-        row.kind === 'sale' ? fiscalBySale.get(row.saleId) : fiscalByReturn.get(row.eventId);
+        row.kind === 'sale'
+          ? fiscalBySale.get(row.saleId)
+          : row.kind === 'refund'
+            ? fiscalByReturn.get(row.eventId)
+            : undefined;
       // The header tax and the line tax kinds must agree; otherwise the
       // IVA/INC split (and any journal built from it) is fiction.
       const taxReconciled = roundMoney(ivaAmount + incAmount) === roundMoney(row.taxAmount);
-      const payments =
+      const payments: AccountingVoucherPayment[] =
         row.kind === 'sale'
           ? (paymentsBySale.get(row.saleId) ?? [])
-          : resolveReturnPayments(row.eventId, row.refundAmount);
+          : row.kind === 'refund'
+            ? resolveReturnPayments(row.eventId, row.refundAmount)
+            : [{ method: 'credit', destination: 'store_credit', amount: row.voidCreditAmount }];
       const allocatedRefundAmount = payments.reduce(
         (sum, payment) => roundMoney(sum + payment.amount),
         0
       );
       const paymentReconciled =
         row.kind === 'sale' ||
-        (payments.every(payment => Number.isFinite(payment.amount) && payment.amount >= 0) &&
-          allocatedRefundAmount === roundMoney(row.refundAmount));
+        (row.kind === 'void_store_credit'
+          ? Number.isFinite(row.voidCreditAmount) && row.voidCreditAmount > 0
+          : payments.every(payment => Number.isFinite(payment.amount) && payment.amount >= 0) &&
+            allocatedRefundAmount === roundMoney(row.refundAmount));
       return {
         kind: row.kind,
         eventId: row.eventId,

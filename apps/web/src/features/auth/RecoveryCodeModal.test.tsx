@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import i18n from '@/i18n';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 import { render } from '@/test/utils';
 
 const SAMPLE_CODES = [
@@ -80,10 +81,20 @@ beforeEach(async () => {
   mocks.mutateAsync.mockReset().mockResolvedValue({ code: SAMPLE_CODES[0], codes: SAMPLE_CODES });
 });
 
+afterEach(() => restoreClipboard());
+
+async function generateCodes(): Promise<void> {
+  render(<RecoveryCodeModal onClose={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Contraseña actual'), {
+    target: { value: 'OldOwnerPassword42!' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Generar códigos' }));
+  expect(await screen.findByTestId('recovery-code-value')).toHaveTextContent(SAMPLE_CODES[0]!);
+}
+
 describe('RecoveryCodeModal', () => {
   it('asks for the current password and shows the 5-code batch once', async () => {
-    const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { writeText } = stubClipboard({ asyncApi: 'resolve', legacyCopy: false });
     const onGenerated = vi.fn();
     render(<RecoveryCodeModal onClose={vi.fn()} onGenerated={onGenerated} />);
 
@@ -101,6 +112,25 @@ describe('RecoveryCodeModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copiar todos' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(SAMPLE_CODES.join('\n')));
     expect(await screen.findByRole('button', { name: 'Copiado' })).toBeInTheDocument();
+  });
+
+  it('copies the batch through the legacy fallback without a secure context', async () => {
+    const { legacyCopied } = stubClipboard({ asyncApi: 'missing', legacyCopy: true });
+    await generateCodes();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copiar todos' }));
+    expect(await screen.findByRole('button', { name: 'Copiado' })).toBeInTheDocument();
+    expect(legacyCopied).toEqual([SAMPLE_CODES.join('\n')]);
+  });
+
+  it('keeps the Copy label when no clipboard path works', async () => {
+    const { execCommand } = stubClipboard({ asyncApi: 'reject', legacyCopy: false });
+    await generateCodes();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copiar todos' }));
+    await waitFor(() => expect(execCommand).toHaveBeenCalledWith('copy'));
+    expect(screen.getByRole('button', { name: 'Copiar todos' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copiado' })).not.toBeInTheDocument();
   });
 
   it('shows remaining count and warns that regenerating replaces existing codes', () => {

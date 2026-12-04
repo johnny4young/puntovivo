@@ -313,7 +313,8 @@ function paymentAccount(accounts: AccountingPucAccounts, method: string): string
  * refund is a separate voucher dated by the return: it debits the
  * proportional tax/tip plus the sales-return account and credits the
  * actual destination account. Store-credit refunds create a liability
- * instead of pretending cash or card funds left the business. Remainders
+ * instead of pretending cash or card funds left the business; store credit
+ * issued by a void moves the already-paid receivable into that liability. Remainders
  * keep each voucher balanced to the cent regardless of component rounding.
  */
 export function buildJournalEntries(
@@ -329,11 +330,41 @@ export function buildJournalEntries(
       voucher:
         voucher.kind === 'refund'
           ? `${voucher.saleNumber}-DEV-${voucher.eventId.slice(-8)}`
-          : voucher.saleNumber,
+          : voucher.kind === 'void_store_credit'
+            ? `${voucher.saleNumber}-ANU-${voucher.eventId.slice(-8)}`
+            : voucher.saleNumber,
       date,
       thirdPartyId,
       thirdPartyName,
     };
+
+    if (voucher.kind === 'void_store_credit') {
+      // The voided sale is not exported; the amount the customer had already
+      // paid on it moves from receivable into the store-credit liability.
+      const amount = round2(
+        voucher.payments.reduce((sum, payment) => sum + round2(payment.amount), 0)
+      );
+      if (!voucher.paymentReconciled || !Number.isFinite(amount) || amount <= 0) {
+        throw new Error('ACCOUNTING_REFUND_PAYMENT_UNRECONCILED');
+      }
+      rows.push(
+        {
+          ...base,
+          account: accounts.receivable,
+          description: `Abonos de venta anulada ${voucher.saleNumber}`,
+          debit: amount,
+          credit: 0,
+        },
+        {
+          ...base,
+          account: accounts.storeCredit,
+          description: `Saldo a favor por anulación venta ${voucher.saleNumber}`,
+          debit: 0,
+          credit: amount,
+        }
+      );
+      continue;
+    }
 
     if (voucher.kind === 'refund') {
       const refundAmount = round2(voucher.refundAmount);
@@ -417,7 +448,9 @@ export function buildJournalEntries(
               ? accounts.loyalty
               : payment.destination === 'receivable'
                 ? accounts.receivable
-                : paymentAccount(accounts, payment.method);
+                : payment.destination === 'cash'
+                  ? accounts.paymentMethods.cash
+                  : paymentAccount(accounts, payment.method);
         rows.push({
           ...base,
           account,
@@ -516,7 +549,7 @@ export function buildJournalEntries(
 }
 
 export interface GenericVoucherRow {
-  eventType: 'sale' | 'refund';
+  eventType: AccountingVoucher['kind'];
   eventId: string;
   saleNumber: string;
   date: string;
@@ -573,11 +606,18 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
             ? 'store_credit'
             : payment.destination === 'receivable'
               ? 'receivable'
-              : payment.method;
-        return `${method}:${round2(payment.amount * sign)}`;
+              : payment.destination === 'cash'
+                ? 'cash'
+                : payment.destination === 'loyalty'
+                  ? 'loyalty'
+                  : payment.method;
+        // Value handed back to the customer (refund or void store credit) is negative.
+        return `${method}:${round2(payment.amount * (voucher.kind === 'sale' ? 1 : -1))}`;
       })
       .join(' | ');
-    for (const line of voucher.lines) {
+    // A void store-credit event has no lines or revenue: one blank-line row carries it.
+    const lines = voucher.kind === 'void_store_credit' ? [undefined] : voucher.lines;
+    for (const line of lines) {
       rows.push({
         eventType: voucher.kind,
         eventId: voucher.eventId,
@@ -586,15 +626,15 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
         site: voucher.siteNameSnapshot ?? '',
         customerName: voucher.customerNameSnapshot ?? '',
         customerTaxId: voucher.customerTaxIdSnapshot ?? '',
-        product: line.productNameSnapshot ?? '',
-        sku: line.productSkuSnapshot ?? '',
-        quantity: round2(line.quantity * sign),
-        unitPrice: line.unitPrice,
-        lineDiscount: line.discount,
-        taxKind: line.taxKind,
-        taxRate: line.taxRate,
-        taxAmount: round2(line.taxAmount * sign),
-        lineTotal: round2(line.total * sign),
+        product: line?.productNameSnapshot ?? '',
+        sku: line?.productSkuSnapshot ?? '',
+        quantity: round2((line?.quantity ?? 0) * sign),
+        unitPrice: line?.unitPrice ?? 0,
+        lineDiscount: line?.discount ?? 0,
+        taxKind: line?.taxKind ?? '',
+        taxRate: line?.taxRate ?? 0,
+        taxAmount: round2((line?.taxAmount ?? 0) * sign),
+        lineTotal: round2((line?.total ?? 0) * sign),
         saleSubtotal: round2(voucher.subtotal * sign),
         saleDiscount: round2(voucher.discountAmount * sign),
         saleIva: round2(voucher.ivaAmount * sign),
