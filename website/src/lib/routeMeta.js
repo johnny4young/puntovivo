@@ -19,6 +19,19 @@ export const ROUTES = [
   '/',
   '/sobre',
   '/docs',
+  '/docs/empezar',
+  '/docs/operacion',
+  '/docs/rentabilidad',
+  '/docs/administracion',
+  '/docs/verticales',
+  '/docs/verticales/tienda',
+  '/docs/verticales/ferreteria',
+  '/docs/verticales/restaurante',
+  '/docs/verticales/comida-rapida',
+  '/docs/verticales/mayorista',
+  '/docs/verticales/carniceria',
+  '/docs/verticales/drogueria',
+  '/docs/faq',
   '/roadmap',
   '/contacto',
   '/atajos',
@@ -45,9 +58,74 @@ export const ROUTE_META = {
         'Qué hace hoy, qué no hace todavía y por qué se construye en abierto. Sin clientes inventados ni promesas fiscales sin sello.',
     },
     '/docs': {
-      title: 'Manual de usuario de Puntovivo · guía de operación',
+      title: 'Manual de usuario de Puntovivo · guías, verticales y FAQ',
       description:
-        'Manual de usuario: configura tu negocio y sus módulos, productos, caja, ventas, inventario, impresión y respaldos. Pasos y diagnóstico en español.',
+        'Documentación oficial de Puntovivo v1.21.0: empiece su primer negocio, domine caja e inventario, mida rentabilidad y explore guías por vertical.',
+    },
+    '/docs/empezar': {
+      title: 'Primeros pasos en Puntovivo · cree su primer negocio',
+      description:
+        'Instale Puntovivo, cree su negocio y cuenta propietaria, complete la configuración guiada, elija su perfil operativo y cree sus primeros productos.',
+    },
+    '/docs/operacion': {
+      title: 'Operación diaria · caja, ventas, inventario y compras',
+      description:
+        'Paso a paso para abrir y cerrar caja en cierre ciego, cobrar con pagos mixtos, gestionar devoluciones, transferir existencias y comprar a proveedores.',
+    },
+    '/docs/rentabilidad': {
+      title: 'Cierre del día, rentabilidad por medio de pago y comisiones',
+      description:
+        'Consulte ganancias por Efectivo, Tarjeta y Transferencia (Nequi, Bancolombia), filtre por producto, exporte CSV y configure comisiones en v1.21.0.',
+    },
+    '/docs/administracion': {
+      title: 'Equipo, clave de administrador, impresoras y respaldos',
+      description:
+        'Cree usuarios y PIN de cajero, recupere la contraseña de administrador sin perder datos, configure impresoras térmicas y proteja respaldos cifrados.',
+    },
+    '/docs/verticales': {
+      title: 'Guías por tipo de negocio · 7 verticales de Puntovivo',
+      description:
+        'Compare los siete perfiles de Puntovivo: tienda, ferretería, restaurante, comida rápida, mayorista, carnicería y droguería, con sus acciones clave.',
+    },
+    '/docs/verticales/tienda': {
+      title: 'Puntovivo para tienda y minimarket · guía operativa',
+      description:
+        'Mostrador rápido con lector de código de barras, ventas suspendidas, empaques por unidad, redondeo de efectivo y cierre ciego diario.',
+    },
+    '/docs/verticales/ferreteria': {
+      title: 'Puntovivo para ferretería · cotizaciones, corte y series',
+      description:
+        'Cotizaciones de obra convertibles a venta, corte a medida con fracciones, unidades equivalentes, herramientas serializadas y entregas en obra.',
+    },
+    '/docs/verticales/restaurante': {
+      title: 'Puntovivo para restaurante · mesas, KDS y cuentas',
+      description:
+        'POS Táctil, mapa de mesas por zonas, rondas a cocina KDS, Mesero Móvil, modificadores obligatorios, propinas y división de cuentas.',
+    },
+    '/docs/verticales/comida-rapida': {
+      title: 'Puntovivo para comida rápida y cafetería · POS y KDS',
+      description:
+        'Mostrador táctil conectado a cocina o barra KDS, modificadores de bebidas y combos, pagos divididos y control de comisiones de datáfono.',
+    },
+    '/docs/verticales/mayorista': {
+      title: 'Puntovivo para mayorista y distribuidor · precios y sedes',
+      description:
+        'Cotizaciones B2B, tres niveles de precio por producto, ventas por caja o bulto, transferencias entre bodegas y exportación contable.',
+    },
+    '/docs/verticales/carniceria': {
+      title: 'Puntovivo para carnicería · peso, GS1 y lotes frescos',
+      description:
+        'POS Táctil con unidades de masa, etiquetas GS1 de peso y precio, trazabilidad por lote con vencimiento y recetas de transformación.',
+    },
+    '/docs/verticales/drogueria': {
+      title: 'Puntovivo para droguería y farmacia · lotes FEFO y fórmulas',
+      description:
+        'Rotación FEFO por vencimiento, sugerencias de genérico, alertas de alergias y duplicidad, evidencia de fórmula y bloqueo de controlados.',
+    },
+    '/docs/faq': {
+      title: 'Preguntas frecuentes de Puntovivo · clave, caja y reportes',
+      description:
+        'Respuestas prácticas: olvidé la clave de administrador, ganancias por medio de pago, comisiones, actualizaciones a v1.21.0, impresoras y respaldos.',
     },
     '/roadmap': {
       title: 'Roadmap público de Puntovivo · evidencia y trabajo real',
@@ -97,9 +175,74 @@ export const ROUTE_META = {
         'What it does today, what it does not do yet, and why it is built in the open. No invented customers and no unstamped fiscal promises.',
     },
     '/docs': {
-      title: 'Puntovivo user manual · setup and daily operations',
+      title: 'Puntovivo user manual · guides, verticals & FAQs',
       description:
-        'User manual: set up your business and modules, products, cash sessions, sales, inventory, printing and backups. Steps and troubleshooting in English.',
+        'Official Puntovivo v1.21.0 documentation: launch your first business, run cash and stock, track payment-method profit, and browse vertical playbooks.',
+    },
+    '/docs/empezar': {
+      title: 'Getting started with Puntovivo · launch your first business',
+      description:
+        'Install Puntovivo, create your business and owner account, complete guided setup, choose a vertical profile, and build your first product catalog.',
+    },
+    '/docs/operacion': {
+      title: 'Daily operations · cash register, sales, stock & orders',
+      description:
+        'Step-by-step workflows for opening and blind-closing cash, split-tender checkout, returns, inter-site stock transfers, and supplier purchases.',
+    },
+    '/docs/rentabilidad': {
+      title: 'Day close, payment-method profitability & commissions',
+      description:
+        'View profit by Cash, Card, and Transfer accounts, filter products in one click, export CSV reports, and set card commissions in Puntovivo v1.21.0.',
+    },
+    '/docs/administracion': {
+      title: 'Team, admin password recovery, printers & backups',
+      description:
+        'Manage roles and staff PINs, recover a forgotten admin password without losing data, configure thermal printers, and run encrypted backups.',
+    },
+    '/docs/verticales': {
+      title: 'Guides by business type · 7 Puntovivo verticals',
+      description:
+        'Compare all seven Puntovivo profiles—store, hardware, restaurant, quick service, wholesale, butcher shop, and pharmacy—with real workflows.',
+    },
+    '/docs/verticales/tienda': {
+      title: 'Puntovivo for stores & minimarkets · counter playbook',
+      description:
+        'Barcode-first checkout, parked carts, pack-to-unit conversions, cash rounding, transfer reconciliation, and daily blind cash close.',
+    },
+    '/docs/verticales/ferreteria': {
+      title: 'Puntovivo for hardware stores · quotes, cuts & serials',
+      description:
+        'Project quotes convertible into sales, fractional cut-to-measure units, serialized power tool warranties, services, and job-site deliveries.',
+    },
+    '/docs/verticales/restaurante': {
+      title: 'Puntovivo for restaurants · tables, KDS & split checks',
+      description:
+        'POS Touch, dining-room floor map, KDS kitchen routing, Mobile Waiter, required modifiers, courses, tips, and per-diner check splitting.',
+    },
+    '/docs/verticales/comida-rapida': {
+      title: 'Puntovivo for quick service & cafés · touch POS & KDS',
+      description:
+        'Fast touch counter wired to KDS stations, drink and combo modifiers, split tenders, and card-terminal fee tracking without table overhead.',
+    },
+    '/docs/verticales/mayorista': {
+      title: 'Puntovivo for wholesale & distributors · tiers & sites',
+      description:
+        'B2B quotations, three price tiers per product, case and pallet units, multi-warehouse stock transfers, customer credit, and accounting exports.',
+    },
+    '/docs/verticales/carniceria': {
+      title: 'Puntovivo for butcher shops · weight, GS1 & fresh lots',
+      description:
+        'POS Touch with mass units, GS1 weight/price scale barcode decoding, perishable lot expiration tracking, and cut transformation recipes.',
+    },
+    '/docs/verticales/drogueria': {
+      title: 'Puntovivo for pharmacies · FEFO lots & prescriptions',
+      description:
+        'FEFO expiration cues, generic savings suggestions, allergy and duplicate-ingredient alerts, prescription evidence, and blocked controlled drugs.',
+    },
+    '/docs/faq': {
+      title: 'Puntovivo FAQs · admin password, profit & printing',
+      description:
+        'Practical answers on forgotten admin passwords, payment-method profit, commissions, upgrading to v1.21.0, thermal printers, and encrypted backups.',
     },
     '/roadmap': {
       title: 'Puntovivo public roadmap · evidence and tracked work',
