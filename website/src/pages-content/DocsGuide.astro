@@ -62,6 +62,7 @@ const hasScreenshots = guide.tasks.some(task => Boolean(task.screenshot));
               data-copy-anchor={task.id}
               data-copy-label={ui.copyLink}
               data-copied-label={ui.copiedLink}
+              data-copy-failed-label={ui.copyFailedLink}
               aria-label={`${ui.copyLink}: ${task.title}`}
               title={ui.copyLink}
             >

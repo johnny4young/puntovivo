@@ -40,6 +40,9 @@ test('manual hub has full EN/ES structural parity across guides, verticals, and 
   for (const [lang, manual] of Object.entries(locales)) {
     const other = locales[lang === 'es' ? 'en' : 'es'];
     assert.ok(manual.ui.searchResults.includes('{count}'));
+    for (const key of ['copyLink', 'copiedLink', 'copyFailedLink']) {
+      assert.ok(manual.ui[key]?.length > 5, `${lang}: ui.${key} missing`);
+    }
     assert.equal(manual.quickStart.length, 4);
     assert.ok(manual.popularQueries.length >= 4);
     assert.equal(manual.urgentLinks.length, 4);

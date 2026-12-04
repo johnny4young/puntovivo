@@ -84,6 +84,7 @@
     "rolesTitle": "Empiece según su rol",
     "copyLink": "Copiar enlace a esta sección",
     "copiedLink": "Enlace copiado",
+    "copyFailedLink": "No se pudo copiar el enlace",
     "kindLabels": {
       "guide": "Guía",
       "vertical": "Vertical",

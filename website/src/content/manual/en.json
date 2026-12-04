@@ -84,6 +84,7 @@
     "rolesTitle": "Start by your role",
     "copyLink": "Copy link to this section",
     "copiedLink": "Link copied",
+    "copyFailedLink": "Couldn't copy the link",
     "kindLabels": {
       "guide": "Guide",
       "vertical": "Vertical",

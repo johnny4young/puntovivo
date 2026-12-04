@@ -410,6 +410,12 @@
   color: var(--primary-700);
 }
 
+.docs-copy-anchor[data-copied='failed'] {
+  border-color: var(--danger-500);
+  background: var(--danger-50);
+  color: var(--danger-700);
+}
+
 /* ---------- Search bar (Hub & FAQ) ---------- */
 .docs-search-card {
   margin-bottom: 40px;

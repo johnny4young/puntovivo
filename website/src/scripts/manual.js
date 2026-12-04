@@ -326,26 +326,29 @@ document.addEventListener('click', async event => {
   const url = `${location.origin}${location.pathname}#${id}`;
   history.replaceState(null, '', `#${id}`);
   syncLanguageHashes();
+  let copied = false;
   try {
-    if (!navigator.clipboard?.writeText) return;
     await navigator.clipboard.writeText(url);
-    const copied = btn.getAttribute('data-copied-label') ?? 'Copied';
-    const original = btn.getAttribute('data-copy-label') ?? '#';
-    clearTimeout(copyTimers.get(btn));
-    btn.dataset.copied = 'true';
-    btn.textContent = '✓';
-    btn.setAttribute('title', copied);
-    copyTimers.set(
-      btn,
-      setTimeout(() => {
-        delete btn.dataset.copied;
-        btn.textContent = '#';
-        btn.setAttribute('title', original);
-      }, 1800)
-    );
+    copied = true;
   } catch {
-    /* URL hash already updated as fallback */
+    /* clipboard missing or denied: the hash is already updated, show the failed state */
   }
+  const restoreTitle = btn.getAttribute('data-copy-label') ?? '#';
+  const flashTitle = copied
+    ? (btn.getAttribute('data-copied-label') ?? 'Copied')
+    : (btn.getAttribute('data-copy-failed-label') ?? 'Copy failed');
+  clearTimeout(copyTimers.get(btn));
+  btn.dataset.copied = copied ? 'true' : 'failed';
+  btn.textContent = copied ? '✓' : '!';
+  btn.setAttribute('title', flashTitle);
+  copyTimers.set(
+    btn,
+    setTimeout(() => {
+      delete btn.dataset.copied;
+      btn.textContent = '#';
+      btn.setAttribute('title', restoreTitle);
+    }, 1800)
+  );
 });
 
 // 10. Highlight current section in the right-hand "On this page" TOC.
