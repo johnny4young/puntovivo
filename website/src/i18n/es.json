@@ -1102,8 +1102,8 @@
       },
       {
         "id": "excel",
-        "t": "Excel / Cuaderno",
-        "d": "Planilla libre o cuaderno de tienda.",
+        "t": "Excel / CSV",
+        "d": "Catálogo en planilla, formato libre.",
         "level": "manual"
       },
       {

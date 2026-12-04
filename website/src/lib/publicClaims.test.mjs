@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -331,6 +331,52 @@ test('notebook cutover and audited-movement invariant match the persisted moveme
       );
     }
   }
+
+  // The ledger column is nullable, so the actor guarantee lives in the application writers.
+  const serverSrc = path.join(repoRoot, 'packages/server/src');
+  const ledgerWriters = [];
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && entry.name !== '__tests__') walk(full);
+      } else if (/\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name)) {
+        const source = readFileSync(full, 'utf8');
+        let at = source.indexOf('insert(customerLedgerEntries)');
+        while (at !== -1) {
+          const end = source.indexOf('.run()', at);
+          assert.notEqual(end, -1, `${full}: ledger insert without .run()`);
+          ledgerWriters.push([path.relative(repoRoot, full), source.slice(at, end)]);
+          at = source.indexOf('insert(customerLedgerEntries)', end);
+        }
+      }
+    }
+  };
+  walk(serverSrc);
+  assert.ok(
+    ledgerWriters.length >= 7,
+    'expected every customer_ledger_entries writer to be scanned'
+  );
+  for (const [file, insertBlock] of ledgerWriters) {
+    assert.match(
+      insertBlock,
+      /createdBy:\s*(?!null\b|undefined\b)\S/,
+      `${file} must set createdBy`
+    );
+    assert.doesNotMatch(
+      insertBlock,
+      /createdBy:[^,\n]*\?\?/,
+      `${file} must not default a missing actor`
+    );
+  }
+  const creditLedgerHelper = read(
+    'packages/server/src/application/sales/recordCreditSaleLedger.ts'
+  );
+  assert.match(
+    creditLedgerHelper,
+    /\n\s*createdBy: string;/,
+    'credit ledger helper must require createdBy'
+  );
 
   assert.match(
     read('packages/server/src/application/launch-migration/products.ts'),

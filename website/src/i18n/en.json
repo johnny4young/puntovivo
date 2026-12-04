@@ -1102,8 +1102,8 @@
       },
       {
         "id": "excel",
-        "t": "Excel / Notebook",
-        "d": "Free-form spreadsheet or store notebook.",
+        "t": "Excel / CSV",
+        "d": "Catalog in a spreadsheet, free-form.",
         "level": "manual"
       },
       {
