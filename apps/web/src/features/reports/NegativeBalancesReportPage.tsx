@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Download, Scale, Users, Wallet } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
@@ -13,6 +14,8 @@ const ROW_LIMIT = 500;
 export function NegativeBalancesReportPage() {
   const { t } = useTranslation('receivables');
   const toast = useToast();
+  const utils = trpc.useUtils();
+  const [isExporting, setIsExporting] = useState(false);
   const query = trpc.reports.receivables.negativeBalances.useQuery(
     { limit: ROW_LIMIT },
     { staleTime: 30_000 }
@@ -21,17 +24,27 @@ export function NegativeBalancesReportPage() {
   const rows = query.data?.rows ?? [];
 
   const handleExport = async () => {
-    if (rows.length === 0) return;
+    if (rows.length === 0 || isExporting) return;
+    setIsExporting(true);
+    // The table stops at ROW_LIMIT; the file carries every customer the summary counts.
     // The export barrel stays out of the route chunk until someone exports.
     let exportToCSV: typeof import('@/services/export/exportService').exportToCSV;
+    let allRows: typeof rows;
     try {
-      ({ exportToCSV } = await import('@/services/export/exportService'));
+      const [exportService, report] = await Promise.all([
+        import('@/services/export/exportService'),
+        utils.reports.receivables.negativeBalances.fetch({ limit: 'all' }),
+      ]);
+      exportToCSV = exportService.exportToCSV;
+      allRows = report.rows;
     } catch {
       toast.error({ title: t('negativeBalances.exportError') });
       return;
+    } finally {
+      setIsExporting(false);
     }
     exportToCSV(
-      rows.map(row => ({
+      allRows.map(row => ({
         customer: row.customerName,
         taxId: row.customerTaxId ?? '',
         balance: row.balance,
@@ -67,6 +80,7 @@ export function NegativeBalancesReportPage() {
             size="compact"
             variant="outline"
             data-testid="negative-balances-export-csv"
+            disabled={isExporting}
             onClick={() => void handleExport()}
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />

@@ -117,13 +117,13 @@ function compareRows(a: RawRow, b: RawRow): number {
 export function listNegativeCustomerBalances(
   db: DatabaseInstance,
   tenantId: string,
-  limit: number
+  limit: number | 'all'
 ): NegativeBalancesReport {
   const raw = db.all<RawRow>(negativeBalancesSql(tenantId)).sort(compareRows);
   const totalCents = raw.reduce((sum, row) => sum + row.balance_cents, 0);
   return {
     summary: { customerCount: raw.length, totalBalance: roundMoney(totalCents / 100) },
-    rows: raw.slice(0, limit).map(row => ({
+    rows: (limit === 'all' ? raw : raw.slice(0, limit)).map(row => ({
       customerId: row.customer_id,
       customerName: row.customer_name,
       customerTaxId: row.customer_tax_id,

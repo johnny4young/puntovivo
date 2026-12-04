@@ -2798,7 +2798,7 @@
   {
     "path": "reports.receivables.negativeBalances",
     "kind": "query",
-    "input": "object{limit?:integer[min=1,max=500]=100}",
+    "input": "object{limit?:integer[min=1,max=500]|literal(\"all\")}",
     "output": "inferred"
   },
   {

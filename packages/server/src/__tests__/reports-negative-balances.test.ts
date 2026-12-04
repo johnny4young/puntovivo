@@ -252,6 +252,42 @@ describe('reports.receivables.negativeBalances', () => {
     expect(report.summary.customerCount).toBe(7);
   });
 
+  it('returns every row past the 500 page cap when the export asks for all', async () => {
+    const bulkTenantId = nanoid();
+    const db = getDatabase();
+    await db.insert(tenants).values({
+      id: bulkTenantId,
+      slug: `nb-bulk-${bulkTenantId.slice(0, 6)}`,
+      name: 'Bulk Tenant',
+    });
+    const bulk = Array.from({ length: 505 }, (_, index) => ({
+      id: nanoid(),
+      tenantId: bulkTenantId,
+      name: `Bulk ${String(index).padStart(3, '0')}`,
+    }));
+    await db.insert(customers).values(bulk);
+    await db.insert(customerLedgerEntries).values(
+      bulk.map(customer => ({
+        id: nanoid(),
+        tenantId: bulkTenantId,
+        customerId: customer.id,
+        kind: 'payment' as const,
+        amount: -1,
+        occurredAt: '2026-04-01 09:00:00',
+      }))
+    );
+    const bulkCaller = caller('admin', bulkTenantId).reports.receivables;
+
+    const page = await bulkCaller.negativeBalances({ limit: 500 });
+    expect(page.rows).toHaveLength(500);
+    const full = await bulkCaller.negativeBalances({ limit: 'all' });
+    expect(full.rows).toHaveLength(505);
+    expect(full.summary).toEqual({ customerCount: 505, totalBalance: -505 });
+    await expect(bulkCaller.negativeBalances({ limit: 501 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
   it('rejects cashiers and never writes to the ledger', async () => {
     const db = getDatabase();
     const ledgerCount = () =>
