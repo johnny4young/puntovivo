@@ -11,6 +11,12 @@
     "required": "Required",
     "optional": "Optional"
   },
+  "optionalGroup": {
+    "show_one": "Optional setup ({{count}})",
+    "show_other": "Optional setup ({{count}})",
+    "hide_one": "Hide optional setup ({{count}})",
+    "hide_other": "Hide optional setup ({{count}})"
+  },
   "next": {
     "eyebrow": "Next required decision",
     "title": "Complete {{section}}",

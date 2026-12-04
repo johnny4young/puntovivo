@@ -35,7 +35,7 @@ import { roundMoney } from '@/lib/money';
 import { percentOf } from '@/features/sales/cashTender';
 import type { SuspendedSalesPanel } from '@/features/sales/SuspendedSalesPanel';
 import type { ProductSearchSelection, UserRole } from '@/types';
-import type { SaleCartItem } from '@/features/sales/saleCart';
+import { hasCartTierPricing, type SaleCartItem } from '@/features/sales/saleCart';
 import { canAccessRole, managerOrAdminRoles } from '@/features/auth/roleAccess';
 import { useRegisterZone } from '@/features/modules/useRegisterZone';
 import { SaleCompleteStrip, type CompletedSaleSummary } from './SaleCompleteStrip';
@@ -530,15 +530,7 @@ export function SalesScreen({
   };
 
   // Only expose the P1/P2/P3 tier bar when tiers are actually in use on this ticket.
-  const hasTierPricing =
-    activePriceTier > 1 ||
-    cartItems.some(
-      item =>
-        (item.tierPrices?.price2 ?? 0) > 0 ||
-        (item.tierPrices?.price3 ?? 0) > 0 ||
-        (item.catalogUnitPrice2 ?? 0) > 0 ||
-        (item.catalogUnitPrice3 ?? 0) > 0
-    );
+  const hasTierPricing = hasCartTierPricing(activePriceTier, cartItems);
 
   return (
     <>

@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { MAX_SITE_QUICK_KEYS } from '../../../packages/shared/src/quick-keys';
+import { getSqliteBusyTimeoutMs } from '../../shared/sqlite-busy-timeout';
 import { E2E_PASSWORD } from './app';
 
 const DB_PATH = join(process.cwd(), 'packages/server/data/local.db');
 const SITE_STOCK = 8;
-const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5000;
 
 export interface BusinessSite {
   id: string;
@@ -285,18 +285,6 @@ export interface CustomerValueEvidence {
   pointsLedger: number;
   storeCredit: number;
   storeCreditLedger: number;
-}
-
-function getSqliteBusyTimeoutMs() {
-  const raw = process.env.PUNTOVIVO_SQLITE_BUSY_TIMEOUT_MS;
-  if (!raw) {
-    return DEFAULT_SQLITE_BUSY_TIMEOUT_MS;
-  }
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 60_000) {
-    throw new Error('PUNTOVIVO_SQLITE_BUSY_TIMEOUT_MS must be an integer from 0 to 60000');
-  }
-  return parsed;
 }
 
 function openDb() {
@@ -681,7 +669,7 @@ function seedPricedSaleScenario(seed: string, price: number): SeededSaleScenario
           `Expected one product and one unit price, updated ${product.changes}/${unit.changes}`
         );
       }
-    })();
+    }).immediate();
     return scenario;
   } finally {
     db.close();
@@ -900,7 +888,7 @@ export function seedPromotionCustomerValueScenario(
         scenario.admin.id,
         now
       );
-    })();
+    }).immediate();
 
     return { ...scenario, customer, initialPoints, initialStoreCredit };
   } finally {
@@ -1026,7 +1014,7 @@ export function seedProviderPayableScenario(seed: string): SeededProviderPayable
         purchase.total,
         purchase.total
       );
-    })();
+    }).immediate();
     return { ...scenario, purchase };
   } finally {
     db.close();
@@ -1147,7 +1135,7 @@ function seedIsolatedAdminTenant(
           role, is_active, created_at, updated_at
         ) values (?, ?, ?, ?, ?, 1, 'admin', 1, ?, ?)`
       ).run(adminId, tenantId, email, `E2E ${label} Admin ${suffix}`, passwordHash, now, now);
-    })();
+    }).immediate();
 
     return {
       tenantId,
@@ -1284,7 +1272,7 @@ export function seedVerticalReadinessScenario(seed: string): SeededFiscalProfile
           now
         );
       }
-    })();
+    }).immediate();
     return scenario;
   } finally {
     db.close();
@@ -1355,7 +1343,7 @@ export function seedHourlyPayrollScenario(seed: string): SeededHourlyPayrollScen
         ) values (?, ?, ?, ?, '2026-08-03T12:00:00.000Z',
           '2026-08-03T12:00:01.000Z', ?, ?)`
       ).run(makeId('e2e_hourly_shift'), scenario.tenantId, worker.id, scenario.site.id, now, now);
-    })();
+    }).immediate();
     return { ...scenario, worker, workerName, expectedWorkedSeconds: 1 };
   } finally {
     db.close();
@@ -1406,7 +1394,7 @@ export function seedRestaurantTableCatalog(
         now,
         now
       );
-    })();
+    }).immediate();
 
     return { targetName, totalTables };
   } finally {
@@ -1479,7 +1467,7 @@ export function seedCashierWithoutSession(seed: string): SeededSaleScenario {
       }
     });
 
-    seedAvailableRegisters();
+    seedAvailableRegisters.immediate();
 
     return scenario;
   } finally {
@@ -1558,7 +1546,7 @@ export function seedCustomerAccountScenario(seed: string): SeededCustomerAccount
            id, tenant_id, customer_id, occurred_at, kind, amount, note, created_at
          ) values (?, ?, ?, ?, 'adjustment', ?, 'E2E opening balance', ?)`
       ).run(makeId('e2e_account_ledger'), scenario.tenantId, customer.id, now, owed, now);
-    })();
+    }).immediate();
     return { ...scenario, cashSessionId, customer, creditLimit, owed };
   } finally {
     db.close();
@@ -1654,7 +1642,7 @@ export function seedCustomerDisplayScenario(seed: string): SeededCashSessionScen
         now,
         now
       );
-    })();
+    }).immediate();
     return scenario;
   } finally {
     db.close();

@@ -181,7 +181,6 @@ describe('CompanyReadinessCard', () => {
     function expectProgress(ready: number, total = 2) {
       const label = progressLabel(ready, total);
       const progress = screen.getByRole('progressbar', { name: new RegExp(`^${label}`) });
-      expect(screen.getAllByTestId(/^company-guided-step-/)).toHaveLength(6);
       expect(progress).toHaveAttribute('aria-valuemin', '0');
       expect(progress).toHaveAttribute('aria-valuemax', String(total));
       expect(progress).toHaveAttribute('aria-valuenow', String(ready));
@@ -215,6 +214,9 @@ describe('CompanyReadinessCard', () => {
       expect(screen.getByTestId('company-readiness-progress')).toHaveTextContent(
         language === 'en' ? '1 to review · 3 optional' : '1 por revisar · 3 opcionales'
       );
+      expect(screen.getAllByTestId(/^company-guided-step-/)).toHaveLength(4);
+      fireEvent.click(screen.getByTestId('company-guided-optional-toggle'));
+      expect(screen.getAllByTestId(/^company-guided-step-/)).toHaveLength(6);
       for (const [id, status] of [
         ['businessType', 'optional'],
         ['business', 'ready'],
@@ -311,13 +313,18 @@ describe('CompanyReadinessCard', () => {
     });
   });
 
-  it('shows six approachable areas and only the next required decision', () => {
+  it('shows primary Day-1 areas upfront and tucks optional steps behind a disclosure until acknowledged', () => {
     setReadiness();
     render(<CompanyReadinessCard />);
 
-    for (const step of ['businessType', 'business', 'selling', 'fiscal', 'payments', 'devices']) {
+    for (const step of ['businessType', 'business', 'selling', 'fiscal']) {
       expect(screen.getByTestId(`company-guided-step-${step}`)).toBeInTheDocument();
     }
+    expect(screen.getAllByTestId(/^company-guided-step-/)).toHaveLength(4);
+    expect(screen.queryByTestId('company-guided-step-payments')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('company-guided-step-devices')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('company-guided-optional-toggle'));
     expect(screen.getAllByTestId(/^company-guided-step-/)).toHaveLength(6);
     expect(screen.getByTestId('company-guided-step-selling')).toHaveAttribute(
       'data-status',
@@ -334,20 +341,38 @@ describe('CompanyReadinessCard', () => {
     expect(screen.queryByText('Sync')).not.toBeInTheDocument();
   });
 
-  it('lets the operator inspect an optional area without exposing the full matrix', () => {
+  it('lets the operator expand and inspect an optional area on Day 1 or via direct deep link', () => {
     setReadiness({
       blockerCount: 0,
       sections: sampleSections().map(section =>
         section.status === 'blocker' ? { ...section, status: 'ready' } : section
       ),
     });
-    render(<CompanyReadinessCard />);
+    const { unmount } = render(<CompanyReadinessCard />);
 
+    // Day-1 default focuses on Selling rather than jumping to Devices, with 3 optional steps collapsed.
+    expect(screen.getAllByTestId(/^company-guided-step-/)).toHaveLength(3);
+    expect(screen.getByTestId('company-guided-detail-selling')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('company-guided-optional-toggle'));
     fireEvent.click(screen.getByTestId('company-guided-step-devices'));
 
     expect(screen.getByTestId('company-guided-detail-devices')).toBeInTheDocument();
     expect(screen.getByText('Peripherals')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Configure if needed' })).toBeInTheDocument();
+
+    // Collapsing while an optional step is active returns focus to the primary Day-1 step.
+    fireEvent.click(screen.getByTestId('company-guided-optional-toggle'));
+    expect(screen.queryByTestId('company-guided-step-devices')).not.toBeInTheDocument();
+    expect(screen.getByTestId('company-guided-detail-selling')).toBeInTheDocument();
+    unmount();
+
+    // Direct URL deep link to an optional step auto-expands the optional group and keeps it open when inspecting a primary step.
+    render(<CompanyReadinessCard />, { initialEntries: ['/company?step=devices'] });
+    expect(screen.getByTestId('company-guided-step-devices')).toBeInTheDocument();
+    expect(screen.getByTestId('company-guided-detail-devices')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('company-guided-step-business'));
+    expect(screen.getByTestId('company-guided-step-devices')).toBeInTheDocument();
   });
 
   it('normalizes the legacy readiness tab before selecting a guided step', () => {
@@ -365,6 +390,7 @@ describe('CompanyReadinessCard', () => {
       { initialEntries: ['/company?tab=readiness'] }
     );
 
+    fireEvent.click(screen.getByTestId('company-guided-optional-toggle'));
     fireEvent.click(screen.getByTestId('company-guided-step-devices'));
 
     expect(screen.getByTestId('location-probe')).toHaveTextContent('/company?step=devices');
@@ -399,6 +425,8 @@ describe('CompanyReadinessCard', () => {
 
     expect(screen.queryByTestId('company-readiness-acknowledge')).not.toBeInTheDocument();
     expect(screen.getByTestId('company-readiness-continue')).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^company-guided-step-/)).toHaveLength(6);
+    expect(screen.queryByTestId('company-guided-optional-toggle')).not.toBeInTheDocument();
   });
 
   it('routes touch-register verticals to /touch when continuing to sell', () => {
@@ -446,6 +474,8 @@ describe('CompanyReadinessCard', () => {
       ),
     });
     const { container } = render(<CompanyReadinessCard />);
+    await assertNoA11yViolations(container);
+    fireEvent.click(screen.getByTestId('company-guided-optional-toggle'));
     await assertNoA11yViolations(container);
   });
 });

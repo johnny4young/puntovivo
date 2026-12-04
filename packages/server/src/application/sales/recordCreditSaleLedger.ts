@@ -35,16 +35,18 @@ export interface RecordCreditSaleLedgerInput {
   /** Amount carried on credit (in tenant currency). Must be > 0; the
    * caller is expected to skip the helper when the amount is zero. */
   creditAmount: number;
-  /** User id (cashier) creating the entry. Optional in the type so
-   * batch tooling can pass null, but production paths always have
-   * a user. */
-  createdBy?: string | null;
+  /** User id (cashier) creating the entry. Required: every ledger row
+   * must carry its actor. */
+  createdBy: string;
   /** Optional note — usually populated with the receipt number so
    * the ledger row is auditable end-to-end. */
   note?: string | null;
 }
 
 export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): { id: string } {
+  if (typeof input.createdBy !== 'string' || input.createdBy.trim() === '') {
+    throw new Error('recordCreditSaleLedger requires a non-empty createdBy actor');
+  }
   if (!Number.isFinite(input.creditAmount) || input.creditAmount <= 0) {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
@@ -75,7 +77,7 @@ export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): { id
       amount: roundMoney(Math.abs(input.creditAmount)),
       referenceSaleId: input.saleId ?? null,
       note: input.note ?? null,
-      createdBy: input.createdBy ?? null,
+      createdBy: input.createdBy,
     })
     .run();
   return { id };

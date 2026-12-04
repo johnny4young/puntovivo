@@ -11,6 +11,12 @@
     "required": "Obligatoria",
     "optional": "Opcional"
   },
+  "optionalGroup": {
+    "show_one": "Configuración opcional ({{count}})",
+    "show_other": "Configuración opcional ({{count}})",
+    "hide_one": "Ocultar configuración opcional ({{count}})",
+    "hide_other": "Ocultar configuración opcional ({{count}})"
+  },
   "next": {
     "eyebrow": "Siguiente decisión obligatoria",
     "title": "Complete {{section}}",
