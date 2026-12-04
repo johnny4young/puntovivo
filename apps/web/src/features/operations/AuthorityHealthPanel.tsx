@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { copyText } from '@/lib/clipboard';
 import { trpc } from '@/lib/trpc';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { translateServerError } from '@/lib/translateServerError';
@@ -112,10 +113,11 @@ export function AuthorityHealthPanel({
   } = usePaginatedRows(devices, 8);
   async function copyLatestCode(): Promise<void> {
     if (!latestCode) return;
-    await navigator.clipboard?.writeText(latestCode.code);
-    toast.success({
-      title: t('authority.pairing.copied'),
-    });
+    if (await copyText(latestCode.code)) {
+      toast.success({ title: t('authority.pairing.copied') });
+    } else {
+      toast.error({ title: t('authority.pairing.copyError') });
+    }
   }
   return (
     <div className="space-y-6">

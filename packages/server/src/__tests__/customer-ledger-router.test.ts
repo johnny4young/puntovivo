@@ -591,10 +591,13 @@ describe('customerLedger.* router', () => {
         .get();
       expect(entry).toMatchObject({ kind: 'payment', amount: -30_000, note: 'semana' });
 
+      expect(result.movementId).not.toBeNull();
+      expect(result.residualEntryId).toBeNull();
+      const movementId = result.movementId ?? '';
       const movement = await db
         .select()
         .from(cashMovements)
-        .where(eq(cashMovements.id, result.movementId))
+        .where(eq(cashMovements.id, movementId))
         .get();
       expect(movement).toMatchObject({
         sessionId,
@@ -613,7 +616,7 @@ describe('customerLedger.* router', () => {
       const audit = await db
         .select()
         .from(auditLogs)
-        .where(eq(auditLogs.resourceId, result.movementId))
+        .where(eq(auditLogs.resourceId, movementId))
         .get();
       expect(audit?.action).toBe('cash_session.movement');
       expect(audit?.metadata).toMatchObject({ customerId, ledgerEntryId: result.ledgerEntryId });
@@ -643,6 +646,136 @@ describe('customerLedger.* router', () => {
         .from(customerLedgerEntries)
         .where(eq(customerLedgerEntries.customerId, customerId));
       expect(entries).toHaveLength(1);
+    });
+
+    it('settles a whole fractional balance with whole cash plus an audited residual', async () => {
+      const customerId = await seedCustomer('Carmen Fraccion');
+      await seedDebt(customerId, 4_999.4);
+      const sessionId = await openSession();
+
+      const result = await cashierCaller().customerLedger.addTillPayment({
+        customerId,
+        amount: 4_999.4,
+      });
+      expect(result.balance).toBe(0);
+      expect(result.residualEntryId).not.toBeNull();
+
+      const db = getDatabase();
+      const entries = await db
+        .select()
+        .from(customerLedgerEntries)
+        .where(eq(customerLedgerEntries.customerId, customerId));
+      expect(entries.find(row => row.id === result.ledgerEntryId)).toMatchObject({
+        kind: 'payment',
+        amount: -4_999,
+      });
+      expect(entries.find(row => row.id === result.residualEntryId)).toMatchObject({
+        kind: 'adjustment',
+        amount: -0.4,
+      });
+      const movement = await db
+        .select()
+        .from(cashMovements)
+        .where(eq(cashMovements.id, result.movementId ?? ''))
+        .get();
+      expect(movement).toMatchObject({ type: 'paid_in', amount: 4_999 });
+      const session = await db
+        .select({ expectedBalance: cashSessions.expectedBalance })
+        .from(cashSessions)
+        .where(eq(cashSessions.id, sessionId))
+        .get();
+      expect(session?.expectedBalance).toBe(54_999);
+      const audit = await db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(eq(auditLogs.resourceId, customerId), eq(auditLogs.action, 'customer.ledger.adjust'))
+        )
+        .get();
+      expect(audit?.after).toMatchObject({
+        ledgerEntryId: result.residualEntryId,
+        amount: -0.4,
+      });
+      expect(audit?.metadata).toMatchObject({ source: 'till_payable_rounding' });
+      expect((await cashierCaller().customerLedger.getBalance({ customerId })).balance).toBe(0);
+    });
+
+    it('takes the displayed whole unit when a half-unit residual rounds up', async () => {
+      const customerId = await seedCustomer('Carmen Medio');
+      await seedDebt(customerId, 0.5);
+      const sessionId = await openSession();
+
+      const result = await cashierCaller().customerLedger.addTillPayment({
+        customerId,
+        amount: 0.5,
+      });
+      expect(result.balance).toBe(0);
+      const db = getDatabase();
+      const entries = await db
+        .select()
+        .from(customerLedgerEntries)
+        .where(eq(customerLedgerEntries.customerId, customerId));
+      expect(entries.find(row => row.id === result.ledgerEntryId)).toMatchObject({
+        kind: 'payment',
+        amount: -1,
+      });
+      expect(entries.find(row => row.id === result.residualEntryId)).toMatchObject({
+        kind: 'adjustment',
+        amount: 0.5,
+      });
+      const session = await db
+        .select({ expectedBalance: cashSessions.expectedBalance })
+        .from(cashSessions)
+        .where(eq(cashSessions.id, sessionId))
+        .get();
+      expect(session?.expectedBalance).toBe(50_001);
+      expect((await cashierCaller().customerLedger.getBalance({ customerId })).balance).toBe(0);
+    });
+
+    it('closes a residual below half a payable unit without moving the drawer', async () => {
+      const customerId = await seedCustomer('Carmen Residuo');
+      await seedDebt(customerId, 0.4);
+      const sessionId = await openSession();
+
+      const result = await cashierCaller().customerLedger.addTillPayment({
+        customerId,
+        amount: 0.4,
+      });
+      expect(result).toMatchObject({ movementId: null, balance: 0 });
+      expect(result.ledgerEntryId).toBe(result.residualEntryId);
+
+      const db = getDatabase();
+      const movements = await db
+        .select()
+        .from(cashMovements)
+        .where(eq(cashMovements.sessionId, sessionId));
+      expect(movements).toEqual([]);
+      const session = await db
+        .select({ expectedBalance: cashSessions.expectedBalance })
+        .from(cashSessions)
+        .where(eq(cashSessions.id, sessionId))
+        .get();
+      expect(session?.expectedBalance).toBe(50_000);
+      expect((await cashierCaller().customerLedger.getBalance({ customerId })).balance).toBe(0);
+    });
+
+    it('still refuses a fractional amount that does not settle the whole balance', async () => {
+      const customerId = await seedCustomer('Carmen Parcial');
+      await seedDebt(customerId, 4_999.5);
+      await openSession();
+
+      await expect(
+        cashierCaller().customerLedger.addTillPayment({ customerId, amount: 3_000.5 })
+      ).rejects.toMatchObject({ cause: { errorCode: 'SALE_TENDER_NOT_PAYABLE_UNIT' } });
+      const db = getDatabase();
+      const entries = await db
+        .select()
+        .from(customerLedgerEntries)
+        .where(eq(customerLedgerEntries.customerId, customerId));
+      expect(entries).toHaveLength(1);
+      expect(
+        await db.select().from(cashMovements).where(eq(cashMovements.tenantId, tenantId))
+      ).toEqual([]);
     });
 
     it('needs the caller to have an open register', async () => {

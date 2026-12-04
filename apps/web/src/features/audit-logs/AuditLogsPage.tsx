@@ -64,7 +64,10 @@ const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'user.pin.update',
   'auth.staff_switch',
   'auth.recovery_code.generated',
+  'auth.recovery_code.confirmed',
   'auth.recovered_with_code',
+  'auth.emergency_recovery_issued',
+  'auth.emergency_recovery_acknowledged',
   'auth.owner_recovered_locally',
   // self-service attendance lifecycle.
   'employee_shift.clock_in',

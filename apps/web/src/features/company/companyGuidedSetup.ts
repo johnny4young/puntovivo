@@ -142,6 +142,15 @@ export function isGuidedStepRequired(step: CompanyGuidedStep): boolean {
   return REQUIRED_STEP_IDS.includes(step.id) || step.status === 'blocker';
 }
 
+/**
+ * Steps shown upfront during first-time (unacknowledged) setup: business type,
+ * core required steps (`business`, `selling`), and any step with a blocker or
+ * warning. Purely optional/settled secondary steps stay one click away.
+ */
+export function isDayOnePrimaryGuidedStep(step: CompanyGuidedStep): boolean {
+  return step.id === 'businessType' || isGuidedStepRequired(step) || step.status === 'warning';
+}
+
 /** Only required steps count as progress; the rest never reads as missing work. */
 export function summarizeGuidedSteps(steps: readonly CompanyGuidedStep[]) {
   const required = steps.filter(isGuidedStepRequired);
@@ -178,18 +187,26 @@ export function findGuidedStepForSection(
 
 export function resolveInitialGuidedStep(
   steps: CompanyGuidedStep[],
-  nextRequired: CompanyReadinessSection | null
+  nextRequired: CompanyReadinessSection | null,
+  options?: { dayOneCalm?: boolean }
 ): CompanyGuidedStepId {
   // Fall back to step zero rather than mid-guide: when nothing else
   // points somewhere, the beginning is where a new operator belongs.
   if (nextRequired) {
     return findGuidedStepForSection(nextRequired.id) ?? 'businessType';
   }
-  return (
-    steps.find(step => step.status === 'warning')?.id ??
-    steps.find(step => step.status === 'optional')?.id ??
-    'businessType'
-  );
+  const firstWarning = steps.find(step => step.status === 'warning')?.id;
+  if (firstWarning) {
+    return firstWarning;
+  }
+  if (options?.dayOneCalm) {
+    return (
+      steps.find(step => isDayOnePrimaryGuidedStep(step) && step.status === 'optional')?.id ??
+      steps.find(step => step.id === 'selling')?.id ??
+      'businessType'
+    );
+  }
+  return steps.find(step => step.status === 'optional')?.id ?? 'businessType';
 }
 
 export function isCompanyGuidedStepId(value: string | null): value is CompanyGuidedStepId {

@@ -61,6 +61,8 @@ for (const language of ['en', 'es'] as const) {
         exact: true,
       })
       .click();
+    await expect(page.getByTestId('setup-recovery-codes')).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId('setup-recovery-confirm').click();
     await expect(page).toHaveURL(/\/company|\/dashboard/, { timeout: 30_000 });
     await page.reload();
     await expect(page.locator('#setup-businessName')).toHaveCount(0);

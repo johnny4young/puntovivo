@@ -585,6 +585,11 @@ export const storeCreditMovements = sqliteTable(
     uniqueIndex('idx_store_credit_movements_return_issue')
       .on(table.tenantId, table.saleReturnId)
       .where(sql`${table.kind} = 'issue' and ${table.saleReturnId} is not null`),
+    uniqueIndex('idx_store_credit_movements_void_issue')
+      .on(table.tenantId, table.accountId, table.saleId)
+      .where(
+        sql`${table.kind} = 'issue' and ${table.saleReturnId} is null and ${table.saleId} is not null`
+      ),
     uniqueIndex('idx_store_credit_movements_payment_redeem')
       .on(table.tenantId, table.salePaymentId)
       .where(sql`${table.kind} = 'redeem' and ${table.salePaymentId} is not null`),

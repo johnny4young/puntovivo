@@ -26,6 +26,7 @@ const sources = t('migracion.sources');
 const selected = sources[0];
 const steps = t('migracion.steps');
 const mapping = t('migracion.mapping');
+const notebookCards = t('migracion.notebookCards');
 const faq = t('migracion.faq');
 ---
 
@@ -168,6 +169,38 @@ const faq = t('migracion.faq');
       <Icon name="info" size={12} /> {t('migracion.sampleFootA')} <span class="mono">0</span>{
         t('migracion.sampleFootB')
       } <span class="mono">EX</span>.
+    </div>
+  </div>
+</section>
+
+<section class="pv-shell pv-section" id="cuaderno-excel">
+  <div class="head">
+    <span class="pv-kicker">{t('migracion.notebookKicker')}</span>
+    <h2 class="pv-display">{t('migracion.notebookTitle')}</h2>
+    <p class="desc">{t('migracion.notebookDesc')}</p>
+  </div>
+  <div class="pv-features mg-notebook-grid">
+    {
+      notebookCards.map(card => (
+        <article class="pv-card pv-feature mg-notebook-card">
+          <span class="glyph">
+            <Icon name={card.icon} size={18} />
+          </span>
+          <span class="mg-notebook-kicker">{card.kicker}</span>
+          <h3>{card.title}</h3>
+          <p>{card.body}</p>
+          <p class="mg-notebook-example">{card.example}</p>
+        </article>
+      ))
+    }
+  </div>
+  <div class="mg-invariant">
+    <span class="mg-invariant-glyph">
+      <Icon name="shield-check" size={20} />
+    </span>
+    <div>
+      <h3>{t('migracion.invariantTitle')}</h3>
+      <p>{t('migracion.invariantBody')}</p>
     </div>
   </div>
 </section>

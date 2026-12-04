@@ -94,12 +94,12 @@ function moveBalance(
   return balanceAfter;
 }
 
-export function issueStoreCreditForReturn(
+function issueStoreCreditMovement(
   tx: DatabaseInstance,
   input: {
     tenantId: string;
     customerId: string;
-    saleReturnId: string;
+    saleReturnId: string | null;
     saleId: string;
     amount: number;
     currencyCode: string;
@@ -193,6 +193,40 @@ export function issueStoreCreditForReturn(
     })
     .run();
   return { accountId: account.id, movementId, balanceAfter, accountCreated };
+}
+
+export function issueStoreCreditForReturn(
+  tx: DatabaseInstance,
+  input: {
+    tenantId: string;
+    customerId: string;
+    saleReturnId: string;
+    saleId: string;
+    amount: number;
+    currencyCode: string;
+    createdBy: string;
+    note?: string | null;
+    now: string;
+  }
+): StoreCreditIssueResult {
+  return issueStoreCreditMovement(tx, input);
+}
+
+/** Issue store credit when voiding a credit sale whose balance was already paid down. */
+export function issueStoreCreditForVoid(
+  tx: DatabaseInstance,
+  input: {
+    tenantId: string;
+    customerId: string;
+    saleId: string;
+    amount: number;
+    currencyCode: string;
+    createdBy: string;
+    note?: string | null;
+    now: string;
+  }
+): StoreCreditIssueResult {
+  return issueStoreCreditMovement(tx, { ...input, saleReturnId: null });
 }
 
 /** Debit one store-credit tender inside the enclosing sale transaction. */

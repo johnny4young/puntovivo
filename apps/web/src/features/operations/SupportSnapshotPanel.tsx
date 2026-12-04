@@ -3,6 +3,7 @@
 import { Copy, Download, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@/components/feedback/ToastProvider';
+import { copyText } from '@/lib/clipboard';
 import { downloadFile } from '@/services/export/exportService';
 import {
   createSupportSnapshot,
@@ -20,9 +21,10 @@ export function SupportSnapshotPanel({ source, disabled }: SupportSnapshotPanelP
   const toast = useToast();
   async function copySnapshot(): Promise<void> {
     try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable');
       const snapshot = createSupportSnapshot(source);
-      await navigator.clipboard.writeText(serializeSupportSnapshot(snapshot));
+      if (!(await copyText(serializeSupportSnapshot(snapshot)))) {
+        throw new Error('Clipboard write failed');
+      }
       toast.success({
         title: t('support.snapshot.toast.copied'),
       });

@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, ShieldCheck, Store } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  Printer,
+  ShieldCheck,
+  Store,
+} from 'lucide-react';
 import { VERTICAL_PRESET_IDS, type VerticalPresetId } from '@puntovivo/shared/vertical-presets';
 import { LanguageSelector } from '@/components/form-controls/LanguageSelector';
 import { useRevalidateOnLanguageChange } from '@/hooks/useRevalidateOnLanguageChange';
 import { BrandMark } from '@/components/brand/BrandMark';
-import { vanillaClient } from '@/lib/trpc';
+import { copyText } from '@/lib/clipboard';
+import { trpc, vanillaClient } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useAuth } from './AuthProvider';
 import {
@@ -42,13 +54,32 @@ interface InstallationSetupPageProps {
 
 /** A first-use owner is not a fiscal configuration, an opening balance, or permission to sell. */
 export function InstallationSetupPage({ countries, onSignIn }: InstallationSetupPageProps) {
-  const { t, i18n } = useTranslation(['installation', 'auth', 'common', 'modules', 'errors']);
+  const { t, i18n } = useTranslation([
+    'installation',
+    'recovery',
+    'auth',
+    'common',
+    'modules',
+    'errors',
+  ]);
   const { login } = useAuth();
+  const utils = trpc.useUtils();
   const [step, setStep] = useState<0 | 1>(0);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<'created' | 'closed' | null>(null);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [copiedCodes, setCopiedCodes] = useState(false);
+  const [enteringWorkspace, setEnteringWorkspace] = useState(false);
+  const pendingCredentials = useRef<{ email: string; password: string } | null>(null);
   const submitting = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      pendingCredentials.current = null;
+    };
+  }, []);
   const nativeClaim = window.api?.session?.completeSetup;
   const form = useForm<SetupValues>({
     mode: 'onChange',
@@ -123,20 +154,38 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
         password: values.password,
       };
       try {
+        let initialCodes: string[] = [];
         if (nativeClaim) {
           const result = await nativeClaim(fields);
           if (!result.ok) throw { data: { errorCode: result.errorCode } };
+          if (Array.isArray(result.recoveryCodes) && result.recoveryCodes.length > 0) {
+            initialCodes = result.recoveryCodes;
+          }
         } else {
-          await vanillaClient.auth.completeSetup.mutate({ ...fields, token: token.trim() });
+          const result = await vanillaClient.auth.completeSetup.mutate({
+            ...fields,
+            token: token.trim(),
+          });
+          if (Array.isArray(result?.recoveryCodes) && result.recoveryCodes.length > 0) {
+            initialCodes = result.recoveryCodes;
+          }
         }
         // A successful claim must never be repeated if normal login fails or its
         // response is lost. Existing credentials are the only recovery path.
+        const normalizedEmail = values.email.trim().toLowerCase();
+        const plainPassword = values.password;
         form.reset({ ...values, password: '', confirmPassword: '', token: '' });
-        setOutcome('created');
-        try {
-          await login({ email: values.email.trim().toLowerCase(), password: values.password });
-        } catch {
-          /* Keep an explicit sign-in recovery action, never retry the claim. */
+        if (initialCodes.length > 0) {
+          pendingCredentials.current = { email: normalizedEmail, password: plainPassword };
+          setRecoveryEmail(normalizedEmail);
+          setRecoveryCodes(initialCodes);
+        } else {
+          setOutcome('created');
+          try {
+            await login({ email: normalizedEmail, password: plainPassword });
+          } catch {
+            /* Keep an explicit sign-in recovery action, never retry the claim. */
+          }
         }
       } catch (failure) {
         const code = (failure as { data?: { errorCode?: string } })?.data?.errorCode;
@@ -150,6 +199,46 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
         submitting.current = false;
       }
     })(event);
+  };
+
+  const backupMeta = () => ({
+    heading: t('recovery:modal.fileHeading'),
+    email: recoveryEmail,
+    date: new Date().toLocaleDateString(i18n.language),
+    note: t('recovery:modal.saveIt'),
+  });
+
+  const copyInitialCodes = async () => {
+    if (!recoveryCodes?.length) return;
+    setCopiedCodes(await copyText(recoveryCodes.join('\n')));
+  };
+
+  const finishIntoWorkspace = async (confirmCodes: boolean) => {
+    if (enteringWorkspace) return;
+    const creds = pendingCredentials.current;
+    if (!creds) {
+      setRecoveryCodes(null);
+      setOutcome('created');
+      return;
+    }
+    setEnteringWorkspace(true);
+    setError(null);
+    try {
+      await login(creds);
+    } catch {
+      // Keep the one-time codes and credentials on screen so the user can retry.
+      setError(t('setup.enterFailed'));
+      setEnteringWorkspace(false);
+      return;
+    }
+    pendingCredentials.current = null;
+    try {
+      if (confirmCodes) await vanillaClient.auth.confirmRecoveryCodes.mutate();
+    } catch {
+      /* Codes stay unconfirmed; the recovery banner prompts the admin to regenerate. */
+    }
+    await utils.auth.recoveryCodeStatus.invalidate().catch(() => undefined);
+    setEnteringWorkspace(false);
   };
 
   return (
@@ -181,7 +270,7 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
                   <span
                     className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border ${step >= index ? 'border-primary-500 bg-primary-50 text-primary-700' : 'border-line'}`}
                   >
-                    {step > index || outcome === 'created' ? (
+                    {step > index || outcome === 'created' || recoveryCodes !== null ? (
                       <Check className="h-4 w-4" aria-hidden="true" />
                     ) : (
                       index + 1
@@ -197,7 +286,101 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
             </div>
           </section>
           <section className="shell-panel p-6 sm:p-8" aria-busy={isSubmitting}>
-            {outcome ? (
+            {recoveryCodes ? (
+              <div className="space-y-5" role="status" data-testid="setup-recovery-step">
+                <div className="space-y-2">
+                  <h2 className="font-display text-2xl text-secondary-950">
+                    {t('setup.recoveryCodesTitle')}
+                  </h2>
+                  <p className="text-sm leading-6 text-fg2">
+                    {t('setup.recoveryCodesDescription', { count: recoveryCodes.length })}
+                  </p>
+                </div>
+                <ol
+                  data-testid="setup-recovery-codes"
+                  className="card-inset grid gap-2 px-4 py-4 font-mono text-[13px] tracking-[0.06em] text-secondary-950 sm:grid-cols-2"
+                >
+                  {recoveryCodes.map((code, index) => (
+                    <li
+                      key={code}
+                      data-testid={`setup-recovery-code-${index}`}
+                      className="select-all whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 py-2 text-center"
+                    >
+                      {code}
+                    </li>
+                  ))}
+                </ol>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void copyInitialCodes()}
+                    disabled={enteringWorkspace}
+                  >
+                    {copiedCodes ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                    {copiedCodes ? t('recovery:modal.copied') : t('recovery:modal.copy')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      void import('./recoveryCodeBackup').then(({ downloadRecoveryCodes }) =>
+                        downloadRecoveryCodes(recoveryCodes, backupMeta())
+                      );
+                    }}
+                    disabled={enteringWorkspace}
+                  >
+                    <Download className="h-4 w-4" />
+                    {t('recovery:modal.download')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      void import('./recoveryCodeBackup').then(({ printRecoveryCodes }) =>
+                        printRecoveryCodes(recoveryCodes, backupMeta())
+                      );
+                    }}
+                    disabled={enteringWorkspace}
+                  >
+                    <Printer className="h-4 w-4" />
+                    {t('recovery:modal.print')}
+                  </button>
+                </div>
+                {error && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-danger-500/20 bg-danger-50 p-3 text-sm text-danger-700"
+                  >
+                    {error}
+                  </p>
+                )}
+                <p className="text-xs leading-5 text-fg2">{t('setup.recoveryCodesLaterNote')}</p>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => void finishIntoWorkspace(false)}
+                    disabled={enteringWorkspace}
+                    data-testid="setup-recovery-skip"
+                  >
+                    {t('setup.recoveryCodesSkip')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary min-h-12"
+                    onClick={() => void finishIntoWorkspace(true)}
+                    disabled={enteringWorkspace}
+                    data-testid="setup-recovery-confirm"
+                  >
+                    {enteringWorkspace
+                      ? t('setup.enteringWorkspace')
+                      : t('setup.recoveryCodesConfirm')}
+                    {!enteringWorkspace && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
+                  </button>
+                </div>
+              </div>
+            ) : outcome ? (
               <div className="space-y-5" role="status">
                 <h2 className="font-display text-2xl">
                   {t(outcome === 'created' ? 'setup.created' : 'setup.closed')}

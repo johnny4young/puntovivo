@@ -7,6 +7,7 @@ import { resolveTenantCurrency } from '../../lib/currency.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney, roundPayable, tryRoundMoneyToSafeCents } from '../../lib/money.js';
 import { createModuleLogger } from '../../logging/logger.js';
+import { writeAuditLog } from '../../services/audit-logs.js';
 import { getActiveCashSessionForCashier } from '../../services/cash-session.js';
 import { readCustomerBalance } from '../../services/credit-limit.js';
 import { insertAuditedCashMovement } from '../cash-sessions/recordCashMovement.js';
@@ -22,8 +23,12 @@ const fallbackLog = createModuleLogger('application/customers/addCustomerTillPay
 export const TILL_PAYMENT_NOTE_MAX = 240;
 
 export interface CustomerTillPaymentResult {
+  /** Payment row for the cash taken, or the residual row when no cash changed hands. */
   ledgerEntryId: string;
-  movementId: string;
+  /** Null when only a sub-unit residual was settled and the drawer did not move. */
+  movementId: string | null;
+  /** Rounding adjustment that closed a sub-unit residual on a full settlement. */
+  residualEntryId: string | null;
   balance: number;
 }
 
@@ -31,6 +36,11 @@ export interface CustomerTillPaymentResult {
  * A customer pays down their account in cash at the register. The ledger
  * payment and the drawer's cash in commit together, so the blind close
  * expects the cash the cashier took. The payment can never exceed the debt.
+ *
+ * The drawer only takes whole payable units. Settling the entire balance is
+ * the one case that may carry a sub-unit remainder: the cash part is rounded
+ * like a sale's payable total (the figure the balance displays) and the
+ * difference closes as an audited rounding adjustment.
  */
 export async function addCustomerTillPayment(
   ctx: CashSessionContext,
@@ -46,14 +56,9 @@ export async function addCustomerTillPayment(
     });
   }
   const currencyCode = resolveTenantCurrency(ctx.db, ctx.tenantId);
-  if (roundPayable(amount, currencyCode) !== amount) {
-    throwServerError({
-      trpcCode: 'BAD_REQUEST',
-      errorCode: 'SALE_TENDER_NOT_PAYABLE_UNIT',
-      message: 'Payment amounts must use the currency payable unit',
-      details: { currencyCode },
-    });
-  }
+  const cashAmount = roundPayable(amount, currencyCode);
+  // Signed: positive when the cash was rounded up, negative when rounded down.
+  const residualAmount = roundMoney(cashAmount - amount);
   if (!ctx.siteId) {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
@@ -90,10 +95,19 @@ export async function addCustomerTillPayment(
     0,
     TILL_PAYMENT_NOTE_MAX
   );
-  const ledgerEntryId = nanoid();
+  const paymentEntryId = cashAmount > 0 ? nanoid() : null;
+  const residualEntryId = residualAmount !== 0 ? nanoid() : null;
 
-  const { movementId, auditLogId, balance } = ctx.db.transaction(tx => {
+  const { movementId, auditLogId, residualAuditLogId, balance } = ctx.db.transaction(tx => {
     const owed = readCustomerBalance(tx, ctx.tenantId, customer.id);
+    if (residualAmount !== 0 && amount !== owed) {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'SALE_TENDER_NOT_PAYABLE_UNIT',
+        message: 'Payment amounts must use the currency payable unit',
+        details: { currencyCode },
+      });
+    }
     if (amount > owed) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
@@ -103,29 +117,70 @@ export async function addCustomerTillPayment(
       });
     }
 
-    tx.insert(customerLedgerEntries)
-      .values({
-        id: ledgerEntryId,
-        tenantId: ctx.tenantId,
-        customerId: customer.id,
-        kind: 'payment',
-        amount: -amount,
-        note: userNote || null,
-        createdBy: ctx.user.id,
-      })
-      .run();
+    let written: { movementId: string | null; auditLogId: string | null } = {
+      movementId: null,
+      auditLogId: null,
+    };
+    if (paymentEntryId) {
+      tx.insert(customerLedgerEntries)
+        .values({
+          id: paymentEntryId,
+          tenantId: ctx.tenantId,
+          customerId: customer.id,
+          kind: 'payment',
+          amount: -cashAmount,
+          note: userNote || null,
+          createdBy: ctx.user.id,
+        })
+        .run();
 
-    const written = insertAuditedCashMovement(tx, {
-      tenantId: ctx.tenantId,
-      actorId: ctx.user.id,
-      session,
-      type: 'paid_in',
-      amount,
-      referenceId: ledgerEntryId,
-      note,
-      metadata: { customerId: customer.id, ledgerEntryId },
-    });
-    return { ...written, balance: roundMoney(owed - amount) };
+      written = insertAuditedCashMovement(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.user.id,
+        session,
+        type: 'paid_in',
+        amount: cashAmount,
+        referenceId: paymentEntryId,
+        note,
+        metadata: { customerId: customer.id, ledgerEntryId: paymentEntryId },
+      });
+    }
+
+    let residualAudit: string | null = null;
+    if (residualEntryId) {
+      const residualNote = 'Payable-unit rounding on full settlement';
+      tx.insert(customerLedgerEntries)
+        .values({
+          id: residualEntryId,
+          tenantId: ctx.tenantId,
+          customerId: customer.id,
+          kind: 'adjustment',
+          amount: residualAmount,
+          note: residualNote,
+          createdBy: ctx.user.id,
+        })
+        .run();
+      residualAudit = writeAuditLog({
+        tx,
+        tenantId: ctx.tenantId,
+        actorId: ctx.user.id,
+        action: 'customer.ledger.adjust',
+        resourceType: 'customer',
+        resourceId: customer.id,
+        after: { ledgerEntryId: residualEntryId, amount: residualAmount, note: residualNote },
+        metadata: {
+          source: 'till_payable_rounding',
+          cashSessionId: session.id,
+          paymentEntryId,
+          currencyCode,
+        },
+      });
+    }
+    return {
+      ...written,
+      residualAuditLogId: residualAudit,
+      balance: roundMoney(owed - amount),
+    };
   });
 
   const journalEventId = await lookupCashSessionJournalEventId(
@@ -134,28 +189,49 @@ export async function addCustomerTillPayment(
     ctx.envelope?.operationId
   );
   if (journalEventId) {
-    const effects: CashSessionJournalEffectInput[] = [
-      {
-        kind: 'cash_movement',
-        resourceType: 'cash_movements',
-        resourceId: movementId,
-        effectData: { sessionId: session.id, type: 'paid_in', amount },
-      },
-      {
-        kind: 'customer_ledger_entry',
-        resourceType: 'customer_ledger_entries',
-        resourceId: ledgerEntryId,
-        effectData: { customerId: customer.id, kind: 'payment', amount: -amount },
-      },
-      {
-        kind: 'audit_log',
-        resourceType: 'audit_logs',
-        resourceId: auditLogId,
-        effectData: { action: 'cash_session.movement' },
-      },
-    ];
+    const effects: CashSessionJournalEffectInput[] = [];
+    if (movementId && paymentEntryId && auditLogId) {
+      effects.push(
+        {
+          kind: 'cash_movement',
+          resourceType: 'cash_movements',
+          resourceId: movementId,
+          effectData: { sessionId: session.id, type: 'paid_in', amount: cashAmount },
+        },
+        {
+          kind: 'customer_ledger_entry',
+          resourceType: 'customer_ledger_entries',
+          resourceId: paymentEntryId,
+          effectData: { customerId: customer.id, kind: 'payment', amount: -cashAmount },
+        },
+        {
+          kind: 'audit_log',
+          resourceType: 'audit_logs',
+          resourceId: auditLogId,
+          effectData: { action: 'cash_session.movement' },
+        }
+      );
+    }
+    if (residualEntryId && residualAuditLogId) {
+      effects.push(
+        {
+          kind: 'customer_ledger_entry',
+          resourceType: 'customer_ledger_entries',
+          resourceId: residualEntryId,
+          effectData: { customerId: customer.id, kind: 'adjustment', amount: residualAmount },
+        },
+        {
+          kind: 'audit_log',
+          resourceType: 'audit_logs',
+          resourceId: residualAuditLogId,
+          effectData: { action: 'customer.ledger.adjust' },
+        }
+      );
+    }
     await emitCashSessionEffects(ctx.db, log, journalEventId, effects);
   }
 
-  return { ledgerEntryId, movementId, balance };
+  // At least one row exists: amount > 0 splits into a cash part, a residual, or both.
+  const ledgerEntryId = paymentEntryId ?? residualEntryId ?? '';
+  return { ledgerEntryId, movementId, residualEntryId, balance };
 }

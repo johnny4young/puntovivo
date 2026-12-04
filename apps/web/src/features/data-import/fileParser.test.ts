@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CLIPBOARD_IMPORT_MIME,
   decodeCsvBytes,
   ImportFileError,
   MAX_IMPORT_FILE_BYTES,
   MAX_IMPORT_ROWS,
   MAX_PRODUCT_IMPORT_ROWS,
+  parseClipboardTableText,
   parseCsvText,
   parseImportFile,
 } from './fileParser';
@@ -121,5 +123,126 @@ describe(' import file parser', () => {
         })
       )
     ).rejects.toMatchObject({ code: 'row_too_wide' });
+  });
+
+  it('parses spreadsheet TSV clipboard text with unquoted inch marks, quoted multiline cells, and trailing empty header columns', async () => {
+    const tsv =
+      'Nombre\tSKU\tPrecio\t\r\n' +
+      'Tubería PVC 1/2"\tTUB-01\t8500\t\r\n' +
+      '"Especial" 500g\tESP-01\t12000\t\r\n' +
+      '"Kit ""Pro""\r\n2 piezas"\tKIT-02\t24000\t\r\n';
+    const parsed = parseClipboardTableText(tsv, 'celdas-pegadas.tsv', {
+      maxRows: MAX_PRODUCT_IMPORT_ROWS,
+    });
+    expect(parsed).toEqual({
+      sourceName: 'celdas-pegadas.tsv',
+      headers: ['Nombre', 'SKU', 'Precio'],
+      rows: [
+        {
+          rowNumber: 2,
+          values: { Nombre: 'Tubería PVC 1/2"', SKU: 'TUB-01', Precio: '8500' },
+        },
+        {
+          rowNumber: 3,
+          values: { Nombre: '"Especial" 500g', SKU: 'ESP-01', Precio: '12000' },
+        },
+        {
+          rowNumber: 4,
+          values: { Nombre: 'Kit "Pro"\n2 piezas', SKU: 'KIT-02', Precio: '24000' },
+        },
+      ],
+    });
+
+    const viaFile = await parseImportFile(
+      new File([tsv], 'celdas-pegadas.tsv', { type: 'text/tab-separated-values' }),
+      { maxRows: MAX_PRODUCT_IMPORT_ROWS }
+    );
+    expect(viaFile).toEqual(parsed);
+
+    // Header inch marks, standalone CR inside quoted cells, and 1-column TSV with commas.
+    const inchHeaderTsv = 'Medida 1/2"\tSKU\r\n"Línea 1\rLínea 2"\tTUB-02\r\n';
+    expect(parseClipboardTableText(inchHeaderTsv, 'medidas.tsv')).toEqual({
+      sourceName: 'medidas.tsv',
+      headers: ['Medida 1/2"', 'SKU'],
+      rows: [{ rowNumber: 2, values: { 'Medida 1/2"': 'Línea 1\nLínea 2', SKU: 'TUB-02' } }],
+    });
+    const singleColTsv = await parseImportFile(
+      new File(['Nombre\r\nCafé, 500g\r\n'], 'unacolumna.tsv', {
+        type: 'text/tab-separated-values',
+      })
+    );
+    expect(singleColTsv).toEqual({
+      sourceName: 'unacolumna.tsv',
+      headers: ['Nombre'],
+      rows: [{ rowNumber: 2, values: { Nombre: 'Café, 500g' } }],
+    });
+
+    // Valid multiline quoted CSV headers and TSV headers containing `,"` parse without cross-mode confusion.
+    expect(
+      parseClipboardTableText('"Precio\nde venta",SKU,Nombre\n12500,CAF-1,Café', 'pasted.tsv')
+    ).toEqual({
+      sourceName: 'pasted.tsv',
+      headers: ['Precio\nde venta', 'SKU', 'Nombre'],
+      rows: [
+        { rowNumber: 2, values: { 'Precio\nde venta': '12500', SKU: 'CAF-1', Nombre: 'Café' } },
+      ],
+    });
+    expect(
+      parseClipboardTableText('Medida,"pulgada\tSKU\r\nTubo\tTUB-01\r\n', 'medidas.tsv', {
+        allowCsvFallback: false,
+      })
+    ).toEqual({
+      sourceName: 'medidas.tsv',
+      headers: ['Medida,"pulgada', 'SKU'],
+      rows: [{ rowNumber: 2, values: { 'Medida,"pulgada': 'Tubo', SKU: 'TUB-01' } }],
+    });
+    expect(parseClipboardTableText('Col1,"A\tCol2\r\nVal1\tVal2"\r\n', 'tabla.tsv')).toEqual({
+      sourceName: 'tabla.tsv',
+      headers: ['Col1,"A', 'Col2'],
+      rows: [{ rowNumber: 2, values: { 'Col1,"A': 'Val1', Col2: 'Val2"' } }],
+    });
+
+    // Non-empty cell under a trimmed trailing empty header must still fail closed.
+    expect(() =>
+      parseClipboardTableText('Nombre\tSKU\t\r\nTubería\tTUB-01\textra\r\n', 'celdas-pegadas.tsv')
+    ).toThrowError(expect.objectContaining<Partial<ImportFileError>>({ code: 'row_too_wide' }));
+    // Unclosed multiline quote in TSV must still fail closed.
+    expect(() =>
+      parseClipboardTableText('Nombre\tSKU\r\n"Kit sin cerrar\r\nOTRA\tSKU-2\r\n', 'celdas.tsv')
+    ).toThrowError(expect.objectContaining<Partial<ImportFileError>>({ code: 'malformed_csv' }));
+  });
+
+  it('falls back to CSV for pasted text only when every data row carries the delimiter', async () => {
+    // One column whose header holds a comma or semicolon stays a single column.
+    expect(parseClipboardTableText('Nombre, marca\r\nCafé\r\nTé\r\n', 'pegado.tsv')).toEqual({
+      sourceName: 'pegado.tsv',
+      headers: ['Nombre, marca'],
+      rows: [
+        { rowNumber: 2, values: { 'Nombre, marca': 'Café' } },
+        { rowNumber: 3, values: { 'Nombre, marca': 'Té' } },
+      ],
+    });
+    expect(parseClipboardTableText('Nombre; marca\nCafé\n', 'pegado.tsv')).toEqual({
+      sourceName: 'pegado.tsv',
+      headers: ['Nombre; marca'],
+      rows: [{ rowNumber: 2, values: { 'Nombre; marca': 'Café' } }],
+    });
+    const viaPasteFile = await parseImportFile(
+      new File(['Nombre, marca\nCafé\n'], 'pegado.tsv', { type: CLIPBOARD_IMPORT_MIME }),
+      { maxRows: MAX_PRODUCT_IMPORT_ROWS }
+    );
+    expect(viaPasteFile.headers).toEqual(['Nombre, marca']);
+
+    // Real CSV text still parses as CSV, including quoted delimiters and trailing blank headers.
+    expect(parseClipboardTableText('Name,SKU\nCoffee,CAF-9\n', 'pasted.tsv')).toEqual({
+      sourceName: 'pasted.tsv',
+      headers: ['Name', 'SKU'],
+      rows: [{ rowNumber: 2, values: { Name: 'Coffee', SKU: 'CAF-9' } }],
+    });
+    expect(parseClipboardTableText('Nombre;SKU;\n"Café, 500g";CAF-1;\n', 'pegado.tsv')).toEqual({
+      sourceName: 'pegado.tsv',
+      headers: ['Nombre', 'SKU'],
+      rows: [{ rowNumber: 2, values: { Nombre: 'Café, 500g', SKU: 'CAF-1' } }],
+    });
   });
 });

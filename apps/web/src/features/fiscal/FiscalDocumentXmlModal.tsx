@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Copy, Download, Check } from 'lucide-react';
 import { Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
+import { copyText } from '@/lib/clipboard';
 import { trpc } from '@/lib/trpc';
 import { buildSemanticFilename, downloadFile } from '@/services/export/exportService';
 
@@ -72,12 +73,11 @@ export function FiscalDocumentXmlModal({
 
   const handleCopy = async () => {
     if (!xml) return;
-    try {
-      await navigator.clipboard.writeText(xml);
+    if (await copyText(xml)) {
       setJustCopied(true);
       window.setTimeout(() => setJustCopied(false), 2000);
       toast.success({ title: t('document.xml.xmlCopiedToast') });
-    } catch {
+    } else {
       toast.error({ title: t('document.xml.xmlCopyError') });
     }
   };

@@ -1,0 +1,63 @@
+{
+  "file": {
+    "loadFile": "Cargar archivo .txt",
+    "loaded": "Se detectaron {{count}} código(s) en el archivo. Elija otro si el primero ya fue usado.",
+    "noCodes": "No se encontraron códigos de recuperación válidos en ese archivo.",
+    "tooLarge": "El archivo seleccionado es demasiado grande para una hoja de códigos de recuperación.",
+    "readError": "No se pudo leer el archivo. Intente pegar el código directamente."
+  },
+  "modal": {
+    "description": "Si olvida su contraseña, cualquiera de estos {{count}} códigos de un solo uso le permite crear una nueva desde el inicio de sesión. Confirme su contraseña actual para generar un lote nuevo.",
+    "configuredOn": "Tiene {{remaining}} de {{total}} códigos activos desde el {{date}}. Generar un lote nuevo invalida los anteriores.",
+    "unconfirmedOn": "Tiene códigos sin confirmar creados el {{date}}. Generar un lote nuevo los reemplaza; confirme los códigos nuevos cuando los haya guardado.",
+    "generate": "Generar códigos",
+    "generating": "Generando…",
+    "saveIt": "Guarde estos códigos fuera de este equipo. No se volverán a mostrar y cada código sirve una sola vez.",
+    "copy": "Copiar todos",
+    "copied": "Copiado",
+    "download": "Descargar .txt",
+    "print": "Imprimir",
+    "cancel": "Cancelar",
+    "error": "No se pudieron generar los códigos",
+    "fileHeading": "Códigos de recuperación de Puntovivo"
+  },
+  "confirm": {
+    "action": "Ya guardé mis códigos",
+    "pending": "Guardando…",
+    "error": "No pudimos confirmar sus códigos. Intente de nuevo."
+  },
+  "banner": {
+    "missingMultiUser": "Esta instalación tiene varios usuarios y su cuenta aún no tiene códigos de recuperación confirmados.",
+    "exhausted": "No le quedan códigos de recuperación disponibles. Genere un lote nuevo para evitar perder acceso de administrador.",
+    "lowRemaining": "Solo le queda {{count}} código de recuperación en su cuenta de administrador. Genere un lote nuevo pronto.",
+    "action": "Generar códigos",
+    "dismiss": "Descartar"
+  },
+  "emergencyNotice": {
+    "message": "Su contraseña de administrador fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si usted no autorizó este cambio.",
+    "messageOther": "La contraseña de administrador de {{email}} fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si este cambio no fue autorizado.",
+    "viewAudit": "Ver auditoría",
+    "acknowledge": "Entendido"
+  },
+  "card": {
+    "title": "Recuperación de cuentas",
+    "description": "Mantenga códigos de recuperación sin conexión y un administrador de respaldo para que su negocio nunca quede bloqueado sin correo electrónico.",
+    "loading": "Cargando recuperación de cuentas",
+    "generateAction": "Generar códigos nuevos",
+    "codesHeading": "Sus códigos de recuperación",
+    "statusRemaining": "{{remaining}} de {{total}} activos",
+    "statusEmpty": "Sin códigos",
+    "statusUnconfirmed": "Sin confirmar",
+    "codesDetailConfirmed": "Tiene {{remaining}} de {{total}} códigos de un solo uso disponibles desde el {{date}}.",
+    "codesDetailMissing": "Aún no ha confirmado códigos de recuperación. Genere un lote de {{total}} códigos y guárdelos fuera de este equipo.",
+    "codesDetailUnconfirmed": "Creó {{total}} códigos el {{date}} pero aún no los confirma. Confírmelos cuando los haya guardado fuera de este equipo.",
+    "backupAdminHeading": "Administrador de respaldo",
+    "activeAdminsCount_one": "{{count}} activo",
+    "activeAdminsCount_other": "{{count}} activos",
+    "backupAdminRecommended": "Considere agregar un segundo administrador de confianza para que un socio o encargado pueda ayudar a recuperar el acceso.",
+    "manageUsers": "Ir a usuarios",
+    "expirationRecoveryWarning": "La caducidad de contraseñas aumenta el riesgo de olvidos. Genere y guarde sus códigos en Recuperación de cuentas abajo antes de exigir cambios periódicos.",
+    "staffGuardrailDescription": "Agregar la primera cuenta de personal desactiva la recuperación local de usuario único en este equipo. Genere y guarde sus códigos de recuperación primero.",
+    "staffGuardrailAction": "Generar códigos de recuperación ahora"
+  }
+}

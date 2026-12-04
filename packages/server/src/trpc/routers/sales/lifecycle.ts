@@ -248,6 +248,7 @@ export const salesLifecycleProcedures = {
         items: input.items,
         destination: input.destination,
         externalReferences: input.externalReferences,
+        expectedSettlement: input.expectedSettlement,
       });
       return result.sale;
     }),

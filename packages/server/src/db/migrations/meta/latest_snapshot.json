@@ -6,14 +6,23 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "4bbce8ac-c6f1-4393-a21c-796e8cfb8ffc",
+  "id": "df20eeea-c02c-4187-b6fe-c735fb758a75",
   "internal": {
     "indexes": {}
   },
-  "prevId": "4665c35d-633b-4f64-9be9-693feae40ced",
+  "prevId": "03518bd2-6f95-42d3-98ef-c94d402120ae",
   "tables": {
     "account_recovery_codes": {
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chk_account_recovery_codes_emergency_expiry": {
+          "name": "chk_account_recovery_codes_emergency_expiry",
+          "value": "\"account_recovery_codes\".\"kind\" <> 'emergency' OR \"account_recovery_codes\".\"expires_at\" IS NOT NULL"
+        },
+        "chk_account_recovery_codes_kind": {
+          "name": "chk_account_recovery_codes_kind",
+          "value": "\"account_recovery_codes\".\"kind\" IN ('standard', 'emergency')"
+        }
+      },
       "columns": {
         "code_hash": {
           "autoincrement": false,
@@ -22,10 +31,39 @@
           "primaryKey": false,
           "type": "text"
         },
+        "confirmed_at": {
+          "autoincrement": false,
+          "name": "confirmed_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "created_at": {
           "autoincrement": false,
           "default": "(datetime('now'))",
           "name": "created_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "expires_at": {
+          "autoincrement": false,
+          "name": "expires_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "id": {
+          "autoincrement": false,
+          "name": "id",
+          "notNull": true,
+          "primaryKey": true,
+          "type": "text"
+        },
+        "kind": {
+          "autoincrement": false,
+          "default": "'standard'",
+          "name": "kind",
           "notNull": true,
           "primaryKey": false,
           "type": "text"
@@ -41,7 +79,7 @@
           "autoincrement": false,
           "name": "user_id",
           "notNull": true,
-          "primaryKey": true,
+          "primaryKey": false,
           "type": "text"
         }
       },
@@ -68,7 +106,7 @@
             "id"
           ],
           "name": "account_recovery_codes_user_id_users_id_fk",
-          "onDelete": "no action",
+          "onDelete": "cascade",
           "onUpdate": "no action",
           "tableFrom": "account_recovery_codes",
           "tableTo": "users"
@@ -81,6 +119,13 @@
           ],
           "isUnique": false,
           "name": "idx_account_recovery_codes_tenant"
+        },
+        "idx_account_recovery_codes_user": {
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": false,
+          "name": "idx_account_recovery_codes_user"
         }
       },
       "name": "account_recovery_codes",
@@ -34902,7 +34947,8 @@
         "idx_sale_return_allocations_return_payment": {
           "columns": [
             "sale_return_id",
-            "sale_payment_id"
+            "sale_payment_id",
+            "destination"
           ],
           "isUnique": true,
           "name": "idx_sale_return_allocations_return_payment"
@@ -37382,6 +37428,16 @@
           "isUnique": false,
           "name": "idx_store_credit_movements_tenant_account"
         },
+        "idx_store_credit_movements_void_issue": {
+          "columns": [
+            "tenant_id",
+            "account_id",
+            "sale_id"
+          ],
+          "isUnique": true,
+          "name": "idx_store_credit_movements_void_issue",
+          "where": "\"store_credit_movements\".\"kind\" = 'issue' and \"store_credit_movements\".\"sale_return_id\" is null and \"store_credit_movements\".\"sale_id\" is not null"
+        },
         "idx_store_credit_movements_void_source": {
           "columns": [
             "tenant_id",
@@ -39287,6 +39343,13 @@
     "user_password_metadata": {
       "checkConstraints": {},
       "columns": {
+        "emergency_recovery_notice_at": {
+          "autoincrement": false,
+          "name": "emergency_recovery_notice_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "must_change_password": {
           "autoincrement": false,
           "default": false,

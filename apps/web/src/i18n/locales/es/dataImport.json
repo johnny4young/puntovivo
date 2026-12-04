@@ -32,6 +32,11 @@
     }
   },
   "fileSummary": "Filas de datos: {{rows}} · Columnas: {{columns}}",
+  "paste": {
+    "label": "Celdas de hoja de cálculo",
+    "placeholder": "Nombre\tSKU\tPrecio\nCafé molido 500 g\tCAF-500\t19900",
+    "sourceName": "celdas-pegadas.tsv"
+  },
   "steps": {
     "upload": {
       "kicker": "Paso 1",
@@ -84,6 +89,9 @@
   },
   "actions": {
     "chooseFile": "Elegir CSV o Excel",
+    "pasteCells": "Pegar celdas",
+    "hidePaste": "Ocultar pegado",
+    "usePastedCells": "Usar celdas pegadas",
     "downloadTemplate": "Descargar plantilla",
     "reset": "Comenzar de nuevo",
     "preview": "Validar y previsualizar",
@@ -177,7 +185,7 @@
     "hint": "Obligatorio: nombre y SKU. Las demás columnas son opcionales."
   },
   "fileErrors": {
-    "unsupported_file": "Elija un archivo .csv o .xlsx.",
+    "unsupported_file": "Elija un archivo .csv, .tsv o .xlsx.",
     "file_too_large": "El archivo supera el límite de 10 MB.",
     "empty_file": "El archivo no contiene filas de datos.",
     "empty_header": "Cada columna de origen necesita un encabezado.",

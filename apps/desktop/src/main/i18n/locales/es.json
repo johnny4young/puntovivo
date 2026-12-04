@@ -64,5 +64,12 @@
     "fatalCorruption": "La base de datos de este equipo está dañada y Puntovivo se cerró para no empeorarla. Restaure la última copia de seguridad. Código de soporte: {{code}}",
     "fatalKey": "Puntovivo no pudo abrir la base de datos con la llave de este equipo y se cerró. Contacte a soporte antes de volver a abrirlo. Código de soporte: {{code}}",
     "fatalRestartLoop": "El servidor interno de Puntovivo se detuvo varias veces en pocos minutos y la aplicación se cerró. Ábrala de nuevo; si vuelve a pasar, contacte a soporte. Código de soporte: {{code}}"
+  },
+  "emergencyRecovery": {
+    "savedTitle": "Código de recuperación de emergencia guardado",
+    "savedDetail": "El código de un solo uso está en este archivo:\n{{path}}\n\nVence en {{minutes}} minutos. Abra Puntovivo, elija ¿Olvidó su contraseña?, ingrese el código y luego elimine el archivo.",
+    "showFile": "Mostrar archivo",
+    "close": "Cerrar",
+    "failedTitle": "La recuperación de emergencia falló"
   }
 }

@@ -4,6 +4,7 @@ import type { ReactElement } from 'react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 import { ToastProvider } from '@/components/feedback/ToastProvider';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 import { CompanyBackupCard } from '../CompanyBackupCard';
 
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(
@@ -611,6 +612,30 @@ describe('CompanyBackupCard', () => {
 
       expect(getBackupEncryptionKey).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('backup-revealed-key')).toHaveTextContent(FOREIGN_KEY);
+    });
+
+    it('copies the revealed key through the legacy fallback when the async write is denied', async () => {
+      const user = userEvent.setup();
+      const { legacyCopied } = stubClipboard({ asyncApi: 'reject', legacyCopy: true });
+      buildElectronStub({
+        getBackupEncryptionKey: vi.fn().mockResolvedValue({ success: true, key: FOREIGN_KEY }),
+      });
+
+      try {
+        renderWithToast(<CompanyBackupCard />);
+        await user.click(screen.getByTestId('backup-reveal-key'));
+        await user.click(
+          within(screen.getByRole('dialog')).getByRole('button', { name: /reveal key/i })
+        );
+        await screen.findByTestId('backup-revealed-key');
+
+        await user.click(screen.getByRole('button', { name: 'Copy key' }));
+
+        expect(await screen.findByText('Backup key copied to the clipboard')).toBeInTheDocument();
+        expect(legacyCopied).toEqual([FOREIGN_KEY]);
+      } finally {
+        restoreClipboard();
+      }
     });
   });
 });

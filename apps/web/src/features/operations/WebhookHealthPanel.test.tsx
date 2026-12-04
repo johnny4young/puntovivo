@@ -1,5 +1,6 @@
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 import { render, screen } from '@/test/utils';
 import { WebhookHealthPanel } from './WebhookHealthPanel';
 
@@ -49,7 +50,9 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
       createSubscription: {
-        useMutation: (options: { onSuccess: (value: { signingSecret: string }) => Promise<void> }) => ({
+        useMutation: (options: {
+          onSuccess: (value: { signingSecret: string }) => Promise<void>;
+        }) => ({
           mutate: (input: unknown) => {
             void createMutateAsync(input).then(result => options.onSuccess(result));
           },
@@ -70,6 +73,8 @@ describe('WebhookHealthPanel', () => {
     createMutateAsync.mockClear();
   });
 
+  afterEach(() => restoreClipboard());
+
   it('shows destination health and exposes an explicit dead-letter recovery action', async () => {
     const user = userEvent.setup();
     render(<WebhookHealthPanel />);
@@ -88,8 +93,26 @@ describe('WebhookHealthPanel', () => {
     await user.type(screen.getByLabelText('HTTPS destination'), 'https://hooks.example.test/new');
     await user.click(screen.getByRole('button', { name: 'Create subscription' }));
     expect(createMutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Accounting ERP', destinationUrl: 'https://hooks.example.test/new' })
+      expect.objectContaining({
+        name: 'Accounting ERP',
+        destinationUrl: 'https://hooks.example.test/new',
+      })
     );
     expect(await screen.findByText('secret-once')).toBeInTheDocument();
+  });
+
+  it('copies the signing secret through the legacy fallback without a secure context', async () => {
+    const user = userEvent.setup();
+    const { legacyCopied } = stubClipboard({ asyncApi: 'missing', legacyCopy: true });
+    render(<WebhookHealthPanel />);
+    await user.type(screen.getByLabelText('Destination name'), 'Accounting ERP');
+    await user.type(screen.getByLabelText('HTTPS destination'), 'https://hooks.example.test/new');
+    await user.click(screen.getByRole('button', { name: 'Create subscription' }));
+    await screen.findByText('secret-once');
+
+    await user.click(screen.getByRole('button', { name: 'Copy secret' }));
+
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+    expect(legacyCopied).toEqual(['secret-once']);
   });
 });

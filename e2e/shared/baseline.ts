@@ -1576,10 +1576,10 @@ export async function prepareBaseline(db: Database.Database): Promise<void> {
     cleanupPriorRunArtifacts(db, tenantId);
     ensureSetupAcknowledged(db, tenantId);
     ensureModulesEnabled(db, tenantId);
-  })();
+  }).immediate();
 
   ensureSecondarySite(db, tenantId, companyId);
-  db.transaction(() => ensureSiteSequentials(db, tenantId))();
+  db.transaction(() => ensureSiteSequentials(db, tenantId)).immediate();
   await ensureUsers(db, tenantId);
 }
 
@@ -1653,7 +1653,7 @@ export async function prepareFirstSaleBaseline(db: Database.Database): Promise<v
          current_value = 0,
          updated_at = excluded.updated_at`
     ).run(nanoid(), tenant.id, site.id, now, now);
-  })();
+  }).immediate();
 
   const passwordHash = await argon2.hash(E2E_PASSWORD);
   db.prepare(
@@ -1720,7 +1720,7 @@ export async function prepareCompanionBaseline(db: Database.Database): Promise<v
          timezone_override = 'America/Bogota',
          updated_at = excluded.updated_at`
     ).run(tenant.id, now);
-  })();
+  }).immediate();
 
   const passwordHash = await argon2.hash(E2E_PASSWORD);
   const profiles = [
