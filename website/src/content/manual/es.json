@@ -269,9 +269,9 @@
           "steps": [
             "Cree el producto con nombre claro, SKU o código de barras y unidad base. Desactive el control de existencias solo para servicios (como instalación, corte o domicilio).",
             "Defina precio de venta, costo de compra y el impuesto aplicable (verificando si sus precios ya incluyen impuesto en Configurar el negocio → General).",
-            "Si vende por caja, docena, metro o kilogramo, agregue unidades alternativas con su factor de conversión y marque si permite cantidades fraccionarias.",
+            "Si vende por caja, docena, metro o kilogramo, agregue unidades alternativas con su factor de conversión (cada empaque puede llevar su propio código de barras) y marque si permite cantidades fraccionarias o lectura desde báscula de mostrador / códigos GS1.",
             "Si maneja listas para mayoristas o contratistas, complete hasta tres niveles de precio. En caja, el nivel de precio de un cliente se aplica expresamente al ticket para no alterar precios en silencio.",
-            "Para cargas masivas abra la guía de migración: prepare su CSV o Excel (hasta 2.000 productos por archivo con hasta tres niveles de precio), mapee columnas, revise la vista previa y confirme."
+            "Para cargas masivas abra Importar datos (guía de migración): puede subir un archivo CSV o Excel (hasta 2.000 productos por archivo con hasta tres niveles de precio) o usar Pegar celdas directamente desde Excel, Google Sheets, LibreOffice o Numbers, mapear columnas, revisar la vista previa y confirmar."
           ],
           "check": "El costo del producto queda congelado en cada venta para calcular su rentabilidad real; cambiar el costo en el catálogo después no reescribe el historial pasado. No use cambios de precio para corregir diferencias de inventario.",
           "screenshot": {
@@ -312,7 +312,27 @@
           ],
           "check": "Una caja abierta por otro operador no puede abrirse al mismo tiempo por un segundo usuario. Si hay un faltante o sobrante, revise devoluciones y movimientos de efectivo; nunca cree una venta ficticia para cuadrar el cajón.",
           "related": [
+            { "route": "/docs/operacion", "hash": "cash-handoff", "label": "Entregar y recibir caja entre turnos" },
             { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar y recuperar ventas pendientes" },
+            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Revisar y firmar el Cierre del día" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/sales.json"
+        },
+        {
+          "id": "cash-handoff",
+          "title": "Entregar y recibir caja entre turnos (relevo de cajeros)",
+          "where": "Vender → Tarjeta de caja → Entregar turno / Recibir caja · cajero, gerente o administrador",
+          "intro": "Cuando cambia de cajero a mitad de la jornada, use Entregar turno y Recibir caja para cerrar el turno saliente con conteo ciego y entregar el cajón y las ventas suspendidas al siguiente operador sin detener el mostrador.",
+          "steps": [
+            "Al finalizar su turno, abra la tarjeta de caja en Vender y elija Entregar turno (junto a Cerrar caja).",
+            "Cuente billetes y monedas por denominación en conteo ciego (el sistema nunca muestra el saldo esperado al saliente), revise el resumen del turno, las ventas suspendidas que pasarán al relevo y cualquier alerta de cambio bajo o devolución pendiente.",
+            "Deje una nota para el siguiente cajero si hace falta y firme la entrega con su PIN de personal (o con su sesión activa si no usa PIN).",
+            "El cajero entrante inicia sesión en ese equipo: en la caja en espera aparece Recibir caja en lugar de Abrir caja para que no descarte la entrega por hábito.",
+            "Al recibir, elija si conserva el cajón contado —recontando sobre las mismas denominaciones para verificar Coincide o registrar la diferencia exacta frente al saliente— o si inicia un cajón nuevo con base propia. Todas las ventas suspendidas del saliente en esa sede pasan automáticamente al entrante y el relevo queda visible en Hoy."
+          ],
+          "check": "Entregar turno cierra la sesión del cajero saliente y crea un relevo auditable; si el conteo presenta faltante o sobrante, un gerente puede registrar la explicación de la diferencia desde Hoy antes de firmar el Cierre del día.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" },
             { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Revisar y firmar el Cierre del día" }
           ],
           "source": "apps/web/src/i18n/locales/es/sales.json"
@@ -324,8 +344,8 @@
           "intro": "Verifique sede y caja abierta antes de iniciar el turno. El POS está optimizado para lector de código de barras y teclado (F1 cobra, F2 cobra en efectivo exacto, Alt+P busca).",
           "steps": [
             "Escanee o busque el producto y confirme cantidad, unidad de venta y precio. Si el producto maneja lotes o series, seleccione el lote o número de serie exacto.",
-            "Asocie un cliente cuando necesite factura con datos, crédito, nivel de precio especial o fórmula médica. Solicite aprobación de gerente si aplica un descuento restringido.",
-            "Si el cliente necesita buscar otro artículo o espera confirmación, pulse Suspender para guardar el carrito y atiéndalo después desde ventas pendientes sin bloquear la fila.",
+            "Asocie un cliente cuando necesite factura con datos, crédito, nivel de precio especial o fórmula médica. Debajo del carrito verá la barra de cuenta del cliente (saldo adeudado y cupo) con acceso a Abonar directamente en caja (el efectivo recibido entra a la sesión abierta) y al botón Fiar / A crédito junto a Cobrar; solicite aprobación de gerente si aplica un descuento restringido.",
+            "Si el cliente necesita buscar otro artículo o espera confirmación, pulse Suspender para guardar el carrito y atiéndalo después desde ventas pendientes sin bloquear la fila. Para acciones fuera de una venta normal (consultar precio, reportar sin stock, producto sin código, precio de góndola distinto, movimiento de caja, reimprimir o llamar al gerente), abra la hoja Novedad con F9 o escribiendo / en el buscador.",
             "Al cobrar elija Efectivo, Tarjeta, Transferencia (indicando el destino o cuenta si configuró canales como Nequi o Bancolombia) o divida el cobro en varios medios. Si el destino tiene un QR estático cargado, Puntovivo lo muestra en pantalla para que el cliente pague de inmediato, y permite acumular varios abonos o referencias en una misma venta. En pagos únicos en efectivo ingrese el monto recibido para mostrar y guardar el cambio en el recibo.",
             "Confirme que la venta quedó completada y conserve su número. Imprima o reimprima desde el detalle de la venta (incluyendo la evidencia del destino y referencia de transferencia); compartir por WhatsApp prepara el texto y un PNG local opcional para que usted decida el envío manual."
           ],
@@ -338,10 +358,50 @@
             "caption": "Pantalla de mostrador con búsqueda rápida, carrito en vivo y acceso directo a cobro o suspensión."
           },
           "related": [
+            { "route": "/docs/operacion", "hash": "phone-pos-quick-keys", "label": "Vender desde el celular y teclas rápidas" },
+            { "route": "/docs/operacion", "hash": "promotions-combos", "label": "Promociones, combos y etiquetas" },
             { "route": "/docs/operacion", "hash": "returns", "label": "Devolver, cambiar o anular una venta" },
             { "route": "/docs/administracion", "hash": "printing", "label": "Configurar recibos e impresoras" }
           ],
           "source": "docs/PROJECT-STATUS.md"
+        },
+        {
+          "id": "phone-pos-quick-keys",
+          "title": "Vender desde el celular (cámara) y configurar teclas rápidas por sede",
+          "where": "Vender · cajero, gerente o administrador",
+          "intro": "Cuando atiende desde un teléfono móvil o vende artículos frecuentes sin código de barras, Puntovivo adapta la caja al tamaño de pantalla y comparte una franja de teclas de un toque entre todas las cajas de la sede.",
+          "steps": [
+            "En celular, abra Vender desde un navegador seguro (HTTPS o red local configurada): verá el buscador con botón de cámara, las teclas rápidas como fichas, un ticket compacto y la barra Cobrar venta / Suspender / Fiar fija abajo.",
+            "Pulse el botón de cámara para escanear códigos de barras directamente con el teléfono (funciona en navegadores modernos de Android y iPhone, con control de linterna y avisos claros si falta permiso de cámara). La app de escritorio nunca solicita cámara.",
+            "Para productos sin código de barras (como pan, frutas, bolsas o recargas), use la franja Sin código de barras · un toque debajo del ticket (disponible también en POS Táctil).",
+            "Con rol gerente o administrador, pulse Usted elige cuáles van aquí para configurar hasta 8 teclas compartidas para toda la sede: elija producto, nombre visible, color, unidad alternativa o venta por valor («valor…» para digitar el monto y calcular la cantidad exacta según catálogo).",
+            "Al guardar, todas las cajas de esa sede reciben la misma franja al instante; al terminar una venta en celular, la tarjeta de WhatsApp le muestra el mensaje listo con Abrir WhatsApp e Imagen para enviarlo manualmente."
+          ],
+          "check": "El escaneo con cámara requiere un contexto seguro del navegador y permiso explícito del usuario; en escritorio use lector físico USB/Bluetooth. Las teclas rápidas por valor siempre respetan el precio de catálogo y el paso fraccionario del producto.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar, dividir pagos y suspender ventas" },
+            { "route": "/docs/operacion", "hash": "promotions-combos", "label": "Promociones, combos y etiquetas" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/sales.json"
+        },
+        {
+          "id": "promotions-combos",
+          "title": "Promociones (NxM, monto fijo, horarios), combos y etiquetas de góndola",
+          "where": "Promociones y Productos · administrador o gerente",
+          "intro": "Configure descuentos automáticos por calendario, arme combos o kits que descuentan sus componentes del inventario en una sola transacción y genere etiquetas de góndola listas para estantería.",
+          "steps": [
+            "Abra Promociones y cree una regla eligiendo su tipo: porcentaje, monto fijo por línea o NxM (por ejemplo 2×1 o 3×2, donde el sistema calcula exactamente las unidades gratis).",
+            "Si la promoción solo aplica ciertos días u horas (por ejemplo, fines de semana o tarde feliz), seleccione los días de la semana y la ventana horaria recurrente en la zona horaria del negocio.",
+            "Para vender combos o kits (por ejemplo, anchetas o paquetes promocionales), defina sus componentes en la ficha del producto combo: al venderse, Puntovivo descuenta atómicamente el stock de cada componente y revierte en proporción ante devoluciones parciales o anulaciones.",
+            "En bebidas o productos con envase retornable, marque la opción de envase retornable y su monto de depósito en el producto para reflejarlo de forma clara en el cobro.",
+            "Desde Productos genere etiquetas de góndola para sus estanterías y, si pesa mercancía con balanza o códigos de barras GS1, configure el formato en la sede para leer peso y precio en un escaneo."
+          ],
+          "check": "Un combo no permite anidarse dentro de otro combo ni incluir componentes controlados por lote o número de serie; si falta stock en algún componente, la venta se detiene antes de descontar parcialmente el inventario.",
+          "related": [
+            { "route": "/docs/empezar", "hash": "products", "label": "Crear productos, precios y unidades" },
+            { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar en caja" }
+          ],
+          "source": "packages/server/src/services/product-bundles.ts"
         },
         {
           "id": "returns",
@@ -349,8 +409,8 @@
           "where": "Detalle de venta · según rol y aprobación",
           "intro": "Parta siempre de la venta original para conservar trazabilidad de cantidades, lotes, números de serie y reembolso en caja.",
           "steps": [
-            "Localice la venta original por número, fecha o cliente y abra su detalle. Revise sede, líneas vendidas y cantidades ya devueltas previamente.",
-            "Para devolución total o parcial, elija las líneas y cantidades elegibles e indique el motivo.",
+            "Desde la propia caja (Vender), pulse el botón Devolución, escriba / o abra Novedad con F9 → D para abrir la hoja de devolución sin abandonar el ticket actual: escanee o digite el número de recibo o elija una venta del día. También puede localizar cualquier venta histórica por número, fecha o cliente en el historial.",
+            "Para devolución total o parcial, elija las líneas y cantidades elegibles e indique el motivo (producto dañado, cambio, error de cobro u otro). Si la devolución requiere elevación por rol o monto, pulse Pedir aprobación para seguir atendiendo o ingrese PIN aquí del gerente en la misma caja.",
             "Seleccione el método de reembolso disponible. Si devuelve efectivo, confirme que tiene una sesión de caja abierta para que el egreso cuadre el cajón.",
             "Para un cambio use el flujo de venta de reemplazo vinculada o emita saldo a favor (crédito en tienda) verificando el cliente asignado.",
             "Use Anular únicamente para revertir por completo una operación reciente cuando su rol lo permita. Verifique después existencias, estado de la venta y movimientos de caja."
@@ -368,7 +428,7 @@
           "where": "Existencias · gerente o administrador",
           "intro": "Las existencias pertenecen a cada sede por separado. Tener saldo disponible en una bodega u otra sede no aumenta el stock vendible de la sede activa.",
           "steps": [
-            "Confirme la sede activa en la barra superior antes de consultar saldos, revisar movimientos o recibir mercancía.",
+            "Confirme la sede activa en la barra superior antes de consultar saldos, revisar movimientos o recibir mercancía. Al buscar un producto en caja o catálogo también verá el stock disponible en otras sedes para decidir traslados.",
             "Registre entradas mediante una compra o la recepción de un pedido. En productos con lotes capture número de lote y fecha de vencimiento; en productos serializados registre cada serie individual.",
             "Para trasladar mercancía entre sedes use Transferencias. Registre cantidades enviadas, recepción en destino y cualquier diferencia; nunca simule un traslado creando una venta.",
             "Para validar existencias físicas cree un conteo físico, ingrese lo contado por unidad, lote o serie y envíelo para aprobación mientras la base del conteo siga vigente.",
@@ -388,10 +448,10 @@
           "intro": "Un pedido enviado todavía no suma existencias hasta registrar su recepción. Asimismo, una compra histórica no crea una deuda si no se registra explícitamente en cuentas por pagar.",
           "steps": [
             "Cree o seleccione el proveedor y abra una compra directa o un pedido. Confirme la sede receptora, unidades de compra y costos unitarios.",
-            "Envíe el pedido y registre la recepción cuando llegue la mercancía física, verificando cantidades y capturando lotes o series.",
+            "Envíe el pedido y, si necesita entregarlo al proveedor, imprima la orden de compra desde su detalle (disponible en pedidos enviados o recibidos parcialmente; lleva pie aclaratorio de que no es documento fiscal). Al recibir la mercancía física, registre el tipo y número de documento del proveedor (factura, remisión u otro), adjunte la foto o escaneo dentro de la base cifrada y capture lotes o series.",
             "Si utiliza sugerencias de reposición por stock mínimo, revise el borrador sugerido y decida si lo confirma; Puntovivo nunca envía pedidos automáticos sin aprobación.",
-            "En cuentas de proveedor registre facturas, pagos, créditos o saldos iniciales explícitos para controlar vencimientos y estado de cuenta.",
-            "Si tiene activo el módulo Cotizaciones, cree la propuesta para su cliente; una cotización aceptada se lleva a caja y se convierte una sola vez en venta conservando sus condiciones."
+            "En cuentas de proveedor registre facturas, consolidando varias compras recibidas en una sola factura del proveedor cuando le facturen por lotes, además de pagos, créditos o saldos iniciales para controlar vencimientos y estado de cuenta.",
+            "Si tiene activo el módulo Cotizaciones, cree la propuesta para su cliente y compártala en un clic con Copiar texto o Abrir WhatsApp (envío manual sin exponer notas internas); una cotización aceptada se lleva a caja y se convierte una sola vez en venta conservando sus condiciones."
           ],
           "check": "Revise costos y cantidades antes de confirmar la recepción, ya que el costo recibido alimenta la rentabilidad futura. Para devolver mercancía ya recibida use la devolución al proveedor vinculada a la compra.",
           "related": [
@@ -512,9 +572,29 @@
           },
           "related": [
             { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Consultar ganancias por medio de pago" },
+            { "route": "/docs/rentabilidad", "hash": "owner-companion", "label": "Seguir el día y aprobar desde el celular (Companion)" },
             { "route": "/docs/administracion", "hash": "users", "label": "Gestionar usuarios y roles" }
           ],
           "source": "apps/web/src/i18n/locales/es/settings.json"
+        },
+        {
+          "id": "owner-companion",
+          "title": "Seguir el día y aprobar descuentos desde el celular del dueño (Companion)",
+          "where": "Companion (/companion) · administrador, gerente o consulta",
+          "intro": "Companion convierte el teléfono del dueño o gerente en un tablero en vivo para ver cómo va el día, revisar el resumen matutino antes de abrir, recibir avisos y decidir aprobaciones de caja sin desplazarse al mostrador.",
+          "steps": [
+            "Active el módulo Companion en Configurar el negocio → Módulos y acceda desde su celular a /companion con su cuenta de administrador o gerente (el rol consulta recibe solo el pulso de lectura).",
+            "Antes de abrir la tienda, la pestaña Hoy muestra el resumen matutino («Buenos días»): el resultado sellado de ayer, el estado de documentos DIAN y del respaldo programado, las cajas sugeridas con su base y la curva esperada según el mismo día de la semana anterior.",
+            "Durante la jornada, use las cuatro pestañas —Hoy (ventas y curva horaria en vivo), Ayer (último cierre firmado), Cajas (estado y conteo por registro) y Más (notificaciones, idioma y enlace a la app completa)— para supervisar la operación.",
+            "Cuando un cajero solicite aprobación (por ejemplo, un descuento por encima de su tope), abra Ver y decidir para consultar el margen resultante, el límite del cajero, el hábito de compra del cliente y la nota; confirme con su PIN si aprueba, deja el descuento habitual del cliente o rechaza.",
+            "Para recibir alertas cuando espera una aprobación, se completa un relevo de caja o se sella el día, encienda las notificaciones push opcionales en Más para ese teléfono (requiere servidor accesible por HTTPS/red con clave de cifrado de BD; nunca incluye nombres de clientes)."
+          ],
+          "check": "Si el teléfono o el servidor pierden conexión, Companion oculta las cifras para evitar mostrar saldos desactualizados y no encola notificaciones push en diferido. Al cerrar sesión o revocar sus sesiones, el teléfono deja de recibir avisos de inmediato.",
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Revisar y firmar el Cierre del día" },
+            { "route": "/docs/operacion", "hash": "cash-handoff", "label": "Entregar y recibir caja entre turnos" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
         }
       ]
     },
@@ -650,6 +730,25 @@
           "source": "docs/OPERATIONS-RUNBOOKS.md"
         },
         {
+          "id": "dian-numbering",
+          "title": "Configurar resoluciones y rangos de numeración DIAN (Colombia)",
+          "where": "Configurar el negocio → Fiscal → Rangos de numeración DIAN · administrador",
+          "intro": "Registre sus resoluciones oficiales de numeración DIAN por sede para controlar cuántos consecutivos quedan disponibles, recibir alertas antes de que venzan y enlazar las emisiones electrónicas con datos reales.",
+          "steps": [
+            "Entre a Configurar el negocio → Fiscal y ubique la tarjeta de rangos de numeración DIAN.",
+            "Agregue un rango por sede indicando tipo de documento, ambiente (pruebas o producción), prefijo, número inicial y final y fechas de vigencia exactamente como figuran en su resolución DIAN.",
+            "Supervise la barra de consumo («quedan N») y los avisos de vencimiento («vence en N días») para renovar la resolución antes de quedarse sin consecutivos en caja.",
+            "Si falta una resolución activa al intentar facturar electrónicamente, la caja muestra un recordatorio claro con enlace directo a esta pantalla explicando qué hará la emisión.",
+            "Si utiliza el motor DIAN directo (UBL 2.1, XAdES-EPES y SOAP 1.2), cargue su certificado digital vigente y valide sus credenciales en ambiente de pruebas antes de pasar a producción."
+          ],
+          "check": "Registrar un rango en Puntovivo no crea ni tramita autorizaciones ante la DIAN: exige resolución, certificado digital y habilitación oficial vigente de su empresa. Un borrador local nunca sustituye una factura aceptada por la autoridad fiscal.",
+          "related": [
+            { "route": "/docs/administracion", "hash": "optional", "label": "Herramientas opcionales y límites honestos" },
+            { "route": "/docs/empezar", "hash": "setup", "label": "Completar la configuración guiada" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        },
+        {
           "id": "optional",
           "title": "Herramientas opcionales y límites honestos",
           "where": "Configurar el negocio, Módulos y Soporte · administrador",
@@ -709,7 +808,7 @@
         "Cargue sus productos con código de barras y unidad base. Para productos que compra por paca o caja y vende sueltos, agregue la unidad de empaque con su equivalencia.",
         "Configure el cierre ciego y, si maneja monedas físicas de $50 o $100, active el redondeo de efectivo en Configurar el negocio → General → Cierre de caja.",
         "Cree cuentas individuales con rol cajero y configure PIN de 6 dígitos si rotan turnos en la misma caja.",
-        "Configure destinos de transferencia (por ejemplo, Nequi Caja y Bancolombia) para conciliar cada abono en el Cierre del día."
+        "Configure destinos de transferencia (por ejemplo, Nequi Caja y Bancolombia) para conciliar cada abono en el Cierre del día, y cree promociones NxM, combos/kits o teclas rápidas por sede para agilizar el mostrador."
       ],
       "workflows": [
         {
@@ -757,7 +856,7 @@
         {
           "id": "tienda-faq-turnos",
           "q": "¿Cómo cambiamos de cajero entre turno de mañana y tarde sin mezclar el dinero?",
-          "a": "Al terminar el turno de la mañana, el primer cajero debe cerrar su sesión de caja contando el cajón. Luego el segundo cajero inicia sesión (o cambia de usuario) y abre una nueva sesión de caja con su propia base."
+          "a": "Use Entregar turno en la tarjeta de caja: el cajero saliente hace un conteo ciego por denominaciones, deja nota y firma con su PIN. El cajero entrante elige Recibir caja, recuenta el cajón (o inicia base nueva) y recibe automáticamente las ventas suspendidas de esa sede."
         },
         {
           "id": "tienda-faq-internet",
@@ -799,7 +898,7 @@
           "where": "Pedidos y compras → Cotizaciones",
           "steps": [
             "Cree una nueva cotización seleccionando el cliente (contratista o empresa) y agregando materiales, servicios de corte o flete y cantidades.",
-            "Verifique unidades, nivel de precio acordado e impuestos, y entregue o comparta la propuesta al cliente.",
+            "Verifique unidades, nivel de precio acordado e impuestos, y comparta la propuesta al cliente en un clic con Copiar texto o Abrir WhatsApp (o imprímala).",
             "Cuando el cliente apruebe, abra la cotización aceptada y llévela a caja para convertirla una sola vez en venta sin volver a digitar cada ítem."
           ]
         },
@@ -875,8 +974,8 @@
       "setupSteps": [
         "Aplique el perfil Restaurante en Configurar el negocio → Módulos. Verifique que queden activos POS Táctil, Servicio en mesa, Cocina KDS y Mesero Móvil.",
         "Configure su mapa de mesas por zonas (Salón, Terraza, Barra) definiendo la capacidad de comensales de cada mesa.",
-        "Cree las estaciones de cocina KDS (por ejemplo, Cocina caliente, Parrilla, Bar) y asigne a qué estación va cada categoría o plato.",
-        "Configure adicionales y grupos de modificadores (término de carne, acompañamientos, bebidas incluidas) indicando cuáles son obligatorios.",
+        "Cree las estaciones de cocina KDS (por ejemplo, Cocina caliente, Parrilla, Bar), asigne categorías o platos y elija por estación si opera Solo pantalla KDS, impresora principal de la sede o impresora térmica TCP/LAN dedicada para comandas y tickets de anulación.",
+        "Configure adicionales y grupos de modificadores (término de carne, acompañamientos, bebidas incluidas) indicando cuáles son obligatorios y, si requiere control de insumos, vincule los componentes de receta a cada modificador.",
         "En Configurar el negocio → General revise propina sugerida y cargo por servicio opcional (0% lo mantiene desactivado)."
       ],
       "workflows": [
@@ -895,8 +994,8 @@
           "title": "Dividir la cuenta de una mesa y cobrar por separado",
           "where": "Mapa de salón → Cuenta de mesa",
           "steps": [
-            "Cuando la mesa solicite pagar por separado, marque la mesa como Pidió la cuenta y abra las cuentas del servicio.",
-            "Separe los platos por comensal o subcuenta verificando que ninguna cuenta esté bloqueada simultáneamente en otra caja.",
+            "Cuando la mesa solicite pagar por separado, marque la mesa como Pidió la cuenta, imprima la precuenta si la solicitan y abra las cuentas del servicio.",
+            "Separe los platos por comensal, divida en partes iguales o reparta una línea compartida verificando que ninguna cuenta esté bloqueada simultáneamente en otra caja.",
             "Cobre cada subcuenta con su medio de pago (efectivo, tarjeta o transferencia) y cierre la mesa al liquidar todas las cuentas."
           ]
         },
@@ -1205,6 +1304,16 @@
             "Capture la evidencia de la fórmula médica verificando vigencia, cantidad autorizada y aprobación del profesional autorizado.",
             "Una vez la línea muestre Fórmula registrada, complete el cobro y entregue el recibo."
           ]
+        },
+        {
+          "id": "drogueria-fraccionamiento-bitacora",
+          "title": "Fraccionar lotes, consultar catálogo INVIMA/CUM y llevar bitácora 1403",
+          "where": "Productos → Farmacia · Existencias · Bitácora ambiental",
+          "steps": [
+            "Si vende por blíster o tableta una presentación que compró por caja, use el fraccionamiento regulado de lotes: descuenta del lote origen y crea o suma en el lote destino preservando número de lote, vencimiento, registro sanitario y costo exacto, con trazabilidad bidireccional ante retiros sanitarios.",
+            "Importe el CSV oficial de catálogo INVIMA / CUM (Datos Abiertos Colombia) para autocompletar en un clic registro sanitario, código CUM y dosis por empaque en la pestaña Farmacia de cada producto (lo que alimenta el comparador por costo por dosis en caja).",
+            "Registre diariamente en la bitácora ambiental (Resolución 1403/2007) la temperatura y humedad de mañana y tarde para área ambiente (15–30 °C, HR ≤ 70%) y nevera (2–8 °C), anotando serial del termohigrómetro y acciones correctivas cuando salga de rango, e imprima el reporte para inspección."
+          ]
         }
       ],
       "faqs": [
@@ -1350,6 +1459,17 @@
             "hash": "updates",
             "label": "Ver guía de actualización segura"
           }
+        },
+        {
+          "id": "owner-companion-how",
+          "featured": false,
+          "q": "¿Cómo sigo las ventas del día y apruebo descuentos desde mi celular (Companion)?",
+          "a": "Active el módulo Companion en Configurar el negocio → Módulos y abra /companion en su teléfono con cuenta de administrador o gerente. Verá el resumen matutino antes de abrir, las ventas y cajas en vivo, y podrá abrir Ver y decidir con margen, hábito del cliente y PIN para aprobar o rechazar solicitudes de caja; además puede activar notificaciones push opcionales en la pestaña Más.",
+          "link": {
+            "route": "/docs/rentabilidad",
+            "hash": "owner-companion",
+            "label": "Ver guía completa de Companion"
+          }
         }
       ]
     },
@@ -1386,6 +1506,50 @@
           "featured": false,
           "q": "¿Qué sigue funcionando si se va el internet?",
           "a": "En la app de escritorio puede seguir abriendo caja, cobrando, devolviendo y controlando existencias normalmente porque la base cifrada vive en su equipo. Solo quedan pendientes funciones externas (bóveda S3, proveedores de IA, facturación electrónica remota o sincronización). La versión web requiere conexión con su servidor y Companion oculta datos al quedar sin conexión."
+        },
+        {
+          "id": "cash-handoff-how",
+          "featured": false,
+          "q": "¿Cómo hacemos relevo de cajero a mitad del día sin perder ventas suspendidas?",
+          "a": "El cajero saliente pulsa Entregar turno en la tarjeta de caja, hace su conteo ciego por denominaciones y firma con su PIN. Cuando entra el siguiente cajero, la caja muestra Recibir caja: al recontar el cajón (o iniciar uno nuevo), todas las ventas suspendidas del saliente en esa sede pasan automáticamente al entrante.",
+          "link": {
+            "route": "/docs/operacion",
+            "hash": "cash-handoff",
+            "label": "Ver paso a paso de entrega y recepción de caja"
+          }
+        },
+        {
+          "id": "phone-camera-pos",
+          "featured": false,
+          "q": "¿Puedo vender y escanear códigos de barras con la cámara de mi celular?",
+          "a": "Sí. Al abrir Vender desde un navegador móvil en conexión segura (HTTPS o entorno local seguro), el buscador incluye un botón de cámara con linterna que lee códigos de barras en Android y iPhone sin instalar complementos. Además, las teclas rápidas configuradas para la sede aparecen como fichas de un toque.",
+          "link": {
+            "route": "/docs/operacion",
+            "hash": "phone-pos-quick-keys",
+            "label": "Ver guía de ventas desde celular y teclas rápidas"
+          }
+        },
+        {
+          "id": "customer-abono-register",
+          "featured": false,
+          "q": "¿Puedo cobrar un abono de crédito o fiado directamente desde la caja?",
+          "a": "Sí. Al seleccionar un cliente en Vender, debajo del carrito aparece su saldo adeudado y cupo junto al botón Abonar (y el botón Fiar / A crédito junto a Cobrar). El abono descuenta la deuda y entra automáticamente como ingreso de efectivo a la sesión de caja abierta para cuadrar el cierre ciego.",
+          "link": {
+            "route": "/docs/operacion",
+            "hash": "sales",
+            "label": "Ver guía de cobro y cuenta del cliente en caja"
+          }
+        },
+        {
+          "id": "paste-excel-import",
+          "featured": false,
+          "q": "¿Tengo que exportar a CSV para importar datos o puedo pegar directo desde Excel?",
+          "a": "Puede pegar directamente. En Importar datos, además de subir archivos CSV o Excel, tiene la opción Pegar celdas para copiar un rango desde Excel, Google Sheets, LibreOffice o Numbers y pegarlo en cualquiera de los flujos de migración (productos, clientes, proveedores, saldos o perfil fiscal).",
+          "link": {
+            "route": "/docs/empezar",
+            "hash": "products",
+            "label": "Ver guía de carga de productos e importación"
+          }
         }
       ]
     },
