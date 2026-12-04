@@ -9,7 +9,7 @@
   "modal": {
     "description": "If you forget your password, any of these {{count}} one-use codes lets you create a new one from the sign-in screen. Confirm your current password to generate a fresh batch.",
     "configuredOn": "You have {{remaining}} of {{total}} active codes since {{date}}. Generating a new batch invalidates previous codes.",
-    "unconfirmedOn": "You have unconfirmed codes created on {{date}}. Generating a new batch replaces them and marks the new codes active.",
+    "unconfirmedOn": "You have unconfirmed codes created on {{date}}. Generating a new batch replaces them; confirm the new codes once you have saved them.",
     "generate": "Generate codes",
     "generating": "Generating…",
     "saveIt": "Store these codes away from this computer. They will not be shown again and each code works once.",
@@ -17,16 +17,21 @@
     "copied": "Copied",
     "download": "Download .txt",
     "print": "Print",
-    "done": "Done",
     "cancel": "Cancel",
     "error": "The codes could not be generated",
     "fileHeading": "Puntovivo recovery codes"
+  },
+  "confirm": {
+    "action": "I saved my codes",
+    "pending": "Saving…",
+    "error": "We could not confirm your codes. Try again."
   },
   "banner": {
     "missingMultiUser": "This installation has multiple users and no confirmed recovery codes for your account.",
     "exhausted": "You have no recovery codes left. Generate a new batch to avoid losing administrator access.",
     "lowRemaining": "Only {{count}} recovery code left for your administrator account. Generate a fresh batch soon.",
-    "action": "Generate codes"
+    "action": "Generate codes",
+    "dismiss": "Dismiss"
   },
   "card": {
     "title": "Account recovery",
@@ -39,6 +44,7 @@
     "statusUnconfirmed": "Not confirmed",
     "codesDetailConfirmed": "You have {{remaining}} of {{total}} one-use codes remaining since {{date}}.",
     "codesDetailMissing": "You have not confirmed recovery codes yet. Generate a batch of {{total}} codes and keep them outside this computer.",
+    "codesDetailUnconfirmed": "You created {{total}} codes on {{date}} but have not confirmed them. Confirm them once they are saved outside this computer.",
     "backupAdminHeading": "Backup administrator",
     "activeAdminsCount_one": "{{count}} active",
     "activeAdminsCount_other": "{{count}} active",

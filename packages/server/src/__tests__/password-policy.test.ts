@@ -314,6 +314,7 @@ describe('tenant password policy', () => {
       requireNumber: true,
     });
     const { code } = await adminCaller.auth.generateRecoveryCode({ currentPassword: '1990' });
+    await adminCaller.auth.confirmRecoveryCodes();
 
     const anonCaller = appRouter.createCaller(context());
     // Wrong code must fail with AUTH_RECOVERY_INVALID rather than leaking password policy.

@@ -15,6 +15,7 @@ import {
 
 import { Badge, Button, buttonVariants } from '@/components/ui';
 import { trpc } from '@/lib/trpc';
+import { useConfirmRecoveryCodes } from '@/features/auth/useConfirmRecoveryCodes';
 
 const RecoveryCodeModal = lazy(() =>
   import('@/features/auth/RecoveryCodeModal').then(module => ({
@@ -27,6 +28,7 @@ export function CompanyAccountRecoveryCard() {
   const [modalOpen, setModalOpen] = useState(false);
 
   const statusQuery = trpc.auth.recoveryCodeStatus.useQuery();
+  const confirmCodes = useConfirmRecoveryCodes();
   const data = statusQuery.data;
 
   const configured = data?.configured ?? false;
@@ -93,8 +95,28 @@ export function CompanyAccountRecoveryCard() {
                     total: batchSize,
                     date: createdAt,
                   })
-                : t('card.codesDetailMissing', { total: batchSize })}
+                : configured && createdAt
+                  ? t('card.codesDetailUnconfirmed', { total: batchSize, date: createdAt })
+                  : t('card.codesDetailMissing', { total: batchSize })}
             </p>
+            {configured && !confirmed && (
+              <div className="mt-3">
+                <Button
+                  variant="ghost"
+                  size="compact"
+                  disabled={confirmCodes.isPending}
+                  onClick={() => confirmCodes.mutate()}
+                  data-testid="company-account-recovery-confirm"
+                >
+                  {t('confirm.action')}
+                </Button>
+                {confirmCodes.isError && (
+                  <p role="alert" className="mt-2 text-xs text-danger-700">
+                    {t('confirm.error')}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="rounded-xl border border-line bg-surface2 p-4">

@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import i18n from '@/i18n';
 import { render } from '@/test/utils';
 
 const mocks = vi.hoisted(() => ({
   role: 'admin' as 'admin' | 'cashier',
+  confirm: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false },
   status: {
     data: {
       configured: true,
@@ -31,6 +32,7 @@ vi.mock('@/lib/trpc', () => ({
       generateRecoveryCode: {
         useMutation: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
       },
+      confirmRecoveryCodes: { useMutation: () => mocks.confirm },
     },
   },
 }));
@@ -39,6 +41,8 @@ import { RecoveryCodesBanner } from './RecoveryCodesBanner';
 
 beforeEach(async () => {
   await i18n.changeLanguage('es');
+  window.localStorage.clear();
+  mocks.confirm.mutate.mockReset();
   mocks.role = 'admin';
   mocks.status = {
     data: {
@@ -105,5 +109,37 @@ describe('RecoveryCodesBanner', () => {
     };
     render(<RecoveryCodesBanner />);
     expect(screen.queryByTestId('recovery-codes-banner')).not.toBeInTheDocument();
+  });
+
+  it('confirms saved codes from the banner when a multi-user admin left them unconfirmed', () => {
+    mocks.status = {
+      data: { ...mocks.status.data, confirmed: false, activeUserCount: 2 },
+    };
+    render(<RecoveryCodesBanner />);
+    fireEvent.click(screen.getByTestId('recovery-codes-banner-confirm'));
+    expect(mocks.confirm.mutate).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId('recovery-codes-banner-dismiss')).not.toBeInTheDocument();
+  });
+
+  it('lets the low-count warning be dismissed per user until the count changes', () => {
+    mocks.status = {
+      data: { ...mocks.status.data, remainingCount: 1, activeUserCount: 2 },
+    };
+    const first = render(<RecoveryCodesBanner />);
+    fireEvent.click(screen.getByTestId('recovery-codes-banner-dismiss'));
+    expect(screen.queryByTestId('recovery-codes-banner')).not.toBeInTheDocument();
+
+    // Survives a remount (another page) for the same user and batch state.
+    first.unmount();
+    const second = render(<RecoveryCodesBanner />);
+    expect(screen.queryByTestId('recovery-codes-banner')).not.toBeInTheDocument();
+
+    // A different batch state brings the warning back.
+    mocks.status = {
+      data: { ...mocks.status.data, remainingCount: 0, configured: false, confirmed: false },
+    };
+    second.rerender(<RecoveryCodesBanner />);
+    expect(screen.getByTestId('recovery-codes-banner')).toHaveTextContent(/No le quedan códigos/);
+    expect(screen.queryByTestId('recovery-codes-banner-dismiss')).not.toBeInTheDocument();
   });
 });

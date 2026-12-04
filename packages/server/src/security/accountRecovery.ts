@@ -7,6 +7,8 @@ import {
   RECOVERY_CODE_BATCH_SIZE,
   RECOVERY_CODE_GROUP_LENGTH,
   RECOVERY_CODE_GROUPS,
+  recoveryGuardrailBlocks,
+  recoveryGuardrailBlocksFirstStaff,
 } from '@puntovivo/shared/account-recovery';
 import type { DatabaseInstance } from '../db/index.js';
 import { accountRecoveryCodes, devices, users } from '../db/schema.js';
@@ -179,10 +181,8 @@ export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPass
 }
 
 /**
- * Guardrail for any user-lifecycle write that leaves a tenant in a multi-user
- * single-admin state (where local owner recovery is off and there is no backup
- * administrator). The sole active admin must hold at least one confirmed
- * recovery code before non-admin staff can coexist with them.
+ * Pre-insert invariant for `users.create`: the first active non-admin may only join a
+ * lone admin that holds a confirmed recovery code.
  */
 export function assertRecoveryCodesBeforeMultiUser(
   tx: DatabaseInstance,
@@ -193,62 +193,61 @@ export function assertRecoveryCodesBeforeMultiUser(
   }
 ): void {
   if (!args.targetIsActive || args.targetRole === 'admin') return;
-
-  const activeUsers = tx
-    .select({ id: users.id, role: users.role })
-    .from(users)
-    .where(and(eq(users.tenantId, args.tenantId), eq(users.isActive, true)))
-    .limit(2)
-    .all();
-
-  if (activeUsers.length !== 1) return;
-  const soleOwner = activeUsers[0];
-  if (!soleOwner || soleOwner.role !== 'admin') return;
-
-  assertAdminHasConfirmedRecoveryCode(tx, args.tenantId, soleOwner.id);
+  assertRecoveryGuardrail(tx, args.tenantId, 'first-staff');
 }
 
 /**
- * Post-update invariant for `users.update`: when a role demotion or activation
- * leaves the tenant with >1 active user and exactly 1 active admin, that sole
- * remaining active admin must hold a confirmed recovery code.
+ * Post-update invariant for `users.update`: when a role demotion, activation or
+ * deactivation leaves the tenant with >1 active user and exactly 1 active admin,
+ * that admin must hold a confirmed recovery code.
  */
 export function assertSingleAdminHasRecoveryCodesAfterUpdate(
   tx: DatabaseInstance,
   tenantId: string
+): void {
+  assertRecoveryGuardrail(tx, tenantId, 'after-update');
+}
+
+function assertRecoveryGuardrail(
+  tx: DatabaseInstance,
+  tenantId: string,
+  moment: 'first-staff' | 'after-update'
 ): void {
   const activeUsers = tx
     .select({ id: users.id, role: users.role })
     .from(users)
     .where(and(eq(users.tenantId, tenantId), eq(users.isActive, true)))
     .all();
-
-  if (activeUsers.length <= 1) return;
   const activeAdmins = activeUsers.filter(row => row.role === 'admin');
-  if (activeAdmins.length !== 1) return;
+  const soleAdmin = activeAdmins.length === 1 ? activeAdmins[0] : undefined;
 
-  assertAdminHasConfirmedRecoveryCode(tx, tenantId, activeAdmins[0]!.id);
-}
-
-function assertAdminHasConfirmedRecoveryCode(
-  tx: DatabaseInstance,
-  tenantId: string,
-  adminUserId: string
-): void {
-  const confirmedCode = tx
-    .select({ id: accountRecoveryCodes.id })
-    .from(accountRecoveryCodes)
-    .where(
-      and(
-        eq(accountRecoveryCodes.userId, adminUserId),
-        eq(accountRecoveryCodes.tenantId, tenantId),
-        isNotNull(accountRecoveryCodes.confirmedAt)
+  const hasConfirmedCode = soleAdmin
+    ? Boolean(
+        tx
+          .select({ id: accountRecoveryCodes.id })
+          .from(accountRecoveryCodes)
+          .where(
+            and(
+              eq(accountRecoveryCodes.userId, soleAdmin.id),
+              eq(accountRecoveryCodes.tenantId, tenantId),
+              isNotNull(accountRecoveryCodes.confirmedAt)
+            )
+          )
+          .limit(1)
+          .get()
       )
-    )
-    .limit(1)
-    .get();
+    : false;
 
-  if (!confirmedCode) {
+  const state = {
+    activeUserCount: activeUsers.length,
+    activeAdminCount: activeAdmins.length,
+    hasConfirmedCode,
+  };
+  const blocked =
+    moment === 'first-staff'
+      ? recoveryGuardrailBlocksFirstStaff(state)
+      : recoveryGuardrailBlocks(state);
+  if (blocked) {
     throwServerError({
       trpcCode: 'PRECONDITION_FAILED',
       errorCode: 'AUTH_RECOVERY_CODES_REQUIRED',

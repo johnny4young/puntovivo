@@ -125,7 +125,7 @@ export const recoveryProcedures = {
             tenantId: ctx.tenantId,
             entries,
             now,
-            confirmedAt: now,
+            confirmedAt: null,
           });
           writeAuditLog({
             tx,

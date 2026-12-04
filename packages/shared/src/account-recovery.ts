@@ -12,6 +12,34 @@ export const RECOVERY_CODE_BATCH_SIZE = 5;
 export const RECOVERY_CODE_LOW_THRESHOLD = 1;
 export const RECOVERY_CODE_FILE_MAX_BYTES = 64 * 1024;
 
+export interface RecoveryGuardrailState {
+  activeUserCount: number;
+  activeAdminCount: number;
+  hasConfirmedCode: boolean;
+}
+
+/**
+ * True when a tenant would end up with staff next to a single active admin that holds no
+ * confirmed recovery code. Counts describe the state after the change being checked.
+ */
+export function recoveryGuardrailBlocks(state: RecoveryGuardrailState): boolean {
+  return state.activeUserCount > 1 && state.activeAdminCount === 1 && !state.hasConfirmedCode;
+}
+
+/**
+ * Creating the first active staff account next to a lone admin. Counts describe the state
+ * before the account exists; tenants that already have staff are not re-gated on creation.
+ */
+export function recoveryGuardrailBlocksFirstStaff(state: RecoveryGuardrailState): boolean {
+  return (
+    state.activeUserCount === 1 &&
+    recoveryGuardrailBlocks({
+      ...state,
+      activeUserCount: state.activeUserCount + 1,
+    })
+  );
+}
+
 const CANONICAL_CODE_PATTERN = new RegExp(
   `^[${RECOVERY_CODE_ALPHABET}]{${RECOVERY_CODE_CANONICAL_LENGTH}}$`
 );

@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import NativeDatabase from 'better-sqlite3';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -137,7 +138,7 @@ describe('recovery code format', () => {
 });
 
 describe('auth.generateRecoveryCode', () => {
-  it('stores only hashes and reports the 5-code batch as configured and confirmed', async () => {
+  it('stores only hashes and reports the 5-code batch as configured until the owner confirms it', async () => {
     const owner = await insertUser();
     const caller = appRouter.createCaller(context(owner));
 
@@ -160,7 +161,7 @@ describe('auth.generateRecoveryCode', () => {
     expect(code).toBe(codes[0]);
     const stored = server.db.select().from(accountRecoveryCodes).all();
     expect(stored).toHaveLength(5);
-    expect(stored.every(row => row.confirmedAt !== null)).toBe(true);
+    expect(stored.every(row => row.confirmedAt === null)).toBe(true);
     expect(stored.some(row => row.codeHash.includes(normalizeRecoveryCode(code)))).toBe(false);
     const verified = await Promise.all(
       stored.map(row => verifyPasswordSecurely(row.codeHash, normalizeRecoveryCode(code)))
@@ -168,11 +169,20 @@ describe('auth.generateRecoveryCode', () => {
     expect(verified.filter(Boolean)).toHaveLength(1);
     expect(await caller.auth.recoveryCodeStatus()).toMatchObject({
       configured: true,
-      confirmed: true,
+      confirmed: false,
       remainingCount: 5,
       batchSize: 5,
     });
-    expect(auditActions()).toEqual(['auth.recovery_code.generated']);
+    await caller.auth.confirmRecoveryCodes();
+    expect(await caller.auth.recoveryCodeStatus()).toMatchObject({
+      configured: true,
+      confirmed: true,
+      remainingCount: 5,
+    });
+    expect([...auditActions()].sort()).toEqual([
+      'auth.recovery_code.confirmed',
+      'auth.recovery_code.generated',
+    ]);
   });
 
   it('replaces the previous batch when regenerated', async () => {
@@ -378,9 +388,11 @@ describe('local owner recovery', () => {
     server.db.update(users).set({ isActive: false }).where(eq(users.id, cashier.id)).run();
     expect(server.localOwnerRecovery.isAvailable()).toBe(true);
 
-    await appRouter
-      .createCaller(context(owner))
-      .auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });
+    const ownerCaller = appRouter.createCaller(context(owner));
+    await ownerCaller.auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });
+    // Generated but not yet saved: the local path stays open until the owner confirms.
+    expect(server.localOwnerRecovery.isAvailable()).toBe(true);
+    await ownerCaller.auth.confirmRecoveryCodes();
     expect(server.localOwnerRecovery.isAvailable()).toBe(false);
   });
 
@@ -567,6 +579,12 @@ describe('multi-user recovery codes guardrail', () => {
     // Removing the backup admin restores single-admin state; generating codes unlocks staff creation.
     server.db.update(users).set({ isActive: false }).where(eq(users.id, backupAdmin.id)).run();
     await adminCaller().auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });
+    // Generated but not yet saved still counts as unconfirmed for the guardrail.
+    await expectErrorCode(
+      adminCaller().users.update({ id: inactiveCashier.id, isActive: true }),
+      'AUTH_RECOVERY_CODES_REQUIRED'
+    );
+    await adminCaller().auth.confirmRecoveryCodes();
 
     const createdCashier = await adminCaller().users.create({
       email: 'cashier-allowed@example.com',
@@ -579,12 +597,19 @@ describe('multi-user recovery codes guardrail', () => {
   });
 });
 
-describe('0121_recovery_codes_batch migration', () => {
-  it('rebuilds a populated N-1 account_recovery_codes table preserving legacy confirmed codes and FK integrity', () => {
-    const db = new NativeDatabase(':memory:');
-    try {
-      db.pragma('foreign_keys = ON');
-      db.exec(`
+for (const encrypted of [false, true]) {
+  describe(`0121_recovery_codes_batch migration (encrypted=${encrypted})`, () => {
+    it('rebuilds a populated N-1 account_recovery_codes table preserving legacy confirmed codes and FK integrity', () => {
+      const directory = mkdtempSync(join(tmpdir(), 'puntovivo-recovery-0121-'));
+      const db = new NativeDatabase(join(directory, 'n-1.db'));
+      try {
+        if (encrypted) {
+          db.pragma("cipher = 'sqlcipher'");
+          db.pragma('legacy = 4');
+          db.pragma(`key = "x'${'ab'.repeat(32)}'"`);
+        }
+        db.pragma('foreign_keys = ON');
+        db.exec(`
         CREATE TABLE tenants (id TEXT PRIMARY KEY NOT NULL);
         CREATE TABLE users (id TEXT PRIMARY KEY NOT NULL, tenant_id TEXT NOT NULL REFERENCES tenants(id));
         CREATE TABLE account_recovery_codes (
@@ -595,35 +620,37 @@ describe('0121_recovery_codes_batch migration', () => {
         );
         CREATE INDEX idx_account_recovery_codes_tenant ON account_recovery_codes (tenant_id);
       `);
-      db.prepare('INSERT INTO tenants (id) VALUES (?)').run('t1');
-      db.prepare('INSERT INTO users (id, tenant_id) VALUES (?, ?)').run('u1', 't1');
-      db.prepare(
-        'INSERT INTO account_recovery_codes (user_id, tenant_id, code_hash, created_at) VALUES (?, ?, ?, ?)'
-      ).run('u1', 't1', '$argon2id$legacy-hash', '2026-10-01T12:00:00.000Z');
+        db.prepare('INSERT INTO tenants (id) VALUES (?)').run('t1');
+        db.prepare('INSERT INTO users (id, tenant_id) VALUES (?, ?)').run('u1', 't1');
+        db.prepare(
+          'INSERT INTO account_recovery_codes (user_id, tenant_id, code_hash, created_at) VALUES (?, ?, ?, ?)'
+        ).run('u1', 't1', '$argon2id$legacy-hash', '2026-10-01T12:00:00.000Z');
 
-      const migrationSql = readFileSync(
-        join(import.meta.dirname, '../db/migrations/0121_recovery_codes_batch.sql'),
-        'utf8'
-      );
-      for (const statement of migrationSql.split('--> statement-breakpoint')) {
-        const trimmed = statement.trim();
-        if (trimmed) db.exec(trimmed);
+        const migrationSql = readFileSync(
+          join(import.meta.dirname, '../db/migrations/0121_recovery_codes_batch.sql'),
+          'utf8'
+        );
+        for (const statement of migrationSql.split('--> statement-breakpoint')) {
+          const trimmed = statement.trim();
+          if (trimmed) db.exec(trimmed);
+        }
+
+        expect(db.pragma('foreign_key_check')).toEqual([]);
+        const rows = db.prepare('SELECT * FROM account_recovery_codes').all();
+        expect(rows).toEqual([
+          {
+            id: 'legacy-u1',
+            user_id: 'u1',
+            tenant_id: 't1',
+            code_hash: '$argon2id$legacy-hash',
+            created_at: '2026-10-01T12:00:00.000Z',
+            confirmed_at: '2026-10-01T12:00:00.000Z',
+          },
+        ]);
+      } finally {
+        db.close();
+        rmSync(directory, { recursive: true, force: true });
       }
-
-      expect(db.pragma('foreign_key_check')).toEqual([]);
-      const rows = db.prepare('SELECT * FROM account_recovery_codes').all();
-      expect(rows).toEqual([
-        {
-          id: 'legacy-u1',
-          user_id: 'u1',
-          tenant_id: 't1',
-          code_hash: '$argon2id$legacy-hash',
-          created_at: '2026-10-01T12:00:00.000Z',
-          confirmed_at: '2026-10-01T12:00:00.000Z',
-        },
-      ]);
-    } finally {
-      db.close();
-    }
+    });
   });
-});
+}
