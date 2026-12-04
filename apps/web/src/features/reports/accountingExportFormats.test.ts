@@ -416,6 +416,37 @@ describe('journal entries for partial and refunded sales', () => {
     );
   });
 
+  it('books void-issued store credit as a receivable-to-liability reclassification', () => {
+    const voucher = makeVoucher({
+      kind: 'void_store_credit',
+      eventId: 'movement-void-credit-0001',
+      subtotal: 0,
+      discountAmount: 0,
+      taxAmount: 0,
+      tipAmount: 0,
+      total: 0,
+      ivaAmount: 0,
+      incAmount: 0,
+      refundAmount: 0,
+      lines: [],
+      payments: [{ method: 'credit', destination: 'store_credit', amount: 6_000 }],
+    });
+    const rows = buildJournalEntries([voucher]);
+
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.account === '130505')).toMatchObject({ debit: 6_000, credit: 0 });
+    expect(rows.find(row => row.account === '280505')).toMatchObject({ debit: 0, credit: 6_000 });
+    expect(rows.every(row => row.voucher.includes('-ANU-'))).toBe(true);
+    expect(buildSiigoInvoiceRows([voucher])).toEqual([]);
+    const generic = buildGenericVoucherRows([voucher]);
+    expect(generic).toHaveLength(1);
+    expect(generic[0]).toMatchObject({
+      eventType: 'void_store_credit',
+      saleTotal: 0,
+      paymentMethods: 'store_credit:-6000',
+    });
+  });
+
   it('fails closed instead of inventing the missing refund allocation', () => {
     const corruptRefund = makeVoucher({
       kind: 'refund',
