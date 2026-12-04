@@ -140,6 +140,8 @@ test('clean-install full day: freeze, resume, cash sale, partial return, close a
   await page.locator('#setup-confirmPassword').fill('ReconPassword42!');
   await page.locator('#setup-token').fill(installation.token);
   await page.getByRole('button', { name: 'Create my workspace', exact: true }).click();
+  await expect(page.getByTestId('setup-recovery-codes')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('setup-recovery-confirm').click();
   await expect(page.getByRole('button', { name: /Recon Owner/ })).toBeVisible({ timeout: 30_000 });
 
   // Configure sale numbering sequence.

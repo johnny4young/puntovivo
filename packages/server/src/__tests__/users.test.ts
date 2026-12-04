@@ -4,7 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { hash } from 'argon2';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
-import { auditLogs, users } from '../db/schema.js';
+import { accountRecoveryCodes, auditLogs, users } from '../db/schema.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
@@ -120,6 +120,20 @@ describe('Users tRPC Router', () => {
 
     tenantId = seededUser.tenantId;
     userId = seededUser.id;
+
+    // Seed a confirmed recovery code on the sole seeded admin so multi-user
+    // creation tests exercise normal staff management rather than the guardrail.
+    const now = new Date().toISOString();
+    db.insert(accountRecoveryCodes)
+      .values({
+        id: 'users-test-code',
+        userId,
+        tenantId,
+        codeHash: 'confirmed-test-placeholder',
+        createdAt: now,
+        confirmedAt: now,
+      })
+      .run();
 
     // register one device for the active tenant; reused
     // by every critical user-management mutation (`users.create`,

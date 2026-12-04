@@ -4,6 +4,7 @@ import {
   findNextRequiredSection,
   findGuidedStepForSection,
   isCompanyGuidedStepId,
+  isDayOnePrimaryGuidedStep,
   resolveInitialGuidedStep,
   summarizeGuidedSteps,
   type CompanyGuidedStep,
@@ -151,5 +152,25 @@ describe('companyGuidedSetup', () => {
       toReview: 0,
       optional: 0,
     });
+  });
+
+  it('keeps Day-1 initial step on the primary short path when secondary optional steps remain', () => {
+    const steps = buildCompanyGuidedSteps([
+      section('businessType', 'ready', '/company', 'readiness'),
+      section('locale', 'ready', '/company', 'locale'),
+      section('sites', 'ready', '/sites'),
+      section('catalog', 'ready', '/products'),
+      section('fiscal', 'not-applicable'),
+      section('payments', 'optional-pending', '/company', 'payments'),
+      section('peripherals', 'optional-pending', '/peripherals'),
+    ]);
+
+    expect(steps.filter(isDayOnePrimaryGuidedStep).map(step => step.id)).toEqual([
+      'businessType',
+      'business',
+      'selling',
+    ]);
+    expect(resolveInitialGuidedStep(steps, null, { dayOneCalm: true })).toBe('selling');
+    expect(resolveInitialGuidedStep(steps, null, { dayOneCalm: false })).toBe('payments');
   });
 });

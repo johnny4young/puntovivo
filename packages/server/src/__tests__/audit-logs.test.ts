@@ -5,7 +5,16 @@ import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
 import { makeEnvelopeHeadersProxy } from './utils/criticalCommandFixture.js';
-import { auditLogs, categories, providers, sites, units, users, vatRates } from '../db/schema.js';
+import {
+  accountRecoveryCodes,
+  auditLogs,
+  categories,
+  providers,
+  sites,
+  units,
+  users,
+  vatRates,
+} from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 
@@ -76,6 +85,18 @@ describe('Audit Logs', () => {
     if (!seededUser) throw new Error('Expected seeded admin user');
     tenantId = seededUser.tenantId;
     userId = seededUser.id;
+
+    const confirmedAt = new Date().toISOString();
+    db.insert(accountRecoveryCodes)
+      .values({
+        id: 'audit-logs-test-code',
+        userId,
+        tenantId,
+        codeHash: 'confirmed-test-placeholder',
+        createdAt: confirmedAt,
+        confirmedAt,
+      })
+      .run();
 
     const mainSite = await db
       .select()

@@ -119,6 +119,11 @@
       "types": "./src/password-policy.ts",
       "import": "./dist/password-policy.js",
       "default": "./dist/password-policy.js"
+    },
+    "./account-recovery": {
+      "types": "./src/account-recovery.ts",
+      "import": "./dist/account-recovery.js",
+      "default": "./dist/account-recovery.js"
     }
   },
   "scripts": {
