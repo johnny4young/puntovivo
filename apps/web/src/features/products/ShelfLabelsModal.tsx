@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Copy, Download, Printer } from 'lucide-react';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
+import { copyText } from '@/lib/clipboard';
 import { formatCurrency } from '@/lib/utils';
 import { openHtmlInPrintWindow } from '@/lib/printWindow';
 import { usePriceIncludesTax } from '@/features/pricing/PricingContext';
@@ -80,10 +81,9 @@ export function ShelfLabelsModal({ isOpen, products, onClose }: ShelfLabelsModal
 
   const handleCopyThermal = async () => {
     const text = tab === 'zpl' ? zplText : tsplText;
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyText(text)) {
       toast.success({ title: t('labels.copied') });
-    } catch {
+    } else {
       toast.warning({ title: t('labels.copyError') });
     }
   };

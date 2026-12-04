@@ -5,6 +5,7 @@ import { Modal } from '@/components/form-controls/Modal';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { buttonVariants } from '@/components/ui';
+import { copyText } from '@/lib/clipboard';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { cn, formatCurrency, formatDateTime, formatNumber } from '@/lib/utils';
@@ -98,13 +99,9 @@ export function QuotationDetailsModal({
 
   async function handleCopyText() {
     if (!sharePayload) return;
-    try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error('Clipboard API unavailable');
-      }
-      await navigator.clipboard.writeText(sharePayload.text);
+    if (await copyText(sharePayload.text)) {
       toast.success({ title: t('details.share.copiedToast') });
-    } catch {
+    } else {
       toast.error({ title: t('details.share.copyErrorToast') });
     }
   }

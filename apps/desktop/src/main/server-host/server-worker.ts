@@ -57,6 +57,7 @@ async function start(
     : undefined;
   const served = await createInProcessLauncher({
     prepareAuditAnchorStore: async () => auditAnchorStore,
+    listen: options.listen !== false,
   })(serverOptions);
   host = served;
   setInfo({ url: served.url });

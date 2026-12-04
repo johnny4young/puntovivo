@@ -91,6 +91,11 @@ export interface VerifiedAccessToken {
 /** Only a stable error code ever reaches the renderer. */
 export type OwnerRecoveryResult = { ok: true } | { ok: false; errorCode: string };
 
+/** Local-CLI emergency recovery code result (main-only, never exposed via IPC). */
+export type EmergencyRecoveryResult =
+  | { ok: true; code: string; email: string; expiresAt: string; ttlMinutes: number }
+  | { ok: false; error: string };
+
 /** Structural copy of tenant PasswordPolicy returned with local owner recovery status. */
 export interface OwnerRecoveryPasswordPolicy {
   minLength: number;
@@ -127,6 +132,7 @@ export interface EmbeddedServerOperations {
   getSetupToken(): Promise<string | null>;
   getOwnerRecoveryStatus(): Promise<OwnerRecoveryStatus>;
   recoverOwner(input: unknown): Promise<OwnerRecoveryResult>;
+  issueEmergencyRecoveryCode(email: string): Promise<EmergencyRecoveryResult>;
   recordAudit(event: MainAuditEvent): Promise<void>;
   readAppSetting(key: MainAppSettingKey): Promise<unknown>;
   writeAppSetting(key: MainAppSettingKey, value: unknown): Promise<void>;
@@ -143,6 +149,7 @@ export const EMBEDDED_SERVER_OPERATIONS = [
   'getSetupToken',
   'getOwnerRecoveryStatus',
   'recoverOwner',
+  'issueEmergencyRecoveryCode',
   'recordAudit',
   'readAppSetting',
   'writeAppSetting',
@@ -175,6 +182,8 @@ export interface WorkerStartOptions {
   serverOptions: Record<string, unknown>;
   /** Present when the install has a durable anchor store (sealed key). */
   auditAnchorStore?: { dataDir: string; platform: NodeJS.Platform };
+  /** False for local CLI runs: no network listener and no background workers. */
+  listen?: boolean;
 }
 
 /** A started server as main sees it. */

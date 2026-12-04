@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import i18n from '@/i18n';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 import { render } from '@/test/utils';
 import type { QuotationDetail } from '@/types';
 import { QuotationDetailsModal } from './QuotationDetailsModal';
@@ -89,15 +90,7 @@ function quotation(overrides: Partial<QuotationDetail> = {}): QuotationDetail {
 }
 
 describe('QuotationDetailsModal customer account', () => {
-  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-
-  afterEach(() => {
-    if (originalClipboard) {
-      Object.defineProperty(navigator, 'clipboard', originalClipboard);
-    } else {
-      Reflect.deleteProperty(navigator, 'clipboard');
-    }
-  });
+  afterEach(() => restoreClipboard());
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -161,11 +154,7 @@ describe('QuotationDetailsModal customer account', () => {
   });
 
   it('copies customer-safe quotation text and exposes a manual WhatsApp handoff link without internal notes', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
-    });
+    const { writeText } = stubClipboard({ asyncApi: 'resolve', legacyCopy: false });
     detailUseQuery.mockReturnValue({
       data: quotation({
         validUntil: '2099-09-15',
@@ -196,11 +185,26 @@ describe('QuotationDetailsModal customer account', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(decoded));
     expect(toastSuccess).toHaveBeenCalledWith({ title: 'Quotation text copied' });
 
-    writeText.mockRejectedValueOnce(new Error('Permission denied'));
+    stubClipboard({ asyncApi: 'reject', legacyCopy: false });
     fireEvent.click(screen.getByTestId('quotation-copy-text'));
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith({ title: 'Unable to copy the quotation' })
     );
+  });
+
+  it('copies the quotation text through the legacy fallback without a secure context', async () => {
+    const { legacyCopied } = stubClipboard({ asyncApi: 'missing', legacyCopy: true });
+    render(<QuotationDetailsModal isOpen quotationId="quotation-1" onClose={vi.fn()} />);
+    const href = screen.getByTestId('quotation-share-whatsapp').getAttribute('href') ?? '';
+    const shareText = decodeURIComponent(href.slice('https://wa.me/?text='.length));
+
+    fireEvent.click(screen.getByTestId('quotation-copy-text'));
+
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith({ title: 'Quotation text copied' })
+    );
+    expect(legacyCopied).toEqual([shareText]);
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it.each(['rejected', 'converted'] as const)(

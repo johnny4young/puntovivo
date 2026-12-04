@@ -6,14 +6,23 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "f0a819c8-02ad-432d-9aa4-a77e5124b3d3",
+  "id": "df20eeea-c02c-4187-b6fe-c735fb758a75",
   "internal": {
     "indexes": {}
   },
-  "prevId": "c3b8c883-3581-4539-a805-87b38924f903",
+  "prevId": "03518bd2-6f95-42d3-98ef-c94d402120ae",
   "tables": {
     "account_recovery_codes": {
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chk_account_recovery_codes_emergency_expiry": {
+          "name": "chk_account_recovery_codes_emergency_expiry",
+          "value": "\"account_recovery_codes\".\"kind\" <> 'emergency' OR \"account_recovery_codes\".\"expires_at\" IS NOT NULL"
+        },
+        "chk_account_recovery_codes_kind": {
+          "name": "chk_account_recovery_codes_kind",
+          "value": "\"account_recovery_codes\".\"kind\" IN ('standard', 'emergency')"
+        }
+      },
       "columns": {
         "code_hash": {
           "autoincrement": false,
@@ -37,11 +46,26 @@
           "primaryKey": false,
           "type": "text"
         },
+        "expires_at": {
+          "autoincrement": false,
+          "name": "expires_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "id": {
           "autoincrement": false,
           "name": "id",
           "notNull": true,
           "primaryKey": true,
+          "type": "text"
+        },
+        "kind": {
+          "autoincrement": false,
+          "default": "'standard'",
+          "name": "kind",
+          "notNull": true,
+          "primaryKey": false,
           "type": "text"
         },
         "tenant_id": {
@@ -39319,6 +39343,13 @@
     "user_password_metadata": {
       "checkConstraints": {},
       "columns": {
+        "emergency_recovery_notice_at": {
+          "autoincrement": false,
+          "name": "emergency_recovery_notice_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "must_change_password": {
           "autoincrement": false,
           "default": false,

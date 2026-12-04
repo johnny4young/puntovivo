@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, Copy, Download, Printer } from 'lucide-react';
 import { RECOVERY_CODE_BATCH_SIZE } from '@puntovivo/shared/account-recovery';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
+import { copyText } from '@/lib/clipboard';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useAuth } from './AuthProvider';
@@ -55,12 +56,7 @@ export function RecoveryCodeModal({ onClose, onGenerated }: RecoveryCodeModalPro
 
   const copy = async () => {
     if (!codes?.length) return;
-    try {
-      await navigator.clipboard.writeText(codes.join('\n'));
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
+    setCopied(await copyText(codes.join('\n')));
   };
 
   const download = () => {

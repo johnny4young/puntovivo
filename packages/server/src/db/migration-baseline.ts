@@ -234,8 +234,9 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         // 0108 alters sales and sale_returns; 0111 rebuilds 0110's bundle snapshots;
         // 0114 rebuilds 0113's FNE ledger; 0117 rebuilds sale_payments;
         // 0119 creates user_password_metadata, a child of users and tenants,
-        // 0120 alters it, 0121 rebuilds account_recovery_codes for batches, and
-        // 0122 reindexes sale_return_payment_allocations and store_credit_movements.
+        // 0120 alters it, 0121 rebuilds account_recovery_codes for batches,
+        // 0122 rebuilds it again with emergency columns and checks, and
+        // 0123 reindexes sale_return_payment_allocations and store_credit_movements.
         '0096_account_recovery_codes',
         '0097_fiscal_numbering_ranges',
         '0098_drop_desktop_sync_config',
@@ -262,7 +263,8 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         '0119_user_password_metadata',
         '0120_user_password_must_change',
         '0121_recovery_codes_batch',
-        '0122_credit_return_collected_allocations',
+        '0122_emergency_recovery_codes',
+        '0123_credit_return_collected_allocations',
       ].includes(entry.tag)
     ) {
       // A later marker skips every earlier entry in Drizzle. The exact
