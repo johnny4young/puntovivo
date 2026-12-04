@@ -32,17 +32,17 @@ const SECURITY_DOC_URL = `${REPO_URL}/blob/main/docs/SECURITY.md`;
   <div class="pv-features">
     {
       pillars.map((pillar, i) => (
-        <div class="pv-card pv-feature">
+        <article class="pv-card pv-feature">
           <span class="glyph">
             {PILLAR_ICONS[i] && <Icon raw name={PILLAR_ICONS[i]} size={20} />}
           </span>
-          <h3>{pillar.h}</h3>
+          <h2 class="sec-pillar-title">{pillar.h}</h2>
           <ul class="sec-bullets">
             {pillar.bullets.map(bullet => (
               <li>{bullet}</li>
             ))}
           </ul>
-        </div>
+        </article>
       ))
     }
   </div>
@@ -55,6 +55,14 @@ const SECURITY_DOC_URL = `${REPO_URL}/blob/main/docs/SECURITY.md`;
 </section>
 
 <style>
+  .sec-pillar-title {
+    margin: 0;
+    font-size: 1.1875rem;
+    line-height: 1.25;
+    color: var(--fg1);
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
   .sec-bullets {
     margin: 0;
     padding-left: 1.1rem;
