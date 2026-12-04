@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 
-const { openPrintMock, warningMock } = vi.hoisted(() => ({
+const { openPrintMock, warningMock, successMock } = vi.hoisted(() => ({
   openPrintMock: vi.fn(),
   warningMock: vi.fn(),
+  successMock: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -13,7 +15,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/printWindow', () => ({ openHtmlInPrintWindow: openPrintMock }));
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
-  useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: warningMock }),
+  useToast: () => ({ success: successMock, error: vi.fn(), info: vi.fn(), warning: warningMock }),
 }));
 
 import { ShelfLabelsModal } from './ShelfLabelsModal';
@@ -26,7 +28,35 @@ describe('ShelfLabelsModal', () => {
   beforeEach(() => {
     openPrintMock.mockReset();
     warningMock.mockReset();
+    successMock.mockReset();
     delete (window as { electron?: unknown }).electron;
+  });
+
+  afterEach(() => restoreClipboard());
+
+  it('copies the ZPL commands through the legacy fallback without a secure context', async () => {
+    const { legacyCopied } = stubClipboard({ asyncApi: 'missing', legacyCopy: true });
+    render(<ShelfLabelsModal isOpen products={PRODUCTS} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'labels.tabs.zpl' }));
+
+    fireEvent.click(screen.getByText('labels.copyCommands'));
+
+    await waitFor(() => expect(successMock).toHaveBeenCalledWith({ title: 'labels.copied' }));
+    expect(legacyCopied).toEqual([
+      (screen.getByTestId('shelf-labels-code-zpl') as HTMLTextAreaElement).value,
+    ]);
+    expect(warningMock).not.toHaveBeenCalled();
+  });
+
+  it('warns when no clipboard path can copy the commands', async () => {
+    stubClipboard({ asyncApi: 'reject', legacyCopy: false });
+    render(<ShelfLabelsModal isOpen products={PRODUCTS} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'labels.tabs.zpl' }));
+
+    fireEvent.click(screen.getByText('labels.copyCommands'));
+
+    await waitFor(() => expect(warningMock).toHaveBeenCalledWith({ title: 'labels.copyError' }));
+    expect(successMock).not.toHaveBeenCalled();
   });
 
   it('prints the sheet through the shared blob print window with auto-print', () => {

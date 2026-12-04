@@ -16,6 +16,7 @@ import { ConfirmModal, Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { DesktopOnlyChip, DisabledControl } from '@/components/feedback/DesktopOnlyChip';
 import { EmptyState } from '@/components/feedback/EmptyState';
+import { copyText } from '@/lib/clipboard';
 import { translateServerError } from '@/lib/translateServerError';
 import { BackupProtectionPanel } from './BackupProtectionPanel';
 import { BackupCloudVaultPanel } from './BackupCloudVaultPanel';
@@ -384,12 +385,11 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
   };
   const handleCopyRevealedKey = async () => {
     if (!revealedKey) return;
-    try {
-      await navigator.clipboard.writeText(revealedKey);
+    if (await copyText(revealedKey)) {
       toast.success({
         title: t('company.backup.revealKey.copied'),
       });
-    } catch {
+    } else {
       toast.error({
         title: t('company.backup.revealKey.copyFailed'),
       });
