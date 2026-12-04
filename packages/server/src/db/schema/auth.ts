@@ -151,9 +151,7 @@ export const accountRecoveryCodes = sqliteTable(
       .notNull()
       .references(() => tenants.id),
     codeHash: text('code_hash').notNull(),
-    kind: text('kind', { enum: accountRecoveryCodeKinds })
-      .notNull()
-      .default('standard'),
+    kind: text('kind', { enum: accountRecoveryCodeKinds }).notNull().default('standard'),
     createdAt: text('created_at').notNull().default(sqliteNow).$defaultFn(nowIso),
     confirmedAt: text('confirmed_at'),
     expiresAt: text('expires_at'),
