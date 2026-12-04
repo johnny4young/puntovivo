@@ -1,5 +1,7 @@
 # Commercial Licensing — Puntovivo
 
+**Language:** [Español](./COMMERCIAL-LICENSE.es.md) · English
+
 Copyright (c) 2026 Johnny IV Young Ospino. All rights reserved.
 
 Puntovivo is dual-licensed:

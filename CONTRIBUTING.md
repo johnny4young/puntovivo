@@ -59,6 +59,10 @@ compilan. Si un cambio afecta al frontend y al backend, deben pasar tanto
   `node scripts/check-documentation-translations.mjs`; consulta las
   [reglas de idiomas de la documentación](./docs/TRANSLATIONS.md).
 
+## Licencia de contribuciones
+
+Puntovivo tiene doble licencia bajo [GNU AGPLv3](./LICENSE) y una [licencia comercial](./COMMERCIAL-LICENSE.es.md). Al enviar una contribución, usted otorga al titular de los derechos de autor una licencia perpetua, mundial, no exclusiva y libre de regalías bajo la licencia MIT para usar, redistribuir y relicenciar su contribución como parte de Puntovivo (incluidas las distribuciones bajo AGPLv3 y licencias comerciales).
+
 ## Informar problemas de seguridad
 
 No abras issues públicos para reportar vulnerabilidades. Consulta
