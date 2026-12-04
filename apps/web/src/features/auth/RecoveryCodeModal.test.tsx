@@ -3,8 +3,27 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import i18n from '@/i18n';
 import { render } from '@/test/utils';
 
+const SAMPLE_CODES = [
+  'AB12C-DE34F-GH56J-KM78N',
+  'PQ90R-ST12V-WX34Y-Z5678',
+  '23456-789AB-CDEFG-HJKMN',
+  'PQRST-VWXYZ-01234-56789',
+  '98765-43210-ZYXWV-TSRQP',
+];
+
 const mocks = vi.hoisted(() => ({
-  status: { data: { configured: false, createdAt: null as string | null } },
+  status: {
+    data: {
+      configured: false,
+      confirmed: false,
+      remainingCount: 0,
+      batchSize: 5,
+      createdAt: null as string | null,
+      confirmedAt: null as string | null,
+      activeAdminCount: 1,
+      activeUserCount: 1,
+    },
+  },
   mutateAsync: vi.fn(),
   invalidate: vi.fn(),
   error: null as unknown,
@@ -34,41 +53,67 @@ import { RecoveryCodeModal } from './RecoveryCodeModal';
 
 beforeEach(async () => {
   await i18n.changeLanguage('es');
-  mocks.status = { data: { configured: false, createdAt: null } };
+  mocks.status = {
+    data: {
+      configured: false,
+      confirmed: false,
+      remainingCount: 0,
+      batchSize: 5,
+      createdAt: null,
+      confirmedAt: null,
+      activeAdminCount: 1,
+      activeUserCount: 1,
+    },
+  };
   mocks.error = null;
-  mocks.mutateAsync.mockReset().mockResolvedValue({ code: 'AB12C-DE34F-GH56J-KM78N' });
+  mocks.mutateAsync.mockReset().mockResolvedValue({ code: SAMPLE_CODES[0], codes: SAMPLE_CODES });
 });
 
 describe('RecoveryCodeModal', () => {
-  it('asks for the current password and shows the new code once', async () => {
+  it('asks for the current password and shows the 5-code batch once', async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    render(<RecoveryCodeModal onClose={vi.fn()} />);
+    const onGenerated = vi.fn();
+    render(<RecoveryCodeModal onClose={vi.fn()} onGenerated={onGenerated} />);
 
     fireEvent.change(screen.getByLabelText('Contraseña actual'), {
       target: { value: 'OldOwnerPassword42!' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Generar código' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generar códigos' }));
 
-    expect(await screen.findByTestId('recovery-code-value')).toHaveTextContent(
-      'AB12C-DE34F-GH56J-KM78N'
-    );
+    const list = await screen.findByTestId('recovery-code-value');
+    for (const code of SAMPLE_CODES) {
+      expect(list).toHaveTextContent(code);
+    }
+    expect(onGenerated).toHaveBeenCalledOnce();
     expect(mocks.mutateAsync).toHaveBeenCalledWith({ currentPassword: 'OldOwnerPassword42!' });
-    fireEvent.click(screen.getByRole('button', { name: 'Copiar' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('AB12C-DE34F-GH56J-KM78N'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copiar todos' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(SAMPLE_CODES.join('\n')));
     expect(await screen.findByRole('button', { name: 'Copiado' })).toBeInTheDocument();
   });
 
-  it('warns that regenerating replaces an existing code', () => {
-    mocks.status = { data: { configured: true, createdAt: '2026-11-01T12:00:00.000Z' } };
+  it('shows remaining count and warns that regenerating replaces existing codes', () => {
+    mocks.status = {
+      data: {
+        configured: true,
+        confirmed: true,
+        remainingCount: 3,
+        batchSize: 5,
+        createdAt: '2026-11-01T12:00:00.000Z',
+        confirmedAt: '2026-11-01T12:00:00.000Z',
+        activeAdminCount: 1,
+        activeUserCount: 2,
+      },
+    };
     render(<RecoveryCodeModal onClose={vi.fn()} />);
-    expect(screen.getByText(/Generar uno nuevo invalida el anterior/)).toBeInTheDocument();
+    expect(screen.getByText(/3 de 5 códigos activos/)).toBeInTheDocument();
+    expect(screen.getByText(/invalida los anteriores/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument();
   });
 
   it('requires the current password before generating', async () => {
     render(<RecoveryCodeModal onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Generar código' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generar códigos' }));
     expect(await screen.findByText('La contraseña actual es obligatoria')).toBeInTheDocument();
     expect(mocks.mutateAsync).not.toHaveBeenCalled();
   });

@@ -848,6 +848,13 @@
       "when": 1796320135674,
       "tag": "0120_user_password_must_change",
       "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "6",
+      "when": 1796352162062,
+      "tag": "0121_recovery_codes_batch",
+      "breakpoints": true
     }
   ]
 }

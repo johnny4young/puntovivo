@@ -57,6 +57,17 @@ test('dispatches only the fixed tRPC claim, with main-owned token and matched CS
   assert.match(request.headers['x-csrf-token']!, /^[a-z0-9_-]{43}$/i);
 });
 
+test('forwards validated initial recovery codes from auth.completeSetup', async () => {
+  const f = fixture();
+  const sampleCodes = ['AAAAA-BBBBB-CCCCC-DDDDD', 'EEEEE-FFFFF-GGGGG-HHHHH'];
+  f.host.inject = async () =>
+    reply(200, [{ result: { data: { created: true, recoveryCodes: sampleCodes } } }]);
+  assert.deepEqual(await f.handler(f.event, { ownerName: 'Owner' }), {
+    ok: true,
+    recoveryCodes: sampleCodes,
+  });
+});
+
 for (const mode of [
   'hub',
   'no window',

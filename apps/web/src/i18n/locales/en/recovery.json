@@ -1,0 +1,52 @@
+{
+  "file": {
+    "loadFile": "Load .txt file",
+    "loaded": "{{count}} code(s) found in the file. Select one if the first was already used.",
+    "noCodes": "No valid recovery codes were found in that file.",
+    "tooLarge": "The selected file is too large for a recovery codes sheet.",
+    "readError": "The file could not be read. Try pasting the code directly."
+  },
+  "modal": {
+    "description": "If you forget your password, any of these {{count}} one-use codes lets you create a new one from the sign-in screen. Confirm your current password to generate a fresh batch.",
+    "configuredOn": "You have {{remaining}} of {{total}} active codes since {{date}}. Generating a new batch invalidates previous codes.",
+    "unconfirmedOn": "You have unconfirmed codes created on {{date}}. Generating a new batch replaces them and marks the new codes active.",
+    "generate": "Generate codes",
+    "generating": "Generating…",
+    "saveIt": "Store these codes away from this computer. They will not be shown again and each code works once.",
+    "copy": "Copy all",
+    "copied": "Copied",
+    "download": "Download .txt",
+    "print": "Print",
+    "done": "Done",
+    "cancel": "Cancel",
+    "error": "The codes could not be generated",
+    "fileHeading": "Puntovivo recovery codes"
+  },
+  "banner": {
+    "missingMultiUser": "This installation has multiple users and no confirmed recovery codes for your account.",
+    "exhausted": "You have no recovery codes left. Generate a new batch to avoid losing administrator access.",
+    "lowRemaining": "Only {{count}} recovery code left for your administrator account. Generate a fresh batch soon.",
+    "action": "Generate codes"
+  },
+  "card": {
+    "title": "Account recovery",
+    "description": "Keep offline recovery codes and a backup administrator ready so this business never gets locked out without email.",
+    "loading": "Loading account recovery",
+    "generateAction": "Generate new codes",
+    "codesHeading": "Your recovery codes",
+    "statusRemaining": "{{remaining}} of {{total}} active",
+    "statusEmpty": "No codes left",
+    "statusUnconfirmed": "Not confirmed",
+    "codesDetailConfirmed": "You have {{remaining}} of {{total}} one-use codes remaining since {{date}}.",
+    "codesDetailMissing": "You have not confirmed recovery codes yet. Generate a batch of 5 codes and keep them outside this computer.",
+    "backupAdminHeading": "Backup administrator",
+    "activeAdminsCount_one": "{{count}} active",
+    "activeAdminsCount_other": "{{count}} active",
+    "backupAdminConfigured": "Another active administrator can reset passwords from Users if someone forgets their credentials.",
+    "backupAdminRecommended": "Consider adding a second trusted administrator so a partner or manager can help recover access.",
+    "manageUsers": "Manage users",
+    "expirationRecoveryWarning": "Password expiration increases the chance of lockouts. Generate and store your recovery codes in Account recovery below before enforcing expiration.",
+    "staffGuardrailDescription": "Adding your first staff account disables single-user local password recovery on this computer. Generate and store your recovery codes first.",
+    "staffGuardrailAction": "Generate recovery codes now"
+  }
+}

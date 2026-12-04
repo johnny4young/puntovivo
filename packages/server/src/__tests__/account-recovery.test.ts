@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import NativeDatabase from 'better-sqlite3';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
@@ -6,15 +9,29 @@ import {
   accountRecoveryCodes,
   auditLogs,
   authRefreshFamilies,
+  devices,
+  idempotencyKeys,
+  operationEffects,
+  operationErrors,
+  operationEvents,
+  syncOutbox,
   tenants,
   users,
 } from '../db/schema.js';
 import { PASSWORD_POLICY_PRESETS } from '@puntovivo/shared/password-policy';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
+import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
 import { hashPasswordSecurely, verifyPasswordSecurely } from '../security/passwords.js';
-import { generateRecoveryCode, normalizeRecoveryCode } from '../security/accountRecovery.js';
+import {
+  generateRecoveryCode,
+  generateRecoveryCodeBatch,
+  hashRecoveryCodeBatch,
+  normalizeRecoveryCode,
+  replaceRecoveryCodeBatch,
+} from '../security/accountRecovery.js';
 import { __resetForTests as resetLoginRateLimit } from '../security/loginRateLimit.js';
+import { makeEnvelopeHeadersProxy } from './utils/criticalCommandFixture.js';
 
 const OLD_PASSWORD = 'OldOwnerPassword42!';
 const NEW_PASSWORD = 'FreshOwnerPassword42!';
@@ -24,12 +41,12 @@ let tenantId: string;
 
 type TestUser = { id: string; email: string; role: NonNullable<Context['user']>['role'] };
 
-function context(user?: TestUser): Context {
+function context(user?: TestUser, headers: Record<string, unknown> = {}): Context {
   const sessionUser = user ? { ...user, tenantId } : null;
   return {
     req: {
       server: server.app,
-      headers: {},
+      headers,
       ip: '127.0.0.1',
       user: sessionUser && { ...sessionUser, userId: sessionUser.id },
       jwtVerify: async () => {
@@ -62,6 +79,12 @@ async function insertUser(overrides: { role?: TestUser['role'] } = {}): Promise<
 function clearIdentities() {
   server.db.delete(accountRecoveryCodes).run();
   server.db.delete(authRefreshFamilies).run();
+  server.db.delete(operationEffects).run();
+  server.db.delete(operationErrors).run();
+  server.db.delete(operationEvents).run();
+  server.db.delete(idempotencyKeys).run();
+  server.db.delete(syncOutbox).run();
+  server.db.delete(devices).run();
   server.db.delete(auditLogs).run();
   server.db.delete(users).run();
 }
@@ -114,27 +137,51 @@ describe('recovery code format', () => {
 });
 
 describe('auth.generateRecoveryCode', () => {
-  it('stores only a hash and reports the code as configured', async () => {
+  it('stores only hashes and reports the 5-code batch as configured and confirmed', async () => {
     const owner = await insertUser();
     const caller = appRouter.createCaller(context(owner));
 
-    expect(await caller.auth.recoveryCodeStatus()).toEqual({ configured: false, createdAt: null });
-    const { code } = await caller.auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });
+    expect(await caller.auth.recoveryCodeStatus()).toEqual({
+      configured: false,
+      confirmed: false,
+      remainingCount: 0,
+      batchSize: 5,
+      createdAt: null,
+      confirmedAt: null,
+      activeAdminCount: 1,
+      activeUserCount: 1,
+    });
+    const { code, codes } = await caller.auth.generateRecoveryCode({
+      currentPassword: OLD_PASSWORD,
+    });
 
-    const stored = server.db.select().from(accountRecoveryCodes).get()!;
-    expect(stored.codeHash).not.toContain(normalizeRecoveryCode(code));
-    expect(await verifyPasswordSecurely(stored.codeHash, normalizeRecoveryCode(code))).toBe(true);
-    expect((await caller.auth.recoveryCodeStatus()).configured).toBe(true);
+    expect(codes).toHaveLength(5);
+    expect(new Set(codes).size).toBe(5);
+    expect(code).toBe(codes[0]);
+    const stored = server.db.select().from(accountRecoveryCodes).all();
+    expect(stored).toHaveLength(5);
+    expect(stored.every(row => row.confirmedAt !== null)).toBe(true);
+    expect(stored.some(row => row.codeHash.includes(normalizeRecoveryCode(code)))).toBe(false);
+    const verified = await Promise.all(
+      stored.map(row => verifyPasswordSecurely(row.codeHash, normalizeRecoveryCode(code)))
+    );
+    expect(verified.filter(Boolean)).toHaveLength(1);
+    expect(await caller.auth.recoveryCodeStatus()).toMatchObject({
+      configured: true,
+      confirmed: true,
+      remainingCount: 5,
+      batchSize: 5,
+    });
     expect(auditActions()).toEqual(['auth.recovery_code.generated']);
   });
 
-  it('replaces the previous code when regenerated', async () => {
+  it('replaces the previous batch when regenerated', async () => {
     const owner = await insertUser();
     const caller = appRouter.createCaller(context(owner));
     const first = await caller.auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });
     await caller.auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });
 
-    expect(server.db.select().from(accountRecoveryCodes).all()).toHaveLength(1);
+    expect(server.db.select().from(accountRecoveryCodes).all()).toHaveLength(5);
     await expectErrorCode(
       appRouter.createCaller(context()).auth.recoverWithCode({
         email: owner.email,
@@ -169,7 +216,7 @@ describe('auth.generateRecoveryCode', () => {
 describe('auth.recoverWithCode', () => {
   async function ownerWithCode() {
     const owner = await insertUser();
-    const { code } = await appRouter
+    const { code, codes } = await appRouter
       .createCaller(context(owner))
       .auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });
     server.db
@@ -182,30 +229,47 @@ describe('auth.recoverWithCode', () => {
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       })
       .run();
-    return { owner, code };
+    return { owner, code, codes };
   }
 
-  it('sets the new password, consumes the code and ends old sessions', async () => {
-    const { owner, code } = await ownerWithCode();
+  it('sets the new password, consumes only the used code, keeps sibling codes and ends old sessions', async () => {
+    const { owner, code, codes } = await ownerWithCode();
     const before = server.db.select().from(users).where(eq(users.id, owner.id)).get()!;
 
-    await appRouter.createCaller(context()).auth.recoverWithCode({
+    const result = await appRouter.createCaller(context()).auth.recoverWithCode({
       email: owner.email.toUpperCase(),
       recoveryCode: code.toLowerCase().replaceAll('-', ' '),
       newPassword: NEW_PASSWORD,
     });
+    expect(result).toEqual({ success: true, remainingCount: 4 });
 
     expect(await passwordIs(owner.id, NEW_PASSWORD)).toBe(true);
     expect(await passwordIs(owner.id, OLD_PASSWORD)).toBe(false);
     const after = server.db.select().from(users).where(eq(users.id, owner.id)).get()!;
     expect(after.sessionVersion).toBe(before.sessionVersion + 1);
-    expect(server.db.select().from(accountRecoveryCodes).all()).toHaveLength(0);
+    expect(server.db.select().from(accountRecoveryCodes).all()).toHaveLength(4);
     expect(server.db.select().from(authRefreshFamilies).all()).toHaveLength(0);
     expect(auditActions()).toContain('auth.recovered_with_code');
 
+    // Consumed code cannot be reused, while the second code in the batch still works.
+    await expectErrorCode(
+      appRouter.createCaller(context()).auth.recoverWithCode({
+        email: owner.email,
+        recoveryCode: code,
+        newPassword: 'AnotherFreshPassword42!',
+      }),
+      'AUTH_RECOVERY_INVALID'
+    );
+    const secondResult = await appRouter.createCaller(context()).auth.recoverWithCode({
+      email: owner.email,
+      recoveryCode: codes[1]!,
+      newPassword: 'AnotherFreshPassword42!',
+    });
+    expect(secondResult).toEqual({ success: true, remainingCount: 3 });
+
     const login = await appRouter
       .createCaller(context())
-      .auth.login({ email: owner.email, password: NEW_PASSWORD });
+      .auth.login({ email: owner.email, password: 'AnotherFreshPassword42!' });
     expect(login.user.id).toBe(owner.id);
   });
 
@@ -261,7 +325,7 @@ describe('auth.recoverWithCode', () => {
         newPassword: '123',
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(server.db.select().from(accountRecoveryCodes).all()).toHaveLength(1);
+    expect(server.db.select().from(accountRecoveryCodes).all()).toHaveLength(5);
   });
 
   it('locks the email after repeated wrong codes without touching login attempts', async () => {
@@ -375,5 +439,177 @@ describe('local owner recovery', () => {
     await expect(
       server.localOwnerRecovery.recover({ email: owner.email, newPassword: NEW_PASSWORD })
     ).resolves.toEqual({ recovered: true });
+  });
+
+  it('stays available while initial codes remain unconfirmed and closes once confirmed', async () => {
+    const owner = await insertUser();
+    const codes = generateRecoveryCodeBatch(5);
+    const entries = await hashRecoveryCodeBatch(codes);
+    replaceRecoveryCodeBatch(server.db, {
+      userId: owner.id,
+      tenantId,
+      entries,
+      now: new Date().toISOString(),
+      confirmedAt: null,
+    });
+
+    const caller = appRouter.createCaller(context(owner));
+    expect(await caller.auth.recoveryCodeStatus()).toMatchObject({
+      configured: true,
+      confirmed: false,
+      remainingCount: 5,
+    });
+    expect(server.localOwnerRecovery.isAvailable()).toBe(true);
+
+    const confirmed = await caller.auth.confirmRecoveryCodes();
+    expect(confirmed).toEqual({ confirmed: true, remainingCount: 5 });
+    expect(auditActions()).toContain('auth.recovery_code.confirmed');
+    expect(server.localOwnerRecovery.isAvailable()).toBe(false);
+
+    // Idempotent second call does not emit duplicate audit rows.
+    const auditCountBefore = auditActions().length;
+    await caller.auth.confirmRecoveryCodes();
+    expect(auditActions()).toHaveLength(auditCountBefore);
+  });
+
+  it('accepts an unconfirmed code via recoverWithCode and confirms remaining sibling codes', async () => {
+    const owner = await insertUser();
+    const codes = generateRecoveryCodeBatch(5);
+    const entries = await hashRecoveryCodeBatch(codes);
+    replaceRecoveryCodeBatch(server.db, {
+      userId: owner.id,
+      tenantId,
+      entries,
+      now: new Date().toISOString(),
+      confirmedAt: null,
+    });
+
+    const res = await appRouter.createCaller(context()).auth.recoverWithCode({
+      email: owner.email,
+      recoveryCode: codes[0]!,
+      newPassword: NEW_PASSWORD,
+    });
+    expect(res).toEqual({ success: true, remainingCount: 4 });
+    expect(server.localOwnerRecovery.isAvailable()).toBe(false);
+  });
+});
+
+describe('multi-user recovery codes guardrail', () => {
+  it('blocks adding or reactivating the first non-admin staff until recovery codes are confirmed, while allowing a backup admin', async () => {
+    const owner = await insertUser({ role: 'admin' });
+    const device = await registerDeviceService(server.db, {
+      tenantId,
+      userId: owner.id,
+      kind: 'web',
+      name: 'guardrail-test',
+    });
+    const adminCaller = () =>
+      appRouter.createCaller(
+        context(owner, makeEnvelopeHeadersProxy({ getDeviceId: () => device.deviceId }))
+      );
+
+    // Active cashier is rejected while the sole admin has no confirmed recovery codes.
+    await expectErrorCode(
+      adminCaller().users.create({
+        email: 'cashier-blocked@example.com',
+        name: 'Cashier',
+        password: NEW_PASSWORD,
+        role: 'cashier',
+        isActive: true,
+      }),
+      'AUTH_RECOVERY_CODES_REQUIRED'
+    );
+
+    // Inactive cashier is allowed, but activating them while still unconfirmed is blocked.
+    const inactiveCashier = await adminCaller().users.create({
+      email: 'cashier-inactive@example.com',
+      name: 'Inactive Cashier',
+      password: NEW_PASSWORD,
+      role: 'cashier',
+      isActive: false,
+    });
+    await expectErrorCode(
+      adminCaller().users.update({ id: inactiveCashier.id, isActive: true }),
+      'AUTH_RECOVERY_CODES_REQUIRED'
+    );
+
+    // Adding a backup admin is always allowed.
+    const backupAdmin = await adminCaller().users.create({
+      email: 'backup-admin@example.com',
+      name: 'Backup Admin',
+      password: NEW_PASSWORD,
+      role: 'admin',
+      isActive: true,
+    });
+    expect(backupAdmin.role).toBe('admin');
+
+    // Demoting that backup admin to cashier while the remaining admin still lacks
+    // confirmed recovery codes must be rejected so the tenant cannot lose recovery.
+    await expectErrorCode(
+      adminCaller().users.update({ id: backupAdmin.id, role: 'cashier' }),
+      'AUTH_RECOVERY_CODES_REQUIRED'
+    );
+
+    // Removing the backup admin restores single-admin state; generating codes unlocks staff creation.
+    server.db.update(users).set({ isActive: false }).where(eq(users.id, backupAdmin.id)).run();
+    await adminCaller().auth.generateRecoveryCode({ currentPassword: OLD_PASSWORD });
+
+    const createdCashier = await adminCaller().users.create({
+      email: 'cashier-allowed@example.com',
+      name: 'Allowed Cashier',
+      password: NEW_PASSWORD,
+      role: 'cashier',
+      isActive: true,
+    });
+    expect(createdCashier.email).toBe('cashier-allowed@example.com');
+  });
+});
+
+describe('0121_recovery_codes_batch migration', () => {
+  it('rebuilds a populated N-1 account_recovery_codes table preserving legacy confirmed codes and FK integrity', () => {
+    const db = new NativeDatabase(':memory:');
+    try {
+      db.pragma('foreign_keys = ON');
+      db.exec(`
+        CREATE TABLE tenants (id TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE users (id TEXT PRIMARY KEY NOT NULL, tenant_id TEXT NOT NULL REFERENCES tenants(id));
+        CREATE TABLE account_recovery_codes (
+          user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id),
+          tenant_id TEXT NOT NULL REFERENCES tenants(id),
+          code_hash TEXT NOT NULL,
+          created_at TEXT DEFAULT (datetime('now')) NOT NULL
+        );
+        CREATE INDEX idx_account_recovery_codes_tenant ON account_recovery_codes (tenant_id);
+      `);
+      db.prepare('INSERT INTO tenants (id) VALUES (?)').run('t1');
+      db.prepare('INSERT INTO users (id, tenant_id) VALUES (?, ?)').run('u1', 't1');
+      db.prepare(
+        'INSERT INTO account_recovery_codes (user_id, tenant_id, code_hash, created_at) VALUES (?, ?, ?, ?)'
+      ).run('u1', 't1', '$argon2id$legacy-hash', '2026-10-01T12:00:00.000Z');
+
+      const migrationSql = readFileSync(
+        join(import.meta.dirname, '../db/migrations/0121_recovery_codes_batch.sql'),
+        'utf8'
+      );
+      for (const statement of migrationSql.split('--> statement-breakpoint')) {
+        const trimmed = statement.trim();
+        if (trimmed) db.exec(trimmed);
+      }
+
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+      const rows = db.prepare('SELECT * FROM account_recovery_codes').all();
+      expect(rows).toEqual([
+        {
+          id: 'legacy-u1',
+          user_id: 'u1',
+          tenant_id: 't1',
+          code_hash: '$argon2id$legacy-hash',
+          created_at: '2026-10-01T12:00:00.000Z',
+          confirmed_at: '2026-10-01T12:00:00.000Z',
+        },
+      ]);
+    } finally {
+      db.close();
+    }
   });
 });

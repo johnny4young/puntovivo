@@ -12,7 +12,10 @@ import { BrandMark } from '@/components/brand/BrandMark';
 import { translateServerError } from '@/lib/translateServerError';
 import type { LoginCredentials } from '@/types';
 import { isDeviceIdentityChanged } from './authBootstrapFailure';
-import { PasswordRecoveryPanel } from './PasswordRecoveryPanel';
+
+const PasswordRecoveryPanel = lazy(() =>
+  import('./PasswordRecoveryPanel').then(module => ({ default: module.PasswordRecoveryPanel }))
+);
 
 const InstallationSetupPage = lazy(() =>
   import('./InstallationSetupPage').then(module => ({ default: module.InstallationSetupPage }))
@@ -145,16 +148,24 @@ export function LoginPage() {
             </div>
 
             {recovering ? (
-              <PasswordRecoveryPanel
-                initialEmail={getValues('email') ?? ''}
-                onBack={() => setRecovering(false)}
-                onRecovered={email => {
-                  setValue('email', email);
-                  setValue('password', '');
-                  setPasswordUpdated(true);
-                  setRecovering(false);
-                }}
-              />
+              <Suspense
+                fallback={
+                  <p role="status" className="mt-8 text-sm text-fg2">
+                    {t('passwordRecovery.checking')}
+                  </p>
+                }
+              >
+                <PasswordRecoveryPanel
+                  initialEmail={getValues('email') ?? ''}
+                  onBack={() => setRecovering(false)}
+                  onRecovered={email => {
+                    setValue('email', email);
+                    setValue('password', '');
+                    setPasswordUpdated(true);
+                    setRecovering(false);
+                  }}
+                />
+              </Suspense>
             ) : (
               <>
                 <p className="mt-6 max-w-sm text-sm leading-6 text-fg2">

@@ -1,30 +1,99 @@
 import { randomInt } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { nanoid } from 'nanoid';
+import {
+  normalizeRecoveryCode,
+  RECOVERY_CODE_ALPHABET,
+  RECOVERY_CODE_BATCH_SIZE,
+  RECOVERY_CODE_GROUP_LENGTH,
+  RECOVERY_CODE_GROUPS,
+} from '@puntovivo/shared/account-recovery';
 import type { DatabaseInstance } from '../db/index.js';
 import { accountRecoveryCodes, devices, users } from '../db/schema.js';
 import { parkDraftsForIdentityChange } from '../application/sales/parkDraftsForIdentityChange.js';
+import { throwServerError } from '../lib/errorCodes.js';
 import { recordPasswordChangedAt } from '../services/password-policy.js';
+import { hashPasswordSecurely } from './passwords.js';
 import { revokeRefreshFamiliesForUser } from './refreshTokenFamilies.js';
 
-// Crockford base32: no I, L, O or U, so a handwritten code survives retyping.
-const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const GROUPS = 4;
-const GROUP_LENGTH = 5;
+export { normalizeRecoveryCode, RECOVERY_CODE_BATCH_SIZE };
 
 /** 100 random bits shown once as XXXXX-XXXXX-XXXXX-XXXXX. */
 export function generateRecoveryCode(): string {
-  return Array.from({ length: GROUPS }, () =>
-    Array.from({ length: GROUP_LENGTH }, () => ALPHABET[randomInt(ALPHABET.length)]).join('')
+  return Array.from({ length: RECOVERY_CODE_GROUPS }, () =>
+    Array.from(
+      { length: RECOVERY_CODE_GROUP_LENGTH },
+      () => RECOVERY_CODE_ALPHABET[randomInt(RECOVERY_CODE_ALPHABET.length)]
+    ).join('')
   ).join('-');
 }
 
-/** Canonical form that is hashed and verified: separators dropped, look-alikes folded. */
-export function normalizeRecoveryCode(input: string): string {
-  return input
-    .toUpperCase()
-    .replace(/[^0-9A-Z]/g, '')
-    .replace(/O/g, '0')
-    .replace(/[IL]/g, '1');
+/** Generates a batch of unique recovery codes. */
+export function generateRecoveryCodeBatch(count = RECOVERY_CODE_BATCH_SIZE): string[] {
+  const seen = new Set<string>();
+  const codes: string[] = [];
+  while (codes.length < count) {
+    const code = generateRecoveryCode();
+    if (seen.has(code)) continue;
+    seen.add(code);
+    codes.push(code);
+  }
+  return codes;
+}
+
+export interface HashedRecoveryCodeEntry {
+  id: string;
+  codeHash: string;
+}
+
+/**
+ * Hashes a batch of recovery codes sequentially with Argon2id prior to entering
+ * a sync SQLite transaction so peak native memory stays bounded to one hash
+ * (64 MiB) on memory-constrained POS hardware.
+ */
+export async function hashRecoveryCodeBatch(
+  codes: readonly string[]
+): Promise<HashedRecoveryCodeEntry[]> {
+  const entries: HashedRecoveryCodeEntry[] = [];
+  for (const code of codes) {
+    entries.push({
+      id: nanoid(),
+      codeHash: await hashPasswordSecurely(normalizeRecoveryCode(code)),
+    });
+  }
+  return entries;
+}
+
+/** Replaces every existing recovery code for an admin with a fresh batch inside a transaction. */
+export function replaceRecoveryCodeBatch(
+  tx: DatabaseInstance,
+  args: {
+    userId: string;
+    tenantId: string;
+    entries: readonly HashedRecoveryCodeEntry[];
+    now: string;
+    confirmedAt: string | null;
+  }
+): void {
+  const { userId, tenantId, entries, now, confirmedAt } = args;
+  tx.delete(accountRecoveryCodes)
+    .where(
+      and(eq(accountRecoveryCodes.userId, userId), eq(accountRecoveryCodes.tenantId, tenantId))
+    )
+    .run();
+  if (entries.length === 0) return;
+  tx.insert(accountRecoveryCodes)
+    .values(
+      entries.map(entry => ({
+        id: entry.id,
+        userId,
+        tenantId,
+        codeHash: entry.codeHash,
+        createdAt: now,
+        confirmedAt,
+      }))
+    )
+    .run();
 }
 
 /** Login rate-limit key for recovery attempts, separate from password failures. */
@@ -37,15 +106,19 @@ export interface RecoveredPasswordArgs {
   userId: string;
   passwordHash: string;
   now: string;
+  /** When set, removes only this matched code and leaves the remaining batch usable. */
+  consumedCodeId?: string;
 }
 
 /**
  * Replaces a forgotten password inside the caller's write transaction and ends
- * every session, device binding and recovery code the old identity held.
- * Returns false when the active user row did not change, so the caller can throw.
+ * every session and device binding the old identity held. When `consumedCodeId`
+ * is provided, only that one-use code is removed (and any remaining unconfirmed
+ * sibling codes are marked confirmed because the user proved possession). When
+ * omitted (local owner recovery), all stale recovery codes for the user are removed.
  */
 export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPasswordArgs): boolean {
-  const { tenantId, userId, passwordHash, now } = args;
+  const { tenantId, userId, passwordHash, now, consumedCodeId } = args;
   const updated = tx
     .update(users)
     .set({
@@ -74,10 +147,112 @@ export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPass
     )
     .run();
   revokeRefreshFamiliesForUser(tx, userId);
-  tx.delete(accountRecoveryCodes)
-    .where(
-      and(eq(accountRecoveryCodes.userId, userId), eq(accountRecoveryCodes.tenantId, tenantId))
-    )
-    .run();
+
+  if (consumedCodeId) {
+    tx.delete(accountRecoveryCodes)
+      .where(
+        and(
+          eq(accountRecoveryCodes.id, consumedCodeId),
+          eq(accountRecoveryCodes.userId, userId),
+          eq(accountRecoveryCodes.tenantId, tenantId)
+        )
+      )
+      .run();
+    tx.update(accountRecoveryCodes)
+      .set({ confirmedAt: now })
+      .where(
+        and(
+          eq(accountRecoveryCodes.userId, userId),
+          eq(accountRecoveryCodes.tenantId, tenantId),
+          isNull(accountRecoveryCodes.confirmedAt)
+        )
+      )
+      .run();
+  } else {
+    tx.delete(accountRecoveryCodes)
+      .where(
+        and(eq(accountRecoveryCodes.userId, userId), eq(accountRecoveryCodes.tenantId, tenantId))
+      )
+      .run();
+  }
   return true;
+}
+
+/**
+ * Guardrail for any user-lifecycle write that leaves a tenant in a multi-user
+ * single-admin state (where local owner recovery is off and there is no backup
+ * administrator). The sole active admin must hold at least one confirmed
+ * recovery code before non-admin staff can coexist with them.
+ */
+export function assertRecoveryCodesBeforeMultiUser(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    targetRole: string;
+    targetIsActive: boolean;
+  }
+): void {
+  if (!args.targetIsActive || args.targetRole === 'admin') return;
+
+  const activeUsers = tx
+    .select({ id: users.id, role: users.role })
+    .from(users)
+    .where(and(eq(users.tenantId, args.tenantId), eq(users.isActive, true)))
+    .limit(2)
+    .all();
+
+  if (activeUsers.length !== 1) return;
+  const soleOwner = activeUsers[0];
+  if (!soleOwner || soleOwner.role !== 'admin') return;
+
+  assertAdminHasConfirmedRecoveryCode(tx, args.tenantId, soleOwner.id);
+}
+
+/**
+ * Post-update invariant for `users.update`: when a role demotion or activation
+ * leaves the tenant with >1 active user and exactly 1 active admin, that sole
+ * remaining active admin must hold a confirmed recovery code.
+ */
+export function assertSingleAdminHasRecoveryCodesAfterUpdate(
+  tx: DatabaseInstance,
+  tenantId: string
+): void {
+  const activeUsers = tx
+    .select({ id: users.id, role: users.role })
+    .from(users)
+    .where(and(eq(users.tenantId, tenantId), eq(users.isActive, true)))
+    .all();
+
+  if (activeUsers.length <= 1) return;
+  const activeAdmins = activeUsers.filter(row => row.role === 'admin');
+  if (activeAdmins.length !== 1) return;
+
+  assertAdminHasConfirmedRecoveryCode(tx, tenantId, activeAdmins[0]!.id);
+}
+
+function assertAdminHasConfirmedRecoveryCode(
+  tx: DatabaseInstance,
+  tenantId: string,
+  adminUserId: string
+): void {
+  const confirmedCode = tx
+    .select({ id: accountRecoveryCodes.id })
+    .from(accountRecoveryCodes)
+    .where(
+      and(
+        eq(accountRecoveryCodes.userId, adminUserId),
+        eq(accountRecoveryCodes.tenantId, tenantId),
+        isNotNull(accountRecoveryCodes.confirmedAt)
+      )
+    )
+    .limit(1)
+    .get();
+
+  if (!confirmedCode) {
+    throwServerError({
+      trpcCode: 'PRECONDITION_FAILED',
+      errorCode: 'AUTH_RECOVERY_CODES_REQUIRED',
+      message: 'Confirm your recovery codes before adding additional staff accounts',
+    });
+  }
 }

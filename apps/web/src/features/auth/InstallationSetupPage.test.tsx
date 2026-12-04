@@ -3,10 +3,26 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { render } from '@/test/utils';
 import i18n from '@/i18n';
 
-const mocks = vi.hoisted(() => ({ login: vi.fn(), claim: vi.fn(), native: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  login: vi.fn(),
+  claim: vi.fn(),
+  confirmCodes: vi.fn(),
+  invalidateRecoveryStatus: vi.fn(),
+  native: vi.fn(),
+}));
 vi.mock('./AuthProvider', () => ({ useAuth: () => ({ login: mocks.login }) }));
 vi.mock('@/lib/trpc', () => ({
-  vanillaClient: { auth: { completeSetup: { mutate: mocks.claim } } },
+  trpc: {
+    useUtils: () => ({
+      auth: { recoveryCodeStatus: { invalidate: mocks.invalidateRecoveryStatus } },
+    }),
+  },
+  vanillaClient: {
+    auth: {
+      completeSetup: { mutate: mocks.claim },
+      confirmRecoveryCodes: { mutate: mocks.confirmCodes },
+    },
+  },
 }));
 import { InstallationSetupPage } from './InstallationSetupPage';
 const countries = [{ code: 'CO', nameEn: 'Colombia', nameEs: 'Colombia', currencyCode: 'COP' }];
@@ -22,6 +38,8 @@ beforeEach(async () => {
   });
   mocks.login.mockReset().mockResolvedValue(undefined);
   mocks.claim.mockReset().mockResolvedValue({ created: true });
+  mocks.confirmCodes.mockReset().mockResolvedValue({ confirmed: true, remainingCount: 5 });
+  mocks.invalidateRecoveryStatus.mockReset().mockResolvedValue(undefined);
   mocks.native.mockReset().mockResolvedValue({ ok: true });
   Object.defineProperty(window, 'api', { configurable: true, value: undefined });
 });
@@ -179,5 +197,49 @@ describe('first-use ownership UI', () => {
       await screen.findByRole('heading', { name: 'This installation already has an owner' })
     ).toBeVisible();
     expect(mocks.login).not.toHaveBeenCalled();
+  });
+
+  it('shows initial recovery codes after claim and confirms them when chosen', async () => {
+    const initialCodes = [
+      'AB12C-DE34F-GH56J-KM78N',
+      'PQ90R-ST12V-WX34Y-Z5678',
+      '23456-789AB-CDEFG-HJKMN',
+      'PQRST-VWXYZ-01234-56789',
+      '98765-43210-ZYXWV-TSRQP',
+    ];
+    mocks.claim.mockResolvedValue({ created: true, recoveryCodes: initialCodes });
+    render(<InstallationSetupPage countries={countries} onSignIn={vi.fn()} />);
+    await business();
+    owner();
+    fill('token', 'b'.repeat(64));
+    fireEvent.click(screen.getByRole('button', { name: 'Create my workspace' }));
+
+    const list = await screen.findByTestId('setup-recovery-codes');
+    expect(list).toHaveTextContent(initialCodes[0]!);
+    expect(mocks.login).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('setup-recovery-confirm'));
+    await waitFor(() =>
+      expect(mocks.login).toHaveBeenCalledWith({ email: 'owner@example.com', password })
+    );
+    await waitFor(() => expect(mocks.confirmCodes).toHaveBeenCalledOnce());
+    await waitFor(() => expect(mocks.invalidateRecoveryStatus).toHaveBeenCalledOnce());
+  });
+
+  it('allows skipping recovery-code confirmation on first-run trial without calling confirmRecoveryCodes', async () => {
+    mocks.claim.mockResolvedValue({
+      created: true,
+      recoveryCodes: ['AB12C-DE34F-GH56J-KM78N'],
+    });
+    render(<InstallationSetupPage countries={countries} onSignIn={vi.fn()} />);
+    await business();
+    owner();
+    fill('token', 'b'.repeat(64));
+    fireEvent.click(screen.getByRole('button', { name: 'Create my workspace' }));
+
+    await screen.findByTestId('setup-recovery-codes');
+    fireEvent.click(screen.getByTestId('setup-recovery-skip'));
+    await waitFor(() => expect(mocks.login).toHaveBeenCalledOnce());
+    expect(mocks.confirmCodes).not.toHaveBeenCalled();
   });
 });

@@ -33,6 +33,8 @@ test('creates its first real owner via trusted main IPC and reloads the owned wo
   await page
     .getByRole('button', { name: /^(Create my workspace|Crear mi espacio de trabajo)$/ })
     .click();
+  await expect(page.getByTestId('setup-recovery-codes')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('setup-recovery-confirm').click();
   await expect(page).toHaveURL(/\/company|\/dashboard/, { timeout: 30_000 });
   await page.reload();
   await expect(page.locator('#setup-businessName')).toHaveCount(0);

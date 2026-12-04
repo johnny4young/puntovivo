@@ -62,6 +62,11 @@ const CompanyPasswordPolicyCard = lazy(() =>
     default: module.CompanyPasswordPolicyCard,
   }))
 );
+const CompanyAccountRecoveryCard = lazy(() =>
+  import('./CompanyAccountRecoveryCard').then(module => ({
+    default: module.CompanyAccountRecoveryCard,
+  }))
+);
 
 // The guided landing is the default admin view, but its visual projection and
 // icon set do not need to inflate the Company route shell. Load it immediately
@@ -124,7 +129,7 @@ export function CompanySettingsPanels({
   onLocaleRetry,
   onSubmit,
 }: CompanySettingsPanelsProps): React.ReactElement {
-  const { t } = useTranslation(['settings', 'fiscal']);
+  const { t } = useTranslation(['settings', 'fiscal', 'recovery']);
   // Deep links carry `?tab=restaurant` regardless of the tenant's
   // modules; the navigation hides the entry, this keeps the panel itself
   // from rendering (and from calling a now-guarded router).
@@ -191,6 +196,13 @@ export function CompanySettingsPanels({
             }
           >
             <CompanyPasswordPolicyCard />
+          </Suspense>
+          <Suspense
+            fallback={
+              <CardSkeleton heightClass="h-48" label={t('recovery:card.loading')} />
+            }
+          >
+            <CompanyAccountRecoveryCard />
           </Suspense>
           <Suspense
             fallback={

@@ -342,6 +342,7 @@ export const auditLogActionEnum = [
   'auth.staff_switch',
   // Forgotten-password recovery. Rows never carry the code, its hash or a password.
   'auth.recovery_code.generated',
+  'auth.recovery_code.confirmed',
   'auth.recovered_with_code',
   'auth.owner_recovered_locally',
   // self-service attendance baseline. The actor is always the

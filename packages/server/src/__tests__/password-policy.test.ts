@@ -159,6 +159,18 @@ beforeEach(() => {
 describe('tenant password policy', () => {
   it('defaults to a flexible 4-character policy for low-friction offline onboarding', async () => {
     const admin = await insertUser({ role: 'admin', password: '1990' });
+    const now = new Date().toISOString();
+    server.db
+      .insert(accountRecoveryCodes)
+      .values({
+        id: nanoid(),
+        userId: admin.id,
+        tenantId,
+        codeHash: 'confirmed-placeholder',
+        createdAt: now,
+        confirmedAt: now,
+      })
+      .run();
     const deviceId = registerActiveDevice(admin.id);
     const caller = appRouter.createCaller(context(admin, criticalHeaders(deviceId)));
 
@@ -330,7 +342,7 @@ describe('tenant password policy', () => {
         recoveryCode: code,
         newPassword: 'ValidPass99',
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toEqual({ success: true, remainingCount: 4 });
   });
 
   it('blocks protected business endpoints when password is expired while allowing password change', async () => {
@@ -443,6 +455,18 @@ describe('tenant password policy', () => {
 
   it('makes users replace an administrator-assigned password only when the policy asks for it', async () => {
     const admin = await insertUser({ role: 'admin', password: '1990' });
+    const now = new Date().toISOString();
+    server.db
+      .insert(accountRecoveryCodes)
+      .values({
+        id: nanoid(),
+        userId: admin.id,
+        tenantId,
+        codeHash: 'confirmed-placeholder',
+        createdAt: now,
+        confirmedAt: now,
+      })
+      .run();
     const deviceId = registerActiveDevice(admin.id);
     // Critical commands need a fresh idempotency envelope per call.
     const adminCaller = () => appRouter.createCaller(context(admin, criticalHeaders(deviceId)));

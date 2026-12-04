@@ -1,13 +1,14 @@
 /**
  * Auth router — forgotten-password recovery codes.
  *
- * Admins generate a one-use code while signed in; anyone holding it can set a
- * new password from the sign-in screen. Every failure branch returns the same
- * error and pays the same Argon2 cost, so the procedure cannot enumerate accounts.
+ * Admins hold a batch of one-use recovery codes while signed in; anyone holding
+ * a code can set a new password from the sign-in screen without consuming the
+ * rest of the batch. Every failure branch returns the same error and pays the
+ * same Argon2 cost, so the procedure cannot enumerate accounts.
  *
  * @module trpc/routers/auth/recovery
  */
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { publicProcedure } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import { rateLimitFor } from '../../middleware/procedureRateLimit.js';
@@ -27,9 +28,12 @@ import {
 } from '../../../security/loginRateLimit.js';
 import {
   applyRecoveredPassword,
-  generateRecoveryCode,
+  generateRecoveryCodeBatch,
+  hashRecoveryCodeBatch,
   normalizeRecoveryCode,
+  RECOVERY_CODE_BATCH_SIZE,
   recoveryAttemptKey,
+  replaceRecoveryCodeBatch,
 } from '../../../security/accountRecovery.js';
 import { writeAuditLog } from '../../../services/audit-logs.js';
 import {
@@ -47,8 +51,11 @@ function invalidRecovery(): never {
 
 export const recoveryProcedures = {
   recoveryCodeStatus: adminProcedure.query(({ ctx }) => {
-    const row = ctx.db
-      .select({ createdAt: accountRecoveryCodes.createdAt })
+    const rows = ctx.db
+      .select({
+        createdAt: accountRecoveryCodes.createdAt,
+        confirmedAt: accountRecoveryCodes.confirmedAt,
+      })
       .from(accountRecoveryCodes)
       .where(
         and(
@@ -56,8 +63,31 @@ export const recoveryProcedures = {
           eq(accountRecoveryCodes.tenantId, ctx.tenantId)
         )
       )
+      .orderBy(desc(accountRecoveryCodes.createdAt))
+      .all();
+
+    const activeCounts = ctx.db
+      .select({
+        activeUserCount: sql<number>`count(*)`,
+        activeAdminCount: sql<number>`sum(case when ${users.role} = 'admin' then 1 else 0 end)`,
+      })
+      .from(users)
+      .where(and(eq(users.tenantId, ctx.tenantId), eq(users.isActive, true)))
       .get();
-    return { configured: Boolean(row), createdAt: row?.createdAt ?? null };
+
+    const remainingCount = rows.length;
+    const confirmedRow = rows.find(row => row.confirmedAt !== null);
+
+    return {
+      configured: remainingCount > 0,
+      confirmed: Boolean(confirmedRow),
+      remainingCount,
+      batchSize: RECOVERY_CODE_BATCH_SIZE,
+      createdAt: rows[0]?.createdAt ?? null,
+      confirmedAt: confirmedRow?.confirmedAt ?? null,
+      activeAdminCount: Number(activeCounts?.activeAdminCount ?? 0),
+      activeUserCount: Number(activeCounts?.activeUserCount ?? 0),
+    };
   }),
 
   generateRecoveryCode: adminProcedure
@@ -85,18 +115,18 @@ export const recoveryProcedures = {
         });
       }
 
-      const code = generateRecoveryCode();
-      const codeHash = await hashPasswordSecurely(normalizeRecoveryCode(code));
+      const codes = generateRecoveryCodeBatch(RECOVERY_CODE_BATCH_SIZE);
+      const entries = await hashRecoveryCodeBatch(codes);
       ctx.db.transaction(
         tx => {
           const now = new Date().toISOString();
-          tx.insert(accountRecoveryCodes)
-            .values({ userId: actorId, tenantId: ctx.tenantId, codeHash, createdAt: now })
-            .onConflictDoUpdate({
-              target: accountRecoveryCodes.userId,
-              set: { codeHash, createdAt: now },
-            })
-            .run();
+          replaceRecoveryCodeBatch(tx, {
+            userId: actorId,
+            tenantId: ctx.tenantId,
+            entries,
+            now,
+            confirmedAt: now,
+          });
           writeAuditLog({
             tx,
             tenantId: ctx.tenantId,
@@ -104,12 +134,64 @@ export const recoveryProcedures = {
             action: 'auth.recovery_code.generated',
             resourceType: 'user',
             resourceId: actorId,
+            metadata: { batchSize: codes.length },
           });
         },
         { behavior: 'immediate' }
       );
-      return { code };
+      return { code: codes[0]!, codes };
     }),
+
+  confirmRecoveryCodes: adminProcedure.mutation(({ ctx }) => {
+    const actorId = ctx.user!.id;
+    const now = new Date().toISOString();
+    return ctx.db.transaction(
+      tx => {
+        const updated = tx
+          .update(accountRecoveryCodes)
+          .set({ confirmedAt: now })
+          .where(
+            and(
+              eq(accountRecoveryCodes.userId, actorId),
+              eq(accountRecoveryCodes.tenantId, ctx.tenantId),
+              isNull(accountRecoveryCodes.confirmedAt)
+            )
+          )
+          .run();
+
+        if (updated.changes > 0) {
+          writeAuditLog({
+            tx,
+            tenantId: ctx.tenantId,
+            actorId,
+            action: 'auth.recovery_code.confirmed',
+            resourceType: 'user',
+            resourceId: actorId,
+            metadata: { confirmedCount: updated.changes },
+          });
+        }
+
+        const counts = tx
+          .select({
+            remainingCount: sql<number>`count(*)`,
+            confirmedCount: sql<number>`sum(case when ${accountRecoveryCodes.confirmedAt} is not null then 1 else 0 end)`,
+          })
+          .from(accountRecoveryCodes)
+          .where(
+            and(
+              eq(accountRecoveryCodes.userId, actorId),
+              eq(accountRecoveryCodes.tenantId, ctx.tenantId)
+            )
+          )
+          .get();
+
+        const remainingCount = Number(counts?.remainingCount ?? 0);
+        const confirmedCount = Number(counts?.confirmedCount ?? 0);
+        return { confirmed: remainingCount > 0 && confirmedCount > 0, remainingCount };
+      },
+      { behavior: 'immediate' }
+    );
+  }),
 
   recoverWithCode: publicProcedure.input(recoverWithCodeInput).mutation(async ({ ctx, input }) => {
     const { email, recoveryCode, newPassword } = input;
@@ -126,27 +208,48 @@ export const recoveryProcedures = {
         role: users.role,
         isActive: users.isActive,
         tenantActive: tenants.isActive,
-        codeHash: accountRecoveryCodes.codeHash,
       })
       .from(users)
       .innerJoin(tenants, eq(tenants.id, users.tenantId))
-      .leftJoin(
-        accountRecoveryCodes,
-        and(
-          eq(accountRecoveryCodes.userId, users.id),
-          eq(accountRecoveryCodes.tenantId, users.tenantId)
-        )
-      )
       .where(eq(users.email, email))
       .get();
 
-    const matches = await verifyPasswordSecurely(
-      target?.codeHash ?? dummyHash,
-      normalizeRecoveryCode(recoveryCode)
-    );
+    const candidateRows = target
+      ? ctx.db
+          .select({
+            id: accountRecoveryCodes.id,
+            codeHash: accountRecoveryCodes.codeHash,
+          })
+          .from(accountRecoveryCodes)
+          .where(
+            and(
+              eq(accountRecoveryCodes.userId, target.id),
+              eq(accountRecoveryCodes.tenantId, target.tenantId)
+            )
+          )
+          .all()
+      : [];
+
+    const normalizedCode = normalizeRecoveryCode(recoveryCode);
+    // Evaluate a fixed number of sequential Argon2id verifications without
+    // short-circuiting so timing cannot enumerate accounts while peak native
+    // memory stays bounded to one hash slot (64 MiB).
+    const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE, candidateRows.length);
+    let matchedIndex = -1;
+    for (let index = 0; index < slotCount; index += 1) {
+      const matched = await verifyPasswordSecurely(
+        candidateRows[index]?.codeHash ?? dummyHash,
+        normalizedCode
+      );
+      if (matched && index < candidateRows.length && matchedIndex === -1) {
+        matchedIndex = index;
+      }
+    }
+    const matchedRow = matchedIndex >= 0 ? candidateRows[matchedIndex] : undefined;
+
     if (
-      !target?.codeHash ||
-      !matches ||
+      !target ||
+      !matchedRow ||
       !target.isActive ||
       !target.tenantActive ||
       target.role !== 'admin'
@@ -161,15 +264,21 @@ export const recoveryProcedures = {
     assertPasswordMeetsPolicy(newPassword, policy);
 
     const passwordHash = await hashPasswordSecurely(newPassword);
-    ctx.db.transaction(
+    const remainingCount = ctx.db.transaction(
       tx => {
         const current = tx
           .select({ codeHash: accountRecoveryCodes.codeHash })
           .from(accountRecoveryCodes)
-          .where(eq(accountRecoveryCodes.userId, target.id))
+          .where(
+            and(
+              eq(accountRecoveryCodes.id, matchedRow.id),
+              eq(accountRecoveryCodes.userId, target.id),
+              eq(accountRecoveryCodes.tenantId, target.tenantId)
+            )
+          )
           .get();
-        // A concurrent regeneration or recovery already replaced this code.
-        if (current?.codeHash !== target.codeHash) invalidRecovery();
+        // A concurrent regeneration or recovery already replaced or consumed this code.
+        if (current?.codeHash !== matchedRow.codeHash) invalidRecovery();
         const now = new Date().toISOString();
         if (
           !applyRecoveredPassword(tx, {
@@ -177,10 +286,23 @@ export const recoveryProcedures = {
             userId: target.id,
             passwordHash,
             now,
+            consumedCodeId: matchedRow.id,
           })
         ) {
           invalidRecovery();
         }
+        const remaining = tx
+          .select({ count: sql<number>`count(*)` })
+          .from(accountRecoveryCodes)
+          .where(
+            and(
+              eq(accountRecoveryCodes.userId, target.id),
+              eq(accountRecoveryCodes.tenantId, target.tenantId),
+              isNotNull(accountRecoveryCodes.confirmedAt)
+            )
+          )
+          .get();
+        const remainingAfter = Number(remaining?.count ?? 0);
         writeAuditLog({
           tx,
           tenantId: target.tenantId,
@@ -188,12 +310,14 @@ export const recoveryProcedures = {
           action: 'auth.recovered_with_code',
           resourceType: 'user',
           resourceId: target.id,
+          metadata: { remainingCount: remainingAfter },
         });
+        return remainingAfter;
       },
       { behavior: 'immediate' }
     );
     registerLoginSuccess(ctx.db, attemptKey);
     registerLoginSuccess(ctx.db, email);
-    return { success: true as const };
+    return { success: true as const, remainingCount };
   }),
 };

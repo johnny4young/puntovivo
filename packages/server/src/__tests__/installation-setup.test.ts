@@ -151,7 +151,13 @@ describe('first-use ownership over real tRPC and SQLite', () => {
     const token = server.getSetupToken()!;
     const response = await submit({ email: '  Owner@Example.com  ' });
     expect(response.statusCode).toBe(200);
-    expect(response.json()[0].result.data).toEqual({ created: true });
+    const data = response.json()[0].result.data;
+    expect(data.created).toBe(true);
+    expect(data.recoveryCodes).toHaveLength(5);
+    expect(new Set(data.recoveryCodes).size).toBe(5);
+    const storedCodes = server.db.select().from(schema.accountRecoveryCodes).all();
+    expect(storedCodes).toHaveLength(5);
+    expect(storedCodes.every(row => row.confirmedAt === null)).toBe(true);
     expect(server.getSetupToken()).toBeNull();
     const tenant = server.db.select().from(schema.tenants).get()!;
     const owner = server.db.select().from(schema.users).get()!;
@@ -369,8 +375,9 @@ describe('first-use ownership over real tRPC and SQLite', () => {
       expectEmpty();
       expect(server.getSetupToken()).toBe(token);
       server.db.run(sql`DROP TRIGGER fail_claim`);
-      await expect(server.app.installationSetup.complete(payload())).resolves.toEqual({
+      await expect(server.app.installationSetup.complete(payload())).resolves.toMatchObject({
         created: true,
+        recoveryCodes: expect.any(Array),
       });
     }
   );
@@ -379,7 +386,10 @@ describe('first-use ownership over real tRPC and SQLite', () => {
     const input = payload();
     const first = server.app.installationSetup.complete(input);
     await expect(server.app.installationSetup.complete(input)).rejects.toThrow('busy');
-    await expect(first).resolves.toEqual({ created: true });
+    await expect(first).resolves.toMatchObject({
+      created: true,
+      recoveryCodes: expect.any(Array),
+    });
     expect(server.db.select().from(schema.users).all()).toHaveLength(1);
   });
 
@@ -397,7 +407,10 @@ describe('first-use ownership over real tRPC and SQLite', () => {
     server.db.run(sql`DROP TRIGGER fail_claim`);
     const now = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(now + 60_001);
-    await expect(server.app.installationSetup.complete(input)).resolves.toEqual({ created: true });
+    await expect(server.app.installationSetup.complete(input)).resolves.toMatchObject({
+      created: true,
+      recoveryCodes: expect.any(Array),
+    });
   });
 
   it('serializes two actual database connections so competing claims create exactly one owner', async () => {

@@ -905,6 +905,7 @@ describe('Store Hub main-process auth custody', () => {
           name: 'Hub CSRF handoff test',
         });
         activeDeviceId = device.deviceId;
+        await postAsAdmin('auth.generateRecoveryCode', { currentPassword: fixturePassword });
         const cashier = await postAsAdmin<{ id: string }>(
           'users.create',
           {

@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import type { DataTableColumnDef } from '@/components/tables/DataTable';
-import { Fingerprint, KeyRound, Pencil, Plus, UserRound } from 'lucide-react';
-import { useForm } from 'react-hook-form';
+import { Fingerprint, KeyRound, Pencil, Plus, ShieldAlert, UserRound } from 'lucide-react';
+import { useForm, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
@@ -25,6 +25,12 @@ import { translateServerError } from '@/lib/translateServerError';
 import { RolePermissionAudit } from './RolePermissionAudit';
 import { StaffPinModal } from './StaffPinModal';
 import { Badge } from '@/components/ui';
+
+const RecoveryCodeModal = lazy(() =>
+  import('@/features/auth/RecoveryCodeModal').then(module => ({
+    default: module.RecoveryCodeModal,
+  }))
+);
 type ManagedUser = User & {
   hasPin: boolean;
 };
@@ -60,6 +66,8 @@ interface UserFormModalProps {
   passwordPolicy: PasswordPolicy;
   isSaving: boolean;
   error: string | null;
+  requiresRecoveryCodesForStaff: boolean;
+  onOpenRecoveryCodes: () => void;
   onClose: () => void;
   onSubmit: (values: UserFormValues) => Promise<void>;
 }
@@ -69,15 +77,25 @@ function UserFormModal({
   passwordPolicy,
   isSaving,
   error,
+  requiresRecoveryCodesForStaff,
+  onOpenRecoveryCodes,
   onClose,
   onSubmit,
 }: UserFormModalProps) {
-  const { t, i18n } = useTranslation(['settings', 'common']);
+  const { t, i18n } = useTranslation(['settings', 'common', 'recovery']);
   const form = useForm<UserFormValues>({
     defaultValues: mapUserToForm(user),
   });
-  const handleSubmit = form.handleSubmit(onSubmit);
   const isCreate = !user;
+  const selectedRole = useWatch({ control: form.control, name: 'role' });
+  const selectedIsActive = useWatch({ control: form.control, name: 'isActive' });
+  const isActivatingNonAdmin =
+    selectedIsActive && selectedRole !== 'admin' && (isCreate || user?.isActive === false);
+  const blockedByRecoveryCodes = requiresRecoveryCodesForStaff && isActivatingNonAdmin;
+  const handleSubmit = form.handleSubmit(async values => {
+    if (blockedByRecoveryCodes) return;
+    await onSubmit(values);
+  });
   return (
     <Modal
       isOpen={isOpen}
@@ -88,7 +106,11 @@ function UserFormModal({
           <ModalButton onClick={onClose} disabled={isSaving}>
             {t('users.form.cancel')}
           </ModalButton>
-          <ModalButton variant="primary" onClick={handleSubmit} disabled={isSaving}>
+          <ModalButton
+            variant="primary"
+            onClick={handleSubmit}
+            disabled={isSaving || blockedByRecoveryCodes}
+          >
             {isSaving
               ? t('users.form.submitting')
               : isCreate
@@ -99,6 +121,30 @@ function UserFormModal({
       }
     >
       <form className="space-y-4" onSubmit={handleSubmit}>
+        {blockedByRecoveryCodes && (
+          <div
+            role="alert"
+            data-testid="users-recovery-guardrail"
+            className="space-y-2.5 rounded-xl border border-warning-500/30 bg-warning-50 p-3.5 text-sm text-warning-900"
+          >
+            <div className="flex items-start gap-2">
+              <ShieldAlert
+                className="mt-0.5 h-4 w-4 shrink-0 text-warning-700"
+                aria-hidden="true"
+              />
+              <p>{t('recovery:card.staffGuardrailDescription')}</p>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary text-xs"
+              data-testid="users-recovery-guardrail-action"
+              onClick={onOpenRecoveryCodes}
+            >
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('recovery:card.staffGuardrailAction')}
+            </button>
+          </div>
+        )}
         <div>
           <label htmlFor="user-name" className="label">
             {t('users.form.name')}
@@ -277,10 +323,22 @@ export function UsersPage() {
     perPage: 50,
   });
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
+  const [isRecoveryCodeOpen, setIsRecoveryCodeOpen] = useState(false);
+  const [reopenUserModalAfterRecovery, setReopenUserModalAfterRecovery] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [passwordUser, setPasswordUser] = useState<User | null>(null);
   const [pinUser, setPinUser] = useState<ManagedUser | null>(null);
   const canManage = canManageUsers(currentUser?.role);
+  const recoveryStatusQuery = trpc.auth.recoveryCodeStatus.useQuery(undefined, {
+    enabled: canManage,
+    staleTime: 60_000,
+  });
+  const requiresRecoveryCodesForStaff = Boolean(
+    recoveryStatusQuery.data &&
+    recoveryStatusQuery.data.activeUserCount === 1 &&
+    recoveryStatusQuery.data.activeAdminCount === 1 &&
+    !recoveryStatusQuery.data.confirmed
+  );
   const users: ManagedUser[] = (usersQuery.data?.items ?? []).map(user => ({
     ...user,
     isActive: user.isActive ?? true,
@@ -289,6 +347,7 @@ export function UsersPage() {
   const createMutation = useCriticalMutation('users.create', {
     onSuccess: async () => {
       await utils.users.list.invalidate();
+      await utils.auth.recoveryCodeStatus.invalidate();
       setIsUserModalOpen(false);
       setEditingUser(null);
       toast.success({
@@ -303,6 +362,7 @@ export function UsersPage() {
   const updateMutation = useCriticalMutation('users.update', {
     onSuccess: async (_data, variables) => {
       await utils.users.list.invalidate();
+      await utils.auth.recoveryCodeStatus.invalidate();
       setIsUserModalOpen(false);
       setEditingUser(null);
       const updatedOwnClaims =
@@ -349,6 +409,7 @@ export function UsersPage() {
   const setStaffPinMutation = useCriticalMutation('users.setStaffPin', {
     onSuccess: async data => {
       await utils.users.list.invalidate();
+      await utils.auth.recoveryCodeStatus.invalidate();
       setPinUser(null);
       toast.success({
         title: data.hasPin ? t('users.toast.pinSaved') : t('users.toast.pinCleared'),
@@ -532,13 +593,19 @@ export function UsersPage() {
 
       <RolePermissionAudit />
 
-      {isUserModalOpen && (
+      {isUserModalOpen && !isRecoveryCodeOpen && (
         <UserFormModal
           key={editingUser?.id ?? 'new-user'}
           isOpen
           user={editingUser}
           passwordPolicy={passwordPolicy}
           isSaving={createMutation.isPending || updateMutation.isPending}
+          requiresRecoveryCodesForStaff={requiresRecoveryCodesForStaff}
+          onOpenRecoveryCodes={() => {
+            setReopenUserModalAfterRecovery(true);
+            setIsUserModalOpen(false);
+            setIsRecoveryCodeOpen(true);
+          }}
           error={
             createMutation.error || updateMutation.error
               ? translateServerError(
@@ -599,6 +666,19 @@ export function UsersPage() {
           }
         }}
       />
+      {isRecoveryCodeOpen && (
+        <Suspense fallback={null}>
+          <RecoveryCodeModal
+            onClose={() => {
+              setIsRecoveryCodeOpen(false);
+              if (reopenUserModalAfterRecovery) {
+                setReopenUserModalAfterRecovery(false);
+                setIsUserModalOpen(true);
+              }
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -7,6 +7,16 @@ const policyError = Object.assign(
   { data: { errorCode: 'AUTH_PASSWORD_POLICY' } }
 );
 const idleMutation = { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, error: null };
+let recoveryStatusData = {
+  configured: true,
+  confirmed: true,
+  remainingCount: 5,
+  batchSize: 5,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  confirmedAt: '2026-12-01T00:00:00.000Z',
+  activeAdminCount: 1,
+  activeUserCount: 2,
+};
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
   useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }),
@@ -28,7 +38,18 @@ vi.mock('../RolePermissionAudit', () => ({ RolePermissionAudit: () => null }));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ users: { list: { invalidate: vi.fn() } } }),
+    useUtils: () => ({
+      users: { list: { invalidate: vi.fn() } },
+      auth: { recoveryCodeStatus: { invalidate: vi.fn() } },
+    }),
+    auth: {
+      recoveryCodeStatus: {
+        useQuery: () => ({ data: recoveryStatusData, isLoading: false, error: null }),
+      },
+      generateRecoveryCode: {
+        useMutation: () => idleMutation,
+      },
+    },
     users: {
       list: {
         useQuery: () => ({
@@ -60,6 +81,16 @@ import { UsersPage } from '../UsersPage';
 describe('UsersPage', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('es');
+    recoveryStatusData = {
+      configured: true,
+      confirmed: true,
+      remainingCount: 5,
+      batchSize: 5,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      confirmedAt: '2026-12-01T00:00:00.000Z',
+      activeAdminCount: 1,
+      activeUserCount: 2,
+    };
   });
 
   it('shows a password policy rejection in the operator language', async () => {
@@ -73,5 +104,24 @@ describe('UsersPage', () => {
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/Password does not meet/)).not.toBeInTheDocument();
+  });
+
+  it('blocks creating the first staff account until recovery codes are confirmed, while allowing a backup admin', async () => {
+    recoveryStatusData = {
+      ...recoveryStatusData,
+      configured: true,
+      confirmed: false,
+      activeAdminCount: 1,
+      activeUserCount: 1,
+    };
+    render(<UsersPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar usuario' }));
+    expect(await screen.findByTestId('users-recovery-guardrail')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Crear usuario' })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Rol'), { target: { value: 'admin' } });
+    expect(screen.queryByTestId('users-recovery-guardrail')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Crear usuario' })).toBeEnabled();
   });
 });

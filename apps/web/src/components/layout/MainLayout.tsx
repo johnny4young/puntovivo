@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Outlet, useLocation } from 'react-router';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
@@ -6,9 +6,17 @@ import { GlobalStatusStrip } from './GlobalStatusStrip';
 import { WhatsNewOverlay } from '@/features/whats-new/WhatsNewOverlay';
 import { FirstSaleGuide } from '@/features/onboarding/FirstSaleGuide';
 import { AutoUpdateBanner } from '@/features/company/AutoUpdateBanner';
+import { useAuth } from '@/features/auth/AuthProvider';
 import { cn } from '@/lib/utils';
 
+const RecoveryCodesBanner = lazy(() =>
+  import('@/features/auth/RecoveryCodesBanner').then(module => ({
+    default: module.RecoveryCodesBanner,
+  }))
+);
+
 export function MainLayout() {
+  const { user } = useAuth();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [firstSaleGuideRequest, setFirstSaleGuideRequest] = useState(0);
@@ -34,6 +42,11 @@ export function MainLayout() {
           onOpenFirstSaleGuide={() => setFirstSaleGuideRequest(request => request + 1)}
         />
         <GlobalStatusStrip />
+        {user?.role === 'admin' && (
+          <Suspense fallback={null}>
+            <RecoveryCodesBanner />
+          </Suspense>
+        )}
         <AutoUpdateBanner />
         <FirstSaleGuide
           openRequest={firstSaleGuideRequest}

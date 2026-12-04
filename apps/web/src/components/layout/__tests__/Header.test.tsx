@@ -159,7 +159,7 @@ describe('Header recovery code', () => {
     expect(screen.getByTestId('recovery-code-missing-dot')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await openAccountMenu();
-    expect(screen.getByRole('button', { name: 'Recovery code not set up' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Recovery codes not set up' })).toBeInTheDocument();
   });
 
   it('stays quiet once the admin has a code', async () => {
@@ -167,7 +167,7 @@ describe('Header recovery code', () => {
     await renderHeader();
     expect(screen.queryByTestId('recovery-code-missing-dot')).not.toBeInTheDocument();
     await openAccountMenu();
-    expect(screen.getByRole('button', { name: 'Recovery code' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Recovery codes' })).toBeInTheDocument();
   });
 
   it('never offers recovery codes to non-admins', async () => {
