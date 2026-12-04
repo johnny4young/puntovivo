@@ -447,11 +447,21 @@ export interface SessionAPI {
     presetId: string;
   }) => Promise<{ ok: true; recoveryCodes?: string[] } | { ok: false; errorCode: string }>;
   ownerRecovery?: {
-    status: () => Promise<{ available: boolean; passwordPolicy?: PasswordPolicy }>;
+    status: () => Promise<{
+      available: boolean;
+      mode?: 'single_owner' | 'os_auth' | 'none';
+      osAuthSupported?: boolean;
+      osAuthEnabled?: boolean;
+      passwordPolicy?: PasswordPolicy;
+    }>;
     recover: (input: {
       email: string;
       newPassword: string;
-    }) => Promise<{ ok: true } | { ok: false; errorCode: string }>;
+    }) => Promise<{ ok: true } | { ok: false; errorCode: string; passwordPolicy?: PasswordPolicy }>;
+    recoverWithOsAuth?: (input: {
+      email: string;
+      newPassword: string;
+    }) => Promise<{ ok: true } | { ok: false; errorCode: string; passwordPolicy?: PasswordPolicy }>;
   };
   register: (accessToken: string) => Promise<{ ok: true }>;
   resume: () => Promise<{ token: string | null }>;

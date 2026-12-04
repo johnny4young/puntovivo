@@ -14,7 +14,12 @@ import { publicProcedure } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import { rateLimitFor } from '../../middleware/procedureRateLimit.js';
 import { accountRecoveryCodes, tenants, userPasswordMetadata, users } from '../../../db/schema.js';
-import { generateRecoveryCodeInput, recoverWithCodeInput } from '../../schemas/auth.js';
+import {
+  generateRecoveryCodeInput,
+  recoverWithCodeInput,
+  updateAccountRecoveryPolicyInput,
+} from '../../schemas/auth.js';
+import { readAccountRecoveryPolicyFromSettings } from '../../../services/installation/owner-recovery.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
   getDummyPasswordHash,
@@ -88,8 +93,15 @@ export const recoveryProcedures = {
       )
       .get();
 
+    const tenant = ctx.db
+      .select({ settings: tenants.settings })
+      .from(tenants)
+      .where(eq(tenants.id, ctx.tenantId))
+      .get();
+
     const remainingCount = rows.length;
     const confirmedRow = rows.find(row => row.confirmedAt !== null);
+    const policy = readAccountRecoveryPolicyFromSettings(tenant?.settings);
 
     return {
       configured: remainingCount > 0,
@@ -101,8 +113,76 @@ export const recoveryProcedures = {
       activeAdminCount: Number(activeCounts?.activeAdminCount ?? 0),
       activeUserCount: Number(activeCounts?.activeUserCount ?? 0),
       emergencyRecoveryNoticeAt: passwordMeta?.emergencyRecoveryNoticeAt ?? null,
+      allowOsAuth: policy.allowOsAuth,
     };
   }),
+
+  updateAccountRecoveryPolicy: adminProcedure
+    .use(
+      rateLimitFor({
+        name: 'auth.updateAccountRecoveryPolicy',
+        max: 10,
+        windowMs: 15 * 60_000,
+        keyBy: ['userId'],
+      })
+    )
+    .input(updateAccountRecoveryPolicyInput)
+    .mutation(async ({ ctx, input }) => {
+      const actorId = ctx.user!.id;
+      if (input.allowOsAuth) {
+        const user = ctx.db
+          .select({ passwordHash: users.passwordHash })
+          .from(users)
+          .where(and(eq(users.id, actorId), eq(users.tenantId, ctx.tenantId)))
+          .get();
+        if (
+          !input.currentPassword ||
+          !user ||
+          !(await verifyPasswordSecurely(user.passwordHash, input.currentPassword))
+        ) {
+          throwServerError({
+            trpcCode: 'UNAUTHORIZED',
+            errorCode: 'AUTH_CURRENT_PASSWORD_INCORRECT',
+            message: 'Current password is incorrect',
+          });
+        }
+      }
+
+      ctx.db.transaction(
+        tx => {
+          const tenant = tx
+            .select({ settings: tenants.settings })
+            .from(tenants)
+            .where(eq(tenants.id, ctx.tenantId))
+            .get();
+          const currentSettings =
+            typeof tenant?.settings === 'object' &&
+            tenant.settings !== null &&
+            !Array.isArray(tenant.settings)
+              ? (tenant.settings as Record<string, unknown>)
+              : {};
+          const nextSettings = {
+            ...currentSettings,
+            accountRecovery: { allowOsAuth: input.allowOsAuth },
+          };
+          tx.update(tenants)
+            .set({ settings: nextSettings, updatedAt: new Date().toISOString() })
+            .where(eq(tenants.id, ctx.tenantId))
+            .run();
+          writeAuditLog({
+            tx,
+            tenantId: ctx.tenantId,
+            actorId,
+            action: 'account_recovery.policy_update',
+            resourceType: 'tenant',
+            resourceId: ctx.tenantId,
+            metadata: { allowOsAuth: input.allowOsAuth },
+          });
+        },
+        { behavior: 'immediate' }
+      );
+      return { allowOsAuth: input.allowOsAuth };
+    }),
 
   acknowledgeEmergencyRecovery: adminProcedure.mutation(({ ctx }) => {
     ctx.db

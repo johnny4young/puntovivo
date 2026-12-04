@@ -88,8 +88,9 @@ export interface VerifiedAccessToken {
   sessionVersion: number;
 }
 
-/** Only a stable error code ever reaches the renderer. */
-export type OwnerRecoveryResult = { ok: true } | { ok: false; errorCode: string };
+/** Only a stable error code (plus optional password policy) ever reaches the renderer. */
+export type OwnerRecoveryResult =
+  { ok: true } | { ok: false; errorCode: string; passwordPolicy?: OwnerRecoveryPasswordPolicy };
 
 /** Local-CLI emergency recovery code result (main-only, never exposed via IPC). */
 export type EmergencyRecoveryResult =
@@ -106,8 +107,18 @@ export interface OwnerRecoveryPasswordPolicy {
   expirationDays: number | null;
 }
 
-export type OwnerRecoveryStatus =
-  { available: false } | { available: true; passwordPolicy: OwnerRecoveryPasswordPolicy };
+export type OwnerRecoveryMode = 'single_owner' | 'os_auth' | 'none';
+
+export interface OwnerRecoveryStatus {
+  available: boolean;
+  mode?: OwnerRecoveryMode;
+  osAuthSupported?: boolean;
+  osAuthEnabled?: boolean;
+  passwordPolicy?: OwnerRecoveryPasswordPolicy;
+}
+
+export type OsAuthRecoveryServerStatus =
+  { enabled: false } | { enabled: true; passwordPolicy: OwnerRecoveryPasswordPolicy };
 
 /** Pending sync work and conflicts for the desktop status badge. */
 export interface DesktopSyncStatusResult {
@@ -132,6 +143,8 @@ export interface EmbeddedServerOperations {
   getSetupToken(): Promise<string | null>;
   getOwnerRecoveryStatus(): Promise<OwnerRecoveryStatus>;
   recoverOwner(input: unknown): Promise<OwnerRecoveryResult>;
+  getOsAuthRecoveryStatus(): Promise<OsAuthRecoveryServerStatus>;
+  recoverOwnerViaOsAuth(input: unknown): Promise<OwnerRecoveryResult>;
   issueEmergencyRecoveryCode(email: string): Promise<EmergencyRecoveryResult>;
   recordAudit(event: MainAuditEvent): Promise<void>;
   readAppSetting(key: MainAppSettingKey): Promise<unknown>;
@@ -149,6 +162,8 @@ export const EMBEDDED_SERVER_OPERATIONS = [
   'getSetupToken',
   'getOwnerRecoveryStatus',
   'recoverOwner',
+  'getOsAuthRecoveryStatus',
+  'recoverOwnerViaOsAuth',
   'issueEmergencyRecoveryCode',
   'recordAudit',
   'readAppSetting',

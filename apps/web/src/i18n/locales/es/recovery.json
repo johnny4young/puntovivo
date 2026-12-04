@@ -53,5 +53,24 @@
     "expirationRecoveryWarning": "La caducidad de contraseñas aumenta el riesgo de olvidos. Genere y guarde sus códigos en Recuperación de cuentas abajo antes de exigir cambios periódicos.",
     "staffGuardrailDescription": "Agregar la primera cuenta de personal desactiva la recuperación local de usuario único en este equipo. Genere y guarde sus códigos de recuperación primero.",
     "staffGuardrailAction": "Generar códigos de recuperación ahora"
+  },
+  "osAuth": {
+    "heading": "Recuperación con biometría o clave del equipo",
+    "description": "Permita restablecer contraseñas de administrador en este equipo de escritorio tras verificar con Touch ID o Windows Hello.",
+    "statusEnabled": "Activada",
+    "statusDisabled": "Desactivada",
+    "statusUnavailable": "No disponible",
+    "warning": "No active esta opción en una caja compartida cuya sesión del sistema operativo no tenga clave ni PIN.",
+    "unavailableHint": "Disponible solo en Puntovivo Desktop en equipos con Touch ID o Windows Hello configurado.",
+    "enableAction": "Activar recuperación biométrica",
+    "disableAction": "Desactivar",
+    "confirmPasswordLabel": "Confirme su contraseña actual",
+    "confirmPasswordPlaceholder": "Ingrese su contraseña actual",
+    "confirmEnableAction": "Confirmar y activar",
+    "saving": "Guardando…",
+    "panelDescription": "Verifique su identidad con Touch ID o Windows Hello en este equipo para crear una nueva contraseña de administrador.",
+    "panelSubmit": "Verificar con el equipo y guardar contraseña",
+    "useCodeInstead": "Usar un código de recuperación",
+    "useOsAuthInstead": "Verificar con Touch ID o Windows Hello"
   }
 }

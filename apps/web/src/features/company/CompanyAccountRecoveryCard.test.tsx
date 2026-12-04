@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import i18n from '@/i18n';
 import { render } from '@/test/utils';
+import { __resetRuntimeConfigCacheForTests } from '@/lib/runtimeConfigClient';
 
 const mocks = vi.hoisted(() => ({
+  updatePolicyMutate: vi.fn(),
+  invalidateStatus: vi.fn(),
   status: {
     data: {
       configured: true,
@@ -14,6 +17,8 @@ const mocks = vi.hoisted(() => ({
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
+      emergencyRecoveryNoticeAt: null as string | null,
+      allowOsAuth: false,
     },
     isLoading: false,
   },
@@ -21,9 +26,18 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ auth: { recoveryCodeStatus: { invalidate: vi.fn() } } }),
+    useUtils: () => ({ auth: { recoveryCodeStatus: { invalidate: mocks.invalidateStatus } } }),
     auth: {
       recoveryCodeStatus: { useQuery: () => mocks.status },
+      updateAccountRecoveryPolicy: {
+        useMutation: (opts?: { onSuccess?: () => void }) => ({
+          mutate: (input: unknown) => {
+            mocks.updatePolicyMutate(input);
+            opts?.onSuccess?.();
+          },
+          isPending: false,
+        }),
+      },
       generateRecoveryCode: {
         useMutation: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
       },
@@ -35,6 +49,8 @@ import { CompanyAccountRecoveryCard } from './CompanyAccountRecoveryCard';
 
 beforeEach(async () => {
   await i18n.changeLanguage('es');
+  mocks.updatePolicyMutate.mockReset();
+  mocks.invalidateStatus.mockReset();
   mocks.status = {
     data: {
       configured: true,
@@ -45,9 +61,16 @@ beforeEach(async () => {
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
+      emergencyRecoveryNoticeAt: null,
+      allowOsAuth: false,
     },
     isLoading: false,
   };
+});
+
+afterEach(() => {
+  delete window.api;
+  __resetRuntimeConfigCacheForTests();
 });
 
 describe('CompanyAccountRecoveryCard', () => {
@@ -60,6 +83,51 @@ describe('CompanyAccountRecoveryCard', () => {
       '1 activo'
     );
     expect(screen.getByRole('link', { name: 'Ir a usuarios' })).toHaveAttribute('href', '/users');
+    // OS auth is unavailable outside Puntovivo Desktop.
+    expect(screen.getByTestId('company-os-auth-status-badge')).toHaveTextContent('No disponible');
+    expect(screen.getByTestId('company-os-auth-enable')).toBeDisabled();
+  });
+
+  it('lets desktop admins enable OS auth with current password confirmation and disable it cleanly', async () => {
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: {
+        session: {
+          ownerRecovery: {
+            status: vi.fn(async () => ({
+              available: false,
+              mode: 'none',
+              osAuthSupported: true,
+              osAuthEnabled: false,
+            })),
+            recover: vi.fn(),
+          },
+        },
+      },
+    });
+    __resetRuntimeConfigCacheForTests();
+
+    const { rerender } = render(<CompanyAccountRecoveryCard />);
+    await waitFor(() => expect(screen.getByTestId('company-os-auth-enable')).not.toBeDisabled());
+    expect(screen.getByTestId('company-os-auth-status-badge')).toHaveTextContent('Desactivada');
+
+    fireEvent.click(screen.getByTestId('company-os-auth-enable'));
+    fireEvent.change(screen.getByLabelText('Confirme su contraseña actual'), {
+      target: { value: 'AdminSecret42!' },
+    });
+    fireEvent.click(screen.getByTestId('company-os-auth-confirm-submit'));
+
+    expect(mocks.updatePolicyMutate).toHaveBeenCalledWith({
+      allowOsAuth: true,
+      currentPassword: 'AdminSecret42!',
+    });
+
+    mocks.status = { ...mocks.status, data: { ...mocks.status.data, allowOsAuth: true } };
+    rerender(<CompanyAccountRecoveryCard />);
+    expect(screen.getByTestId('company-os-auth-status-badge')).toHaveTextContent('Activada');
+
+    fireEvent.click(screen.getByTestId('company-os-auth-disable'));
+    expect(mocks.updatePolicyMutate).toHaveBeenLastCalledWith({ allowOsAuth: false });
   });
 
   it('shows healthy backup-admin copy once 2 or more admins are active', () => {

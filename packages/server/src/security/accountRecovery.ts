@@ -112,6 +112,8 @@ export interface RecoveredPasswordArgs {
   consumedCodeId?: string;
   /** Marks that this recovery used a CLI-issued emergency code so the next login alerts the admin. */
   consumedCodeKind?: 'standard' | 'emergency';
+  /** When true (OS-auth recovery), keeps the admin's confirmed standard recovery codes intact. */
+  preserveRecoveryCodes?: boolean;
 }
 
 /**
@@ -122,7 +124,15 @@ export interface RecoveredPasswordArgs {
  * omitted (local owner recovery), all stale recovery codes for the user are removed.
  */
 export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPasswordArgs): boolean {
-  const { tenantId, userId, passwordHash, now, consumedCodeId, consumedCodeKind } = args;
+  const {
+    tenantId,
+    userId,
+    passwordHash,
+    now,
+    consumedCodeId,
+    consumedCodeKind,
+    preserveRecoveryCodes,
+  } = args;
   const updated = tx
     .update(users)
     .set({
@@ -189,6 +199,16 @@ export function applyRecoveredPassword(tx: DatabaseInstance, args: RecoveredPass
         )
         .run();
     }
+  } else if (preserveRecoveryCodes) {
+    tx.delete(accountRecoveryCodes)
+      .where(
+        and(
+          eq(accountRecoveryCodes.userId, userId),
+          eq(accountRecoveryCodes.tenantId, tenantId),
+          eq(accountRecoveryCodes.kind, 'emergency')
+        )
+      )
+      .run();
   } else {
     tx.delete(accountRecoveryCodes)
       .where(

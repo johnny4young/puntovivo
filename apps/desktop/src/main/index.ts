@@ -8,6 +8,7 @@ import {
   protocol,
   safeStorage,
   session,
+  systemPreferences,
   type OpenDialogOptions,
 } from 'electron';
 import { existsSync } from 'node:fs';
@@ -52,6 +53,7 @@ import { registerScaleIpc } from './ipc/scale.js';
 import { registerDataBridgeIpc } from './ipc/register.js';
 import { registerSessionIpc } from './ipc/session-ipc.js';
 import { createInstallationClaimHandler } from './session/installation-claim.js';
+import { createOsAuthProvider } from './session/os-auth-prompt.js';
 import { createOwnerRecoveryHandlers } from './session/owner-recovery.js';
 import { registerWindowIpc } from './ipc/window.js';
 import { createHubAuthSession, HUB_AUTH_STATE_FILE } from './session/hub-auth-session.js';
@@ -495,9 +497,22 @@ ipcMain.handle(
   'session:complete-setup',
   createInstallationClaimHandler({ ...localOwnerTrust, getServerHost })
 );
-const ownerRecovery = createOwnerRecoveryHandlers({ ...localOwnerTrust, getServerHost });
+const osAuthProvider = createOsAuthProvider({
+  platform: process.platform,
+  systemPreferences,
+});
+const ownerRecovery = createOwnerRecoveryHandlers({
+  ...localOwnerTrust,
+  getServerHost,
+  osAuth: osAuthProvider,
+  getOsAuthPromptReason: () =>
+    t(
+      process.platform === 'darwin' ? 'recovery.osAuthPromptDarwin' : 'recovery.osAuthPromptWindows'
+    ),
+});
 ipcMain.handle('session:owner-recovery-status', ownerRecovery.status);
 ipcMain.handle('session:recover-owner', ownerRecovery.recover);
+ipcMain.handle('session:recover-owner-os-auth', ownerRecovery.recoverWithOsAuth);
 registerDataBridgeIpc({ log: mainLog });
 registerPrintIpc();
 registerScaleIpc();

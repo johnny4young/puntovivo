@@ -110,6 +110,8 @@
     "auth.recovered_with_code": "Contraseña restablecida con código de recuperación",
     "auth.emergency_recovery_issued": "Código de recuperación de emergencia emitido por consola local",
     "auth.owner_recovered_locally": "Contraseña del propietario restablecida en este equipo",
+    "auth.owner_recovered_via_os_auth": "Contraseña de administrador restablecida con autenticación del equipo",
+    "account_recovery.policy_update": "Política de recuperación de cuentas actualizada",
     "employee_shift.clock_in": "Entrada de empleado registrada",
     "employee_shift.clock_out": "Salida de empleado registrada",
     "scheduled_shift.create": "Turno programado creado",

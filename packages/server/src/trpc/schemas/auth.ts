@@ -50,6 +50,13 @@ export const generateRecoveryCodeInput = z
   })
   .strict();
 
+export const updateAccountRecoveryPolicyInput = z
+  .object({
+    allowOsAuth: z.boolean(),
+    currentPassword: z.string().min(1).optional(),
+  })
+  .strict();
+
 export const recoverWithCodeInput = z
   .object({
     email: emailField('Invalid email address', { strict: false }),

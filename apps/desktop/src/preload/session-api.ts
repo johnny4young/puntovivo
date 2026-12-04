@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 
-import type { OwnerRecoveryStatus } from '../main/server-host/contract.js';
+import type { OwnerRecoveryResult, OwnerRecoveryStatus } from '../main/server-host/contract.js';
 import type {
   HubAccessGrant,
   HubApiRequest,
@@ -30,10 +30,11 @@ export interface SessionAPI {
   }) => Promise<{ ok: true; recoveryCodes?: string[] } | { ok: false; errorCode: string }>;
   ownerRecovery: {
     status: () => Promise<OwnerRecoveryStatus>;
-    recover: (input: {
+    recover: (input: { email: string; newPassword: string }) => Promise<OwnerRecoveryResult>;
+    recoverWithOsAuth?: (input: {
       email: string;
       newPassword: string;
-    }) => Promise<{ ok: true } | { ok: false; errorCode: string }>;
+    }) => Promise<OwnerRecoveryResult>;
   };
   register: (accessToken: string) => Promise<{ ok: true }>;
   resume: () => Promise<{ token: string | null }>;
@@ -91,6 +92,7 @@ export function createSessionApi(): SessionAPI {
     ownerRecovery: {
       status: () => ipcRenderer.invoke('session:owner-recovery-status'),
       recover: input => ipcRenderer.invoke('session:recover-owner', input),
+      recoverWithOsAuth: input => ipcRenderer.invoke('session:recover-owner-os-auth', input),
     },
     register: (accessToken: string) => ipcRenderer.invoke('session:register', accessToken),
     resume: () => ipcRenderer.invoke('session:resume'),

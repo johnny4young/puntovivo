@@ -1,10 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_ACCOUNT_RECOVERY_POLICY,
   extractRecoveryCodesFromText,
   formatRecoveryCode,
   formatRecoveryCodesFile,
   isValidRecoveryCode,
+  normalizeAccountRecoveryPolicy,
   normalizeRecoveryCode,
   RECOVERY_CODE_BATCH_SIZE,
   RECOVERY_CODE_FILE_MAX_BYTES,
@@ -65,5 +67,17 @@ describe('account-recovery shared helpers', () => {
     assert.equal(RECOVERY_CODE_BATCH_SIZE, 5);
     const huge = `${'x'.repeat(RECOVERY_CODE_FILE_MAX_BYTES + 100)}\n23456-789AB-CDEFG-HJKMN`;
     assert.deepEqual(extractRecoveryCodesFromText(huge), []);
+  });
+
+  it('normalizes account recovery policy with opt-in OS auth defaulting to false', () => {
+    assert.deepEqual(DEFAULT_ACCOUNT_RECOVERY_POLICY, { allowOsAuth: false });
+    assert.deepEqual(normalizeAccountRecoveryPolicy(undefined), { allowOsAuth: false });
+    assert.deepEqual(normalizeAccountRecoveryPolicy(null), { allowOsAuth: false });
+    assert.deepEqual(normalizeAccountRecoveryPolicy({ allowOsAuth: 'true' }), {
+      allowOsAuth: false,
+    });
+    assert.deepEqual(normalizeAccountRecoveryPolicy({ allowOsAuth: true }), {
+      allowOsAuth: true,
+    });
   });
 });

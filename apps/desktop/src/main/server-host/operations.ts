@@ -19,6 +19,8 @@ import {
   type EmbeddedServerOperations,
   type InjectResponse,
   type MainAuditEvent,
+  type OwnerRecoveryPasswordPolicy,
+  type OwnerRecoveryResult,
 } from './contract.ts';
 import { getDesktopSyncStatus, handleDesktopTriggerSync } from './desktop-sync.ts';
 import { sqliteOf, upsertAppSetting } from './desktop-sync-helpers.ts';
@@ -38,9 +40,37 @@ function assertMainAppSettingKey(key: unknown): void {
   if (!isOneOf(MAIN_APP_SETTING_KEYS, key)) throw new Error('MAIN_APP_SETTING_REJECTED');
 }
 
-function ownerRecoveryErrorCode(error: unknown): string {
-  const code = (error as { cause?: { errorCode?: unknown } } | null)?.cause?.errorCode;
-  return typeof code === 'string' && /^AUTH_[A-Z_]+$/.test(code) ? code : 'INTERNAL_SERVER_ERROR';
+function ownerRecoveryFailure(error: unknown): Extract<OwnerRecoveryResult, { ok: false }> {
+  const cause = (
+    error as { cause?: { errorCode?: unknown; details?: { policy?: unknown } } } | null
+  )?.cause;
+  const code = cause?.errorCode;
+  const errorCode =
+    typeof code === 'string' && /^AUTH_[A-Z_]+$/.test(code) ? code : 'INTERNAL_SERVER_ERROR';
+  const rawPolicy = cause?.details?.policy as Partial<OwnerRecoveryPasswordPolicy> | undefined;
+  const passwordPolicy =
+    errorCode === 'AUTH_PASSWORD_POLICY' &&
+    rawPolicy &&
+    typeof rawPolicy.minLength === 'number' &&
+    typeof rawPolicy.requireUppercase === 'boolean' &&
+    typeof rawPolicy.requireLowercase === 'boolean' &&
+    typeof rawPolicy.requireNumber === 'boolean' &&
+    typeof rawPolicy.requireSpecialChar === 'boolean'
+      ? {
+          minLength: rawPolicy.minLength,
+          requireUppercase: rawPolicy.requireUppercase,
+          requireLowercase: rawPolicy.requireLowercase,
+          requireNumber: rawPolicy.requireNumber,
+          requireSpecialChar: rawPolicy.requireSpecialChar,
+          expirationDays:
+            typeof rawPolicy.expirationDays === 'number' ? rawPolicy.expirationDays : null,
+        }
+      : undefined;
+  return {
+    ok: false,
+    errorCode,
+    ...(passwordPolicy ? { passwordPolicy } : {}),
+  };
 }
 
 function assertTenantId(tenantId: unknown): void {
@@ -108,7 +138,18 @@ export function createServerOperations(server: PuntovivoServer): EmbeddedServerO
         await server.localOwnerRecovery.recover(input);
         return { ok: true };
       } catch (error) {
-        return { ok: false, errorCode: ownerRecoveryErrorCode(error) };
+        return ownerRecoveryFailure(error);
+      }
+    },
+    async getOsAuthRecoveryStatus() {
+      return server.localOwnerRecovery.getOsAuthStatus();
+    },
+    async recoverOwnerViaOsAuth(input) {
+      try {
+        await server.localOwnerRecovery.recoverWithOsAuth(input);
+        return { ok: true };
+      } catch (error) {
+        return ownerRecoveryFailure(error);
       }
     },
     async issueEmergencyRecoveryCode(email) {

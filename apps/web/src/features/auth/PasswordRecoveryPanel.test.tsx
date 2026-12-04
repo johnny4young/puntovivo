@@ -215,3 +215,49 @@ describe('forgotten password on the owner computer', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('forgotten password with desktop OS authentication', () => {
+  it('verifies with Touch ID / Windows Hello and allows switching to a recovery code', async () => {
+    const recoverWithOsAuth = vi.fn(async () => ({ ok: true as const }));
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: {
+        session: {
+          ownerRecovery: {
+            status: vi.fn(async () => ({
+              available: true,
+              mode: 'os_auth',
+              osAuthSupported: true,
+              osAuthEnabled: true,
+            })),
+            recover: vi.fn(),
+            recoverWithOsAuth,
+          },
+        },
+      },
+    });
+    __resetRuntimeConfigCacheForTests();
+
+    await openRecovery();
+    expect(screen.getByTestId('recovery-os-auth-submit')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Código de recuperación')).not.toBeInTheDocument();
+
+    // User can toggle to code mode and back to OS auth cleanly.
+    fireEvent.click(screen.getByTestId('recovery-switch-to-code'));
+    expect(screen.getByLabelText('Código de recuperación')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('recovery-switch-to-os-auth'));
+    expect(screen.getByTestId('recovery-os-auth-submit')).toBeInTheDocument();
+
+    fillPasswords();
+    fireEvent.click(screen.getByTestId('recovery-os-auth-submit'));
+    await waitFor(() =>
+      expect(recoverWithOsAuth).toHaveBeenCalledWith({
+        email: 'owner@example.com',
+        newPassword: NEW_PASSWORD,
+      })
+    );
+    expect(
+      await screen.findByText('Contraseña actualizada. Inicie sesión con la nueva.')
+    ).toBeInTheDocument();
+  });
+});

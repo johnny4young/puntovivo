@@ -53,5 +53,24 @@
     "expirationRecoveryWarning": "Password expiration increases the chance of lockouts. Generate and store your recovery codes in Account recovery below before enforcing expiration.",
     "staffGuardrailDescription": "Adding your first staff account disables single-user local password recovery on this computer. Generate and store your recovery codes first.",
     "staffGuardrailAction": "Generate recovery codes now"
+  },
+  "osAuth": {
+    "heading": "Device biometrics or OS sign-in recovery",
+    "description": "Allow administrators to reset their password on this desktop computer after verifying with Touch ID or Windows Hello.",
+    "statusEnabled": "Enabled",
+    "statusDisabled": "Disabled",
+    "statusUnavailable": "Unavailable",
+    "warning": "Do not enable this on a shared register whose operating-system account has no password or PIN.",
+    "unavailableHint": "Available only in Puntovivo Desktop on computers with Touch ID or Windows Hello configured.",
+    "enableAction": "Enable OS recovery",
+    "disableAction": "Disable",
+    "confirmPasswordLabel": "Confirm your current password",
+    "confirmPasswordPlaceholder": "Enter your current password",
+    "confirmEnableAction": "Confirm and enable",
+    "saving": "Saving…",
+    "panelDescription": "Verify your identity with Touch ID or Windows Hello on this computer to set a new administrator password.",
+    "panelSubmit": "Verify with device and save password",
+    "useCodeInstead": "Use a recovery code instead",
+    "useOsAuthInstead": "Verify with Touch ID or Windows Hello instead"
   }
 }
