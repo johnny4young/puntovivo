@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
+import { getSqliteBusyTimeoutMs } from '../../shared/sqlite-busy-timeout';
 import { seedProviderPayableScenario } from './db';
 
 const DB_PATH = join(process.cwd(), 'packages/server/data/local.db');
@@ -9,7 +10,7 @@ const DB_PATH = join(process.cwd(), 'packages/server/data/local.db');
 export function seedProviderPurchasePickerScenario(seed: string) {
   const scenario = seedProviderPayableScenario(seed);
   const db = new Database(DB_PATH);
-  db.pragma(`busy_timeout = ${Number(process.env.PUNTOVIVO_SQLITE_BUSY_TIMEOUT_MS) || 5000}`);
+  db.pragma(`busy_timeout = ${getSqliteBusyTimeoutMs()}`);
   try {
     db.transaction(() => {
       db.prepare('update purchases set created_at = ? where tenant_id = ? and id = ?').run(
@@ -46,7 +47,7 @@ export function seedProviderPurchasePickerScenario(seed: string) {
         );
         insertItem.run(randomUUID(), id, scenario.product.id, scenario.product.unitId);
       }
-    })();
+    }).immediate();
     return scenario;
   } finally {
     db.close();
@@ -60,7 +61,7 @@ export function readPickerInvoiceEvidence(
   purchaseId: string
 ) {
   const db = new Database(DB_PATH, { readonly: true });
-  db.pragma(`busy_timeout = ${Number(process.env.PUNTOVIVO_SQLITE_BUSY_TIMEOUT_MS) || 5000}`);
+  db.pragma(`busy_timeout = ${getSqliteBusyTimeoutMs()}`);
   try {
     return db
       .prepare(
