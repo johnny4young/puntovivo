@@ -105,6 +105,7 @@ export type AuditLogAction =
   | 'user.pin.update'
   | 'auth.staff_switch'
   | 'auth.recovery_code.generated'
+  | 'auth.recovery_code.confirmed'
   | 'auth.recovered_with_code'
   | 'auth.owner_recovered_locally'
   | 'employee_shift.clock_in'

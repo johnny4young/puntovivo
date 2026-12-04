@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useForm, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, KeyRound } from 'lucide-react';
+import { ArrowLeft, FileUp, KeyRound } from 'lucide-react';
 import { vanillaClient } from '@/lib/trpc';
 import { ensureApiBootstrap } from '@/lib/apiBootstrap';
 import { translateServerError } from '@/lib/translateServerError';
@@ -40,16 +40,20 @@ export function PasswordRecoveryPanel({
   onBack,
   onRecovered,
 }: PasswordRecoveryPanelProps) {
-  const { t, i18n } = useTranslation(['auth', 'common', 'errors']);
+  const { t, i18n } = useTranslation(['auth', 'recovery', 'common', 'errors']);
   const [mode, setMode] = useState<RecoveryMode>(() =>
     localOwnerRecovery() ? 'checking' : 'code'
   );
   const [activePolicy, setActivePolicy] = useState<PasswordPolicy>(DEFAULT_PASSWORD_POLICY);
   const [error, setError] = useState<unknown>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileCodes, setFileCodes] = useState<string[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const form = useForm<RecoveryFormValues>({
     defaultValues: { email: initialEmail, recoveryCode: '', newPassword: '', confirmPassword: '' },
   });
   const { errors, isSubmitting } = form.formState;
+  const selectedCode = useWatch({ control: form.control, name: 'recoveryCode' });
 
   useEffect(() => {
     const bridge = localOwnerRecovery();
@@ -69,6 +73,34 @@ export function PasswordRecoveryPanel({
       cancelled = true;
     };
   }, []);
+
+  const handleLoadCodeFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setFileError(null);
+    try {
+      const { extractRecoveryCodesFromText, RECOVERY_CODE_FILE_MAX_BYTES } =
+        await import('@puntovivo/shared/account-recovery');
+      if (file.size > RECOVERY_CODE_FILE_MAX_BYTES) {
+        setFileCodes([]);
+        setFileError(t('recovery:file.tooLarge'));
+        return;
+      }
+      const content = await file.text();
+      const extracted = extractRecoveryCodesFromText(content);
+      if (extracted.length === 0) {
+        setFileCodes([]);
+        setFileError(t('recovery:file.noCodes'));
+        return;
+      }
+      setFileCodes(extracted);
+      form.setValue('recoveryCode', extracted[0]!, { shouldValidate: true, shouldDirty: true });
+    } catch {
+      setFileCodes([]);
+      setFileError(t('recovery:file.readError'));
+    }
+  };
 
   const onSubmit = form.handleSubmit(async values => {
     setError(null);
@@ -140,9 +172,28 @@ export function PasswordRecoveryPanel({
 
       {mode === 'code' && (
         <div className="space-y-2">
-          <label htmlFor="recovery-code" className="label">
-            {t('passwordRecovery.codeLabel')}
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="recovery-code" className="label">
+              {t('passwordRecovery.codeLabel')}
+            </label>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-primary-700 hover:underline"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              {t('recovery:file.loadFile')}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,text/plain"
+              className="sr-only"
+              data-testid="recovery-code-file-input"
+              aria-label={t('recovery:file.loadFile')}
+              onChange={event => void handleLoadCodeFile(event)}
+            />
+          </div>
           <input
             id="recovery-code"
             autoComplete="one-time-code"
@@ -152,6 +203,45 @@ export function PasswordRecoveryPanel({
             placeholder={t('passwordRecovery.codePlaceholder')}
             {...form.register('recoveryCode', { required: t('passwordRecovery.codeRequired') })}
           />
+          {fileError && (
+            <p role="alert" className="text-xs text-danger-600">
+              {fileError}
+            </p>
+          )}
+          {fileCodes.length > 0 && (
+            <div className="space-y-1.5 rounded-lg border border-line bg-surface2 p-2.5">
+              <p className="text-xs text-fg2">
+                {t('recovery:file.loaded', { count: fileCodes.length })}
+              </p>
+              {fileCodes.length > 1 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {fileCodes.map((code, index) => {
+                    const active = selectedCode.trim().toUpperCase() === code;
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        data-testid={`recovery-file-code-${index}`}
+                        onClick={() =>
+                          form.setValue('recoveryCode', code, {
+                            shouldValidate: true,
+                            shouldDirty: true,
+                          })
+                        }
+                        className={`rounded-md border px-2 py-1 text-xs font-medium transition ${
+                          active
+                            ? 'border-primary-600 bg-primary-50 text-primary-700'
+                            : 'border-line bg-surface text-fg2 hover:bg-surface2'
+                        }`}
+                      >
+                        #{index + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
           {errors.recoveryCode && (
             <p className="text-sm text-danger-600">{errors.recoveryCode.message}</p>
           )}

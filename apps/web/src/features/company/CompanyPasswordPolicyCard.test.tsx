@@ -29,6 +29,17 @@ vi.mock('@/features/auth/AuthProvider', () => ({
   }),
 }));
 
+let recoveryStatusResponse = {
+  configured: true,
+  confirmed: true,
+  remainingCount: 5,
+  batchSize: 5,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  confirmedAt: '2026-12-01T00:00:00.000Z',
+  activeAdminCount: 1,
+  activeUserCount: 1,
+};
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({
@@ -39,6 +50,15 @@ vi.mock('@/lib/trpc', () => ({
         },
       },
     }),
+    auth: {
+      recoveryCodeStatus: {
+        useQuery: () => ({
+          data: recoveryStatusResponse,
+          isLoading: false,
+          error: null,
+        }),
+      },
+    },
     passwordPolicy: {
       get: {
         useQuery: () => ({
@@ -135,5 +155,22 @@ describe('CompanyPasswordPolicyCard', () => {
       expirationDays: 60,
       requireChangeAfterAdminSet: true,
     });
+  });
+
+  it('warns when enabling password expiration without confirmed recovery codes', () => {
+    recoveryStatusResponse = {
+      ...recoveryStatusResponse,
+      configured: false,
+      confirmed: false,
+      remainingCount: 0,
+    };
+    render(<CompanyPasswordPolicyCard />);
+
+    expect(
+      screen.queryByTestId('password-policy-expiration-recovery-warning')
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('password-policy-expiration-toggle'));
+    expect(screen.getByTestId('password-policy-expiration-recovery-warning')).toBeInTheDocument();
   });
 });

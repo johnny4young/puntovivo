@@ -56,6 +56,7 @@ async function openRecovery() {
     fireEvent.click(screen.getByRole('button', { name: '¿Olvidó su contraseña?' }));
   });
   expect(screen.getByRole('heading', { name: 'Restablezca su contraseña' })).toBeInTheDocument();
+  await screen.findByLabelText('Nueva contraseña');
 }
 
 beforeEach(async () => {
@@ -174,5 +175,43 @@ describe('forgotten password on the owner computer', () => {
     installOwnerRecovery(false);
     await openRecovery();
     expect(await screen.findByLabelText('Código de recuperación')).toBeInTheDocument();
+  });
+
+  it('loads recovery codes from a .txt backup file and lets the user switch between them', async () => {
+    await openRecovery();
+    const fileInput = screen.getByTestId('recovery-code-file-input');
+    const content = [
+      'Códigos de recuperación de Puntovivo',
+      '',
+      '1. AB12C-DE34F-GH56J-KM78N',
+      '2. PQ90R-ST12V-WX34Y-Z5678',
+    ].join('\n');
+    const file = new File([content], 'puntovivo-recovery-codes.txt', { type: 'text/plain' });
+    Object.defineProperty(file, 'text', { value: async () => content });
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file] } });
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText('Código de recuperación')).toHaveValue('AB12C-DE34F-GH56J-KM78N')
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('recovery-file-code-1'));
+    });
+    expect(screen.getByLabelText('Código de recuperación')).toHaveValue('PQ90R-ST12V-WX34Y-Z5678');
+  });
+
+  it('shows an error when the selected .txt file contains no valid recovery codes', async () => {
+    await openRecovery();
+    const fileInput = screen.getByTestId('recovery-code-file-input');
+    const file = new File(['sin codigos aqui'], 'notas.txt', { type: 'text/plain' });
+    Object.defineProperty(file, 'text', { value: async () => 'sin codigos aqui' });
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file] } });
+    });
+    expect(
+      await screen.findByText('No se encontraron códigos de recuperación válidos en ese archivo.')
+    ).toBeInTheDocument();
   });
 });

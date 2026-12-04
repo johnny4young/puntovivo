@@ -21,6 +21,9 @@ test('lets the sole owner without a recovery code reset the password from this c
   await page
     .getByRole('button', { name: /^(Create my workspace|Crear mi espacio de trabajo)$/ })
     .click();
+  await expect(page.getByTestId('setup-recovery-codes')).toBeVisible({ timeout: 30_000 });
+  // Skip confirmation so the sole owner stays eligible for local computer recovery.
+  await page.getByTestId('setup-recovery-skip').click();
   await expect(page).toHaveURL(/\/company|\/dashboard/, { timeout: 30_000 });
 
   // Onboarding is never interrupted; the header only flags the missing code.

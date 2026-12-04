@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import type { EmbeddedServerHost } from '../server-host/contract.ts';
 
+/** Only well-formed code strings may cross to the renderer; the server owns the real alphabet. */
+const RECOVERY_CODE_SHAPE = /^[0-9A-Z]{5}(?:-[0-9A-Z]{5}){3}$/;
+const MAX_FORWARDED_RECOVERY_CODES = 20;
+
 /** Structural Electron-free identity guard: object equality is intentional, not renderer IDs. */
 interface SetupSender {
   isDestroyed: () => boolean;
@@ -28,8 +32,9 @@ interface SetupClaimDependencies extends MainFrameTrust {
   getServerHost: () => Pick<EmbeddedServerHost, 'getSetupToken' | 'inject'> | null;
 }
 
-/** Safe renderer result: no capability, transport detail, or credential crosses this boundary. */
-export type InstallationClaimResult = { ok: true } | { ok: false; errorCode: string };
+/** Safe renderer result: no transport detail or internal capability crosses this boundary. */
+export type InstallationClaimResult =
+  { ok: true; recoveryCodes?: string[] } | { ok: false; errorCode: string };
 
 function trustedOrigin(url: string, options: MainFrameTrust): boolean {
   try {
@@ -102,7 +107,16 @@ export function createInstallationClaimHandler(options: SetupClaimDependencies) 
         payload: { '0': { ...input, token } },
       });
       const data = JSON.parse(response.body)[0];
-      if (response.statusCode === 200 && data?.result?.data?.created === true) return { ok: true };
+      if (response.statusCode === 200 && data?.result?.data?.created === true) {
+        const rawCodes: unknown = data.result.data.recoveryCodes;
+        const recoveryCodes =
+          Array.isArray(rawCodes) &&
+          rawCodes.length <= MAX_FORWARDED_RECOVERY_CODES &&
+          rawCodes.every(item => typeof item === 'string' && RECOVERY_CODE_SHAPE.test(item))
+            ? rawCodes
+            : undefined;
+        return recoveryCodes ? { ok: true, recoveryCodes } : { ok: true };
+      }
       // Never forward SQL messages, paths, stack traces, secrets or invoke errors.
       const code: unknown = data?.error?.data?.errorCode;
       return {

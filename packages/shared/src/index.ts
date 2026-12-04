@@ -141,3 +141,18 @@ export {
   type PasswordPolicyPresetId,
   type PasswordRequirementKey,
 } from './password-policy.js';
+export {
+  extractRecoveryCodesFromText,
+  formatRecoveryCode,
+  formatRecoveryCodesFile,
+  isValidRecoveryCode,
+  normalizeRecoveryCode,
+  RECOVERY_CODE_ALPHABET,
+  RECOVERY_CODE_BATCH_SIZE,
+  RECOVERY_CODE_CANONICAL_LENGTH,
+  RECOVERY_CODE_FILE_MAX_BYTES,
+  RECOVERY_CODE_GROUP_LENGTH,
+  RECOVERY_CODE_GROUPS,
+  RECOVERY_CODE_LOW_THRESHOLD,
+  type RecoveryCodesFileArgs,
+} from './account-recovery.js';

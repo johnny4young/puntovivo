@@ -15,6 +15,10 @@ import {
   updateUserInput,
 } from '../schemas/users.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
+import {
+  assertRecoveryCodesBeforeMultiUser,
+  assertSingleAdminHasRecoveryCodesAfterUpdate,
+} from '../../security/accountRecovery.js';
 import { hashPasswordSecurely } from '../../security/passwords.js';
 import { rateLimitFor } from '../middleware/procedureRateLimit.js';
 import { hashStaffPin } from '../../security/staffPins.js';
@@ -108,6 +112,11 @@ export const usersRouter = router({
       // user lifecycle writes plus their audit row share a single
       // atomic boundary, same pattern as cashSessions.close.
       ctx.db.transaction(tx => {
+        assertRecoveryCodesBeforeMultiUser(tx, {
+          tenantId: ctx.tenantId,
+          targetRole: input.role,
+          targetIsActive: input.isActive,
+        });
         tx.insert(users)
           .values({
             id,
@@ -228,35 +237,52 @@ export const usersRouter = router({
     const activeChanged = updates.isActive !== undefined && updates.isActive !== existing.isActive;
     const shouldAudit = roleChanged || activeChanged;
 
-    ctx.db.transaction(tx => {
-      tx.update(users).set(updateData).where(eq(users.id, id)).run();
+    ctx.db.transaction(
+      tx => {
+        tx.update(users).set(updateData).where(eq(users.id, id)).run();
+        const activatesNonAdmin =
+          !existing.isActive &&
+          updates.isActive === true &&
+          (updates.role ?? existing.role) !== 'admin';
+        const demotesActiveAdmin =
+          existing.role === 'admin' &&
+          updates.role !== undefined &&
+          updates.role !== 'admin' &&
+          (updates.isActive ?? existing.isActive);
+        const deactivatesActiveAdmin =
+          existing.role === 'admin' && existing.isActive && updates.isActive === false;
+        if (activatesNonAdmin || demotesActiveAdmin || deactivatesActiveAdmin) {
+          assertSingleAdminHasRecoveryCodesAfterUpdate(tx, ctx.tenantId);
+        }
 
-      if (shouldAudit) {
-        writeAuditLog({
-          tx,
-          tenantId: ctx.tenantId,
-          actorId,
-          action: 'user.update',
-          resourceType: 'user',
-          resourceId: id,
-          // Snapshot ONLY the fields that actually changed so auditors
-          // don't see spurious email/name noise next to a role escalation.
-          before: {
-            ...(roleChanged ? { role: existing.role } : {}),
-            ...(activeChanged ? { isActive: existing.isActive } : {}),
-          },
-          after: {
-            ...(roleChanged ? { role: updates.role } : {}),
-            ...(activeChanged ? { isActive: updates.isActive } : {}),
-          },
-          metadata: {
-            email: existing.email,
-            ...(roleChanged ? { roleChanged: true } : {}),
-            ...(activeChanged ? { activeChanged: true } : {}),
-          },
-        });
-      }
-    });
+        if (shouldAudit) {
+          writeAuditLog({
+            tx,
+            tenantId: ctx.tenantId,
+            actorId,
+            action: 'user.update',
+            resourceType: 'user',
+            resourceId: id,
+            // Snapshot ONLY the fields that actually changed so auditors
+            // don't see spurious email/name noise next to a role escalation.
+            before: {
+              ...(roleChanged ? { role: existing.role } : {}),
+              ...(activeChanged ? { isActive: existing.isActive } : {}),
+            },
+            after: {
+              ...(roleChanged ? { role: updates.role } : {}),
+              ...(activeChanged ? { isActive: updates.isActive } : {}),
+            },
+            metadata: {
+              email: existing.email,
+              ...(roleChanged ? { roleChanged: true } : {}),
+              ...(activeChanged ? { activeChanged: true } : {}),
+            },
+          });
+        }
+      },
+      { behavior: 'immediate' }
+    );
 
     await enqueueSync(ctx, {
       entityType: 'users',

@@ -31,7 +31,14 @@
     "signInRecovery": "Sign in with the email and password you just chose. You do not need to repeat setup.",
     "closedRecovery": "Sign in with the existing owner account. Setup cannot replace an existing owner.",
     "signIn": "Go to sign in",
-    "failed": "We could not complete setup. Check your connection and try again. If it completed on another screen, sign in with that owner."
+    "failed": "We could not complete setup. Check your connection and try again. If it completed on another screen, sign in with that owner.",
+    "recoveryCodesTitle": "Save your recovery codes",
+    "recoveryCodesDescription": "Puntovivo works offline without email. Keep these {{count}} one-use codes outside this computer in case you ever forget your password.",
+    "recoveryCodesLaterNote": "If you are just trying Puntovivo as the only user on this computer, you can skip this for now. You will be asked to save codes before adding staff accounts.",
+    "recoveryCodesSkip": "Save later",
+    "recoveryCodesConfirm": "I saved them, enter workspace",
+    "enterFailed": "We could not sign you in. Your codes are still on this screen; try again.",
+    "enteringWorkspace": "Entering workspace…"
   },
   "server": {
     "SETUP_ALREADY_COMPLETED": "This installation already has an owner. Sign in with the existing account.",

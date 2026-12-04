@@ -168,7 +168,7 @@
     {
       "step": "02",
       "title": "Complete la configuración guiada",
-      "desc": "Verifique sede, consecutivos, impuestos reales, productos y genere su código de recuperación.",
+      "desc": "Verifique sede, consecutivos, impuestos reales, productos y confirme sus 5 códigos de recuperación.",
       "route": "/docs/empezar",
       "hash": "setup"
     },
@@ -207,7 +207,7 @@
             "En la primera apertura elija el idioma (español o inglés). Ingrese nombre del negocio, primera sede, país y perfil de negocio. El país propone moneda y formato regional; no crea autorizaciones fiscales.",
             "Ingrese nombre y correo del propietario. Cree y confirme una contraseña de al menos 12 caracteres con mayúscula, minúscula, número y carácter especial.",
             "En escritorio complete el asistente en la ventana principal. En servidor web local, inicie el servidor y abra Puntovivo en ese mismo equipo con el código privado de instalación de 64 caracteres que aparece al arrancar (no es un registro remoto).",
-            "Inicie sesión con la cuenta creada y genere de inmediato su código de recuperación desde el menú de usuario para proteger el acceso si llega a olvidar la clave."
+            "Al finalizar el asistente, Puntovivo le entrega un lote de 5 códigos de recuperación de un solo uso para su cuenta propietaria: cópielos, descárguelos en archivo .txt o imprímalos, guárdelos fuera de este equipo y pulse Ya guardé mis códigos antes de operar."
           ],
           "check": "Crear la cuenta propietaria no deja el negocio listo para vender. Continúe con la configuración guiada. Si olvida su contraseña más adelante, use ¿Olvidó su contraseña? en el ingreso; nunca elimine la base de datos.",
           "screenshot": {
@@ -533,7 +533,7 @@
           "where": "Administrar negocio → Usuarios y Empleados · administrador",
           "intro": "Puntovivo incluye cuatro roles fijos: administrador, gerente, cajero y consulta. No hay un editor general de roles personalizados.",
           "steps": [
-            "Cree una cuenta individual en Usuarios con su rol y contraseña que cumpla la política del negocio. Evite compartir la cuenta propietaria entre cajeros.",
+            "Antes de crear la primera cuenta de personal, asegúrese de haber generado y confirmado sus 5 códigos de recuperación: agregar otro usuario desactiva la recuperación local de usuario único en ese equipo, y Puntovivo le pedirá confirmar su respaldo sin perder los datos del formulario. Cree luego cada cuenta individual en Usuarios con su rol y contraseña; evite compartir la cuenta propietaria entre cajeros.",
             "Asigne cada empleado a las sedes donde opera. El rol administrador gestiona empresa, usuarios y módulos; gerente supervisa operación; cajero vende y opera caja; consulta accede a vistas de lectura permitidas.",
             "Configure el PIN de 6 dígitos en Empleados si varios cajeros comparten un mismo puesto físico para cambiar de operador rápidamente sin cerrar todo el turno.",
             "Al usar Cambiar cajero con PIN, confirme el nombre del operador mostrado en pantalla. Las sesiones por PIN vencen tras 8 horas y nunca elevan permisos a gerente o administrador.",
@@ -557,15 +557,15 @@
           "id": "admin-recovery",
           "title": "Recuperar la contraseña de un administrador",
           "where": "Pantalla de ingreso → ¿Olvidó su contraseña? · escritorio o web",
-          "intro": "Puntovivo funciona offline y no envía correos de recuperación. Si un administrador olvida su contraseña, existen exactamente tres rutas seguras que preservan toda su base de datos.",
+          "intro": "Puntovivo funciona offline y no envía correos de recuperación. Si un administrador olvida su contraseña, existen rutas seguras que preservan toda su base de datos sin perder ventas ni inventario.",
           "steps": [
-            "Preventivo (hágalo hoy): con sesión iniciada como administrador, abra el menú de usuario superior, elija Código de recuperación, confirme su contraseña actual y guarde el código de un solo uso fuera del equipo (por ejemplo, en un gestor de contraseñas o caja fuerte). Solo se muestra una vez y se guarda como hash Argon2id.",
-            "Ruta 1 — Otro administrador activo: si el negocio tiene un segundo administrador, esa persona entra a Administrar negocio → Usuarios y restablece su contraseña cumpliendo la política vigente.",
-            "Ruta 2 — Usar su código de recuperación: en la pantalla de inicio de sesión pulse ¿Olvidó su contraseña?, ingrese su correo, escriba el código guardado (formato XXXXX-XXXXX-XXXXX-XXXXX) y defina una nueva contraseña. El código se consume al usarlo; genere uno nuevo al volver a entrar.",
-            "Ruta 3 — Recuperación local en este equipo (solo escritorio): si la instalación tiene un único usuario activo, ese usuario es administrador y no tiene código de recuperación generado, pulse ¿Olvidó su contraseña? en la app de escritorio del mismo equipo donde vive la base de datos para establecer una nueva clave localmente.",
+            "Preventivo (hágalo hoy): durante el asistente inicial o desde Configurar el negocio → Controles → Recuperación de cuentas (o el menú de usuario superior), genere su lote de 5 códigos de recuperación de un solo uso. Cópielos, descárguelos en .txt o imprímalos fuera del equipo y pulse Ya guardé mis códigos; solo se muestran una vez y se guardan cifrados como hashes Argon2id.",
+            "Ruta 1 — Otro administrador activo: en Recuperación de cuentas puede ver cuántos administradores activos tiene el negocio. Si designa un segundo administrador de confianza, esa persona entra a Administrar negocio → Usuarios y restablece su contraseña cumpliendo la política vigente.",
+            "Ruta 2 — Usar un código de su lote: en la pantalla de inicio de sesión pulse ¿Olvidó su contraseña?, ingrese su correo y escriba uno de sus códigos (formato XXXXX-XXXXX-XXXXX-XXXXX) o pulse Cargar archivo .txt para importar su hoja guardada y elegir un código disponible. Al usarlo solo se consume ese código y los demás siguen activos; cuando quede 1 o 0 códigos, un aviso le recordará generar un lote nuevo.",
+            "Ruta 3 — Recuperación local de usuario único (solo escritorio): mientras la instalación tenga un único usuario activo, ese usuario sea administrador y aún no tenga códigos confirmados, pulse ¿Olvidó su contraseña? en la app de escritorio del mismo equipo donde vive la base de datos para establecer una nueva clave localmente.",
             "Tras cualquier restablecimiento, Puntovivo cierra sesiones anteriores, suspende carritos abiertos sin borrarlos y deja registro en la auditoría de seguridad."
           ],
-          "check": "Nunca borre la base de datos ni reinstale limpiando datos para recuperar una clave: eso eliminaría ventas, inventario y clientes. La recuperación local del paso 4 no funciona por HTTP ni desde un cliente Store Hub remoto (un cliente Hub recupera con código de recuperación).",
+          "check": "Nunca borre la base de datos ni reinstale limpiando datos para recuperar una clave: eso eliminaría ventas, inventario y clientes. La recuperación local de usuario único se desactiva al crear la primera cuenta de personal y no funciona por HTTP ni desde un cliente Store Hub remoto.",
           "related": [
             { "route": "/docs/administracion", "hash": "users", "label": "Crear usuarios y roles" },
             { "route": "/docs/administracion", "hash": "backup", "label": "Respaldar y recuperar el negocio" }
@@ -1238,8 +1238,8 @@
           "a": "Puntovivo funciona de forma local y no envía correos de recuperación. Desde la pantalla de ingreso pulse ¿Olvidó su contraseña? y siga la ruta que aplique a su caso (en este orden):",
           "steps": [
             "Si existe otro administrador activo, pídale que restablezca su contraseña desde Administrar negocio → Usuarios.",
-            "Si generó su Código de recuperación (en el menú de usuario), ingréselo en ¿Olvidó su contraseña? junto con su correo para crear una clave nueva. El código sirve una sola vez.",
-            "En la app de escritorio, si usted es el único usuario activo, tiene rol administrador y nunca generó código, puede crear una nueva contraseña directamente desde ese mismo equipo donde reside la base de datos."
+            "Si guardó su lote de 5 códigos de recuperación, pulse ¿Olvidó su contraseña?, ingrese su correo y pegue un código o cárguelo con Cargar archivo .txt para crear una clave nueva. Solo se consume el código usado.",
+            "En la app de escritorio, si usted es el único usuario activo, tiene rol administrador y no ha confirmado códigos, puede crear una nueva contraseña directamente desde ese mismo equipo donde reside la base de datos."
           ],
           "note": "Nunca borre la base de datos ni limpie los datos de la app para intentar volver al asistente inicial: perdería su negocio, ventas e inventario. El restablecimiento oficial conserva todo y solo cierra sesiones anteriores.",
           "link": {
@@ -1251,8 +1251,8 @@
         {
           "id": "recovery-code-how",
           "featured": false,
-          "q": "¿Cómo genero un código de recuperación antes de tener un problema?",
-          "a": "Con sesión iniciada como administrador, abra el menú de usuario en la esquina superior derecha, seleccione Código de recuperación, confirme su contraseña actual y guarde el código mostrado fuera del equipo. Solo se muestra una vez y si vuelve a generarlo, el anterior queda invalidado.",
+          "q": "¿Cómo genero y guardo mis códigos de recuperación antes de tener un problema?",
+          "a": "Al terminar la configuración inicial, Puntovivo le muestra su primer lote de 5 códigos de un solo uso. También puede regenerarlos en cualquier momento desde el menú de usuario o en Configurar el negocio → Controles → Recuperación de cuentas confirmando su contraseña actual: cópielos, descárguelos en .txt o imprímalos fuera del equipo y pulse Ya guardé mis códigos. Generar un lote nuevo invalida los códigos anteriores.",
           "link": {
             "route": "/docs/administracion",
             "hash": "admin-recovery",

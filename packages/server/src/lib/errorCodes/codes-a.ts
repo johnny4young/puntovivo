@@ -108,6 +108,8 @@ export const SERVER_ERROR_CODES_A = {
   AUTH_LOCAL_RECOVERY_EMAIL_MISMATCH: 'AUTH_LOCAL_RECOVERY_EMAIL_MISMATCH',
   /** Another local recovery is hashing or the per-minute budget is spent. */
   AUTH_LOCAL_RECOVERY_BUSY: 'AUTH_LOCAL_RECOVERY_BUSY',
+  /** Sole admin must confirm recovery codes before adding active non-admin staff. */
+  AUTH_RECOVERY_CODES_REQUIRED: 'AUTH_RECOVERY_CODES_REQUIRED',
 
   // --- employee shifts domain () ---
   EMPLOYEE_SHIFT_ALREADY_CLOCKED_IN: 'EMPLOYEE_SHIFT_ALREADY_CLOCKED_IN',
