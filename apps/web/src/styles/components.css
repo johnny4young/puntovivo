@@ -3286,6 +3286,19 @@
       inset 0 1px 0 rgb(255 255 255 / 0.7);
   }
 
+  /* Textareas grow with their content up to a cap; where field-sizing is
+   * unsupported, height: auto lets the rows attribute size them instead. */
+  textarea.input,
+  textarea.pv-input {
+    height: auto;
+    field-sizing: content;
+    min-block-size: 5lh;
+    max-block-size: 18lh;
+    padding-block: 0.625rem;
+    line-height: 1.5;
+    resize: vertical;
+  }
+
   .input:hover,
   .select-trigger:hover {
     @apply border-primary-200;

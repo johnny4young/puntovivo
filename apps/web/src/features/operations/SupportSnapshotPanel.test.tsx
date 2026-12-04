@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@/test/utils';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 import { SupportSnapshotPanel } from './SupportSnapshotPanel';
 import type { SupportSnapshotSource } from './supportSnapshot';
 
-const { downloadFile, toastError, toastSuccess, writeText } = vi.hoisted(() => ({
+const { downloadFile, toastError, toastSuccess } = vi.hoisted(() => ({
   downloadFile: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
-  writeText: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('@/services/export/exportService', () => ({ downloadFile }));
@@ -31,17 +31,15 @@ describe('SupportSnapshotPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.setSystemTime(new Date('2026-07-13T23:45:12.345Z'));
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    });
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    restoreClipboard();
   });
 
   it('copies and downloads the same portable snapshot shape', async () => {
+    const { writeText } = stubClipboard({ asyncApi: 'resolve', legacyCopy: false });
     render(<SupportSnapshotPanel source={source} disabled={false} />);
 
     fireEvent.click(screen.getByTestId('support-snapshot-copy'));
@@ -72,8 +70,19 @@ describe('SupportSnapshotPanel', () => {
     expect(screen.getByTestId('support-snapshot-download')).toBeDisabled();
   });
 
-  it('fails closed when clipboard access is unavailable', async () => {
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+  it('copies through the legacy fallback when the Clipboard API is unavailable', async () => {
+    const { legacyCopied } = stubClipboard({ asyncApi: 'missing', legacyCopy: true });
+    render(<SupportSnapshotPanel source={source} disabled={false} />);
+
+    fireEvent.click(screen.getByTestId('support-snapshot-copy'));
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(legacyCopied[0] ?? '{}')).toMatchObject({ schemaVersion: 1 });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when no clipboard path works', async () => {
+    stubClipboard({ asyncApi: 'reject', legacyCopy: false });
     render(<SupportSnapshotPanel source={source} disabled={false} />);
 
     fireEvent.click(screen.getByTestId('support-snapshot-copy'));

@@ -25,8 +25,10 @@ export const LEGACY_HASH_MAP = {
 };
 
 export const SEARCH_SYNONYMS = {
-  'admin-recovery': 'clave contrasena password olvide recupere recuperar acceso reset',
-  'forgot-admin-password': 'clave contrasena password olvide recupere recuperar acceso reset',
+  'admin-recovery':
+    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia',
+  'forgot-admin-password':
+    'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia',
   'password-policy':
     'politica contrasena clave caducidad vencimiento sin friccion recomendada estricta controles',
   'password-policy-how':

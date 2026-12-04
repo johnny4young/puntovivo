@@ -19,6 +19,7 @@ import { getDatabase } from '../db/index.js';
 import {
   cashSessions,
   companies,
+  customers,
   fiscalDocuments,
   fiscalNumberingResolutions,
   products,
@@ -36,6 +37,7 @@ import {
   users,
 } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
+import { issueStoreCreditForVoid } from '../services/store-credit.js';
 import type { Context } from '../trpc/context.js';
 
 let server: PuntovivoServer;
@@ -1029,6 +1031,66 @@ describe('reports.accounting.vouchers', () => {
       localDate: '2026-07-20',
       payments: [{ method: 'cash', destination: 'cash', amount: 119 }],
     });
+  });
+
+  it('reports store credit issued by a void as its own event while the voided sale stays out', async () => {
+    const harness = await seedHarness('voidcredit');
+    const db = getDatabase();
+    const customerId = 'racc-cust-voidcredit';
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId: harness.tenantId,
+      name: 'Cliente Prueba',
+    });
+    await insertSale(harness, {
+      id: 'racc-sale-voidcredit',
+      saleNumber: 'VTA-700001',
+      createdAt: '2026-07-10T14:00:00.000Z',
+      cashSessionId: harness.sessionAId,
+      status: 'voided',
+      subtotal: 10_000,
+      taxAmount: 0,
+      total: 10_000,
+      lines: [{ id: 'racc-li-vc', taxKind: 'iva', taxRate: 0, taxAmount: 0, total: 10_000 }],
+    });
+    db.transaction(tx => {
+      issueStoreCreditForVoid(tx, {
+        tenantId: harness.tenantId,
+        customerId,
+        saleId: 'racc-sale-voidcredit',
+        amount: 6_000,
+        currencyCode: 'COP',
+        createdBy: harness.adminId,
+        note: 'Voided sale VTA-700001',
+        now: '2026-07-12T15:00:00.000Z',
+      });
+    });
+
+    const caller = appRouter.createCaller(buildCtx(harness.tenantId, harness.adminId, 'admin'));
+    const result = await caller.reports.accounting.vouchers({
+      from: '2026-07-01',
+      to: '2026-07-31',
+    });
+    expect(result.vouchers).toHaveLength(1);
+    expect(result.vouchers[0]).toMatchObject({
+      kind: 'void_store_credit',
+      saleNumber: 'VTA-700001',
+      localDate: '2026-07-12',
+      customerTaxIdSnapshot: '900123456',
+      total: 0,
+      refundAmount: 0,
+      lines: [],
+      payments: [{ method: 'credit', destination: 'store_credit', amount: 6_000 }],
+      paymentReconciled: true,
+      taxReconciled: true,
+    });
+
+    const otherSite = await caller.reports.accounting.vouchers({
+      from: '2026-07-01',
+      to: '2026-07-31',
+      siteId: harness.siteBId,
+    });
+    expect(otherSite.vouchers).toEqual([]);
   });
 
   it('flags a header whose tax does not match its lines', async () => {

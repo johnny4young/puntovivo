@@ -17,6 +17,7 @@ import { VERTICAL_PRESET_IDS, type VerticalPresetId } from '@puntovivo/shared/ve
 import { LanguageSelector } from '@/components/form-controls/LanguageSelector';
 import { useRevalidateOnLanguageChange } from '@/hooks/useRevalidateOnLanguageChange';
 import { BrandMark } from '@/components/brand/BrandMark';
+import { copyText } from '@/lib/clipboard';
 import { trpc, vanillaClient } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useAuth } from './AuthProvider';
@@ -209,12 +210,7 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
 
   const copyInitialCodes = async () => {
     if (!recoveryCodes?.length) return;
-    try {
-      await navigator.clipboard.writeText(recoveryCodes.join('\n'));
-      setCopiedCodes(true);
-    } catch {
-      setCopiedCodes(false);
-    }
+    setCopiedCodes(await copyText(recoveryCodes.join('\n')));
   };
 
   const finishIntoWorkspace = async (confirmCodes: boolean) => {

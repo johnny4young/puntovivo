@@ -52,7 +52,11 @@ function findEligibleOwner(reader: RecoveryReader): EligibleOwner | null {
     .select({ id: accountRecoveryCodes.id })
     .from(accountRecoveryCodes)
     .where(
-      and(eq(accountRecoveryCodes.userId, owner.id), isNotNull(accountRecoveryCodes.confirmedAt))
+      and(
+        eq(accountRecoveryCodes.userId, owner.id),
+        eq(accountRecoveryCodes.kind, 'standard'),
+        isNotNull(accountRecoveryCodes.confirmedAt)
+      )
     )
     .limit(1)
     .get();

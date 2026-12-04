@@ -2,17 +2,25 @@
  * Auth router — forgotten-password recovery codes.
  *
  * Admins hold a batch of one-use recovery codes while signed in; anyone holding
- * a code can set a new password from the sign-in screen without consuming the
- * rest of the batch. Every failure branch returns the same error and pays the
- * same Argon2 cost, so the procedure cannot enumerate accounts.
+ * a code (or a time-bounded local-CLI emergency code) can set a new password
+ * from the sign-in screen without consuming the rest of the batch. Every
+ * failure branch returns the same error and pays the same Argon2 cost, so the
+ * procedure cannot enumerate accounts.
  *
  * @module trpc/routers/auth/recovery
  */
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, isNull, sql } from 'drizzle-orm';
 import { publicProcedure } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import { rateLimitFor } from '../../middleware/procedureRateLimit.js';
-import { accountRecoveryCodes, tenants, users } from '../../../db/schema.js';
+import {
+  accountRecoveryCodes,
+  auditLogs,
+  tenants,
+  userPasswordMetadata,
+  users,
+} from '../../../db/schema.js';
+import type { DatabaseInstance } from '../../../db/index.js';
 import { generateRecoveryCodeInput, recoverWithCodeInput } from '../../schemas/auth.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
@@ -42,6 +50,72 @@ import {
   resolvePasswordPolicySync,
 } from '../../../services/password-policy.js';
 
+// An emergency row without an expiry is malformed, so it never verifies.
+function isRecoveryCodeLive(
+  row: { kind: 'standard' | 'emergency'; expiresAt: string | null },
+  nowIso: string
+): boolean {
+  return row.expiresAt === null ? row.kind !== 'emergency' : row.expiresAt > nowIso;
+}
+
+interface EmergencyRecoveryNotice {
+  at: string;
+  email: string;
+  self: boolean;
+  recoveredUserId: string;
+}
+
+/**
+ * Latest emergency recovery in the tenant that this admin has not acknowledged
+ * yet. Every admin sees it until they dismiss it themselves, so the recovered
+ * session cannot hide it from the others.
+ */
+function pendingEmergencyRecoveryNotice(
+  db: DatabaseInstance,
+  tenantId: string,
+  viewerId: string
+): EmergencyRecoveryNotice | null {
+  const latest = db
+    .select({
+      at: userPasswordMetadata.emergencyRecoveryNoticeAt,
+      userId: users.id,
+      email: users.email,
+    })
+    .from(userPasswordMetadata)
+    .innerJoin(users, eq(users.id, userPasswordMetadata.userId))
+    .where(
+      and(
+        eq(userPasswordMetadata.tenantId, tenantId),
+        eq(users.tenantId, tenantId),
+        isNotNull(userPasswordMetadata.emergencyRecoveryNoticeAt)
+      )
+    )
+    .orderBy(desc(userPasswordMetadata.emergencyRecoveryNoticeAt))
+    .limit(1)
+    .get();
+  if (!latest?.at) return null;
+  const acknowledged = db
+    .select({ id: auditLogs.id })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.tenantId, tenantId),
+        eq(auditLogs.action, 'auth.emergency_recovery_acknowledged'),
+        eq(auditLogs.actorId, viewerId),
+        gte(auditLogs.createdAt, latest.at)
+      )
+    )
+    .limit(1)
+    .get();
+  if (acknowledged) return null;
+  return {
+    at: latest.at,
+    email: latest.email,
+    self: latest.userId === viewerId,
+    recoveredUserId: latest.userId,
+  };
+}
+
 function invalidRecovery(): never {
   throwServerError({
     trpcCode: 'UNAUTHORIZED',
@@ -69,7 +143,8 @@ export const recoveryProcedures = {
       .where(
         and(
           eq(accountRecoveryCodes.userId, ctx.user!.id),
-          eq(accountRecoveryCodes.tenantId, ctx.tenantId)
+          eq(accountRecoveryCodes.tenantId, ctx.tenantId),
+          eq(accountRecoveryCodes.kind, 'standard')
         )
       )
       .orderBy(desc(accountRecoveryCodes.createdAt))
@@ -84,6 +159,8 @@ export const recoveryProcedures = {
       .where(and(eq(users.tenantId, ctx.tenantId), eq(users.isActive, true)))
       .get();
 
+    const notice = pendingEmergencyRecoveryNotice(ctx.db, ctx.tenantId, ctx.user!.id);
+
     const remainingCount = rows.length;
     const confirmedRow = rows.find(row => row.confirmedAt !== null);
 
@@ -96,7 +173,32 @@ export const recoveryProcedures = {
       confirmedAt: confirmedRow?.confirmedAt ?? null,
       activeAdminCount: Number(activeCounts?.activeAdminCount ?? 0),
       activeUserCount: Number(activeCounts?.activeUserCount ?? 0),
+      emergencyRecoveryNotice: notice
+        ? { at: notice.at, email: notice.email, self: notice.self }
+        : null,
     };
+  }),
+
+  acknowledgeEmergencyRecovery: adminProcedure.mutation(({ ctx }) => {
+    const actorId = ctx.user!.id;
+    ctx.db.transaction(
+      tx => {
+        const notice = pendingEmergencyRecoveryNotice(tx, ctx.tenantId, actorId);
+        if (!notice) return;
+        // The audit row is the per-admin dismissal record and the evidence a reviewer sees.
+        writeAuditLog({
+          tx,
+          tenantId: ctx.tenantId,
+          actorId,
+          action: 'auth.emergency_recovery_acknowledged',
+          resourceType: 'user',
+          resourceId: notice.recoveredUserId,
+          metadata: { noticeAt: notice.at },
+        });
+      },
+      { behavior: 'immediate' }
+    );
+    return { acknowledged: true as const };
   }),
 
   generateRecoveryCode: adminProcedure
@@ -163,6 +265,7 @@ export const recoveryProcedures = {
             and(
               eq(accountRecoveryCodes.userId, actorId),
               eq(accountRecoveryCodes.tenantId, ctx.tenantId),
+              eq(accountRecoveryCodes.kind, 'standard'),
               isNull(accountRecoveryCodes.confirmedAt)
             )
           )
@@ -189,7 +292,8 @@ export const recoveryProcedures = {
           .where(
             and(
               eq(accountRecoveryCodes.userId, actorId),
-              eq(accountRecoveryCodes.tenantId, ctx.tenantId)
+              eq(accountRecoveryCodes.tenantId, ctx.tenantId),
+              eq(accountRecoveryCodes.kind, 'standard')
             )
           )
           .get();
@@ -228,11 +332,14 @@ export const recoveryProcedures = {
         .where(eq(users.email, email))
         .get();
 
+      const checkNowIso = new Date().toISOString();
       const candidateRows = target
         ? ctx.db
             .select({
               id: accountRecoveryCodes.id,
               codeHash: accountRecoveryCodes.codeHash,
+              kind: accountRecoveryCodes.kind,
+              expiresAt: accountRecoveryCodes.expiresAt,
             })
             .from(accountRecoveryCodes)
             .where(
@@ -242,12 +349,14 @@ export const recoveryProcedures = {
               )
             )
             .all()
+            .filter(row => isRecoveryCodeLive(row, checkNowIso))
         : [];
 
       const normalizedCode = normalizeRecoveryCode(recoveryCode);
-      // Evaluate a fixed number of sequential Argon2id verifications without
-      // short-circuiting so timing cannot enumerate accounts.
-      const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE, candidateRows.length);
+      // Evaluate a fixed number of sequential Argon2id verifications (5 standard +
+      // 1 emergency slot) without short-circuiting so timing cannot enumerate
+      // accounts or emergency-code presence.
+      const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE + 1, candidateRows.length);
       let matchedIndex = -1;
       for (let index = 0; index < slotCount; index += 1) {
         const matched = await verifyPasswordSecurely(
@@ -279,10 +388,16 @@ export const recoveryProcedures = {
     assertPasswordMeetsPolicy(newPassword, policy);
 
     const passwordHash = await hashPasswordSecurely(newPassword);
+    const consumedCodeKind = matchedRow.kind;
     const remainingCount = ctx.db.transaction(
       tx => {
+        const now = new Date().toISOString();
         const current = tx
-          .select({ codeHash: accountRecoveryCodes.codeHash })
+          .select({
+            codeHash: accountRecoveryCodes.codeHash,
+            kind: accountRecoveryCodes.kind,
+            expiresAt: accountRecoveryCodes.expiresAt,
+          })
           .from(accountRecoveryCodes)
           .where(
             and(
@@ -292,9 +407,10 @@ export const recoveryProcedures = {
             )
           )
           .get();
-        // A concurrent regeneration or recovery already replaced or consumed this code.
-        if (current?.codeHash !== matchedRow.codeHash) invalidRecovery();
-        const now = new Date().toISOString();
+        // A concurrent regeneration, consumption or expiry invalidated this code.
+        if (current?.codeHash !== matchedRow.codeHash || !isRecoveryCodeLive(current, now)) {
+          invalidRecovery();
+        }
         if (
           !applyRecoveredPassword(tx, {
             tenantId: target.tenantId,
@@ -302,6 +418,7 @@ export const recoveryProcedures = {
             passwordHash,
             now,
             consumedCodeId: matchedRow.id,
+            consumedCodeKind,
           })
         ) {
           invalidRecovery();
@@ -313,7 +430,7 @@ export const recoveryProcedures = {
             and(
               eq(accountRecoveryCodes.userId, target.id),
               eq(accountRecoveryCodes.tenantId, target.tenantId),
-              isNotNull(accountRecoveryCodes.confirmedAt)
+              eq(accountRecoveryCodes.kind, 'standard')
             )
           )
           .get();
@@ -325,7 +442,7 @@ export const recoveryProcedures = {
           action: 'auth.recovered_with_code',
           resourceType: 'user',
           resourceId: target.id,
-          metadata: { remainingCount: remainingAfter },
+          metadata: { remainingCount: remainingAfter, codeKind: consumedCodeKind },
         });
         return remainingAfter;
       },

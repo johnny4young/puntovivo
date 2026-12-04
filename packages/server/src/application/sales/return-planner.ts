@@ -1,5 +1,6 @@
 import { resolveSerialReturnValue } from './serial-return-value.js';
 import { allocateReturnTenderCents } from './return-tender-allocation.js';
+import { readCustomerBalance } from '../../services/credit-limit.js';
 /**
  * Pure, tenant-scoped planning for partial returns.
  *
@@ -11,6 +12,7 @@ import { allocateReturnTenderCents } from './return-tender-allocation.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  customerLedgerEntries,
   products,
   saleItemLots,
   saleItemSerials,
@@ -32,6 +34,7 @@ import type { ServerErrorCode } from '../../lib/errorCodes.js';
 import {
   defaultCashRoundingStep,
   isCashOnlyTender,
+  floorPayable,
   payableDecimals,
   roundMoney,
   roundPayable,
@@ -1038,6 +1041,21 @@ export function buildReturnPlan(
   }
   const fullyReturned = remainingSaleAmount - refundAmount <= EPSILON && allLineQuantitiesReturned;
 
+  const hasSaleCustomerLedgerBooking =
+    sale.customerId !== null &&
+    db
+      .select({ amount: customerLedgerEntries.amount })
+      .from(customerLedgerEntries)
+      .where(
+        and(
+          eq(customerLedgerEntries.tenantId, tenantId),
+          eq(customerLedgerEntries.customerId, sale.customerId),
+          eq(customerLedgerEntries.referenceSaleId, sale.id),
+          eq(customerLedgerEntries.kind, 'sale')
+        )
+      )
+      .all()
+      .some(row => row.amount > 0);
   const persistedPaymentSources =
     payments.length > 0
       ? payments.map(payment => ({
@@ -1045,7 +1063,7 @@ export function buildReturnPlan(
           method: payment.method,
           amount: payment.amount,
           loyaltyPoints: payment.loyaltyPoints,
-          affectsCustomerLedger: payment.method === 'credit',
+          affectsCustomerLedger: payment.method === 'credit' && hasSaleCustomerLedgerBooking,
         }))
       : [
           {
@@ -1053,7 +1071,7 @@ export function buildReturnPlan(
             method: sale.paymentMethod,
             amount: sale.total,
             loyaltyPoints: null,
-            affectsCustomerLedger: sale.paymentMethod === 'credit',
+            affectsCustomerLedger: sale.paymentMethod === 'credit' && hasSaleCustomerLedgerBooking,
           },
         ];
   const invalidCustomerValueSource = persistedPaymentSources.find(
@@ -1159,15 +1177,55 @@ export function buildReturnPlan(
     );
   }
   const allocations: PlannedReturnPaymentAllocation[] = [];
+  let remainingCustomerDebt =
+    sale.customerId &&
+    paymentSources.some(source => source.method === 'credit' && source.affectsCustomerLedger)
+      ? // Account-level cap by policy: the customer's whole balance, not this sale's share.
+        floorPayable(
+          Math.max(0, readCustomerBalance(db, tenantId, sale.customerId)),
+          sale.currencyCode
+        )
+      : null;
   for (const [index, source] of paymentSources.entries()) {
     const key = source.id ?? `legacy:${source.method}`;
     const prior = priorByPayment.get(key) ?? 0;
     const amount = roundMoney(allocationCents[index]! / 100);
     const target = roundMoney(prior + amount);
     if (amount <= 0) continue;
-    // A credit tender is an unpaid receivable, not money the customer paid.
-    // Returning it must reduce that debt even when the paid portions are sent
-    // to store credit; converting debt into a new asset would double-benefit.
+    // Cap receivable cancellation at what the customer still owes; any already-paid
+    // credit portion becomes store credit instead of pushing the debt ledger negative.
+    if (
+      source.method === 'credit' &&
+      source.affectsCustomerLedger &&
+      remainingCustomerDebt !== null
+    ) {
+      const receivablePart = roundMoney(Math.min(amount, remainingCustomerDebt));
+      remainingCustomerDebt = roundMoney(remainingCustomerDebt - receivablePart);
+      const paidExcess = roundMoney(amount - receivablePart);
+      if (receivablePart > 0) {
+        allocations.push({
+          salePaymentId: source.id,
+          originalMethod: source.method,
+          destination: 'receivable',
+          amount: receivablePart,
+          loyaltyPoints: null,
+          externalReference: null,
+          affectsCustomerLedger: true,
+        });
+      }
+      if (paidExcess > 0) {
+        allocations.push({
+          salePaymentId: source.id,
+          originalMethod: source.method,
+          destination: 'store_credit',
+          amount: paidExcess,
+          loyaltyPoints: null,
+          externalReference: null,
+          affectsCustomerLedger: false,
+        });
+      }
+      continue;
+    }
     const allocationDestination =
       source.method === 'credit'
         ? ('receivable' as const)

@@ -1094,7 +1094,8 @@ export const saleReturnPaymentAllocations = sqliteTable(
     index('idx_sale_return_allocations_payment').on(table.salePaymentId),
     uniqueIndex('idx_sale_return_allocations_return_payment').on(
       table.saleReturnId,
-      table.salePaymentId
+      table.salePaymentId,
+      table.destination
     ),
     ...moneyPositiveChecks('sale_return_allocations_amount', table.amount),
     check(

@@ -184,3 +184,10 @@ test('forgiving docs search matches 1st-person Spanish phrasing and ignores stop
   assert.ok(matchesDocsQuery('Recover a forgotten administrator password', 'forgot my password'));
   assert.ok(!matchesDocsQuery(adminRecovery, 'zzzznoexiste'));
 });
+
+test('docs search inflection only matches a whole word, never the stem inside another word', () => {
+  assert.ok(matchesDocsQuery('Cerrar las ventas del día', 'vento'));
+  assert.ok(!matchesDocsQuery('Programar un evento', 'venta'));
+  assert.ok(!matchesDocsQuery('Ventilación del local', 'venta'));
+  assert.ok(matchesDocsQuery('Total (cajo)', '(caja'));
+});

@@ -5,6 +5,8 @@ import { render } from '@/test/utils';
 
 const mocks = vi.hoisted(() => ({
   role: 'admin' as 'admin' | 'cashier',
+  acknowledgeMutate: vi.fn(),
+  invalidateStatus: vi.fn(),
   confirm: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false },
   status: {
     data: {
@@ -16,6 +18,7 @@ const mocks = vi.hoisted(() => ({
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
+      emergencyRecoveryNotice: null as { at: string; email: string; self: boolean } | null,
     },
   },
 }));
@@ -26,9 +29,18 @@ vi.mock('./AuthProvider', () => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ auth: { recoveryCodeStatus: { invalidate: vi.fn() } } }),
+    useUtils: () => ({ auth: { recoveryCodeStatus: { invalidate: mocks.invalidateStatus } } }),
     auth: {
       recoveryCodeStatus: { useQuery: () => mocks.status },
+      acknowledgeEmergencyRecovery: {
+        useMutation: (opts?: { onSuccess?: () => void }) => ({
+          mutate: () => {
+            mocks.acknowledgeMutate();
+            opts?.onSuccess?.();
+          },
+          isPending: false,
+        }),
+      },
       generateRecoveryCode: {
         useMutation: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
       },
@@ -44,6 +56,8 @@ beforeEach(async () => {
   window.localStorage.clear();
   mocks.confirm.mutate.mockReset();
   mocks.role = 'admin';
+  mocks.acknowledgeMutate.mockReset();
+  mocks.invalidateStatus.mockReset();
   mocks.status = {
     data: {
       configured: true,
@@ -54,6 +68,7 @@ beforeEach(async () => {
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
+      emergencyRecoveryNotice: null,
     },
   };
 });
@@ -62,6 +77,7 @@ describe('RecoveryCodesBanner', () => {
   it('stays hidden when the admin has healthy confirmed codes or during a single-user trial', () => {
     const { rerender } = render(<RecoveryCodesBanner />);
     expect(screen.queryByTestId('recovery-codes-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('emergency-recovery-notice-banner')).not.toBeInTheDocument();
 
     mocks.status = {
       data: { ...mocks.status.data, confirmed: false, activeUserCount: 1 },
@@ -102,13 +118,67 @@ describe('RecoveryCodesBanner', () => {
     );
   });
 
+  it('renders and acknowledges the post-login emergency recovery notice banner', () => {
+    mocks.status = {
+      data: {
+        ...mocks.status.data,
+        emergencyRecoveryNotice: {
+          at: '2026-12-03T15:30:00.000Z',
+          email: 'owner@example.com',
+          self: true,
+        },
+      },
+    };
+    render(<RecoveryCodesBanner />);
+    const notice = screen.getByTestId('emergency-recovery-notice-banner');
+    expect(notice).toHaveTextContent(/código de emergencia local/);
+    expect(screen.getByTestId('emergency-recovery-notice-audit-link')).toHaveAttribute(
+      'href',
+      '/audit-logs'
+    );
+
+    fireEvent.click(screen.getByTestId('emergency-recovery-notice-acknowledge'));
+    expect(mocks.acknowledgeMutate).toHaveBeenCalledTimes(1);
+    expect(mocks.invalidateStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the recovered account and uses a warning icon for other admins', () => {
+    mocks.status = {
+      data: {
+        ...mocks.status.data,
+        emergencyRecoveryNotice: {
+          at: '2026-12-03T15:30:00.000Z',
+          email: 'owner@example.com',
+          self: false,
+        },
+      },
+    };
+    render(<RecoveryCodesBanner />);
+    const notice = screen.getByTestId('emergency-recovery-notice-banner');
+    expect(notice).toHaveTextContent(
+      /La contraseña de administrador de owner@example.com fue restablecida/
+    );
+    expect(notice.querySelector('svg')).toHaveClass('lucide-shield-alert');
+  });
+
   it('never renders for non-admin staff', () => {
     mocks.role = 'cashier';
     mocks.status = {
-      data: { ...mocks.status.data, confirmed: false, remainingCount: 0, activeUserCount: 2 },
+      data: {
+        ...mocks.status.data,
+        confirmed: false,
+        remainingCount: 0,
+        activeUserCount: 2,
+        emergencyRecoveryNotice: {
+          at: '2026-12-03T15:30:00.000Z',
+          email: 'owner@example.com',
+          self: true,
+        },
+      },
     };
     render(<RecoveryCodesBanner />);
     expect(screen.queryByTestId('recovery-codes-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('emergency-recovery-notice-banner')).not.toBeInTheDocument();
   });
 
   it('confirms saved codes from the banner when a multi-user admin left them unconfirmed', () => {

@@ -12,17 +12,24 @@ import {
   auditLogs,
   cashMovements,
   cashSessions,
+  customerLedgerEntries,
+  customers,
   inventoryBalances,
   managerApprovalRequests,
   operationEffects,
   products,
   sales,
   sites,
+  storeCreditAccounts,
+  storeCreditMovements,
+  syncOutbox,
   tenants,
   unitXProduct,
   units,
   users,
 } from '../db/schema.js';
+import { addCustomerLedgerPayment } from '../application/customers/addCustomerLedgerPayment.js';
+import { readCustomerBalance } from '../services/credit-limit.js';
 import { appRouter } from '../trpc/router.js';
 import { getProductStockTotal } from '../services/inventory-balances.js';
 import {
@@ -588,6 +595,234 @@ describe('voidSale (journal effects)', () => {
     expect(kinds).toContain('cash_movement');
     expect(kinds).toContain('outbox_enqueue:sync');
     expect(kinds).toContain('audit_log');
+  });
+
+  it('caps credit-sale debt reversal at remaining owed balance and issues store credit for collected excess without touching drawer cash', async () => {
+    const db = getDatabase();
+    const customerId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name: 'Cliente Anulación Abonada',
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({
+      name: 'Producto Crédito Anulado',
+      sku: `VD-CR-${nanoid(6)}`,
+      stock: 5,
+      price: 40_000,
+    });
+    const completed = await completeSale(buildContext(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 40_000, discount: 0 }],
+      payments: [{ method: 'credit', amount: 40_000, reference: null }],
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(40_000);
+
+    await addCustomerLedgerPayment(
+      { db, tenantId, siteId, user: { id: userId } },
+      { customerId, amount: 35_000, paymentMethod: 'transfer', note: 'Abono transferencia' }
+    );
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(5_000);
+
+    const operationId = nanoid();
+    const reg = await registerDeviceService(db, {
+      tenantId,
+      userId,
+      kind: 'web',
+      name: 'voidSale.creditCollected',
+    });
+    await recordOperationStart(db, {
+      tenantId,
+      operationId,
+      operationKind: 'sales.void',
+      deviceId: reg.deviceId,
+      userId,
+      requestHash: `vd-cr-${saleId}`,
+    });
+    const voidResult = await voidSale(buildContext({ envelope: { operationId } }), {
+      id: saleId,
+      reason: 'Error de digitación',
+    });
+
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
+    const effects = await db
+      .select({ kind: operationEffects.kind })
+      .from(operationEffects)
+      .where(eq(operationEffects.operationEventId, voidResult.journalEventId!))
+      .all();
+    expect(effects.map(effect => effect.kind)).toEqual(
+      expect.arrayContaining(['customer_ledger_entry', 'store_credit_movement'])
+    );
+    const storeAccount = await db
+      .select({ id: storeCreditAccounts.id, balance: storeCreditAccounts.balance })
+      .from(storeCreditAccounts)
+      .where(
+        and(
+          eq(storeCreditAccounts.tenantId, tenantId),
+          eq(storeCreditAccounts.customerId, customerId)
+        )
+      )
+      .get();
+    expect(storeAccount).toMatchObject({ balance: 35_000 });
+
+    const issueMovement = await db
+      .select()
+      .from(storeCreditMovements)
+      .where(
+        and(
+          eq(storeCreditMovements.tenantId, tenantId),
+          eq(storeCreditMovements.saleId, saleId),
+          eq(storeCreditMovements.kind, 'issue')
+        )
+      )
+      .get();
+    expect(issueMovement).toMatchObject({
+      saleReturnId: null,
+      amount: 35_000,
+      balanceAfter: 35_000,
+    });
+
+    const cashRefunds = await db
+      .select()
+      .from(cashMovements)
+      .where(
+        and(
+          eq(cashMovements.tenantId, tenantId),
+          eq(cashMovements.referenceId, saleId),
+          eq(cashMovements.type, 'refund')
+        )
+      )
+      .all();
+    expect(cashRefunds).toEqual([]);
+
+    const outboxAccountRows = await db
+      .select({ operation: syncOutbox.operation })
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, tenantId),
+          eq(syncOutbox.entityType, 'store_credit_accounts'),
+          eq(syncOutbox.entityId, storeAccount!.id)
+        )
+      )
+      .all();
+    expect(outboxAccountRows).toEqual([{ operation: 'create' }]);
+  });
+
+  it('issues whole-unit store credit when voiding a credit sale with a fractional customer balance', async () => {
+    const db = getDatabase();
+    const customerId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name: 'Cliente Saldo Fraccionado',
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({
+      name: 'Producto Saldo Fraccionado',
+      sku: `VD-FR-${nanoid(6)}`,
+      stock: 5,
+      price: 40_000,
+    });
+    const completed = await completeSale(buildContext(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 40_000, discount: 0 }],
+      payments: [{ method: 'credit', amount: 40_000, reference: null }],
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    // The fixture tenant defaults to a two-decimal currency; pesos have no cents.
+    await db.update(sales).set({ currencyCode: 'COP' }).where(eq(sales.id, saleId)).run();
+    await addCustomerLedgerPayment(
+      { db, tenantId, siteId, user: { id: userId } },
+      { customerId, amount: 35_000.5, paymentMethod: 'transfer', note: 'Abono con centavos' }
+    );
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(4_999.5);
+
+    await voidSale(buildContext(), { id: saleId, reason: 'Error de digitación' });
+
+    const issued = await db
+      .select({ amount: storeCreditMovements.amount })
+      .from(storeCreditMovements)
+      .where(
+        and(eq(storeCreditMovements.tenantId, tenantId), eq(storeCreditMovements.saleId, saleId))
+      )
+      .all();
+    expect(issued).toEqual([{ amount: 35_001 }]);
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0.5);
+  });
+
+  it('does not mint store credit when voiding a legacy credit sale with no ledger booking', async () => {
+    const db = getDatabase();
+    const customerId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name: 'Cliente Crédito Heredado',
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({
+      name: 'Producto Crédito Heredado',
+      sku: `VD-LG-${nanoid(6)}`,
+      stock: 5,
+      price: 15_000,
+    });
+    const completed = await completeSale(buildContext(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 15_000, discount: 0 }],
+      payments: [{ method: 'credit', amount: 15_000, reference: null }],
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    await db
+      .delete(customerLedgerEntries)
+      .where(
+        and(
+          eq(customerLedgerEntries.tenantId, tenantId),
+          eq(customerLedgerEntries.referenceSaleId, saleId)
+        )
+      )
+      .run();
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
+
+    await voidSale(buildContext(), { id: saleId, reason: 'Venta heredada' });
+
+    const issued = await db
+      .select({ id: storeCreditMovements.id })
+      .from(storeCreditMovements)
+      .where(
+        and(eq(storeCreditMovements.tenantId, tenantId), eq(storeCreditMovements.saleId, saleId))
+      )
+      .all();
+    expect(issued).toEqual([]);
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
   });
 });
 
