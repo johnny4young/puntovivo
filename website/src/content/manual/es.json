@@ -205,7 +205,7 @@
           "steps": [
             "Descargue el instalador de su plataforma desde Versiones. Al actualizar conserve su instalación y respaldos; nunca borre la base de datos para volver a ver el asistente.",
             "En la primera apertura elija el idioma (español o inglés). Ingrese nombre del negocio, primera sede, país y perfil de negocio. El país propone moneda y formato regional; no crea autorizaciones fiscales.",
-            "Ingrese nombre y correo del propietario. Cree y confirme una contraseña de al menos 12 caracteres con mayúscula, minúscula, número y carácter especial.",
+            "Ingrese nombre y correo del propietario. Cree y confirme su contraseña inicial: por defecto Puntovivo pide al menos 4 caracteres para que pueda empezar sin fricción y más adelante endurecer la regla en Configurar el negocio → Controles.",
             "En escritorio complete el asistente en la ventana principal. En servidor web local, inicie el servidor y abra Puntovivo en ese mismo equipo con el código privado de instalación de 64 caracteres que aparece al arrancar (no es un registro remoto).",
             "Inicie sesión con la cuenta creada y genere de inmediato su código de recuperación desde el menú de usuario para proteger el acceso si llega a olvidar la clave."
           ],
@@ -326,10 +326,10 @@
             "Escanee o busque el producto y confirme cantidad, unidad de venta y precio. Si el producto maneja lotes o series, seleccione el lote o número de serie exacto.",
             "Asocie un cliente cuando necesite factura con datos, crédito, nivel de precio especial o fórmula médica. Solicite aprobación de gerente si aplica un descuento restringido.",
             "Si el cliente necesita buscar otro artículo o espera confirmación, pulse Suspender para guardar el carrito y atiéndalo después desde ventas pendientes sin bloquear la fila.",
-            "Al cobrar elija Efectivo, Tarjeta, Transferencia (indicando el destino o cuenta si configuró canales como Nequi o Bancolombia) o divida el cobro en varios medios. En pagos únicos en efectivo ingrese el monto recibido para mostrar y guardar el cambio en el recibo.",
-            "Confirme que la venta quedó completada y conserve su número. Imprima o reimprima desde el detalle de la venta; compartir por WhatsApp prepara el texto y un PNG local opcional para que usted decida el envío manual."
+            "Al cobrar elija Efectivo, Tarjeta, Transferencia (indicando el destino o cuenta si configuró canales como Nequi o Bancolombia) o divida el cobro en varios medios. Si el destino tiene un QR estático cargado, Puntovivo lo muestra en pantalla para que el cliente pague de inmediato, y permite acumular varios abonos o referencias en una misma venta. En pagos únicos en efectivo ingrese el monto recibido para mostrar y guardar el cambio en el recibo.",
+            "Confirme que la venta quedó completada y conserve su número. Imprima o reimprima desde el detalle de la venta (incluyendo la evidencia del destino y referencia de transferencia); compartir por WhatsApp prepara el texto y un PNG local opcional para que usted decida el envío manual."
           ],
-          "check": "Registrar un pago con tarjeta en terminal manual asienta el medio en caja, pero no valida automáticamente una autorización bancaria. Si la impresora falla después de cobrar, consulte y reimprima la venta guardada antes de volver a cobrar.",
+          "check": "Registrar un pago con tarjeta en terminal manual asienta el medio en caja, pero no valida automáticamente una autorización bancaria. Las transferencias manuales nacen pendientes hasta que un responsable las confirma en Operaciones y el Cierre del día las separa claramente de las confirmadas. Si la impresora falla después de cobrar, consulte y reimprima la venta guardada antes de volver a cobrar.",
           "screenshot": {
             "src": "/capturas/pos.webp",
             "width": 1280,
@@ -548,8 +548,28 @@
             "caption": "Administración de usuarios, roles y asignaciones por sede sin compartir la cuenta propietaria."
           },
           "related": [
+            { "route": "/docs/administracion", "hash": "password-policy", "label": "Configurar la política de contraseñas" },
             { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Si olvidó la contraseña del administrador" },
             { "route": "/docs/administracion", "hash": "backup", "label": "Respaldar y recuperar el negocio" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "password-policy",
+          "title": "Configurar la política de contraseñas del negocio",
+          "where": "Configurar el negocio → Controles · administrador",
+          "intro": "Cada negocio decide qué tan estrictas deben ser las contraseñas de su equipo. Por defecto Puntovivo arranca en modo Sin fricción (mínimo 4 caracteres) para facilitar pruebas y puestos locales, y le permite subir el nivel en cualquier momento.",
+          "steps": [
+            "Entre a Configurar el negocio → Controles y ubique la tarjeta Política de contraseñas.",
+            "Elija un nivel rápido según su operación: Sin fricción (mínimo 4 caracteres), Recomendada (mínimo 8 caracteres con mayúsculas, minúsculas y números) o Estricta (mínimo 12 caracteres incluyendo símbolos), o ajuste cada requisito manualmente.",
+            "Si desea exigir renovación periódica, defina los días de caducidad (por ejemplo, cada 90 días). Cuando una contraseña venza, Puntovivo solicitará cambiarla al iniciar sesión antes de abrir caja.",
+            "Active Pedir una contraseña nueva cuando un administrador la asigna si quiere que cada empleado cree su propia clave privada la primera vez que entra con una contraseña temporal.",
+            "Pulse Guardar cambios. Las nuevas reglas aplican de inmediato al crear usuarios, restablecer accesos o cambiar contraseñas, y cada ajuste queda registrado en la auditoría."
+          ],
+          "check": "Cambiar la política no bloquea de golpe a quienes ya tienen una contraseña válida, salvo cuando vence la caducidad configurada. Antes de exigir caducidad periódica, asegúrese de tener respaldada la recuperación de su cuenta administradora.",
+          "related": [
+            { "route": "/docs/administracion", "hash": "users", "label": "Crear usuarios y roles" },
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recuperar la contraseña del administrador" }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -1257,6 +1277,17 @@
             "route": "/docs/administracion",
             "hash": "admin-recovery",
             "label": "Ir a recuperación de administrador"
+          }
+        },
+        {
+          "id": "password-policy-how",
+          "featured": false,
+          "q": "¿Puedo cambiar los requisitos de contraseña (longitud, símbolos o caducidad)?",
+          "a": "Sí. Por defecto Puntovivo permite contraseñas desde 4 caracteres para no frenar el arranque en tienda, pero un administrador puede entrar a Configurar el negocio → Controles → Política de contraseñas y elegir entre Sin fricción, Recomendada, Estricta o reglas propias, además de caducidad en días y cambio obligatorio cuando un administrador asigna una clave temporal.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "password-policy",
+            "label": "Configurar política de contraseñas"
           }
         },
         {

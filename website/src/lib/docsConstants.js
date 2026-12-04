@@ -27,6 +27,10 @@ export const LEGACY_HASH_MAP = {
 export const SEARCH_SYNONYMS = {
   'admin-recovery': 'clave contrasena password olvide recupere recuperar acceso reset',
   'forgot-admin-password': 'clave contrasena password olvide recupere recuperar acceso reset',
+  'password-policy':
+    'politica contrasena clave caducidad vencimiento sin friccion recomendada estricta controles',
+  'password-policy-how':
+    'politica contrasena clave caducidad vencimiento sin friccion recomendada estricta controles',
   'payment-profitability':
     'ganancia utilidad nequi bancolombia daviplata transferencia tarjeta efectivo',
   'profitability-report': 'ganancia utilidad margen csv reporte productos nequi bancolombia',

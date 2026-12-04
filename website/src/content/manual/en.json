@@ -205,7 +205,7 @@
           "steps": [
             "Download the installer for your platform from Releases. Keep your existing installation and backups when upgrading; never delete data to see the setup wizard again.",
             "Choose your language (Spanish or English) on first launch. Enter business name, first site, country, and business profile. Country proposes currency and locale only; it never creates fiscal authorizations.",
-            "Enter the owner's name and email, then create and confirm a password of at least 12 characters with uppercase, lowercase, a number, and a special character.",
+            "Enter the owner's name and email, then create and confirm your initial password: by default Puntovivo requires at least 4 characters so you can get started smoothly and tighten rules later under Business settings → Controls.",
             "On desktop, complete the wizard in the main Puntovivo window. On standalone web, start the server and open Puntovivo on that same computer using the private 64-character installation code printed at startup (not remote registration).",
             "Sign in with your new owner account and immediately generate a recovery code from the user menu so you can recover access if you ever forget your password."
           ],
@@ -326,10 +326,10 @@
             "Scan or search products and verify quantity, unit, and price. For lot-tracked or serialized items, pick the exact lot or serial number.",
             "Attach a customer when needed for invoicing, credit, price tiers, or prescription records. Request manager approval when an action requires elevation.",
             "If a customer steps away mid-checkout, use Suspend to park the cart and keep serving the line, then resume the exact ticket from parked sales.",
-            "At checkout choose Cash, Card, Transfer (picking a configured destination such as Nequi or Bancolombia), or split across multiple tenders. Single-tender cash sales store amount tendered and change on the receipt.",
-            "Verify the sale completed and keep its sale number. Print or reprint from sale details; WhatsApp sharing prepares text and an optional local PNG for the operator to send manually."
+            "At checkout choose Cash, Card, Transfer (picking a configured destination such as Nequi or Bancolombia), or split across multiple tenders. When a destination has a static QR configured, Puntovivo shows it right on screen for the customer and lets you accumulate multiple transfer deposits or references on one sale. Single-tender cash sales store amount tendered and change on the receipt.",
+            "Verify the sale completed and keep its sale number. Print or reprint from sale details (including the transfer destination and reference evidence); WhatsApp sharing prepares text and an optional local PNG for the operator to send manually."
           ],
-          "check": "Recording a manual card terminal tender logs the payment method but does not prove bank authorization. If printing fails after payment, open and reprint the saved sale instead of charging twice.",
+          "check": "Recording a manual card terminal tender logs the payment method but does not prove bank authorization. Manual transfers start as pending until verified in Operations, and Day close splits confirmed vs pending totals clearly. If printing fails after payment, open and reprint the saved sale instead of charging twice.",
           "screenshot": {
             "src": "/capturas/pos.webp",
             "width": 1280,
@@ -548,8 +548,28 @@
             "caption": "Manage staff roles and per-site access without sharing the owner account."
           },
           "related": [
+            { "route": "/docs/administracion", "hash": "password-policy", "label": "Configure password policy" },
             { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover a forgotten admin password" },
             { "route": "/docs/administracion", "hash": "backup", "label": "Back up and restore your business" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "password-policy",
+          "title": "Configure your business password policy",
+          "where": "Business settings → Controls · admin",
+          "intro": "Each business chooses how strict staff passwords should be. Puntovivo starts in Frictionless mode (minimum 4 characters) for smooth local onboarding and lets administrators tighten rules at any time.",
+          "steps": [
+            "Open Business settings → Controls and locate the Password policy card.",
+            "Pick a quick preset that matches your store: Frictionless (4+ characters), Recommended (8+ characters with uppercase, lowercase, and numbers), or Strict (12+ characters including symbols), or toggle individual character rules manually.",
+            "To require periodic rotation, set an expiration period in days (for example, every 90 days). Once a password expires, Puntovivo prompts the user to update it at sign-in before opening a register.",
+            "Enable Require a new password when an administrator assigns one if you want staff members to choose their own private password the first time they sign in with a temporary one.",
+            "Click Save changes. Updated rules apply immediately to new users, password resets, and password changes, and every policy edit is recorded in the audit log."
+          ],
+          "check": "Tightening the policy does not lock out existing passwords immediately unless an expiration period has elapsed. Before enforcing periodic expiration, make sure your administrator account recovery is backed up.",
+          "related": [
+            { "route": "/docs/administracion", "hash": "users", "label": "Create users and roles" },
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover an admin password" }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -1257,6 +1277,17 @@
             "route": "/docs/administracion",
             "hash": "admin-recovery",
             "label": "Go to admin recovery steps"
+          }
+        },
+        {
+          "id": "password-policy-how",
+          "featured": false,
+          "q": "Can I change password requirements (length, symbols, or expiration)?",
+          "a": "Yes. Puntovivo defaults to 4+ characters for frictionless local onboarding, and an administrator can open Business settings → Controls → Password policy to choose Frictionless, Recommended, Strict, or custom rules, plus optional expiration in days and mandatory change after an admin-assigned password.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "password-policy",
+            "label": "Configure password policy"
           }
         },
         {
