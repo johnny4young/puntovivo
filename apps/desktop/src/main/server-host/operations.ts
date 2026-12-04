@@ -5,6 +5,7 @@
 import {
   appSettings,
   eq,
+  issueEmergencyRecoveryCode,
   verifyTokenWithServer,
   writeAuditLog,
   type PuntovivoServer,
@@ -108,6 +109,20 @@ export function createServerOperations(server: PuntovivoServer): EmbeddedServerO
         return { ok: true };
       } catch (error) {
         return { ok: false, errorCode: ownerRecoveryErrorCode(error) };
+      }
+    },
+    async issueEmergencyRecoveryCode(email) {
+      try {
+        const result = await issueEmergencyRecoveryCode(server.db, {
+          email,
+          source: 'desktop_cli',
+        });
+        return { ok: true, ...result };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Emergency recovery code failed',
+        };
       }
     },
     async recordAudit(event) {

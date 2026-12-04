@@ -43,6 +43,7 @@
     "db:migrate": "drizzle-kit migrate",
     "test:scripts": "node --test scripts/generate-migration.test.mjs",
     "db:studio": "drizzle-kit studio",
+    "auth:emergency-recovery": "pnpm run native:ensure:node && tsx src/scripts/emergency-recovery.ts",
     "seed:dev": "pnpm run native:ensure:node && tsx src/scripts/seed-dev.ts",
     "benchmark:invoice-ocr": "pnpm run native:ensure:node && tsx scripts/benchmark-invoice-ocr.ts",
     "benchmark:invoice-ocr:regen": "node scripts/generate-invoice-ocr-fixtures.mjs",
