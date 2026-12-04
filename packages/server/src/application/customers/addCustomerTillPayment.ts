@@ -5,9 +5,8 @@ import { nanoid } from 'nanoid';
 import { customerLedgerEntries, customers } from '../../db/schema.js';
 import { resolveTenantCurrency } from '../../lib/currency.js';
 import { throwServerError } from '../../lib/errorCodes.js';
-import { roundMoney, roundPayable, tryRoundMoneyToSafeCents } from '../../lib/money.js';
+import { roundMoney, tryRoundMoneyToSafeCents } from '../../lib/money.js';
 import { createModuleLogger } from '../../logging/logger.js';
-import { writeAuditLog } from '../../services/audit-logs.js';
 import { getActiveCashSessionForCashier } from '../../services/cash-session.js';
 import { readCustomerBalance } from '../../services/credit-limit.js';
 import { insertAuditedCashMovement } from '../cash-sessions/recordCashMovement.js';
@@ -17,6 +16,11 @@ import {
   type CashSessionJournalEffectInput,
 } from '../cash-sessions/journal-effects.js';
 import type { CashSessionContext } from '../cash-sessions/types.js';
+import {
+  assertCashPaymentPayable,
+  insertPayableRoundingResidual,
+  planCashPayment,
+} from './payable-cash-settlement.js';
 import type { AddCustomerTillPaymentInput } from './types.js';
 
 const fallbackLog = createModuleLogger('application/customers/addCustomerTillPayment');
@@ -56,9 +60,8 @@ export async function addCustomerTillPayment(
     });
   }
   const currencyCode = resolveTenantCurrency(ctx.db, ctx.tenantId);
-  const cashAmount = roundPayable(amount, currencyCode);
-  // Signed: positive when the cash was rounded up, negative when rounded down.
-  const residualAmount = roundMoney(cashAmount - amount);
+  const plan = planCashPayment(amount, currencyCode);
+  const { cashAmount, residualAmount } = plan;
   if (!ctx.siteId) {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
@@ -100,14 +103,7 @@ export async function addCustomerTillPayment(
 
   const { movementId, auditLogId, residualAuditLogId, balance } = ctx.db.transaction(tx => {
     const owed = readCustomerBalance(tx, ctx.tenantId, customer.id);
-    if (residualAmount !== 0 && amount !== owed) {
-      throwServerError({
-        trpcCode: 'BAD_REQUEST',
-        errorCode: 'SALE_TENDER_NOT_PAYABLE_UNIT',
-        message: 'Payment amounts must use the currency payable unit',
-        details: { currencyCode },
-      });
-    }
+    assertCashPaymentPayable(plan, amount, owed, currencyCode);
     if (amount > owed) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
@@ -146,36 +142,19 @@ export async function addCustomerTillPayment(
       });
     }
 
-    let residualAudit: string | null = null;
-    if (residualEntryId) {
-      const residualNote = 'Payable-unit rounding on full settlement';
-      tx.insert(customerLedgerEntries)
-        .values({
-          id: residualEntryId,
+    const residualAudit = residualEntryId
+      ? insertPayableRoundingResidual(tx, {
           tenantId: ctx.tenantId,
+          actorId: ctx.user.id,
           customerId: customer.id,
-          kind: 'adjustment',
-          amount: residualAmount,
-          note: residualNote,
-          createdBy: ctx.user.id,
-        })
-        .run();
-      residualAudit = writeAuditLog({
-        tx,
-        tenantId: ctx.tenantId,
-        actorId: ctx.user.id,
-        action: 'customer.ledger.adjust',
-        resourceType: 'customer',
-        resourceId: customer.id,
-        after: { ledgerEntryId: residualEntryId, amount: residualAmount, note: residualNote },
-        metadata: {
+          residualEntryId,
+          residualAmount,
+          currencyCode,
           source: 'till_payable_rounding',
           cashSessionId: session.id,
           paymentEntryId,
-          currencyCode,
-        },
-      });
-    }
+        })
+      : null;
     return {
       ...written,
       residualAuditLogId: residualAudit,

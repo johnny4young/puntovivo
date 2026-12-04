@@ -4,6 +4,7 @@ import Icon from '../components/Icon.astro';
 import { useTranslations } from '../i18n/index.js';
 import { localizedHref } from '../lib/paths.js';
 import { SITE_SHORTCUTS } from '../lib/shortcutClaims.js';
+import '../styles/atajos.css';
 
 const { lang } = Astro.props;
 const t = useTranslations(lang);

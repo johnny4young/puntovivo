@@ -2,9 +2,11 @@
  * Accounting export sub-router (`reports.accounting.*`).
  *
  * Read-only admin surface feeding the accountant hand-off page: one
- * voucher per accounting event in a date range: completed sales are
- * dated by checkout completion, returns by their own creation time, and
- * store credit issued by a void by its movement time.
+ * voucher per accounting event in a date range: sales are dated by
+ * checkout completion, returns by their own creation time, a void of a
+ * sale from an earlier range by the void itself, and store credit issued
+ * by a void by its movement time. A sale voided inside the same range is
+ * omitted together with its void.
  * Each event carries the source sale's frozen lines and tenders plus the
  * event's emitted fiscal document reference when one exists. The client builds the vendor-specific
  * files (Siigo template, balanced journal entries, generic CSV) from
@@ -24,10 +26,11 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { router } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import {
+  auditLogs,
   cashSessions,
   fiscalDocuments,
   saleItemTaxComponents,
@@ -96,9 +99,9 @@ export interface AccountingVoucherPayment {
 }
 
 export interface AccountingVoucher {
-  /** `void_store_credit`: credit issued for abonos on a voided sale, which itself is not exported. */
-  kind: 'sale' | 'refund' | 'void_store_credit';
-  /** Sale id for sales, sale-return id for refunds, movement id for void credit. */
+  /** `void` reverses a sale of an earlier range (positive figures, exporters flip signs); `void_store_credit` is credit for its abonos. */
+  kind: 'sale' | 'refund' | 'void' | 'void_store_credit';
+  /** Sale id for sales and voids, sale-return id for refunds, movement id for void credit. */
   eventId: string;
   saleNumber: string;
   createdAt: string;
@@ -137,7 +140,7 @@ export interface AccountingVoucher {
   /** Emission status, so the export can label an unconfirmed document. */
   fiscalStatus: string | null;
   /**
-   * Amount booked by this refund event; zero for sale events.
+   * Amount booked by this refund event; zero for every other kind.
    */
   refundAmount: number;
   /**
@@ -149,7 +152,7 @@ export interface AccountingVoucher {
   taxReconciled: boolean;
   /**
    * False when a refund's frozen payment allocations do not add up to
-   * its refund amount. Sale vouchers are always true because an unpaid
+   * its refund amount. Sale and void vouchers are always true because an unpaid
    * sale balance is deliberately posted as accounts receivable by the
    * journal builder; refund destinations must instead be explicit.
    */
@@ -226,24 +229,28 @@ export const accountingReportsRouter = router({
     // in another. Completion is the voucher date; created-at is only
     // the fallback for rows written before checkout timing shipped.
     const completedAt = sql<string>`coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt})`;
+    // The audited void is the event, as in the day-close. Without it the void
+    // counts as same-day: sales.updated_at moves on reprints and would let a
+    // filed void reappear in a later range.
+    const voidedAt = sql<string>`coalesce((select min(${auditLogs.createdAt}) from ${auditLogs} where ${auditLogs.tenantId} = ${sales.tenantId} and ${auditLogs.action} = 'sale.void' and ${auditLogs.resourceType} = 'sale' and ${auditLogs.resourceId} = ${sales.id}), ${completedAt})`;
+    const saleHeaderColumns = {
+      saleId: sales.id,
+      saleNumber: sales.saleNumber,
+      siteNameSnapshot: sales.siteNameSnapshot,
+      customerNameSnapshot: sales.customerNameSnapshot,
+      customerTaxIdSnapshot: sales.customerTaxIdSnapshot,
+      currencyCode: sales.currencyCode,
+      subtotal: sales.subtotal,
+      discountAmount: sales.discountAmount,
+      taxAmount: sales.taxAmount,
+      tipAmount: sales.tipAmount,
+      serviceChargeAmount: sales.serviceChargeAmount,
+      roundingAdjustment: sales.roundingAdjustment,
+      total: sales.total,
+    };
 
     const saleHeaderRows = await ctx.db
-      .select({
-        saleId: sales.id,
-        saleNumber: sales.saleNumber,
-        createdAt: completedAt,
-        siteNameSnapshot: sales.siteNameSnapshot,
-        customerNameSnapshot: sales.customerNameSnapshot,
-        customerTaxIdSnapshot: sales.customerTaxIdSnapshot,
-        currencyCode: sales.currencyCode,
-        subtotal: sales.subtotal,
-        discountAmount: sales.discountAmount,
-        taxAmount: sales.taxAmount,
-        tipAmount: sales.tipAmount,
-        serviceChargeAmount: sales.serviceChargeAmount,
-        roundingAdjustment: sales.roundingAdjustment,
-        total: sales.total,
-      })
+      .select({ ...saleHeaderColumns, createdAt: completedAt })
       .from(sales)
       // The sale's site lives on its cash session; a completed sale
       // always carries one (schema CHECK), so the inner join only
@@ -255,13 +262,37 @@ export const accountingReportsRouter = router({
       .where(
         and(
           eq(sales.tenantId, ctx.tenantId),
-          eq(sales.status, 'completed'),
+          // A sale voided after this range was still in force within it.
+          or(
+            eq(sales.status, 'completed'),
+            and(eq(sales.status, 'voided'), gte(voidedAt, endExclusiveIso))
+          ),
           gte(completedAt, startIso),
           lt(completedAt, endExclusiveIso),
           ...(input.siteId ? [eq(cashSessions.siteId, input.siteId)] : [])
         )
       )
       .orderBy(asc(completedAt), asc(sales.saleNumber))
+      .limit(input.limit + 1);
+
+    const voidHeaderRows = await ctx.db
+      .select({ ...saleHeaderColumns, createdAt: voidedAt })
+      .from(sales)
+      .innerJoin(
+        cashSessions,
+        and(eq(sales.cashSessionId, cashSessions.id), eq(cashSessions.tenantId, ctx.tenantId))
+      )
+      .where(
+        and(
+          eq(sales.tenantId, ctx.tenantId),
+          eq(sales.status, 'voided'),
+          lt(completedAt, startIso),
+          gte(voidedAt, startIso),
+          lt(voidedAt, endExclusiveIso),
+          ...(input.siteId ? [eq(cashSessions.siteId, input.siteId)] : [])
+        )
+      )
+      .orderBy(asc(voidedAt), asc(sales.saleNumber))
       .limit(input.limit + 1);
 
     const refundHeaderRows = await ctx.db
@@ -353,6 +384,13 @@ export const accountingReportsRouter = router({
         refundAmount: 0,
         voidCreditAmount: 0,
       })),
+      ...voidHeaderRows.map(row => ({
+        ...row,
+        kind: 'void' as const,
+        eventId: row.saleId,
+        refundAmount: 0,
+        voidCreditAmount: 0,
+      })),
       ...refundHeaderRows.map(row => ({ ...row, kind: 'refund' as const, voidCreditAmount: 0 })),
       ...voidCreditRows.map(({ amount, ...row }) => ({
         ...row,
@@ -372,6 +410,7 @@ export const accountingReportsRouter = router({
       ...new Set(headers.filter(row => row.kind !== 'void_store_credit').map(row => row.saleId)),
     ];
     const returnIds = headers.filter(row => row.kind === 'refund').map(row => row.eventId);
+    const voidSaleIds = headers.filter(row => row.kind === 'void').map(row => row.saleId);
 
     const [
       lineRows,
@@ -382,6 +421,7 @@ export const accountingReportsRouter = router({
       returnTaxComponentRows,
       saleFiscalRows,
       returnFiscalRows,
+      voidFiscalRows,
     ] = saleIds.length
       ? await Promise.all([
           ctx.db
@@ -534,8 +574,26 @@ export const accountingReportsRouter = router({
                   )
                 )
             : Promise.resolve([]),
+          voidSaleIds.length > 0
+            ? ctx.db
+                .select({
+                  sourceId: fiscalDocuments.sourceId,
+                  documentNumber: fiscalDocuments.documentNumber,
+                  cufe: fiscalDocuments.cufe,
+                  status: fiscalDocuments.status,
+                  emittedAt: fiscalDocuments.emittedAt,
+                })
+                .from(fiscalDocuments)
+                .where(
+                  and(
+                    eq(fiscalDocuments.tenantId, ctx.tenantId),
+                    eq(fiscalDocuments.source, 'void'),
+                    inArray(fiscalDocuments.sourceId, voidSaleIds)
+                  )
+                )
+            : Promise.resolve([]),
         ])
-      : [[], [], [], [], [], [], [], []];
+      : [[], [], [], [], [], [], [], [], []];
 
     const linesBySale = new Map<string, AccountingVoucherLine[]>();
     for (const line of lineRows) {
@@ -641,6 +699,7 @@ export const accountingReportsRouter = router({
     };
     const fiscalBySale = buildFiscalMap(saleFiscalRows);
     const fiscalByReturn = buildFiscalMap(returnFiscalRows);
+    const fiscalByVoid = buildFiscalMap(voidFiscalRows);
 
     type TaxSplit = { ivaAmount: number; incAmount: number };
     const addTax = (
@@ -686,16 +745,17 @@ export const accountingReportsRouter = router({
     }
 
     const vouchers: AccountingVoucher[] = headers.map(row => {
-      const lines =
-        row.kind === 'sale'
-          ? (linesBySale.get(row.saleId) ?? [])
-          : row.kind === 'refund'
-            ? (linesByReturn.get(row.eventId) ?? [])
-            : [];
+      // A void mirrors its sale's frozen lines, tax split and tenders.
+      const saleLike = row.kind === 'sale' || row.kind === 'void';
+      const lines = saleLike
+        ? (linesBySale.get(row.saleId) ?? [])
+        : row.kind === 'refund'
+          ? (linesByReturn.get(row.eventId) ?? [])
+          : [];
       // Split by the frozen normalized components when present; legacy lines
       // fall back to their single summary tax kind.
       const { ivaAmount, incAmount } =
-        (row.kind === 'sale'
+        (saleLike
           ? taxBySale.get(row.saleId)
           : row.kind === 'refund'
             ? taxByReturn.get(row.eventId)
@@ -703,24 +763,25 @@ export const accountingReportsRouter = router({
       const fiscal =
         row.kind === 'sale'
           ? fiscalBySale.get(row.saleId)
-          : row.kind === 'refund'
-            ? fiscalByReturn.get(row.eventId)
-            : undefined;
+          : row.kind === 'void'
+            ? fiscalByVoid.get(row.saleId)
+            : row.kind === 'refund'
+              ? fiscalByReturn.get(row.eventId)
+              : undefined;
       // The header tax and the line tax kinds must agree; otherwise the
       // IVA/INC split (and any journal built from it) is fiction.
       const taxReconciled = roundMoney(ivaAmount + incAmount) === roundMoney(row.taxAmount);
-      const payments: AccountingVoucherPayment[] =
-        row.kind === 'sale'
-          ? (paymentsBySale.get(row.saleId) ?? [])
-          : row.kind === 'refund'
-            ? resolveReturnPayments(row.eventId, row.refundAmount)
-            : [{ method: 'credit', destination: 'store_credit', amount: row.voidCreditAmount }];
+      const payments: AccountingVoucherPayment[] = saleLike
+        ? (paymentsBySale.get(row.saleId) ?? [])
+        : row.kind === 'refund'
+          ? resolveReturnPayments(row.eventId, row.refundAmount)
+          : [{ method: 'credit', destination: 'store_credit', amount: row.voidCreditAmount }];
       const allocatedRefundAmount = payments.reduce(
         (sum, payment) => roundMoney(sum + payment.amount),
         0
       );
       const paymentReconciled =
-        row.kind === 'sale' ||
+        saleLike ||
         (row.kind === 'void_store_credit'
           ? Number.isFinite(row.voidCreditAmount) && row.voidCreditAmount > 0
           : payments.every(payment => Number.isFinite(payment.amount) && payment.amount >= 0) &&
