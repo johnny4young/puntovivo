@@ -1,0 +1,107 @@
+---
+import DocsShell from '../components/docs/DocsShell.astro';
+import DocsFigure from '../components/docs/DocsFigure.astro';
+import { localizedHref } from '../lib/paths.js';
+import { REPO_URL } from '../lib/release.js';
+import { DOCS_RELEASE_TAG, getManual } from '../lib/docsData.js';
+
+const { lang, slug } = Astro.props;
+const manual = getManual(lang);
+const { ui } = manual;
+const guide = manual.guides.find(g => g.slug === slug);
+if (!guide) {
+  throw new Error(`DocsGuide: unknown guide slug "${slug}"`);
+}
+
+const base = import.meta.env.BASE_URL;
+const href = (route, hash = '') => {
+  const url = localizedHref(base, lang, route);
+  return hash ? `${url}#${hash}` : url;
+};
+
+const toc = guide.tasks.map(task => ({ id: task.id, label: task.title }));
+const hasScreenshots = guide.tasks.some(task => Boolean(task.screenshot));
+---
+
+<DocsShell
+  lang={lang}
+  route={guide.route}
+  kicker={guide.kicker}
+  title={guide.title}
+  lead={guide.summary}
+  badge={guide.badge ? ui.badgeNew : null}
+  crumbs={[
+    { label: ui.home, href: href('/') },
+    { label: ui.docsHome, href: href('/docs') },
+    { label: guide.shortTitle },
+  ]}
+  toc={toc}
+>
+  {hasScreenshots && lang === 'en' && (
+    <p class="docs-lang-note">{ui.screenshotNote}</p>
+  )}
+
+  <div class="docs-article-stack">
+    {guide.tasks.map((task, index) => {
+      const [wherePath, ...roleParts] = task.where.split(' · ');
+      return (
+      <article id={task.id} class="docs-task-article" aria-labelledby={`${task.id}-title`} tabindex="-1">
+        <header class="docs-task-header">
+          <div class="docs-task-meta">
+            <span class="docs-step-num">{String(index + 1).padStart(2, '0')}</span>
+            <span class="docs-pill">{wherePath}</span>
+            {roleParts.length > 0 && (
+              <span class="docs-pill docs-pill-accent">{roleParts.join(' · ')}</span>
+            )}
+          </div>
+          <div class="docs-heading-row">
+            <h2 id={`${task.id}-title`}>{task.title}</h2>
+            <button
+              type="button"
+              class="docs-copy-anchor"
+              data-copy-anchor={task.id}
+              data-copy-label={ui.copyLink}
+              data-copied-label={ui.copiedLink}
+              data-copy-failed-label={ui.copyFailedLink}
+              aria-label={`${ui.copyLink}: ${task.title}`}
+              title={ui.copyLink}
+            >
+              #
+            </button>
+          </div>
+          <p class="docs-task-intro">{task.intro}</p>
+        </header>
+
+        <h3 class="docs-subhead">{ui.stepsHeading}</h3>
+        <ol class="docs-steps">
+          {task.steps.map(step => <li>{step}</li>)}
+        </ol>
+
+        {task.screenshot && (
+          <DocsFigure shot={task.screenshot} ui={ui} eager={index === 0} />
+        )}
+
+        <aside class="docs-callout">
+          <h3>{ui.checkHeading}</h3>
+          <p>{task.check}</p>
+        </aside>
+
+        <footer class="docs-task-footer">
+          <p>
+            <span>{ui.relatedHeading}: </span>
+            {task.related.map((rel, i) => (
+              <>
+                <a href={href(rel.route, rel.hash)}>{rel.label}</a>
+                {i < task.related.length - 1 ? ' · ' : ''}
+              </>
+            ))}
+          </p>
+          <a href={`${REPO_URL}/blob/${DOCS_RELEASE_TAG}/${task.source}`}>
+            {ui.sourceLabel} ↗
+          </a>
+        </footer>
+      </article>
+      );
+    })}
+  </div>
+</DocsShell>

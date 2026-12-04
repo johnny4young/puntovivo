@@ -13,6 +13,7 @@ import {
 import type { DatabaseInstance } from '../db/index.js';
 import { accountRecoveryCodes, devices, userPasswordMetadata, users } from '../db/schema.js';
 import { parkDraftsForIdentityChange } from '../application/sales/parkDraftsForIdentityChange.js';
+import { createConcurrencyLimit } from '../lib/concurrency-limit.js';
 import { throwServerError } from '../lib/errorCodes.js';
 import { recordPasswordChangedAt } from '../services/password-policy.js';
 import { hashPasswordSecurely } from './passwords.js';
@@ -99,6 +100,15 @@ export function replaceRecoveryCodeBatch(
     )
     .run();
 }
+
+// Argon2 shares the 4-thread libuv pool: two recovery slots (64 MiB each) leave the
+// rest to sign-in and file I/O, and a short queue keeps a burst from waiting forever.
+export const RECOVERY_VERIFICATION_SLOTS = 2;
+export const RECOVERY_VERIFICATION_QUEUE = 4;
+export const limitRecoveryVerification = createConcurrencyLimit(
+  RECOVERY_VERIFICATION_SLOTS,
+  RECOVERY_VERIFICATION_QUEUE
+);
 
 /** Login rate-limit key for recovery attempts, separate from password failures. */
 export function recoveryAttemptKey(email: string): string {

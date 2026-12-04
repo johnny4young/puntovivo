@@ -9,6 +9,7 @@ import { createServer, type PuntovivoServer } from '../index.js';
 import {
   accountRecoveryCodes,
   auditLogs,
+  loginAttempts,
   authRefreshFamilies,
   devices,
   idempotencyKeys,
@@ -28,7 +29,10 @@ import {
   generateRecoveryCode,
   generateRecoveryCodeBatch,
   hashRecoveryCodeBatch,
+  limitRecoveryVerification,
   normalizeRecoveryCode,
+  RECOVERY_VERIFICATION_QUEUE,
+  RECOVERY_VERIFICATION_SLOTS,
   replaceRecoveryCodeBatch,
 } from '../security/accountRecovery.js';
 import { __resetForTests as resetLoginRateLimit } from '../security/loginRateLimit.js';
@@ -361,6 +365,66 @@ describe('auth.recoverWithCode', () => {
     ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
     const login = await caller.auth.login({ email: owner.email, password: OLD_PASSWORD });
     expect(login.user.id).toBe(owner.id);
+  });
+
+  it('stops a concurrent burst at the email lock instead of verifying every queued attempt', async () => {
+    const { owner } = await ownerWithCode();
+    const caller = appRouter.createCaller(context());
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, () =>
+        caller.auth.recoverWithCode({
+          email: owner.email,
+          recoveryCode: generateRecoveryCode(),
+          newPassword: NEW_PASSWORD,
+        })
+      )
+    );
+    const codes = results.map(result =>
+      result.status === 'rejected' ? (result.reason as { code: string }).code : 'OK'
+    );
+    expect(codes.filter(code => code === 'UNAUTHORIZED')).toHaveLength(5);
+    expect(codes.filter(code => code === 'TOO_MANY_REQUESTS')).toHaveLength(1);
+  });
+
+  it('counts queued attempts against the throttle and refuses attempts once the queue is full', async () => {
+    const releases: Array<() => void> = [];
+    const blockers = Array.from({ length: RECOVERY_VERIFICATION_SLOTS }, () =>
+      limitRecoveryVerification.run(() => new Promise<void>(resolve => releases.push(resolve)))
+    );
+    const caller = appRouter.createCaller(context());
+    const attempt = (index: number) =>
+      caller.auth.recoverWithCode({
+        email: `burst-${index}@example.com`,
+        recoveryCode: generateRecoveryCode(),
+        newPassword: NEW_PASSWORD,
+      });
+    const ipCount = () =>
+      server.db
+        .select({ count: loginAttempts.count })
+        .from(loginAttempts)
+        .where(and(eq(loginAttempts.kind, 'ip'), eq(loginAttempts.key, '127.0.0.1')))
+        .get()?.count ?? 0;
+
+    const queued = Array.from({ length: RECOVERY_VERIFICATION_QUEUE }, (_, index) =>
+      attempt(index)
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    // Every slot is held, so nothing has verified yet: the count is the reservation.
+    expect(ipCount()).toBe(RECOVERY_VERIFICATION_QUEUE);
+
+    await expect(attempt(RECOVERY_VERIFICATION_QUEUE)).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      cause: { errorCode: 'AUTH_RATE_LIMIT_EXCEEDED' },
+    });
+    expect(ipCount()).toBe(RECOVERY_VERIFICATION_QUEUE);
+
+    releases.forEach(release => release());
+    await Promise.all(blockers);
+    const results = await Promise.allSettled(queued);
+    expect(results.map(result => result.status)).toEqual(
+      Array(RECOVERY_VERIFICATION_QUEUE).fill('rejected')
+    );
+    expect(ipCount()).toBe(RECOVERY_VERIFICATION_QUEUE);
   });
 
   it('is reachable over HTTP before any session exists', async () => {

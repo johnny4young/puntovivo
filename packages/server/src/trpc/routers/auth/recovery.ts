@@ -38,6 +38,7 @@ import {
   applyRecoveredPassword,
   generateRecoveryCodeBatch,
   hashRecoveryCodeBatch,
+  limitRecoveryVerification,
   normalizeRecoveryCode,
   RECOVERY_CODE_BATCH_SIZE,
   recoveryAttemptKey,
@@ -120,6 +121,14 @@ function invalidRecovery(): never {
     trpcCode: 'UNAUTHORIZED',
     errorCode: 'AUTH_RECOVERY_INVALID',
     message: 'The email or recovery code is incorrect',
+  });
+}
+
+function recoveryBusy(): never {
+  throwServerError({
+    trpcCode: 'TOO_MANY_REQUESTS',
+    errorCode: 'AUTH_RATE_LIMIT_EXCEEDED',
+    message: 'Too many recovery attempts in progress. Try again shortly.',
   });
 }
 
@@ -303,68 +312,75 @@ export const recoveryProcedures = {
     const attemptKey = recoveryAttemptKey(email);
     checkLoginIp(ctx.db, ip);
     checkLoginUsername(ctx.db, attemptKey);
+    if (!limitRecoveryVerification.hasRoom()) recoveryBusy();
+    // Count the attempt as failed before it queues, so a burst meets the throttle at once;
+    // a matching code clears the email bucket again.
+    registerLoginFailure(ctx.db, ip, attemptKey);
 
-    const dummyHash = await getDummyPasswordHash();
-    const target = ctx.db
-      .select({
-        id: users.id,
-        tenantId: users.tenantId,
-        role: users.role,
-        isActive: users.isActive,
-        tenantActive: tenants.isActive,
-      })
-      .from(users)
-      .innerJoin(tenants, eq(tenants.id, users.tenantId))
-      .where(eq(users.email, email))
-      .get();
+    const { target, matchedRow } = await limitRecoveryVerification.run(async () => {
+      const dummyHash = await getDummyPasswordHash();
+      const target = ctx.db
+        .select({
+          id: users.id,
+          tenantId: users.tenantId,
+          role: users.role,
+          isActive: users.isActive,
+          tenantActive: tenants.isActive,
+        })
+        .from(users)
+        .innerJoin(tenants, eq(tenants.id, users.tenantId))
+        .where(eq(users.email, email))
+        .get();
 
-    const checkNowIso = new Date().toISOString();
-    const candidateRows = target
-      ? ctx.db
-          .select({
-            id: accountRecoveryCodes.id,
-            codeHash: accountRecoveryCodes.codeHash,
-            kind: accountRecoveryCodes.kind,
-            expiresAt: accountRecoveryCodes.expiresAt,
-          })
-          .from(accountRecoveryCodes)
-          .where(
-            and(
-              eq(accountRecoveryCodes.userId, target.id),
-              eq(accountRecoveryCodes.tenantId, target.tenantId)
+      const checkNowIso = new Date().toISOString();
+      const candidateRows = target
+        ? ctx.db
+            .select({
+              id: accountRecoveryCodes.id,
+              codeHash: accountRecoveryCodes.codeHash,
+              kind: accountRecoveryCodes.kind,
+              expiresAt: accountRecoveryCodes.expiresAt,
+            })
+            .from(accountRecoveryCodes)
+            .where(
+              and(
+                eq(accountRecoveryCodes.userId, target.id),
+                eq(accountRecoveryCodes.tenantId, target.tenantId)
+              )
             )
-          )
-          .all()
-          .filter(row => isRecoveryCodeLive(row, checkNowIso))
-      : [];
+            .all()
+            .filter(row => isRecoveryCodeLive(row, checkNowIso))
+        : [];
 
-    const normalizedCode = normalizeRecoveryCode(recoveryCode);
-    // Evaluate a fixed number of sequential Argon2id verifications (5 standard +
-    // 1 emergency slot) without short-circuiting so timing cannot enumerate
-    // accounts or emergency-code presence while peak RAM stays at 64 MiB.
-    const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE + 1, candidateRows.length);
-    let matchedIndex = -1;
-    for (let index = 0; index < slotCount; index += 1) {
-      const matched = await verifyPasswordSecurely(
-        candidateRows[index]?.codeHash ?? dummyHash,
-        normalizedCode
-      );
-      if (matched && index < candidateRows.length && matchedIndex === -1) {
-        matchedIndex = index;
+      const normalizedCode = normalizeRecoveryCode(recoveryCode);
+      // Evaluate a fixed number of sequential Argon2id verifications (5 standard +
+      // 1 emergency slot) without short-circuiting so timing cannot enumerate
+      // accounts or emergency-code presence.
+      const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE + 1, candidateRows.length);
+      let matchedIndex = -1;
+      for (let index = 0; index < slotCount; index += 1) {
+        const matched = await verifyPasswordSecurely(
+          candidateRows[index]?.codeHash ?? dummyHash,
+          normalizedCode
+        );
+        if (matched && index < candidateRows.length && matchedIndex === -1) {
+          matchedIndex = index;
+        }
       }
-    }
-    const matchedRow = matchedIndex >= 0 ? candidateRows[matchedIndex] : undefined;
+      const matchedRow = matchedIndex >= 0 ? candidateRows[matchedIndex] : undefined;
 
-    if (
-      !target ||
-      !matchedRow ||
-      !target.isActive ||
-      !target.tenantActive ||
-      target.role !== 'admin'
-    ) {
-      registerLoginFailure(ctx.db, ip, attemptKey);
-      invalidRecovery();
-    }
+      if (
+        !target ||
+        !matchedRow ||
+        !target.isActive ||
+        !target.tenantActive ||
+        target.role !== 'admin'
+      ) {
+        invalidRecovery();
+      }
+      return { target, matchedRow };
+    });
+    registerLoginSuccess(ctx.db, attemptKey);
 
     // Enforce the tenant's configured password policy only after the recovery
     // code verified, so unauthenticated probes cannot enumerate tenant policy.
@@ -432,7 +448,6 @@ export const recoveryProcedures = {
       },
       { behavior: 'immediate' }
     );
-    registerLoginSuccess(ctx.db, attemptKey);
     registerLoginSuccess(ctx.db, email);
     return { success: true as const, remainingCount };
   }),
