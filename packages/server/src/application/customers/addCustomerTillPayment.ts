@@ -100,20 +100,20 @@ export async function addCustomerTillPayment(
 
   const { movementId, auditLogId, residualAuditLogId, balance } = ctx.db.transaction(tx => {
     const owed = readCustomerBalance(tx, ctx.tenantId, customer.id);
-    if (amount > owed) {
-      throwServerError({
-        trpcCode: 'BAD_REQUEST',
-        errorCode: 'CUSTOMER_TILL_PAYMENT_EXCEEDS_BALANCE',
-        message: 'A payment at the register cannot exceed what the customer owes',
-        details: { owed, amount },
-      });
-    }
     if (residualAmount !== 0 && amount !== owed) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
         errorCode: 'SALE_TENDER_NOT_PAYABLE_UNIT',
         message: 'Payment amounts must use the currency payable unit',
         details: { currencyCode },
+      });
+    }
+    if (amount > owed) {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'CUSTOMER_TILL_PAYMENT_EXCEEDS_BALANCE',
+        message: 'A payment at the register cannot exceed what the customer owes',
+        details: { owed, amount },
       });
     }
 
