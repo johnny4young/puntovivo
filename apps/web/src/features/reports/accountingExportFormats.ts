@@ -8,10 +8,10 @@
  *   (tax code, seller id, voucher type) cannot be known here — those
  *   columns ship empty for the accountant to fill or map.
  * - Balanced journal entries (comprobante contable): one entry per
- *   sale or refund event — sales book tender debits and refunds reverse
- *   the source accounts on their own event date, over editable default PUC accounts. Designed for Alegra's
- *   column-mapping import; debits always equal credits by
- *   construction.
+ *   sale, refund or void event — sales book tender debits, refunds reverse
+ *   the source accounts and a void mirrors its sale, each on its own event
+ *   date, over editable default PUC accounts. Designed for Alegra's
+ *   column-mapping import; debits always equal credits by construction.
  * - Generic voucher lines: every field flat, for World Office or any
  *   template-mapping import.
  *
@@ -21,10 +21,14 @@
 
 import type { AppRouter } from '@puntovivo/server';
 import type { inferRouterOutputs } from '@trpc/server';
+import { roundMoney } from '@/lib/money';
 
 type RouterOutputs = inferRouterOutputs<AppRouter>;
 export type AccountingVoucher =
   RouterOutputs['reports']['accounting']['vouchers']['vouchers'][number];
+
+// The product-wide half-away-from-zero rounding, also for the negative signed amounts.
+const round2 = roundMoney;
 
 /** Documented Siigo Nube limit per uploaded file. */
 export const SIIGO_MAX_ROWS_PER_FILE = 500;
@@ -121,6 +125,36 @@ export function findSiigoConsecutiveCollisions(vouchers: AccountingVoucher[]): s
     .filter(([, saleNumbers]) => saleNumbers.size > 1)
     .map(([consecutive]) => consecutive)
     .sort();
+}
+
+/** -1 for events that hand value back (refunds and voids of an earlier sale). */
+export function accountingVoucherSign(voucher: AccountingVoucher): 1 | -1 {
+  return voucher.kind === 'refund' || voucher.kind === 'void' ? -1 : 1;
+}
+
+/** Signed period totals for the page summary. */
+export function summarizeAccountingVouchers(vouchers: AccountingVoucher[]): {
+  total: number;
+  iva: number;
+  inc: number;
+  rounding: number;
+} {
+  let total = 0;
+  let iva = 0;
+  let inc = 0;
+  let rounding = 0;
+  for (const voucher of vouchers) {
+    const sign = accountingVoucherSign(voucher);
+    total = round2(
+      total + (voucher.kind === 'refund' ? -voucher.refundAmount : voucher.total * sign)
+    );
+    iva = round2(iva + voucher.ivaAmount * sign);
+    inc = round2(inc + voucher.incAmount * sign);
+    if (voucher.kind === 'sale' || voucher.kind === 'void') {
+      rounding = round2(rounding + (voucher.roundingAdjustment ?? 0) * sign);
+    }
+  }
+  return { total, iva, inc, rounding };
 }
 
 export interface SiigoRow {
@@ -291,10 +325,6 @@ export interface JournalEntryRow {
   credit: number;
 }
 
-function round2(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
-}
-
 function paymentAccount(accounts: AccountingPucAccounts, method: string): string {
   if (method === 'loyalty') return accounts.loyalty;
   if (method === 'store_credit') return accounts.storeCredit;
@@ -313,8 +343,10 @@ function paymentAccount(accounts: AccountingPucAccounts, method: string): string
  * refund is a separate voucher dated by the return: it debits the
  * proportional tax/tip plus the sales-return account and credits the
  * actual destination account. Store-credit refunds create a liability
- * instead of pretending cash or card funds left the business; store credit
- * issued by a void moves the already-paid receivable into that liability. Remainders
+ * instead of pretending cash or card funds left the business. A void of a
+ * sale from an earlier range is that sale's entry with debits and credits
+ * swapped; store credit issued by a void moves the already-paid receivable
+ * into that liability. Remainders
  * keep each voucher balanced to the cent regardless of component rounding.
  */
 export function buildJournalEntries(
@@ -332,15 +364,17 @@ export function buildJournalEntries(
           ? `${voucher.saleNumber}-DEV-${voucher.eventId.slice(-8)}`
           : voucher.kind === 'void_store_credit'
             ? `${voucher.saleNumber}-ANU-${voucher.eventId.slice(-8)}`
-            : voucher.saleNumber,
+            : voucher.kind === 'void'
+              ? `${voucher.saleNumber}-ANU`
+              : voucher.saleNumber,
       date,
       thirdPartyId,
       thirdPartyName,
     };
 
     if (voucher.kind === 'void_store_credit') {
-      // The voided sale is not exported; the amount the customer had already
-      // paid on it moves from receivable into the store-credit liability.
+      // The amount already paid on the voided sale moves from receivable into
+      // the store-credit liability; the sale nets out through its own reversal.
       const amount = round2(
         voucher.payments.reduce((sum, payment) => sum + round2(payment.amount), 0)
       );
@@ -462,88 +496,108 @@ export function buildJournalEntries(
       continue;
     }
 
-    const payments =
-      voucher.payments.length > 0 ? voucher.payments : [{ method: 'other', amount: voucher.total }];
-    let debited = 0;
-    let tendered = 0;
-    for (const payment of payments) {
-      const amount = round2(payment.amount);
-      if (amount === 0) continue;
-      debited = round2(debited + amount);
-      tendered = round2(tendered + amount);
-      rows.push({
-        ...base,
-        account: paymentAccount(accounts, payment.method),
-        description: `Venta ${voucher.saleNumber} · ${payment.method}`,
-        debit: amount > 0 ? amount : 0,
-        // A negative tender (split refund) posts as a credit so the
-        // entry still balances.
-        credit: amount < 0 ? round2(-amount) : 0,
-      });
-    }
-
-    // Whatever the customer did not tender is a receivable, not lost
-    // income: a partial payment must still post the full invoice value.
-    const receivable = round2(voucher.total - tendered);
-    if (receivable > 0) {
-      rows.push({
-        ...base,
-        account: accounts.receivable,
-        description: `Saldo por cobrar venta ${voucher.saleNumber}`,
-        debit: receivable,
-        credit: 0,
-      });
-      debited = round2(debited + receivable);
-    }
-    if (voucher.ivaAmount > 0) {
-      rows.push({
-        ...base,
-        account: accounts.iva,
-        description: `IVA venta ${voucher.saleNumber}`,
-        debit: 0,
-        credit: round2(voucher.ivaAmount),
-      });
-    }
-    if (voucher.incAmount > 0) {
-      rows.push({
-        ...base,
-        account: accounts.inc,
-        description: `INC venta ${voucher.saleNumber}`,
-        debit: 0,
-        credit: round2(voucher.incAmount),
-      });
-    }
-    if (voucher.tipAmount > 0) {
-      rows.push({
-        ...base,
-        account: accounts.tips,
-        description: `Propina venta ${voucher.saleNumber}`,
-        debit: 0,
-        credit: round2(voucher.tipAmount),
-      });
-    }
-    const rounding = round2(voucher.roundingAdjustment ?? 0);
-    if (rounding !== 0) {
-      rows.push({
-        ...base,
-        account: accounts.rounding ?? '429581',
-        description: `Ajuste al peso venta ${voucher.saleNumber}`,
-        debit: rounding < 0 ? round2(-rounding) : 0,
-        credit: rounding > 0 ? rounding : 0,
-      });
-    }
-    const income = round2(
-      debited - voucher.ivaAmount - voucher.incAmount - voucher.tipAmount - rounding
+    const saleRows = buildSaleJournalRows(voucher, accounts, base);
+    rows.push(
+      ...(voucher.kind === 'void'
+        ? saleRows.map(row => ({
+            ...row,
+            description: `Anulación · ${row.description}`,
+            debit: row.credit,
+            credit: row.debit,
+          }))
+        : saleRows)
     );
-    if (income !== 0) {
-      rows.push({
-        ...base,
-        account: accounts.income,
-        description: `Ingreso venta ${voucher.saleNumber}`,
-        debit: income < 0 ? round2(-income) : 0,
-        credit: income > 0 ? income : 0,
-      });
-    }
+  }
+  return rows;
+}
+
+function buildSaleJournalRows(
+  voucher: AccountingVoucher,
+  accounts: AccountingPucAccounts,
+  base: Pick<JournalEntryRow, 'voucher' | 'date' | 'thirdPartyId' | 'thirdPartyName'>
+): JournalEntryRow[] {
+  const rows: JournalEntryRow[] = [];
+  const payments =
+    voucher.payments.length > 0 ? voucher.payments : [{ method: 'other', amount: voucher.total }];
+  let debited = 0;
+  let tendered = 0;
+  for (const payment of payments) {
+    const amount = round2(payment.amount);
+    if (amount === 0) continue;
+    debited = round2(debited + amount);
+    tendered = round2(tendered + amount);
+    rows.push({
+      ...base,
+      account: paymentAccount(accounts, payment.method),
+      description: `Venta ${voucher.saleNumber} · ${payment.method}`,
+      debit: amount > 0 ? amount : 0,
+      // A negative tender (split refund) posts as a credit so the
+      // entry still balances.
+      credit: amount < 0 ? round2(-amount) : 0,
+    });
+  }
+
+  // Whatever the customer did not tender is a receivable, not lost
+  // income: a partial payment must still post the full invoice value.
+  const receivable = round2(voucher.total - tendered);
+  if (receivable > 0) {
+    rows.push({
+      ...base,
+      account: accounts.receivable,
+      description: `Saldo por cobrar venta ${voucher.saleNumber}`,
+      debit: receivable,
+      credit: 0,
+    });
+    debited = round2(debited + receivable);
+  }
+  if (voucher.ivaAmount > 0) {
+    rows.push({
+      ...base,
+      account: accounts.iva,
+      description: `IVA venta ${voucher.saleNumber}`,
+      debit: 0,
+      credit: round2(voucher.ivaAmount),
+    });
+  }
+  if (voucher.incAmount > 0) {
+    rows.push({
+      ...base,
+      account: accounts.inc,
+      description: `INC venta ${voucher.saleNumber}`,
+      debit: 0,
+      credit: round2(voucher.incAmount),
+    });
+  }
+  if (voucher.tipAmount > 0) {
+    rows.push({
+      ...base,
+      account: accounts.tips,
+      description: `Propina venta ${voucher.saleNumber}`,
+      debit: 0,
+      credit: round2(voucher.tipAmount),
+    });
+  }
+  const rounding = round2(voucher.roundingAdjustment ?? 0);
+  if (rounding !== 0) {
+    rows.push({
+      ...base,
+      account: accounts.rounding ?? '429581',
+      description: `Ajuste al peso venta ${voucher.saleNumber}`,
+      debit: rounding < 0 ? round2(-rounding) : 0,
+      credit: rounding > 0 ? rounding : 0,
+    });
+  }
+  const income = round2(
+    debited - voucher.ivaAmount - voucher.incAmount - voucher.tipAmount - rounding
+  );
+  if (income !== 0) {
+    rows.push({
+      ...base,
+      account: accounts.income,
+      description: `Ingreso venta ${voucher.saleNumber}`,
+      debit: income < 0 ? round2(-income) : 0,
+      credit: income > 0 ? income : 0,
+    });
   }
   return rows;
 }
@@ -598,7 +652,7 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
         throw new Error('ACCOUNTING_REFUND_PAYMENT_UNRECONCILED');
       }
     }
-    const sign = voucher.kind === 'refund' ? -1 : 1;
+    const sign = accountingVoucherSign(voucher);
     const paymentMethods = voucher.payments
       .map(payment => {
         const method =
@@ -642,7 +696,8 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
         saleTip: round2(voucher.tipAmount * sign),
         saleServiceCharge: round2(voucher.serviceChargeAmount * sign),
         saleRoundingAdjustment: round2((voucher.roundingAdjustment ?? 0) * sign),
-        saleTotal: voucher.kind === 'refund' ? round2(-voucher.refundAmount) : voucher.total,
+        saleTotal:
+          voucher.kind === 'refund' ? round2(-voucher.refundAmount) : round2(voucher.total * sign),
         paymentMethods,
         currency: voucher.currencyCode,
         fiscalDocument: voucher.fiscalDocumentNumber ?? '',

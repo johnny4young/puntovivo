@@ -12,6 +12,7 @@ import {
   chunkSiigoRows,
   findSiigoConsecutiveCollisions,
   siigoConsecutive,
+  summarizeAccountingVouchers,
   SIIGO_INVOICE_COLUMNS,
   SIIGO_MAX_ROWS_PER_FILE,
   type AccountingVoucher,
@@ -489,6 +490,127 @@ describe('refund event exports', () => {
       saleTotal: -127,
     });
     expect(rows[0]?.paymentMethods).toBe('cash:-100 | card:-27');
+  });
+});
+
+describe('void reversal exports', () => {
+  // A credit sale with a tip and a rounding adjustment, half of it on account.
+  const sale = makeVoucher({
+    eventId: 'sale-void-later',
+    tipAmount: 10,
+    roundingAdjustment: 3,
+    total: 140,
+    payments: [
+      { method: 'cash', amount: 60 },
+      { method: 'credit', amount: 50 },
+    ],
+  });
+  const reversal = makeVoucher({
+    ...sale,
+    kind: 'void',
+    createdAt: '2026-08-03T15:00:00.000Z',
+    localDate: '2026-08-03',
+    fiscalDocumentNumber: 'NC-7',
+  });
+
+  it('mirrors the sale entry with debits and credits swapped on the void date', () => {
+    const saleRows = buildJournalEntries([sale]);
+    const reversalRows = buildJournalEntries([reversal]);
+
+    expect(reversalRows).toEqual(
+      saleRows.map(row => ({
+        ...row,
+        voucher: 'VTA-N-000123-ANU',
+        date: '03/08/2026',
+        description: `Anulación · ${row.description}`,
+        debit: row.credit,
+        credit: row.debit,
+      }))
+    );
+    // Receivable for the untendered remainder is reversed too, not just the tenders.
+    expect(reversalRows.find(row => row.description.includes('Saldo por cobrar'))).toMatchObject({
+      account: '130505',
+      debit: 0,
+      credit: 30,
+    });
+  });
+
+  it('nets every account to zero across the sale and its void, leaving only the paid abono in store credit', () => {
+    const voidCredit = makeVoucher({
+      kind: 'void_store_credit',
+      eventId: 'movement-void-later-01',
+      localDate: '2026-08-03',
+      subtotal: 0,
+      discountAmount: 0,
+      taxAmount: 0,
+      tipAmount: 0,
+      roundingAdjustment: 0,
+      total: 0,
+      ivaAmount: 0,
+      incAmount: 0,
+      lines: [],
+      payments: [{ method: 'credit', destination: 'store_credit', amount: 40 }],
+    });
+    const rows = buildJournalEntries([sale, reversal, voidCredit]);
+    const net = new Map<string, number>();
+    for (const row of rows) {
+      net.set(
+        row.account,
+        Math.round(((net.get(row.account) ?? 0) + row.debit - row.credit) * 100) / 100
+      );
+    }
+    // The abono collected before the void already credited the receivable;
+    // the void credit entry moves exactly that amount into the liability.
+    expect(Object.fromEntries(net)).toEqual({
+      '110505': 0,
+      '130505': 40,
+      '240802': 0,
+      '246205': 0,
+      '238095': 0,
+      '429581': 0,
+      '413595': 0,
+      '280505': -40,
+    });
+  });
+
+  it('is not a new Siigo sales invoice', () => {
+    expect(buildSiigoInvoiceRows([reversal])).toEqual([]);
+    expect(findSiigoConsecutiveCollisions([sale, reversal])).toEqual([]);
+  });
+
+  it('signs generic rows negative like a refund', () => {
+    const rows = buildGenericVoucherRows([reversal]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      eventType: 'void',
+      eventId: 'sale-void-later',
+      date: '2026-08-03',
+      quantity: -2,
+      taxAmount: -19,
+      lineTotal: -119,
+      saleIva: -19,
+      saleInc: -8,
+      saleTip: -10,
+      saleRoundingAdjustment: -3,
+      saleTotal: -140,
+      fiscalDocument: 'NC-7',
+      paymentMethods: 'cash:-60 | credit:-50',
+    });
+  });
+
+  it('subtracts the void from the period totals', () => {
+    expect(summarizeAccountingVouchers([sale, reversal])).toEqual({
+      total: 0,
+      iva: 0,
+      inc: 0,
+      rounding: 0,
+    });
+    expect(summarizeAccountingVouchers([reversal])).toEqual({
+      total: -140,
+      iva: -19,
+      inc: -8,
+      rounding: -3,
+    });
   });
 });
 

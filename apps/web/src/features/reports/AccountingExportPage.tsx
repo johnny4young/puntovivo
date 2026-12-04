@@ -15,6 +15,7 @@ import {
   chunkSiigoRows,
   findSiigoConsecutiveCollisions,
   SIIGO_INVOICE_COLUMNS,
+  summarizeAccountingVouchers,
   type AccountingPucAccounts,
   type GenericVoucherRow,
   type JournalEntryRow,
@@ -160,20 +161,7 @@ export function AccountingExportPage() {
   );
   const truncated = validRange && (vouchersQuery.data?.truncated ?? false);
 
-  const totals = useMemo(() => {
-    let total = 0;
-    let iva = 0;
-    let inc = 0;
-    let rounding = 0;
-    for (const voucher of vouchers) {
-      const sign = voucher.kind === 'refund' ? -1 : 1;
-      total += voucher.kind === 'refund' ? -voucher.refundAmount : voucher.total;
-      iva += voucher.ivaAmount * sign;
-      inc += voucher.incAmount * sign;
-      if (voucher.kind === 'sale') rounding += voucher.roundingAdjustment ?? 0;
-    }
-    return { total, iva, inc, rounding };
-  }, [vouchers]);
+  const totals = useMemo(() => summarizeAccountingVouchers(vouchers), [vouchers]);
 
   const rangeSuffix = `${fromDate}_${toDate}`;
 

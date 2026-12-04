@@ -4,7 +4,8 @@
  * The accountant hand-off surface: completed sales of a range with
  * lines (frozen tax kind), tenders and fiscal references. Coverage:
  *
- * - range filter + orderBy; voided/draft excluded.
+ * - range filter + orderBy; drafts excluded; a void inside the range cancels
+ *   its sale, a void in a later range reverses it on the void date.
  * - IVA/INC split from frozen line kinds.
  * - payments grouped per sale; fiscal document reference joined.
  * - site filter via the sale's cash session.
@@ -38,6 +39,7 @@ import {
 } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
 import { issueStoreCreditForVoid } from '../services/store-credit.js';
+import { writeAuditLog } from '../services/audit-logs.js';
 import type { Context } from '../trpc/context.js';
 
 let server: PuntovivoServer;
@@ -1091,6 +1093,160 @@ describe('reports.accounting.vouchers', () => {
       siteId: harness.siteBId,
     });
     expect(otherSite.vouchers).toEqual([]);
+  });
+
+  it('keeps a sale voided in a later period in its own period and reverses it on the void date', async () => {
+    const harness = await seedHarness('void-later');
+    const db = getDatabase();
+    const customerId = 'racc-cust-void-later';
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId: harness.tenantId,
+      name: 'Cliente Prueba',
+    });
+    await insertSale(harness, {
+      id: 'racc-sale-void-later',
+      saleNumber: 'VTA-810001',
+      createdAt: '2026-06-15T15:00:00.000Z',
+      cashSessionId: harness.sessionAId,
+      status: 'voided',
+      subtotal: 100,
+      taxAmount: 27,
+      total: 127,
+      lines: [
+        { id: 'racc-li-vl-a', taxKind: 'iva', taxRate: 19, taxAmount: 19, total: 119 },
+        { id: 'racc-li-vl-b', taxKind: 'inc', taxRate: 8, taxAmount: 8, total: 108 },
+      ],
+      payments: [{ id: 'racc-pay-vl', method: 'cash', amount: 27 }],
+    });
+    const voidedAt = '2026-07-20T15:00:00.000Z';
+    // The audited void is the event date; a later touch of the row must not move it.
+    await db
+      .update(sales)
+      .set({ updatedAt: '2026-08-02T15:00:00.000Z' })
+      .where(eq(sales.id, 'racc-sale-void-later'));
+    db.transaction(tx => {
+      writeAuditLog({
+        tx: tx as unknown as typeof db,
+        tenantId: harness.tenantId,
+        actorId: harness.adminId,
+        action: 'sale.void',
+        resourceType: 'sale',
+        resourceId: 'racc-sale-void-later',
+        createdAt: voidedAt,
+      });
+      issueStoreCreditForVoid(tx, {
+        tenantId: harness.tenantId,
+        customerId,
+        saleId: 'racc-sale-void-later',
+        amount: 40,
+        currencyCode: 'COP',
+        createdBy: harness.adminId,
+        note: 'Voided sale VTA-810001',
+        now: voidedAt,
+      });
+    });
+    await db.insert(fiscalDocuments).values({
+      id: 'racc-fd-void-later',
+      tenantId: harness.tenantId,
+      source: 'void',
+      sourceId: 'racc-sale-void-later',
+      kind: 'NC',
+      resolutionId: harness.resolutionId,
+      consecutive: 2,
+      documentNumber: 'NC-2',
+      cufe: 'racc-cude-void-later',
+      status: 'accepted',
+      buyerTaxId: '900123456',
+      buyerTaxIdTypeCode: '31',
+      buyerCountryCode: 'CO',
+      buyerName: 'Cliente Prueba',
+      subtotal: 100,
+      taxAmount: 27,
+      discountAmount: 0,
+      totalAmount: 127,
+      currencyCode: 'COP',
+      localeCode: 'es-CO',
+      providerId: 'mock',
+      emittedByUserId: harness.adminId,
+      emittedAt: voidedAt,
+      updatedAt: voidedAt,
+    });
+
+    const caller = appRouter.createCaller(buildCtx(harness.tenantId, harness.adminId, 'admin'));
+    const june = await caller.reports.accounting.vouchers({ from: '2026-06-01', to: '2026-06-30' });
+    expect(june.vouchers).toHaveLength(1);
+    expect(june.vouchers[0]).toMatchObject({
+      kind: 'sale',
+      eventId: 'racc-sale-void-later',
+      localDate: '2026-06-15',
+      total: 127,
+    });
+
+    const july = await caller.reports.accounting.vouchers({ from: '2026-07-01', to: '2026-07-31' });
+    expect(july.vouchers.map(voucher => voucher.kind)).toEqual(['void', 'void_store_credit']);
+    const reversal = july.vouchers[0]!;
+    const {
+      kind: _saleKind,
+      createdAt: _saleAt,
+      localDate: _saleDay,
+      ...saleBody
+    } = june.vouchers[0]!;
+    // The reversal carries the original sale's figures; the exporters flip the signs.
+    expect(reversal).toMatchObject({
+      ...saleBody,
+      kind: 'void',
+      createdAt: voidedAt,
+      localDate: '2026-07-20',
+      fiscalDocumentNumber: 'NC-2',
+      fiscalCufe: 'racc-cude-void-later',
+      fiscalStatus: 'accepted',
+      taxReconciled: true,
+      paymentReconciled: true,
+    });
+    expect(reversal.ivaAmount).toBe(19);
+    expect(reversal.incAmount).toBe(8);
+    expect(reversal.payments).toEqual([{ method: 'cash', amount: 27, destination: null }]);
+
+    // Sale and void in one range cancel out: neither is exported, only the credit move.
+    const both = await caller.reports.accounting.vouchers({ from: '2026-06-01', to: '2026-07-31' });
+    expect(both.vouchers.map(voucher => voucher.kind)).toEqual(['void_store_credit']);
+
+    const otherSite = await caller.reports.accounting.vouchers({
+      from: '2026-07-01',
+      to: '2026-07-31',
+      siteId: harness.siteBId,
+    });
+    expect(otherSite.vouchers).toEqual([]);
+  });
+
+  it('treats a void without its audit entry as same-day instead of trusting the row timestamp', async () => {
+    const harness = await seedHarness('void-fallback');
+    await insertSale(harness, {
+      id: 'racc-sale-void-fallback',
+      saleNumber: 'VTA-820001',
+      createdAt: '2026-06-15T15:00:00.000Z',
+      cashSessionId: harness.sessionAId,
+      status: 'voided',
+      subtotal: 50,
+      taxAmount: 0,
+      total: 50,
+      lines: [{ id: 'racc-li-vf', taxKind: 'iva', taxRate: 0, taxAmount: 0, total: 50 }],
+      payments: [{ id: 'racc-pay-vf', method: 'card', amount: 50 }],
+    });
+    // A reprint bumps updated_at long after the void; it must not date one.
+    await getDatabase()
+      .update(sales)
+      .set({ updatedAt: '2026-07-05T15:00:00.000Z' })
+      .where(eq(sales.id, 'racc-sale-void-fallback'));
+
+    const caller = appRouter.createCaller(buildCtx(harness.tenantId, harness.adminId, 'admin'));
+    for (const [from, to] of [
+      ['2026-06-01', '2026-06-30'],
+      ['2026-07-01', '2026-07-31'],
+    ] as const) {
+      expect((await caller.reports.accounting.vouchers({ from, to })).vouchers).toEqual([]);
+    }
   });
 
   it('flags a header whose tax does not match its lines', async () => {
