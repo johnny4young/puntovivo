@@ -113,6 +113,9 @@ describe('CompanyAccountRecoveryCard', () => {
     const { rerender } = render(<CompanyAccountRecoveryCard />);
     await waitFor(() => expect(screen.getByTestId('company-os-auth-enable')).not.toBeDisabled());
     expect(screen.getByTestId('company-os-auth-status-badge')).toHaveTextContent('Desactivada');
+    expect(
+      screen.getByText(/conozca el PIN de Windows o la contraseña del Mac de este equipo/)
+    ).toHaveTextContent(/no se comparte con los cajeros/);
 
     const testInput = 'fixture-pass-1234';
     fireEvent.click(screen.getByTestId('company-os-auth-enable'));

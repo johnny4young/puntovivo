@@ -68,7 +68,7 @@
     "statusEnabled": "Activada",
     "statusDisabled": "Desactivada",
     "statusUnavailable": "No disponible",
-    "warning": "No active esta opción en una caja compartida cuya sesión del sistema operativo no tenga clave ni PIN.",
+    "warning": "Cualquier persona que conozca el PIN de Windows o la contraseña del Mac de este equipo puede restablecer la contraseña de cualquier administrador de este negocio. Active esta opción solo si ese PIN o contraseña no se comparte con los cajeros.",
     "unavailableHint": "Disponible solo en Puntovivo Desktop en equipos con Touch ID o Windows Hello configurado.",
     "enableAction": "Activar recuperación biométrica",
     "disableAction": "Desactivar",

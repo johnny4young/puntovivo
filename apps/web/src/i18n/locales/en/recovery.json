@@ -68,7 +68,7 @@
     "statusEnabled": "Enabled",
     "statusDisabled": "Disabled",
     "statusUnavailable": "Unavailable",
-    "warning": "Do not enable this on a shared register whose operating-system account has no password or PIN.",
+    "warning": "Anyone who knows this computer's Windows PIN or Mac password can reset any administrator password for this business. Turn this on only where that PIN or password is not shared with cashiers.",
     "unavailableHint": "Available only in Puntovivo Desktop on computers with Touch ID or Windows Hello configured.",
     "enableAction": "Enable OS recovery",
     "disableAction": "Disable",
