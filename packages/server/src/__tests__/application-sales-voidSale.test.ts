@@ -12,6 +12,7 @@ import {
   auditLogs,
   cashMovements,
   cashSessions,
+  customerLedgerEntries,
   customers,
   inventoryBalances,
   managerApprovalRequests,
@@ -717,6 +718,60 @@ describe('voidSale (journal effects)', () => {
       )
       .all();
     expect(outboxAccountRows).toEqual([{ operation: 'create' }]);
+  });
+
+  it('does not mint store credit when voiding a legacy credit sale with no ledger booking', async () => {
+    const db = getDatabase();
+    const customerId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name: 'Cliente Crédito Heredado',
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({
+      name: 'Producto Crédito Heredado',
+      sku: `VD-LG-${nanoid(6)}`,
+      stock: 5,
+      price: 15_000,
+    });
+    const completed = await completeSale(buildContext(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 15_000, discount: 0 }],
+      payments: [{ method: 'credit', amount: 15_000, reference: null }],
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    await db
+      .delete(customerLedgerEntries)
+      .where(
+        and(
+          eq(customerLedgerEntries.tenantId, tenantId),
+          eq(customerLedgerEntries.referenceSaleId, saleId)
+        )
+      )
+      .run();
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
+
+    await voidSale(buildContext(), { id: saleId, reason: 'Venta heredada' });
+
+    const issued = await db
+      .select({ id: storeCreditMovements.id })
+      .from(storeCreditMovements)
+      .where(
+        and(eq(storeCreditMovements.tenantId, tenantId), eq(storeCreditMovements.saleId, saleId))
+      )
+      .all();
+    expect(issued).toEqual([]);
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
   });
 });
 
