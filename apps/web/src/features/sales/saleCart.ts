@@ -339,14 +339,15 @@ export function hasCartTierPricing(
     if (item.priceEdited === true || !item.tierPrices || item.catalogUnitPrice === undefined) {
       return false;
     }
+    const { tierPrices, catalogUnitPrice } = item;
     const priceAtTier = (candidate: PriceTier) =>
       resolveTierUnitPrice({
         tier: candidate,
-        assignmentPrice: item.catalogUnitPrice!,
+        assignmentPrice: catalogUnitPrice,
         assignmentPrice2: item.catalogUnitPrice2,
         assignmentPrice3: item.catalogUnitPrice3,
         isBaseUnit: item.isBaseUnit === true,
-        productPrices: item.tierPrices!,
+        productPrices: tierPrices,
       });
     const p1 = priceAtTier(1);
     const p2 = priceAtTier(2);
