@@ -128,6 +128,8 @@ if (faqFilterForm instanceof HTMLFormElement) {
     })),
   }));
 
+  const openedByFilter = new Set();
+
   function updateFaqFilter() {
     const query = input.value.trim();
     clearBtn.hidden = query.length === 0;
@@ -141,13 +143,20 @@ if (faqFilterForm instanceof HTMLFormElement) {
         if (hit) {
           groupVisible += 1;
           total += 1;
-          if (query) el.open = true;
+          if (query && !el.open) {
+            el.open = true;
+            openedByFilter.add(el);
+          }
+        } else if (openedByFilter.delete(el)) {
+          el.open = false;
         }
       }
       group.hidden = groupVisible === 0;
     }
 
     if (!query) {
+      for (const el of openedByFilter) el.open = false;
+      openedByFilter.clear();
       status.textContent = '';
       emptyEl.hidden = true;
       return;
@@ -248,10 +257,13 @@ if (lightbox instanceof HTMLDialogElement) {
         imgEl.decoding = 'async';
         stageEl.append(imgEl);
       }
-      imgEl.src = src;
+      imgEl.removeAttribute('src');
       imgEl.alt = alt;
-      if (width) imgEl.setAttribute('width', width);
-      if (height) imgEl.setAttribute('height', height);
+      for (const [name, value] of [['width', width], ['height', height]]) {
+        if (value) imgEl.setAttribute(name, value);
+        else imgEl.removeAttribute(name);
+      }
+      imgEl.src = src;
     }
     if (captionEl) captionEl.textContent = caption;
     if (originalLink instanceof HTMLAnchorElement) originalLink.href = src;
@@ -299,17 +311,17 @@ document.addEventListener('click', async event => {
   history.replaceState(null, '', `#${id}`);
   syncLanguageHashes();
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(url);
-    }
+    if (!navigator.clipboard?.writeText) return;
+    await navigator.clipboard.writeText(url);
     const copied = btn.getAttribute('data-copied-label') ?? 'Copied';
     const original = btn.getAttribute('data-copy-label') ?? '#';
+    const label = btn.textContent;
     btn.dataset.copied = 'true';
     btn.textContent = '✓';
     btn.setAttribute('title', copied);
     setTimeout(() => {
       delete btn.dataset.copied;
-      btn.textContent = '#';
+      btn.textContent = label;
       btn.setAttribute('title', original);
     }, 1800);
   } catch {
