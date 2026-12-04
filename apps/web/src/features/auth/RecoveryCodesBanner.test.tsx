@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
-      emergencyRecoveryNoticeAt: null as string | null,
+      emergencyRecoveryNotice: null as { at: string; email: string; self: boolean } | null,
     },
   },
 }));
@@ -68,7 +68,7 @@ beforeEach(async () => {
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
-      emergencyRecoveryNoticeAt: null,
+      emergencyRecoveryNotice: null,
     },
   };
 });
@@ -122,7 +122,11 @@ describe('RecoveryCodesBanner', () => {
     mocks.status = {
       data: {
         ...mocks.status.data,
-        emergencyRecoveryNoticeAt: '2026-12-03T15:30:00.000Z',
+        emergencyRecoveryNotice: {
+          at: '2026-12-03T15:30:00.000Z',
+          email: 'owner@example.com',
+          self: true,
+        },
       },
     };
     render(<RecoveryCodesBanner />);
@@ -138,6 +142,25 @@ describe('RecoveryCodesBanner', () => {
     expect(mocks.invalidateStatus).toHaveBeenCalledTimes(1);
   });
 
+  it('names the recovered account and uses a warning icon for other admins', () => {
+    mocks.status = {
+      data: {
+        ...mocks.status.data,
+        emergencyRecoveryNotice: {
+          at: '2026-12-03T15:30:00.000Z',
+          email: 'owner@example.com',
+          self: false,
+        },
+      },
+    };
+    render(<RecoveryCodesBanner />);
+    const notice = screen.getByTestId('emergency-recovery-notice-banner');
+    expect(notice).toHaveTextContent(
+      /La contraseña de administrador de owner@example.com fue restablecida/
+    );
+    expect(notice.querySelector('svg')).toHaveClass('lucide-shield-alert');
+  });
+
   it('never renders for non-admin staff', () => {
     mocks.role = 'cashier';
     mocks.status = {
@@ -146,7 +169,11 @@ describe('RecoveryCodesBanner', () => {
         confirmed: false,
         remainingCount: 0,
         activeUserCount: 2,
-        emergencyRecoveryNoticeAt: '2026-12-03T15:30:00.000Z',
+        emergencyRecoveryNotice: {
+          at: '2026-12-03T15:30:00.000Z',
+          email: 'owner@example.com',
+          self: true,
+        },
       },
     };
     render(<RecoveryCodesBanner />);

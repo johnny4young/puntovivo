@@ -18,8 +18,9 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import Database from 'better-sqlite3';
 import { closeDatabase, initDatabase } from '../db/index.js';
-import { getDefaultMigrationsFolder } from '../db/options.js';
+import { assertEncryptionKeyShape, getDefaultMigrationsFolder } from '../db/options.js';
 import { rawSqliteClient } from '../db/raw-client.js';
 import { assertSchemaMatchesApp } from '../db/schema-downgrade-guard.js';
 import { configureAuditAnchorKey } from '../services/audit-anchor.js';
@@ -141,6 +142,36 @@ function outputWrittenMessage(outputPath: string): string {
   return `Emergency recovery code written with 0600 permissions to ${outputPath}\n`;
 }
 
+/**
+ * A running server keeps its WAL connection open, so an exclusive lock fails
+ * while it is up. Refusing here keeps the CLI from writing under a live
+ * server whose in-memory lockout cache would ignore the change.
+ */
+export function assertDatabaseNotInUse(dbPath: string, encryptionKey: string | undefined): void {
+  const probe = new Database(dbPath, { timeout: 0 });
+  try {
+    if (encryptionKey !== undefined) {
+      assertEncryptionKeyShape(encryptionKey);
+      probe.pragma("cipher = 'sqlcipher'");
+      probe.pragma('legacy = 4');
+      probe.pragma(`key = "x'${encryptionKey}'"`);
+    }
+    probe.pragma('locking_mode = EXCLUSIVE');
+    probe.exec('BEGIN EXCLUSIVE');
+    probe.exec('COMMIT');
+  } catch (error) {
+    if ((error as { code?: string }).code?.startsWith('SQLITE_BUSY')) {
+      throw new Error(
+        `The database at ${dbPath} is open in another process. Stop the Puntovivo server, then run emergency recovery again.`,
+        { cause: error }
+      );
+    }
+    throw error;
+  } finally {
+    probe.close();
+  }
+}
+
 export async function runServerEmergencyCli(input: {
   argv: readonly string[];
   env: NodeJS.ProcessEnv;
@@ -160,6 +191,8 @@ export async function runServerEmergencyCli(input: {
     assertOutputPathReady(request.outputPath);
   }
 
+  assertDatabaseNotInUse(request.dbPath, request.encryptionKey);
+
   const writeStdout = input.writeStdout ?? (chunk => process.stdout.write(chunk));
   configureAuditAnchorKey(request.encryptionKey);
   let dbOpened = false;
@@ -172,6 +205,7 @@ export async function runServerEmergencyCli(input: {
     });
     dbOpened = true;
     assertSchemaMatchesApp(rawSqliteClient(db)!, getDefaultMigrationsFolder());
+    writeStdout(`Database: ${request.dbPath}\n`);
     assertAuditAnchorHeadsTrusted(db);
     const result = await issueEmergencyRecoveryCode(db, {
       email: request.email,

@@ -9,11 +9,18 @@
  *
  * @module trpc/routers/auth/recovery
  */
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, isNull, sql } from 'drizzle-orm';
 import { publicProcedure } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import { rateLimitFor } from '../../middleware/procedureRateLimit.js';
-import { accountRecoveryCodes, tenants, userPasswordMetadata, users } from '../../../db/schema.js';
+import {
+  accountRecoveryCodes,
+  auditLogs,
+  tenants,
+  userPasswordMetadata,
+  users,
+} from '../../../db/schema.js';
+import type { DatabaseInstance } from '../../../db/index.js';
 import { generateRecoveryCodeInput, recoverWithCodeInput } from '../../schemas/auth.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
@@ -48,6 +55,64 @@ function isRecoveryCodeLive(
   nowIso: string
 ): boolean {
   return row.expiresAt === null ? row.kind !== 'emergency' : row.expiresAt > nowIso;
+}
+
+interface EmergencyRecoveryNotice {
+  at: string;
+  email: string;
+  self: boolean;
+  recoveredUserId: string;
+}
+
+/**
+ * Latest emergency recovery in the tenant that this admin has not acknowledged
+ * yet. Every admin sees it until they dismiss it themselves, so the recovered
+ * session cannot hide it from the others.
+ */
+function pendingEmergencyRecoveryNotice(
+  db: DatabaseInstance,
+  tenantId: string,
+  viewerId: string
+): EmergencyRecoveryNotice | null {
+  const latest = db
+    .select({
+      at: userPasswordMetadata.emergencyRecoveryNoticeAt,
+      userId: users.id,
+      email: users.email,
+    })
+    .from(userPasswordMetadata)
+    .innerJoin(users, eq(users.id, userPasswordMetadata.userId))
+    .where(
+      and(
+        eq(userPasswordMetadata.tenantId, tenantId),
+        eq(users.tenantId, tenantId),
+        isNotNull(userPasswordMetadata.emergencyRecoveryNoticeAt)
+      )
+    )
+    .orderBy(desc(userPasswordMetadata.emergencyRecoveryNoticeAt))
+    .limit(1)
+    .get();
+  if (!latest?.at) return null;
+  const acknowledged = db
+    .select({ id: auditLogs.id })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.tenantId, tenantId),
+        eq(auditLogs.action, 'auth.emergency_recovery_acknowledged'),
+        eq(auditLogs.actorId, viewerId),
+        gte(auditLogs.createdAt, latest.at)
+      )
+    )
+    .limit(1)
+    .get();
+  if (acknowledged) return null;
+  return {
+    at: latest.at,
+    email: latest.email,
+    self: latest.userId === viewerId,
+    recoveredUserId: latest.userId,
+  };
 }
 
 function invalidRecovery(): never {
@@ -85,16 +150,7 @@ export const recoveryProcedures = {
       .where(and(eq(users.tenantId, ctx.tenantId), eq(users.isActive, true)))
       .get();
 
-    const passwordMeta = ctx.db
-      .select({ emergencyRecoveryNoticeAt: userPasswordMetadata.emergencyRecoveryNoticeAt })
-      .from(userPasswordMetadata)
-      .where(
-        and(
-          eq(userPasswordMetadata.userId, ctx.user!.id),
-          eq(userPasswordMetadata.tenantId, ctx.tenantId)
-        )
-      )
-      .get();
+    const notice = pendingEmergencyRecoveryNotice(ctx.db, ctx.tenantId, ctx.user!.id);
 
     const remainingCount = rows.length;
     const confirmedRow = rows.find(row => row.confirmedAt !== null);
@@ -108,7 +164,9 @@ export const recoveryProcedures = {
       confirmedAt: confirmedRow?.confirmedAt ?? null,
       activeAdminCount: Number(activeCounts?.activeAdminCount ?? 0),
       activeUserCount: Number(activeCounts?.activeUserCount ?? 0),
-      emergencyRecoveryNoticeAt: passwordMeta?.emergencyRecoveryNoticeAt ?? null,
+      emergencyRecoveryNotice: notice
+        ? { at: notice.at, email: notice.email, self: notice.self }
+        : null,
     };
   }),
 
@@ -116,26 +174,17 @@ export const recoveryProcedures = {
     const actorId = ctx.user!.id;
     ctx.db.transaction(
       tx => {
-        const cleared = tx
-          .update(userPasswordMetadata)
-          .set({ emergencyRecoveryNoticeAt: null })
-          .where(
-            and(
-              eq(userPasswordMetadata.userId, actorId),
-              eq(userPasswordMetadata.tenantId, ctx.tenantId),
-              isNotNull(userPasswordMetadata.emergencyRecoveryNoticeAt)
-            )
-          )
-          .run();
-        if (cleared.changes === 0) return;
-        // Dismissing the security notice is itself evidence a reviewer must be able to see.
+        const notice = pendingEmergencyRecoveryNotice(tx, ctx.tenantId, actorId);
+        if (!notice) return;
+        // The audit row is the per-admin dismissal record and the evidence a reviewer sees.
         writeAuditLog({
           tx,
           tenantId: ctx.tenantId,
           actorId,
           action: 'auth.emergency_recovery_acknowledged',
           resourceType: 'user',
-          resourceId: actorId,
+          resourceId: notice.recoveredUserId,
+          metadata: { noticeAt: notice.at },
         });
       },
       { behavior: 'immediate' }

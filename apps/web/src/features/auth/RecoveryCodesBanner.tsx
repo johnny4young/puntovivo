@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { Link } from 'react-router';
-import { ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { ShieldAlert, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { RECOVERY_CODE_LOW_THRESHOLD } from '@puntovivo/shared/account-recovery';
 import { Button } from '@/components/ui';
@@ -50,12 +50,12 @@ export function RecoveryCodesBanner() {
 
   if (!isAdmin || !statusQuery.data) return null;
 
-  const { configured, confirmed, remainingCount, activeUserCount, emergencyRecoveryNoticeAt } =
+  const { configured, confirmed, remainingCount, activeUserCount, emergencyRecoveryNotice } =
     statusQuery.data;
   const multiUserExhausted = activeUserCount > 1 && remainingCount === 0;
   const multiUserUnconfirmed = activeUserCount > 1 && configured && !confirmed;
   const runningLow = confirmed && remainingCount <= RECOVERY_CODE_LOW_THRESHOLD;
-  const showEmergencyNotice = Boolean(emergencyRecoveryNoticeAt);
+  const showEmergencyNotice = Boolean(emergencyRecoveryNotice);
 
   // Only the low-count warning can be dismissed; it is remembered per user and batch state,
   // so it returns when the count changes. Exhausted or unconfirmed coverage always shows.
@@ -69,11 +69,14 @@ export function RecoveryCodesBanner() {
 
   if (!showEmergencyNotice && !showCoverageBanner) return null;
 
-  const formattedNoticeDate = emergencyRecoveryNoticeAt
-    ? new Intl.DateTimeFormat(i18n.language || undefined, {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-      }).format(new Date(emergencyRecoveryNoticeAt))
+  const emergencyMessage = emergencyRecoveryNotice
+    ? t(emergencyRecoveryNotice.self ? 'emergencyNotice.message' : 'emergencyNotice.messageOther', {
+        email: emergencyRecoveryNotice.email,
+        date: new Intl.DateTimeFormat(i18n.language || undefined, {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }).format(new Date(emergencyRecoveryNotice.at)),
+      })
     : '';
 
   const coverageMessage = multiUserExhausted
@@ -91,8 +94,8 @@ export function RecoveryCodesBanner() {
           className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger-500/30 bg-danger-50 px-4 py-2.5 text-sm text-danger-700 sm:mx-6 xl:mx-8"
         >
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-danger-700" aria-hidden="true" />
-            <span>{t('emergencyNotice.message', { date: formattedNoticeDate })}</span>
+            <ShieldAlert className="h-4 w-4 shrink-0 text-danger-700" aria-hidden="true" />
+            <span>{emergencyMessage}</span>
           </div>
           <div className="flex items-center gap-2">
             <Link

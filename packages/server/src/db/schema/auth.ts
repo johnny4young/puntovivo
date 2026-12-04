@@ -181,6 +181,7 @@ export const userPasswordMetadata = sqliteTable(
     mustChangePassword: integer('must_change_password', { mode: 'boolean' })
       .notNull()
       .default(false),
+    // Last local emergency recovery of this account; each admin dismisses it with an audited acknowledgement.
     emergencyRecoveryNoticeAt: text('emergency_recovery_notice_at'),
   },
   table => [index('idx_user_password_metadata_tenant').on(table.tenantId)]

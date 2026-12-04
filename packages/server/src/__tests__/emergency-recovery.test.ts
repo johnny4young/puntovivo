@@ -203,7 +203,7 @@ describe('emergency recovery code lifecycle', () => {
     // Standard batch remains 5 codes; status excludes emergency rows.
     const status = await adminCaller.auth.recoveryCodeStatus();
     expect(status.remainingCount).toBe(5);
-    expect(status.emergencyRecoveryNoticeAt).toBeNull();
+    expect(status.emergencyRecoveryNotice).toBeNull();
 
     const issuedAudit = server.db
       .select()
@@ -269,7 +269,7 @@ describe('emergency recovery code lifecycle', () => {
     // Emergency code is single-use and consumed; standard codes remain intact.
     const statusAfter = await adminCaller.auth.recoveryCodeStatus();
     expect(statusAfter.remainingCount).toBe(5);
-    expect(statusAfter.emergencyRecoveryNoticeAt).not.toBeNull();
+    expect(statusAfter.emergencyRecoveryNotice).toMatchObject({ email: admin.email, self: true });
 
     const recoveredAudit = server.db
       .select()
@@ -290,7 +290,7 @@ describe('emergency recovery code lifecycle', () => {
     // Acknowledging clears the security notice banner flag.
     await adminCaller.auth.acknowledgeEmergencyRecovery();
     const statusCleared = await adminCaller.auth.recoveryCodeStatus();
-    expect(statusCleared.emergencyRecoveryNoticeAt).toBeNull();
+    expect(statusCleared.emergencyRecoveryNotice).toBeNull();
   });
 
   it('clears a prior recovery lockout so a freshly issued code works within its TTL', async () => {
@@ -337,36 +337,119 @@ describe('emergency recovery code lifecycle', () => {
     ).rejects.toMatchObject({ cause: { errorCode: 'AUTH_RECOVERY_INVALID' } });
   });
 
-  it('audits a notice dismissal only for the recovered admin who still has one', async () => {
+  it('shows the notice to every admin until each one dismisses their own view', async () => {
     const admin = await insertUser();
     const otherAdmin = await insertUser();
-    const issued = await issueEmergencyRecoveryCode(server.db, {
-      email: admin.email,
-      source: 'desktop_cli',
-    });
-    await appRouter.createCaller(context()).auth.recoverWithCode({
-      email: admin.email,
-      recoveryCode: issued.code,
-      newPassword: NEW_PASSWORD,
-    });
-
+    const recoverAdmin = async () => {
+      const issued = await issueEmergencyRecoveryCode(server.db, {
+        email: admin.email,
+        source: 'desktop_cli',
+      });
+      await appRouter.createCaller(context()).auth.recoverWithCode({
+        email: admin.email,
+        recoveryCode: issued.code,
+        newPassword: NEW_PASSWORD,
+      });
+    };
     const acknowledgements = () =>
       server.db
         .select()
         .from(auditLogs)
         .where(eq(auditLogs.action, 'auth.emergency_recovery_acknowledged'))
         .all();
-
-    await appRouter.createCaller(context(otherAdmin)).auth.acknowledgeEmergencyRecovery();
-    expect(acknowledgements()).toHaveLength(0);
     const adminCaller = appRouter.createCaller(context(admin));
-    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNoticeAt).not.toBeNull();
+    const otherCaller = appRouter.createCaller(context(otherAdmin));
 
+    await recoverAdmin();
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toMatchObject({
+      email: admin.email,
+      self: false,
+    });
+
+    // The recovered session dismisses only its own view.
     await adminCaller.auth.acknowledgeEmergencyRecovery();
     await adminCaller.auth.acknowledgeEmergencyRecovery();
-    const rows = acknowledgements();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ actorId: admin.id, resourceId: admin.id, tenantId });
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toBeNull();
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).not.toBeNull();
+    expect(acknowledgements()).toHaveLength(1);
+    expect(acknowledgements()[0]).toMatchObject({
+      actorId: admin.id,
+      resourceId: admin.id,
+      tenantId,
+    });
+
+    await otherCaller.auth.acknowledgeEmergencyRecovery();
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toBeNull();
+    expect(acknowledgements()).toHaveLength(2);
+
+    // A later emergency recovery brings the notice back for everyone.
+    await recoverAdmin();
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).not.toBeNull();
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).not.toBeNull();
+  });
+
+  it('never shows another tenant emergency recovery', async () => {
+    const admin = await insertUser();
+    const otherTenantId = nanoid();
+    const otherUserId = nanoid();
+    server.db
+      .insert(tenants)
+      .values({ id: otherTenantId, name: 'Other', slug: `other-${otherTenantId}`, isActive: true })
+      .run();
+    server.db
+      .insert(users)
+      .values({
+        id: otherUserId,
+        tenantId: otherTenantId,
+        email: `${otherUserId.toLowerCase()}@other.example.com`,
+        name: 'Other Admin',
+        passwordHash: await hashPasswordSecurely(OLD_PASSWORD),
+        role: 'admin',
+        isActive: true,
+      })
+      .run();
+    server.db
+      .insert(userPasswordMetadata)
+      .values({
+        userId: otherUserId,
+        tenantId: otherTenantId,
+        emergencyRecoveryNoticeAt: new Date().toISOString(),
+      })
+      .run();
+
+    const status = await appRouter.createCaller(context(admin)).auth.recoveryCodeStatus();
+    expect(status.emergencyRecoveryNotice).toBeNull();
+  });
+
+  it('lets exactly one of two racing redemptions of an emergency code succeed', async () => {
+    const admin = await insertUser();
+    const issued = await issueEmergencyRecoveryCode(server.db, {
+      email: admin.email,
+      source: 'server_cli',
+    });
+    const publicCaller = appRouter.createCaller(context());
+    const outcomes = await Promise.allSettled(
+      ['RaceWinnerPassword42!', 'RaceLoserPassword42!'].map(newPassword =>
+        publicCaller.auth.recoverWithCode({
+          email: admin.email,
+          recoveryCode: issued.code,
+          newPassword,
+        })
+      )
+    );
+    const fulfilled = outcomes.filter(outcome => outcome.status === 'fulfilled');
+    const rejected = outcomes.filter(
+      (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+    );
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toMatchObject({ cause: { errorCode: 'AUTH_RECOVERY_INVALID' } });
+    const recoveries = server.db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.action, 'auth.recovered_with_code'))
+      .all();
+    expect(recoveries).toHaveLength(1);
   });
 
   it('rejects expired emergency codes with identical AUTH_RECOVERY_INVALID', async () => {
@@ -466,6 +549,28 @@ describe('emergency recovery code lifecycle', () => {
         }
       }
 
+      // A database held open by a live server is refused before anything is written.
+      const liveServer = new Database(fileDbPath);
+      liveServer.pragma('journal_mode = WAL');
+      liveServer.prepare('SELECT COUNT(*) FROM users').get();
+      try {
+        await expect(
+          runServerEmergencyCli({
+            argv: ['--db', fileDbPath, '--email', adminEmail],
+            env: { [EMERGENCY_RECOVERY_ENV_FLAG]: '1' },
+          })
+        ).rejects.toThrow(/open in another process\. Stop the Puntovivo server/);
+      } finally {
+        liveServer.close();
+      }
+      const emergencyRowsWhileLive = new Database(fileDbPath);
+      expect(
+        emergencyRowsWhileLive
+          .prepare("SELECT COUNT(*) AS n FROM account_recovery_codes WHERE kind = 'emergency'")
+          .get()
+      ).toEqual({ n: 0 });
+      emergencyRowsWhileLive.close();
+
       const missingDb = join(tempDir, 'does-not-exist.db');
       await expect(
         runServerEmergencyCli({
@@ -497,6 +602,7 @@ describe('emergency recovery code lifecycle', () => {
       expect(content).toContain(result.code);
       expect(content).toContain(adminEmail);
       expect(chunks.join('')).toContain(okOut);
+      expect(chunks.join('')).toContain(`Database: ${fileDbPath}`);
       if (process.platform !== 'win32') {
         expect(statSync(okOut).mode & 0o777).toBe(0o600);
       }
