@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import test from 'node:test';
-import { matchesSearch, normalizeSearch } from './manualSearch.js';
+import { matchesDocsQuery, matchesSearch, normalizeSearch } from './manualSearch.js';
+import { ROUTES } from './routeMeta.js';
 
 const locales = Object.fromEntries(
   ['es', 'en'].map(lang => [
@@ -9,21 +10,16 @@ const locales = Object.fromEntries(
     JSON.parse(readFileSync(new URL(`../content/manual/${lang}.json`, import.meta.url), 'utf8')),
   ])
 );
-const ids = [
-  'start',
-  'setup',
-  'profiles',
-  'products',
-  'inventory',
-  'purchasing',
-  'cash',
-  'sales',
-  'returns',
-  'users',
-  'printing',
-  'backup',
-  'optional',
-  'faq',
+
+const GUIDE_SLUGS = ['empezar', 'operacion', 'rentabilidad', 'administracion'];
+const VERTICAL_SLUGS = [
+  'tienda',
+  'ferreteria',
+  'restaurante',
+  'comida-rapida',
+  'mayorista',
+  'carniceria',
+  'drogueria',
 ];
 
 function shape(value) {
@@ -37,25 +33,76 @@ function shape(value) {
   return typeof value;
 }
 
-test('manual has full EN/ES task and UI parity without fallback', () => {
+test('manual hub has full EN/ES structural parity across guides, verticals, and FAQs', () => {
   assert.deepEqual(shape(locales.en), shape(locales.es));
-  for (const [lang, { ui, tasks }] of Object.entries(locales)) {
+
+  for (const [lang, manual] of Object.entries(locales)) {
+    const other = locales[lang === 'es' ? 'en' : 'es'];
+    assert.ok(manual.ui.searchResults.includes('{count}'));
+    assert.equal(manual.quickStart.length, 4);
+    assert.ok(manual.popularQueries.length >= 4);
+    assert.equal(manual.urgentLinks.length, 4);
+    assert.equal(manual.rolePaths.length, 3);
+    for (const item of manual.urgentLinks) {
+      assert.ok(ROUTES.includes(item.route), `${lang}: urgent link route ${item.route} missing`);
+    }
+    for (const card of manual.rolePaths) {
+      for (const link of card.links) {
+        assert.ok(ROUTES.includes(link.route), `${lang}: role link route ${link.route} missing`);
+      }
+    }
+
     assert.deepEqual(
-      tasks.map(task => task.id),
-      ids
+      manual.guides.map(g => g.slug),
+      GUIDE_SLUGS
     );
-    assert.ok(ui.results.includes('{count}'));
-    assert.equal(tasks.find(task => task.id === 'profiles').details.length, 7);
-    for (const task of tasks) {
-      assert.ok(task.steps.length >= 5, `${lang} ${task.id} needs operational steps`);
-      assert.ok(existsSync(new URL(`../../../${task.source}`, import.meta.url)), task.source);
-      assert.ok(task.check.length > 40, `${lang} ${task.id} needs its limits`);
-      for (const target of task.related)
-        assert.ok(ids.includes(target), `${task.id} links to ${target}`);
+    for (const guide of manual.guides) {
+      assert.ok(ROUTES.includes(guide.route), `${lang}: route ${guide.route} missing in ROUTES`);
       assert.notEqual(
-        task.title,
-        locales[lang === 'es' ? 'en' : 'es'].tasks.find(other => other.id === task.id).title
+        guide.title,
+        other.guides.find(g => g.slug === guide.slug).title
       );
+      for (const task of guide.tasks) {
+        assert.ok(task.steps.length >= 5, `${lang} ${task.id} needs operational steps`);
+        assert.ok(existsSync(new URL(`../../../${task.source}`, import.meta.url)), task.source);
+        assert.ok(task.check.length > 40, `${lang} ${task.id} needs explicit limits`);
+        if (task.screenshot) {
+          assert.ok(
+            existsSync(new URL(`../../public${task.screenshot.src}`, import.meta.url)),
+            `${lang} ${task.id} missing screenshot ${task.screenshot.src}`
+          );
+        }
+        for (const rel of task.related) {
+          assert.ok(ROUTES.includes(rel.route), `${task.id} links to unknown route ${rel.route}`);
+        }
+      }
+    }
+
+    assert.deepEqual(
+      manual.verticals.map(v => v.slug),
+      VERTICAL_SLUGS
+    );
+    for (const vertical of manual.verticals) {
+      assert.ok(ROUTES.includes(vertical.route), `${lang}: route ${vertical.route} missing`);
+      assert.ok(vertical.setupSteps.length >= 4, `${lang} ${vertical.slug} needs setup steps`);
+      assert.ok(vertical.workflows.length >= 2, `${lang} ${vertical.slug} needs daily workflows`);
+      assert.ok(vertical.faqs.length >= 4, `${lang} ${vertical.slug} needs vertical FAQs`);
+      assert.ok(existsSync(new URL(`../../../${vertical.source}`, import.meta.url)), vertical.source);
+      assert.notEqual(
+        vertical.title,
+        other.verticals.find(v => v.slug === vertical.slug).title
+      );
+    }
+
+    const allFaqs = manual.faqGroups.flatMap(g => g.items);
+    assert.ok(allFaqs.some(f => f.id === 'forgot-admin-password'), `${lang}: missing admin recovery FAQ`);
+    assert.ok(allFaqs.some(f => f.id === 'how-payment-profitability'), `${lang}: missing profitability FAQ`);
+    assert.ok(allFaqs.some(f => f.id === 'configure-commissions'), `${lang}: missing commissions FAQ`);
+    assert.ok(allFaqs.some(f => f.id === 'how-to-update'), `${lang}: missing update FAQ`);
+    for (const faq of allFaqs) {
+      if (faq.link) {
+        assert.ok(ROUTES.includes(faq.link.route), `${faq.id} links to unknown route ${faq.link.route}`);
+      }
     }
   }
 });
@@ -63,9 +110,17 @@ test('manual has full EN/ES task and UI parity without fallback', () => {
 test('manual search handles accents, multiple terms, whitespace and literal punctuation', () => {
   assert.equal(normalizeSearch('  Configuración  '), 'configuracion');
   assert.ok(matchesSearch('Configuración de impresión y caja', 'CAJA impresion'));
-  assert.ok(matchesSearch('Café', 'cafe'));
+  assert.ok(matchesSearch('Café y ferretería', 'cafe ferreteria'));
   assert.ok(matchesSearch('Open register', ' \t '));
   assert.ok(!matchesSearch('Open register', 'register backup'));
   assert.ok(matchesSearch('ESC/POS (TCP)', '(TCP)'));
   assert.ok(!matchesSearch('Open register', '<script>'));
+});
+
+test('forgiving docs search matches 1st-person Spanish phrasing and ignores stopwords', () => {
+  const adminRecovery = 'Recuperar la contraseña de un administrador que olvidó su clave';
+  assert.ok(matchesDocsQuery(adminRecovery, 'olvidé la clave'));
+  assert.ok(matchesDocsQuery(adminRecovery, 'olvidé mi contraseña'));
+  assert.ok(matchesDocsQuery('Recover a forgotten administrator password', 'forgot my password'));
+  assert.ok(!matchesDocsQuery(adminRecovery, 'zzzznoexiste'));
 });

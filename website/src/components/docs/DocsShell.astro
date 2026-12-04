@@ -1,0 +1,242 @@
+---
+import PageHeader from '../PageHeader.astro';
+import Icon from '../Icon.astro';
+import { localizedHref } from '../../lib/paths.js';
+import { DOCS_RELEASE_TAG, getManual, getPrevNext } from '../../lib/docsData.js';
+import '../../styles/manual.css';
+
+const {
+  lang,
+  route,
+  kicker,
+  title,
+  lead,
+  crumbs,
+  toc = [],
+  showSidebar = true,
+  showPager = true,
+  showHelp = true,
+  badge = null,
+} = Astro.props;
+
+const manual = getManual(lang);
+const { ui } = manual;
+const base = import.meta.env.BASE_URL;
+const href = target => localizedHref(base, lang, target);
+const otherLang = lang === 'es' ? 'en' : 'es';
+const { prev, next } = showPager ? getPrevNext(manual, route) : { prev: null, next: null };
+const isCurrent = target => route === target;
+---
+
+<div class="docs-page" id="manual" data-docs-page>
+  <PageHeader kicker={kicker} lead={lead} crumbs={crumbs}>
+    <Fragment slot="title">{title}</Fragment>
+    <div class="docs-header-meta">
+      {badge && <span class="docs-pill docs-pill-accent">{badge}</span>}
+      <span class="docs-pill">{DOCS_RELEASE_TAG}</span>
+      <a
+        class="pv-link"
+        href={localizedHref(base, otherLang, route)}
+        data-manual-language
+        data-lang-switch={otherLang}
+        hreflang={otherLang}
+        lang={otherLang}
+      >
+        {ui.otherLanguage} →
+      </a>
+    </div>
+  </PageHeader>
+
+  <div class:list={['pv-shell', 'docs-layout', !showSidebar && 'docs-layout-hub', toc.length > 0 && 'docs-layout-with-toc']}>
+    {showSidebar && (
+      <aside class="docs-sidebar" aria-label={ui.sidebarTitle}>
+        <details open data-docs-sidebar>
+          <summary class="docs-sidebar-toggle">{ui.sidebarTitle}</summary>
+          <nav class="docs-nav" aria-label={ui.sidebarTitle}>
+            <a
+              class:list={['docs-nav-home', isCurrent('/docs') && 'is-active']}
+              href={href('/docs')}
+              aria-current={isCurrent('/docs') ? 'page' : undefined}
+            >
+              <Icon raw name="book-open" size={15} />
+              <span>{ui.docsHome}</span>
+            </a>
+
+            <div class="docs-nav-group">
+              <p class="docs-nav-label">{ui.sidebarGuides}</p>
+              <ul>
+                {manual.guides.map(guide => (
+                  <li>
+                    <a
+                      href={href(guide.route)}
+                      class:list={[isCurrent(guide.route) && 'is-active']}
+                      aria-current={isCurrent(guide.route) ? 'page' : undefined}
+                    >
+                      <Icon raw name={guide.icon} size={15} />
+                      <span>{guide.shortTitle}</span>
+                      {guide.badge && <span class="docs-nav-tag">{guide.badge}</span>}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div class="docs-nav-group">
+              <p class="docs-nav-label">{ui.sidebarVerticals}</p>
+              <ul>
+                <li>
+                  <a
+                    href={href('/docs/verticales')}
+                    class:list={[isCurrent('/docs/verticales') && 'is-active']}
+                    aria-current={isCurrent('/docs/verticales') ? 'page' : undefined}
+                  >
+                    <Icon raw name="layers" size={15} />
+                    <span>{manual.verticalsPage.kicker}</span>
+                  </a>
+                </li>
+                {manual.verticals.map(vertical => (
+                  <li>
+                    <a
+                      href={href(vertical.route)}
+                      class:list={[isCurrent(vertical.route) && 'is-active']}
+                      aria-current={isCurrent(vertical.route) ? 'page' : undefined}
+                    >
+                      <Icon raw name={vertical.icon} size={15} />
+                      <span>{vertical.title}</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div class="docs-nav-group">
+              <p class="docs-nav-label">{ui.sidebarFaq}</p>
+              <ul>
+                <li>
+                  <a
+                    href={href('/docs/faq')}
+                    class:list={[isCurrent('/docs/faq') && 'is-active']}
+                    aria-current={isCurrent('/docs/faq') ? 'page' : undefined}
+                  >
+                    <Icon raw name="life-buoy" size={15} />
+                    <span>{manual.faqPage.kicker}</span>
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <div class="docs-nav-group docs-nav-resources">
+              <p class="docs-nav-label">{ui.resourcesHeading}</p>
+              <ul>
+                {ui.resources.map(([target, label]) => (
+                  <li>
+                    <a href={href(target)}>{label} →</a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </nav>
+        </details>
+      </aside>
+    )}
+
+    <div class="docs-content">
+      <slot />
+
+      {(prev || next) && (
+        <nav
+          class="docs-pager"
+          aria-label={lang === 'en' ? 'Guide pagination' : 'Navegación entre guías'}
+        >
+          {prev ? (
+            <a class="docs-pager-card" href={href(prev.route)}>
+              <span class="docs-pager-dir">
+                <Icon raw name="arrow-left" size={14} />
+                {ui.prevLabel}
+              </span>
+              <strong>{prev.title}</strong>
+            </a>
+          ) : (
+            <div aria-hidden="true" />
+          )}
+          {next && (
+            <a class="docs-pager-card docs-pager-next" href={href(next.route)}>
+              <span class="docs-pager-dir">
+                {ui.nextLabel}
+                <Icon raw name="arrow-right" size={14} />
+              </span>
+              <strong>{next.title}</strong>
+            </a>
+          )}
+        </nav>
+      )}
+
+      {showHelp && (
+        <section class="docs-help" aria-labelledby="docs-help-title">
+          <div>
+            <h2 id="docs-help-title">{ui.helpTitle}</h2>
+            <p>{ui.helpText}</p>
+          </div>
+          <a class="pv-btn pv-btn-outline" href={href('/contacto')}>
+            {ui.contactCta} →
+          </a>
+        </section>
+      )}
+    </div>
+
+    {toc.length > 0 && (
+      <aside class="docs-toc" aria-label={ui.onThisPage}>
+        <p class="docs-nav-label">{ui.onThisPage}</p>
+        <ol>
+          {toc.map(item => (
+            <li>
+              <a href={`#${item.id}`}>{item.label}</a>
+            </li>
+          ))}
+        </ol>
+      </aside>
+    )}
+  </div>
+
+  <dialog
+    class="docs-lightbox"
+    id="docs-lightbox"
+    closedby="any"
+    aria-labelledby="docs-lightbox-title"
+    data-docs-lightbox
+  >
+    <div class="docs-lightbox-bar">
+      <p id="docs-lightbox-title" class="docs-lightbox-title" data-lightbox-caption-el>
+        {ui.zoomImage}
+      </p>
+      <div class="docs-lightbox-actions">
+        <a
+          class="pv-link"
+          href="#"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-lightbox-open-original
+        >
+          {ui.openOriginal} ↗
+        </a>
+        <form method="dialog">
+          <button
+            type="submit"
+            class="docs-lightbox-close"
+            autofocus
+            aria-label={ui.closeModal}
+          >
+            <Icon raw name="x" size={18} />
+          </button>
+        </form>
+      </div>
+    </div>
+    <div class="docs-lightbox-stage">
+      <img src="" alt="" data-lightbox-img />
+    </div>
+  </dialog>
+</div>
+
+<script>
+  import '../../scripts/manual.js';
+</script>

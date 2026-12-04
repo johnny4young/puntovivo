@@ -1,0 +1,15 @@
+---
+import Base from '../../../../layouts/Base.astro';
+import DocsVerticalDetail from '../../../../pages-content/DocsVerticalDetail.astro';
+import { VERTICAL_SLUGS } from '../../../../lib/docsData.js';
+
+export function getStaticPaths() {
+  return VERTICAL_SLUGS.map(slug => ({ params: { slug } }));
+}
+
+const { slug } = Astro.params;
+---
+
+<Base lang="en" route={`/docs/verticales/${slug}`}>
+  <DocsVerticalDetail lang="en" slug={slug} />
+</Base>

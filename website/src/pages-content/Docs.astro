@@ -1,96 +1,252 @@
 ---
-import PageHeader from '../components/PageHeader.astro';
+import DocsShell from '../components/docs/DocsShell.astro';
+import DocsFaqList from '../components/docs/DocsFaqList.astro';
+import Icon from '../components/Icon.astro';
 import { localizedHref } from '../lib/paths.js';
 import { REPO_URL } from '../lib/release.js';
-import es from '../content/manual/es.json';
-import en from '../content/manual/en.json';
-import '../styles/manual.css';
+import {
+  DOCS_RELEASE_TAG,
+  LEGACY_HASH_MAP,
+  buildSearchIndex,
+  getManual,
+} from '../lib/docsData.js';
 
 const { lang } = Astro.props;
-const { ui, tasks } = lang === 'en' ? en : es;
+const manual = getManual(lang);
+const { ui, popularQueries, urgentLinks, rolePaths, quickStart, guides, verticals, faqGroups } = manual;
 const base = import.meta.env.BASE_URL;
-const href = route => localizedHref(base, lang, route);
-const names = new Map(tasks.map(task => [task.id, task.title]));
-const otherLang = lang === 'es' ? 'en' : 'es';
-const RELEASE_TAG = 'v1.20.0';
+const href = (route, hash = '') => {
+  const url = localizedHref(base, lang, route);
+  return hash ? `${url}#${hash}` : url;
+};
+
+const featuredFaqs = faqGroups.flatMap(g => g.items.filter(item => item.featured));
+const searchIndex = buildSearchIndex(manual, base, lang);
+const legacyHashTargets = Object.fromEntries(
+  Object.entries(LEGACY_HASH_MAP).map(([id, target]) => {
+    const [routePath, hash] = target.split('#');
+    return [id, href(routePath, hash ?? '')];
+  })
+);
 ---
 
-<main class="manual" id="manual">
-  <a class="manual-skip" href="#manual-tasks">{ui.skip}</a>
-  <PageHeader kicker={ui.kicker} lead={ui.lead} crumbs={[
-    { label: ui.home, href: href('/') }, { label: ui.kicker },
-  ]}>
-    <Fragment slot="title">{ui.title}</Fragment>
-    <a class="pv-link" href={localizedHref(base, otherLang, '/docs')} data-manual-language data-lang-switch={otherLang} hreflang={otherLang} lang={otherLang}>
-      {ui.otherLanguage} →
-    </a>
-  </PageHeader>
-
-  <div class="pv-shell manual-layout">
-    <aside class="manual-index">
-      <details open data-manual-index>
-        <summary class="pv-label">{ui.index}</summary>
-        <nav aria-label={ui.index}>
-        <ol>{tasks.map(task => <li><a href={`#${task.id}`} data-manual-jump>{task.title}</a></li>)}</ol>
-      </nav>
-      <ul class="manual-resources">{ui.resources.map(([route, label]) => <li><a href={href(route)}>{label} →</a></li>)}</ul>
-      </details>
-    </aside>
-
-    <div class="manual-body">
-      <form role="search" class="manual-search" data-manual-search hidden>
-        <label for="manual-query">{ui.search}</label>
-        <input id="manual-query" type="search" placeholder={ui.placeholder} aria-describedby="manual-search-hint" autocomplete="off" />
-        <p id="manual-search-hint">{ui.searchHint}</p>
-        <div class="manual-search-actions">
-          <p role="status" aria-live="polite" aria-atomic="true" data-manual-results data-template={ui.results} data-template-one={ui.resultsOne}></p>
-          <button type="reset">{ui.clear}</button>
-        </div>
-      </form>
-
-      <section class="manual-version" aria-labelledby="manual-version-title">
-        <h2 id="manual-version-title">{ui.versionTitle}</h2>
-        <p>{ui.version}</p>
-        <a href={`${REPO_URL}/releases/tag/${RELEASE_TAG}`}>{RELEASE_TAG} →</a>
-      </section>
-
-      <section aria-labelledby="manual-platforms-title" class="manual-platforms">
-        <h2 id="manual-platforms-title">{ui.platformTitle}</h2>
-        <dl>{ui.platforms.map(([title, text]) => <div><dt>{title}</dt><dd>{text}</dd></div>)}</dl>
-      </section>
-
-
-      <noscript><p>{ui.nojs}</p></noscript>
-      <p data-manual-empty hidden>{ui.empty}</p>
-
-      <div id="manual-tasks" tabindex="-1">
-        {tasks.map((task, index) => (
-          <article id={task.id} data-manual-task aria-labelledby={`${task.id}-title`} tabindex="-1">
-            <header>
-              <p class="pv-kicker">{String(index + 1).padStart(2, '0')} · {task.where}</p>
-              <h2 id={`${task.id}-title`}>{task.title}</h2>
-              <p class="manual-intro">{task.intro}</p>
-            </header>
-            <h3>{ui.steps}</h3>
-            <ol class="manual-steps">{task.steps.map(step => <li>{step}</li>)}</ol>
-            {task.details && <dl class="manual-details">{task.details.map(([title, text]) => <div><dt>{title}</dt><dd>{text}</dd></div>)}</dl>}
-            <aside class="manual-check"><h3>{ui.check}</h3><p>{task.check}</p></aside>
-            <footer class="manual-task-footer">
-              <p>{ui.related}: {task.related.map((id, i) => <><a href={`#${id}`} data-manual-jump>{names.get(id)}</a>{i < task.related.length - 1 ? ' · ' : ''}</>)}</p>
-              <a href={`${REPO_URL}/blob/${RELEASE_TAG}/${task.source}`}>{ui.source} ↗</a>
-            </footer>
-          </article>
+<DocsShell
+  lang={lang}
+  route="/docs"
+  kicker={ui.kicker}
+  title={ui.title}
+  lead={ui.lead}
+  crumbs={[{ label: ui.home, href: href('/') }, { label: ui.docsHome }]}
+  showSidebar={false}
+  showPager={false}
+>
+  <section class="docs-search-card" aria-label={ui.searchLabel}>
+    <form role="search" class="docs-search-form" data-docs-global-search hidden>
+      <label class="docs-search-label" for="docs-query">{ui.searchLabel}</label>
+      <div class="docs-search-row">
+        <span class="docs-search-icon" aria-hidden="true">
+          <Icon raw name="search" size={18} />
+        </span>
+        <input
+          id="docs-query"
+          type="search"
+          placeholder={ui.searchPlaceholder}
+          aria-describedby="docs-search-hint"
+          autocomplete="off"
+        />
+        <button type="reset" class="docs-search-clear" data-docs-search-clear hidden>
+          {ui.searchClear}
+        </button>
+      </div>
+      <p id="docs-search-hint" class="docs-search-hint">{ui.searchHint}</p>
+      <div class="docs-chip-row" aria-label={ui.popularQueriesLabel}>
+        <span class="docs-chip-label">{ui.popularQueriesLabel}:</span>
+        {popularQueries.map(q => (
+          <button type="button" class="docs-query-chip" data-docs-query-chip={q}>
+            {q}
+          </button>
         ))}
       </div>
-      <section class="manual-help" aria-labelledby="manual-help-title">
-        <h2 id="manual-help-title">{ui.help}</h2>
-        <p>{ui.helpText}</p>
-        <a class="pv-link" href={href('/contacto')}>{ui.contact} →</a>
-      </section>
-    </div>
-  </div>
-</main>
+      <p
+        class="docs-search-status"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-docs-search-status
+        data-template={ui.searchResults}
+        data-template-one={ui.searchResultsOne}
+      ></p>
+    </form>
 
-<script>
-  import '../scripts/manual.js';
-</script>
+    <div class="docs-search-results" data-docs-search-results hidden></div>
+    <p class="docs-search-empty" data-docs-search-empty hidden>{ui.searchEmpty}</p>
+    <noscript><p class="docs-search-hint">{ui.searchNoJs}</p></noscript>
+
+    <script type="application/json" data-docs-index set:html={JSON.stringify(searchIndex)} />
+    <script
+      type="application/json"
+      data-docs-legacy-hashes
+      set:html={JSON.stringify(legacyHashTargets)}
+    />
+  </section>
+
+  <section class="docs-urgent-strip" aria-labelledby="hub-urgent-title">
+    <h2 id="hub-urgent-title" class="docs-urgent-heading">{ui.urgentTitle}</h2>
+    <div class="docs-urgent-grid">
+      {urgentLinks.map(item => (
+        <a class="docs-urgent-card" href={href(item.route, item.hash)}>
+          <span class="docs-icon-chip" aria-hidden="true">
+            <Icon raw name={item.icon} size={16} />
+          </span>
+          <span>{item.title}</span>
+          <Icon raw name="arrow-right" size={14} />
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <section class="docs-hub-section" aria-labelledby="hub-roles-title">
+    <div class="docs-section-head">
+      <h2 id="hub-roles-title">{ui.rolesTitle}</h2>
+    </div>
+    <div class="docs-roles-grid">
+      {rolePaths.map(card => (
+        <div class="docs-role-card">
+          <div class="docs-role-head">
+            <span class="docs-icon-chip" aria-hidden="true">
+              <Icon raw name={card.icon} size={18} />
+            </span>
+            <h3>{card.role}</h3>
+          </div>
+          <p>{card.desc}</p>
+          <ul class="docs-role-links">
+            {card.links.map(link => (
+              <li>
+                <a class="pv-link" href={href(link.route, link.hash)}>
+                  {link.label} →
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section class="docs-hub-section" aria-labelledby="hub-quickstart-title">
+    <div class="docs-section-head">
+      <div>
+        <h2 id="hub-quickstart-title">{ui.quickStartTitle}</h2>
+        <p>{ui.quickStartLead}</p>
+      </div>
+    </div>
+    <ol class="docs-quickstart-grid">
+      {quickStart.map(item => (
+        <li>
+          <a class="docs-step-card" href={href(item.route, item.hash)}>
+            <span class="docs-step-num">{item.step}</span>
+            <h3>{item.title}</h3>
+            <p>{item.desc}</p>
+          </a>
+        </li>
+      ))}
+    </ol>
+  </section>
+
+  <section class="docs-hub-section" aria-labelledby="hub-guides-title">
+    <div class="docs-section-head">
+      <h2 id="hub-guides-title">{ui.sectionsTitle}</h2>
+    </div>
+    <div class="docs-card-grid">
+      {guides.map(guide => (
+        <a class="docs-topic-card" href={href(guide.route)}>
+          <div class="docs-topic-card-top">
+            <span class="docs-icon-chip" aria-hidden="true">
+              <Icon raw name={guide.icon} size={18} />
+            </span>
+            {guide.badge && <span class="docs-pill docs-pill-accent">{ui.badgeNew}</span>}
+          </div>
+          <h3>{guide.title}</h3>
+          <p>{guide.summary}</p>
+          <ul class="docs-topic-preview">
+            {guide.tasks.slice(0, 3).map(task => <li>{task.title}</li>)}
+          </ul>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <section class="docs-hub-section" aria-labelledby="hub-verticals-title">
+    <div class="docs-section-head docs-section-head-split">
+      <div>
+        <h2 id="hub-verticals-title">{ui.verticalsTitle}</h2>
+        <p>{ui.verticalsLead}</p>
+      </div>
+      <a class="pv-btn pv-btn-outline" href={href('/docs/verticales')}>
+        {ui.verticalsCta} →
+      </a>
+    </div>
+    <div class="docs-vertical-grid">
+      {verticals.map(vertical => (
+        <a class="docs-vertical-card" href={href(vertical.route)}>
+          <span class="docs-icon-chip" aria-hidden="true">
+            <Icon raw name={vertical.icon} size={18} />
+          </span>
+          <h3>{vertical.title}</h3>
+          <p>{vertical.shortSummary}</p>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <section class="docs-hub-section" aria-labelledby="hub-faq-heading">
+    <DocsFaqList
+      id="hub-faq"
+      title={ui.popularFaqTitle}
+      icon="life-buoy"
+      items={featuredFaqs}
+      ui={ui}
+      lang={lang}
+      showToggleAll={false}
+    />
+    <div class="docs-hub-cta-row">
+      <a class="pv-btn pv-btn-primary" href={href('/docs/faq')}>
+        {ui.popularFaqCta} →
+      </a>
+    </div>
+  </section>
+
+  <section class="docs-hub-section docs-meta-grid" aria-labelledby="hub-platforms-title">
+    <div class="docs-info-card">
+      <h2 id="hub-platforms-title">{ui.platformTitle}</h2>
+      <dl class="docs-dl">
+        {ui.platforms.map(([name, desc]) => (
+          <div>
+            <dt>{name}</dt>
+            <dd>{desc}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+
+    <div class="docs-info-card">
+      <h2>{ui.versionTitle}</h2>
+      <p>{ui.version}</p>
+      <p>
+        <a class="pv-link" href={`${REPO_URL}/releases/tag/${DOCS_RELEASE_TAG}`}>
+          {DOCS_RELEASE_TAG} →
+        </a>
+      </p>
+      <h3 class="docs-info-subhead">{ui.resourcesHeading}</h3>
+      <ul class="docs-resource-list">
+        {ui.resources.map(([target, label]) => (
+          <li>
+            <a class="pv-link" href={href(target)}>
+              {label} →
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  </section>
+</DocsShell>
