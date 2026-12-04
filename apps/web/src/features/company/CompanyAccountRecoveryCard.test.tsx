@@ -111,15 +111,16 @@ describe('CompanyAccountRecoveryCard', () => {
     await waitFor(() => expect(screen.getByTestId('company-os-auth-enable')).not.toBeDisabled());
     expect(screen.getByTestId('company-os-auth-status-badge')).toHaveTextContent('Desactivada');
 
+    const testInput = 'fixture-pass-1234';
     fireEvent.click(screen.getByTestId('company-os-auth-enable'));
     fireEvent.change(screen.getByLabelText('Confirme su contraseña actual'), {
-      target: { value: 'AdminSecret42!' },
+      target: { value: testInput },
     });
     fireEvent.click(screen.getByTestId('company-os-auth-confirm-submit'));
 
     expect(mocks.updatePolicyMutate).toHaveBeenCalledWith({
       allowOsAuth: true,
-      currentPassword: 'AdminSecret42!',
+      currentPassword: testInput,
     });
 
     mocks.status = { ...mocks.status, data: { ...mocks.status.data, allowOsAuth: true } };
