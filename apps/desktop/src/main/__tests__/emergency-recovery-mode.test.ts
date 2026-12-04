@@ -113,7 +113,10 @@ describe('desktop emergency recovery CLI mode', () => {
       assert.equal(existsSync(outPath), true);
       const written = readFileSync(outPath, 'utf8');
       assert.match(written, /ABCD-EFGH-JKLM-NPQR/);
-      assert.match(chunks.join(''), /0600 permissions/);
+      assert.match(
+        chunks.join(''),
+        process.platform === 'win32' ? /inherits directory permissions/ : /0600 permissions/
+      );
       if (process.platform !== 'win32') {
         assert.equal(statSync(outPath).mode & 0o777, 0o600);
       }
