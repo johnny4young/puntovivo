@@ -128,6 +128,18 @@ export const inventoryDiscrepanciesInput = z
 export type InventoryDiscrepanciesInput = z.infer<typeof inventoryDiscrepanciesInput>;
 
 // ─────────────────────────────────────────────────────────────────
+// reports.receivables.negativeBalances
+// ─────────────────────────────────────────────────────────────────
+
+export const negativeBalancesInput = z
+  .object({
+    limit: z.number().int().min(1).max(500).default(100),
+  })
+  .default({ limit: 100 });
+
+export type NegativeBalancesInput = z.infer<typeof negativeBalancesInput>;
+
+// ─────────────────────────────────────────────────────────────────
 // reports.diagnostics.preview / reports.diagnostics.export
 // Operations Center diagnostic export.
 // ─────────────────────────────────────────────────────────────────

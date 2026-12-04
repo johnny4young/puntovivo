@@ -2796,6 +2796,12 @@
     "output": "inferred"
   },
   {
+    "path": "reports.receivables.negativeBalances",
+    "kind": "query",
+    "input": "object{limit?:integer[min=1,max=500]=100}",
+    "output": "inferred"
+  },
+  {
     "path": "reservations.advance",
     "kind": "mutation",
     "input": "object{expectedVersion:integer[min=1,max=9007199254740990],id:string[minLength=1,maxLength=128],reason?:string[minLength=1,maxLength=500],siteId:string[minLength=1,maxLength=128],toStatus:enum(\"arrived\"|\"cancelled\"|\"no_show\")}",
