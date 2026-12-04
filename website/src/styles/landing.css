@@ -958,9 +958,7 @@
   line-height: 1.3;
 }
 .pv-suggest .desc {
-  font-size: 12.5px;
   color: var(--fg2);
-  line-height: 1.45;
 }
 .pv-suggest .desc b {
   color: var(--secondary-950);
@@ -1225,9 +1223,7 @@
   background: color-mix(in oklch, var(--primary-50) 80%, transparent);
 }
 .pv-alert-row .desc {
-  font-size: 12.5px;
   color: var(--fg2);
-  line-height: 1.45;
 }
 .pv-alert-row .desc b {
   color: var(--secondary-950);
@@ -1271,7 +1267,6 @@
   border-radius: 999px;
   background: var(--primary-500);
 }
-
 
 /* ---------- Loop / how-it-works ---------- */
 .pv-loop {
@@ -1595,7 +1590,6 @@
   gap: 10px;
   flex-wrap: wrap;
 }
-
 
 @media (max-width: 640px) {
   .pv-hero-copy {

@@ -2,7 +2,7 @@ Bundled Self-Hosted Web Fonts — Copyright Notices & Verbatim SIL OFL 1.1
 ========================================================================
 
 1. Inter (`inter-latin-wght-normal.woff2`, `inter-latin-ext-wght-normal.woff2`)
-   Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+   Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
 
 2. Source Serif 4 (`source-serif-4-*.woff2`)
    © 2014 - 2021 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name ‘Source’.

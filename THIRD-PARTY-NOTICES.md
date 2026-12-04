@@ -18,6 +18,15 @@ paquetes npm de Fontsource, que traen el texto completo de la licencia.
 La SIL Open Font License 1.1 está disponible en https://openfontlicense.org.
 Las fuentes se usan sin modificar y no se venden por separado.
 
+El sitio web publica sus propias fuentes desde `website/src/assets/fonts/`, junto
+con el texto completo de la licencia en `OFL-LICENSES.txt`.
+
+| Familia | Uso | Copyright | Licencia |
+| --- | --- | --- | --- |
+| Inter | Texto del sitio web | Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) | SIL Open Font License 1.1 |
+| Source Serif 4 | Títulos del sitio web | © 2014 - 2021 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name ‘Source’ | SIL Open Font License 1.1 |
+| JetBrains Mono | Código del sitio web | Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) | SIL Open Font License 1.1 |
+
 ## Bibliotecas
 
 Se incluyen en la versión web y solo se cargan en teléfonos cuyo navegador no
