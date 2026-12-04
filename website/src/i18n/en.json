@@ -1306,7 +1306,7 @@
         "icon": "package",
         "kicker": "01 · Counted stock",
         "title": "Products and opening stock",
-        "body": "Count physical merchandise at close and upload your spreadsheet exported to CSV or Excel. Every row with opening stock above zero records its initial stock movement.",
+        "body": "Count physical merchandise at close and upload your spreadsheet exported to CSV or Excel. Every row with opening stock above zero records its initial stock movement, and any row that cannot is flagged in the import report.",
         "example": "Example: Ground coffee 500 g · 24 units · cost COP 12,200 · price COP 19,900"
       },
       {

@@ -1306,7 +1306,7 @@
         "icon": "package",
         "kicker": "01 · Inventario contado",
         "title": "Productos y stock de apertura",
-        "body": "Cuente la mercancía real al cierre y suba su hoja de cálculo en CSV o Excel. Cada fila con stock mayor que cero registra su movimiento inicial.",
+        "body": "Cuente la mercancía real al cierre y suba su hoja de cálculo en CSV o Excel. Cada fila con stock mayor que cero registra su movimiento inicial y la que no pueda se señala en el informe de importación.",
         "example": "Ejemplo: Café molido 500 g · 24 und · costo COP 12.200 · venta COP 19.900"
       },
       {

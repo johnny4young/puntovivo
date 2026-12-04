@@ -309,16 +309,27 @@ test('notebook cutover and audited-movement invariant match the persisted moveme
     return source.slice(start, end);
   };
 
-  for (const [rel, tableName] of [
-    ['packages/server/src/db/schema/inventory/core.ts', 'inventory_movements'],
-    ['packages/server/src/db/schema/sales.ts', 'cash_movements'],
-    ['packages/server/src/db/schema/types.ts', 'customer_ledger_entries'],
+  for (const [rel, tableName, actorRequired] of [
+    ['packages/server/src/db/schema/inventory/core.ts', 'inventory_movements', true],
+    ['packages/server/src/db/schema/sales.ts', 'cash_movements', true],
+    ['packages/server/src/db/schema/types.ts', 'customer_ledger_entries', false],
   ]) {
     const source = read(rel);
     assert.match(source, new RegExp(`sqliteTable\\(\\s*'${tableName}'`));
     const block = extractTableBlock(source, tableName);
     assert.match(block, /text\('created_by'\)/, `${tableName} must persist created_by`);
-    assert.match(block, /text\('created_at'\)/, `${tableName} must persist created_at`);
+    assert.match(
+      block,
+      /text\('created_at'\)\s*\.notNull\(\)/,
+      `${tableName}.created_at must be NOT NULL`
+    );
+    if (actorRequired) {
+      assert.match(
+        block,
+        /text\('created_by'\)\s*\.notNull\(\)/,
+        `${tableName}.created_by must be NOT NULL`
+      );
+    }
   }
 
   assert.match(
@@ -349,13 +360,15 @@ test('notebook cutover and audited-movement invariant match the persisted moveme
 
   for (const [lang, locale] of Object.entries(locales)) {
     assert.equal(locale.migracion.notebookCards.length, 3, `${lang} needs 3 cutover cards`);
+    const receivableCard = locale.migracion.notebookCards.find(card => card.icon === 'users');
+    assert.ok(receivableCard, `${lang} needs a receivable cutover card (icon users)`);
     assert.match(
-      locale.migracion.notebookCards[1].body,
+      receivableCard.body,
       expectedCustomerMatchByLang[lang],
       `${lang} receivable cutover card must state customer matching by tax ID/document or email`
     );
     assert.match(
-      locale.migracion.notebookCards[1].example,
+      receivableCard.example,
       /NIT\s+\d+/,
       `${lang} receivable cutover example must include a tax ID so it passes CustomerBalanceImportWorkflow`
     );
@@ -370,6 +383,10 @@ test('notebook cutover and audited-movement invariant match the persisted moveme
       securityCopy,
       expectedRegex,
       `${lang} security pillars must include the audited-movement invariant`
+    );
+    assert.ok(
+      securityCopy.includes(locale.migracion.invariantTitle),
+      `${lang} security pillar must repeat migracion.invariantTitle verbatim`
     );
 
     const allAddedCopy = JSON.stringify({
