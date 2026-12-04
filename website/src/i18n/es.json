@@ -522,10 +522,10 @@
   "pricing": {
     "kicker": "Cómo se usa",
     "title": "Código abierto. Ejecútelo en su propio computador, sin costo.",
-    "desc": "Puntovivo es software libre con licencia MIT. La versión local es gratuita: descargue la aplicación de escritorio o compílela desde el código. Una nube gestionada está en camino, sin precios todavía.",
+    "desc": "Puntovivo es software libre con licencia AGPLv3 (con licencia comercial disponible). La versión local es gratuita: descargue la aplicación de escritorio o compílela desde el código. Una nube gestionada está en camino, sin precios todavía.",
     "self": {
       "name": "Su propio computador",
-      "badge": "Gratis · MIT",
+      "badge": "Gratis · AGPLv3",
       "price": "Gratis",
       "per": "open source",
       "desc": "Ejecute Puntovivo en su propio computador o servidor. Incluye POS, inventario, compras, varias sedes y datos de cada negocio aislados, sin pagar una licencia.",
@@ -618,11 +618,12 @@
       "Atajos de teclado",
       "Guía de migración",
       "Versiones",
-      "GitHub"
+      "GitHub",
+      "Apoyar"
     ],
     "copyright": "© 2026 Puntovivo · Hecho en Colombia.",
-    "versionDev": "open source · MIT",
-    "versionTagged": "{{version}} · MIT"
+    "versionDev": "open source · AGPLv3",
+    "versionTagged": "{{version}} · AGPLv3"
   },
   "sobre": {
     "kicker": "Sobre Puntovivo",
@@ -630,13 +631,13 @@
     "titleEm": "una sola persona",
     "titleC": "construido por ",
     "titleD": ".",
-    "lead": "Puntovivo es un proyecto personal de Johnny IV Young Ospino: el sistema de punto de venta que me hubiera gustado tener para el comercio colombiano y de LatAm. Código abierto, licencia MIT, en desarrollo activo.",
+    "lead": "Puntovivo es un proyecto personal de Johnny IV Young Ospino: el sistema de punto de venta que me hubiera gustado tener para el comercio colombiano y de LatAm. Código abierto, licencia AGPLv3, en desarrollo activo.",
     "crumbInicio": "Inicio",
     "crumbEmpresa": "El proyecto",
     "crumbSobre": "Sobre el proyecto",
     "badgeMade": "Hecho en Colombia",
     "badgeRemote": "Proyecto en solitario",
-    "badgeFounded": "Open source · MIT",
+    "badgeFounded": "Open source · AGPLv3",
     "heroCardTitle": "Estado del proyecto",
     "heroCardDate": "En desarrollo activo",
     "heroStatSitesLabel": "Madurez",
@@ -672,7 +673,7 @@
       },
       {
         "t": "Abierto donde importa",
-        "d": "Todo el código es open-source MIT. Quien quiera revisar cómo se calcula el IVA o el cierre, puede hacerlo en GitHub."
+        "d": "Todo el código es open-source AGPLv3. Quien quiera revisar cómo se calcula el IVA o el cierre, puede hacerlo en GitHub."
       },
       {
         "t": "Honesto sobre su madurez",
@@ -938,7 +939,7 @@
     "crumbContacto": "Contacto",
     "badgeOpen": "Open source",
     "badgeIssues": "Issues abiertos",
-    "badgeMit": "Licencia MIT",
+    "badgeLicense": "Licencia AGPLv3",
     "asideTitle": "Proyecto activo",
     "asideSub": "Issues y PRs bienvenidos",
     "asideFoot": "Al ser un proyecto en solitario, los tiempos de respuesta varían. Lo más rápido es abrir un issue en GitHub.",
@@ -962,7 +963,7 @@
     "contribute": {
       "kicker": "Contribuya",
       "title": "Es código abierto: puede aportar.",
-      "desc": "Todo el código vive en GitHub bajo licencia MIT. Reportes, ideas y pull requests son bienvenidos, sin importar su nivel.",
+      "desc": "Todo el código vive en GitHub bajo licencia GNU AGPLv3. Reportes, ideas y pull requests son bienvenidos, sin importar su nivel.",
       "ctaIssues": "Abrir un issue",
       "ctaDiscussions": "Ir a Discussions",
       "steps": [
