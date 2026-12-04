@@ -1,8 +1,16 @@
-import { formatCalendarDay, formatCurrency, formatDate, formatNumber } from '@/lib/utils';
-import type { QuotationDetail } from '@/types';
+import {
+  calendarDayAt,
+  formatCalendarDay,
+  formatCurrency,
+  formatDate,
+  formatNumber,
+} from '@/lib/utils';
+import type { QuotationDetail, QuotationStatus } from '@/types';
 
 // Windows shell.openExternal enforces a 2,081-character total URL limit ('https://wa.me/?text=' is 20 chars).
 export const MAX_QUOTATION_WHATSAPP_ENCODED_CHARS = 1_900;
+
+const CALENDAR_DAY_VALIDITY = /^\d{4}-\d{2}-\d{2}(?:T(?:00:00:00|23:59:59)(?:\.\d{3})?Z)?$/;
 
 export function formatQuotationValidity(validUntil: string): string {
   const trimmed = validUntil.trim();
@@ -12,16 +20,65 @@ export function formatQuotationValidity(validUntil: string): string {
     const formattedDay = formatCalendarDay(calendarDayPrefix);
     // Reject impossible ISO calendar dates (e.g. 2026-02-30) before V8 Date rolls them over.
     if (!formattedDay) return '';
-    if (/^\d{4}-\d{2}-\d{2}(?:T(?:00:00:00|23:59:59)(?:\.\d{3})?Z)?$/.test(trimmed)) {
+    if (CALENDAR_DAY_VALIDITY.test(trimmed)) {
       return formattedDay;
     }
   }
   return formatDate(trimmed);
 }
 
+export interface QuotationShareContext {
+  timeZone: string;
+  now?: Date;
+}
+
+export type QuotationValidity =
+  { kind: 'none' | 'unreadable'; formatted: '' } | { kind: 'active' | 'past'; formatted: string };
+
+/**
+ * Classifies the validity by calendar day in the business time zone, so a
+ * quotation valid through today is still active. A value that cannot be read
+ * is `unreadable`, never treated as open-ended.
+ */
+export function resolveQuotationValidity(
+  validUntil: string | null,
+  { timeZone, now = new Date() }: QuotationShareContext
+): QuotationValidity {
+  const trimmed = validUntil?.trim();
+  if (!trimmed) return { kind: 'none', formatted: '' };
+  const formatted = formatQuotationValidity(trimmed);
+  if (!formatted) return { kind: 'unreadable', formatted: '' };
+
+  let day: string;
+  if (CALENDAR_DAY_VALIDITY.test(trimmed)) {
+    day = trimmed.slice(0, 10);
+  } else {
+    const instant = new Date(trimmed);
+    if (Number.isNaN(instant.getTime())) return { kind: 'unreadable', formatted: '' };
+    day = calendarDayAt(instant, timeZone);
+  }
+  return { kind: day < calendarDayAt(now, timeZone) ? 'past' : 'active', formatted };
+}
+
+/** Rejected and converted quotations are closed: sharing them as an offer would mislead. */
+export function isQuotationShareable(status: QuotationStatus): boolean {
+  return status !== 'rejected' && status !== 'converted';
+}
+
+export function isQuotationExpired(
+  quotation: Pick<ShareableQuotation, 'status' | 'validUntil'>,
+  context: QuotationShareContext
+): boolean {
+  return (
+    quotation.status === 'expired' ||
+    resolveQuotationValidity(quotation.validUntil, context).kind === 'past'
+  );
+}
+
 export type ShareableQuotation = Pick<
   QuotationDetail,
   | 'quotationNumber'
+  | 'status'
   | 'siteName'
   | 'customerName'
   | 'subtotal'
@@ -42,6 +99,8 @@ export interface QuotationShareLabels {
   total: string;
   validity: string;
   openValidity: string;
+  unreadableValidity: string;
+  expired: string;
   disclaimer: string;
   formatMoreLines: (count: number) => string;
 }
@@ -63,6 +122,7 @@ function formatLineItem(item: ShareableQuotation['items'][number], unnamedItem: 
 function composeQuotationShareText(
   quotation: ShareableQuotation,
   labels: QuotationShareLabels,
+  context: QuotationShareContext,
   visibleItemsCount: number
 ): string {
   const headerParts = [`${labels.header} ${quotation.quotationNumber}`];
@@ -70,6 +130,10 @@ function composeQuotationShareText(
     headerParts.push(quotation.siteName.trim());
   }
   const lines: string[] = [headerParts.join(' · ')];
+  const validity = resolveQuotationValidity(quotation.validUntil, context);
+  if (isQuotationExpired(quotation, context)) {
+    lines.push(labels.expired);
+  }
   const customer = quotation.customerName?.trim();
   if (customer) {
     lines.push(`${labels.customer}: ${customer}`);
@@ -97,10 +161,13 @@ function composeQuotationShareText(
     }
   }
   lines.push(`${labels.total}: ${formatCurrency(quotation.total)}`);
-  const formattedValidity = quotation.validUntil
-    ? formatQuotationValidity(quotation.validUntil)
-    : '';
-  lines.push(`${labels.validity}: ${formattedValidity || labels.openValidity}`);
+  const validityText =
+    validity.kind === 'none'
+      ? labels.openValidity
+      : validity.kind === 'unreadable'
+        ? labels.unreadableValidity
+        : validity.formatted;
+  lines.push(`${labels.validity}: ${validityText}`);
   lines.push(labels.disclaimer);
   return lines.join('\n');
 }
@@ -131,17 +198,19 @@ function truncateCodePointsEncoded(text: string, maxEncodedChars: number): strin
  */
 export function buildQuotationShareText(
   quotation: ShareableQuotation,
-  labels: QuotationShareLabels
+  labels: QuotationShareLabels,
+  context: QuotationShareContext
 ): string {
-  return composeQuotationShareText(quotation, labels, quotation.items.length);
+  return composeQuotationShareText(quotation, labels, context, quotation.items.length);
 }
 
 export function buildQuotationWhatsAppUrl(
   quotation: ShareableQuotation,
   labels: QuotationShareLabels,
+  context: QuotationShareContext,
   maxEncodedChars = MAX_QUOTATION_WHATSAPP_ENCODED_CHARS
 ): string {
-  const full = composeQuotationShareText(quotation, labels, quotation.items.length);
+  const full = composeQuotationShareText(quotation, labels, context, quotation.items.length);
   if (encodeURIComponent(full).length <= maxEncodedChars) {
     return `https://wa.me/?text=${encodeURIComponent(full)}`;
   }
@@ -151,7 +220,7 @@ export function buildQuotationWhatsAppUrl(
   let best: string | null = null;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const candidate = composeQuotationShareText(quotation, labels, mid);
+    const candidate = composeQuotationShareText(quotation, labels, context, mid);
     if (encodeURIComponent(candidate).length <= maxEncodedChars) {
       best = candidate;
       low = mid + 1;
@@ -169,6 +238,7 @@ export function buildQuotationWhatsAppUrl(
   const minimal = composeQuotationShareText(
     { ...quotation, customerName: null, siteName: '' },
     labels,
+    context,
     0
   );
   const safe = truncateCodePointsEncoded(minimal, maxEncodedChars);

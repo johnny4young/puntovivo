@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, MessageCircle, Printer } from 'lucide-react';
 import { Modal } from '@/components/form-controls/Modal';
+import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { buttonVariants } from '@/components/ui';
 import { trpc } from '@/lib/trpc';
@@ -13,6 +14,7 @@ import {
   buildQuotationShareText,
   buildQuotationWhatsAppUrl,
   formatQuotationValidity,
+  isQuotationShareable,
   type QuotationShareLabels,
 } from './quotationShare';
 import { formatQuotationTaxLabel } from './quotationTaxLabel';
@@ -35,6 +37,7 @@ export function QuotationDetailsModal({
 }: QuotationDetailsModalProps) {
   const { t } = useTranslation(['quotations', 'quotationPayablesErrors', 'errors']);
   const toast = useToast();
+  const { timezone } = useResolvedLocale();
   const [isPrinting, setIsPrinting] = useState(false);
 
   const detailQuery = trpc.quotations.getById.useQuery(
@@ -79,15 +82,19 @@ export function QuotationDetailsModal({
     total: t('details.totals.total'),
     validity: t('details.validUntil'),
     openValidity: t('details.share.openValidity'),
+    unreadableValidity: t('details.validityUnavailable'),
+    expired: t('details.share.expired'),
     disclaimer: t('details.share.disclaimer'),
     formatMoreLines: count => t('details.share.moreLines', { count }),
   };
-  const sharePayload = detailQuery.data
-    ? {
-        text: buildQuotationShareText(detailQuery.data, shareLabels),
-        whatsappUrl: buildQuotationWhatsAppUrl(detailQuery.data, shareLabels),
-      }
-    : null;
+  const shareContext = { timeZone: timezone };
+  const sharePayload =
+    detailQuery.data && isQuotationShareable(detailQuery.data.status)
+      ? {
+          text: buildQuotationShareText(detailQuery.data, shareLabels, shareContext),
+          whatsappUrl: buildQuotationWhatsAppUrl(detailQuery.data, shareLabels, shareContext),
+        }
+      : null;
 
   async function handleCopyText() {
     if (!sharePayload) return;
@@ -142,6 +149,7 @@ export function QuotationDetailsModal({
                 'inline-flex items-center gap-2'
               )}
               disabled
+              data-testid="quotation-share-whatsapp"
             >
               <MessageCircle className="h-4 w-4" aria-hidden="true" />
               {t('details.share.openWhatsApp')}
@@ -331,9 +339,10 @@ export function QuotationDetailsModal({
                   {t('details.validityKicker', { defaultValue: 'Vigencia' })}
                 </p>
                 <p className="mt-2 text-xl font-bold tracking-[-0.02em] text-secondary-950">
-                  {(detailQuery.data.validUntil &&
-                    formatQuotationValidity(detailQuery.data.validUntil)) ||
-                    t('history.validUntilNever')}
+                  {detailQuery.data.validUntil
+                    ? formatQuotationValidity(detailQuery.data.validUntil) ||
+                      t('details.validityUnavailable')
+                    : t('history.validUntilNever')}
                 </p>
                 <p className="mt-1 text-[0.62rem] uppercase tracking-[0.18em] text-secondary-500">
                   {t('details.validUntil')}

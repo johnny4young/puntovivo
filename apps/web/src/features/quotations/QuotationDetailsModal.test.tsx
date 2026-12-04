@@ -168,7 +168,7 @@ describe('QuotationDetailsModal customer account', () => {
     });
     detailUseQuery.mockReturnValue({
       data: quotation({
-        validUntil: '2026-09-15',
+        validUntil: '2099-09-15',
         notes: 'INTERNAL ONLY: special supplier rebate',
       }),
       isLoading: false,
@@ -187,6 +187,7 @@ describe('QuotationDetailsModal customer account', () => {
     expect(decoded).toContain('Customer: Tienda Rosa');
     expect(decoded).toContain('Café');
     expect(decoded).toContain('Valid until:');
+    expect(decoded).not.toContain('This quotation has expired.');
     expect(decoded).not.toContain('INTERNAL ONLY');
     expect(decoded).not.toContain('725');
     expect(decoded).not.toContain('2,000');
@@ -200,5 +201,58 @@ describe('QuotationDetailsModal customer account', () => {
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith({ title: 'Unable to copy the quotation' })
     );
+  });
+
+  it.each(['rejected', 'converted'] as const)(
+    'disables copy and WhatsApp sharing for %s quotations',
+    status => {
+      detailUseQuery.mockReturnValue({
+        data: quotation({ status }),
+        isLoading: false,
+        error: null,
+      });
+
+      render(<QuotationDetailsModal isOpen quotationId="quotation-1" onClose={vi.fn()} />);
+
+      expect(screen.getByTestId('quotation-copy-text')).toBeDisabled();
+      const whatsapp = screen.getByTestId('quotation-share-whatsapp');
+      expect(whatsapp).toBeDisabled();
+      expect(whatsapp).not.toHaveAttribute('href');
+    }
+  );
+
+  it.each([
+    ['expired status', { status: 'expired' as const, validUntil: '2099-09-15' }],
+    ['past validity', { status: 'sent' as const, validUntil: '2020-01-15' }],
+  ])('keeps sharing enabled and states the expiry for %s', (_label, overrides) => {
+    detailUseQuery.mockReturnValue({
+      data: quotation(overrides),
+      isLoading: false,
+      error: null,
+    });
+
+    render(<QuotationDetailsModal isOpen quotationId="quotation-1" onClose={vi.fn()} />);
+
+    expect(screen.getByTestId('quotation-copy-text')).toBeEnabled();
+    const href = screen.getByTestId('quotation-share-whatsapp').getAttribute('href') ?? '';
+    const decoded = decodeURIComponent(href.slice('https://wa.me/?text='.length));
+    expect(decoded).toContain('This quotation has expired.');
+  });
+
+  it('shows a neutral placeholder instead of an open-ended validity when validUntil is unreadable', () => {
+    detailUseQuery.mockReturnValue({
+      data: quotation({ validUntil: '2026-02-30' }),
+      isLoading: false,
+      error: null,
+    });
+
+    render(<QuotationDetailsModal isOpen quotationId="quotation-1" onClose={vi.fn()} />);
+
+    expect(screen.getByText('Validity date unavailable')).toBeInTheDocument();
+    const href = screen.getByTestId('quotation-share-whatsapp').getAttribute('href') ?? '';
+    const decoded = decodeURIComponent(href.slice('https://wa.me/?text='.length));
+    expect(decoded).toContain('Valid until: Validity date unavailable');
+    expect(decoded).not.toContain('No expiration date set');
+    expect(decoded).not.toContain('This quotation has expired.');
   });
 });
