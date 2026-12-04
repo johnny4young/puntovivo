@@ -51,6 +51,17 @@ function readBaselineSql(): string {
   return readMigrationSql(readBaseline().tag);
 }
 
+/**
+ * Materialise the squashed baseline on a raw file DB in one transaction.
+ * Autocommit would fsync once per DDL statement, which takes seconds on
+ * slow CI disks.
+ */
+function openLegacyBaselineDb(dbPath: string): Database.Database {
+  const sqlite = new Database(dbPath);
+  sqlite.transaction(() => sqlite.exec(readBaselineSql()))();
+  return sqlite;
+}
+
 function copyMigrationPrefix(destination: string, migrationCount: number): void {
   cpSync(MIGRATIONS_FOLDER, destination, { recursive: true });
   const journalPath = resolve(destination, 'meta', '_journal.json');
@@ -206,8 +217,7 @@ describe('Versioned Drizzle migrations', () => {
     // `__drizzle_migrations` is absent. The adoption shim must mark only
     // that baseline as applied; post-baseline migrations still have to
     // execute on top of the existing objects.
-    const legacySqlite = new Database(dbPath);
-    legacySqlite.exec(readBaselineSql());
+    const legacySqlite = openLegacyBaselineDb(dbPath);
     legacySqlite
       .prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)')
       .run('legacy-setting', 'preserved');
@@ -1891,9 +1901,7 @@ describe('Versioned Drizzle migrations', () => {
     createdPaths.push(dir);
     const dbPath = join(dir, 'adopted.db');
 
-    const legacy = new Database(dbPath);
-    legacy.exec(readBaselineSql());
-    legacy.close();
+    openLegacyBaselineDb(dbPath).close();
 
     await initDatabase({ dbPath, seedData: false });
 
