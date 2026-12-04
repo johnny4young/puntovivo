@@ -15,7 +15,6 @@ All notable product changes to Puntovivo are documented here.
 * **auth:** confirmar los codigos solo cuando el admin los guardo ([c90fcad](https://github.com/johnny4young/puntovivo/commit/c90fcadb514ed865d6fa25393dd4edd62526bbb9))
 * **auth:** lote de 5 codigos de recuperacion y guardrails sin SMTP ([1308b5f](https://github.com/johnny4young/puntovivo/commit/1308b5fb123001df2f0f81e17ffda9162e75169e))
 * **auth:** lote de 5 códigos de recuperación y guardrails sin SMTP (Parte 1/3) ([1813464](https://github.com/johnny4young/puntovivo/commit/181346426b582419e4cf4117aa587b50357419db))
-* **auth:** política de contraseñas flexible por defecto y configurable por negocio ([0122f4c](https://github.com/johnny4young/puntovivo/commit/0122f4c4238a7e05b0cbfbed32f91615ff335a60))
 * **auth:** política de contraseñas flexible por defecto y configurable por negocio ([a25897d](https://github.com/johnny4young/puntovivo/commit/a25897d5b188b507daad17521ea76961cf2ff809))
 * **auth:** recuperación opcional con Touch ID / Windows Hello en Desktop (Fase 3 de [#647](https://github.com/johnny4young/puntovivo/issues/647)) ([9c6d6ef](https://github.com/johnny4young/puntovivo/commit/9c6d6efa9e1e83556ca71ce9da3fba85340e9bb5))
 * **auth:** válvula de rescate CLI local con código temporal y aviso de seguridad (Fase 2 de [#647](https://github.com/johnny4young/puntovivo/issues/647)) ([90c412f](https://github.com/johnny4young/puntovivo/commit/90c412f6786a295b4ad0eca0af2bfcdd1054109b))
@@ -27,7 +26,6 @@ All notable product changes to Puntovivo are documented here.
 * **reports:** reporte de saldos negativos de cartera (solo lectura) ([c42a76c](https://github.com/johnny4young/puntovivo/commit/c42a76c2cad297d4d381f71a44a74d26d1c5b8ed))
 * **ui:** simplificar ruta inicial de configuracion y ocultar tarifas redundantes ([e846fd7](https://github.com/johnny4young/puntovivo/commit/e846fd7dd9b003e77d5eed7b2d8eca7c8294569f))
 * **ui:** simplificar ruta inicial de configuración y ocultar tarifas redundantes ([fc389a4](https://github.com/johnny4young/puntovivo/commit/fc389a48d33c4889cf3c8ca469af4e7e7511ee36))
-* **website:** centro de documentación multi-página con verticales y guía v1.21.0 ([b8a6d9a](https://github.com/johnny4young/puntovivo/commit/b8a6d9a3c2a7466bd076259cf89334221451b044))
 * **website:** centro de documentación multi-página con verticales y guía v1.21.0 ([0d94651](https://github.com/johnny4young/puntovivo/commit/0d946510612d2d869b691353d30b9842c3fbe69f))
 
 
@@ -68,11 +66,9 @@ All notable product changes to Puntovivo are documented here.
 * **reports:** quitar la doble extensión del CSV de rentabilidad ([6638aaa](https://github.com/johnny4young/puntovivo/commit/6638aaa3137c98b6be2cf232cf4f9fe74e1cdbf6))
 * **sales:** acotar reversión de cartera en devoluciones con abonos ([e5bdf03](https://github.com/johnny4young/puntovivo/commit/e5bdf03f605c691977d437527ae0a276243c075f))
 * **sales:** validar el desglose previsto de la devolucion y mantener unidades enteras ([fbd619e](https://github.com/johnny4young/puntovivo/commit/fbd619e8f3545657a70f876a0bcab0d3c5f391f6))
-* **web:** copiar al portapapeles también sin contexto seguro ([823e9b1](https://github.com/johnny4young/puntovivo/commit/823e9b1c07f6546ff6745c73bea57982ea867567))
 * **web:** copiar al portapapeles también sin contexto seguro ([1a06ffd](https://github.com/johnny4young/puntovivo/commit/1a06ffd87edab2d85e66261fe6dee9ffc7ab4bc1))
 * **web:** evitar el zoom de iOS al copiar y probar los callers restantes ([46e4f1c](https://github.com/johnny4young/puntovivo/commit/46e4f1c900bdf7b4eb01bc99536ea22e0ab8250d))
 * **website:** alinear guía de corte con contrato vigente e identidad de cartera ([a942c07](https://github.com/johnny4young/puntovivo/commit/a942c07f09e1645df6dcd5f15f2e27497b2ba6df))
-* **website:** limitar la inflexión de la búsqueda a palabras completas ([c5faa00](https://github.com/johnny4young/puntovivo/commit/c5faa00f0b7f4100d8ea91680720055efbf19e86))
 * **website:** limitar la inflexión de la búsqueda a palabras completas ([ebf2301](https://github.com/johnny4young/puntovivo/commit/ebf230140c62f0ee751b0a30ce1299347e240c1e))
 * **website:** mostrar estado de error cuando falla copiar el enlace de sección ([cfb302e](https://github.com/johnny4young/puntovivo/commit/cfb302e00e3564938cce4ec08a3a419bf1e81893))
 * **website:** precisar copy de stock inicial y endurecer test del invariante auditado ([1c21e20](https://github.com/johnny4young/puntovivo/commit/1c21e20381b45d18068e3d394cc8a653821607ec))
@@ -85,7 +81,6 @@ All notable product changes to Puntovivo are documented here.
 
 ### Rendimiento
 
-* **website:** autoalojar fuentes críticas y dividir CSS por ruta ([f8ddb10](https://github.com/johnny4young/puntovivo/commit/f8ddb10609042fdae84c3fc12494df86f3f141f8))
 * **website:** autoalojar fuentes críticas y dividir CSS por ruta ([e949912](https://github.com/johnny4young/puntovivo/commit/e94991270a7d847bb6c657b458cd84dfa09b1709))
 * **website:** desbloquear Google Fonts, eliminar CLS de búsqueda y añadir caché en Cloudflare Pages ([3826e7d](https://github.com/johnny4young/puntovivo/commit/3826e7d2fcbe1de31bf9971dfe0be309a74c983d))
 
