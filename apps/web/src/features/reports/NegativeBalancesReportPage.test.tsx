@@ -23,9 +23,13 @@ let mockLoading = false;
 let mockError: { message: string } | null = null;
 let lastInput: Record<string, unknown> | null = null;
 const exportToCSVMock = vi.fn();
-
+const toastErrorMock = vi.fn();
 vi.mock('@/services/export/exportService', () => ({
   exportToCSV: (...args: unknown[]) => exportToCSVMock(...args),
+}));
+
+vi.mock('@/components/feedback/ToastProvider', () => ({
+  useToast: () => ({ error: toastErrorMock }),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -74,6 +78,7 @@ beforeEach(async () => {
   mockError = null;
   lastInput = null;
   exportToCSVMock.mockReset();
+  toastErrorMock.mockReset();
   await act(() => i18n.changeLanguage('es'));
 });
 
@@ -148,5 +153,25 @@ describe('NegativeBalancesReportPage', () => {
     ]);
     expect(columns).toHaveLength(6);
     expect(filename).toBe('saldos-negativos');
+  });
+
+  it('tells the user when the export chunk fails to load', async () => {
+    mockData = { summary: { customerCount: 2, totalBalance: -70 }, rows };
+    vi.resetModules();
+    vi.doMock('@/services/export/exportService', () => {
+      throw new Error('Failed to fetch dynamically imported module');
+    });
+    render(<NegativeBalancesReportPage />);
+
+    fireEvent.click(screen.getByTestId('negative-balances-export-csv'));
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith({
+        title: 'No se pudo cargar la exportación CSV. Recargue la página e intente de nuevo.',
+      })
+    );
+    expect(exportToCSVMock).not.toHaveBeenCalled();
+    vi.doUnmock('@/services/export/exportService');
+    vi.resetModules();
   });
 });

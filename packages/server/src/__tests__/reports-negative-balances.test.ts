@@ -7,6 +7,7 @@ import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
 import { customerLedgerEntries, customers, sales, tenants, users } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
+import { readCustomerBalance } from '../services/credit-limit.js';
 import type { Context } from '../trpc/context.js';
 
 let server: PuntovivoServer;
@@ -42,7 +43,7 @@ async function seedCustomer(key: string, name: string, tenant = tenantId, taxId?
   const id = nanoid();
   await getDatabase()
     .insert(customers)
-    .values({ id, tenantId: tenant, name, ...(taxId ? { taxId } : {}) });
+    .values({ id, tenantId: tenant, name, ...(taxId !== undefined ? { taxId } : {}) });
   ids[key] = id;
   return id;
 }
@@ -161,6 +162,21 @@ describe('reports.receivables.negativeBalances', () => {
     await seedEntries(await seedCustomer('manual', 'Ajuste manual'), [
       { kind: 'adjustment', amount: -15, occurredAt: '2026-03-05 09:00:00' },
     ]);
+    // Ties on balance sort by name with accents folded, not ASCII order; an
+    // empty document reads as no document.
+    await seedEntries(await seedCustomer('zapata', 'Zapata', tenantId, ''), [
+      { kind: 'payment', amount: -15, occurredAt: '2026-03-06 09:00:00' },
+    ]);
+    await seedEntries(await seedCustomer('angela', 'Ángela'), [
+      { kind: 'payment', amount: -15, occurredAt: '2026-03-06 09:00:00' },
+    ]);
+    // Sub-cent legacy rows: the ledger balance rounds to zero, so not listed.
+    await seedEntries(await seedCustomer('subCent', 'Subcentavo'), [
+      { kind: 'sale', amount: 33.333, occurredAt: '2026-03-07 09:00:00' },
+      { kind: 'sale', amount: 33.333, occurredAt: '2026-03-07 09:01:00' },
+      { kind: 'sale', amount: 33.333, occurredAt: '2026-03-07 09:02:00' },
+      { kind: 'payment', amount: -100, occurredAt: '2026-03-07 09:03:00' },
+    ]);
     // Same balance in another tenant: never visible here.
     await seedEntries(
       await seedCustomer('foreign', 'Ajeno', foreignTenantId),
@@ -182,8 +198,13 @@ describe('reports.receivables.negativeBalances', () => {
       ['Anticipo', -30],
       ['Reversión antigua', -30],
       ['Ajuste manual', -15],
+      ['Ángela', -15],
+      ['Zapata', -15],
     ]);
-    expect(report.summary).toEqual({ customerCount: 5, totalBalance: -174.99 });
+    expect(report.summary).toEqual({ customerCount: 7, totalBalance: -204.99 });
+    for (const row of report.rows) {
+      expect(row.balance).toBe(readCustomerBalance(getDatabase(), tenantId, row.customerId));
+    }
   });
 
   it('reports the last entry and whether a sale reversal drove the current negative stretch', async () => {
@@ -213,6 +234,7 @@ describe('reports.receivables.negativeBalances', () => {
       lastEntryKind: 'adjustment',
       includesSaleReversal: false,
     });
+    expect(byId.get(ids.zapata!)?.customerTaxId).toBeNull();
   });
 
   it('keeps tenants isolated', async () => {
@@ -227,7 +249,7 @@ describe('reports.receivables.negativeBalances', () => {
   it('caps rows by limit while the summary still covers every negative balance', async () => {
     const report = await caller('admin').reports.receivables.negativeBalances({ limit: 2 });
     expect(report.rows.map(row => row.customerName)).toEqual(['Profundo', 'Devolución']);
-    expect(report.summary.customerCount).toBe(5);
+    expect(report.summary.customerCount).toBe(7);
   });
 
   it('rejects cashiers and never writes to the ledger', async () => {

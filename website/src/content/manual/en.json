@@ -494,7 +494,7 @@
           "id": "negative-balances",
           "title": "Review customers with a negative balance",
           "where": "Customers → Negative balances · manager or admin",
-          "intro": "This read-only report lists the customers whose account sums below zero. A negative balance can be an advance or an overpayment, or a return or void of a credit sale that reversed more than the customer owed.",
+          "intro": "This read-only report lists the customers whose account sums below zero. A negative balance is usually an advance or an overpayment. On older entries it can also come from a return or void of a credit sale that reversed more than the customer owed; returns and voids now reverse only what the customer owes.",
           "steps": [
             "Open Customers → Negative balances. The list runs from the most negative balance to the least negative.",
             "Check the cards at the top: how many customers have a negative balance and the sum of those balances.",

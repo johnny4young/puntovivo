@@ -10,8 +10,8 @@
     },
     "truncated": "Se muestran {{shown}} de {{total}} clientes.",
     "emptyTitle": "Sin saldos negativos",
-    "emptyState": "Ningún cliente tiene saldo por debajo de cero.",
     "exportCsv": "Exportar CSV",
+    "exportError": "No se pudo cargar la exportación CSV. Recargue la página e intente de nuevo.",
     "filename": "saldos-negativos",
     "noTaxId": "Sin documento",
     "columns": {

@@ -1,7 +1,6 @@
 /**
- * Read-only: the ledger cannot tell an overpayment from an over-reversed return
- * or void, so this only exposes the evidence. Sale reversals are the `adjustment`
- * rows tied to a sale, which only returns and voids write.
+ * Read-only. Sale reversals are the `adjustment` rows returns and voids tie to a
+ * sale; both now cap at what the customer owes, so the flag surfaces older ledgers.
  */
 import { sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
@@ -37,28 +36,43 @@ interface RawRow {
   includes_sale_reversal: number;
 }
 
-// Integer cents keep the running sum exact; julianday() orders both the
-// datetime('now') and ISO timestamp shapes the ledger holds, rowid breaks ties.
+// Balances round to cents like readCustomerBalance, so a listed balance matches
+// the customer ledger; the window pass only runs for customers already below
+// zero. julianday() orders both the datetime('now') and ISO timestamp shapes
+// the ledger holds, rowid breaks ties.
 const negativeBalancesSql = (tenantId: string) => sql`
-  WITH ordered AS (
+  WITH negative AS (
+    SELECT customer_id
+    FROM customer_ledger_entries
+    WHERE tenant_id = ${tenantId}
+    GROUP BY customer_id
+    HAVING ROUND(SUM(amount), 2) < 0
+  ),
+  running AS (
     SELECT
       e.customer_id,
       e.kind,
       e.occurred_at,
-      CAST(ROUND(e.amount * 100) AS INTEGER) AS cents,
       (e.kind = 'adjustment' AND e.reference_sale_id IS NOT NULL AND e.amount < 0) AS is_reversal,
-      SUM(CAST(ROUND(e.amount * 100) AS INTEGER)) OVER (
+      CAST(ROUND(ROUND(SUM(e.amount) OVER (
         PARTITION BY e.customer_id
         ORDER BY julianday(e.occurred_at), e.rowid
         ROWS UNBOUNDED PRECEDING
-      ) AS running_cents,
+      ), 2) * 100) AS INTEGER) AS running_cents,
       ROW_NUMBER() OVER (
         PARTITION BY e.customer_id
         ORDER BY julianday(e.occurred_at), e.rowid
       ) AS seq,
       COUNT(*) OVER (PARTITION BY e.customer_id) AS entry_count
     FROM customer_ledger_entries e
+    JOIN negative n ON n.customer_id = e.customer_id
     WHERE e.tenant_id = ${tenantId}
+  ),
+  ordered AS (
+    SELECT
+      *,
+      LAG(running_cents, 1, 0) OVER (PARTITION BY customer_id ORDER BY seq) AS previous_cents
+    FROM running
   ),
   latest AS (
     SELECT * FROM ordered WHERE seq = entry_count AND running_cents < 0
@@ -67,13 +81,13 @@ const negativeBalancesSql = (tenantId: string) => sql`
     SELECT o.customer_id, MAX(o.seq) AS start_seq
     FROM ordered o
     JOIN latest l ON l.customer_id = o.customer_id
-    WHERE o.running_cents < 0 AND o.running_cents - o.cents >= 0
+    WHERE o.running_cents < 0 AND o.previous_cents >= 0
     GROUP BY o.customer_id
   )
   SELECT
     l.customer_id,
     c.name AS customer_name,
-    c.tax_id AS customer_tax_id,
+    NULLIF(TRIM(c.tax_id), '') AS customer_tax_id,
     l.running_cents AS balance_cents,
     strftime('%Y-%m-%dT%H:%M:%SZ', l.occurred_at) AS last_entry_at,
     l.kind AS last_entry_kind,
@@ -85,8 +99,19 @@ const negativeBalancesSql = (tenantId: string) => sql`
   FROM latest l
   JOIN run_start r ON r.customer_id = l.customer_id
   JOIN customers c ON c.id = l.customer_id AND c.tenant_id = ${tenantId}
-  ORDER BY l.running_cents ASC, c.name COLLATE NOCASE ASC, l.customer_id ASC
 `;
+
+// SQLite's NOCASE only folds ASCII, so names starting with an accent would sort
+// after Z; the tie-break on equal balances runs here instead.
+const customerNameCollator = new Intl.Collator('es', { sensitivity: 'base' });
+
+function compareRows(a: RawRow, b: RawRow): number {
+  return (
+    a.balance_cents - b.balance_cents ||
+    customerNameCollator.compare(a.customer_name, b.customer_name) ||
+    (a.customer_id < b.customer_id ? -1 : a.customer_id > b.customer_id ? 1 : 0)
+  );
+}
 
 /** Every tenant customer with a negative ledger balance, most negative first. */
 export function listNegativeCustomerBalances(
@@ -94,7 +119,7 @@ export function listNegativeCustomerBalances(
   tenantId: string,
   limit: number
 ): NegativeBalancesReport {
-  const raw = db.all<RawRow>(negativeBalancesSql(tenantId));
+  const raw = db.all<RawRow>(negativeBalancesSql(tenantId)).sort(compareRows);
   const totalCents = raw.reduce((sum, row) => sum + row.balance_cents, 0);
   return {
     summary: { customerCount: raw.length, totalBalance: roundMoney(totalCents / 100) },

@@ -5,12 +5,14 @@ import { translateServerError } from '@/lib/translateServerError';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { Badge, Button, KpiTile, StatusStrip } from '@/components/ui';
 import { EmptyState } from '@/components/feedback/EmptyState';
+import { useToast } from '@/components/feedback/ToastProvider';
 
 const ROW_LIMIT = 500;
 
 /** Read-only list of customers whose receivable ledger sums below zero. */
 export function NegativeBalancesReportPage() {
   const { t } = useTranslation('receivables');
+  const toast = useToast();
   const query = trpc.reports.receivables.negativeBalances.useQuery(
     { limit: ROW_LIMIT },
     { staleTime: 30_000 }
@@ -21,7 +23,13 @@ export function NegativeBalancesReportPage() {
   const handleExport = async () => {
     if (rows.length === 0) return;
     // The export barrel stays out of the route chunk until someone exports.
-    const { exportToCSV } = await import('@/services/export/exportService');
+    let exportToCSV: typeof import('@/services/export/exportService').exportToCSV;
+    try {
+      ({ exportToCSV } = await import('@/services/export/exportService'));
+    } catch {
+      toast.error({ title: t('negativeBalances.exportError') });
+      return;
+    }
     exportToCSV(
       rows.map(row => ({
         customer: row.customerName,
@@ -101,11 +109,7 @@ export function NegativeBalancesReportPage() {
 
           <section className="card space-y-4 p-6">
             {rows.length === 0 ? (
-              <EmptyState
-                icon={Scale}
-                title={t('negativeBalances.emptyTitle')}
-                description={t('negativeBalances.emptyState')}
-              />
+              <EmptyState icon={Scale} title={t('negativeBalances.emptyTitle')} />
             ) : (
               <>
                 {summary.customerCount > rows.length && (
