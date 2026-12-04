@@ -23,7 +23,7 @@
  * than reaching the assertion under test.
  */
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, desc, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { createServer, type PuntovivoServer } from '../index.js';
@@ -812,6 +812,163 @@ describe('customerLedger.* router', () => {
       await expect(
         viewer.customerLedger.addTillPayment({ customerId, amount: 5_000 })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // addPayment in cash: same payable-unit rule as the register abono
+  // -------------------------------------------------------------------------
+
+  describe('addPayment cash payable unit', () => {
+    async function openAdminSession() {
+      const id = nanoid();
+      await getDatabase()
+        .insert(cashSessions)
+        .values({
+          id,
+          tenantId,
+          siteId: primarySiteId,
+          cashierId: adminUserId,
+          registerName: `Caja ${nanoid(4)}`,
+          openingFloat: 50_000,
+          openingCountDenominations: [],
+          expectedBalance: 50_000,
+          status: 'open',
+        });
+      return id;
+    }
+
+    async function seedDebt(customerId: string, amount: number) {
+      await getDatabase().insert(customerLedgerEntries).values({
+        id: nanoid(),
+        tenantId,
+        customerId,
+        kind: 'sale',
+        amount,
+      });
+    }
+
+    async function clearDrawers() {
+      const db = getDatabase();
+      await db.delete(cashMovements).where(eq(cashMovements.tenantId, tenantId));
+      await db.delete(cashSessions).where(eq(cashSessions.tenantId, tenantId));
+    }
+
+    // The admin's open drawer would otherwise capture later suites' cash abonos.
+    beforeEach(clearDrawers);
+    afterEach(clearDrawers);
+
+    it('refuses a fractional cash abono that does not settle the balance and writes nothing', async () => {
+      const customerId = await seedCustomer('Cartera Parcial');
+      await seedDebt(customerId, 4_999.5);
+      const sessionId = await openAdminSession();
+
+      await expect(
+        adminCaller().customerLedger.addPayment({
+          customerId,
+          amount: 3_000.5,
+          paymentMethod: 'cash',
+        })
+      ).rejects.toMatchObject({ cause: { errorCode: 'SALE_TENDER_NOT_PAYABLE_UNIT' } });
+
+      const db = getDatabase();
+      const entries = await db
+        .select()
+        .from(customerLedgerEntries)
+        .where(eq(customerLedgerEntries.customerId, customerId));
+      expect(entries).toHaveLength(1);
+      expect(
+        await db.select().from(cashMovements).where(eq(cashMovements.sessionId, sessionId))
+      ).toEqual([]);
+    });
+
+    it('settles a whole fractional balance with whole cash plus an audited residual', async () => {
+      const customerId = await seedCustomer('Cartera Fraccion');
+      await seedDebt(customerId, 4_999.4);
+      const sessionId = await openAdminSession();
+
+      const result = await adminCaller().customerLedger.addPayment({
+        customerId,
+        amount: 4_999.4,
+        paymentMethod: 'cash',
+      });
+
+      const db = getDatabase();
+      const entries = await db
+        .select()
+        .from(customerLedgerEntries)
+        .where(eq(customerLedgerEntries.customerId, customerId));
+      const payment = entries.find(row => row.kind === 'payment');
+      const residual = entries.find(row => row.kind === 'adjustment');
+      expect(payment).toMatchObject({ id: result.id, amount: -4_999 });
+      expect(residual).toMatchObject({ amount: -0.4 });
+      const movements = await db
+        .select()
+        .from(cashMovements)
+        .where(eq(cashMovements.sessionId, sessionId));
+      expect(movements).toEqual([
+        expect.objectContaining({ type: 'paid_in', amount: 4_999, referenceId: result.id }),
+      ]);
+      const session = await db
+        .select({ expectedBalance: cashSessions.expectedBalance })
+        .from(cashSessions)
+        .where(eq(cashSessions.id, sessionId))
+        .get();
+      expect(session?.expectedBalance).toBe(54_999);
+      const audit = await db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(eq(auditLogs.resourceId, customerId), eq(auditLogs.action, 'customer.ledger.adjust'))
+        )
+        .get();
+      expect(audit?.after).toMatchObject({ ledgerEntryId: residual?.id, amount: -0.4 });
+      expect(audit?.metadata).toMatchObject({
+        source: 'ledger_payable_rounding',
+        cashSessionId: sessionId,
+        paymentEntryId: result.id,
+      });
+      expect((await adminCaller().customerLedger.getBalance({ customerId })).balance).toBe(0);
+    });
+
+    it('applies the rule to cash recorded without an open drawer', async () => {
+      const customerId = await seedCustomer('Cartera Sin Caja');
+      await seedDebt(customerId, 10_000);
+
+      await expect(
+        adminCaller().customerLedger.addPayment({
+          customerId,
+          amount: 2_500.25,
+          paymentMethod: 'cash',
+        })
+      ).rejects.toMatchObject({ cause: { errorCode: 'SALE_TENDER_NOT_PAYABLE_UNIT' } });
+    });
+
+    it('keeps cents on non-cash abonos', async () => {
+      const customerId = await seedCustomer('Cartera Transferencia');
+      await seedDebt(customerId, 10_000);
+      const sessionId = await openAdminSession();
+
+      for (const paymentMethod of ['transfer', 'card', undefined] as const) {
+        await adminCaller().customerLedger.addPayment({
+          customerId,
+          amount: 1_000.25,
+          paymentMethod,
+        });
+      }
+
+      const db = getDatabase();
+      const entries = await db
+        .select()
+        .from(customerLedgerEntries)
+        .where(eq(customerLedgerEntries.customerId, customerId));
+      expect(entries.filter(row => row.kind === 'payment').map(row => row.amount)).toEqual([
+        -1_000.25, -1_000.25, -1_000.25,
+      ]);
+      expect(entries.some(row => row.kind === 'adjustment')).toBe(false);
+      expect(
+        await db.select().from(cashMovements).where(eq(cashMovements.sessionId, sessionId))
+      ).toEqual([]);
     });
   });
 
