@@ -60,10 +60,16 @@ export function matchesDocsQuery(text, query) {
 
   return terms.every(term => {
     if (haystack.includes(term)) return true;
-    // Allow 1-char trailing vowel inflection on 5+ letter words (e.g. olvide <-> olvido/olvida).
+    // Allow a different final vowel on 5+ letter words (olvide <-> olvido/olvida), but only
+    // as a whole word, so the bare stem never matches inside unrelated words.
     if (term.length >= 5 && /[aeio]$/.test(term)) {
-      return haystack.includes(term.slice(0, -1));
+      return inflectionPattern(term.slice(0, -1)).test(haystack);
     }
     return false;
   });
+}
+
+function inflectionPattern(stem) {
+  const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}[aeiou]s?(?![\\p{L}\\p{N}])`, 'u');
 }
