@@ -55,13 +55,39 @@ export function parseEmergencyRecoveryRequest(input: {
   return { email, outputPath: outputRequested ? rawOutput : null };
 }
 
+export const EMERGENCY_RECOVERY_APP_RUNNING_REASON =
+  'Puntovivo is currently running. Close it before issuing an emergency recovery code.';
+
 /** How a second launch exits; emergency mode must report failure, not a hand-off. */
 export function secondInstanceExit(emergencyRequested: boolean): { code: number; message: string } {
   return emergencyRequested
-    ? {
-        code: 2,
-        message:
-          '[emergency-recovery] Puntovivo is currently running. Close it before issuing an emergency recovery code.\n',
-      }
+    ? { code: 2, message: `[emergency-recovery] ${EMERGENCY_RECOVERY_APP_RUNNING_REASON}\n` }
     : { code: 0, message: 'Puntovivo is already running for this user; switching to it.\n' };
+}
+
+export interface EmergencyRecoveryRuntime {
+  platform: NodeJS.Platform;
+  isPackaged: boolean;
+}
+
+/**
+ * A packaged Windows build is a GUI-subsystem process: cmd.exe returns to its
+ * prompt before the app prints and never sees its exit code, and a shortcut or
+ * Run launch has no console at all, so results also go to a native dialog.
+ */
+export function emergencyRecoveryUsesNativeDialog(runtime: EmergencyRecoveryRuntime): boolean {
+  return runtime.platform === 'win32' && runtime.isPackaged;
+}
+
+export function reportEmergencyRecoveryFailure(
+  reason: string,
+  input: EmergencyRecoveryRuntime & {
+    writeStderr: (chunk: string) => void;
+    showErrorBox: (reason: string) => void;
+  }
+): void {
+  input.writeStderr(`[emergency-recovery] ${reason}\n`);
+  if (emergencyRecoveryUsesNativeDialog(input)) {
+    input.showErrorBox(reason);
+  }
 }

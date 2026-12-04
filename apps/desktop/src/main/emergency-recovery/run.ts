@@ -12,9 +12,32 @@ import {
   openSync,
   writeSync,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { EmbeddedServerHost } from '../server-host/contract.ts';
-import type { DesktopEmergencyRecoveryRequest } from './mode.ts';
+import {
+  emergencyRecoveryUsesNativeDialog,
+  type DesktopEmergencyRecoveryRequest,
+  type EmergencyRecoveryRuntime,
+} from './mode.ts';
+
+export interface EmergencyRecoverySavedNotice {
+  outputPath: string;
+  expiresAt: string;
+  ttlMinutes: number;
+}
+
+export interface EmergencyRecoveryPresentation extends EmergencyRecoveryRuntime {
+  userDataPath: string;
+  /** Awaited only where the console cannot be relied on; it never receives the code. */
+  showSaved: (notice: EmergencyRecoverySavedNotice) => Promise<void>;
+}
+
+export function defaultEmergencyRecoveryOutputPath(userDataPath: string, now: Date): string {
+  return join(
+    userDataPath,
+    `emergency-recovery-code-${now.toISOString().replace(/[:.]/g, '-')}.txt`
+  );
+}
 
 // Main cannot import @puntovivo/server, so this mirrors its formatter; a contract test pins both.
 export function formatDesktopEmergencyRecoveryOutput(result: {
@@ -80,9 +103,22 @@ export async function runDesktopEmergencyRecovery(input: {
   startServer: () => Promise<Pick<EmbeddedServerHost, 'issueEmergencyRecoveryCode'>>;
   stopServer: () => Promise<void>;
   writeStdout?: (chunk: string) => Promise<void>;
+  presentation?: EmergencyRecoveryPresentation;
+  now?: () => Date;
 }): Promise<{ email: string; code: string; expiresAt: string; ttlMinutes: number }> {
-  if (input.request.outputPath) {
-    assertOutputPathReady(input.request.outputPath);
+  const nativeDialog =
+    input.presentation !== undefined && emergencyRecoveryUsesNativeDialog(input.presentation);
+  // Without a reliable console the code always goes to a file the dialog points at.
+  const outputPath =
+    input.request.outputPath ??
+    (nativeDialog
+      ? defaultEmergencyRecoveryOutputPath(
+          input.presentation!.userDataPath,
+          (input.now ?? (() => new Date()))()
+        )
+      : null);
+  if (outputPath) {
+    assertOutputPathReady(outputPath);
   }
   // Resolves once the chunk is flushed: the caller exits right after, and console
   // and pipe writes can be asynchronous, which would drop the only copy of the code.
@@ -93,6 +129,7 @@ export async function runDesktopEmergencyRecovery(input: {
         process.stdout.write(chunk, error => (error ? reject(error) : resolve()));
       }));
   let started = false;
+  let issued: { email: string; code: string; expiresAt: string; ttlMinutes: number };
   try {
     const host = await input.startServer();
     started = true;
@@ -100,22 +137,31 @@ export async function runDesktopEmergencyRecovery(input: {
     if (!outcome.ok) {
       throw new Error(outcome.error);
     }
-    const formatted = formatDesktopEmergencyRecoveryOutput(outcome);
-    if (input.request.outputPath) {
-      writePrivateOutputFile(input.request.outputPath, formatted);
-      await writeStdout(outputWrittenMessage(input.request.outputPath));
-    } else {
-      await writeStdout(formatted);
-    }
-    return {
+    issued = {
       email: outcome.email,
       code: outcome.code,
       expiresAt: outcome.expiresAt,
       ttlMinutes: outcome.ttlMinutes,
     };
+    const formatted = formatDesktopEmergencyRecoveryOutput(issued);
+    if (outputPath) {
+      writePrivateOutputFile(outputPath, formatted);
+      await writeStdout(outputWrittenMessage(outputPath));
+    } else {
+      await writeStdout(formatted);
+    }
   } finally {
     if (started) {
       await input.stopServer().catch(() => undefined);
     }
   }
+  // After the stop, so the database is released while the dialog waits for the operator.
+  if (nativeDialog && outputPath) {
+    await input.presentation!.showSaved({
+      outputPath,
+      expiresAt: issued.expiresAt,
+      ttlMinutes: issued.ttlMinutes,
+    });
+  }
+  return issued;
 }
