@@ -25,7 +25,9 @@ test('direct image documents have a conventional favicon without a browser 404',
 test('self-hosted web fonts ship with SIL OFL-1.1 license notices and valid woff2 headers', () => {
   const fontsDir = path.join(website, 'src/assets/fonts');
   const license = readFileSync(path.join(fontsDir, 'OFL-LICENSES.txt'), 'utf8');
-  assert.match(license, /SIL Open Font License/);
+  assert.match(license, /SIL OPEN FONT LICENSE Version 1\.1/);
+  assert.match(license, /PREAMBLE/);
+  assert.match(license, /DISCLAIMER/);
   assert.match(license, /Inter/);
   assert.match(license, /Source Serif 4/);
   assert.match(license, /JetBrains Mono/);
@@ -85,6 +87,17 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
           );
         }
       }
+
+      // Shared Base.*.css must precede route-specific stylesheets so equal-specificity
+      // page overrides (.ct-contribute-l h2, .rm-vote-l h2, .sb-manifesto-l h2) win.
+      const contactoHtml = readFileSync(path.join(output, 'contacto/index.html'), 'utf8');
+      const baseCssIndex = contactoHtml.indexOf(`/_astro/${baseCss}`);
+      const contactoCssMatch = contactoHtml.match(/\/_astro\/Contacto\.[^"']+\.css/);
+      assert.ok(baseCssIndex !== -1 && contactoCssMatch, 'expected Base and Contacto CSS links');
+      assert.ok(
+        baseCssIndex < contactoHtml.indexOf(contactoCssMatch[0]),
+        `Base.*.css must load before Contacto.*.css under ${base}`
+      );
 
       for (const lang of ['es', 'en']) {
         const manual = JSON.parse(

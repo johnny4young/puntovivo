@@ -1,9 +1,12 @@
 ---
 // Shared document shell for every page in every locale.
 //
-// This replaces index.html + AppShell.jsx + the prerender's head injection.
-// The markup it emits is the whole page: there is no hydration root and no
-// framework bundle, so what ships is what the browser paints.
+// Shared chrome CSS MUST stay at the very top of frontmatter so Astro's
+// cssOrder emits Base.*.css before every child component/page stylesheet.
+import '../styles/fonts.css';
+import '../styles/tokens.css';
+import '../styles/site.css';
+
 import { headTagsFor } from '../lib/routeMeta.js';
 import { getAnalyticsConfig } from '../lib/leads.js';
 import { assetHref } from '../lib/paths.js';
@@ -12,12 +15,6 @@ import { useTranslations } from '../i18n/index.js';
 import Nav from '../components/Nav.astro';
 import Footer from '../components/Footer.astro';
 import interLatinFontUrl from '../assets/fonts/inter-latin-wght-normal.woff2?url';
-
-// Shared chrome CSS only. Landing and secondary pages import their own route
-// stylesheets so inner pages never download landing/other-page CSS rules.
-import '../styles/fonts.css';
-import '../styles/tokens.css';
-import '../styles/site.css';
 
 // A page is normally identified by its route, which resolves to the SEO block
 // in routeMeta. The 404 page has no route in the site's information
