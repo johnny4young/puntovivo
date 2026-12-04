@@ -129,6 +129,9 @@ export interface ReturnSaleInput {
   items?: ReturnLineInput[] | undefined;
   destination?: ReturnDestination | undefined;
   externalReferences?: ReturnExternalReferenceInput[] | undefined;
+  /** Receivable/store-credit split the operator confirmed in the preview. */
+  expectedSettlement?:
+    { customerLedgerReceivableAmount: number; storeCreditIssueAmount: number } | undefined;
 }
 
 /** The pre-commit fiscal payload is built from the same immutable return plan. */
@@ -1002,6 +1005,19 @@ export async function returnSale(
             trpcCode: 'CONFLICT',
             errorCode: 'SALE_RETURN_CHANGED',
             message: 'The returnable balance changed while the return was being prepared',
+          });
+        }
+        if (
+          input.expectedSettlement &&
+          (roundMoney(input.expectedSettlement.customerLedgerReceivableAmount) !==
+            committedPlan.customerLedgerReceivableAmount ||
+            roundMoney(input.expectedSettlement.storeCreditIssueAmount) !==
+              committedPlan.storeCreditIssueAmount)
+        ) {
+          throwServerError({
+            trpcCode: 'CONFLICT',
+            errorCode: 'SALE_RETURN_CHANGED',
+            message: 'The customer balance changed since the return was previewed',
           });
         }
         if (committedPlan.cashAmount > 0) {

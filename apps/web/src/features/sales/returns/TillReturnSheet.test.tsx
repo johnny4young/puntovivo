@@ -47,6 +47,12 @@ vi.mock('@/lib/trpc', () => ({
                 ? state.customAllocations.reduce((sum, row) => sum + row.amount, 0)
                 : refundAmount,
               cashAmount: state.customAllocations ? 0 : refundAmount,
+              customerLedgerReceivableAmount: (state.customAllocations ?? [])
+                .filter(row => row.destination === 'receivable')
+                .reduce((sum, row) => sum + row.amount, 0),
+              storeCreditIssueAmount: (state.customAllocations ?? [])
+                .filter(row => row.destination === 'store_credit')
+                .reduce((sum, row) => sum + row.amount, 0),
               allocations: state.customAllocations ?? [
                 {
                   salePaymentId: 'pay-1',
@@ -265,6 +271,7 @@ describe('TillReturnSheet', () => {
       items: [{ saleItemId: 'l-rice', quantity: 1 }],
       destination: 'original',
       reason: 'charge_error',
+      expectedSettlement: { customerLedgerReceivableAmount: 0, storeCreditIssueAmount: 0 },
     });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(hydrateFromReturn).not.toHaveBeenCalled();
@@ -470,6 +477,17 @@ describe('TillReturnSheet', () => {
       expect(amountBox.textContent?.match(/Store credit/gi)).toHaveLength(1);
       expect(amountBox).toHaveTextContent(/15[.,]000/);
       expect(amountBox).toHaveTextContent(/5[.,]000/);
+
+      await user.click(screen.getByTestId('till-return-reason-charge_error'));
+      await user.click(screen.getByTestId('till-return-submit'));
+      expect(returnSale).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedSettlement: {
+            customerLedgerReceivableAmount: 5_000,
+            storeCreditIssueAmount: 15_000,
+          },
+        })
+      );
     } finally {
       state.customAllocations = null;
     }

@@ -42,7 +42,7 @@ import { appRouter } from '../trpc/router.js';
 import { registerDevice } from '../services/devices/devicesService.js';
 import { completeSale } from '../application/sales/completeSale.js';
 import { getSaleRecord } from '../application/sales/sale-read.js';
-import { returnSale } from '../application/sales/partialReturnSale.js';
+import { previewSaleReturn, returnSale } from '../application/sales/partialReturnSale.js';
 import type { CompleteSaleContext } from '../application/sales/types.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 import { getProductStockTotal } from '../services/inventory-balances.js';
@@ -54,6 +54,7 @@ import { computeCashierPace } from '../services/cashier-pace.js';
 import { computeDayCloseSummary } from '../services/reports/day-close.js';
 import { computeCashierPace as computeCheckoutPace } from '../services/reports/cashier-pace.js';
 import { recordOperationStart } from '../services/operation-journal/journal.js';
+import { addCustomerLedgerPayment } from '../application/customers/addCustomerLedgerPayment.js';
 import { addCustomerTillPayment } from '../application/customers/addCustomerTillPayment.js';
 import { readCustomerBalance } from '../services/credit-limit.js';
 import { calendarDayInTimeZone } from '../services/reports/day-window.js';
@@ -2115,5 +2116,118 @@ describe('normalized partial returns', () => {
     expect(allocations).toEqual([
       { originalMethod: 'credit', destination: 'receivable', amount: 15_000 },
     ]);
+  });
+
+  async function seedPartiallyPaidCreditSale(name: string) {
+    const db = getDatabase();
+    const customerId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name,
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({ name: `${name} Insumo`, price: 20_000, stock: 4 });
+    const completed = await completeSale(context(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId, quantity: 2, unitPrice: 20_000, discount: 0 }],
+      payments: [{ method: 'credit', amount: 40_000, reference: null }],
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    return { db, customerId, saleId, lineId: await saleLineId(saleId) };
+  }
+
+  it('rejects a return when a customer payment lands between the preview and the confirmation', async () => {
+    const { db, customerId, saleId, lineId } =
+      await seedPartiallyPaidCreditSale('Cliente Vista Previa');
+    await addCustomerTillPayment(
+      { db, tenantId, siteId, user: { id: userId, role: 'admin' }, envelope: null },
+      { customerId, amount: 35_000, note: 'Abono previo' }
+    );
+    const items = [{ saleItemId: lineId, quantity: 1 }];
+    const preview = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      items,
+      destination: 'original',
+    });
+    expect(preview).toMatchObject({
+      customerLedgerReceivableAmount: 5_000,
+      storeCreditIssueAmount: 15_000,
+    });
+
+    await addCustomerTillPayment(
+      { db, tenantId, siteId, user: { id: userId, role: 'admin' }, envelope: null },
+      { customerId, amount: 5_000, note: 'Abono tras la vista previa' }
+    );
+
+    await expect(
+      returnSale(context({ deviceId }), {
+        id: saleId,
+        items,
+        destination: 'original',
+        expectedSettlement: {
+          customerLedgerReceivableAmount: preview.customerLedgerReceivableAmount,
+          storeCreditIssueAmount: preview.storeCreditIssueAmount,
+        },
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'SALE_RETURN_CHANGED' } });
+    expect(await db.select().from(saleReturns).where(eq(saleReturns.saleId, saleId)).all()).toEqual(
+      []
+    );
+
+    const fresh = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      items,
+      destination: 'original',
+    });
+    expect(fresh).toMatchObject({
+      customerLedgerReceivableAmount: 0,
+      storeCreditIssueAmount: 20_000,
+    });
+    await returnSale(context({ deviceId }), {
+      id: saleId,
+      items,
+      destination: 'original',
+      expectedSettlement: {
+        customerLedgerReceivableAmount: fresh.customerLedgerReceivableAmount,
+        storeCreditIssueAmount: fresh.storeCreditIssueAmount,
+      },
+    });
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0);
+  });
+
+  it('keeps store credit in whole payable units when the customer balance is fractional', async () => {
+    const { db, customerId, saleId, lineId } = await seedPartiallyPaidCreditSale(
+      'Cliente Saldo Fraccionado'
+    );
+    await addCustomerLedgerPayment(
+      { db, tenantId, siteId, user: { id: userId } },
+      { customerId, amount: 35_000.5, paymentMethod: 'transfer', note: 'Abono con centavos' }
+    );
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(4_999.5);
+
+    await returnSale(context({ deviceId }), {
+      id: saleId,
+      items: [{ saleItemId: lineId, quantity: 1 }],
+      destination: 'original',
+    });
+
+    const issued = await db
+      .select({ amount: storeCreditMovements.amount })
+      .from(storeCreditMovements)
+      .where(
+        and(eq(storeCreditMovements.tenantId, tenantId), eq(storeCreditMovements.saleId, saleId))
+      )
+      .all();
+    for (const row of issued) expect(Number.isInteger(row.amount)).toBe(true);
   });
 });

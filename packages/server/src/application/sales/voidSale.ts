@@ -43,7 +43,7 @@ import {
 } from '../../db/schema.js';
 import { getProductStockTotals } from '../../services/inventory-balances.js';
 import { throwServerError } from '../../lib/errorCodes.js';
-import { roundMoney } from '../../lib/money.js';
+import { floorPayable, roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import {
   getPersistedSaleCashContribution,
@@ -500,10 +500,12 @@ export async function voidSale(
         const createdStoreCreditAccountIds = new Set<string>();
         for (const [customerId, creditAmount] of creditByCustomer) {
           if (creditAmount <= 0) continue;
-          // Cap receivable cancellation at remaining debt; already-paid portions
-          // become store credit rather than negative debt or unauthorized drawer cash.
-          const currentOwed = roundMoney(
-            Math.max(0, readCustomerBalance(tx, ctx.tenantId, customerId))
+          // Cap receivable cancellation at the account's remaining debt (account-level
+          // by policy, not per sale); already-paid portions become store credit rather
+          // than negative debt or unauthorized drawer cash.
+          const currentOwed = floorPayable(
+            Math.max(0, readCustomerBalance(tx, ctx.tenantId, customerId)),
+            existing.currencyCode
           );
           const receivableReversal = roundMoney(Math.min(creditAmount, currentOwed));
           const paidCreditExcess = roundMoney(creditAmount - receivableReversal);

@@ -83,6 +83,14 @@ export {
   type AllowedCashRoundingStep,
 };
 
+/** Floor to the currency's payable unit, so a split never yields fractions of a peso. */
+export function floorPayable(value: number, currencyCode: string): number {
+  const unitCents = 10 ** (2 - Math.min(2, payableDecimals(currencyCode)));
+  return roundMoney(
+    (Math.floor(Math.round(roundMoney(value) * 100) / unitCents) * unitCents) / 100
+  );
+}
+
 /**
  * Round a value and return it only when its integer-cent representation is
  * exact in JavaScript. This is intentionally opt-in while legacy monetary

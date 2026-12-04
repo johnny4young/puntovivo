@@ -720,6 +720,57 @@ describe('voidSale (journal effects)', () => {
     expect(outboxAccountRows).toEqual([{ operation: 'create' }]);
   });
 
+  it('issues whole-unit store credit when voiding a credit sale with a fractional customer balance', async () => {
+    const db = getDatabase();
+    const customerId = nanoid();
+    const now = new Date().toISOString();
+    await db.insert(customers).values({
+      id: customerId,
+      tenantId,
+      name: 'Cliente Saldo Fraccionado',
+      creditLimit: 100_000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const productId = await seedProduct({
+      name: 'Producto Saldo Fraccionado',
+      sku: `VD-FR-${nanoid(6)}`,
+      stock: 5,
+      price: 40_000,
+    });
+    const completed = await completeSale(buildContext(), {
+      mode: 'fresh',
+      customerId,
+      items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 40_000, discount: 0 }],
+      payments: [{ method: 'credit', amount: 40_000, reference: null }],
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = (completed.sale as { id: string }).id;
+    // The fixture tenant defaults to a two-decimal currency; pesos have no cents.
+    await db.update(sales).set({ currencyCode: 'COP' }).where(eq(sales.id, saleId)).run();
+    await addCustomerLedgerPayment(
+      { db, tenantId, siteId, user: { id: userId } },
+      { customerId, amount: 35_000.5, paymentMethod: 'transfer', note: 'Abono con centavos' }
+    );
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(4_999.5);
+
+    await voidSale(buildContext(), { id: saleId, reason: 'Error de digitación' });
+
+    const issued = await db
+      .select({ amount: storeCreditMovements.amount })
+      .from(storeCreditMovements)
+      .where(
+        and(eq(storeCreditMovements.tenantId, tenantId), eq(storeCreditMovements.saleId, saleId))
+      )
+      .all();
+    expect(issued).toEqual([{ amount: 35_001 }]);
+    expect(readCustomerBalance(db, tenantId, customerId)).toBe(0.5);
+  });
+
   it('does not mint store credit when voiding a legacy credit sale with no ledger booking', async () => {
     const db = getDatabase();
     const customerId = nanoid();

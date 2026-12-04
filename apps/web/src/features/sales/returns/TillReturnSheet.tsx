@@ -433,6 +433,14 @@ function LoadedReturnForm({
       items: selection.selectedItems,
       destination,
       reason: reason!,
+      ...(preview
+        ? {
+            expectedSettlement: {
+              customerLedgerReceivableAmount: preview.customerLedgerReceivableAmount,
+              storeCreditIssueAmount: preview.storeCreditIssueAmount,
+            },
+          }
+        : {}),
       ...(previewState.referenceRows.length > 0
         ? { externalReferences: previewState.referenceRows }
         : {}),

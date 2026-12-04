@@ -34,6 +34,7 @@ import type { ServerErrorCode } from '../../lib/errorCodes.js';
 import {
   defaultCashRoundingStep,
   isCashOnlyTender,
+  floorPayable,
   payableDecimals,
   roundMoney,
   roundPayable,
@@ -1179,7 +1180,11 @@ export function buildReturnPlan(
   let remainingCustomerDebt =
     sale.customerId &&
     paymentSources.some(source => source.method === 'credit' && source.affectsCustomerLedger)
-      ? roundMoney(Math.max(0, readCustomerBalance(db, tenantId, sale.customerId)))
+      ? // Account-level cap by policy: the customer's whole balance, not this sale's share.
+        floorPayable(
+          Math.max(0, readCustomerBalance(db, tenantId, sale.customerId)),
+          sale.currencyCode
+        )
       : null;
   for (const [index, source] of paymentSources.entries()) {
     const key = source.id ?? `legacy:${source.method}`;
