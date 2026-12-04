@@ -242,4 +242,27 @@ describe('first-use ownership UI', () => {
     await waitFor(() => expect(mocks.login).toHaveBeenCalledOnce());
     expect(mocks.confirmCodes).not.toHaveBeenCalled();
   });
+
+  it('keeps the recovery codes on screen when sign-in fails and lets the user retry', async () => {
+    mocks.claim.mockResolvedValue({ created: true, recoveryCodes: ['AB12C-DE34F-GH56J-KM78N'] });
+    mocks.login.mockRejectedValueOnce(new Error('network transport lost'));
+    render(<InstallationSetupPage countries={countries} onSignIn={vi.fn()} />);
+    await business();
+    owner();
+    fill('token', 'b'.repeat(64));
+    fireEvent.click(screen.getByRole('button', { name: 'Create my workspace' }));
+
+    await screen.findByTestId('setup-recovery-codes');
+    fireEvent.click(screen.getByTestId('setup-recovery-confirm'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Your codes are still on this screen'
+    );
+    expect(screen.getByTestId('setup-recovery-codes')).toHaveTextContent('AB12C-DE34F-GH56J-KM78N');
+    expect(mocks.confirmCodes).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('setup-recovery-confirm'));
+    await waitFor(() => expect(mocks.login).toHaveBeenCalledTimes(2));
+    expect(mocks.login).toHaveBeenLastCalledWith({ email: 'owner@example.com', password });
+    await waitFor(() => expect(mocks.confirmCodes).toHaveBeenCalledOnce());
+  });
 });

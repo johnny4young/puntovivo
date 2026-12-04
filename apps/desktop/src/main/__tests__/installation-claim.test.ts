@@ -68,6 +68,19 @@ test('forwards validated initial recovery codes from auth.completeSetup', async 
   });
 });
 
+for (const malformed of [
+  ['not-a-code'],
+  ['AAAAA-BBBBB-CCCCC-DDDDD', 42],
+  'AAAAA-BBBBB-CCCCC-DDDDD',
+]) {
+  test(`drops malformed recovery codes instead of forwarding ${JSON.stringify(malformed)}`, async () => {
+    const f = fixture();
+    f.host.inject = async () =>
+      reply(200, [{ result: { data: { created: true, recoveryCodes: malformed } } }]);
+    assert.deepEqual(await f.handler(f.event, { ownerName: 'Owner' }), { ok: true });
+  });
+}
+
 for (const mode of [
   'hub',
   'no window',

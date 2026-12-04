@@ -219,28 +219,30 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
 
   const finishIntoWorkspace = async (confirmCodes: boolean) => {
     if (enteringWorkspace) return;
-    setEnteringWorkspace(true);
     const creds = pendingCredentials.current;
-    pendingCredentials.current = null;
     if (!creds) {
       setRecoveryCodes(null);
       setOutcome('created');
+      return;
+    }
+    setEnteringWorkspace(true);
+    setError(null);
+    try {
+      await login(creds);
+    } catch {
+      // Keep the one-time codes and credentials on screen so the user can retry.
+      setError(t('setup.enterFailed'));
       setEnteringWorkspace(false);
       return;
     }
+    pendingCredentials.current = null;
     try {
-      await login(creds);
-      if (confirmCodes) {
-        await vanillaClient.auth.confirmRecoveryCodes.mutate();
-        await utils.auth.recoveryCodeStatus.invalidate();
-      }
+      if (confirmCodes) await vanillaClient.auth.confirmRecoveryCodes.mutate();
     } catch {
-      await utils.auth.recoveryCodeStatus.invalidate().catch(() => undefined);
-      setRecoveryCodes(null);
-      setOutcome('created');
-    } finally {
-      setEnteringWorkspace(false);
+      /* Codes stay unconfirmed; the recovery banner prompts the admin to regenerate. */
     }
+    await utils.auth.recoveryCodeStatus.invalidate().catch(() => undefined);
+    setEnteringWorkspace(false);
   };
 
   return (
@@ -295,7 +297,7 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
                     {t('setup.recoveryCodesTitle')}
                   </h2>
                   <p className="text-sm leading-6 text-fg2">
-                    {t('setup.recoveryCodesDescription')}
+                    {t('setup.recoveryCodesDescription', { count: recoveryCodes.length })}
                   </p>
                 </div>
                 <ol
@@ -349,6 +351,14 @@ export function InstallationSetupPage({ countries, onSignIn }: InstallationSetup
                     {t('recovery:modal.print')}
                   </button>
                 </div>
+                {error && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-danger-500/20 bg-danger-50 p-3 text-sm text-danger-700"
+                  >
+                    {error}
+                  </p>
+                )}
                 <p className="text-xs leading-5 text-fg2">{t('setup.recoveryCodesLaterNote')}</p>
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
                   <button

@@ -33,10 +33,11 @@
     "signIn": "Ir a iniciar sesión",
     "failed": "No se pudo completar la configuración. Revise la conexión e inténtelo de nuevo. Si se completó en otra pantalla, inicie sesión con ese propietario.",
     "recoveryCodesTitle": "Guarde sus códigos de recuperación",
-    "recoveryCodesDescription": "Puntovivo funciona sin internet ni correo electrónico. Guarde estos 5 códigos de un solo uso fuera de este equipo por si alguna vez olvida su contraseña.",
+    "recoveryCodesDescription": "Puntovivo funciona sin internet ni correo electrónico. Guarde estos {{count}} códigos de un solo uso fuera de este equipo por si alguna vez olvida su contraseña.",
     "recoveryCodesLaterNote": "Si solo está probando Puntovivo como único usuario en este equipo, puede omitir este paso por ahora. Se le pedirá guardar sus códigos antes de agregar cuentas de personal.",
     "recoveryCodesSkip": "Guardar después",
     "recoveryCodesConfirm": "Ya los guardé, entrar al espacio de trabajo",
+    "enterFailed": "No pudimos iniciar su sesión. Sus códigos siguen en esta pantalla; intente de nuevo.",
     "enteringWorkspace": "Entrando al espacio de trabajo…"
   },
   "server": {
