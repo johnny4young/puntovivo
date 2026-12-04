@@ -1,13 +1,22 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Printer } from 'lucide-react';
+import { Copy, MessageCircle, Printer } from 'lucide-react';
 import { Modal } from '@/components/form-controls/Modal';
+import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { useToast } from '@/components/feedback/ToastProvider';
+import { buttonVariants } from '@/components/ui';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
-import { formatCurrency, formatDate, formatDateTime, formatNumber } from '@/lib/utils';
+import { cn, formatCurrency, formatDateTime, formatNumber } from '@/lib/utils';
 import { QUOTATION_STATUS_BADGE_CLASSES } from './quotationStatus';
 import { QuotationPrintError, printQuotationReceipt } from './quotationPrinter';
+import {
+  buildQuotationShareText,
+  buildQuotationWhatsAppUrl,
+  formatQuotationValidity,
+  isQuotationShareable,
+  type QuotationShareLabels,
+} from './quotationShare';
 import { formatQuotationTaxLabel } from './quotationTaxLabel';
 
 interface QuotationDetailsModalProps {
@@ -28,6 +37,7 @@ export function QuotationDetailsModal({
 }: QuotationDetailsModalProps) {
   const { t } = useTranslation(['quotations', 'quotationPayablesErrors', 'errors']);
   const toast = useToast();
+  const { timezone } = useResolvedLocale();
   const [isPrinting, setIsPrinting] = useState(false);
 
   const detailQuery = trpc.quotations.getById.useQuery(
@@ -62,6 +72,42 @@ export function QuotationDetailsModal({
   }
 
   const canPrint = !!detailQuery.data && !detailQuery.isLoading;
+  const shareLabels: QuotationShareLabels = {
+    header: t('details.share.header'),
+    customer: t('details.customerKicker'),
+    unnamedItem: t('details.columns.product'),
+    subtotal: t('details.totals.subtotal'),
+    discount: t('details.totals.discount'),
+    tax: t('details.totals.tax'),
+    total: t('details.totals.total'),
+    validity: t('details.validUntil'),
+    openValidity: t('details.share.openValidity'),
+    unreadableValidity: t('details.validityUnavailable'),
+    expired: t('details.share.expired'),
+    disclaimer: t('details.share.disclaimer'),
+    formatMoreLines: count => t('details.share.moreLines', { count }),
+  };
+  const shareContext = { timeZone: timezone };
+  const sharePayload =
+    detailQuery.data && isQuotationShareable(detailQuery.data.status)
+      ? {
+          text: buildQuotationShareText(detailQuery.data, shareLabels, shareContext),
+          whatsappUrl: buildQuotationWhatsAppUrl(detailQuery.data, shareLabels, shareContext),
+        }
+      : null;
+
+  async function handleCopyText() {
+    if (!sharePayload) return;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(sharePayload.text);
+      toast.success({ title: t('details.share.copiedToast') });
+    } catch {
+      toast.error({ title: t('details.share.copyErrorToast') });
+    }
+  }
 
   return (
     <Modal
@@ -70,7 +116,45 @@ export function QuotationDetailsModal({
       title={t('details.title')}
       size="xl"
       footer={
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            className="btn-secondary inline-flex items-center gap-2"
+            onClick={() => void handleCopyText()}
+            disabled={!sharePayload}
+            data-testid="quotation-copy-text"
+          >
+            <Copy className="h-4 w-4" aria-hidden="true" />
+            {t('details.share.copyText')}
+          </button>
+          {sharePayload ? (
+            <a
+              href={sharePayload.whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={cn(
+                buttonVariants({ variant: 'primary' }),
+                'inline-flex items-center gap-2'
+              )}
+              data-testid="quotation-share-whatsapp"
+            >
+              <MessageCircle className="h-4 w-4" aria-hidden="true" />
+              {t('details.share.openWhatsApp')}
+            </a>
+          ) : (
+            <button
+              type="button"
+              className={cn(
+                buttonVariants({ variant: 'primary' }),
+                'inline-flex items-center gap-2'
+              )}
+              disabled
+              data-testid="quotation-share-whatsapp"
+            >
+              <MessageCircle className="h-4 w-4" aria-hidden="true" />
+              {t('details.share.openWhatsApp')}
+            </button>
+          )}
           <button
             type="button"
             className="btn-secondary inline-flex items-center gap-2"
@@ -256,7 +340,8 @@ export function QuotationDetailsModal({
                 </p>
                 <p className="mt-2 text-xl font-bold tracking-[-0.02em] text-secondary-950">
                   {detailQuery.data.validUntil
-                    ? formatDate(detailQuery.data.validUntil)
+                    ? formatQuotationValidity(detailQuery.data.validUntil) ||
+                      t('details.validityUnavailable')
                     : t('history.validUntilNever')}
                 </p>
                 <p className="mt-1 text-[0.62rem] uppercase tracking-[0.18em] text-secondary-500">
