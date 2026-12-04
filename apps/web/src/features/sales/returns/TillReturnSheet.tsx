@@ -433,6 +433,14 @@ function LoadedReturnForm({
       items: selection.selectedItems,
       destination,
       reason: reason!,
+      ...(preview
+        ? {
+            expectedSettlement: {
+              customerLedgerReceivableAmount: preview.customerLedgerReceivableAmount,
+              storeCreditIssueAmount: preview.storeCreditIssueAmount,
+            },
+          }
+        : {}),
       ...(previewState.referenceRows.length > 0
         ? { externalReferences: previewState.referenceRows }
         : {}),
@@ -697,7 +705,20 @@ function RefundAmount({
   const { t } = useTranslation(['tillReturns', 'sales']);
   const plan = preview.preview;
   const amount = plan?.refundAmount ?? 0;
-  const parts = (plan?.allocations ?? []).filter(row => row.amount > 0);
+  const rawParts = (plan?.allocations ?? []).filter(row => row.amount > 0);
+  const parts: typeof rawParts = [];
+  for (const row of rawParts) {
+    const existing = parts.find(
+      candidate =>
+        candidate.destination === row.destination &&
+        (row.destination !== 'external' || candidate.originalMethod === row.originalMethod)
+    );
+    if (existing) {
+      existing.amount = Math.round((existing.amount + row.amount) * 100) / 100;
+    } else {
+      parts.push({ ...row });
+    }
+  }
   const destinations = new Set(parts.map(row => row.destination));
   const only = destinations.size === 1 ? parts[0] : undefined;
   let label = t('amount.generic');

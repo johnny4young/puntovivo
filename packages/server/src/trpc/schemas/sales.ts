@@ -463,6 +463,14 @@ export const returnSaleInput = z
     externalReferences: returnExternalReferencesInput,
     reason: z.string().trim().max(500).optional(),
     approvalRequestId: z.string().min(1).optional(),
+    // Settlement split the cashier saw in the preview; a drift rejects the return.
+    expectedSettlement: z
+      .object({
+        customerLedgerReceivableAmount: z.number().finite().min(0),
+        storeCreditIssueAmount: z.number().finite().min(0),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .superRefine(validateReturnSelection);
