@@ -205,6 +205,57 @@ function hasCsvHeaderDelimiter(text: string): boolean {
   return false;
 }
 
+function csvDataRowsAllHaveDelimiter(text: string): boolean {
+  let atCellStart = true;
+  let quoted = false;
+  let isHeader = true;
+  let rowHasContent = false;
+  let rowHasDelimiter = false;
+  let dataRows = 0;
+  const endRow = (): boolean => {
+    if (!isHeader && rowHasContent) {
+      dataRows += 1;
+      if (!rowHasDelimiter) return false;
+    }
+    isHeader = false;
+    rowHasContent = false;
+    rowHasDelimiter = false;
+    atCellStart = true;
+    return true;
+  };
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (quoted) {
+      if (char === '"' && text[index + 1] === '"') {
+        index += 1;
+      } else if (char === '"') {
+        quoted = false;
+        atCellStart = false;
+      }
+      continue;
+    }
+    if (char === '\n' || char === '\r') {
+      if (char === '\r' && text[index + 1] === '\n') index += 1;
+      if (!endRow()) return false;
+      continue;
+    }
+    if (char === '"' && atCellStart) {
+      quoted = true;
+      rowHasContent = true;
+      continue;
+    }
+    if (char === ',' || char === ';') {
+      rowHasContent = true;
+      rowHasDelimiter = true;
+      atCellStart = true;
+      continue;
+    }
+    if (char.trim().length > 0) rowHasContent = true;
+    atCellStart = false;
+  }
+  return endRow() && dataRows > 0;
+}
+
 export function parseClipboardTableText(
   text: string,
   sourceName = 'pasted-cells.tsv',
@@ -212,7 +263,12 @@ export function parseClipboardTableText(
 ): ParsedImportFile {
   const clean = text.replace(/^\uFEFF/, '');
   if (!clean.trim()) throw new ImportFileError('empty_file');
-  if (allowCsvFallback && !hasTsvHeaderTab(clean) && hasCsvHeaderDelimiter(clean)) {
+  if (
+    allowCsvFallback &&
+    !hasTsvHeaderTab(clean) &&
+    hasCsvHeaderDelimiter(clean) &&
+    csvDataRowsAllHaveDelimiter(clean)
+  ) {
     return parseCsvText(clean, sourceName, { maxRows, trimTrailingBlankHeaders: true });
   }
 

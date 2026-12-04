@@ -1,5 +1,5 @@
 import { ClipboardPaste, LoaderCircle, RotateCcw, Upload } from 'lucide-react';
-import { useState, type ClipboardEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CLIPBOARD_IMPORT_MIME,
@@ -35,6 +35,8 @@ export function ImportSourcePanel({
   const [isPasteOpen, setIsPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [prevFile, setPrevFile] = useState(file);
+  const pasteToggleRef = useRef<HTMLButtonElement>(null);
+  const focusAfterPasteRef = useRef<{ from: ParsedImportFile | null } | null>(null);
 
   if (file !== prevFile) {
     setPrevFile(file);
@@ -44,8 +46,19 @@ export function ImportSourcePanel({
     }
   }
 
+  useEffect(() => {
+    const pending = focusAfterPasteRef.current;
+    if (!pending) return;
+    if (fileError) focusAfterPasteRef.current = null;
+    if (!file || file === pending.from) return;
+    focusAfterPasteRef.current = null;
+    const next = document.querySelector<HTMLElement>('[data-import-primary-action]:not(:disabled)');
+    (next ?? pasteToggleRef.current)?.focus();
+  }, [file, fileError]);
+
   const submitPastedCells = (rawText: string) => {
     if (isBusy || rawText.trim().length === 0) return;
+    focusAfterPasteRef.current = { from: file };
     if (inputRef.current) inputRef.current.value = '';
     const rawName = t('paste.sourceName');
     const sourceName = rawName.toLocaleLowerCase().endsWith('.tsv') ? rawName : `${rawName}.tsv`;
@@ -123,6 +136,7 @@ export function ImportSourcePanel({
           }}
         />
         <Button
+          ref={pasteToggleRef}
           type="button"
           variant="outline"
           className="w-fit"

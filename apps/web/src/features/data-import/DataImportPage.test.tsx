@@ -495,6 +495,10 @@ describe(' through  DataImportPage', () => {
 
     expect(await screen.findByText('pasted-cells.tsv')).toBeInTheDocument();
     expect(screen.queryByLabelText(/Spreadsheet cells/i)).not.toBeInTheDocument();
+    // Closing the paste panel hands focus to the next primary action instead of dropping it on body.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate and preview' })).toHaveFocus()
+    );
     await user.click(screen.getByRole('button', { name: 'Validate and preview' }));
 
     expect(mocks.previewMutate).toHaveBeenCalledWith(

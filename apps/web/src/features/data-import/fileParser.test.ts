@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CLIPBOARD_IMPORT_MIME,
   decodeCsvBytes,
   ImportFileError,
   MAX_IMPORT_FILE_BYTES,
@@ -209,5 +210,39 @@ describe(' import file parser', () => {
     expect(() =>
       parseClipboardTableText('Nombre\tSKU\r\n"Kit sin cerrar\r\nOTRA\tSKU-2\r\n', 'celdas.tsv')
     ).toThrowError(expect.objectContaining<Partial<ImportFileError>>({ code: 'malformed_csv' }));
+  });
+
+  it('falls back to CSV for pasted text only when every data row carries the delimiter', async () => {
+    // One column whose header holds a comma or semicolon stays a single column.
+    expect(parseClipboardTableText('Nombre, marca\r\nCafé\r\nTé\r\n', 'pegado.tsv')).toEqual({
+      sourceName: 'pegado.tsv',
+      headers: ['Nombre, marca'],
+      rows: [
+        { rowNumber: 2, values: { 'Nombre, marca': 'Café' } },
+        { rowNumber: 3, values: { 'Nombre, marca': 'Té' } },
+      ],
+    });
+    expect(parseClipboardTableText('Nombre; marca\nCafé\n', 'pegado.tsv')).toEqual({
+      sourceName: 'pegado.tsv',
+      headers: ['Nombre; marca'],
+      rows: [{ rowNumber: 2, values: { 'Nombre; marca': 'Café' } }],
+    });
+    const viaPasteFile = await parseImportFile(
+      new File(['Nombre, marca\nCafé\n'], 'pegado.tsv', { type: CLIPBOARD_IMPORT_MIME }),
+      { maxRows: MAX_PRODUCT_IMPORT_ROWS }
+    );
+    expect(viaPasteFile.headers).toEqual(['Nombre, marca']);
+
+    // Real CSV text still parses as CSV, including quoted delimiters and trailing blank headers.
+    expect(parseClipboardTableText('Name,SKU\nCoffee,CAF-9\n', 'pasted.tsv')).toEqual({
+      sourceName: 'pasted.tsv',
+      headers: ['Name', 'SKU'],
+      rows: [{ rowNumber: 2, values: { Name: 'Coffee', SKU: 'CAF-9' } }],
+    });
+    expect(parseClipboardTableText('Nombre;SKU;\n"Café, 500g";CAF-1;\n', 'pegado.tsv')).toEqual({
+      sourceName: 'pegado.tsv',
+      headers: ['Nombre', 'SKU'],
+      rows: [{ rowNumber: 2, values: { Nombre: 'Café, 500g', SKU: 'CAF-1' } }],
+    });
   });
 });
