@@ -30,6 +30,7 @@ import {
   applyRecoveredPassword,
   generateRecoveryCodeBatch,
   hashRecoveryCodeBatch,
+  limitRecoveryVerification,
   normalizeRecoveryCode,
   RECOVERY_CODE_BATCH_SIZE,
   recoveryAttemptKey,
@@ -200,63 +201,70 @@ export const recoveryProcedures = {
     checkLoginIp(ctx.db, ip);
     checkLoginUsername(ctx.db, attemptKey);
 
-    const dummyHash = await getDummyPasswordHash();
-    const target = ctx.db
-      .select({
-        id: users.id,
-        tenantId: users.tenantId,
-        role: users.role,
-        isActive: users.isActive,
-        tenantActive: tenants.isActive,
-      })
-      .from(users)
-      .innerJoin(tenants, eq(tenants.id, users.tenantId))
-      .where(eq(users.email, email))
-      .get();
+    const { target, matchedRow } = await limitRecoveryVerification(async () => {
+      // Queued attempts re-check the throttle, so a burst stops once earlier failures land.
+      checkLoginIp(ctx.db, ip);
+      checkLoginUsername(ctx.db, attemptKey);
 
-    const candidateRows = target
-      ? ctx.db
-          .select({
-            id: accountRecoveryCodes.id,
-            codeHash: accountRecoveryCodes.codeHash,
-          })
-          .from(accountRecoveryCodes)
-          .where(
-            and(
-              eq(accountRecoveryCodes.userId, target.id),
-              eq(accountRecoveryCodes.tenantId, target.tenantId)
+      const dummyHash = await getDummyPasswordHash();
+      const target = ctx.db
+        .select({
+          id: users.id,
+          tenantId: users.tenantId,
+          role: users.role,
+          isActive: users.isActive,
+          tenantActive: tenants.isActive,
+        })
+        .from(users)
+        .innerJoin(tenants, eq(tenants.id, users.tenantId))
+        .where(eq(users.email, email))
+        .get();
+
+      const candidateRows = target
+        ? ctx.db
+            .select({
+              id: accountRecoveryCodes.id,
+              codeHash: accountRecoveryCodes.codeHash,
+            })
+            .from(accountRecoveryCodes)
+            .where(
+              and(
+                eq(accountRecoveryCodes.userId, target.id),
+                eq(accountRecoveryCodes.tenantId, target.tenantId)
+              )
             )
-          )
-          .all()
-      : [];
+            .all()
+        : [];
 
-    const normalizedCode = normalizeRecoveryCode(recoveryCode);
-    // Evaluate a fixed number of sequential Argon2id verifications without
-    // short-circuiting so timing cannot enumerate accounts while peak native
-    // memory stays bounded to one hash slot (64 MiB).
-    const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE, candidateRows.length);
-    let matchedIndex = -1;
-    for (let index = 0; index < slotCount; index += 1) {
-      const matched = await verifyPasswordSecurely(
-        candidateRows[index]?.codeHash ?? dummyHash,
-        normalizedCode
-      );
-      if (matched && index < candidateRows.length && matchedIndex === -1) {
-        matchedIndex = index;
+      const normalizedCode = normalizeRecoveryCode(recoveryCode);
+      // Evaluate a fixed number of sequential Argon2id verifications without
+      // short-circuiting so timing cannot enumerate accounts.
+      const slotCount = Math.max(RECOVERY_CODE_BATCH_SIZE, candidateRows.length);
+      let matchedIndex = -1;
+      for (let index = 0; index < slotCount; index += 1) {
+        const matched = await verifyPasswordSecurely(
+          candidateRows[index]?.codeHash ?? dummyHash,
+          normalizedCode
+        );
+        if (matched && index < candidateRows.length && matchedIndex === -1) {
+          matchedIndex = index;
+        }
       }
-    }
-    const matchedRow = matchedIndex >= 0 ? candidateRows[matchedIndex] : undefined;
+      const matchedRow = matchedIndex >= 0 ? candidateRows[matchedIndex] : undefined;
 
-    if (
-      !target ||
-      !matchedRow ||
-      !target.isActive ||
-      !target.tenantActive ||
-      target.role !== 'admin'
-    ) {
-      registerLoginFailure(ctx.db, ip, attemptKey);
-      invalidRecovery();
-    }
+      // The failure lands before the slot is released, so the next queued attempt sees it.
+      if (
+        !target ||
+        !matchedRow ||
+        !target.isActive ||
+        !target.tenantActive ||
+        target.role !== 'admin'
+      ) {
+        registerLoginFailure(ctx.db, ip, attemptKey);
+        invalidRecovery();
+      }
+      return { target, matchedRow };
+    });
 
     // Enforce the tenant's configured password policy only after the recovery
     // code verified, so unauthenticated probes cannot enumerate tenant policy.

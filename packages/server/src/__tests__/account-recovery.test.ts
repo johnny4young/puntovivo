@@ -362,6 +362,25 @@ describe('auth.recoverWithCode', () => {
     expect(login.user.id).toBe(owner.id);
   });
 
+  it('stops a concurrent burst at the email lock instead of verifying every queued attempt', async () => {
+    const { owner } = await ownerWithCode();
+    const caller = appRouter.createCaller(context());
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, () =>
+        caller.auth.recoverWithCode({
+          email: owner.email,
+          recoveryCode: generateRecoveryCode(),
+          newPassword: NEW_PASSWORD,
+        })
+      )
+    );
+    const codes = results.map(result =>
+      result.status === 'rejected' ? (result.reason as { code: string }).code : 'OK'
+    );
+    expect(codes.filter(code => code === 'UNAUTHORIZED')).toHaveLength(5);
+    expect(codes.filter(code => code === 'TOO_MANY_REQUESTS')).toHaveLength(1);
+  });
+
   it('is reachable over HTTP before any session exists', async () => {
     const { owner, code } = await ownerWithCode();
     const response = await server.app.inject({
