@@ -48,14 +48,19 @@ describe('copyText', () => {
     document.body.appendChild(dialog);
     button.focus();
     let host: Element | null = null;
+    let fontSize = '';
     execCommand.mockImplementation(() => {
-      host = document.activeElement?.parentElement ?? null;
+      const active = document.activeElement as HTMLElement | null;
+      host = active?.parentElement ?? null;
+      fontSize = active?.style.fontSize ?? '';
       return true;
     });
 
     await expect(copyText('code')).resolves.toBe(true);
 
     expect(host).toBe(dialog);
+    // A smaller focused field makes iOS Safari zoom the page.
+    expect(fontSize).toBe('16px');
   });
 
   it('reports failure when both paths fail', async () => {

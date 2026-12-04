@@ -34,6 +34,8 @@ function copyWithExecCommand(text: string): boolean {
   textarea.style.left = '0';
   textarea.style.opacity = '0';
   textarea.style.pointerEvents = 'none';
+  // Below 16px, iOS Safari zooms the page when the field takes focus.
+  textarea.style.fontSize = '16px';
   host.appendChild(textarea);
   try {
     textarea.focus({ preventScroll: true });
