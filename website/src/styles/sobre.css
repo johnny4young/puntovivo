@@ -1,0 +1,310 @@
+/* ============================================================
+ * sobre · About
+ * ============================================================ */
+.sb-hero-card {
+  padding: 22px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
+  background: color-mix(in oklch, var(--card) 96%, var(--surface-lift));
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.sb-hero-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
+}
+.sb-hero-card-head .t {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 15px;
+  color: var(--secondary-950);
+  letter-spacing: -0.02em;
+}
+.sb-hero-card-head .s {
+  display: block;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--secondary-500);
+  margin-top: 2px;
+}
+.sb-hero-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.sb-hero-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg3);
+  line-height: 1.6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.sb-manifesto {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.4fr);
+  gap: 60px;
+  padding: 60px 64px;
+  border-radius: 32px;
+  border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
+  background:
+    radial-gradient(
+      circle at 0% 100%,
+      color-mix(in oklch, var(--primary) 9%, transparent),
+      transparent 60%
+    ),
+    color-mix(in oklch, var(--surface) 92%, transparent);
+  box-shadow: var(--shadow-panel);
+  align-items: start;
+}
+.sb-manifesto-l h2 {
+  margin: 8px 0 0;
+  font-size: clamp(30px, 3.6vw, 44px);
+  line-height: 1.05;
+  color: var(--secondary-950);
+}
+.sb-manifesto-l h2 em {
+  font-style: normal;
+  color: var(--primary-700);
+}
+.sb-manifesto-r p {
+  margin: 0 0 16px;
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--fg2);
+}
+.sb-manifesto-r p:last-child {
+  margin-bottom: 0;
+}
+.sb-manifesto-r p b {
+  color: var(--secondary-950);
+  font-weight: 600;
+}
+@media (max-width: 980px) {
+  .sb-manifesto {
+    grid-template-columns: 1fr;
+    padding: 36px 28px;
+    gap: 24px;
+  }
+}
+
+.sb-values {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+@media (max-width: 980px) {
+  .sb-values {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .sb-values {
+    grid-template-columns: 1fr;
+  }
+}
+.sb-value {
+  position: relative;
+  padding: 24px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
+  background: color-mix(in oklch, var(--surface) 92%, transparent);
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sb-value .num {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg4);
+  letter-spacing: 0.18em;
+}
+.sb-value .glyph {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: color-mix(in oklch, var(--primary-50) 80%, transparent);
+  color: var(--primary-700);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in oklch, var(--primary) 18%, transparent);
+}
+.sb-value h3 {
+  margin: 6px 0 0;
+  font-size: 17px;
+  color: var(--secondary-950);
+  font-weight: 600;
+}
+.sb-value p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--fg2);
+  line-height: 1.55;
+}
+
+.sb-team {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+@media (max-width: 980px) {
+  .sb-team {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .sb-team {
+    grid-template-columns: 1fr;
+  }
+}
+.sb-member {
+  padding: 20px;
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.sb-member .ava {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: color-mix(in oklch, var(--primary-100) 80%, transparent);
+  color: var(--primary-700);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  border: 1px solid color-mix(in oklch, var(--primary) 18%, transparent);
+}
+.sb-member .body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.sb-member .n {
+  font-family: var(--font-display);
+  font-size: 17px;
+  color: var(--secondary-950);
+  letter-spacing: -0.02em;
+}
+.sb-member .r {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--primary-700);
+}
+.sb-member p {
+  margin: 8px 0 0;
+  font-size: 13.5px;
+  color: var(--fg2);
+  line-height: 1.55;
+}
+
+.sb-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.sb-tl-row {
+  display: grid;
+  grid-template-columns: 88px 32px 1fr;
+  gap: 18px;
+  padding: 14px 0;
+  align-items: start;
+}
+.sb-tl-row .when {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding-top: 6px;
+  gap: 2px;
+}
+.sb-tl-row .when .y {
+  font-family: var(--font-display);
+  font-size: 22px;
+  color: var(--secondary-950);
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.sb-tl-row .when .q {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--secondary-500);
+}
+.sb-tl-row .line {
+  position: relative;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 14px;
+}
+.sb-tl-row .line .dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow: 0 0 0 4px color-mix(in oklch, var(--primary-100) 70%, transparent);
+}
+.sb-tl-row .line .rail {
+  flex: 1;
+  width: 2px;
+  min-height: 32px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklch, var(--primary) 30%, transparent),
+    color-mix(in oklch, var(--line) 80%, transparent)
+  );
+  margin-top: 8px;
+}
+.sb-tl-row .body {
+  padding: 12px 18px;
+  border-radius: 18px;
+  border: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
+  background: color-mix(in oklch, var(--surface) 92%, transparent);
+}
+.sb-tl-row .body h4 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: var(--secondary-950);
+  font-weight: 600;
+}
+.sb-tl-row .body p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--fg2);
+  line-height: 1.55;
+}
+@media (max-width: 640px) {
+  .sb-tl-row {
+    grid-template-columns: 60px 24px 1fr;
+  }
+  .sb-tl-row .when .y {
+    font-size: 18px;
+  }
+}
+

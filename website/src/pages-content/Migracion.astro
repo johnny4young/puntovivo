@@ -3,6 +3,7 @@ import PageHeader from '../components/PageHeader.astro';
 import Icon from '../components/Icon.astro';
 import { useTranslations } from '../i18n/index.js';
 import { localizedHref } from '../lib/paths.js';
+import '../styles/pages.css';
 
 const { lang } = Astro.props;
 const t = useTranslations(lang);

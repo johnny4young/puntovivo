@@ -8,6 +8,8 @@ import Capturas from '../components/Capturas.astro';
 import AIFaq from '../components/AIFaq.astro';
 import { useTranslations } from '../i18n/index.js';
 import { localizedHref } from '../lib/paths.js';
+import '../styles/landing.css';
+import '../styles/ai-section.css';
 
 const { lang } = Astro.props;
 const t = useTranslations(lang);

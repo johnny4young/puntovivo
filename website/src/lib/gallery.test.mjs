@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -22,6 +22,22 @@ test('direct image documents have a conventional favicon without a browser 404',
   assert.equal(icon.subarray(22, 30).toString('hex'), '89504e470d0a1a0a');
 });
 
+test('self-hosted web fonts ship with SIL OFL-1.1 license notices and valid woff2 headers', () => {
+  const fontsDir = path.join(website, 'src/assets/fonts');
+  const license = readFileSync(path.join(fontsDir, 'OFL-LICENSES.txt'), 'utf8');
+  assert.match(license, /SIL Open Font License/);
+  assert.match(license, /Inter/);
+  assert.match(license, /Source Serif 4/);
+  assert.match(license, /JetBrains Mono/);
+
+  const woff2Files = readdirSync(fontsDir).filter(name => name.endsWith('.woff2'));
+  assert.equal(woff2Files.length, 8);
+  for (const file of woff2Files) {
+    const buf = readFileSync(path.join(fontsDir, file));
+    assert.equal(buf.subarray(0, 4).toString('ascii'), 'wOF2', `${file} must be valid woff2`);
+  }
+});
+
 // Exercise the actual Astro component and BASE_URL replacement, not a second
 // implementation of the URL helper that could pass while the gallery breaks.
 for (const base of ['/', '/puntovivo', '/puntovivo/']) {
@@ -40,6 +56,35 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
       );
 
       const prefix = base.replace(/\/$/, '');
+      const astroAssets = readdirSync(path.join(output, '_astro'));
+      const baseCss = astroAssets.find(name => /^Base\.[^.]+\.css$/.test(name));
+      assert.ok(baseCss, 'expected shared Base.*.css bundle');
+      assert.ok(
+        statSync(path.join(output, '_astro', baseCss)).size < 32_768,
+        `shared ${baseCss} must stay route-scoped (< 32 KiB)`
+      );
+
+      for (const relHtml of ['index.html', 'migracion/index.html', 'seguridad/index.html']) {
+        const builtHtml = readFileSync(path.join(output, relHtml), 'utf8');
+        assert.doesNotMatch(
+          builtHtml,
+          /fonts\.googleapis\.com|fonts\.gstatic\.com/,
+          `${relHtml} must not depend on external Google Fonts`
+        );
+        assert.ok(
+          builtHtml.includes(
+            `<link rel="preload" href="${prefix}/_astro/inter-latin-wght-normal.`
+          ) && builtHtml.includes('as="font" type="font/woff2" crossorigin'),
+          `${relHtml} must preload the self-hosted Inter Latin font under ${base}`
+        );
+        if (relHtml !== 'index.html') {
+          assert.doesNotMatch(
+            builtHtml,
+            /\/_astro\/Landing\.[^"']+\.css/,
+            `${relHtml} must not load the landing-only stylesheet`
+          );
+        }
+      }
 
       for (const lang of ['es', 'en']) {
         const manual = JSON.parse(
