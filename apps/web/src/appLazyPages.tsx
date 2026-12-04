@@ -91,6 +91,10 @@ export const FiscalDocumentListPage = lazyPage(async () => ({
 export const ProfitMarginReportPage = lazyPage(async () => ({
   default: (await import('@/features/reports/ProfitMarginReportPage')).ProfitMarginReportPage,
 }));
+export const NegativeBalancesReportPage = lazyPage(async () => ({
+  default: (await import('@/features/reports/NegativeBalancesReportPage'))
+    .NegativeBalancesReportPage,
+}));
 export const AccountingExportPage = lazyPage(async () => ({
   default: (await import('@/features/reports/AccountingExportPage')).AccountingExportPage,
 }));

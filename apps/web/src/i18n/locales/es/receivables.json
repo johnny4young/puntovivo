@@ -1,0 +1,37 @@
+{
+  "negativeBalances": {
+    "kicker": "Clientes",
+    "title": "Saldos negativos",
+    "loading": "Cargando el reporte…",
+    "error": "No se pudo cargar el reporte de saldos negativos.",
+    "summary": {
+      "customers": "Clientes",
+      "total": "Saldo total"
+    },
+    "truncated": "Se muestran {{shown}} de {{total}} clientes.",
+    "emptyTitle": "Sin saldos negativos",
+    "emptyState": "Ningún cliente tiene saldo por debajo de cero.",
+    "exportCsv": "Exportar CSV",
+    "filename": "saldos-negativos",
+    "noTaxId": "Sin documento",
+    "columns": {
+      "customer": "Cliente",
+      "taxId": "Documento",
+      "balance": "Saldo",
+      "lastEntry": "Último movimiento",
+      "lastEntryAt": "Fecha del último movimiento",
+      "lastEntryKind": "Tipo del último movimiento",
+      "reversal": "Incluye devolución o anulación"
+    },
+    "kind": {
+      "sale": "Venta a crédito",
+      "payment": "Abono",
+      "adjustment": "Ajuste",
+      "sale_reversal": "Devolución o anulación"
+    },
+    "reversal": {
+      "yes": "Sí",
+      "no": "No"
+    }
+  }
+}

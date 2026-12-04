@@ -54,6 +54,7 @@ const ROUTE_TABLE: ReadonlyArray<
   ['/fiscal-reports', 'fiscalReports'],
   ['/profitability', 'profitability'],
   ['/accounting-export', 'accountingExport'],
+  ['/negative-balances', 'negativeBalances'],
   ['/company', 'company'],
   ['/design-system', 'designSystem'],
   ['/data-import', 'dataImport'],

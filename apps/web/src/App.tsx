@@ -51,6 +51,7 @@ import {
   FiscalDocumentListPage,
   AccountingExportPage,
   ProfitMarginReportPage,
+  NegativeBalancesReportPage,
   GeographyPage,
   InventoryPage,
   KdsHomePlaceholder,
@@ -429,6 +430,14 @@ function App() {
                 element={
                   <ShellRoute allowedRoles={adminOnlyRoles}>
                     <ProfitMarginReportPage />
+                  </ShellRoute>
+                }
+              />
+              <Route
+                path="negative-balances"
+                element={
+                  <ShellRoute allowedRoles={managerOrAdminRoles}>
+                    <NegativeBalancesReportPage />
                   </ShellRoute>
                 }
               />

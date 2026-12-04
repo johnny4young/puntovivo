@@ -1,0 +1,37 @@
+{
+  "negativeBalances": {
+    "kicker": "Customers",
+    "title": "Negative balances",
+    "loading": "Loading the report…",
+    "error": "Could not load the negative balances report.",
+    "summary": {
+      "customers": "Customers",
+      "total": "Total balance"
+    },
+    "truncated": "Showing {{shown}} of {{total}} customers.",
+    "emptyTitle": "No negative balances",
+    "emptyState": "No customer has a balance below zero.",
+    "exportCsv": "Export CSV",
+    "filename": "negative-balances",
+    "noTaxId": "No document",
+    "columns": {
+      "customer": "Customer",
+      "taxId": "Document",
+      "balance": "Balance",
+      "lastEntry": "Last entry",
+      "lastEntryAt": "Last entry date",
+      "lastEntryKind": "Last entry type",
+      "reversal": "Includes return or void"
+    },
+    "kind": {
+      "sale": "Credit sale",
+      "payment": "Payment",
+      "adjustment": "Adjustment",
+      "sale_reversal": "Return or void"
+    },
+    "reversal": {
+      "yes": "Yes",
+      "no": "No"
+    }
+  }
+}
