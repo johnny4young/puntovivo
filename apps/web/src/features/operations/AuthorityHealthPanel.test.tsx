@@ -2,10 +2,15 @@
  * Tests for AuthorityHealthPanel.
  */
 
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import { restoreClipboard, stubClipboard } from '@/test/clipboard';
 import { fireEvent, render, screen, waitFor } from '@/test/utils';
 import { AuthorityHealthPanel } from './AuthorityHealthPanel';
 
+const { toastSuccess, toastError } = vi.hoisted(() => ({
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+}));
 const invalidateAuthorityStatus = vi.fn();
 const createPairingMutate = vi.fn();
 const revokeMutate = vi.fn();
@@ -136,8 +141,8 @@ vi.mock('@/features/auth/AuthProvider', () => ({
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
   useToast: () => ({
-    success: vi.fn(),
-    error: vi.fn(),
+    success: toastSuccess,
+    error: toastError,
     info: vi.fn(),
     warning: vi.fn(),
   }),
@@ -145,11 +150,16 @@ vi.mock('@/components/feedback/ToastProvider', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(navigator, {
-    clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
-  });
+  stubClipboard({ asyncApi: 'resolve', legacyCopy: false });
   vi.spyOn(window, 'confirm').mockReturnValue(true);
 });
+
+afterEach(() => restoreClipboard());
+
+async function showPairingCode(): Promise<void> {
+  fireEvent.click(screen.getByTestId('authority-create-pairing-code'));
+  expect(await screen.findByText('ABCD-2345')).toBeInTheDocument();
+}
 
 describe('AuthorityHealthPanel', () => {
   it('renders topology summary and hub-client row', () => {
@@ -175,6 +185,30 @@ describe('AuthorityHealthPanel', () => {
       expiresInMinutes: 10,
     });
     expect(await screen.findByText('ABCD-2345')).toBeInTheDocument();
+  });
+
+  it('copies the pairing code through the legacy fallback without a secure context', async () => {
+    const { legacyCopied } = stubClipboard({ asyncApi: 'missing', legacyCopy: true });
+    render(<AuthorityHealthPanel />);
+    await showPairingCode();
+
+    fireEvent.click(screen.getByTestId('authority-copy-pairing-code'));
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1));
+    expect(legacyCopied).toEqual(['ABCD-2345']);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed copy instead of claiming success', async () => {
+    stubClipboard({ asyncApi: 'missing', legacyCopy: false });
+    render(<AuthorityHealthPanel />);
+    await showPairingCode();
+    toastSuccess.mockClear();
+
+    fireEvent.click(screen.getByTestId('authority-copy-pairing-code'));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it('revokes a hub-client terminal after confirmation', async () => {

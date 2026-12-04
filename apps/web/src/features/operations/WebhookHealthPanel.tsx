@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, Copy, Link2, RefreshCw, ShieldAlert, Webhook } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui';
+import { copyText } from '@/lib/clipboard';
 import { trpc } from '@/lib/trpc';
 
 const EVENT_TYPES = [
@@ -22,13 +23,8 @@ export function WebhookHealthPanel(): React.ReactElement {
   const [copied, setCopied] = useState(false);
 
   const copySecret = async (): Promise<void> => {
-    if (!oneTimeSecret || !navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(oneTimeSecret);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
+    if (!oneTimeSecret) return;
+    setCopied(await copyText(oneTimeSecret));
   };
 
   const refresh = async (): Promise<void> => {
@@ -71,9 +67,7 @@ export function WebhookHealthPanel(): React.ReactElement {
               <div>
                 <p className="pv-kicker">{t('kicker')}</p>
                 <h2 className="text-xl font-semibold text-secondary-950">{t('title')}</h2>
-                <p className="mt-1 max-w-2xl text-sm text-secondary-600">
-                  {t('description')}
-                </p>
+                <p className="mt-1 max-w-2xl text-sm text-secondary-600">{t('description')}</p>
               </div>
             </div>
             <button className="btn-secondary" type="button" onClick={() => void refresh()}>
@@ -84,14 +78,24 @@ export function WebhookHealthPanel(): React.ReactElement {
         </div>
 
         <div className="grid gap-3 p-5 sm:grid-cols-3 sm:p-6">
-          <Metric label={t('metrics.subscriptions')} value={rows.filter(row => row.enabled).length} />
+          <Metric
+            label={t('metrics.subscriptions')}
+            value={rows.filter(row => row.enabled).length}
+          />
           <Metric label={t('metrics.delivered')} value={delivered} tone="positive" />
-          <Metric label={t('metrics.attention')} value={deadLetters.length + pending} tone={deadLetters.length ? 'danger' : 'neutral'} />
+          <Metric
+            label={t('metrics.attention')}
+            value={deadLetters.length + pending}
+            tone={deadLetters.length ? 'danger' : 'neutral'}
+          />
         </div>
       </section>
 
       {oneTimeSecret && (
-        <section className="rounded-2xl border border-warning-300 bg-warning-50 p-5" aria-live="polite">
+        <section
+          className="rounded-2xl border border-warning-300 bg-warning-50 p-5"
+          aria-live="polite"
+        >
           <div className="flex items-start gap-3">
             <ShieldAlert className="mt-0.5 h-5 w-5 text-warning-700" />
             <div className="min-w-0 flex-1">
@@ -101,11 +105,7 @@ export function WebhookHealthPanel(): React.ReactElement {
                 {oneTimeSecret}
               </code>
               <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  className="btn-secondary"
-                  type="button"
-                  onClick={() => void copySecret()}
-                >
+                <button className="btn-secondary" type="button" onClick={() => void copySecret()}>
                   <Copy className="h-4 w-4" />
                   {copied ? t('secret.copied') : t('secret.copy')}
                 </button>
@@ -141,7 +141,13 @@ export function WebhookHealthPanel(): React.ReactElement {
           </label>
           <label className="space-y-2 text-sm font-medium text-secondary-800">
             {t('create.destination')}
-            <input className="input" name="destinationUrl" type="url" required placeholder="https://" />
+            <input
+              className="input"
+              name="destinationUrl"
+              type="url"
+              required
+              placeholder="https://"
+            />
           </label>
           <button className="btn-primary" type="submit" disabled={create.isPending}>
             <Link2 className="h-4 w-4" />
@@ -153,7 +159,9 @@ export function WebhookHealthPanel(): React.ReactElement {
 
       <section className="card p-5 sm:p-6">
         <h3 className="text-lg font-semibold text-secondary-950">{t('subscriptions.title')}</h3>
-        {subscriptions.isLoading && <p className="mt-4 text-sm text-secondary-600">{t('operations:common.loading')}</p>}
+        {subscriptions.isLoading && (
+          <p className="mt-4 text-sm text-secondary-600">{t('operations:common.loading')}</p>
+        )}
         {!subscriptions.isLoading && rows.length === 0 && (
           <p className="mt-4 rounded-xl bg-secondary-50 p-4 text-sm text-secondary-600">
             {t('subscriptions.empty')}
@@ -182,7 +190,11 @@ export function WebhookHealthPanel(): React.ReactElement {
                 {!row.revokedAt && (
                   <div className="flex flex-wrap gap-2">
                     {row.enabled && (
-                      <button className="btn-secondary" type="button" onClick={() => disable.mutate({ id: row.id })}>
+                      <button
+                        className="btn-secondary"
+                        type="button"
+                        onClick={() => disable.mutate({ id: row.id })}
+                      >
                         {t('actions.disable')}
                       </button>
                     )}
@@ -194,7 +206,9 @@ export function WebhookHealthPanel(): React.ReactElement {
                         else setConfirmRevokeId(row.id);
                       }}
                     >
-                      {confirmRevokeId === row.id ? t('actions.confirmRevoke') : t('actions.revoke')}
+                      {confirmRevokeId === row.id
+                        ? t('actions.confirmRevoke')
+                        : t('actions.revoke')}
                     </button>
                   </div>
                 )}
@@ -207,11 +221,22 @@ export function WebhookHealthPanel(): React.ReactElement {
       <section className="card p-5 sm:p-6">
         <h3 className="text-lg font-semibold text-secondary-950">{t('deliveries.title')}</h3>
         <div className="mt-4 space-y-3">
-          {deliveryRows.length === 0 && <p className="text-sm text-secondary-600">{t('deliveries.empty')}</p>}
+          {deliveryRows.length === 0 && (
+            <p className="text-sm text-secondary-600">{t('deliveries.empty')}</p>
+          )}
           {deliveryRows.map(row => (
-            <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-secondary-200 p-4">
+            <div
+              key={row.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-secondary-200 p-4"
+            >
               <div className="flex items-center gap-3">
-                <CheckCircle2 className={row.status === 'delivered' ? 'h-5 w-5 text-success-700' : 'h-5 w-5 text-warning-700'} />
+                <CheckCircle2
+                  className={
+                    row.status === 'delivered'
+                      ? 'h-5 w-5 text-success-700'
+                      : 'h-5 w-5 text-warning-700'
+                  }
+                />
                 <div>
                   <p className="font-medium text-secondary-950">{t(`status.${row.status}`)}</p>
                   <p className="text-xs text-secondary-600">
@@ -228,7 +253,11 @@ export function WebhookHealthPanel(): React.ReactElement {
                 </div>
               </div>
               {row.status === 'dead_letter' && (
-                <button className="btn-secondary" type="button" onClick={() => retry.mutate({ outboxId: row.outboxId })}>
+                <button
+                  className="btn-secondary"
+                  type="button"
+                  onClick={() => retry.mutate({ outboxId: row.outboxId })}
+                >
                   <RefreshCw className="h-4 w-4" />
                   {t('actions.retry')}
                 </button>
@@ -241,8 +270,21 @@ export function WebhookHealthPanel(): React.ReactElement {
   );
 }
 
-function Metric({ label, value, tone = 'neutral' }: { label: string; value: number; tone?: 'neutral' | 'positive' | 'danger' }) {
-  const toneClass = tone === 'positive' ? 'text-success-700' : tone === 'danger' ? 'text-destructive' : 'text-secondary-950';
+function Metric({
+  label,
+  value,
+  tone = 'neutral',
+}: {
+  label: string;
+  value: number;
+  tone?: 'neutral' | 'positive' | 'danger';
+}) {
+  const toneClass =
+    tone === 'positive'
+      ? 'text-success-700'
+      : tone === 'danger'
+        ? 'text-destructive'
+        : 'text-secondary-950';
   return (
     <div className="rounded-2xl bg-secondary-50 p-4">
       <p className="text-xs font-semibold uppercase tracking-wide text-secondary-500">{label}</p>

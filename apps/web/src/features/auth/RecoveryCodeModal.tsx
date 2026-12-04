@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, Download } from 'lucide-react';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
+import { copyText } from '@/lib/clipboard';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { downloadFile } from '@/services/export/exportService/filename';
@@ -33,12 +34,7 @@ export function RecoveryCodeModal({ onClose }: RecoveryCodeModalProps) {
 
   const copy = async () => {
     if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
+    setCopied(await copyText(code));
   };
 
   const download = () => {
