@@ -30,6 +30,9 @@ const ROUTE_LINKS = [
   { key: 'nav.roadmap', to: '/roadmap' },
 ];
 
+const isRouteActive = to =>
+  to === '/docs' ? route === '/docs' || route.startsWith('/docs/') : route === to;
+
 // The same page in the other language. The language button is a real link, so
 // switching works without JavaScript and each language has its own URL.
 const otherLang = lang === 'es' ? 'en' : 'es';
@@ -50,8 +53,8 @@ const otherHref = localizedHref(base, otherLang, route);
             ROUTE_LINKS.map(l => (
               <a
                 href={localizedHref(base, lang, l.to)}
-                class={route === l.to ? 'is-active' : ''}
-                aria-current={route === l.to ? 'page' : undefined}
+                class={isRouteActive(l.to) ? 'is-active' : ''}
+                aria-current={isRouteActive(l.to) ? 'page' : undefined}
               >
                 {t(l.key)}
               </a>
@@ -116,8 +119,8 @@ const otherHref = localizedHref(base, otherLang, route);
             ROUTE_LINKS.map(l => (
               <a
                 href={localizedHref(base, lang, l.to)}
-                class={route === l.to ? 'is-active' : ''}
-                aria-current={route === l.to ? 'page' : undefined}
+                class={isRouteActive(l.to) ? 'is-active' : ''}
+                aria-current={isRouteActive(l.to) ? 'page' : undefined}
               >
                 {t(l.key)}
               </a>

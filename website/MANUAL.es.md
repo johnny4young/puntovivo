@@ -2,29 +2,17 @@
 
 **Idioma:** Español · [English](MANUAL.md)
 
-Las rutas existentes `/docs` y `/en/docs` renderizan `src/pages-content/Docs.astro`.
-Los textos para usuarios están en `src/content/manual/es.json` y `en.json`,
-separados de los archivos de idioma de marketing. Conserve los mismos
-identificadores estables de tareas y enlaces relacionados en ambos idiomas.
-Todo el contenido se renderiza de forma estática; la búsqueda local es una
-mejora progresiva y nunca envía consultas a un servicio.
+La documentación de usuario vive como un centro multi-página bajo `/docs` y `/en/docs`:
 
-Antes de actualizar instrucciones, inspeccione la pantalla correspondiente de la
-aplicación, las restricciones por rol y módulo y el comportamiento del servidor.
-Los archivos de referencia están fijados a la versión documentada en `Docs.astro`;
-revise esa etiqueta junto con ambos avisos de versión cuando un nuevo release
-se convierta en la referencia. Un PR fusionado no demuestra que exista un
-instalador publicado. Mantenga los cambios de impresión aún no publicados por
-separado hasta que el release los incluya y nunca deduzca la validación de una
-impresora física a partir de pruebas automatizadas. Reutilice las guías de
-migración, atajos, estado y referencias técnicas en lugar de traducirlas aquí.
+- `/docs` — portada con buscador global local, ruta rápida de 4 pasos, tarjetas de guías, verticales y FAQ destacadas.
+- `/docs/empezar`, `/docs/operacion`, `/docs/rentabilidad`, `/docs/administracion` — guías temáticas paso a paso con capturas WebP y vista ampliada nativa (`<dialog>`).
+- `/docs/verticales` y `/docs/verticales/[slug]` — comparativa y guías especializadas para los 7 tipos de negocio (`tienda`, `ferreteria`, `restaurante`, `comida-rapida`, `mayorista`, `carniceria`, `drogueria`).
+- `/docs/faq` — preguntas frecuentes filtrables por tema usando acordeones nativos `<details>`.
 
-Ejecute `pnpm test` y `SITE_BASE_PATH=/ pnpm build` desde `website/`. Las pruebas
-de integración de compilación existentes también validan ambos idiomas del
-manual, los enlaces internos y las anclas bajo `/`, `/puntovivo` y `/puntovivo/`.
-Compruebe la búsqueda, los estados vacíos y de restablecimiento, los enlaces a
-tareas después de filtrar, el foco de teclado, el cambio de idioma con un hash
-de tarea, el diseño móvil, el contraste del tema y la lectura sin JavaScript en
-una vista previa en vivo. Use un puerto localhost exclusivo y un contexto nuevo
-de navegador sin interfaz gráfica; el manual no necesita ningún proceso del
-punto de venta ni base de datos del negocio.
+Los textos están en `src/content/manual/es.json` y `en.json`, separados del copy de marketing. Conserve la paridad estructural, el trato neutro de **usted** en español y los mismos slugs e identificadores en ambos idiomas. Todo se renderiza de forma estática; la búsqueda global y los filtros funcionan sin servidor y degradan sin JavaScript.
+
+Para agregar una nueva vertical en el futuro, añada su entrada en `verticals` en `es.json` y `en.json` y registre su ruta en `src/lib/routeMeta.js`; las rutas dinámicas `[slug].astro` generan ambas versiones automáticamente.
+
+Antes de actualizar instrucciones, inspeccione la pantalla correspondiente de la aplicación, las restricciones por rol y módulo y el comportamiento del servidor. La versión documentada (`DOCS_RELEASE_TAG`) vive en `src/lib/docsData.js`.
+
+Ejecute `pnpm test` y `SITE_BASE_PATH=/ pnpm build` desde `website/`. Las pruebas validan paridad ES/EN, registro en español, metadatos SEO, enlaces internos y anclas en todas las páginas bajo `/`, `/puntovivo` y `/puntovivo/`.
