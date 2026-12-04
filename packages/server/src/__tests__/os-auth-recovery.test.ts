@@ -16,6 +16,16 @@ let tenantId: string;
 
 type TestUser = { id: string; email: string; role: NonNullable<Context['user']>['role'] };
 
+type RecoveryCaller = ReturnType<typeof appRouter.createCaller>;
+
+async function acknowledgeShownNotices(caller: RecoveryCaller) {
+  const { emergencyRecoveryNotices } = await caller.auth.recoveryCodeStatus();
+  if (emergencyRecoveryNotices.length === 0) return;
+  await caller.auth.acknowledgeEmergencyRecovery({
+    notices: emergencyRecoveryNotices.map(({ recoveredUserId, at }) => ({ recoveredUserId, at })),
+  });
+}
+
 function context(user?: TestUser): Context {
   const sessionUser = user ? { ...user, tenantId } : null;
   return {
@@ -215,18 +225,22 @@ describe('opt-in OS authentication recovery policy and execution', () => {
       newPassword: NEW_PASSWORD,
     });
 
-    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toMatchObject({
-      email: otherAdmin.email,
-      self: false,
-      method: 'os_auth',
-    });
-    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toMatchObject({
-      self: true,
-      method: 'os_auth',
-    });
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toMatchObject([
+      {
+        email: otherAdmin.email,
+        self: false,
+        method: 'os_auth',
+      },
+    ]);
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toMatchObject([
+      {
+        self: true,
+        method: 'os_auth',
+      },
+    ]);
 
-    await adminCaller.auth.acknowledgeEmergencyRecovery();
-    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toBeNull();
-    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).not.toBeNull();
+    await acknowledgeShownNotices(adminCaller);
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toEqual([]);
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toHaveLength(1);
   });
 });

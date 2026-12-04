@@ -122,7 +122,7 @@
   {
     "path": "auth.acknowledgeEmergencyRecovery",
     "kind": "mutation",
-    "input": "void",
+    "input": "object{notices:array<object>[minItems=1,maxItems=100]}",
     "output": "inferred"
   },
   {

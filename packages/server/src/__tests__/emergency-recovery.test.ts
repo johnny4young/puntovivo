@@ -51,6 +51,16 @@ let tempDir: string;
 
 type TestUser = { id: string; email: string; role: NonNullable<Context['user']>['role'] };
 
+type RecoveryCaller = ReturnType<typeof appRouter.createCaller>;
+
+async function acknowledgeShownNotices(caller: RecoveryCaller) {
+  const { emergencyRecoveryNotices } = await caller.auth.recoveryCodeStatus();
+  if (emergencyRecoveryNotices.length === 0) return;
+  await caller.auth.acknowledgeEmergencyRecovery({
+    notices: emergencyRecoveryNotices.map(({ recoveredUserId, at }) => ({ recoveredUserId, at })),
+  });
+}
+
 function context(user?: TestUser): Context {
   const sessionUser = user ? { ...user, tenantId } : null;
   return {
@@ -203,7 +213,7 @@ describe('emergency recovery code lifecycle', () => {
     // Standard batch remains 5 codes; status excludes emergency rows.
     const status = await adminCaller.auth.recoveryCodeStatus();
     expect(status.remainingCount).toBe(5);
-    expect(status.emergencyRecoveryNotice).toBeNull();
+    expect(status.emergencyRecoveryNotices).toEqual([]);
 
     const issuedAudit = server.db
       .select()
@@ -269,11 +279,13 @@ describe('emergency recovery code lifecycle', () => {
     // Emergency code is single-use and consumed; standard codes remain intact.
     const statusAfter = await adminCaller.auth.recoveryCodeStatus();
     expect(statusAfter.remainingCount).toBe(5);
-    expect(statusAfter.emergencyRecoveryNotice).toMatchObject({
-      email: admin.email,
-      self: true,
-      method: 'emergency_code',
-    });
+    expect(statusAfter.emergencyRecoveryNotices).toMatchObject([
+      {
+        email: admin.email,
+        self: true,
+        method: 'emergency_code',
+      },
+    ]);
 
     const recoveredAudit = server.db
       .select()
@@ -292,9 +304,9 @@ describe('emergency recovery code lifecycle', () => {
     ).rejects.toMatchObject({ cause: { errorCode: 'AUTH_RECOVERY_INVALID' } });
 
     // Acknowledging clears the security notice banner flag.
-    await adminCaller.auth.acknowledgeEmergencyRecovery();
+    await acknowledgeShownNotices(adminCaller);
     const statusCleared = await adminCaller.auth.recoveryCodeStatus();
-    expect(statusCleared.emergencyRecoveryNotice).toBeNull();
+    expect(statusCleared.emergencyRecoveryNotices).toEqual([]);
   });
 
   it('clears a prior recovery lockout so a freshly issued code works within its TTL', async () => {
@@ -357,16 +369,21 @@ describe('emergency recovery code lifecycle', () => {
     const otherCaller = appRouter.createCaller(context(otherAdmin));
 
     await recoverAdmin();
-    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toMatchObject({
-      email: admin.email,
-      self: false,
-    });
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toMatchObject([
+      {
+        email: admin.email,
+        self: false,
+      },
+    ]);
 
-    // The recovered session dismisses only its own view.
-    await adminCaller.auth.acknowledgeEmergencyRecovery();
-    await adminCaller.auth.acknowledgeEmergencyRecovery();
-    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toBeNull();
-    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).not.toBeNull();
+    // The recovered session dismisses only its own view; replaying the same ack is a no-op.
+    const shown = (await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices.map(
+      ({ recoveredUserId, at }) => ({ recoveredUserId, at })
+    );
+    await adminCaller.auth.acknowledgeEmergencyRecovery({ notices: shown });
+    await adminCaller.auth.acknowledgeEmergencyRecovery({ notices: shown });
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toEqual([]);
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toHaveLength(1);
     expect(acknowledgements()).toHaveLength(1);
     expect(acknowledgements()[0]).toMatchObject({
       actorId: admin.id,
@@ -374,14 +391,55 @@ describe('emergency recovery code lifecycle', () => {
       tenantId,
     });
 
-    await otherCaller.auth.acknowledgeEmergencyRecovery();
-    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toBeNull();
+    await acknowledgeShownNotices(otherCaller);
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toEqual([]);
     expect(acknowledgements()).toHaveLength(2);
 
     // A later emergency recovery brings the notice back for everyone.
     await recoverAdmin();
-    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).not.toBeNull();
-    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).not.toBeNull();
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toHaveLength(1);
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toHaveLength(1);
+  });
+
+  it('keeps an earlier recovery visible when the actor then recovers their own account', async () => {
+    const actor = await insertUser();
+    const victim = await insertUser();
+    const observer = await insertUser();
+    const recover = async (email: string) => {
+      const issued = await issueEmergencyRecoveryCode(server.db, { email, source: 'desktop_cli' });
+      await appRouter.createCaller(context()).auth.recoverWithCode({
+        email,
+        recoveryCode: issued.code,
+        newPassword: NEW_PASSWORD,
+      });
+    };
+    const observerCaller = appRouter.createCaller(context(observer));
+
+    await recover(victim.email);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await recover(actor.email);
+
+    const notices = (await observerCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices;
+    expect(notices.map(notice => notice.email)).toEqual([actor.email, victim.email]);
+
+    // Acking only the newest one leaves the earlier recovery pending.
+    await observerCaller.auth.acknowledgeEmergencyRecovery({
+      notices: [{ recoveredUserId: notices[0]!.recoveredUserId, at: notices[0]!.at }],
+    });
+    expect((await observerCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toMatchObject(
+      [{ email: victim.email }]
+    );
+
+    // A notice the admin was never shown (stale timestamp) is not acknowledged.
+    await observerCaller.auth.acknowledgeEmergencyRecovery({
+      notices: [{ recoveredUserId: victim.id, at: '2000-01-01T00:00:00.000Z' }],
+    });
+    expect((await observerCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toHaveLength(
+      1
+    );
+
+    await acknowledgeShownNotices(observerCaller);
+    expect((await observerCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotices).toEqual([]);
   });
 
   it('never shows another tenant emergency recovery', async () => {
@@ -414,7 +472,7 @@ describe('emergency recovery code lifecycle', () => {
       .run();
 
     const status = await appRouter.createCaller(context(admin)).auth.recoveryCodeStatus();
-    expect(status.emergencyRecoveryNotice).toBeNull();
+    expect(status.emergencyRecoveryNotices).toEqual([]);
   });
 
   it('lets exactly one of two racing redemptions of an emergency code succeed', async () => {

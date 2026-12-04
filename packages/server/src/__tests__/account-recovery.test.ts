@@ -155,7 +155,7 @@ describe('auth.generateRecoveryCode', () => {
       confirmedAt: null,
       activeAdminCount: 1,
       activeUserCount: 1,
-      emergencyRecoveryNotice: null,
+      emergencyRecoveryNotices: [],
       allowOsAuth: false,
     });
     const { code, codes } = await caller.auth.generateRecoveryCode({
