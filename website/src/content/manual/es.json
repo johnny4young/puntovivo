@@ -2,38 +2,39 @@
   "ui": {
     "kicker": "Manual de usuario",
     "title": "Lleve su negocio, paso a paso.",
-    "lead": "Configure Puntovivo, prepare su caja y resuelva las tareas del día. Guía para dueños, gerentes y cajeros.",
+    "lead": "Configure su primer negocio, domine la caja y el inventario, analice su rentabilidad y consulte guías pensadas para su tipo de comercio.",
     "home": "Inicio",
-    "index": "Elija una tarea",
-    "resources": [
-      ["/migracion", "Importar un catálogo"],
-      ["/atajos", "Atajos de teclado"],
-      ["/releases", "Versiones"],
-      ["/estado", "Estado del producto"],
-      ["/roadmap", "Trabajo futuro"]
-    ],
-    "skip": "Ir a las tareas",
-    "search": "Buscar en el manual",
-    "placeholder": "Ej.: abrir caja, impresora, impuestos…",
-    "searchHint": "Busque palabras del título o del contenido. La búsqueda funciona en este idioma y no envía consultas a un servidor.",
-    "clear": "Mostrar todas las tareas",
-    "results": "{count} tareas encontradas",
-    "empty": "No encontramos esa búsqueda. Pruebe con caja, productos o respaldo.",
-    "steps": "Qué hacer",
-    "check": "Antes de continuar",
-    "related": "Continúe con",
-    "source": "Referencia técnica",
-    "versionTitle": "Compruebe su versión",
-    "version": "Referencia: v1.20.0, actualizada el 28 de noviembre de 2026. Las pantallas pueden variar según su rol, sede, módulos y versión instalada. Si todavía usa v1.15.1, la tarea de impresión indica qué cambia al actualizar.",
-    "help": "¿Necesita ayuda?",
-    "helpText": "Anote la versión, plataforma, sede, acción y mensaje de error. Comparta solo diagnósticos redactados; omita contraseñas, claves y datos de clientes.",
-    "contact": "Ver canales de contacto",
-    "nojs": "Sin JavaScript puede leer todas las tareas y usar el índice o la búsqueda de su navegador.",
+    "docsHome": "Manual",
+    "versionTitle": "Versión documentada",
+    "version": "Referencia: v1.21.0, actualizada el 3 de diciembre de 2026. Las pantallas pueden variar según su rol, sede, módulos y versión instalada. Incluye rentabilidad por medio de pago, comisiones de datáfono y visibilidad opcional para gerentes.",
+    "otherLanguage": "Read this manual in English",
+    "skip": "Ir al contenido",
+    "searchLabel": "Buscar en toda la documentación",
+    "searchPlaceholder": "Ej.: olvidé la clave, rentabilidad, comisiones, ferretería, impresora…",
+    "searchHint": "Busque en guías, verticales y preguntas frecuentes. La búsqueda corre en su navegador y no envía datos a ningún servidor.",
+    "searchClear": "Limpiar búsqueda",
+    "searchResults": "{count} resultados encontrados",
+    "searchResultsOne": "1 resultado encontrado",
+    "searchEmpty": "No encontramos coincidencias para esa búsqueda. Pruebe con clave, caja, rentabilidad, ferretería o impresora.",
+    "searchNoJs": "Sin JavaScript puede recorrer todas las guías, verticales y preguntas frecuentes usando los enlaces de esta página.",
+    "sidebarTitle": "Documentación",
+    "sidebarGuides": "Guías generales",
+    "sidebarVerticals": "Por tipo de negocio",
+    "sidebarFaq": "Ayuda y FAQ",
+    "onThisPage": "En esta guía",
+    "quickStartTitle": "Empiece su primer negocio en 4 pasos",
+    "quickStartLead": "Siga esta ruta en orden desde la instalación hasta revisar su primer cierre del día con ganancias por medio de pago.",
+    "sectionsTitle": "Explore por tema",
+    "verticalsTitle": "Guías por tipo de negocio",
+    "verticalsLead": "Cada vertical reúne las acciones más frecuentes, la configuración sugerida y las preguntas reales de ese comercio.",
+    "verticalsCta": "Comparar los 7 tipos de negocio",
+    "popularFaqTitle": "Preguntas frecuentes destacadas",
+    "popularFaqCta": "Ver todas las preguntas frecuentes",
     "platformTitle": "Elija la superficie adecuada",
     "platforms": [
       [
         "Escritorio",
-        "Instalación local para macOS 15+ Apple Silicon, Windows y Linux según los instaladores publicados. Puede operar sin internet; servicios externos, sincronización y equipos de red requieren su conexión."
+        "Instalación local para macOS 15+ Apple Silicon, Windows y Linux según los instaladores publicados. Opera sin internet; servicios externos, sincronización y equipos de red requieren conexión."
       ],
       [
         "Web",
@@ -41,284 +42,1369 @@
       ],
       [
         "Teléfono / Companion",
-        "Seguimiento en vivo es una PWA de solo lectura para administrador, gerente y consulta, con el módulo activo. Oculta datos operativos sin conexión. No reemplaza una caja offline."
+        "Seguimiento en vivo es una PWA de solo lectura para administrador, gerente y consulta, con el módulo activo. Oculta datos operativos sin conexión y no reemplaza una caja offline."
       ]
     ],
-    "resultsOne": "1 tarea encontrada",
-    "otherLanguage": "Read this manual in English"
+    "stepsHeading": "Paso a paso",
+    "checkHeading": "Antes de continuar",
+    "relatedHeading": "Continúe con",
+    "sourceLabel": "Referencia técnica",
+    "prevLabel": "Anterior",
+    "pagerLabel": "Navegación entre guías",
+    "nextLabel": "Siguiente",
+    "screenshotNote": "Las capturas muestran la interfaz real de Puntovivo en español.",
+    "zoomImage": "Ampliar captura",
+    "openOriginal": "Abrir imagen original",
+    "closeModal": "Cerrar vista ampliada",
+    "verticalModulesHeading": "Qué ajusta este perfil",
+    "verticalModulesNote": "Un perfil solo ajusta pantallas operativas visibles. Nunca cambia sus ajustes de IA ni de eventos, ni crea productos, mesas, recetas ni autorizaciones legales.",
+    "verticalSetupHeading": "Configuración recomendada",
+    "verticalWorkflowsHeading": "Operaciones comunes del día a día",
+    "verticalFaqHeading": "Preguntas frecuentes en este comercio",
+    "expandAll": "Expandir todo",
+    "collapseAll": "Contraer todo",
+    "helpTitle": "¿Necesita ayuda adicional?",
+    "helpText": "Anote la versión instalada, sistema operativo, sede, acción realizada y el mensaje exacto de error. Comparta solo diagnósticos redactados; omita contraseñas, claves de respaldo y datos de clientes.",
+    "contactCta": "Ver canales de contacto",
+    "resourcesHeading": "Otros recursos",
+    "resources": [
+      ["/migracion", "Importar un catálogo CSV/Excel"],
+      ["/atajos", "Atajos de teclado del POS"],
+      ["/releases", "Versiones y descargas"],
+      ["/estado", "Estado del producto"],
+      ["/roadmap", "Roadmap público"]
+    ],
+    "moduleStates": {
+      "on": "Activo",
+      "off": "Apagado"
+    },
+    "badgeNew": "Nuevo en v1.21.0",
+    "popularQueriesLabel": "Búsquedas rápidas",
+    "urgentTitle": "Resuelva rápido durante el turno",
+    "rolesTitle": "Empiece según su rol",
+    "copyLink": "Copiar enlace a esta sección",
+    "copiedLink": "Enlace copiado",
+    "copyFailedLink": "No se pudo copiar el enlace",
+    "kindLabels": {
+      "guide": "Guía",
+      "vertical": "Vertical",
+      "faq": "Pregunta frecuente"
+    }
   },
-  "tasks": [
+  "popularQueries": [
+    "Olvidé la clave",
+    "Rentabilidad por medio de pago",
+    "Comisiones de datáfono",
+    "Impresora térmica",
+    "Ferretería",
+    "Actualizar v1.21.0"
+  ],
+  "urgentLinks": [
     {
-      "id": "start",
-      "title": "Instalar y crear su negocio",
-      "where": "Primera apertura · administrador",
-      "intro": "Una instalación nueva le pide crear el negocio y su propietario. Si ya existe un negocio, inicie sesión con una cuenta activa.",
-      "steps": [
-        "Descargue el instalador de su plataforma desde Versiones. Conserve su instalación y sus respaldos al actualizar; no borre datos para volver a ver el asistente.",
-        "En la primera apertura elija el idioma. Ingrese nombre del negocio, primera sede, país y perfil de negocio. El país propone moneda y configuración regional; no crea autorizaciones fiscales.",
-        "Ingrese nombre y correo del propietario. Cree y confirme una contraseña de al menos 12 caracteres con mayúscula, minúscula, número y carácter especial.",
-        "En escritorio complete el asistente en la ventana principal. En web, el operador debe iniciar el servidor y abrir Puntovivo en ese mismo equipo; use el código privado de instalación que aparece al iniciarlo. No es un registro remoto.",
-        "Inicie sesión con la cuenta elegida. Si se perdió la respuesta al crearla, intente iniciar sesión antes de repetir el proceso."
-      ],
-      "check": "La cuenta propietaria no significa que el negocio esté listo para vender. Continúe con la configuración guiada. Si olvida la contraseña, use ¿Olvidó su contraseña? en la pantalla de ingreso; no elimine la base de datos.",
-      "related": ["setup", "users"],
-      "source": "docs/LOGIN_GUIDE.md"
+      "icon": "key-round",
+      "title": "Olvidé la clave de administrador",
+      "route": "/docs/administracion",
+      "hash": "admin-recovery"
     },
     {
-      "id": "setup",
-      "title": "Completar la configuración inicial",
-      "where": "Empresa → Configuración guiada · administrador",
-      "intro": "La guía reúne Tipo de negocio, Negocio, Ventas, Fiscal, Pagos y Dispositivos. Resuelva cada decisión marcada como obligatoria.",
-      "steps": [
-        "Abra Empresa y revise la configuración guiada. Use Resolver ahora para llegar al dato pendiente.",
-        "Verifique país, moneda, identidad y datos de contacto en Empresa; revise la primera sede y su estado en Sedes.",
-        "Prepare productos y numeración en Productos y Consecutivos. Revise el prefijo y la numeración de cada sede antes del primer cobro.",
-        "Prepare usuarios y acceso por sede. En Ventas seleccione la sede y el registro que va a operar; registre la apertura de caja.",
-        "Revise Fiscal solo con la información y autorizaciones reales del negocio. Configure otros medios de pago y dispositivos cuando los necesite; la guía distingue lo opcional de lo obligatorio."
-      ],
-      "check": "El indicador de base operativa lista es una ayuda de configuración: no certifica obligaciones legales, facturación electrónica ni hardware. El catálogo de impuestos de ejemplo debe revisarse antes de usarlo.",
-      "related": ["profiles", "products", "cash"],
-      "source": "apps/web/src/features/company/companyGuidedSetup.ts"
+      "icon": "printer",
+      "title": "La impresora no imprime",
+      "route": "/docs/faq",
+      "hash": "printer-not-printing"
     },
     {
-      "id": "profiles",
-      "title": "Elegir o activar un tipo de negocio",
-      "where": "Empresa → Módulos · administrador",
-      "intro": "Hay siete perfiles. Un perfil ajusta herramientas visibles; no crea otra empresa, no transforma su catálogo y no concede certificaciones.",
-      "steps": [
-        "En la guía use ¿Qué vende? o abra Empresa → Módulos. Elija el perfil que corresponda a su operación.",
-        "Revise los interruptores después de aplicar el perfil. Puede activar módulos disponibles de forma individual. No disponible no se puede habilitar mediante ese control.",
-        "Configure los recursos de cada herramienta: activar una pantalla no crea mesas, productos, recetas, lotes ni permisos profesionales.",
-        "Para combinar actividades elija un perfil base y ajuste sus módulos. Aplicar otro perfil puede cambiar varios interruptores: compruébelos antes de operar.",
-        "Antes de desactivar Servicio en mesa, resuelva el trabajo abierto en mesas. Desactivar un módulo conserva sus datos e historial, pero oculta la pantalla y bloquea su uso."
-      ],
-      "check": "Los perfiles conservan sus ajustes de IA y eventos. Pantalla cliente queda apagada en todos los perfiles y se activa expresamente. Los permisos por rol siguen aplicándose.",
-      "related": ["products", "inventory", "users"],
-      "source": "packages/server/src/services/modules/presets.ts",
-      "details": [
-        [
-          "Tienda / minimarket",
-          "Caja de mostrador y Centro de Operaciones; desactiva cotizaciones y superficies de restaurante."
-        ],
-        [
-          "Restaurante",
-          "Activa POS Táctil, cocina KDS, Móvil mesero y Servicio en mesa. Configure mesas, estaciones y rutas de cocina. Mesero móvil y pedidos por voz requieren también Servicio en mesa."
-        ],
-        [
-          "Comida rápida / café",
-          "Activa POS Táctil y KDS; desactiva mesas, mesero móvil y domicilios."
-        ],
-        [
-          "Mayorista",
-          "Activa cotizaciones y Centro de Operaciones; desactiva superficies de restaurante."
-        ],
-        [
-          "Ferretería",
-          "Activa cotizaciones. Al crear productos puede elegir plantillas de longitud, serie o lote; el perfil no cambia existencias."
-        ],
-        [
-          "Carnicería",
-          "Activa POS Táctil. Configure explícitamente unidades de masa, productos, lotes y etiquetas de peso/precio; las recetas y transformaciones no se crean por elegir el perfil."
-        ],
-        [
-          "Droguería / farmacia",
-          "Perfil de mostrador. Configure la ficha de medicamento, lotes, política del país, evidencia de prescripción y personal autorizado cuando corresponda. Medicamentos controlados siguen bloqueados; la prescripción fuera de países con adaptador revisado también. No es una habilitación sanitaria."
-        ]
+      "icon": "alert-triangle",
+      "title": "No puedo cobrar en caja",
+      "route": "/docs/faq",
+      "hash": "cannot-checkout"
+    },
+    {
+      "icon": "wifi-off",
+      "title": "Se fue el internet",
+      "route": "/docs/faq",
+      "hash": "offline-behavior"
+    }
+  ],
+  "rolePaths": [
+    {
+      "icon": "shield-check",
+      "role": "Dueño o administrador",
+      "desc": "Configuración inicial, rentabilidad por medio de pago, comisiones, usuarios y respaldos cifrados.",
+      "links": [
+        { "label": "Empiece su primer negocio", "route": "/docs/empezar", "hash": "start" },
+        { "label": "Ganancias y comisiones v1.21.0", "route": "/docs/rentabilidad", "hash": "payment-profitability" },
+        { "label": "Recuperar clave de administrador", "route": "/docs/administracion", "hash": "admin-recovery" }
       ]
     },
     {
-      "id": "products",
-      "title": "Crear productos, precios e impuestos",
-      "where": "Productos · administrador / gerente según la acción",
-      "intro": "Prepare un catálogo pequeño y compruebe una venta antes de cargar todo el negocio.",
-      "steps": [
-        "Cree un producto con nombre, código o código de barras y unidad base. Marque si controla inventario; los servicios sin stock pueden venderse y no se abastecen como mercancía.",
-        "Configure precio, costo e impuestos aplicables, y si el precio incluye impuestos. Use tasas verificadas para su negocio; los catálogos de ejemplo no determinan sus obligaciones.",
-        "Si vende por empaque o medida, configure unidades alternativas y sus conversiones. Revise los tres niveles de precio cuando los use.",
-        "Para clientes con nivel de precio, aplique ese nivel expresamente al ticket. Seleccionar al cliente no cambia silenciosamente un ticket abierto.",
-        "Para importar, abra la guía de migración: prepare el archivo CSV o Excel, mapee columnas, revise la vista previa y confirme. El límite es de 2.000 productos por archivo, con hasta tres niveles de precio."
-      ],
-      "check": "El precio de venta, el costo y el saldo físico son datos distintos. Revise unidades, impuestos y totales antes de confirmar; no use un ajuste de precio como corrección de inventario.",
-      "related": ["inventory", "sales"],
-      "source": "docs/INVENTORY-MODEL.md"
-    },
-    {
-      "id": "inventory",
-      "title": "Recibir y controlar inventario",
-      "where": "Inventario, Compras y Transferencias · gerente / administrador",
-      "intro": "El stock pertenece a una sede. Tener existencias en otra sede no aumenta el saldo de la sede activa.",
-      "steps": [
-        "Confirme la sede activa antes de consultar stock, movimientos o realizar una recepción.",
-        "Registre el ingreso con una compra o recepción del pedido. Para productos con lotes capture la identidad concreta del lote y su vencimiento cuando corresponda; para productos serializados registre las series exactas.",
-        "Para mover mercancía entre sedes use Transferencias. Revise cantidades enviadas, recibidas y diferencias; no simule el traslado con una venta.",
-        "Para comparar el almacén con el sistema use un conteo físico. Cuente las unidades, lotes o series solicitadas y envíe el conteo; la aprobación requiere que su base siga vigente.",
-        "Consulte movimientos ante diferencias. Para devolver al proveedor, abra la compra y revise tanto lo pendiente de devolver como lo físicamente disponible en la sede."
-      ],
-      "check": "No cambie el modo de seguimiento para eludir lotes, series o mercancía en tránsito. Los lotes bloqueados o en cuarentena no se vuelven vendibles mediante una devolución. Las sugerencias de reposición crean borradores solo cuando un operador lo decide.",
-      "related": ["purchasing", "sales"],
-      "source": "docs/INVENTORY-MODEL.md"
-    },
-    {
-      "id": "purchasing",
-      "title": "Comprar, cotizar y revisar cuentas",
-      "where": "Compras, Proveedores y Cotizaciones · gerente / administrador",
-      "intro": "Un pedido no recibido no equivale a inventario disponible. Una compra histórica tampoco se convierte automáticamente en deuda.",
-      "steps": [
-        "Revise o registre el proveedor y cree una compra directa o un pedido. Compruebe la sede receptora y los costos.",
-        "Envíe el pedido explícitamente y registre su recepción cuando llegue la mercancía. Capture lotes o series según el producto.",
-        "Si usa sugerencias por stock mínimo, elija proveedor y revise el borrador antes de enviarlo; no se hace un pedido automático.",
-        "En cuentas de proveedor registre facturas, saldos iniciales, pagos o créditos explícitos y revise vencimientos y estado de cuenta.",
-        "Active Cotizaciones en Módulos si la necesita. Una cotización aceptada puede llevarse a la caja y convertirse una sola vez en venta bajo sus condiciones."
-      ],
-      "check": "Revise cantidades y costos antes de recibir. Para corregir mercancía ya recibida use el flujo de devolución a proveedor y conserve su vínculo con la compra.",
-      "related": ["inventory", "cash"],
-      "source": "docs/PROJECT-STATUS.md"
-    },
-    {
-      "id": "cash",
-      "title": "Abrir, mover y cerrar caja",
-      "where": "Ventas → Caja · cajero, gerente o administrador",
-      "intro": "Para cobrar o reembolsar necesita una sesión de caja activa en la sede y con el usuario correctos.",
-      "steps": [
-        "En Ventas seleccione un registro disponible. Si no hay registros asignables, pida al administrador que revise la configuración de caja y sede.",
-        "Pulse Abrir caja. Registre la base de apertura y las cantidades de billetes y monedas; el total contado debe coincidir con esa base.",
-        "Durante el turno use Registrar movimiento para ingresos, salidas, retiros o reposición de cambio y conserve el motivo.",
-        "Al terminar, pulse Cerrar caja y cuente todo el cajón por denominaciones. En cierre ciego no ve el saldo esperado hasta enviar el conteo; un gerente o administrador puede tener cierre supervisado.",
-        "Envíe el conteo y revise el resultado: cuadrada, sobrante o faltante. El responsable revisa el reporte de Control de caja y los movimientos del turno."
-      ],
-      "check": "Un registro ocupado por otra persona no está disponible para una segunda apertura. Ante una diferencia revise efectivo, devoluciones y movimientos; no registre una venta ficticia para cuadrar.",
-      "related": ["sales", "returns"],
-      "source": "apps/web/src/i18n/locales/es/sales.json"
-    },
-    {
-      "id": "sales",
-      "title": "Cobrar y recuperar una venta pendiente",
-      "where": "Ventas · cajero, gerente o administrador",
-      "intro": "Confirme sede y caja antes de empezar. Los permisos y módulos pueden cambiar las acciones disponibles.",
-      "steps": [
-        "Busque o escanee el producto y confirme cantidad, unidad y precio. Para lotes o series seleccione la identidad solicitada.",
-        "Agregue el cliente cuando corresponda. Revise impuestos, descuentos y total; solicite aprobación de gerente si la acción la requiere.",
-        "Para continuar después use Suspender y luego recupere la venta desde las pendientes. Compruebe que retomó el ticket correcto antes de cobrar.",
-        "Al cobrar elija el medio de pago o divida el pago entre medios disponibles. Confirme el efectivo recibido y el cambio; un pago único en efectivo conserva ambos en el recibo. Un pago parcial muestra el saldo pendiente y le pide confirmarlo de forma explícita.",
-        "Compruebe que la venta quedó completada y conserve su número. Imprima o vuelva a imprimir desde el detalle. Compartir por WhatsApp prepara texto y un PNG local opcional; usted decide y realiza el envío."
-      ],
-      "check": "Un terminal manual registra el medio de pago; no prueba una autorización bancaria. Si falla la impresión después de cobrar, revise y reimprima la venta guardada antes de volver a cobrar.",
-      "related": ["returns", "printing"],
-      "source": "docs/PROJECT-STATUS.md"
-    },
-    {
-      "id": "returns",
-      "title": "Devolver, cambiar o anular una venta",
-      "where": "Detalle de venta · según permisos y aprobación",
-      "intro": "Parta de la venta original para conservar las cantidades, lotes, series y evidencia del reembolso.",
-      "steps": [
-        "Busque la venta original y abra su detalle. Verifique número, sede, cliente y líneas.",
-        "Para una devolución seleccione las líneas y cantidades elegibles; puede ser total o parcial. Revise las cantidades que ya se devolvieron.",
-        "Confirme el motivo y el método de reembolso que ofrezca el flujo. Si afecta efectivo, compruebe la sesión de caja activa.",
-        "Para un cambio use la venta de reemplazo vinculada. Si usa saldo a favor, verifique el cliente y el crédito emitido o aplicado.",
-        "Use Anular solo para revertir la operación completa cuando corresponda y su permiso lo permita. Después revise estado, stock y movimientos de caja."
-      ],
-      "check": "Una devolución no autoriza vender de nuevo un lote vencido o bloqueado. No realice un segundo reembolso si hubo un error de conexión: consulte primero el estado de la venta.",
-      "related": ["cash", "inventory"],
-      "source": "docs/PROJECT-STATUS.md"
-    },
-    {
-      "id": "users",
-      "title": "Crear usuarios y limitar acceso",
-      "where": "Usuarios y Empleados · administrador",
-      "intro": "Los roles incluidos son administrador, gerente, cajero y consulta. No hay un editor general de roles personalizados.",
-      "steps": [
-        "En Usuarios cree una cuenta individual con rol y contraseña fuerte. Evite compartir la cuenta propietaria entre cajeros.",
-        "Revise las asignaciones de empleado y sede que correspondan a su trabajo. Seleccione la sede correcta antes de operar.",
-        "Use administrador para usuarios, configuración y módulos. Gerente administra tareas operativas; cajero trabaja en ventas y caja; consulta accede a las vistas de lectura permitidas.",
-        "Para cambiar su contraseña abra el menú de usuario y elija Cambiar contraseña. Tras guardar vuelva a iniciar sesión; un administrador también puede restablecer contraseñas. En ese mismo menú, cada administrador genera su código de recuperación y lo guarda fuera del equipo.",
-        "Cuando se configure cambio de empleado por PIN, verifique la identidad mostrada antes de continuar. Cierre sesión al dejar el equipo."
-      ],
-      "check": "Si falta un menú, revise primero rol, sede y módulo activo. Un PIN de empleado no sustituye el proceso de recuperación de la cuenta propietaria.",
-      "related": ["profiles", "backup"],
-      "source": "docs/LOGIN_GUIDE.md"
-    },
-    {
-      "id": "printing",
-      "title": "Configurar recibos e impresión",
-      "where": "Plantillas de recibo y Dispositivos · administrador",
-      "intro": "Elija la conexión que realmente tiene su impresora. Una impresora USB instalada en el sistema usa el controlador del sistema; no implica USB ESC/POS directo.",
-      "steps": [
-        "Instale y pruebe la impresora en el sistema operativo antes de configurarla en Puntovivo. Confirme modelo, ancho de papel y nombre de la cola.",
-        "En Plantillas de recibo cree o edite la plantilla, elija 58 mm, 80 mm o carta según el caso, revise bloques y vista previa, y marque la plantilla activa por defecto para su tipo.",
-        "En Dispositivos revise la sede, agregue la impresora y elija su método de conexión. Para una impresora USB elija Sistema; USB directo y puerto serie ESC/POS aparecen como no implementados. Para una impresora ESC/POS en red ingrese su IP privada real, un puerto entre 9100 y 9103 y el ancho del rollo; el formulario no rellena una dirección de ejemplo.",
-        "En escritorio, en Impresora del sistema en este equipo, actualice la lista, elija la impresora exacta para este equipo y use Imprimir ticket de prueba; no registra ninguna venta. Si la impresora guardada deja de estar disponible, la impresión se detiene con un mensaje en lugar de usar otra impresora.",
-        "Use Probar en un dispositivo ESC/POS: una prueba fallida aparece como fallida y muestra su motivo. En un dispositivo Sistema el botón dice Verificar registro y no imprime en papel. Después revise un recibo desde el detalle de una venta; en web permita la ventana emergente de impresión y confirme el destino en el diálogo del navegador.",
-        "Si falla después de cobrar, revise la cola de impresión y la venta antes de reintentar. Un trabajo ESC/POS fallido queda en cola para su reintento y no se abre una segunda impresión por el diálogo del sistema. Reimprima desde el detalle de la venta sin volver a cobrar; una reimpresión auditada imprime su propia copia y, si cancela su diálogo, no se imprime nada pero la reimpresión queda registrada."
-      ],
-      "check": "USB directo y puerto serie ESC/POS no están implementados. TCP requiere que la impresora sea accesible desde el servidor o el puente local correspondiente. Que el sistema acepte un trabajo no prueba la salida en papel, el corte ni la apertura del cajón RJ11. La validación con impresoras físicas, incluida una térmica en Windows, sigue pendiente: confirme un ticket de prueba en su propia impresora antes de un turno.",
-      "related": ["sales", "backup"],
-      "source": "docs/HARDWARE-POS.md",
-      "details": [
-        [
-          "Recibos que caben en el papel",
-          "Los recibos de 58 mm y 80 mm usan el ancho imprimible del rollo. Una reimpresión conserva la plantilla y el ancho del recibo original; la salida ESC/POS nueva usa el ancho de papel configurado en la impresora."
-        ],
-        [
-          "Efectivo recibido y cambio",
-          "Una venta completada con un solo pago en efectivo guarda el monto entregado y el cambio, y los recibos nuevos y las reimpresiones muestran ambos. Los recibos de versiones anteriores nunca inventan un efectivo recibido."
-        ],
-        [
-          "Si actualiza desde v1.15.1",
-          "Si tenía activa la impresión silenciosa, elija la impresora del sistema en cada equipo de escritorio. Mientras no lo haga, los recibos abren el diálogo de impresión. La impresión automática al cerrar una venta con una impresora del sistema se activa por opción y viene apagada."
-        ]
+      "icon": "bar-chart-2",
+      "role": "Gerente de sede",
+      "desc": "Control de inventario, compras a proveedores, transferencias entre sedes y Cierre del día.",
+      "links": [
+        { "label": "Recibir y transferir inventario", "route": "/docs/operacion", "hash": "inventory" },
+        { "label": "Compras, proveedores y cuentas", "route": "/docs/operacion", "hash": "purchasing" },
+        { "label": "Revisar y firmar el Cierre del día", "route": "/docs/rentabilidad", "hash": "day-close" }
       ]
     },
     {
-      "id": "backup",
-      "title": "Respaldar y recuperar el negocio",
-      "where": "Empresa → Datos · administrador · controles nativos en escritorio",
-      "intro": "Un CSV de productos no es un respaldo completo. Conserve el paquete cifrado y su medio de recuperación fuera del equipo.",
-      "steps": [
-        "En escritorio abra Empresa → Datos. Revise programación, último respaldo correcto, protección de cifrado y bóveda remota si la usa.",
-        "Cree un respaldo manual y compruebe el resultado y su ubicación. Puede protegerlo con una frase: guárdela de forma segura; para otro equipo conserve la frase o la clave de origen que requiera el paquete.",
-        "Configure la programación si la necesita y revise la fecha del último éxito. Para nube, configure la bóveda compatible S3 y confirme la subida; un respaldo local correcto no significa que la subida haya terminado.",
-        "Ejecute el simulacro de restauración no destructivo y revise integridad y conteos antes de restaurar sobre datos activos.",
-        "Ante almacenamiento dañado, deje de usar el equipo y preserve sus datos. Desde Operaciones → Soporte siga la recuperación hacia Empresa → Datos; verifique el respaldo y solo entonces use Restaurar respaldo y su confirmación."
-      ],
-      "check": "Restaurar reemplaza datos de la instalación: verifique negocio, fecha y clave antes de confirmar. Sin un respaldo válido o con integridad fallida, conserve el equipo y solicite soporte. En web estos controles nativos están marcados como solo escritorio.",
-      "related": ["users", "faq"],
-      "source": "docs/OPERATIONS-RUNBOOKS.md"
+      "icon": "shopping-cart",
+      "role": "Cajero o mesero",
+      "desc": "Apertura y cierre ciego de caja, cobro rápido con atajos, pagos mixtos y devoluciones.",
+      "links": [
+        { "label": "Abrir, mover y cerrar caja", "route": "/docs/operacion", "hash": "cash" },
+        { "label": "Cobrar y suspender ventas", "route": "/docs/operacion", "hash": "sales" },
+        { "label": "Devolver o cambiar una venta", "route": "/docs/operacion", "hash": "returns" }
+      ]
+    }
+  ],
+  "quickStart": [
+    {
+      "step": "01",
+      "title": "Instale y cree su negocio",
+      "desc": "Descargue el instalador, defina país y perfil, y cree la cuenta propietaria con contraseña segura.",
+      "route": "/docs/empezar",
+      "hash": "start"
     },
     {
-      "id": "optional",
-      "title": "Configurar herramientas opcionales y reconocer límites",
-      "where": "Empresa, Módulos y Operaciones · administrador",
-      "intro": "Active solo lo que vaya a configurar. El manual describe funciones del producto, no una autorización para operar legalmente.",
-      "steps": [
-        "Para restaurante configure mesas, estaciones y ruteo de cocina después de activar los módulos. La pantalla KDS conserva preparación local; no certifica entrega a una impresora física.",
-        "Para IA revise proveedor y credenciales en Empresa antes de habilitar su uso. Las funciones pueden enviar datos al proveedor configurado y generar costos; seleccionar un perfil no las configura.",
-        "Para Pantalla cliente active el módulo y abra la segunda pantalla desde la venta. Es una proyección local del carrito, no un controlador certificado de hardware.",
-        "Para Seguimiento en vivo active el módulo Companion y acceda con un rol de lectura permitido. No use esa vista para cobrar ni como saldo actualizado cuando no tiene conexión.",
-        "En Operaciones revise incidentes de sincronización, fiscal, equipos o pagos y siga la recuperación del área. Antes de reintentar una acción compruebe su resultado guardado."
-      ],
-      "check": "Facturación electrónica requiere configuración, proveedor y certificación real: los borradores locales no los sustituyen. Los adaptadores de terminal de pago y conectores externos no equivalen a proveedores certificados. Consulte Estado y Roadmap para límites y trabajo futuro.",
-      "related": ["profiles", "faq"],
-      "source": "docs/PROJECT-STATUS.md"
+      "step": "02",
+      "title": "Complete la configuración guiada",
+      "desc": "Verifique sede, consecutivos, impuestos reales, productos y genere su código de recuperación.",
+      "route": "/docs/empezar",
+      "hash": "setup"
     },
     {
-      "id": "faq",
-      "title": "Resolver problemas frecuentes",
-      "where": "Diagnóstico · empiece por versión, usuario y sede",
-      "intro": "Antes de repetir una operación revise qué quedó guardado. Un mensaje de error no demuestra que una venta o pago no ocurrió.",
-      "steps": [
-        "No puedo entrar: use su cuenta propietaria o una cuenta activa, confirme idioma del teclado y contraseña. No hay una cuenta universal de producción. Si olvidó la contraseña, elija ¿Olvidó su contraseña?: ingrese su código de recuperación o, en escritorio, si es el único usuario y no tiene código, cree una nueva desde ese equipo. Si nada de eso aplica, pida a un administrador que la restablezca en Usuarios.",
-        "No veo una función: confirme rol, sede activa y Empresa → Módulos. No disponible identifica una función que ese control no puede activar.",
-        "No puedo cobrar: revise apertura de caja, registro disponible, numeración, existencias, lotes/series y cualquier aprobación que pida la pantalla.",
-        "No imprime: confirme primero la venta guardada y la cola de impresión, luego papel, alimentación, la impresora del sistema elegida en este equipo o la IP/puerto TCP, y la sede del dispositivo. Lea el motivo de una prueba fallida. En navegador revise ventanas emergentes. USB ESC/POS directo no está implementado, así que cambiar a esa opción no es una solución.",
-        "No coincide el inventario: revise sede, unidad y conversiones, recepciones pendientes, transferencias y devoluciones. Consulte movimientos antes de un conteo o ajuste.",
-        "No puedo apagar Servicio en mesa: complete o resuelva los trabajos de mesa abiertos antes de desactivarlo.",
-        "No hay internet: escritorio conserva la operación local, pero red, nube, sincronización y proveedores pueden quedar pendientes. Web necesita acceso a su servidor y Companion oculta datos al quedar offline.",
-        "No puedo restaurar: confirme que está en escritorio con administrador, que el paquete pertenece al negocio y que tiene su frase o clave. Si falla integridad no fuerce la restauración."
+      "step": "03",
+      "title": "Abra caja y haga su primera venta",
+      "desc": "Cuente la base de apertura, cobre con efectivo, tarjeta o transferencia y confirme el recibo.",
+      "route": "/docs/operacion",
+      "hash": "cash"
+    },
+    {
+      "step": "04",
+      "title": "Cierre el día y mida su ganancia",
+      "desc": "Revise conciliación, rentabilidad por medio de pago y comisiones desde v1.21.0.",
+      "route": "/docs/rentabilidad",
+      "hash": "payment-profitability"
+    }
+  ],
+  "guides": [
+    {
+      "slug": "empezar",
+      "route": "/docs/empezar",
+      "icon": "rocket",
+      "kicker": "Primeros pasos",
+      "title": "Empiece su primer negocio",
+      "shortTitle": "Primeros pasos",
+      "summary": "Instale Puntovivo, cree su empresa y propietario, resuelva la configuración guiada, elija perfil y arme su catálogo inicial.",
+      "tasks": [
+        {
+          "id": "start",
+          "title": "Instalar y crear su primer negocio",
+          "where": "Primera apertura · administrador",
+          "intro": "Una instalación nueva solicita crear el negocio y su cuenta propietaria en dos pasos. Si ya existe un negocio en ese equipo, inicie sesión con una cuenta activa.",
+          "steps": [
+            "Descargue el instalador de su plataforma desde Versiones. Al actualizar conserve su instalación y respaldos; nunca borre la base de datos para volver a ver el asistente.",
+            "En la primera apertura elija el idioma (español o inglés). Ingrese nombre del negocio, primera sede, país y perfil de negocio. El país propone moneda y formato regional; no crea autorizaciones fiscales.",
+            "Ingrese nombre y correo del propietario. Cree y confirme una contraseña de al menos 12 caracteres con mayúscula, minúscula, número y carácter especial.",
+            "En escritorio complete el asistente en la ventana principal. En servidor web local, inicie el servidor y abra Puntovivo en ese mismo equipo con el código privado de instalación de 64 caracteres que aparece al arrancar (no es un registro remoto).",
+            "Inicie sesión con la cuenta creada y genere de inmediato su código de recuperación desde el menú de usuario para proteger el acceso si llega a olvidar la clave."
+          ],
+          "check": "Crear la cuenta propietaria no deja el negocio listo para vender. Continúe con la configuración guiada. Si olvida su contraseña más adelante, use ¿Olvidó su contraseña? en el ingreso; nunca elimine la base de datos.",
+          "screenshot": {
+            "src": "/capturas/dashboard.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Panel principal de Puntovivo con resumen diario y barra lateral de tareas",
+            "caption": "Al iniciar sesión, la barra lateral reúne las tareas frecuentes y el acceso a Configurar el negocio."
+          },
+          "related": [
+            { "route": "/docs/empezar", "hash": "setup", "label": "Completar la configuración guiada" },
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recuperar clave de administrador" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "setup",
+          "title": "Completar la configuración guiada",
+          "where": "Configurar el negocio → Configuración guiada · administrador",
+          "intro": "La lista guiada reúne Tipo de negocio, Negocio, Ventas, Fiscal, Pagos y Dispositivos para que no olvide ningún dato obligatorio antes de abrir al público.",
+          "steps": [
+            "Abra Configurar el negocio en el menú lateral y revise los elementos pendientes. Use Resolver ahora para ir directo al campo faltante.",
+            "Confirme razón social, moneda, zona horaria y datos de contacto del negocio; revise que su primera sede esté activa en Sedes.",
+            "Revise Consecutivos para confirmar el prefijo y el número inicial de sus comprobantes en cada sede antes del primer cobro.",
+            "Verifique la sección Fiscal solo con los datos y autorizaciones reales de su empresa. Revise los impuestos de ejemplo antes de asignarlos a productos.",
+            "Cree al menos un producto real, verifique que exista un registro de caja disponible para su sede y haga una prueba completa de apertura, venta y cierre."
+          ],
+          "check": "El indicador de base operativa lista ayuda a revisar configuración interna: no certifica obligaciones legales, facturación electrónica ni compatibilidad de hardware físico.",
+          "related": [
+            { "route": "/docs/empezar", "hash": "profiles", "label": "Elegir un tipo de negocio" },
+            { "route": "/docs/empezar", "hash": "products", "label": "Crear productos, precios e impuestos" }
+          ],
+          "source": "apps/web/src/features/company/companyGuidedSetup.ts"
+        },
+        {
+          "id": "profiles",
+          "title": "Elegir un tipo de negocio y ajustar módulos",
+          "where": "Configurar el negocio → Módulos · administrador",
+          "intro": "Puntovivo incluye siete perfiles operativos. Un perfil enciende o apaga las pantallas propias de ese comercio para mantener la interfaz limpia sin borrar datos.",
+          "steps": [
+            "Abra Configurar el negocio → Módulos (o la sección ¿Qué vende? en la guía) y elija el perfil que mejor represente su negocio.",
+            "Revise los interruptores después de aplicar el perfil. Puede activar o desactivar módulos disponibles de manera individual; las opciones marcadas como No disponible no pueden habilitarse desde ese control.",
+            "Configure los recursos de cada módulo activado: encender Restaurante no crea mesas ni estaciones KDS; encender Ferretería o Carnicería no crea unidades ni recetas automáticamente.",
+            "Si combina operaciones (por ejemplo, tienda con cotizaciones), parta de un perfil base y ajuste los interruptores necesarios.",
+            "Antes de apagar Servicio en mesa, cierre o resuelva las cuentas abiertas en mesas. Desactivar un módulo conserva su historial, pero oculta la pantalla y bloquea nuevas operaciones."
+          ],
+          "check": "Los perfiles nunca modifican sus ajustes de IA ni de eventos. Pantalla cliente viene apagada en todos los perfiles y se habilita expresamente. Los permisos por rol siempre siguen vigentes.",
+          "related": [
+            { "route": "/docs/verticales", "hash": "", "label": "Explorar las 7 guías por tipo de negocio" },
+            { "route": "/docs/empezar", "hash": "products", "label": "Crear productos, precios e impuestos" }
+          ],
+          "source": "packages/server/src/services/modules/presets.ts"
+        },
+        {
+          "id": "products",
+          "title": "Crear productos, precios, unidades e impuestos",
+          "where": "Productos · administrador o gerente",
+          "intro": "Cargue primero entre 5 y 10 productos representativos y realice una venta de prueba para validar impuestos, unidades y costos antes de importar todo su catálogo.",
+          "steps": [
+            "Cree el producto con nombre claro, SKU o código de barras y unidad base. Desactive el control de existencias solo para servicios (como instalación, corte o domicilio).",
+            "Defina precio de venta, costo de compra y el impuesto aplicable (verificando si sus precios ya incluyen impuesto en Configurar el negocio → General).",
+            "Si vende por caja, docena, metro o kilogramo, agregue unidades alternativas con su factor de conversión y marque si permite cantidades fraccionarias.",
+            "Si maneja listas para mayoristas o contratistas, complete hasta tres niveles de precio. En caja, el nivel de precio de un cliente se aplica expresamente al ticket para no alterar precios en silencio.",
+            "Para cargas masivas abra la guía de migración: prepare su CSV o Excel (hasta 2.000 productos por archivo con hasta tres niveles de precio), mapee columnas, revise la vista previa y confirme."
+          ],
+          "check": "El costo del producto queda congelado en cada venta para calcular su rentabilidad real; cambiar el costo en el catálogo después no reescribe el historial pasado. No use cambios de precio para corregir diferencias de inventario.",
+          "screenshot": {
+            "src": "/capturas/catalogo.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Catálogo de productos de Puntovivo con precios, categorías y stock",
+            "caption": "Vista de catálogo con precios, existencias por sede y acceso rápido a edición o importación."
+          },
+          "related": [
+            { "route": "/docs/operacion", "hash": "inventory", "label": "Recibir y controlar inventario" },
+            { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" }
+          ],
+          "source": "docs/INVENTORY-MODEL.md"
+        }
+      ]
+    },
+    {
+      "slug": "operacion",
+      "route": "/docs/operacion",
+      "icon": "shopping-cart",
+      "kicker": "Operación diaria",
+      "title": "Caja, ventas, inventario y compras",
+      "shortTitle": "Operación diaria",
+      "summary": "Aprenda el ciclo operativo completo: abrir caja, cobrar y suspender ventas, devolver o cambiar productos, mover existencias y gestionar proveedores.",
+      "tasks": [
+        {
+          "id": "cash",
+          "title": "Abrir, mover y cerrar caja",
+          "where": "Vender → Caja · cajero, gerente o administrador",
+          "intro": "Para cobrar ventas o registrar reembolsos en efectivo necesita una sesión de caja abierta en la sede y con el usuario correspondientes.",
+          "steps": [
+            "Entre a Vender y seleccione un registro de caja disponible. Si no aparecen registros libres, pida al administrador verificar la sede y la asignación de cajas.",
+            "Pulse Abrir caja e ingrese la base de apertura contando billetes y monedas por denominación; el total contado debe coincidir con la base declarada.",
+            "Durante el turno use Registrar movimiento para ingresos de cambio, retiros parciales o gastos de caja menor, anotando siempre el motivo.",
+            "Al finalizar el turno pulse Cerrar caja y cuente todo el efectivo del cajón por denominaciones. Con cierre ciego activo, el cajero no ve el saldo esperado hasta enviar su conteo; gerentes y administradores ven el indicador en vivo.",
+            "Envíe el conteo y revise el resultado: cuadrada, sobrante o faltante. Ante cualquier diferencia deje el motivo registrado para el Cierre del día."
+          ],
+          "check": "Una caja abierta por otro operador no puede abrirse al mismo tiempo por un segundo usuario. Si hay un faltante o sobrante, revise devoluciones y movimientos de efectivo; nunca cree una venta ficticia para cuadrar el cajón.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar y recuperar ventas pendientes" },
+            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Revisar y firmar el Cierre del día" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/sales.json"
+        },
+        {
+          "id": "sales",
+          "title": "Cobrar, dividir pagos y suspender ventas",
+          "where": "Vender · cajero, gerente o administrador",
+          "intro": "Verifique sede y caja abierta antes de iniciar el turno. El POS está optimizado para lector de código de barras y teclado (F1 cobra, F2 cobra en efectivo exacto, Alt+P busca).",
+          "steps": [
+            "Escanee o busque el producto y confirme cantidad, unidad de venta y precio. Si el producto maneja lotes o series, seleccione el lote o número de serie exacto.",
+            "Asocie un cliente cuando necesite factura con datos, crédito, nivel de precio especial o fórmula médica. Solicite aprobación de gerente si aplica un descuento restringido.",
+            "Si el cliente necesita buscar otro artículo o espera confirmación, pulse Suspender para guardar el carrito y atiéndalo después desde ventas pendientes sin bloquear la fila.",
+            "Al cobrar elija Efectivo, Tarjeta, Transferencia (indicando el destino o cuenta si configuró canales como Nequi o Bancolombia) o divida el cobro en varios medios. En pagos únicos en efectivo ingrese el monto recibido para mostrar y guardar el cambio en el recibo.",
+            "Confirme que la venta quedó completada y conserve su número. Imprima o reimprima desde el detalle de la venta; compartir por WhatsApp prepara el texto y un PNG local opcional para que usted decida el envío manual."
+          ],
+          "check": "Registrar un pago con tarjeta en terminal manual asienta el medio en caja, pero no valida automáticamente una autorización bancaria. Si la impresora falla después de cobrar, consulte y reimprima la venta guardada antes de volver a cobrar.",
+          "screenshot": {
+            "src": "/capturas/pos.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Pantalla de ventas POS de Puntovivo con carrito, búsqueda y medios de pago",
+            "caption": "Pantalla de mostrador con búsqueda rápida, carrito en vivo y acceso directo a cobro o suspensión."
+          },
+          "related": [
+            { "route": "/docs/operacion", "hash": "returns", "label": "Devolver, cambiar o anular una venta" },
+            { "route": "/docs/administracion", "hash": "printing", "label": "Configurar recibos e impresoras" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        },
+        {
+          "id": "returns",
+          "title": "Devolver, cambiar o anular una venta",
+          "where": "Detalle de venta · según rol y aprobación",
+          "intro": "Parta siempre de la venta original para conservar trazabilidad de cantidades, lotes, números de serie y reembolso en caja.",
+          "steps": [
+            "Localice la venta original por número, fecha o cliente y abra su detalle. Revise sede, líneas vendidas y cantidades ya devueltas previamente.",
+            "Para devolución total o parcial, elija las líneas y cantidades elegibles e indique el motivo.",
+            "Seleccione el método de reembolso disponible. Si devuelve efectivo, confirme que tiene una sesión de caja abierta para que el egreso cuadre el cajón.",
+            "Para un cambio use el flujo de venta de reemplazo vinculada o emita saldo a favor (crédito en tienda) verificando el cliente asignado.",
+            "Use Anular únicamente para revertir por completo una operación reciente cuando su rol lo permita. Verifique después existencias, estado de la venta y movimientos de caja."
+          ],
+          "check": "Devolver un lote vencido o bloqueado no lo habilita automáticamente para volver a venderse. Ante una desconexión durante el reembolso, consulte primero el estado de la venta antes de repetir la operación.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" },
+            { "route": "/docs/operacion", "hash": "inventory", "label": "Recibir y controlar inventario" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        },
+        {
+          "id": "inventory",
+          "title": "Recibir, transferir y auditar inventario",
+          "where": "Existencias · gerente o administrador",
+          "intro": "Las existencias pertenecen a cada sede por separado. Tener saldo disponible en una bodega u otra sede no aumenta el stock vendible de la sede activa.",
+          "steps": [
+            "Confirme la sede activa en la barra superior antes de consultar saldos, revisar movimientos o recibir mercancía.",
+            "Registre entradas mediante una compra o la recepción de un pedido. En productos con lotes capture número de lote y fecha de vencimiento; en productos serializados registre cada serie individual.",
+            "Para trasladar mercancía entre sedes use Transferencias. Registre cantidades enviadas, recepción en destino y cualquier diferencia; nunca simule un traslado creando una venta.",
+            "Para validar existencias físicas cree un conteo físico, ingrese lo contado por unidad, lote o serie y envíelo para aprobación mientras la base del conteo siga vigente.",
+            "Ante diferencias revise primero el historial de movimientos (ventas, devoluciones, recepciones y transferencias) antes de aplicar un ajuste."
+          ],
+          "check": "No cambie el modo de seguimiento de un producto para saltarse lotes, series o mercancía en tránsito. Los lotes bloqueados o en cuarentena permanecen fuera de venta hasta resolver su estado.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "purchasing", "label": "Comprar a proveedores y cotizar" },
+            { "route": "/docs/empezar", "hash": "products", "label": "Crear productos, precios e impuestos" }
+          ],
+          "source": "docs/INVENTORY-MODEL.md"
+        },
+        {
+          "id": "purchasing",
+          "title": "Comprar a proveedores, cotizar y llevar cuentas",
+          "where": "Pedidos y compras · gerente o administrador",
+          "intro": "Un pedido enviado todavía no suma existencias hasta registrar su recepción. Asimismo, una compra histórica no crea una deuda si no se registra explícitamente en cuentas por pagar.",
+          "steps": [
+            "Cree o seleccione el proveedor y abra una compra directa o un pedido. Confirme la sede receptora, unidades de compra y costos unitarios.",
+            "Envíe el pedido y registre la recepción cuando llegue la mercancía física, verificando cantidades y capturando lotes o series.",
+            "Si utiliza sugerencias de reposición por stock mínimo, revise el borrador sugerido y decida si lo confirma; Puntovivo nunca envía pedidos automáticos sin aprobación.",
+            "En cuentas de proveedor registre facturas, pagos, créditos o saldos iniciales explícitos para controlar vencimientos y estado de cuenta.",
+            "Si tiene activo el módulo Cotizaciones, cree la propuesta para su cliente; una cotización aceptada se lleva a caja y se convierte una sola vez en venta conservando sus condiciones."
+          ],
+          "check": "Revise costos y cantidades antes de confirmar la recepción, ya que el costo recibido alimenta la rentabilidad futura. Para devolver mercancía ya recibida use la devolución al proveedor vinculada a la compra.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "inventory", "label": "Recibir y controlar inventario" },
+            { "route": "/docs/rentabilidad", "hash": "profitability-report", "label": "Analizar rentabilidad por producto" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        }
+      ]
+    },
+    {
+      "slug": "rentabilidad",
+      "route": "/docs/rentabilidad",
+      "icon": "trending-up",
+      "badge": "v1.21.0",
+      "kicker": "Cierres y rentabilidad",
+      "title": "Cierre del día, ganancias por medio de pago y comisiones",
+      "shortTitle": "Cierres y rentabilidad",
+      "summary": "Audite el día comercial, consulte ganancias por Efectivo, Tarjeta y Transferencia (incluyendo Nequi o Bancolombia), configure comisiones de datáfono y exporte a CSV.",
+      "tasks": [
+        {
+          "id": "day-close",
+          "title": "Revisar y firmar el Cierre del día",
+          "where": "Hoy y cierres → Cierre del día · administrador o gerente",
+          "intro": "El Cierre del día concentra en una sola vista la evidencia completa de la jornada: composición de ventas, conciliación de pagos, transferencias confirmadas vs pendientes, cajas, documentos fiscales y alertas.",
+          "steps": [
+            "Entre a Hoy y cierres → Cierre del día y elija el día comercial que desea auditar.",
+            "Revise la lista de verificaciones previas: confirme que todas las cajas estén cerradas, que las diferencias de efectivo tengan motivo y que no queden ventas suspendidas sin resolver.",
+            "Inspeccione Conciliación de pagos y Confirmaciones de transferencia. Las transferencias confirmadas (dinero comprobado) se muestran separadas de las pendientes para evitar sumas falsas.",
+            "Revise Conciliación de caja, Anulaciones y devoluciones y el resumen de anomalías antes de dar el visto bueno.",
+            "Cuando todas las verificaciones estén listas, confirme la constancia y pulse Firmar cierre para congelar una copia inmutable con huella SHA-256 y descargar el PDF verificado."
+          ],
+          "check": "Firmar un cierre es irreversible: protege la evidencia exacta del día tal como se generó. La actividad posterior no altera el reporte firmado ni su PDF.",
+          "screenshot": {
+            "src": "/capturas/cierre-dia.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Encabezado y checklist de preparación del Cierre del día en Puntovivo",
+            "caption": "Lista de control del Cierre del día con conciliación de cajas, pagos y firma del responsable."
+          },
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Ver rentabilidad por medio de pago en el Cierre del día" },
+            { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/reports.json"
+        },
+        {
+          "id": "payment-profitability",
+          "title": "Consultar ganancias por medio de pago en el Cierre del día",
+          "where": "Hoy y cierres → Cierre del día · administrador (o gerente si está habilitado)",
+          "intro": "Desde v1.21.0, justo debajo de Conciliación de pagos aparece la tarjeta Rentabilidad por medio de pago para ver cuánto ganó realmente en efectivo, tarjeta y cada cuenta de transferencia.",
+          "steps": [
+            "Abra Hoy y cierres → Cierre del día y desplácese justo debajo de Conciliación de pagos hasta la tarjeta Rentabilidad por medio de pago.",
+            "Revise cada fila discriminada por Efectivo, Tarjeta y Transferencia. Si configuró cuentas o destinos de transferencia (por ejemplo, Nequi Caja o Bancolombia Ahorros), aparecerán desglosados como sub-filas debajo de Transferencia.",
+            "Consulte por cada medio la cantidad de ventas, ingresos netos por productos (sin impuestos, propinas ni devoluciones), costo de lo vendido, ganancia bruta y margen.",
+            "Si configuró comisiones de procesamiento (por ejemplo, el porcentaje del datáfono en tarjeta), la tabla muestra además las columnas Comisiones y Ganancia neta.",
+            "En ventas pagadas con dos o más medios distintos (pago mixto), Puntovivo prorratea de forma automática el costo y la ganancia en proporción al monto de cada medio."
+          ],
+          "check": "Por defecto esta tarjeta solo es visible para administradores y se muestra en vivo (no forma parte de la fotografía firmada). Si necesita que los gerentes también la consulten, habilítela en Configurar el negocio → General → Cierre de caja.",
+          "screenshot": {
+            "src": "/capturas/rentabilidad-cierre-dia.webp",
+            "width": 1440,
+            "height": 1120,
+            "alt": "Tarjeta Rentabilidad por medio de pago en Cierre del día mostrando Transferencia con Nequi y Bancolombia, Efectivo y Tarjeta",
+            "caption": "Cierre del día en v1.21.0: desglose de ingresos netos, costo, ganancia bruta, comisiones, ganancia neta y margen por medio y sub-canal."
+          },
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "profitability-report", "label": "Analizar cualquier fecha en Rentabilidad" },
+            { "route": "/docs/rentabilidad", "hash": "commissions-managers", "label": "Configurar comisiones y permiso para gerentes" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/reports.json"
+        },
+        {
+          "id": "profitability-report",
+          "title": "Analizar rentabilidad por período, medio de pago y producto",
+          "where": "Facturación y control → Rentabilidad · administrador",
+          "intro": "Para revisar cualquier rango de fechas o comparar el margen entre sedes, utilice el reporte dedicado de Rentabilidad con filtro en un clic y exportación CSV.",
+          "steps": [
+            "Abra Facturación y control → Rentabilidad. Elija fechas exactas con Desde y Hasta o use los botones rápidos Hoy, Esta semana, Mes actual y Mes anterior.",
+            "Si opera varias sucursales, filtre por una Sede específica o mantenga Todas las sedes para ver el consolidado del negocio.",
+            "Revise las tarjetas superiores (ingresos netos por productos, costo de lo vendido con detalle de lotes vs costo congelado, ganancia bruta, comisiones y margen) junto con la tabla Por medio de pago.",
+            "Haga clic sobre cualquier fila de la tabla Por medio de pago (por ejemplo, Efectivo, Tarjeta o Nequi Caja): los totales superiores y la tabla Por producto de abajo se filtran al instante para mostrar solo lo vendido con ese medio.",
+            "Use el botón Exportar CSV en la tabla Por medio de pago o en Por producto para descargar los datos listos para hoja de cálculo o revisión contable."
+          ],
+          "check": "El costo siempre refleja los lotes consumidos o el costo del producto congelado en el momento de la venta, nunca el costo actual del catálogo. Los impuestos, propinas y cargos de servicio se excluyen para medir la ganancia real de mercancía.",
+          "screenshot": {
+            "src": "/capturas/rentabilidad-reporte.webp",
+            "width": 1440,
+            "height": 1248,
+            "alt": "Reporte de Rentabilidad con botones rápidos de fecha, filtro por sede, tabla Por medio de pago y tabla Por producto con Exportar CSV",
+            "caption": "Reporte de Rentabilidad: botones rápidos de fecha, filtro en un clic por medio de pago y descarga CSV independiente para cada tabla."
+          },
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "commissions-managers", "label": "Configurar comisiones de datáfono y visibilidad para gerentes" },
+            { "route": "/docs/administracion", "hash": "updates", "label": "Cómo actualizar a la v1.21.0" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/reports.json"
+        },
+        {
+          "id": "commissions-managers",
+          "title": "Configurar comisiones de medios de pago y acceso a gerentes",
+          "where": "Configurar el negocio → General → Cierre de caja · administrador",
+          "intro": "Si su datáfono o pasarela cobra un porcentaje por transacción, configúrelo una sola vez para descontarlo automáticamente de la ganancia neta de las ventas nuevas.",
+          "steps": [
+            "Entre a Configurar el negocio → General y ubique la tarjeta Cierre de caja.",
+            "En la sección Comisiones por medio de pago (%), ingrese el porcentaje correspondiente para Tarjeta, Transferencia, Efectivo, Crédito u Otro (por ejemplo, 3 para un 3% de comisión en datáfono).",
+            "Pulse Guardar comisiones. El porcentaje válido va de 0 a 100% y queda congelado en cada venta nueva para calcular comisiones y ganancia neta.",
+            "En la misma tarjeta, active la casilla Mostrar rentabilidad por medio de pago a gerentes en el cierre del día si desea que el rol Gerente vea esta tabla en Cierre del día.",
+            "Aproveche esta misma pantalla para confirmar Cierre ciego y el redondeo de efectivo a múltiplos de moneda física si su país lo usa."
+          ],
+          "check": "Cambiar un porcentaje de comisión aplica únicamente a las ventas nuevas y nunca altera el historial de ventas pasadas. Los cambios de configuración llegan a cada caja en el próximo inicio de sesión o al refrescar la pantalla.",
+          "screenshot": {
+            "src": "/capturas/rentabilidad-comisiones.webp",
+            "width": 1440,
+            "height": 1120,
+            "alt": "Tarjeta Cierre de caja en Configurar el negocio con opciones de cierre ciego, visibilidad para gerentes y comisiones por medio de pago",
+            "caption": "Configurar el negocio → General → Cierre de caja: comisiones por medio de pago (%) y permiso opcional para gerentes."
+          },
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Consultar ganancias por medio de pago" },
+            { "route": "/docs/administracion", "hash": "users", "label": "Gestionar usuarios y roles" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/settings.json"
+        }
+      ]
+    },
+    {
+      "slug": "administracion",
+      "route": "/docs/administracion",
+      "icon": "shield-check",
+      "kicker": "Equipo, hardware y seguridad",
+      "title": "Usuarios, recuperación de clave, impresoras y respaldos",
+      "shortTitle": "Equipo y seguridad",
+      "summary": "Administre accesos, recupere la contraseña de un administrador sin perder datos, configure impresoras térmicas, proteja respaldos cifrados y actualice Puntovivo.",
+      "tasks": [
+        {
+          "id": "users",
+          "title": "Crear usuarios, roles y cambio rápido por PIN",
+          "where": "Administrar negocio → Usuarios y Empleados · administrador",
+          "intro": "Puntovivo incluye cuatro roles fijos: administrador, gerente, cajero y consulta. No hay un editor general de roles personalizados.",
+          "steps": [
+            "Cree una cuenta individual en Usuarios con su rol y contraseña que cumpla la política del negocio. Evite compartir la cuenta propietaria entre cajeros.",
+            "Asigne cada empleado a las sedes donde opera. El rol administrador gestiona empresa, usuarios y módulos; gerente supervisa operación; cajero vende y opera caja; consulta accede a vistas de lectura permitidas.",
+            "Configure el PIN de 6 dígitos en Empleados si varios cajeros comparten un mismo puesto físico para cambiar de operador rápidamente sin cerrar todo el turno.",
+            "Al usar Cambiar cajero con PIN, confirme el nombre del operador mostrado en pantalla. Las sesiones por PIN vencen tras 8 horas y nunca elevan permisos a gerente o administrador.",
+            "Para cambiar su propia contraseña abra el menú de usuario superior y elija Cambiar contraseña; tras guardar deberá iniciar sesión de nuevo."
+          ],
+          "check": "Si un usuario no ve una pantalla, confirme en orden: rol asignado, sede activa y módulos habilitados. El PIN de cajero no sustituye la recuperación de una cuenta administradora.",
+          "screenshot": {
+            "src": "/capturas/equipo.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Gestión de equipo, roles y accesos por sede en Puntovivo",
+            "caption": "Administración de usuarios, roles y asignaciones por sede sin compartir la cuenta propietaria."
+          },
+          "related": [
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Si olvidó la contraseña del administrador" },
+            { "route": "/docs/administracion", "hash": "backup", "label": "Respaldar y recuperar el negocio" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "admin-recovery",
+          "title": "Recuperar la contraseña de un administrador",
+          "where": "Pantalla de ingreso → ¿Olvidó su contraseña? · escritorio o web",
+          "intro": "Puntovivo funciona offline y no envía correos de recuperación. Si un administrador olvida su contraseña, existen exactamente tres rutas seguras que preservan toda su base de datos.",
+          "steps": [
+            "Preventivo (hágalo hoy): con sesión iniciada como administrador, abra el menú de usuario superior, elija Código de recuperación, confirme su contraseña actual y guarde el código de un solo uso fuera del equipo (por ejemplo, en un gestor de contraseñas o caja fuerte). Solo se muestra una vez y se guarda como hash Argon2id.",
+            "Ruta 1 — Otro administrador activo: si el negocio tiene un segundo administrador, esa persona entra a Administrar negocio → Usuarios y restablece su contraseña cumpliendo la política vigente.",
+            "Ruta 2 — Usar su código de recuperación: en la pantalla de inicio de sesión pulse ¿Olvidó su contraseña?, ingrese su correo, escriba el código guardado (formato XXXXX-XXXXX-XXXXX-XXXXX) y defina una nueva contraseña. El código se consume al usarlo; genere uno nuevo al volver a entrar.",
+            "Ruta 3 — Recuperación local en este equipo (solo escritorio): si la instalación tiene un único usuario activo, ese usuario es administrador y no tiene código de recuperación generado, pulse ¿Olvidó su contraseña? en la app de escritorio del mismo equipo donde vive la base de datos para establecer una nueva clave localmente.",
+            "Tras cualquier restablecimiento, Puntovivo cierra sesiones anteriores, suspende carritos abiertos sin borrarlos y deja registro en la auditoría de seguridad."
+          ],
+          "check": "Nunca borre la base de datos ni reinstale limpiando datos para recuperar una clave: eso eliminaría ventas, inventario y clientes. La recuperación local del paso 4 no funciona por HTTP ni desde un cliente Store Hub remoto (un cliente Hub recupera con código de recuperación).",
+          "related": [
+            { "route": "/docs/administracion", "hash": "users", "label": "Crear usuarios y roles" },
+            { "route": "/docs/administracion", "hash": "backup", "label": "Respaldar y recuperar el negocio" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "printing",
+          "title": "Configurar recibos e impresoras térmicas o de red",
+          "where": "Plantillas de recibo y Dispositivos · administrador",
+          "intro": "Seleccione el método de conexión real de su impresora. Una impresora USB instalada en Windows, macOS o Linux se configura como Sistema, no como USB ESC/POS directo.",
+          "steps": [
+            "Instale y pruebe primero la impresora en el sistema operativo para confirmar controlador, ancho del rollo (58 mm, 80 mm o carta) y nombre exacto de la cola.",
+            "En Plantillas de recibo cree o ajuste el diseño, elija el ancho de papel, revise la vista previa y márquela como plantilla por defecto para su tipo.",
+            "En Dispositivos confirme la sede, agregue la impresora y elija conexión: Sistema para impresoras USB/controlador del SO, o ESC/POS en red (TCP) ingresando la IP privada real, puerto (9100 a 9103) y ancho del rollo.",
+            "En escritorio, dentro de Impresora del sistema en este equipo, actualice la lista, seleccione la impresora exacta del puesto y pulse Imprimir ticket de prueba (no crea ninguna venta). Si la impresora elegida desaparece luego, Puntovivo se detiene con aviso en vez de imprimir en otra impresora.",
+            "En impresoras ESC/POS de red use Probar para verificar conectividad y revisar el motivo ante cualquier fallo. En web, habilite ventanas emergentes y confirme la impresora en el diálogo del navegador."
+          ],
+          "check": "USB directo y puerto serie ESC/POS aparecen como no implementados. Que el servidor acepte un trabajo de impresión no prueba físicamente papel, corte ni apertura de cajón RJ11: valide siempre un ticket de prueba real antes de abrir turno. Si actualiza desde v1.15.1, vuelva a elegir la impresora del sistema en cada equipo de escritorio.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar y reimprimir desde el detalle" },
+            { "route": "/docs/faq", "hash": "faq-printing", "label": "Resolver problemas de impresión" }
+          ],
+          "source": "docs/HARDWARE-POS.md"
+        },
+        {
+          "id": "backup",
+          "title": "Respaldar y restaurar el negocio",
+          "where": "Configurar el negocio → Datos · administrador · controles nativos en escritorio",
+          "intro": "Exportar productos a CSV no equivale a un respaldo completo. Proteja el paquete cifrado de la base de datos y su clave o frase de recuperación fuera del equipo.",
+          "steps": [
+            "En escritorio abra Configurar el negocio → Datos y revise programación, fecha del último respaldo exitoso, estado de cifrado y bóveda remota si la usa.",
+            "Genere un respaldo manual y verifique dónde quedó guardado. Si define una frase de protección, guárdela en un lugar seguro; para restaurar en otro equipo necesitará esa frase o la clave de origen.",
+            "Active respaldos programados y, si usa nube compatible S3, compruebe que la subida remota haya finalizado correctamente (un respaldo local exitoso no confirma la subida).",
+            "Antes de restaurar sobre datos activos, ejecute el simulacro de restauración no destructivo para comprobar integridad y conteos de registros.",
+            "Ante un fallo de almacenamiento detenga la operación en ese equipo para no sobrescribir archivos, entre a Hoy y cierres → Soporte del sistema, siga a Datos, verifique el paquete y confirme Restaurar respaldo."
+          ],
+          "check": "Restaurar sustituye los datos de la instalación actual: confirme empresa, fecha y clave antes de aceptar. Si falla la verificación de integridad, no fuerce la restauración y conserve el equipo original. En web estos controles nativos son exclusivos de escritorio.",
+          "related": [
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recuperar clave de administrador" },
+            { "route": "/docs/administracion", "hash": "updates", "label": "Actualizar Puntovivo sin perder datos" }
+          ],
+          "source": "docs/OPERATIONS-RUNBOOKS.md"
+        },
+        {
+          "id": "updates",
+          "title": "Actualizar Puntovivo a la última versión",
+          "where": "Notificación dentro de la app o puntovivo.app/releases · administrador",
+          "intro": "Actualizar conserva su negocio, ventas, inventario y configuración. Haga un respaldo manual previo cuando salte varias versiones.",
+          "steps": [
+            "Cree un respaldo manual rápido en Configurar el negocio → Datos antes de actualizar en equipos de producción.",
+            "Actualización desde la misma app (recomendada): cuando Puntovivo detecte una nueva versión (como v1.21.0), le avisará dentro de la aplicación para descargar el paquete verificado y reiniciar para instalarlo.",
+            "Descarga manual (opcional): si prefiere instalar a mano o su caja no tiene internet constante, descargue el instalador de su sistema desde puntovivo.app o puntovivo.app/releases y ejecútelo sobre la instalación existente.",
+            "Al abrir la nueva versión, confirme el número de versión en la app y verifique sus ventas, cajas e impresora con un ticket de prueba si actualizó desde una versión antigua (como v1.15.1).",
+            "Revise las novedades de la versión en Versiones para activar ajustes opcionales como comisiones por medio de pago o visibilidad de rentabilidad para gerentes."
+          ],
+          "check": "Nunca desinstale borrando la carpeta de datos del usuario para actualizar. Las actualizaciones verifican firma criptográfica y no instalan silenciosamente paquetes sin verificación.",
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Novedades de rentabilidad en v1.21.0" },
+            { "route": "/docs/administracion", "hash": "backup", "label": "Crear respaldo previo" }
+          ],
+          "source": "docs/OPERATIONS-RUNBOOKS.md"
+        },
+        {
+          "id": "optional",
+          "title": "Herramientas opcionales y límites honestos",
+          "where": "Configurar el negocio, Módulos y Soporte · administrador",
+          "intro": "Active únicamente las capacidades que realmente vaya a configurar. Este manual explica funciones implementadas en el software y no reemplaza habilitaciones legales ni fiscales.",
+          "steps": [
+            "Para restaurante, configure mapa de mesas, estaciones de cocina y modificadores después de habilitar los módulos; la pantalla KDS gestiona estados locales pero no certifica impresión en papel.",
+            "Para funciones de IA, configure proveedor y credenciales en Configurar el negocio antes de activarlas. Usar proveedores externos puede enviar datos del contexto configurado y generar costos en su cuenta del proveedor.",
+            "Para Pantalla cliente, habilite el módulo y ábrala desde ventas: actúa como espejo local del carrito, no como controlador certificado de visor dedicado.",
+            "Para Seguimiento en vivo (Companion), active el módulo y acceda con rol administrador, gerente o consulta; al quedar sin conexión oculta los datos para no mostrar saldos desactualizados.",
+            "Para facturación electrónica y reportes fiscales, revise primero el estado real del adaptador de su país y configure certificados y resoluciones reales antes de emitir."
+          ],
+          "check": "La facturación electrónica exige proveedor, certificados y habilitación real ante la autoridad fiscal; los borradores locales no la sustituyen. Consulte Estado y Roadmap para ver qué está probado en campo y qué sigue pendiente.",
+          "screenshot": {
+            "src": "/capturas/fiscal.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Vista de documentos fiscales y seguimiento de estado en Puntovivo",
+            "caption": "Control de documentos fiscales y estados de envío dentro de Facturación y control."
+          },
+          "related": [
+            { "route": "/docs/verticales", "hash": "", "label": "Guías por tipo de negocio" },
+            { "route": "/docs/faq", "hash": "", "label": "Preguntas frecuentes" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        }
+      ]
+    }
+  ],
+  "verticalsPage": {
+    "kicker": "Guías por vertical",
+    "title": "Puntovivo adaptado a su tipo de negocio",
+    "lead": "Cada comercio vende, compra y controla existencias de forma distinta. Elija su vertical para ver qué módulos activa, cómo configurarla y las respuestas a las preguntas más comunes de su operación.",
+    "compareTitle": "Comparación rápida de los 7 perfiles",
+    "compareCols": ["Tipo de negocio", "Caja principal", "Módulos clave", "Enfoque operativo"],
+    "presetNotice": "Cambiar de perfil nunca borra productos, ventas ni historial, y respeta sus ajustes de IA y eventos. Si su negocio combina dos modelos (por ejemplo, ferretería con mostrador rápido y cotizaciones), puede ajustar cada interruptor manualmente en Configurar el negocio → Módulos."
+  },
+  "verticals": [
+    {
+      "slug": "tienda",
+      "route": "/docs/verticales/tienda",
+      "presetId": "retail",
+      "icon": "store",
+      "title": "Tienda y minimarket",
+      "shortSummary": "Cobro rápido con lector de código de barras, ventas suspendidas, empaques/unidades y cierre ciego diario.",
+      "intro": "Diseñado para mostradores de alta rotación donde la velocidad de escaneo, el control del cajón de efectivo y el cuadre de transferencias (Nequi, Bancolombia, tarjeta) definen el día.",
+      "registerMode": "Caja de mostrador",
+      "activeModulesLabel": "Centro de Operaciones",
+      "focus": "Velocidad de escaneo, cierre ciego y control de caja",
+      "modules": [
+        ["Caja de mostrador (POS)", true],
+        ["Centro de Operaciones", true],
+        ["Cotizaciones", false],
+        ["POS Táctil, KDS y Mesas", false]
       ],
-      "check": "Si el problema continúa, prepare versión, plataforma y mensaje exacto; exporte diagnósticos redactados desde soporte cuando esté disponible. No comparta bases de datos, códigos de instalación ni claves de respaldo por un canal público.",
-      "related": ["start", "printing", "backup"],
-      "source": "docs/TROUBLESHOOTING.md"
+      "setupSteps": [
+        "Aplique el perfil Tienda / minimarket en Configurar el negocio → Módulos para ocultar pantallas de restaurante y cotizaciones.",
+        "Cargue sus productos con código de barras y unidad base. Para productos que compra por paca o caja y vende sueltos, agregue la unidad de empaque con su equivalencia.",
+        "Configure el cierre ciego y, si maneja monedas físicas de $50 o $100, active el redondeo de efectivo en Configurar el negocio → General → Cierre de caja.",
+        "Cree cuentas individuales con rol cajero y configure PIN de 6 dígitos si rotan turnos en la misma caja.",
+        "Configure destinos de transferencia (por ejemplo, Nequi Caja y Bancolombia) para conciliar cada abono en el Cierre del día."
+      ],
+      "workflows": [
+        {
+          "id": "tienda-cobro-rapido",
+          "title": "Atender fila rápida sin soltar el teclado",
+          "where": "Vender · cajero",
+          "steps": [
+            "Escanee los artículos uno tras otro; el lector agrega y suma cantidades automáticamente.",
+            "Use Alt+P para buscar productos sin código de barras (como pan o frutas por unidad) y ajuste la cantidad.",
+            "Pulse F2 para cobrar efectivo exacto o F1 para abrir medios de pago, dividir efectivo + transferencia y calcular el cambio exacto."
+          ]
+        },
+        {
+          "id": "tienda-suspender",
+          "title": "Suspender un cliente que olvidó un producto",
+          "where": "Vender → Suspender",
+          "steps": [
+            "Pulse Suspender en el carrito actual para guardar la compra sin cancelar lo ya escaneado.",
+            "Atienda y cobre al siguiente cliente en la fila con normalidad.",
+            "Cuando regrese el primer cliente, abra ventas pendientes, confirme el ticket correcto, agregue lo que faltaba y cobre."
+          ]
+        },
+        {
+          "id": "tienda-cierre-ganancias",
+          "title": "Cuadrar efectivo, transferencias y ganancia del día",
+          "where": "Hoy y cierres → Cierre del día",
+          "steps": [
+            "Cada cajero cierra su turno contando billetes y monedas en cierre ciego.",
+            "El dueño o gerente revisa Hoy y cierres → Cierre del día para verificar transferencias confirmadas vs pendientes.",
+            "Consulte la tarjeta Rentabilidad por medio de pago para ver cuánto ganó en efectivo, datáfono y cada cuenta de transferencia."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "tienda-faq-paca",
+          "q": "¿Cómo vendo por unidad un producto que compro por caja o paca?",
+          "a": "Defina la unidad más pequeña de venta (por ejemplo, unidad) como unidad base del producto y cree una unidad alternativa (caja × 12 o paca × 24). Así puede recibir compras por paca y descontar del mismo inventario al vender unidades sueltas o pacas completas."
+        },
+        {
+          "id": "tienda-faq-redondeo",
+          "q": "¿Qué pasa con el redondeo de monedas cuando el cliente paga con tarjeta o Nequi?",
+          "a": "El redondeo de efectivo configurado en Cierre de caja solo aplica a pagos en efectivo para cuadrar el cajón con moneda física; tarjeta y transferencia conservan siempre el valor exacto."
+        },
+        {
+          "id": "tienda-faq-turnos",
+          "q": "¿Cómo cambiamos de cajero entre turno de mañana y tarde sin mezclar el dinero?",
+          "a": "Al terminar el turno de la mañana, el primer cajero debe cerrar su sesión de caja contando el cajón. Luego el segundo cajero inicia sesión (o cambia de usuario) y abre una nueva sesión de caja con su propia base."
+        },
+        {
+          "id": "tienda-faq-internet",
+          "q": "¿Si se cae el internet de la tienda puedo seguir vendiendo?",
+          "a": "Sí, en la app de escritorio todas las ventas, caja e inventario se guardan localmente en la base cifrada del equipo. Solo quedan pendientes las funciones que dependen de red (nube, sincronización o proveedores externos)."
+        }
+      ],
+      "check": "Si también vende por peso con balanza que imprime códigos de barras GS1, configure la decodificación GS1 explícitamente en el escáner de la sede; el perfil Tienda no la enciende automáticamente.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "ferreteria",
+      "route": "/docs/verticales/ferreteria",
+      "presetId": "hardware",
+      "icon": "wrench",
+      "title": "Ferretería",
+      "shortSummary": "Cotizaciones para obras y contratistas, corte a medida, unidades equivalentes, series de herramientas y entregas en obra.",
+      "intro": "Pensado para mostradores técnicos que venden tanto un tornillo suelto como un pedido de obra completo: cotizaciones convertibles, longitudes fraccionarias, herramientas serializadas y entregas en obra.",
+      "registerMode": "Caja de mostrador",
+      "activeModulesLabel": "Cotizaciones · Centro de Operaciones",
+      "focus": "Cotizaciones de proyecto, medidas/unidades y series de garantía",
+      "modules": [
+        ["Caja de mostrador (POS)", true],
+        ["Cotizaciones", true],
+        ["Centro de Operaciones", true],
+        ["POS Táctil, KDS y Mesas", false]
+      ],
+      "setupSteps": [
+        "Active el perfil Ferretería en Configurar el negocio → Módulos: habilita Cotizaciones y mantiene el POS de mostrador listo para teclado y escáner.",
+        "Configure sus unidades de medida y equivalencias (metro, rollo, caja, bulto, unidad) y habilite cantidades fraccionarias en productos de corte a medida (cable, manguera, cadena, tubería).",
+        "En herramientas eléctricas o equipos con garantía, active el seguimiento por inventario serializado para registrar el número de serie exacto al comprar y al vender.",
+        "Para pintura, pegantes o cementos con vencimiento o tono de fabricación, active trazabilidad por lote. Cree los servicios sin stock (corte, instalación, flete) desmarcando el control de existencias.",
+        "Defina hasta tres niveles de precio (mostrador, maestro de obra / contratista y mayorista) y asígnelos a sus clientes frecuentes."
+      ],
+      "workflows": [
+        {
+          "id": "ferreteria-cotizacion-venta",
+          "title": "Preparar una cotización de obra y convertirla en venta",
+          "where": "Pedidos y compras → Cotizaciones",
+          "steps": [
+            "Cree una nueva cotización seleccionando el cliente (contratista o empresa) y agregando materiales, servicios de corte o flete y cantidades.",
+            "Verifique unidades, nivel de precio acordado e impuestos, y entregue o comparta la propuesta al cliente.",
+            "Cuando el cliente apruebe, abra la cotización aceptada y llévela a caja para convertirla una sola vez en venta sin volver a digitar cada ítem."
+          ]
+        },
+        {
+          "id": "ferreteria-corte-medida",
+          "title": "Vender cable o manguera por corte a medida y en distintas unidades",
+          "where": "Vender · mostrador",
+          "steps": [
+            "Busque el producto: los resultados muestran las existencias en su sede y las unidades configuradas con su equivalencia y precio.",
+            "Elija la unidad (por ejemplo, metro o rollo de 100 m) e ingrese la cantidad exacta o fraccionaria (como 12,5 m).",
+            "El sistema descuenta el equivalente exacto del saldo de la sede y refleja la línea de corte a medida en el ticket."
+          ]
+        },
+        {
+          "id": "ferreteria-serial-obra",
+          "title": "Vender herramienta serializada y programar Entrega en obra",
+          "where": "Vender → Detalle de venta → Entregar en obra",
+          "steps": [
+            "Al agregar una herramienta con seguimiento serializado, seleccione o escanee el número de serie físico que entrega al cliente para respaldar la garantía.",
+            "Complete el cobro (en un solo medio o combinando anticipo/transferencia/efectivo).",
+            "Desde la venta completada use Entregar en obra e ingrese la dirección de destino para despachar los materiales con vínculo directo a la venta."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "ferreteria-faq-unidades",
+          "q": "¿Cómo manejo tornillería que compro por caja de 1.000 pero vendo suelta, por docena o por caja?",
+          "a": "Use la unidad individual como unidad base y configure unidades alternativas (docena × 12, caja × 1.000). Al buscar en caja verá cada presentación con su equivalencia y precio, descontando siempre del mismo stock."
+        },
+        {
+          "id": "ferreteria-faq-garantia",
+          "q": "¿Cómo sé si una herramienta que me traen por garantía sí salió de mi ferretería?",
+          "a": "Si el producto tiene inventario serializado, cada venta guarda el número de serie exacto vendido. Al abrir el detalle de la venta o iniciar una devolución, Puntovivo exige y valida ese mismo número de serie."
+        },
+        {
+          "id": "ferreteria-faq-flete",
+          "q": "¿Cómo cobro flete, domicilio o servicio de corte sin que el inventario quede negativo?",
+          "a": "Cree esos conceptos como productos con el control de existencias desactivado (servicios). Se pueden incluir en cotizaciones y ventas con su impuesto correspondiente sin descontar stock ni pedir recepciones de compra."
+        },
+        {
+          "id": "ferreteria-faq-precios-maestro",
+          "q": "¿El precio especial de un contratista cambia automáticamente un carrito ya abierto?",
+          "a": "No en silencio: al asociar un cliente que tiene nivel de precio configurado, el operador aplica expresamente ese nivel al ticket para evitar sorpresas o cambios involuntarios en ventas ya negociadas."
+        },
+        {
+          "id": "ferreteria-faq-perfil-unidades",
+          "q": "¿Elegir el perfil Ferretería me crea automáticamente metros, rollos o lotes en mis productos?",
+          "a": "No. El perfil activa Cotizaciones y la vista de preparación de ferretería, pero las unidades, fracciones, lotes y series son opt-in en cada producto para no alterar su catálogo ni existencias existentes."
+        }
+      ],
+      "check": "Confirme siempre la sede activa antes de comprometer stock de obra: las existencias en bodega principal deben moverse con una Transferencia si se despachan desde otra sucursal.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "restaurante",
+      "route": "/docs/verticales/restaurante",
+      "presetId": "restaurant",
+      "icon": "utensils",
+      "title": "Restaurante",
+      "shortSummary": "POS Táctil, mapa de mesas y zonas, comandas a cocina KDS, Mesero Móvil, modificadores y cuentas divididas.",
+      "intro": "Pensado para servicio en salón con mesas, varias rondas de pedidos, cocina con estaciones KDS, adicionales obligatorios u opcionales, propina y separación de cuentas por comensal.",
+      "registerMode": "POS Táctil",
+      "activeModulesLabel": "POS Táctil · Cocina KDS · Mesero Móvil · Servicio en mesa",
+      "focus": "Salón por mesas, cocina KDS y cuentas divididas",
+      "modules": [
+        ["POS Táctil", true],
+        ["Servicio en mesa (salón)", true],
+        ["Cocina KDS", true],
+        ["Mesero Móvil", true],
+        ["Cotizaciones y Domicilios (opcionales)", false]
+      ],
+      "setupSteps": [
+        "Aplique el perfil Restaurante en Configurar el negocio → Módulos. Verifique que queden activos POS Táctil, Servicio en mesa, Cocina KDS y Mesero Móvil.",
+        "Configure su mapa de mesas por zonas (Salón, Terraza, Barra) definiendo la capacidad de comensales de cada mesa.",
+        "Cree las estaciones de cocina KDS (por ejemplo, Cocina caliente, Parrilla, Bar) y asigne a qué estación va cada categoría o plato.",
+        "Configure adicionales y grupos de modificadores (término de carne, acompañamientos, bebidas incluidas) indicando cuáles son obligatorios.",
+        "En Configurar el negocio → General revise propina sugerida y cargo por servicio opcional (0% lo mantiene desactivado)."
+      ],
+      "workflows": [
+        {
+          "id": "restaurante-mesa-ronda",
+          "title": "Abrir mesa, tomar orden por tiempos y enviar a cocina",
+          "where": "Vender → POS Táctil / Mesero Móvil",
+          "steps": [
+            "Seleccione una mesa libre en el mapa de salón e indique la cantidad de comensales.",
+            "Agregue platos asignando tiempos (Entrada, Plato principal, Postre, Bebida) y eligiendo los modificadores obligatorios u opcionales.",
+            "Envíe la ronda a cocina: cada línea aparece en su estación KDS correspondiente mientras la mesa permanece abierta para nuevas rondas."
+          ]
+        },
+        {
+          "id": "restaurante-dividir-cuenta",
+          "title": "Dividir la cuenta de una mesa y cobrar por separado",
+          "where": "Mapa de salón → Cuenta de mesa",
+          "steps": [
+            "Cuando la mesa solicite pagar por separado, marque la mesa como Pidió la cuenta y abra las cuentas del servicio.",
+            "Separe los platos por comensal o subcuenta verificando que ninguna cuenta esté bloqueada simultáneamente en otra caja.",
+            "Cobre cada subcuenta con su medio de pago (efectivo, tarjeta o transferencia) y cierre la mesa al liquidar todas las cuentas."
+          ]
+        },
+        {
+          "id": "restaurante-kds",
+          "title": "Gestionar preparación en cocina KDS y pedidos para llevar",
+          "where": "Cocina KDS · POS Táctil",
+          "steps": [
+            "El equipo de cocina visualiza las rondas entrantes por estación y avanza su estado de preparación en pantalla.",
+            "Para clientes sin mesa use el canal Para llevar en POS Táctil sin ocupar una mesa física del salón.",
+            "Al final de la jornada verifique que no queden cuentas de mesa abiertas ni pedidos suspendidos antes de firmar el Cierre del día."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "restaurante-faq-apagar-mesas",
+          "q": "¿Por qué no me deja desactivar el módulo Servicio en mesa?",
+          "a": "Puntovivo protege las cuentas activas: debe cobrar, resolver o cerrar todo el trabajo abierto en mesas antes de apagar Servicio en mesa."
+        },
+        {
+          "id": "restaurante-faq-mesero-movil",
+          "q": "¿Puedo usar Mesero Móvil o pedidos por voz sin tener Servicio en mesa activo?",
+          "a": "No. Tanto Mesero Móvil como la captura de pedidos por voz en salón requieren que el módulo Servicio en mesa esté habilitado."
+        },
+        {
+          "id": "restaurante-faq-unir-cuentas",
+          "q": "¿Cuándo no se pueden mezclar dos cuentas de mesa?",
+          "a": "Si las cuentas tienen clientes o condiciones de precio distintas, o si una de ellas está abierta en otra caja en ese instante, el sistema impide mezclarlas para proteger precios e impuestos. Suspenda la cuenta abierta en caja o cóbrelas por separado."
+        },
+        {
+          "id": "restaurante-faq-kds-impresora",
+          "q": "¿Que una comanda aparezca en KDS garantiza que se imprimió en la ticketera de cocina?",
+          "a": "No. La pantalla KDS lleva el estado local de preparación en pantalla, pero no certifica la salida física de papel en una impresora térmica. Pruebe siempre su impresora física aparte."
+        },
+        {
+          "id": "restaurante-faq-propinas",
+          "q": "¿Las propinas y el cargo por servicio inflan mi ganancia de productos en Rentabilidad?",
+          "a": "No. El reporte de Rentabilidad y la tarjeta Rentabilidad por medio de pago excluyen impuestos, propinas y cargos por servicio para reflejar únicamente el margen real de los platos y bebidas vendidos."
+        }
+      ],
+      "check": "Al iniciar sesión, los cajeros en el perfil Restaurante entran directamente a POS Táctil mientras el módulo siga activo. Configure el impuesto aplicable (INC o IVA) según el régimen real de su restaurante.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "comida-rapida",
+      "route": "/docs/verticales/comida-rapida",
+      "presetId": "quickservice",
+      "icon": "coffee",
+      "title": "Comida rápida y cafetería",
+      "shortSummary": "Mostrador táctil ágil conectado a cocina KDS, modificadores de bebidas/combos y cobro rápido sin gestión de mesas.",
+      "intro": "Ideal para cafeterías, panaderías, heladerías y locales de comida rápida donde el cliente pide y paga en barra o mostrador y la orden pasa de inmediato a preparación.",
+      "registerMode": "POS Táctil",
+      "activeModulesLabel": "POS Táctil · Cocina KDS · Centro de Operaciones",
+      "focus": "Pedido y cobro rápido en mostrador hacia KDS",
+      "modules": [
+        ["POS Táctil", true],
+        ["Cocina KDS", true],
+        ["Centro de Operaciones", true],
+        ["Servicio en mesa, Mesero Móvil y Domicilios", false]
+      ],
+      "setupSteps": [
+        "Elija el perfil Comida rápida / café en Configurar el negocio → Módulos: enciende POS Táctil y Cocina KDS, y apaga mesas y mesero móvil.",
+        "Organice categorías cortas y claras (Cafés, Bebidas frías, Combos, Panadería) para ubicar cada botón táctil en un toque.",
+        "Configure grupos de modificadores frecuentes (tipo de leche, tamaño, sin cebolla, salsas, adicionales con precio).",
+        "Defina sus estaciones KDS (por ejemplo, Barra de café y Plancha) y verifique la impresión del comprobante en mostrador."
+      ],
+      "workflows": [
+        {
+          "id": "rapida-combo-modificador",
+          "title": "Tomar un pedido personalizado y enviarlo a barra o cocina",
+          "where": "Vender → POS Táctil",
+          "steps": [
+            "Toque la categoría y el producto (por ejemplo, Café latte o Hamburguesa combo).",
+            "Seleccione las opciones obligatorias y adicionales solicitados por el cliente; el precio se ajusta al instante.",
+            "Cobre en mostrador (efectivo, tarjeta o transferencia) para emitir el recibo y enviar la orden a la pantalla KDS."
+          ]
+        },
+        {
+          "id": "rapida-horas-pico",
+          "title": "Mantener agilidad en horas pico con pagos divididos o suspendidos",
+          "where": "Vender → POS Táctil",
+          "steps": [
+            "Si un cliente aún no tiene la transferencia lista, suspenda la orden temporalmente para seguir atendiendo la fila.",
+            "Use pago mixto cuando paguen una parte en efectivo y el resto con tarjeta o billetera digital.",
+            "Revise al cierre cuánto dejó cada canal en Hoy y cierres → Cierre del día → Rentabilidad por medio de pago."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "rapida-faq-mesas",
+          "q": "¿Si luego pongo mesas en mi cafetería debo crear otro negocio?",
+          "a": "No. Puede activar Servicio en mesa manualmente en Configurar el negocio → Módulos o cambiar al perfil Restaurante sin perder productos ni historial de ventas."
+        },
+        {
+          "id": "rapida-faq-kds",
+          "q": "¿Necesito una pantalla KDS obligatoriamente si mi barra es muy pequeña?",
+          "a": "No es obligatoria: puede apagar el interruptor Cocina KDS en Módulos y operar únicamente con POS Táctil y su impresora de mostrador."
+        },
+        {
+          "id": "rapida-faq-comisiones",
+          "q": "¿Cómo controlo el impacto de las comisiones de datáfono en tickets pequeños de café?",
+          "a": "Configure el porcentaje de comisión de Tarjeta en Configurar el negocio → General → Cierre de caja. Así el Cierre del día y el reporte de Rentabilidad le mostrarán tanto la ganancia bruta como la ganancia neta después de comisiones."
+        },
+        {
+          "id": "rapida-faq-domicilios",
+          "q": "¿Puedo activar domicilios más adelante?",
+          "a": "Sí, Domicilios viene apagado en este perfil por defecto, pero puede activarlo desde Configurar el negocio → Módulos cuando lo necesite."
+        }
+      ],
+      "check": "Recuerde configurar correctamente el costo de sus productos para que la rentabilidad diaria refleje el margen real de cada bebida o combo.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "mayorista",
+      "route": "/docs/verticales/mayorista",
+      "presetId": "wholesale",
+      "icon": "warehouse",
+      "title": "Mayorista y distribuidor",
+      "shortSummary": "Cotizaciones B2B, tres niveles de precio, ventas por bulto/caja, transferencias entre bodegas y cuentas por cobrar o pagar.",
+      "intro": "Orientado a distribuidores y comercializadoras que venden volumen por empaque, negocian listas de precios por cliente, operan múltiples bodegas y requieren reportes exportables.",
+      "registerMode": "Caja de mostrador",
+      "activeModulesLabel": "Cotizaciones · Centro de Operaciones",
+      "focus": "Listas de precios B2B, empaques, bodegas y cuentas",
+      "modules": [
+        ["Caja de mostrador (POS)", true],
+        ["Cotizaciones", true],
+        ["Centro de Operaciones", true],
+        ["POS Táctil, KDS y Mesas", false]
+      ],
+      "setupSteps": [
+        "Active el perfil Mayorista en Configurar el negocio → Módulos para habilitar Cotizaciones y Centro de Operaciones.",
+        "Configure hasta tres niveles de precio en su catálogo (pueden importarse desde CSV o Excel con hasta 2.000 filas por archivo).",
+        "Registre sus unidades logísticas (unidad, docena, caja, bulto, estiba) con su equivalencia sobre la unidad base.",
+        "Cree sus sedes o bodegas en Sedes y asigne permisos de usuario por sede.",
+        "Registre sus clientes comerciales con identificación tributaria y nivel de precio asignado."
+      ],
+      "workflows": [
+        {
+          "id": "mayorista-cotizacion-tier",
+          "title": "Cotizar a un distribuidor con su nivel de precio y convertir a venta",
+          "where": "Pedidos y compras → Cotizaciones",
+          "steps": [
+            "Cree la cotización para el cliente comercial y aplique expresamente su nivel de precio al documento.",
+            "Agregue las referencias seleccionando la unidad de despacho (caja, bulto o docena).",
+            "Una vez confirmada la compra, convierta la cotización aceptada en venta (solo puede convertirse una vez para evitar duplicados)."
+          ]
+        },
+        {
+          "id": "mayorista-transferencias",
+          "title": "Abastecer una sucursal desde bodega central",
+          "where": "Existencias → Transferencias",
+          "steps": [
+            "Cree una transferencia indicando sede de origen (bodega) y sede de destino (punto de venta).",
+            "Confirme las cantidades enviadas; la mercancía queda registrada en tránsito sin mezclarse con ventas.",
+            "En la sede destino registre la recepción verificando cantidades reales y cualquier faltante de transporte."
+          ]
+        },
+        {
+          "id": "mayorista-rentabilidad-csv",
+          "title": "Evaluar márgenes por sede, medio de pago y producto",
+          "where": "Facturación y control → Rentabilidad",
+          "steps": [
+            "Seleccione el período (Mes actual o Mes anterior) y filtre por sede o consolide todas las sedes.",
+            "Haga clic en un medio de pago (por ejemplo, Transferencia o Crédito) para aislar los productos despachados bajo esa modalidad.",
+            "Exporte ambos reportes a CSV para cruzar con contabilidad o revisar márgenes con su equipo comercial."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "mayorista-faq-niveles",
+          "q": "¿Cuántos niveles de precio soporta cada producto y cómo se importan?",
+          "a": "Cada producto soporta hasta tres niveles de precio. Puede definirlos manualmente en el catálogo o importarlos en bloque mediante CSV o Excel (hasta 2.000 productos por archivo)."
+        },
+        {
+          "id": "mayorista-faq-transferencia-venta",
+          "q": "¿Puedo mover mercancía entre mis dos bodegas haciendo una venta en $0?",
+          "a": "No lo haga: una venta en $0 distorsiona ingresos, costos, márgenes y consecutivos. Use siempre Existencias → Transferencias."
+        },
+        {
+          "id": "mayorista-faq-credito",
+          "q": "¿Cómo controlo ventas a crédito o abonos parciales de clientes?",
+          "a": "Asocie el cliente a la venta y registre el medio de pago Crédito o un pago parcial (Puntovivo muestra el saldo pendiente y pide confirmación explícita). Luego haga seguimiento desde Clientes."
+        },
+        {
+          "id": "mayorista-faq-contabilidad",
+          "q": "¿Puedo entregar la información de ventas a mi contador en Siigo, Alegra o World Office?",
+          "a": "Sí: en Facturación y control cuenta con la exportación para contador (CSV para Siigo con división automática en ZIP cuando supera 500 filas, asientos contables con cuentas PUC configurables para Alegra y detalle genérico CSV). Los códigos específicos de cada empresa deben revisarse con su contador antes del primer cargue real."
+        }
+      ],
+      "check": "Al exportar a Siigo con múltiples sedes, verifique que dos sedes no compartan el mismo número de consecutivo o filtre una sede a la vez para evitar colisiones.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "carniceria",
+      "route": "/docs/verticales/carniceria",
+      "presetId": "butchery",
+      "icon": "beef",
+      "title": "Carnicería",
+      "shortSummary": "POS Táctil, venta por peso (kg/lb/g), etiquetas con código GS1 de peso/precio, lotes con vencimiento y recetas de desposte.",
+      "intro": "Enfocado en expendios de carnes, pescados y productos frescos donde el peso fraccionario, la lectura de etiquetas de balanza, la frescura por lote y la transformación de cortes son críticos.",
+      "registerMode": "POS Táctil",
+      "activeModulesLabel": "POS Táctil · Centro de Operaciones",
+      "focus": "Peso fraccionario, códigos GS1, lotes frescos y cortes",
+      "modules": [
+        ["POS Táctil", true],
+        ["Centro de Operaciones", true],
+        ["Cotizaciones, KDS y Mesas", false]
+      ],
+      "setupSteps": [
+        "Seleccione el perfil Carnicería en Configurar el negocio → Módulos para activar POS Táctil en mostrador.",
+        "Configure explícitamente las unidades de masa (kg, lb, g) y marque cantidades fraccionarias en cada corte que se vende por peso.",
+        "Active trazabilidad por lote en cortes perecederos para registrar fecha de ingreso y vencimiento en cada recepción.",
+        "Si utiliza balanza etiquetadora, configure la decodificación de códigos de barras GS1 (peso o precio) en el escáner de la sede.",
+        "Cuando desposte canales o piezas mayores en cortes de venta al público, cree explícitamente sus recetas de transformación."
+      ],
+      "workflows": [
+        {
+          "id": "carniceria-etiqueta-gs1",
+          "title": "Cobrar cortes pesados en balanza o ingresando peso manual",
+          "where": "Vender → POS Táctil",
+          "steps": [
+            "Escanee la etiqueta de peso/precio generada por su balanza (si configuró GS1 en el escáner de la sede) o toque el corte e ingrese el peso exacto (ej.: 1,35 kg).",
+            "Si el corte maneja lotes, confirme el lote más próximo a vencer para mantener rotación ordenada.",
+            "Cobre en efectivo, tarjeta o transferencia; si hay redondeo de efectivo activo, el ajuste aplica solo a pagos en efectivo."
+          ]
+        },
+        {
+          "id": "carniceria-recepcion-lote",
+          "title": "Recibir carne fresca y registrar transformaciones de cortes",
+          "where": "Pedidos y compras → Compras · Existencias",
+          "steps": [
+            "Registre la compra del proveedor en la sede activa capturando el lote y la fecha de vencimiento del ingreso.",
+            "Ejecute las recetas de transformación configuradas cuando convierta piezas completas en cortes listos para mostrador.",
+            "Controle el costo real resultante para verificar sus márgenes en Facturación y control → Rentabilidad."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "carniceria-faq-perfil-recetas",
+          "q": "¿Al escoger el perfil Carnicería se crean automáticamente kilos, lotes o recetas de desposte?",
+          "a": "No. Escoger el perfil activa POS Táctil y la lista de verificación de carnicería, pero usted debe configurar explícitamente las unidades de masa, el seguimiento por lote, el escáner GS1 y las recetas de transformación."
+        },
+        {
+          "id": "carniceria-faq-gs1",
+          "q": "¿Por qué al escanear la etiqueta de mi balanza no lee automáticamente el peso o el precio?",
+          "a": "Verifique en la configuración del escáner de la sede que tenga activa y validada una regla de decodificación GS1 compatible con el formato que imprime su balanza, y que el SKU base coincida con el producto."
+        },
+        {
+          "id": "carniceria-faq-mermas",
+          "q": "¿Puntovivo modela automáticamente mermas de hueso o pérdida de humedad en el Cierre del día?",
+          "a": "Todavía no: el Cierre del día indica explícitamente en su sección de cobertura que los eventos de merma no están modelados aún (en lugar de mostrar un cero falso). Controle las diferencias mediante conteos físicos y recetas de transformación."
+        },
+        {
+          "id": "carniceria-faq-lotes-vencidos",
+          "q": "¿Qué sucede si un cliente devuelve un producto perecedero o un lote ya venció?",
+          "a": "Los lotes vencidos o bloqueados no vuelven a estar disponibles para venta mediante una devolución, evitando que mercancía no apta regrese al mostrador."
+        }
+      ],
+      "check": "Confirme el formato real de códigos impresos por su balanza con varias pruebas antes de abrir turno. Las recetas y unidades deben probarse con un movimiento de ejemplo.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "drogueria",
+      "route": "/docs/verticales/drogueria",
+      "presetId": "pharmacy",
+      "icon": "pill",
+      "title": "Droguería y farmacia",
+      "shortSummary": "Trazabilidad por lote con alerta FEFO, venta libre vs con fórmula, sugerencia de genéricos, alertas de alergias y bloqueo de controlados.",
+      "intro": "Herramientas de mostrador para droguerías y farmacias enfocadas en seguridad de dispensación, rotación por vencimiento (FEFO), registro de fórmulas médicas y control estricto de políticas locales.",
+      "registerMode": "Caja de mostrador",
+      "activeModulesLabel": "Centro de Operaciones · Controles farmacéuticos",
+      "focus": "Lotes FEFO, fórmulas médicas y seguridad del paciente",
+      "modules": [
+        ["Caja de mostrador (POS)", true],
+        ["Centro de Operaciones", true],
+        ["Cotizaciones, POS Táctil, KDS y Mesas", false]
+      ],
+      "setupSteps": [
+        "Elija el perfil Droguería / farmacia en Configurar el negocio → Módulos y verifique el país del negocio (la política farmacéutica depende del país configurado).",
+        "Complete la ficha farmacéutica de cada medicamento: principio activo, concentración, clasificación (Venta libre, Con fórmula o Control especial) y trazabilidad por lote.",
+        "Registre las autorizaciones profesionales vigentes del personal facultado para aprobar dispensaciones con fórmula.",
+        "Al recibir compras de laboratorio o distribuidor, capture siempre el número de lote y fecha de vencimiento exacta.",
+        "Cuando registre clientes frecuentes, anote sus alergias conocidas (leve, moderada o grave) para activar alertas automáticas en caja."
+      ],
+      "workflows": [
+        {
+          "id": "drogueria-fefo-generico",
+          "title": "Dispensar por lote FEFO y ofrecer alternativa genérica",
+          "where": "Vender · mostrador farmacéutico",
+          "steps": [
+            "Escanee o busque el medicamento: Puntovivo destaca el lote más próximo a vencer (FEFO) indicando cuántos días faltan para salir primero de ese lote.",
+            "Si existe un genérico con el mismo principio activo y concentración a menor precio, revise el panel de alternativa más económica con el ahorro por dosis y elija si el cliente lo acepta.",
+            "Preste atención a las alertas automáticas de duplicidad de principio activo en el mismo ticket o de alergias registradas en el cliente."
+          ]
+        },
+        {
+          "id": "drogueria-formula",
+          "title": "Registrar una venta con fórmula médica",
+          "where": "Vender · línea Con fórmula",
+          "steps": [
+            "Asigne obligatoriamente el cliente al ticket (la caja exige cliente cuando existe un medicamento clasificado Con fórmula).",
+            "Capture la evidencia de la fórmula médica verificando vigencia, cantidad autorizada y aprobación del profesional autorizado.",
+            "Una vez la línea muestre Fórmula registrada, complete el cobro y entregue el recibo."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "drogueria-faq-controlados",
+          "q": "¿Puedo vender medicamentos de control especial en Puntovivo?",
+          "a": "No. Los medicamentos clasificados como Control especial siguen explícitamente bloqueados en caja y deben retirarse del ticket para poder cobrar. Tampoco se permite dispensación con fórmula fuera de países con adaptador farmacéutico revisado."
+        },
+        {
+          "id": "drogueria-faq-sin-cliente",
+          "q": "¿Por qué la caja no me deja cobrar un medicamento con fórmula?",
+          "a": "Revise tres requisitos obligatorios: 1) el ticket debe tener un cliente asignado, 2) la fórmula médica debe estar registrada y vigente dentro de la cantidad autorizada, y 3) debe existir una autorización profesional vigente."
+        },
+        {
+          "id": "drogueria-faq-alergias",
+          "q": "¿Cómo funcionan las alertas de alergias y duplicidad?",
+          "a": "Cuando el cliente tiene alergias registradas por principio activo, la caja alerta con su severidad (leve, moderada o grave) si se agrega un medicamento que contiene ese componente. También avisa si dos medicamentos del mismo ticket comparten principio activo."
+        },
+        {
+          "id": "drogueria-faq-habilitacion",
+          "q": "¿Activar el perfil Droguería equivale a una habilitación sanitaria ante la autoridad de salud?",
+          "a": "No. Puntovivo ofrece controles operativos de software (lotes, alertas, evidencia de fórmula), pero nunca sustituye licencias, habilitaciones sanitarias ni la responsabilidad profesional del regente o farmacéutico."
+        },
+        {
+          "id": "drogueria-faq-lote-devolucion",
+          "q": "¿Si devuelven un medicamento de un lote vencido o bloqueado vuelve al inventario vendible?",
+          "a": "No. Los lotes vencidos, bloqueados o en cuarentena nunca se reactivan como vendibles por una devolución."
+        }
+      ],
+      "check": "Los medicamentos de control especial permanecen bloqueados y el perfil farmacéutico no constituye habilitación sanitaria. Verifique siempre la política de país y la vigencia de las autorizaciones profesionales.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    }
+  ],
+  "faqPage": {
+    "kicker": "Preguntas frecuentes",
+    "title": "Preguntas frecuentes y soluciones",
+    "lead": "Respuestas directas a las dudas reales de dueños, gerentes y cajeros: claves de administrador, ganancias por medio de pago, actualizaciones, impresoras y diagnóstico diario.",
+    "filterLabel": "Filtrar preguntas frecuentes",
+    "filterPlaceholder": "Ej.: olvidé la clave, comisiones, Nequi, actualizar, impresora…"
+  },
+  "faqGroups": [
+    {
+      "id": "faq-access",
+      "icon": "key-round",
+      "title": "Acceso y contraseña del administrador",
+      "items": [
+        {
+          "id": "forgot-admin-password",
+          "featured": true,
+          "q": "¿Qué hago si un administrador olvidó su contraseña?",
+          "a": "Puntovivo funciona de forma local y no envía correos de recuperación. Desde la pantalla de ingreso pulse ¿Olvidó su contraseña? y siga la ruta que aplique a su caso (en este orden):",
+          "steps": [
+            "Si existe otro administrador activo, pídale que restablezca su contraseña desde Administrar negocio → Usuarios.",
+            "Si generó su Código de recuperación (en el menú de usuario), ingréselo en ¿Olvidó su contraseña? junto con su correo para crear una clave nueva. El código sirve una sola vez.",
+            "En la app de escritorio, si usted es el único usuario activo, tiene rol administrador y nunca generó código, puede crear una nueva contraseña directamente desde ese mismo equipo donde reside la base de datos."
+          ],
+          "note": "Nunca borre la base de datos ni limpie los datos de la app para intentar volver al asistente inicial: perdería su negocio, ventas e inventario. El restablecimiento oficial conserva todo y solo cierra sesiones anteriores.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "admin-recovery",
+            "label": "Ver guía completa de recuperación de clave"
+          }
+        },
+        {
+          "id": "recovery-code-how",
+          "featured": false,
+          "q": "¿Cómo genero un código de recuperación antes de tener un problema?",
+          "a": "Con sesión iniciada como administrador, abra el menú de usuario en la esquina superior derecha, seleccione Código de recuperación, confirme su contraseña actual y guarde el código mostrado fuera del equipo. Solo se muestra una vez y si vuelve a generarlo, el anterior queda invalidado.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "admin-recovery",
+            "label": "Ir a recuperación de administrador"
+          }
+        },
+        {
+          "id": "missing-menu",
+          "featured": false,
+          "q": "No veo un menú o pantalla en la barra lateral, ¿por qué?",
+          "a": "Revise tres cosas en orden: 1) su rol (cajero y consulta tienen menos pantallas que gerente o administrador), 2) la sede activa seleccionada arriba, y 3) si el módulo está encendido en Configurar el negocio → Módulos. Una opción marcada como No disponible no se puede habilitar desde ese interruptor."
+        }
+      ]
+    },
+    {
+      "id": "faq-profitability",
+      "icon": "trending-up",
+      "title": "Ganancias por medio de pago, comisiones y actualizaciones (v1.21.0)",
+      "items": [
+        {
+          "id": "how-payment-profitability",
+          "featured": true,
+          "q": "¿Cómo consulto mis ganancias discriminadas por Efectivo, Tarjeta y Transferencia?",
+          "a": "A partir de v1.21.0 tiene dos vistas complementarias:",
+          "steps": [
+            "Para el día actual: entre a Hoy y cierres → Cierre del día y mire la tarjeta Rentabilidad por medio de pago justo debajo de Conciliación de pagos. Allí verá Efectivo, Tarjeta y Transferencia (con sub-filas por cada cuenta configurada como Nequi o Bancolombia), incluyendo ventas, ingresos netos, costo, ganancia bruta, comisiones, ganancia neta y margen.",
+            "Para cualquier fecha o mes: entre a Facturación y control → Rentabilidad, elija un botón rápido (Hoy, Esta semana, Mes actual, Mes anterior) o un rango y sede, haga clic en cualquier medio de pago para filtrar los productos vendidos con ese medio, o pulse Exportar CSV."
+          ],
+          "link": {
+            "route": "/docs/rentabilidad",
+            "hash": "payment-profitability",
+            "label": "Ver paso a paso con capturas"
+          }
+        },
+        {
+          "id": "split-payment-profit",
+          "featured": false,
+          "q": "¿Qué pasa con la ganancia si un cliente paga mitad en efectivo y mitad por transferencia o tarjeta?",
+          "a": "En pagos mixtos Puntovivo prorratea automáticamente el costo y la ganancia de la venta de forma proporcional al monto cobrado en cada medio de pago, para que la suma de todas las filas cuadre exactamente con el total del día."
+        },
+        {
+          "id": "configure-commissions",
+          "featured": true,
+          "q": "¿Cómo configuro el porcentaje de comisión del datáfono y permito que mis gerentes vean la rentabilidad?",
+          "a": "Entre a Configurar el negocio → General → Cierre de caja. Ingrese los porcentajes en Comisiones por medio de pago (%) y guarde. Si desea que el rol Gerente también vea esta tabla en el Cierre del día (por defecto es solo para administradores), active la casilla Mostrar rentabilidad por medio de pago a gerentes en el cierre del día.",
+          "note": "Las comisiones se congelan en cada venta nueva para calcular la ganancia neta; modificar una tasa nunca altera su historial anterior.",
+          "link": {
+            "route": "/docs/rentabilidad",
+            "hash": "commissions-managers",
+            "label": "Ver pantalla de configuración"
+          }
+        },
+        {
+          "id": "how-to-update",
+          "featured": true,
+          "q": "¿Cómo actualizo Puntovivo a la v1.21.0 o a una versión nueva?",
+          "a": "Puede actualizar de dos maneras sin perder sus datos:",
+          "steps": [
+            "Desde la misma app: cuando Puntovivo detecte la nueva versión, le avisará dentro de la aplicación para descargarla y reiniciar para instalarla.",
+            "Descarga manual (opcional): descargue el instalador correspondiente desde puntovivo.app o puntovivo.app/releases y ejecútelo conservando su base de datos actual."
+          ],
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "updates",
+            "label": "Ver guía de actualización segura"
+          }
+        }
+      ]
+    },
+    {
+      "id": "faq-operations",
+      "icon": "shopping-cart",
+      "title": "Primer negocio, caja, ventas e inventario",
+      "items": [
+        {
+          "id": "first-business-checklist",
+          "featured": true,
+          "q": "¿Cuáles son los primeros pasos mínimos para dejar listo mi primer negocio?",
+          "a": "Siga este orden corto: 1) complete el asistente inicial (negocio, sede, país, perfil y cuenta propietaria), 2) genere su código de recuperación de administrador, 3) resuelva los pendientes obligatorios en Configurar el negocio → Configuración guiada (datos, consecutivos e impuestos verificados), 4) cree o importe un catálogo inicial con costos y precios, y 5) abra caja para probar una venta y un cierre.",
+          "link": {
+            "route": "/docs/empezar",
+            "hash": "setup",
+            "label": "Abrir guía Empiece su primer negocio"
+          }
+        },
+        {
+          "id": "cannot-checkout",
+          "featured": false,
+          "q": "No puedo cobrar una venta en caja, ¿qué debo revisar?",
+          "a": "Verifique en este orden: 1) que exista una sesión de caja abierta en la sede y con su usuario, 2) que la sede tenga consecutivos configurados, 3) que los productos tengan existencias disponibles o lotes/series seleccionados, 4) si hay un medicamento con fórmula o control especial bloqueado, y 5) si la pantalla solicita aprobación de gerente."
+        },
+        {
+          "id": "inventory-mismatch",
+          "featured": false,
+          "q": "No me coincide el inventario físico con el sistema, ¿cómo lo diagnostico?",
+          "a": "Confirme primero que está mirando la sede correcta. Revise las conversiones de unidades (por ejemplo, cajas vs unidades), recepciones de pedidos pendientes, transferencias en tránsito y devoluciones. Consulte el historial de movimientos del producto antes de ejecutar un conteo físico o ajuste."
+        },
+        {
+          "id": "offline-behavior",
+          "featured": false,
+          "q": "¿Qué sigue funcionando si se va el internet?",
+          "a": "En la app de escritorio puede seguir abriendo caja, cobrando, devolviendo y controlando existencias normalmente porque la base cifrada vive en su equipo. Solo quedan pendientes funciones externas (bóveda S3, proveedores de IA, facturación electrónica remota o sincronización). La versión web requiere conexión con su servidor y Companion oculta datos al quedar sin conexión."
+        }
+      ]
+    },
+    {
+      "id": "faq-printing",
+      "icon": "printer",
+      "title": "Impresión y recibos",
+      "items": [
+        {
+          "id": "printer-not-printing",
+          "featured": true,
+          "q": "Mi impresora térmica no imprime, ¿qué reviso primero?",
+          "a": "Primero verifique en el detalle de ventas si la venta quedó guardada y revise la cola de impresión para no cobrar dos veces. Luego compruebe papel, alimentación y tipo de conexión: una impresora USB instalada en el sistema operativo debe configurarse como Sistema (USB ESC/POS directo no está implementado); una impresora en red usa ESC/POS TCP con su IP privada real y puerto 9100–9103. En escritorio seleccione la impresora exacta del puesto y use Imprimir ticket de prueba.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "printing",
+            "label": "Ver guía de configuración de impresoras"
+          }
+        },
+        {
+          "id": "printer-upgrade-115",
+          "featured": false,
+          "q": "Actualicé desde v1.15.1 y ahora me abre el diálogo de impresión, ¿qué cambió?",
+          "a": "Si tenía activa la impresión silenciosa en v1.15.1, vuelva a seleccionar su impresora del sistema en cada equipo de escritorio (Dispositivos → Impresora del sistema en este equipo). Mientras no la elija, Puntovivo abre el diálogo de impresión por seguridad y nunca redirige silenciosamente a otra impresora."
+        }
+      ]
+    },
+    {
+      "id": "faq-backups",
+      "icon": "lock",
+      "title": "Respaldos y recuperación de datos",
+      "items": [
+        {
+          "id": "csv-vs-backup",
+          "featured": false,
+          "q": "¿Exportar mis productos a CSV sirve como respaldo de mi negocio?",
+          "a": "No. Un CSV solo guarda filas de catálogo o reportes, no ventas, cajas, usuarios, lotes ni historial contable. Use Configurar el negocio → Datos en la app de escritorio para generar un paquete cifrado completo y pruébelo con el simulacro no destructivo.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "backup",
+            "label": "Ir a respaldos y recuperación"
+          }
+        },
+        {
+          "id": "cannot-restore",
+          "featured": false,
+          "q": "No puedo restaurar un respaldo, ¿qué exige el sistema?",
+          "a": "Confirme que está operando desde la app de escritorio con rol administrador, que el archivo pertenece al negocio correcto y que cuenta con la frase de protección o clave de origen. Si falla la verificación de integridad, no fuerce la restauración, conserve los archivos originales y contacte soporte con diagnósticos redactados."
+        }
+      ]
     }
   ]
 }

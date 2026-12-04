@@ -2,320 +2,1409 @@
   "ui": {
     "kicker": "User manual",
     "title": "Run your business, step by step.",
-    "lead": "Set up Puntovivo, prepare your register and handle everyday tasks. A guide for owners, managers and cashiers.",
+    "lead": "Set up your first business, master register and inventory flows, measure real profitability, and follow playbooks tailored to your business vertical.",
     "home": "Home",
-    "index": "Choose a task",
-    "resources": [
-      ["/migracion", "Import a catalog"],
-      ["/atajos", "Keyboard shortcuts"],
-      ["/releases", "Releases"],
-      ["/estado", "Product status"],
-      ["/roadmap", "Future work"]
-    ],
-    "skip": "Skip to tasks",
-    "search": "Search the manual",
-    "placeholder": "E.g. open register, printer, taxes…",
-    "searchHint": "Search titles and content in this language. Queries stay in your browser.",
-    "clear": "Show all tasks",
-    "results": "{count} tasks found",
-    "empty": "No matching tasks. Try register, products or backup.",
-    "steps": "What to do",
-    "check": "Before you continue",
-    "related": "Continue with",
-    "source": "Technical reference",
-    "versionTitle": "Check your version",
-    "version": "Reference: v1.20.0, updated November 28, 2026. Screens can vary by role, site, modules and installed version. If you still run v1.15.1, the printing task notes what changes when you update.",
-    "help": "Need help?",
-    "helpText": "Note the version, platform, site, action and error message. Share redacted diagnostics only; omit passwords, keys and customer data.",
-    "contact": "View contact channels",
-    "nojs": "Without JavaScript, every task remains readable. Use the index or your browser’s find command.",
+    "docsHome": "Docs",
+    "versionTitle": "Documented version",
+    "version": "Reference: v1.21.0, updated December 3, 2026. Screens vary by role, site, enabled modules, and installed version. Covers profitability by payment method, processing commissions, and optional manager visibility.",
+    "otherLanguage": "Leer este manual en español",
+    "skip": "Skip to content",
+    "searchLabel": "Search all documentation",
+    "searchPlaceholder": "E.g. forgot password, profitability, commissions, hardware store, printer…",
+    "searchHint": "Search across guides, business verticals, and FAQs. Search runs locally in your browser and never sends queries to a server.",
+    "searchClear": "Clear search",
+    "searchResults": "{count} results found",
+    "searchResultsOne": "1 result found",
+    "searchEmpty": "No matches found. Try password, register, profitability, hardware, or printer.",
+    "searchNoJs": "Without JavaScript you can browse every guide, vertical playbook, and FAQ using the links below.",
+    "sidebarTitle": "Documentation",
+    "sidebarGuides": "Core guides",
+    "sidebarVerticals": "By business type",
+    "sidebarFaq": "Help & FAQ",
+    "onThisPage": "On this page",
+    "quickStartTitle": "Launch your first business in 4 steps",
+    "quickStartLead": "Follow this path in order from first install to your first day close with payment-method profitability.",
+    "sectionsTitle": "Browse by topic",
+    "verticalsTitle": "Guides by business vertical",
+    "verticalsLead": "Each playbook brings together the setup steps, daily workflows, and practical questions specific to that trade.",
+    "verticalsCta": "Compare all 7 business types",
+    "popularFaqTitle": "Featured FAQs",
+    "popularFaqCta": "View all frequently asked questions",
     "platformTitle": "Choose the right surface",
     "platforms": [
       [
         "Desktop",
-        "Local installation for macOS 15+ Apple Silicon, Windows and Linux according to the published installers. Local operation works without internet; external services, synchronization and network devices need their connection."
+        "Local installation for macOS 15+ Apple Silicon, Windows, and Linux as published in Releases. Runs offline; external services, sync, and network printers require connectivity."
       ],
       [
         "Web",
-        "Requires an accessible Puntovivo server. Prints through the browser or the server’s configured transport; native backup and restore controls are used in desktop."
+        "Requires an accessible Puntovivo server. Prints through the browser or configured server transport; native backup and restore controls live on desktop."
       ],
       [
         "Phone / Companion",
-        "Live monitoring is a read-only PWA for admin, manager and viewer roles with the module enabled. Operational data is hidden offline. It does not replace an offline register."
+        "Live tracking is a read-only PWA for admin, manager, and viewer roles when the module is enabled. It hides operational data when offline and does not replace an offline register."
       ]
     ],
-    "resultsOne": "1 task found",
-    "otherLanguage": "Leer este manual en español"
+    "stepsHeading": "Step by step",
+    "checkHeading": "Before continuing",
+    "relatedHeading": "Continue with",
+    "sourceLabel": "Technical reference",
+    "prevLabel": "Previous",
+    "pagerLabel": "Guide pagination",
+    "nextLabel": "Next",
+    "screenshotNote": "App screenshots show the real Puntovivo interface in Spanish.",
+    "zoomImage": "Enlarge screenshot",
+    "openOriginal": "Open full-resolution image",
+    "closeModal": "Close enlarged view",
+    "verticalModulesHeading": "What this profile changes",
+    "verticalModulesNote": "A profile only adjusts visible operational screens. It never alters AI or event settings, and it never creates products, tables, recipes, or legal authorizations.",
+    "verticalSetupHeading": "Recommended setup",
+    "verticalWorkflowsHeading": "Common daily operations",
+    "verticalFaqHeading": "Common questions for this business type",
+    "expandAll": "Expand all",
+    "collapseAll": "Collapse all",
+    "helpTitle": "Need more help?",
+    "helpText": "Record your installed version, operating system, site, action performed, and the exact error message. Share redacted diagnostics only; omit passwords, backup keys, and customer data.",
+    "contactCta": "View contact channels",
+    "resourcesHeading": "Other resources",
+    "resources": [
+      ["/migracion", "Import a CSV/Excel catalog"],
+      ["/atajos", "POS keyboard shortcuts"],
+      ["/releases", "Releases and downloads"],
+      ["/estado", "Product status"],
+      ["/roadmap", "Public roadmap"]
+    ],
+    "moduleStates": {
+      "on": "On",
+      "off": "Off"
+    },
+    "badgeNew": "New in v1.21.0",
+    "popularQueriesLabel": "Quick searches",
+    "urgentTitle": "Live-shift quick fixes",
+    "rolesTitle": "Start by your role",
+    "copyLink": "Copy link to this section",
+    "copiedLink": "Link copied",
+    "copyFailedLink": "Couldn't copy the link",
+    "kindLabels": {
+      "guide": "Guide",
+      "vertical": "Vertical",
+      "faq": "FAQ"
+    }
   },
-  "tasks": [
+  "popularQueries": [
+    "Forgot password",
+    "Payment-method profitability",
+    "Card commissions",
+    "Thermal printer",
+    "Hardware store",
+    "Update v1.21.0"
+  ],
+  "urgentLinks": [
     {
-      "id": "start",
+      "icon": "key-round",
+      "title": "Forgot admin password",
+      "route": "/docs/administracion",
+      "hash": "admin-recovery"
+    },
+    {
+      "icon": "printer",
+      "title": "Printer is not printing",
+      "route": "/docs/faq",
+      "hash": "printer-not-printing"
+    },
+    {
+      "icon": "alert-triangle",
+      "title": "Cannot complete checkout",
+      "route": "/docs/faq",
+      "hash": "cannot-checkout"
+    },
+    {
+      "icon": "wifi-off",
+      "title": "Internet went down",
+      "route": "/docs/faq",
+      "hash": "offline-behavior"
+    }
+  ],
+  "rolePaths": [
+    {
+      "icon": "shield-check",
+      "role": "Owner or administrator",
+      "desc": "First-time setup, payment-method profitability, processing commissions, users, and encrypted backups.",
+      "links": [
+        { "label": "Launch your first business", "route": "/docs/empezar", "hash": "start" },
+        { "label": "Profitability & commissions v1.21.0", "route": "/docs/rentabilidad", "hash": "payment-profitability" },
+        { "label": "Recover an admin password", "route": "/docs/administracion", "hash": "admin-recovery" }
+      ]
+    },
+    {
+      "icon": "bar-chart-2",
+      "role": "Site manager",
+      "desc": "Inventory control, supplier purchasing, inter-site transfers, and daily close sign-off.",
+      "links": [
+        { "label": "Receive & transfer stock", "route": "/docs/operacion", "hash": "inventory" },
+        { "label": "Suppliers, orders & payables", "route": "/docs/operacion", "hash": "purchasing" },
+        { "label": "Review & sign Day close", "route": "/docs/rentabilidad", "hash": "day-close" }
+      ]
+    },
+    {
+      "icon": "shopping-cart",
+      "role": "Cashier or server",
+      "desc": "Opening and blind-closing cash, fast keyboard checkout, split tenders, and returns.",
+      "links": [
+        { "label": "Open, move & close cash", "route": "/docs/operacion", "hash": "cash" },
+        { "label": "Charge & park sales", "route": "/docs/operacion", "hash": "sales" },
+        { "label": "Returns & exchanges", "route": "/docs/operacion", "hash": "returns" }
+      ]
+    }
+  ],
+  "quickStart": [
+    {
+      "step": "01",
       "title": "Install and create your business",
-      "where": "First launch · administrator",
-      "intro": "A new installation asks you to create the business and its owner. If a business already exists, sign in with an active account.",
-      "steps": [
-        "Download the installer for your platform from Releases. Preserve the installation and backups when updating; do not delete data to reopen setup.",
-        "Choose the language at first launch. Enter the business name, first site, country and business profile. Country selection proposes currency and locale; it does not create fiscal authorizations.",
-        "Enter the owner’s name and email. Create and confirm a password with at least 12 characters, including uppercase, lowercase, a number and a special character.",
-        "On desktop, use the main window. For web, the operator must start the server and open Puntovivo on that same computer; use the private installation code shown at startup. This is not remote registration.",
-        "Sign in with the account you chose. If the setup response was lost, try signing in before repeating the process."
-      ],
-      "check": "Ownership does not mean the business is ready to sell. Continue through guided setup. If you forget the password, use Forgot your password? on the sign-in screen; do not delete the database.",
-      "related": ["setup", "users"],
-      "source": "docs/LOGIN_GUIDE.md"
+      "desc": "Download the installer, pick country and business profile, and create the owner account with a strong password.",
+      "route": "/docs/empezar",
+      "hash": "start"
     },
     {
-      "id": "setup",
-      "title": "Complete initial setup",
-      "where": "Company → Guided setup · administrator",
-      "intro": "The guide covers Business type, Business, Sales, Fiscal, Payments and Devices. Resolve each decision marked as required.",
-      "steps": [
-        "Open Company and review guided setup. Use Resolve now to reach the missing setting.",
-        "Check country, currency, identity and contact details in Company; review the first site and its status in Sites.",
-        "Prepare Products and Sequentials. Check each site’s prefix and numbering before the first payment.",
-        "Prepare users and site access. In Sales, select the site and register you will operate, then record the cash opening.",
-        "Review Fiscal using actual business information and authorizations. Set up additional payment methods and devices when needed; the guide separates optional settings from required ones."
-      ],
-      "check": "The operational readiness indicator helps with setup; it does not certify legal compliance, electronic invoicing or hardware. Review sample tax catalogs before use.",
-      "related": ["profiles", "products", "cash"],
-      "source": "apps/web/src/features/company/companyGuidedSetup.ts"
+      "step": "02",
+      "title": "Complete guided setup",
+      "desc": "Confirm site, document numbering, real tax rates, initial catalog, and generate your recovery code.",
+      "route": "/docs/empezar",
+      "hash": "setup"
     },
     {
-      "id": "profiles",
-      "title": "Choose or enable a business profile",
-      "where": "Company → Modules · administrator",
-      "intro": "There are seven profiles. A profile adjusts visible tools; it does not create another business, transform the catalog or grant certification.",
-      "steps": [
-        "Use What do you sell? in guided setup or open Company → Modules. Choose the profile that matches your operation.",
-        "Review the switches after applying the profile. You can enable available modules individually. A control marked Unavailable cannot enable that feature.",
-        "Configure each tool’s resources: enabling a screen does not create tables, products, recipes, lots or professional authorizations.",
-        "For mixed activities, choose a base profile and adjust its modules. Applying another profile can change several switches; check them before operating.",
-        "Resolve open table work before disabling Dine-in. Disabling a module keeps its data and history, but hides its screen and blocks its use."
-      ],
-      "check": "Profiles preserve your AI and events settings. Customer Display is off in every profile and must be enabled explicitly. Role permissions still apply.",
-      "related": ["products", "inventory", "users"],
-      "source": "packages/server/src/services/modules/presets.ts",
-      "details": [
-        [
-          "Retail / minimarket",
-          "Counter sales and Operations Center; disables quotations and restaurant surfaces."
-        ],
-        [
-          "Restaurant",
-          "Enables Touch POS, KDS, Mobile Waiter and Dine-in. Configure tables, stations and kitchen routing. Mobile Waiter and Voice Ordering also require Dine-in."
-        ],
-        [
-          "Quick service / café",
-          "Enables Touch POS and KDS; disables tables, Mobile Waiter and delivery."
-        ],
-        ["Wholesale", "Enables quotations and Operations Center; disables restaurant surfaces."],
-        [
-          "Hardware store",
-          "Enables quotations. Product creation offers length, serial or lot templates; the profile does not change stock."
-        ],
-        [
-          "Butchery",
-          "Enables Touch POS. Explicitly configure mass units, products, lots and weight/price labels; recipes and transformations are not created by choosing the profile."
-        ],
-        [
-          "Drugstore / pharmacy",
-          "Counter profile. Configure medicine details, lots, country policy, prescription evidence and authorized staff where applicable. Controlled medicines remain blocked, as does prescription operation without a reviewed country adapter. This does not grant a healthcare license."
-        ]
+      "step": "03",
+      "title": "Open a register and make a sale",
+      "desc": "Count the opening float, charge with cash, card, or transfer, and verify the receipt.",
+      "route": "/docs/operacion",
+      "hash": "cash"
+    },
+    {
+      "step": "04",
+      "title": "Close the day and track profit",
+      "desc": "Audit settlement, payment-method profitability, and card commissions introduced in v1.21.0.",
+      "route": "/docs/rentabilidad",
+      "hash": "payment-profitability"
+    }
+  ],
+  "guides": [
+    {
+      "slug": "empezar",
+      "route": "/docs/empezar",
+      "icon": "rocket",
+      "kicker": "Getting started",
+      "title": "Start your first business",
+      "shortTitle": "Getting started",
+      "summary": "Install Puntovivo, claim first-use ownership, complete guided setup, pick your business profile, and build your initial catalog.",
+      "tasks": [
+        {
+          "id": "start",
+          "title": "Install and create your first business",
+          "where": "First launch · admin",
+          "intro": "A fresh installation asks you to create your business and owner account in two steps. If a business already exists on that machine, sign in with an active account.",
+          "steps": [
+            "Download the installer for your platform from Releases. Keep your existing installation and backups when upgrading; never delete data to see the setup wizard again.",
+            "Choose your language (Spanish or English) on first launch. Enter business name, first site, country, and business profile. Country proposes currency and locale only; it never creates fiscal authorizations.",
+            "Enter the owner's name and email, then create and confirm a password of at least 12 characters with uppercase, lowercase, a number, and a special character.",
+            "On desktop, complete the wizard in the main Puntovivo window. On standalone web, start the server and open Puntovivo on that same computer using the private 64-character installation code printed at startup (not remote registration).",
+            "Sign in with your new owner account and immediately generate a recovery code from the user menu so you can recover access if you ever forget your password."
+          ],
+          "check": "Creating the owner account does not mean the business is ready to sell. Continue through guided setup. If you forget your password later, use Forgot your password? on the sign-in screen; never delete the database.",
+          "screenshot": {
+            "src": "/capturas/dashboard.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Puntovivo main dashboard showing daily summary and task sidebar",
+            "caption": "After signing in, the sidebar surfaces frequent tasks and direct access to business setup."
+          },
+          "related": [
+            { "route": "/docs/empezar", "hash": "setup", "label": "Complete guided setup" },
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover an admin password" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "setup",
+          "title": "Complete guided setup",
+          "where": "Manage business → Guided setup · admin",
+          "intro": "The guided checklist groups Business type, Business details, Sales, Fiscal, Payments, and Devices so no required configuration is missed before opening.",
+          "steps": [
+            "Open business setup from the sidebar and inspect pending items. Use Resolve now to jump straight to each missing setting.",
+            "Verify legal name, currency, time zone, and contact details; confirm your first site is active under Sites.",
+            "Review Consecutives to confirm document prefixes and starting numbers for each site before taking your first payment.",
+            "Complete Fiscal settings only with real company details and authorizations. Review any sample tax catalog entries before using them on live products.",
+            "Create at least one real product, confirm a register is available for your site, and run a full test cycle of opening cash, completing a sale, and closing the session."
+          ],
+          "check": "The operational-readiness badge is an internal configuration helper: it does not certify legal compliance, electronic invoicing, or physical hardware compatibility.",
+          "related": [
+            { "route": "/docs/empezar", "hash": "profiles", "label": "Choose a business type" },
+            { "route": "/docs/empezar", "hash": "products", "label": "Create products, prices, and taxes" }
+          ],
+          "source": "apps/web/src/features/company/companyGuidedSetup.ts"
+        },
+        {
+          "id": "profiles",
+          "title": "Choose a business type and tune modules",
+          "where": "Manage business → Modules · admin",
+          "intro": "Puntovivo includes seven vertical profiles. A profile turns surface modules on or off to keep the workspace focused without erasing existing data.",
+          "steps": [
+            "Open Modules (or What do you sell? inside guided setup) and select the profile that best fits your trade.",
+            "Inspect every toggle after applying a profile. Available modules can be switched individually; toggles marked Unavailable cannot be enabled from that control.",
+            "Configure the resources behind each enabled module: enabling Restaurant does not auto-create tables or KDS stations, and enabling Hardware or Butchery does not create units or recipes.",
+            "If you blend models (such as retail plus project quotes), start from the closest profile and adjust individual module switches.",
+            "Before turning off Dine-in, settle or close all open table checks. Turning off a module preserves historical records while hiding its screen and blocking new activity."
+          ],
+          "check": "Profiles leave AI and event settings untouched. Customer display stays off across all profiles until explicitly enabled. Role permissions continue to apply everywhere.",
+          "related": [
+            { "route": "/docs/verticales", "hash": "", "label": "Explore all 7 vertical playbooks" },
+            { "route": "/docs/empezar", "hash": "products", "label": "Create products, prices, and taxes" }
+          ],
+          "source": "packages/server/src/services/modules/presets.ts"
+        },
+        {
+          "id": "products",
+          "title": "Create products, prices, units, and taxes",
+          "where": "Products · admin or manager",
+          "intro": "Add 5 to 10 representative products first and run a test sale to confirm taxes, units, and costs before importing your entire catalog.",
+          "steps": [
+            "Create a product with a clear name, SKU or barcode, and base unit. Turn off stock tracking only for services (such as cutting, installation, or delivery fees).",
+            "Set selling price, unit cost, and applicable tax rate (checking whether catalog prices include tax under Manage business → General).",
+            "If you sell by box, dozen, meter, or kilogram, add alternate selling units with conversion factors and allow fractional quantities when needed.",
+            "If you serve wholesale or contractor accounts, fill in up to three price tiers. At checkout, a customer's price tier is applied explicitly to the ticket rather than silently changing an open cart.",
+            "For bulk uploads open the migration guide: prepare a CSV or Excel file (up to 2,000 products per file with up to three price tiers), map columns, review the preview, and confirm."
+          ],
+          "check": "Product cost is frozen on each sale to compute true profitability; updating catalog cost later never rewrites historical profit. Never use price edits to correct inventory counts.",
+          "screenshot": {
+            "src": "/capturas/catalogo.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Puntovivo product catalog screen showing prices, categories, and stock",
+            "caption": "Catalog view with prices, per-site stock balances, and quick access to editing or bulk import."
+          },
+          "related": [
+            { "route": "/docs/operacion", "hash": "inventory", "label": "Receive and control inventory" },
+            { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close cash" }
+          ],
+          "source": "docs/INVENTORY-MODEL.md"
+        }
       ]
     },
     {
-      "id": "products",
-      "title": "Create products, prices and taxes",
-      "where": "Products · administrator / manager according to action",
-      "intro": "Prepare a small catalog and check a sale before loading the whole business.",
-      "steps": [
-        "Create a product with its name, code or barcode and base unit. Choose whether it tracks stock; non-stock services can be sold and are excluded from merchandise procurement.",
-        "Set price, cost, applicable taxes and whether the price includes tax. Use rates verified for your business; sample catalogs do not determine your obligations.",
-        "If selling by package or measure, configure alternate units and conversions. Review the three price tiers when using them.",
-        "For customers with a price tier, apply it explicitly to the ticket. Selecting a customer never silently reprices an open ticket.",
-        "To import, open the migration guide: prepare CSV or Excel, map columns, review the preview and confirm. The limit is 2,000 products per file, with up to three price levels."
-      ],
-      "check": "Selling price, cost and physical balance are different values. Check units, taxes and totals before confirming; a price adjustment is not an inventory correction.",
-      "related": ["inventory", "sales"],
-      "source": "docs/INVENTORY-MODEL.md"
-    },
-    {
-      "id": "inventory",
-      "title": "Receive and control inventory",
-      "where": "Inventory, Purchases and Transfers · manager / administrator",
-      "intro": "Stock belongs to a site. Stock at another site does not increase the active site’s balance.",
-      "steps": [
-        "Confirm the active site before viewing stock, movements or receiving goods.",
-        "Record incoming stock through a purchase or order receipt. For lot-tracked products, capture the actual lot identity and expiry where applicable; for serialized products, record exact serials.",
-        "Use Transfers to move goods between sites. Review sent and received quantities and discrepancies; do not simulate a transfer with a sale.",
-        "Use a physical count to compare storage with the system. Count the requested units, lots or serials and submit; approval requires its underlying state to remain current.",
-        "Check movements for discrepancies. For a supplier return, open the purchase and review both the unreturned quantity and the quantity physically available at that site."
-      ],
-      "check": "Do not switch tracking modes to bypass lots, serials or goods in transit. Blocked or quarantined lots do not become sellable through a return. Replenishment suggestions create drafts only when an operator chooses.",
-      "related": ["purchasing", "sales"],
-      "source": "docs/INVENTORY-MODEL.md"
-    },
-    {
-      "id": "purchasing",
-      "title": "Purchase, quote and review accounts",
-      "where": "Purchases, Suppliers and Quotations · manager / administrator",
-      "intro": "An unreceived order is not available stock. Historical purchases do not automatically become debt.",
-      "steps": [
-        "Review or create the supplier, then create a direct purchase or purchase order. Check the receiving site and costs.",
-        "Submit the order explicitly and record receipt when goods arrive. Capture lots or serials as required by the product.",
-        "If using minimum-stock suggestions, choose a supplier and review the draft before submitting; orders are not placed automatically.",
-        "In supplier accounts, explicitly record invoices, opening balances, payments or credits, and review aging and the statement.",
-        "Enable Quotations in Modules if needed. An accepted quotation can enter the register and convert once into a sale under its agreed terms."
-      ],
-      "check": "Review quantities and costs before receipt. To correct goods already received, use the supplier-return workflow and preserve the purchase link.",
-      "related": ["inventory", "cash"],
-      "source": "docs/PROJECT-STATUS.md"
-    },
-    {
-      "id": "cash",
-      "title": "Open, move and close cash",
-      "where": "Sales → Cash session · cashier, manager or administrator",
-      "intro": "Charging or refunding requires an active cash session at the correct site and for the correct user.",
-      "steps": [
-        "In Sales, select an available register. If none can be assigned, ask an administrator to review register and site configuration.",
-        "Choose Open register. Enter the opening float and counts of notes and coins; the counted total must match the float.",
-        "During the shift, use Record movement for paid-in, paid-out, skims or change replenishment and retain the reason.",
-        "At shift end, choose Close register and count the whole drawer by denomination. Blind close hides the expected balance until submission; a manager or administrator may have supervised close.",
-        "Submit the count and review balanced, over or short status. The responsible person reviews the cash-control report and shift movements."
-      ],
-      "check": "A register occupied by another person cannot be opened a second time. For discrepancies, review cash, refunds and movements; do not record a fictitious sale to balance the drawer.",
-      "related": ["sales", "returns"],
-      "source": "apps/web/src/i18n/locales/en/sales.json"
-    },
-    {
-      "id": "sales",
-      "title": "Take payment and recover a parked sale",
-      "where": "Sales · cashier, manager or administrator",
-      "intro": "Confirm the site and cash session before starting. Permissions and modules can change available actions.",
-      "steps": [
-        "Search or scan the product and confirm quantity, unit and price. Select the required lot or serial identity.",
-        "Add the customer when needed. Review taxes, discounts and total; request manager approval when the action requires it.",
-        "To continue later, suspend the sale and recover it from pending work. Check that you resumed the correct ticket before charging.",
-        "At checkout, choose a payment method or split between available methods. Confirm cash received and change; a single cash payment keeps both on the receipt. A partial payment shows the outstanding balance and asks you to confirm it explicitly.",
-        "Check that the sale is completed and keep its number. Print or reprint from its details. WhatsApp sharing prepares text and an optional local PNG; you decide and send it manually."
-      ],
-      "check": "A manual terminal records the payment method; it is not proof of bank authorization. If printing fails after payment, check and reprint the saved sale before charging again.",
-      "related": ["returns", "printing"],
-      "source": "docs/PROJECT-STATUS.md"
-    },
-    {
-      "id": "returns",
-      "title": "Return, exchange or void a sale",
-      "where": "Sale details · subject to permissions and approval",
-      "intro": "Start from the original sale to preserve quantities, lots, serials and refund evidence.",
-      "steps": [
-        "Find the original sale and open its details. Verify number, site, customer and lines.",
-        "For a return, select eligible lines and quantities; returns can be full or partial. Review quantities already returned.",
-        "Confirm the reason and the refund method offered by the workflow. For cash effects, check the active cash session.",
-        "For an exchange, use the linked replacement sale. When using store credit, verify the customer and credit issued or redeemed.",
-        "Use Void for a complete reversal when appropriate and permitted. Then review status, stock and cash movements."
-      ],
-      "check": "A return does not authorize reselling an expired or blocked lot. After a connection error, check the sale’s state before issuing another refund.",
-      "related": ["cash", "inventory"],
-      "source": "docs/PROJECT-STATUS.md"
-    },
-    {
-      "id": "users",
-      "title": "Create users and limit access",
-      "where": "Users and Employees · administrator",
-      "intro": "Included roles are admin, manager, cashier and viewer. There is no general custom-role editor.",
-      "steps": [
-        "In Users, create an individual account with its role and a strong password. Avoid sharing the owner account among cashiers.",
-        "Review employee and site assignments for their work. Select the correct site before operating.",
-        "Use admin for users, configuration and modules. Managers handle operational tasks; cashiers work in sales and cash; viewers access permitted read-only screens.",
-        "To change your password, open the user menu and choose Change password. Sign in again after saving; an administrator can also reset passwords. From the same menu, each administrator generates a recovery code and stores it away from the computer.",
-        "When employee PIN switching is configured, check the displayed identity before continuing. Sign out when leaving the workstation."
-      ],
-      "check": "For a missing menu, check role, site and enabled modules first. An employee PIN does not replace the owner-account recovery process.",
-      "related": ["profiles", "backup"],
-      "source": "docs/LOGIN_GUIDE.md"
-    },
-    {
-      "id": "printing",
-      "title": "Configure receipts and printing",
-      "where": "Receipt templates and Devices · administrator",
-      "intro": "Choose the connection your printer actually has. A USB printer installed in the operating system uses its system driver; that does not imply direct USB ESC/POS.",
-      "steps": [
-        "Install and test the printer in the operating system first. Confirm model, paper width and queue name.",
-        "In Receipt templates, create or edit the template, choose 58 mm, 80 mm or letter as appropriate, review blocks and preview, and set the active default for its kind.",
-        "In Devices, check the site, add the printer and choose its connection method. For a USB printer choose System; direct USB and serial ESC/POS are labelled not implemented. For a network ESC/POS printer, enter its real private IP address, a port from 9100 to 9103 and the roll’s paper width; the form does not fill in an example address.",
-        "On desktop, in System printer on this computer, refresh the list, choose the exact printer for this computer and use Print a test ticket; it records no sale. If the saved printer goes missing, printing stops with a message instead of using another printer.",
-        "Use Test on an ESC/POS device: a failed test shows as failed with its reason. For a System device the button reads Check registration and does not print paper. Then review a receipt from a sale’s details; in web, allow the print popup and confirm the destination in the browser dialog.",
-        "After a post-payment failure, check the print queue and the sale before retrying. A failed ESC/POS job stays queued for its retry and no second print opens through the system dialog. Reprint from the sale details without charging again; an audited reprint prints its own copy, and cancelling its dialog prints nothing but still records the reprint."
-      ],
-      "check": "Direct USB and serial ESC/POS are not implemented. TCP requires reachability from the server or the appropriate local bridge. A job accepted by the system does not prove paper output, cutting or an RJ11 drawer pulse. Physical printer qualification, including a Windows thermal printer, is still pending: confirm a test ticket on your own printer before a shift.",
-      "related": ["sales", "backup"],
-      "source": "docs/HARDWARE-POS.md",
-      "details": [
-        [
-          "Receipts that fit the paper",
-          "58 mm and 80 mm receipts use the printable width of the roll. A reprint keeps the template and width of the original receipt; new ESC/POS output uses the paper width configured on the printer."
-        ],
-        [
-          "Cash received and change",
-          "A completed single-cash sale stores the amount handed over and the change, and new receipts and reprints show both. Receipts from earlier versions never invent a cash-received amount."
-        ],
-        [
-          "Updating from v1.15.1",
-          "If silent printing was on, choose the system printer on each desktop computer. Until you do, receipts open the print dialog. Automatic printing after a sale through a system printer is opt-in and off by default."
-        ]
+      "slug": "operacion",
+      "route": "/docs/operacion",
+      "icon": "shopping-cart",
+      "kicker": "Daily operations",
+      "title": "Cash register, sales, inventory, and purchasing",
+      "shortTitle": "Daily operations",
+      "summary": "Master the daily cycle: opening and blind-closing cash sessions, fast checkout, parked sales, returns, inter-site stock transfers, and supplier orders.",
+      "tasks": [
+        {
+          "id": "cash",
+          "title": "Open, move, and close a cash session",
+          "where": "Sell → Cash · cashier, manager, or admin",
+          "intro": "Taking payments or issuing cash refunds requires an active cash session on the right site under the right operator.",
+          "steps": [
+            "Open Sell and choose an available register. If none appear, ask an administrator to check register and site setup.",
+            "Click Open cash and record the opening float by bill and coin denominations; the counted total must match the declared opening balance.",
+            "During the shift use Record movement for cash drops, change replenishment, or petty-cash payouts, always documenting a reason.",
+            "At shift end click Close cash and count the entire drawer by denomination. With blind close enabled, cashiers cannot see expected cash until submitting; managers and admins see the live variance indicator.",
+            "Submit the count and review balanced, over, or short status. Record a clear explanation for any discrepancy before Day close."
+          ],
+          "check": "A register occupied by another user cannot be opened simultaneously by a second cashier. Investigate cash differences through refunds and cash movements; never ring up a fake sale to balance the drawer.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "sales", "label": "Charge and resume parked sales" },
+            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Review and sign Day close" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/sales.json"
+        },
+        {
+          "id": "sales",
+          "title": "Charge, split tenders, and resume parked sales",
+          "where": "Sell · cashier, manager, or admin",
+          "intro": "Confirm active site and open register before starting. Checkout is tuned for barcode scanners and keyboard shortcuts (F1 charges, F2 exact cash, Alt+P searches).",
+          "steps": [
+            "Scan or search products and verify quantity, unit, and price. For lot-tracked or serialized items, pick the exact lot or serial number.",
+            "Attach a customer when needed for invoicing, credit, price tiers, or prescription records. Request manager approval when an action requires elevation.",
+            "If a customer steps away mid-checkout, use Suspend to park the cart and keep serving the line, then resume the exact ticket from parked sales.",
+            "At checkout choose Cash, Card, Transfer (picking a configured destination such as Nequi or Bancolombia), or split across multiple tenders. Single-tender cash sales store amount tendered and change on the receipt.",
+            "Verify the sale completed and keep its sale number. Print or reprint from sale details; WhatsApp sharing prepares text and an optional local PNG for the operator to send manually."
+          ],
+          "check": "Recording a manual card terminal tender logs the payment method but does not prove bank authorization. If printing fails after payment, open and reprint the saved sale instead of charging twice.",
+          "screenshot": {
+            "src": "/capturas/pos.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Puntovivo POS checkout screen showing cart, search bar, and tenders",
+            "caption": "Counter POS built for fast scanning, parked carts, and single or split-tender checkout."
+          },
+          "related": [
+            { "route": "/docs/operacion", "hash": "returns", "label": "Return, exchange, or void a sale" },
+            { "route": "/docs/administracion", "hash": "printing", "label": "Configure receipts and printers" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        },
+        {
+          "id": "returns",
+          "title": "Return, exchange, or void a sale",
+          "where": "Sale details · subject to role and approval",
+          "intro": "Always start from the original sale to preserve eligible quantities, lots, serial numbers, and refund evidence.",
+          "steps": [
+            "Search for the original sale by number, date, or customer and open its detail view. Check site, lines, and any quantities already returned.",
+            "For a full or partial return, select eligible lines and quantities and provide the reason.",
+            "Choose an offered refund method. When refunding cash, verify you have an active cash session so the drawer reconciles properly.",
+            "For an exchange, use the linked replacement sale flow or issue store credit after confirming the attached customer.",
+            "Use Void only to reverse a complete eligible transaction when permitted by your role, then verify sale status, stock, and cash movements."
+          ],
+          "check": "Returning an expired or blocked lot never makes it sellable again. If a connection error occurs during a refund, check the saved sale status before retrying to avoid double refunds.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close cash" },
+            { "route": "/docs/operacion", "hash": "inventory", "label": "Receive and control inventory" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        },
+        {
+          "id": "inventory",
+          "title": "Receive, transfer, and audit inventory",
+          "where": "Stock · manager or admin",
+          "intro": "Inventory belongs to a single site. Holding stock in another warehouse or branch does not increase sellable quantity at the active site.",
+          "steps": [
+            "Confirm the active site in the header before checking balances, inspecting movements, or receiving merchandise.",
+            "Record incoming stock via a purchase or order reception. Capture exact lot numbers and expiration dates for lot-tracked items, and exact serials for serialized goods.",
+            "Use Transfers to move stock between sites, recording sent quantities, destination receipts, and variances; never fake a transfer as a $0 sale.",
+            "Run a physical count to compare shelves against system balances. Enter counted quantities, lots, or serials and submit while the baseline stays current.",
+            "Check stock movements (sales, returns, receptions, transfers) to diagnose discrepancies before approving adjustments."
+          ],
+          "check": "Never switch tracking modes to bypass lots, serials, or in-transit stock. Blocked or quarantined lots remain unsellable until explicitly resolved.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "purchasing", "label": "Purchase orders, quotes, and payables" },
+            { "route": "/docs/empezar", "hash": "products", "label": "Create products, prices, and taxes" }
+          ],
+          "source": "docs/INVENTORY-MODEL.md"
+        },
+        {
+          "id": "purchasing",
+          "title": "Purchase from suppliers, quote, and track payables",
+          "where": "Orders and purchases · manager or admin",
+          "intro": "An unreceived purchase order does not add sellable stock, and a historical purchase does not create supplier debt unless recorded explicitly.",
+          "steps": [
+            "Create or select the supplier and start a direct purchase or purchase order, verifying receiving site, units, and unit costs.",
+            "Submit the purchase order explicitly and record reception once physical goods arrive, capturing lots or serials as required.",
+            "When using low-stock replenishment suggestions, pick a supplier and review the draft before sending; Puntovivo never places automatic orders.",
+            "Track supplier invoices, opening balances, payments, and credits under supplier accounts to monitor due dates and statements.",
+            "With Quotations enabled, issue customer quotes; an accepted quote can be brought to checkout and converted into a sale exactly once."
+          ],
+          "check": "Verify received quantities and costs carefully because received cost feeds future profitability. To return goods already received, use the supplier return linked to the original purchase.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "inventory", "label": "Receive and control inventory" },
+            { "route": "/docs/rentabilidad", "hash": "profitability-report", "label": "Analyze product profitability" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        }
       ]
     },
     {
-      "id": "backup",
-      "title": "Back up and recover the business",
-      "where": "Company → Data · administrator · native controls on desktop",
-      "intro": "A product CSV is not a complete backup. Keep the encrypted bundle and its recovery material outside the workstation.",
-      "steps": [
-        "On desktop, open Company → Data. Review schedule, last successful backup, encryption protection and remote vault if used.",
-        "Create a manual backup and check its result and location. You can protect it with a passphrase: store it securely; for another device, retain the passphrase or source key required by the bundle.",
-        "Configure scheduling if needed and review the last success time. For cloud storage, configure the S3-compatible vault and confirm upload; a successful local backup does not mean upload has completed.",
-        "Run the non-destructive restore drill and review integrity and counts before restoring over active data.",
-        "For damaged storage, stop using the workstation and preserve its data. From Operations → Support, follow recovery to Company → Data; verify the backup, then use Restore backup and its confirmation."
-      ],
-      "check": "Restoring replaces installation data: check business, date and key before confirming. Without a valid snapshot, or after integrity failure, preserve the device and seek support. In web, these native controls are marked desktop only.",
-      "related": ["users", "faq"],
-      "source": "docs/OPERATIONS-RUNBOOKS.md"
+      "slug": "rentabilidad",
+      "route": "/docs/rentabilidad",
+      "icon": "trending-up",
+      "badge": "v1.21.0",
+      "kicker": "Close & profitability",
+      "title": "Day close, payment-method profitability, and commissions",
+      "shortTitle": "Close & profitability",
+      "summary": "Sign off daily evidence, view profit split by Cash, Card, and Transfer accounts (such as Nequi or Bancolombia), configure card commissions, and export CSVs.",
+      "tasks": [
+        {
+          "id": "day-close",
+          "title": "Review and sign Day close",
+          "where": "Today and close → Day close · admin or manager",
+          "intro": "Day close brings together the complete evidence for a business day: sales composition, payment settlement, confirmed vs pending transfers, cash sessions, fiscal documents, and anomaly signals.",
+          "steps": [
+            "Open Today and close → Day close and pick the business day you want to audit.",
+            "Work through the readiness checklist: ensure cash sessions are closed, cash variances carry reasons, and parked sales are resolved.",
+            "Review Payment settlement and Transfer confirmations. Confirmed transfers (verified funds) are reported separately from pending transfers and never summed together.",
+            "Inspect Cash reconciliation, Voids and refunds, and the Anomaly summary before signing.",
+            "Once checks are clear, confirm the attestation and click Sign day close to freeze an immutable SHA-256 snapshot and download the verified printable PDF."
+          ],
+          "check": "Signing Day close is irreversible: it freezes that exact report as permanent daily evidence. Activity recorded afterward never rewrites the signed snapshot or PDF.",
+          "screenshot": {
+            "src": "/capturas/cierre-dia.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Puntovivo Day close header and readiness checklist",
+            "caption": "Day close readiness checks covering registers, payment reconciliation, and immutable manager sign-off."
+          },
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "View profitability by payment method on Day close" },
+            { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close cash" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/reports.json"
+        },
+        {
+          "id": "payment-profitability",
+          "title": "Check profitability by payment method on Day close",
+          "where": "Today and close → Day close · admin (or manager when enabled)",
+          "intro": "Starting in v1.21.0, a Profitability by payment method card sits directly below Payment settlement so you can see true profit across Cash, Card, and individual transfer destinations.",
+          "steps": [
+            "Go to Today and close → Day close and scroll directly below Payment settlement to the Profitability by payment method card.",
+            "Review each row broken down by Cash, Card, and Transfer. If you configured transfer accounts or sub-channels (such as Nequi or Bancolombia), they appear indented beneath Transfer.",
+            "Inspect sale count, net product revenue (excluding taxes, tips, and returns), cost of goods sold, gross profit, and margin for each payment method.",
+            "When processing commissions are configured (for example, your card terminal percentage), the table also displays Fees and Net profit.",
+            "For split-tender sales paid across two or more payment methods, Puntovivo automatically prorates cost and profit in proportion to each tender's share."
+          ],
+          "check": "By default this card is visible to administrators only and updates live (outside the immutable sign-off snapshot). To allow managers to view it on Day close, enable the option under Manage business → General → Cash close.",
+          "screenshot": {
+            "src": "/capturas/rentabilidad-cierre-dia.webp",
+            "width": 1440,
+            "height": 1120,
+            "alt": "Profitability by payment method card on Day close showing Transfer sub-channels, Cash, and Card with gross and net profit",
+            "caption": "Day close in v1.21.0: net revenue, COGS, gross profit, processing fees, net profit, and margin per tender and transfer sub-channel."
+          },
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "profitability-report", "label": "Inspect any date range under Profitability" },
+            { "route": "/docs/rentabilidad", "hash": "commissions-managers", "label": "Configure commissions and manager access" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/reports.json"
+        },
+        {
+          "id": "profitability-report",
+          "title": "Analyze profitability by period, payment method, and product",
+          "where": "Billing and control → Profitability · admin",
+          "intro": "To audit any date range or compare branches, open the Profitability report with quick date presets, one-click tender filtering, and CSV export.",
+          "steps": [
+            "Open Billing and control → Profitability. Pick custom From and To dates or click the quick presets: Today, This week, This month, or Last month.",
+            "If you operate multiple locations, filter by a specific Site or keep All sites for a consolidated view.",
+            "Review the top KPI cards (net product revenue, COGS split by lots vs frozen product cost, gross profit, fees, and margin) alongside the By payment method table.",
+            "Click any row in By payment method (for example, Cash, Card, or a transfer account): both the summary totals above and the By product table below immediately filter to products sold via that method.",
+            "Click Export CSV on By payment method or By product to download spreadsheet-ready files for bookkeeping or margin analysis."
+          ],
+          "check": "COGS always reflects the lots consumed or the product cost frozen at sale time—never today's catalog cost. Taxes, tips, and service charges are excluded so margins reflect actual merchandise profit.",
+          "screenshot": {
+            "src": "/capturas/rentabilidad-reporte.webp",
+            "width": 1440,
+            "height": 1248,
+            "alt": "Profitability report with date presets, site filter, By payment method table, and By product table with Export CSV buttons",
+            "caption": "Profitability report: quick date presets, one-click payment-method filtering into products, and independent CSV exports."
+          },
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "commissions-managers", "label": "Configure card commissions and manager access" },
+            { "route": "/docs/administracion", "hash": "updates", "label": "How to update to v1.21.0" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/reports.json"
+        },
+        {
+          "id": "commissions-managers",
+          "title": "Configure payment commissions and manager visibility",
+          "where": "Manage business → General → Cash close · admin",
+          "intro": "If your card terminal or payment processor charges a percentage fee, configure it once so Puntovivo deducts it automatically from net profit on new sales.",
+          "steps": [
+            "Navigate to Manage business → General and locate the Cash close card.",
+            "Under Processing commissions by payment method (%), enter the fee percentage for Card, Transfer, Cash, Credit, or Other (for instance, 3 for a 3% terminal fee).",
+            "Click Save commissions. Valid rates range from 0 to 100% and are frozen on each new sale to calculate fees and net profit.",
+            "On the same card, enable Show payment-method profitability to managers on Day close if you want the Manager role to see that breakdown during daily close.",
+            "While here, verify your Blind close preference and cash coin rounding setting if your currency uses coin multiples."
+          ],
+          "check": "Updating a commission rate applies only to new sales and never rewrites past sales history. Settings reach each register on the next sign-in or page refresh.",
+          "screenshot": {
+            "src": "/capturas/rentabilidad-comisiones.webp",
+            "width": 1440,
+            "height": 1120,
+            "alt": "Cash close settings card showing blind close, manager profitability toggle, and payment-method commission percentages",
+            "caption": "Manage business → General → Cash close: payment-method commission rates and optional manager visibility."
+          },
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Check profitability by payment method" },
+            { "route": "/docs/administracion", "hash": "users", "label": "Manage users and roles" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/settings.json"
+        }
+      ]
     },
     {
-      "id": "optional",
-      "title": "Set up optional tools and recognize limits",
-      "where": "Company, Modules and Operations · administrator",
-      "intro": "Enable tools you intend to configure. This manual describes product functions, not legal permission to operate.",
-      "steps": [
-        "For restaurants, configure tables, stations and kitchen routing after enabling modules. KDS preserves local preparation state; it does not certify delivery to physical printers.",
-        "For AI, review provider and credentials in Company before use. Features may send data to the configured provider and incur costs; choosing a business profile does not configure AI.",
-        "For Customer Display, enable the module and open the second screen from the sale. This is a local cart projection, not a certified hardware driver.",
-        "For live monitoring, enable Companion and sign in with a permitted read role. Do not use it to take payment or as a current balance while disconnected.",
-        "In Operations, review sync, fiscal, device or payment incidents and follow the area’s recovery workflow. Check saved results before retrying an action."
+      "slug": "administracion",
+      "route": "/docs/administracion",
+      "icon": "shield-check",
+      "kicker": "Team, hardware & security",
+      "title": "Users, admin password recovery, printers, and backups",
+      "shortTitle": "Team & security",
+      "summary": "Manage roles, recover a forgotten administrator password without losing data, set up thermal printers, protect encrypted backups, and update Puntovivo.",
+      "tasks": [
+        {
+          "id": "users",
+          "title": "Create users, roles, and cashier PIN switching",
+          "where": "Manage business → Users and Employees · admin",
+          "intro": "Puntovivo includes four built-in roles: admin, manager, cashier, and viewer. There is no general custom-role editor.",
+          "steps": [
+            "Create an individual account under Users with a role and a strong password meeting business policy. Avoid sharing the owner account across cashiers.",
+            "Assign each employee to the sites where they work. Admin manages company, users, and modules; manager runs operations; cashier sells and manages registers; viewer accesses read-only views.",
+            "Set a 6-digit staff PIN under Employees when multiple cashiers share one workstation and need quick operator switches.",
+            "When using Switch cashier via PIN, verify the operator name displayed. PIN sessions expire after 8 hours and never grant manager or admin permissions.",
+            "To update your own password, open the top user menu and pick Change password; saving signs you out and invalidates older tokens."
+          ],
+          "check": "If a menu is missing, check role, active site, and enabled modules first. A cashier PIN never replaces owner or admin account recovery.",
+          "screenshot": {
+            "src": "/capturas/equipo.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Team management, roles, and site assignments screen in Puntovivo",
+            "caption": "Manage staff roles and per-site access without sharing the owner account."
+          },
+          "related": [
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover a forgotten admin password" },
+            { "route": "/docs/administracion", "hash": "backup", "label": "Back up and restore your business" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "admin-recovery",
+          "title": "Recover a forgotten administrator password",
+          "where": "Sign-in screen → Forgot your password? · desktop or web",
+          "intro": "Puntovivo runs locally and does not send recovery emails. If an administrator forgets their password, there are exactly three safe recovery paths that keep your database intact.",
+          "steps": [
+            "Preventive step (do this now): while signed in as an admin, open the top-right user menu, choose Recovery code, confirm your current password, and store the one-time code off the computer (e.g., password manager or safe). It is shown once and stored only as an Argon2id hash.",
+            "Path 1 — Another active administrator: if a second admin exists, they sign in, open Manage business → Users, and reset your password using a strong new password.",
+            "Path 2 — Use your recovery code: on the sign-in screen click Forgot your password?, enter your email and saved code (format XXXXX-XXXXX-XXXXX-XXXXX), and set a new password. The code is consumed on use—generate a fresh one once back in.",
+            "Path 3 — Local recovery on this computer (desktop only): when the installation has exactly one active user, that user is an admin, and no recovery code exists, click Forgot your password? in the desktop app on the machine holding the database to set a new password locally.",
+            "Every recovery ends active sessions, parks open drafts without deleting them, and logs a security audit entry."
+          ],
+          "check": "Never delete the database or wipe app data to recover a password: doing so destroys sales, inventory, and customers. Local desktop recovery (step 4) is unavailable over HTTP or from a remote Store Hub client (a Hub client recovers with a recovery code).",
+          "related": [
+            { "route": "/docs/administracion", "hash": "users", "label": "Create users and roles" },
+            { "route": "/docs/administracion", "hash": "backup", "label": "Back up and restore your business" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "printing",
+          "title": "Configure receipt templates and printers",
+          "where": "Receipt templates and Devices · admin",
+          "intro": "Pick the connection type your printer actually uses. A USB thermal printer installed in Windows, macOS, or Linux uses the System driver—not direct USB ESC/POS.",
+          "steps": [
+            "Install and test the printer in your operating system first to confirm its driver, paper width (58 mm, 80 mm, or letter), and exact queue name.",
+            "In Receipt templates create or edit your layout, pick the paper width, inspect the preview, and mark it as the default active template for its document kind.",
+            "In Devices confirm the site, add the printer, and pick the connection: System for OS-installed USB printers, or Network ESC/POS (TCP) with the printer's real private IP, port (9100–9103), and roll width.",
+            "On desktop, under System printer on this computer, refresh the list, pick the exact local printer, and click Print test ticket (creates no sale). If that saved printer later disappears, printing stops with a clear error instead of printing to another printer.",
+            "Use Test on network ESC/POS printers to see real connectivity feedback. On web, allow pop-ups and confirm the printer in your browser's print dialog."
+          ],
+          "check": "Direct USB and serial ESC/POS are marked not implemented. Server job acceptance does not prove physical paper feed, auto-cut, or RJ11 drawer kick—always confirm a physical test ticket before a shift. When upgrading from v1.15.1, re-select your system printer on each desktop workstation.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "sales", "label": "Charge and reprint from sale details" },
+            { "route": "/docs/faq", "hash": "faq-printing", "label": "Troubleshoot printing issues" }
+          ],
+          "source": "docs/HARDWARE-POS.md"
+        },
+        {
+          "id": "backup",
+          "title": "Back up and restore your business",
+          "where": "Manage business → Data · admin · native desktop controls",
+          "intro": "Exporting products to CSV is not a full backup. Keep encrypted backup packages and your recovery passphrase or key off the computer.",
+          "steps": [
+            "On desktop open Manage business → Data and check backup schedule, last successful run, encryption protection, and remote vault status.",
+            "Run a manual backup and verify where the file was saved. If you set a protection passphrase, store it safely; restoring on another machine requires that passphrase or the original key.",
+            "Enable scheduled backups and, if you configure an S3-compatible remote vault, verify remote uploads complete (a local backup success does not guarantee upload completion).",
+            "Before restoring over live data, run the non-destructive restore drill to verify integrity and record counts.",
+            "If storage fails, stop using that machine to avoid overwriting files, follow Today and close → System support to Data, verify the backup package, and confirm Restore backup."
+          ],
+          "check": "Restoring replaces the current installation's data: confirm business name, timestamp, and key before proceeding. If integrity checks fail, do not force a restore—preserve the original machine. On web, native backup/restore controls are desktop-only.",
+          "related": [
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover a forgotten admin password" },
+            { "route": "/docs/administracion", "hash": "updates", "label": "Update Puntovivo safely" }
+          ],
+          "source": "docs/OPERATIONS-RUNBOOKS.md"
+        },
+        {
+          "id": "updates",
+          "title": "Update Puntovivo to the latest version",
+          "where": "In-app update notice or puntovivo.app/releases · admin",
+          "intro": "Upgrading preserves your business, sales, inventory, and settings. Run a quick manual backup first whenever jumping across multiple versions.",
+          "steps": [
+            "Take a manual backup under Manage business → Data before upgrading production registers.",
+            "In-app update (recommended): when Puntovivo detects a new release (such as v1.21.0), it notifies you inside the app to download the verified package and restart to install.",
+            "Manual download (optional): if you prefer manual installs or operate offline registers, download your platform installer from puntovivo.app or puntovivo.app/releases and install over your existing copy.",
+            "After relaunch, check the version number and run a quick test ticket if upgrading from an older release (such as v1.15.1).",
+            "Read the release notes under Releases to opt into new settings like payment-method processing commissions or manager Day close profitability."
+          ],
+          "check": "Never wipe your user data folder when upgrading. Updates verify cryptographic signatures and refuse silent installs without verifiable signatures.",
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "What is new for profitability in v1.21.0" },
+            { "route": "/docs/administracion", "hash": "backup", "label": "Create a backup before upgrading" }
+          ],
+          "source": "docs/OPERATIONS-RUNBOOKS.md"
+        },
+        {
+          "id": "optional",
+          "title": "Optional tools and honest product limits",
+          "where": "Manage business, Modules, and Support · admin",
+          "intro": "Enable only the optional modules you intend to configure. This manual documents shipped software behavior and is not a legal or fiscal certification.",
+          "steps": [
+            "For restaurant service, configure tables, kitchen stations, and modifiers after turning on the modules; KDS tracks local prep status and does not certify physical paper output.",
+            "For AI features, configure provider and credentials in Manage business before enabling them. External providers may receive configured context data and incur charges on your provider account.",
+            "For Customer display, enable the module and open the second window from checkout: it mirrors the local cart and is not a certified pole-display hardware driver.",
+            "For Live tracking (Companion), enable the module and sign in with admin, manager, or viewer; it hides operational data while offline so stale figures are never mistaken for live balances.",
+            "For electronic invoicing and fiscal reports, verify your country adapter status and configure real certificates and resolutions before issuing live documents."
+          ],
+          "check": "Electronic invoicing requires a real provider, certificates, and authority authorization: local drafts never replace them. Check Status and Roadmap to see what is field-verified vs pending.",
+          "screenshot": {
+            "src": "/capturas/fiscal.webp",
+            "width": 1280,
+            "height": 800,
+            "alt": "Fiscal documents and submission status screen in Puntovivo",
+            "caption": "Fiscal document tracking and submission states inside Billing and control."
+          },
+          "related": [
+            { "route": "/docs/verticales", "hash": "", "label": "Guides by business vertical" },
+            { "route": "/docs/faq", "hash": "", "label": "Frequently asked questions" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        }
+      ]
+    }
+  ],
+  "verticalsPage": {
+    "kicker": "Business verticals",
+    "title": "Puntovivo tailored to your business type",
+    "lead": "Every trade sells, buys, and controls stock differently. Pick your vertical to see what the preset toggles, how to configure it, and answers to the questions operators actually ask.",
+    "compareTitle": "Quick comparison of all 7 profiles",
+    "compareCols": ["Business type", "Primary register", "Key modules", "Operational focus"],
+    "presetNotice": "Switching profiles never deletes products, sales, or history, and preserves AI and event settings. If your store blends two models (such as a hardware shop with counter sales and B2B quotes), fine-tune any toggle under Manage business → Modules."
+  },
+  "verticals": [
+    {
+      "slug": "tienda",
+      "route": "/docs/verticales/tienda",
+      "presetId": "retail",
+      "icon": "store",
+      "title": "Store & minimarket",
+      "shortSummary": "High-speed barcode checkout, parked carts, pack-to-unit conversions, transfer reconciliation, and daily blind close.",
+      "intro": "Built for high-turnover counters where scanning speed, drawer accountability, and reconciling cash alongside card and digital transfers (such as Nequi or Bancolombia) define every shift.",
+      "registerMode": "Counter POS",
+      "activeModulesLabel": "Operations Center",
+      "focus": "Barcode speed, blind cash close, and drawer control",
+      "modules": [
+        ["Counter POS", true],
+        ["Operations Center", true],
+        ["Quotations", false],
+        ["POS Touch, KDS & Dine-in", false]
       ],
-      "check": "Electronic invoicing requires real configuration, a provider and certification; local drafts do not replace them. Payment-terminal adapters and external connectors do not establish certified-provider support. See Status and Roadmap for limitations and future work.",
-      "related": ["profiles", "faq"],
-      "source": "docs/PROJECT-STATUS.md"
+      "setupSteps": [
+        "Apply the Store / minimarket profile under Manage business → Modules to hide restaurant screens and quotations.",
+        "Load products with barcodes and their smallest selling unit as the base unit; add case/pack alternate units with conversion factors.",
+        "Enable Blind close and, if your currency uses physical 50 or 100 coin multiples, enable cash rounding under Manage business → General → Cash close.",
+        "Create individual cashier accounts and assign 6-digit staff PINs when operators rotate shifts at the same counter.",
+        "Configure transfer destinations (such as Nequi or bank accounts) so every transfer settles cleanly on Day close."
+      ],
+      "workflows": [
+        {
+          "id": "tienda-cobro-rapido",
+          "title": "Move a busy line without touching the mouse",
+          "where": "Sell · cashier",
+          "steps": [
+            "Scan barcodes back-to-back; the scanner increments quantities automatically.",
+            "Press Alt+P to search non-barcoded goods (bakery, loose items) and adjust quantities.",
+            "Press F2 for exact cash or F1 to open tender selection, split cash + transfer, and print exact change."
+          ]
+        },
+        {
+          "id": "tienda-suspender",
+          "title": "Park a cart when a shopper forgets an item",
+          "where": "Sell → Suspend",
+          "steps": [
+            "Click Suspend to save the open cart without voiding scanned lines.",
+            "Check out the next customer in line immediately.",
+            "Resume the exact parked ticket when the first shopper returns, add the final item, and complete payment."
+          ]
+        },
+        {
+          "id": "tienda-cierre-ganancias",
+          "title": "Reconcile cash, transfers, and daily profit",
+          "where": "Today and close → Day close",
+          "steps": [
+            "Each cashier closes their cash session by counting bills and coins under blind close.",
+            "The owner or manager opens Today and close → Day close to separate confirmed transfers from pending ones.",
+            "Check Profitability by payment method to see daily earnings across cash, card terminal, and each transfer account."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "tienda-faq-paca",
+          "q": "How do I sell single units from products I buy by the case or pack?",
+          "a": "Set the smallest sellable unit (e.g., unit) as the product's base unit and add an alternate unit (case × 12 or pack × 24). Receiving a case and selling singles or full packs all draw from one stock balance."
+        },
+        {
+          "id": "tienda-faq-redondeo",
+          "q": "Does cash coin rounding affect card or transfer payments?",
+          "a": "No. Cash rounding in Cash close applies strictly to cash tenders so drawers match physical coins; card and transfer tenders always charge the exact currency amount."
+        },
+        {
+          "id": "tienda-faq-turnos",
+          "q": "How do morning and afternoon cashiers swap shifts without mixing cash?",
+          "a": "The outgoing cashier closes their cash session and counts the drawer first. The incoming cashier then signs in and opens a fresh session with their own opening float."
+        },
+        {
+          "id": "tienda-faq-internet",
+          "q": "Can my store keep selling if the internet goes down?",
+          "a": "Yes. On the desktop app, sales, cash sessions, and stock run locally on the encrypted SQLite database. Only network-dependent features (cloud backup, sync, external providers) wait for reconnection."
+        }
+      ],
+      "check": "If you also sell weighted items from a label-printing scale, configure GS1 barcode decoding explicitly on your site scanner; the Store profile does not turn it on automatically.",
+      "source": "packages/server/src/services/modules/presets.ts"
     },
     {
-      "id": "faq",
-      "title": "Troubleshoot common problems",
-      "where": "Diagnosis · start with version, user and site",
-      "intro": "Check what was saved before repeating an operation. An error does not prove that a sale or payment did not occur.",
-      "steps": [
-        "Cannot sign in: use your owner account or an active account, check keyboard language and password. There is no universal production account. For a forgotten password, choose Forgot your password?: enter your recovery code or, on desktop, if you are the only user and have no code, create a new one from that computer. If neither applies, ask an administrator to reset it in Users.",
-        "Missing feature: check role, active site and Company → Modules. Unavailable means that control cannot enable the feature.",
-        "Cannot take payment: review cash opening, available register, numbering, stock, lot/serial selection and any approval requested by the screen.",
-        "Cannot print: first confirm the saved sale and the print queue, then check paper, power, the system printer selected on this computer or the TCP IP/port, and the device site. Read the reason of a failed test. In browser, check popups. Direct USB ESC/POS is not implemented, so switching to it is not a solution.",
-        "Inventory mismatch: review site, units and conversions, pending receipts, transfers and returns. Check movements before a count or adjustment.",
-        "Cannot disable Dine-in: complete or resolve open table work before disabling it.",
-        "No internet: desktop keeps local operation, while network devices, cloud, sync and providers may remain pending. Web needs access to its server and Companion hides operational data offline.",
-        "Cannot restore: confirm desktop, administrator access, the correct business bundle and its passphrase or key. Do not force restoration after an integrity failure."
+      "slug": "ferreteria",
+      "route": "/docs/verticales/ferreteria",
+      "presetId": "hardware",
+      "icon": "wrench",
+      "title": "Hardware store",
+      "shortSummary": "Contractor quotes, cut-to-measure fractional lengths, multi-unit equivalents, serialized power tools, and job-site deliveries.",
+      "intro": "Tailored for technical counters selling everything from a single bolt to a full build order: convertible quotations, fractional cut-to-measure stock, serialized warranties, and job-site dispatch.",
+      "registerMode": "Counter POS",
+      "activeModulesLabel": "Quotations · Operations Center",
+      "focus": "Project quotes, cut-to-measure units, and tool serials",
+      "modules": [
+        ["Counter POS", true],
+        ["Quotations", true],
+        ["Operations Center", true],
+        ["POS Touch, KDS & Dine-in", false]
       ],
-      "check": "If the issue persists, collect version, platform and the exact error; export redacted support diagnostics when available. Never share databases, installation codes or backup keys on a public channel.",
-      "related": ["start", "printing", "backup"],
-      "source": "docs/TROUBLESHOOTING.md"
+      "setupSteps": [
+        "Apply the Hardware store profile under Manage business → Modules: it enables Quotations while keeping the keyboard-first counter register.",
+        "Configure units and conversions (meter, roll, box, bag, piece) and enable fractional quantities on cut-to-measure lines (cable, hose, chain, pipe).",
+        "Enable serialized inventory on power tools and equipment with warranties so exact serial numbers are tracked at reception and checkout.",
+        "Use lot tracking on paint batches, adhesives, or cement with shelf life, and turn off stock tracking for services (cutting, delivery, installation).",
+        "Set up to three price tiers (walk-in, contractor, wholesale) and link them to repeat contractor accounts."
+      ],
+      "workflows": [
+        {
+          "id": "ferreteria-cotizacion-venta",
+          "title": "Build a project quote and convert it into a sale",
+          "where": "Orders and purchases → Quotations",
+          "steps": [
+            "Create a quotation for the contractor or company, adding materials, cutting or freight services, and quantities.",
+            "Confirm selling units, agreed price tier, and taxes before handing over the quote.",
+            "Once approved, bring the accepted quotation to checkout and convert it once into a live sale without re-entering lines."
+          ]
+        },
+        {
+          "id": "ferreteria-corte-medida",
+          "title": "Sell cable or hose cut to measure across multiple units",
+          "where": "Sell · counter",
+          "steps": [
+            "Search the item: results display on-hand stock at your site plus configured unit chips with equivalences and prices.",
+            "Pick the unit (e.g., meter or 100 m roll) and enter exact or fractional quantities (such as 12.5 m).",
+            "Stock deducts the exact base equivalent and labels the line as cut-to-measure on the ticket."
+          ]
+        },
+        {
+          "id": "ferreteria-serial-obra",
+          "title": "Sell a serialized tool and schedule job-site delivery",
+          "where": "Sell → Sale details → Deliver to site",
+          "steps": [
+            "When adding a serialized tool, scan or select the exact physical serial number handed to the buyer for warranty proof.",
+            "Complete payment (single or split tender across deposit, transfer, and cash).",
+            "From the completed sale trigger job-site delivery and enter the delivery address linked directly to the sale."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "ferreteria-faq-unidades",
+          "q": "How do I track fasteners bought in boxes of 1,000 but sold individually, by the dozen, or by the box?",
+          "a": "Keep the single fastener as the base unit and configure alternate units (dozen × 12, box × 1,000). Counter search shows every unit chip with its equivalence and price, all drawing from one stock count."
+        },
+        {
+          "id": "ferreteria-faq-garantia",
+          "q": "How can I prove a returned power tool actually came from my store?",
+          "a": "With serialized inventory enabled, every sale records the exact unit serial number. Opening the sale or processing a return validates that exact serial."
+        },
+        {
+          "id": "ferreteria-faq-flete",
+          "q": "How do I charge freight, delivery, or cutting fees without creating negative inventory?",
+          "a": "Create those services as products with stock tracking turned off. They work inside quotes and sales with applicable taxes without deducting inventory."
+        },
+        {
+          "id": "ferreteria-faq-precios-maestro",
+          "q": "Does attaching a contractor customer silently change prices already in the cart?",
+          "a": "No. The operator applies the customer's price tier explicitly to the ticket so negotiated carts never shift silently."
+        },
+        {
+          "id": "ferreteria-faq-perfil-unidades",
+          "q": "Does choosing the Hardware store profile automatically create meters, rolls, or lots on my catalog?",
+          "a": "No. The preset turns on Quotations and hardware readiness checks, while units, fractional quantities, lots, and serials remain opt-in per product so existing stock is never altered."
+        }
+      ],
+      "check": "Always confirm the active site before promising project stock: inventory held in a main warehouse must be moved via Transfers before dispatching from another branch.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "restaurante",
+      "route": "/docs/verticales/restaurante",
+      "presetId": "restaurant",
+      "icon": "utensils",
+      "title": "Restaurant",
+      "shortSummary": "POS Touch, dining-room floor map, KDS kitchen routing, Mobile Waiter, modifiers, courses, and split checks.",
+      "intro": "Built for full table service with dining areas, multi-round ordering, KDS kitchen stations, required and optional modifiers, tips, and per-diner check splitting.",
+      "registerMode": "POS Touch",
+      "activeModulesLabel": "POS Touch · KDS · Mobile Waiter · Dine-in",
+      "focus": "Table service, kitchen KDS, and split checks",
+      "modules": [
+        ["POS Touch", true],
+        ["Dine-in (floor map)", true],
+        ["Kitchen KDS", true],
+        ["Mobile Waiter", true],
+        ["Quotations & Delivery (optional)", false]
+      ],
+      "setupSteps": [
+        "Apply the Restaurant profile under Manage business → Modules and confirm POS Touch, Dine-in, KDS, and Mobile Waiter are enabled.",
+        "Build your floor map by area (Main hall, Patio, Bar) with seat capacity on each table.",
+        "Create KDS kitchen stations (Hot kitchen, Grill, Bar) and route each menu category or dish to its station.",
+        "Configure modifiers and modifier groups (doneness, sides, included drinks), marking required choices.",
+        "Review suggested tip and optional service charge under Manage business → General (0% keeps service charge disabled)."
+      ],
+      "workflows": [
+        {
+          "id": "restaurante-mesa-ronda",
+          "title": "Open a table, order by courses, and send rounds to kitchen",
+          "where": "Sell → POS Touch / Mobile Waiter",
+          "steps": [
+            "Pick an open table on the floor map and set guest count.",
+            "Add dishes with course tags (Starter, Main, Dessert, Drink) and select required or optional modifiers.",
+            "Send the round to KDS: each line routes to its station while the table stays open for additional rounds."
+          ]
+        },
+        {
+          "id": "restaurante-dividir-cuenta",
+          "title": "Split a table check and collect separate payments",
+          "where": "Floor map → Table checks",
+          "steps": [
+            "Mark the table as Bill requested and open its active checks.",
+            "Split dishes by diner or sub-check, making sure no check is locked open on another register.",
+            "Collect each check with its tender (cash, card, or transfer) and release the table once all checks are settled."
+          ]
+        },
+        {
+          "id": "restaurante-kds",
+          "title": "Track kitchen prep on KDS and handle takeaway orders",
+          "where": "Kitchen KDS · POS Touch",
+          "steps": [
+            "Kitchen staff view incoming rounds per station and advance preparation status on screen.",
+            "Use the Takeaway channel on POS Touch for walk-in takeout without occupying a physical dining table.",
+            "At shift end verify no table checks or parked orders remain open before signing Day close."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "restaurante-faq-apagar-mesas",
+          "q": "Why can't I turn off the Dine-in module?",
+          "a": "Puntovivo protects active checks: settle or resolve every open table service before disabling Dine-in."
+        },
+        {
+          "id": "restaurante-faq-mesero-movil",
+          "q": "Can I use Mobile Waiter or voice ordering without Dine-in enabled?",
+          "a": "No. Both Mobile Waiter and voice order capture require the Dine-in module to remain active."
+        },
+        {
+          "id": "restaurante-faq-unir-cuentas",
+          "q": "Why does Puntovivo block merging two table checks?",
+          "a": "Checks with different customers or pricing terms—or a check currently open on another register—cannot be merged to protect prices and taxes. Suspend the check on the other register or settle them separately."
+        },
+        {
+          "id": "restaurante-faq-kds-impresora",
+          "q": "Does an order showing on KDS prove it printed on a physical kitchen printer?",
+          "a": "No. KDS maintains local preparation state on screen and does not verify physical paper output on a thermal printer. Test kitchen printers separately."
+        },
+        {
+          "id": "restaurante-faq-propinas",
+          "q": "Do tips and service charges inflate product margins in Profitability?",
+          "a": "No. Both Profitability and Day close Profitability by payment method exclude taxes, tips, and service charges so margins reflect true food and beverage profit."
+        }
+      ],
+      "check": "In the Restaurant profile, cashiers land directly on POS Touch upon sign-in while that module is active. Verify whether VAT or consumption tax (INC) applies to your restaurant.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "comida-rapida",
+      "route": "/docs/verticales/comida-rapida",
+      "presetId": "quickservice",
+      "icon": "coffee",
+      "title": "Quick service & café",
+      "shortSummary": "Fast touch counter wired to KDS, drink and combo modifiers, and rapid checkout without table overhead.",
+      "intro": "Designed for coffee shops, bakeries, ice-cream parlors, and quick-service counters where guests order and pay upfront and tickets flow immediately to prep screens.",
+      "registerMode": "POS Touch",
+      "activeModulesLabel": "POS Touch · KDS · Operations Center",
+      "focus": "Upfront touch ordering straight to kitchen/bar KDS",
+      "modules": [
+        ["POS Touch", true],
+        ["Kitchen KDS", true],
+        ["Operations Center", true],
+        ["Dine-in, Mobile Waiter & Delivery", false]
+      ],
+      "setupSteps": [
+        "Pick the Quick service / café profile under Manage business → Modules: enables POS Touch and KDS while hiding tables and mobile waiter.",
+        "Organize concise categories (Coffee, Cold drinks, Combos, Pastries) for one-tap ordering.",
+        "Set up frequent modifier groups (milk option, cup size, no onions, sauces, paid add-ons).",
+        "Create your KDS prep stations (Espresso bar, Grill) and confirm counter receipt printing."
+      ],
+      "workflows": [
+        {
+          "id": "rapida-combo-modificador",
+          "title": "Ring up a customized order and send it to the bar or kitchen",
+          "where": "Sell → POS Touch",
+          "steps": [
+            "Tap the category and product (e.g., Latte or Burger combo).",
+            "Choose required options and paid extras; line totals update instantly.",
+            "Collect payment upfront (cash, card, or transfer) to print the receipt and send the order straight to KDS."
+          ]
+        },
+        {
+          "id": "rapida-horas-pico",
+          "title": "Keep rush-hour lines moving with parked and split tenders",
+          "where": "Sell → POS Touch",
+          "steps": [
+            "If a guest is waiting for a bank transfer to go through, park the ticket briefly so the line keeps moving.",
+            "Use split tender whenever a guest pays partly in cash and partly by card or wallet.",
+            "Check Today and close → Day close → Profitability by payment method to see true net profit per channel."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "rapida-faq-mesas",
+          "q": "If I add seated tables later, do I need to start a new business?",
+          "a": "No. Turn on Dine-in under Manage business → Modules or switch to the Restaurant profile without losing products or sales history."
+        },
+        {
+          "id": "rapida-faq-kds",
+          "q": "Is a KDS screen mandatory for a small coffee bar?",
+          "a": "No. You can toggle KDS off under Modules and run purely on POS Touch plus a counter thermal printer."
+        },
+        {
+          "id": "rapida-faq-comisiones",
+          "q": "How do I measure card-terminal fees on small-ticket coffee orders?",
+          "a": "Set your Card commission percentage under Manage business → General → Cash close. Both Day close and Profitability will then show gross profit, fees, and net profit automatically."
+        },
+        {
+          "id": "rapida-faq-domicilios",
+          "q": "Can I turn on deliveries later?",
+          "a": "Yes. Delivery starts off in this profile, and you can toggle it on whenever your operation adds delivery dispatch."
+        }
+      ],
+      "check": "Keep product unit costs up to date so daily profitability reports reflect real drink and combo margins.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "mayorista",
+      "route": "/docs/verticales/mayorista",
+      "presetId": "wholesale",
+      "icon": "warehouse",
+      "title": "Wholesale & distributor",
+      "shortSummary": "B2B quotations, three price tiers, case/pallet units, multi-warehouse stock transfers, payables, and accounting CSV exports.",
+      "intro": "Built for distributors and wholesalers selling volume by pack, negotiating customer price tiers, balancing stock across warehouses, and handing clean exports to accountants.",
+      "registerMode": "Counter POS",
+      "activeModulesLabel": "Quotations · Operations Center",
+      "focus": "B2B price tiers, multi-pack units, warehouses, and credit",
+      "modules": [
+        ["Counter POS", true],
+        ["Quotations", true],
+        ["Operations Center", true],
+        ["POS Touch, KDS & Dine-in", false]
+      ],
+      "setupSteps": [
+        "Apply the Wholesale profile under Manage business → Modules to activate Quotations and Operations Center.",
+        "Configure up to three price tiers per product (also supported via CSV/Excel import up to 2,000 rows per file).",
+        "Define packaging units (unit, dozen, case, sack, pallet) with conversion factors to the base unit.",
+        "Create your warehouses and branches under Sites and assign user access per site.",
+        "Register B2B customers with tax IDs and their assigned price tier."
+      ],
+      "workflows": [
+        {
+          "id": "mayorista-cotizacion-tier",
+          "title": "Quote a B2B buyer at their tier and convert to a sale",
+          "where": "Orders and purchases → Quotations",
+          "steps": [
+            "Create a quotation for the B2B customer and apply their price tier explicitly to the quote.",
+            "Add items using the shipping unit (case, sack, or dozen).",
+            "Once accepted, convert the quote into a sale once (preventing accidental duplicate orders)."
+          ]
+        },
+        {
+          "id": "mayorista-transferencias",
+          "title": "Replenish a branch from the central warehouse",
+          "where": "Stock → Transfers",
+          "steps": [
+            "Create a transfer selecting origin warehouse and destination branch.",
+            "Confirm dispatched quantities; stock moves into transit without polluting sales numbers.",
+            "Confirm receipt at the destination site, noting actual quantities and any transit variance."
+          ]
+        },
+        {
+          "id": "mayorista-rentabilidad-csv",
+          "title": "Audit margins by site, payment method, and product",
+          "where": "Billing and control → Profitability",
+          "steps": [
+            "Choose a date preset (This month or Last month) and filter by site or view all sites together.",
+            "Click a payment method (such as Transfer or Credit) to isolate every product sold under that tender.",
+            "Export both tables as CSV for spreadsheet analysis or management review."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "mayorista-faq-niveles",
+          "q": "How many price tiers are supported per product, and can I import them?",
+          "a": "Up to three price tiers per product. You can enter them manually or import them in bulk using CSV or Excel (up to 2,000 products per file)."
+        },
+        {
+          "id": "mayorista-faq-transferencia-venta",
+          "q": "Can I move stock between two warehouses by ringing up a $0 sale?",
+          "a": "No—a $0 sale corrupts revenue, COGS, margins, and invoice numbering. Always use Stock → Transfers."
+        },
+        {
+          "id": "mayorista-faq-credito",
+          "q": "How do I track credit sales or partial customer payments?",
+          "a": "Attach the customer to the sale and select the Credit tender or record a partial payment (Puntovivo displays the remaining balance and requests explicit confirmation). Track balances under Customers."
+        },
+        {
+          "id": "mayorista-faq-contabilidad",
+          "q": "Can I hand off sales data to my accountant for Siigo, Alegra, or World Office?",
+          "a": "Yes. Billing and control includes Accountant export (Siigo CSV automatically zipped in 500-row chunks, Alegra journal entries with editable PUC accounts, and generic detailed CSV). Company-specific codes stay blank on purpose so your accountant maps and tests them before live import."
+        }
+      ],
+      "check": "When exporting to Siigo across multiple sites, ensure sites do not share overlapping invoice consecutives—or export one site at a time using the site filter.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "carniceria",
+      "route": "/docs/verticales/carniceria",
+      "presetId": "butchery",
+      "icon": "beef",
+      "title": "Butcher shop",
+      "shortSummary": "POS Touch, weight units (kg/lb/g), GS1 weight/price barcode labels, perishable lot tracking, and cut transformation recipes.",
+      "intro": "Focused on meat, seafood, and fresh-produce counters where fractional weights, scale-printed barcodes, lot freshness, and carcass-to-cut transformations matter every day.",
+      "registerMode": "POS Touch",
+      "activeModulesLabel": "POS Touch · Operations Center",
+      "focus": "Fractional weight, GS1 scale labels, lots, and cut recipes",
+      "modules": [
+        ["POS Touch", true],
+        ["Operations Center", true],
+        ["Quotations, KDS & Dine-in", false]
+      ],
+      "setupSteps": [
+        "Apply the Butchery profile under Manage business → Modules to turn on POS Touch at the counter.",
+        "Explicitly configure mass units (kg, lb, g) and enable fractional quantities on every weighted cut.",
+        "Enable lot tracking on perishable items to record arrival lot and expiration date at reception.",
+        "If you use a label-printing scale, configure GS1 weight/price barcode decoding on your site scanner.",
+        "Create explicit transformation recipes when breaking primal cuts down into retail cuts."
+      ],
+      "workflows": [
+        {
+          "id": "carniceria-etiqueta-gs1",
+          "title": "Charge cuts weighed on a scale or entered manually",
+          "where": "Sell → POS Touch",
+          "steps": [
+            "Scan the scale-printed weight/price label (with GS1 configured on the site scanner) or tap the cut and enter exact weight (e.g., 1.35 kg).",
+            "For lot-tracked cuts, select the earliest-expiring lot to keep stock rotation fresh.",
+            "Collect cash, card, or transfer; cash rounding applies only to cash payments."
+          ]
+        },
+        {
+          "id": "carniceria-recepcion-lote",
+          "title": "Receive fresh stock and run cut transformations",
+          "where": "Orders and purchases → Purchases · Stock",
+          "steps": [
+            "Record the supplier purchase on the active site with exact lot number and expiration date.",
+            "Run your configured transformation recipes when converting whole pieces into retail counter cuts.",
+            "Monitor resulting unit costs and margins under Billing and control → Profitability."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "carniceria-faq-perfil-recetas",
+          "q": "Does picking the Butchery profile automatically create weight units, lots, or cutting recipes?",
+          "a": "No. Selecting the profile enables POS Touch and butchery readiness checks, but mass units, lot tracking, GS1 scanner decoding, and transformation recipes must be configured explicitly."
+        },
+        {
+          "id": "carniceria-faq-gs1",
+          "q": "Why isn't my scale label decoding weight or price when scanned?",
+          "a": "Confirm your active site scanner has a valid GS1 weight/price decoding rule matching your scale's printed format and that the base SKU matches the catalog product."
+        },
+        {
+          "id": "carniceria-faq-mermas",
+          "q": "Does Day close automatically track trim loss or moisture shrinkage?",
+          "a": "Not yet: Day close explicitly notes in its coverage section that waste events are not modeled yet (instead of reporting a false zero). Track differences through physical counts and transformation recipes."
+        },
+        {
+          "id": "carniceria-faq-lotes-vencidos",
+          "q": "What happens if a customer returns a perishable item or a lot expires?",
+          "a": "Expired or blocked lots are never returned to sellable inventory through a return, preventing unsafe merchandise from re-entering checkout."
+        }
+      ],
+      "check": "Test real printed labels from your scale before opening a shift, and verify transformation recipes with a sample batch first.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    },
+    {
+      "slug": "drogueria",
+      "route": "/docs/verticales/drogueria",
+      "presetId": "pharmacy",
+      "icon": "pill",
+      "title": "Pharmacy & drugstore",
+      "shortSummary": "FEFO expiration lot alerts, OTC vs prescription dispensing, generic savings suggestions, allergy/duplication alerts, and blocked controlled medicines.",
+      "intro": "Counter tools for pharmacies focused on safe dispensing, First-Expired-First-Out (FEFO) lot cues, prescription evidence capture, and strict country policy controls.",
+      "registerMode": "Counter POS",
+      "activeModulesLabel": "Operations Center · Pharmacy controls",
+      "focus": "FEFO lots, prescription evidence, and patient safety alerts",
+      "modules": [
+        ["Counter POS", true],
+        ["Operations Center", true],
+        ["Quotations, POS Touch, KDS & Dine-in", false]
+      ],
+      "setupSteps": [
+        "Choose the Pharmacy profile under Manage business → Modules and confirm your business country (pharmaceutical policy depends on the configured country).",
+        "Complete each medication's pharmacy profile: active ingredient, strength, classification (OTC, Prescription, or Controlled), and lot tracking.",
+        "Register active professional authorizations for licensed staff permitted to approve prescription dispensing.",
+        "Capture exact lot numbers and expiration dates on every supplier purchase reception.",
+        "Record known patient allergies (mild, moderate, or severe) on customer profiles so checkout triggers automatic safety alerts."
+      ],
+      "workflows": [
+        {
+          "id": "drogueria-fefo-generico",
+          "title": "Dispense FEFO lots and offer generic alternatives",
+          "where": "Sell · pharmacy counter",
+          "steps": [
+            "Scan or search the medication: Puntovivo highlights the nearest-expiring lot (FEFO) and flags how many days remain so that lot leaves first.",
+            "When a lower-cost generic with the same active ingredient and strength exists, review the savings-per-dose panel and switch if the customer agrees.",
+            "Review any automatic alerts for duplicate active ingredients on the same ticket or customer allergy warnings."
+          ]
+        },
+        {
+          "id": "drogueria-formula",
+          "title": "Complete a prescription-required sale",
+          "where": "Sell · Prescription line",
+          "steps": [
+            "Attach a customer to the ticket (required whenever any line is classified as Prescription).",
+            "Record prescription evidence verifying validity date, remaining authorized quantity, and licensed professional approval.",
+            "Once the line shows prescription recorded, finish checkout and issue the receipt."
+          ]
+        }
+      ],
+      "faqs": [
+        {
+          "id": "drogueria-faq-controlados",
+          "q": "Can I dispense controlled medicines in Puntovivo?",
+          "a": "No. Controlled medicines remain explicitly blocked at checkout and must be removed from the ticket to collect payment. Prescription dispensing outside countries with a reviewed pharmacy adapter also stays blocked."
+        },
+        {
+          "id": "drogueria-faq-sin-cliente",
+          "q": "Why won't the register let me check out a prescription medication?",
+          "a": "Confirm three mandatory checks: 1) a customer is attached to the ticket, 2) prescription evidence is recorded, valid, and within authorized quantity, and 3) an active professional authorization exists."
+        },
+        {
+          "id": "drogueria-faq-alergias",
+          "q": "How do allergy and duplicate active-ingredient alerts work?",
+          "a": "When a customer profile lists an allergy to an active ingredient, checkout raises a mild, moderate, or severe alert if a matching product is added. It also warns when two items on the same ticket share an active ingredient."
+        },
+        {
+          "id": "drogueria-faq-habilitacion",
+          "q": "Does turning on the Pharmacy profile count as a sanitary or regulatory certification?",
+          "a": "No. Puntovivo provides operational software controls (lots, safety cues, prescription records), never a legal health license or regulatory certification."
+        },
+        {
+          "id": "drogueria-faq-lote-devolucion",
+          "q": "Does returning an expired or blocked lot put it back into sellable stock?",
+          "a": "No. Expired, blocked, or quarantined lots never become sellable again through a return."
+        }
+      ],
+      "check": "Controlled medicines remain blocked and the pharmacy profile is not a sanitary authorization. Always verify your country policy and active professional authorizations.",
+      "source": "packages/server/src/services/modules/presets.ts"
+    }
+  ],
+  "faqPage": {
+    "kicker": "Frequently asked questions",
+    "title": "Frequently asked questions & troubleshooting",
+    "lead": "Direct answers to real questions from owners, managers, and cashiers: forgotten admin passwords, payment-method profit, updates, printers, and daily diagnostics.",
+    "filterLabel": "Filter FAQs",
+    "filterPlaceholder": "E.g. forgot password, commissions, Nequi, update, printer…"
+  },
+  "faqGroups": [
+    {
+      "id": "faq-access",
+      "icon": "key-round",
+      "title": "Sign-in & administrator passwords",
+      "items": [
+        {
+          "id": "forgot-admin-password",
+          "featured": true,
+          "q": "What do I do if an administrator forgets their password?",
+          "a": "Puntovivo runs locally and does not send recovery emails. Click Forgot your password? on the sign-in screen and follow the path that applies (checked in this order):",
+          "steps": [
+            "If another active administrator exists, ask them to reset your password under Manage business → Users.",
+            "If you previously generated a Recovery code (from the user menu), enter your email and code under Forgot your password? to set a new password. Each code works once.",
+            "On the desktop app, if you are the only active user, hold the admin role, and have no recovery code, you can create a new password directly from the computer holding the database."
+          ],
+          "note": "Never delete the database or wipe app data to reopen the setup wizard: that destroys your sales, inventory, and customers. Official recovery preserves everything and simply signs out older sessions.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "admin-recovery",
+            "label": "Read the full admin recovery guide"
+          }
+        },
+        {
+          "id": "recovery-code-how",
+          "featured": false,
+          "q": "How do I generate a recovery code before an emergency happens?",
+          "a": "While signed in as an admin, open the top-right user menu, click Recovery code, confirm your current password, and store the code off the computer. It is displayed only once, and regenerating replaces any previous code.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "admin-recovery",
+            "label": "Go to admin recovery steps"
+          }
+        },
+        {
+          "id": "missing-menu",
+          "featured": false,
+          "q": "I cannot see a menu item or screen in the sidebar—why?",
+          "a": "Check three things in order: 1) your role (cashier and viewer see fewer surfaces than manager or admin), 2) the active site selected in the header, and 3) whether the module is enabled under Manage business → Modules. Items labeled Unavailable cannot be turned on from that switch."
+        }
+      ]
+    },
+    {
+      "id": "faq-profitability",
+      "icon": "trending-up",
+      "title": "Payment-method profitability, commissions & updates (v1.21.0)",
+      "items": [
+        {
+          "id": "how-payment-profitability",
+          "featured": true,
+          "q": "How do I view my profit broken down by Cash, Card, and Transfer?",
+          "a": "Starting in v1.21.0 you have two complementary views:",
+          "steps": [
+            "For today's shift: open Today and close → Day close and look right below Payment settlement for the Profitability by payment method card. It breaks down Cash, Card, and Transfer (plus individual configured accounts like Nequi or Bancolombia) with sales, net revenue, COGS, gross profit, fees, net profit, and margin.",
+            "For any date range or month: open Billing and control → Profitability, pick a preset (Today, This week, This month, Last month) and site, click any payment-method row to filter the By product table below, or click Export CSV."
+          ],
+          "link": {
+            "route": "/docs/rentabilidad",
+            "hash": "payment-profitability",
+            "label": "Read the step-by-step guide with screenshots"
+          }
+        },
+        {
+          "id": "split-payment-profit",
+          "featured": false,
+          "q": "How is profit calculated when a customer splits payment between cash and card or transfer?",
+          "a": "On split-tender sales, Puntovivo automatically prorates cost and profit proportionally across each tender's amount so every payment-method row adds up cleanly to the daily total."
+        },
+        {
+          "id": "configure-commissions",
+          "featured": true,
+          "q": "How do I set card-terminal commission percentages and let managers see Day close profit?",
+          "a": "Open Manage business → General → Cash close. Enter your percentages under Processing commissions by payment method (%) and save. To let the Manager role see the Day close profitability card (admin-only by default), enable Show payment-method profitability to managers on Day close.",
+          "note": "Commissions freeze on each new sale to calculate net profit; editing a rate never alters past sales history.",
+          "link": {
+            "route": "/docs/rentabilidad",
+            "hash": "commissions-managers",
+            "label": "View settings walkthrough"
+          }
+        },
+        {
+          "id": "how-to-update",
+          "featured": true,
+          "q": "How do I update Puntovivo to v1.21.0 or a newer version?",
+          "a": "You can update in two safe ways without losing data:",
+          "steps": [
+            "From inside the app: when Puntovivo detects a new release, it prompts you inside the app to download the verified update and restart to install.",
+            "Manual download (optional): download the installer for your OS from puntovivo.app or puntovivo.app/releases and run it while preserving your existing database."
+          ],
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "updates",
+            "label": "Read the safe update guide"
+          }
+        }
+      ]
+    },
+    {
+      "id": "faq-operations",
+      "icon": "shopping-cart",
+      "title": "First business, register, sales & inventory",
+      "items": [
+        {
+          "id": "first-business-checklist",
+          "featured": true,
+          "q": "What are the minimum first steps to get my new business ready to sell?",
+          "a": "Follow this sequence: 1) complete the first-launch wizard (business, site, country, profile, owner account), 2) generate your admin recovery code, 3) resolve mandatory items in Manage business → Guided setup (details, consecutives, verified taxes), 4) create or import starter products with prices and costs, and 5) open a cash session to test a sale and close.",
+          "link": {
+            "route": "/docs/empezar",
+            "hash": "setup",
+            "label": "Open Start your first business guide"
+          }
+        },
+        {
+          "id": "cannot-checkout",
+          "featured": false,
+          "q": "I cannot complete a sale at checkout—what should I check?",
+          "a": "Verify in order: 1) an active cash session is open on the current site for your user, 2) document consecutives exist for the site, 3) items have stock or selected lots/serials, 4) no prescription item is missing evidence and no blocked controlled medicine is in the cart, and 5) no manager approval prompt is waiting."
+        },
+        {
+          "id": "inventory-mismatch",
+          "featured": false,
+          "q": "Physical stock does not match the system—how do I troubleshoot it?",
+          "a": "First confirm you are viewing the right site. Check unit conversions (boxes vs units), unreceived purchase orders, in-transit transfers, and recent returns. Inspect the product's movement ledger before running a physical count or adjustment."
+        },
+        {
+          "id": "offline-behavior",
+          "featured": false,
+          "q": "What keeps working if the internet goes down?",
+          "a": "On the desktop app, cash sessions, sales, returns, and local inventory keep working normally on the local encrypted database. Only external services (S3 cloud backup, AI providers, remote electronic invoicing, sync) wait for connectivity. Web requires access to its server, and Companion hides live figures while offline."
+        }
+      ]
+    },
+    {
+      "id": "faq-printing",
+      "icon": "printer",
+      "title": "Printing & receipts",
+      "items": [
+        {
+          "id": "printer-not-printing",
+          "featured": true,
+          "q": "My thermal printer is not printing—what should I check first?",
+          "a": "First check sale details and the print queue so you do not charge the customer twice. Then verify paper, power, and connection type: a USB printer installed in your OS must use System (direct USB ESC/POS is not implemented); a network printer uses ESC/POS TCP with its real private IP and port 9100–9103. On desktop pick the exact local printer and click Print test ticket.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "printing",
+            "label": "Read the printer setup guide"
+          }
+        },
+        {
+          "id": "printer-upgrade-115",
+          "featured": false,
+          "q": "I upgraded from v1.15.1 and receipts now open the print dialog—what changed?",
+          "a": "If you used silent printing in v1.15.1, re-select your system printer on each desktop workstation (Devices → System printer on this computer). Until chosen, Puntovivo opens the print dialog safely instead of silently printing to another device."
+        }
+      ]
+    },
+    {
+      "id": "faq-backups",
+      "icon": "lock",
+      "title": "Backups & data recovery",
+      "items": [
+        {
+          "id": "csv-vs-backup",
+          "featured": false,
+          "q": "Does exporting products to CSV count as a full business backup?",
+          "a": "No. A CSV only stores catalog rows or report tables—not sales, cash sessions, users, lots, or accounting history. Use Manage business → Data on desktop to create a full encrypted backup package and verify it with the non-destructive restore drill.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "backup",
+            "label": "Go to backups and recovery"
+          }
+        },
+        {
+          "id": "cannot-restore",
+          "featured": false,
+          "q": "I cannot restore a backup—what does Puntovivo require?",
+          "a": "Confirm you are on the desktop app signed in as an admin, the package belongs to the target business, and you have the passphrase or original key. If integrity checks fail, never force the restore—keep the original files intact and contact support with redacted diagnostics."
+        }
+      ]
     }
   ]
 }
