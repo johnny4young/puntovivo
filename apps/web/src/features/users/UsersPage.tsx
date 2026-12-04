@@ -1,4 +1,9 @@
 import { lazy, Suspense, useState } from 'react';
+import {
+  recoveryGuardrailBlocks,
+  recoveryGuardrailBlocksFirstStaff,
+  type RecoveryGuardrailState,
+} from '@puntovivo/shared/account-recovery';
 import type { DataTableColumnDef } from '@/components/tables/DataTable';
 import { Fingerprint, KeyRound, Pencil, Plus, ShieldAlert, UserRound } from 'lucide-react';
 import { useForm, useWatch } from 'react-hook-form';
@@ -66,7 +71,7 @@ interface UserFormModalProps {
   passwordPolicy: PasswordPolicy;
   isSaving: boolean;
   error: string | null;
-  requiresRecoveryCodesForStaff: boolean;
+  recoveryGuardrailState: RecoveryGuardrailState | null;
   onOpenRecoveryCodes: () => void;
   onClose: () => void;
   onSubmit: (values: UserFormValues) => Promise<void>;
@@ -77,7 +82,7 @@ function UserFormModal({
   passwordPolicy,
   isSaving,
   error,
-  requiresRecoveryCodesForStaff,
+  recoveryGuardrailState,
   onOpenRecoveryCodes,
   onClose,
   onSubmit,
@@ -91,7 +96,16 @@ function UserFormModal({
   const selectedIsActive = useWatch({ control: form.control, name: 'isActive' });
   const isActivatingNonAdmin =
     selectedIsActive && selectedRole !== 'admin' && (isCreate || user?.isActive === false);
-  const blockedByRecoveryCodes = requiresRecoveryCodesForStaff && isActivatingNonAdmin;
+  // Same predicates the server enforces: first staff on create, any activation on update.
+  const blockedByRecoveryCodes =
+    isActivatingNonAdmin &&
+    recoveryGuardrailState !== null &&
+    (isCreate
+      ? recoveryGuardrailBlocksFirstStaff(recoveryGuardrailState)
+      : recoveryGuardrailBlocks({
+          ...recoveryGuardrailState,
+          activeUserCount: recoveryGuardrailState.activeUserCount + 1,
+        }));
   const handleSubmit = form.handleSubmit(async values => {
     if (blockedByRecoveryCodes) return;
     await onSubmit(values);
@@ -324,7 +338,6 @@ export function UsersPage() {
   });
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isRecoveryCodeOpen, setIsRecoveryCodeOpen] = useState(false);
-  const [reopenUserModalAfterRecovery, setReopenUserModalAfterRecovery] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [passwordUser, setPasswordUser] = useState<User | null>(null);
   const [pinUser, setPinUser] = useState<ManagedUser | null>(null);
@@ -333,12 +346,14 @@ export function UsersPage() {
     enabled: canManage,
     staleTime: 60_000,
   });
-  const requiresRecoveryCodesForStaff = Boolean(
-    recoveryStatusQuery.data &&
-    recoveryStatusQuery.data.activeUserCount === 1 &&
-    recoveryStatusQuery.data.activeAdminCount === 1 &&
-    !recoveryStatusQuery.data.confirmed
-  );
+  const recoveryStatus = recoveryStatusQuery.data;
+  const recoveryGuardrailState: RecoveryGuardrailState | null = recoveryStatus
+    ? {
+        activeUserCount: recoveryStatus.activeUserCount,
+        activeAdminCount: recoveryStatus.activeAdminCount,
+        hasConfirmedCode: recoveryStatus.confirmed,
+      }
+    : null;
   const users: ManagedUser[] = (usersQuery.data?.items ?? []).map(user => ({
     ...user,
     isActive: user.isActive ?? true,
@@ -593,19 +608,15 @@ export function UsersPage() {
 
       <RolePermissionAudit />
 
-      {isUserModalOpen && !isRecoveryCodeOpen && (
+      {isUserModalOpen && (
         <UserFormModal
           key={editingUser?.id ?? 'new-user'}
-          isOpen
+          isOpen={!isRecoveryCodeOpen}
           user={editingUser}
           passwordPolicy={passwordPolicy}
           isSaving={createMutation.isPending || updateMutation.isPending}
-          requiresRecoveryCodesForStaff={requiresRecoveryCodesForStaff}
-          onOpenRecoveryCodes={() => {
-            setReopenUserModalAfterRecovery(true);
-            setIsUserModalOpen(false);
-            setIsRecoveryCodeOpen(true);
-          }}
+          recoveryGuardrailState={recoveryGuardrailState}
+          onOpenRecoveryCodes={() => setIsRecoveryCodeOpen(true)}
           error={
             createMutation.error || updateMutation.error
               ? translateServerError(
@@ -668,15 +679,7 @@ export function UsersPage() {
       />
       {isRecoveryCodeOpen && (
         <Suspense fallback={null}>
-          <RecoveryCodeModal
-            onClose={() => {
-              setIsRecoveryCodeOpen(false);
-              if (reopenUserModalAfterRecovery) {
-                setReopenUserModalAfterRecovery(false);
-                setIsUserModalOpen(true);
-              }
-            }}
-          />
+          <RecoveryCodeModal onClose={() => setIsRecoveryCodeOpen(false)} />
         </Suspense>
       )}
     </div>

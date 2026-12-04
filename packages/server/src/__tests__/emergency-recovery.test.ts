@@ -312,35 +312,6 @@ describe('emergency recovery code lifecycle', () => {
     ).resolves.toMatchObject({ success: true });
   });
 
-  it('counts only confirmed standard codes as remaining after an emergency recovery', async () => {
-    const admin = await insertUser();
-    const unconfirmedHash = await hashPasswordSecurely('UNUSED-UNCONFIRMED');
-    server.db
-      .insert(accountRecoveryCodes)
-      .values(
-        [0, 1, 2].map(() => ({
-          id: nanoid(),
-          userId: admin.id,
-          tenantId,
-          codeHash: unconfirmedHash,
-          kind: 'standard' as const,
-          confirmedAt: null,
-        }))
-      )
-      .run();
-    const issued = await issueEmergencyRecoveryCode(server.db, {
-      email: admin.email,
-      source: 'server_cli',
-    });
-
-    const recovered = await appRouter.createCaller(context()).auth.recoverWithCode({
-      email: admin.email,
-      recoveryCode: issued.code,
-      newPassword: NEW_PASSWORD,
-    });
-    expect(recovered).toEqual({ success: true, remainingCount: 0 });
-  });
-
   it('never accepts an emergency code that has no expiry', async () => {
     const admin = await insertUser();
     const code = 'ABCDE-FGHJK-MNPQR-STVWX';

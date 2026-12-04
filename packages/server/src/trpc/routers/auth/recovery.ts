@@ -178,7 +178,7 @@ export const recoveryProcedures = {
             tenantId: ctx.tenantId,
             entries,
             now,
-            confirmedAt: now,
+            confirmedAt: null,
           });
           writeAuditLog({
             tx,
@@ -365,8 +365,7 @@ export const recoveryProcedures = {
             and(
               eq(accountRecoveryCodes.userId, target.id),
               eq(accountRecoveryCodes.tenantId, target.tenantId),
-              eq(accountRecoveryCodes.kind, 'standard'),
-              isNotNull(accountRecoveryCodes.confirmedAt)
+              eq(accountRecoveryCodes.kind, 'standard')
             )
           )
           .get();

@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
     },
   },
   mutateAsync: vi.fn(),
+  confirmAsync: vi.fn(),
+  confirmError: false,
   invalidate: vi.fn(),
   error: null as unknown,
 }));
@@ -43,6 +45,13 @@ vi.mock('@/lib/trpc', () => ({
           mutateAsync: mocks.mutateAsync,
           isPending: false,
           error: mocks.error,
+        }),
+      },
+      confirmRecoveryCodes: {
+        useMutation: () => ({
+          mutateAsync: mocks.confirmAsync,
+          isPending: false,
+          isError: mocks.confirmError,
         }),
       },
     },
@@ -66,6 +75,8 @@ beforeEach(async () => {
     },
   };
   mocks.error = null;
+  mocks.confirmError = false;
+  mocks.confirmAsync.mockReset().mockResolvedValue({ confirmed: true, remainingCount: 5 });
   mocks.mutateAsync.mockReset().mockResolvedValue({ code: SAMPLE_CODES[0], codes: SAMPLE_CODES });
 });
 
@@ -116,5 +127,39 @@ describe('RecoveryCodeModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Generar códigos' }));
     expect(await screen.findByText('La contraseña actual es obligatoria')).toBeInTheDocument();
     expect(mocks.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('confirms the batch only after the explicit acknowledgement and then closes', async () => {
+    const onClose = vi.fn();
+    render(<RecoveryCodeModal onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText('Contraseña actual'), {
+      target: { value: 'OldOwnerPassword42!' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Generar códigos' }));
+    await screen.findByTestId('recovery-code-value');
+    expect(mocks.confirmAsync).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ya guardé mis códigos' }));
+    await waitFor(() => expect(mocks.confirmAsync).toHaveBeenCalledOnce());
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it('keeps the codes on screen when confirming fails so the owner can retry', async () => {
+    const onClose = vi.fn();
+    mocks.confirmAsync.mockRejectedValue(new Error('offline'));
+    mocks.confirmError = true;
+    render(<RecoveryCodeModal onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText('Contraseña actual'), {
+      target: { value: 'OldOwnerPassword42!' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Generar códigos' }));
+    await screen.findByTestId('recovery-code-value');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ya guardé mis códigos' }));
+    await waitFor(() => expect(mocks.confirmAsync).toHaveBeenCalledOnce());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('recovery-code-value')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('No pudimos confirmar sus códigos');
   });
 });
