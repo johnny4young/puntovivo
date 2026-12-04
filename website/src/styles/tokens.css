@@ -10,25 +10,21 @@
  *   --font-display-face  Iowan Old Style / Source Serif 4 (editorial serif)
  *   --font-mono-face     JetBrains Mono
  *
- * BRAND FONT: the design ships Inter-Regular/Bold locally as woff2; the
- * marketing site loads ALL needed Inter weights (400/500/600/700/800) from
- * Google Fonts so no binaries are required. Display serif + mono follow the
- * same Google-Fonts substitutes the design system uses:
- *   Iowan Old Style → Source Serif 4  (warm transitional serif)
- *   JetBrains Mono  → JetBrains Mono   (identical, free on GF)
+ * BRAND FONT: self-hosted variable woff2 subsets (Inter, Source Serif 4,
+ * JetBrains Mono) live in src/assets/fonts/ and are declared with metric-matched
+ * fallback faces in fonts.css, eliminating external font round-trips.
  * -------------------------------------------------------------- */
-
-/* Fonts load via <link rel="preconnect"> + <link rel="stylesheet"> in Base.astro
- * so the browser fetches them in parallel with CSS instead of chaining after @import. */
 
 :root {
   /* ---------- Type stacks ----------
-   * UI: Inter (Google-served 400/500/600/700/800) with system fallbacks.
+   * UI: Inter (self-hosted variable 400..800) with metric-calibrated fallback.
    * Iowan Old Style is reserved for marketing/landing via --font-display.
    */
-  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-ui:
+    'Inter', 'Inter Fallback', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --font-display-face:
-    'Iowan Old Style', 'Source Serif 4', 'Palatino Linotype', 'Book Antiqua', serif;
+    'Iowan Old Style', 'Source Serif 4', 'Source Serif 4 Fallback', 'Palatino Linotype',
+    'Book Antiqua', serif;
   --font-mono-face: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
 
   --font-sans: var(--font-ui);
