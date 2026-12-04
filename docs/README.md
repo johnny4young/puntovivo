@@ -55,6 +55,7 @@ selector in each guide or the [bilingual index](./TRANSLATIONS.md).
 | [`TROUBLESHOOTING.md`](./TROUBLESHOOTING.md)                     | Operator-facing recovery procedures.                                                                                                                                     |
 | [`OPERATIONS-RUNBOOKS.md`](./OPERATIONS-RUNBOOKS.md)             | Operational recovery, ownership and escalation thresholds.                                                                                                               |
 | [`TESTING.md`](./TESTING.md)                                     | Current CI, E2E, live-smoke, and release-candidate validation contract.                                                                                                  |
+| [`RELEASING.md`](./RELEASING.md)                                 | Cutting a release end to end: gates, the author's OK, publish, verify, rollout and rollback.                                                                             |
 | [`PERF-BUDGETS.md`](./PERF-BUDGETS.md)                           | Performance budgets contract: bundle-size + tRPC p95 latency CI gates anchored on `perf-budget.json`.                                                                    |
 | [`TARGET-HARDWARE.md`](./TARGET-HARDWARE.md)                     | Measuring a packaged build on the J1900 till: harness, thresholds U1 to U8 and build comparison.                                                                         |
 | [`A11Y.md`](./A11Y.md)                                           | Accessibility contract: axe-core component helper, contrast CI gate on theme tokens, ARIA conventions.                                                                   |
@@ -65,8 +66,8 @@ selector in each guide or the [bilingual index](./TRANSLATIONS.md).
 
 ## Contribution and community
 
-| File                                          | Use                                                 |
-| --------------------------------------------- | --------------------------------------------------- |
+| File                                             | Use                                                 |
+| ------------------------------------------------ | --------------------------------------------------- |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.en.md)       | Contributor setup, conventions and required checks. |
 | [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.en.md) | Community pledge, standards and contact.            |
 

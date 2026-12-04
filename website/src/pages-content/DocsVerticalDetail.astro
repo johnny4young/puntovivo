@@ -1,0 +1,119 @@
+---
+import DocsShell from '../components/docs/DocsShell.astro';
+import DocsFaqList from '../components/docs/DocsFaqList.astro';
+import Icon from '../components/Icon.astro';
+import { localizedHref } from '../lib/paths.js';
+import { REPO_URL } from '../lib/release.js';
+import { DOCS_RELEASE_TAG, getManual } from '../lib/docsData.js';
+
+const { lang, slug } = Astro.props;
+const manual = getManual(lang);
+const { ui, verticalsPage } = manual;
+const vertical = manual.verticals.find(v => v.slug === slug);
+if (!vertical) {
+  throw new Error(`DocsVerticalDetail: unknown vertical slug "${slug}"`);
+}
+
+const base = import.meta.env.BASE_URL;
+const href = route => localizedHref(base, lang, route);
+
+const toc = [
+  { id: 'modules', label: ui.verticalModulesHeading },
+  { id: 'setup', label: ui.verticalSetupHeading },
+  { id: 'workflows', label: ui.verticalWorkflowsHeading },
+  { id: 'faq', label: ui.verticalFaqHeading },
+];
+---
+
+<DocsShell
+  lang={lang}
+  route={vertical.route}
+  kicker={verticalsPage.kicker}
+  title={vertical.title}
+  lead={vertical.intro}
+  crumbs={[
+    { label: ui.home, href: href('/') },
+    { label: ui.docsHome, href: href('/docs') },
+    { label: verticalsPage.kicker, href: href('/docs/verticales') },
+    { label: vertical.title },
+  ]}
+  toc={toc}
+>
+  <section id="modules" class="docs-vertical-section" aria-labelledby="modules-title">
+    <h2 id="modules-title">{ui.verticalModulesHeading}</h2>
+    <p>{ui.verticalModulesNote}</p>
+    <ul class="docs-module-list">
+      {vertical.modules.map(([label, enabled]) => (
+        <li class:list={['docs-module-item', enabled ? 'is-on' : 'is-off']}>
+          <Icon raw name={enabled ? 'check-circle-2' : 'eye-off'} size={16} />
+          <span class="docs-module-name">{label}</span>
+          <span class="docs-module-state">{enabled ? ui.moduleStates.on : ui.moduleStates.off}</span>
+        </li>
+      ))}
+    </ul>
+  </section>
+
+  <section id="setup" class="docs-vertical-section" aria-labelledby="setup-title">
+    <h2 id="setup-title">{ui.verticalSetupHeading}</h2>
+    <ol class="docs-steps">
+      {vertical.setupSteps.map(step => <li>{step}</li>)}
+    </ol>
+  </section>
+
+  <section id="workflows" class="docs-vertical-section" aria-labelledby="workflows-title">
+    <h2 id="workflows-title">{ui.verticalWorkflowsHeading}</h2>
+    <div class="docs-workflow-stack">
+      {vertical.workflows.map((wf, idx) => (
+        <article id={wf.id} class="docs-workflow-card" aria-labelledby={`${wf.id}-title`}>
+          <div class="docs-task-meta">
+            <span class="docs-step-num">{String(idx + 1).padStart(2, '0')}</span>
+            <span class="docs-pill">{wf.where}</span>
+          </div>
+          <div class="docs-heading-row">
+            <h3 id={`${wf.id}-title`}>{wf.title}</h3>
+            <button
+              type="button"
+              class="docs-copy-anchor"
+              data-copy-anchor={wf.id}
+              data-copy-label={ui.copyLink}
+              data-copied-label={ui.copiedLink}
+              data-copy-failed-label={ui.copyFailedLink}
+              aria-label={`${ui.copyLink}: ${wf.title}`}
+              title={ui.copyLink}
+            >
+              #
+            </button>
+          </div>
+          <ol class="docs-steps">
+            {wf.steps.map(step => <li>{step}</li>)}
+          </ol>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <div class="docs-vertical-section">
+    <DocsFaqList
+      id="faq"
+      title={ui.verticalFaqHeading}
+      icon={vertical.icon}
+      items={vertical.faqs}
+      ui={ui}
+      lang={lang}
+    />
+  </div>
+
+  <aside class="docs-callout">
+    <h3>{ui.checkHeading}</h3>
+    <p>{vertical.check}</p>
+  </aside>
+
+  <footer class="docs-task-footer">
+    <p>
+      <a href={href('/docs/verticales')}>← {ui.verticalsCta}</a>
+    </p>
+    <a href={`${REPO_URL}/blob/${DOCS_RELEASE_TAG}/${vertical.source}`}>
+      {ui.sourceLabel} ↗
+    </a>
+  </footer>
+</DocsShell>

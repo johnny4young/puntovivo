@@ -44,6 +44,8 @@ export async function runFirstOwnerRetailJourney({
       exact: true,
     })
     .click();
+  await expect(page.getByTestId('setup-recovery-codes')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('setup-recovery-confirm').click();
   await expect(page.getByRole('button', { name: /Retail Owner/ })).toBeVisible({ timeout: 30_000 });
 
   // Synthetic legal/contact details are explicit operator input, not an

@@ -1,0 +1,43 @@
+---
+import { assetHref } from '../../lib/paths.js';
+import Icon from '../Icon.astro';
+
+const { shot, ui, eager = false } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const src = assetHref(base, shot.src);
+---
+
+<figure class="docs-figure">
+  <div class="docs-figure-frame">
+    <a
+      class="docs-figure-link"
+      href={src}
+      data-docs-lightbox-trigger
+      data-lightbox-src={src}
+      data-lightbox-alt={shot.alt}
+      data-lightbox-caption={shot.caption ?? shot.alt}
+      data-lightbox-width={shot.width}
+      data-lightbox-height={shot.height}
+      aria-label={`${ui.zoomImage}: ${shot.alt}`}
+    >
+      <img
+        src={src}
+        alt={shot.alt}
+        width={shot.width}
+        height={shot.height}
+        loading={eager ? 'eager' : 'lazy'}
+        fetchpriority={eager ? 'high' : 'low'}
+        decoding="async"
+      />
+      <span class="docs-figure-zoom" aria-hidden="true">
+        <Icon raw name="maximize-2" size={14} />
+        <span>{ui.zoomImage}</span>
+      </span>
+    </a>
+  </div>
+  {shot.caption && (
+    <figcaption class="docs-figure-caption">
+      <span>{shot.caption}</span>
+    </figcaption>
+  )}
+</figure>

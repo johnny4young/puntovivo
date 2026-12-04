@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import type { PasswordPolicy } from '@puntovivo/shared/password-policy';
 import type { DatabaseInstance } from '../../db/index.js';
 import { accountRecoveryCodes, tenants, users } from '../../db/schema.js';
@@ -29,9 +29,9 @@ interface EligibleOwner {
 }
 
 /**
- * Sitting at the computer is the only proof a pre-code installation can offer,
+ * Sitting at the computer is the only proof an unconfirmed installation can offer,
  * so it only counts when nobody else could be impersonating the owner: one
- * active user, an admin, without a recovery code of their own.
+ * active user, an admin, without any confirmed recovery codes of their own.
  */
 function findEligibleOwner(reader: RecoveryReader): EligibleOwner | null {
   const active = reader
@@ -48,12 +48,15 @@ function findEligibleOwner(reader: RecoveryReader): EligibleOwner | null {
     .where(eq(tenants.id, owner.tenantId))
     .get();
   if (!tenant?.isActive) return null;
-  const code = reader
-    .select({ userId: accountRecoveryCodes.userId })
+  const confirmedCode = reader
+    .select({ id: accountRecoveryCodes.id })
     .from(accountRecoveryCodes)
-    .where(eq(accountRecoveryCodes.userId, owner.id))
+    .where(
+      and(eq(accountRecoveryCodes.userId, owner.id), isNotNull(accountRecoveryCodes.confirmedAt))
+    )
+    .limit(1)
     .get();
-  return code ? null : { id: owner.id, tenantId: owner.tenantId, email: owner.email };
+  return confirmedCode ? null : { id: owner.id, tenantId: owner.tenantId, email: owner.email };
 }
 
 function unavailable(): never {

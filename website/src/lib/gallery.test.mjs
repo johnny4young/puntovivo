@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ROUTES } from './routeMeta.js';
 
 const website = fileURLToPath(new URL('../../', import.meta.url));
 const shots = ['dashboard', 'pos', 'catalogo', 'cierre-dia', 'fiscal', 'equipo'];
+const docsRoutes = ROUTES.filter(route => route === '/docs' || route.startsWith('/docs/'));
 
 test('direct image documents have a conventional favicon without a browser 404', () => {
   // The ICO wraps a 32px PNG rendered from the existing public/favicon.svg.
@@ -23,7 +25,7 @@ test('direct image documents have a conventional favicon without a browser 404',
 // Exercise the actual Astro component and BASE_URL replacement, not a second
 // implementation of the URL helper that could pass while the gallery breaks.
 for (const base of ['/', '/puntovivo', '/puntovivo/']) {
-  test(`built gallery preserves assets and accessible links under ${base}`, () => {
+  test(`built gallery and docs hub preserve assets and links under ${base}`, () => {
     const output = mkdtempSync(path.join(os.tmpdir(), 'puntovivo-gallery-'));
     try {
       execFileSync(
@@ -37,43 +39,76 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
         }
       );
 
+      const prefix = base.replace(/\/$/, '');
+
       for (const lang of ['es', 'en']) {
         const manual = JSON.parse(
           readFileSync(path.join(website, `src/content/manual/${lang}.json`), 'utf8')
         );
-        const manualHtml = readFileSync(
+
+        // Validate every multi-page docs route in both locales.
+        for (const docRoute of docsRoutes) {
+          const relDir = lang === 'es' ? docRoute.slice(1) : `en${docRoute}`;
+          const pageHtml = readFileSync(path.join(output, relDir, 'index.html'), 'utf8');
+          assert.ok(pageHtml.includes(`<html lang="${lang}"`), `${lang} ${docRoute} lang attr`);
+          assert.equal(
+            [...pageHtml.matchAll(/<h1\b/g)].length,
+            1,
+            `${lang} ${docRoute} must have exactly one <h1>`
+          );
+
+          // Validate all same-site links resolve to built pages or assets.
+          for (const [, rawHref] of pageHtml.matchAll(
+            /href="([^"?#]*)(?:\?[^"#]*)?(#[^"]*)?"/g
+          )) {
+            if (!rawHref.startsWith('/') || rawHref.startsWith('//')) continue;
+            assert.ok(
+              rawHref === prefix || rawHref.startsWith(`${prefix}/`),
+              `${lang} ${docRoute}: ${rawHref} lacks base ${base}`
+            );
+            const targetRoute = rawHref.slice(prefix.length).replace(/^\//, '');
+            const target = path.join(output, targetRoute);
+            assert.ok(
+              existsSync(target) || existsSync(path.join(target, 'index.html')),
+              `${lang} ${docRoute}: missing ${rawHref}`
+            );
+          }
+
+          // Validate in-page anchors exist in the same page.
+          for (const [, hash] of pageHtml.matchAll(/href="#([^"]+)"/g)) {
+            assert.ok(pageHtml.includes(`id="${hash}"`), `${lang} ${docRoute}: missing #${hash}`);
+          }
+        }
+
+        // Hub page exposes progressive global search and all core guides + verticals.
+        const hubHtml = readFileSync(
           path.join(output, lang === 'es' ? 'docs/index.html' : 'en/docs/index.html'),
           'utf8'
         );
-        assert.ok(manualHtml.includes(`<html lang="${lang}"`));
-        assert.equal(
-          [...manualHtml.matchAll(/<article\b[^>]*data-manual-task/g)].length,
-          manual.tasks.length
+        assert.ok(hubHtml.includes('data-docs-global-search hidden'));
+        assert.ok(hubHtml.includes(manual.ui.title));
+        for (const guide of manual.guides) {
+          assert.ok(hubHtml.includes(guide.title), `${lang} hub missing guide ${guide.slug}`);
+        }
+        for (const vertical of manual.verticals) {
+          assert.ok(hubHtml.includes(vertical.title), `${lang} hub missing vertical ${vertical.slug}`);
+        }
+
+        // Verify v1.21.0 profitability screenshots are shipped and linked on /docs/rentabilidad.
+        const profHtml = readFileSync(
+          path.join(
+            output,
+            lang === 'es' ? 'docs/rentabilidad/index.html' : 'en/docs/rentabilidad/index.html'
+          ),
+          'utf8'
         );
-        assert.equal([...manualHtml.matchAll(/<h1\b/g)].length, 1);
-        assert.ok(manualHtml.includes('data-manual-search hidden'));
-        assert.ok(manualHtml.includes(manual.ui.title));
-        for (const task of manual.tasks) {
-          assert.ok(manualHtml.includes(`id="${task.id}"`));
-          assert.ok(manualHtml.includes(task.title));
-        }
-        // Validate all same-site targets, including translation and task hashes.
-        for (const [, rawHref] of manualHtml.matchAll(/href="([^"?#]*)(?:\?[^"#]*)?(#[^"]*)?"/g)) {
-          if (!rawHref.startsWith('/') || rawHref.startsWith('//')) continue;
-          const prefix = base.replace(/\/$/, '');
-          assert.ok(
-            rawHref === prefix || rawHref.startsWith(`${prefix}/`),
-            `${lang}: ${rawHref} lacks base ${base}`
-          );
-          const route = rawHref.slice(prefix.length).replace(/^\//, '');
-          const target = path.join(output, route);
-          assert.ok(
-            existsSync(target) || existsSync(path.join(target, 'index.html')),
-            `${lang}: missing ${rawHref}`
-          );
-        }
-        for (const [, hash] of manualHtml.matchAll(/href="#([^"]+)"/g)) {
-          assert.ok(manualHtml.includes(`id="${hash}"`), `${lang}: missing #${hash}`);
+        for (const file of [
+          'rentabilidad-cierre-dia.webp',
+          'rentabilidad-reporte.webp',
+          'rentabilidad-comisiones.webp',
+        ]) {
+          assert.ok(profHtml.includes(`/capturas/${file}`), `${lang} profitability missing ${file}`);
+          assert.ok(statSync(path.join(output, 'capturas', file)).size > 0);
         }
 
         const locale = JSON.parse(
@@ -91,7 +126,7 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
         assert.equal(images.length, shots.length);
 
         for (const [index, file] of shots.entries()) {
-          const src = `${base.replace(/\/$/, '')}/capturas/${file}.webp`;
+          const src = `${prefix}/capturas/${file}.webp`;
           assert.ok(
             images[index].includes(`src="${src}"`),
             `${lang}: expected ${src}, got ${images[index]}`

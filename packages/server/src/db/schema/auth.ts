@@ -135,22 +135,27 @@ export const users = sqliteTable(
 );
 
 /**
- * One Argon2id-hashed recovery code per admin. Kept outside `users` so no
- * user projection, sync payload or audit snapshot can ever carry it.
+ * Argon2id-hashed one-use recovery codes per admin (batch of 5). Kept outside
+ * `users` so no user projection, sync payload or audit snapshot can carry them.
  */
 export const accountRecoveryCodes = sqliteTable(
   'account_recovery_codes',
   {
+    id: text('id').primaryKey(),
     userId: text('user_id')
-      .primaryKey()
-      .references(() => users.id),
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
     tenantId: text('tenant_id')
       .notNull()
       .references(() => tenants.id),
     codeHash: text('code_hash').notNull(),
     createdAt: text('created_at').notNull().default(sqliteNow).$defaultFn(nowIso),
+    confirmedAt: text('confirmed_at'),
   },
-  table => [index('idx_account_recovery_codes_tenant').on(table.tenantId)]
+  table => [
+    index('idx_account_recovery_codes_user').on(table.userId),
+    index('idx_account_recovery_codes_tenant').on(table.tenantId),
+  ]
 );
 
 /**

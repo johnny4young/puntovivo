@@ -16,6 +16,12 @@ import {
   vatRates,
 } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import {
+  generateRecoveryCodeBatch,
+  hashRecoveryCodeBatch,
+  RECOVERY_CODE_BATCH_SIZE,
+  replaceRecoveryCodeBatch,
+} from '../../security/accountRecovery.js';
 import { hashPasswordSecurely } from '../../security/passwords.js';
 import type { CompleteInstallationInput } from '../../trpc/schemas/installation.js';
 import { writeAuditLog } from '../audit-logs.js';
@@ -38,7 +44,9 @@ export interface InstallationSetupStatus {
 export interface InstallationSetupController {
   getStatus: () => InstallationSetupStatus;
   getToken: () => string | null;
-  complete: (input: CompleteInstallationInput) => Promise<{ created: true }>;
+  complete: (
+    input: CompleteInstallationInput
+  ) => Promise<{ created: true; recoveryCodes: string[] }>;
   dispose: () => void;
 }
 
@@ -153,7 +161,10 @@ export function createInstallationSetup(db: DatabaseInstance): InstallationSetup
       attempts += 1;
       hashing = true;
       try {
+        const recoveryCodes = generateRecoveryCodeBatch(RECOVERY_CODE_BATCH_SIZE);
+        // Hash sequentially to keep peak Argon2id native memory at one slot (64 MiB).
         const passwordHash = await hashPasswordSecurely(input.password);
+        const recoveryEntries = await hashRecoveryCodeBatch(recoveryCodes);
         db.transaction(
           tx => {
             if (!token || !isPending(tx)) closed();
@@ -191,6 +202,15 @@ export function createInstallationSetup(db: DatabaseInstance): InstallationSetup
               })
               .run();
             recordPasswordChangedAt(tx, { userId: ownerId, tenantId, changedAt: now });
+            // Seed initial unconfirmed codes so the owner can save them right
+            // after setup without blocking first-run trial or local recovery.
+            replaceRecoveryCodeBatch(tx, {
+              userId: ownerId,
+              tenantId,
+              entries: recoveryEntries,
+              now,
+              confirmedAt: null,
+            });
             tx.insert(companies)
               .values({
                 id: companyId,
@@ -395,7 +415,7 @@ export function createInstallationSetup(db: DatabaseInstance): InstallationSetup
         );
         token.fill(0);
         token = null;
-        return { created: true };
+        return { created: true, recoveryCodes };
       } finally {
         hashing = false;
       }

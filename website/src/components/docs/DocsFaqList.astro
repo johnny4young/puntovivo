@@ -1,0 +1,59 @@
+---
+import { localizedHref } from '../../lib/paths.js';
+import Icon from '../Icon.astro';
+
+const { id, title, icon = null, items, ui, lang, showToggleAll = true } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const toHref = (route, hash = '') => {
+  const url = localizedHref(base, lang, route);
+  return hash ? `${url}#${hash}` : url;
+};
+---
+
+<section class="docs-accordion" id={id} aria-labelledby={`${id}-heading`} data-docs-accordion>
+  <div class="docs-accordion-head">
+    <h2 id={`${id}-heading`} class="docs-accordion-title">
+      {icon && <span class="docs-icon-chip" aria-hidden="true"><Icon raw name={icon} size={18} /></span>}
+      <span>{title}</span>
+    </h2>
+    {showToggleAll && items.length > 1 && (
+      <button
+        type="button"
+        class="docs-toggle-all"
+        data-accordion-toggle={id}
+        aria-expanded="false"
+      >
+        <span class="docs-toggle-expand">{ui.expandAll}</span>
+        <span class="docs-toggle-collapse">{ui.collapseAll}</span>
+      </button>
+    )}
+  </div>
+
+  <div class="docs-accordion-list">
+    {items.map(item => (
+      <details class="docs-faq-item" id={item.id} data-faq-item>
+        <summary class="docs-faq-summary">{item.q}</summary>
+        <div class="docs-faq-panel">
+          <p>{item.a}</p>
+          {item.steps && item.steps.length > 0 && (
+            <ol class="docs-faq-steps">
+              {item.steps.map(step => <li>{step}</li>)}
+            </ol>
+          )}
+          {item.note && (
+            <aside class="docs-callout docs-callout-compact">
+              <p>{item.note}</p>
+            </aside>
+          )}
+          {item.link && (
+            <p class="docs-faq-link-row">
+              <a class="pv-link" href={toHref(item.link.route, item.link.hash)}>
+                {item.link.label} →
+              </a>
+            </p>
+          )}
+        </div>
+      </details>
+    ))}
+  </div>
+</section>

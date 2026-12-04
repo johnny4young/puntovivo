@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "3976c09d-d973-439f-931f-5e44e25a93b6",
+  "id": "f0a819c8-02ad-432d-9aa4-a77e5124b3d3",
   "internal": {
     "indexes": {}
   },
-  "prevId": "4bbce8ac-c6f1-4393-a21c-796e8cfb8ffc",
+  "prevId": "c3b8c883-3581-4539-a805-87b38924f903",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {},
@@ -22,12 +22,26 @@
           "primaryKey": false,
           "type": "text"
         },
+        "confirmed_at": {
+          "autoincrement": false,
+          "name": "confirmed_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "created_at": {
           "autoincrement": false,
           "default": "(datetime('now'))",
           "name": "created_at",
           "notNull": true,
           "primaryKey": false,
+          "type": "text"
+        },
+        "id": {
+          "autoincrement": false,
+          "name": "id",
+          "notNull": true,
+          "primaryKey": true,
           "type": "text"
         },
         "tenant_id": {
@@ -41,7 +55,7 @@
           "autoincrement": false,
           "name": "user_id",
           "notNull": true,
-          "primaryKey": true,
+          "primaryKey": false,
           "type": "text"
         }
       },
@@ -68,7 +82,7 @@
             "id"
           ],
           "name": "account_recovery_codes_user_id_users_id_fk",
-          "onDelete": "no action",
+          "onDelete": "cascade",
           "onUpdate": "no action",
           "tableFrom": "account_recovery_codes",
           "tableTo": "users"
@@ -81,6 +95,13 @@
           ],
           "isUnique": false,
           "name": "idx_account_recovery_codes_tenant"
+        },
+        "idx_account_recovery_codes_user": {
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": false,
+          "name": "idx_account_recovery_codes_user"
         }
       },
       "name": "account_recovery_codes",

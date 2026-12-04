@@ -24,6 +24,7 @@ import {
   prepareCompanionBaseline,
   prepareFirstSaleBaseline,
 } from '../shared/baseline.js';
+import { getSqliteBusyTimeoutMs } from '../shared/sqlite-busy-timeout.js';
 
 const DB_PATH = resolve('packages/server/data/local.db');
 
@@ -52,6 +53,8 @@ try {
   );
 
   const db = new Database(DB_PATH);
+  // The owned webServer keeps writing during startup; wait for its locks.
+  db.pragma(`busy_timeout = ${getSqliteBusyTimeoutMs()}`);
   try {
     // Demo identities are an explicit fixture concern, never an interactive
     // runtime default. This path is the suite-owned unencrypted local.db only.

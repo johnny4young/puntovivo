@@ -27,7 +27,7 @@ export interface SessionAPI {
     siteName: string;
     countryCode: string;
     presetId: string;
-  }) => Promise<{ ok: true } | { ok: false; errorCode: string }>;
+  }) => Promise<{ ok: true; recoveryCodes?: string[] } | { ok: false; errorCode: string }>;
   ownerRecovery: {
     status: () => Promise<OwnerRecoveryStatus>;
     recover: (input: {

@@ -7,7 +7,7 @@
  * immediately without reloading.
  */
 import { useState } from 'react';
-import { Check, KeyRound } from 'lucide-react';
+import { Check, KeyRound, ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   arePasswordPoliciesEqual,
@@ -75,12 +75,17 @@ function parseDraftPolicy(draft: PolicyDraft): PasswordPolicy | null {
 }
 
 export function CompanyPasswordPolicyCard() {
-  const { t, i18n } = useTranslation(['settings', 'common', 'errors']);
+  const { t, i18n } = useTranslation(['settings', 'common', 'errors', 'recovery']);
   const toast = useToast();
   const utils = trpc.useUtils();
   const { updateTenantSettings } = useAuth();
 
   const query = trpc.passwordPolicy.get.useQuery();
+  const recoveryStatusQuery = trpc.auth.recoveryCodeStatus.useQuery();
+  const hasConfirmedRecoveryCodes =
+    recoveryStatusQuery.data === undefined
+      ? true
+      : recoveryStatusQuery.data.confirmed && recoveryStatusQuery.data.remainingCount > 0;
   const persisted: PasswordPolicy = query.data
     ? {
         minLength: query.data.minLength,
@@ -319,6 +324,19 @@ export function CompanyPasswordPolicyCard() {
                     max: PASSWORD_EXPIRATION_MAX_DAYS,
                   })}
                 </p>
+                {!hasConfirmedRecoveryCodes && (
+                  <p
+                    role="status"
+                    data-testid="password-policy-expiration-recovery-warning"
+                    className="mt-2 flex items-start gap-2 rounded-lg border border-warning-500/30 bg-warning-50 px-3 py-2 text-xs text-warning-900"
+                  >
+                    <ShieldAlert
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-700"
+                      aria-hidden="true"
+                    />
+                    <span>{t('recovery:card.expirationRecoveryWarning')}</span>
+                  </p>
+                )}
               </div>
             )}
           </div>
