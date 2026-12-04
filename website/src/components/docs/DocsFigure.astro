@@ -16,6 +16,8 @@ const src = assetHref(base, shot.src);
       data-lightbox-src={src}
       data-lightbox-alt={shot.alt}
       data-lightbox-caption={shot.caption ?? shot.alt}
+      data-lightbox-width={shot.width}
+      data-lightbox-height={shot.height}
       aria-label={`${ui.zoomImage}: ${shot.alt}`}
     >
       <img
@@ -24,6 +26,7 @@ const src = assetHref(base, shot.src);
         width={shot.width}
         height={shot.height}
         loading={eager ? 'eager' : 'lazy'}
+        fetchpriority={eager ? 'high' : 'low'}
         decoding="async"
       />
       <span class="docs-figure-zoom" aria-hidden="true">

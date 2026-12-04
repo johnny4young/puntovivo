@@ -426,6 +426,12 @@
   gap: 10px;
 }
 
+/* Reveal JS-powered search forms before first paint when `.js` is active to prevent CLS. */
+.js [data-docs-global-search][hidden],
+.js [data-faq-filter][hidden] {
+  display: flex !important;
+}
+
 .docs-faq-filter {
   margin-bottom: 28px;
   padding: 20px;
@@ -819,6 +825,13 @@
   padding-bottom: 44px;
   border-bottom: 1px solid var(--border);
   scroll-margin-top: 96px;
+}
+
+/* Defer layout and paint for off-screen articles and FAQ groups below the fold. */
+.docs-task-article:nth-child(n + 2),
+.docs-faq-groups > .docs-accordion:nth-child(n + 2) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 34rem;
 }
 
 .docs-task-article:last-child {

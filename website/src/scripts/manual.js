@@ -223,9 +223,10 @@ openHashTarget();
 // 7. Native `<dialog>` screenshot lightbox with Safari `closedby` fallback.
 const lightbox = document.querySelector('[data-docs-lightbox]');
 if (lightbox instanceof HTMLDialogElement) {
-  const imgEl = lightbox.querySelector('[data-lightbox-img]');
+  const stageEl = lightbox.querySelector('[data-lightbox-stage]');
   const captionEl = lightbox.querySelector('[data-lightbox-caption-el]');
   const originalLink = lightbox.querySelector('[data-lightbox-open-original]');
+  let imgEl = null;
 
   document.addEventListener('click', event => {
     const trigger =
@@ -239,9 +240,18 @@ if (lightbox instanceof HTMLDialogElement) {
     const src = trigger.getAttribute('data-lightbox-src') ?? '';
     const alt = trigger.getAttribute('data-lightbox-alt') ?? '';
     const caption = trigger.getAttribute('data-lightbox-caption') ?? alt;
-    if (imgEl instanceof HTMLImageElement) {
+    const width = trigger.getAttribute('data-lightbox-width');
+    const height = trigger.getAttribute('data-lightbox-height');
+    if (stageEl) {
+      if (!imgEl) {
+        imgEl = document.createElement('img');
+        imgEl.decoding = 'async';
+        stageEl.append(imgEl);
+      }
       imgEl.src = src;
       imgEl.alt = alt;
+      if (width) imgEl.setAttribute('width', width);
+      if (height) imgEl.setAttribute('height', height);
     }
     if (captionEl) captionEl.textContent = caption;
     if (originalLink instanceof HTMLAnchorElement) originalLink.href = src;
