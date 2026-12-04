@@ -24,7 +24,8 @@ test('direct image documents have a conventional favicon without a browser 404',
 
 test('self-hosted web fonts ship with SIL OFL-1.1 license notices and valid woff2 headers', () => {
   const fontsDir = path.join(website, 'src/assets/fonts');
-  const license = readFileSync(path.join(fontsDir, 'OFL-LICENSES.txt'), 'utf8');
+  // Lives in public/ so the deployed site serves the licence next to the fonts.
+  const license = readFileSync(path.join(website, 'public/fonts/OFL-LICENSES.txt'), 'utf8');
   assert.match(license, /SIL OPEN FONT LICENSE Version 1\.1/);
   assert.match(license, /PREAMBLE/);
   assert.match(license, /DISCLAIMER/);

@@ -19,7 +19,8 @@ La SIL Open Font License 1.1 está disponible en https://openfontlicense.org.
 Las fuentes se usan sin modificar y no se venden por separado.
 
 El sitio web publica sus propias fuentes desde `website/src/assets/fonts/`, junto
-con el texto completo de la licencia en `OFL-LICENSES.txt`.
+con el texto completo de la licencia en `website/public/fonts/OFL-LICENSES.txt`,
+que se publica con el sitio en `/fonts/OFL-LICENSES.txt`.
 
 | Familia | Uso | Copyright | Licencia |
 | --- | --- | --- | --- |
