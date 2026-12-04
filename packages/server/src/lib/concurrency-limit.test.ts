@@ -19,7 +19,7 @@ describe('concurrency limit', () => {
     const gates = [deferred(), deferred(), deferred()];
     const started: number[] = [];
     const runs = gates.map((gate, index) =>
-      limit(async () => {
+      limit.run(async () => {
         started.push(index);
         await gate.promise;
         return index;
@@ -40,9 +40,9 @@ describe('concurrency limit', () => {
   it('releases the slot when a task throws', async () => {
     const limit = createConcurrencyLimit(1);
     const failing = deferred();
-    const first = limit(() => failing.promise);
+    const first = limit.run(() => failing.promise);
     let secondStarted = false;
-    const second = limit(async () => {
+    const second = limit.run(async () => {
       secondStarted = true;
     });
 
@@ -59,7 +59,7 @@ describe('concurrency limit', () => {
     const gates = [deferred(), deferred(), deferred()];
     const started: number[] = [];
     const runs = gates.map((gate, index) =>
-      limit(async () => {
+      limit.run(async () => {
         started.push(index);
         await gate.promise;
       })
@@ -73,5 +73,29 @@ describe('concurrency limit', () => {
     gates[0]!.resolve();
     gates[2]!.resolve();
     await Promise.all(runs);
+  });
+
+  it('refuses work once the queue is full and makes room when a task ends', async () => {
+    const limit = createConcurrencyLimit(1, 1);
+    const running = deferred();
+    const queued = deferred();
+    const first = limit.run(() => running.promise);
+    const second = limit.run(() => queued.promise);
+
+    expect(limit.hasRoom()).toBe(false);
+    let refusedStarted = false;
+    await expect(
+      limit.run(async () => {
+        refusedStarted = true;
+      })
+    ).rejects.toThrow('CONCURRENCY_LIMIT_FULL');
+    expect(refusedStarted).toBe(false);
+
+    running.resolve();
+    await first;
+    await settle();
+    expect(limit.hasRoom()).toBe(true);
+    queued.resolve();
+    await second;
   });
 });

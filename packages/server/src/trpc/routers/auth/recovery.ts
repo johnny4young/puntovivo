@@ -50,6 +50,14 @@ function invalidRecovery(): never {
   });
 }
 
+function recoveryBusy(): never {
+  throwServerError({
+    trpcCode: 'TOO_MANY_REQUESTS',
+    errorCode: 'AUTH_RATE_LIMIT_EXCEEDED',
+    message: 'Too many recovery attempts in progress. Try again shortly.',
+  });
+}
+
 export const recoveryProcedures = {
   recoveryCodeStatus: adminProcedure.query(({ ctx }) => {
     const rows = ctx.db
@@ -200,12 +208,12 @@ export const recoveryProcedures = {
     const attemptKey = recoveryAttemptKey(email);
     checkLoginIp(ctx.db, ip);
     checkLoginUsername(ctx.db, attemptKey);
+    if (!limitRecoveryVerification.hasRoom()) recoveryBusy();
+    // Count the attempt as failed before it queues, so a burst meets the throttle at once;
+    // a matching code clears the email bucket again.
+    registerLoginFailure(ctx.db, ip, attemptKey);
 
-    const { target, matchedRow } = await limitRecoveryVerification(async () => {
-      // Queued attempts re-check the throttle, so a burst stops once earlier failures land.
-      checkLoginIp(ctx.db, ip);
-      checkLoginUsername(ctx.db, attemptKey);
-
+    const { target, matchedRow } = await limitRecoveryVerification.run(async () => {
       const dummyHash = await getDummyPasswordHash();
       const target = ctx.db
         .select({
@@ -252,7 +260,6 @@ export const recoveryProcedures = {
       }
       const matchedRow = matchedIndex >= 0 ? candidateRows[matchedIndex] : undefined;
 
-      // The failure lands before the slot is released, so the next queued attempt sees it.
       if (
         !target ||
         !matchedRow ||
@@ -260,11 +267,11 @@ export const recoveryProcedures = {
         !target.tenantActive ||
         target.role !== 'admin'
       ) {
-        registerLoginFailure(ctx.db, ip, attemptKey);
         invalidRecovery();
       }
       return { target, matchedRow };
     });
+    registerLoginSuccess(ctx.db, attemptKey);
 
     // Enforce the tenant's configured password policy only after the recovery
     // code verified, so unauthenticated probes cannot enumerate tenant policy.
@@ -324,7 +331,6 @@ export const recoveryProcedures = {
       },
       { behavior: 'immediate' }
     );
-    registerLoginSuccess(ctx.db, attemptKey);
     registerLoginSuccess(ctx.db, email);
     return { success: true as const, remainingCount };
   }),

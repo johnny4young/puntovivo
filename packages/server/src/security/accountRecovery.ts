@@ -99,9 +99,14 @@ export function replaceRecoveryCodeBatch(
     .run();
 }
 
-// One recovery attempt verifies at a time: Argon2 shares the 4-thread libuv pool, so a
-// burst would otherwise hold every slot (4 x 64 MiB) and stall sign-in and file I/O.
-export const limitRecoveryVerification = createConcurrencyLimit(1);
+// Argon2 shares the 4-thread libuv pool: two recovery slots (64 MiB each) leave the
+// rest to sign-in and file I/O, and a short queue keeps a burst from waiting forever.
+export const RECOVERY_VERIFICATION_SLOTS = 2;
+export const RECOVERY_VERIFICATION_QUEUE = 4;
+export const limitRecoveryVerification = createConcurrencyLimit(
+  RECOVERY_VERIFICATION_SLOTS,
+  RECOVERY_VERIFICATION_QUEUE
+);
 
 /** Login rate-limit key for recovery attempts, separate from password failures. */
 export function recoveryAttemptKey(email: string): string {
