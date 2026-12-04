@@ -598,8 +598,7 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
         throw new Error('ACCOUNTING_REFUND_PAYMENT_UNRECONCILED');
       }
     }
-    // Value handed back to the customer (refund or void store credit) is negative.
-    const sign = voucher.kind === 'sale' ? 1 : -1;
+    const sign = voucher.kind === 'refund' ? -1 : 1;
     const paymentMethods = voucher.payments
       .map(payment => {
         const method =
@@ -612,11 +611,13 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
                 : payment.destination === 'loyalty'
                   ? 'loyalty'
                   : payment.method;
-        return `${method}:${round2(payment.amount * sign)}`;
+        // Value handed back to the customer (refund or void store credit) is negative.
+        return `${method}:${round2(payment.amount * (voucher.kind === 'sale' ? 1 : -1))}`;
       })
       .join(' | ');
-    if (voucher.kind === 'void_store_credit') {
-      // No lines and no revenue: one row carries the reclassified amount.
+    // A void store-credit event has no lines or revenue: one blank-line row carries it.
+    const lines = voucher.kind === 'void_store_credit' ? [undefined] : voucher.lines;
+    for (const line of lines) {
       rows.push({
         eventType: voucher.kind,
         eventId: voucher.eventId,
@@ -625,49 +626,15 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
         site: voucher.siteNameSnapshot ?? '',
         customerName: voucher.customerNameSnapshot ?? '',
         customerTaxId: voucher.customerTaxIdSnapshot ?? '',
-        product: '',
-        sku: '',
-        quantity: 0,
-        unitPrice: 0,
-        lineDiscount: 0,
-        taxKind: '',
-        taxRate: 0,
-        taxAmount: 0,
-        lineTotal: 0,
-        saleSubtotal: 0,
-        saleDiscount: 0,
-        saleIva: 0,
-        saleInc: 0,
-        saleTip: 0,
-        saleServiceCharge: 0,
-        saleRoundingAdjustment: 0,
-        saleTotal: 0,
-        paymentMethods,
-        currency: voucher.currencyCode,
-        fiscalDocument: '',
-        fiscalCufe: '',
-        fiscalStatus: '',
-      });
-      continue;
-    }
-    for (const line of voucher.lines) {
-      rows.push({
-        eventType: voucher.kind,
-        eventId: voucher.eventId,
-        saleNumber: voucher.saleNumber,
-        date: voucher.localDate,
-        site: voucher.siteNameSnapshot ?? '',
-        customerName: voucher.customerNameSnapshot ?? '',
-        customerTaxId: voucher.customerTaxIdSnapshot ?? '',
-        product: line.productNameSnapshot ?? '',
-        sku: line.productSkuSnapshot ?? '',
-        quantity: round2(line.quantity * sign),
-        unitPrice: line.unitPrice,
-        lineDiscount: line.discount,
-        taxKind: line.taxKind,
-        taxRate: line.taxRate,
-        taxAmount: round2(line.taxAmount * sign),
-        lineTotal: round2(line.total * sign),
+        product: line?.productNameSnapshot ?? '',
+        sku: line?.productSkuSnapshot ?? '',
+        quantity: round2((line?.quantity ?? 0) * sign),
+        unitPrice: line?.unitPrice ?? 0,
+        lineDiscount: line?.discount ?? 0,
+        taxKind: line?.taxKind ?? '',
+        taxRate: line?.taxRate ?? 0,
+        taxAmount: round2((line?.taxAmount ?? 0) * sign),
+        lineTotal: round2((line?.total ?? 0) * sign),
         saleSubtotal: round2(voucher.subtotal * sign),
         saleDiscount: round2(voucher.discountAmount * sign),
         saleIva: round2(voucher.ivaAmount * sign),
