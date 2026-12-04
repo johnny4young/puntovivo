@@ -11,7 +11,7 @@
 Cobro rápido, control de caja, inventario por sede y preparación fiscal sobre
 una base SQLite local, con operación sin conexión antes de depender de la nube.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-16a34a.svg)](./LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-16a34a.svg)](./LICENSE)
 [![CI](https://github.com/johnny4young/puntovivo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/johnny4young/puntovivo/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D26.13.1-339933.svg?logo=node.js&logoColor=white)](./package.json)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F.svg?logo=electron&logoColor=white)](./apps/desktop)
@@ -301,6 +301,10 @@ web o Electron. Para problemas de seguridad, consulta
 [docs/SECURITY.md (español)](./docs/es/SECURITY.md); no abras un issue público para una
 vulnerabilidad.
 
+## Apoyar el proyecto
+
+Si Puntovivo resulta útil para tu negocio o equipo, puedes apoyar su mantenimiento en [GitHub Sponsors](https://github.com/sponsors/johnny4young).
+
 ## Licencia
 
-[MIT](./LICENSE) © Johnny IV Young Ospino
+[GNU AGPLv3](./LICENSE) © Johnny IV Young Ospino. También disponible bajo [licencia comercial](./COMMERCIAL-LICENSE.es.md) para despliegues cerrados o SaaS.

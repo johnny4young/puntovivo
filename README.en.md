@@ -12,7 +12,7 @@ Fast checkout, cash accountability, site-owned stock, and fiscal readiness —
 running on local SQLite authority with offline operation, before any cloud
 dependency.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-16a34a.svg)](./LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-16a34a.svg)](./LICENSE)
 [![CI](https://github.com/johnny4young/puntovivo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/johnny4young/puntovivo/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D26.13.1-339933.svg?logo=node.js&logoColor=white)](./package.json)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F.svg?logo=electron&logoColor=white)](./apps/desktop)
@@ -297,6 +297,10 @@ Any user-facing UI change also needs a live web or Electron smoke in addition
 to tests. Security issues: see [docs/SECURITY.md](./docs/SECURITY.md) — please
 do not open a public issue for a vulnerability.
 
+## Support
+
+If Puntovivo is useful to your store or team, you can support ongoing maintenance via [GitHub Sponsors](https://github.com/sponsors/johnny4young).
+
 ## License
 
-[MIT](./LICENSE) © Johnny IV Young Ospino
+[GNU AGPLv3](./LICENSE) © Johnny IV Young Ospino. Also available under a [commercial license](./COMMERCIAL-LICENSE.md) for proprietary or SaaS deployments.
