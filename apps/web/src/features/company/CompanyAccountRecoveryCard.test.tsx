@@ -7,6 +7,7 @@ import { __resetRuntimeConfigCacheForTests } from '@/lib/runtimeConfigClient';
 const mocks = vi.hoisted(() => ({
   updatePolicyMutate: vi.fn(),
   invalidateStatus: vi.fn(),
+  confirm: { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false },
   status: {
     data: {
       configured: true,
@@ -41,6 +42,7 @@ vi.mock('@/lib/trpc', () => ({
       generateRecoveryCode: {
         useMutation: () => ({ mutateAsync: vi.fn(), isPending: false, error: null }),
       },
+      confirmRecoveryCodes: { useMutation: () => mocks.confirm },
     },
   },
 }));
@@ -51,6 +53,7 @@ beforeEach(async () => {
   await i18n.changeLanguage('es');
   mocks.updatePolicyMutate.mockReset();
   mocks.invalidateStatus.mockReset();
+  mocks.confirm.mutate.mockReset();
   mocks.status = {
     data: {
       configured: true,
@@ -161,5 +164,22 @@ describe('CompanyAccountRecoveryCard', () => {
     expect(screen.getByTestId('company-account-recovery-codes-badge')).toHaveTextContent(
       'Sin confirmar'
     );
+  });
+
+  it('offers to confirm an unconfirmed batch and hides the action once confirmed', () => {
+    mocks.status = {
+      ...mocks.status,
+      data: { ...mocks.status.data, confirmed: false, confirmedAt: null as unknown as string },
+    };
+    const { rerender } = render(<CompanyAccountRecoveryCard />);
+    fireEvent.click(screen.getByTestId('company-account-recovery-confirm'));
+    expect(mocks.confirm.mutate).toHaveBeenCalledOnce();
+
+    mocks.status = {
+      ...mocks.status,
+      data: { ...mocks.status.data, confirmed: true },
+    };
+    rerender(<CompanyAccountRecoveryCard />);
+    expect(screen.queryByTestId('company-account-recovery-confirm')).not.toBeInTheDocument();
   });
 });

@@ -3,6 +3,7 @@
  * embedded server host and cleanly shuts the host down before exiting.
  */
 import {
+  accessSync,
   closeSync,
   constants,
   existsSync,
@@ -15,6 +16,7 @@ import { dirname } from 'node:path';
 import type { EmbeddedServerHost } from '../server-host/contract.ts';
 import type { DesktopEmergencyRecoveryRequest } from './mode.ts';
 
+// Main cannot import @puntovivo/server, so this mirrors its formatter; a contract test pins both.
 export function formatDesktopEmergencyRecoveryOutput(result: {
   email: string;
   code: string;
@@ -35,6 +37,12 @@ function assertOutputPathReady(outputPath: string): void {
   const parentDir = dirname(outputPath);
   if (!existsSync(parentDir)) {
     throw new Error(`Output directory does not exist: ${parentDir}`);
+  }
+  // Checked before issuing: a failed write after the commit would lose the only copy of the code.
+  try {
+    accessSync(parentDir, constants.W_OK);
+  } catch {
+    throw new Error(`Output directory is not writable: ${parentDir}`);
   }
   try {
     lstatSync(outputPath);
@@ -71,12 +79,19 @@ export async function runDesktopEmergencyRecovery(input: {
   request: DesktopEmergencyRecoveryRequest;
   startServer: () => Promise<Pick<EmbeddedServerHost, 'issueEmergencyRecoveryCode'>>;
   stopServer: () => Promise<void>;
-  writeStdout?: (chunk: string) => void;
+  writeStdout?: (chunk: string) => Promise<void>;
 }): Promise<{ email: string; code: string; expiresAt: string; ttlMinutes: number }> {
   if (input.request.outputPath) {
     assertOutputPathReady(input.request.outputPath);
   }
-  const writeStdout = input.writeStdout ?? (chunk => process.stdout.write(chunk));
+  // Resolves once the chunk is flushed: the caller exits right after, and console
+  // and pipe writes can be asynchronous, which would drop the only copy of the code.
+  const writeStdout =
+    input.writeStdout ??
+    (chunk =>
+      new Promise<void>((resolve, reject) => {
+        process.stdout.write(chunk, error => (error ? reject(error) : resolve()));
+      }));
   let started = false;
   try {
     const host = await input.startServer();
@@ -88,9 +103,9 @@ export async function runDesktopEmergencyRecovery(input: {
     const formatted = formatDesktopEmergencyRecoveryOutput(outcome);
     if (input.request.outputPath) {
       writePrivateOutputFile(input.request.outputPath, formatted);
-      writeStdout(outputWrittenMessage(input.request.outputPath));
+      await writeStdout(outputWrittenMessage(input.request.outputPath));
     } else {
-      writeStdout(formatted);
+      await writeStdout(formatted);
     }
     return {
       email: outcome.email,

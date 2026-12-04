@@ -197,6 +197,8 @@ export interface WorkerStartOptions {
   serverOptions: Record<string, unknown>;
   /** Present when the install has a durable anchor store (sealed key). */
   auditAnchorStore?: { dataDir: string; platform: NodeJS.Platform };
+  /** False for local CLI runs: no network listener and no background workers. */
+  listen?: boolean;
 }
 
 /** A started server as main sees it. */

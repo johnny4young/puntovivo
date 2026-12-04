@@ -60,6 +60,8 @@ interface ServerLifecycleDeps {
   recordCrash?: (entry: Omit<WorkerCrashEntry, 'at' | 'appVersion'>) => void;
   restartPolicy?: Omit<RestartPolicyOptions, 'isFatal'>;
   stopGraceMs?: number;
+  /** False for local CLI runs that only need the database. */
+  listen?: boolean;
 }
 
 export interface ServerLifecycle {
@@ -105,6 +107,7 @@ export function createServerLifecycle({
   recordCrash,
   restartPolicy,
   stopGraceMs,
+  listen = true,
 }: ServerLifecycleDeps): ServerLifecycle {
   // The server may restart around a manual backup or destructive restore.
   // Keep one in-memory signing secret for the Electron main lifetime so those
@@ -192,6 +195,7 @@ export function createServerLifecycle({
     return {
       serverOptions: serverOptions as unknown as Record<string, unknown>,
       ...(auditAnchorStore ? { auditAnchorStore } : {}),
+      ...(listen ? {} : { listen: false }),
     };
   }
 

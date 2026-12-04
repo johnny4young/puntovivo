@@ -49,6 +49,9 @@ vi.mock('@/lib/trpc', () => ({
       generateRecoveryCode: {
         useMutation: () => idleMutation,
       },
+      confirmRecoveryCodes: {
+        useMutation: () => idleMutation,
+      },
     },
     users: {
       list: {
@@ -123,5 +126,40 @@ describe('UsersPage', () => {
     fireEvent.change(screen.getByLabelText('Rol'), { target: { value: 'admin' } });
     expect(screen.queryByTestId('users-recovery-guardrail')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Crear usuario' })).toBeEnabled();
+  });
+
+  it('does not re-gate creating more staff once staff exist, matching the server', async () => {
+    recoveryStatusData = {
+      ...recoveryStatusData,
+      confirmed: false,
+      activeAdminCount: 1,
+      activeUserCount: 2,
+    };
+    render(<UsersPage />);
+
+    // Creating more staff is not re-gated once staff exist; only activations are.
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar usuario' }));
+    await screen.findByLabelText('Rol');
+    expect(screen.queryByTestId('users-recovery-guardrail')).not.toBeInTheDocument();
+  });
+
+  it('keeps the typed form values while the recovery codes modal is open', async () => {
+    recoveryStatusData = {
+      ...recoveryStatusData,
+      confirmed: false,
+      activeAdminCount: 1,
+      activeUserCount: 1,
+    };
+    render(<UsersPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar usuario' }));
+    fireEvent.change(await screen.findByLabelText('Nombre'), { target: { value: 'Nueva Cajera' } });
+    fireEvent.click(screen.getByTestId('users-recovery-guardrail-action'));
+
+    expect(await screen.findByLabelText('Contraseña actual')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Nombre')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+
+    expect(await screen.findByLabelText('Nombre')).toHaveValue('Nueva Cajera');
   });
 });

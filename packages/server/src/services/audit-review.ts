@@ -34,6 +34,7 @@ export const AUDIT_REVIEW_CATEGORY_ACTIONS = {
     'auth.recovery_code.generated',
     'auth.recovery_code.confirmed',
     'auth.emergency_recovery_issued',
+    'auth.emergency_recovery_acknowledged',
     'auth.recovered_with_code',
     'auth.owner_recovered_locally',
     'auth.owner_recovered_via_os_auth',

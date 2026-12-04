@@ -104,6 +104,7 @@ import {
 import {
   isEmergencyRecoveryRequested,
   parseEmergencyRecoveryRequest,
+  secondInstanceExit,
   type DesktopEmergencyRecoveryRequest,
 } from './emergency-recovery/mode.js';
 import { runDesktopEmergencyRecovery } from './emergency-recovery/run.js';
@@ -160,14 +161,9 @@ try {
 // Exit before Electron opens Local State: on a fresh Windows profile a second
 // copy would otherwise create its own safeStorage key and save it over ours.
 if (!packagedRecoveryRequested && !app.requestSingleInstanceLock()) {
-  if (emergencyRecoveryRequested) {
-    process.stderr.write(
-      '[emergency-recovery] Puntovivo is currently running. Close it before issuing an emergency recovery code.\n'
-    );
-    app.exit(2);
-  }
-  process.stderr.write('Puntovivo is already running for this user; switching to it.\n');
-  app.exit(0);
+  const secondInstance = secondInstanceExit(emergencyRecoveryRequested);
+  process.stderr.write(secondInstance.message);
+  app.exit(secondInstance.code);
 }
 // a packaged build never opens DevTools from an inherited env var.
 const shouldOpenDevTools = !app.isPackaged && process.env.PUNTOVIVO_OPEN_DEVTOOLS === 'true';
@@ -269,6 +265,8 @@ const serverLifecycle = createServerLifecycle({
     resolveWorkerResourceLimits()
   ),
   allowTestCrash: isE2e || process.env.PUNTOVIVO_SOAK === '1',
+  // The emergency CLI only writes one row; it must not serve the LAN or drain outboxes.
+  listen: !emergencyRecoveryRequested,
   isQuitting: () => isQuitting,
   onStats: stats => {
     lastWorkerStats = stats;

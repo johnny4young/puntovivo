@@ -15,11 +15,13 @@ import apple from 'lucide-static/icons/apple.svg?raw';
 import alertOctagon from 'lucide-static/icons/octagon-alert.svg?raw';
 import alertTriangle from 'lucide-static/icons/triangle-alert.svg?raw';
 import arrowDownToLine from 'lucide-static/icons/arrow-down-to-line.svg?raw';
+import arrowLeft from 'lucide-static/icons/arrow-left.svg?raw';
 import arrowLeftRight from 'lucide-static/icons/arrow-left-right.svg?raw';
 import arrowRight from 'lucide-static/icons/arrow-right.svg?raw';
 import arrowUp from 'lucide-static/icons/arrow-up.svg?raw';
 import arrowUpRight from 'lucide-static/icons/arrow-up-right.svg?raw';
 import barChart2 from 'lucide-static/icons/bar-chart-2.svg?raw';
+import beef from 'lucide-static/icons/beef.svg?raw';
 import bell from 'lucide-static/icons/bell.svg?raw';
 import bookOpen from 'lucide-static/icons/book-open.svg?raw';
 import calendar from 'lucide-static/icons/calendar.svg?raw';
@@ -42,13 +44,16 @@ import heartHandshake from 'lucide-static/icons/heart-handshake.svg?raw';
 import history from 'lucide-static/icons/history.svg?raw';
 import image from 'lucide-static/icons/image.svg?raw';
 import info from 'lucide-static/icons/info.svg?raw';
+import keyRound from 'lucide-static/icons/key-round.svg?raw';
 import languages from 'lucide-static/icons/languages.svg?raw';
+import layers from 'lucide-static/icons/layers.svg?raw';
 import lifeBuoy from 'lucide-static/icons/life-buoy.svg?raw';
 import lightbulb from 'lucide-static/icons/lightbulb.svg?raw';
 import lock from 'lucide-static/icons/lock.svg?raw';
 import mail from 'lucide-static/icons/mail.svg?raw';
 import map from 'lucide-static/icons/map.svg?raw';
 import mapPin from 'lucide-static/icons/map-pin.svg?raw';
+import maximize2 from 'lucide-static/icons/maximize-2.svg?raw';
 import arrowRightLeft from 'lucide-static/icons/arrow-right-left.svg?raw';
 import banknote from 'lucide-static/icons/banknote.svg?raw';
 import creditCard from 'lucide-static/icons/credit-card.svg?raw';
@@ -66,10 +71,12 @@ import moon from 'lucide-static/icons/moon.svg?raw';
 import sun from 'lucide-static/icons/sun.svg?raw';
 import newspaper from 'lucide-static/icons/newspaper.svg?raw';
 import packageIcon from 'lucide-static/icons/package.svg?raw';
+import pill from 'lucide-static/icons/pill.svg?raw';
 import play from 'lucide-static/icons/play.svg?raw';
 import printer from 'lucide-static/icons/printer.svg?raw';
 import refreshCw from 'lucide-static/icons/refresh-cw.svg?raw';
 import rocket from 'lucide-static/icons/rocket.svg?raw';
+import scale from 'lucide-static/icons/scale.svg?raw';
 import badgePercent from 'lucide-static/icons/badge-percent.svg?raw';
 import building2 from 'lucide-static/icons/building-2.svg?raw';
 import fileCheck2 from 'lucide-static/icons/file-check-2.svg?raw';
@@ -88,6 +95,7 @@ import users from 'lucide-static/icons/users.svg?raw';
 import thumbsDown from 'lucide-static/icons/thumbs-down.svg?raw';
 import thumbsUp from 'lucide-static/icons/thumbs-up.svg?raw';
 import user from 'lucide-static/icons/user.svg?raw';
+import utensils from 'lucide-static/icons/utensils.svg?raw';
 import wallet from 'lucide-static/icons/wallet.svg?raw';
 import warehouse from 'lucide-static/icons/warehouse.svg?raw';
 import wifi from 'lucide-static/icons/wifi.svg?raw';
@@ -104,11 +112,13 @@ const ICONS = {
   'alert-octagon': alertOctagon,
   'alert-triangle': alertTriangle,
   'arrow-down-to-line': arrowDownToLine,
+  'arrow-left': arrowLeft,
   'arrow-left-right': arrowLeftRight,
   'arrow-right': arrowRight,
   'arrow-up': arrowUp,
   'arrow-up-right': arrowUpRight,
   'bar-chart-2': barChart2,
+  beef,
   bell,
   'book-open': bookOpen,
   calendar,
@@ -133,13 +143,16 @@ const ICONS = {
   history,
   image,
   info,
+  'key-round': keyRound,
   languages,
+  layers,
   'life-buoy': lifeBuoy,
   lightbulb,
   lock,
   mail,
   map,
   'map-pin': mapPin,
+  'maximize-2': maximize2,
   'arrow-right-left': arrowRightLeft,
   banknote,
   'credit-card': creditCard,
@@ -155,10 +168,12 @@ const ICONS = {
   moon,
   newspaper,
   package: packageIcon,
+  pill,
   play,
   printer,
   'refresh-cw': refreshCw,
   rocket,
+  scale,
   'badge-percent': badgePercent,
   'building-2': building2,
   'file-check-2': fileCheck2,
@@ -178,6 +193,7 @@ const ICONS = {
   'thumbs-down': thumbsDown,
   'thumbs-up': thumbsUp,
   user,
+  utensils,
   wallet,
   warehouse,
   wifi,

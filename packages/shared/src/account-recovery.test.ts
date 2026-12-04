@@ -8,6 +8,8 @@ import {
   isValidRecoveryCode,
   normalizeAccountRecoveryPolicy,
   normalizeRecoveryCode,
+  recoveryGuardrailBlocks,
+  recoveryGuardrailBlocksFirstStaff,
   RECOVERY_CODE_BATCH_SIZE,
   RECOVERY_CODE_FILE_MAX_BYTES,
 } from './account-recovery.ts';
@@ -73,5 +75,25 @@ describe('account-recovery shared helpers', () => {
     assert.deepEqual(normalizeAccountRecoveryPolicy({ allowOsAuth: true }), {
       allowOsAuth: true,
     });
+  });
+
+  it('blocks staff only next to a single active admin without confirmed codes', () => {
+    const blocks = (activeUserCount: number, activeAdminCount: number, hasConfirmedCode: boolean) =>
+      recoveryGuardrailBlocks({ activeUserCount, activeAdminCount, hasConfirmedCode });
+    assert.equal(blocks(2, 1, false), true);
+    assert.equal(blocks(3, 1, false), true);
+    assert.equal(blocks(2, 1, true), false);
+    assert.equal(blocks(1, 1, false), false);
+    assert.equal(blocks(3, 2, false), false);
+    assert.equal(blocks(2, 0, false), false);
+  });
+
+  it('gates creation only for the first staff account next to a lone admin', () => {
+    const first = (activeUserCount: number, activeAdminCount: number, hasConfirmedCode: boolean) =>
+      recoveryGuardrailBlocksFirstStaff({ activeUserCount, activeAdminCount, hasConfirmedCode });
+    assert.equal(first(1, 1, false), true);
+    assert.equal(first(1, 1, true), false);
+    assert.equal(first(2, 1, false), false);
+    assert.equal(first(1, 0, false), false);
   });
 });

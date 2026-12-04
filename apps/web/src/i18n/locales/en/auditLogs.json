@@ -109,6 +109,7 @@
     "auth.recovery_code.confirmed": "Recovery codes confirmed",
     "auth.recovered_with_code": "Password reset with recovery code",
     "auth.emergency_recovery_issued": "Emergency recovery code issued via local CLI",
+    "auth.emergency_recovery_acknowledged": "Emergency recovery notice dismissed",
     "auth.owner_recovered_locally": "Owner password reset on this computer",
     "auth.owner_recovered_via_os_auth": "Administrator password reset with OS authentication",
     "account_recovery.policy_update": "Account recovery policy updated",

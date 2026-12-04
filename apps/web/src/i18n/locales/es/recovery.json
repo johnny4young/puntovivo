@@ -9,7 +9,7 @@
   "modal": {
     "description": "Si olvida su contraseña, cualquiera de estos {{count}} códigos de un solo uso le permite crear una nueva desde el inicio de sesión. Confirme su contraseña actual para generar un lote nuevo.",
     "configuredOn": "Tiene {{remaining}} de {{total}} códigos activos desde el {{date}}. Generar un lote nuevo invalida los anteriores.",
-    "unconfirmedOn": "Tiene códigos sin confirmar creados el {{date}}. Generar un lote nuevo los reemplaza y activa los nuevos códigos.",
+    "unconfirmedOn": "Tiene códigos sin confirmar creados el {{date}}. Generar un lote nuevo los reemplaza; confirme los códigos nuevos cuando los haya guardado.",
     "generate": "Generar códigos",
     "generating": "Generando…",
     "saveIt": "Guarde estos códigos fuera de este equipo. No se volverán a mostrar y cada código sirve una sola vez.",
@@ -17,19 +17,25 @@
     "copied": "Copiado",
     "download": "Descargar .txt",
     "print": "Imprimir",
-    "done": "Listo",
     "cancel": "Cancelar",
     "error": "No se pudieron generar los códigos",
     "fileHeading": "Códigos de recuperación de Puntovivo"
+  },
+  "confirm": {
+    "action": "Ya guardé mis códigos",
+    "pending": "Guardando…",
+    "error": "No pudimos confirmar sus códigos. Intente de nuevo."
   },
   "banner": {
     "missingMultiUser": "Esta instalación tiene varios usuarios y su cuenta aún no tiene códigos de recuperación confirmados.",
     "exhausted": "No le quedan códigos de recuperación disponibles. Genere un lote nuevo para evitar perder acceso de administrador.",
     "lowRemaining": "Solo le queda {{count}} código de recuperación en su cuenta de administrador. Genere un lote nuevo pronto.",
-    "action": "Generar códigos"
+    "action": "Generar códigos",
+    "dismiss": "Descartar"
   },
   "emergencyNotice": {
     "message": "Su contraseña de administrador fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si usted no autorizó este cambio.",
+    "messageOther": "La contraseña de administrador de {{email}} fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si este cambio no fue autorizado.",
     "viewAudit": "Ver auditoría",
     "acknowledge": "Entendido"
   },
@@ -44,6 +50,7 @@
     "statusUnconfirmed": "Sin confirmar",
     "codesDetailConfirmed": "Tiene {{remaining}} de {{total}} códigos de un solo uso disponibles desde el {{date}}.",
     "codesDetailMissing": "Aún no ha confirmado códigos de recuperación. Genere un lote de {{total}} códigos y guárdelos fuera de este equipo.",
+    "codesDetailUnconfirmed": "Creó {{total}} códigos el {{date}} pero aún no los confirma. Confírmelos cuando los haya guardado fuera de este equipo.",
     "backupAdminHeading": "Administrador de respaldo",
     "activeAdminsCount_one": "{{count}} activo",
     "activeAdminsCount_other": "{{count}} activos",

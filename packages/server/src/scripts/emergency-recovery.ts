@@ -6,6 +6,7 @@
  *   PUNTOVIVO_EMERGENCY_RECOVERY=1 pnpm --filter @puntovivo/server run auth:emergency-recovery -- --email=admin@negocio.com [--output=/abs/path]
  */
 import {
+  accessSync,
   closeSync,
   constants,
   existsSync,
@@ -17,11 +18,16 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import Database from 'better-sqlite3';
 import { closeDatabase, initDatabase } from '../db/index.js';
+import { assertEncryptionKeyShape, getDefaultMigrationsFolder } from '../db/options.js';
+import { rawSqliteClient } from '../db/raw-client.js';
+import { assertSchemaMatchesApp } from '../db/schema-downgrade-guard.js';
 import { configureAuditAnchorKey } from '../services/audit-anchor.js';
 import { assertAuditAnchorHeadsTrusted } from '../services/audit-logs.js';
 import {
   EMERGENCY_RECOVERY_ENV_FLAG,
+  formatEmergencyRecoveryOutput,
   issueEmergencyRecoveryCode,
   type EmergencyRecoveryCodeResult,
 } from '../services/installation/emergency-recovery.js';
@@ -83,26 +89,27 @@ export function parseServerEmergencyCliRequest(input: {
   return { email, dbPath, encryptionKey, outputPath: outputRequested ? rawOutput : null };
 }
 
-export function formatEmergencyRecoveryOutput(result: {
-  email: string;
-  code: string;
-  expiresAt: string;
-  ttlMinutes: number;
-}): string {
-  return [
-    'Puntovivo — Emergency Administrator Recovery Code',
-    `Account:    ${result.email}`,
-    `Code:       ${result.code}`,
-    `Expires at: ${result.expiresAt} (${result.ttlMinutes} minutes, single use)`,
-    'Open Puntovivo -> Forgot password -> enter this code and set a new password.',
-    '',
-  ].join('\n');
+/**
+ * Authorization must come from the operator's shell: loadEnv later fills unset
+ * keys from .env files, which must never be able to grant it.
+ */
+export function withShellAuthorization(
+  env: NodeJS.ProcessEnv,
+  shellValue: string | undefined
+): NodeJS.ProcessEnv {
+  return { ...env, [EMERGENCY_RECOVERY_ENV_FLAG]: shellValue };
 }
 
 function assertOutputPathReady(outputPath: string): void {
   const parentDir = dirname(outputPath);
   if (!existsSync(parentDir)) {
     throw new Error(`Output directory does not exist: ${parentDir}`);
+  }
+  // Checked before issuing: a failed write after the commit would lose the only copy of the code.
+  try {
+    accessSync(parentDir, constants.W_OK);
+  } catch {
+    throw new Error(`Output directory is not writable: ${parentDir}`);
   }
   try {
     lstatSync(outputPath);
@@ -135,6 +142,36 @@ function outputWrittenMessage(outputPath: string): string {
   return `Emergency recovery code written with 0600 permissions to ${outputPath}\n`;
 }
 
+/**
+ * A running server keeps its WAL connection open, so an exclusive lock fails
+ * while it is up. Refusing here keeps the CLI from writing under a live
+ * server whose in-memory lockout cache would ignore the change.
+ */
+export function assertDatabaseNotInUse(dbPath: string, encryptionKey: string | undefined): void {
+  const probe = new Database(dbPath, { timeout: 0 });
+  try {
+    if (encryptionKey !== undefined) {
+      assertEncryptionKeyShape(encryptionKey);
+      probe.pragma("cipher = 'sqlcipher'");
+      probe.pragma('legacy = 4');
+      probe.pragma(`key = "x'${encryptionKey}'"`);
+    }
+    probe.pragma('locking_mode = EXCLUSIVE');
+    probe.exec('BEGIN EXCLUSIVE');
+    probe.exec('COMMIT');
+  } catch (error) {
+    if ((error as { code?: string }).code?.startsWith('SQLITE_BUSY')) {
+      throw new Error(
+        `The database at ${dbPath} is open in another process. Stop the Puntovivo server, then run emergency recovery again.`,
+        { cause: error }
+      );
+    }
+    throw error;
+  } finally {
+    probe.close();
+  }
+}
+
 export async function runServerEmergencyCli(input: {
   argv: readonly string[];
   env: NodeJS.ProcessEnv;
@@ -154,6 +191,8 @@ export async function runServerEmergencyCli(input: {
     assertOutputPathReady(request.outputPath);
   }
 
+  assertDatabaseNotInUse(request.dbPath, request.encryptionKey);
+
   const writeStdout = input.writeStdout ?? (chunk => process.stdout.write(chunk));
   configureAuditAnchorKey(request.encryptionKey);
   let dbOpened = false;
@@ -161,9 +200,12 @@ export async function runServerEmergencyCli(input: {
     const db = await initDatabase({
       dbPath: request.dbPath,
       seedData: false,
+      runMigrations: false,
       ...(request.encryptionKey ? { encryptionKey: request.encryptionKey } : {}),
     });
     dbOpened = true;
+    assertSchemaMatchesApp(rawSqliteClient(db)!, getDefaultMigrationsFolder());
+    writeStdout(`Database: ${request.dbPath}\n`);
     assertAuditAnchorHeadsTrusted(db);
     const result = await issueEmergencyRecoveryCode(db, {
       email: request.email,
@@ -196,8 +238,14 @@ function isDirectEntrypoint(): boolean {
 }
 
 if (isDirectEntrypoint()) {
+  const shellAuthorization = process.env[EMERGENCY_RECOVERY_ENV_FLAG];
   void import('../loadEnv.js')
-    .then(() => runServerEmergencyCli({ argv: process.argv.slice(2), env: process.env }))
+    .then(() =>
+      runServerEmergencyCli({
+        argv: process.argv.slice(2),
+        env: withShellAuthorization(process.env, shellAuthorization),
+      })
+    )
     .catch(error => {
       process.stderr.write(
         `[emergency-recovery] ${error instanceof Error ? error.message : String(error)}\n`

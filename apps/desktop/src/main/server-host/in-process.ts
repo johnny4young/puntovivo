@@ -18,11 +18,14 @@ export function createInProcessServerHost(server: PuntovivoServer): EmbeddedServ
 export function createInProcessLauncher(deps: {
   prepareAuditAnchorStore: () => Promise<AuditAnchorStore | undefined>;
   createEmbeddedServer?: (options: ServerOptions) => Promise<PuntovivoServer>;
+  /** Background workers arm inside listen(), so skipping it keeps the run DB-only. */
+  listen?: boolean;
 }): (options: ServerOptions) => Promise<EmbeddedServerHost> {
   const create = deps.createEmbeddedServer ?? createServer;
   return async options => {
     const auditAnchorStore = await deps.prepareAuditAnchorStore();
     const server = await create({ ...options, ...(auditAnchorStore ? { auditAnchorStore } : {}) });
+    if (deps.listen === false) return createInProcessServerHost(server);
     try {
       await server.listen();
     } catch (error) {

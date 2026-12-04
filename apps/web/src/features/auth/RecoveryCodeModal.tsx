@@ -8,6 +8,7 @@ import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useAuth } from './AuthProvider';
 import { downloadRecoveryCodes, printRecoveryCodes } from './recoveryCodeBackup';
+import { useConfirmRecoveryCodes } from './useConfirmRecoveryCodes';
 
 interface RecoveryCodeModalProps {
   onClose: () => void;
@@ -22,6 +23,7 @@ export function RecoveryCodeModal({ onClose, onGenerated }: RecoveryCodeModalPro
   const generate = trpc.auth.generateRecoveryCode.useMutation({
     onSuccess: () => utils.auth.recoveryCodeStatus.invalidate(),
   });
+  const confirmCodes = useConfirmRecoveryCodes();
   const [codes, setCodes] = useState<string[] | null>(null);
   const [copied, setCopied] = useState(false);
   const form = useForm<{ currentPassword: string }>({ defaultValues: { currentPassword: '' } });
@@ -35,6 +37,14 @@ export function RecoveryCodeModal({ onClose, onGenerated }: RecoveryCodeModalPro
     setCodes(generatedCodes);
     onGenerated?.();
   });
+
+  const confirmSaved = async () => {
+    const confirmed = await confirmCodes.mutateAsync().then(
+      () => true,
+      () => false
+    );
+    if (confirmed) onClose();
+  };
 
   const backupMeta = () => ({
     heading: t('recovery:modal.fileHeading'),
@@ -91,8 +101,14 @@ export function RecoveryCodeModal({ onClose, onGenerated }: RecoveryCodeModalPro
               <Printer className="h-4 w-4" />
               {t('recovery:modal.print')}
             </ModalButton>
-            <ModalButton variant="primary" onClick={onClose}>
-              {t('recovery:modal.done')}
+            <ModalButton
+              variant="primary"
+              onClick={() => void confirmSaved()}
+              pending={confirmCodes.isPending}
+            >
+              {confirmCodes.isPending
+                ? t('recovery:confirm.pending')
+                : t('recovery:confirm.action')}
             </ModalButton>
           </>
         ) : (
@@ -124,6 +140,11 @@ export function RecoveryCodeModal({ onClose, onGenerated }: RecoveryCodeModalPro
               </li>
             ))}
           </ol>
+          {confirmCodes.isError && (
+            <p role="alert" className="text-sm text-danger-600">
+              {t('recovery:confirm.error')}
+            </p>
+          )}
         </div>
       ) : (
         <form className="space-y-4" onSubmit={submit}>

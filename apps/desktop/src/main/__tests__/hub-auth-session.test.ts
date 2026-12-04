@@ -906,6 +906,7 @@ describe('Store Hub main-process auth custody', () => {
         });
         activeDeviceId = device.deviceId;
         await postAsAdmin('auth.generateRecoveryCode', { currentPassword: fixturePassword });
+        await postAsAdmin('auth.confirmRecoveryCodes', {});
         const cashier = await postAsAdmin<{ id: string }>(
           'users.create',
           {
