@@ -68,5 +68,12 @@
   "recovery": {
     "osAuthPromptDarwin": "restablecer su contraseña de administrador en Puntovivo",
     "osAuthPromptWindows": "Verifique su identidad para restablecer su contraseña de administrador en Puntovivo"
+  },
+  "emergencyRecovery": {
+    "savedTitle": "Código de recuperación de emergencia guardado",
+    "savedDetail": "El código de un solo uso está en este archivo:\n{{path}}\n\nVence en {{minutes}} minutos. Abra Puntovivo, elija ¿Olvidó su contraseña?, ingrese el código y luego elimine el archivo.",
+    "showFile": "Mostrar archivo",
+    "close": "Cerrar",
+    "failedTitle": "La recuperación de emergencia falló"
   }
 }

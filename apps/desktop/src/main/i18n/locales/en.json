@@ -68,5 +68,12 @@
   "recovery": {
     "osAuthPromptDarwin": "reset your Puntovivo administrator password",
     "osAuthPromptWindows": "Verify your identity to reset your Puntovivo administrator password"
+  },
+  "emergencyRecovery": {
+    "savedTitle": "Emergency recovery code saved",
+    "savedDetail": "The one-time code is in this file:\n{{path}}\n\nIt expires in {{minutes}} minutes. Open Puntovivo, choose Forgot your password?, enter the code, then delete the file.",
+    "showFile": "Show file",
+    "close": "Close",
+    "failedTitle": "Emergency recovery failed"
   }
 }

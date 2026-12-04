@@ -235,7 +235,7 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         // 0114 rebuilds 0113's FNE ledger; 0117 rebuilds sale_payments;
         // 0119 creates user_password_metadata, a child of users and tenants,
         // 0120 alters it, 0121 rebuilds account_recovery_codes for batches,
-        // and 0122 adds emergency recovery columns to both tables.
+        // and 0122 rebuilds it again with emergency columns and checks.
         '0096_account_recovery_codes',
         '0097_fiscal_numbering_ranges',
         '0098_drop_desktop_sync_config',

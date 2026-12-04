@@ -8,8 +8,8 @@
  *
  * @module db/schema/auth
  */
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
-import { relations } from 'drizzle-orm';
+import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { relations, sql } from 'drizzle-orm';
 import { nowIso, sqliteNow, userRoleEnum } from './base.js';
 import {
   categories,
@@ -134,6 +134,8 @@ export const users = sqliteTable(
   ]
 );
 
+export const accountRecoveryCodeKinds = ['standard', 'emergency'] as const;
+
 /**
  * Argon2id-hashed one-use recovery codes per admin (batch of 5). Kept outside
  * `users` so no user projection, sync payload or audit snapshot can carry them.
@@ -149,9 +151,7 @@ export const accountRecoveryCodes = sqliteTable(
       .notNull()
       .references(() => tenants.id),
     codeHash: text('code_hash').notNull(),
-    kind: text('kind', { enum: ['standard', 'emergency'] })
-      .notNull()
-      .default('standard'),
+    kind: text('kind', { enum: accountRecoveryCodeKinds }).notNull().default('standard'),
     createdAt: text('created_at').notNull().default(sqliteNow).$defaultFn(nowIso),
     confirmedAt: text('confirmed_at'),
     expiresAt: text('expires_at'),
@@ -159,6 +159,15 @@ export const accountRecoveryCodes = sqliteTable(
   table => [
     index('idx_account_recovery_codes_user').on(table.userId),
     index('idx_account_recovery_codes_tenant').on(table.tenantId),
+    check(
+      'chk_account_recovery_codes_kind',
+      sql`${table.kind} IN (${sql.raw(accountRecoveryCodeKinds.map(kind => `'${kind}'`).join(', '))})`
+    ),
+    // An emergency code is only valid within its short TTL, so it can never be stored without one.
+    check(
+      'chk_account_recovery_codes_emergency_expiry',
+      sql`${table.kind} <> 'emergency' OR ${table.expiresAt} IS NOT NULL`
+    ),
   ]
 );
 

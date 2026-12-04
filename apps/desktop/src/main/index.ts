@@ -8,6 +8,7 @@ import {
   protocol,
   safeStorage,
   session,
+  shell,
   systemPreferences,
   type OpenDialogOptions,
 } from 'electron';
@@ -102,8 +103,10 @@ import {
   type PackagedRecoveryRequest,
 } from './packaged-recovery/mode.js';
 import {
+  EMERGENCY_RECOVERY_APP_RUNNING_REASON,
   isEmergencyRecoveryRequested,
   parseEmergencyRecoveryRequest,
+  reportEmergencyRecoveryFailure,
   secondInstanceExit,
   type DesktopEmergencyRecoveryRequest,
 } from './emergency-recovery/mode.js';
@@ -158,11 +161,23 @@ try {
   emergencyRecoveryRequestError =
     error instanceof Error ? error : new Error('invalid emergency recovery request');
 }
+function failEmergencyRecovery(reason: string): void {
+  reportEmergencyRecoveryFailure(reason, {
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    writeStderr: chunk => process.stderr.write(chunk),
+    showErrorBox: detail => dialog.showErrorBox(t('emergencyRecovery.failedTitle'), detail),
+  });
+}
 // Exit before Electron opens Local State: on a fresh Windows profile a second
 // copy would otherwise create its own safeStorage key and save it over ours.
 if (!packagedRecoveryRequested && !app.requestSingleInstanceLock()) {
   const secondInstance = secondInstanceExit(emergencyRecoveryRequested);
-  process.stderr.write(secondInstance.message);
+  if (emergencyRecoveryRequested) {
+    failEmergencyRecovery(EMERGENCY_RECOVERY_APP_RUNNING_REASON);
+  } else {
+    process.stderr.write(secondInstance.message);
+  }
   app.exit(secondInstance.code);
 }
 // a packaged build never opens DevTools from an inherited env var.
@@ -298,7 +313,7 @@ function handleFatalServerExit({ cause, error }: FatalWorkerExit): void {
   const code = ['PV-WORKER', cause.toUpperCase(), crashErrorCode(error)].filter(Boolean).join('-');
   mainLog.fatal({ cause, code }, 'embedded server worker cannot be restarted');
   if (emergencyRecoveryRequested) {
-    process.stderr.write(`[emergency-recovery] embedded server fatal error (${code})\n`);
+    failEmergencyRecovery(`embedded server fatal error (${code})`);
     app.exit(1);
     return;
   }
@@ -577,26 +592,22 @@ app.whenReady().then(async () => {
   }
 
   if (emergencyRecoveryRequested) {
-    if (emergencyRecoveryRequestError || !emergencyRecoveryRequest) {
-      const reason = emergencyRecoveryRequestError?.message ?? 'request missing';
+    setMainLocale(normalizeMainLocale(app.getLocale()));
+    const reject = (reason: string): void => {
       mainLog.error({ reason }, 'emergency recovery CLI request rejected');
-      process.stderr.write(`[emergency-recovery] ${reason}\n`);
+      failEmergencyRecovery(reason);
       app.exit(2);
+    };
+    if (emergencyRecoveryRequestError || !emergencyRecoveryRequest) {
+      reject(emergencyRecoveryRequestError?.message ?? 'request missing');
       return;
     }
     if (authorityRuntime.authorityMode === 'hub_client') {
-      const reason =
-        'emergency recovery must be run on the authority computer, not a hub client terminal';
-      mainLog.error({ reason }, 'emergency recovery CLI request rejected');
-      process.stderr.write(`[emergency-recovery] ${reason}\n`);
-      app.exit(2);
+      reject('emergency recovery must be run on the authority computer, not a hub client terminal');
       return;
     }
     if (!existsSync(encryptionSetup.dbPath)) {
-      const reason = `no Puntovivo database exists at ${encryptionSetup.dbPath}`;
-      mainLog.error({ reason }, 'emergency recovery CLI request rejected');
-      process.stderr.write(`[emergency-recovery] ${reason}\n`);
-      app.exit(2);
+      reject(`no Puntovivo database exists at ${encryptionSetup.dbPath}`);
       return;
     }
     try {
@@ -604,12 +615,30 @@ app.whenReady().then(async () => {
         request: emergencyRecoveryRequest,
         startServer: () => serverLifecycle.start(),
         stopServer: () => serverLifecycle.stop(),
+        presentation: {
+          platform: process.platform,
+          isPackaged: app.isPackaged,
+          userDataPath: app.getPath('userData'),
+          showSaved: async ({ outputPath, ttlMinutes }) => {
+            const { response } = await dialog.showMessageBox({
+              type: 'info',
+              title: t('app.name'),
+              message: t('emergencyRecovery.savedTitle'),
+              detail: t('emergencyRecovery.savedDetail', { path: outputPath, minutes: ttlMinutes }),
+              buttons: [t('emergencyRecovery.showFile'), t('emergencyRecovery.close')],
+              defaultId: 0,
+              cancelId: 1,
+              noLink: true,
+            });
+            if (response === 0) shell.showItemInFolder(outputPath);
+          },
+        },
       });
       app.exit(0);
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'emergency recovery failed';
       mainLog.error({ reason }, 'emergency recovery CLI failed');
-      process.stderr.write(`[emergency-recovery] ${reason}\n`);
+      failEmergencyRecovery(reason);
       app.exit(1);
     }
     return;

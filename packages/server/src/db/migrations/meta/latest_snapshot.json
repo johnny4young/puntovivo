@@ -6,14 +6,23 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "e28a29c9-f834-4858-bf58-8c3da01e0aa8",
+  "id": "03518bd2-6f95-42d3-98ef-c94d402120ae",
   "internal": {
     "indexes": {}
   },
   "prevId": "c3b8c883-3581-4539-a805-87b38924f903",
   "tables": {
     "account_recovery_codes": {
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chk_account_recovery_codes_emergency_expiry": {
+          "name": "chk_account_recovery_codes_emergency_expiry",
+          "value": "\"account_recovery_codes\".\"kind\" <> 'emergency' OR \"account_recovery_codes\".\"expires_at\" IS NOT NULL"
+        },
+        "chk_account_recovery_codes_kind": {
+          "name": "chk_account_recovery_codes_kind",
+          "value": "\"account_recovery_codes\".\"kind\" IN ('standard', 'emergency')"
+        }
+      },
       "columns": {
         "code_hash": {
           "autoincrement": false,
