@@ -86,6 +86,7 @@ export { captureProcessCrash, flushServerTelemetry } from './observability/index
 export { drainPasswordWork } from './security/passwords.js';
 export {
   EMERGENCY_RECOVERY_ENV_FLAG,
+  formatEmergencyRecoveryOutput,
   issueEmergencyRecoveryCode,
   type EmergencyRecoveryCodeResult,
   type EmergencyRecoverySource,

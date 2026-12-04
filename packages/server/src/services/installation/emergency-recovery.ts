@@ -11,7 +11,12 @@ import { nanoid } from 'nanoid';
 import { EMERGENCY_RECOVERY_TTL_MINUTES } from '@puntovivo/shared/account-recovery';
 import type { DatabaseInstance } from '../../db/index.js';
 import { accountRecoveryCodes, tenants, users } from '../../db/schema.js';
-import { generateRecoveryCode, normalizeRecoveryCode } from '../../security/accountRecovery.js';
+import {
+  generateRecoveryCode,
+  normalizeRecoveryCode,
+  recoveryAttemptKey,
+} from '../../security/accountRecovery.js';
+import { registerSuccess as clearLoginLockout } from '../../security/loginRateLimit.js';
 import { hashPasswordSecurely } from '../../security/passwords.js';
 import { writeAuditLog } from '../audit-logs.js';
 
@@ -111,6 +116,8 @@ export async function issueEmergencyRecoveryCode(
     },
     { behavior: 'immediate' }
   );
+  // A prior lockout can outlast the code's TTL, so a fresh code starts a clean window.
+  clearLoginLockout(db, recoveryAttemptKey(email));
 
   return {
     code,
@@ -118,4 +125,16 @@ export async function issueEmergencyRecoveryCode(
     expiresAt: expiresAtIso,
     ttlMinutes,
   };
+}
+
+/** Plain-text block shared by the desktop and standalone CLIs (the only place the code is shown). */
+export function formatEmergencyRecoveryOutput(result: EmergencyRecoveryCodeResult): string {
+  return [
+    'Puntovivo — Emergency Administrator Recovery Code',
+    `Account:    ${result.email}`,
+    `Code:       ${result.code}`,
+    `Expires at: ${result.expiresAt} (${result.ttlMinutes} minutes, single use)`,
+    'Open Puntovivo -> Forgot password -> enter this code and set a new password.',
+    '',
+  ].join('\n');
 }

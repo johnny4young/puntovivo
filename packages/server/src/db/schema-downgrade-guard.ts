@@ -75,3 +75,30 @@ export function assertSchemaNotNewerThanApp(sqlite: SqliteLike, migrationsFolder
     throw new SchemaNewerThanAppError(applied, bundled);
   }
 }
+
+/**
+ * For maintenance tools that open the DB without migrating: refuses a schema
+ * from a newer build and one that still has migrations pending, so the tool
+ * never upgrades a database underneath the server that owns it.
+ */
+export function assertSchemaMatchesApp(sqlite: SqliteLike, migrationsFolder: string): void {
+  assertSchemaNotNewerThanApp(sqlite, migrationsFolder);
+  let applied: number;
+  try {
+    const row = sqlite.prepare('SELECT COUNT(*) AS n FROM __drizzle_migrations').get() as
+      { n?: number } | undefined;
+    applied = row?.n ?? 0;
+  } catch {
+    applied = 0;
+  }
+  const journal = JSON.parse(
+    readFileSync(resolve(migrationsFolder, 'meta', '_journal.json'), 'utf8')
+  ) as JournalLike;
+  const bundled = journal.entries.length;
+  if (applied < bundled) {
+    throw new Error(
+      `database schema is OLDER than this build: ${applied} of ${bundled} migrations applied. ` +
+        `Start the matching Puntovivo server once so it upgrades the database, then run this tool again.`
+    );
+  }
+}

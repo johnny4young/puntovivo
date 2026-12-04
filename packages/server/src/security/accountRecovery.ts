@@ -89,7 +89,7 @@ export function replaceRecoveryCodeBatch(
         userId,
         tenantId,
         codeHash: entry.codeHash,
-        kind: 'standard',
+        kind: 'standard' as const,
         createdAt: now,
         confirmedAt,
         expiresAt: null,

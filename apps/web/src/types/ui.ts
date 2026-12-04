@@ -108,6 +108,7 @@ export type AuditLogAction =
   | 'auth.recovery_code.confirmed'
   | 'auth.recovered_with_code'
   | 'auth.emergency_recovery_issued'
+  | 'auth.emergency_recovery_acknowledged'
   | 'auth.owner_recovered_locally'
   | 'employee_shift.clock_in'
   | 'employee_shift.clock_out'

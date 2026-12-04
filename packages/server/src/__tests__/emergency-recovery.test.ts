@@ -1,4 +1,6 @@
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -9,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
@@ -24,7 +27,11 @@ import {
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 import { hashPasswordSecurely, verifyPasswordSecurely } from '../security/passwords.js';
-import { __resetForTests as resetLoginRateLimit } from '../security/loginRateLimit.js';
+import {
+  __resetForTests as resetLoginRateLimit,
+  registerFailure as registerLoginFailure,
+} from '../security/loginRateLimit.js';
+import { normalizeRecoveryCode, recoveryAttemptKey } from '../security/accountRecovery.js';
 import {
   EMERGENCY_RECOVERY_ENV_FLAG,
   issueEmergencyRecoveryCode,
@@ -32,6 +39,7 @@ import {
 import {
   parseServerEmergencyCliRequest,
   runServerEmergencyCli,
+  withShellAuthorization,
 } from '../scripts/emergency-recovery.js';
 
 const OLD_PASSWORD = 'OldAdminPassword42!';
@@ -141,6 +149,22 @@ describe('server emergency CLI parser', () => {
         env: { [EMERGENCY_RECOVERY_ENV_FLAG]: '1' },
       })
     ).toThrow(/non-empty database file path/);
+  });
+
+  it('ignores an authorization flag that only a .env file supplied', () => {
+    const afterDotenv = { [EMERGENCY_RECOVERY_ENV_FLAG]: '1', DATABASE_URL: '/tmp/x.db' };
+    expect(() =>
+      parseServerEmergencyCliRequest({
+        argv: ['--email=admin@store.com'],
+        env: withShellAuthorization(afterDotenv, undefined),
+      })
+    ).toThrow(/PUNTOVIVO_EMERGENCY_RECOVERY=1/);
+    expect(
+      parseServerEmergencyCliRequest({
+        argv: ['--email=admin@store.com'],
+        env: withShellAuthorization(afterDotenv, '1'),
+      }).dbPath
+    ).toBe('/tmp/x.db');
   });
 
   it('parses both inline and space-separated arguments', () => {
@@ -269,6 +293,111 @@ describe('emergency recovery code lifecycle', () => {
     expect(statusCleared.emergencyRecoveryNoticeAt).toBeNull();
   });
 
+  it('clears a prior recovery lockout so a freshly issued code works within its TTL', async () => {
+    const admin = await insertUser();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      registerLoginFailure(server.db, '10.0.0.9', recoveryAttemptKey(admin.email));
+    }
+    const issued = await issueEmergencyRecoveryCode(server.db, {
+      email: admin.email,
+      source: 'server_cli',
+    });
+
+    await expect(
+      appRouter.createCaller(context()).auth.recoverWithCode({
+        email: admin.email,
+        recoveryCode: issued.code,
+        newPassword: NEW_PASSWORD,
+      })
+    ).resolves.toMatchObject({ success: true });
+  });
+
+  it('counts only confirmed standard codes as remaining after an emergency recovery', async () => {
+    const admin = await insertUser();
+    const unconfirmedHash = await hashPasswordSecurely('UNUSED-UNCONFIRMED');
+    server.db
+      .insert(accountRecoveryCodes)
+      .values(
+        [0, 1, 2].map(() => ({
+          id: nanoid(),
+          userId: admin.id,
+          tenantId,
+          codeHash: unconfirmedHash,
+          kind: 'standard' as const,
+          confirmedAt: null,
+        }))
+      )
+      .run();
+    const issued = await issueEmergencyRecoveryCode(server.db, {
+      email: admin.email,
+      source: 'server_cli',
+    });
+
+    const recovered = await appRouter.createCaller(context()).auth.recoverWithCode({
+      email: admin.email,
+      recoveryCode: issued.code,
+      newPassword: NEW_PASSWORD,
+    });
+    expect(recovered).toEqual({ success: true, remainingCount: 0 });
+  });
+
+  it('never accepts an emergency code that has no expiry', async () => {
+    const admin = await insertUser();
+    const code = 'ABCDE-FGHJK-MNPQR-STVWX';
+    server.db
+      .insert(accountRecoveryCodes)
+      .values({
+        id: nanoid(),
+        userId: admin.id,
+        tenantId,
+        codeHash: await hashPasswordSecurely(normalizeRecoveryCode(code)),
+        kind: 'emergency',
+        confirmedAt: new Date().toISOString(),
+        expiresAt: null,
+      })
+      .run();
+
+    await expect(
+      appRouter.createCaller(context()).auth.recoverWithCode({
+        email: admin.email,
+        recoveryCode: code,
+        newPassword: NEW_PASSWORD,
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'AUTH_RECOVERY_INVALID' } });
+  });
+
+  it('audits a notice dismissal only for the recovered admin who still has one', async () => {
+    const admin = await insertUser();
+    const otherAdmin = await insertUser();
+    const issued = await issueEmergencyRecoveryCode(server.db, {
+      email: admin.email,
+      source: 'desktop_cli',
+    });
+    await appRouter.createCaller(context()).auth.recoverWithCode({
+      email: admin.email,
+      recoveryCode: issued.code,
+      newPassword: NEW_PASSWORD,
+    });
+
+    const acknowledgements = () =>
+      server.db
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.action, 'auth.emergency_recovery_acknowledged'))
+        .all();
+
+    await appRouter.createCaller(context(otherAdmin)).auth.acknowledgeEmergencyRecovery();
+    expect(acknowledgements()).toHaveLength(0);
+    const adminCaller = appRouter.createCaller(context(admin));
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNoticeAt).not.toBeNull();
+
+    await adminCaller.auth.acknowledgeEmergencyRecovery();
+    await adminCaller.auth.acknowledgeEmergencyRecovery();
+    const rows = acknowledgements();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actorId: admin.id, resourceId: admin.id, tenantId });
+  });
+
   it('rejects expired emergency codes with identical AUTH_RECOVERY_INVALID', async () => {
     const admin = await insertUser();
     const expiredAt = new Date(Date.now() - 20 * 60_000);
@@ -319,6 +448,52 @@ describe('emergency recovery code lifecycle', () => {
         .run();
       await fileServer.close();
       closeDatabase();
+
+      // A DB with pending migrations is refused instead of being upgraded by the CLI.
+      const behindDb = join(tempDir, 'cli-behind.db');
+      copyFileSync(fileDbPath, behindDb);
+      const raw = new Database(behindDb);
+      raw
+        .prepare(
+          'DELETE FROM __drizzle_migrations WHERE created_at = (SELECT MAX(created_at) FROM __drizzle_migrations)'
+        )
+        .run();
+      const appliedBefore = raw.prepare('SELECT COUNT(*) AS n FROM __drizzle_migrations').get();
+      raw.close();
+      await expect(
+        runServerEmergencyCli({
+          argv: ['--db', behindDb, '--email', adminEmail],
+          env: { [EMERGENCY_RECOVERY_ENV_FLAG]: '1' },
+        })
+      ).rejects.toThrow(/OLDER than this build/);
+      const rawAfter = new Database(behindDb);
+      expect(rawAfter.prepare('SELECT COUNT(*) AS n FROM __drizzle_migrations').get()).toEqual(
+        appliedBefore
+      );
+      rawAfter.close();
+
+      if (process.platform !== 'win32') {
+        const readOnlyDir = mkdtempSync(join(tmpdir(), 'puntovivo-emerg-ro-'));
+        chmodSync(readOnlyDir, 0o500);
+        try {
+          await expect(
+            runServerEmergencyCli({
+              argv: [
+                '--db',
+                fileDbPath,
+                '--email',
+                adminEmail,
+                '--output',
+                join(readOnlyDir, 'c.txt'),
+              ],
+              env: { [EMERGENCY_RECOVERY_ENV_FLAG]: '1' },
+            })
+          ).rejects.toThrow(/not writable/);
+        } finally {
+          chmodSync(readOnlyDir, 0o700);
+          rmSync(readOnlyDir, { recursive: true, force: true });
+        }
+      }
 
       const missingDb = join(tempDir, 'does-not-exist.db');
       await expect(

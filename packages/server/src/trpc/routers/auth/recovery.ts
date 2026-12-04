@@ -9,7 +9,7 @@
  *
  * @module trpc/routers/auth/recovery
  */
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { publicProcedure } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import { rateLimitFor } from '../../middleware/procedureRateLimit.js';
@@ -41,6 +41,14 @@ import {
   assertPasswordMeetsPolicy,
   resolvePasswordPolicySync,
 } from '../../../services/password-policy.js';
+
+// An emergency row without an expiry is malformed, so it never verifies.
+function isRecoveryCodeLive(
+  row: { kind: 'standard' | 'emergency'; expiresAt: string | null },
+  nowIso: string
+): boolean {
+  return row.expiresAt === null ? row.kind !== 'emergency' : row.expiresAt > nowIso;
+}
 
 function invalidRecovery(): never {
   throwServerError({
@@ -105,16 +113,33 @@ export const recoveryProcedures = {
   }),
 
   acknowledgeEmergencyRecovery: adminProcedure.mutation(({ ctx }) => {
-    ctx.db
-      .update(userPasswordMetadata)
-      .set({ emergencyRecoveryNoticeAt: null })
-      .where(
-        and(
-          eq(userPasswordMetadata.userId, ctx.user!.id),
-          eq(userPasswordMetadata.tenantId, ctx.tenantId)
-        )
-      )
-      .run();
+    const actorId = ctx.user!.id;
+    ctx.db.transaction(
+      tx => {
+        const cleared = tx
+          .update(userPasswordMetadata)
+          .set({ emergencyRecoveryNoticeAt: null })
+          .where(
+            and(
+              eq(userPasswordMetadata.userId, actorId),
+              eq(userPasswordMetadata.tenantId, ctx.tenantId),
+              isNotNull(userPasswordMetadata.emergencyRecoveryNoticeAt)
+            )
+          )
+          .run();
+        if (cleared.changes === 0) return;
+        // Dismissing the security notice is itself evidence a reviewer must be able to see.
+        writeAuditLog({
+          tx,
+          tenantId: ctx.tenantId,
+          actorId,
+          action: 'auth.emergency_recovery_acknowledged',
+          resourceType: 'user',
+          resourceId: actorId,
+        });
+      },
+      { behavior: 'immediate' }
+    );
     return { acknowledged: true as const };
   }),
 
@@ -261,7 +286,7 @@ export const recoveryProcedures = {
             )
           )
           .all()
-          .filter(row => row.expiresAt === null || row.expiresAt > checkNowIso)
+          .filter(row => isRecoveryCodeLive(row, checkNowIso))
       : [];
 
     const normalizedCode = normalizeRecoveryCode(recoveryCode);
@@ -298,13 +323,14 @@ export const recoveryProcedures = {
     assertPasswordMeetsPolicy(newPassword, policy);
 
     const passwordHash = await hashPasswordSecurely(newPassword);
-    const consumedCodeKind = matchedRow.kind === 'emergency' ? 'emergency' : 'standard';
+    const consumedCodeKind = matchedRow.kind;
     const remainingCount = ctx.db.transaction(
       tx => {
         const now = new Date().toISOString();
         const current = tx
           .select({
             codeHash: accountRecoveryCodes.codeHash,
+            kind: accountRecoveryCodes.kind,
             expiresAt: accountRecoveryCodes.expiresAt,
           })
           .from(accountRecoveryCodes)
@@ -317,10 +343,7 @@ export const recoveryProcedures = {
           )
           .get();
         // A concurrent regeneration, consumption or expiry invalidated this code.
-        if (
-          current?.codeHash !== matchedRow.codeHash ||
-          (current.expiresAt !== null && current.expiresAt <= now)
-        ) {
+        if (current?.codeHash !== matchedRow.codeHash || !isRecoveryCodeLive(current, now)) {
           invalidRecovery();
         }
         if (
@@ -342,7 +365,8 @@ export const recoveryProcedures = {
             and(
               eq(accountRecoveryCodes.userId, target.id),
               eq(accountRecoveryCodes.tenantId, target.tenantId),
-              eq(accountRecoveryCodes.kind, 'standard')
+              eq(accountRecoveryCodes.kind, 'standard'),
+              isNotNull(accountRecoveryCodes.confirmedAt)
             )
           )
           .get();

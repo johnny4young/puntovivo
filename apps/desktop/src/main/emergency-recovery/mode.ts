@@ -54,3 +54,14 @@ export function parseEmergencyRecoveryRequest(input: {
   }
   return { email, outputPath: outputRequested ? rawOutput : null };
 }
+
+/** How a second launch exits; emergency mode must report failure, not a hand-off. */
+export function secondInstanceExit(emergencyRequested: boolean): { code: number; message: string } {
+  return emergencyRequested
+    ? {
+        code: 2,
+        message:
+          '[emergency-recovery] Puntovivo is currently running. Close it before issuing an emergency recovery code.\n',
+      }
+    : { code: 0, message: 'Puntovivo is already running for this user; switching to it.\n' };
+}
