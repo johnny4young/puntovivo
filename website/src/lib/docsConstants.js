@@ -32,6 +32,7 @@ export const SEARCH_SYNONYMS = {
   'payment-profitability':
     'ganancia utilidad nequi bancolombia daviplata transferencia tarjeta efectivo',
   'profitability-report': 'ganancia utilidad margen csv reporte productos nequi bancolombia',
+  'negative-balances': 'saldo negativo favor anticipo abono devolucion anulacion cartera credito',
   'commissions-managers': 'datafono comision comisiones porcentaje gerente tarjeta',
   'how-payment-profitability':
     'ganancia utilidad nequi bancolombia daviplata transferencia tarjeta efectivo',
