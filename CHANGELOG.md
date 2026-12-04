@@ -4,6 +4,97 @@ All notable product changes to Puntovivo are documented here.
 
 ---
 
+## [1.22.0](https://github.com/johnny4young/puntovivo/compare/v1.21.0...v1.22.0) (2026-12-04)
+
+
+### Funcionalidades
+
+* **auth:** add local-CLI emergency admin recovery and post-login security notice ([97b7888](https://github.com/johnny4young/puntovivo/commit/97b7888691685924a95dd4ca899883d00d0a6155))
+* **auth:** add opt-in Touch ID and Windows Hello admin recovery ([10cefe4](https://github.com/johnny4young/puntovivo/commit/10cefe471ea81901b4b35829ece194198ebb7d25))
+* **auth:** cambio obligatorio tras contraseña asignada como opción de política ([9ada7fa](https://github.com/johnny4young/puntovivo/commit/9ada7fa8fdc49c4f997292c29bd6926fb4b412c9))
+* **auth:** confirmar los codigos solo cuando el admin los guardo ([c90fcad](https://github.com/johnny4young/puntovivo/commit/c90fcadb514ed865d6fa25393dd4edd62526bbb9))
+* **auth:** lote de 5 codigos de recuperacion y guardrails sin SMTP ([1308b5f](https://github.com/johnny4young/puntovivo/commit/1308b5fb123001df2f0f81e17ffda9162e75169e))
+* **auth:** lote de 5 códigos de recuperación y guardrails sin SMTP (Parte 1/3) ([1813464](https://github.com/johnny4young/puntovivo/commit/181346426b582419e4cf4117aa587b50357419db))
+* **auth:** política de contraseñas flexible por defecto y configurable por negocio ([0122f4c](https://github.com/johnny4young/puntovivo/commit/0122f4c4238a7e05b0cbfbed32f91615ff335a60))
+* **auth:** política de contraseñas flexible por defecto y configurable por negocio ([a25897d](https://github.com/johnny4young/puntovivo/commit/a25897d5b188b507daad17521ea76961cf2ff809))
+* **auth:** recuperación opcional con Touch ID / Windows Hello en Desktop (Fase 3 de [#647](https://github.com/johnny4young/puntovivo/issues/647)) ([9c6d6ef](https://github.com/johnny4young/puntovivo/commit/9c6d6efa9e1e83556ca71ce9da3fba85340e9bb5))
+* **auth:** válvula de rescate CLI local con código temporal y aviso de seguridad (Fase 2 de [#647](https://github.com/johnny4young/puntovivo/issues/647)) ([90c412f](https://github.com/johnny4young/puntovivo/commit/90c412f6786a295b4ad0eca0af2bfcdd1054109b))
+* **data-import:** permitir pegar celdas desde hojas de cálculo ([d30180b](https://github.com/johnny4young/puntovivo/commit/d30180b9d59924416a909a5a923c4fa76be4ef78))
+* **quotations:** compartir cotizacion por WhatsApp y copiar texto ([1333701](https://github.com/johnny4young/puntovivo/commit/133370168706c3f1315cb2bf747c4413d0df5521))
+* **quotations:** compartir cotizaciones por WhatsApp y portapapeles ([7b9c1a4](https://github.com/johnny4young/puntovivo/commit/7b9c1a40217cbba357c0a4a37e43575bf8530be1))
+* **reports:** listar clientes con saldo de cartera negativo ([d627eb1](https://github.com/johnny4young/puntovivo/commit/d627eb1f0faef9df253e33007a9b2c5432c74211))
+* **reports:** pagina de saldos negativos en el espacio Clientes ([0ebb1cd](https://github.com/johnny4young/puntovivo/commit/0ebb1cdd930ae234dc5b324083b250f72418db5a))
+* **reports:** reporte de saldos negativos de cartera (solo lectura) ([c42a76c](https://github.com/johnny4young/puntovivo/commit/c42a76c2cad297d4d381f71a44a74d26d1c5b8ed))
+* **ui:** simplificar ruta inicial de configuracion y ocultar tarifas redundantes ([e846fd7](https://github.com/johnny4young/puntovivo/commit/e846fd7dd9b003e77d5eed7b2d8eca7c8294569f))
+* **ui:** simplificar ruta inicial de configuración y ocultar tarifas redundantes ([fc389a4](https://github.com/johnny4young/puntovivo/commit/fc389a48d33c4889cf3c8ca469af4e7e7511ee36))
+* **website:** centro de documentación multi-página con verticales y guía v1.21.0 ([b8a6d9a](https://github.com/johnny4young/puntovivo/commit/b8a6d9a3c2a7466bd076259cf89334221451b044))
+* **website:** centro de documentación multi-página con verticales y guía v1.21.0 ([0d94651](https://github.com/johnny4young/puntovivo/commit/0d946510612d2d869b691353d30b9842c3fbe69f))
+
+
+### Correcciones
+
+* **auth:** acotar la cola de recuperacion y contar el intento antes de encolarlo ([25f4301](https://github.com/johnny4young/puntovivo/commit/25f430104a6d5085d75d2e5aabf06ea1e90a9d94))
+* **auth:** caducidad de contraseña sin bloqueos al activarla ni en la caja ([fe00a79](https://github.com/johnny4young/puntovivo/commit/fe00a79a71e2c5fd3e2ad25f70abe4d2960cc4aa))
+* **auth:** cerrar hallazgos de revisión de la política de contraseñas ([333bede](https://github.com/johnny4young/puntovivo/commit/333bede63a662cb46029c14c1641e86e13ced20c))
+* **auth:** cerrar huecos de la revision de la parte 1 de codigos de recuperacion ([3d480e0](https://github.com/johnny4young/puntovivo/commit/3d480e00ac62652196e96180e59f3b6d5a1c4313))
+* **auth:** copiar los códigos iniciales con el helper compartido ([faa0f30](https://github.com/johnny4young/puntovivo/commit/faa0f30960e8b9d6c6fa1d325d683f31c0cc2425))
+* **auth:** enforce recovery code kind and emergency expiry in the database ([d371abf](https://github.com/johnny4young/puntovivo/commit/d371abf86bd087e89efcee41e5e9937a5db59ba0))
+* **auth:** harden the emergency recovery CLI after review ([08039d3](https://github.com/johnny4young/puntovivo/commit/08039d3a168a815c59c0afcb5b500918fa5477e6))
+* **auth:** make Windows Hello recovery reachable and alert admins on OS-auth resets ([23df93c](https://github.com/johnny4young/puntovivo/commit/23df93c4a80a7fcc66f694d137104deb8f4e0ade))
+* **auth:** refrescar la pista de política tras un rechazo del servidor ([5d6f406](https://github.com/johnny4young/puntovivo/commit/5d6f40639b10c6b83ff91b8d4182936ddb5bbe28))
+* **auth:** show emergency recovery notice to every admin and guard the server CLI ([ff3b732](https://github.com/johnny4young/puntovivo/commit/ff3b73240f17b7ca6af5bcd42a225b8d8ea8a70a))
+* **auth:** show every unacknowledged recovery notice to each admin ([4f5a213](https://github.com/johnny4young/puntovivo/commit/4f5a213df1fe201eedb33d0ddc50a8779e2dd3d9))
+* **auth:** verificar los codigos de recuperacion un intento a la vez ([f196d2e](https://github.com/johnny4young/puntovivo/commit/f196d2e3136db22e55e7515e8aa8695896530441))
+* **company:** keep Day-1 step badges monotonic and latch optional group on status shift ([cc78227](https://github.com/johnny4young/puntovivo/commit/cc7822710bc81bd5ceef9ae8f717be553000bf73))
+* **customers:** conservar el error de unidad pagable antes del tope de saldo en el abono en caja ([cf70113](https://github.com/johnny4young/puntovivo/commit/cf701132a79c81bdadec81aec340e4187a716292))
+* **customers:** exigir actor en el libro de cartera y restaurar etiqueta Excel / CSV ([25ccad2](https://github.com/johnny4young/puntovivo/commit/25ccad217df4aeababe1111d3efb64ebda87681b))
+* **customers:** saldar en caja un saldo con residuo menor a una unidad pagable ([79adeec](https://github.com/johnny4young/puntovivo/commit/79adeec199ea71ff2b650a93d2c709dc5bf76bd1))
+* **customers:** validar unidades pagables en abonos en efectivo por cartera ([338d925](https://github.com/johnny4young/puntovivo/commit/338d9257795bf2dc0de600d806ca0ead9d628538))
+* **data-import:** isolate TSV/CSV header quote scanning and clear file input on paste ([bbae74a](https://github.com/johnny4young/puntovivo/commit/bbae74a1ddfc6d8b4559bc63988f0bb5a8140791))
+* **data-import:** keep single-column pastes intact and restore focus after paste ([b66325e](https://github.com/johnny4young/puntovivo/commit/b66325ec2fe80238f33cb45d7c5c8ff759fcf0f8))
+* **desktop:** make the emergency recovery result reachable on packaged Windows ([50b3f7b](https://github.com/johnny4young/puntovivo/commit/50b3f7b3aebfea89f004e1aad98775d905ceb357))
+* **launch-migration:** record tsv as the audit source format for pasted cells ([266cca8](https://github.com/johnny4young/puntovivo/commit/266cca8ab9fc8d7afddad1726583e84f17cb3412))
+* **quotations:** acotar URL de WhatsApp al tope de Windows y endurecer vigencia ([7a929c7](https://github.com/johnny4young/puntovivo/commit/7a929c7893d6245f11f9acd92f88b9c584e515ea))
+* **quotations:** copiar la cotización con el helper compartido ([fd5bb04](https://github.com/johnny4young/puntovivo/commit/fd5bb049c0ff4366b6d9fa13f63015251dd5d55c))
+* **quotations:** limitar el envio por estado y no presentar una vigencia ilegible como abierta ([a3fda22](https://github.com/johnny4young/puntovivo/commit/a3fda2291e4dcfe63ef0ca21ba54b58dd9ba0ef2))
+* **quotations:** restaurar el stub del portapapeles en el test y precisar el comentario del recorte ([c9e4c93](https://github.com/johnny4young/puntovivo/commit/c9e4c936c06b8be43b852c65c4bcb578f1a2c955))
+* **release:** empaquetar con pnpm exec para que Windows encuentre electron-builder ([3d68caa](https://github.com/johnny4young/puntovivo/commit/3d68caa7c5d5ae53c71ffc2154310ed3e3e58640))
+* **release:** run electron-builder through pnpm exec so Windows packaging finds its bin ([b9df9b3](https://github.com/johnny4young/puntovivo/commit/b9df9b38c46f5fbc66cd7a4f3f11ea1051ae84e9))
+* **reports:** alinear saldos negativos con la cartera del cliente ([c59c184](https://github.com/johnny4young/puntovivo/commit/c59c18405b1951941a161f3ba36a1e2154fd9f7e))
+* **reports:** exportar anulaciones como reversión y validar unidades pagables en abonos en efectivo por cartera ([ad1bb4e](https://github.com/johnny4young/puntovivo/commit/ad1bb4ebcb73f51d9d83629e13cccdf591c67f66))
+* **reports:** exportar la anulacion de una venta de otro periodo como reversion ([9b831cd](https://github.com/johnny4young/puntovivo/commit/9b831cd6be8e2f62b39dc4cbd3bd3c4b4bb6cfd7))
+* **reports:** exportar todos los saldos negativos en el CSV ([c95078e](https://github.com/johnny4young/puntovivo/commit/c95078e6717d5c29c3715b2158ae0e284e93f589))
+* **reports:** incluir en la exportacion contable el credito a favor emitido por anulaciones ([50572cc](https://github.com/johnny4young/puntovivo/commit/50572cc312dbc9a32393d440f3b2830677557504))
+* **reports:** quitar la doble extensión del CSV de rentabilidad ([6638aaa](https://github.com/johnny4young/puntovivo/commit/6638aaa3137c98b6be2cf232cf4f9fe74e1cdbf6))
+* **sales:** acotar reversión de cartera en devoluciones con abonos ([e5bdf03](https://github.com/johnny4young/puntovivo/commit/e5bdf03f605c691977d437527ae0a276243c075f))
+* **sales:** validar el desglose previsto de la devolucion y mantener unidades enteras ([fbd619e](https://github.com/johnny4young/puntovivo/commit/fbd619e8f3545657a70f876a0bcab0d3c5f391f6))
+* **web:** copiar al portapapeles también sin contexto seguro ([823e9b1](https://github.com/johnny4young/puntovivo/commit/823e9b1c07f6546ff6745c73bea57982ea867567))
+* **web:** copiar al portapapeles también sin contexto seguro ([1a06ffd](https://github.com/johnny4young/puntovivo/commit/1a06ffd87edab2d85e66261fe6dee9ffc7ab4bc1))
+* **web:** evitar el zoom de iOS al copiar y probar los callers restantes ([46e4f1c](https://github.com/johnny4young/puntovivo/commit/46e4f1c900bdf7b4eb01bc99536ea22e0ab8250d))
+* **website:** alinear guía de corte con contrato vigente e identidad de cartera ([a942c07](https://github.com/johnny4young/puntovivo/commit/a942c07f09e1645df6dcd5f15f2e27497b2ba6df))
+* **website:** limitar la inflexión de la búsqueda a palabras completas ([c5faa00](https://github.com/johnny4young/puntovivo/commit/c5faa00f0b7f4100d8ea91680720055efbf19e86))
+* **website:** limitar la inflexión de la búsqueda a palabras completas ([ebf2301](https://github.com/johnny4young/puntovivo/commit/ebf230140c62f0ee751b0a30ce1299347e240c1e))
+* **website:** mostrar estado de error cuando falla copiar el enlace de sección ([cfb302e](https://github.com/johnny4young/puntovivo/commit/cfb302e00e3564938cce4ec08a3a419bf1e81893))
+* **website:** precisar copy de stock inicial y endurecer test del invariante auditado ([1c21e20](https://github.com/johnny4young/puntovivo/commit/1c21e20381b45d18068e3d394cc8a653821607ec))
+* **website:** preservar orden de cascada de Base.css, quitar estado.css sin uso e incluir OFL-1.1 íntegra ([476ef2a](https://github.com/johnny4young/puntovivo/commit/476ef2a4cd076e58a37d496acbc4ff54f1e1e041))
+* **website:** reabrir navegación al ensanchar, TOC del FAQ y pruebas de enlaces ([08e1b9a](https://github.com/johnny4young/puntovivo/commit/08e1b9a9413723dca03460205f59802085e61c33))
+* **website:** restaurar cascada de la portada y calibrar fuentes de respaldo ([67a88e8](https://github.com/johnny4young/puntovivo/commit/67a88e8252860ec3ca84e60095adfb40159484ed))
+* **website:** robustecer visor, copiado de enlace y filtro de FAQ ([4091410](https://github.com/johnny4young/puntovivo/commit/4091410d59c78c9ae435d3e665f6efe8193c1b7d))
+* **web:** textareas que crecen con su contenido ([6ae3a71](https://github.com/johnny4young/puntovivo/commit/6ae3a717f219e6b355d15680059743be648a05ab))
+
+
+### Rendimiento
+
+* **website:** autoalojar fuentes críticas y dividir CSS por ruta ([f8ddb10](https://github.com/johnny4young/puntovivo/commit/f8ddb10609042fdae84c3fc12494df86f3f141f8))
+* **website:** autoalojar fuentes críticas y dividir CSS por ruta ([e949912](https://github.com/johnny4young/puntovivo/commit/e94991270a7d847bb6c657b458cd84dfa09b1709))
+* **website:** desbloquear Google Fonts, eliminar CLS de búsqueda y añadir caché en Cloudflare Pages ([3826e7d](https://github.com/johnny4young/puntovivo/commit/3826e7d2fcbe1de31bf9971dfe0be309a74c983d))
+
+
+### Refactorizaciones
+
+* **reports:** reutilizar la fila por linea del CSV generico para el credito por anulacion ([633ebe4](https://github.com/johnny4young/puntovivo/commit/633ebe49e0091f3139a2b3baa37a904aeb5fe7d7))
+* **sales:** narrow tier metadata once in hasCartTierPricing ([96bf875](https://github.com/johnny4young/puntovivo/commit/96bf875c2d11395d29027d75089739e3b9ed8f23))
+
 ## [1.21.0](https://github.com/johnny4young/puntovivo/compare/v1.20.1...v1.21.0) (2026-12-03)
 
 
