@@ -3,6 +3,8 @@
  * These APIs are exposed when the app runs inside Electron
  */
 
+import type { PasswordPolicy } from '@puntovivo/shared/password-policy';
+
 export type EmbeddedServerState = 'starting' | 'running' | 'restarting' | 'fatal';
 
 export interface ServerRestartStats {
@@ -445,7 +447,7 @@ export interface SessionAPI {
     presetId: string;
   }) => Promise<{ ok: true } | { ok: false; errorCode: string }>;
   ownerRecovery?: {
-    status: () => Promise<{ available: boolean }>;
+    status: () => Promise<{ available: boolean; passwordPolicy?: PasswordPolicy }>;
     recover: (input: {
       email: string;
       newPassword: string;

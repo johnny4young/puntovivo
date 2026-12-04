@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "072a4035-5ed3-490f-bc0b-f430dbeb8f09",
+  "id": "3976c09d-d973-439f-931f-5e44e25a93b6",
   "internal": {
     "indexes": {}
   },
-  "prevId": "02eac3e1-67a2-41bd-9d4c-8f549e8f4492",
+  "prevId": "4bbce8ac-c6f1-4393-a21c-796e8cfb8ffc",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {},
@@ -39293,6 +39293,81 @@
         }
       },
       "name": "units",
+      "uniqueConstraints": {}
+    },
+    "user_password_metadata": {
+      "checkConstraints": {},
+      "columns": {
+        "must_change_password": {
+          "autoincrement": false,
+          "default": false,
+          "name": "must_change_password",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "integer"
+        },
+        "password_changed_at": {
+          "autoincrement": false,
+          "default": "(datetime('now'))",
+          "name": "password_changed_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "tenant_id": {
+          "autoincrement": false,
+          "name": "tenant_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "user_id": {
+          "autoincrement": false,
+          "name": "user_id",
+          "notNull": true,
+          "primaryKey": true,
+          "type": "text"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "user_password_metadata_tenant_id_tenants_id_fk": {
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "user_password_metadata_tenant_id_tenants_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "user_password_metadata",
+          "tableTo": "tenants"
+        },
+        "user_password_metadata_user_id_users_id_fk": {
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "user_password_metadata_user_id_users_id_fk",
+          "onDelete": "cascade",
+          "onUpdate": "no action",
+          "tableFrom": "user_password_metadata",
+          "tableTo": "users"
+        }
+      },
+      "indexes": {
+        "idx_user_password_metadata_tenant": {
+          "columns": [
+            "tenant_id"
+          ],
+          "isUnique": false,
+          "name": "idx_user_password_metadata_tenant"
+        }
+      },
+      "name": "user_password_metadata",
       "uniqueConstraints": {}
     },
     "users": {

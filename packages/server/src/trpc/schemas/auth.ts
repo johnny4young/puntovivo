@@ -7,6 +7,7 @@
  */
 
 import { z } from 'zod';
+import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH_FLOOR } from '@puntovivo/shared/password-policy';
 import { emailField } from './common.js';
 import { STAFF_PIN_PATTERN } from '../../security/staffPins.js';
 
@@ -24,25 +25,22 @@ export const loginInput = z
   })
   .strict();
 
-export const strongPasswordSchema = z.string().superRefine((password, ctx) => {
-  const validation = validatePasswordStrength(password);
-
-  if (validation.valid) {
-    return;
-  }
-
-  for (const error of validation.errors) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: error,
-    });
-  }
-});
+/**
+ * Baseline password input bounds (4–128 chars). Tenant-specific complexity
+ * rules are enforced inside each procedure using `resolvePasswordPolicySync`.
+ */
+export const passwordInputSchema = z
+  .string()
+  .min(
+    PASSWORD_MIN_LENGTH_FLOOR,
+    `Password must be at least ${PASSWORD_MIN_LENGTH_FLOOR} characters`
+  )
+  .max(PASSWORD_MAX_LENGTH, `Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
 
 export const changePasswordInput = z
   .object({
     currentPassword: z.string().min(1, 'Current password is required'),
-    newPassword: strongPasswordSchema,
+    newPassword: passwordInputSchema,
   })
   .strict();
 
@@ -56,14 +54,14 @@ export const recoverWithCodeInput = z
   .object({
     email: emailField('Invalid email address', { strict: false }),
     recoveryCode: z.string().trim().min(1, 'Recovery code is required').max(64),
-    newPassword: strongPasswordSchema,
+    newPassword: passwordInputSchema,
   })
   .strict();
 
 export const localOwnerRecoveryInput = z
   .object({
     email: emailField('Invalid email address', { strict: false }),
-    newPassword: strongPasswordSchema,
+    newPassword: passwordInputSchema,
   })
   .strict();
 
@@ -130,39 +128,3 @@ export const successOutput = z.object({
   success: z.boolean(),
   message: z.string(),
 });
-
-// ============================================================================
-// Password Validation
-// ============================================================================
-
-/**
- * Validate password strength
- * Extracted from routes/auth.ts so it can be reused
- */
-export function validatePasswordStrength(password: string): {
-  valid: boolean;
-  errors: string[];
-} {
-  const errors: string[] = [];
-
-  if (password.length < 12) {
-    errors.push('Password must be at least 12 characters');
-  }
-  if (!/[A-Z]/.test(password)) {
-    errors.push('Password must contain at least one uppercase letter');
-  }
-  if (!/[a-z]/.test(password)) {
-    errors.push('Password must contain at least one lowercase letter');
-  }
-  if (!/[0-9]/.test(password)) {
-    errors.push('Password must contain at least one number');
-  }
-  if (!/[^A-Za-z0-9]/.test(password)) {
-    errors.push('Password must contain at least one special character');
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors,
-  };
-}

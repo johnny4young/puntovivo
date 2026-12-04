@@ -6,7 +6,15 @@ import { vanillaClient } from '@/lib/trpc';
 import { ensureApiBootstrap } from '@/lib/apiBootstrap';
 import { translateServerError } from '@/lib/translateServerError';
 import { localOwnerRecovery } from './nativeAuthTransport';
-import { getPasswordRequirementMessage, type PasswordRequirementKey } from './passwordPolicy';
+import {
+  DEFAULT_PASSWORD_POLICY,
+  extractServerPasswordPolicy,
+  formatPasswordPolicyRequirements,
+  getPasswordRequirementMessage,
+  normalizePasswordPolicy,
+  translatePasswordRequirement,
+  type PasswordPolicy,
+} from './passwordPolicy';
 
 type RecoveryMode = 'checking' | 'local' | 'code';
 
@@ -32,24 +40,29 @@ export function PasswordRecoveryPanel({
   onBack,
   onRecovered,
 }: PasswordRecoveryPanelProps) {
-  const { t } = useTranslation(['auth', 'common', 'errors']);
+  const { t, i18n } = useTranslation(['auth', 'common', 'errors']);
   const [mode, setMode] = useState<RecoveryMode>(() =>
     localOwnerRecovery() ? 'checking' : 'code'
   );
+  const [activePolicy, setActivePolicy] = useState<PasswordPolicy>(DEFAULT_PASSWORD_POLICY);
   const [error, setError] = useState<unknown>(null);
   const form = useForm<RecoveryFormValues>({
     defaultValues: { email: initialEmail, recoveryCode: '', newPassword: '', confirmPassword: '' },
   });
   const { errors, isSubmitting } = form.formState;
-  const translatePasswordRequirement = (key: PasswordRequirementKey) =>
-    t(`common:passwordPolicy.${key}`);
 
   useEffect(() => {
     const bridge = localOwnerRecovery();
     if (!bridge) return;
     let cancelled = false;
     bridge.status().then(
-      status => !cancelled && setMode(status.available ? 'local' : 'code'),
+      status => {
+        if (cancelled) return;
+        setMode(status.available ? 'local' : 'code');
+        if (status.available && status.passwordPolicy) {
+          setActivePolicy(normalizePasswordPolicy(status.passwordPolicy));
+        }
+      },
       () => !cancelled && setMode('code')
     );
     return () => {
@@ -76,6 +89,10 @@ export function PasswordRecoveryPanel({
       }
       onRecovered(values.email.trim());
     } catch (caught) {
+      const serverPolicy = extractServerPasswordPolicy(caught);
+      if (serverPolicy) {
+        setActivePolicy(serverPolicy);
+      }
       setError(caught);
     }
   });
@@ -153,10 +170,16 @@ export function PasswordRecoveryPanel({
           {...form.register('newPassword', {
             required: t('changePassword.newRequired'),
             validate: value =>
-              getPasswordRequirementMessage(value, translatePasswordRequirement) ?? true,
+              getPasswordRequirementMessage(
+                value,
+                (key, params) => translatePasswordRequirement(t, key, params),
+                activePolicy
+              ) ?? true,
           })}
         />
-        <p className="text-xs text-fg2">{t('changePassword.requirements')}</p>
+        <p className="text-xs text-fg2">
+          {formatPasswordPolicyRequirements(activePolicy, t, i18n.language)}
+        </p>
         {errors.newPassword && (
           <p className="text-sm text-danger-600">{errors.newPassword.message}</p>
         )}

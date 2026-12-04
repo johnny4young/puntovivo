@@ -10,6 +10,7 @@ const {
   clearAccessTokenMock,
   invalidateAuthSessionWorkMock,
   setSessionExpiredHandlerMock,
+  setPasswordChangeRequiredHandlerMock,
   persistSessionMock,
   clearSessionMock,
   resetWorkspacesMock,
@@ -32,6 +33,7 @@ const {
   clearAccessTokenMock: vi.fn(),
   invalidateAuthSessionWorkMock: vi.fn(),
   setSessionExpiredHandlerMock: vi.fn(),
+  setPasswordChangeRequiredHandlerMock: vi.fn(),
   persistSessionMock: vi.fn(),
   clearSessionMock: vi.fn(),
   resetWorkspacesMock: vi.fn(),
@@ -74,6 +76,7 @@ vi.mock('@/lib/trpc', () => ({
   clearAccessToken: clearAccessTokenMock,
   invalidateAuthSessionWork: invalidateAuthSessionWorkMock,
   setAuthSessionExpiredHandler: setSessionExpiredHandlerMock,
+  setPasswordChangeRequiredHandler: setPasswordChangeRequiredHandlerMock,
   vanillaClient: {
     setupReadiness: { get: { query: async () => ({ blockerCount: 0, acknowledgedAt: null }) } },
     health: { check: { query: () => healthCheckMock() } },
@@ -289,6 +292,31 @@ describe('AuthProvider — bootstrap', () => {
     expect(screen.getByTestId('tenant')).toHaveTextContent('demo');
     expect(setAccessTokenMock).toHaveBeenCalledWith('tok-1');
     expect(persistSessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('flags the signed-in user when a request reports an expired password mid-session', async () => {
+    refreshMutateMock.mockResolvedValue({ token: 'tok-1' });
+    meQueryMock.mockResolvedValue(sessionPayload);
+
+    function Probe() {
+      const auth = useAuth();
+      return <span data-testid="expired">{auth.user?.passwordExpired ? 'yes' : 'no'}</span>;
+    }
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByTestId('expired')).toHaveTextContent('no'));
+
+    const handler = setPasswordChangeRequiredHandlerMock.mock.calls.at(-1)?.[0] as (
+      reason: 'expired' | 'assigned'
+    ) => void;
+    act(() => handler('expired'));
+    expect(screen.getByTestId('expired')).toHaveTextContent('yes');
   });
 
   it('treats UNAUTHORIZED on refresh as silent unauthenticated (no console.error)', async () => {

@@ -1,6 +1,6 @@
 {
   "extends": "johnny4young/centinela-memory/base.json@main",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "size": {
     "ignore": [
       "pnpm-lock.yaml",

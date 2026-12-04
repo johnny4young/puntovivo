@@ -15,7 +15,7 @@ flowchart TB
       subgraph Worker["Server Worker Thread (worker_threads)"]
         direction TB
         F["Fastify 5<br/>embedded :8090"]
-        T["tRPC router<br/>79 domain routers"]
+        T["tRPC router<br/>80 domain routers"]
         DB[("better-sqlite3-multiple-ciphers<br/>Node-API SQLCipher<br/>data.db")]
         SSE["SSE<br/>/api/realtime/*"]
         F --> T

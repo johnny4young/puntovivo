@@ -100,8 +100,8 @@ export function CompanyCashCloseSettingsCard() {
   };
 
   const handleSaveCommissions = () => {
-    // The server replaces the whole map, so keep rates this card does not edit.
-    const nextRates: Record<string, number> = { ...serverFeeRates };
+    // The server merges this patch, so rates the card does not show are kept.
+    const nextRates: Record<string, number> = {};
     for (const method of COMMISSION_METHODS) {
       const raw = getFeeDisplay(method).trim().replace(',', '.');
       if (!raw) {

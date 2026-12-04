@@ -192,6 +192,7 @@ const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'customer.ledger.adjust',
   'fiscal.settings.update',
   'cash_close.settings.update',
+  'password_policy.update',
   'product.delete',
   'product.variant_matrix.create',
   'inventory.serial.receive',

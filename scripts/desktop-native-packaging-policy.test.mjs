@@ -28,6 +28,15 @@ const builderConfig = readFileSync(
 );
 const webViteConfig = readFileSync(new URL('../apps/web/vite.config.ts', import.meta.url), 'utf8');
 
+test('packaging workflows run the workspace electron-builder through pnpm, not npx', () => {
+  // npx under Node 26.14 on Windows resolved pnpm's bin shim against the
+  // package dir and loaded apps/electron-builder/cli.js, failing the release.
+  for (const workflow of [releaseWorkflow, manualWorkflow]) {
+    assert.doesNotMatch(workflow, /npx electron-builder/);
+  }
+  assert.equal(releaseWorkflow.match(/pnpm exec electron-builder --/g)?.length, 3);
+});
+
 test('electron-builder packages the exact runtime the workspace develops against', () => {
   // electron-builder does not read node_modules/electron: it downloads its
   // own runtime from the explicit electronVersion key. That key and the

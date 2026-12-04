@@ -13,10 +13,15 @@ import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { useAuth } from '@/features/auth/AuthProvider';
 import {
+  formatPasswordPolicyRequirements,
   getPasswordRequirementMessage,
-  type PasswordRequirementKey,
+  normalizePasswordPolicy,
+  translatePasswordRequirement,
+  type PasswordPolicy,
 } from '@/features/auth/passwordPolicy';
+import { usePasswordPolicyRefresh } from '@/features/auth/usePasswordPolicyRefresh';
 import { onErrorToast } from '@/lib/mutationHelpers';
+import { translateServerError } from '@/lib/translateServerError';
 import { RolePermissionAudit } from './RolePermissionAudit';
 import { StaffPinModal } from './StaffPinModal';
 import { Badge } from '@/components/ui';
@@ -52,18 +57,25 @@ function mapUserToForm(user: User | null): UserFormValues {
 interface UserFormModalProps {
   isOpen: boolean;
   user: User | null;
+  passwordPolicy: PasswordPolicy;
   isSaving: boolean;
   error: string | null;
   onClose: () => void;
   onSubmit: (values: UserFormValues) => Promise<void>;
 }
-function UserFormModal({ isOpen, user, isSaving, error, onClose, onSubmit }: UserFormModalProps) {
-  const { t } = useTranslation(['settings', 'common']);
+function UserFormModal({
+  isOpen,
+  user,
+  passwordPolicy,
+  isSaving,
+  error,
+  onClose,
+  onSubmit,
+}: UserFormModalProps) {
+  const { t, i18n } = useTranslation(['settings', 'common']);
   const form = useForm<UserFormValues>({
     defaultValues: mapUserToForm(user),
   });
-  const translatePasswordRequirement = (key: PasswordRequirementKey) =>
-    t(`common:passwordPolicy.${key}`);
   const handleSubmit = form.handleSubmit(onSubmit);
   const isCreate = !user;
   return (
@@ -147,9 +159,16 @@ function UserFormModal({ isOpen, user, isSaving, error, onClose, onSubmit }: Use
               {...form.register('password', {
                 required: t('users.form.passwordRequired'),
                 validate: value =>
-                  getPasswordRequirementMessage(value, translatePasswordRequirement) ?? true,
+                  getPasswordRequirementMessage(
+                    value,
+                    (key, params) => translatePasswordRequirement(t, key, params),
+                    passwordPolicy
+                  ) ?? true,
               })}
             />
+            <p className="mt-1 text-xs text-fg2">
+              {formatPasswordPolicyRequirements(passwordPolicy, t, i18n.language)}
+            </p>
             {form.formState.errors.password && (
               <p className="mt-1 text-sm text-danger-500">
                 {form.formState.errors.password.message}
@@ -166,6 +185,7 @@ function UserFormModal({ isOpen, user, isSaving, error, onClose, onSubmit }: Use
 interface ResetPasswordModalProps {
   isOpen: boolean;
   user: User | null;
+  passwordPolicy: PasswordPolicy;
   isSaving: boolean;
   error: string | null;
   onClose: () => void;
@@ -174,12 +194,13 @@ interface ResetPasswordModalProps {
 function ResetPasswordModal({
   isOpen,
   user,
+  passwordPolicy,
   isSaving,
   error,
   onClose,
   onSubmit,
 }: ResetPasswordModalProps) {
-  const { t } = useTranslation(['settings', 'common']);
+  const { t, i18n } = useTranslation(['settings', 'common']);
   const form = useForm<{
     password: string;
   }>({
@@ -187,8 +208,6 @@ function ResetPasswordModal({
       password: '',
     },
   });
-  const translatePasswordRequirement = (key: PasswordRequirementKey) =>
-    t(`common:passwordPolicy.${key}`);
   const handleSubmit = form.handleSubmit(async values => {
     await onSubmit(values.password);
   });
@@ -224,9 +243,16 @@ function ResetPasswordModal({
             {...form.register('password', {
               required: t('users.form.passwordRequired'),
               validate: value =>
-                getPasswordRequirementMessage(value, translatePasswordRequirement) ?? true,
+                getPasswordRequirementMessage(
+                  value,
+                  (key, params) => translatePasswordRequirement(t, key, params),
+                  passwordPolicy
+                ) ?? true,
             })}
           />
+          <p className="mt-1 text-xs text-fg2">
+            {formatPasswordPolicyRequirements(passwordPolicy, t, i18n.language)}
+          </p>
           {form.formState.errors.password && (
             <p className="mt-1 text-sm text-danger-500">{form.formState.errors.password.message}</p>
           )}
@@ -240,10 +266,12 @@ function canManageUsers(role: UserRole | undefined): boolean {
   return role === 'admin';
 }
 export function UsersPage() {
-  const { t } = useTranslation('settings');
-  const { user: currentUser, logout } = useAuth();
+  const { t } = useTranslation(['settings', 'errors']);
+  const { user: currentUser, tenant, logout } = useAuth();
+  const passwordPolicy = normalizePasswordPolicy(tenant?.settings?.passwordPolicy);
   const toast = useToast();
   const utils = trpc.useUtils();
+  const refreshPasswordPolicy = usePasswordPolicyRefresh();
   const usersQuery = trpc.users.list.useQuery({
     page: 1,
     perPage: 50,
@@ -267,9 +295,10 @@ export function UsersPage() {
         title: t('users.toast.created'),
       });
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'settings:users.toast.createError',
-    }),
+    onError: error => {
+      refreshPasswordPolicy(error);
+      onErrorToast(toast, t, { titleKey: 'settings:users.toast.createError' })(error);
+    },
   });
   const updateMutation = useCriticalMutation('users.update', {
     onSuccess: async (_data, variables) => {
@@ -292,9 +321,10 @@ export function UsersPage() {
         title: t('users.toast.updated'),
       });
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'settings:users.toast.updateError',
-    }),
+    onError: error => {
+      refreshPasswordPolicy(error);
+      onErrorToast(toast, t, { titleKey: 'settings:users.toast.updateError' })(error);
+    },
   });
   const resetPasswordMutation = trpc.users.resetPassword.useMutation({
     onSuccess: async (_data, variables) => {
@@ -311,9 +341,10 @@ export function UsersPage() {
         title: t('users.toast.passwordReset'),
       });
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'settings:users.toast.updateError',
-    }),
+    onError: error => {
+      refreshPasswordPolicy(error);
+      onErrorToast(toast, t, { titleKey: 'settings:users.toast.updateError' })(error);
+    },
   });
   const setStaffPinMutation = useCriticalMutation('users.setStaffPin', {
     onSuccess: async data => {
@@ -506,8 +537,17 @@ export function UsersPage() {
           key={editingUser?.id ?? 'new-user'}
           isOpen
           user={editingUser}
+          passwordPolicy={passwordPolicy}
           isSaving={createMutation.isPending || updateMutation.isPending}
-          error={createMutation.error?.message ?? updateMutation.error?.message ?? null}
+          error={
+            createMutation.error || updateMutation.error
+              ? translateServerError(
+                  createMutation.error ?? updateMutation.error,
+                  t,
+                  t('errors:server.unknown')
+                )
+              : null
+          }
           onClose={() => {
             setIsUserModalOpen(false);
             setEditingUser(null);
@@ -520,8 +560,13 @@ export function UsersPage() {
         key={passwordUser?.id ?? 'reset-user'}
         isOpen={!!passwordUser}
         user={passwordUser}
+        passwordPolicy={passwordPolicy}
         isSaving={resetPasswordMutation.isPending}
-        error={resetPasswordMutation.error?.message ?? null}
+        error={
+          resetPasswordMutation.error
+            ? translateServerError(resetPasswordMutation.error, t, t('errors:server.unknown'))
+            : null
+        }
         onClose={() => setPasswordUser(null)}
         onSubmit={async password => {
           if (!passwordUser) {

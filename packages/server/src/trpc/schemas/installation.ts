@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { VERTICAL_PRESET_IDS } from '@puntovivo/shared/vertical-presets';
-import { strongPasswordSchema } from './auth.js';
+import { passwordInputSchema } from './auth.js';
 import { emailField } from './common.js';
 
 /** One-time local installation claim; no user-selected tenant identity or privilege. */
@@ -13,7 +13,7 @@ export const completeInstallationInput = z
       .transform(value => value.toLowerCase()),
     ownerName: z.string().trim().min(1).max(120),
     email: emailField('Invalid email address').pipe(z.string().max(254)),
-    password: strongPasswordSchema.pipe(z.string().max(128)),
+    password: passwordInputSchema,
     businessName: z.string().trim().min(1).max(120),
     siteName: z.string().trim().min(1).max(120),
     countryCode: z.string().regex(/^[A-Z]{2}$/),

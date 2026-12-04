@@ -89,11 +89,20 @@
     "pageDescription": "Preparing the requested workspace module."
   },
   "passwordPolicy": {
-    "minLength": "Password must be at least 12 characters",
+    "minLength": "Password must be at least {{min}} characters",
+    "maxLength": "Password must be at most {{max}} characters",
     "uppercase": "Password must contain at least one uppercase letter",
     "lowercase": "Password must contain at least one lowercase letter",
     "number": "Password must contain at least one number",
-    "specialCharacter": "Password must contain at least one special character"
+    "specialCharacter": "Password must contain at least one special character",
+    "summaryMinOnly": "Use a password of at least {{min}} characters.",
+    "summaryWithRules": "Use a password of at least {{min}} characters, including {{rules}}.",
+    "rules": {
+      "uppercase": "uppercase letters",
+      "lowercase": "lowercase letters",
+      "number": "numbers",
+      "specialCharacter": "special characters"
+    }
   },
   "toast": {
     "dismiss": "Dismiss {{title}}",

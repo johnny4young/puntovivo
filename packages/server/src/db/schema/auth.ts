@@ -153,6 +153,29 @@ export const accountRecoveryCodes = sqliteTable(
   table => [index('idx_account_recovery_codes_tenant').on(table.tenantId)]
 );
 
+/**
+ * Per-user password lifecycle metadata (latest change timestamp). Kept outside
+ * `users` so existing user projections, sync payloads, and audit snapshots
+ * retain their shape across upgrades.
+ */
+export const userPasswordMetadata = sqliteTable(
+  'user_password_metadata',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id),
+    passwordChangedAt: text('password_changed_at').notNull().default(sqliteNow).$defaultFn(nowIso),
+    // Set when an administrator assigned the password; cleared by any self-chosen change.
+    mustChangePassword: integer('must_change_password', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+  },
+  table => [index('idx_user_password_metadata_tenant').on(table.tenantId)]
+);
+
 export const usersRelations = relations(users, ({ one, many }) => ({
   tenant: one(tenants, {
     fields: [users.tenantId],

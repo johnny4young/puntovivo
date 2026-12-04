@@ -309,11 +309,11 @@ describe('Users tRPC Router', () => {
       caller.users.create({
         email: 'weak-user@example.com',
         name: 'Weak User',
-        password: 'weakpass1',
+        password: '123',
         role: 'cashier',
         isActive: true,
       })
-    ).rejects.toThrow('Password must be at least 12 characters');
+    ).rejects.toThrow('Password must be at least 4 characters');
 
     const created = await caller.users.create({
       email: 'strong-user@example.com',
@@ -326,9 +326,9 @@ describe('Users tRPC Router', () => {
     await expect(
       caller.users.resetPassword({
         id: created.id,
-        newPassword: 'weakpass1',
+        newPassword: '123',
       })
-    ).rejects.toThrow('Password must be at least 12 characters');
+    ).rejects.toThrow('Password must be at least 4 characters');
   });
 
   it('sets and clears a staff PIN without exposing its hash', async () => {

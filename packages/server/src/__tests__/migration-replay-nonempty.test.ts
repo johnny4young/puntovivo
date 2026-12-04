@@ -177,10 +177,10 @@ const FIXTURES: HistoricalFixture[] = [
     },
   },
   {
-    name: 'credit return allocations and store-credit movements upgraded through 0119 index rules',
+    name: 'credit return allocations and store-credit movements upgraded through 0121 index rules',
     afterIdx: 118,
     because:
-      '0119 widens idx_sale_return_allocations_return_payment to include destination and adds idx_store_credit_movements_void_issue so collected credit sales split cleanly without losing duplicate-allocation or duplicate-void-issue guards',
+      '0121 widens idx_sale_return_allocations_return_payment to include destination and adds idx_store_credit_movements_void_issue so collected credit sales split cleanly without losing duplicate-allocation or duplicate-void-issue guards',
     seed: sqlite => {
       sqlite.exec(`
         INSERT INTO tenants (id, name, slug) VALUES ('t-ret-118', 'Ret118', 'ret-118');

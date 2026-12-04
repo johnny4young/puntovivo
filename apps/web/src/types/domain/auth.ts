@@ -2,6 +2,7 @@
 // monolithic `types/domain.ts`,  slice 28). String-literal unions
 // live in `../ui`.
 
+import type { PasswordPolicy } from '@puntovivo/shared/password-policy';
 import type { RegisterZoneOverrides } from '@puntovivo/shared/register-zones';
 import type { VerticalPresetId } from '@puntovivo/shared/vertical-presets';
 import type { UserRole } from '../ui';
@@ -14,6 +15,9 @@ export interface User {
   role: UserRole;
   tenantId: string;
   isActive?: boolean | null;
+  passwordExpired?: boolean;
+  /** An administrator assigned the password and the business requires replacing it. */
+  passwordChangeRequired?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -73,6 +77,8 @@ export interface TenantSettings {
   };
   /** Admin overrides of the register zones; absent zones follow the profile. */
   registerZones?: RegisterZoneOverrides;
+  /** Tenant-configured password strength and expiration rules. */
+  passwordPolicy?: PasswordPolicy;
 }
 
 export interface Site {

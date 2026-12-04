@@ -1,5 +1,6 @@
 import { ipcRenderer } from 'electron';
 
+import type { OwnerRecoveryStatus } from '../main/server-host/contract.js';
 import type {
   HubAccessGrant,
   HubApiRequest,
@@ -28,7 +29,7 @@ export interface SessionAPI {
     presetId: string;
   }) => Promise<{ ok: true } | { ok: false; errorCode: string }>;
   ownerRecovery: {
-    status: () => Promise<{ available: boolean }>;
+    status: () => Promise<OwnerRecoveryStatus>;
     recover: (input: {
       email: string;
       newPassword: string;

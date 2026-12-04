@@ -12,9 +12,18 @@ function fixture(overrides: Partial<Dependencies> = {}, recover?: (input: unknow
   const window = { isDestroyed: () => false, webContents: sender };
   const event = { sender, senderFrame: frame };
   const calls: unknown[] = [];
+  const passwordPolicy = {
+    minLength: 4,
+    requireUppercase: false,
+    requireLowercase: false,
+    requireNumber: false,
+    requireSpecialChar: false,
+    expirationDays: null,
+  };
   const server = {
     localOwnerRecovery: {
       isAvailable: () => true,
+      getStatus: () => ({ available: true as const, passwordPolicy }),
       recover: async (input: unknown) => {
         calls.push(input);
         if (recover) return recover(input);
@@ -36,7 +45,17 @@ function fixture(overrides: Partial<Dependencies> = {}, recover?: (input: unknow
 
 test('forwards the request from the local main window to the embedded server', async () => {
   const f = fixture();
-  assert.deepEqual(await f.handlers.status(f.event), { available: true });
+  assert.deepEqual(await f.handlers.status(f.event), {
+    available: true,
+    passwordPolicy: {
+      minLength: 4,
+      requireUppercase: false,
+      requireLowercase: false,
+      requireNumber: false,
+      requireSpecialChar: false,
+      expirationDays: null,
+    },
+  });
   const input = { email: 'owner@example.com', newPassword: 'FreshOwnerPassword42!' };
   assert.deepEqual(await f.handlers.recover(f.event, input), { ok: true });
   assert.deepEqual(f.calls, [input]);

@@ -57,6 +57,10 @@ touches both frontend and backend should pass both `ci:web` and `ci:server`.
   `node scripts/check-documentation-translations.mjs`; see
   [documentation language rules](./docs/TRANSLATIONS.md).
 
+## Contribution licensing
+
+Puntovivo is dual-licensed under [GNU AGPLv3](./LICENSE) and a [commercial license](./COMMERCIAL-LICENSE.md). By submitting a contribution, you grant the copyright holder a perpetual, irrevocable, worldwide, non-exclusive, royalty-free, sublicensable copyright and patent license to use, modify, redistribute, and relicense your contribution as part of Puntovivo (including under AGPLv3 and commercial licenses).
+
 ## Reporting security issues
 
 Please do not open public issues for security vulnerabilities. See

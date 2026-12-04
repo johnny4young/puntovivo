@@ -2,7 +2,7 @@
 
 **Idioma:** Español · [English](../PROJECT-STATUS.md)
 
-> Actualizado: 2026-11-28. Esta es la fuente pública de referencia sobre las
+> Actualizado: 2026-12-03. Esta es la fuente pública de referencia sobre las
 > capacidades entregadas y la preparación para publicar versiones. La priorización
 > interna, las estimaciones y las notas de ejecución permanecen en un archivo
 > privado de planificación ignorado por Git.
@@ -228,11 +228,26 @@ El candidato validado actual incluye:
   pantalla del cliente si está activa: el QR EMVCo del banco leído con el
   escáner se muestra tal cual; si no hay, el QR escribe el destino y el monto.
   El cajero escribe los últimos dígitos o la referencia del comprobante antes
-  de confirmar, y queda guardada con el pago e impresa en el recibo. Las
-  transferencias se siguen confirmando a mano: el cobro se confirma solo cuando
-  un proveedor de billetera tiene integración real y sus credenciales, y
-  ninguno la tiene todavía. Una sede con un destino ya no avisa que solo hay
-  efectivo configurado;
+  de confirmar, y queda guardada con el pago e impresa en el recibo. Cada QR
+  mostrado queda registrado con su sede, monto y destino, y la venta completada
+  enlaza a él su pago por transferencia con ese destino congelado; los QR sin
+  usar vencen a las 24 horas. Cada pago por transferencia tiene un estado,
+  Operaciones registra los abonos manuales y los suma en centavos exactos (el
+  excedente y los abonos contra cobros rechazados o anulados quedan como
+  evidencia, nunca se aplican), y el recibo y el cierre del día muestran lo
+  confirmado, lo pendiente y lo no aplicado por destino. Las transferencias se
+  siguen confirmando a mano: el cobro se confirma solo cuando un proveedor de
+  billetera tiene integración real y sus credenciales, y ninguno la tiene
+  todavía, y ninguna conexión con el banco trae los abonos. Una sede con un
+  destino ya no avisa que solo hay efectivo configurado;
+- rentabilidad por medio de pago: ingresos, costo de lo vendido, ganancia
+  bruta, comisiones, ganancia neta y margen por medio de pago y por destino de
+  transferencia, con los pagos mixtos repartidos al centavo y las devoluciones
+  restadas en su propia fecha, filtrada por sede, medio de pago y atajos de
+  fecha local, y exportable a CSV. La tarifa de comisión de cada medio se
+  congela en cada pago al vender. El cierre del día muestra el mismo desglose
+  en vivo, fuera de la evidencia firmada, a los administradores por defecto y a
+  los gerentes solo si el dueño lo permite;
 - reservas por sede con controles de capacidad y solapamiento, llegada explícita
   y asignación de una reserva a una cuenta sin ventas vacías; creación versionada
   de entregas, despacho de repartidor y cancelación desde la UI sin cobro ni

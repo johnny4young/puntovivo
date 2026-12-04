@@ -1,12 +1,12 @@
 {
   "name": "puntovivo",
-  "version": "1.20.1",
+  "version": "1.21.0",
   "description": "Modern POS Solutions System - Desktop Application",
   "author": {
     "name": "johnny4young",
     "email": "asesordeprogramacion@gmail.com"
   },
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "private": true,
   "packageManager": "pnpm@11.7.0",
   "workspaces": [
@@ -66,20 +66,20 @@
     "ci:docs": "node --test scripts/check-documentation-translations.test.mjs && node scripts/check-documentation-translations.mjs --inventory"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
+    "@axe-core/playwright": "^4.14.1",
     "@electron-stagewright/plugin-budget": "0.2.0",
     "@electron/asar": "4.2.1",
-    "@playwright/test": "^1.64.1",
-    "@types/node": "^26.6.6",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11",
     "@typescript/native": "npm:typescript@^7.0.2",
     "argon2": "^0.45.2",
-    "axe-core": "^4.14.0",
+    "axe-core": "^4.14.1",
     "better-sqlite3": "npm:better-sqlite3-multiple-ciphers@^13.0.3",
     "lighthouse": "^13.6.0",
-    "listr2": "^11.4.0",
+    "listr2": "^11.4.1",
     "nanoid": "^6.0.2",
     "oxlint": "^1.85.0",
-    "prettier": "^3.9.10",
+    "prettier": "^3.10.1",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "engines": {

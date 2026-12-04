@@ -4,6 +4,62 @@ All notable product changes to Puntovivo are documented here.
 
 ---
 
+## [1.21.0](https://github.com/johnny4young/puntovivo/compare/v1.20.1...v1.21.0) (2026-12-03)
+
+
+### Funcionalidades
+
+* **payments:** accumulate manual transfer deposits and reconcile them ([a3e92f8](https://github.com/johnny4young/puntovivo/commit/a3e92f85ccab97ba2911c1db47b1c1da10c072d3))
+* **payments:** accumulate manual transfer deposits and reconcile them in Operations ([5074b79](https://github.com/johnny4young/puntovivo/commit/5074b7937db438ec145d018736d8aca59ad0930f))
+* **payments:** record the static QR on screen and give transfer tenders a lifecycle ([d6f5c82](https://github.com/johnny4young/puntovivo/commit/d6f5c8251123eb8fa3d4c1fb708a752d8a246d05))
+* **reports:** agregar filtros, comisiones y sub-canales a rentabilidad por medio de pago ([77c451d](https://github.com/johnny4young/puntovivo/commit/77c451de5fb4799136480cd3ffc4e314c3aba1e0))
+* **reports:** break down profitability by payment method and align local dates ([2db1590](https://github.com/johnny4young/puntovivo/commit/2db1590b41ac48f723c89cb717aa43b0bba5a133))
+* **reports:** gate profitability to admins and clarify the payment-method totals ([028d998](https://github.com/johnny4young/puntovivo/commit/028d9984ecd3ebcedf8aa1a07253b3258e36f576))
+* **reports:** print the transfer evidence and split it in the day close ([0b0fa5f](https://github.com/johnny4young/puntovivo/commit/0b0fa5f71f148038f7eb516e2f2fd6b6b90d5337))
+* **reports:** rentabilidad por medio de pago, sub-canales, comisiones y filtros ([97434cc](https://github.com/johnny4young/puntovivo/commit/97434ccb2ab24ae31c2284d71079c43f07c94ee0))
+
+
+### Correcciones
+
+* **backup:** close the backup source connection when its setup throws ([d4feafe](https://github.com/johnny4young/puntovivo/commit/d4feafe1a63177d3f16c1d238f77064b4ee785bc))
+* **ci:** harden Windows Electron main-thread gate against host I/O stalls ([3d94a53](https://github.com/johnny4young/puntovivo/commit/3d94a535878180586878f1a6954cbf2b6fd14d6c))
+* combinar comisiones por medio de pago y normalizar fechas de rentabilidad ([8ec3c8f](https://github.com/johnny4young/puntovivo/commit/8ec3c8fb196ce088ffd25f7bf38e7de550eff69e))
+* **deps:** adapt to the i18next 27 and xmldom 0.9 types ([3c74b04](https://github.com/johnny4young/puntovivo/commit/3c74b04df34c7dfb589eaca59819035bc2e5bf8a))
+* **payments:** adopt migration 0117, refresh contract snapshot and clear lint warnings ([a018de6](https://github.com/johnny4young/puntovivo/commit/a018de60c8b18c0ad0c4ffd02461f3dde4189425))
+* **payments:** bound the reconciliation counters to the current day ([6bfb442](https://github.com/johnny4young/puntovivo/commit/6bfb4423612404ce86dbb4f5f4050889a0d8bcd8))
+* **payments:** compute server deposit metrics, prune dead symbols and polish Spanish copy ([a6f02eb](https://github.com/johnny4young/puntovivo/commit/a6f02eb5a79e218afe9a8a9078eddef4238c1407))
+* **payments:** count open QR presentations on the server ([35bde93](https://github.com/johnny4young/puntovivo/commit/35bde93965aee7ceaae76a1bf99f3d971795da91))
+* **payments:** drop the client fallback for deposit metrics ([fa885ad](https://github.com/johnny4young/puntovivo/commit/fa885ad57d856ca7d50db82b8ae05db780530d4e))
+* **payments:** drop the QR preview note and shorten the static QR warning ([ee3c9db](https://github.com/johnny4young/puntovivo/commit/ee3c9dbda94a8ecd70321c4505bcbe5f4b32fb6d))
+* **payments:** harden transfer reconciliation counters, outbox filters and UI state ([805ce2e](https://github.com/johnny4young/puntovivo/commit/805ce2ea2cba4629736d144bb8126d33bc1c338f))
+* **payments:** link QR presentations from real sales and close review gaps ([9a80b50](https://github.com/johnny4young/puntovivo/commit/9a80b50f9328323a8a89cf3acc97e6893b6bfde2))
+* **payments:** localize presentation conflicts and cover the presentation procedures ([ca6fa73](https://github.com/johnny4young/puntovivo/commit/ca6fa7319ebd9b1b4d304dab2ac2e580ee3b79d2))
+* **payments:** remove dead outbox props, filler copy, phase tags and harden section tests ([f753843](https://github.com/johnny4young/puntovivo/commit/f7538438472015dee696f4b8479c21291b7d3951))
+* **payments:** repair CI and harden QR presentations and manual deposits ([01894a0](https://github.com/johnny4young/puntovivo/commit/01894a027524be0a9e60a7e2dfd062d81d914937))
+* **payments:** replace closed presentations and preview only valid QR payloads ([b17781b](https://github.com/johnny4young/puntovivo/commit/b17781bfd1b7b8dea4d97c13eacc04df5d635d97))
+* **payments:** resolve PR 594 adversarial review and tenant-isolation findings ([6cccc3a](https://github.com/johnny4young/puntovivo/commit/6cccc3a015c7ff2970faf455dad6488f90ad990f))
+* **payments:** rotate expired QR presentations and drop the web-only deposit audit action ([f762dbe](https://github.com/johnny4young/puntovivo/commit/f762dbee6b3cd24ffd3df20771563cd035089a6b))
+* **payments:** scope the empty deposit outcome to this dialog ([f8bfa13](https://github.com/johnny4young/puntovivo/commit/f8bfa13a3c91e32126f3fdfa4cfe1e9c9aef9526))
+* **payments:** stamp provider approvals and drop the dead confirmed-amount gate ([7387928](https://github.com/johnny4young/puntovivo/commit/7387928bf183928187f3dc410efc6a62928494bf))
+* **payments:** window deposit metrics by deposit date and reread on conflict ([09f1280](https://github.com/johnny4young/puntovivo/commit/09f1280a837af0546f3f6447c5c852c6655db528))
+* **reports:** align the day-close transfer split with the receipt ([7b1fa02](https://github.com/johnny4young/puntovivo/commit/7b1fa02feb8418fc15c74cfe0ad6613709d22592))
+* **reports:** book zero-tender unpaid sales as credit and skip idle profit refetch ([ba0f11f](https://github.com/johnny4young/puntovivo/commit/ba0f11f7ad0bf5a5047c08d4da10709667dbd464))
+* **reports:** compare profit fromDate and toDate as instants ([10fd7e8](https://github.com/johnny4young/puntovivo/commit/10fd7e897c473a9c623690db2369e13e41cfc932))
+* **reports:** harden transfer day-close aggregation and receipt totals ([b0450a1](https://github.com/johnny4young/puntovivo/commit/b0450a1b79398231783c1edd23e0484cbf0c8a0d))
+* **reports:** lazy-load the day-close transfer panel to keep the page chunk in budget ([0594d17](https://github.com/johnny4young/puntovivo/commit/0594d175215e6af044ab8e6d7afed8cb6d814008))
+* **reports:** split filtered profit by value and book comped-ticket fees once ([ad3c65a](https://github.com/johnny4young/puntovivo/commit/ad3c65a42d2ae9d298eaaeccb3dee1fa08554ef2))
+* **settings:** merge payment fee rate updates instead of replacing the map ([18db07e](https://github.com/johnny4young/puntovivo/commit/18db07e3d5b997330e1862e85c4d344e8928274c))
+* **website:** polish dark mode, mobile layout, a11y, and interactive demos ([5f02088](https://github.com/johnny4young/puntovivo/commit/5f0208883cea68bfc8e546fd243784d033e05653))
+
+
+### Colaboraciones
+
+Agradecemos a [@Andresdotdev](https://github.com/Andresdotdev) por sus contribuciones en este release:
+
+* **payments:** record the static QR on screen and give transfer tenders a lifecycle ([#592](https://github.com/johnny4young/puntovivo/pull/592))
+* **payments:** accumulate manual transfer deposits and reconcile them in Operations ([#594](https://github.com/johnny4young/puntovivo/pull/594))
+* **reports:** print the transfer evidence and split it in the day close ([#595](https://github.com/johnny4young/puntovivo/pull/595))
+
 ## [1.20.1](https://github.com/johnny4young/puntovivo/compare/v1.20.0...v1.20.1) (2026-11-29)
 
 

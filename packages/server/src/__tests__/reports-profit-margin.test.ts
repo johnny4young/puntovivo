@@ -428,6 +428,22 @@ describe('reports.profit.margin', () => {
     expect(report.products.map(p => p.sku).sort()).toEqual(['LOT-1', 'PLN-1']);
   });
 
+  it('compares fromDate/toDate with an offset as instants, not as text', async () => {
+    const caller = appRouter.createCaller(buildContext('admin'));
+    // 10:00 at UTC-5 is 15:00Z, an hour after the in-range sales.
+    const withOffset = await caller.reports.profit.margin({
+      fromDate: '2026-03-15T10:00:00-05:00',
+      toDate: '2026-03-31T18:59:59.999-05:00',
+      limit: 50,
+    });
+    const utc = await caller.reports.profit.margin({
+      fromDate: '2026-03-15T15:00:00.000Z',
+      toDate: RANGE_TO,
+      limit: 50,
+    });
+    expect(withOffset).toEqual(utc);
+  });
+
   it('returns an all-zero summary for a range with no sales', async () => {
     const report = computeProfitMarginReport(getDatabase(), {
       tenantId,

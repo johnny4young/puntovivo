@@ -61,8 +61,9 @@ export const profitReportsRouter = router({
     }
     return computeProfitMarginReport(ctx.db, {
       tenantId: ctx.tenantId,
-      fromDate: input.fromDate!,
-      toDate: input.toDate!,
+      // Stored timestamps are UTC ISO text, so offsets must be normalized before comparing.
+      fromDate: new Date(input.fromDate!).toISOString(),
+      toDate: new Date(input.toDate!).toISOString(),
       limit: input.limit,
       ...filterFields,
     });

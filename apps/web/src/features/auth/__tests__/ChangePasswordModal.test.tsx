@@ -4,14 +4,23 @@ import i18next from '@/i18n';
 import { render, screen, waitFor } from '@/test/utils';
 import { ChangePasswordModal } from '../ChangePasswordModal';
 
-const { mutateAsyncMock, runSessionRevocationMock, toastSuccessMock, toastErrorMock } = vi.hoisted(
-  () => ({
-    mutateAsyncMock: vi.fn(),
-    runSessionRevocationMock: vi.fn(),
-    toastSuccessMock: vi.fn(),
-    toastErrorMock: vi.fn(),
-  })
-);
+const {
+  mutateAsyncMock,
+  runSessionRevocationMock,
+  toastSuccessMock,
+  toastErrorMock,
+  refreshPolicyMock,
+} = vi.hoisted(() => ({
+  mutateAsyncMock: vi.fn(),
+  runSessionRevocationMock: vi.fn(),
+  toastSuccessMock: vi.fn(),
+  toastErrorMock: vi.fn(),
+  refreshPolicyMock: vi.fn(),
+}));
+
+vi.mock('../usePasswordPolicyRefresh', () => ({
+  usePasswordPolicyRefresh: () => refreshPolicyMock,
+}));
 
 vi.mock('@/lib/useCriticalMutation', () => ({
   useCriticalMutation: () => ({
@@ -90,7 +99,8 @@ describe('ChangePasswordModal', () => {
   });
 
   it('keeps the dialog open when the server rejects the revocation command', async () => {
-    mutateAsyncMock.mockRejectedValueOnce(new Error('Current password is incorrect'));
+    const rejection = new Error('Current password is incorrect');
+    mutateAsyncMock.mockRejectedValueOnce(rejection);
     const user = userEvent.setup();
     const onClose = vi.fn();
 
@@ -107,6 +117,7 @@ describe('ChangePasswordModal', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(runSessionRevocationMock).toHaveBeenCalledOnce();
     expect(toastSuccessMock).not.toHaveBeenCalled();
+    expect(refreshPolicyMock).toHaveBeenCalledWith(rejection);
   });
 
   it('does not announce the old password change after another identity takes over', async () => {

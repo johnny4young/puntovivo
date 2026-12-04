@@ -838,8 +838,22 @@
     {
       "idx": 119,
       "version": "6",
-      "when": 1796271392915,
-      "tag": "0119_credit_return_collected_allocations",
+      "when": 1796307030717,
+      "tag": "0119_user_password_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "6",
+      "when": 1796320135674,
+      "tag": "0120_user_password_must_change",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "6",
+      "when": 1796359338408,
+      "tag": "0121_credit_return_collected_allocations",
       "breakpoints": true
     }
   ]

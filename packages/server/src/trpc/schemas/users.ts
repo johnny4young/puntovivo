@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { USER_ROLES } from '@puntovivo/shared/roles';
 import { emailField, paginationInput } from './common.js';
-import { staffPinSchema, strongPasswordSchema } from './auth.js';
+import { passwordInputSchema, staffPinSchema } from './auth.js';
 
 const userRoleEnum = z.enum(USER_ROLES);
 
@@ -16,7 +16,7 @@ export const createUserInput = z
   .object({
     email: emailField(),
     name: z.string().min(1, 'Name is required').max(255),
-    password: strongPasswordSchema,
+    password: passwordInputSchema,
     role: userRoleEnum,
     isActive: z.boolean().default(true),
   })
@@ -35,7 +35,7 @@ export const updateUserInput = z
 export const resetUserPasswordInput = z
   .object({
     id: z.string().min(1, 'ID is required'),
-    newPassword: strongPasswordSchema,
+    newPassword: passwordInputSchema,
   })
   .strict();
 
