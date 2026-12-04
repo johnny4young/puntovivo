@@ -28,12 +28,17 @@ export type ExecFileAsync = (
   options: { timeout: number; windowsHide: boolean; env?: NodeJS.ProcessEnv }
 ) => Promise<ExecFileResult>;
 
+// Single quotes matter: inside a double-quoted PowerShell string the backtick escapes, so the
+// generic type name IAsyncOperation`1 would collapse to IAsyncOperation1 and match nothing.
+export const WINDOWS_AS_TASK_LOOKUP =
+  "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]";
+
 const WINDOWS_CHECK_AVAILABILITY_SCRIPT = [
   '$ErrorActionPreference = "Stop"',
   'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
   '$null = [Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType = WindowsRuntime]',
   '$availabilityType = [Windows.Security.Credentials.UI.UserConsentVerifierAvailability, Windows.Security.Credentials.UI, ContentType = WindowsRuntime]',
-  '$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+  WINDOWS_AS_TASK_LOOKUP,
   '$op = [Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()',
   '$task = $asTaskGeneric.MakeGenericMethod($availabilityType).Invoke($null, @($op))',
   '$task.Wait()',
@@ -45,7 +50,7 @@ const WINDOWS_REQUEST_VERIFICATION_SCRIPT = [
   'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
   '$null = [Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType = WindowsRuntime]',
   '$resultType = [Windows.Security.Credentials.UI.UserConsentVerificationResult, Windows.Security.Credentials.UI, ContentType = WindowsRuntime]',
-  '$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+  WINDOWS_AS_TASK_LOOKUP,
   '$reason = if ($env:PUNTOVIVO_OS_AUTH_REASON) { $env:PUNTOVIVO_OS_AUTH_REASON } else { "Verify your identity to reset your Puntovivo administrator password" }',
   '$op = [Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($reason)',
   '$task = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))',
@@ -119,6 +124,14 @@ export function createOsAuthProvider(options: {
           await options.systemPreferences.promptTouchID(sanitizeReason(reason));
           return { verified: true };
         } catch {
+          // Lockout or a removed enrollment also rejects; only a still-usable sensor means cancel.
+          try {
+            if (!options.systemPreferences?.canPromptTouchID?.()) {
+              return { verified: false, errorCode: 'AUTH_OS_AUTH_UNAVAILABLE' };
+            }
+          } catch {
+            return { verified: false, errorCode: 'AUTH_OS_AUTH_UNAVAILABLE' };
+          }
           return { verified: false, errorCode: 'AUTH_OS_AUTH_CANCELLED' };
         }
       },

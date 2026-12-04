@@ -36,6 +36,8 @@
   "emergencyNotice": {
     "message": "Su contraseña de administrador fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si usted no autorizó este cambio.",
     "messageOther": "La contraseña de administrador de {{email}} fue restablecida con un código de emergencia local el {{date}}. Revise el registro de auditoría si este cambio no fue autorizado.",
+    "messageOsAuth": "Su contraseña de administrador fue restablecida en este equipo con Touch ID o Windows Hello el {{date}}. Revise el registro de auditoría si usted no autorizó este cambio.",
+    "messageOtherOsAuth": "La contraseña de administrador de {{email}} fue restablecida en un equipo con Touch ID o Windows Hello el {{date}}. Revise el registro de auditoría si este cambio no fue autorizado.",
     "viewAudit": "Ver auditoría",
     "acknowledge": "Entendido"
   },

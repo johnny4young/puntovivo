@@ -144,9 +144,9 @@ describe('opt-in OS authentication recovery policy and execution', () => {
       .where(eq(auditLogs.action, 'account_recovery.policy_update'))
       .all();
     expect(policyAudits).toHaveLength(2);
-    expect(policyAudits.map(row => row.metadata)).toEqual([
-      { allowOsAuth: true },
-      { allowOsAuth: false },
+    expect(policyAudits.map(row => [row.before, row.after])).toEqual([
+      [{ allowOsAuth: false }, { allowOsAuth: true }],
+      [{ allowOsAuth: true }, { allowOsAuth: false }],
     ]);
   });
 
@@ -198,5 +198,35 @@ describe('opt-in OS authentication recovery policy and execution', () => {
       .all();
     expect(osAuthAudit).toHaveLength(1);
     expect(osAuthAudit[0]?.actorId).toBe(admin.id);
+  });
+
+  it('alerts every other admin when an admin password is reset via OS auth', async () => {
+    const admin = await insertUser();
+    const otherAdmin = await insertUser();
+    const adminCaller = appRouter.createCaller(context(admin));
+    const otherCaller = appRouter.createCaller(context(otherAdmin));
+    await adminCaller.auth.updateAccountRecoveryPolicy({
+      allowOsAuth: true,
+      currentPassword: OLD_PASSWORD,
+    });
+
+    await server.localOwnerRecovery.recoverWithOsAuth({
+      email: otherAdmin.email,
+      newPassword: NEW_PASSWORD,
+    });
+
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toMatchObject({
+      email: otherAdmin.email,
+      self: false,
+      method: 'os_auth',
+    });
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toMatchObject({
+      self: true,
+      method: 'os_auth',
+    });
+
+    await adminCaller.auth.acknowledgeEmergencyRecovery();
+    expect((await adminCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).toBeNull();
+    expect((await otherCaller.auth.recoveryCodeStatus()).emergencyRecoveryNotice).not.toBeNull();
   });
 });

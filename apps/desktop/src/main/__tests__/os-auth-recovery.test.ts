@@ -2,7 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { PuntovivoServer } from '@puntovivo/server';
 import { createServerOperations } from '../server-host/operations.ts';
-import { createOsAuthProvider, resolveWindowsPowerShellPath } from '../session/os-auth-prompt.ts';
+import { execFile } from 'node:child_process';
+import {
+  createOsAuthProvider,
+  resolveWindowsPowerShellPath,
+  WINDOWS_AS_TASK_LOOKUP,
+} from '../session/os-auth-prompt.ts';
 import { createOwnerRecoveryHandlers } from '../session/owner-recovery.ts';
 
 const DEFAULT_POLICY = {
@@ -133,6 +138,67 @@ describe('createOsAuthProvider', () => {
     assert.deepEqual(await cancelledWin.verify('Reset'), {
       verified: false,
       errorCode: 'AUTH_OS_AUTH_CANCELLED',
+    });
+  });
+
+  it('passes the generic AsTask type name to PowerShell without a double-quoted backtick', async () => {
+    const scripts: string[] = [];
+    const provider = createOsAuthProvider({
+      platform: 'win32',
+      env: { SystemRoot: 'C:\\Windows' },
+      execFileAsync: async (_file, args) => {
+        scripts.push(args.at(-1) ?? '');
+        return { stdout: 'Available\r\n', stderr: '' };
+      },
+    });
+    await provider.isSupported();
+    await provider.verify('Reset');
+    assert.equal(scripts.length, 2);
+    for (const script of scripts) {
+      assert.equal(script.includes(WINDOWS_AS_TASK_LOOKUP), true);
+      assert.equal(script.includes("'IAsyncOperation`1'"), true);
+      assert.equal(script.includes('"IAsyncOperation`1"'), false);
+    }
+  });
+
+  it(
+    'finds the generic AsTask method under real Windows PowerShell',
+    { skip: process.platform !== 'win32' },
+    async () => {
+      const script = [
+        '$ErrorActionPreference = "Stop"',
+        'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
+        WINDOWS_AS_TASK_LOOKUP,
+        'if ($null -eq $asTaskGeneric) { exit 3 }',
+        'Write-Output $asTaskGeneric.IsGenericMethodDefinition',
+      ].join('; ');
+      const stdout = await new Promise<string>((resolve, reject) => {
+        execFile(
+          resolveWindowsPowerShellPath(),
+          ['-NoProfile', '-NonInteractive', '-Sta', '-Command', script],
+          { timeout: 60_000, windowsHide: true, encoding: 'utf8' },
+          (error, out) => (error ? reject(error) : resolve(String(out)))
+        );
+      });
+      assert.equal(stdout.trim(), 'True');
+    }
+  );
+
+  it('maps a Touch ID rejection to unavailable once the sensor can no longer prompt', async () => {
+    let canPrompt = true;
+    const provider = createOsAuthProvider({
+      platform: 'darwin',
+      systemPreferences: {
+        canPromptTouchID: () => canPrompt,
+        promptTouchID: async () => {
+          canPrompt = false;
+          throw new Error('Biometry is locked out');
+        },
+      },
+    });
+    assert.deepEqual(await provider.verify('Reset password'), {
+      verified: false,
+      errorCode: 'AUTH_OS_AUTH_UNAVAILABLE',
     });
   });
 

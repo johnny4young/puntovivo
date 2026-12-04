@@ -68,6 +68,7 @@ interface EmergencyRecoveryNotice {
   email: string;
   self: boolean;
   recoveredUserId: string;
+  method: 'emergency_code' | 'os_auth';
 }
 
 /**
@@ -113,11 +114,26 @@ function pendingEmergencyRecoveryNotice(
     .limit(1)
     .get();
   if (acknowledged) return null;
+  // The OS-auth reset writes its audit row in the same transaction that raised the notice.
+  const viaOsAuth = db
+    .select({ id: auditLogs.id })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.tenantId, tenantId),
+        eq(auditLogs.action, 'auth.owner_recovered_via_os_auth'),
+        eq(auditLogs.resourceId, latest.userId),
+        gte(auditLogs.createdAt, latest.at)
+      )
+    )
+    .limit(1)
+    .get();
   return {
     at: latest.at,
     email: latest.email,
     self: latest.userId === viewerId,
     recoveredUserId: latest.userId,
+    method: viaOsAuth ? 'os_auth' : 'emergency_code',
   };
 }
 
@@ -186,7 +202,7 @@ export const recoveryProcedures = {
       activeAdminCount: Number(activeCounts?.activeAdminCount ?? 0),
       activeUserCount: Number(activeCounts?.activeUserCount ?? 0),
       emergencyRecoveryNotice: notice
-        ? { at: notice.at, email: notice.email, self: notice.self }
+        ? { at: notice.at, email: notice.email, self: notice.self, method: notice.method }
         : null,
       allowOsAuth: policy.allowOsAuth,
     };
@@ -236,6 +252,7 @@ export const recoveryProcedures = {
             !Array.isArray(tenant.settings)
               ? (tenant.settings as Record<string, unknown>)
               : {};
+          const before = readAccountRecoveryPolicyFromSettings(currentSettings);
           const nextSettings = {
             ...currentSettings,
             accountRecovery: { allowOsAuth: input.allowOsAuth },
@@ -251,7 +268,8 @@ export const recoveryProcedures = {
             action: 'account_recovery.policy_update',
             resourceType: 'tenant',
             resourceId: ctx.tenantId,
-            metadata: { allowOsAuth: input.allowOsAuth },
+            before: { allowOsAuth: before.allowOsAuth },
+            after: { allowOsAuth: input.allowOsAuth },
           });
         },
         { behavior: 'immediate' }

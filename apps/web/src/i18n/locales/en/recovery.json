@@ -36,6 +36,8 @@
   "emergencyNotice": {
     "message": "Your administrator password was reset using a local emergency recovery code on {{date}}. Review the audit log if you did not authorize this change.",
     "messageOther": "The administrator password for {{email}} was reset using a local emergency recovery code on {{date}}. Review the audit log if this change was not authorized.",
+    "messageOsAuth": "Your administrator password was reset on this computer with Touch ID or Windows Hello on {{date}}. Review the audit log if you did not authorize this change.",
+    "messageOtherOsAuth": "The administrator password for {{email}} was reset on a computer with Touch ID or Windows Hello on {{date}}. Review the audit log if this change was not authorized.",
     "viewAudit": "View audit log",
     "acknowledge": "Got it"
   },

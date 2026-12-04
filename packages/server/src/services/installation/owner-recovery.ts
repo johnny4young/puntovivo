@@ -291,6 +291,8 @@ export function createLocalOwnerRecovery(db: DatabaseInstance): LocalOwnerRecove
                 passwordHash,
                 now,
                 preserveRecoveryCodes: true,
+                // Any admin of an opted-in business can be reset here, so the others must hear of it.
+                alertAdmins: true,
               })
             ) {
               osAuthDisabled();

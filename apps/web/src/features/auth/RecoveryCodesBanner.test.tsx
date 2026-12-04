@@ -18,7 +18,12 @@ const mocks = vi.hoisted(() => ({
       confirmedAt: '2026-12-01T00:00:00.000Z',
       activeAdminCount: 1,
       activeUserCount: 2,
-      emergencyRecoveryNotice: null as { at: string; email: string; self: boolean } | null,
+      emergencyRecoveryNotice: null as {
+        at: string;
+        email: string;
+        self: boolean;
+        method?: 'emergency_code' | 'os_auth';
+      } | null,
     },
   },
 }));
@@ -159,6 +164,26 @@ describe('RecoveryCodesBanner', () => {
       /La contraseña de administrador de owner@example.com fue restablecida/
     );
     expect(notice.querySelector('svg')).toHaveClass('lucide-shield-alert');
+  });
+
+  it('names Touch ID or Windows Hello when the reset used OS authentication', () => {
+    mocks.status = {
+      data: {
+        ...mocks.status.data,
+        emergencyRecoveryNotice: {
+          at: '2026-12-03T15:30:00.000Z',
+          email: 'owner@example.com',
+          self: false,
+          method: 'os_auth',
+        },
+      },
+    };
+    render(<RecoveryCodesBanner />);
+    const notice = screen.getByTestId('emergency-recovery-notice-banner');
+    expect(notice).toHaveTextContent(
+      /La contraseña de administrador de owner@example.com fue restablecida en un equipo con Touch ID o Windows Hello/
+    );
+    expect(notice).not.toHaveTextContent(/código de emergencia/);
   });
 
   it('never renders for non-admin staff', () => {

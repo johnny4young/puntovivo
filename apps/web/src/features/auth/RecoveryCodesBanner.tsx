@@ -69,8 +69,16 @@ export function RecoveryCodesBanner() {
 
   if (!showEmergencyNotice && !showCoverageBanner) return null;
 
+  const viaOsAuth = emergencyRecoveryNotice?.method === 'os_auth';
+  const noticeKey = emergencyRecoveryNotice?.self
+    ? viaOsAuth
+      ? 'emergencyNotice.messageOsAuth'
+      : 'emergencyNotice.message'
+    : viaOsAuth
+      ? 'emergencyNotice.messageOtherOsAuth'
+      : 'emergencyNotice.messageOther';
   const emergencyMessage = emergencyRecoveryNotice
-    ? t(emergencyRecoveryNotice.self ? 'emergencyNotice.message' : 'emergencyNotice.messageOther', {
+    ? t(noticeKey, {
         email: emergencyRecoveryNotice.email,
         date: new Intl.DateTimeFormat(i18n.language || undefined, {
           dateStyle: 'medium',

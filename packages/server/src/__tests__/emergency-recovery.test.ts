@@ -269,7 +269,11 @@ describe('emergency recovery code lifecycle', () => {
     // Emergency code is single-use and consumed; standard codes remain intact.
     const statusAfter = await adminCaller.auth.recoveryCodeStatus();
     expect(statusAfter.remainingCount).toBe(5);
-    expect(statusAfter.emergencyRecoveryNotice).toMatchObject({ email: admin.email, self: true });
+    expect(statusAfter.emergencyRecoveryNotice).toMatchObject({
+      email: admin.email,
+      self: true,
+      method: 'emergency_code',
+    });
 
     const recoveredAudit = server.db
       .select()
