@@ -205,9 +205,9 @@
           "steps": [
             "Download the installer for your platform from Releases. Keep your existing installation and backups when upgrading; never delete data to see the setup wizard again.",
             "Choose your language (Spanish or English) on first launch. Enter business name, first site, country, and business profile. Country proposes currency and locale only; it never creates fiscal authorizations.",
-            "Enter the owner's name and email, then create and confirm a password of at least 12 characters with uppercase, lowercase, a number, and a special character.",
+            "Enter the owner's name and email, then create and confirm your initial password: by default Puntovivo requires at least 4 characters so you can get started smoothly and tighten rules later under Manage business → Controls.",
             "On desktop, complete the wizard in the main Puntovivo window. On standalone web, start the server and open Puntovivo on that same computer using the private 64-character installation code printed at startup (not remote registration).",
-            "When the setup wizard finishes, Puntovivo issues a batch of 5 one-use recovery codes for your owner account: copy them, download the .txt sheet, or print them, keep them off this computer, and click I saved my codes before operating."
+            "When the setup wizard finishes, Puntovivo issues a batch of 5 one-use recovery codes for your owner account: copy them, download the .txt sheet, or print them, keep them off this computer, and click I saved them, enter workspace (as the only user you may choose Save later, but you must save them before adding staff accounts)."
           ],
           "check": "Creating the owner account does not mean the business is ready to sell. Continue through guided setup. If you forget your password later, use Forgot your password? on the sign-in screen; never delete the database.",
           "screenshot": {
@@ -269,9 +269,9 @@
           "steps": [
             "Create a product with a clear name, SKU or barcode, and base unit. Turn off stock tracking only for services (such as cutting, installation, or delivery fees).",
             "Set selling price, unit cost, and applicable tax rate (checking whether catalog prices include tax under Manage business → General).",
-            "If you sell by box, dozen, meter, or kilogram, add alternate selling units with conversion factors and allow fractional quantities when needed.",
+            "If you sell by box, dozen, meter, or kilogram, add alternate selling units with conversion factors (each presentation can carry its own barcode) and turn on Allow fractional sales when needed; counter-scale and GS1 label reading are set up under Devices.",
             "If you serve wholesale or contractor accounts, fill in up to three price tiers. At checkout, a customer's price tier is applied explicitly to the ticket rather than silently changing an open cart.",
-            "For bulk uploads open the migration guide: prepare a CSV or Excel file (up to 2,000 products per file with up to three price tiers), map columns, review the preview, and confirm."
+            "For bulk uploads open Import data (migration guide): upload a CSV or Excel file (up to 2,000 products per file with up to three price tiers) or use Paste cells directly from Excel, Google Sheets, LibreOffice, or Numbers, map columns, review the preview, and confirm."
           ],
           "check": "Product cost is frozen on each sale to compute true profitability; updating catalog cost later never rewrites historical profit. Never use price edits to correct inventory counts.",
           "screenshot": {
@@ -312,7 +312,27 @@
           ],
           "check": "A register occupied by another user cannot be opened simultaneously by a second cashier. Investigate cash differences through refunds and cash movements; never ring up a fake sale to balance the drawer.",
           "related": [
+            { "route": "/docs/operacion", "hash": "cash-handoff", "label": "Hand over and receive a register between shifts" },
             { "route": "/docs/operacion", "hash": "sales", "label": "Charge and resume parked sales" },
+            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Review and sign Day close" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/sales.json"
+        },
+        {
+          "id": "cash-handoff",
+          "title": "Hand over and receive a register between shifts",
+          "where": "Sell → Cash session menu → Hand over shift / Receive register · cashier, manager, or admin",
+          "intro": "When cashiers swap mid-day, use Hand over shift and Receive register to close the outgoing drawer with a blind count and pass the drawer and parked sales to the incoming cashier without halting the counter.",
+          "steps": [
+            "At the end of your shift, open the Cash session menu in Sell and choose Hand over shift (next to Close cash session).",
+            "Count bills and coins by denomination in a blind count (expected cash is never shown to the outgoing cashier), review the shift summary, suspended sales that will transfer, and any low-change or pending-return alerts.",
+            "Leave an optional handoff note for the next cashier and sign with your staff PIN (or your active session when you do not use a PIN).",
+            "When the incoming cashier signs in and selects that register, the main button reads Receive followed by the register name instead of Open cash session, so opening by habit never discards the handoff.",
+            "Choose whether to keep the counted drawer—recounting the outgoing denominations to confirm Matches or record any exact variance—or start a fresh drawer with its own float. Every retail sale the outgoing cashier suspended at that site passes automatically to the receiver, and the handoff shows in Today."
+          ],
+          "check": "Handing over closes the outgoing session and logs an auditable shift handoff; if the blind count is over or short, a manager can record the discrepancy reason in Today before signing Day close.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close a cash session" },
             { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Review and sign Day close" }
           ],
           "source": "apps/web/src/i18n/locales/es/sales.json"
@@ -324,12 +344,12 @@
           "intro": "Confirm active site and open register before starting. Checkout is tuned for barcode scanners and keyboard shortcuts (F1 charges, F2 exact cash, Alt+P searches).",
           "steps": [
             "Scan or search products and verify quantity, unit, and price. For lot-tracked or serialized items, pick the exact lot or serial number.",
-            "Attach a customer when needed for invoicing, credit, price tiers, or prescription records. Request manager approval when an action requires elevation.",
-            "If a customer steps away mid-checkout, use Suspend to park the cart and keep serving the line, then resume the exact ticket from parked sales.",
-            "At checkout choose Cash, Card, Transfer (picking a configured destination such as Nequi or Bancolombia), or split across multiple tenders. Single-tender cash sales store amount tendered and change on the receipt.",
-            "Verify the sale completed and keep its sale number. Print or reprint from sale details; WhatsApp sharing prepares text and an optional local PNG for the operator to send manually."
+            "Attach a customer when needed for invoicing, credit, price tiers, or prescription records. Under the cart, the customer account bar displays balance owed and credit limit with an instant Take payment button at the register (cash received enters the open cash session) and an On credit / On account button beside Charge sale; request manager approval when an action requires elevation.",
+            "If a customer steps away mid-checkout, use Suspend to park the cart and keep serving the line, then resume the exact ticket from parked sales. For anything outside a normal sale (price check, out of stock, unbarcoded item, shelf-price mismatch, cash movement, reprint, or calling a manager), open the Incident sheet with F9, the Incident button, or by typing / in the scan field and choosing Incident.",
+            "At checkout choose Cash, Card, Transfer (picking a configured destination such as Nequi or Bancolombia), or split across multiple tenders. When a destination has a static QR configured, Puntovivo shows it on screen and on the customer display; in a split payment, each transfer row can carry its own receipt reference. Single-tender cash sales store amount tendered and change on the receipt.",
+            "Verify the sale completed and keep its sale number. Print or reprint from sale details (including the transfer destination and reference evidence); WhatsApp sharing prepares text and an optional local PNG for the operator to send manually."
           ],
-          "check": "Recording a manual card terminal tender logs the payment method but does not prove bank authorization. If printing fails after payment, open and reprint the saved sale instead of charging twice.",
+          "check": "Recording a manual card terminal tender logs the payment method but does not prove bank authorization. A transfer recorded without a receipt reference stays pending until a manager confirms it in System support; one with the reference typed at the register counts as manually confirmed. Day close lists confirmed and pending transfers separately. If printing fails after payment, open and reprint the saved sale instead of charging twice.",
           "screenshot": {
             "src": "/capturas/pos.webp",
             "width": 1280,
@@ -338,24 +358,64 @@
             "caption": "Counter POS built for fast scanning, parked carts, and single or split-tender checkout."
           },
           "related": [
+            { "route": "/docs/operacion", "hash": "phone-pos-quick-keys", "label": "Sell from a phone and configure quick keys" },
+            { "route": "/docs/operacion", "hash": "promotions-combos", "label": "Promotions, combos, and shelf labels" },
             { "route": "/docs/operacion", "hash": "returns", "label": "Return, exchange, or void a sale" },
             { "route": "/docs/administracion", "hash": "printing", "label": "Configure receipts and printers" }
           ],
           "source": "docs/PROJECT-STATUS.md"
         },
         {
+          "id": "phone-pos-quick-keys",
+          "title": "Sell from a phone (camera scanner) and configure site quick keys",
+          "where": "Sell · cashier, manager, or admin",
+          "intro": "When ringing up sales on a smartphone or selling high-frequency items without barcodes, Puntovivo adapts checkout to mobile screens and shares one strip of one-touch keys across every register at the site.",
+          "steps": [
+            "On a phone, open Sell in a secure browser (HTTPS or localhost): you get a search bar with a camera scan button, quick-key chips, a compact ticket, and a pinned Charge sale / Suspend / On credit bar at the bottom.",
+            "Tap the camera button to scan retail barcodes directly with your phone camera (works in modern Android and iPhone browsers, with a Flashlight toggle on devices that support it and clear permission prompts). The desktop app never asks for camera access.",
+            "For unbarcoded goods (bakery, produce, bags, top-ups), tap the one-touch quick-key strip below the ticket (also available right on POS Touch).",
+            "As a manager or admin, open the site quick-key editor to configure up to 8 shared keys for the entire site: choose the product, its label, a color, and whether it sells By amount (enter a currency amount and checkout computes the exact catalog quantity).",
+            "Once saved, every register at that site shares the same strip (other registers pick up the change on their next refresh); after a sale, tap WhatsApp on the completion strip to open the receipt card with Open WhatsApp and Image for manual sending."
+          ],
+          "check": "Camera scanning requires a secure browser context and explicit camera permission; on desktop counters use a USB or Bluetooth scanner. Sale-by-amount quick keys always follow catalog price and fractional step rules.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "sales", "label": "Charge, split tenders, and resume parked sales" },
+            { "route": "/docs/operacion", "hash": "promotions-combos", "label": "Promotions, combos, and shelf labels" }
+          ],
+          "source": "apps/web/src/i18n/locales/es/sales.json"
+        },
+        {
+          "id": "promotions-combos",
+          "title": "Promotions (NxM, fixed amount, schedules), combos, and shelf labels",
+          "where": "Promotions, Products, and Devices · admin or manager",
+          "intro": "Set up scheduled automatic discounts, build combos or kits that deduct component inventory atomically in one transaction, and generate printable shelf-edge labels.",
+          "steps": [
+            "Open Promotions and create a rule by choosing its kind: percentage off, a fixed amount per sale (spread across the eligible lines), or NxM (such as 2-for-1 or 3-for-2, where free units are calculated automatically).",
+            "When a promotion applies only on specific days or hours (such as weekends or happy hour), pick the recurring weekdays and time window in your business time zone.",
+            "To sell combos or kits (such as gift baskets or promotional packs), attach component products to the combo item: checkout deducts every component atomically and reverses stock proportionally on partial returns or voids.",
+            "For beverages with returnable bottles or crates, mark Returnable container and enter the Container deposit on the product; checkout does not add the deposit automatically yet.",
+            "From Products select items and print Shelf labels; if your counter scale prints GS1 labels, set them up in Devices on the site's barcode scanner so one scan reads the weight or price encoded in the label."
+          ],
+          "check": "Combos cannot nest inside another combo or contain lot-tracked or serialized components; if any component lacks stock, the sale is rejected before partial inventory is deducted.",
+          "related": [
+            { "route": "/docs/empezar", "hash": "products", "label": "Create products, prices, and units" },
+            { "route": "/docs/operacion", "hash": "sales", "label": "Charge at checkout" }
+          ],
+          "source": "packages/server/src/services/product-bundles.ts"
+        },
+        {
           "id": "returns",
           "title": "Return, exchange, or void a sale",
-          "where": "Sale details · subject to role and approval",
+          "where": "Sell → Return · Sale details · subject to role and approval",
           "intro": "Always start from the original sale to preserve eligible quantities, lots, serial numbers, and refund evidence.",
           "steps": [
-            "Search for the original sale by number, date, or customer and open its detail view. Check site, lines, and any quantities already returned.",
-            "For a full or partial return, select eligible lines and quantities and provide the reason.",
+            "Right from Sell, click Return, type / and choose Return, or press F9 → D in the Incident sheet to launch the return sheet beside your open ticket: scan or type the receipt number or pick one of today's sales. You can also look up any historical sale by number, date, or customer in sales history.",
+            "For a full or partial return, select eligible lines and quantities and pick the reason (damaged item, exchange, charge error, or other). When elevation is required by role or threshold, click Ask for approval to keep serving customers, or have a manager enter their PIN right at the register (large returns may need two managers).",
             "Choose an offered refund method. When refunding cash, verify you have an active cash session so the drawer reconciles properly.",
             "For an exchange, use the linked replacement sale flow or issue store credit after confirming the attached customer.",
             "Use Void only to reverse a complete eligible transaction when permitted by your role, then verify sale status, stock, and cash movements."
           ],
-          "check": "Returning an expired or blocked lot never makes it sellable again. If a connection error occurs during a refund, check the saved sale status before retrying to avoid double refunds.",
+          "check": "Returning or voiding a sale made on credit first lowers what the customer owes (never below zero); any part already paid comes back as store credit, not cash. Returning an expired or blocked lot never makes it sellable again. If a connection error occurs during a refund, check the saved sale status before retrying to avoid double refunds.",
           "related": [
             { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close cash" },
             { "route": "/docs/operacion", "hash": "inventory", "label": "Receive and control inventory" }
@@ -368,7 +428,7 @@
           "where": "Stock · manager or admin",
           "intro": "Inventory belongs to a single site. Holding stock in another warehouse or branch does not increase sellable quantity at the active site.",
           "steps": [
-            "Confirm the active site in the header before checking balances, inspecting movements, or receiving merchandise.",
+            "Confirm the active site in the header before checking balances, inspecting movements, or receiving merchandise. Searching a product at the register (product search or the Incident sheet) also shows the other site with the most stock, to guide transfers.",
             "Record incoming stock via a purchase or order reception. Capture exact lot numbers and expiration dates for lot-tracked items, and exact serials for serialized goods.",
             "Use Transfers to move stock between sites, recording sent quantities, destination receipts, and variances; never fake a transfer as a $0 sale.",
             "Run a physical count to compare shelves against system balances. Enter counted quantities, lots, or serials and submit while the baseline stays current.",
@@ -388,10 +448,10 @@
           "intro": "An unreceived purchase order does not add sellable stock, and a historical purchase does not create supplier debt unless recorded explicitly.",
           "steps": [
             "Create or select the supplier and start a direct purchase or purchase order, verifying receiving site, units, and unit costs.",
-            "Submit the purchase order explicitly and record reception once physical goods arrive, capturing lots or serials as required.",
+            "Submit the purchase order explicitly and, when you need a supplier copy, print the purchase order from its details modal (available on submitted or partially received orders, with a non-tax-document footer). When physical goods arrive, record the reception and capture lots or serials. For direct purchases, enter the supplier document type and number (Invoice, Delivery note, or Other) when finalizing; from any purchase's details, attach a photo or PDF of the document, stored inside the encrypted database.",
             "When using low-stock replenishment suggestions, pick a supplier and review the draft before sending; Puntovivo never places automatic orders.",
-            "Track supplier invoices, opening balances, payments, and credits under supplier accounts to monitor due dates and statements.",
-            "With Quotations enabled, issue customer quotes; an accepted quote can be brought to checkout and converted into a sale exactly once."
+            "Track supplier invoices—consolidating several received purchases into a single supplier invoice when billed together—plus opening balances, payments, and credits under supplier accounts to monitor due dates and statements.",
+            "With Quotations enabled, issue customer quotes and share them in one click via Copy text or Open WhatsApp (you pick the chat and send it; internal notes are never included, and sharing is off once a quote is rejected or converted); an accepted quote can be brought to checkout and converted into a sale exactly once."
           ],
           "check": "Verify received quantities and costs carefully because received cost feeds future profitability. To return goods already received, use the supplier return linked to the original purchase.",
           "related": [
@@ -512,9 +572,29 @@
           },
           "related": [
             { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Check profitability by payment method" },
+            { "route": "/docs/rentabilidad", "hash": "owner-companion", "label": "Follow the day and decide approvals on your phone (Companion)" },
             { "route": "/docs/administracion", "hash": "users", "label": "Manage users and roles" }
           ],
           "source": "apps/web/src/i18n/locales/es/settings.json"
+        },
+        {
+          "id": "owner-companion",
+          "title": "Follow the day and decide approvals from the owner phone (Companion)",
+          "where": "Live view (/c/) · admin, manager, or viewer",
+          "intro": "Companion turns the owner's or manager's phone into a live store pulse to review the morning recap before opening, watch sales and registers, receive alerts, and decide register approvals without walking to the counter.",
+          "steps": [
+            "Enable the Live view module under Manage business → Modules and open /c/ on your phone with an admin or manager account (viewers get the read-only pulse).",
+            "Before the store opens, the Today tab switches to a morning recap showing yesterday's sealed net revenue, DIAN acceptance and scheduled backup status, registers ready to open with suggested floats, and today's expected curve from the same weekday last week.",
+            "During business hours, navigate the four tabs—Today (live sales and hourly curve), Yesterday (yesterday's close, or today's once sealed), Registers (status and sales count per till), and More (notifications, language, and link to the full app).",
+            "When a cashier requests approval (for example, an over-limit discount), open See and decide to check the resulting margin, cashier limit, customer habit, and note; confirm with your staff PIN to approve, reject, or answer Leave it at X% so the cashier applies the customer's usual discount.",
+            "To receive alerts when an approval waits, a register handoff completes, or the day is sealed, opt in to web push notifications under More for that phone (requires HTTPS or localhost and a database encryption key; alerts never include customer names)."
+          ],
+          "check": "If the phone goes offline, Companion hides the figures so stale numbers are never mistaken for live balances; if the server cannot be reached, it flags the last figures as not live. Puntovivo never retries a failed alert, and the phone's push service drops it once it expires. Signing out or revoking sessions stops alerts immediately.",
+          "related": [
+            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Review and sign Day close" },
+            { "route": "/docs/operacion", "hash": "cash-handoff", "label": "Hand over and receive a register between shifts" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
         }
       ]
     },
@@ -548,8 +628,28 @@
             "caption": "Manage staff roles and per-site access without sharing the owner account."
           },
           "related": [
+            { "route": "/docs/administracion", "hash": "password-policy", "label": "Configure password policy" },
             { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover a forgotten admin password" },
             { "route": "/docs/administracion", "hash": "backup", "label": "Back up and restore your business" }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
+          "id": "password-policy",
+          "title": "Configure your business password policy",
+          "where": "Manage business → Controls · admin",
+          "intro": "Each business chooses how strict staff passwords should be. Puntovivo starts at the Starter level (minimum 4 characters) for smooth local onboarding and lets administrators tighten rules at any time.",
+          "steps": [
+            "Open Manage business → Controls and locate the Password policy card.",
+            "Pick a preset: Starter (4+), Standard (8+ with lowercase letters and numbers), or Strict (12+ with uppercase, lowercase, numbers, and symbols, plus 90-day expiration and a forced change after an administrator sets a password), or adjust each rule under Character requirements.",
+            "To require periodic rotation, set an expiration period in days (for example, every 90 days). Once a password expires, Puntovivo requires the user to set a new one before continuing.",
+            "Enable Require a new password when an administrator sets it if you want staff members to choose their own private password the first time they sign in with a temporary one.",
+            "Click Save policy. Updated rules apply immediately to new users, password resets, and password changes, and every policy edit is recorded in the audit log."
+          ],
+          "check": "Tightening the policy does not lock out existing passwords immediately unless an expiration period has elapsed. Before enforcing periodic expiration, make sure your administrator account recovery is backed up.",
+          "related": [
+            { "route": "/docs/administracion", "hash": "users", "label": "Create users and roles" },
+            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover an admin password" }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -559,13 +659,13 @@
           "where": "Sign-in screen → Forgot your password? · desktop or web",
           "intro": "Puntovivo runs locally and does not send recovery emails. If an administrator forgets their password, safe recovery paths keep your entire database intact without losing sales or inventory.",
           "steps": [
-            "Preventive step (do this now): during initial setup or under Business settings → Controls → Account recovery (or the top-right user menu), generate your batch of 5 one-use recovery codes. Copy, download as .txt, or print them outside this computer and click I saved my codes; they are shown once and stored only as Argon2id hashes.",
+            "Preventive step (do this now): during initial setup or under Manage business → Controls → Account recovery (or the top-right user menu), generate your batch of 5 one-use recovery codes. Copy, download as .txt, or print them outside this computer and click I saved my codes; they are shown once and stored only as Argon2id hashes.",
             "Path 1 — Another active administrator: Account recovery shows how many active admins your business has. If you designate a trusted second administrator, they can open Manage business → Users and reset your password according to your policy.",
-            "Path 2 — Use a code from your batch: on the sign-in screen click Forgot your password?, enter your email, and paste a saved code (format XXXXX-XXXXX-XXXXX-XXXXX) or click Load .txt file to pick an unused code from your saved sheet. Only the code you use is consumed while the rest stay active; when 1 or 0 remain, a banner reminds you to generate a fresh batch.",
+            "Path 2 — Use a code from your batch: on the sign-in screen click Forgot your password?, enter your email, and paste a saved code (format XXXXX-XXXXX-XXXXX-XXXXX) or click Load .txt file to pick an unused code from your saved sheet. Only the code you use is consumed while the rest stay active; when 1 or 0 remain, a dismissible banner reminds administrators to generate a fresh batch (with none left and more than one user, it cannot be dismissed).",
             "Path 3 — Single-user local recovery (desktop only): while the installation has exactly one active user, that user is an admin, and no recovery codes are confirmed yet, click Forgot your password? in the desktop app on the machine holding the database to set a new password locally.",
             "Path 4 — Device biometrics or OS sign-in (opt-in, desktop only): under Business settings → Controls → Account recovery, an administrator can opt in to Device biometrics or OS sign-in recovery (disabled by default) by confirming their current password. On a desktop computer with Touch ID or Windows Hello configured, you can reset your password under Forgot your password? after OS verification—or switch to a recovery code anytime. Every reset through this path is recorded in the audit log and shows a notice to every administrator at sign-in. Do not enable this on a shared register whose operating-system account has no password or PIN.",
             "Path 5 — Local CLI emergency code (when multiple users exist and codes were lost): with physical access to the computer holding the database, close Puntovivo (or stop the standalone server) and issue a 15-minute one-use code from the terminal using PUNTOVIVO_EMERGENCY_RECOVERY=1 with --issue-recovery-code --email=admin@business.com on desktop, or PUNTOVIVO_EMERGENCY_RECOVERY=1 pnpm --filter @puntovivo/server run auth:emergency-recovery -- --email=admin@business.com on standalone server. On Windows the code is saved to a file and a window shows where. Redeem it under Forgot your password?; it expires after 15 minutes without invalidating your standard 5-code batch.",
-            "Every recovery ends active sessions, parks open drafts without deleting them, and logs a security audit entry. When a local emergency code is used, every active administrator sees a security notice banner on sign-in with a direct link to the audit log until acknowledged with Got it."
+            "Recovery with a code, on this computer, with Touch ID or Windows Hello, or with an emergency code ends active sessions, parks open drafts without deleting them, and logs a security audit entry; an administrator reset from Users also signs the user out. When a local emergency code, Touch ID or Windows Hello is used, every active administrator sees a security notice banner on sign-in with a direct link to the audit log until acknowledged with Got it."
           ],
           "check": "Never delete the database or wipe app data to recover a password: doing so destroys sales, inventory, and customers. Single-user local recovery turns off as soon as you create your first staff account and is unavailable over HTTP or from a remote Store Hub client.",
           "related": [
@@ -632,6 +732,25 @@
           "source": "docs/OPERATIONS-RUNBOOKS.md"
         },
         {
+          "id": "dian-numbering",
+          "title": "Configure DIAN numbering resolutions and ranges (Colombia)",
+          "where": "Manage business → Fiscal → DIAN numbering ranges · admin",
+          "intro": "Register your official DIAN numbering resolutions per site to track remaining document numbers, and receive early expiration warnings.",
+          "steps": [
+            "Open Manage business → Fiscal and locate the DIAN numbering ranges card.",
+            "Click Register range and enter site, document type, resolution number and date, prefix, From/To numbers, validity dates, and environment (Enablement or Production) exactly as granted in your DIAN resolution, plus the technical key for electronic invoices.",
+            "Monitor the consumption bar (remaining count) and expiration alerts (days until expiry) so you renew ranges before running out at checkout.",
+            "If an active resolution is missing when attempting electronic invoicing, checkout displays a clear reminder explaining what emission will do with a direct link to this screen for managers and administrators.",
+            "Electronic emission for Colombia currently runs in test mode and sends nothing to DIAN; a direct engine (UBL 2.1, XAdES-EPES, SOAP 1.2) is in development, and certificate setup is not available in the app yet."
+          ],
+          "check": "Recording a numbering range in Puntovivo never creates or requests DIAN authorization on your behalf: you still need an active resolution, valid digital certificate, and official DIAN enablement. Local drafts never replace accepted tax invoices.",
+          "related": [
+            { "route": "/docs/administracion", "hash": "optional", "label": "Optional tools and honest product limits" },
+            { "route": "/docs/empezar", "hash": "setup", "label": "Complete guided setup" }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        },
+        {
           "id": "optional",
           "title": "Optional tools and honest product limits",
           "where": "Manage business, Modules, and Support · admin",
@@ -691,7 +810,7 @@
         "Load products with barcodes and their smallest selling unit as the base unit; add case/pack alternate units with conversion factors.",
         "Enable Blind close and, if your currency uses physical 50 or 100 coin multiples, enable cash rounding under Manage business → General → Cash close.",
         "Create individual cashier accounts and assign 6-digit staff PINs when operators rotate shifts at the same counter.",
-        "Configure transfer destinations (such as Nequi or bank accounts) so every transfer settles cleanly on Day close."
+        "Configure transfer destinations (such as Nequi or bank accounts) so every transfer settles cleanly on Day close, and set up NxM promotions, combos/kits, or shared site quick keys to speed up the counter."
       ],
       "workflows": [
         {
@@ -739,7 +858,7 @@
         {
           "id": "tienda-faq-turnos",
           "q": "How do morning and afternoon cashiers swap shifts without mixing cash?",
-          "a": "The outgoing cashier closes their cash session and counts the drawer first. The incoming cashier then signs in and opens a fresh session with their own opening float."
+          "a": "Use Hand over shift in the Cash session menu: the outgoing cashier runs a blind count by denomination, leaves an optional note, and signs with their PIN (or their session if they have no PIN). The incoming cashier chooses Receive register, recounts the drawer (or starts a fresh float), and automatically inherits the outgoing cashier's suspended sales."
         },
         {
           "id": "tienda-faq-internet",
@@ -781,7 +900,7 @@
           "where": "Orders and purchases → Quotations",
           "steps": [
             "Create a quotation for the contractor or company, adding materials, cutting or freight services, and quantities.",
-            "Confirm selling units, agreed price tier, and taxes before handing over the quote.",
+            "Confirm selling units, agreed price tier, and taxes, then share the quote in one click via Copy text or Open WhatsApp (or print it).",
             "Once approved, bring the accepted quotation to checkout and convert it once into a live sale without re-entering lines."
           ]
         },
@@ -857,8 +976,8 @@
       "setupSteps": [
         "Apply the Restaurant profile under Manage business → Modules and confirm POS Touch, Dine-in, KDS, and Mobile Waiter are enabled.",
         "Build your floor map by area (Main hall, Patio, Bar) with seat capacity on each table.",
-        "Create KDS kitchen stations (Hot kitchen, Grill, Bar) and route each menu category or dish to its station.",
-        "Configure modifiers and modifier groups (doneness, sides, included drinks), marking required choices.",
+        "Create KDS kitchen stations (Hot kitchen, Grill, Bar), route categories or dishes, and choose per station between KDS screen only, site primary printer, or a dedicated TCP/LAN thermal printer for kitchen tickets and void slips.",
+        "Configure modifiers and modifier groups (doneness, sides, included drinks), marking required choices and attaching recipe ingredients to modifiers when you want automatic ingredient deduction.",
         "Review suggested tip and optional service charge under Manage business → General (0% keeps service charge disabled)."
       ],
       "workflows": [
@@ -877,8 +996,8 @@
           "title": "Split a table check and collect separate payments",
           "where": "Floor map → Table checks",
           "steps": [
-            "Mark the table as Bill requested and open its active checks.",
-            "Split dishes by diner or sub-check, making sure no check is locked open on another register.",
+            "Mark the table as Bill requested, print a precheck when guests ask for it, and open the active checks.",
+            "Split dishes by diner, split evenly, or share a single line across guests while verifying no check is locked open on another register.",
             "Collect each check with its tender (cash, card, or transfer) and release the table once all checks are settled."
           ]
         },
@@ -1187,6 +1306,16 @@
             "Record prescription evidence verifying validity date, remaining authorized quantity, and licensed professional approval.",
             "Once the line shows prescription recorded, finish checkout and issue the receipt."
           ]
+        },
+        {
+          "id": "drogueria-fraccionamiento-bitacora",
+          "title": "Fractionate lots, import INVIMA/CUM catalog, and log Resolution 1403 readings",
+          "where": "Stock → Pharmacy safety (Fractionation · Temp & humidity · INVIMA / CUM catalog) · Products → Pharmacy tab",
+          "steps": [
+            "When selling blisters or tablets from a box purchased whole, run regulated lot fractionation: it deducts the source lot and creates or increments the target lot while preserving lot number, expiration date, sanitary registration, and exact cost, with two-way traceability for recalls.",
+            "Import the official INVIMA / CUM CSV catalog (Datos Abiertos Colombia, up to 2,000 rows per import) for one-click autocomplete of sanitary registration, CUM code, and doses per pack in each product's Pharmacy tab—feeding the cost-per-dose generic comparator at checkout.",
+            "Record daily morning and afternoon temperature and humidity readings in the environmental log (Colombia Resolution 1403/2007) for ambient storage (15–30 °C, RH ≤ 70%) and refrigerator (2–8 °C), including hygrometer serial and corrective actions for out-of-range events, and print inspection reports."
+          ]
         }
       ],
       "faqs": [
@@ -1237,7 +1366,7 @@
           "id": "forgot-admin-password",
           "featured": true,
           "q": "What do I do if an administrator forgets their password?",
-          "a": "Puntovivo runs locally and does not send recovery emails. Click Forgot your password? on the sign-in screen and follow the path that applies (checked in this order):",
+          "a": "Puntovivo runs locally and does not send recovery emails. Click Forgot your password? on the sign-in screen and follow the path that applies (try them in this order):",
           "steps": [
             "If another active administrator exists, ask them to reset your password under Manage business → Users.",
             "If you saved your batch of 5 recovery codes, click Forgot your password?, enter your email, and paste a code or import your sheet with Load .txt file to set a new password. Only the code you use is consumed.",
@@ -1256,11 +1385,22 @@
           "id": "recovery-code-how",
           "featured": false,
           "q": "How do I generate and store my recovery codes before an emergency happens?",
-          "a": "When initial setup finishes, Puntovivo displays your first batch of 5 one-use codes. You can also regenerate a batch anytime from the user menu or under Business settings → Controls → Account recovery by confirming your current password: copy, download as .txt, or print them outside this computer and click I saved my codes. Generating a new batch invalidates previous codes.",
+          "a": "When initial setup finishes, Puntovivo displays your first batch of 5 one-use codes. You can also regenerate a batch anytime from the user menu or under Manage business → Controls → Account recovery by confirming your current password: copy, download as .txt, or print them outside this computer and click I saved my codes. Generating a new batch invalidates previous codes.",
           "link": {
             "route": "/docs/administracion",
             "hash": "admin-recovery",
             "label": "Go to admin recovery steps"
+          }
+        },
+        {
+          "id": "password-policy-how",
+          "featured": false,
+          "q": "Can I change password requirements (length, symbols, or expiration)?",
+          "a": "Yes. Puntovivo defaults to 4+ characters for frictionless local onboarding, and an administrator can open Manage business → Controls → Password policy to choose Starter, Standard, Strict, or custom rules, plus optional expiration in days and mandatory change after an admin-assigned password.",
+          "link": {
+            "route": "/docs/administracion",
+            "hash": "password-policy",
+            "label": "Configure password policy"
           }
         },
         {
@@ -1323,6 +1463,17 @@
             "hash": "updates",
             "label": "Read the safe update guide"
           }
+        },
+        {
+          "id": "owner-companion-how",
+          "featured": false,
+          "q": "How do I track daily sales and approve discounts from my phone (Companion)?",
+          "a": "Enable the Live view module under Manage business → Modules and open /c/ on your phone with an admin or manager account. You get a morning recap before opening, live sales and register status, and a See and decide sheet showing margin, customer habit, and PIN confirmation—plus optional push notifications under More.",
+          "link": {
+            "route": "/docs/rentabilidad",
+            "hash": "owner-companion",
+            "label": "Read the full Companion guide"
+          }
         }
       ]
     },
@@ -1359,6 +1510,50 @@
           "featured": false,
           "q": "What keeps working if the internet goes down?",
           "a": "On the desktop app, cash sessions, sales, returns, and local inventory keep working normally on the local encrypted database. Only external services (S3 cloud backup, AI providers, remote electronic invoicing, sync) wait for connectivity. Web requires access to its server, and Companion hides live figures while offline."
+        },
+        {
+          "id": "cash-handoff-how",
+          "featured": false,
+          "q": "How do cashiers swap shifts mid-day without losing parked sales?",
+          "a": "The outgoing cashier opens the Cash session menu, clicks Hand over shift, runs a blind count by denomination, and signs with their PIN (or their session if they have no PIN). The incoming cashier sees Receive register: after recounting the drawer (or starting a new float), every retail sale the outgoing cashier suspended at that site transfers automatically.",
+          "link": {
+            "route": "/docs/operacion",
+            "hash": "cash-handoff",
+            "label": "Read step-by-step register handoff guide"
+          }
+        },
+        {
+          "id": "phone-camera-pos",
+          "featured": false,
+          "q": "Can I sell and scan barcodes with my phone's camera?",
+          "a": "Yes. Opening Sell in a mobile browser over a secure origin (HTTPS or localhost) adds a camera scan button (with a Flashlight toggle where the device supports it) that reads retail barcodes on Android and iPhone without extra apps. Shared site quick keys also appear as one-tap chips.",
+          "link": {
+            "route": "/docs/operacion",
+            "hash": "phone-pos-quick-keys",
+            "label": "Read the phone POS and quick keys guide"
+          }
+        },
+        {
+          "id": "customer-abono-register",
+          "featured": false,
+          "q": "Can I collect a customer credit payment directly at the cash register?",
+          "a": "Yes. Attach the customer in Sell and look under the cart for their balance owed, credit limit, and Take payment button (alongside On credit next to Charge sale). Recording a payment reduces their balance and posts cash in to the open register session so blind close reconciles accurately.",
+          "link": {
+            "route": "/docs/operacion",
+            "hash": "sales",
+            "label": "Read the checkout and customer account guide"
+          }
+        },
+        {
+          "id": "paste-excel-import",
+          "featured": false,
+          "q": "Do I have to export a CSV file to import data, or can I paste straight from Excel?",
+          "a": "You can paste directly. Under Import data, alongside CSV and Excel file uploads, choose Paste cells to copy a range from Excel, Google Sheets, LibreOffice, or Numbers into any import flow (products, customers, suppliers, customer receivables, register opening cash, or fiscal profile).",
+          "link": {
+            "route": "/docs/empezar",
+            "hash": "products",
+            "label": "Read the product creation and import guide"
+          }
         }
       ]
     },
