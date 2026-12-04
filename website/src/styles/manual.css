@@ -1187,6 +1187,7 @@
 }
 
 .docs-toggle-all {
+  display: none;
   flex-shrink: 0;
   min-height: 36px;
   padding: 6px 12px;
@@ -1199,6 +1200,11 @@
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+}
+
+/* The button needs the script, so it only shows once `.js` is set before first paint. */
+.js .docs-toggle-all {
+  display: inline-block;
 }
 
 .docs-toggle-all:hover {

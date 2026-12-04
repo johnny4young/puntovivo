@@ -9,6 +9,7 @@ import {
   LEGACY_HASH_MAP,
   buildSearchIndex,
   getManual,
+  toInlineJson,
 } from '../lib/docsData.js';
 
 const { lang } = Astro.props;
@@ -82,11 +83,11 @@ const legacyHashTargets = Object.fromEntries(
     <p class="docs-search-empty" data-docs-search-empty hidden>{ui.searchEmpty}</p>
     <noscript><p class="docs-search-hint">{ui.searchNoJs}</p></noscript>
 
-    <script type="application/json" data-docs-index set:html={JSON.stringify(searchIndex)} />
+    <script type="application/json" data-docs-index set:html={toInlineJson(searchIndex)} />
     <script
       type="application/json"
       data-docs-legacy-hashes
-      set:html={JSON.stringify(legacyHashTargets)}
+      set:html={toInlineJson(legacyHashTargets)}
     />
   </section>
 

@@ -1,8 +1,13 @@
 import es from '../content/manual/es.json';
 import en from '../content/manual/en.json';
 import { localizedHref } from './paths.js';
+import { SEARCH_SYNONYMS } from './docsConstants.js';
 
-export const DOCS_RELEASE_TAG = 'v1.21.0';
+export {
+  DOCS_RELEASE_TAG,
+  LEGACY_HASH_MAP,
+  toInlineJson,
+} from './docsConstants.js';
 
 export const MANUALS = { es, en };
 
@@ -12,24 +17,6 @@ export function getManual(lang) {
 
 /** Ordered vertical slugs shared by ES and EN static routes. */
 export const VERTICAL_SLUGS = es.verticals.map(v => v.slug);
-
-/** Legacy single-page `/docs#<id>` targets mapped to their new multi-page destination. */
-export const LEGACY_HASH_MAP = {
-  start: '/docs/empezar#start',
-  setup: '/docs/empezar#setup',
-  profiles: '/docs/empezar#profiles',
-  products: '/docs/empezar#products',
-  inventory: '/docs/operacion#inventory',
-  purchasing: '/docs/operacion#purchasing',
-  cash: '/docs/operacion#cash',
-  sales: '/docs/operacion#sales',
-  returns: '/docs/operacion#returns',
-  users: '/docs/administracion#users',
-  printing: '/docs/administracion#printing',
-  backup: '/docs/administracion#backup',
-  optional: '/docs/administracion#optional',
-  faq: '/docs/faq',
-};
 
 /**
  * Full ordered reading sequence for Previous / Next pagination across the docs hub.
@@ -52,18 +39,6 @@ export function getPrevNext(manual, currentRoute) {
     next: idx < seq.length - 1 ? seq[idx + 1] : null,
   };
 }
-
-const SEARCH_SYNONYMS = {
-  'admin-recovery': 'clave contrasena password olvide recupere recuperar acceso reset',
-  'forgot-admin-password': 'clave contrasena password olvide recupere recuperar acceso reset',
-  'payment-profitability': 'ganancia utilidad nequi bancolombia daviplata transferencia tarjeta efectivo',
-  'profitability-report': 'ganancia utilidad margen csv reporte productos nequi bancolombia',
-  'commissions-managers': 'datafono comision comisiones porcentaje gerente tarjeta',
-  'how-payment-profitability': 'ganancia utilidad nequi bancolombia daviplata transferencia tarjeta efectivo',
-  'configure-commissions': 'datafono comision comisiones porcentaje gerente tarjeta',
-  printing: 'impresora termica usb tcp ticket recibo factura',
-  'printer-not-printing': 'impresora termica usb tcp ticket recibo factura',
-};
 
 /**
  * Flatten all guides, tasks, verticals, workflows, and FAQs into a static client search index.

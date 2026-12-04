@@ -16,8 +16,13 @@ if (legacyMapEl && location.hash.length > 1) {
 
 // 2. Collapse mobile sidebar drawer by default on narrow viewports.
 const sidebarDetails = document.querySelector('[data-docs-sidebar]');
-if (sidebarDetails instanceof HTMLDetailsElement && matchMedia('(max-width: 960px)').matches) {
-  sidebarDetails.open = false;
+if (sidebarDetails instanceof HTMLDetailsElement) {
+  const narrow = matchMedia('(max-width: 960px)');
+  if (narrow.matches) sidebarDetails.open = false;
+  // The summary toggle only exists on narrow viewports, so widening must reopen the nav.
+  narrow.addEventListener('change', event => {
+    if (!event.matches) sidebarDetails.open = true;
+  });
 }
 
 // 3. Global search on the Docs Hub (`/docs`).
@@ -65,7 +70,7 @@ if (globalForm instanceof HTMLFormElement && indexEl) {
     const list = document.createElement('ul');
     list.className = 'docs-search-list';
 
-    for (const item of matched.slice(0, 24)) {
+    for (const item of matched) {
       const li = document.createElement('li');
       const link = document.createElement('a');
       link.className = 'docs-search-hit';
@@ -128,6 +133,12 @@ if (faqFilterForm instanceof HTMLFormElement) {
     })),
   }));
 
+  const tocItems = new Map(
+    [...document.querySelectorAll('.docs-toc a[href^="#"]')].map(link => [
+      link.getAttribute('href').slice(1),
+      link.closest('li'),
+    ])
+  );
   const openedByFilter = new Set();
 
   function updateFaqFilter() {
@@ -152,6 +163,10 @@ if (faqFilterForm instanceof HTMLFormElement) {
         }
       }
       group.hidden = groupVisible === 0;
+      if (group.id) {
+        const tocItem = tocItems.get(group.id);
+        if (tocItem) tocItem.hidden = group.hidden;
+      }
     }
 
     if (!query) {
@@ -302,6 +317,7 @@ window.addEventListener('hashchange', syncLanguageHashes);
 syncLanguageHashes();
 
 // 9. Copy direct section link (`#`) for easy WhatsApp/email sharing.
+const copyTimers = new WeakMap();
 document.addEventListener('click', async event => {
   const btn = event.target instanceof Element ? event.target.closest('[data-copy-anchor]') : null;
   if (!(btn instanceof HTMLButtonElement)) return;
@@ -315,15 +331,18 @@ document.addEventListener('click', async event => {
     await navigator.clipboard.writeText(url);
     const copied = btn.getAttribute('data-copied-label') ?? 'Copied';
     const original = btn.getAttribute('data-copy-label') ?? '#';
-    const label = btn.textContent;
+    clearTimeout(copyTimers.get(btn));
     btn.dataset.copied = 'true';
     btn.textContent = '✓';
     btn.setAttribute('title', copied);
-    setTimeout(() => {
-      delete btn.dataset.copied;
-      btn.textContent = label;
-      btn.setAttribute('title', original);
-    }, 1800);
+    copyTimers.set(
+      btn,
+      setTimeout(() => {
+        delete btn.dataset.copied;
+        btn.textContent = '#';
+        btn.setAttribute('title', original);
+      }, 1800)
+    );
   } catch {
     /* URL hash already updated as fallback */
   }

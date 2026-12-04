@@ -49,7 +49,7 @@ const isCurrent = target => route === target;
 
   <div class:list={['pv-shell', 'docs-layout', !showSidebar && 'docs-layout-hub', toc.length > 0 && 'docs-layout-with-toc']}>
     {showSidebar && (
-      <aside class="docs-sidebar" aria-label={ui.sidebarTitle}>
+      <aside class="docs-sidebar">
         <details open data-docs-sidebar>
           <summary class="docs-sidebar-toggle">{ui.sidebarTitle}</summary>
           <nav class="docs-nav" aria-label={ui.sidebarTitle}>
@@ -144,10 +144,7 @@ const isCurrent = target => route === target;
       <slot />
 
       {(prev || next) && (
-        <nav
-          class="docs-pager"
-          aria-label={lang === 'en' ? 'Guide pagination' : 'Navegación entre guías'}
-        >
+        <nav class="docs-pager" aria-label={ui.pagerLabel}>
           {prev ? (
             <a class="docs-pager-card" href={href(prev.route)}>
               <span class="docs-pager-dir">

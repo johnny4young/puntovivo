@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import test from 'node:test';
 import { matchesDocsQuery, matchesSearch, normalizeSearch } from './manualSearch.js';
+import { DOCS_RELEASE_TAG, LEGACY_HASH_MAP, SEARCH_SYNONYMS, toInlineJson } from './docsConstants.js';
 import { ROUTES } from './routeMeta.js';
 
 const locales = Object.fromEntries(
@@ -105,6 +106,62 @@ test('manual hub has full EN/ES structural parity across guides, verticals, and 
       }
     }
   }
+});
+
+// Ids a `route#hash` link can land on, per locale: task articles and FAQ groups/items.
+function anchorIds(manual) {
+  const ids = new Map();
+  for (const guide of manual.guides) ids.set(guide.route, new Set(guide.tasks.map(t => t.id)));
+  ids.set(
+    '/docs/faq',
+    new Set(manual.faqGroups.flatMap(g => [g.id, ...g.items.map(item => item.id)]))
+  );
+  return ids;
+}
+
+function linkPairs(value, found = []) {
+  if (Array.isArray(value)) value.forEach(item => linkPairs(item, found));
+  else if (value && typeof value === 'object') {
+    if (typeof value.route === 'string' && value.hash) found.push([value.route, value.hash]);
+    Object.values(value).forEach(item => linkPairs(item, found));
+  }
+  return found;
+}
+
+test('cross-page route#hash links, legacy bookmarks and search synonyms point at real ids', () => {
+  for (const [lang, manual] of Object.entries(locales)) {
+    const ids = anchorIds(manual);
+    const pairs = linkPairs(manual);
+    assert.ok(pairs.length > 20, `${lang}: expected link pairs to validate`);
+    for (const [route, hash] of pairs) {
+      assert.ok(ids.get(route)?.has(hash), `${lang}: ${route}#${hash} has no matching id`);
+    }
+    for (const [legacy, target] of Object.entries(LEGACY_HASH_MAP)) {
+      const [route, hash] = target.split('#');
+      assert.ok(ROUTES.includes(route), `legacy ${legacy} -> unknown route ${route}`);
+      if (hash) assert.ok(ids.get(route)?.has(hash), `${lang}: legacy ${legacy} -> ${target} missing`);
+    }
+    const everyId = new Set([...ids.values()].flatMap(set => [...set]));
+    for (const key of Object.keys(SEARCH_SYNONYMS)) {
+      assert.ok(everyId.has(key), `${lang}: search synonym key ${key} matches no task or FAQ id`);
+    }
+  }
+});
+
+test('SERP descriptions and the hub version card follow the documented release tag', () => {
+  const meta = readFileSync(new URL('./routeMeta.js', import.meta.url), 'utf8');
+  for (const tag of new Set(meta.match(/\bv\d+\.\d+\.\d+\b/g) ?? [])) {
+    assert.equal(tag, DOCS_RELEASE_TAG, `routeMeta.js mentions ${tag}`);
+  }
+  for (const [lang, manual] of Object.entries(locales)) {
+    assert.ok(manual.ui.version.includes(DOCS_RELEASE_TAG), `${lang}: ui.version lacks the release tag`);
+  }
+});
+
+test('inline JSON for script tags cannot close the tag or open a comment', () => {
+  const out = toInlineJson({ text: 'a </script><!-- b' });
+  assert.ok(!out.includes('<'));
+  assert.equal(JSON.parse(out).text, 'a </script><!-- b');
 });
 
 test('manual search handles accents, multiple terms, whitespace and literal punctuation', () => {
