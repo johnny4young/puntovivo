@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import type { EmbeddedServerHost } from '../server-host/contract.ts';
 
+/** Only well-formed code strings may cross to the renderer; the server owns the real alphabet. */
+const RECOVERY_CODE_SHAPE = /^[0-9A-Z]{5}(?:-[0-9A-Z]{5}){3}$/;
+const MAX_FORWARDED_RECOVERY_CODES = 20;
+
 /** Structural Electron-free identity guard: object equality is intentional, not renderer IDs. */
 interface SetupSender {
   isDestroyed: () => boolean;
@@ -106,7 +110,9 @@ export function createInstallationClaimHandler(options: SetupClaimDependencies) 
       if (response.statusCode === 200 && data?.result?.data?.created === true) {
         const rawCodes: unknown = data.result.data.recoveryCodes;
         const recoveryCodes =
-          Array.isArray(rawCodes) && rawCodes.every(item => typeof item === 'string')
+          Array.isArray(rawCodes) &&
+          rawCodes.length <= MAX_FORWARDED_RECOVERY_CODES &&
+          rawCodes.every(item => typeof item === 'string' && RECOVERY_CODE_SHAPE.test(item))
             ? rawCodes
             : undefined;
         return recoveryCodes ? { ok: true, recoveryCodes } : { ok: true };

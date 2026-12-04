@@ -15,10 +15,7 @@ import {
 describe('account-recovery shared helpers', () => {
   it('normalizes separators, casing and look-alike characters', () => {
     assert.equal(normalizeRecoveryCode(' ab0o1-il2c3 '), 'AB001112C3');
-    assert.equal(
-      formatRecoveryCode('ab0o1 il2c3 45678 9abcd'),
-      'AB001-112C3-45678-9ABCD'
-    );
+    assert.equal(formatRecoveryCode('ab0o1 il2c3 45678 9abcd'), 'AB001-112C3-45678-9ABCD');
   });
 
   it('rejects codes with invalid length or forbidden U character', () => {
@@ -30,10 +27,7 @@ describe('account-recovery shared helpers', () => {
   it('extracts unique grouped and compact codes from downloaded backup files', () => {
     const file = formatRecoveryCodesFile({
       heading: 'Códigos de recuperación de Puntovivo',
-      codes: [
-        '23456-789AB-CDEFG-HJKMN',
-        'PQRST-VWXYZ-01234-56789',
-      ],
+      codes: ['23456-789AB-CDEFG-HJKMN', 'PQRST-VWXYZ-01234-56789'],
       email: 'dueno@tienda.com',
       date: '2026-12-03',
       note: 'Cada código sirve una sola vez.',
