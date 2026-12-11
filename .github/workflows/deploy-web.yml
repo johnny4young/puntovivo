@@ -65,16 +65,18 @@ jobs:
           check-latest: true
 
       # Standalone install: the site lives outside the apps/* + packages/*
-      # workspace globs. --ignore-scripts skips postinstall builds (esbuild ships
-      # its platform binary as an optional dep, so the build runs without them)
-      # and avoids pnpm 11's ERR_PNPM_IGNORED_BUILDS under --ignore-workspace.
+      # workspace globs, and website/pnpm-workspace.yaml makes it its own
+      # workspace root, so a plain install from website/ applies that file's
+      # settings (overrides included). --ignore-scripts skips postinstall builds
+      # (esbuild ships its platform binary as an optional dep, so the build runs
+      # without them).
       - name: Install dependencies
-        run: pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       # The marketing site has its own lockfile outside the main pnpm workspace,
       # so the root dependency audit cannot see this build graph.
       - name: Audit build dependencies
-        run: pnpm audit --ignore-workspace --audit-level high
+        run: pnpm audit --audit-level high
 
       # Gate the deploy on the site's unit tests (node --test): the per-OS
       # installer picker, the lead capture helpers, the per-locale SEO contract,

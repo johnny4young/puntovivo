@@ -48,11 +48,14 @@ jobs:
           node-version-file: .nvmrc
           check-latest: true
 
+      # website/pnpm-workspace.yaml makes the site its own workspace root, so a
+      # plain install from website/ applies its settings (overrides included);
+      # --ignore-workspace would skip that file and reject the lockfile.
       - name: Install standalone dependencies
-        run: pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Audit build dependencies
-        run: pnpm audit --ignore-workspace --audit-level high
+        run: pnpm audit --audit-level high
 
       - name: Test including root and subpath gallery builds
         run: pnpm test
