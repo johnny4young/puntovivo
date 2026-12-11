@@ -119,7 +119,7 @@ overrides:
   'glob@>=9.0.0 <14.0.6': '14.0.6'
   'cross-spawn@>=7.0.0 <7.1.0': '7.1.2'
   'ws@>=8.0.0 <8.23.0': '8.23.1'
-  'minimatch@<11.0.7': '11.0.9'
+  'minimatch@<11.0.10': '11.0.10'
   'tar@<8.0.2': '8.0.4'
 # Same-day releases stay exact and explicitly reviewed instead of relaxing the
 # age policy globally. xmldom
