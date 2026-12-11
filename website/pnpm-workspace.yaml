@@ -1,6 +1,7 @@
 # Standalone manifest for the marketing site. This project lives OUTSIDE the
-# repo apps/* and packages/* workspace globs, so it installs with
-# `pnpm install --ignore-workspace` and carries its own settings here.
+# repo apps/* and packages/* workspace globs, so this file makes website/ its
+# own workspace root: run `pnpm install` from website/ and pnpm applies the
+# settings here. Do not add --ignore-workspace, which skips this file.
 #
 # pnpm 11 blocks dependency build scripts by default; esbuild needs its
 # postinstall to link the platform binary that Astro's bundler consumes.
@@ -17,3 +18,9 @@ minimumReleaseAgeExclude:
 # That check fails on the (intentionally) once-ignored esbuild build; the
 # binary is already linked, so skip the pre-run verification here.
 verifyDepsBeforeRun: false
+
+# Security floor: css-select 6 and svgo 4 still ask for css-what ^7, and the
+# css-what advisory is only fixed in 8.1.0, so Dependabot cannot raise it on its
+# own. Force the patched release; drop this once the owners accept css-what 8.
+overrides:
+  'css-what@<8.1.0': '8.1.0'
