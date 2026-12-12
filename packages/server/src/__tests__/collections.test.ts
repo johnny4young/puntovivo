@@ -1492,6 +1492,129 @@ describe('Collections tRPC Routers', () => {
         });
       });
 
+      it('scrubs the recipient copy kept in delivery orders and waits for open deliveries', async () => {
+        const caller = appRouter.createCaller(adminCtx());
+        const db = getDatabase();
+        const suffix = nanoid(6);
+        const customer = await caller.customers.create({
+          name: `Delivery Privacy ${suffix}`,
+          phone: '+57 300 555 0246',
+          address: `Carrera privada ${suffix}`,
+        });
+        const deliveredId = `privacy-delivered-${suffix}`;
+        const openId = `privacy-open-${suffix}`;
+        await db.insert(deliveryOrders).values([
+          {
+            id: deliveredId,
+            tenantId: testTenantId,
+            siteId: defaultSiteId,
+            customerId: customer.id,
+            customerName: customer.name,
+            customerPhone: customer.phone,
+            address: customer.address!,
+            addressNotes: `Porteria ${suffix}`,
+            status: 'delivered',
+            totalAmount: 25,
+            itemsSnapshot: '[{"name":"Delivered item","quantity":1}]',
+          },
+          {
+            id: openId,
+            tenantId: testTenantId,
+            siteId: defaultSiteId,
+            customerId: customer.id,
+            customerName: customer.name,
+            customerPhone: customer.phone,
+            address: customer.address!,
+            addressNotes: `Torre ${suffix}`,
+            status: 'dispatched',
+            courierName: 'Courier',
+            totalAmount: 30,
+          },
+        ]);
+
+        const preview = await caller.customers.previewPersonalDataDisposition({ id: customer.id });
+        expect(preview).toMatchObject({
+          disposition: 'anonymize',
+          linkedRecordCounts: { deliveryOrders: 2 },
+        });
+
+        await expect(
+          caller.customers.disposePersonalData({
+            id: customer.id,
+            version: preview.customer.version,
+            confirmation: preview.customer.name,
+          })
+        ).rejects.toMatchObject({
+          code: 'CONFLICT',
+          cause: { errorCode: 'DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL' },
+        });
+        const blockedCustomer = await db
+          .select()
+          .from(customers)
+          .where(and(eq(customers.tenantId, testTenantId), eq(customers.id, customer.id)))
+          .get();
+        expect(blockedCustomer).toMatchObject({ name: customer.name, privacyStatus: 'active' });
+        const blockedDelivery = await db
+          .select()
+          .from(deliveryOrders)
+          .where(and(eq(deliveryOrders.tenantId, testTenantId), eq(deliveryOrders.id, openId)))
+          .get();
+        expect(blockedDelivery).toMatchObject({
+          customerName: customer.name,
+          address: customer.address,
+        });
+
+        await db
+          .update(deliveryOrders)
+          .set({ status: 'cancelled', cancellationReason: 'Customer unreachable' })
+          .where(eq(deliveryOrders.id, openId));
+
+        await expect(
+          caller.customers.disposePersonalData({
+            id: customer.id,
+            version: preview.customer.version,
+            confirmation: preview.customer.name,
+          })
+        ).resolves.toEqual({ success: true, id: customer.id, disposition: 'anonymized' });
+
+        const deliveries = await db
+          .select()
+          .from(deliveryOrders)
+          .where(
+            and(
+              eq(deliveryOrders.tenantId, testTenantId),
+              eq(deliveryOrders.customerId, customer.id)
+            )
+          )
+          .all();
+        expect(deliveries).toHaveLength(2);
+        for (const delivery of deliveries) {
+          expect(delivery).toMatchObject({
+            customerId: customer.id,
+            customerName: '—',
+            customerPhone: null,
+            address: '—',
+            addressNotes: null,
+            version: 1,
+          });
+        }
+        expect(deliveries.find(row => row.id === deliveredId)).toMatchObject({
+          status: 'delivered',
+          totalAmount: 25,
+          itemsSnapshot: '[{"name":"Delivered item","quantity":1}]',
+        });
+        expect(deliveries.find(row => row.id === openId)).toMatchObject({
+          status: 'cancelled',
+          totalAmount: 30,
+        });
+        const serializedDeliveries = JSON.stringify(deliveries);
+        expect(serializedDeliveries).not.toContain(customer.name);
+        expect(serializedDeliveries).not.toContain(customer.phone);
+        expect(serializedDeliveries).not.toContain(customer.address);
+        expect(serializedDeliveries).not.toContain(`Porteria ${suffix}`);
+        expect(serializedDeliveries).not.toContain(`Torre ${suffix}`);
+      });
+
       it('rejects stale versions and non-admin roles before mutating privacy data', async () => {
         const adminCaller = appRouter.createCaller(adminCtx());
         const customer = await adminCaller.customers.create({

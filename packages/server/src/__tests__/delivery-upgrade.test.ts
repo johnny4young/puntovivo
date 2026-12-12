@@ -71,3 +71,64 @@ describe('Delivery fulfillment upgrade', () => {
     });
   }
 });
+
+function deliveryRowsById(sqlite: Database.Database): Record<string, Record<string, unknown>> {
+  const rows = sqlite.prepare('SELECT * FROM delivery_orders').all() as Array<{ id: string }>;
+  return Object.fromEntries(rows.map(row => [row.id, row]));
+}
+
+describe('Anonymized customer deliveries upgrade (0124)', () => {
+  it('scrubs recipient copies of customers anonymized before the fix and nothing else', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'puntovivo-delivery-privacy-upgrade-'));
+    const dbPath = join(directory, 'historical.db');
+    const prefix = join(directory, 'migrations');
+    try {
+      cpSync(migrations, prefix, { recursive: true });
+      const journalPath = join(prefix, 'meta/_journal.json');
+      const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
+        entries: Array<{ idx: number; tag: string }>;
+      };
+      journal.entries = journal.entries.filter(entry => entry.idx < 124);
+      expect(journal.entries.at(-1)?.tag).toBe('0123_credit_return_collected_allocations');
+      writeFileSync(journalPath, JSON.stringify(journal));
+      await initDatabase({ dbPath, seedData: false, migrationsFolder: prefix });
+      const old = (getDatabase() as unknown as { $client: Database.Database }).$client;
+      old.exec(`
+        INSERT INTO tenants (id, name, slug) VALUES ('tenant', 'Delivery', 'delivery');
+        INSERT INTO companies (id, tenant_id, name) VALUES ('company', 'tenant', 'Delivery');
+        INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('site', 'tenant', 'company', 'Central');
+        INSERT INTO customers (id, tenant_id, name, privacy_status) VALUES
+          ('anonymized', 'tenant', '—', 'anonymized'),
+          ('active', 'tenant', 'Active Recipient', 'active');
+        INSERT INTO delivery_orders (id, tenant_id, site_id, customer_id, customer_name, customer_phone, address, address_notes, status, total_amount, items_snapshot)
+        VALUES
+          ('scrub', 'tenant', 'site', 'anonymized', 'Former Recipient', '3005550246', 'Calle 1 # 2-3', 'Apto 4', 'delivered', 12.5, '[{"name":"Item","quantity":1}]'),
+          ('keep', 'tenant', 'site', 'active', 'Active Recipient', '3005550000', 'Calle 9 # 8-7', NULL, 'delivered', 7, NULL),
+          ('walk-in', 'tenant', 'site', NULL, 'Walk-in Recipient', NULL, 'Calle 5', NULL, 'cancelled', 3, NULL);
+      `);
+      const before = deliveryRowsById(old);
+      closeDatabase();
+
+      for (let boot = 0; boot < 2; boot++) {
+        await initDatabase({ dbPath, seedData: false });
+        const sqlite = (getDatabase() as unknown as { $client: Database.Database }).$client;
+        const rows = deliveryRowsById(sqlite);
+        expect(rows.scrub).toEqual({
+          ...before.scrub,
+          customer_name: '—',
+          customer_phone: null,
+          address: '—',
+          address_notes: null,
+          updated_at: expect.any(String),
+        });
+        expect(rows.keep).toEqual(before.keep);
+        expect(rows['walk-in']).toEqual(before['walk-in']);
+        expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+        closeDatabase();
+      }
+    } finally {
+      closeDatabase();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
