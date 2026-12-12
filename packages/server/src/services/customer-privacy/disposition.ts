@@ -6,7 +6,7 @@
  * fiscal and financial evidence remains intact under its original retention
  * obligations.
  */
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   customerLedgerEntries,
@@ -20,6 +20,11 @@ import {
 } from '../../db/schema.js';
 
 export const ANONYMIZED_CUSTOMER_NAME = '—';
+/** `delivery_orders.address` is NOT NULL, so anonymized deliveries keep the same placeholder. */
+export const ANONYMIZED_DELIVERY_ADDRESS = ANONYMIZED_CUSTOMER_NAME;
+
+/** Deliveries still on their way need the recipient data until they are delivered or cancelled. */
+const ACTIVE_DELIVERY_STATUSES = ['accepted', 'preparing', 'dispatched'] as const;
 
 export const CUSTOMER_PRIVACY_DISPOSITIONS = ['delete', 'anonymize'] as const;
 export type CustomerPrivacyDisposition = (typeof CUSTOMER_PRIVACY_DISPOSITIONS)[number];
@@ -117,3 +122,50 @@ export function getCustomerPrivacyDispositionPreview(
 export type CustomerPrivacyDispositionPreview = NonNullable<
   ReturnType<typeof getCustomerPrivacyDispositionPreview>
 >;
+
+/** Counts the customer's deliveries that are not delivered or cancelled yet. */
+export function countActiveCustomerDeliveryOrders(
+  db: DatabaseInstance,
+  tenantId: string,
+  customerId: string
+): number {
+  return (
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(deliveryOrders)
+      .where(
+        and(
+          eq(deliveryOrders.tenantId, tenantId),
+          eq(deliveryOrders.customerId, customerId),
+          inArray(deliveryOrders.status, [...ACTIVE_DELIVERY_STATUSES])
+        )
+      )
+      .get()?.count ?? 0
+  );
+}
+
+/**
+ * Removes the recipient snapshot (name, phone, address and address notes) that
+ * each delivery copied from the customer. Status, amounts, items, sale link and
+ * timestamps stay as operational evidence; `version` is untouched because no
+ * fulfillment transition happened and the event history keys on it.
+ */
+export function anonymizeCustomerDeliveryOrders(
+  db: DatabaseInstance,
+  tenantId: string,
+  customerId: string,
+  now: string
+): number {
+  const result = db
+    .update(deliveryOrders)
+    .set({
+      customerName: ANONYMIZED_CUSTOMER_NAME,
+      customerPhone: null,
+      address: ANONYMIZED_DELIVERY_ADDRESS,
+      addressNotes: null,
+      updatedAt: now,
+    })
+    .where(and(eq(deliveryOrders.tenantId, tenantId), eq(deliveryOrders.customerId, customerId)))
+    .run() as { changes?: number };
+  return result.changes ?? 0;
+}

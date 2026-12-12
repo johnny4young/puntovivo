@@ -5,6 +5,7 @@
     "DELIVERY_REFERENCE_INVALID": "Select a completed sale without returns and a valid customer in this site.",
     "DELIVERY_SALE_ALREADY_LINKED": "This sale already has a delivery. Check the queue before continuing.",
     "DELIVERY_COURIER_REQUIRED": "Assign a courier before dispatching the delivery.",
+    "DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL": "This customer has deliveries in progress. Deliver or cancel them before anonymizing their data.",
     "RESERVATION_NOT_FOUND": "The reservation or table is not available at this site.",
     "RESERVATION_SLOT_CONFLICT": "The table is occupied or has an overlapping reservation. Review its schedule before trying again.",
     "RESERVATION_STATE_INVALID": "The reservation cannot perform this action. Review its status, time, assigned table and party size.",
