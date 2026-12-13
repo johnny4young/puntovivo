@@ -2,9 +2,9 @@
 
 **Language:** English · [Español](es/PROJECT-STATUS.md)
 
-> Updated: 2026-12-03. This is the public source of truth for shipped
-> capabilities and release readiness. Internal prioritization, estimates, and
-> execution notes stay in an ignored private planning artifact.
+> This is the public source of truth for shipped capabilities and release
+> readiness. Internal prioritization, estimates, and execution notes stay in an
+> ignored private planning artifact.
 
 ## Product position
 
@@ -14,6 +14,15 @@ carnicería, and pharmacy now have explicit operating-profile entry points over
 that retail core, not separate claims of legal or vertical certification.
 Production sale is still gated by fiscal certification and physical-hardware
 validation.
+
+## Readiness verdict
+
+| Stage                          | Verdict                       | Evidence and remaining gate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Development demo               | **Ready**                     | Eleven shift-defining browser journeys have an executable EN/ES and adaptive evidence index; ten are also target-agnostic Electron journeys. Store-scale read, import, encrypted-backup, queue, built-runtime launch, and opt-in long-shift renderer-memory budgets are automated.                                                                                                                                                                                                                                      |
+| Controlled internal beta       | **Ready with release checks** | Releases reach desktops through the staged [live update policy](https://johnny4young.github.io/puntovivo/update-policy.json) and platform feeds. A passing release workflow proves hosted packaging, not representative-host installation or updater behavior. A fail-closed, hash-bound Gate 5 contract and standalone Electron runner exist. Published desktop releases still require representative-host clean install, production-updater upgrade, and downgrade-refusal checks before a staged rollout is widened. |
+| Private Colombian retail pilot | **Not ready**                 | Requires a real fiscal provider path, contingency operation, signed fiscal receipt proof, and validation against the selected printer, drawer, scanner, and payment terminal.                                                                                                                                                                                                                                                                                                                                           |
+| Production sale                | **Not ready**                 | Requires fiscal certification, legal retention evidence, hardware support policy, a provisioned and observed external alert receiver, payment-terminal policy, and an observed pilot.                                                                                                                                                                                                                                                                                                                                   |
 
 ## Shipped capability baseline
 
@@ -444,14 +453,36 @@ The current validated candidate includes:
   prefix uniqueness, and an automated full-day accounting reconciliation suite
   backed by an SQLite invariant auditor.
 
-## Readiness verdict
+### First-use ownership
 
-| Stage                          | Verdict                       | Evidence and remaining gate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Development demo               | **Ready**                     | Eleven shift-defining browser journeys have an executable EN/ES and adaptive evidence index; ten are also target-agnostic Electron journeys. Store-scale read, import, encrypted-backup, queue, built-runtime launch, and opt-in long-shift renderer-memory budgets are automated.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Controlled internal beta       | **Ready with release checks** | [v1.14.4](https://github.com/johnny4young/puntovivo/releases/tag/v1.14.4) is published; as checked on 2026-09-22, the [live update policy](https://johnny4young.github.io/puntovivo/update-policy.json) and platform feeds offer it at 10 percent. Its [release workflow](https://github.com/johnny4young/puntovivo/actions/runs/35138577582) passed, but hosted packaging is not representative-host installation or updater proof. The documented v1.10.1 [packaged/recovery matrix](https://github.com/johnny4young/puntovivo/actions/runs/31264233582) is historical regression evidence, not evidence for the v1.14.4 binary. A fail-closed, hash-bound Gate 5 contract and standalone Electron runner exist; no approved v1.14.4 clean-install, production-updater upgrade, and real downgrade-refusal manifest is linked here. Complete Gate 5 on representative machines before promoting the rollout beyond 10 percent. |
-| Private Colombian retail pilot | **Not ready**                 | Requires a real fiscal provider path, contingency operation, signed fiscal receipt proof, and validation against the selected printer, drawer, scanner, and payment terminal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Production sale                | **Not ready**                 | Requires fiscal certification, legal retention evidence, hardware support policy, a provisioned and observed external alert receiver, payment-terminal policy, and an observed pilot.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+New interactive desktop and standalone installations can create their first
+business, location and administrator from the login UI. Historical installations
+keep their existing ownership. The one-time claim does not establish fiscal
+readiness, balances, stock or regulated-product authorization; those remain
+explicit manager setup and external validation concerns. The standalone claim
+is local-only and requires a private startup code; Electron retains the proof
+in its trusted main process. See [Login and Access Guide](./LOGIN_GUIDE.md).
+
+### Forgotten passwords
+
+The sign-in screen offers recovery without email:
+
+- another administrator can reset a password from Users;
+- each administrator holds a batch of five one-use recovery codes, issued at
+  setup and regenerated after confirming the current password. Codes are
+  stored hashed, and using one leaves the others valid;
+- on desktop, the only active user of an installation, an administrator
+  without confirmed recovery codes, can set a new password from the computer
+  that holds the data;
+- a business can opt in to let the operating-system sign-in prompt (Touch ID
+  or Windows Hello) authorize an administrator recovery on desktop. It is off
+  by default;
+- whoever operates the installation can issue a single-use emergency code,
+  valid for 15 minutes, from the local command line. It is never offered over
+  the network.
+
+Every recovery is audited. See
+[Forgotten Passwords](./LOGIN_GUIDE.md#forgotten-passwords).
 
 ## Remaining product gaps
 
@@ -461,21 +492,17 @@ The current validated candidate includes:
   staged-update evidence reproducible for every candidate. Two distinct checks
   sit behind that sentence and should not be conflated: the release pipeline
   owns signing and notarization, and the manual cross-OS workflow reproduces
-  packaging, smoke and encrypted recovery on unsigned artifacts. The documented
-  v1.10.1 recovery matrix predates the current v1.14.4 binary. A later
-  [four-target manual build run](https://github.com/johnny4young/puntovivo/actions/runs/34649168839)
-  also passed packaged recovery in September, but on a branch commit rather
-  than the published v1.14.4 candidate. Neither run retains downloadable
-  artifacts. Clean installation of v1.14.4, upgrade through the production
-  updater from a previous supported signed release, and downgrade refusal on
-  representative machines remain operator-run gates. The Gate 5 collector
+  packaging, smoke and encrypted recovery on unsigned artifacts. Neither proves
+  a published binary on a real register: clean installation, upgrade through
+  the production updater from a previous supported signed release, and
+  downgrade refusal on representative machines remain operator-run gates for
+  every published desktop release. The Gate 5 collector
   hashes the signed installers, captures, canary exports, unchanged database
   pair, and standalone Electron report; its validator fails closed on
   candidate/host drift or a missing independent review.
 - Keep the cross-platform packaged encrypted-recovery rehearsal reproducible
-  for every candidate. Use the documented 262,865-row v1.10.1 results as a
-  baseline, then set operational recovery-time and recovery-point expectations from a
-  representative pilot rather than treating one CI runner measurement as a
+  for every candidate. Set operational recovery-time and recovery-point
+  expectations from a representative pilot rather than treating one CI runner measurement as a
   universal service target.
 - Validate the shipped fiscal, update, cloud-vault, lost-device, and
   damaged-storage runbooks against packaged release artifacts.
@@ -631,23 +658,3 @@ Any public release is appropriate only after its release candidate passes:
   state, ticket identifiers, or future-work queues.
 - Detailed strategy and execution planning belongs in an ignored private
   planning artifact.
-
-### First-use ownership
-
-New interactive desktop and standalone installations can create their first
-business, location and administrator from the login UI. Historical installations
-keep their existing ownership. The one-time claim does not establish fiscal
-readiness, balances, stock or regulated-product authorization; those remain
-explicit manager setup and external validation concerns. The standalone claim
-is local-only and requires a private startup code; Electron retains the proof
-in its trusted main process. See [Login and Access Guide](./LOGIN_GUIDE.md).
-
-### Forgotten passwords
-
-The sign-in screen offers recovery without email. Another administrator can
-reset a password from Users; each administrator can keep a one-use recovery
-code generated after confirming the current password; and on desktop, the only
-active administrator of an installation without a recovery code can set a new
-password from the computer that holds the data. Every reset ends existing
-sessions and is audited. See
-[Forgotten Passwords](./LOGIN_GUIDE.md#forgotten-passwords).

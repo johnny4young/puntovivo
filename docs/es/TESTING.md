@@ -2,11 +2,7 @@
 
 **Idioma:** Español · [English](../TESTING.md)
 
-Este documento describe el contrato de validación vigente. Es una referencia operativa, no un registro de trabajo futuro. Los conteos y las mediciones de calificación que aparecen a continuación son evidencia histórica del candidato descrito, no una validación nueva del checkout actual.
-
-## Concurrencia de fixtures del servidor
-
-El ejecutor Vitest del servidor usa como máximo cuatro workers y nunca supera el valor predeterminado de Vitest de uno menos que el paralelismo disponible de la CPU. Cada worker migra repetidamente fixtures de SQLite y ejecuta hashing nativo de contraseñas; multiplicar ese trabajo por los núcleos del host puede agotar la memoria o el tiempo de comprobaciones de ciclo de vida que, por lo demás, están acotadas. Esto controla únicamente la concurrencia de los fixtures: no se flexibiliza ninguna suite, aserción, umbral de cobertura ni tiempo límite. Los perfiles estrictos de rendimiento siguen ejecutándose por separado, sin superponerse con otras validaciones de los workspaces. Las comprobaciones del ciclo de vida del llavero separan el reinicio, el reemplazo y cada contrato de entrada no válida, en lugar de incluir cinco arranques del servidor en el presupuesto de una sola prueba.
+Este documento es el contrato de validación vigente: qué validación ejecutar para un cambio y qué demuestra cada suite. No es un registro de trabajo, y una ejecución aprobada anterior no valida el checkout actual.
 
 ## Validaciones obligatorias por workspace
 
@@ -28,13 +24,64 @@ Ejecuta los comandos desde la raíz del repositorio.
 
 Los comandos de CI de los workspaces incluyen comprobación de tipos, lint, pruebas, auditoría de dependencias y las mediciones de compilación o ejecución que correspondan a ese workspace.
 
+Ejecute `ci:web`, `ci:server` y `ci:desktop` una después de otra en el mismo host: incluyen perfiles de rendimiento de tiempo real, y superponerlas informa regresiones falsas.
+
+## Ejecuciones enfocadas y comprobación de sesión por HTTP
+
+La mayoría de las pruebas del servidor llama a los routers mediante `appRouter.createCaller(...)` sobre una base SQLite en memoria, así que no requieren un servidor en ejecución. Durante el desarrollo, pase un filtro de nombre de archivo después del nombre del script. No agregue `--` antes del filtro: Vitest lo ignora y ejecuta toda la suite.
+
+```bash
+pnpm --filter @puntovivo/server run test sales --reporter=dot
+pnpm --filter @puntovivo/server run test purchases --reporter=dot
+pnpm --filter @puntovivo/server run test dashboard sync --reporter=dot
+```
+
+Una ejecución enfocada no reemplaza la validación del workspace correspondiente.
+
+Para comprobar la sesión por cookies sobre HTTP contra un servidor de desarrollo en ejecución, inicie sesión con una [cuenta de prueba sembrada](DEV-SEED.md#cuentas-de-prueba-y-aislamiento-entre-negocios). La API recibe JSON simple, sin sobre de transformador:
+
+```bash
+# 1. Log in; the jar receives the puntovivo_refresh and puntovivo_csrf cookies
+curl -i -c cookies.txt \
+  -X POST "http://localhost:8090/api/trpc/auth.login?batch=1" \
+  -H "Content-Type: application/json" \
+  -d '{"0":{"email":"<email>","password":"<password>"}}'
+
+# 2. Refresh, sending the puntovivo_csrf value from the jar as a header
+curl -i -b cookies.txt -c cookies.txt \
+  -X POST "http://localhost:8090/api/trpc/auth.refresh?batch=1" \
+  -H "x-csrf-token: <puntovivo_csrf value>" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+La renovación falla sin el encabezado `x-csrf-token` correspondiente.
+
+## Requisito de UI en ejecución
+
+Todo cambio visible para el usuario también exige un smoke con el destino en ejecución. El smoke debe:
+
+1. navegar a la superficie afectada;
+2. comprobar el resultado visible o el recorrido persistido;
+3. revisar consola del navegador y errores de página no capturados;
+4. capturar una imagen cuando cambió el comportamiento visual;
+5. ejercitar también Electron cuando el cambio cruza el límite de preload o proceso principal.
+
+Las pruebas de componentes por sí solas no demuestran montaje de rutas, localización empaquetada, invalidación de caché del cliente ni recorridos completos contra el backend.
+
+## Informe de fallos
+
+Registra comando exacto, runtime, sistema operativo, prueba fallida y si el fallo provino del código del proyecto o del entorno de ejecución. No informes una validación aprobada cuando se omitió, interrumpió o reemplazó por una prueba de menor alcance.
+
+## Detalle de las validaciones por workspace
+
 `ci:release` incluye los contratos del veredicto de confianza de distribución y del resolvedor del binario empaquetado mediante `test:release-script`. La automatización de versiones de las pull requests se ejecuta cuando cambia cualquiera de esas pruebas o su implementación, mediante el filtro existente de rutas `scripts/**`. Ambos contratos usan resultados inyectados de herramientas de confianza y fixtures temporales de la distribución de ejecutables; no firman, notarizan, ejecutan ni certifican un distribuible real. La confianza real del sistema operativo y la ejecución empaquetada siguen requiriendo las comprobaciones del candidato a versión que se indican más adelante.
 
 Una prueba de registro en `scripts/ci-path-filters.test.mjs` falla cuando un archivo `scripts/*.test.mjs` o `scripts/*.test.mts` no se ejecuta desde una validación alcanzable por algún job de CI, para que una prueba nueva de scripts no omita CI silenciosamente.
 
 ### Aislamiento de la suite web del navegador
 
-Los comandos web de Playwright compilan el servidor antes de la configuración global. Esa configuración inicializa `packages/server/data/local.db`, sin cifrar y propiedad de la suite, mediante las migraciones y la semilla predeterminada del servidor; luego prepara las identidades E2E. Esto funciona en un checkout nuevo sin depender del tiempo de arranque del servidor ni de la base compartida de un desarrollador. Playwright inicia su propio servidor independiente `device_local` en loopback, en el puerto 8090, y el renderer Vite en `http://localhost:5173` de manera predeterminada; el modo Hub heredado o los ajustes de enlace LAN no pueden modificar ese servidor. Ambos procesos hijos propios usan explícitamente el modo de desarrollo para este fixture en texto plano, aunque el shell del operador indique producción; el arranque independiente en producción sigue requiriendo SQLCipher. Playwright no reutiliza un listener existente ni ejecuta el lanzador de desarrollo, que podría detener la aplicación de otro worktree en el puerto 3000. Una colisión de puertos hace fallar la ejecución en vez de tomar prestado otro proceso. Conserva el contrato configurado de cuatro workers y cero reintentos de la suite completa; el subconjunto crítico acotado sigue siendo serial en CI.
+Los comandos web de Playwright compilan el servidor antes de la configuración global. Esa configuración inicializa `packages/server/data/local.db`, sin cifrar y propiedad de la suite, mediante las migraciones y la semilla predeterminada del servidor; luego prepara las identidades E2E. Esto funciona en un checkout nuevo sin depender del tiempo de arranque del servidor ni de la base compartida de un desarrollador. Playwright inicia su propio servidor independiente `device_local` en loopback, en el puerto 8090, y el renderer Vite en `http://localhost:5173` de manera predeterminada; el modo Hub heredado o los ajustes de enlace LAN no pueden modificar ese servidor. Ambos procesos hijos propios usan explícitamente el modo de desarrollo para este fixture en texto plano, aunque el shell del operador indique producción; el arranque independiente en producción sigue requiriendo SQLCipher. Playwright no reutiliza un listener existente ni ejecuta el lanzador de desarrollo, que podría detener la aplicación de otro worktree en el puerto 3000. Una colisión de puertos hace fallar la ejecución en vez de tomar prestado otro proceso. Conserve el contrato configurado de dos workers y cero reintentos de la suite completa; el subconjunto crítico acotado sigue siendo serial en CI.
 La suite también falla antes de abrir el navegador si el `.env` local seleccionado por el servidor define `PUNTOVIVO_DB_KEY`: el fixture en texto plano no debe tomar silenciosamente la configuración SQLCipher de un operador. Ejecuta esa validación en un worktree limpio en lugar de debilitar la política de cifrado independiente.
 `PUNTOVIVO_E2E_API_ORIGIN` permite seleccionar otro puerto de backend propio. Debe ser un origen HTTP en `localhost` o `127.0.0.1`, con un puerto explícito no predeterminado distinto del puerto web dedicado 5173, y sin credenciales, ruta, consulta ni fragmento. El renderer, la sonda de salud, el enlace del backend y las sondas directas HTTP/CLI usan ese mismo puerto. El origen web propio usa el nombre de host de la API en el puerto 5173 para que las cookies estrictas de renovación sobrevivan a la navegación completa; no se flexibiliza la política de cookies de producción. Los valores de reemplazo no válidos fallan antes de iniciar cualquier servicio de prueba.
 
@@ -59,43 +106,19 @@ El alcance medido incluye cada archivo fuente del servidor que carga la suite, e
 - `schema-vs-effective-db.test.ts` (`ci:server`): el SQL aplicado a una base vacía coincide con el snapshot.
 - `packages/server/scripts/generate-migration.test.mjs` (`ci:server` y `ci:desktop`, así que también corre en Windows): adopción, promoción, rechazos que dejan `meta/` sin cambios (incluido un snapshot cuyo contenido cambia objetos que su SQL nunca nombra) y una ejecución real de `drizzle-kit` cuyo diff de snapshot con `--custom` es de dos líneas.
 
+## Concurrencia de fixtures del servidor
+
+El ejecutor Vitest del servidor usa como máximo cuatro workers y nunca supera el valor predeterminado de Vitest de uno menos que el paralelismo disponible de la CPU. Cada worker migra repetidamente fixtures de SQLite y ejecuta hashing nativo de contraseñas; multiplicar ese trabajo por los núcleos del host puede agotar la memoria o el tiempo de comprobaciones de ciclo de vida que, por lo demás, están acotadas. Esto controla únicamente la concurrencia de los fixtures: no se flexibiliza ninguna suite, aserción, umbral de cobertura ni tiempo límite. Los perfiles estrictos de rendimiento siguen ejecutándose por separado, sin superponerse con otras validaciones de los workspaces. Las comprobaciones del ciclo de vida del llavero separan el reinicio, el reemplazo y cada contrato de entrada no válida, en lugar de incluir cinco arranques del servidor en el presupuesto de una sola prueba.
+
 ## Shell adaptable del operador
 
 `e2e/web/header-responsive.spec.ts` ejercita tenants reales y aislados con nombres largos de empresa, sede y empleado en inglés y español. Comprueba los controles del encabezado a 320, 390, 640, 768, 1024, 1280, 1440, 1536 y 1920 píxeles CSS, incluido el cierre del menú de cuenta con Escape y la restauración del foco, la selección de sede y su persistencia tras recargar, el desbordamiento horizontal y la accesibilidad con axe. La selección de idioma y sede sigue disponible en pantallas estrechas; la búsqueda compacta conserva su nombre accesible y atajo de teclado. Las regresiones de componentes también cubren el cierre al pulsar fuera sin quitarle el foco al control seleccionado.
-
-## Calificación local del shell adaptable y la entrega
-
-El 2026-09-05, el candidato local aislado aprobó 3,935 pruebas del servidor, 3,394 web, 342 del runtime de escritorio, 41 compartidas, 62 de políticas de escritorio y 112 de contratos de versiones. La combinación final de backend y renderer aprobó los 155 recorridos web y los 25 de Electron sin reintentos. La prueba prolongada de 30 ciclos del renderer creció 1.04 MiB sin aumento de documentos, nodos ni listeners.
-
-Las mediciones estrictas y secuenciales aprobaron los límites sin cambios: búsqueda minorista y de farmacia con 50,000 productos, verificación/redacción de auditoría con 100,000 filas, Lighthouse, arranque/memoria de Electron y recorridos completos de respaldo de 256 MiB y 1 GiB. La muestra de 1 GiB alcanzó 142.17 MiB RSS con 34.33 MiB de crecimiento. El ensayo de recuperación histórica cifrada actualizó de 11 a 79 migraciones, rechazó la versión anterior y restauró el respaldo con otra clave. La auditoría de dependencias no informó vulnerabilidades conocidas y validó el grafo instalado de alcanzabilidad de producción.
-
-La primera ejecución del servidor falló en dos fixtures de escucha local con `EPERM` del sandbox; la repetición sin esa restricción aprobó todas las pruebas. La primera ejecución de UI adaptable expuso regresiones reales del viewport de cobro y de la identidad del cajero, que se corrigieron sin cambiar sus aserciones. Estas siguen siendo mediciones locales del código y la compilación, no CI alojado sobre un SHA Git final, evidencia de instalación firmada ni calificación física de múltiples sistemas operativos. Los lanzadores del workspace desechable invocaron las mismas herramientas subyacentes sin la comprobación previa de reinstalación de dependencias de pnpm; no se afirmó que los wrappers raíz de CI se hubieran ejecutado literalmente en ese workspace.
 
 ## Regresiones de lease y persistencia del outbox
 
 Las pruebas del núcleo y del worker rechazan tenants/tokens incorrectos, éxito/fallo tardío y reactivación de estados terminales. Las pruebas concretas de alertas operativas recuperan un lease vencido mientras HTTP está en curso y conservan al ganador junto con el historial del intento interrumpido. Un fallo de metadatos inducido por un trigger demuestra que la evidencia del intento final y la confirmación se revierten juntas.
 
 `fiscal-worker-lease.test.ts` usa el worker real y SQLite para demostrar que los resultados tardíos aceptados/recuperables/permanentes no pueden modificar el documento, CUFE, evento aceptado ni metadatos; un fallo local de SQL no puede convertirse en un rechazo fiscal; y los errores opcionales de eventos/metadatos no provocan un segundo envío al proveedor. Las pruebas de webhooks cubren pérdida del lease durante DNS, respuestas HTTP tardías y conservación del éxito por suscriptor entre reintentos. Los efectos sobre proveedores externos e impresoras siguen siendo de entrega al menos una vez, no una entrega exactamente una vez certificada.
-
-## Calificación local integrada — 2026-09-03
-
-El candidato de servicio de restaurante, incluidas las correcciones de identidad, recuperación fiscal, carrito retomado, entrada de Companion y cierre real de sesión de Electron, aprobó la matriz obligatoria de calificación local en macOS arm64 con Node 24.19.0, pnpm 11.7.0, Electron 43.4.1 y el precompilado Node-API compartido de `better-sqlite3-multiple-ciphers` 13.0.3. Las validaciones de workspaces y rendimiento se ejecutaron secuencialmente. La excepción opcional del perfil de respaldo de 1 GiB se registra por separado más adelante:
-
-- `ci:server`: 3,256 pruebas más el perfil de búsqueda de 50,000 productos y el perfil acotado de verificación/redacción de auditoría de 100,000 filas;
-- `ci:web`: 2,971 pruebas, compilación de producción, contratos de memoria/bundle y ejecuciones de Lighthouse con nonce propio para arranque autenticado, dashboard, ventas y productos;
-- `ci:desktop`: 308 pruebas más 62 de políticas/runtime, el perfil de respaldo en streaming de 256 MiB, políticas de empaquetado y memoria, y una medición real de arranque/memoria de Electron;
-- `test:e2e:web`: 124 recorridos de navegador con cuatro workers y sin reintentos, incluidos el día minorista completo, la transformación de lotes exactos y los recorridos bilingües de rechazo de identidad de inventario en tránsito, además del control del módulo de restaurante, búsqueda de 101 mesas, ciclo de servicio estructurado, recuperación bilingüe de incidentes fiscales e inicio de sesión de Companion sin lecturas amplias del dashboard; `test:e2e:electron`: 14 recorridos reales de Electron sin reintentos, incluido el ciclo de restaurante contra el servidor Fastify integrado y una base SQLCipher aislada. Los relevos entre cajeros invocan la acción visible de cierre de sesión y requieren un cierre exitoso en el servidor en vez de borrar las credenciales locales;
-- `ci:release`: 112 pruebas de contratos de versiones;
-- `rehearse:upgrade-recovery`: actualización histórica cifrada de 11 a 64 migraciones, segundo arranque idempotente, rechazo de versión anterior sin modificar la base y restauración aislada de respaldo con otra clave que preservó 24 huellas; y
-- la auditoría del repositorio, `pnpm audit --audit-level low` directo sobre el grafo instalado de dependencias, la comprobación de configuración y los verificadores explícitos del runtime nativo Node/Electron aprobaron sin vulnerabilidades conocidas de paquetes. Se verificaron los artefactos de configuración; sus sondas de servidores de desarrollo informaron correctamente listeners detenidos tras el cierre de las pruebas, no un stack de desarrollo activo.
-
-El perfil opcional `perf:backup:release` medido el 2026-09-01 **no** reprodujo su resultado anterior de crecimiento RSS de 1 GiB. Tres muestras del candidato crecieron entre 106.84 y 112.44 MiB frente al techo exacto de 96 MiB, aunque sus picos absolutos de 215–220.14 MiB permanecieron por debajo del techo independiente de 256 MiB. El padre exacto `dafb93c5` falló de forma equivalente con +110.77 MiB/217.66 MiB en el mismo host y grafo de dependencias. El último perfil obligatorio de CI de 256 MiB aprobó con +26.33 MiB/134.73 MiB. Por lo tanto, esto no es evidencia de una regresión de respaldo de PR8; en ese punto seguía siendo calibración del asignador/runtime o deuda de memoria. No se aumentó el presupuesto y esas muestras históricas siguen siendo evidencia fallida.
-
-El 2026-09-04, el candidato local de respaldo abordó la rotación de asignaciones del payload: la creación lee bloques acotados de 16 KiB, mientras la extracción de entradas almacenadas reutiliza un buffer de 256 KiB y espera cada escritura parcial completa antes de reutilizar los bytes. Tres muestras estrictas de 1 GiB, predeclaradas y secuenciales, aprobaron con 32.88–33.55 MiB de crecimiento RSS y picos absolutos de 140.72–142.88 MiB, por debajo de los techos sin cambios de 96 MiB / 256 MiB. El comando fue `pnpm --filter @puntovivo/desktop run profile:backup:release`. Esta es evidencia local de esa implementación, no una aprobación retroactiva de ejecuciones anteriores.
-
-El mismo candidato aprobó 80 pruebas enfocadas de respaldo, la validación completa de escritorio (334 pruebas de runtime más 62 de políticas, incluido el perfil de 256 MiB) y un smoke real de respaldo/restauración en Electron. Las pruebas de copia por rangos cubren la propiedad de un solo buffer, lecturas/escrituras cortas, EOF, E/S no válida o sin progreso y fallos del verificador. Las pruebas del ciclo de vida de archivos cancelan después de datos reales, exigen cerrar ambos descriptores y conservan el destino confiable tras errores asíncronos y síncronos. Se siguen exigiendo CRC, hash/MAC, límites de tamaño, publicación atómica y compatibilidad DEFLATE heredada.
-
-Esta es evidencia local del candidato, no evidencia de Gate 5 en máquinas representativas. No demuestra instalación limpia firmada, actualización desde la versión firmada anterior mediante el actualizador de producción ni rechazo de versión anterior en Sequoia, Tahoe, Windows y Linux, y no autoriza promover el despliegue gradual actual. Los tiempos exactos dependen del host y permanecen en los logs de comandos o los informes ignorados de `.artifacts/`; los presupuestos de rendimiento versionados, y no las mediciones de esta máquina, siguen siendo los umbrales normativos.
 
 ## Contratos de perfiles verticales y medida variable
 
@@ -107,7 +130,7 @@ Ferretería y carnicería reutilizan el núcleo transaccional minorista, pero ag
 - las regresiones de venta, compra, pedido, política de fracciones, unidades alternativas y carrito conservan un milésimo exacto en lugar de redondearlo a una cantidad centesimal; varias etiquetas de peso se acumulan, los empaques enteros con precios distintos conservan claves independientes exactas en el carrito y las líneas duplicadas de producto/unidad sobreviven a un recorrido real crear→suspender→retomar en el servidor. El dinero sigue redondeándose mediante el contrato independiente de dos decimales;
 - las pruebas del modal de producto y del formulario de periféricos exigen un clic explícito en la plantilla, resolución de unidad física activa, conversión de masa positiva, fallback de Tier 2/Tier 3, coherencia inmediata del perfil confirmado, controles tipados de roles 20–29 y prevención de un mapa de prefijos vacío. Las regresiones del omnibox también demuestran que se aplica el nivel existente del cliente cuando Ventas no está montado, mientras los precios reemplazados por GS1 siguen congelados. La integración de cobro rechaza un precio fuera de catálogo de un cajero sin `sale_price_override`, rechaza una autorización después de que cambie el precio exacto, la consume una vez, emite la auditoría inmutable del cambio y repite el mismo límite para un borrador congelado mostrado después de retomarlo. La comprobación previa propiedad del servidor cubre precios exactos de catálogo, cambios remotos del catálogo, borradores congelados y una sonda de producto de otro tenant; una regresión de componente demuestra que su acción sigue visible aunque los metadatos locales del catálogo indiquen que la línea no cambió. Un smoke en navegador real y aislado agrega primero la línea, modifica después el catálogo persistido y observa la acción de autorización exigida por el servidor en el panel de cobro abierto del cajero, sin errores del cliente;
 
-La calificación con el destino en ejecución y aislado del 2026-09-01 aplicó ambos perfiles desde la UI autenticada, confirmó plantillas específicas por perfil, creó y recargó productos MT y KG con `0.001`, persistió el mapa de escáner de la sede activa y envió una ráfaga real de teclado emulado cuyo lookup en el servidor agregó `0.199 kg` al carrito. La secuencia administrativa larga alcanzó el límite de solicitudes de desarrollo antes de su consulta final, por lo que el escaneo final se repitió tras el período de espera como continuación acotada, con cero errores del cliente del navegador. Se conservaron capturas con la evidencia local de la tarea. La certificación física de escáner/balanza, conformidad de etiquetas por país, metrología legal y certificación de línea de producción siguen fuera de ese smoke de perfiles. El smoke de perfiles es anterior al motor transaccional independiente de transformaciones; su evidencia de software enfocada se describe más adelante y no convierte una plantilla de catálogo en una ejecución.
+La certificación física de escáner y balanza, la conformidad de etiquetas por país, la metrología legal y la certificación de línea de producción quedan fuera de estos contratos de software.
 
 ## Contratos del servicio de restaurante
 
@@ -169,18 +192,6 @@ Las regresiones monetarias mantenidas incluyen tres devoluciones sucesivas de un
 
 `scripts/e2e-baseline-cleanup.test.mjs` protege la repetibilidad de esos recorridos: los hijos restrictivos de AP y cotización-venta, más sus filas de sincronización AP, se eliminan antes de los padres E2E desechables, mientras usuarios de plantilla, datos del operador y otros tenants quedan intactos. Cada tenant E2E aislado comienza también sin sincronización en cola ni conflictos sin resolver: de otro modo una fila antigua de outbox cuya entidad desechable se eliminó se enviaría automáticamente y produciría un conflicto falso en el siguiente recorrido. Las reglas de promoción, instantáneas restrictivas de líneas de venta, filas de auditoría y vínculos lógicos de sugerencias de vencimiento se eliminan antes de su producto, cliente o actor desechable. El reinicio está acotado por tenant, es idempotente y tiene cobertura contra eliminación entre tenants. Esta limpieza de fixtures no es una ruta de eliminación de producción.
 
-## Requisito de UI en ejecución
-
-Todo cambio visible para el usuario también exige un smoke con el destino en ejecución. El smoke debe:
-
-1. navegar a la superficie afectada;
-2. comprobar el resultado visible o el recorrido persistido;
-3. revisar consola del navegador y errores de página no capturados;
-4. capturar una imagen cuando cambió el comportamiento visual;
-5. ejercitar también Electron cuando el cambio cruza el límite de preload o proceso principal.
-
-Las pruebas de componentes por sí solas no demuestran montaje de rutas, localización empaquetada, invalidación de caché del cliente ni recorridos completos contra el backend.
-
 ## Límites actuales de extremo a extremo
 
 La suite del navegador cubre la ruta monetaria crítica del comercio minorista y los recorridos administrativos, incluidos autenticación, controles por rol, ventas, devoluciones normalizadas, anulaciones, compras, transferencias de inventario, sesiones de caja, importaciones, aprobaciones, prevención de pérdidas, asistencia del personal, variantes, series y firma del cierre diario.
@@ -219,8 +230,6 @@ Las suites unitarias y de componentes de Customer Display fijan la proyección v
 
 El recorrido de Electron repite activación del módulo, creación de producto, apertura de sesión de caja, publicación de carrito y pantalla en vivo mediante el preload real y el servidor Fastify en el mismo proceso. Verifica que activar repetidamente enfoca y reutiliza un solo `BrowserWindow` de Customer Display, mientras los contratos unitarios demuestran que aperturas concurrentes comparten una operación en curso y un fallo de carga rechaza a todos los que esperan, destruye la ventana parcial e impide un éxito IPC falso. El recorrido demuestra que el renderer auxiliar no tiene `window.electron`, `window.session`, `window.api`, base de datos, sincronización, respaldo, sistema de archivos, actualizador, impresión, destino de runtime, Hub ni capacidad de dispositivo, y no hace solicitudes API. Su acción de cierre cierra solo esa ventana mientras la sesión POS principal sigue utilizable. El mismo recorrido real reabre la pantalla, cierra la ventana POS propietaria y demuestra que el renderer auxiliar se cierra en lugar de retener datos obsoletos o mantener Electron vivo.
 Una regresión del handler sin Electron también demuestra que una sesión de escritorio ausente u obsoleta falla antes de validar el emparejamiento y de crear cualquier `BrowserWindow`; el enlace main/preload devuelve y desenvuelve únicamente el sobre acotado de sesión. Son contratos de software del navegador/ventanas; la distribución física en un segundo monitor, conexión en caliente, kiosco, escalado y privacidad siguen siendo evidencia ejecutada por operadores.
-
-La calificación final de esta superficie se ejecutó secuencialmente sobre el mismo candidato local: servidor 326 archivos / 3916 pruebas; web 387 archivos / 3392 pruebas; escritorio 71 suites / 342 pruebas más 62 de políticas de runtime; E2E web estándar 153/153; E2E Electron 25/25; y prueba prolongada del renderer 1/1. La cobertura permaneció en 86.58/77.36/83.35/88.25 por ciento en el servidor y 82.17/75.16/75.13/84.05 por ciento en web (sentencias/ramas/funciones/líneas). La prueba prolongada retuvo 1.69 MiB de crecimiento del heap con cero crecimiento de documentos, nodos DOM o listeners. Las medianas estrictas de Lighthouse fueron 2303 ms para arranque autenticado, 2270 ms para dashboard, 3636 ms para ventas y 2269 ms para productos; todos los presupuestos existentes aprobaron sin ajustes. El perfil de respaldo de 256 MiB alcanzó 118.64 MiB RSS con 10.78 MiB de crecimiento, mientras Electron midió 307.6 MB en main, 138.1 MB en renderer y 2957 ms de arranque del runtime compilado. Esta es evidencia local de software, no certificación de paquete firmado, pantalla física ni hardware Sequoia/Tahoe.
 
 `apiBootstrap.test.ts` y las pruebas del reportero Web Vitals verifican inicialización HTTP segura con una sola operación en curso, propiedad del reintento tras fallo de conexión y conservación de valores del primer pintado y ruta mientras la inicialización está pendiente.
 `e2e/web/telemetry-bootstrap.spec.ts` retiene la respuesta inicial de salud y demuestra que ningún POST la precede con cookies anónimas, obsoletas, válidas o con CSRF malformado. Después verifica restauración real de sesión o limpieza de cookie obsoleta y resultados individuales exitosos de telemetría. Un lote HTTP 207 inicial puede contener legítimamente telemetría exitosa y una renovación anónima 401; las aserciones inspeccionan cada operación en lugar de eximir toda la respuesta de validación.
@@ -347,10 +356,6 @@ pnpm run rehearse:packaged-recovery -- \
 
 Una aprobación local demuestra solo ese paquete y host. La preparación multiplataforma sigue exigiendo una ejecución completa y nueva del workflow para Linux, macOS y Windows contra el mismo SHA de 40 caracteres. No copies informes entre plataformas ni conviertas un ensayo desde el código en evidencia empaquetada.
 
-La línea base histórica documentada de recuperación cifrada multiplataforma es el workflow manual [ejecución 31264233582](https://github.com/johnny4young/puntovivo/actions/runs/31264233582) del 2026-08-08 contra el candidato publicado `c6aebb8ee27e1f6f73e593cbd0a4ff117fd8a567` (app `1.10.1`, esquema de base `35`). Linux x64, macOS arm64 y Windows x64 aprobaron creación del paquete, smokes nativos/runtime y renderer de primer login, y las nueve comprobaciones de recuperación cifrada sobre el perfil de 262,865 filas. Los manifiestos descargados se revalidaron contra hashes de sus instaladores, feeds e informes reales; cada uno rechazó clave incorrecta y bundle corrupto, conservó la base de origen y arrancó la copia restaurada. Son artefactos manuales de candidato solo para validación: demuestran comportamiento de runtime y recuperación, no firma de versión, notarización, certificación ni compromiso de tiempo de recuperación de producción. El job macOS se ejecutó en Tahoe 26.5.2 arm64. No sustituye una ejecución Sequoia independiente ni las comprobaciones de instalación limpia, actualización real y rechazo de versión anterior en máquina representativa requeridas antes de promover el despliegue.
-
-Una [ejecución manual posterior de compilación para cuatro destinos](https://github.com/johnny4young/puntovivo/actions/runs/34649168839) aprobó el 2026-09-11 para el commit de rama `ef85c941`, no un candidato a versión. Empaquetó, ejecutó smokes y ensayó recuperación cifrada en Linux, Windows, Sequoia y Tahoe. Es anterior a la publicación de v1.14.4 y no puede usarse como evidencia Gate 5 de esa versión. Ninguna de las dos ejecuciones conserva artefactos descargables, por lo que ambas son registros históricos y no evidencia inspeccionable. El [workflow de versión v1.14.4](https://github.com/johnny4young/puntovivo/actions/runs/35138577582) aprobó el 2026-09-16 y publicó artefactos de plataformas y un feed de actualización; tampoco establece Gate 5 en máquinas representativas.
-
 ## Gate 5 en máquinas representativas
 
 Gate 5 queda deliberadamente fuera de CI alojado en GitHub. Cada plataforma distribuida y destino de soporte necesita su propio manifiesto; un candidato aprueba ese destino solo cuando una máquina representativa conserva evidencia vinculada por hashes de todas estas observaciones contra el mismo UUID de sesión, plataforma, arquitectura, versión observada del SO, versión de app y SHA completo del candidato:
@@ -453,7 +458,7 @@ pnpm run validate:gate5-evidence -- \
   --support-target macos-15-sequoia-arm64
 ```
 
-El ejemplo histórico v1.11.0 ilustra la limitación vigente: migración desde el código, pruebas unitarias del mínimo sellado y E2E deterministas del actualizador **no** demuestran que el par firmado v1.10.0 → v1.11.0 se actualice ni que una máquina representativa rechace el instalador firmado anterior. Gate 5 necesita ese recorrido observado del actualizador y el rechazo visible con bytes de base sin cambios. No se vincula aquí un manifiesto Gate 5 aprobado para v1.14.4, la última versión publicada al 2026-09-22. Su [política de actualización en vivo](https://johnny4young.github.io/puntovivo/update-policy.json) todavía especifica un despliegue del 10 por ciento según la comprobación del 2026-09-22.
+La migración desde el código, las pruebas unitarias del mínimo sellado y los E2E deterministas del actualizador **no** demuestran que un par de versiones firmadas se actualice ni que una máquina representativa rechace el instalador firmado anterior. Gate 5 requiere ese recorrido observado del actualizador y el rechazo visible con los bytes de la base sin cambios.
 
 Si falla cualquier comprobación de recuperación, el wrapper del host copia el informe acotado de fallo antes de devolver un código distinto de cero y el paso de artefactos lo carga de todos modos junto con los logs del workflow. La promoción sigue bloqueada. El paquete nunca sustituye la base de origen, por lo que el rollback inmediato consiste en seguir distribuyendo la última versión confiable y conservar la base cifrada original más su último respaldo válido conocido. El operador debe clasificar el `failureCode` estable, reproducir contra una copia aislada en el SO que falló y escalar fallos de integridad de base, clave incorrecta o mutación del origen antes de construir otro candidato. No se puede promover un candidato fallido repitiendo solo las plataformas exitosas.
 
@@ -530,10 +535,6 @@ Usa el pico medido del heap del worker para fijar el tope de la generación
 vieja (al menos el doble del pico) y la alerta de RSS, y luego registra ambos
 en el ADR 0034.
 
-## Informe de fallos
-
-Registra comando exacto, runtime, sistema operativo, prueba fallida y si el fallo provino del código del proyecto o del entorno de ejecución. No informes una validación aprobada cuando se omitió, interrumpió o reemplazó por una prueba de menor alcance.
-
 ## Contratos de regresión de reservas, entregas e inbox firmado
 
 Las suites de cumplimiento distinguen intención operativa de autoridad financiera:
@@ -566,7 +567,9 @@ La calificación laboral separa la compensación administrada por administradore
 El transporte axe explícito de un solo frame de Electron usa las mismas etiquetas WCAG y severidad que el helper del navegador. Rechaza frames hijos antes y después del escaneo en lugar de excluirlos silenciosamente; `accessibility-execution.spec.ts` demuestra que las infracciones graves siguen fallando y que se rechazan frames embebidos. Las auditorías normales del navegador conservan su ruta multiframe.
 
 ```sh
-pnpm run test:e2e:web e2e/web/employment.spec.ts e2e/web/accessibility-execution.spec.ts --workers=1
+pnpm --filter @puntovivo/server run build
+./node_modules/.bin/playwright test --config=playwright.web.config.ts \
+  e2e/web/employment.spec.ts e2e/web/accessibility-execution.spec.ts --workers=1
 pnpm run test:e2e:electron e2e/electron/employment.spec.ts
 ```
 
@@ -630,7 +633,6 @@ La proyección de costos se rotula deliberadamente como evidencia operativa ordi
 - `payroll-storage.test.ts`, pruebas de seguimiento/paridad de migraciones y la matriz histórica de adopción cubren triggers SQLite inmutables, claves foráneas, bases nuevas y parcialmente adoptadas, reinicios repetidos, texto plano y SQLCipher y la regla de que la migración nunca inventa perfil, período, ejecución ni resultado.
 - `e2e/shared/payroll-journey.ts` configura Colombia, crea empleado, condiciones laborales, perfil de nómina, período, ejecución ordinaria y revisión inmutable enteramente desde la UI. Su wrapper web verifica totales SQLite exactos, privacidad de auditoría genérica, ausencia del outbox de sincronización, recarga, EN/ES, axe, capturas y diagnósticos limpios del cliente. El wrapper Electron repite el mismo recorrido mediante renderer con sandbox y servidor Fastify en el mismo proceso.
 - `e2e/web/payroll-hourly.spec.ts` congela un intervalo real de asistencia de un segundo, mantiene las horas derivadas del servidor como solo lectura en UI, envía el segundo entero autoritativo sin conversión de ida y vuelta por horas decimales y verifica directamente en SQLite `ordinaryWorkedSeconds`, bruto y neto congelados.
-- La calificación local final después de las divisiones bajo demanda de personal aprobó las 3,333 pruebas de componentes web, los 151/151 recorridos E2E web y 24/24 E2E Electron. El presupuesto de bundle sin cambios mantuvo `TeamSchedulePage` en 5.99 KiB gzip; Lighthouse estricto midió puntuaciones de 82 para arranque autenticado, 81 para dashboard, 75 para ventas y 82 para productos. Las pruebas de contratos de versiones aprobaron 112/112, el ensayo cifrado de actualización/recuperación aprobó y el grafo de dependencias de producción no informó vulnerabilidades conocidas. Estas cifras son evidencia local del host del candidato, no certificación multiplataforma ni de producción.
 
 Esta evidencia califica únicamente el flujo interno de preparación. La revisión legal, PILA, nómina electrónica DIAN, un adaptador real de proveedor, ejecución bancaria/de pagos, instalación de paquetes firmados, cobertura física Sequoia/Tahoe y un piloto supervisado de nómina siguen siendo controles externos.
 

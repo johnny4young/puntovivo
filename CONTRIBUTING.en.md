@@ -16,11 +16,11 @@ pnpm install --frozen-lockfile
 pnpm --filter @puntovivo/desktop run native:ensure:electron   # verify the bundled Node-API prebuild loads under Electron
 ```
 
-After `pnpm install --frozen-lockfile`, verify that the bundled native modules load under
-Electron. `better-sqlite3` and `argon2` ship Node-API prebuilds, so there is no
-source rebuild and no `NODE_MODULE_VERSION` mismatch to chase across Node and
-Electron majors; the command above only proves the prebuild loads. See the
-[README](./README.en.md) for the full command list and runtime notes.
+`better-sqlite3-multiple-ciphers` and `argon2` ship Node-API prebuilds, so nothing is
+rebuilt from source; the last command only proves the prebuild loads under
+Electron. If it fails, see
+[Troubleshooting](./docs/TROUBLESHOOTING.md#1-native-module-fails-to-load). The
+[README](./README.en.md) lists the development commands.
 
 ## Commit conventions
 
@@ -35,27 +35,42 @@ release-please, so accurate types matter.
 
 Run the CI gate for the area you touched (these are the same commands CI runs):
 
-| Area                                    | Command               |
-| --------------------------------------- | --------------------- |
-| `apps/web` (React / TypeScript)         | `pnpm run ci:web`     |
-| `packages/server` (backend)             | `pnpm run ci:server`  |
-| `apps/desktop/src/main` (Electron main) | `pnpm run ci:desktop` |
+| Area                                       | Command                      |
+| ------------------------------------------ | ---------------------------- |
+| `apps/web` (React / TypeScript)            | `pnpm run ci:web`            |
+| `packages/server` (backend)                | `pnpm run ci:server`         |
+| `apps/desktop/src/main` (Electron main)    | `pnpm run ci:desktop`        |
+| `e2e/web`, login, sales or inventory flows | `pnpm run test:e2e:web`      |
+| `e2e/electron` or the Electron bootstrap   | `pnpm run test:e2e:electron` |
 
 Each runs typecheck + lint + test (and build for web/desktop). A change that
 touches both frontend and backend should pass both `ci:web` and `ci:server`.
+The two end-to-end suites run locally only. Any user-facing UI change also needs
+a live web or Electron smoke in addition to tests.
 
 ## Pull requests
 
 - Keep one logical change per PR.
 - Make sure the relevant CI gate passes locally.
 - All user-facing strings must be internationalized (English + Spanish);
-  Spanish copy uses neutral Latin American Spanish in the `usted` register.
+  Spanish copy follows the [product copy register](#product-copy-register).
 - A bot reviews every outside PR and issue first and comments with anything
   missing; see [contribution triage](./.github/triage/REVIEW.md).
 - New public guides need English and Spanish versions with reciprocal language links.
   Register pairs in `docs/translations.json` and run
   `node scripts/check-documentation-translations.mjs`; see
   [documentation language rules](./docs/TRANSLATIONS.md).
+
+## Product copy register
+
+Every user-visible Spanish string in the application (interface, errors,
+receipts, printed and exported documents) uses neutral Latin American Spanish
+and addresses the user as usted. Never use voseo or tú forms in new copy.
+
+- Imperatives, verbs and possessives: Seleccione una sede. Ingrese el código.
+  Su sesión expiró. ¿Qué desea hacer?
+- Labels that are nouns or infinitives stay as they are: Guardar, Cobrar,
+  Compra.
 
 ## Contribution licensing
 
