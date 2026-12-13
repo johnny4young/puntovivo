@@ -311,6 +311,30 @@ export function SaleDetailsModal({
   });
   const canReturnSale = isSalesRole && canContinueReturn;
   const canVoidSale = isSalesRole && canVoidEntireSale;
+  const voidCashRefundAmount = Number(sale?.cashContributionAmount ?? 0);
+  const voidNeedsCashOutflow = voidCashRefundAmount > 0;
+  const voidOriginalSessionOpen = sale?.cashSessionStatus === 'open';
+  const activeCashSessionQuery = trpc.cashSessions.getActive.useQuery(undefined, {
+    enabled: isOpen && isVoidConfirmOpen && voidNeedsCashOutflow && !voidOriginalSessionOpen,
+    staleTime: 0,
+  });
+  const voidActiveShiftChecking =
+    voidNeedsCashOutflow &&
+    !voidOriginalSessionOpen &&
+    (activeCashSessionQuery.isLoading || activeCashSessionQuery.isFetching);
+  const voidActiveShiftError =
+    voidNeedsCashOutflow && !voidOriginalSessionOpen && activeCashSessionQuery.error !== null;
+  const voidMissingActiveCashSession =
+    voidNeedsCashOutflow &&
+    !voidOriginalSessionOpen &&
+    !voidActiveShiftChecking &&
+    !voidActiveShiftError &&
+    !activeCashSessionQuery.data;
+  const voidCashShiftBlocked =
+    voidNeedsCashOutflow &&
+    (saleQuery.isFetching ||
+      (!voidOriginalSessionOpen &&
+        (voidActiveShiftChecking || voidActiveShiftError || !activeCashSessionQuery.data)));
   // any non-draft sale is reprintable. The server enforces the
   // cashier-active-session rule; UI surfaces the button for everyone and
   // shows the translated error on denial.
@@ -458,6 +482,7 @@ export function SaleDetailsModal({
             {canVoidSale && (
               <ModalButton
                 onClick={() => {
+                  void saleQuery.refetch?.();
                   if (shiftPolicyQueryEnabled) void voidShiftPolicyQuery.refetch();
                   setIsVoidConfirmOpen(true);
                 }}
@@ -616,9 +641,40 @@ export function SaleDetailsModal({
         message={t('confirm.void.message')}
         confirmText={t('confirm.void.confirmText')}
         loading={voidMutation.isPending}
-        confirmDisabled={voidPolicyBlocked || (voidNeedsApproval && !voidApproval.allApproved)}
+        confirmDisabled={
+          voidPolicyBlocked ||
+          voidCashShiftBlocked ||
+          (voidNeedsApproval && !voidApproval.allApproved)
+        }
         variant="danger"
       >
+        {voidNeedsCashOutflow && (
+          <div
+            className={`mb-3 rounded-xl border px-3 py-2.5 text-sm ${
+              voidMissingActiveCashSession || voidActiveShiftError
+                ? 'border-warning-200 bg-warning-50 text-warning-900'
+                : 'border-secondary-200 bg-secondary-50 text-secondary-800'
+            }`}
+            role={voidMissingActiveCashSession || voidActiveShiftError ? 'alert' : 'status'}
+          >
+            {voidOriginalSessionOpen
+              ? t('confirm.void.cashOriginalShift', {
+                  register: sale?.cashSessionRegisterName ?? '',
+                })
+              : voidActiveShiftChecking
+                ? t('confirm.void.cashCheckingShift')
+                : voidActiveShiftError
+                  ? t('confirm.void.cashShiftError')
+                  : activeCashSessionQuery.data
+                    ? t(
+                        sale?.cashSessionStatus === 'closed'
+                          ? 'confirm.void.cashActiveShift'
+                          : 'confirm.void.cashActiveShiftNeutral',
+                        { register: activeCashSessionQuery.data.registerName ?? '' }
+                      )
+                    : t('confirm.void.cashShiftRequired')}
+          </div>
+        )}
         {(voidNeedsApproval || voidPolicyBlocked) && (
           <CheckoutApprovalPanel
             {...voidApproval}

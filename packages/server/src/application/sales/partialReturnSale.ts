@@ -33,7 +33,7 @@ import { writeAuditLog } from '../../services/audit-logs.js';
 import {
   assertCashSessionStillOpen,
   insertCashMovement,
-  requireActiveCashSession,
+  resolveRefundCashSession,
 } from '../../services/cash-session.js';
 import {
   insertFiscalIntentInTransaction,
@@ -887,16 +887,14 @@ export async function returnSale(
       message: 'The original inventory site is unavailable; stock was not changed',
     });
   }
-  const fallbackCashSession =
-    previewPlan.cashAmount > 0 && (!originalSaleSession || originalSaleSession.status !== 'open')
-      ? await requireActiveCashSession(ctx.db, ctx.tenantId, ctx.siteId, ctx.user.id)
-      : null;
-  const refundCashSession =
-    previewPlan.cashAmount > 0
-      ? originalSaleSession?.status === 'open'
-        ? originalSaleSession
-        : fallbackCashSession
-      : null;
+  const refundCashSession = await resolveRefundCashSession({
+    db: ctx.db,
+    tenantId: ctx.tenantId,
+    siteId: ctx.siteId,
+    userId: ctx.user.id,
+    originalSession: originalSaleSession ?? null,
+    cashAmount: previewPlan.cashAmount,
+  });
 
   const lossPreventionEvaluation = evaluateShiftLossPrevention({
     db: ctx.db,

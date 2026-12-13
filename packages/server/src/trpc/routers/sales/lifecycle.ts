@@ -254,13 +254,11 @@ export const salesLifecycleProcedures = {
     }),
 
   /**
-   * Void a completed sale and reverse the related stock movements.
+   * Void a completed sale and reverse its stock and cash movements.
    *
-   * orchestration delegated to `application/sales/voidSale`.
    * Admins act directly; managers and cashiers require an exact admin grant.
-   * The reversal remains decoupled from the caller's register and is
-   * conditional on the ORIGINAL session still being open; once closed,
-   * over/short is locked.
+   * Cash refunds reverse against the original session while open, or against
+   * the actor's active open session at the sale's site once closed.
    */
   void: criticalCommandCashierManagerOrAdminProcedure
     .input(voidSaleInput)

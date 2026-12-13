@@ -512,7 +512,13 @@
     "void": {
       "title": "Anular venta",
       "message": "Al anular esta venta se restaurará el stock de todos los artículos y se eliminará de los totales de ventas completadas. Esta acción no se puede deshacer.",
-      "confirmText": "Anular venta"
+      "confirmText": "Anular venta",
+      "cashOriginalShift": "Salida de efectivo en el turno original abierto ({{register}}).",
+      "cashActiveShift": "Turno original cerrado. La salida de efectivo se registrará en tu turno abierto ({{register}}).",
+      "cashActiveShiftNeutral": "La salida de efectivo se registrará en tu turno abierto ({{register}}).",
+      "cashShiftRequired": "Turno original cerrado. Abre un turno de caja para registrar la salida de efectivo.",
+      "cashShiftError": "No se pudo verificar tu turno de caja. Reintenta antes de anular.",
+      "cashCheckingShift": "Verificando turno de caja..."
     }
   },
   "quickSearch": {
