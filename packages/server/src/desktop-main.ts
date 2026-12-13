@@ -10,6 +10,14 @@ export {
   assertSchemaNotNewerThanApp,
   SchemaNewerThanAppError,
 } from './db/schema-downgrade-guard.js';
+export {
+  findLatestCompatiblePreMigrationBackup,
+  findLatestPreMigrationBackup,
+  listPreMigrationBackups,
+  PreMigrationBackupError,
+  resolvePreMigrationBackupDir,
+  type PreMigrationBackupEntry,
+} from './db/pre-migration-backup.js';
 export { resolveRuntimeConfig, type RuntimeConfig } from './config/runtime.js';
 export { createSseParser, type ParsedSseEvent } from '@puntovivo/shared/realtime-sse';
 export {

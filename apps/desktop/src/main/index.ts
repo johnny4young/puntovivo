@@ -45,6 +45,10 @@ import { setMainLocale, normalizeMainLocale, t } from './i18n';
 import { buildApplicationMenuTemplate } from './application-menu.js';
 import { registerAppLifecycleIpc } from './ipc/app-lifecycle.js';
 import { registerBackupIpc, clearPendingRestore } from './ipc/backup.js';
+import {
+  findCompatibleOfflinePreMigrationBackup,
+  restorePreMigrationBackupOffline,
+} from './ipc/backup/restore.js';
 import { getDeviceIdPath } from './ipc/backup/runtime.js';
 import { readDeviceIdFromDir } from './device-id-store.js';
 import { registerDeviceIpc } from './ipc/device.js';
@@ -84,6 +88,7 @@ import {
 } from './runtime.js';
 import { createOsKeyGate } from './os-key-gate.js';
 import { createServerLifecycle, type FatalWorkerExit } from './server-lifecycle.js';
+import { classifyFatalCause } from './server-host/fatal-cause.js';
 import {
   createWorkerCrashLog,
   crashMemory,
@@ -303,6 +308,8 @@ const serverLifecycle = createServerLifecycle({
 const FATAL_DIALOG_KEYS = {
   corruption: 'server.fatalCorruption',
   key: 'server.fatalKey',
+  'schema-downgrade': 'server.fatalSchemaDowngrade',
+  'pre-migration-backup': 'server.fatalPreMigrationBackup',
   'restart-loop': 'server.fatalRestartLoop',
   'restart-failed': 'server.fatalRestartFailed',
 } as const;
@@ -741,7 +748,82 @@ app.whenReady().then(async () => {
     if (isQuitting) return;
     // Every app API depends on the embedded server; fail loud.
     mainLog.fatal({ err }, 'embedded server failed to start');
-    const detail = err instanceof Error ? err.message : String(err);
+    const fatalCause = err instanceof Error ? classifyFatalCause(err) : null;
+    if (!emergencyRecoveryRequested && fatalCause === 'schema-downgrade') {
+      const compatibleBackup = await findCompatibleOfflinePreMigrationBackup({
+        dbPath: encryptionSetup.dbPath,
+        migrationsPath: encryptionSetup.migrationsPath,
+        resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,
+      });
+      if (compatibleBackup) {
+        const choice = await dialog.showMessageBox({
+          type: 'warning',
+          title: t('backup.preMigrationDowngradeTitle'),
+          message: t('backup.preMigrationDowngradeTitle'),
+          detail: t('backup.preMigrationDowngradeMessage', {
+            path: compatibleBackup.path,
+            date: new Date(compatibleBackup.createdAt).toLocaleString(),
+          }),
+          buttons: [
+            t('backup.preMigrationDowngradeQuitCta'),
+            t('backup.preMigrationDowngradeRestoreCta'),
+          ],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (choice.response === 1) {
+          const osAuth = createOsAuthProvider({ platform: process.platform, systemPreferences });
+          if (await osAuth.isSupported()) {
+            const verified = await osAuth.verify(t('backup.preMigrationDowngradeTitle'));
+            if (!verified.verified) {
+              isQuitting = true;
+              app.quit();
+              return;
+            }
+          }
+          try {
+            await restorePreMigrationBackupOffline({
+              backupPath: compatibleBackup.path,
+              dbPath: encryptionSetup.dbPath,
+              migrationsPath: encryptionSetup.migrationsPath,
+              auditAnchorStatePath: encryptionSetup.auditAnchorStatePath,
+              resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,
+              replaceAuditAnchorState: encryptionSetup.replaceAuditAnchorState,
+            });
+            trayController.destroy();
+            stopAutoUpdater();
+            await flushServerTelemetry().catch(() => undefined);
+            app.releaseSingleInstanceLock();
+            app.relaunch();
+            isQuitting = true;
+            app.exit(0);
+            return;
+          } catch (restoreErr) {
+            const reason = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
+            mainLog.fatal({ err: restoreErr }, 'offline pre-migration backup restore failed');
+            dialog.showErrorBox(
+              t('app.name'),
+              t('backup.preMigrationDowngradeRestoreFailed', { reason })
+            );
+            isQuitting = true;
+            app.quit();
+            return;
+          }
+        }
+        isQuitting = true;
+        app.quit();
+        return;
+      }
+    }
+    const detail = fatalCause
+      ? t(FATAL_DIALOG_KEYS[fatalCause], {
+          code: ['PV-WORKER', fatalCause.toUpperCase(), crashErrorCode(err as Error)]
+            .filter(Boolean)
+            .join('-'),
+        })
+      : err instanceof Error
+        ? err.message
+        : String(err);
     dialog.showErrorBox(t('app.name'), detail);
     isQuitting = true;
     app.quit();

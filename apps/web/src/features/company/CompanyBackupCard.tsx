@@ -37,6 +37,17 @@ interface BackupStatus {
   tone: 'success' | 'error' | 'info';
   message: string;
 }
+interface PreMigrationBackupItem {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+  appVersion: string | null;
+}
+function formatPreMigrationSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
 function getStatusToneClasses(tone: BackupStatus['tone']): string {
   if (tone === 'success') {
     return 'border-success-300/70 bg-success-50 text-success-800';
@@ -72,6 +83,8 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
   // A staged rotation left by a crash only resolves on app restart;
   // the button is disabled with a restart hint until then.
   const [rotationPending, setRotationPending] = useState(false);
+  const [preMigrationBackups, setPreMigrationBackups] = useState<PreMigrationBackupItem[]>([]);
+  const [selectedPreMigrationBackup, setSelectedPreMigrationBackup] = useState<string | null>(null);
   const toast = useToast();
   const electron = typeof window !== 'undefined' ? window.electron : undefined;
   const isDesktop = Boolean(electron);
@@ -86,6 +99,16 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
       .catch(() => {
         // Non-secret status probe; the button stays enabled and the
         // rotation handler reports its own closed error codes.
+      });
+    void electron
+      ?.listPreMigrationBackups?.()
+      .then(result => {
+        if (!cancelled && result.success) {
+          setPreMigrationBackups(result.backups);
+        }
+      })
+      .catch(() => {
+        // Optional desktop recovery listing; omit section if unavailable.
       });
     return () => {
       cancelled = true;
@@ -433,6 +456,39 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
       setActiveAction(null);
     }
   };
+  const handleRestorePreMigrationBackup = async () => {
+    if (!electron?.restorePreMigrationBackup || !selectedPreMigrationBackup) {
+      return;
+    }
+    const targetFilename = selectedPreMigrationBackup;
+    setActiveAction('restore');
+    try {
+      const result = await electron.restorePreMigrationBackup(targetFilename);
+      if (!result.success) {
+        throw new Error(result.error || t('company.backup.toast.restoreFailed'));
+      }
+      toast.success({
+        title: t('company.backup.toast.restored'),
+      });
+      setStatus({
+        tone: 'success',
+        message: t('company.backup.toast.restoredOk'),
+      });
+    } catch (error) {
+      const message = translateServerError(error, t, t('errors:server.unknown'));
+      toast.error({
+        title: t('company.backup.toast.restoreFailed'),
+        description: message,
+      });
+      setStatus({
+        tone: 'error',
+        message,
+      });
+    } finally {
+      setSelectedPreMigrationBackup(null);
+      setActiveAction(null);
+    }
+  };
   const supportsCrossDeviceRestore = Boolean(electron?.getBackupEncryptionKey);
   const supportsKeyRotation = Boolean(electron?.rotateDbEncryptionKey);
   const actions = (
@@ -569,8 +625,78 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
           ) : (
             actions
           )}
+
+          {isDesktop && preMigrationBackups.length > 0 ? (
+            <div
+              className="rounded-2xl border border-line bg-surface-2/60 p-4 space-y-3"
+              data-testid="pre-migration-backups-section"
+            >
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-semibold text-secondary-950">
+                  {t('company.backup.preMigration.title')}
+                </h3>
+                <p className="text-xs text-secondary-500">
+                  {t('company.backup.preMigration.description')}
+                </p>
+              </div>
+              <ul className="divide-y divide-line rounded-xl border border-line bg-surface-1">
+                {preMigrationBackups.map(entry => (
+                  <li
+                    key={entry.filename}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 text-sm"
+                    data-testid="pre-migration-backup-row"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate font-mono text-xs text-secondary-900">
+                          {entry.filename}
+                        </span>
+                        {entry.appVersion ? (
+                          <span className="rounded-md border border-line bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-secondary-700">
+                            {t('company.backup.preMigration.versionBadge', {
+                              version: entry.appVersion,
+                            })}
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-secondary-500">
+                        {new Date(entry.createdAt).toLocaleString()} ·{' '}
+                        {formatPreMigrationSize(entry.sizeBytes)}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="compact"
+                      disabled={activeAction !== null}
+                      data-testid={`restore-premigration-${entry.filename}`}
+                      onClick={() => setSelectedPreMigrationBackup(entry.filename)}
+                    >
+                      <HardDriveDownload aria-hidden="true" />
+                      {t('company.backup.preMigration.restoreAction')}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       </DeepLinkFocusTarget>
+
+      <ConfirmModal
+        isOpen={selectedPreMigrationBackup !== null}
+        onClose={() => setSelectedPreMigrationBackup(null)}
+        onConfirm={() => {
+          void handleRestorePreMigrationBackup();
+        }}
+        title={t('company.backup.preMigration.confirmTitle')}
+        message={t('company.backup.preMigration.confirmMessage', {
+          filename: selectedPreMigrationBackup ?? '',
+        })}
+        confirmText={t('company.backup.preMigration.confirmCta')}
+        loading={activeAction === 'restore'}
+        variant="danger"
+      />
 
       <ConfirmModal
         isOpen={isRestoreConfirmOpen}
