@@ -24,7 +24,11 @@ import { asCriticalCommandContext } from '../middleware/commandEnvelope.js';
 import { router } from '../init.js';
 import { roundMoney } from '../../lib/money.js';
 import { tenantProcedure } from '../middleware/tenant.js';
-import { ensureTenantSite } from '../middleware/tenantSite.js';
+import {
+  assertPairedDeviceSite,
+  ensureTenantSite,
+  requireRequestSiteId,
+} from '../middleware/tenantSite.js';
 import { cashierManagerOrAdminProcedure, managerOrAdminProcedure } from '../middleware/roles.js';
 import {
   criticalCommandCashierManagerOrAdminProcedure,
@@ -261,6 +265,7 @@ export const cashSessionsRouter = router({
   }),
 
   getActive: tenantProcedure.input(getActiveCashSessionInput).query(async ({ ctx, input }) => {
+    assertPairedDeviceSite(ctx, input?.siteId);
     const effectiveSiteId = input?.siteId ?? ctx.siteId;
     if (!effectiveSiteId || !ctx.user) {
       return null;
@@ -291,6 +296,7 @@ export const cashSessionsRouter = router({
     .input(getActiveCashSessionInput)
     .output(cashierPaceOutput)
     .query(async ({ ctx, input }) => {
+      assertPairedDeviceSite(ctx, input?.siteId);
       const effectiveSiteId = input?.siteId ?? ctx.siteId;
       if (!effectiveSiteId || !ctx.user) {
         return null;
@@ -314,6 +320,7 @@ export const cashSessionsRouter = router({
     .input(getActiveCashSessionInput)
     .output(shiftSummaryOutput)
     .query(async ({ ctx, input }) => {
+      assertPairedDeviceSite(ctx, input?.siteId);
       const effectiveSiteId = input?.siteId ?? ctx.siteId;
       if (!effectiveSiteId || !ctx.user) return null;
       if (input?.siteId) {
@@ -371,7 +378,12 @@ export const cashSessionsRouter = router({
       .from(cashSessions)
       .innerJoin(sites, eq(cashSessions.siteId, sites.id))
       .innerJoin(users, eq(cashSessions.cashierId, users.id))
-      .where(eq(cashSessions.tenantId, ctx.tenantId))
+      .where(
+        and(
+          eq(cashSessions.tenantId, ctx.tenantId),
+          ...(ctx.pairedSiteId ? [eq(cashSessions.siteId, ctx.pairedSiteId)] : [])
+        )
+      )
       .orderBy(desc(cashSessions.openedAt))
       .limit(20);
   }),
@@ -430,6 +442,7 @@ export const cashSessionsRouter = router({
   open: criticalCommandCashierManagerOrAdminProcedure
     .input(openCashSessionInput)
     .mutation(async ({ ctx, input }) => {
+      requireRequestSiteId(ctx);
       const result = await openCashSession(buildCashSessionContext(ctx), input);
       return presentOpenedSession(ctx, result);
     }),
@@ -457,6 +470,14 @@ export const cashSessionsRouter = router({
     .input(dayCloseSummaryInput)
     .output(dayCloseSummaryOutput)
     .query(async ({ ctx, input }) => {
+      if (ctx.pairedSiteId) {
+        const targetSession = await getCashSessionAccessRecord(
+          ctx.db,
+          ctx.tenantId,
+          input.sessionId
+        );
+        assertPairedDeviceSite(ctx, targetSession?.siteId);
+      }
       // The role middleware rejects a missing user before this resolver; the
       // non-null assertion documents that runtime refinement for TypeScript.
       const user = ctx.user!;
@@ -627,7 +648,17 @@ export const cashSessionsRouter = router({
 
   explainDifference: criticalCommandManagerOrAdminProcedure
     .input(explainCashDifferenceInput)
-    .mutation(({ ctx, input }) => explainCashDifference(buildCashSessionContext(ctx), input)),
+    .mutation(async ({ ctx, input }) => {
+      if (ctx.pairedSiteId) {
+        const targetSession = await getCashSessionAccessRecord(
+          ctx.db,
+          ctx.tenantId,
+          input.sessionId
+        );
+        assertPairedDeviceSite(ctx, targetSession?.siteId);
+      }
+      return explainCashDifference(buildCashSessionContext(ctx), input);
+    }),
 
   recordMovement: criticalCommandCashierManagerOrAdminProcedure
     .input(recordCashMovementInput)

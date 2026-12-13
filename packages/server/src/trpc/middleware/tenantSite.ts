@@ -1,7 +1,9 @@
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import { sites } from '../../db/schema.js';
+import { throwServerError } from '../../lib/errorCodes.js';
+import type { Context } from '../context.js';
 
 /**
  * Multi-tenant site-scope guard.
@@ -25,4 +27,147 @@ export async function ensureTenantSite(db: DatabaseInstance, tenantId: string, s
   }
 
   return site;
+}
+
+/**
+ * Assert that a target site is permitted for the calling context's paired
+ * device. Throws `FORBIDDEN` (`DEVICE_PAIRED_SITE_MISMATCH`) when a terminal
+ * paired to site A tries to query or mutate site B.
+ */
+export function assertPairedDeviceSite(
+  ctx: Pick<Context, 'pairedSiteId'>,
+  targetSiteId: string | null | undefined
+): void {
+  if (ctx.pairedSiteId && targetSiteId && targetSiteId !== ctx.pairedSiteId) {
+    throwServerError({
+      trpcCode: 'FORBIDDEN',
+      errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+      message:
+        'This terminal is paired to a different site and cannot operate on the requested site',
+    });
+  }
+}
+
+/**
+ * Reject tenant-wide operations (such as tenant-wide day close or full
+ * diagnostics export) when invoked from a site-paired terminal.
+ */
+export function assertNotPairedDeviceForTenantWideAction(ctx: Pick<Context, 'pairedSiteId'>): void {
+  if (ctx.pairedSiteId) {
+    throwServerError({
+      trpcCode: 'FORBIDDEN',
+      errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+      message: 'A site-paired terminal cannot access tenant-wide operations across other sites',
+    });
+  }
+}
+
+/**
+ * Require a resolved site on a site-scoped request. Rejects paired-device
+ * mismatches with `FORBIDDEN`, invalid/inactive site headers with `SITE_INVALID`,
+ * and missing `x-site-id` headers on multi-site tenants with `SITE_HEADER_REQUIRED`.
+ */
+export function requireRequestSiteId(
+  ctx: Pick<Context, 'siteId' | 'pairedSiteId' | 'siteSelectionError'>
+): string {
+  if (ctx.siteSelectionError === 'DEVICE_PAIRED_SITE_MISMATCH') {
+    throwServerError({
+      trpcCode: 'FORBIDDEN',
+      errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+      message:
+        'This terminal is paired to a different site and cannot operate on the requested site',
+    });
+  }
+  if (ctx.siteSelectionError === 'SITE_INVALID') {
+    throwServerError({
+      trpcCode: ctx.pairedSiteId ? 'FORBIDDEN' : 'BAD_REQUEST',
+      errorCode: 'SITE_INVALID',
+      message: ctx.pairedSiteId
+        ? 'The site paired to this terminal is inactive or unavailable'
+        : 'The requested x-site-id does not match an active site for this tenant',
+    });
+  }
+  if (!ctx.siteId) {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'SITE_HEADER_REQUIRED',
+      message: 'An explicit active x-site-id header is required for multi-site tenants',
+    });
+  }
+  assertPairedDeviceSite(ctx, ctx.siteId);
+  return ctx.siteId;
+}
+
+/**
+ * Resolve the target site for a write path that historically fell back to the
+ * primary site. Single-site tenants retain the sole-site fallback; multi-site
+ * tenants fail closed with `SITE_HEADER_REQUIRED` when no site is provided.
+ */
+export function resolveWriteSiteIdOrRejectMultiSite(
+  db: DatabaseInstance,
+  tenantId: string,
+  preferredSiteId: string | null | undefined,
+  pairedSiteId?: string | null | undefined
+): string | null {
+  if (pairedSiteId) {
+    if (preferredSiteId && preferredSiteId !== pairedSiteId) {
+      throwServerError({
+        trpcCode: 'FORBIDDEN',
+        errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+        message:
+          'This terminal is paired to a different site and cannot operate on the requested site',
+      });
+    }
+    return pairedSiteId;
+  }
+  if (preferredSiteId) {
+    return preferredSiteId;
+  }
+  const activeSites = db
+    .select({ id: sites.id })
+    .from(sites)
+    .where(and(eq(sites.tenantId, tenantId), eq(sites.isActive, true)))
+    .orderBy(asc(sites.name))
+    .limit(2)
+    .all();
+  if (activeSites.length > 1) {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'SITE_HEADER_REQUIRED',
+      message: 'An explicit active x-site-id header is required for multi-site tenants',
+    });
+  }
+  return activeSites[0]?.id ?? null;
+}
+
+/**
+ * Resolve the effective site filter for reports and exports.
+ *
+ * - Paired devices are strictly confined to `ctx.pairedSiteId` (an explicit
+ *   different `requestedSiteId` throws `FORBIDDEN`; omitting it scopes the
+ *   report to `ctx.pairedSiteId` instead of leaking tenant-wide data).
+ * - Unpaired admin/manager requests may omit `requestedSiteId` for tenant-wide
+ *   reads or pass a specific tenant-owned `requestedSiteId`.
+ */
+export async function resolveReportScopedSiteId(
+  ctx: Pick<Context, 'db' | 'pairedSiteId'> & { tenantId: string },
+  requestedSiteId?: string | null
+): Promise<string | undefined> {
+  if (ctx.pairedSiteId) {
+    if (requestedSiteId && requestedSiteId !== ctx.pairedSiteId) {
+      throwServerError({
+        trpcCode: 'FORBIDDEN',
+        errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+        message:
+          'This terminal is paired to a different site and cannot access reports for another site',
+      });
+    }
+    await ensureTenantSite(ctx.db, ctx.tenantId, ctx.pairedSiteId);
+    return ctx.pairedSiteId;
+  }
+  if (requestedSiteId) {
+    await ensureTenantSite(ctx.db, ctx.tenantId, requestedSiteId);
+    return requestedSiteId;
+  }
+  return undefined;
 }

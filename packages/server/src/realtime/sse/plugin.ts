@@ -1,8 +1,10 @@
+import { and, eq } from 'drizzle-orm';
 import type { FastifyPluginCallback, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 
 import type { UserRole } from '@puntovivo/shared/roles';
 
+import { devices, deviceSessions } from '../../db/schema.js';
 import { verifyAccessToken } from '../../security/authTokens.js';
 import {
   isRealtimeSubscriptionStillAuthorized,
@@ -19,19 +21,15 @@ interface SsePluginOptions {
 export interface RealtimeIdentity {
   tenantId: string;
   role: UserRole;
+  pairedSiteId?: string | null | undefined;
+  pairedSiteMismatch?: boolean | undefined;
 }
 
-/**
- * Resolve tenant AND role from the canonical access session on every stream
- * check. The role is part of the identity because it decides which
- * collections the stream may carry.
- *
- * A mid-shift demotion is already fatal one level down — `verifyAccessToken`
- * rejects a token whose role no longer matches the stored user — so the
- * heartbeat's role comparison below is defense in depth rather than the
- * mechanism: it keeps the stream honest even if that invariant is ever
- * relaxed to let a token outlive a role change.
- */
+function readSingleHeader(value: string | string[] | undefined): string | null {
+  if (Array.isArray(value)) return value[0]?.trim() || null;
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
 export async function resolveRealtimeIdentity(
   request: FastifyRequest
 ): Promise<RealtimeIdentity | null> {
@@ -39,7 +37,56 @@ export async function resolveRealtimeIdentity(
   if (!payload?.tenantId || !payload.role) {
     return null;
   }
-  return { tenantId: payload.tenantId, role: payload.role };
+  const db = (request.server as { db?: typeof request.server.db } | undefined)?.db;
+  let pairedSiteId: string | null = null;
+  let pairedSiteMismatch = false;
+  const deviceHeader = readSingleHeader(request.headers['x-device-id']);
+  const siteHeader = readSingleHeader(request.headers['x-site-id']);
+  if (db) {
+    if (payload.familyId) {
+      const bound = await db
+        .select({
+          deviceId: deviceSessions.deviceId,
+          pairedSiteId: devices.pairedSiteId,
+          deviceIsActive: devices.isActive,
+        })
+        .from(deviceSessions)
+        .innerJoin(devices, eq(deviceSessions.deviceId, devices.id))
+        .where(
+          and(
+            eq(deviceSessions.refreshFamilyId, payload.familyId),
+            eq(deviceSessions.tenantId, payload.tenantId),
+            eq(deviceSessions.status, 'active'),
+            eq(devices.tenantId, payload.tenantId)
+          )
+        )
+        .get();
+      if (bound && bound.deviceIsActive) {
+        pairedSiteId = bound.pairedSiteId ?? null;
+        if (pairedSiteId && deviceHeader && deviceHeader !== bound.deviceId) {
+          pairedSiteMismatch = true;
+        }
+      }
+    }
+    if (!pairedSiteId && deviceHeader) {
+      const device = await db
+        .select({ pairedSiteId: devices.pairedSiteId })
+        .from(devices)
+        .where(
+          and(
+            eq(devices.id, deviceHeader),
+            eq(devices.tenantId, payload.tenantId),
+            eq(devices.isActive, true)
+          )
+        )
+        .get();
+      pairedSiteId = device?.pairedSiteId ?? null;
+    }
+  }
+  if (pairedSiteId && siteHeader && siteHeader !== pairedSiteId) {
+    pairedSiteMismatch = true;
+  }
+  return { tenantId: payload.tenantId, role: payload.role, pairedSiteId, pairedSiteMismatch };
 }
 
 /** Resolve the tenant from the canonical access session on every stream check. */
@@ -98,7 +145,13 @@ const ssePluginCallback: FastifyPluginCallback<SsePluginOptions> = (fastify, opt
           .send({ error: 'Realtime subscription requires authentication' });
       }
 
-      const { tenantId, role } = identity;
+      const { tenantId, role, pairedSiteId, pairedSiteMismatch } = identity;
+      if (pairedSiteMismatch) {
+        return reply
+          .code(403)
+          .headers(corsHeaders)
+          .send({ error: 'This terminal is paired to a different site' });
+      }
       // Authorize BEFORE any stream header is written: a rejected
       // subscription must look like an ordinary JSON error, not a stream
       // that opens and then dies.
@@ -140,6 +193,7 @@ const ssePluginCallback: FastifyPluginCallback<SsePluginOptions> = (fastify, opt
         reply,
         collections,
         tenantId,
+        pairedSiteId: pairedSiteId ?? null,
         connectedAt: new Date(),
       };
       manager.addClient(client);

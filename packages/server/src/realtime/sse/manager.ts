@@ -14,7 +14,14 @@ const sseLog = createModuleLogger('sse');
 interface BufferedSseEvent {
   id: string;
   collection: string;
+  siteId?: string | null | undefined;
   message: string;
+}
+
+function extractEventSiteId(data: unknown): string | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const candidate = (data as Record<string, unknown>).siteId;
+  return typeof candidate === 'string' && candidate.length > 0 ? candidate : null;
 }
 
 interface SseClientState {
@@ -105,9 +112,11 @@ export class SseManager {
       id: String(eventId),
     };
     const message = formatSseMessage(event);
+    const eventSiteId = extractEventSiteId(data);
     this.appendReplayEvent(tenantId, {
       id: event.id ?? String(eventId),
       collection,
+      siteId: eventSiteId,
       message,
     });
 
@@ -116,6 +125,10 @@ export class SseManager {
     for (const state of this.clients.values()) {
       const { client } = state;
       if (client.tenantId !== tenantId) {
+        continue;
+      }
+
+      if (client.pairedSiteId && eventSiteId && eventSiteId !== client.pairedSiteId) {
         continue;
       }
 
@@ -173,6 +186,9 @@ export class SseManager {
     let replayed = 0;
     for (const event of history) {
       if (Number(event.id) <= cursor || !this.clientAccepts(state.client, event.collection)) {
+        continue;
+      }
+      if (state.client.pairedSiteId && event.siteId && event.siteId !== state.client.pairedSiteId) {
         continue;
       }
       if (!this.writeToClient(state, event.message)) break;

@@ -27,6 +27,7 @@ import { type CreateOrderInput } from '../../schemas/orders.js';
 import { roundMoney } from '../../../lib/money.js';
 import { assertServiceStockMutationAllowed } from '../../../services/products/lot-tracking.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
+import { resolveWriteSiteIdOrRejectMultiSite } from '../../middleware/tenantSite.js';
 
 export type ResolvedOrderItem = {
   id: string;
@@ -93,6 +94,7 @@ export async function getOrderSequentialContext(
     });
   }
 
+  const fallbackSiteId = resolveWriteSiteIdOrRejectMultiSite(db, tenantId, null);
   const fallbackSequential = await db
     .select({
       id: sequentials.id,
@@ -103,7 +105,9 @@ export async function getOrderSequentialContext(
     })
     .from(sequentials)
     .innerJoin(sites, eq(sequentials.siteId, sites.id))
-    .where(and(...baseConditions))
+    .where(
+      and(...baseConditions, ...(fallbackSiteId ? [eq(sequentials.siteId, fallbackSiteId)] : []))
+    )
     .orderBy(asc(sites.name))
     .get();
 

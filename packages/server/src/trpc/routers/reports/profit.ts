@@ -15,7 +15,7 @@
 import { throwServerError } from '../../../lib/errorCodes.js';
 import { router } from '../../init.js';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
-import { ensureTenantSite } from '../../middleware/tenantSite.js';
+import { resolveReportScopedSiteId } from '../../middleware/tenantSite.js';
 import { profitMarginInput } from '../../schemas/reports.js';
 import { resolveCashCloseSettings } from '../../../services/cash-close-settings.js';
 import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
@@ -39,11 +39,9 @@ export const profitReportsRouter = router({
         });
       }
     }
-    if (input.siteId) {
-      await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
-    }
+    const scopedSiteId = await resolveReportScopedSiteId(ctx, input.siteId);
     const filterFields = {
-      ...(input.siteId ? { siteId: input.siteId } : {}),
+      ...(scopedSiteId ? { siteId: scopedSiteId } : {}),
       ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
     };
     if (input.fromDay && input.toDay) {

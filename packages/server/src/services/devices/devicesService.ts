@@ -87,12 +87,25 @@ export async function registerDevice(
             isActive: devices.isActive,
             activeUserId: devices.activeUserId,
             identityVersion: devices.identityVersion,
+            pairedSiteId: devices.pairedSiteId,
           })
           .from(devices)
           .where(and(eq(devices.tenantId, input.tenantId), eq(devices.id, input.deviceId)))
           .get();
 
         if (existing && existing.isActive) {
+          if (
+            existing.pairedSiteId &&
+            input.pairedSiteId !== undefined &&
+            input.pairedSiteId !== existing.pairedSiteId
+          ) {
+            throwServerError({
+              trpcCode: 'FORBIDDEN',
+              errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+              message:
+                'An already-paired device cannot change or clear its paired site during registration',
+            });
+          }
           const identityChanged = existing.activeUserId !== input.userId;
           if (identityChanged && existing.activeUserId) {
             if (!input.allowIdentityChange) {
@@ -114,8 +127,7 @@ export async function registerDevice(
               now: nowIso,
             });
           }
-          // Idempotent metadata refresh. The identity generation advances only
-          // when a different authenticated user takes over this device.
+          // Idempotent metadata refresh. Never clear an existing pairedSiteId.
           const updateData: Partial<typeof devices.$inferInsert> = {
             kind: input.kind,
             name: input.name,
@@ -128,7 +140,7 @@ export async function registerDevice(
             lastSeenAt: nowIso,
             updatedAt: nowIso,
           };
-          if (input.pairedSiteId !== undefined) {
+          if (!existing.pairedSiteId && input.pairedSiteId) {
             updateData.pairedSiteId = input.pairedSiteId;
           }
           tx.update(devices)

@@ -12,6 +12,7 @@ export interface SseClient {
   reply: FastifyReply;
   collections: string[];
   tenantId: string | null;
+  pairedSiteId?: string | null | undefined;
   connectedAt: Date;
 }
 

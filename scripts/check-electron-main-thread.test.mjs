@@ -52,6 +52,8 @@ function createFakeServer() {
         return respond({ token: 'token-1' });
       case 'auth.registerDevice':
         return respond({ deviceId: 'device-1' });
+      case 'sites.list':
+        return respond({ items: [{ id: 'site-1', name: 'Main' }], activeSiteId: 'site-1' });
       case 'cashSessions.getActive':
         return respond({ id: 'session-1', siteId: 'site-1' });
       case 'products.list':
@@ -89,6 +91,7 @@ test('the workload signs in, binds device and site, then sells with an envelope'
     [
       'auth.login',
       'auth.registerDevice',
+      'sites.list',
       'cashSessions.getActive',
       'products.list',
       'products.getById',

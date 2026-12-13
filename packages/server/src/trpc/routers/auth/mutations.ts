@@ -803,7 +803,31 @@ export const authMutationProcedures = {
           message: 'authenticated tenant context required',
         });
       }
+      if (ctx.pairedSiteId && ctx.boundDeviceId) {
+        if (!input.deviceId || input.deviceId !== ctx.boundDeviceId) {
+          throwServerError({
+            trpcCode: 'FORBIDDEN',
+            errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+            message: 'A session bound to a paired device cannot rebind to another device',
+          });
+        }
+      }
       if (input.siteId) {
+        if (ctx.pairedSiteId && input.siteId !== ctx.pairedSiteId) {
+          throwServerError({
+            trpcCode: 'FORBIDDEN',
+            errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+            message:
+              'This terminal is paired to a different site and cannot register for another site',
+          });
+        }
+        if (ctx.user.role !== 'admin' && input.siteId !== ctx.pairedSiteId) {
+          throwServerError({
+            trpcCode: 'FORBIDDEN',
+            errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+            message: 'Only administrators or a valid pairing code may bind a device to a site',
+          });
+        }
         await assertTenantSite(ctx.db, ctx.tenantId, input.siteId);
       }
       const result = await registerDeviceService(ctx.db, {
@@ -813,7 +837,7 @@ export const authMutationProcedures = {
         name: input.name,
         deviceId: input.deviceId,
         authorityRole: inferAuthorityRole(input.kind),
-        pairedSiteId: input.siteId ?? null,
+        pairedSiteId: input.siteId,
         appVersion: input.appVersion ?? null,
         dbSchemaVersion: input.dbSchemaVersion ?? getCurrentSchemaVersion(ctx.db),
         metadata: input.metadata,

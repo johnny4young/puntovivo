@@ -500,6 +500,9 @@ export const KNOWN_SERVER_ERROR_CODES = [
   'AI_VOICE_COMMAND_UNRECOGNIZED',
   // ---  device registry + command envelope ---
   'DEVICE_NOT_REGISTERED',
+  'DEVICE_PAIRED_SITE_MISMATCH',
+  'SITE_HEADER_REQUIRED',
+  'SITE_INVALID',
   // ---  Authority Node pairing + health ---
   'AUTHORITY_SITE_NOT_FOUND',
   'AUTHORITY_PAIRING_CODE_INVALID',

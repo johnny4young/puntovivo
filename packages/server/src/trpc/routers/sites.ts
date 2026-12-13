@@ -19,7 +19,14 @@ import { router } from '../init.js';
 import { tenantProcedure } from '../middleware/tenant.js';
 import { adminProcedure } from '../middleware/roles.js';
 import { ensureTenantSite } from '../middleware/tenantSite.js';
-import { companies, locationXSite, locations, sequentials, sites } from '../../db/schema.js';
+import {
+  companies,
+  devices,
+  locationXSite,
+  locations,
+  sequentials,
+  sites,
+} from '../../db/schema.js';
 import { enqueueSync } from '../../services/sync/enqueue.js';
 import {
   createSiteInput,
@@ -33,6 +40,10 @@ import {
 export const sitesRouter = router({
   list: tenantProcedure.input(listSitesInput).query(async ({ ctx, input }) => {
     const conditions = [eq(sites.tenantId, ctx.tenantId)];
+
+    if (ctx.pairedSiteId) {
+      conditions.push(eq(sites.id, ctx.pairedSiteId));
+    }
 
     if (input?.search) {
       conditions.push(
@@ -77,7 +88,7 @@ export const sitesRouter = router({
         ...site,
         assignedLocationCount: assignmentCountBySiteId.get(site.id) ?? 0,
       })),
-      activeSiteId: ctx.siteId,
+      activeSiteId: ctx.pairedSiteId ? (ctx.siteId ?? items[0]?.id ?? null) : ctx.siteId,
     };
   }),
 
@@ -139,6 +150,27 @@ export const sitesRouter = router({
 
       if (!company) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Company not found' });
+      }
+    }
+
+    if (updates.isActive === false && existing.isActive) {
+      const pairedDeviceCount = await ctx.db
+        .select({ count: sql<number>`count(*)` })
+        .from(devices)
+        .where(
+          and(
+            eq(devices.tenantId, ctx.tenantId),
+            eq(devices.pairedSiteId, id),
+            eq(devices.isActive, true)
+          )
+        )
+        .get();
+      if ((pairedDeviceCount?.count ?? 0) > 0) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message:
+            'Site has active paired devices. Revoke or reassign them before deactivating the site.',
+        });
       }
     }
 
@@ -328,6 +360,26 @@ export const sitesRouter = router({
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: 'Site has assigned locations. Remove them before deleting the site.',
+      });
+    }
+
+    const pairedDeviceCount = await ctx.db
+      .select({ count: sql<number>`count(*)` })
+      .from(devices)
+      .where(
+        and(
+          eq(devices.tenantId, ctx.tenantId),
+          eq(devices.pairedSiteId, input.id),
+          eq(devices.isActive, true)
+        )
+      )
+      .get();
+
+    if ((pairedDeviceCount?.count ?? 0) > 0) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message:
+          'Site has active paired devices. Revoke or reassign them before deleting the site.',
       });
     }
 

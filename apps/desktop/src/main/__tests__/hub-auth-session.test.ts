@@ -1206,6 +1206,36 @@ describe('Store Hub main-process auth custody', () => {
       await server.close();
     }
   });
+
+  it('pins x-device-id and x-site-id from the trusted main process and overwrites renderer-spoofed headers', async () => {
+    const captured: { headers: Headers | null } = { headers: null };
+    const auth = createHubAuthSession({
+      hubUrl: 'https://hub.example.test',
+      credentialPersistence: 'memory',
+      getDeviceId: async () => 'device-paired-a',
+      getPairedSiteId: () => 'site-a',
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        captured.headers = new Headers(init?.headers);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+
+    const response = await auth.request({
+      path: '/api/trpc/sites.list',
+      method: 'GET',
+      headers: {
+        'x-device-id': 'spoofed-device',
+        'x-site-id': 'site-b',
+      },
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(captured.headers?.get('x-device-id'), 'device-paired-a');
+    assert.equal(captured.headers?.get('x-site-id'), 'site-a');
+  });
 });
 
 /** Policy-compliant throwaway credential, unique per test run. */

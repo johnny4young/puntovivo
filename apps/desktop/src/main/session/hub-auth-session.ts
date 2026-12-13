@@ -137,6 +137,8 @@ interface AuthSessionBaseOptions {
   hubUrl: string;
   /** Registered terminal id forwarded on device-scoped identity handoffs. */
   getDeviceId?: () => Promise<string | null>;
+  /** Paired site id pinned by the trusted main process for multi-site isolation. */
+  getPairedSiteId?: () => Promise<string | null> | string | null;
   allowInsecureLoopback?: boolean;
   platform?: NodeJS.Platform;
   fetchImpl?: typeof fetch;
@@ -573,6 +575,26 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
         headers.set(normalizedName, value);
       }
     }
+    // Never trust renderer-supplied device identity when main owns it.
+    headers.delete('x-device-id');
+    let pinnedDeviceId: string | null = null;
+    try {
+      pinnedDeviceId = (await options.getDeviceId?.())?.trim() || null;
+    } catch {
+      pinnedDeviceId = null;
+    }
+    if (pinnedDeviceId) {
+      headers.set('x-device-id', pinnedDeviceId);
+    }
+    let pinnedSiteId: string | null = null;
+    try {
+      pinnedSiteId = (await options.getPairedSiteId?.())?.trim() || null;
+    } catch {
+      pinnedSiteId = null;
+    }
+    if (pinnedSiteId) {
+      headers.set('x-site-id', pinnedSiteId);
+    }
     const response = await fetchImpl(target, {
       method: input.method,
       headers,
@@ -632,6 +654,18 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
         accept: 'text/event-stream',
         authorization: `Bearer ${token}`,
       });
+      try {
+        const pinnedDeviceId = (await options.getDeviceId?.())?.trim() || null;
+        if (pinnedDeviceId) headers.set('x-device-id', pinnedDeviceId);
+      } catch {
+        // Best-effort device header pinning on realtime streams.
+      }
+      try {
+        const pinnedSiteId = (await options.getPairedSiteId?.())?.trim() || null;
+        if (pinnedSiteId) headers.set('x-site-id', pinnedSiteId);
+      } catch {
+        // Best-effort site header pinning on realtime streams.
+      }
       if (input.lastEventId) headers.set('last-event-id', input.lastEventId);
       const response = await fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
       if (response.status === 401 && allowRefresh) {
