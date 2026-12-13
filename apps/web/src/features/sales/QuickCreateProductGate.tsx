@@ -190,6 +190,7 @@ export function QuickCreateProductGate({
       onClose={handleClose}
       onSubmit={handleSubmit}
       defaultName={requested.defaultName ?? undefined}
+      defaultBarcode={requested.barcode}
       onCreated={handleCreated}
       initialExperience={pharmacyMode ? 'advanced' : 'quick'}
       origin="sale"

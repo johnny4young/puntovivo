@@ -52,6 +52,8 @@ interface UseBarcodeProductScannerParams {
   setSaleError: Dispatch<SetStateAction<string | null>>;
   /** Consumes the command bar's `N*` quantity for the scanned product. */
   takePendingQuantity?: (product: ProductSearchItem) => number | null | 'rejected';
+  /** Shows a scan that matched nothing on the register itself; without it a toast does. */
+  onUnknownCode?: ((code: string) => void) | undefined;
 }
 
 /**
@@ -80,6 +82,7 @@ export function useBarcodeProductScanner({
   setProductSearchQuery,
   setSaleError,
   takePendingQuantity,
+  onUnknownCode,
 }: UseBarcodeProductScannerParams) {
   const { t } = useTranslation(['sales', 'scannerErrors', 'errors', 'common']);
   const toast = useToast();
@@ -107,7 +110,8 @@ export function useBarcodeProductScanner({
         if (!result) {
           if (typed) return false;
           playScanError();
-          toast.warning({ title: t('sales:scanner.notFound') });
+          if (onUnknownCode) onUnknownCode(code);
+          else toast.warning({ title: t('sales:scanner.notFound') });
           return true;
         }
         // The tRPC output carries SQLite-shaped nullable fields where the
@@ -138,6 +142,7 @@ export function useBarcodeProductScanner({
           mergeBarcodeCartItem(currentItems, selection, {
             quantity: overrideQuantity,
             price: overridePrice,
+            ...(labelQuantity === null ? {} : { weightSource: 'label' as const }),
           })
         );
         setSelectedCartItemKey(itemKey);
@@ -178,6 +183,7 @@ export function useBarcodeProductScanner({
       setProductSearchQuery,
       setSaleError,
       takePendingQuantity,
+      onUnknownCode,
       t,
       toast,
       utils,

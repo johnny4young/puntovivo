@@ -32,9 +32,9 @@ export function SalesTenderPicker({
   const showCashKeys = tender === 'cash' && !!onFastCash && cashDue > 0;
 
   return (
-    <div className="space-y-3" data-testid="sales-tender-picker">
+    <div className="space-y-3 till:space-y-1.5" data-testid="sales-tender-picker">
       <div role="group" aria-labelledby="sales-tender-title">
-        <p id="sales-tender-title" className="sales-cap mb-1.5">
+        <p id="sales-tender-title" className="sales-cap mb-1.5 till:sr-only">
           {t('sell.tender.title')}
         </p>
         <div className="flex gap-1.5">
@@ -56,7 +56,7 @@ export function SalesTenderPicker({
 
       {showCashKeys && (
         <div role="group" aria-labelledby="sales-cash-title" data-testid="sales-cash-keys">
-          <p id="sales-cash-title" className="sales-cap mb-1.5">
+          <p id="sales-cash-title" className="sales-cap mb-1.5 till:sr-only">
             {t('sell.cash.title')}
           </p>
           <div className="flex gap-1.5">

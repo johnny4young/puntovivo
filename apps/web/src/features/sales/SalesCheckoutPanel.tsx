@@ -7,6 +7,7 @@ import {
   UserRound,
   WalletCards,
 } from 'lucide-react';
+import type { CSSProperties, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CheckoutPreflightPanel,
@@ -23,7 +24,7 @@ import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { getPayableCartTotal } from '@/features/sales/saleCartTotals';
 import { ariaKeyshortcutsFor, shortcutDisplayFor } from '@/lib/shortcuts';
 import { roundMoney } from '@/lib/money';
-import { formatCurrency } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
 import type { InitialTender } from '@/features/sales/salePaymentModal.types';
 import type { PreflightItem } from '@/features/sales/useCheckoutPreflight';
 import type { SaleCartSummary } from '@/features/sales/saleCart';
@@ -88,6 +89,10 @@ interface SalesCheckoutPanelProps {
   onDelivery?: (() => void) | undefined;
   /** The ticket goes out as a delivery once charged. */
   deliveryActive?: boolean | undefined;
+  /** Price tier keys; till screens keep them beside the customer they depend on. */
+  priceTier?: ReactNode;
+  /** The sale just charged, shown in place of the total until the next one starts. */
+  completedSale?: ReactNode;
 }
 
 /** Characters of a condensed total that fit one line of the card. */
@@ -137,6 +142,8 @@ export function SalesCheckoutPanel({
   onDelivery,
   deliveryActive = false,
   creditLimit = 0,
+  priceTier,
+  completedSale,
 }: SalesCheckoutPanelProps) {
   const { t } = useTranslation('sales');
   const priceIncludesTax = usePriceIncludesTax();
@@ -236,7 +243,17 @@ export function SalesCheckoutPanel({
           )}
         </div>
 
-        <div className="sales-total-card mt-3" data-testid="checkout-total">
+        {priceTier && <div className="mt-2 flex">{priceTier}</div>}
+        {completedSale ? <div className="mt-2">{completedSale}</div> : null}
+        <div
+          className={cn(
+            'sales-total-card',
+            completedSale ? 'hidden' : 'mt-3',
+            // With the register closed there is nothing to charge, only a register to open.
+            !cashSession && !isCashSessionLoading && lineCount === 0 && 'till:hidden'
+          )}
+          data-testid="checkout-total"
+        >
           <div className="flex items-baseline justify-between gap-3">
             <span className="sales-cap">{t('sell.total.label')}</span>
             <span className="text-[13px] text-fg2">
@@ -253,7 +270,11 @@ export function SalesCheckoutPanel({
           </div>
           <div
             className="sales-total-figure"
-            style={{ fontSize: `min(8.5rem, ${TOTAL_FIT_CQI / Math.max(6, totalText.length)}cqi)` }}
+            style={
+              {
+                '--total-fit': `${TOTAL_FIT_CQI / Math.max(6, totalText.length)}cqi`,
+              } as CSSProperties
+            }
           >
             {totalText}
           </div>
@@ -294,7 +315,13 @@ export function SalesCheckoutPanel({
         </p>
       </div>
 
-      <div className="sales-dock-middle">
+      {/* Until the register answers, neither the open nor the closed dock is true. */}
+      <div
+        className={cn(
+          'sales-dock-middle',
+          !cashSession && isCashSessionLoading && 'till:invisible'
+        )}
+      >
         {isReady && (
           <p className="flex items-start gap-2 text-sm" data-testid="checkout-ready">
             <SeverityMark severity="ready" />
@@ -330,7 +357,18 @@ export function SalesCheckoutPanel({
                 disabled={!currentSite || isCashSessionLoading}
                 onChange={onRegisterAssignmentChange}
               />
-              <p>{t('cashSession.chargeBlocked')}</p>
+              <p className="till:hidden">{t('cashSession.chargeBlocked')}</p>
+              {selectedRegisterAssignment && !receivesSelected && (
+                <p
+                  className="hidden items-baseline justify-between gap-3 till:flex"
+                  data-testid="checkout-opening-float"
+                >
+                  <span>{t('cashSession.form.openingFloat')}</span>
+                  <span className="font-numeric text-2xl font-bold text-fg1">
+                    {formatCurrency(selectedRegisterAssignment.openingFloat)}
+                  </span>
+                </p>
+              )}
               {receiveHandoff && !receivesSelected && (
                 <button
                   type="button"

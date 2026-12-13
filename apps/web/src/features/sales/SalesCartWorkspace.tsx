@@ -14,6 +14,7 @@ interface SalesCartWorkspaceProps {
   onUnitChange?: ComponentProps<typeof SaleCartTable>['onUnitChange'];
   priceTier?: ComponentProps<typeof SaleCartTable>['priceTier'];
   selectedItemKey: string | null;
+  lastRead?: ComponentProps<typeof SaleCartTable>['lastRead'];
   saleError: string | null;
   onQuantityChange: (itemKey: string, quantity: number) => void;
   onDiscountChange: (itemKey: string, discount: number) => void;
@@ -49,6 +50,7 @@ export function SalesCartWorkspace({
   onUnitChange,
   priceTier,
   selectedItemKey,
+  lastRead,
   saleError,
   onQuantityChange,
   onDiscountChange,
@@ -115,7 +117,7 @@ export function SalesCartWorkspace({
       {quickAccessFirst && quickAccess}
 
       <section
-        className="pos:min-h-0 pos:flex-1 pos:overflow-y-auto"
+        className="sales-ticket-scroll pos:min-h-0 pos:flex-1 pos:overflow-y-auto"
         aria-labelledby="sales-ticket-title"
       >
         <h2 id="sales-ticket-title" className="sr-only">
@@ -126,6 +128,7 @@ export function SalesCartWorkspace({
           discountSuggestionSiteId={discountSuggestionSiteId}
           pharmacyLines={pharmacyLines}
           selectedItemKey={selectedItemKey}
+          lastRead={lastRead}
           onQuantityChange={onQuantityChange}
           onDiscountChange={onDiscountChange}
           onRemove={onRemove}

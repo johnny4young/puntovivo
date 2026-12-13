@@ -157,20 +157,10 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* `pos:` gates the  /sales no-page-scroll lockup (internal
- * column scroll) on BOTH a wide AND a tall-enough viewport. The lockup pins
- * the checkout total + Cobrar and scrolls the cart/checkout panels inside a
- * fixed-height grid. At short viewports (e.g. 1280x720 / 1366x768, common
- * cashier screens) that fixed height collapses the checkout scroll region to
- * 0 and buries the cash-session controls (Registrar movimiento / Cerrar caja)
- * off-screen with no way to reach them. Below this threshold the lockup
- * classes fall back to the natural stacked flow and the app shell scrolls, so
- * every control stays reachable; at >= 900px tall the  layout applies.
- * 900px is the  design target (1440x900) where the Cobrar footer stays
- * pinned; below it the checkout scroll region collapses (measured: a 0px region
- * at 840px tall with the sync-conflict banner present), so we fall back to page
- * scroll there to keep the cash-session controls reachable. */
-@custom-variant pos (@media (min-width: 1280px) and (min-height: 900px));
+/* `pos:` keeps the /sales total on screen; `till:` is the one-row shell for register screens.
+ * Keep `till:` in step with TILL_QUERY in components/layout/tillShell.ts. */
+@custom-variant pos (@media (min-width: 1024px) and (min-height: 600px));
+@custom-variant till (@media (min-width: 1024px) and (min-height: 600px) and (max-height: 899.98px), (min-width: 1024px) and (max-width: 1279.98px) and (min-height: 600px));
 
 :root {
   /* Instrument Sans for UI text, Bricolage Grotesque for titles and money, DM Mono for codes and keys. */

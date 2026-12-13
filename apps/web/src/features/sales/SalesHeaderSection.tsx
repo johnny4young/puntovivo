@@ -1,7 +1,10 @@
 import { type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { FileText, History, MonitorUp, PauseCircle } from 'lucide-react';
+import { useTillStripSlot } from '@/components/layout/tillShell';
 import { useRegisterZone } from '@/features/modules/useRegisterZone';
+import { SalesPriceTierKeys } from '@/features/sales/SalesPriceTierKeys';
 import { PaceToggleButton } from '@/features/sales/PaceToggleButton';
 import { SoundToggleButton } from '@/features/sales/SoundToggleButton';
 import { type CartWorkspace } from '@/features/sales/useCartWorkspaceStore';
@@ -65,111 +68,102 @@ export function SalesHeaderSection({
     timezone
   );
   const quotationExpiry = quotationDays === null ? null : quotationExpiryLabel(quotationDays);
+  const tillStripSlot = useTillStripSlot();
   const quotationNeedsSerials = activeWorkspace?.items.some(item => item.tracksSerials) ?? false;
 
-  return (
-    <>
-      <div
-        className="sales-register-strip"
-        role="group"
-        aria-label={t('sell.strip.ariaLabel')}
-        data-testid="sales-command-bar"
+  const strip = (
+    <div
+      className="sales-register-strip"
+      role="group"
+      aria-label={t('sell.strip.ariaLabel')}
+      data-testid="sales-command-bar"
+    >
+      <span
+        className={`sales-pill sales-register-state md:hidden ${registerName ? 'is-open' : ''}`}
+        title={registerName ?? undefined}
+        data-testid="sales-register-state"
       >
-        <span
-          className={`sales-pill sales-register-state md:hidden ${registerName ? 'is-open' : ''}`}
-          title={registerName ?? undefined}
-          data-testid="sales-register-state"
-        >
-          {t(registerName ? 'salesOperation:registerOpen' : 'salesOperation:registerClosed')}
+        {t(registerName ? 'salesOperation:registerOpen' : 'salesOperation:registerClosed')}
+      </span>
+      <p
+        className="min-w-0 shrink-[4] truncate max-md:hidden"
+        data-testid="sales-register-identity"
+      >
+        <span className="font-display text-lg font-bold text-fg1">
+          {registerName ?? t('cashSession.inactive')}
         </span>
-        <p
-          className="min-w-0 shrink-[4] truncate max-md:hidden"
-          data-testid="sales-register-identity"
+        {who && <span className="ml-2.5 hidden text-[13px] text-fg3 2xl:inline">{who}</span>}
+      </p>
+      <span className="hidden h-7 w-px shrink-0 bg-line-strong lg:block" aria-hidden="true" />
+      {workspaceTabs}
+      {priceTier !== undefined && onPriceTierChange && (
+        <SalesPriceTierKeys tier={priceTier} onChange={onPriceTierChange} />
+      )}
+      <span className="hidden flex-1 lg:block" />
+      {status}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          className={UTILITY_BUTTON}
+          onClick={onOpenHistory}
+          data-testid="sales-open-history"
+          title={t('view.history')}
         >
-          <span className="font-display text-lg font-bold text-fg1">
-            {registerName ?? t('cashSession.inactive')}
-          </span>
-          {who && <span className="ml-2.5 hidden text-[13px] text-fg3 2xl:inline">{who}</span>}
-        </p>
-        <span className="hidden h-7 w-px shrink-0 bg-line-strong lg:block" aria-hidden="true" />
-        {workspaceTabs}
-        {priceTier !== undefined && onPriceTierChange && (
-          <div
-            className="flex shrink-0 items-center gap-0.5 rounded-xl border border-line bg-surface-3 p-0.5"
-            role="group"
-            aria-label={t('checkout.priceTier.groupLabel')}
-            data-testid="sales-price-tier"
-          >
-            {([1, 2, 3] as const).map(tier => (
-              <button
-                key={tier}
-                type="button"
-                className="sales-tier-key"
-                aria-pressed={tier === priceTier}
-                data-testid={`sales-price-tier-${tier}`}
-                title={t(`checkout.priceTier.tier${tier}Title`)}
-                onClick={() => onPriceTierChange(tier)}
-              >
-                {t(`checkout.priceTier.tier${tier}`)}
-              </button>
-            ))}
-          </div>
-        )}
-        <span className="hidden flex-1 lg:block" />
-        {status}
-        <div className="flex shrink-0 items-center gap-1.5">
+          <History className="h-4 w-4" aria-hidden="true" />
+          <span className="min-w-0 truncate max-md:sr-only lg:sr-only">{t('view.history')}</span>
+        </button>
+        {onOpenSuspended && (
           <button
             type="button"
             className={UTILITY_BUTTON}
-            onClick={onOpenHistory}
-            data-testid="sales-open-history"
-            title={t('view.history')}
+            onClick={onOpenSuspended}
+            data-testid="sales-open-suspended"
+            title={t('park.panelTitle')}
+            aria-keyshortcuts={
+              suspendedDraftsCount > 0 ? ariaKeyshortcutsFor('sales.toggleSuspended') : undefined
+            }
           >
-            <History className="h-4 w-4" aria-hidden="true" />
-            <span className="min-w-0 truncate max-md:sr-only lg:sr-only">{t('view.history')}</span>
-          </button>
-          {onOpenSuspended && (
-            <button
-              type="button"
-              className={UTILITY_BUTTON}
-              onClick={onOpenSuspended}
-              data-testid="sales-open-suspended"
-              title={t('park.panelTitle')}
-              aria-keyshortcuts={
-                suspendedDraftsCount > 0 ? ariaKeyshortcutsFor('sales.toggleSuspended') : undefined
-              }
-            >
-              <PauseCircle className="h-4 w-4" aria-hidden="true" />
-              <span className="min-w-0 truncate max-md:sr-only lg:sr-only">
-                {t('park.panelTitle')}
+            <PauseCircle className="h-4 w-4" aria-hidden="true" />
+            <span className="min-w-0 truncate max-md:sr-only lg:sr-only">
+              {t('park.panelTitle')}
+            </span>
+            {suspendedDraftsCount > 0 && (
+              <span
+                className="inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 font-numeric text-xs font-bold text-primary"
+                data-testid="sales-suspended-count"
+              >
+                {suspendedDraftsCount}
               </span>
-              {suspendedDraftsCount > 0 && (
-                <span
-                  className="inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 font-numeric text-xs font-bold text-primary"
-                  data-testid="sales-suspended-count"
-                >
-                  {suspendedDraftsCount}
-                </span>
-              )}
-            </button>
-          )}
-          {customerDisplayEnabled ? (
-            <button
-              type="button"
-              className={UTILITY_BUTTON}
-              onClick={onOpenCustomerDisplay}
-              data-testid="sales-open-customer-display"
-              aria-label={t('view.customerDisplay')}
-              title={t('view.customerDisplay')}
-            >
-              <MonitorUp className="h-4 w-4" aria-hidden="true" />
-            </button>
-          ) : null}
-          <SoundToggleButton />
-          <PaceToggleButton />
-          {shiftMenu}
-        </div>
+            )}
+          </button>
+        )}
+        {customerDisplayEnabled ? (
+          <button
+            type="button"
+            className={UTILITY_BUTTON}
+            onClick={onOpenCustomerDisplay}
+            data-testid="sales-open-customer-display"
+            aria-label={t('view.customerDisplay')}
+            title={t('view.customerDisplay')}
+          >
+            <MonitorUp className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : null}
+        {/* In the header row the shift menu carries them. */}
+        {!tillStripSlot && (
+          <>
+            <SoundToggleButton />
+            <PaceToggleButton />
+          </>
+        )}
+        {shiftMenu}
       </div>
+    </div>
+  );
+
+  return (
+    <>
+      {tillStripSlot ? createPortal(strip, tillStripSlot) : strip}
 
       {isResumedCart && activeWorkspace?.serverSaleNumber && (
         <div
