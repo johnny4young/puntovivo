@@ -277,8 +277,7 @@ describe('Multi-site device pairing & x-site-id enforcement (#694)', () => {
       userId,
       currentJti: nanoid(),
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-      createdAt: now,
-      updatedAt: now,
+      issuedAt: now,
     });
     await db.insert(deviceSessions).values({
       id: nanoid(),
@@ -389,7 +388,7 @@ describe('Multi-site device pairing & x-site-id enforcement (#694)', () => {
       appRouter.createCaller(writeCtx).cashSessions.open({
         registerName: 'Caja Sin Sede',
         openingFloat: 50_000,
-        openingCountDenominations: [],
+        denominations: [],
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
