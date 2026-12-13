@@ -61,7 +61,7 @@ export interface CreateBackupBundleResult {
 
 // explicit `| undefined` on optional fields.
 export interface ExtractBackupBundleResult {
-  /** Path of the extracted (or as-is) DB file. */
+  /** Path of the staged DB file: extracted from the ZIP, or a copy of a raw one. */
   dbPath: string;
   /** Path of the extracted device-id, if the bundle carried one. */
   deviceIdPath?: string | undefined;

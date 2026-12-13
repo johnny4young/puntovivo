@@ -94,7 +94,6 @@ interface DesktopElectronAPI {
   ) => Promise<boolean>;
   wasAppUpdateRestartRequestedForE2e?: () => Promise<boolean>;
   getAppVersion: () => Promise<string>;
-  getAppPath: () => Promise<string>;
   getServerUrl: () => Promise<string>;
   openCustomerDisplay: (accessId: string) => Promise<{ ok: true }>;
   getAutoUpdateStatus: () => Promise<{

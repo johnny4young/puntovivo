@@ -36,7 +36,6 @@ export interface ElectronAPI {
   ) => Promise<boolean>;
   wasAppUpdateRestartRequestedForE2e?: () => Promise<boolean>;
   getAppVersion: () => Promise<string>;
-  getAppPath: () => Promise<string>;
   getServerUrl: () => Promise<string>;
   /** Opens or focuses the sandboxed customer-facing auxiliary window. */
   openCustomerDisplay: (accessId: string) => Promise<{ ok: true }>;
@@ -399,7 +398,6 @@ const peripheralsAPI: PeripheralsAPI = {
 // Custom APIs for renderer
 const electronAPI: ElectronAPI = {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
-  getAppPath: () => ipcRenderer.invoke('get-app-path'),
   getServerUrl: () => ipcRenderer.invoke('get-server-url'),
   getServerState: () => ipcRenderer.invoke('server:get-state'),
   onServerStateChange: listener => {

@@ -10,8 +10,10 @@ import {
   getDbKeyDir,
   getDbKeyEnvelopePath,
   getOrCreateDbKey,
+  writeSealedEnvelope,
   type SafeStorageLike,
 } from '../db-key-store.ts';
+import { recordSyncedPaths } from './helpers/fsync-recorder.ts';
 import { createSafeStorageStub, sealForTest, unsealForTest } from './helpers/safe-storage.ts';
 
 // exercises the safeStorage-backed key bootstrap. We pass a
@@ -278,6 +280,36 @@ describe('db-key-store', () => {
       false,
       'temp file must NOT linger after a successful first-boot — rename cleaned it up'
     );
+  });
+
+  it('syncs the envelope before the rename and its directory after, so power loss cannot lose the key', async () => {
+    const envelope = getDbKeyEnvelopePath(workdir);
+    const recorder = recordSyncedPaths();
+    try {
+      await writeSealedEnvelope(
+        envelope,
+        'ab'.repeat(32),
+        createSafeStorageStub({}, 'linux'),
+        'linux'
+      );
+      assert.deepEqual(recorder.synced, [
+        { path: `${envelope}.tmp`, flags: 'r+' },
+        { path: workdir, flags: 'r' },
+      ]);
+
+      // Windows cannot fsync a directory; the file still needs a writable handle.
+      recorder.synced.length = 0;
+      await writeSealedEnvelope(
+        envelope,
+        'cd'.repeat(32),
+        createSafeStorageStub({}, 'win32'),
+        'win32'
+      );
+      assert.deepEqual(recorder.synced, [{ path: `${envelope}.tmp`, flags: 'r+' }]);
+    } finally {
+      recorder.restore();
+    }
+    assert.equal(unsealForTest(readFileSync(envelope)), 'cd'.repeat(32));
   });
 
   it('getDbKeyDir derives <userData>/data when given the canonical DB path', () => {

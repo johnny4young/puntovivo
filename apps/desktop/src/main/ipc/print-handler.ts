@@ -34,6 +34,34 @@ export function isPrintCancellationReason(failureReason: string | undefined): bo
   return /\bcancel(?:l)?ed\b/i.test(failureReason ?? '');
 }
 
+export const RECEIPT_PRINT_TIMEOUT_MS = 60_000;
+
+// An open system dialog waits on the operator, so only a silent job, which
+// nobody can dismiss, gets a ceiling on the spooler's answer.
+export function printJobTimeoutMs(options: { silent?: boolean }): number | null {
+  return options.silent === true ? RECEIPT_PRINT_TIMEOUT_MS : null;
+}
+
+/** Settles with `work`, or rejects with `onTimeout()` once `timeoutMs` passes; null never times out. */
+export async function settleWithin<T>(
+  work: Promise<T>,
+  timeoutMs: number | null,
+  onTimeout: () => Error
+): Promise<T> {
+  if (timeoutMs === null) return work;
+  let handle: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    handle = setTimeout(() => reject(onTimeout()), timeoutMs);
+  });
+  // The loser can still reject once its window closes under it.
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
 export interface PrintReceiptResult {
   success: boolean;
   error?: string;

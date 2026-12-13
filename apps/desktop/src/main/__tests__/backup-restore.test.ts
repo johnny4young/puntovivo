@@ -30,7 +30,18 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -454,15 +465,54 @@ describe('extractBackupBundle', () => {
     assert.equal(row.count, count);
   });
 
-  it('passes raw .db through unchanged (legacy format)', async () => {
+  it('stages a writable copy of a raw .db and never touches the operator file', async () => {
     const dir = await mkdtemp(join(scratchDir, 'extract-legacy-'));
     const sourceDbPath = join(dir, 'legacy.db');
     seedSourceDb(sourceDbPath);
+    // A backup kept read-only must still restore, and must still be read-only afterwards.
+    await chmod(sourceDbPath, 0o444);
+    const sourceBefore = await readFile(sourceDbPath);
 
-    const extracted = await extractBackupBundle(sourceDbPath, join(dir, 'unused'));
+    const outDir = join(dir, 'staging');
+    const extracted = await extractBackupBundle(sourceDbPath, outDir);
     assert.equal(extracted.format, 'sqlite');
-    assert.equal(extracted.dbPath, sourceDbPath);
+    assert.equal(extracted.dbPath, join(outDir, 'local.db'));
     assert.equal(extracted.deviceIdPath, undefined);
+
+    // The restore re-anchors the staged database in place; do the same kind of write.
+    const staged = new Database(extracted.dbPath);
+    staged.pragma('journal_mode = WAL');
+    staged.exec("INSERT INTO sales VALUES ('s-4', 1.0);");
+    staged.close();
+
+    assert.deepEqual(await readFile(sourceDbPath), sourceBefore);
+    assert.deepEqual((await readdir(dir)).sort(), ['legacy.db', 'staging']);
+  });
+
+  it('carries the WAL beside a raw .db into the staged copy', async () => {
+    const dir = await mkdtemp(join(scratchDir, 'extract-legacy-wal-'));
+    const livePath = join(dir, 'live.db');
+    const sourceDbPath = join(dir, 'copied.db');
+    const live = new Database(livePath);
+    try {
+      live.pragma('journal_mode = WAL');
+      live.pragma('wal_autocheckpoint = 0');
+      live.exec('CREATE TABLE sales (id TEXT PRIMARY KEY, total REAL NOT NULL);');
+      live.exec("INSERT INTO sales VALUES ('only-in-wal', 5.0);");
+      // A file-manager copy of a running install: main file plus its WAL.
+      await copyFile(livePath, sourceDbPath);
+      await copyFile(`${livePath}-wal`, `${sourceDbPath}-wal`);
+    } finally {
+      live.close();
+    }
+
+    const extracted = await extractBackupBundle(sourceDbPath, join(dir, 'staging'));
+    const staged = new Database(extracted.dbPath, { readonly: true, fileMustExist: true });
+    try {
+      assert.deepEqual(staged.prepare('SELECT id FROM sales').all(), [{ id: 'only-in-wal' }]);
+    } finally {
+      staged.close();
+    }
   });
 
   it('throws on an unrecognized file format', async () => {

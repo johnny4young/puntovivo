@@ -4,7 +4,10 @@ import { strict as assert } from 'node:assert';
 import {
   handlePrintReceiptRequest,
   isPrintCancellationReason,
+  printJobTimeoutMs,
+  RECEIPT_PRINT_TIMEOUT_MS,
   ReceiptPrintCancelledError,
+  settleWithin,
   type PrintReceiptHandlerDeps,
 } from '../ipc/print-handler.ts';
 import { __resetForTests, SESSION_NOT_REGISTERED } from '../session/desktopSession.ts';
@@ -106,6 +109,35 @@ describe('print-receipt IPC handler', () => {
     assert.equal(isPrintCancellationReason('Print job cancelled'), true);
     assert.equal(isPrintCancellationReason('Print job failed'), false);
     assert.equal(isPrintCancellationReason(undefined), false);
+  });
+
+  it('bounds only silent jobs, so an open print dialog can wait on the operator', () => {
+    assert.equal(printJobTimeoutMs({ silent: true }), RECEIPT_PRINT_TIMEOUT_MS);
+    assert.equal(printJobTimeoutMs({ silent: false }), null);
+    assert.equal(printJobTimeoutMs({}), null);
+  });
+
+  it('fails a silent job whose spooler never answers and leaves a dialog job pending', async () => {
+    const timeoutError = () => new SystemPrinterError('PRINT_TIMEOUT', 'print.systemTimeout');
+    const never = new Promise<void>(() => {});
+
+    await assert.rejects(settleWithin(never, 5, timeoutError), { code: 'PRINT_TIMEOUT' });
+
+    let resolveDialog!: () => void;
+    const dialog = new Promise<void>(resolve => (resolveDialog = resolve));
+    let settled = false;
+    const waiting = settleWithin(dialog, null, timeoutError).then(() => (settled = true));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(settled, false);
+    resolveDialog();
+    await waiting;
+
+    // A job that answers in time keeps its own outcome, success or failure.
+    assert.equal(await settleWithin(Promise.resolve('done'), 1_000, timeoutError), 'done');
+    await assert.rejects(
+      settleWithin(Promise.reject(new ReceiptPrintCancelledError()), 1_000, timeoutError),
+      ReceiptPrintCancelledError
+    );
   });
 
   it('reports cancellation without logging a spooler failure', async () => {

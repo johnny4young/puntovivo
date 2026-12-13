@@ -26,7 +26,10 @@ import { t } from '../i18n';
 import {
   handlePrintReceiptRequest,
   isPrintCancellationReason,
+  printJobTimeoutMs,
+  RECEIPT_PRINT_TIMEOUT_MS,
   ReceiptPrintCancelledError,
+  settleWithin,
 } from './print-handler.js';
 import { getReceiptPrintSettings, type ReceiptPrintSettings } from './settings.js';
 
@@ -35,14 +38,11 @@ import { getReceiptPrintSettings, type ReceiptPrintSettings } from './settings.j
 // without additional tagging.
 const printLog = createModuleLogger('print');
 
-// Upper bound on how long we wait for `webContents.print`'s
-// completion callback. The native print path can hang indefinitely if
-// the OS print dialog/spooler never returns a result (stuck driver,
-// dismissed dialog on some platforms); without a ceiling the print
-// promise would never settle and the ephemeral print window would leak.
-// On timeout we reject (reusing the same user-visible failure copy) so
-// the `finally` always runs and the window is closed.
-const RECEIPT_PRINT_TIMEOUT_MS = 60_000;
+// A stuck driver or spooler may never invoke `webContents.print`'s callback;
+// without a ceiling the promise never settles and the ephemeral window leaks.
+// The ceiling covers the document load and silent jobs only: an interactive
+// dialog stays open for as long as the operator needs it.
+const printTimeoutError = () => new SystemPrinterError('PRINT_TIMEOUT', 'print.systemTimeout');
 
 async function printInEphemeralWindow(
   html: string,
@@ -61,13 +61,13 @@ async function printInEphemeralWindow(
   try {
     const options = await resolveOptions(printWindow);
     assertSession();
-    await printWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    await settleWithin(
+      printWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`),
+      RECEIPT_PRINT_TIMEOUT_MS,
+      printTimeoutError
+    );
 
-    // Race the print callback against a hard timeout so a
-    // native print path that never invokes its callback cannot pin the
-    // promise open (which would skip the `finally` and leak the window).
     assertSession();
-    let timeoutHandle: NodeJS.Timeout | undefined;
     const printDone = new Promise<void>((resolve, reject) => {
       printWindow.webContents.print(options, (success, failureReason) => {
         if (!success) {
@@ -82,21 +82,7 @@ async function printInEphemeralWindow(
         resolve();
       });
     });
-    const printTimeout = new Promise<never>((_resolve, reject) => {
-      timeoutHandle = setTimeout(() => {
-        reject(new SystemPrinterError('PRINT_TIMEOUT', 'print.systemTimeout'));
-      }, RECEIPT_PRINT_TIMEOUT_MS);
-    });
-
-    // Swallow late rejections if timeout wins the race and closing printWindow rejects printDone.
-    printDone.catch(() => {});
-    try {
-      await Promise.race([printDone, printTimeout]);
-    } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
-    }
+    await settleWithin(printDone, printJobTimeoutMs(options), printTimeoutError);
   } finally {
     if (!printWindow.isDestroyed()) {
       printWindow.close();

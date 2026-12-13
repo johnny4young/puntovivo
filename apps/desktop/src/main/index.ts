@@ -304,6 +304,7 @@ const FATAL_DIALOG_KEYS = {
   corruption: 'server.fatalCorruption',
   key: 'server.fatalKey',
   'restart-loop': 'server.fatalRestartLoop',
+  'restart-failed': 'server.fatalRestartFailed',
 } as const;
 
 /** A worker that cannot come back closes the app with a support code. */

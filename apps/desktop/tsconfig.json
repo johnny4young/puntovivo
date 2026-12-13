@@ -16,7 +16,6 @@
     "noEmit": true,
     "sourceMap": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "jsx": "react-jsx",
     "paths": {
       "@puntovivo/server": ["../../packages/server/dist"]
     },

@@ -21,7 +21,6 @@ import { getServerUrl, whenServerReady } from '../runtime.js';
 
 export function registerAppLifecycleIpc(): void {
   ipcMain.handle('get-app-version', () => app.getVersion());
-  ipcMain.handle('get-app-path', () => app.getPath('userData'));
 
   // Runtime config IPC for the renderer. Resolves once per
   // boot (env vars do not change after Electron starts), so the

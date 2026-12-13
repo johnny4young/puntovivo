@@ -1,8 +1,19 @@
 // Restore-boundary ZIP reader. The archive directory and every local header
 // are validated before a byte is published to the restore staging area.
 
-import { createReadStream, createWriteStream } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { constants, createReadStream, createWriteStream } from 'node:fs';
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+} from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { Readable, Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -437,8 +448,37 @@ async function assertPublicationTargetsAbsent(
 }
 
 /**
- * Extract a backup ZIP into a private restore staging directory, or pass a
- * legacy raw SQLite file through. Every ZIP entry streams to a private
+ * Stage a private copy of a legacy raw SQLite file. The restore re-anchors and
+ * checkpoints the database it validates, so it must never open the operator's
+ * own file. A WAL beside the source holds committed pages and travels with it.
+ */
+async function stageRawSqliteFile(sourcePath: string, outDir: string): Promise<string> {
+  await mkdir(outDir, { recursive: true });
+  const stagedPath = join(outDir, ZIP_DB_ENTRY);
+  const staged: string[] = [];
+  try {
+    for (const suffix of ['', '-wal']) {
+      const destination = `${stagedPath}${suffix}`;
+      try {
+        await copyFile(`${sourcePath}${suffix}`, destination, constants.COPYFILE_EXCL);
+      } catch (error) {
+        if (suffix !== '' && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      staged.push(destination);
+      // The copy inherits the source mode; a read-only backup must stay writable here.
+      await chmod(destination, 0o600);
+    }
+  } catch (error) {
+    for (const path of staged) await rm(path, { force: true });
+    throw error;
+  }
+  return stagedPath;
+}
+
+/**
+ * Extract a backup ZIP into a private restore staging directory, or stage a
+ * copy of a legacy raw SQLite file. Every ZIP entry streams to a private
  * temporary file and is published only after the full archive validates.
  */
 export async function extractBackupBundle(
@@ -452,7 +492,7 @@ export async function extractBackupBundle(
     );
   }
   if (format === 'sqlite') {
-    return { dbPath: bundlePath, format: 'sqlite' };
+    return { dbPath: await stageRawSqliteFile(bundlePath, outDir), format: 'sqlite' };
   }
 
   // Legacy SQLite restores and idle startup do not need the ZIP parser.
