@@ -33,6 +33,7 @@ export interface UseProductFormArgs {
   product: Product | null;
   // explicit `| undefined` on optional fields.
   defaultName?: string | undefined;
+  defaultBarcode?: string | undefined;
   onSubmit: (values: ProductFormValues) => Promise<Product | void>;
   onCreated?: ((product: Product) => void) | undefined;
   onInvalid?: (() => void) | undefined;
@@ -98,6 +99,7 @@ export function useProductForm({
   mode,
   product,
   defaultName,
+  defaultBarcode,
   onSubmit,
   onCreated,
   onInvalid,
@@ -109,10 +111,12 @@ export function useProductForm({
       const base = mapProductToForm(product, defaultPharmacyEnabled);
       // only pre-fill on create mode; edit-mode never
       // overwrites the product's existing name.
-      if (mode === 'create' && defaultName && defaultName.length > 0) {
-        return { ...base, name: defaultName };
-      }
-      return base;
+      if (mode !== 'create') return base;
+      return {
+        ...base,
+        ...(defaultName ? { name: defaultName } : {}),
+        ...(defaultBarcode ? { barcode: defaultBarcode } : {}),
+      };
     })(),
   });
   // wrap onSubmit so we can fire onCreated with the

@@ -124,6 +124,8 @@ export interface ProductFormModalProps {
    */
   // explicit `| undefined` on optional fields.
   defaultName?: string | undefined;
+  /** Pre-fills the barcode in create mode, for a code the register did not find. */
+  defaultBarcode?: string | undefined;
   /**
    * fired once `onSubmit` succeeds AND `mode='create'`
    * AND the resolved value is a real product. Lets the caller add
