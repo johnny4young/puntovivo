@@ -77,7 +77,20 @@
     }
   },
   "contingency": {
-    "description": "Contingency means the document is waiting for acceptance or needs a later retry."
+    "description": "Contingency means the document is waiting for acceptance or needs a later retry.",
+    "typeLabel": "Contingency type",
+    "causeLabel": "Cause",
+    "startedAt": "Contingency started",
+    "restoredAt": "Service restored",
+    "deadlineAt": "48h deadline",
+    "deadlineExpired": "Expired",
+    "type03": "Type 03 (Issuer)",
+    "type04": "Type 04 (DIAN)",
+    "legacy08": "Legacy 08",
+    "unclassified": "Unclassified",
+    "causeIssuer": "Issuer connectivity outage",
+    "causeDian": "DIAN service outage",
+    "causeUnknown": "Unclassified"
   },
   "settings": {
     "tabTitle": "Fiscal",
@@ -155,7 +168,14 @@
         "softwarePinConfiguredPlaceholder": "Configured. Leave blank to keep it.",
         "nitDvSuggest": "Verification digit for {{nit}}: {{dv}}. Add it as {{nit}}-{{dv}}.",
         "nitDvMatch": "Verification digit is correct.",
-        "nitDvMismatch": "Wrong verification digit — the correct one is {{dv}}. The DIAN would reject this."
+        "nitDvMismatch": "Wrong verification digit — the correct one is {{dv}}. The DIAN would reject this.",
+        "dianOutageDeclared": "Declare DIAN service outage (Type 04)",
+        "dianOutageHelp": "Routes electronic invoices to DIAN contingency type 04 until you turn it off.",
+        "dianOutageActiveBadge": "Type 04 outage active",
+        "contingencyResolution": "Type 03 resolution number",
+        "contingencyPrefix": "Type 03 prefix",
+        "contingencyRangeFrom": "Type 03 from",
+        "contingencyRangeTo": "Type 03 to"
       },
       "issueCodes": {
         "MISSING_NIT": "Issuer NIT is missing or its verification digit is invalid",

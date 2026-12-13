@@ -2,23 +2,34 @@ import { createHash } from 'node:crypto';
 import { roundMoney } from '../../../../lib/money.js';
 import type { FiscalAdapterIssueInput, FiscalAdapterLine } from '../../adapter.js';
 import { computeNitVerificationDigit } from './nit.js';
-import { readCoFiscalSettings } from './settings.js';
+import {
+  readCoFiscalSettings,
+  type DianContingencyCause,
+  type DianContingencyTypeCode,
+} from './settings.js';
 
 const DIAN_SCHEME_AGENCY_ID = '195';
 const DIAN_SCHEME_AGENCY_NAME = 'CO, DIAN (Dirección de Impuestos y Aduanas Nacionales)';
 const DIAN_NIT_TYPE_CODE = '31';
 const DIAN_AUTH_PROVIDER_NIT = '800197268';
 
+export interface DianContingencyMetadata {
+  /** Official DIAN Anexo Técnico FE 1.9 contingency type: `03` (issuer) or `04` (DIAN). */
+  typeCode: DianContingencyTypeCode;
+  cause: DianContingencyCause;
+  reason?: string | undefined;
+  startedAtIso?: string | undefined;
+  serviceRestoredAtIso?: string | undefined;
+  deadlineAtIso?: string | undefined;
+  /** Override UUID schemeName when type 03 contingency hashes CUDE (no technicalKey). */
+  uuidSchemeName?: 'CUFE-SHA384' | 'CUDE-SHA384' | undefined;
+}
+
 export interface ColombiaUbl21BuildOptions {
   /** 'draft' preserves local inspection identifiers; 'dian' emits DIAN 1.9 / DEE POS 1.0 profile IDs. */
   mode?: 'draft' | 'dian';
-  /** Optional DIAN contingency type 08 metadata (48-hour recovery window). */
-  contingency?: {
-    typeCode?: '08';
-    reason?: string;
-    startedAtIso?: string;
-    deadlineAtIso?: string;
-  };
+  /** Optional DIAN contingency metadata (type 03 issuer outage or type 04 DIAN outage). */
+  contingency?: DianContingencyMetadata | undefined;
 }
 
 function escapeXml(value: unknown): string {
@@ -159,7 +170,7 @@ function buildHeaderTaxTotals(currency: string, input: FiscalAdapterIssueInput):
 function documentShape(
   kind: FiscalAdapterIssueInput['kind'],
   originalKind: FiscalAdapterIssueInput['originalKind'],
-  isContingency: boolean
+  contingencyTypeCode: DianContingencyTypeCode | null
 ) {
   const correctsInvoice = originalKind === 'FEV';
   if (kind === 'NC') {
@@ -192,7 +203,7 @@ function documentShape(
         : 'DIAN 2.1: Nota de Ajuste Débito al Documento Equivalente Electrónico',
     } as const;
   }
-  const typeCode = kind === 'FEV' ? (isContingency ? '03' : '01') : '20';
+  const typeCode = kind === 'FEV' ? (contingencyTypeCode ?? '01') : '20';
   return {
     root: 'Invoice',
     namespace: 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2',
@@ -247,7 +258,7 @@ function buildDianExtensions(input: FiscalAdapterIssueInput, documentCode: strin
 }
 
 /**
- * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 08).
+ * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 03 & 04).
  * In 'draft' mode it preserves the unsigned local inspection CustomizationID;
  * in 'dian' mode it emits the official DIAN profile IDs ready for XAdES-EPES signing.
  */
@@ -257,9 +268,10 @@ export function buildColombiaUbl21DraftXml(
   options: ColombiaUbl21BuildOptions = {}
 ): string {
   const mode = options.mode ?? 'draft';
-  const isContingency = Boolean(options.contingency);
-  const shape = documentShape(input.kind, input.originalKind, isContingency);
-  const scheme = input.kind === 'FEV' ? 'CUFE-SHA384' : 'CUDE-SHA384';
+  const contingencyTypeCode = options.contingency?.typeCode ?? null;
+  const shape = documentShape(input.kind, input.originalKind, contingencyTypeCode);
+  const scheme =
+    options.contingency?.uuidSchemeName ?? (input.kind === 'FEV' ? 'CUFE-SHA384' : 'CUDE-SHA384');
   const uuid = `<cbc:UUID schemeID="${escapeXml(input.environment)}" schemeName="${scheme}">${escapeXml(documentCode)}</cbc:UUID>`;
   const currency = escapeXml(input.currencyCode);
 
@@ -277,15 +289,27 @@ export function buildColombiaUbl21DraftXml(
       ? `<cac:AllowanceCharge><cbc:ID>1</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>00</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Descuento comercial</cbc:AllowanceChargeReason><cbc:Amount currencyID="${currency}">${amount(headerAllowance)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(taxInclusiveAmount)}</cbc:BaseAmount></cac:AllowanceCharge>`
       : '';
 
+  // Keep the signed XML note factual: only include restoration/48h deadline text
+  // once `serviceRestoredAtIso` is actually recorded (avoid freezing provisional clocks).
   const contingencyNoteXml = options.contingency
     ? `<cbc:Note>${escapeXml(
-        `CONTINGENCIA_TIPO_${options.contingency.typeCode ?? '08'}` +
+        `CONTINGENCIA_TIPO_${options.contingency.typeCode}` +
+          ` (${options.contingency.cause === 'dian_outage' ? 'DIAN' : 'EMISOR'})` +
           (options.contingency.reason ? ` · ${options.contingency.reason}` : '') +
-          (options.contingency.deadlineAtIso
-            ? ` · Plazo 48h: ${options.contingency.deadlineAtIso}`
+          (options.contingency.serviceRestoredAtIso
+            ? ` · Restablecimiento: ${options.contingency.serviceRestoredAtIso}` +
+              (options.contingency.deadlineAtIso
+                ? ` · Plazo 48h: ${options.contingency.deadlineAtIso}`
+                : '')
             : '')
       )}</cbc:Note>`
     : '';
+
+  // DIAN Anexo Técnico FE 1.9: InvoiceTypeCode 03 references the contingency invoice.
+  const additionalDocRefXml =
+    options.contingency?.typeCode === '03' && input.kind === 'FEV'
+      ? `<cac:AdditionalDocumentReference><cbc:ID>${escapeXml(input.resolution.documentNumber)}</cbc:ID><cbc:IssueDate>${escapeXml(input.issueDate)}</cbc:IssueDate><cbc:DocumentTypeCode>03</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>`
+      : '';
 
   const billingReferenceXml =
     (input.kind === 'NC' || input.kind === 'ND') &&
@@ -337,6 +361,7 @@ export function buildColombiaUbl21DraftXml(
     `<cbc:DocumentCurrencyCode>${currency}</cbc:DocumentCurrencyCode>` +
     `<cbc:LineCountNumeric>${input.lines.length}</cbc:LineCountNumeric>` +
     billingReferenceXml +
+    additionalDocRefXml +
     `<cac:AccountingSupplierParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.issuerName ?? input.issuerNit)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.issuerName ?? input.issuerNit)}</cbc:RegistrationName><cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingSupplierParty>` +
     `<cac:AccountingCustomerParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName><cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingCustomerParty>` +
     headerAllowanceXml +

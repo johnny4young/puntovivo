@@ -121,6 +121,55 @@ export function FiscalDocumentDetailsDrawer({
               value={<span className="break-all font-mono text-xs">{item.cufe}</span>}
             />
             <DetailField label={t('list.columns.resolution')} value={item.resolutionNumber} />
+            {item.contingency ? (
+              <>
+                <DetailField
+                  label={t('contingency.typeLabel')}
+                  value={t(
+                    item.contingency.typeCode === '04'
+                      ? 'contingency.type04'
+                      : item.contingency.typeCode === '03'
+                        ? 'contingency.type03'
+                        : item.contingency.typeCode === 'legacy_08'
+                          ? 'contingency.legacy08'
+                          : 'contingency.unclassified'
+                  )}
+                />
+                <DetailField
+                  label={t('contingency.causeLabel')}
+                  value={t(
+                    item.contingency.cause === 'dian_outage'
+                      ? 'contingency.causeDian'
+                      : item.contingency.cause === 'issuer_outage'
+                        ? 'contingency.causeIssuer'
+                        : 'contingency.causeUnknown'
+                  )}
+                />
+                {item.contingency.startedAt ? (
+                  <DetailField
+                    label={t('contingency.startedAt')}
+                    value={formatDateTime(item.contingency.startedAt)}
+                  />
+                ) : null}
+                {item.contingency.serviceRestoredAt ? (
+                  <DetailField
+                    label={t('contingency.restoredAt')}
+                    value={formatDateTime(item.contingency.serviceRestoredAt)}
+                  />
+                ) : null}
+                {item.contingency.deadlineAt ? (
+                  <DetailField
+                    label={t('contingency.deadlineAt')}
+                    value={
+                      <span className={item.contingency.isExpired ? 'text-state-danger' : ''}>
+                        {formatDateTime(item.contingency.deadlineAt)}
+                        {item.contingency.isExpired ? ` (${t('contingency.deadlineExpired')})` : ''}
+                      </span>
+                    }
+                  />
+                ) : null}
+              </>
+            ) : null}
           </dl>
           {item.maturity !== 'certified' && (
             <div

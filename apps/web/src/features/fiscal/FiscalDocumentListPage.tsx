@@ -215,7 +215,34 @@ export function FiscalDocumentListPage() {
                         <FiscalStatusBadge status={row.status} />
                         {/* never let a mock/draft doc read as production. */}
                         <FiscalMaturityBadge maturity={row.maturity} />
+                        {row.contingency ? (
+                          <span
+                            className="inline-flex items-center rounded-full bg-state-warning-soft px-2 py-0.5 text-[11px] font-medium text-state-warning"
+                            data-testid={`fiscal-contingency-type-${row.id}`}
+                          >
+                            {t(
+                              row.contingency.typeCode === '04'
+                                ? 'contingency.type04'
+                                : row.contingency.typeCode === '03'
+                                  ? 'contingency.type03'
+                                  : row.contingency.typeCode === 'legacy_08'
+                                    ? 'contingency.legacy08'
+                                    : 'contingency.unclassified'
+                            )}
+                          </span>
+                        ) : null}
                       </div>
+                      {row.contingency?.deadlineAt ? (
+                        <div
+                          className={`mt-1 text-xs ${row.contingency.isExpired ? 'font-medium text-state-danger' : 'text-secondary-500'}`}
+                        >
+                          {t('contingency.deadlineAt')}:{' '}
+                          {formatDateTime(row.contingency.deadlineAt)}
+                          {row.contingency.isExpired
+                            ? ` (${t('contingency.deadlineExpired')})`
+                            : ''}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="py-2 pr-4 font-mono text-xs text-secondary-700">
                       {row.documentNumber}

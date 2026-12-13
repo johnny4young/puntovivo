@@ -381,7 +381,7 @@ describe('CompanyPage tab behavior', () => {
     // replaced the old "coming soon" placeholder).
     expect(screen.queryByTestId('card-fiscal-mx')).not.toBeInTheDocument();
     expect(screen.queryByTestId('card-fiscal-cl')).not.toBeInTheDocument();
-    expect(screen.getByTestId('card-fiscal-co')).toBeInTheDocument();
+    expect(await screen.findByTestId('card-fiscal-co')).toBeInTheDocument();
   });
 
   it('does not fall back to the CO fiscal card while tenant locale is loading', async () => {

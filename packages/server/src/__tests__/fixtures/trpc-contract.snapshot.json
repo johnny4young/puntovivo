@@ -1070,7 +1070,7 @@
   {
     "path": "fiscalSettings.updateCo",
     "kind": "mutation",
-    "input": "object{enabled?:boolean,environment?:enum(\"habilitacion\"|\"produccion\"),nit?:string[minLength=1,maxLength=20]|null,softwareId?:string[minLength=1,maxLength=100]|null,softwarePin?:string[minLength=1,maxLength=100]|null}",
+    "input": "object{contingencyPrefix?:string[minLength=1,maxLength=20]|null,contingencyRangeFrom?:integer[min=1,max=9007199254740991]|null,contingencyRangeTo?:integer[min=1,max=9007199254740991]|null,contingencyResolutionNumber?:string[minLength=1,maxLength=60]|null,dianOutageDeclared?:boolean,enabled?:boolean,environment?:enum(\"habilitacion\"|\"produccion\"),nit?:string[minLength=1,maxLength=20]|null,softwareId?:string[minLength=1,maxLength=100]|null,softwarePin?:string[minLength=1,maxLength=100]|null}",
     "output": "inferred"
   },
   {

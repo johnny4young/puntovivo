@@ -52,6 +52,22 @@ const FISCAL_SECRET_FIELDS: ReadonlyArray<readonly [country: string, field: stri
   ['co', 'softwarePin'],
 ];
 
+/**
+ * Operational CO flags/counters that must be read live at emission time rather
+ * than frozen when the sale intent was created (e.g., an admin declaring or
+ * lifting a DIAN outage, or advancing the type 03 contingency consecutive).
+ */
+const FISCAL_LIVE_OPERATIONAL_FIELDS: ReadonlyArray<readonly [country: string, field: string]> = [
+  ['co', 'dianOutageDeclared'],
+  ['co', 'dianOutageStartedAt'],
+  ['co', 'dianOutageRestoredAt'],
+  ['co', 'contingencyResolutionNumber'],
+  ['co', 'contingencyPrefix'],
+  ['co', 'contingencyRangeFrom'],
+  ['co', 'contingencyRangeTo'],
+  ['co', 'contingencyCurrentNumber'],
+];
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -109,10 +125,12 @@ export function withLiveFiscalSecrets(
   const liveFiscal = asRecord(live?.fiscal);
   if (!frozen || !frozenFiscal || !liveFiscal) return frozen;
   let nextFiscal: Record<string, unknown> | null = null;
-  for (const [country, field] of FISCAL_SECRET_FIELDS) {
-    const frozenBranch = asRecord(frozenFiscal[country]);
-    const liveValue = asRecord(liveFiscal[country])?.[field];
-    if (!frozenBranch || liveValue === undefined) continue;
+  for (const [country, field] of [...FISCAL_SECRET_FIELDS, ...FISCAL_LIVE_OPERATIONAL_FIELDS]) {
+    const frozenBranch = asRecord((nextFiscal ?? frozenFiscal)[country]);
+    const liveBranch = asRecord(liveFiscal[country]);
+    if (!frozenBranch || !liveBranch) continue;
+    const liveValue = liveBranch[field];
+    if (liveValue === undefined) continue;
     nextFiscal = {
       ...(nextFiscal ?? frozenFiscal),
       [country]: { ...frozenBranch, [field]: liveValue },

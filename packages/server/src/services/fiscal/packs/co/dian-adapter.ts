@@ -1,5 +1,5 @@
 /**
- * Direct Colombia DIAN software-propio adapter (FE 1.9 + DEE POS 1.0 + NC/ND + Contingencia 08).
+ * Direct Colombia DIAN software-propio adapter (FE 1.9 + DEE POS 1.0 + NC/ND + Contingencia 03/04).
  *
  * Signs UBL 2.1 XML via XAdES-EPES and submits through WS-Security SOAP 1.2 (`SendBillSync`,
  * `SendTestSetAsync`, `GetStatus`). Keeps `maturity = 'draft'` until live `vpfe-hab`
@@ -31,7 +31,13 @@ import {
   type DianSoapCredentials,
   type DianSoapResponse,
 } from './dian-soap-client.js';
-import { readCoFiscalSettings, validateCoEmissionConfig } from './settings.js';
+import {
+  readCoFiscalSettings,
+  validateCoEmissionConfig,
+  type CoFiscalSettings,
+  type DianContingencyCause,
+  type DianContingencyTypeCode,
+} from './settings.js';
 import { buildColombiaUbl21DraftXml, colombiaTaxSchemeTotals } from './ubl21-xml.js';
 import { inspectX509Certificate, signDianUblXml } from './xades-signer.js';
 
@@ -46,8 +52,48 @@ function certificateMatchesKey(credentials: DianSoapCredentials): boolean {
 }
 
 export const COLOMBIA_DIAN_DIRECT_PROVIDER_ID = 'dian-co-direct';
-const CONTINGENCY_WINDOW_MS = 48 * 60 * 60 * 1000;
+export const DIAN_CONTINGENCY_WINDOW_MS = 48 * 60 * 60 * 1000;
 const NIT_ID_TYPE_CODE = '31';
+
+export interface DianContingencyDeadline {
+  deadlineAtIso: string | null;
+  deadlineBasis: 'service_restored' | 'contingency_started';
+}
+
+/**
+ * Per DIAN Res. 000165/2023 Art. 31 / Anexo Técnico FE 1.9, the 48-hour
+ * transmission deadline runs from the moment the technical inconvenience is
+ * overcome (`serviceRestoredAtIso`). Before restoration is recorded, we expose
+ * a provisional 48-hour window anchored to `startedAtIso`. Invalid timestamps
+ * never silently drift to `Date.now()`.
+ */
+export function computeDianContingencyDeadline(
+  startedAtIso: string,
+  serviceRestoredAtIso?: string | null
+): DianContingencyDeadline {
+  const restoredMs = serviceRestoredAtIso ? Date.parse(serviceRestoredAtIso) : Number.NaN;
+  if (Number.isFinite(restoredMs)) {
+    return {
+      deadlineAtIso: new Date(restoredMs + DIAN_CONTINGENCY_WINDOW_MS).toISOString(),
+      deadlineBasis: 'service_restored',
+    };
+  }
+  const startedMs = Date.parse(startedAtIso);
+  return {
+    deadlineAtIso: Number.isFinite(startedMs)
+      ? new Date(startedMs + DIAN_CONTINGENCY_WINDOW_MS).toISOString()
+      : null,
+    deadlineBasis: 'contingency_started',
+  };
+}
+
+export interface ContingencyNumberReservation {
+  resolutionNumber: string;
+  prefix: string;
+  consecutive: number;
+  documentNumber: string;
+  technicalKey?: string | null | undefined;
+}
 
 export interface ColombiaDianAdapterOptions {
   /** Certificate + RSA private key PEM material (supplied from secret store or test fixture). */
@@ -61,11 +107,18 @@ export interface ColombiaDianAdapterOptions {
   /** Custom fetch implementation for tests. */
   fetchImpl?: typeof fetch | undefined;
   /**
-   * How to surface a transient DIAN outage:
-   * - 'contingency' (default): signs contingency type 08 XML and returns status='contingency'
+   * How to surface a transient DIAN/network outage:
+   * - 'contingency' (default): signs contingency type 03 (issuer) or 04 (DIAN) XML
    * - 'throw': throws recoverable FiscalProviderError('PROVIDER_5XX') for outbox retry
    */
   outageBehavior?: 'contingency' | 'throw' | undefined;
+  /** Optional allocator for type 03 contingency numbering range. */
+  reserveContingencyNumber?:
+    | ((
+        input: FiscalAdapterIssueInput,
+        settings: CoFiscalSettings
+      ) => ContingencyNumberReservation | null)
+    | undefined;
   /** Clock override for deterministic tests. */
   now?: (() => Date) | undefined;
 }
@@ -94,7 +147,13 @@ function isTransientHttpStatus(status: number): boolean {
 
 type TransportOutcome =
   | { kind: 'ok' }
-  | { kind: 'outage'; reasonCode: string; detail: string }
+  | {
+      kind: 'outage';
+      typeCode: DianContingencyTypeCode;
+      cause: DianContingencyCause;
+      reasonCode: string;
+      detail: string;
+    }
   | { kind: 'error'; error: FiscalProviderError };
 
 /** Separate a DIAN outage from a request DIAN refused at the transport or SOAP layer. */
@@ -104,7 +163,13 @@ function classifyTransport(response: DianSoapResponse): TransportOutcome {
     const code = fault.code.split(':').pop() ?? fault.code;
     const detail = `${fault.code}${fault.subcode ? `/${fault.subcode}` : ''}: ${fault.reason}`;
     if (code === 'Receiver' || code === 'Server') {
-      return { kind: 'outage', reasonCode: 'DIAN_SOAP_RECEIVER_FAULT', detail };
+      return {
+        kind: 'outage',
+        typeCode: '04',
+        cause: 'dian_outage',
+        reasonCode: 'DIAN_SOAP_RECEIVER_FAULT',
+        detail,
+      };
     }
     const securityFault = /security|authenticat|token|signature/i.test(
       `${fault.subcode ?? ''} ${fault.reason}`
@@ -131,6 +196,8 @@ function classifyTransport(response: DianSoapResponse): TransportOutcome {
   if (isTransientHttpStatus(response.httpStatus)) {
     return {
       kind: 'outage',
+      typeCode: '04',
+      cause: 'dian_outage',
       reasonCode: `DIAN_HTTP_${response.httpStatus}`,
       detail: `DIAN HTTP ${response.httpStatus}`,
     };
@@ -309,6 +376,19 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     };
 
     assertTaxSchemesMatchHashedTotals(normalizedInput);
+
+    // Admin-declared DIAN outage routes directly to contingency type 04 without waiting on SOAP timeouts.
+    if (settings.dianOutageDeclared) {
+      return this.handleTransientOutage(normalizedInput, cufe, credentials, settings, {
+        typeCode: '04',
+        cause: 'dian_outage',
+        reasonCode: 'DIAN_OUTAGE_DECLARED',
+        detail: 'DIAN service outage declared by administrator',
+        startedAtIso: settings.dianOutageStartedAt ?? undefined,
+        serviceRestoredAtIso: null,
+      });
+    }
+
     const unsignedXml = buildColombiaUbl21DraftXml(normalizedInput, cufe, { mode: 'dian' });
     const signed = signDianUblXml({
       xml: unsignedXml,
@@ -327,21 +407,31 @@ export class ColombiaDianAdapter implements FiscalAdapter {
         ? await client.sendTestSetAsync(fileName, signed.signedXml, this.options.testSetId!)
         : await client.sendBillSync(fileName, signed.signedXml);
     } catch (error) {
-      const detail = error instanceof Error ? error.message : 'DIAN SOAP network error';
+      const detail = error instanceof Error ? error.message : 'Issuer network connectivity error';
       // A timeout can land after DIAN processed the document: ask before re-signing it as contingency.
       if (!useTestSet) {
         const settled = await this.settleUnconfirmedSubmission(client, cufe, environment, signed);
-        if (settled) return settled;
+        if (settled.kind === 'settled') return settled.result;
+        if (settled.kind === 'dian_outage') {
+          return this.handleTransientOutage(normalizedInput, cufe, credentials, settings, {
+            typeCode: '04',
+            cause: 'dian_outage',
+            reasonCode: settled.reasonCode,
+            detail: settled.detail,
+          });
+        }
       }
-      return this.handleTransientOutage(normalizedInput, cufe, credentials, {
-        reasonCode: 'DIAN_UNREACHABLE',
+      return this.handleTransientOutage(normalizedInput, cufe, credentials, settings, {
+        typeCode: '03',
+        cause: 'issuer_outage',
+        reasonCode: 'ISSUER_NETWORK_UNAVAILABLE',
         detail,
       });
     }
 
     const transport = classifyTransport(response);
     if (transport.kind === 'outage') {
-      return this.handleTransientOutage(normalizedInput, cufe, credentials, transport);
+      return this.handleTransientOutage(normalizedInput, cufe, credentials, settings, transport);
     }
     if (transport.kind === 'error') throw transport.error;
 
@@ -428,40 +518,131 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     return statusFromResponse(response);
   }
 
-  /** Resolve a submission whose response never arrived; null means DIAN does not hold it. */
+  /**
+   * Retransmit an already-signed contingency XML document once DIAN is
+   * reachable again, preserving the original signed XML, CUFE, and numbering.
+   */
+  async transmitSignedContingencyXml(input: {
+    signedXml: string;
+    cufe: string;
+    environment: FiscalEnvironment;
+    kind: FiscalAdapterIssueInput['kind'];
+    issuerNit: string;
+    consecutive: number;
+    previousProviderResponse?: Record<string, unknown> | null | undefined;
+  }): Promise<FiscalAdapterIssueResult> {
+    const credentials = this.options.credentials;
+    if (!credentials?.certificatePem || !credentials?.privateKeyPem) {
+      throw new FiscalProviderError('MALFORMED_REQUEST', {
+        message: 'DIAN X.509 signing credentials are not configured',
+        providerCode: 'MISSING_CERTIFICATE',
+      });
+    }
+    const client = this.createClient(input.environment, credentials);
+    const prefixMap = { FEV: 'fv', DEE: 'de', NC: 'nc', ND: 'nd' } as const;
+    const nitPadded = input.issuerNit.replace(/\D/g, '').padStart(10, '0');
+    const seqPadded = String(input.consecutive).padStart(8, '0');
+    const fileName = `${prefixMap[input.kind]}${nitPadded}${seqPadded}.xml`;
+    const useTestSet = input.environment === '2' && Boolean(this.options.testSetId);
+
+    const response = useTestSet
+      ? await client.sendTestSetAsync(fileName, input.signedXml, this.options.testSetId!)
+      : await client.sendBillSync(fileName, input.signedXml);
+    const transport = classifyTransport(response);
+    if (transport.kind === 'outage') {
+      throw new FiscalProviderError('PROVIDER_5XX', {
+        message: `DIAN unavailable during contingency retransmission: ${transport.detail}`,
+        providerCode: `CONTINGENCY_${transport.typeCode}`,
+        details: { httpStatus: response.httpStatus, contingencyType: transport.typeCode },
+      });
+    }
+    if (transport.kind === 'error') throw transport.error;
+
+    const prev = input.previousProviderResponse ?? {};
+    const baseResponse = {
+      ...prev,
+      transport: 'dian-soap-1.2',
+      environment: input.environment,
+      signed: true,
+      transmitted: true,
+      retransmittedFromContingency: true,
+      certified: false,
+      statusCode: response.statusCode,
+      statusDescription: response.statusDescription,
+    };
+
+    if (useTestSet && response.zipKey) {
+      return {
+        cufe: input.cufe,
+        status: 'sent',
+        providerId: this.providerId,
+        providerResponse: { ...baseResponse, action: 'SendTestSetAsync', zipKey: response.zipKey },
+        xmlRef: input.signedXml,
+      };
+    }
+
+    if (response.isValid) {
+      return {
+        cufe: input.cufe,
+        status: 'accepted',
+        providerId: this.providerId,
+        providerResponse: {
+          ...baseResponse,
+          action: 'SendBillSync',
+          statusMessage: response.statusMessage,
+        },
+        xmlRef: input.signedXml,
+      };
+    }
+
+    throw rejectionError(response);
+  }
+
+  /** Resolve a submission whose response never arrived, distinguishing a confirmed DIAN outage. */
   private async settleUnconfirmedSubmission(
     client: DianSoapClient,
     cufe: string,
     environment: FiscalEnvironment,
     signed: { signedXml: string; certificateFingerprintSha256: string }
-  ): Promise<FiscalAdapterIssueResult | null> {
+  ): Promise<
+    | { kind: 'settled'; result: FiscalAdapterIssueResult }
+    | { kind: 'dian_outage'; reasonCode: string; detail: string }
+    | { kind: 'unresolved' }
+  > {
     let response: DianSoapResponse;
     try {
       response = await client.getStatus(cufe);
     } catch {
-      return null;
+      return { kind: 'unresolved' };
     }
-    if (classifyTransport(response).kind !== 'ok') return null;
+    const transport = classifyTransport(response);
+    if (transport.kind === 'outage') {
+      return { kind: 'dian_outage', reasonCode: transport.reasonCode, detail: transport.detail };
+    }
+    if (transport.kind !== 'ok') return { kind: 'unresolved' };
     const status = statusFromResponse(response);
     if (status === 'rejected') throw rejectionError(response);
-    if (status !== 'accepted') return null;
+    if (status !== 'accepted') return { kind: 'unresolved' };
     return {
-      cufe,
-      status: 'accepted',
-      providerId: this.providerId,
-      providerResponse: {
-        transport: 'dian-soap-1.2',
-        environment,
-        action: 'GetStatus',
-        signed: true,
-        transmitted: true,
-        certified: false,
-        confirmedAfterTimeout: true,
-        statusCode: response.statusCode,
-        statusDescription: response.statusDescription,
-        certificateFingerprintSha256: signed.certificateFingerprintSha256,
+      kind: 'settled',
+      result: {
+        cufe,
+        status: 'accepted',
+        providerId: this.providerId,
+        providerResponse: {
+          transport: 'dian-soap-1.2',
+          environment,
+          action: 'GetStatus',
+          signed: true,
+          transmitted: true,
+          certified: false,
+          confirmedAfterTimeout: true,
+          statusCode: response.statusCode,
+          statusDescription: response.statusDescription,
+          certificateFingerprintSha256: signed.certificateFingerprintSha256,
+        },
+        xmlRef: signed.signedXml,
       },
-      xmlRef: signed.signedXml,
     };
   }
 
@@ -478,48 +659,153 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     });
   }
 
+  private resolveContingencyNumbering(
+    input: FiscalAdapterIssueInput,
+    settings: CoFiscalSettings,
+    typeCode: DianContingencyTypeCode
+  ): {
+    effectiveInput: FiscalAdapterIssueInput;
+    effectiveCufe: string | null;
+    usedDedicatedRange: boolean;
+    uuidSchemeName?: 'CUFE-SHA384' | 'CUDE-SHA384';
+  } {
+    // Only issuer-side contingency (type 03) on FEV uses a separate contingency range when configured.
+    if (typeCode !== '03' || input.kind !== 'FEV') {
+      return { effectiveInput: input, effectiveCufe: null, usedDedicatedRange: false };
+    }
+
+    let reservation: ContingencyNumberReservation | null =
+      this.options.reserveContingencyNumber?.(input, settings) ?? null;
+
+    if (
+      !reservation &&
+      settings.contingencyResolutionNumber &&
+      settings.contingencyPrefix &&
+      settings.contingencyRangeFrom !== null &&
+      settings.contingencyRangeTo !== null
+    ) {
+      const nextConsecutive = Math.max(
+        settings.contingencyRangeFrom,
+        (settings.contingencyCurrentNumber ?? settings.contingencyRangeFrom - 1) + 1
+      );
+      if (nextConsecutive <= settings.contingencyRangeTo) {
+        reservation = {
+          resolutionNumber: settings.contingencyResolutionNumber,
+          prefix: settings.contingencyPrefix,
+          consecutive: nextConsecutive,
+          documentNumber: `${settings.contingencyPrefix}${nextConsecutive}`,
+          technicalKey: input.resolution.technicalKey,
+        };
+      }
+    }
+
+    if (!reservation) {
+      return { effectiveInput: input, effectiveCufe: null, usedDedicatedRange: false };
+    }
+
+    const effectiveInput: FiscalAdapterIssueInput = {
+      ...input,
+      resolution: {
+        ...input.resolution,
+        resolutionNumber: reservation.resolutionNumber,
+        prefix: reservation.prefix,
+        consecutive: reservation.consecutive,
+        documentNumber: reservation.documentNumber,
+        technicalKey:
+          reservation.technicalKey !== undefined
+            ? reservation.technicalKey
+            : input.resolution.technicalKey,
+      },
+    };
+    const fields: DianDocumentHashFields = {
+      documentNumber: effectiveInput.resolution.documentNumber,
+      issueDate: effectiveInput.issueDate,
+      issueTime: effectiveInput.issueTime,
+      subtotal: effectiveInput.subtotal,
+      ivaAmount: effectiveInput.ivaAmount,
+      incAmount: effectiveInput.incAmount,
+      icaAmount: effectiveInput.icaAmount,
+      totalAmount: effectiveInput.totalAmount,
+      issuerNit: effectiveInput.issuerNit,
+      buyerIdNumber: effectiveInput.buyer.taxId,
+      environment: effectiveInput.environment,
+    };
+    const usesTechnicalKey = Boolean(effectiveInput.resolution.technicalKey);
+    const effectiveCufe = usesTechnicalKey
+      ? computeCufe({ ...fields, technicalKey: effectiveInput.resolution.technicalKey! })
+      : computeCude({ ...fields, softwarePin: settings.softwarePin ?? '' });
+
+    return {
+      effectiveInput,
+      effectiveCufe,
+      usedDedicatedRange: true,
+      uuidSchemeName: usesTechnicalKey ? 'CUFE-SHA384' : 'CUDE-SHA384',
+    };
+  }
+
   private handleTransientOutage(
     input: FiscalAdapterIssueInput,
     cufe: string,
     credentials: DianSoapCredentials,
-    outage: { reasonCode: string; detail: string }
+    settings: CoFiscalSettings,
+    outage: {
+      typeCode: DianContingencyTypeCode;
+      cause: DianContingencyCause;
+      reasonCode: string;
+      detail: string;
+      startedAtIso?: string | undefined;
+      serviceRestoredAtIso?: string | null | undefined;
+    }
   ): FiscalAdapterIssueResult {
-    const startedAt = this.now();
-    const deadlineAt = new Date(startedAt.getTime() + CONTINGENCY_WINDOW_MS);
-    const startedAtIso = startedAt.toISOString();
-    const deadlineAtIso = deadlineAt.toISOString();
+    const nowIso = this.now().toISOString();
+    const startedAtIso = outage.startedAtIso ?? nowIso;
+    const serviceRestoredAtIso = outage.serviceRestoredAtIso ?? null;
+    const { deadlineAtIso, deadlineBasis } = computeDianContingencyDeadline(
+      startedAtIso,
+      serviceRestoredAtIso
+    );
 
     if (this.options.outageBehavior === 'throw') {
       throw new FiscalProviderError('PROVIDER_5XX', {
-        message: `DIAN unreachable (Contingencia tipo 08): ${outage.detail}`,
-        providerCode: 'CONTINGENCY_08',
+        message: `DIAN unreachable (Contingencia tipo ${outage.typeCode}): ${outage.detail}`,
+        providerCode: `CONTINGENCY_${outage.typeCode}`,
         details: {
-          contingencyType: '08',
+          contingencyType: outage.typeCode,
+          contingencyCause: outage.cause,
           startedAtIso,
+          serviceRestoredAtIso,
           deadlineAtIso,
+          deadlineBasis,
         },
       });
     }
 
-    const contingencyXml = buildColombiaUbl21DraftXml(input, cufe, {
+    const { effectiveInput, effectiveCufe, usedDedicatedRange, uuidSchemeName } =
+      this.resolveContingencyNumbering(input, settings, outage.typeCode);
+    const finalCufe = effectiveCufe ?? cufe;
+
+    const contingencyXml = buildColombiaUbl21DraftXml(effectiveInput, finalCufe, {
       mode: 'dian',
       contingency: {
-        typeCode: '08',
+        typeCode: outage.typeCode,
+        cause: outage.cause,
         // The signed legal document carries a stable code, never raw transport text.
         reason: outage.reasonCode,
         startedAtIso,
-        deadlineAtIso,
+        serviceRestoredAtIso: serviceRestoredAtIso ?? undefined,
+        deadlineAtIso: deadlineAtIso ?? undefined,
+        uuidSchemeName,
       },
     });
     const signedContingency = signDianUblXml({
       xml: contingencyXml,
       certificatePem: credentials.certificatePem,
       privateKeyPem: credentials.privateKeyPem,
-      signingTimeIso: startedAtIso,
+      signingTimeIso: nowIso,
     });
 
     return {
-      cufe,
+      cufe: finalCufe,
       status: 'contingency',
       providerId: this.providerId,
       providerResponse: {
@@ -527,12 +813,22 @@ export class ColombiaDianAdapter implements FiscalAdapter {
         signed: true,
         transmitted: false,
         certified: false,
-        environment: input.environment,
-        contingencyType: '08',
+        environment: effectiveInput.environment,
+        contingencyType: outage.typeCode,
+        contingencyCause: outage.cause,
         contingencyReason: outage.reasonCode,
         contingencyDetail: outage.detail,
         contingencyStartedAt: startedAtIso,
+        serviceRestoredAt: serviceRestoredAtIso,
         contingencyDeadlineAt: deadlineAtIso,
+        contingencyDeadlineBasis: deadlineBasis,
+        ...(usedDedicatedRange
+          ? {
+              contingencyDocumentNumber: effectiveInput.resolution.documentNumber,
+              contingencyConsecutive: effectiveInput.resolution.consecutive,
+              contingencyResolutionNumber: effectiveInput.resolution.resolutionNumber,
+            }
+          : {}),
         certificateFingerprintSha256: signedContingency.certificateFingerprintSha256,
       },
       xmlRef: signedContingency.signedXml,

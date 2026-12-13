@@ -268,4 +268,19 @@ export interface FiscalAdapter {
   issue(input: FiscalAdapterIssueInput): Promise<FiscalAdapterIssueResult>;
   voidDocument(input: FiscalAdapterVoidInput): Promise<FiscalAdapterIssueResult>;
   fetchStatus(cufe: string, context?: FiscalStatusContext): Promise<FiscalDocumentStatus>;
+
+  /**
+   * Optional: retransmit an already-signed contingency XML document once the
+   * authority is reachable again, preserving the original signed XML and CUFE
+   * instead of issuing a second document under an ordinary consecutive.
+   */
+  transmitSignedContingencyXml?(input: {
+    signedXml: string;
+    cufe: string;
+    environment: FiscalEnvironment;
+    kind: FiscalDocumentKind;
+    issuerNit: string;
+    consecutive: number;
+    previousProviderResponse?: Record<string, unknown> | null | undefined;
+  }): Promise<FiscalAdapterIssueResult>;
 }

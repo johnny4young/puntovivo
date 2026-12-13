@@ -59,7 +59,11 @@ import {
 import { createModuleLogger, type PuntovivoLogger } from '../../logging/logger.js';
 import { WorkerActivityTracker } from '../../lib/worker-activity.js';
 import { normalizeFiscalError } from './error-normalizer.js';
-import { toOutboxError } from './errors.js';
+import { FiscalProviderError, toOutboxError } from './errors.js';
+import {
+  mergeCoFiscalSettingsIntoTenantSettings,
+  readCoFiscalSettings,
+} from './packs/co/settings.js';
 import { getFiscalAdapter } from './registry.js';
 import { withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
@@ -222,15 +226,144 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       if (adapter.providerId !== payload.providerId) {
         throw new TypeError('Frozen fiscal provider no longer matches the active country adapter');
       }
-      // Fiscal secrets are never frozen into the payload; read them live.
+      // Fiscal secrets + live operational flags (outage declaration, contingency range) are read live.
+      const liveTenantSettings = await readLiveTenantSettings(db, payload.adapterInput.tenantId);
       const tenantSettings = withLiveFiscalSecrets(
         payload.adapterInput.tenantSettings,
-        await readLiveTenantSettings(db, payload.adapterInput.tenantId)
+        liveTenantSettings
       );
-      const issued = await withAdapterTimeout(
-        adapter.issue({ ...payload.adapterInput, tenantSettings }),
-        ADAPTER_TIMEOUT_MS
-      );
+
+      // If this document was already signed in contingency, retransmit that exact
+      // signed XML instead of generating a second type 01 document under an ordinary number.
+      const existingDoc = db
+        .select({
+          status: fiscalDocuments.status,
+          cufe: fiscalDocuments.cufe,
+          xmlRef: fiscalDocuments.xmlRef,
+          consecutive: fiscalDocuments.consecutive,
+          providerResponse: fiscalDocuments.providerResponse,
+        })
+        .from(fiscalDocuments)
+        .where(
+          and(
+            eq(fiscalDocuments.id, payload.fiscalDocumentId),
+            eq(fiscalDocuments.tenantId, row.tenantId)
+          )
+        )
+        .get();
+      const liveCoSettings =
+        payload.countryCode === 'CO' ? readCoFiscalSettings(liveTenantSettings) : null;
+      const canRetransmitSigned =
+        existingDoc?.status === 'contingency' &&
+        typeof existingDoc.xmlRef === 'string' &&
+        existingDoc.xmlRef.length > 0 &&
+        typeof adapter.transmitSignedContingencyXml === 'function' &&
+        !liveCoSettings?.dianOutageDeclared;
+
+      const issued = canRetransmitSigned
+        ? await withAdapterTimeout(
+            adapter.transmitSignedContingencyXml!({
+              signedXml: existingDoc.xmlRef!,
+              cufe: existingDoc.cufe,
+              environment: payload.adapterInput.environment,
+              kind: payload.adapterInput.kind,
+              issuerNit: payload.adapterInput.issuerNit,
+              consecutive: existingDoc.consecutive,
+              previousProviderResponse:
+                existingDoc.providerResponse &&
+                typeof existingDoc.providerResponse === 'object' &&
+                !Array.isArray(existingDoc.providerResponse)
+                  ? (existingDoc.providerResponse as Record<string, unknown>)
+                  : null,
+            }),
+            ADAPTER_TIMEOUT_MS
+          )
+        : await withAdapterTimeout(
+            adapter.issue({ ...payload.adapterInput, tenantSettings }),
+            ADAPTER_TIMEOUT_MS
+          );
+
+      const contingencyResp =
+        issued.providerResponse &&
+        typeof issued.providerResponse === 'object' &&
+        !Array.isArray(issued.providerResponse)
+          ? (issued.providerResponse as Record<string, unknown>)
+          : null;
+      const contingencyDocNumber =
+        typeof contingencyResp?.contingencyDocumentNumber === 'string'
+          ? contingencyResp.contingencyDocumentNumber
+          : null;
+      const contingencyConsecutive =
+        typeof contingencyResp?.contingencyConsecutive === 'number'
+          ? contingencyResp.contingencyConsecutive
+          : null;
+
+      // A document signed in contingency is NOT terminal: persist the signed XML,
+      // CUFE, contingency number, and metadata, but keep the outbox row retrying
+      // so restoration / periodic retry / retryDocument can retransmit it.
+      if (issued.status === 'contingency') {
+        const contingencyError = toOutboxError(
+          normalizeFiscalError(
+            new FiscalProviderError('PROVIDER_5XX', {
+              message: 'Fiscal document signed in contingency and queued for retransmission',
+              providerCode: 'CONTINGENCY_PENDING',
+            }),
+            adapter.providerId
+          )
+        );
+        return {
+          ok: false,
+          error: contingencyError,
+          persist: tx => {
+            tx.update(fiscalDocuments)
+              .set({
+                status: 'contingency',
+                cufe: issued.cufe,
+                providerResponse: issued.providerResponse,
+                xmlRef: issued.xmlRef,
+                ...(contingencyDocNumber ? { documentNumber: contingencyDocNumber } : {}),
+                ...(contingencyConsecutive !== null ? { consecutive: contingencyConsecutive } : {}),
+                retries: row.attempts + 1,
+                updatedAt: nowIso,
+              })
+              .where(
+                and(
+                  eq(fiscalDocuments.id, payload.fiscalDocumentId),
+                  eq(fiscalDocuments.tenantId, row.tenantId)
+                )
+              )
+              .run();
+
+            tx.update(fiscalOutbox)
+              .set({ cufe: issued.cufe, updatedAt: nowIso })
+              .where(and(eq(fiscalOutbox.id, row.id), eq(fiscalOutbox.tenantId, row.tenantId)))
+              .run();
+
+            // Persist the type 03 contingency cursor atomically so subsequent
+            // contingency documents never reuse the same consecutive.
+            if (payload.countryCode === 'CO' && contingencyConsecutive !== null) {
+              const currentTenant = tx
+                .select({ settings: tenants.settings })
+                .from(tenants)
+                .where(eq(tenants.id, row.tenantId))
+                .get();
+              const currentSettings = (currentTenant?.settings ?? {}) as Record<string, unknown>;
+              const currentCo = readCoFiscalSettings(currentSettings);
+              const nextCursor = Math.max(
+                currentCo.contingencyCurrentNumber ?? 0,
+                contingencyConsecutive
+              );
+              const updatedSettings = mergeCoFiscalSettingsIntoTenantSettings(currentSettings, {
+                contingencyCurrentNumber: nextCursor,
+              });
+              tx.update(tenants)
+                .set({ settings: updatedSettings, updatedAt: nowIso })
+                .where(eq(tenants.id, row.tenantId))
+                .run();
+            }
+          },
+        };
+      }
 
       return {
         ok: true,

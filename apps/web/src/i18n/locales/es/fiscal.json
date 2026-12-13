@@ -77,7 +77,20 @@
     }
   },
   "contingency": {
-    "description": "Contingencia significa que el documento espera aceptación o requiere un reintento posterior."
+    "description": "Contingencia significa que el documento espera aceptación o requiere un reintento posterior.",
+    "typeLabel": "Tipo de contingencia",
+    "causeLabel": "Causa",
+    "startedAt": "Inicio de contingencia",
+    "restoredAt": "Restablecimiento",
+    "deadlineAt": "Plazo 48 h",
+    "deadlineExpired": "Vencido",
+    "type03": "Tipo 03 (Emisor)",
+    "type04": "Tipo 04 (DIAN)",
+    "legacy08": "Histórico 08",
+    "unclassified": "Sin clasificar",
+    "causeIssuer": "Falla de conectividad del emisor",
+    "causeDian": "Indisponibilidad de la DIAN",
+    "causeUnknown": "Sin clasificar"
   },
   "settings": {
     "tabTitle": "Fiscal",
@@ -155,7 +168,14 @@
         "softwarePinConfiguredPlaceholder": "Configurado. Déjelo vacío para conservarlo.",
         "nitDvSuggest": "Dígito de verificación de {{nit}}: {{dv}}. Escríbalo como {{nit}}-{{dv}}.",
         "nitDvMatch": "El dígito de verificación es correcto.",
-        "nitDvMismatch": "Dígito de verificación incorrecto — el correcto es {{dv}}. La DIAN lo rechazaría."
+        "nitDvMismatch": "Dígito de verificación incorrecto — el correcto es {{dv}}. La DIAN lo rechazaría.",
+        "dianOutageDeclared": "Declarar indisponibilidad de la DIAN (Tipo 04)",
+        "dianOutageHelp": "Emite facturas en contingencia tipo 04 hasta que desactive esta opción.",
+        "dianOutageActiveBadge": "Contingencia tipo 04 activa",
+        "contingencyResolution": "Resolución tipo 03",
+        "contingencyPrefix": "Prefijo tipo 03",
+        "contingencyRangeFrom": "Tipo 03 desde",
+        "contingencyRangeTo": "Tipo 03 hasta"
       },
       "issueCodes": {
         "MISSING_NIT": "Falta el NIT del emisor o su dígito de verificación no es válido",

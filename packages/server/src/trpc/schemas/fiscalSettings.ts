@@ -69,14 +69,37 @@ export const updateClFiscalSettingsInput = z.object({
  * `tenants.settings.fiscal_dian_enabled`. La transmisión real + el
  * certificado siguen mock / gated en .
  */
-export const updateCoFiscalSettingsInput = z.object({
-  enabled: z.boolean().optional(),
-  nit: z.string().trim().min(1).max(20).optional().nullable(),
-  environment: z.enum(['habilitacion', 'produccion']).optional(),
-  softwareId: z.string().trim().min(1).max(100).optional().nullable(),
-  /** Write-only: reads expose only `softwarePinConfigured`. */
-  softwarePin: z.string().trim().min(1).max(100).optional().nullable(),
-});
+export const updateCoFiscalSettingsInput = z
+  .object({
+    enabled: z.boolean().optional(),
+    nit: z.string().trim().min(1).max(20).optional().nullable(),
+    environment: z.enum(['habilitacion', 'produccion']).optional(),
+    softwareId: z.string().trim().min(1).max(100).optional().nullable(),
+    /** Write-only: reads expose only `softwarePinConfigured`. */
+    softwarePin: z.string().trim().min(1).max(100).optional().nullable(),
+    /** Admin manual declaration of DIAN service outage (forces contingency type 04). */
+    dianOutageDeclared: z.boolean().optional(),
+    /** Optional contingency type 03 resolution number. */
+    contingencyResolutionNumber: z.string().trim().min(1).max(60).optional().nullable(),
+    /** Optional contingency type 03 prefix. */
+    contingencyPrefix: z.string().trim().min(1).max(20).optional().nullable(),
+    /** Optional contingency type 03 range start consecutive. */
+    contingencyRangeFrom: z.number().int().min(1).optional().nullable(),
+    /** Optional contingency type 03 range end consecutive. */
+    contingencyRangeTo: z.number().int().min(1).optional().nullable(),
+  })
+  .refine(
+    data =>
+      data.contingencyRangeFrom === undefined ||
+      data.contingencyRangeFrom === null ||
+      data.contingencyRangeTo === undefined ||
+      data.contingencyRangeTo === null ||
+      data.contingencyRangeFrom <= data.contingencyRangeTo,
+    {
+      message: 'Contingency range start must be less than or equal to range end',
+      path: ['contingencyRangeTo'],
+    }
+  );
 
 /**
  * Input para `fiscal.settings.getActiveCaf`. Surface

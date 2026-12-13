@@ -29,10 +29,10 @@
  * @module trpc/routers/fiscal-settings
  */
 
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { router } from '../init.js';
 import { adminProcedure } from '../middleware/roles.js';
-import { tenants } from '../../db/schema.js';
+import { fiscalDocuments, fiscalOutbox, tenants } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getFiscalAdapter } from '../../services/fiscal/registry.js';
@@ -61,6 +61,8 @@ import {
   validateCoEmissionConfig,
   type CoFiscalSettingsPatch,
 } from '../../services/fiscal/packs/co/settings.js';
+import { computeDianContingencyDeadline } from '../../services/fiscal/packs/co/dian-adapter.js';
+import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
 import {
   getActiveCafInput,
   getFiscalSettingsInput,
@@ -372,26 +374,170 @@ export const fiscalSettingsRouter = router({
     // Persistencia: lee el blob actual, aplica el patch en la rama
     // fiscal.co + el flag legacy, y reescribe el blob completo
     // (preserva fiscal.mx, fiscal.cl, ai, modules, etc.).
-    const tenantSettings = await readTenantSettings(ctx.db, ctx.tenantId);
-    const partial: CoFiscalSettingsPatch = {};
-    if (input.enabled !== undefined) partial.enabled = input.enabled;
-    if (input.nit !== undefined) {
-      partial.nit = input.nit === null ? null : input.nit.trim();
-    }
-    if (input.environment !== undefined) partial.environment = input.environment;
-    if (input.softwareId !== undefined) partial.softwareId = input.softwareId;
-    if (input.softwarePin !== undefined) partial.softwarePin = input.softwarePin;
-
-    const beforeCo = toCoFiscalSettingsView(readCoFiscalSettings(tenantSettings));
-    const nextSettings = mergeCoFiscalSettingsIntoTenantSettings(tenantSettings, partial);
-    const nextCo = readCoFiscalSettings(nextSettings);
-    const afterCo = toCoFiscalSettingsView(nextCo);
+    const nowIso = new Date().toISOString();
+    let nextCo = readCoFiscalSettings(null);
+    let restoredDocIds: string[] = [];
 
     ctx.db.transaction(tx => {
+      const tenantRow = tx
+        .select({ settings: tenants.settings })
+        .from(tenants)
+        .where(eq(tenants.id, ctx.tenantId))
+        .get();
+      const tenantSettings = (tenantRow?.settings ?? {}) as Record<string, unknown>;
+      const currentCo = readCoFiscalSettings(tenantSettings);
+
+      const partial: CoFiscalSettingsPatch = {};
+      if (input.enabled !== undefined) partial.enabled = input.enabled;
+      if (input.nit !== undefined) {
+        partial.nit = input.nit === null ? null : input.nit.trim();
+      }
+      if (input.environment !== undefined) partial.environment = input.environment;
+      if (input.softwareId !== undefined) partial.softwareId = input.softwareId;
+      if (input.softwarePin !== undefined) partial.softwarePin = input.softwarePin;
+      if (input.contingencyResolutionNumber !== undefined) {
+        partial.contingencyResolutionNumber = input.contingencyResolutionNumber;
+      }
+      if (input.contingencyPrefix !== undefined) {
+        partial.contingencyPrefix = input.contingencyPrefix;
+      }
+      if (input.contingencyRangeFrom !== undefined) {
+        partial.contingencyRangeFrom = input.contingencyRangeFrom;
+      }
+      if (input.contingencyRangeTo !== undefined) {
+        partial.contingencyRangeTo = input.contingencyRangeTo;
+      }
+
+      const mergedFrom =
+        partial.contingencyRangeFrom !== undefined
+          ? partial.contingencyRangeFrom
+          : currentCo.contingencyRangeFrom;
+      const mergedTo =
+        partial.contingencyRangeTo !== undefined
+          ? partial.contingencyRangeTo
+          : currentCo.contingencyRangeTo;
+      if (mergedFrom !== null && mergedTo !== null && mergedFrom > mergedTo) {
+        throwServerError({
+          trpcCode: 'BAD_REQUEST',
+          errorCode: 'FISCAL_NUMBERING_RANGE_INVALID',
+          message: 'Contingency range start must be less than or equal to range end',
+          details: { field: 'fiscal.co.contingencyRangeTo', from: mergedFrom, to: mergedTo },
+        });
+      }
+
+      // Reset cursor when the contingency range identity changes.
+      const rangeChanged =
+        (partial.contingencyResolutionNumber !== undefined &&
+          partial.contingencyResolutionNumber !== currentCo.contingencyResolutionNumber) ||
+        (partial.contingencyPrefix !== undefined &&
+          partial.contingencyPrefix !== currentCo.contingencyPrefix) ||
+        (partial.contingencyRangeFrom !== undefined &&
+          partial.contingencyRangeFrom !== currentCo.contingencyRangeFrom) ||
+        (partial.contingencyRangeTo !== undefined &&
+          partial.contingencyRangeTo !== currentCo.contingencyRangeTo);
+      if (rangeChanged) {
+        partial.contingencyCurrentNumber = null;
+      }
+
+      const outageRestoredNow =
+        input.dianOutageDeclared === false && currentCo.dianOutageDeclared === true;
+      if (input.dianOutageDeclared !== undefined) {
+        partial.dianOutageDeclared = input.dianOutageDeclared;
+        if (input.dianOutageDeclared && !currentCo.dianOutageDeclared) {
+          partial.dianOutageStartedAt = nowIso;
+          partial.dianOutageRestoredAt = null;
+        } else if (outageRestoredNow) {
+          partial.dianOutageRestoredAt = nowIso;
+        }
+      }
+
+      const beforeCo = toCoFiscalSettingsView(currentCo);
+      const nextSettings = mergeCoFiscalSettingsIntoTenantSettings(tenantSettings, partial);
+      nextCo = readCoFiscalSettings(nextSettings);
+      const afterCo = toCoFiscalSettingsView(nextCo);
+
       tx.update(tenants)
-        .set({ settings: nextSettings, updatedAt: new Date().toISOString() })
+        .set({ settings: nextSettings, updatedAt: nowIso })
         .where(eq(tenants.id, ctx.tenantId))
         .run();
+
+      // When an admin declares DIAN service restored, anchor the 48-hour
+      // transmission clock ONLY on open Type 04 (DIAN outage) contingency
+      // documents whose `serviceRestoredAt` is not yet set, without touching
+      // signed XML, Type 03 documents, or legacy 08 documents.
+      if (outageRestoredNow) {
+        const openContingencyDocs = tx
+          .select({
+            id: fiscalDocuments.id,
+            emittedAt: fiscalDocuments.emittedAt,
+            providerResponse: fiscalDocuments.providerResponse,
+          })
+          .from(fiscalDocuments)
+          .where(
+            and(
+              eq(fiscalDocuments.tenantId, ctx.tenantId),
+              eq(fiscalDocuments.status, 'contingency')
+            )
+          )
+          .all();
+
+        const targetIds: string[] = [];
+        for (const doc of openContingencyDocs) {
+          const prev =
+            doc.providerResponse &&
+            typeof doc.providerResponse === 'object' &&
+            !Array.isArray(doc.providerResponse)
+              ? (doc.providerResponse as Record<string, unknown>)
+              : {};
+          const isDianOutageDoc =
+            prev.contingencyType === '04' || prev.contingencyCause === 'dian_outage';
+          const alreadyRestored =
+            typeof prev.serviceRestoredAt === 'string' && prev.serviceRestoredAt.length > 0;
+          if (!isDianOutageDoc || alreadyRestored) continue;
+
+          const startedAt =
+            typeof prev.contingencyStartedAt === 'string'
+              ? prev.contingencyStartedAt
+              : doc.emittedAt;
+          const { deadlineAtIso, deadlineBasis } = computeDianContingencyDeadline(
+            startedAt,
+            nowIso
+          );
+          tx.update(fiscalDocuments)
+            .set({
+              providerResponse: {
+                ...prev,
+                serviceRestoredAt: nowIso,
+                contingencyDeadlineAt: deadlineAtIso,
+                contingencyDeadlineBasis: deadlineBasis,
+              },
+              updatedAt: nowIso,
+            })
+            .where(and(eq(fiscalDocuments.tenantId, ctx.tenantId), eq(fiscalDocuments.id, doc.id)))
+            .run();
+          targetIds.push(doc.id);
+        }
+        restoredDocIds = targetIds;
+
+        if (targetIds.length > 0) {
+          tx.update(fiscalOutbox)
+            .set({
+              status: 'queued',
+              attempts: 0,
+              nextRetryAt: null,
+              updatedAt: nowIso,
+            })
+            .where(
+              and(
+                eq(fiscalOutbox.tenantId, ctx.tenantId),
+                inArray(fiscalOutbox.fiscalDocumentId, targetIds),
+                inArray(fiscalOutbox.status, ['retrying', 'contingency', 'dead_letter'])
+              )
+            )
+            .run();
+        }
+      }
+
       writeAuditLog({
         tx,
         tenantId: ctx.tenantId,
@@ -401,8 +547,23 @@ export const fiscalSettingsRouter = router({
         resourceId: ctx.tenantId,
         before: { countryCode: 'CO', ...beforeCo },
         after: { countryCode: 'CO', ...afterCo },
+        ...(restoredDocIds.length > 0
+          ? {
+              metadata: {
+                restoredContingencyCount: restoredDocIds.length,
+                restoredContingencyDocumentIds: restoredDocIds.slice(0, 50),
+              },
+            }
+          : {}),
       });
     });
+
+    if (restoredDocIds.length > 0) {
+      const worker = getDefaultFiscalWorker();
+      if (worker) {
+        void worker.tickOnce(ctx.tenantId).catch(() => {});
+      }
+    }
 
     return {
       ok: true as const,
