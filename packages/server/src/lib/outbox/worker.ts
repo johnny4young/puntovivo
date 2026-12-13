@@ -29,7 +29,16 @@ export interface OutboxProcessorContext<TPayload, TStatus extends string> {
 }
 
 /** Final local effects are persisted atomically with the winning acknowledgment. */
-export type OutboxProcessResult = ({ ok: true } | { ok: false; error: NormalizedOutboxError }) & {
+export type OutboxProcessResult<TStatus extends string = string> = (
+  | { ok: true }
+  | { ok: false; error: NormalizedOutboxError }
+  | {
+      ok: 'defer';
+      status: TStatus;
+      nextRetryAt: string | null;
+      error?: NormalizedOutboxError | null;
+    }
+) & {
   persist?: OutboxMutation;
 };
 
@@ -38,7 +47,7 @@ export type OutboxSettledOutcome = 'completed' | 'retrying' | 'dead_letter';
 
 export type OutboxProcessor<TPayload, TStatus extends string> = (
   ctx: OutboxProcessorContext<TPayload, TStatus>
-) => Promise<OutboxProcessResult>;
+) => Promise<OutboxProcessResult<TStatus>>;
 
 export interface OutboxWorkerOptions<TPayload, TStatus extends string> {
   kernel: OutboxKernel<TStatus, TPayload>;
@@ -94,7 +103,7 @@ export async function tickOutbox<TPayload, TStatus extends string>(
     'outbox row claimed'
   );
 
-  let result: OutboxProcessResult;
+  let result: OutboxProcessResult<TStatus>;
   try {
     result = await opts.process({
       row: claimed,
@@ -119,9 +128,21 @@ export async function tickOutbox<TPayload, TStatus extends string>(
   const outcome = db.transaction(
     tx => {
       let settled: OutboxSettledOutcome;
-      if (result.ok) {
+      if (result.ok === true) {
         if (!opts.kernel.complete(tx, claimed)) return 'lost_claim' as const;
         settled = 'completed';
+      } else if (result.ok === 'defer') {
+        if (
+          !opts.kernel.defer(tx, {
+            ...claimed,
+            status: result.status,
+            nextRetryAt: result.nextRetryAt,
+            error: result.error ?? null,
+          })
+        ) {
+          return 'lost_claim' as const;
+        }
+        settled = 'retrying';
       } else {
         const failed = opts.kernel.fail(tx, { ...claimed, error: result.error });
         if (!failed.applied) return 'lost_claim' as const;
@@ -136,8 +157,18 @@ export async function tickOutbox<TPayload, TStatus extends string>(
 
   if (outcome === 'lost_claim') {
     log.info({ tenantId, rowId: claimed.id }, 'outbox response ignored after lease loss');
-  } else if (result.ok) {
+  } else if (result.ok === true) {
     log.info({ tenantId, rowId: claimed.id }, 'outbox row completed');
+  } else if (result.ok === 'defer') {
+    log.info(
+      {
+        tenantId,
+        rowId: claimed.id,
+        status: result.status,
+        nextRetryAt: result.nextRetryAt,
+      },
+      'outbox row deferred'
+    );
   } else {
     log.warn(
       { tenantId, rowId: claimed.id, status: outcome, error: result.error },

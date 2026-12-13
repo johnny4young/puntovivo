@@ -142,6 +142,16 @@ export interface OutboxKernel<TStatus extends string, TPayload> {
   /** Fence intermediate local effects without releasing the lease. */
   mutateIfOwned: (db: DatabaseInstance, claim: OutboxClaim, mutate: OutboxMutation) => boolean;
   complete: (db: DatabaseInstance, args: OutboxClaim) => boolean;
+  /** Transition a leased row to a non-terminal deferred state without consuming retry budget. */
+  defer: (
+    db: DatabaseInstance,
+    args: OutboxClaim & {
+      status: TStatus;
+      nextRetryAt: string | null;
+      error?: NormalizedOutboxError | null | undefined;
+      nowIso?: string | undefined;
+    }
+  ) => boolean;
   fail: (
     db: DatabaseInstance,
     args: OutboxClaim & { error: NormalizedOutboxError; nowIso?: string }
@@ -316,6 +326,25 @@ export function createOutboxKernel<TStatus extends string, TPayload>(
           lockedAt: null,
           nextRetryAt: null,
           updatedAt: new Date().toISOString(),
+        })
+        .where(owned(args))
+        .run() as { changes: number };
+      return result.changes === 1;
+    },
+
+    defer(db, args) {
+      if (opts.terminalStatuses.includes(args.status) || args.status === opts.processingStatus) {
+        throw new Error(`Cannot defer outbox row to status '${args.status}'`);
+      }
+      const nowIso = args.nowIso ?? new Date().toISOString();
+      const result = updateOf(db, table)
+        .set({
+          status: args.status,
+          claimToken: null,
+          lockedAt: null,
+          nextRetryAt: args.nextRetryAt,
+          lastError: args.error ?? null,
+          updatedAt: nowIso,
         })
         .where(owned(args))
         .run() as { changes: number };

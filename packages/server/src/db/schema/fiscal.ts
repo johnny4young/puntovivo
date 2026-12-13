@@ -461,6 +461,7 @@ export type NewFiscalEmissionIntentRow = typeof fiscalEmissionIntents.$inferInse
 export const fiscalOutboxStatusEnum = [
   'queued',
   'submitting',
+  'awaiting_confirmation',
   'accepted',
   'rejected',
   'contingency',

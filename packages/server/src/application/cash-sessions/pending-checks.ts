@@ -40,7 +40,7 @@ import { fiscalDocuments, fiscalEmissionIntents, saleReturns, sales } from '../.
 import type { PendingChecksResult, PendingFiscalSample, PendingPaymentSample } from './types.js';
 
 const PENDING_SAMPLE_LIMIT = 5;
-const PENDING_FISCAL_STATUSES = ['pending', 'contingency'] as const;
+const PENDING_FISCAL_STATUSES = ['pending', 'sent', 'contingency'] as const;
 const PENDING_FISCAL_INTENT_STATUSES = [
   'queued',
   'materializing',
@@ -52,7 +52,7 @@ const PENDING_PAYMENT_STATUSES = ['pending', 'partial'] as const;
 
 /**
  * Counts fiscal documents the country adapter has not yet confirmed
- * (`pending` or `contingency`) for sales scoped to the given session.
+ * (`pending`, `sent`, or `contingency`) for sales scoped to the given session.
  *
  * Note: the join through `sales.cashSessionId` means a return whose
  * ORIGINAL sale lived on a different session is NOT counted against

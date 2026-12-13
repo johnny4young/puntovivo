@@ -282,6 +282,7 @@ afterAll(async () => {
 
 afterEach(() => {
   __clearFiscalAdapterOverridesForTest();
+  server?.fiscalWorker.resetCircuitBreaker();
 });
 
 async function setEventsApiActive(enabled: boolean): Promise<void> {
@@ -1219,7 +1220,8 @@ describe('fiscal outbox — pending checks integration', () => {
       await server.fiscalWorker.tickOnce(tenantId);
     });
 
-    // Rejected doc.
+    // Rejected doc (reset circuit breaker after simulating recoverable outage on the same mock adapter).
+    server.fiscalWorker.resetCircuitBreaker();
     __setFiscalAdapterForTest(
       'CO',
       new StubAdapter({ kind: 'non-recoverable', errorKind: 'MALFORMED_REQUEST' })

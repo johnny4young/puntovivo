@@ -307,7 +307,21 @@ describe('getPendingChecksForSession', () => {
     ]);
   });
 
-  it('excludes accepted/sent/rejected fiscal documents', async () => {
+  it('counts sent fiscal documents awaiting DIAN confirmation as pending', async () => {
+    const sessionId = await seedSession('sent-awaiting');
+    const saleId = await seedSale({
+      sessionId,
+      saleNumber: 'SN-' + nanoid(6),
+      status: 'completed',
+      paymentStatus: 'paid',
+    });
+    await seedFiscalDoc({ saleId, status: 'sent' });
+    const result = await getPendingChecksForSession(getDatabase(), tenantId, sessionId);
+    expect(result.pendingFiscalDocuments).toBe(1);
+    expect(result.fiscalSamples[0]?.status).toBe('sent');
+  });
+
+  it('excludes accepted and rejected fiscal documents', async () => {
     const sessionId = await seedSession('accepted-only');
     const saleId = await seedSale({
       sessionId,
@@ -316,6 +330,7 @@ describe('getPendingChecksForSession', () => {
       paymentStatus: 'paid',
     });
     await seedFiscalDoc({ saleId, status: 'accepted' });
+    await seedFiscalDoc({ saleId, status: 'rejected' });
     const result = await getPendingChecksForSession(getDatabase(), tenantId, sessionId);
     expect(result.pendingFiscalDocuments).toBe(0);
   });
