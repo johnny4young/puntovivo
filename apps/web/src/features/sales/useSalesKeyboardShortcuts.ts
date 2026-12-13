@@ -324,7 +324,8 @@ export function useSalesKeyboardShortcuts({
       }
 
       if (event.key === 'F1') {
-        if (behindDialog) return;
+        // The product search dialog owns the keyboard: charging from behind it would stack the drawer.
+        if (behindDialog || isProductSearchOpen) return;
         event.preventDefault();
 
         if (isPaymentModalOpen) {

@@ -79,17 +79,6 @@
   "contingency": {
     "description": "Contingencia significa que el documento espera aceptación o requiere un reintento posterior."
   },
-  "reports": {
-    "title": "Reportes",
-    "empty": "Aún no hay reportes fiscales disponibles."
-  },
-  "wizard": {
-    "kicker": "Configuración",
-    "title": "Asistente de habilitación DIAN",
-    "description": "El flujo guiado capturará el NIT, la resolución de numeración y las credenciales de autorización de la empresa.",
-    "gated": "Requiere un contrato activo de facturación electrónica antes de la activación productiva.",
-    "cta": "Más información"
-  },
   "settings": {
     "tabTitle": "Fiscal",
     "tabDescription": "Configuración fiscal por país. El paquete que se muestra abajo depende del país de la empresa.",

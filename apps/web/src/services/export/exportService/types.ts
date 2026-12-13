@@ -15,8 +15,6 @@ export interface ExportOptions {
   title?: string | undefined;
   /** Include timestamp in filename */
   includeTimestamp?: boolean | undefined;
-  /** Date format for timestamps */
-  dateFormat?: string | undefined;
 }
 
 /**

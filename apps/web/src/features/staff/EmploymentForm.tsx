@@ -69,6 +69,14 @@ export function EmploymentForm({
   useEffect(() => {
     if (isExitConfirmationOpen) document.getElementById('employment-keep-editing')?.focus();
   }, [isExitConfirmationOpen]);
+  // Focus hand-back after "keep editing"; dropped if the form unmounts first.
+  const refocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (refocusTimerRef.current !== null) clearTimeout(refocusTimerRef.current);
+    },
+    []
+  );
   return (
     <Modal
       isOpen
@@ -90,13 +98,13 @@ export function EmploymentForm({
             discardLabel={t('common:unsavedChanges.discardAction')}
             onKeepEditing={() => {
               keepEditing();
-              setTimeout(
-                () =>
-                  formRef.current
-                    ?.querySelector<HTMLElement>('input:not([type=hidden]):not(:disabled),textarea')
-                    ?.focus(),
-                0
-              );
+              if (refocusTimerRef.current !== null) clearTimeout(refocusTimerRef.current);
+              refocusTimerRef.current = setTimeout(() => {
+                refocusTimerRef.current = null;
+                formRef.current
+                  ?.querySelector<HTMLElement>('input:not([type=hidden]):not(:disabled),textarea')
+                  ?.focus();
+              }, 0);
             }}
             onDiscard={discardChanges}
           />

@@ -15,4 +15,3 @@ export * from './transfers';
 export * from './audit';
 export * from './quotations';
 export * from './purchasing';
-export * from './sync';

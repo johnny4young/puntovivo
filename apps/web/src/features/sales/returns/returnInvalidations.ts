@@ -12,6 +12,7 @@ export function invalidateAfterReturn(utils: ReturnType<typeof trpc.useUtils>) {
     u => u.sales.getById,
     u => u.sales.returnableToday,
     u => u.dashboard.summary,
+    u => u.operations.today,
     u => u.inventory.listMovements,
     u => u.inventory.listStock,
     u => u.products.list,

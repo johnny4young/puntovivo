@@ -12,6 +12,7 @@ describe('invalidateAfterReturn', () => {
       cashSessions: { getActive: stub(), movements: stub(), report: stub() },
       sales: { list: stub(), summary: stub(), getById: stub(), returnableToday: stub() },
       dashboard: { summary: stub() },
+      operations: { today: stub() },
       inventory: { listMovements: stub(), listStock: stub() },
       products: { list: stub(), search: stub() },
       customerLedger: {

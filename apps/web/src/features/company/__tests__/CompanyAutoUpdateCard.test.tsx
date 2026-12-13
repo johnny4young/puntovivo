@@ -66,7 +66,6 @@ describe('CompanyAutoUpdateCard', () => {
 
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn().mockResolvedValue({
         isAvailable: true,
@@ -106,7 +105,6 @@ describe('CompanyAutoUpdateCard', () => {
   it('offers a release link (not a restart) in notify-only manual mode', async () => {
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn().mockResolvedValue({
         isAvailable: true,
@@ -151,7 +149,6 @@ describe('CompanyAutoUpdateCard', () => {
 
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn().mockResolvedValue({
         isAvailable: true,
@@ -201,7 +198,6 @@ describe('CompanyAutoUpdateCard', () => {
   it('keeps a persisted download disabled until this process verifies it', async () => {
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn().mockResolvedValue({
         isAvailable: true,
@@ -243,7 +239,6 @@ describe('CompanyAutoUpdateCard', () => {
   it('surfaces the last version transition and a manual-only rollback policy', async () => {
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn().mockResolvedValue({
         isAvailable: true,

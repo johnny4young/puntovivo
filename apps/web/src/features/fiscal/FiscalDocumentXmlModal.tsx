@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Download, Check } from 'lucide-react';
 import { Modal } from '@/components/form-controls/Modal';
@@ -71,11 +71,24 @@ export function FiscalDocumentXmlModal({
     'xml'
   );
 
+  // One pending reset at a time, dropped on unmount so it never fires on a closed modal.
+  const copiedResetRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copiedResetRef.current !== null) window.clearTimeout(copiedResetRef.current);
+    },
+    []
+  );
+
   const handleCopy = async () => {
     if (!xml) return;
     if (await copyText(xml)) {
       setJustCopied(true);
-      window.setTimeout(() => setJustCopied(false), 2000);
+      if (copiedResetRef.current !== null) window.clearTimeout(copiedResetRef.current);
+      copiedResetRef.current = window.setTimeout(() => {
+        copiedResetRef.current = null;
+        setJustCopied(false);
+      }, 2000);
       toast.success({ title: t('document.xml.xmlCopiedToast') });
     } else {
       toast.error({ title: t('document.xml.xmlCopyError') });

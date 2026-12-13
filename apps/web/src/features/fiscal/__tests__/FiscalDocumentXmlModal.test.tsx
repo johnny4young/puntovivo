@@ -173,6 +173,32 @@ describe('FiscalDocumentXmlModal ( + )', () => {
       expect(toastError).not.toHaveBeenCalled();
     });
 
+    it('drops the pending copied-state reset when the modal unmounts', async () => {
+      xmlQueryRef.current = { data: sampleEnvelope, isLoading: false };
+      const user = userEvent.setup();
+      const view = render(
+        <FiscalDocumentXmlModal
+          isOpen
+          onClose={vi.fn()}
+          documentId="doc-5"
+          cufe="abc"
+          documentNumber="F1"
+        />
+      );
+      stubClipboard({ asyncApi: 'resolve', legacyCopy: false });
+      const setSpy = vi.spyOn(window, 'setTimeout');
+      await user.click(screen.getByRole('button', { name: /copy/i }));
+      const resetCall = setSpy.mock.calls.findIndex(([, delay]) => delay === 2000);
+      expect(resetCall).toBeGreaterThanOrEqual(0);
+      const pendingReset = setSpy.mock.results[resetCall]!.value as number;
+
+      const clearSpy = vi.spyOn(window, 'clearTimeout');
+      view.unmount();
+      expect(clearSpy).toHaveBeenCalledWith(pendingReset);
+      setSpy.mockRestore();
+      clearSpy.mockRestore();
+    });
+
     it('shows the error toast when no clipboard path works', async () => {
       const user = renderLoaded();
       stubClipboard({ asyncApi: 'reject', legacyCopy: false });

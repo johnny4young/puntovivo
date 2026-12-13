@@ -19,6 +19,26 @@ function buildProviderPayload(values: ProductFormValues) {
 }
 
 /**
+ * Whether a save should carry the stock field. A new product always sends
+ * its opening stock. An edit sends it only when the operator changed the
+ * field: stock is derived inventory state, so replaying the value captured
+ * when the modal opened would undo every sale made since.
+ */
+export function shouldSendStock(
+  values: Pick<ProductFormValues, 'stock' | 'tracksStock' | 'tracksLots' | 'tracksSerials'>,
+  editing: { stock: number; catalogType?: string | null | undefined } | null
+): boolean {
+  if (!editing) return true;
+  return (
+    values.tracksStock &&
+    !values.tracksLots &&
+    !values.tracksSerials &&
+    editing.catalogType !== 'variant_parent' &&
+    values.stock !== editing.stock
+  );
+}
+
+/**
  * Build the create/update payload from the product form values. The shape
  * matches the `products.create` / `products.update` tRPC inputs (the caller
  * adds `id` + `version` for the update path). Provider fields are normalized

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePriceIncludesTax } from '@/features/pricing/PricingContext';
 import { Minus, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { roundQuantity } from '@puntovivo/shared/unit-math';
 import { ariaKeyshortcutsFor, shortcutDisplayFor } from '@/lib/shortcuts';
 import { cn, formatCurrency, formatNumber } from '@/lib/utils';
 import {
@@ -159,7 +160,10 @@ export function SaleCartTable({
           const isOpen = isSelected && openKey === item.key;
           const minimumQuantity = getSaleMinimumQuantity(item);
           const quantityStep = getSaleQuantityStep(item);
-          const decrementDisabled = item.quantity - quantityStep < minimumQuantity;
+          // Rounded like the cart reducers so fractional steps do not drift (0.1 + 0.2).
+          const steppedDown = roundQuantity(item.quantity - quantityStep, 6);
+          const steppedUp = roundQuantity(item.quantity + quantityStep, 6);
+          const decrementDisabled = steppedDown < minimumQuantity;
           const serialSiteId = discountSuggestionSiteId ?? null;
           const selectedSerialIds =
             serialSiteId && item.serialSiteId === serialSiteId ? (item.serialIds ?? []) : [];
@@ -348,10 +352,7 @@ export function SaleCartTable({
                     disabled={itemsLocked || decrementDisabled}
                     onClick={() => {
                       onSelectItem(item.key);
-                      onQuantityChange(
-                        item.key,
-                        Math.max(minimumQuantity, item.quantity - quantityStep)
-                      );
+                      onQuantityChange(item.key, Math.max(minimumQuantity, steppedDown));
                     }}
                     variant="ghost"
                     size="icon"
@@ -410,7 +411,7 @@ export function SaleCartTable({
                     className="sales-stepper"
                     onClick={() => {
                       onSelectItem(item.key);
-                      onQuantityChange(item.key, item.quantity + quantityStep);
+                      onQuantityChange(item.key, steppedUp);
                     }}
                     variant="ghost"
                     size="icon"

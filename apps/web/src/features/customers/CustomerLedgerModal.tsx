@@ -26,6 +26,7 @@ import { formatSystemNote } from '@/lib/systemNotes';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { invalidateCommittedGroups } from '@/lib/invalidateGroups';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
@@ -127,7 +128,17 @@ export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedge
   // paying the customer's debt down twice.
   const addPayment = useCriticalMutation('customerLedger.addPayment', {
     onSuccess: async () => {
-      await refreshLedger();
+      // A cash abono also lands in the open drawer as a paid-in movement. The
+      // payment is committed, so a failed refresh must not read as a failed payment.
+      await Promise.allSettled([
+        refreshLedger(),
+        invalidateCommittedGroups(utils, [
+          u => u.cashSessions.getActive,
+          u => u.cashSessions.movements,
+          u => u.cashSessions.report,
+          u => u.cashSessions.myShiftSummary,
+        ]),
+      ]);
       setAbonoMode(null);
       toast.success({ title: t('ledger.abonoModal.success') });
     },

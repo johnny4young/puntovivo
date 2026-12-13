@@ -1,7 +1,7 @@
-import { useCallback, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@/components/feedback/ToastProvider';
-import { useCartWorkspaceStore } from '@/features/sales/useCartWorkspaceStore';
+import { useCartWorkspaceStore, type CartWorkspace } from '@/features/sales/useCartWorkspaceStore';
 import {
   CASH_SESSION_CLOSE_INVALIDATIONS,
   CASH_SESSION_OPEN_INVALIDATIONS,
@@ -34,6 +34,26 @@ function toCompletedSale(sale: {
     customerId: sale.customerId ?? null,
     customerName: sale.customerNameSnapshot ?? null,
   };
+}
+
+/**
+ * Retires the workspace a committed sale was charged from. A blank draft is
+ * opened only when that leaves no active cart, so a cart the cashier switched
+ * to while the charge was in flight is neither removed nor displaced.
+ */
+export function retireChargedWorkspace(
+  chargedId: string | null,
+  ownerKey: string | null
+): CartWorkspace | undefined {
+  const store = useCartWorkspaceStore.getState();
+  const charged = chargedId ? store.workspaces[chargedId] : undefined;
+  if (chargedId) {
+    store.removeWorkspace(chargedId);
+  }
+  if (ownerKey && useCartWorkspaceStore.getState().activeId === null) {
+    store.createDraft(ownerKey);
+  }
+  return charged;
 }
 
 /**
@@ -101,6 +121,11 @@ export function useSalesMutations({
   const { t } = useTranslation(['sales', 'returnErrors', 'errors', 'common', 'fulfillmentErrors']);
   const toast = useToast();
   const utils = trpc.useUtils();
+  // Workspace on screen when the charge was submitted; the active one can change before it settles.
+  const chargingWorkspaceIdRef = useRef<string | null>(null);
+  const captureChargingWorkspace = () => {
+    chargingWorkspaceIdRef.current = useCartWorkspaceStore.getState().activeId;
+  };
 
   // Shared epilogue for both "finish a sale" paths: sales.create for a
   // fresh cart, and sales.completeDraft for a resumed draft. Both need
@@ -114,14 +139,9 @@ export function useSalesMutations({
       // The financial command is already committed when this callback runs.
       // Clear the chargeable workspace first so a read-cache failure cannot
       // leave merchandise on screen and invite a duplicate sale.
-      const storeState = useCartWorkspaceStore.getState();
-      const charged = storeState.activeId ? storeState.workspaces[storeState.activeId] : undefined;
-      if (storeState.activeId) {
-        storeState.removeWorkspace(storeState.activeId);
-      }
-      if (ownerKey) {
-        storeState.createDraft(ownerKey);
-      }
+      const chargedId = chargingWorkspaceIdRef.current ?? useCartWorkspaceStore.getState().activeId;
+      chargingWorkspaceIdRef.current = null;
+      const charged = retireChargedWorkspace(chargedId, ownerKey);
       setProductSearchQuery('');
       setSaleError(null);
       setIsPaymentModalOpen(false);
@@ -163,6 +183,9 @@ export function useSalesMutations({
   );
 
   const createMutation = useCriticalMutation('sales.create', {
+    onMutate: variables => {
+      if (variables.status === 'completed') captureChargingWorkspace();
+    },
     onSuccess: async (data, variables) => {
       // Drafts created via the Suspend orchestration skip the epilogue
       // `handleSuspendConfirm` handles invalidation + workspace
@@ -189,6 +212,7 @@ export function useSalesMutations({
   // side so we do not send it; the cashier can only add payments /
   // notes at this point.
   const completeDraftMutation = useCriticalMutation('sales.completeDraft', {
+    onMutate: captureChargingWorkspace,
     onSuccess: async result => {
       await finishSaleEpilogue(
         toCompletedSale(result),

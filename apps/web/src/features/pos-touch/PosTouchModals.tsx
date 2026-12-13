@@ -8,9 +8,12 @@ import { CASH_SESSION_OPEN_INVALIDATIONS, invalidateGroups } from '@/lib/invalid
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
-import { isCashOnlyTender, resolvePayableTotal } from '@/lib/money';
+import { formatCurrency } from '@/lib/utils';
 import { percentOf } from '@/features/sales/cashTender';
-import { getCheckoutPaymentState } from '@/features/sales/checkoutPayment';
+import {
+  getCheckoutPaymentState,
+  resolveCheckoutPayableTotal,
+} from '@/features/sales/checkoutPayment';
 import { SalePaymentModal } from '@/features/sales/SalePaymentModal';
 import {
   CashSessionOpenModal,
@@ -103,7 +106,7 @@ export function PosTouchModals({
         title: t('sales:cashSession.toast.openSuccessTitle'),
         description: t('sales:cashSession.toast.openSuccessDescription', {
           registerName: cashSession.registerName,
-          amount: cashSession.openingFloat,
+          amount: formatCurrency(cashSession.openingFloat),
         }),
       });
     },
@@ -116,18 +119,11 @@ export function PosTouchModals({
     const checkoutBaseTotal = values.promotionTotal ?? summary.total;
     const serviceChargeAmount = percentOf(checkoutBaseTotal, serviceChargeRate);
     const tipAmount = values.tipAmount ?? 0;
-    const effectiveStep =
-      cashRoundingStep &&
-      isCashOnlyTender({
-        paymentMethod: values.paymentMethod,
-        payments: values.tenders.length > 0 ? values.tenders : undefined,
-      })
-        ? cashRoundingStep
-        : null;
-    const { total: payableTotal } = resolvePayableTotal(
+    const payableTotal = resolveCheckoutPayableTotal(
+      values,
       checkoutBaseTotal + serviceChargeAmount + tipAmount,
       currency,
-      effectiveStep
+      cashRoundingStep
     );
     const payment = getCheckoutPaymentState(values, payableTotal);
     await onSubmitSale({

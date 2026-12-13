@@ -358,6 +358,8 @@ export function SalesPage() {
     cartItems,
     ownerKey,
     draftSummary,
+    currencyCode: currency,
+    cashRoundingStep,
     isSuspending,
     suspendLabelDraft,
     canCharge,

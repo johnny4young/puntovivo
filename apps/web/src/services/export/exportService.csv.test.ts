@@ -237,6 +237,47 @@ describe('printTable', () => {
   });
 });
 
+describe('printTable in the desktop app', () => {
+  afterEach(() => {
+    delete (window as { electron?: unknown }).electron;
+  });
+
+  it('prints through the bridge instead of a popup the desktop window denies', async () => {
+    const printDocument = vi.fn().mockResolvedValue({ success: true });
+    (window as { electron?: unknown }).electron = { printDocument };
+    const openSpy = vi.spyOn(window, 'open');
+
+    printTable(sample, columns, { title: 'Rows' });
+
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(printDocument).toHaveBeenCalledTimes(1);
+    const html = printDocument.mock.calls[0]![0] as string;
+    expect(html).toContain('<title>Rows</title>');
+    expect(html).toContain('Total Records: 2');
+    // The bridge opens the dialog itself; an auto-print script would open a second one.
+    expect(html).not.toContain('window.print');
+  });
+
+  it('reports a failed job without throwing, and stays quiet on a cancelled dialog', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const printDocument = vi
+      .fn()
+      .mockResolvedValueOnce({ success: false, errorCode: 'PRINT_CANCELLED' })
+      .mockResolvedValueOnce({ success: false, error: 'No printer' });
+    (window as { electron?: unknown }).electron = { printDocument };
+
+    printTable(sample, columns);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(consoleSpy).not.toHaveBeenCalled();
+
+    printTable(sample, columns);
+    await vi.waitFor(() =>
+      expect(consoleSpy).toHaveBeenCalledWith('Failed to print table:', 'No printer')
+    );
+  });
+});
+
 describe('exportService default object', () => {
   it('binds all four exporters', () => {
     expect(exportService.exportToCSV).toBe(exportToCSV);

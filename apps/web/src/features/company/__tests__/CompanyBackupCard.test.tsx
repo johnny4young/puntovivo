@@ -65,7 +65,6 @@ describe('CompanyBackupCard', () => {
 
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),
@@ -107,7 +106,6 @@ describe('CompanyBackupCard', () => {
     });
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),
@@ -145,7 +143,6 @@ describe('CompanyBackupCard', () => {
     const user = userEvent.setup();
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),
@@ -187,7 +184,6 @@ describe('CompanyBackupCard', () => {
     const cancelDatabaseBackup = vi.fn().mockResolvedValue({ success: true });
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),
@@ -225,7 +221,6 @@ describe('CompanyBackupCard', () => {
 
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),
@@ -258,7 +253,6 @@ describe('CompanyBackupCard', () => {
 
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),
@@ -295,7 +289,6 @@ describe('CompanyBackupCard', () => {
 
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),
@@ -329,7 +322,6 @@ describe('CompanyBackupCard', () => {
     ) {
       window.electron = {
         getAppVersion: vi.fn(),
-        getAppPath: vi.fn(),
         getServerUrl: vi.fn(),
         getAutoUpdateStatus: vi.fn(),
         checkForAppUpdates: vi.fn(),
@@ -443,7 +435,6 @@ describe('CompanyBackupCard', () => {
     function buildElectronStub(overrides: Partial<NonNullable<typeof window.electron>> = {}) {
       window.electron = {
         getAppVersion: vi.fn(),
-        getAppPath: vi.fn(),
         getServerUrl: vi.fn(),
         getAutoUpdateStatus: vi.fn(),
         checkForAppUpdates: vi.fn(),

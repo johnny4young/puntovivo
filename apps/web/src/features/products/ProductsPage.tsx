@@ -28,7 +28,7 @@ import { EmptyStateReadinessNudge } from '@/components/feedback/EmptyStateReadin
 import { productExportColumns } from '@/features/products/productExport';
 import { productsColumns, type DisplayProduct } from '@/features/products/productsColumns';
 import { useProductsSemanticSearch } from '@/features/products/useProductsSemanticSearch';
-import { buildProductPayload } from '@/features/products/productPayload';
+import { buildProductPayload, shouldSendStock } from '@/features/products/productPayload';
 import { useAuth } from '@/features/auth/AuthProvider';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { translateServerError, extractServerErrorCode } from '@/lib/translateServerError';
@@ -413,16 +413,9 @@ export function ProductsPage() {
       createProductMeasurement.recordInteraction();
     }
 
-    // stock is derived inventory state for a lot-tracked product.
-    // Omitting it on tracked updates prevents a metadata save from replaying
-    // the stale stock value captured when the modal opened.
     const payload = await buildProductPayload(values, {
-      includeStock:
-        !editingProduct ||
-        (values.tracksStock &&
-          !values.tracksLots &&
-          !values.tracksSerials &&
-          editingProduct.catalogType !== 'variant_parent'),
+      // The form was filled from the snapshot, so that is the baseline for "changed".
+      includeStock: shouldSendStock(values, editingProductSnapshot ?? editingProduct),
     });
 
     if (editingProduct) {

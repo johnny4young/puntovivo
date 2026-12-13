@@ -372,6 +372,45 @@ describe('SaleCartTable', () => {
     ).not.toHaveAttribute('aria-keyshortcuts');
   });
 
+  it('steps a fractional quantity without binary drift', async () => {
+    const user = userEvent.setup();
+    const onQuantityChange = vi.fn();
+    const fraction = { sellByFraction: true, fractionStep: 0.1, fractionMinimum: 0.2 };
+
+    render(
+      <SaleCartTable
+        items={[
+          createCartItem({ quantity: 0.2, ...fraction }),
+          createCartItem({
+            key: 'product-2:unit-1',
+            productId: 'product-2',
+            productName: 'Still Water',
+            productSku: 'SKU-002',
+            quantity: 0.3,
+            ...fraction,
+          }),
+        ]}
+        selectedItemKey="product-1:unit-1"
+        onQuantityChange={onQuantityChange}
+        onDiscountChange={vi.fn()}
+        onRemove={vi.fn()}
+        onSelectItem={vi.fn()}
+        quantityInputRefFor={quantityInputRefFor}
+        discountInputRefFor={discountInputRefFor}
+      />
+    );
+
+    // 0.2 + 0.1 is 0.30000000000000004 unrounded.
+    await user.click(screen.getByRole('button', { name: 'Add one Sparkling Water' }));
+    expect(onQuantityChange).toHaveBeenLastCalledWith('product-1:unit-1', 0.3);
+
+    // 0.3 - 0.1 is 0.19999999999999998 unrounded, which read as below the 0.2 minimum.
+    const decrement = screen.getByRole('button', { name: 'Remove one Still Water' });
+    expect(decrement).toBeEnabled();
+    await user.click(decrement);
+    expect(onQuantityChange).toHaveBeenLastCalledWith('product-2:unit-1', 0.2);
+  });
+
   // cart lines badge the product when the expiry radar has an
   // active suggestion for it; silent otherwise.
   it('renders the discount-suggestion badge only for suggested products', () => {

@@ -1,4 +1,5 @@
 import type { CashSessionDenomination } from '@/types';
+import { roundMoney } from '@/lib/money';
 import { cashDenominationsFor } from './cashDenominations';
 
 /** Rows to count a till in the tenant currency; Colombian pesos when the currency has no known cash set. */
@@ -13,8 +14,9 @@ export function createCashSessionDenominations(currencyCode = 'COP'): CashSessio
 export function getCashSessionCountedTotal(
   denominations: readonly CashSessionDenomination[]
 ): number {
+  // Rounded per step: coin values such as 0.05 or 0.1 do not sum exactly in binary floats.
   return denominations.reduce((total, denomination) => {
-    return total + denomination.value * denomination.count;
+    return roundMoney(total + denomination.value * denomination.count);
   }, 0);
 }
 

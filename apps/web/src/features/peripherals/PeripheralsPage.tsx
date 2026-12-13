@@ -4,10 +4,12 @@ import { SystemPrinterSettings } from '@/features/company/SystemPrinterSettings'
 import { ScaleSettings } from '@/features/peripherals/ScaleSettings';
 import { Pencil, Plus, Power, Trash2 } from 'lucide-react';
 import { ConfirmModal } from '@/components/form-controls/Modal';
+import { QueryErrorState } from '@/components/feedback/QueryErrorState';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { TablePagination } from '@/components/tables/TablePagination';
 import { usePaginatedRows } from '@/components/tables/usePaginatedRows';
 import { onErrorToast } from '@/lib/mutationHelpers';
+import { translateServerError } from '@/lib/translateServerError';
 import { trpc } from '@/lib/trpc';
 import type { Site } from '@/types';
 import type { PeripheralFormInitial, PeripheralFormValues } from './PeripheralForm';
@@ -253,6 +255,15 @@ export function PeripheralsPage() {
       <div className="card p-6">
         {peripheralsQuery.isLoading ? (
           <p className="text-sm text-secondary-500">…</p>
+        ) : peripheralsQuery.error ? (
+          // A failed read is not an empty site: offering "add device" here would hide what is registered.
+          <QueryErrorState
+            title={t('common:table.loadError', {
+              resource: t('peripherals:title').toLowerCase(),
+            })}
+            message={translateServerError(peripheralsQuery.error, t, t('errors:server.unknown'))}
+            onRetry={() => void peripheralsQuery.refetch()}
+          />
         ) : rows.length === 0 ? (
           <div className="space-y-3 py-8 text-center" data-testid="peripherals-empty-state">
             <p className="text-base font-semibold text-secondary-900">

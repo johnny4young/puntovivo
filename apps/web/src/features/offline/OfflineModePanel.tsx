@@ -22,6 +22,7 @@
 import { useTranslation } from 'react-i18next';
 import { OfflineCapabilityGrid } from './OfflineCapabilityGrid';
 import { OfflineSyncQueueList } from './OfflineSyncQueueList';
+import { useCanViewSyncQueue } from './useCanViewSyncQueue';
 
 interface OfflineModePanelProps {
   visible: boolean;
@@ -29,6 +30,7 @@ interface OfflineModePanelProps {
 
 export function OfflineModePanel({ visible }: OfflineModePanelProps) {
   const { t } = useTranslation('common');
+  const canViewQueue = useCanViewSyncQueue();
   if (!visible) return null;
 
   return (
@@ -40,12 +42,14 @@ export function OfflineModePanel({ visible }: OfflineModePanelProps) {
         {t('offlineGrid.reassurance')}
       </p>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-        <div className="lg:col-span-5">
+        <div className={canViewQueue ? 'lg:col-span-5' : 'lg:col-span-12'}>
           <OfflineCapabilityGrid visible={true} />
         </div>
-        <div className="lg:col-span-7">
-          <OfflineSyncQueueList />
-        </div>
+        {canViewQueue && (
+          <div className="lg:col-span-7">
+            <OfflineSyncQueueList />
+          </div>
+        )}
       </div>
     </div>
   );

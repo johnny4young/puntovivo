@@ -205,6 +205,7 @@ export function SaleDetailsModal({
         u => u.sales.summary,
         u => u.sales.getById,
         u => u.dashboard.summary,
+        u => u.operations.today,
         u => u.inventory.listMovements,
         u => u.inventory.listStock,
         u => u.products.list,

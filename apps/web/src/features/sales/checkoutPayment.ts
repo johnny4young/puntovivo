@@ -1,4 +1,5 @@
 import type { SalePaymentTenderValue, SalePaymentValues } from '@/features/sales/SalePaymentModal';
+import { isCashOnlyTender, resolvePayableTotal } from '@/lib/money';
 import type { PaymentMethod, PaymentStatus, Sale } from '@/types';
 
 type CompletablePaymentStatus = Exclude<PaymentStatus, 'refunded' | 'partially_refunded'>;
@@ -78,6 +79,28 @@ export function getRequestedPaymentStatus(
   }
 
   return 'pending';
+}
+
+/**
+ * Payable grand total a register sends with the sale: the gross rounded to the
+ * currency's payable unit, or to the coin step when every tender is cash. Same
+ * rule the payment modal validates tenders against and the server enforces.
+ */
+export function resolveCheckoutPayableTotal(
+  values: Pick<SalePaymentValues, 'paymentMethod' | 'tenders'>,
+  grossTotal: number,
+  currencyCode: string | null | undefined,
+  cashRoundingStep: number | null | undefined
+): number {
+  const effectiveStep =
+    cashRoundingStep &&
+    isCashOnlyTender({
+      paymentMethod: values.paymentMethod,
+      payments: values.tenders.length > 0 ? values.tenders : undefined,
+    })
+      ? cashRoundingStep
+      : null;
+  return resolvePayableTotal(grossTotal, currencyCode, effectiveStep).total;
 }
 
 /**

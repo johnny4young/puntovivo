@@ -109,7 +109,8 @@ export function QuickCreateCustomerGate({ onCreated }: QuickCreateCustomerGatePr
       creditLimit: Number.isFinite(values.creditLimit) ? values.creditLimit : 0,
       isActive: values.isActive,
     });
-    await utils.customers.list.invalidate();
+    // The command bar finds customers through search, not the list.
+    await Promise.all([utils.customers.list.invalidate(), utils.customers.search.invalidate()]);
     toast.success({ title: t('toast.created') });
     return created as Customer;
   };

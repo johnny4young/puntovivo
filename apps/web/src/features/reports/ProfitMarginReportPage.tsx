@@ -94,6 +94,9 @@ export function ProfitMarginReportPage() {
     placeholderData: keepPreviousData,
   });
 
+  // While new filters load, the tables still show the previous answer; the
+  // exports are named after the new range, so they wait for fresh data.
+  const stale = marginQuery.isPlaceholderData;
   const data: ProfitMarginReport | undefined = marginQuery.data;
   const summary = data?.summary;
   const products = data?.products ?? [];
@@ -354,6 +357,7 @@ export function ProfitMarginReportPage() {
                   size="compact"
                   variant="outline"
                   data-testid="margin-export-methods-csv"
+                  disabled={stale}
                   onClick={handleExportPaymentMethods}
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -386,6 +390,7 @@ export function ProfitMarginReportPage() {
                   size="compact"
                   variant="outline"
                   data-testid="margin-export-products-csv"
+                  disabled={stale}
                   onClick={handleExportProducts}
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />

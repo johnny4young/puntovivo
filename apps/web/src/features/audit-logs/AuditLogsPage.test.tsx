@@ -102,7 +102,7 @@ describe('AuditLogsPage', () => {
 
     const dateRange = {
       createdAfter: new Date('2026-01-12T00:00:00').toISOString(),
-      createdBefore: new Date('2026-01-15T23:59:59').toISOString(),
+      createdBefore: new Date('2026-01-15T23:59:59.999').toISOString(),
     };
     expect(mocks.summaryUseQuery).toHaveBeenLastCalledWith(dateRange, {
       staleTime: 30_000,

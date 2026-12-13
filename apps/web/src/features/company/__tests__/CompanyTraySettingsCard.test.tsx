@@ -67,7 +67,6 @@ describe('CompanyTraySettingsCard', () => {
 
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),
@@ -107,7 +106,6 @@ describe('CompanyTraySettingsCard', () => {
     const user = userEvent.setup();
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),

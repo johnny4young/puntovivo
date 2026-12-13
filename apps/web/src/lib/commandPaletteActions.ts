@@ -60,6 +60,8 @@ export interface CommandAction {
   roles: readonly UserRole[];
   /** Optional feature module gate that mirrors the route's RequireModule. */
   requiredModule?: ClientModuleId;
+  /** Every listed module must be on; mirrors the sidebar item's `requiredModules`. */
+  requiredModules?: readonly ClientModuleId[];
   /** Imperative effect when the user selects the entry. */
   perform(ctx: CommandActionContext): void | Promise<void>;
   /**
@@ -171,6 +173,8 @@ export const COMMAND_ACTIONS: readonly CommandAction[] = [
     descriptionKey: 'descriptions.navigate.mobileWaiter',
     roles: salesRoles,
     requiredModule: 'mobile-waiter',
+    // The waiter takes table orders, so the sidebar hides it without dine-in too.
+    requiredModules: ['mobile-waiter', 'dine-in'],
     group: 'navigate',
     perform: ({ navigate }) => navigate('/m'),
   },
@@ -297,6 +301,12 @@ export function visibleActionsForRole(
   return COMMAND_ACTIONS.filter(action => {
     if (!action.roles.includes(role)) return false;
     if (action.requiredModule && (!modulesReady || modules[action.requiredModule] !== true)) {
+      return false;
+    }
+    if (
+      action.requiredModules &&
+      (!modulesReady || action.requiredModules.some(moduleId => modules[moduleId] !== true))
+    ) {
       return false;
     }
     return true;

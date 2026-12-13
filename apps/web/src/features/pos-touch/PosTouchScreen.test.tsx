@@ -351,6 +351,13 @@ vi.mock('@/lib/trpc', () => ({
         list: { invalidate: vi.fn() },
         listDrafts: { invalidate: vi.fn() },
         summary: { invalidate: vi.fn() },
+        returnableToday: { invalidate: vi.fn() },
+      },
+      dashboard: { summary: { invalidate: vi.fn() } },
+      operations: { today: { invalidate: vi.fn() } },
+      inventoryLots: {
+        list: { invalidate: vi.fn() },
+        expiring: { invalidate: vi.fn() },
       },
       restaurantTables: {
         listWithDraftStatus: { invalidate: vi.fn() },
