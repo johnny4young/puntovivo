@@ -41,7 +41,7 @@ import type {
 import type { FiscalDocumentStatus } from '../../../../db/schema.js';
 import { splitIssueTimestamp } from '../../orchestrator/helpers.js';
 import { readCoFiscalSettings, validateCoEmissionConfig } from './settings.js';
-import { buildColombiaUbl21DraftXml } from './ubl21-xml.js';
+import { buildColombiaUbl21DraftXml, validateColombiaMonetaryTotals } from './ubl21-xml.js';
 import { applySoakFiscalFaults } from './soak-faults.js';
 
 export interface MockAdapterOptions {
@@ -93,6 +93,14 @@ export class ColombiaMockAdapter implements FiscalAdapter {
     const thrown = this.options.throwOracle?.(input);
     if (thrown) {
       throw thrown;
+    }
+    const monetaryValidation = validateColombiaMonetaryTotals(input);
+    if (!monetaryValidation.ok) {
+      throw new FiscalProviderError('MALFORMED_REQUEST', {
+        message: monetaryValidation.message,
+        providerCode: 'MONETARY_TOTAL_MISMATCH',
+        details: monetaryValidation.details,
+      });
     }
     const settings = readCoFiscalSettings(input.tenantSettings);
     const fields: DianDocumentHashFields = {

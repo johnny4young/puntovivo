@@ -48,12 +48,14 @@ import {
   toDocumentTaxComponentValues,
 } from './tax-lines.js';
 import {
+  hydrateLegacyHeaderCharges,
   isCountryFiscalEnabled,
   isDianEnabled,
   isPlainRecord,
   readLiveTenantSettings,
   splitIssueTimestamp,
 } from './helpers.js';
+import { validateColombiaMonetaryTotals } from '../packs/co/ubl21-xml.js';
 import { resolveBuyer, type FiscalMonetarySnapshot } from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
@@ -250,6 +252,8 @@ export async function prepareSaleFiscalIntent(
     incAmount: headerTaxTotals.incAmount,
     icaAmount: 0,
     discountAmount: amounts.discountAmount,
+    tipAmount: amounts.tipAmount ?? 0,
+    serviceChargeAmount: amounts.serviceChargeAmount ?? 0,
     totalAmount: amounts.total,
     // Safe here only because `unnamedLine` is resolved above and blocks the
     // intent: toAdapterLines refuses a null name by throwing, and a missing
@@ -290,6 +294,16 @@ export async function prepareSaleFiscalIntent(
       lastError = blockedError('tax_header_mismatch', {
         headerTaxAmount: amounts.taxAmount,
         ...headerTaxTotals,
+      });
+    }
+  }
+  if (status === 'queued' && adapter.countryCode === 'CO') {
+    const monetaryCheck = validateColombiaMonetaryTotals(adapterInput);
+    if (!monetaryCheck.ok) {
+      status = 'blocked';
+      lastError = blockedError('monetary_total_mismatch', {
+        message: monetaryCheck.message,
+        ...monetaryCheck.details,
       });
     }
   }
@@ -633,8 +647,13 @@ function materializeClaimedIntent(
         }
         originalCufe = originalDocument.cufe;
       }
+      const hydratedAdapterInput = hydrateLegacyHeaderCharges(
+        tx,
+        row.tenantId,
+        payload.adapterInput
+      );
       const adapterInput: FiscalAdapterIssueInput = {
-        ...payload.adapterInput,
+        ...hydratedAdapterInput,
         originalCufe,
         ...(originalDocument
           ? {
@@ -655,9 +674,9 @@ function materializeClaimedIntent(
               department: originalDocument.buyerDepartment,
               country: originalDocument.buyerCountry,
             }
-          : payload.adapterInput.buyer,
-        currencyCode: originalDocument?.currencyCode ?? payload.adapterInput.currencyCode,
-        localeCode: originalDocument?.localeCode ?? payload.adapterInput.localeCode,
+          : hydratedAdapterInput.buyer,
+        currencyCode: originalDocument?.currencyCode ?? hydratedAdapterInput.currencyCode,
+        localeCode: originalDocument?.localeCode ?? hydratedAdapterInput.localeCode,
         resolution: {
           id: resolution.id,
           resolutionNumber: resolution.resolutionNumber,

@@ -65,7 +65,7 @@ import { withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
 import { projectFiscalDocumentAccepted } from '../events/projector.js';
 import { isModuleActiveInSettings } from '../modules/manifest.js';
-import { readLiveTenantSettings } from './orchestrator/helpers.js';
+import { hydrateLegacyHeaderCharges, readLiveTenantSettings } from './orchestrator/helpers.js';
 import {
   materializeNextFiscalEmissionIntent,
   sweepStaleFiscalIntentClaims,
@@ -227,8 +227,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         payload.adapterInput.tenantSettings,
         await readLiveTenantSettings(db, payload.adapterInput.tenantId)
       );
+      const hydratedInput = hydrateLegacyHeaderCharges(db, row.tenantId, payload.adapterInput);
       const issued = await withAdapterTimeout(
-        adapter.issue({ ...payload.adapterInput, tenantSettings }),
+        adapter.issue({ ...hydratedInput, tenantSettings }),
         ADAPTER_TIMEOUT_MS
       );
 

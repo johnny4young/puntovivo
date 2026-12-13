@@ -32,7 +32,11 @@ import {
   type DianSoapResponse,
 } from './dian-soap-client.js';
 import { readCoFiscalSettings, validateCoEmissionConfig } from './settings.js';
-import { buildColombiaUbl21DraftXml, colombiaTaxSchemeTotals } from './ubl21-xml.js';
+import {
+  buildColombiaUbl21DraftXml,
+  colombiaTaxSchemeTotals,
+  validateColombiaMonetaryTotals,
+} from './ubl21-xml.js';
 import { inspectX509Certificate, signDianUblXml } from './xades-signer.js';
 
 function certificateMatchesKey(credentials: DianSoapCredentials): boolean {
@@ -191,6 +195,18 @@ function assertTaxSchemesMatchHashedTotals(input: FiscalAdapterIssueInput): void
   }
 }
 
+/** The XML LegalMonetaryTotal PayableAmount must equal the CUFE/CUDE ValTot (`input.totalAmount`). */
+function assertLegalMonetaryTotalsMatchTotalAmount(input: FiscalAdapterIssueInput): void {
+  const result = validateColombiaMonetaryTotals(input);
+  if (!result.ok) {
+    throw new FiscalProviderError('MALFORMED_REQUEST', {
+      message: result.message,
+      providerCode: 'MONETARY_TOTAL_MISMATCH',
+      details: result.details,
+    });
+  }
+}
+
 export class ColombiaDianAdapter implements FiscalAdapter {
   readonly providerId = COLOMBIA_DIAN_DIRECT_PROVIDER_ID;
   readonly countryCode = 'CO';
@@ -309,6 +325,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     };
 
     assertTaxSchemesMatchHashedTotals(normalizedInput);
+    assertLegalMonetaryTotalsMatchTotalAmount(normalizedInput);
     const unsignedXml = buildColombiaUbl21DraftXml(normalizedInput, cufe, { mode: 'dian' });
     const signed = signDianUblXml({
       xml: unsignedXml,

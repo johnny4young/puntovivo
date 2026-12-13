@@ -143,7 +143,7 @@ describe('ColombiaMockAdapter.issue', () => {
     const adapter = new ColombiaMockAdapter();
     const adjustmentCodes = {
       NC: '<cbc:CreditNoteTypeCode>94</cbc:CreditNoteTypeCode>',
-      ND: '<cbc:DebitNoteTypeCode>93</cbc:DebitNoteTypeCode>',
+      ND: '<cac:RequestedMonetaryTotal>',
     };
     for (const kind of ['NC', 'ND'] as const) {
       const input = buildIssueInput({ kind, tenantSettings: CO_SETTINGS });
@@ -325,7 +325,7 @@ describe('ColombiaMockAdapter.issue', () => {
   it('produces distinct CUFEs when any field changes', async () => {
     const adapter = new ColombiaMockAdapter();
     const base = await adapter.issue(buildIssueInput());
-    const mutated = await adapter.issue(buildIssueInput({ totalAmount: 119.01 }));
+    const mutated = await adapter.issue(buildIssueInput({ tipAmount: 0.01, totalAmount: 119.01 }));
     expect(mutated.cufe).not.toBe(base.cufe);
   });
 

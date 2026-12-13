@@ -168,9 +168,10 @@ function documentShape(
       namespace: 'urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2',
       line: 'CreditNoteLine',
       quantity: 'CreditedQuantity',
-      typeElement: 'CreditNoteTypeCode',
+      typeElement: 'CreditNoteTypeCode' as const,
       // 91 = nota crédito de la factura; 94 = nota de ajuste crédito al documento equivalente.
       typeCode: correctsInvoice ? '91' : '94',
+      monetaryTotal: 'LegalMonetaryTotal' as const,
       customizationId: '20',
       profileId: correctsInvoice
         ? 'DIAN 2.1: Nota Crédito de Factura Electrónica de Venta'
@@ -183,9 +184,10 @@ function documentShape(
       namespace: 'urn:oasis:names:specification:ubl:schema:xsd:DebitNote-2',
       line: 'DebitNoteLine',
       quantity: 'DebitedQuantity',
-      typeElement: 'DebitNoteTypeCode',
-      // 92 = nota débito de la factura; 93 = nota de ajuste débito al documento equivalente.
+      // UBL 2.1 DebitNoteType has no DebitNoteTypeCode element in XSD.
+      typeElement: null,
       typeCode: correctsInvoice ? '92' : '93',
+      monetaryTotal: 'RequestedMonetaryTotal' as const,
       customizationId: '30',
       profileId: correctsInvoice
         ? 'DIAN 2.1: Nota Débito de Factura Electrónica de Venta'
@@ -198,8 +200,9 @@ function documentShape(
     namespace: 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2',
     line: 'InvoiceLine',
     quantity: 'InvoicedQuantity',
-    typeElement: 'InvoiceTypeCode',
+    typeElement: 'InvoiceTypeCode' as const,
     typeCode,
+    monetaryTotal: 'LegalMonetaryTotal' as const,
     customizationId: kind === 'FEV' ? '10' : '20',
     profileId:
       kind === 'FEV'
@@ -246,6 +249,128 @@ function buildDianExtensions(input: FiscalAdapterIssueInput, documentCode: strin
   );
 }
 
+export interface ColombiaLegalMonetaryTotals {
+  lineExtensionAmount: number;
+  taxExclusiveAmount: number;
+  taxInclusiveAmount: number;
+  allowanceTotalAmount: number;
+  chargeTotalAmount: number;
+  tipAmount: number;
+  serviceChargeAmount: number;
+  payableAmount: number;
+}
+
+/**
+ * Compute DIAN UBL 2.1 `LegalMonetaryTotal` values obeying:
+ * `PayableAmount = TaxInclusiveAmount - AllowanceTotalAmount + ChargeTotalAmount`.
+ * `input.discountAmount` is strictly the header-level discount; line discounts are
+ * already reflected inside `input.subtotal` and each line's `LineExtensionAmount`.
+ */
+export function computeColombiaLegalMonetaryTotals(
+  input: Pick<
+    FiscalAdapterIssueInput,
+    | 'subtotal'
+    | 'ivaAmount'
+    | 'incAmount'
+    | 'icaAmount'
+    | 'discountAmount'
+    | 'tipAmount'
+    | 'serviceChargeAmount'
+    | 'lines'
+  >
+): ColombiaLegalMonetaryTotals {
+  const allowanceTotalAmount = Math.max(0, roundMoney(input.discountAmount));
+  const tipAmount = Math.max(0, roundMoney(input.tipAmount ?? 0));
+  const serviceChargeAmount = Math.max(0, roundMoney(input.serviceChargeAmount ?? 0));
+  const chargeTotalAmount = roundMoney(tipAmount + serviceChargeAmount);
+  const lineExtensionAmount = roundMoney(input.subtotal);
+  const taxExclusiveAmount = lineExtensionAmount;
+  const totalTax = roundMoney(input.ivaAmount + input.incAmount + input.icaAmount);
+  const taxInclusiveAmount = roundMoney(lineExtensionAmount + totalTax);
+  const payableAmount = roundMoney(taxInclusiveAmount - allowanceTotalAmount + chargeTotalAmount);
+
+  return {
+    lineExtensionAmount,
+    taxExclusiveAmount,
+    taxInclusiveAmount,
+    allowanceTotalAmount,
+    chargeTotalAmount,
+    tipAmount,
+    serviceChargeAmount,
+    payableAmount,
+  };
+}
+
+export type ColombiaMonetaryValidationResult =
+  | { ok: true; monetary: ColombiaLegalMonetaryTotals }
+  | { ok: false; message: string; details: Record<string, unknown> };
+
+/**
+ * Validate finiteness, non-negativity, line-extension parity, and
+ * `PayableAmount === totalAmount` before numbering allocation or signing.
+ */
+export function validateColombiaMonetaryTotals(
+  input: Pick<
+    FiscalAdapterIssueInput,
+    | 'subtotal'
+    | 'ivaAmount'
+    | 'incAmount'
+    | 'icaAmount'
+    | 'discountAmount'
+    | 'tipAmount'
+    | 'serviceChargeAmount'
+    | 'totalAmount'
+    | 'lines'
+  >
+): ColombiaMonetaryValidationResult {
+  const checkedFields: Array<[string, number]> = [
+    ['subtotal', input.subtotal],
+    ['ivaAmount', input.ivaAmount],
+    ['incAmount', input.incAmount],
+    ['icaAmount', input.icaAmount],
+    ['discountAmount', input.discountAmount],
+    ['tipAmount', input.tipAmount ?? 0],
+    ['serviceChargeAmount', input.serviceChargeAmount ?? 0],
+    ['totalAmount', input.totalAmount],
+  ];
+  for (const [field, value] of checkedFields) {
+    if (!Number.isFinite(value) || value < 0) {
+      return {
+        ok: false,
+        message: `DIAN monetary field ${field} must be a finite non-negative number (received ${String(value)})`,
+        details: { field, value },
+      };
+    }
+  }
+  const monetary = computeColombiaLegalMonetaryTotals(input);
+  if (input.lines.length > 0) {
+    const sumLineExtensions = roundMoney(
+      input.lines.reduce((sum, line) => sum + roundMoney(line.lineTotal - line.taxAmount), 0)
+    );
+    if (sumLineExtensions !== monetary.lineExtensionAmount) {
+      return {
+        ok: false,
+        message: `DIAN LineExtensionAmount (${monetary.lineExtensionAmount}) does not equal the sum of product lines (${sumLineExtensions})`,
+        details: { ...monetary, sumLineExtensions },
+      };
+    }
+  }
+  const expectedTotal = roundMoney(input.totalAmount);
+  if (monetary.payableAmount !== expectedTotal) {
+    return {
+      ok: false,
+      message: `DIAN LegalMonetaryTotal PayableAmount (${monetary.payableAmount}) does not equal document totalAmount (${expectedTotal})`,
+      details: { ...monetary, totalAmount: expectedTotal },
+    };
+  }
+  return { ok: true, monetary };
+}
+
+function formatMultiplierFactor(chargeAmount: number, baseAmount: number): string {
+  const factor = baseAmount > 0 ? Math.min(100, roundMoney((chargeAmount / baseAmount) * 100)) : 0;
+  return amount(factor);
+}
+
 /**
  * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 08).
  * In 'draft' mode it preserves the unsigned local inspection CustomizationID;
@@ -263,18 +388,36 @@ export function buildColombiaUbl21DraftXml(
   const uuid = `<cbc:UUID schemeID="${escapeXml(input.environment)}" schemeName="${scheme}">${escapeXml(documentCode)}</cbc:UUID>`;
   const currency = escapeXml(input.currencyCode);
 
-  const lineDiscountSum = roundMoney(
-    input.lines.reduce((sum, line) => sum + Math.max(0, line.discountAmount), 0)
-  );
-  // Only discounts above per-line discounts belong to header AllowanceTotalAmount,
-  // preserving PayableAmount = TaxInclusiveAmount - AllowanceTotalAmount + ChargeTotalAmount.
-  const headerAllowance = Math.max(0, roundMoney(input.discountAmount - lineDiscountSum));
-  const taxInclusiveAmount = roundMoney(input.totalAmount + headerAllowance);
-  const payableAmount = roundMoney(taxInclusiveAmount - headerAllowance);
+  const monetary = computeColombiaLegalMonetaryTotals(input);
 
-  const headerAllowanceXml =
-    headerAllowance > 0
-      ? `<cac:AllowanceCharge><cbc:ID>1</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>00</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Descuento comercial</cbc:AllowanceChargeReason><cbc:Amount currencyID="${currency}">${amount(headerAllowance)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(taxInclusiveAmount)}</cbc:BaseAmount></cac:AllowanceCharge>`
+  const headerAllowanceCharges: string[] = [];
+  if (monetary.allowanceTotalAmount > 0) {
+    const discountBase = Math.max(monetary.taxInclusiveAmount, monetary.allowanceTotalAmount);
+    headerAllowanceCharges.push(
+      `<cac:AllowanceCharge><cbc:ID>${headerAllowanceCharges.length + 1}</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>00</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Descuento comercial</cbc:AllowanceChargeReason><cbc:MultiplierFactorNumeric>${formatMultiplierFactor(monetary.allowanceTotalAmount, discountBase)}</cbc:MultiplierFactorNumeric><cbc:Amount currencyID="${currency}">${amount(monetary.allowanceTotalAmount)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(discountBase)}</cbc:BaseAmount></cac:AllowanceCharge>`
+    );
+  }
+  if (monetary.tipAmount > 0) {
+    // Clamp BaseAmount >= Amount so DIAN FAQ06/FAQ07 stay valid when a tip exceeds or applies to a zero-base ticket.
+    const tipBase = Math.max(monetary.taxInclusiveAmount, monetary.tipAmount);
+    headerAllowanceCharges.push(
+      `<cac:AllowanceCharge><cbc:ID>${headerAllowanceCharges.length + 1}</cbc:ID><cbc:ChargeIndicator>true</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>03</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Propina voluntaria</cbc:AllowanceChargeReason><cbc:MultiplierFactorNumeric>${formatMultiplierFactor(monetary.tipAmount, tipBase)}</cbc:MultiplierFactorNumeric><cbc:Amount currencyID="${currency}">${amount(monetary.tipAmount)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(tipBase)}</cbc:BaseAmount></cac:AllowanceCharge>`
+    );
+  }
+  if (monetary.serviceChargeAmount > 0) {
+    const discountedBase = Math.max(
+      0,
+      roundMoney(monetary.taxInclusiveAmount - monetary.allowanceTotalAmount)
+    );
+    const serviceBase = Math.max(discountedBase, monetary.serviceChargeAmount);
+    headerAllowanceCharges.push(
+      `<cac:AllowanceCharge><cbc:ID>${headerAllowanceCharges.length + 1}</cbc:ID><cbc:ChargeIndicator>true</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>03</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Cargo por servicio</cbc:AllowanceChargeReason><cbc:MultiplierFactorNumeric>${formatMultiplierFactor(monetary.serviceChargeAmount, serviceBase)}</cbc:MultiplierFactorNumeric><cbc:Amount currencyID="${currency}">${amount(monetary.serviceChargeAmount)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(serviceBase)}</cbc:BaseAmount></cac:AllowanceCharge>`
+    );
+  }
+  const headerAllowanceXml = headerAllowanceCharges.join('');
+  const chargeTotalXml =
+    monetary.chargeTotalAmount > 0
+      ? `<cbc:ChargeTotalAmount currencyID="${currency}">${amount(monetary.chargeTotalAmount)}</cbc:ChargeTotalAmount>`
       : '';
 
   const contingencyNoteXml = options.contingency
@@ -332,7 +475,9 @@ export function buildColombiaUbl21DraftXml(
     uuid +
     `<cbc:IssueDate>${escapeXml(input.issueDate)}</cbc:IssueDate>` +
     `<cbc:IssueTime>${escapeXml(input.issueTime)}</cbc:IssueTime>` +
-    `<cbc:${shape.typeElement}>${shape.typeCode}</cbc:${shape.typeElement}>` +
+    (shape.typeElement
+      ? `<cbc:${shape.typeElement}>${shape.typeCode}</cbc:${shape.typeElement}>`
+      : '') +
     contingencyNoteXml +
     `<cbc:DocumentCurrencyCode>${currency}</cbc:DocumentCurrencyCode>` +
     `<cbc:LineCountNumeric>${input.lines.length}</cbc:LineCountNumeric>` +
@@ -341,7 +486,7 @@ export function buildColombiaUbl21DraftXml(
     `<cac:AccountingCustomerParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName><cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingCustomerParty>` +
     headerAllowanceXml +
     headerTaxTotals +
-    `<cac:LegalMonetaryTotal><cbc:LineExtensionAmount currencyID="${currency}">${amount(input.subtotal)}</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="${currency}">${amount(input.subtotal)}</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount currencyID="${currency}">${amount(taxInclusiveAmount)}</cbc:TaxInclusiveAmount><cbc:AllowanceTotalAmount currencyID="${currency}">${amount(headerAllowance)}</cbc:AllowanceTotalAmount><cbc:PayableAmount currencyID="${currency}">${amount(payableAmount)}</cbc:PayableAmount></cac:LegalMonetaryTotal>` +
+    `<cac:${shape.monetaryTotal}><cbc:LineExtensionAmount currencyID="${currency}">${amount(monetary.lineExtensionAmount)}</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="${currency}">${amount(monetary.taxExclusiveAmount)}</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount currencyID="${currency}">${amount(monetary.taxInclusiveAmount)}</cbc:TaxInclusiveAmount><cbc:AllowanceTotalAmount currencyID="${currency}">${amount(monetary.allowanceTotalAmount)}</cbc:AllowanceTotalAmount>${chargeTotalXml}<cbc:PayableAmount currencyID="${currency}">${amount(monetary.payableAmount)}</cbc:PayableAmount></cac:${shape.monetaryTotal}>` +
     lines +
     `</${shape.root}>`
   );

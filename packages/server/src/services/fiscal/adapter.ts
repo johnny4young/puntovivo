@@ -112,6 +112,10 @@ export interface FiscalAdapterIssueInput {
   incAmount: number;
   icaAmount: number;
   discountAmount: number;
+  /** Optional header-level tip charge (`cac:AllowanceCharge` with `ChargeIndicator=true`). */
+  tipAmount?: number | undefined;
+  /** Optional header-level service charge (`cac:AllowanceCharge` with `ChargeIndicator=true`). */
+  serviceChargeAmount?: number | undefined;
   totalAmount: number;
   lines: FiscalAdapterLine[];
   /** Set when `source` is 'void' or 'return'. */

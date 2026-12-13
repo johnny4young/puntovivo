@@ -240,8 +240,7 @@ export async function resolveLines(
 async function resolveReturnLines(
   tx: DatabaseInstance,
   tenantId: string,
-  saleReturnId: string,
-  adjustments: { tipAmount: number; serviceChargeAmount: number }
+  saleReturnId: string
 ): Promise<ResolvedLine[]> {
   const rows = await tx
     .select()
@@ -312,36 +311,6 @@ async function resolveReturnLines(
       unitStandardCode: row.unitStandardCode,
     };
   });
-  const appendAdjustment = (kind: 'tip' | 'service_charge', amount: number) => {
-    if (amount <= 0) return;
-    lines.push({
-      lineNumber: lines.length + 1,
-      productId: null,
-      productName: kind === 'tip' ? 'Propina' : 'Cargo por servicio',
-      productSku: null,
-      quantity: 1,
-      unitPrice: amount,
-      discountAmount: 0,
-      taxRate: 0,
-      taxKind: 'iva',
-      taxAmount: 0,
-      taxComponents: [
-        {
-          componentKey: `return-adjustment:${kind}`,
-          vatRateId: null,
-          taxKind: 'iva',
-          taxRate: 0,
-          taxableAmount: amount,
-          taxAmount: 0,
-          position: 0,
-        },
-      ],
-      lineTotal: amount,
-      unitStandardCode: 'EA',
-    });
-  };
-  appendAdjustment('tip', adjustments.tipAmount);
-  appendAdjustment('service_charge', adjustments.serviceChargeAmount);
   return lines;
 }
 
@@ -349,6 +318,8 @@ export interface FiscalMonetarySnapshot {
   subtotal: number;
   taxAmount: number;
   discountAmount: number;
+  tipAmount?: number | undefined;
+  serviceChargeAmount?: number | undefined;
   total: number;
 }
 
@@ -396,16 +367,22 @@ export async function resolveFiscalDocumentSnapshot(
     .get();
   if (!header) return { amounts: input.sale, lines: [] };
   const returnTotal = roundMoney(header.refundAmount - header.roundingAdjustment);
-  const lines = await resolveReturnLines(tx, input.tenantId, input.sourceId, {
-    tipAmount: header.tipAmount,
-    serviceChargeAmount: header.serviceChargeAmount,
-  });
+  const lines = await resolveReturnLines(tx, input.tenantId, input.sourceId);
+  const optionalCharges = {
+    ...(header.tipAmount > 0 ? { tipAmount: header.tipAmount } : {}),
+    ...(header.serviceChargeAmount > 0 ? { serviceChargeAmount: header.serviceChargeAmount } : {}),
+  };
   if (lines.length === 0) {
+    // Avoid double-counting tip/serviceCharge when `sale_returns.subtotal` already included them.
+    const productSubtotal = roundMoney(
+      Math.max(0, header.subtotal - header.tipAmount - header.serviceChargeAmount)
+    );
     return {
       amounts: {
-        subtotal: header.subtotal,
+        subtotal: productSubtotal,
         taxAmount: header.taxAmount,
         discountAmount: header.discountAmount,
+        ...optionalCharges,
         total: returnTotal,
       },
       lines: [],
@@ -413,15 +390,13 @@ export async function resolveFiscalDocumentSnapshot(
   }
   return {
     amounts: {
-      // Reconstruct the tax-exclusive subtotal from the immutable normalized
-      // lines. Newly written return headers already store this value, while
-      // migrated restaurant returns retain the legacy header meaning where
-      // tip and service charge lived only in their dedicated columns. Reading
-      // the frozen lines keeps both generations reconcilable without rewriting
-      // historical accounting evidence during migration.
+      // Product line subtotal excludes header-level tip & service charges, which
+      // travel in their dedicated `tipAmount`/`serviceChargeAmount` header slots
+      // (`cac:AllowanceCharge` with `ChargeIndicator=true` + `ChargeTotalAmount`).
       subtotal: lines.reduce((sum, line) => roundMoney(sum + line.lineTotal - line.taxAmount), 0),
       taxAmount: header.taxAmount,
       discountAmount: header.discountAmount,
+      ...optionalCharges,
       total: returnTotal,
     },
     lines,

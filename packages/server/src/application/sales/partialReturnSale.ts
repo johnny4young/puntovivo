@@ -136,7 +136,7 @@ export interface ReturnSaleInput {
 
 /** The pre-commit fiscal payload is built from the same immutable return plan. */
 function buildReturnFiscalLines(plan: ReturnPlan): ResolvedLine[] {
-  const lines: ResolvedLine[] = plan.lines.map((line, index) => ({
+  return plan.lines.map((line, index) => ({
     lineNumber: index + 1,
     productId: line.productId,
     productName: line.productNameSnapshot,
@@ -151,38 +151,6 @@ function buildReturnFiscalLines(plan: ReturnPlan): ResolvedLine[] {
     lineTotal: line.total,
     unitStandardCode: line.unitStandardCode,
   }));
-  for (const [kind, amount] of [
-    ['tip', plan.tipAmount],
-    ['service_charge', plan.serviceChargeAmount],
-  ] as const) {
-    if (amount <= 0) continue;
-    lines.push({
-      lineNumber: lines.length + 1,
-      productId: null,
-      productName: kind === 'tip' ? 'Propina' : 'Cargo por servicio',
-      productSku: null,
-      quantity: 1,
-      unitPrice: amount,
-      discountAmount: 0,
-      taxRate: 0,
-      taxKind: 'iva',
-      taxAmount: 0,
-      taxComponents: [
-        {
-          componentKey: `return-adjustment:${kind}`,
-          vatRateId: null,
-          taxKind: 'iva',
-          taxRate: 0,
-          taxableAmount: amount,
-          taxAmount: 0,
-          position: 0,
-        },
-      ],
-      lineTotal: amount,
-      unitStandardCode: 'EA',
-    });
-  }
-  return lines;
 }
 
 export async function previewSaleReturn(
@@ -945,10 +913,12 @@ export async function returnSale(
           customerId: existing.customerId,
           paymentMethod: existing.paymentMethod,
           amounts: {
-            subtotal: previewPlan.subtotal,
+            subtotal: roundMoney(previewPlan.lines.reduce((sum, line) => sum + line.subtotal, 0)),
             taxAmount: previewPlan.taxAmount,
             discountAmount: previewPlan.discountAmount,
-            // The note mirrors its lines; payable rounding is settlement only.
+            tipAmount: previewPlan.tipAmount,
+            serviceChargeAmount: previewPlan.serviceChargeAmount,
+            // The note mirrors its lines plus header charges; payable rounding is settlement only.
             total: roundMoney(previewPlan.refundAmount - previewPlan.roundingAdjustment),
           },
           lines: buildReturnFiscalLines(previewPlan),

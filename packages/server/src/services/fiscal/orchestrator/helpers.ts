@@ -6,9 +6,11 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
-import { tenants } from '../../../db/schema.js';
+import { saleReturns, sales, tenants } from '../../../db/schema.js';
+import { roundMoney } from '../../../lib/money.js';
+import type { FiscalAdapterIssueInput } from '../adapter.js';
 import { validityBoundaryMs } from '../numbering/day-boundary.js';
 
 /**
@@ -204,4 +206,66 @@ export function checkResolutionUsable(
     };
   }
   return { ok: true };
+}
+
+/**
+ * Hydrate `tipAmount` / `serviceChargeAmount` when replaying a pre-#664
+ * `fiscal_emission_intents` or `fiscal_outbox` payload that omitted both fields.
+ * Reads the immutable `sales` (`sale`/`void`) or `sale_returns` (`return`) row
+ * and reconciles pre-#664 return subtotals that previously included them.
+ */
+export function hydrateLegacyHeaderCharges<
+  T extends Pick<
+    FiscalAdapterIssueInput,
+    'source' | 'sourceId' | 'subtotal' | 'tipAmount' | 'serviceChargeAmount' | 'lines'
+  >,
+>(db: DatabaseInstance, tenantId: string, adapterInput: T): T {
+  if (adapterInput.tipAmount !== undefined || adapterInput.serviceChargeAmount !== undefined) {
+    return adapterInput;
+  }
+
+  const chargeRow =
+    adapterInput.source === 'return'
+      ? db
+          .select({
+            tipAmount: saleReturns.tipAmount,
+            serviceChargeAmount: saleReturns.serviceChargeAmount,
+          })
+          .from(saleReturns)
+          .where(and(eq(saleReturns.id, adapterInput.sourceId), eq(saleReturns.tenantId, tenantId)))
+          .get()
+      : db
+          .select({
+            tipAmount: sales.tipAmount,
+            serviceChargeAmount: sales.serviceChargeAmount,
+          })
+          .from(sales)
+          .where(and(eq(sales.id, adapterInput.sourceId), eq(sales.tenantId, tenantId)))
+          .get();
+  const tipAmount = chargeRow?.tipAmount ?? 0;
+  const serviceChargeAmount = chargeRow?.serviceChargeAmount ?? 0;
+
+  if (tipAmount === 0 && serviceChargeAmount === 0) {
+    return { ...adapterInput, tipAmount: 0, serviceChargeAmount: 0 };
+  }
+
+  // Legacy pre-#664 return payloads could carry `subtotal` including tip/serviceCharge
+  // while `lines` only carried product lines. Normalize `subtotal` back to product lines
+  // if it matches `sumLineExtensions + tipAmount + serviceChargeAmount`.
+  let subtotal = adapterInput.subtotal;
+  if (adapterInput.source === 'return' && adapterInput.lines.length > 0) {
+    const sumLineExtensions = roundMoney(
+      adapterInput.lines.reduce((sum, line) => sum + roundMoney(line.lineTotal - line.taxAmount), 0)
+    );
+    if (roundMoney(sumLineExtensions + tipAmount + serviceChargeAmount) === roundMoney(subtotal)) {
+      subtotal = sumLineExtensions;
+    }
+  }
+
+  return {
+    ...adapterInput,
+    subtotal,
+    tipAmount,
+    serviceChargeAmount,
+  };
 }
