@@ -151,6 +151,7 @@ test('admin preserves exact serial identities from purchase through return and t
   expect(receivedSerials.every(serial => serial.currentSiteId === purchase.siteId)).toBe(true);
   expect(receivedSerials.every(serial => serial.sourcePurchaseItemId !== null)).toBe(true);
 
+  await page.getByTestId('purchases-tab-history').click();
   await page.getByPlaceholder('Search by purchase number...').fill(purchase.purchaseNumber);
   await page.getByRole('button', { name: `View ${purchase.purchaseNumber}` }).click();
   const purchaseDetails = page.getByRole('dialog', {

@@ -100,8 +100,14 @@ test.describe('Band 6A — Restaurant rounds, station printer, precheck, equal s
     await editModDialog.getByTestId('modifier-bom-select').selectOption(scenario.product.id);
     await editModDialog.getByTestId('modifier-bom-qty').fill('0.5');
     await editModDialog.getByTestId('modifier-bom-add').click();
-    await editModDialog.getByTestId('modifier-bom-save').click();
-    await expect(editModDialog.getByTestId('modifier-bom-saved')).toBeVisible({ timeout: 15_000 });
+    await expect(editModDialog.getByTestId('modifier-bom-row')).toHaveCount(1);
+    // The recipe is saved together with the modifier; reopening proves it persisted.
+    await editModDialog.getByRole('button', { name: /^Guardar$/i }).click();
+    await expect(editModDialog).toBeHidden({ timeout: 15_000 });
+    await page.getByRole('button', { name: new RegExp(`Editar ${modName}`, 'i') }).click();
+    const savedIngredient = editModDialog.getByTestId('modifier-bom-row');
+    await expect(savedIngredient).toContainText(scenario.product.name, { timeout: 15_000 });
+    await expect(savedIngredient).toContainText('× 0.5');
     await page.keyboard.press('Escape');
 
     // 2. Open /touch/voice, send Round 1 & Round 2 onto the SAME check, inspect Precheck, and split equally!

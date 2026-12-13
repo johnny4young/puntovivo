@@ -1187,8 +1187,8 @@ export function seedSurfaceGateScenario(
   return seedIsolatedAdminTenant(seed, 'surface', modules, currencyCode);
 }
 
-/** Printer settings must never enable auto-print for another parallel checkout. */
-export function seedReceiptPrintingScenario(seed: string): SeededSaleScenario {
+/** Own tenant, so printer settings or suspended counts never mix with a parallel checkout. */
+export function seedIsolatedSaleScenario(seed: string): SeededSaleScenario {
   const scenario = seedSurfaceGateScenario(seed, {});
   const db = openDb();
   try {
@@ -2566,6 +2566,32 @@ export function seedReservationSaleScenario(seed: string) {
     'mobile-waiter': true,
     'pos-touch': true,
   });
+}
+
+/** An open touch register with enough products to overflow the cart rail on a short viewport. */
+export function seedTouchCatalogScenario(seed: string, productCount = 8) {
+  const scenario = seedFulfillmentSaleScenario(seed, { 'pos-touch': true });
+  const db = openDb();
+  try {
+    const { unit_id: unitId } = db
+      .prepare('SELECT unit_id FROM unit_x_product WHERE product_id = ? AND is_base = 1')
+      .get(scenario.product.id) as { unit_id: string };
+    const products = [scenario.product];
+    while (products.length < productCount) {
+      products.push(
+        seedBusinessProduct(db, {
+          tenantId: scenario.tenantId,
+          sites: [scenario.site],
+          seed: normalizeSeed(seed),
+          siteStocks: [8],
+          unitId,
+        })
+      );
+    }
+    return { ...scenario, products };
+  } finally {
+    db.close();
+  }
 }
 
 /** One product sold by the kilogram on an isolated touch register. */

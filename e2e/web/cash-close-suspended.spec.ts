@@ -2,10 +2,11 @@ import { expect, test, type Page } from '@playwright/test';
 import {
   attachClientIssueTracker,
   clickCashSessionMenuAction,
+  ensureLanguage,
   expectNoClientIssues,
   login,
 } from './support/app';
-import { seedSaleScenario } from './support/db';
+import { seedIsolatedSaleScenario } from './support/db';
 import { addProductToCartViaKeyboard } from './support/sales-keyboard';
 
 async function openCloseWithSuspendedSale(page: Page, sku: string) {
@@ -30,11 +31,12 @@ test.describe('closing the register with suspended sales', () => {
     page,
   }, testInfo) => {
     const tracker = attachClientIssueTracker(page);
-    const scenario = seedSaleScenario(
+    const scenario = seedIsolatedSaleScenario(
       `cash-close-suspended-${testInfo.parallelIndex}-${Date.now()}`
     );
     await page.setViewportSize({ width: 1440, height: 900 });
     await login(page, { ...scenario.cashier, defaultPath: '/sales' });
+    await ensureLanguage(page, 'en');
 
     const closeDialog = await openCloseWithSuspendedSale(page, scenario.product.sku);
     const review = closeDialog.getByTestId('close-session-review-suspended');

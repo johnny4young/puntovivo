@@ -1,12 +1,14 @@
 import { expect, test } from '@playwright/test';
-import { attachClientIssueTracker, expectNoClientIssues, login, loginAs } from './support/app';
-import { seedWeighedProductScenario } from './support/db';
+import { attachClientIssueTracker, expectNoClientIssues, login } from './support/app';
+import { seedTouchCatalogScenario, seedWeighedProductScenario } from './support/db';
 
 test.describe('POS Touch layout', () => {
-  test('keeps the cart as a right rail with the charge action in view', async ({ page }) => {
+  test('keeps the cart as a right rail with the charge action in view', async ({ page }, info) => {
+    // Charge replaces "Open cash session" only while the operator has an open register.
+    const scenario = seedTouchCatalogScenario(`touch-${info.parallelIndex}-${Date.now()}`);
     const tracker = attachClientIssueTracker(page);
     await page.setViewportSize({ width: 1440, height: 900 });
-    await loginAs(page, 'admin');
+    await login(page, { ...scenario.admin, defaultPath: '/dashboard' });
     await page.goto('/touch');
 
     const cart = page.getByTestId('pos-touch-cart');
@@ -14,7 +16,7 @@ test.describe('POS Touch layout', () => {
     // A site with quick keys opens on them; the catalog tiles sit under "All".
     await page.getByTestId('pos-touch-category-all').click();
     const tiles = page.locator('[data-testid^="pos-touch-tile-"]');
-    await expect(tiles.first()).toBeVisible({ timeout: 15_000 });
+    await expect(tiles).toHaveCount(scenario.products.length, { timeout: 15_000 });
 
     const tile = await tiles.first().boundingBox();
     const rail = await cart.boundingBox();

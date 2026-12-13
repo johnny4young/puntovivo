@@ -45,7 +45,7 @@ export async function runPayrollJourney(page: Page, target: PayrollJourneyTarget
   await expect(page).toHaveURL(/\/company\?tab=locale$/);
   await page.getByTestId('locale-country-select').selectOption('CO');
   await page.getByRole('button', { name: 'Save locale', exact: true }).click();
-  await expect(page.getByRole('status')).toContainText('Locale updated');
+  await expect(page.getByRole('status').filter({ hasText: 'Locale updated' })).toBeVisible();
   await dismissVisibleToasts(page);
 
   await target.navigate('/users');

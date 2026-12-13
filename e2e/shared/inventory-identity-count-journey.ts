@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type Page } from '@playwright/test';
 import { ensureLanguage } from '../web/support/app.js';
+import { openInventoryView } from './inventory-views.js';
 import {
   runPharmacyOtcCustodyJourney,
   selectPharmacyOption,
@@ -16,7 +17,7 @@ async function startCount(
   absentSerials: string[] = []
 ) {
   await target.navigate('/inventory');
-  await page.getByRole('button', { name: 'Counts & Restock', exact: true }).click();
+  await openInventoryView(page, 'controls');
   await page.getByRole('button', { name: 'New count', exact: true }).click();
   const create = page.getByRole('dialog', { name: 'Start blind count' });
   await create.getByLabel('Products', { exact: true }).fill(sku);
@@ -61,7 +62,7 @@ export async function runInventoryIdentityCountJourney(page: Page, target: Pharm
   await expect(page.getByText('Count progress saved', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await page.reload();
-  await page.getByRole('button', { name: 'Counts & Restock', exact: true }).click();
+  await openInventoryView(page, 'controls');
   await page.getByRole('button', { name: 'Open', exact: true }).first().click();
   dialog = page.getByRole('dialog', { name: 'Inventory count', exact: true });
   await expect(
@@ -149,7 +150,7 @@ export async function runInventoryIdentityCountJourney(page: Page, target: Pharm
   await page.getByRole('button', { name: 'Consultar', exact: true }).click();
   await expect(page.locator('dl').filter({ hasText: name })).toContainText('En stock');
   await target.screenshot('identity-count-serial-restored-es');
-  await page.getByRole('button', { name: 'Conteos y reposición', exact: true }).click();
+  await openInventoryView(page, 'controls');
   await page.getByRole('button', { name: 'Abrir', exact: true }).first().click();
   dialog = page.getByRole('dialog', { name: 'Conteo de inventario', exact: true });
   await expect(dialog.getByText('Aprobado', { exact: true })).toBeVisible();

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type Page } from '@playwright/test';
 import { ensureLanguage } from '../web/support/app.js';
+import { openInventoryView } from './inventory-views.js';
 import {
   selectPharmacyOption,
   type PharmacyJourneyTarget,
@@ -56,7 +57,7 @@ export async function runPharmacyTransferReturnJourney(
   await dialog.getByRole('button', { name: 'Create Site', exact: true }).click();
   await expect(dialog).toBeHidden();
   await target.navigate('/inventory');
-  await page.getByRole('button', { name: 'By Site', exact: true }).click();
+  await openInventoryView(page, 'balances');
   await selectPharmacyOption(page.locator('#inventory-balances-site'), originName);
   const originId = await page.locator('#inventory-balances-site').inputValue();
   await page.getByRole('button', { name: 'Transfer stock', exact: true }).click();
