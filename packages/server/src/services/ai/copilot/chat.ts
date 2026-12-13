@@ -23,6 +23,7 @@ import {
 import { recordCall } from '../auditLog.js';
 import { reserveAiBudget } from '../budget.js';
 import type { AiBudgetReservation } from '../budget.js';
+import { AI_CALL_DEADLINE_MS } from '../deadline.js';
 import { isDefinitiveProviderRejection } from '../provider-rejection.js';
 import { resolveAISettings, settleCompletion, toBillableTokenUsage } from '../client.js';
 import type { AIInvocationContext, ProviderFactory } from '../client.js';
@@ -215,7 +216,7 @@ export async function runCopilotChat(
       prompt,
       // A client abort never reaches a dispatched call (admission-only signal):
       // it runs to this deadline and settles its known cost.
-      timeout: { totalMs: 60_000 },
+      timeout: { totalMs: AI_CALL_DEADLINE_MS },
       maxRetries: 0,
       onLanguageModelCallEnd: () => {
         completedModelCalls += 1;

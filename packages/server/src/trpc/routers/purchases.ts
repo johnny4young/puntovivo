@@ -18,6 +18,7 @@ import {
   criticalCommandManagerOrAdminProcedure,
 } from '../middleware/criticalCommand.js';
 import { asCriticalCommandContext } from '../middleware/commandEnvelope.js';
+import { roundMoney } from '../../lib/money.js';
 import { orders, providers, purchaseReturns, purchases, sites, users } from '../../db/schema.js';
 import {
   attachPurchaseDocumentInput,
@@ -124,7 +125,9 @@ export const purchasesRouter = router({
     for (const returnRow of returnRows) {
       const currentSummary = returnSummaryByPurchaseId.get(returnRow.purchaseId);
       if (currentSummary) {
-        currentSummary.returnedAmount += returnRow.returnAmount;
+        currentSummary.returnedAmount = roundMoney(
+          currentSummary.returnedAmount + returnRow.returnAmount
+        );
         currentSummary.returnCount += 1;
         continue;
       }

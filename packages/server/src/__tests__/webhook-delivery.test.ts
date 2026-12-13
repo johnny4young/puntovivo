@@ -547,6 +547,35 @@ describe('webhook lease fencing', () => {
     }
   });
 
+  it('requeues and delivers an event whose claim was abandoned by a dead process', async () => {
+    const f = seedLeaseEvent();
+    f.db
+      .update(webhookOutbox)
+      .set({
+        status: 'submitting',
+        claimToken: 'dead-worker',
+        lockedAt: new Date(Date.now() - 6 * 60_000).toISOString(),
+      })
+      .where(eq(webhookOutbox.id, f.id))
+      .run();
+    const worker = createWebhookWorker({
+      db: f.db,
+      transport: async () => ({ status: 204 }),
+      resolver: async () => [{ address: '93.184.216.34', family: 4 as const }],
+    });
+    try {
+      // A plain tick cannot claim it: the kernel only takes unclaimed rows.
+      await expect(worker.tickOnce(f.tenantId)).resolves.toMatchObject({ processed: false });
+      await worker.tickAll();
+      expect(f.snapshot().row).toMatchObject({ status: 'delivered', claimToken: null });
+      expect(f.snapshot().deliveries).toEqual([
+        expect.objectContaining({ status: 'delivered', attempts: 1 }),
+      ]);
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it('retains successful destination progress and retries only the failed subscriber', async () => {
     const f = seedLeaseEvent();
     f.subscribe('second');

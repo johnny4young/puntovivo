@@ -190,7 +190,7 @@ export const createProductInput = z
       .array(productUnitAssignmentInput)
       .min(1, 'At least one unit assignment is required')
       .optional(),
-    providerAssignments: z.array(productProviderAssignmentInput).optional(),
+    providerAssignments: z.array(productProviderAssignmentInput).max(100).optional(),
     /** Regulatory extension. Null removes it; omitted means ordinary retail product. */
     pharmacy: pharmacyProductProfileInput.nullable().optional(),
   })
@@ -274,7 +274,7 @@ export const updateProductInput = z
       .array(productUnitAssignmentInput)
       .min(1, 'At least one unit assignment is required')
       .optional(),
-    providerAssignments: z.array(productProviderAssignmentInput).optional(),
+    providerAssignments: z.array(productProviderAssignmentInput).max(100).optional(),
     /** Omitted preserves the profile, null removes it, object replaces it. */
     pharmacy: pharmacyProductProfileInput.nullable().optional(),
   })

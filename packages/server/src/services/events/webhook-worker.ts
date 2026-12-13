@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
@@ -26,6 +26,9 @@ const WEBHOOK_RETRY_POLICY: OutboxRetryPolicy = {
     return [30_000, 2 * 60_000, 10 * 60_000, 60 * 60_000, 6 * 60 * 60_000][attempts] ?? null;
   },
 };
+
+/** A claim older than this belongs to a worker that died mid-delivery. */
+const STALE_CLAIM_MS = 5 * 60_000;
 
 const webhookKernel = createOutboxKernel<WebhookOutboxStatus, Record<string, unknown>>({
   table: webhookOutbox,
@@ -231,10 +234,33 @@ export function createWebhookWorker(options: CreateWebhookWorkerOptions): Webhoo
     );
   }
 
+  /**
+   * Requeue rows left `submitting` by a process that died mid-delivery. The
+   * kernel only claims unclaimed rows and manual retry only accepts dead
+   * letters, so without this sweep such an event would never be delivered.
+   */
+  async function sweepStaleClaims(): Promise<void> {
+    const cutoff = new Date(Date.now() - STALE_CLAIM_MS).toISOString();
+    try {
+      await db
+        .update(webhookOutbox)
+        .set({
+          claimToken: null,
+          lockedAt: null,
+          status: sql`CASE WHEN ${webhookOutbox.status} = 'submitting' THEN 'queued' ELSE ${webhookOutbox.status} END`,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(and(isNotNull(webhookOutbox.lockedAt), lte(webhookOutbox.lockedAt, cutoff)));
+    } catch (error) {
+      log.warn({ error: normalizeErrorCode(String(error)) }, 'webhook stale-claim sweep failed');
+    }
+  }
+
   async function tickAll(): Promise<void> {
     if (active) return active;
     const run = activity.tryRun(async signal => {
       if (stopped) return;
+      await sweepStaleClaims();
       const rows = await db
         .selectDistinct({ tenantId: webhookOutbox.tenantId })
         .from(webhookOutbox)

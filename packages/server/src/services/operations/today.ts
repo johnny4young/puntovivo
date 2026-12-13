@@ -219,9 +219,9 @@ export async function computeOperationsToday(
     today: todayByHour.get(hour)?.revenue ?? 0,
     comparison: comparisonByHour.get(hour)?.revenue ?? 0,
   }));
-  const total = hourly.reduce((sum, row) => sum + row.today, 0);
+  const total = roundMoney(hourly.reduce((sum, row) => sum + row.today, 0));
   const orders = [...todayByHour.values()].reduce((sum, row) => sum + row.orders, 0);
-  const comparisonTotal = hourly.reduce((sum, row) => sum + row.comparison, 0);
+  const comparisonTotal = roundMoney(hourly.reduce((sum, row) => sum + row.comparison, 0));
 
   const fromUser = alias(users, 'handoff_from_user');
   const toUser = alias(users, 'handoff_to_user');
@@ -375,7 +375,7 @@ export async function computeOperationsToday(
     sales: {
       total,
       orders,
-      averageTicket: orders > 0 ? Math.round((total / orders) * 100) / 100 : 0,
+      averageTicket: orders > 0 ? roundMoney(total / orders) : 0,
       comparisonDate,
       comparisonTotal,
     },

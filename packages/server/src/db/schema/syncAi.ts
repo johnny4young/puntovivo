@@ -194,8 +194,7 @@ export type NewFiscalDocumentItem = typeof fiscalDocumentItems.$inferInsert;
 // **NOT tenant-scoped**: rate limiting applies per-IP and per-email across
 // every tenant. An attacker hammering multiple tenants from the same origin
 // should be globally throttled — adding `tenant_id` here would let them
-// split attempts across tenants to evade the cap. Documented in
-// docs/SECURITY.md §Rate limiting.
+// split attempts across tenants to evade the cap.
 
 /**
  * Credential-throttle buckets. The original login buckets remain global;

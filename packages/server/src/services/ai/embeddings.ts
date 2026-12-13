@@ -38,6 +38,7 @@ import { z } from 'zod';
 import type { DatabaseInstance } from '../../db/index.js';
 import { products, type AIAuditCostState } from '../../db/schema.js';
 import { currentMonthSpend, recordCall } from './auditLog.js';
+import { AI_EMBEDDING_BATCH_DEADLINE_MS, AI_EMBEDDING_DEADLINE_MS } from './deadline.js';
 import { resolveAISettings } from './client.js';
 import { getProvider } from './providers/registry.js';
 import type { AIProvider, AIProviderId } from './providers/types.js';
@@ -93,7 +94,12 @@ export interface EmbeddingDependencies {
 const defaultEmbeddingRuntime: EmbeddingRuntime = {
   async embedOne(model, value) {
     const { embed } = await import('ai');
-    const result = await embed({ model, value });
+    const result = await embed({
+      model,
+      value,
+      abortSignal: AbortSignal.timeout(AI_EMBEDDING_DEADLINE_MS),
+      maxRetries: 0,
+    });
     return {
       embedding: Array.from(result.embedding),
       tokens: result.usage?.tokens ?? 0,
@@ -101,7 +107,12 @@ const defaultEmbeddingRuntime: EmbeddingRuntime = {
   },
   async embedBatch(model, values) {
     const { embedMany } = await import('ai');
-    const result = await embedMany({ model, values });
+    const result = await embedMany({
+      model,
+      values,
+      abortSignal: AbortSignal.timeout(AI_EMBEDDING_BATCH_DEADLINE_MS),
+      maxRetries: 0,
+    });
     return {
       embeddings: result.embeddings.map(vector => Array.from(vector)),
       tokens: result.usage?.tokens ?? 0,

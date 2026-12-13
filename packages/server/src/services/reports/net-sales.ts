@@ -68,14 +68,6 @@ export function returnedSaleItemTotalSql(tenantId: string): SQL<number> {
   ), 0)`;
 }
 
-export function returnedSaleItemCostSql(tenantId: string): SQL<number> {
-  return sql<number>`coalesce((
-    select sum(sri.cost_amount)
-    from sale_return_items sri
-    where sri.tenant_id = ${tenantId} and sri.sale_item_id = ${saleItems.id}
-  ), 0)`;
-}
-
 export function netSaleItemQuantitySql(tenantId: string): SQL<number> {
   return sql<number>`max(0, round(
     ${saleItems.quantity} - ${returnedSaleItemQuantitySql(tenantId)},
@@ -114,13 +106,6 @@ export function netSaleItemRevenueSql(tenantId: string): SQL<number> {
   ))`;
 }
 
-export function netSaleItemCostSql(tenantId: string, originalCost: SQL<number>): SQL<number> {
-  return sql<number>`max(0, round(
-    ${originalCost} - ${returnedSaleItemCostSql(tenantId)},
-    2
-  ))`;
-}
-
 /**
  * Refunds BOOKED inside [fromIso, toExclusiveIso), whatever period their sale
  * belongs to. Subtract this from a window's gross sales instead of
@@ -142,42 +127,6 @@ export function windowReturnedAmountSql(
     from sale_returns sr
     join sales s on s.id = sr.sale_id and s.tenant_id = sr.tenant_id
     where sr.tenant_id = ${tenantId}
-      and s.status = 'completed'
-      and sr.created_at >= ${fromIso}
-      and sr.created_at < ${toExclusiveIso}
-  ), 0)`;
-}
-
-/** Line quantity returned inside the window, for unit-count reports. */
-export function windowReturnedItemQuantitySql(
-  tenantId: string,
-  fromIso: string,
-  toExclusiveIso: string
-): SQL<number> {
-  return sql<number>`coalesce((
-    select sum(sri.quantity)
-    from sale_return_items sri
-    join sale_returns sr on sr.id = sri.sale_return_id and sr.tenant_id = sri.tenant_id
-    join sales s on s.id = sr.sale_id and s.tenant_id = sr.tenant_id
-    where sri.tenant_id = ${tenantId}
-      and s.status = 'completed'
-      and sr.created_at >= ${fromIso}
-      and sr.created_at < ${toExclusiveIso}
-  ), 0)`;
-}
-
-/** Line revenue returned inside the window, for line-level revenue reports. */
-export function windowReturnedItemTotalSql(
-  tenantId: string,
-  fromIso: string,
-  toExclusiveIso: string
-): SQL<number> {
-  return sql<number>`coalesce((
-    select sum(sri.total)
-    from sale_return_items sri
-    join sale_returns sr on sr.id = sri.sale_return_id and sr.tenant_id = sri.tenant_id
-    join sales s on s.id = sr.sale_id and s.tenant_id = sr.tenant_id
-    where sri.tenant_id = ${tenantId}
       and s.status = 'completed'
       and sr.created_at >= ${fromIso}
       and sr.created_at < ${toExclusiveIso}

@@ -7,12 +7,15 @@ import { getDatabase } from '../db/index.js';
 import {
   aiAuditLog,
   auditLogs,
+  devices,
+  idempotencyKeys,
   syncOutbox,
   systemAuditLogs,
   tenants,
   users,
 } from '../db/schema.js';
 import { createDataRetentionCleanup } from '../services/cleanup/dataRetentionCleanup.js';
+import { reserveKey } from '../services/idempotency/idempotencyService.js';
 import {
   DEFAULT_DATA_RETENTION_POLICY,
   normalizeDataRetentionPolicy,
@@ -399,6 +402,29 @@ describe('data retention', () => {
       syncedOutboxDays: 7,
     });
     await seedRetentionRows(tenantId, userId, 'worker');
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const deviceId = nanoid();
+    await getDatabase().insert(devices).values({
+      id: deviceId,
+      tenantId,
+      kind: 'web',
+      name: 'retention-device',
+      registeredByUserId: userId,
+      isActive: true,
+      createdAt: yesterday.toISOString(),
+      updatedAt: yesterday.toISOString(),
+    });
+    const idempotencyKey = (key: string) =>
+      ({
+        tenantId,
+        deviceId,
+        idempotencyKey: key,
+        operationKind: 'sales.create',
+        requestHash: key,
+      }) as const;
+    // Reserved a day ago with a one-minute TTL: long expired.
+    await reserveKey(getDatabase(), { ...idempotencyKey('expired'), ttlMs: 60_000 }, yesterday);
+    await reserveKey(getDatabase(), { ...idempotencyKey('live'), ttlMs: 60_000 });
     const worker = createDataRetentionCleanup({ db: getDatabase() });
     const tick = worker.tickOnce();
     await worker.stop();
@@ -406,6 +432,10 @@ describe('data retention', () => {
 
     expect(result.tenantCount).toBeGreaterThanOrEqual(1);
     expect(result.deleted.total).toBe(5);
+    expect(result.expiredIdempotencyKeys).toBe(1);
+    expect(
+      (await getDatabase().select().from(idempotencyKeys).all()).map(row => row.idempotencyKey)
+    ).toEqual(['live']);
     expect(
       await getDatabase()
         .select()

@@ -32,10 +32,4 @@ export {
   type OutboxProcessorContext,
   type OutboxWorkerOptions,
 } from './worker.js';
-export {
-  listMetadata,
-  readMetadata,
-  recordFailure,
-  recordSuccess,
-  refreshPendingCount,
-} from './metadata.js';
+export { recordFailure, recordSuccess, refreshPendingCount } from './metadata.js';

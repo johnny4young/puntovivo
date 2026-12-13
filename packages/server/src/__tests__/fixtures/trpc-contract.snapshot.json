@@ -254,7 +254,7 @@
   {
     "path": "cashSessions.close",
     "kind": "mutation",
-    "input": "object{actualCount:number[min=0],denominations?:array<object>}",
+    "input": "object{actualCount:number[min=0],denominations?:array<object>[maxItems=100]}",
     "output": "inferred"
   },
   {
@@ -308,7 +308,7 @@
   {
     "path": "cashSessions.open",
     "kind": "mutation",
-    "input": "object{denominations?:array<object>,openingFloat:number[min=0],registerName?:string[minLength=1,maxLength=80]=\"Main register\"}",
+    "input": "object{denominations?:array<object>[maxItems=100],openingFloat:number[min=0],registerName?:string[minLength=1,maxLength=80]=\"Main register\"}",
     "output": "inferred"
   },
   {
@@ -332,7 +332,7 @@
   {
     "path": "cashSessions.receiveHandoff",
     "kind": "mutation",
-    "input": "object{count:number[min=0],denominations?:array<object>,handoffId:string[minLength=1],mode:enum(\"counted_drawer\"|\"new_drawer\"),pin?:string}",
+    "input": "object{count:number[min=0],denominations?:array<object>[maxItems=100],handoffId:string[minLength=1],mode:enum(\"counted_drawer\"|\"new_drawer\"),pin?:string}",
     "output": "inferred"
   },
   {
@@ -356,7 +356,7 @@
   {
     "path": "cashSessions.startHandoff",
     "kind": "mutation",
-    "input": "object{actualCount:number[min=0],denominations?:array<object>,note?:string[maxLength=500],pin?:string,toCashierId?:string[minLength=1]}",
+    "input": "object{actualCount:number[min=0],denominations?:array<object>[maxItems=100],note?:string[maxLength=500],pin?:string,toCashierId?:string[minLength=1]}",
     "output": "inferred"
   },
   {
@@ -1206,12 +1206,6 @@
     "output": "inferred"
   },
   {
-    "path": "inventory.reconcileBalances",
-    "kind": "mutation",
-    "input": "void",
-    "output": "inferred"
-  },
-  {
     "path": "inventory.recordEntry",
     "kind": "mutation",
     "input": "object{cost:number[min=0],mode:enum(\"initial\"|\"physical\"),notes?:string,productId:string[minLength=1],quantity:number[min>0],unitId:string[minLength=1]}",
@@ -1604,7 +1598,7 @@
   {
     "path": "managerApprovals.request",
     "kind": "mutation",
-    "input": "object{action:enum(\"credit_override\"|\"sale_void\"|\"sale_discount\"|\"sale_price_override\"|\"cash_drawer_open\"|\"sale_refund\"|\"credit_sale\"|\"sale_after_hours\"),checkoutContext?:object{amountReceived:number[min=0]|null,creditAmount:number[min=0],currencyCode:string,customerId:string[minLength=1]|null,discountAmount:number[min=0],items:array<object>[minItems=1],mode:enum(\"fresh\"|\"fromDraft\"),paymentMethod:enum(\"cash\"|\"card\"|\"transfer\"|\"credit\"|\"loyalty\"|\"store_credit\"|\"other\"),payments:array<object>,saleId:string[minLength=1]|null,serviceChargeAmount:number[min=0],tipAmount:number[min=0],total:number[min=0]},reason:string[minLength=3,maxLength=500],resourceId?:string[minLength=1,maxLength=255],resourceType:string[minLength=1,maxLength=64],summary:object{amount?:number[min=0],currencyCode?:string,label:string[minLength=1,maxLength=160]}}",
+    "input": "object{action:enum(\"credit_override\"|\"sale_void\"|\"sale_discount\"|\"sale_price_override\"|\"cash_drawer_open\"|\"sale_refund\"|\"credit_sale\"|\"sale_after_hours\"),checkoutContext?:object{amountReceived:number[min=0]|null,creditAmount:number[min=0],currencyCode:string,customerId:string[minLength=1]|null,discountAmount:number[min=0],items:array<object>[minItems=1],mode:enum(\"fresh\"|\"fromDraft\"),paymentMethod:enum(\"cash\"|\"card\"|\"transfer\"|\"credit\"|\"loyalty\"|\"store_credit\"|\"other\"),payments:array<object>[maxItems=20],saleId:string[minLength=1]|null,serviceChargeAmount:number[min=0],tipAmount:number[min=0],total:number[min=0]},reason:string[minLength=3,maxLength=500],resourceId?:string[minLength=1,maxLength=255],resourceType:string[minLength=1,maxLength=64],summary:object{amount?:number[min=0],currencyCode?:string,label:string[minLength=1,maxLength=160]}}",
     "output": "inferred"
   },
   {
@@ -1700,7 +1694,7 @@
   {
     "path": "orders.create",
     "kind": "mutation",
-    "input": "object{items:array<object>[minItems=1],notes?:string,providerId:string[minLength=1],status?:enum(\"draft\"|\"submitted\")}",
+    "input": "object{items:array<object>[minItems=1,maxItems=1000],notes?:string[maxLength=2000],providerId:string[minLength=1],status?:enum(\"draft\"|\"submitted\")}",
     "output": "inferred"
   },
   {
@@ -1724,7 +1718,7 @@
   {
     "path": "orders.void",
     "kind": "mutation",
-    "input": "object{id:string[minLength=1],reason?:string}",
+    "input": "object{id:string[minLength=1],reason?:string[maxLength=2000]}",
     "output": "inferred"
   },
   {
@@ -2204,7 +2198,7 @@
   {
     "path": "products.create",
     "kind": "mutation",
-    "input": "object{barcode?:string|null,categoryId?:string|null,cost?:number[min=0]=0,description?:string|null,fractionMinimum?:number[min>0]|null,fractionStep?:number[min>0]|null,imageUrl?:string|null,initialCost?:number[min=0]=0,isActive?:boolean=true,isReturnableContainer?:boolean=false,locationId?:string|null,marginAmount1?:number[min=0]=0,marginAmount2?:number[min=0]=0,marginAmount3?:number[min=0]=0,marginPercent1?:number[min=0]=0,marginPercent2?:number[min=0]=0,marginPercent3?:number[min=0]=0,minStock?:number[min=0]=0,name:string[minLength=1,maxLength=255],pharmacy?:object{activeIngredient?:string[minLength=1,maxLength=255]|null,administrationRoute?:string[minLength=1,maxLength=120]|null,authorizationHolder?:string[minLength=1,maxLength=255]|null,classification?:enum(\"otc\"|\"prescription\"|\"controlled\"),concentration?:string[minLength=1,maxLength=120]|null,cumCode?:string[minLength=1,maxLength=80]|null,dosageForm?:string[minLength=1,maxLength=120]|null,dosesPerPack?:integer[max=10000,min>0]|null,genericName?:string[minLength=1,maxLength=255]|null,manufacturer?:string[minLength=1,maxLength=255]|null,presentation?:string[minLength=1,maxLength=255]|null,registrationExpiresAt?:string[format=date]|null,requiresColdChain?:boolean=false,sanitaryRegistration?:string[minLength=1,maxLength=160]|null,storageConditions?:string[minLength=1,maxLength=500]|null}|null,price?:number[min=0]=0,price2?:number[min=0]=0,price3?:number[min=0]=0,providerAssignments?:array<object>,providerId?:string|null,returnableDepositAmount?:number[min=0]=0,sellByFraction?:boolean=false,siteId?:string[minLength=1],sku:string[minLength=1,maxLength=100],stock?:number[min=0]=0,taxComponents?:array<object>[minItems=1,maxItems=4],taxRate?:number[min=0,max=100]=0,tracksLots?:boolean=false,tracksSerials?:boolean=false,tracksStock?:boolean=true,unitAssignments?:array<object>[minItems=1],vatRateId?:string|null}",
+    "input": "object{barcode?:string|null,categoryId?:string|null,cost?:number[min=0]=0,description?:string|null,fractionMinimum?:number[min>0]|null,fractionStep?:number[min>0]|null,imageUrl?:string|null,initialCost?:number[min=0]=0,isActive?:boolean=true,isReturnableContainer?:boolean=false,locationId?:string|null,marginAmount1?:number[min=0]=0,marginAmount2?:number[min=0]=0,marginAmount3?:number[min=0]=0,marginPercent1?:number[min=0]=0,marginPercent2?:number[min=0]=0,marginPercent3?:number[min=0]=0,minStock?:number[min=0]=0,name:string[minLength=1,maxLength=255],pharmacy?:object{activeIngredient?:string[minLength=1,maxLength=255]|null,administrationRoute?:string[minLength=1,maxLength=120]|null,authorizationHolder?:string[minLength=1,maxLength=255]|null,classification?:enum(\"otc\"|\"prescription\"|\"controlled\"),concentration?:string[minLength=1,maxLength=120]|null,cumCode?:string[minLength=1,maxLength=80]|null,dosageForm?:string[minLength=1,maxLength=120]|null,dosesPerPack?:integer[max=10000,min>0]|null,genericName?:string[minLength=1,maxLength=255]|null,manufacturer?:string[minLength=1,maxLength=255]|null,presentation?:string[minLength=1,maxLength=255]|null,registrationExpiresAt?:string[format=date]|null,requiresColdChain?:boolean=false,sanitaryRegistration?:string[minLength=1,maxLength=160]|null,storageConditions?:string[minLength=1,maxLength=500]|null}|null,price?:number[min=0]=0,price2?:number[min=0]=0,price3?:number[min=0]=0,providerAssignments?:array<object>[maxItems=100],providerId?:string|null,returnableDepositAmount?:number[min=0]=0,sellByFraction?:boolean=false,siteId?:string[minLength=1],sku:string[minLength=1,maxLength=100],stock?:number[min=0]=0,taxComponents?:array<object>[minItems=1,maxItems=4],taxRate?:number[min=0,max=100]=0,tracksLots?:boolean=false,tracksSerials?:boolean=false,tracksStock?:boolean=true,unitAssignments?:array<object>[minItems=1],vatRateId?:string|null}",
     "output": "inferred"
   },
   {
@@ -2294,7 +2288,7 @@
   {
     "path": "products.update",
     "kind": "mutation",
-    "input": "object{barcode?:string|null,categoryId?:string|null,cost?:number[min=0],description?:string|null,fractionMinimum?:number[min>0]|null,fractionStep?:number[min>0]|null,id:string[minLength=1],imageUrl?:string|null,initialCost?:number[min=0],isActive?:boolean,isReturnableContainer?:boolean,locationId?:string|null,marginAmount1?:number[min=0],marginAmount2?:number[min=0],marginAmount3?:number[min=0],marginPercent1?:number[min=0],marginPercent2?:number[min=0],marginPercent3?:number[min=0],minStock?:number[min=0],name?:string[minLength=1,maxLength=255],pharmacy?:object{activeIngredient?:string[minLength=1,maxLength=255]|null,administrationRoute?:string[minLength=1,maxLength=120]|null,authorizationHolder?:string[minLength=1,maxLength=255]|null,classification?:enum(\"otc\"|\"prescription\"|\"controlled\"),concentration?:string[minLength=1,maxLength=120]|null,cumCode?:string[minLength=1,maxLength=80]|null,dosageForm?:string[minLength=1,maxLength=120]|null,dosesPerPack?:integer[max=10000,min>0]|null,genericName?:string[minLength=1,maxLength=255]|null,manufacturer?:string[minLength=1,maxLength=255]|null,presentation?:string[minLength=1,maxLength=255]|null,registrationExpiresAt?:string[format=date]|null,requiresColdChain?:boolean=false,sanitaryRegistration?:string[minLength=1,maxLength=160]|null,storageConditions?:string[minLength=1,maxLength=500]|null}|null,price?:number[min=0],price2?:number[min=0],price3?:number[min=0],providerAssignments?:array<object>,providerId?:string|null,returnableDepositAmount?:number[min=0],sellByFraction?:boolean,sku?:string[minLength=1,maxLength=100],stock?:number[min=0],taxComponents?:array<object>[minItems=1,maxItems=4],taxRate?:number[min=0,max=100],tracksLots?:boolean,tracksSerials?:boolean,tracksStock?:boolean,unitAssignments?:array<object>[minItems=1],vatRateId?:string|null,version:integer[min=0,max=9007199254740991]}",
+    "input": "object{barcode?:string|null,categoryId?:string|null,cost?:number[min=0],description?:string|null,fractionMinimum?:number[min>0]|null,fractionStep?:number[min>0]|null,id:string[minLength=1],imageUrl?:string|null,initialCost?:number[min=0],isActive?:boolean,isReturnableContainer?:boolean,locationId?:string|null,marginAmount1?:number[min=0],marginAmount2?:number[min=0],marginAmount3?:number[min=0],marginPercent1?:number[min=0],marginPercent2?:number[min=0],marginPercent3?:number[min=0],minStock?:number[min=0],name?:string[minLength=1,maxLength=255],pharmacy?:object{activeIngredient?:string[minLength=1,maxLength=255]|null,administrationRoute?:string[minLength=1,maxLength=120]|null,authorizationHolder?:string[minLength=1,maxLength=255]|null,classification?:enum(\"otc\"|\"prescription\"|\"controlled\"),concentration?:string[minLength=1,maxLength=120]|null,cumCode?:string[minLength=1,maxLength=80]|null,dosageForm?:string[minLength=1,maxLength=120]|null,dosesPerPack?:integer[max=10000,min>0]|null,genericName?:string[minLength=1,maxLength=255]|null,manufacturer?:string[minLength=1,maxLength=255]|null,presentation?:string[minLength=1,maxLength=255]|null,registrationExpiresAt?:string[format=date]|null,requiresColdChain?:boolean=false,sanitaryRegistration?:string[minLength=1,maxLength=160]|null,storageConditions?:string[minLength=1,maxLength=500]|null}|null,price?:number[min=0],price2?:number[min=0],price3?:number[min=0],providerAssignments?:array<object>[maxItems=100],providerId?:string|null,returnableDepositAmount?:number[min=0],sellByFraction?:boolean,sku?:string[minLength=1,maxLength=100],stock?:number[min=0],taxComponents?:array<object>[minItems=1,maxItems=4],taxRate?:number[min=0,max=100],tracksLots?:boolean,tracksSerials?:boolean,tracksStock?:boolean,unitAssignments?:array<object>[minItems=1],vatRateId?:string|null,version:integer[min=0,max=9007199254740991]}",
     "output": "inferred"
   },
   {
@@ -2426,7 +2420,7 @@
   {
     "path": "providers.replaceCategoryAssignments",
     "kind": "mutation",
-    "input": "object{categoryIds:array<string[minLength=1]>,providerId:string[minLength=1]}",
+    "input": "object{categoryIds:array<string[minLength=1]>[maxItems=1000],providerId:string[minLength=1]}",
     "output": "inferred"
   },
   {
@@ -2450,13 +2444,13 @@
   {
     "path": "purchases.create",
     "kind": "mutation",
-    "input": "object{documentNumber?:string[minLength=1,maxLength=120],documentType?:enum(\"invoice\"|\"remision\"|\"other\"),items:array<object>[minItems=1],notes?:string,providerId:string[minLength=1]}",
+    "input": "object{documentNumber?:string[minLength=1,maxLength=120],documentType?:enum(\"invoice\"|\"remision\"|\"other\"),items:array<object>[minItems=1,maxItems=1000],notes?:string[maxLength=2000],providerId:string[minLength=1]}",
     "output": "inferred"
   },
   {
     "path": "purchases.createFromOrder",
     "kind": "mutation",
-    "input": "object{documentNumber?:string[minLength=1,maxLength=120],documentType?:enum(\"invoice\"|\"remision\"|\"other\"),items?:array<object>[minItems=1],notes?:string,orderId:string[minLength=1]}",
+    "input": "object{documentNumber?:string[minLength=1,maxLength=120],documentType?:enum(\"invoice\"|\"remision\"|\"other\"),items?:array<object>[minItems=1,maxItems=1000],notes?:string[maxLength=2000],orderId:string[minLength=1]}",
     "output": "inferred"
   },
   {
@@ -2480,7 +2474,7 @@
   {
     "path": "purchases.returnPurchase",
     "kind": "mutation",
-    "input": "object{id:string[minLength=1],items:array<object>[minItems=1],reason?:string}",
+    "input": "object{id:string[minLength=1],items:array<object>[minItems=1,maxItems=1000],reason?:string[maxLength=2000]}",
     "output": "inferred"
   },
   {
@@ -2492,7 +2486,7 @@
   {
     "path": "purchases.void",
     "kind": "mutation",
-    "input": "object{id:string[minLength=1],reason?:string}",
+    "input": "object{id:string[minLength=1],reason?:string[maxLength=2000]}",
     "output": "inferred"
   },
   {
@@ -2528,7 +2522,7 @@
   {
     "path": "quotations.create",
     "kind": "mutation",
-    "input": "object{customerId?:string[minLength=1],items:array<object>[minItems=1],notes?:string[maxLength=1000],priceTier?:literal(1)|literal(2)|literal(3),siteId?:string[minLength=1],validUntil?:string[format=date-time]}",
+    "input": "object{customerId?:string[minLength=1],items:array<object>[minItems=1,maxItems=200],notes?:string[maxLength=1000],priceTier?:literal(1)|literal(2)|literal(3),siteId?:string[minLength=1],validUntil?:string[format=date-time]}",
     "output": "inferred"
   },
   {
@@ -2787,12 +2781,6 @@
     "path": "reports.fiscal.retryIntent",
     "kind": "mutation",
     "input": "object{intentId:string[minLength=1]}",
-    "output": "inferred"
-  },
-  {
-    "path": "reports.inventory.discrepancies",
-    "kind": "query",
-    "input": "object{limit?:integer[min=1,max=500]=100}",
     "output": "inferred"
   },
   {

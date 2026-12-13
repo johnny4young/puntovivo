@@ -827,7 +827,7 @@ describe('voidSale (journal effects)', () => {
 });
 
 describe('voidSale (multi-tenant isolation)', () => {
-  it('does not touch foreign tenant data', async () => {
+  it('refuses a sale that belongs to another tenant', async () => {
     const db = getDatabase();
     const otherTenantId = nanoid();
     const now = new Date().toISOString();
@@ -839,21 +839,15 @@ describe('voidSale (multi-tenant isolation)', () => {
       createdAt: now,
       updatedAt: now,
     });
-    const foreignSalesBefore = await db
-      .select()
-      .from(sales)
-      .where(eq(sales.tenantId, otherTenantId))
-      .all();
-
     const productId = await seedProduct({ name: 'Void Iso', sku: 'VD-ISO', stock: 5 });
     const saleId = await seedCompletedCashSale(productId);
-    await voidSale(buildContext(), { id: saleId });
+    // The other tenant addresses this tenant's sale by id: it must not resolve.
+    await expect(
+      voidSale(buildContext({ tenantId: otherTenantId }), { id: saleId })
+    ).rejects.toThrow();
 
-    const foreignSalesAfter = await db
-      .select()
-      .from(sales)
-      .where(eq(sales.tenantId, otherTenantId))
-      .all();
-    expect(foreignSalesAfter.length).toBe(foreignSalesBefore.length);
+    const untouched = await db.select().from(sales).where(eq(sales.id, saleId)).get();
+    expect(untouched?.tenantId).toBe(tenantId);
+    expect(untouched?.status).toBe('completed');
   });
 });

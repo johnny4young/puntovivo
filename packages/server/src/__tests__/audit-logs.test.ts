@@ -517,13 +517,7 @@ describe('Audit Logs', () => {
       };
       const caller = appRouter.createCaller(managerCtx);
 
-      try {
-        await caller.auditLogs.list();
-        throw new Error('Expected admin-only rejection');
-      } catch (error) {
-        // tRPC rejects with FORBIDDEN; we don't need a domain error code.
-        expect(error).toBeTruthy();
-      }
+      await expect(caller.auditLogs.list()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
   });
 

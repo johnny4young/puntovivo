@@ -49,12 +49,12 @@ export const openCashSessionInput = z.object({
     .max(80, 'Register name must be 80 characters or fewer')
     .default('Main register'),
   openingFloat: z.number().min(0, 'Opening float cannot be negative'),
-  denominations: z.array(cashSessionDenominationInput).default([]),
+  denominations: z.array(cashSessionDenominationInput).max(100).default([]),
 });
 
 export const closeCashSessionInput = z.object({
   actualCount: z.number().min(0, 'Closing count cannot be negative'),
-  denominations: z.array(cashSessionDenominationInput).default([]),
+  denominations: z.array(cashSessionDenominationInput).max(100).default([]),
 });
 
 export const cashSessionMovementsInput = z.object({
@@ -90,7 +90,7 @@ export const receiveCashHandoffInput = z.object({
   handoffId: z.string().min(1, 'Handoff id is required'),
   mode: z.enum(cashHandoffReceiveModeEnum),
   count: z.number().min(0, 'Drawer count cannot be negative'),
-  denominations: z.array(cashSessionDenominationInput).default([]),
+  denominations: z.array(cashSessionDenominationInput).max(100).default([]),
   pin: staffPinInput,
 });
 

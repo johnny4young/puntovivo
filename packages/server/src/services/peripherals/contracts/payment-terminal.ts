@@ -15,7 +15,7 @@
 import type { BasePeripheralAdapter, NormalizedHardwareError, TestResult } from '../types.js';
 
 /**
- * Discriminated union per `docs/HARDWARE-POS.md §Payment terminal §Interface`.
+ * Discriminated union of payment-terminal outcomes.
  * The renderer reads `status` and routes to the matching UI:
  * - `approved` → persist auth/reference, complete sale.
  * - `declined` → render the reason, allow retry on a different card.

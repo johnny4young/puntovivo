@@ -16,9 +16,6 @@ import type {
   TransferConfirmationStatus,
 } from '../../db/schema/base.js';
 
-/** Every transfer tender created after migration 0117 starts here. */
-export const INITIAL_TRANSFER_STATUS: TransferConfirmationStatus = 'pending';
-
 /** Confirmations that count as received money. */
 const CONFIRMED_STATUSES: ReadonlySet<TransferConfirmationStatus> = new Set([
   'manual_confirmed',

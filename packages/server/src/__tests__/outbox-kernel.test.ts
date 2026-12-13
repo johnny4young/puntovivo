@@ -314,11 +314,10 @@ describe('createOutboxKernel — concurrency', () => {
       kernel.claimNext(db, { tenantId, workerId: 'wA' }),
       kernel.claimNext(db, { tenantId, workerId: 'wB' }),
     ]);
-    if (a && b) {
-      expect(a.id).not.toBe(b.id);
-    } else {
-      expect(a === null || b === null).toBe(true);
-    }
+    // The row must be claimed, and never by both workers.
+    const claimedIds = [a, b].flatMap(row => (row ? [row.id] : []));
+    expect(claimedIds.length).toBeGreaterThan(0);
+    expect(new Set(claimedIds).size).toBe(claimedIds.length);
   });
 
   it('does not claim a row that completed between candidate read and update', async () => {
