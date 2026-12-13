@@ -340,6 +340,14 @@ describe(' fiscal profile migration', () => {
       environment: 'habilitacion',
       softwareId: null,
       softwarePin: null,
+      dianOutageDeclared: false,
+      dianOutageStartedAt: null,
+      dianOutageRestoredAt: null,
+      contingencyResolutionNumber: null,
+      contingencyPrefix: null,
+      contingencyRangeFrom: null,
+      contingencyRangeTo: null,
+      contingencyCurrentNumber: null,
     });
 
     const audit = await db
