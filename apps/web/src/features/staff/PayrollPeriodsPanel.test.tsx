@@ -6,8 +6,27 @@ import i18next from '@/i18n';
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   close: vi.fn(),
+  setOverride: vi.fn(),
   invalidate: vi.fn(),
   refetch: vi.fn(),
+  policyStatus: {
+    businessDate: '2026-12-13',
+    horizon: { lastEffectiveUntil: '2028-01-01', daysRemaining: 384 },
+    policies: [
+      {
+        policyVersion: 'co-prepayroll-2027-h1-provisional-v1',
+        legalStatus: 'provisional_pending_annual_decree',
+        effectiveFrom: '2027-01-01',
+        effectiveUntil: '2027-07-01',
+        minimumMonthlyWage: 1_750_905,
+        transportAssistance: 249_095,
+      },
+    ],
+    overrides: {} as Record<
+      string,
+      { year: number; minimumMonthlyWage: number; transportAssistance: number; note: string }
+    >,
+  },
   data: { items: [], nextCursor: null } as {
     items: Array<Record<string, unknown>>;
     nextCursor: null | { fromDate: string; id: string };
@@ -21,12 +40,33 @@ vi.mock('@/lib/trpc', () => ({
         payroll: Object.assign(vi.fn(), {
           invalidate: mocks.invalidate,
           periods: { invalidate: mocks.invalidate },
+          policy: { status: { invalidate: mocks.invalidate } },
         }),
       },
       auditLogs: { invalidate: mocks.invalidate },
     }),
     workforce: {
       payroll: {
+        policy: {
+          status: {
+            useQuery: () => ({
+              data: mocks.policyStatus,
+              isPending: false,
+              isFetching: false,
+              error: null,
+            }),
+          },
+          setAnnualOverride: {
+            useMutation: (opts?: { onSuccess?: () => Promise<void> }) => ({
+              mutateAsync: async (input: unknown) => {
+                const res = await mocks.setOverride(input);
+                await opts?.onSuccess?.();
+                return res;
+              },
+              isPending: false,
+            }),
+          },
+        },
         periods: {
           list: {
             useQuery: () => ({
@@ -60,6 +100,13 @@ beforeEach(async () => {
   await i18next.changeLanguage('en');
   mocks.create.mockReset().mockResolvedValue({ id: 'period-1', status: 'open', version: 1 });
   mocks.close.mockReset().mockResolvedValue({ id: 'period-1', status: 'closed', version: 2 });
+  mocks.setOverride.mockReset().mockResolvedValue({
+    year: 2027,
+    minimumMonthlyWage: 1_900_000,
+    transportAssistance: 270_000,
+    note: 'Decree 2027',
+  });
+  mocks.policyStatus.overrides = {};
   mocks.invalidate.mockReset().mockResolvedValue(undefined);
   mocks.refetch.mockReset().mockResolvedValue(undefined);
   mocks.data = { items: [], nextCursor: null };
@@ -150,5 +197,41 @@ describe('PayrollPeriodsPanel', () => {
       within(dialog).getByText('A pre-payroll period cannot exceed 31 calendar days.')
     ).toBeInTheDocument();
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('displays provisional 2027 policy parameters and saves an audited annual override', async () => {
+    const user = userEvent.setup();
+    render(<PayrollPeriodsPanel onOpenRuns={vi.fn()} />);
+
+    const card = screen.getByTestId('payroll-annual-policy-card');
+    expect(
+      within(card).getByText('Provisional 2027 parameters (decree pending)')
+    ).toBeInTheDocument();
+    expect(within(card).getByText(/2027-12-31/)).toBeInTheDocument();
+
+    await user.click(within(card).getByRole('button', { name: 'Confirm SMMLV & transport' }));
+    const wageInput = within(card).getByLabelText('SMMLV (COP)');
+    const transportInput = within(card).getByLabelText('Transport assistance (COP)');
+    const noteInput = within(card).getByLabelText('Decree or reference');
+
+    // Reject dot-formatted / blank transport inputs before calling server
+    await user.clear(transportInput);
+    await user.type(transportInput, '270.000');
+    await user.type(noteInput, 'Decree 2027');
+    await user.click(within(card).getByRole('button', { name: 'Save' }));
+    expect(mocks.setOverride).not.toHaveBeenCalled();
+
+    await user.clear(wageInput);
+    await user.type(wageInput, '1900000');
+    await user.clear(transportInput);
+    await user.type(transportInput, '270000');
+    await user.click(within(card).getByRole('button', { name: 'Save' }));
+
+    expect(mocks.setOverride).toHaveBeenCalledWith({
+      year: 2027,
+      minimumMonthlyWage: 1_900_000,
+      transportAssistance: 270_000,
+      note: 'Decree 2027',
+    });
   });
 });

@@ -196,9 +196,9 @@ describe('payroll tRPC router', () => {
     await expect(
       appRouter.createCaller(context()).workforce.payroll.periods.create({
         ...periodInput,
-        fromDate: '2027-01-01',
-        untilDate: '2027-02-01',
-        payDate: '2027-02-05',
+        fromDate: '2028-01-01',
+        untilDate: '2028-02-01',
+        payDate: '2028-02-05',
       })
     ).rejects.toMatchObject({ cause: { errorCode: 'PAYROLL_POLICY_UNAVAILABLE' } });
     await expect(
@@ -206,6 +206,52 @@ describe('payroll tRPC router', () => {
         .createCaller(context({ role: 'manager' }))
         .workforce.payroll.profiles.list({ limit: 10 })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      appRouter.createCaller(context({ role: 'manager' })).workforce.payroll.policy.status()
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      appRouter
+        .createCaller(context({ role: 'manager' }))
+        .workforce.payroll.policy.setAnnualOverride({
+          year: 2027,
+          minimumMonthlyWage: 1_900_000,
+          transportAssistance: 270_000,
+          note: 'Decreto SMMLV 2027 oficial',
+        })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.workforce.payroll.policy.setAnnualOverride({
+        year: 2028,
+        minimumMonthlyWage: 1_900_000,
+        transportAssistance: 270_000,
+        note: 'Unsupported future year',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const initialStatus = await caller.workforce.payroll.policy.status();
+    expect(initialStatus.horizon.lastEffectiveUntil).toBe('2028-01-01');
+    const saved = await caller.workforce.payroll.policy.setAnnualOverride({
+      year: 2027,
+      minimumMonthlyWage: 1_900_000,
+      transportAssistance: 270_000,
+      note: 'Decreto SMMLV 2027 oficial',
+    });
+    expect(saved).toMatchObject({
+      year: 2027,
+      minimumMonthlyWage: 1_900_000,
+      transportAssistance: 270_000,
+    });
+    const updatedStatus = await caller.workforce.payroll.policy.status();
+    expect(updatedStatus.overrides['2027']?.minimumMonthlyWage).toBe(1_900_000);
+    const overrideAudit = getDatabase()
+      .select()
+      .from(auditLogs)
+      .all()
+      .find(row => row.action === 'payroll_policy.annual_override.updated');
+    expect(overrideAudit?.metadata).toMatchObject({
+      year: 2027,
+      note: 'Decreto SMMLV 2027 oficial',
+    });
   });
 
   it('paginates private profile reads and never crosses the tenant boundary', async () => {

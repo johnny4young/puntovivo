@@ -7,6 +7,7 @@ import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { isEmploymentDate } from './employmentTypes';
+import { PayrollAnnualPolicyCard } from './PayrollAnnualPolicyCard';
 import { payrollPeriodDateIssue, type PayrollPeriod } from './payrollTypes';
 
 interface PeriodFormValues {
@@ -80,6 +81,7 @@ export function PayrollPeriodsPanel({
           {t('periods.actions.create')}
         </Button>
       </div>
+      <PayrollAnnualPolicyCard />
       <div className="flex flex-wrap items-end gap-4 rounded-xl border border-line bg-surface-1 p-4">
         <label className="block">
           <span className="label">{t('periods.filters.status')}</span>
