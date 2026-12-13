@@ -67,7 +67,7 @@ export function PosTouchQuantityBadge({ id, label }: { id: string; label: string
   return (
     <span
       data-testid={`pos-touch-quantity-${id}`}
-      className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-primary-600 px-1.5 text-xs font-semibold tabular-nums text-white"
+      className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold tabular-nums text-primary-foreground"
     >
       {label}
     </span>

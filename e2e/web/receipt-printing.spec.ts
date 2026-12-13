@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { attachClientIssueTracker, expectNoClientIssues, login, resetSession } from './support/app';
-import { seedReceiptPrintingScenario } from './support/db';
+import { seedIsolatedSaleScenario } from './support/db';
 import { addProductToCartViaKeyboard } from './support/sales-keyboard';
 
 for (const spanish of [false, true]) {
@@ -8,7 +8,7 @@ for (const spanish of [false, true]) {
     page,
     context,
   }, testInfo) => {
-    const scenario = seedReceiptPrintingScenario(`print-${testInfo.parallelIndex}-${Date.now()}`);
+    const scenario = seedIsolatedSaleScenario(`print-${testInfo.parallelIndex}-${Date.now()}`);
     const tracker = attachClientIssueTracker(page);
     // The real receipt window and HTML load normally; the final browser print
     // actuator is replaced so this regression never submits a physical job.
@@ -65,9 +65,7 @@ for (const spanish of [false, true]) {
       page,
       context,
     }, testInfo) => {
-      const scenario = seedReceiptPrintingScenario(
-        `failure-${testInfo.parallelIndex}-${Date.now()}`
-      );
+      const scenario = seedIsolatedSaleScenario(`failure-${testInfo.parallelIndex}-${Date.now()}`);
       const tracker = attachClientIssueTracker(page);
       await context.addInitScript(
         language => {

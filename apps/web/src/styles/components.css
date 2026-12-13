@@ -1364,11 +1364,29 @@
     padding-inline: 0.5rem;
   }
 
-  /* Narrow phones drop the icons so the three names keep their size. */
-  @media (max-width: 399px) {
+  /* The count drops under its name when the key has no room for both. */
+  .sales-secondary-key.sales-phone-key {
+    flex-wrap: wrap;
+    gap: 0 0.375rem;
+    line-height: 1.2;
+  }
+
+  /* Phones drop the icons so the three names keep their size. */
+  @media (max-width: 519px) {
     .sales-phone-key > svg,
     .sales-phone-key .sales-credit-key-label > svg {
       display: none;
+    }
+  }
+
+  @media (max-width: 359px) {
+    .sales-secondary-key.sales-phone-key,
+    .sales-secondary-key.sales-phone-key .sales-credit-key-label {
+      font-size: 0.8125rem;
+    }
+
+    .sales-secondary-key.sales-phone-key {
+      padding-inline: 0.1875rem;
     }
   }
 

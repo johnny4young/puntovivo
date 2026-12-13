@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openInventoryView } from '../shared/inventory-views';
 import {
   attachClientIssueTracker,
   clickCashSessionMenuAction,
@@ -876,7 +877,7 @@ test.describe('web business flows', () => {
       .click();
     await page.getByRole('option', { name: targetSite.name, exact: true }).click();
 
-    await page.getByRole('button', { name: 'Stock Query' }).click();
+    await openInventoryView(page, 'stock');
     await page.getByPlaceholder('Search stock by product...').fill(scenario.product.name);
 
     // Seeded product names derive from `seed = parallelIndex-Date.now()`
@@ -921,7 +922,7 @@ test.describe('web business flows', () => {
       expectedOnHand: nextPrimaryStock,
     });
 
-    await page.getByRole('button', { name: 'Movements' }).click();
+    await openInventoryView(page, 'movements');
     const movementSiteScope = page.getByLabel('Movement site');
     await expect(movementSiteScope).toHaveValue('current');
     await movementSiteScope.selectOption('all');

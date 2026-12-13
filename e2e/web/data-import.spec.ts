@@ -3,6 +3,7 @@ import path from 'node:path';
 import { mkdir, readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 
+import { openInventoryView } from '../shared/inventory-views.js';
 import {
   attachClientIssueTracker,
   ensureLanguage,
@@ -193,7 +194,7 @@ test.describe('launch data import', () => {
     await expect(page.getByText(productName, { exact: true })).toBeVisible({ timeout: 15_000 });
 
     await page.goto('/inventory');
-    await page.getByRole('button', { name: 'Stock Query' }).click();
+    await openInventoryView(page, 'stock');
     await page.getByPlaceholder('Search stock by product...').fill(productName);
     const stockRow = page.locator('tr', { hasText: productSku }).first();
     await expect(stockRow).toBeVisible({ timeout: 15_000 });

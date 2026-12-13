@@ -9,7 +9,7 @@ import {
   expectNoClientIssues,
   login,
 } from './support/app';
-import { seedReceiptPrintingScenario } from './support/db';
+import { seedIsolatedSaleScenario } from './support/db';
 
 test('each price tier exposes distinct named controls in EN and ES', async ({ page }) => {
   const issues = attachClientIssueTracker(page);
@@ -83,7 +83,7 @@ test('each price tier exposes distinct named controls in EN and ES', async ({ pa
 test('products reads redact cost and margin for cashier and flag at-minimum stock as low', async ({
   browser,
 }) => {
-  const scenario = seedReceiptPrintingScenario(`cost-redaction-${Date.now()}`);
+  const scenario = seedIsolatedSaleScenario(`cost-redaction-${Date.now()}`);
   const db = new Database(path.join(process.cwd(), 'packages/server/data/local.db'));
   db.pragma('busy_timeout = 5000');
   try {

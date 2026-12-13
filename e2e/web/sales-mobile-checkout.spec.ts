@@ -31,6 +31,7 @@ const VIEWPORTS = [
   { width: 320, height: 812 },
   { width: 375, height: 812 },
   { width: 390, height: 844 },
+  { width: 430, height: 932 },
   { width: 768, height: 1024 },
   { width: 375, height: 406 },
 ];
@@ -61,7 +62,24 @@ for (const spanish of [false, true]) {
     });
     await expect(charge).toBeDisabled();
     await expect(bar.getByRole('button', { name: closeName, exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: closeName, exact: true })).toBeEnabled();
+    // Closing the register lives in the cash session menu, away from the charge bar.
+    await page
+      .getByRole('button', { name: spanish ? 'Caja' : 'Cash session', exact: true })
+      .click();
+    await expect(page.getByRole('menuitem', { name: closeName, exact: true })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menuitem', { name: closeName, exact: true })).toBeHidden();
+
+    // A parked sale adds a count to the widest key, so the bar is measured with one waiting.
+    await addProductToCartViaKeyboard(page, scenario.product.sku);
+    await bar.getByTestId('mobile-checkout-suspend').click();
+    await page.getByTestId('suspend-label-input').fill('Mesa 5');
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: spanish ? 'Suspender' : 'Suspend', exact: true })
+      .click();
+    await expect(bar.getByTestId('mobile-suspended-count')).toBeVisible();
+    await expect(charge).toBeDisabled();
     await addProductToCartViaKeyboard(page, scenario.product.sku);
     await expect(total).toContainText(/123[.,]456[.,]789/);
     await expect(bar.getByTestId('mobile-checkout-caption')).toHaveText(

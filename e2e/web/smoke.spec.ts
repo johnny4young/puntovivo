@@ -32,7 +32,8 @@ const adminRoutes = [
   {
     label: 'Review stock',
     path: '/inventory',
-    assertion: async page => page.getByRole('tab', { name: /Movements|Stock|Existencias/i }).first(),
+    assertion: async page =>
+      page.getByRole('tab', { name: /Movements|Stock|Existencias/i }).first(),
   },
   {
     label: 'Orders',
@@ -602,6 +603,7 @@ test.describe('web smoke', () => {
     await expect(page.getByText('Vendido hoy')).toBeVisible();
     await expect(page.getByTestId('today-sales-total')).toBeVisible();
     await expect(page.getByText(/tenant activo/i)).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Tendencias', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Ingresos 30 días' })).toBeVisible();
 
     await expectNoClientIssues(tracker);

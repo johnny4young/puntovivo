@@ -37,7 +37,12 @@
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { electronTest as test, ELECTRON_E2E_DB_KEY, expect } from './fixtures.js';
-import { attachClientIssueTracker, E2E_USERS, expectNoClientIssues } from '../web/support/app.js';
+import {
+  attachClientIssueTracker,
+  E2E_USERS,
+  ensureLanguage,
+  expectNoClientIssues,
+} from '../web/support/app.js';
 import { startFakeS3Provider } from './support/fake-s3.js';
 import { goToRoute } from './support/journey.js';
 
@@ -67,9 +72,10 @@ test.describe('Electron smoke', () => {
     // URL + shell are not enough: wait for a data-backed dashboard metric so
     // the smoke cannot pass (or capture evidence) while the lazy route still
     // shows its loading skeleton.
-    await expect(page.getByText(/today's sales|ventas de hoy/i).first()).toBeVisible({
+    await expect(page.getByText(/sold today|vendido hoy/i).first()).toBeVisible({
       timeout: 30_000,
     });
+    await expect(page.getByTestId('today-sales-total')).toHaveText(/\d/, { timeout: 30_000 });
 
     // Preserve the original shell evidence while the second screenshot below
     // records the new main-to-renderer protection contract.
@@ -314,12 +320,7 @@ test.describe('Electron smoke', () => {
 
     // Review proof: switch the live renderer to neutral LATAM Spanish and
     // assert the newly added cloud surface without reloading the desktop app.
-    const languageTrigger = page
-      .locator('header button[aria-haspopup="listbox"]')
-      .filter({ hasText: /System|Sistema|English|Español/ })
-      .first();
-    await languageTrigger.click();
-    await page.getByRole('option', { name: 'Español' }).click();
+    await ensureLanguage(page, 'es');
     await expect(
       cloudPanel.getByRole('heading', { name: 'Bóveda en la nube compatible con S3' })
     ).toBeVisible();

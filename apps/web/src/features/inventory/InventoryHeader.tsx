@@ -144,7 +144,7 @@ export function InventoryHeader({
                 className={cn(
                   'rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
                   isSelected
-                    ? 'border-primary-600 bg-primary-600 text-white'
+                    ? 'border-primary bg-primary text-primary-foreground'
                     : 'border-line bg-surface text-secondary-700 hover:bg-surface-2'
                 )}
                 onClick={() => onViewChange(view)}

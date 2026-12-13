@@ -132,13 +132,13 @@ test.describe('assistive-technology sweep', () => {
   }, testInfo: TestInfo) => {
     // Hold the real split-chunk request so reduced-motion coverage includes
     // the loading state instead of passing only when the module is cached.
-    let releaseTipChunk = () => {};
-    const tipChunkGate = new Promise<void>(resolve => {
-      releaseTipChunk = resolve;
+    let releaseTenderChunk = () => {};
+    const tenderChunkGate = new Promise<void>(resolve => {
+      releaseTenderChunk = resolve;
     });
-    const tipChunkUrl = /\/SalePaymentTipSection\.tsx(?:\?|$)/;
-    await page.route(tipChunkUrl, async route => {
-      await tipChunkGate;
+    const tenderChunkUrl = /\/SalePaymentSingleTenderSection\.tsx(?:\?|$)/;
+    await page.route(tenderChunkUrl, async route => {
+      await tenderChunkGate;
       await route.continue();
     });
     try {
@@ -157,7 +157,14 @@ test.describe('assistive-technology sweep', () => {
       const dialog = page.getByRole('dialog', { name: 'Charge Sale' });
       const drawer = page.getByTestId('sale-payment-drawer');
       await expect(dialog).toBeVisible();
-      await expect(drawer.getByRole('status', { name: 'Loading...', exact: true })).toBeVisible();
+      // Other lazy sections can be loading too; the held one owns the amount field.
+      await expect(
+        drawer
+          .getByRole('status')
+          .filter({ hasText: /^Loading\.\.\.$/ })
+          .first()
+      ).toBeVisible();
+      await expect(drawer.getByLabel('Amount received')).toHaveCount(0);
       expect(
         await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
       ).toBe(true);
@@ -190,7 +197,7 @@ test.describe('assistive-technology sweep', () => {
       await expectSearchInputFocused(page);
       await expectNoClientIssues(tracker);
     } finally {
-      releaseTipChunk();
+      releaseTenderChunk();
       await page.unrouteAll({ behavior: 'wait' });
     }
   });

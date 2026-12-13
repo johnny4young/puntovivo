@@ -4,6 +4,7 @@ import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
+import { openInventoryView } from '../shared/inventory-views.js';
 import {
   attachClientIssueTracker,
   ensureLanguage,
@@ -175,6 +176,7 @@ test('manager procures an exact lot and freezes it through a transformation', as
   // the app-wide five-minute cache window, after the transformation consumes
   // the lot. This catches stale debit controls rather than merely exercising a
   // first read of the post-transformation state.
+  await page.getByTestId('purchases-tab-history').click();
   await page.getByPlaceholder('Search by purchase number...').fill(purchase.purchaseNumber);
   await page.getByRole('button', { name: `View ${purchase.purchaseNumber}` }).click();
   const initialPurchaseDetails = page.getByRole('dialog', {
@@ -196,7 +198,7 @@ test('manager procures an exact lot and freezes it through a transformation', as
 
   await page.keyboard.press('Alt+3');
   await expect(page).toHaveURL(/\/inventory$/);
-  await page.getByRole('tab', { name: 'Transformations' }).click();
+  await openInventoryView(page, 'transformations');
   await expect(page.getByTestId('inventory-transformations-panel')).toBeVisible();
   await page.getByRole('button', { name: 'New recipe' }).click();
   const recipeDialog = page.getByRole('dialog', { name: 'Create transformation recipe' });
@@ -309,7 +311,7 @@ test('manager procures an exact lot and freezes it through a transformation', as
   await page.keyboard.press('Alt+3');
   await expect(page).toHaveURL(/\/inventory$/);
   await page.reload();
-  await page.getByRole('tab', { name: 'Transformations' }).click();
+  await openInventoryView(page, 'transformations');
   const persistedHistory = page.locator('article').filter({ hasText: recipeName }).last();
   await expect(persistedHistory).toContainText('Completed');
   await captureEvidence(page, 'pr8-lot-transformation-reload');

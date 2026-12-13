@@ -250,7 +250,7 @@ export function PurchasesPage() {
               >
                 <span>{t('page.tabs.newPurchase')}</span>
                 {cartItems.length > 0 && (
-                  <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary-600 px-1.5 text-[11px] font-bold text-white">
+                  <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-bold text-primary-foreground">
                     {cartItems.length}
                   </span>
                 )}

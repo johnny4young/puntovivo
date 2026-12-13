@@ -18,7 +18,6 @@ import { RouteErrorBoundary } from '@/components/feedback/AppErrorBoundary';
 import { StaffSwitchModal } from '@/features/auth/StaffSwitchModal';
 import { useRecoveryCodeMissing } from '@/features/auth/useRecoveryCodeMissing';
 import { useAuth } from '@/features/auth/AuthProvider';
-import { useIsModuleActive } from '@/features/modules';
 import { useTenant } from '@/features/tenant/TenantProvider';
 import { FiscalContingencyIndicator } from '@/features/fiscal/FiscalContingencyIndicator';
 import { SyncConflictsPill } from './SyncConflictsPill';
@@ -71,7 +70,6 @@ export function Header({ onOpenSidebar, onOpenFirstSaleGuide }: HeaderProps) {
   const [isStaffSwitchOpen, setIsStaffSwitchOpen] = useState(false);
   const [isRecoveryCodeOpen, setIsRecoveryCodeOpen] = useState(false);
   const recoveryCodeMissing = useRecoveryCodeMissing(user?.role === 'admin');
-  const anomalyDetectionActive = useIsModuleActive('anomaly-detection');
   const userMenuId = 'header-user-menu';
   const accountRef = useRef<HTMLDivElement>(null);
   const accountButtonRef = useRef<HTMLButtonElement>(null);
@@ -227,8 +225,8 @@ export function Header({ onOpenSidebar, onOpenFirstSaleGuide }: HeaderProps) {
             </span>
           </div>
 
-          {anomalyDetectionActive &&
-            user &&
+          {/* Loss-prevention rules run without the anomaly-detection module, so their alerts do too. */}
+          {user &&
             ['admin', 'manager'].includes(user.role) &&
             (currentSite ? (
               <Suspense

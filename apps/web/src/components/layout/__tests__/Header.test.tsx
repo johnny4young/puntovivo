@@ -7,20 +7,20 @@ import esSettings from '@/i18n/locales/es/settings.json';
 import { shortcutDisplayFor } from '@/lib/shortcuts';
 import { Header } from '../Header';
 
-const { switchSite, openPalette, auth, recoveryCode, anomalyModule } = vi.hoisted(() => ({
+const { switchSite, openPalette, auth, recoveryCode } = vi.hoisted(() => ({
   switchSite: vi.fn(),
   openPalette: vi.fn(),
   auth: { role: 'viewer' },
   recoveryCode: { missing: false },
-  anomalyModule: { active: true },
 }));
 vi.mock('@/features/modules', () => ({
-  useIsModuleActive: (moduleId: string) =>
-    moduleId === 'anomaly-detection' ? anomalyModule.active : true,
+  useIsModuleActive: (moduleId: string) => moduleId !== 'anomaly-detection',
 }));
 vi.mock('@/features/loss-prevention/LossPreventionAlertCenter', () => ({
   LossPreventionAlertCenter: () => <div data-testid="loss-prevention-alert-center" />,
 }));
+// The real queue is lazy too and needs a tRPC provider once it lands.
+vi.mock('@/features/approvals/ManagerApprovalQueue', () => ({ ManagerApprovalQueue: () => null }));
 vi.mock('@/features/auth/AuthProvider', () => ({
   useAuth: () => ({
     user: { name: 'María Alejandra Rodríguez', role: auth.role, email: 'reader@example.test' },
@@ -58,7 +58,6 @@ vi.mock('@/hooks/useOfflineSync', () => ({
 beforeEach(async () => {
   auth.role = 'viewer';
   recoveryCode.missing = false;
-  anomalyModule.active = false;
   await i18next.changeLanguage('en');
 });
 
@@ -130,7 +129,7 @@ describe('Header accessible names', () => {
     it.each(USER_ROLES)('label the %s role as the users page does', async role => {
       auth.role = role;
       await i18next.changeLanguage(locale);
-      render(<Header onOpenSidebar={vi.fn()} />);
+      await renderHeader();
       const account = screen.getByRole('button', {
         name: `${accountPrefix} María Alejandra Rodríguez, ${labels[role]}`,
       });
@@ -143,6 +142,10 @@ async function renderHeader() {
   await act(async () => {
     render(<Header onOpenSidebar={vi.fn()} />);
   });
+  // The alert center is lazy: let it load here so it never resolves outside act.
+  if (['admin', 'manager'].includes(auth.role)) {
+    await screen.findByTestId('loss-prevention-alert-center');
+  }
 }
 
 async function openAccountMenu() {
@@ -179,14 +182,18 @@ describe('Header recovery code', () => {
     expect(screen.queryByRole('button', { name: /Recovery code/ })).not.toBeInTheDocument();
   });
 
-  it('skips mounting LossPreventionAlertCenter when anomaly-detection module is inactive', async () => {
-    auth.role = 'admin';
-    anomalyModule.active = false;
+  it.each(['admin', 'manager'])(
+    'shows loss-prevention alerts to a %s without the anomaly-detection module',
+    async role => {
+      auth.role = role;
+      await renderHeader();
+      expect(await screen.findByTestId('loss-prevention-alert-center')).toBeInTheDocument();
+    }
+  );
+
+  it.each(['cashier', 'viewer'])('never mounts loss-prevention alerts for a %s', async role => {
+    auth.role = role;
     await renderHeader();
     expect(screen.queryByTestId('loss-prevention-alert-center')).not.toBeInTheDocument();
-
-    anomalyModule.active = true;
-    await renderHeader();
-    expect(await screen.findByTestId('loss-prevention-alert-center')).toBeInTheDocument();
   });
 });

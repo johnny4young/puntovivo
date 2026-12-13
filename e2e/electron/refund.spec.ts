@@ -110,9 +110,14 @@ test.describe('refund on the desktop app', () => {
     await confirm.click();
     await expect(refund).toBeHidden({ timeout: 15_000 });
 
-    // The sale details modal closes back into the already-open history drawer.
-    // Its invalidated payment badge is the deterministic completion signal;
-    // the success toast is intentionally transient.
+    // Sale details stays open after a return so an exchange can start from it.
+    // Closing it goes back to the history drawer, whose invalidated payment
+    // badge is the completion signal; the success toast is transient.
+    await details
+      .getByRole('button', { name: /^(close|cerrar)$/i })
+      .first()
+      .click();
+    await expect(details).toBeHidden();
     const history = page.getByTestId('sales-history-drawer');
     await expect(history).toBeVisible();
     await history
