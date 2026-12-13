@@ -68,7 +68,8 @@ export function assertNotPairedDeviceForTenantWideAction(ctx: Pick<Context, 'pai
  * and missing `x-site-id` headers on multi-site tenants with `SITE_HEADER_REQUIRED`.
  */
 export function requireRequestSiteId(
-  ctx: Pick<Context, 'siteId' | 'pairedSiteId' | 'siteSelectionError'>
+  ctx: Pick<Context, 'siteId' | 'pairedSiteId' | 'siteSelectionError'> &
+    Partial<Pick<Context, 'db' | 'tenantId'>>
 ): string {
   if (ctx.siteSelectionError === 'DEVICE_PAIRED_SITE_MISMATCH') {
     throwServerError({
@@ -87,7 +88,29 @@ export function requireRequestSiteId(
         : 'The requested x-site-id does not match an active site for this tenant',
     });
   }
+  if (ctx.siteSelectionError === 'SITE_HEADER_REQUIRED') {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'SITE_HEADER_REQUIRED',
+      message: 'An explicit active x-site-id header is required for multi-site tenants',
+    });
+  }
   if (!ctx.siteId) {
+    // Direct tRPC callers (e.g. unit tests bypassing HTTP context resolution)
+    // may omit `siteId` on a single-site tenant. Preserve single-site fallback
+    // while failing closed for multi-site tenants and zero-site tenants.
+    if (ctx.db && ctx.tenantId && !ctx.pairedSiteId) {
+      const activeSites = ctx.db
+        .select({ id: sites.id })
+        .from(sites)
+        .where(and(eq(sites.tenantId, ctx.tenantId), eq(sites.isActive, true)))
+        .orderBy(asc(sites.name))
+        .limit(2)
+        .all();
+      if (activeSites.length === 1 && activeSites[0]) {
+        return activeSites[0].id;
+      }
+    }
     throwServerError({
       trpcCode: 'BAD_REQUEST',
       errorCode: 'SITE_HEADER_REQUIRED',
