@@ -11,7 +11,8 @@
  *
  * @module features/customers/CustomersPage.test
  */
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Suspense } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { disposePersonalDataMock, exportPersonalDataMock, useAuthMock } = vi.hoisted(() => ({
@@ -153,6 +154,7 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
+import i18n from '@/i18n';
 import { CustomersPage } from './CustomersPage';
 
 describe('CustomersPage default column set', () => {
@@ -232,6 +234,19 @@ describe('CustomersPage default column set', () => {
       version: customer.version,
       confirmation: customer.name,
     });
+  });
+
+  it('loads the delivery error copy that a refused disposal shows', async () => {
+    i18n.removeResourceBundle('en', 'fulfillmentErrors');
+
+    render(
+      <Suspense fallback={null}>
+        <CustomersPage />
+      </Suspense>
+    );
+
+    await waitFor(() => expect(i18n.hasResourceBundle('en', 'fulfillmentErrors')).toBe(true));
+    expect(await screen.findByText(customer.name)).toBeInTheDocument();
   });
 });
 

@@ -5,6 +5,7 @@
     "DELIVERY_REFERENCE_INVALID": "Seleccione una venta completada sin devoluciones y un cliente válido de esta sede.",
     "DELIVERY_SALE_ALREADY_LINKED": "Esta venta ya tiene un domicilio vinculado. Revise la lista antes de continuar.",
     "DELIVERY_COURIER_REQUIRED": "Asigne un repartidor antes de despachar el domicilio.",
+    "DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL": "Este cliente tiene domicilios en curso. Entréguelos o cancélelos antes de anonimizar sus datos.",
     "RESERVATION_NOT_FOUND": "La reserva o mesa no está disponible en esta sede.",
     "RESERVATION_SLOT_CONFLICT": "La mesa está ocupada o tiene una reserva que se cruza. Revise su horario antes de intentar de nuevo.",
     "RESERVATION_STATE_INVALID": "La reserva no puede realizar esta acción. Revise su estado, horario, mesa asignada y cantidad de comensales.",

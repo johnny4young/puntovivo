@@ -40,8 +40,11 @@ import {
 } from '../../services/customer-privacy/export.js';
 import {
   ANONYMIZED_CUSTOMER_NAME,
+  anonymizeCustomerDeliveryOrders,
+  countActiveCustomerDeliveryOrders,
   getCustomerPrivacyDispositionPreview,
 } from '../../services/customer-privacy/disposition.js';
+import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
 import { resolveTenantCurrency } from '../../lib/currency.js';
 import { validateCustomerCatalogCode } from '../../services/customers/catalog-validation.js';
@@ -182,7 +185,9 @@ export const customersRouter = router({
    * Dispose of mutable customer PII after an explicit, versioned confirmation.
    * Linked legal/financial records force anonymization; an unlinked profile is
    * physically deleted. Historical customer audit payloads are scrubbed in
-   * either path before the PII-free disposition event is appended.
+   * either path before the PII-free disposition event is appended. Anonymizing
+   * also scrubs the recipient copy kept in delivery orders, so it waits until
+   * none of the customer's deliveries is still in progress.
    */
   disposePersonalData: adminProcedure
     .input(disposeCustomerPersonalDataInput)
@@ -201,6 +206,14 @@ export const customersRouter = router({
             throw new TRPCError({
               code: 'BAD_REQUEST',
               message: 'Confirmation does not match the customer name',
+            });
+          }
+          if (countActiveCustomerDeliveryOrders(tx, ctx.tenantId, input.id) > 0) {
+            // The courier still needs the address; anonymize once the delivery is closed.
+            throwServerError({
+              trpcCode: 'CONFLICT',
+              errorCode: 'DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL',
+              message: 'Customer has deliveries in progress; deliver or cancel them first',
             });
           }
 
@@ -346,6 +359,8 @@ export const customersRouter = router({
             )
             .run() as { changes?: number };
           assertVersionedWriteApplied('customer', versionedUpdate.changes ?? 0, input.version);
+          // Deliveries copy the recipient's name, phone and address; scrub that copy too.
+          anonymizeCustomerDeliveryOrders(tx, ctx.tenantId, input.id, now);
 
           writeAuditLog({
             tx,
