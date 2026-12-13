@@ -9,6 +9,7 @@
  * - WCAG luminance + contrast formulas.
  * - Scope walker (`:root`, `.dark`).
  * - Default 4.5:1 floor for shared button token pairs.
+ * - Source scan for white text on strong primary fills.
  *
  * @module scripts/check-contrast.test
  */
@@ -29,7 +30,9 @@ import {
   evaluateScope,
   resolveCustomProperty,
   resolveThemeScopes,
+  findWhiteOnPrimary,
   runCli,
+  runSourceCheck,
 } from './check-contrast.mjs';
 
 async function runWithTheme(source, errors = []) {
@@ -496,4 +499,64 @@ test('contrast gate explains why an enforced theme pair cannot be measured', asy
     errors.join('\n'),
     /:root: destructive \/ destructive-foreground: unmeasurable color \(--destructive-foreground: oklch\(0\.993 0\.003 229 \/ 0\.5\)\)/
   );
+});
+
+test('findWhiteOnPrimary reports white text on every strong primary fill', () => {
+  const unsafe = [
+    '<button className="rounded bg-primary-700 px-3 text-white" />',
+    '<b className="bg-primary-600 text-white" />',
+    '<b className="bg-primary-950 text-white/70" />',
+    '<b className="bg-primary text-white hover:bg-primary-700" />',
+    '<b className="bg-gradient-to-br from-primary-950 to-primary-800 text-white" />',
+    "<b className={cn('text-white', on ? 'bg-primary-700' : 'bg-muted')} />",
+    "<b className={cn('text-white', on && 'bg-primary-700')} />",
+    "<b className={cn('text-white', { 'bg-primary-700': on })} />",
+    "<b className={`text-white ${on ? 'bg-primary-700' : ''}`} />",
+    "const tone = { active: 'bg-primary-700 text-white' };",
+  ];
+  for (const source of unsafe) {
+    assert.deepEqual(findWhiteOnPrimary(`\n${source}`, 'sample.tsx'), [2], source);
+  }
+});
+
+test('findWhiteOnPrimary allows paired foregrounds and separate branches', () => {
+  const safe = [
+    '<b className="bg-primary text-primary-foreground hover:bg-primary-800" />',
+    '<b className="bg-danger-700 text-white" />',
+    '<b className="checked:bg-primary-600" />',
+    '<b className="border-primary-700 text-white" />',
+    "<b className={on ? 'bg-primary-800 text-primary-foreground' : 'bg-danger-700 text-white'} />",
+    "<b className={cn('p-2', on ? 'bg-primary-800' : 'bg-danger-700 text-white')} />",
+  ];
+  for (const source of safe) {
+    assert.deepEqual(findWhiteOnPrimary(source, 'sample.tsx'), [], source);
+  }
+});
+
+test('findWhiteOnPrimary reads @apply rules and ignores CSS comments', () => {
+  const css =
+    '/* @apply bg-primary-700 text-white;\n */\n.a {\n  @apply bg-primary-700 text-white;\n}';
+  assert.deepEqual(findWhiteOnPrimary(css, 'sample.css'), [4]);
+  assert.deepEqual(findWhiteOnPrimary('.a { @apply bg-primary-700; }', 'sample.css'), []);
+});
+
+test('runSourceCheck passes the web app and fails on a finding or an empty folder', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'puntovivo-contrast-source-'));
+  const errors = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  console.log = () => {};
+  console.error = message => errors.push(String(message));
+  try {
+    assert.equal(runSourceCheck(), 0, errors.join('\n'));
+    assert.equal(runSourceCheck({ sourceDir: directory }), 1);
+    assert.match(errors.at(-1), /no web source files found/);
+    writeFileSync(join(directory, 'Bad.tsx'), '<b className="bg-primary-700 text-white" />');
+    assert.equal(runSourceCheck({ sourceDir: directory }), 1);
+    assert.match(errors.at(-1), /Bad\.tsx:1/);
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
