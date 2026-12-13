@@ -42,6 +42,8 @@
       "anonymizeDescription": "Este cliente tiene registros vinculados que deben conservarse por trazabilidad fiscal, financiera u operativa. Los campos personales se anonimizarán de forma irreversible.",
       "linkedRecords_one": "{{count}} registro vinculado requiere conservación",
       "linkedRecords_other": "{{count}} registros vinculados requieren conservación",
+      "exclusivePromotionsNote_one": "Este cliente tiene {{count}} promoción exclusiva; se archivará y desvinculará al completar la disposición.",
+      "exclusivePromotionsNote_other": "Este cliente tiene {{count}} promociones exclusivas; se archivarán y desvincularán al completar la disposición.",
       "retentionNote": "Los registros vinculados y las copias fiscales inmutables se conservan según sus obligaciones. Se depuran el perfil reutilizable del cliente, los datos del destinatario en los domicilios, los datos de auditoría y las copias pendientes de sincronización.",
       "records": {
         "sales": "Ventas",

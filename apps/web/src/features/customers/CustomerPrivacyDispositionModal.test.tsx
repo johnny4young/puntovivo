@@ -24,6 +24,7 @@ const basePreview: CustomerPrivacyDispositionPreview = {
     pharmacyDispensations: 0,
   },
   totalLinkedRecords: 0,
+  exclusivePromotionsCount: 0,
   retentionReason: null,
 };
 
@@ -50,6 +51,21 @@ describe('CustomerPrivacyDispositionModal', () => {
     expect(screen.getByText('Eligible for permanent deletion')).toBeInTheDocument();
     expect(screen.getByText(/no linked transactional records/i)).toBeInTheDocument();
     expect(screen.queryByText('Sales')).not.toBeInTheDocument();
+    expect(screen.queryByText(/exclusive promotion/i)).not.toBeInTheDocument();
+  });
+
+  it('informs the admin when exclusive customer promotions will be archived and unlinked', () => {
+    renderModal({
+      ...basePreview,
+      exclusivePromotionsCount: 2,
+    });
+
+    expect(screen.getByText('Eligible for permanent deletion')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'This customer has 2 exclusive promotions; they will be archived and unlinked during disposition.'
+      )
+    ).toBeInTheDocument();
   });
 
   it('shows retained record counts before an anonymization', () => {

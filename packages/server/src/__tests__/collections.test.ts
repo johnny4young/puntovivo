@@ -27,6 +27,7 @@ import {
   paymentOutbox,
   personTypes,
   products,
+  promotions,
   quotationItems,
   quotationItemTaxComponents,
   quotations,
@@ -42,6 +43,7 @@ import {
   sales,
   sequentials,
   sites,
+  syncConflicts,
   syncOutbox,
   tenants,
   storeCreditAccounts,
@@ -1647,6 +1649,346 @@ describe('Collections tRPC Routers', () => {
         await expect(adminCaller.customers.getById({ id: customer.id })).resolves.toMatchObject({
           name: customer.name,
           privacyStatus: 'active',
+        });
+      });
+
+      it('archives and unlinks exclusive promotions when deleting or anonymizing a customer', async () => {
+        const caller = appRouter.createCaller(adminCtx());
+        const db = getDatabase();
+        const suffix = nanoid(6);
+
+        // Control promotion for another customer must remain untouched
+        const otherCustomer = await caller.customers.create({
+          name: `Other Promo Customer ${suffix}`,
+        });
+        const otherPromoId = `privacy-promo-other-${suffix}`;
+        await db.insert(promotions).values({
+          id: otherPromoId,
+          tenantId: testTenantId,
+          name: `Other VIP ${suffix}`,
+          status: 'active',
+          ruleKind: 'percentage',
+          discountPct: 12,
+          customerId: otherCustomer.id,
+          createdBy: adminUserId,
+          updatedBy: adminUserId,
+        });
+
+        // 1) Unlinked customer with an active exclusive promotion -> disposePersonalData deletes cleanly
+        const promoCustomer = await caller.customers.create({
+          name: `Promo Privacy ${suffix}`,
+          email: `promo-${suffix}@example.com`,
+        });
+        const promoId = `privacy-promo-delete-${suffix}`;
+        await db.insert(promotions).values({
+          id: promoId,
+          tenantId: testTenantId,
+          name: `VIP ${promoCustomer.name} 10%`,
+          status: 'active',
+          ruleKind: 'percentage',
+          discountPct: 10,
+          customerId: promoCustomer.id,
+          createdBy: adminUserId,
+          updatedBy: adminUserId,
+        });
+        await db.insert(syncOutbox).values({
+          id: `stale-promo-sync-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'promotions',
+          entityId: promoId,
+          operation: 'create',
+          status: 'queued',
+          payload: {
+            id: promoId,
+            name: `VIP ${promoCustomer.name} 10%`,
+            customerId: promoCustomer.id,
+            status: 'active',
+          },
+        });
+        await db.insert(syncConflicts).values({
+          id: `promo-conflict-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'promotions',
+          entityId: promoId,
+          localData: { id: promoId, customerId: promoCustomer.id, status: 'active' },
+          remoteData: { id: promoId, status: 'paused' },
+          status: 'pending',
+        });
+
+        const deletePreview = await caller.customers.previewPersonalDataDisposition({
+          id: promoCustomer.id,
+        });
+        expect(deletePreview).toMatchObject({
+          disposition: 'delete',
+          totalLinkedRecords: 0,
+          exclusivePromotionsCount: 1,
+        });
+
+        // Stale version rolls back transaction leaving exclusive promotion untouched
+        await expect(
+          caller.customers.disposePersonalData({
+            id: promoCustomer.id,
+            version: deletePreview.customer.version + 9,
+            confirmation: deletePreview.customer.name,
+          })
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+        expect(
+          await db
+            .select()
+            .from(promotions)
+            .where(and(eq(promotions.tenantId, testTenantId), eq(promotions.id, promoId)))
+            .get()
+        ).toMatchObject({ status: 'active', customerId: promoCustomer.id, version: 1 });
+
+        await expect(
+          caller.customers.disposePersonalData({
+            id: promoCustomer.id,
+            version: deletePreview.customer.version,
+            confirmation: deletePreview.customer.name,
+          })
+        ).resolves.toEqual({ success: true, id: promoCustomer.id, disposition: 'deleted' });
+
+        expect(
+          await db.select().from(customers).where(eq(customers.id, promoCustomer.id)).get()
+        ).toBeUndefined();
+
+        const archivedPromo = await db
+          .select()
+          .from(promotions)
+          .where(and(eq(promotions.tenantId, testTenantId), eq(promotions.id, promoId)))
+          .get();
+        expect(archivedPromo).toMatchObject({
+          name: '—',
+          status: 'archived',
+          customerId: null,
+          version: 2,
+          updatedBy: adminUserId,
+        });
+
+        // Unsynced 'create' without prior 'synced' row stays a 'create' with scrubbed payload
+        const promoSyncRows = await db
+          .select()
+          .from(syncOutbox)
+          .where(
+            and(
+              eq(syncOutbox.tenantId, testTenantId),
+              eq(syncOutbox.entityType, 'promotions'),
+              eq(syncOutbox.entityId, promoId)
+            )
+          )
+          .all();
+        expect(promoSyncRows).toHaveLength(1);
+        expect(promoSyncRows[0]).toMatchObject({
+          operation: 'create',
+          payload: expect.objectContaining({
+            id: promoId,
+            name: '—',
+            status: 'archived',
+            customerId: null,
+            version: 2,
+          }),
+        });
+        expect(JSON.stringify(promoSyncRows)).not.toContain(promoCustomer.name);
+
+        // Pending manual sync conflict was resolved so push is not blocked
+        const resolvedConflict = await db
+          .select()
+          .from(syncConflicts)
+          .where(eq(syncConflicts.id, `promo-conflict-${suffix}`))
+          .get();
+        expect(resolvedConflict).toMatchObject({
+          status: 'resolved',
+          resolution: 'local_wins',
+          remoteData: null,
+        });
+        expect(resolvedConflict?.localData).toMatchObject({
+          id: promoId,
+          name: '—',
+          status: 'archived',
+          customerId: null,
+        });
+
+        // Promotion audit log emitted
+        const promoAudit = await db
+          .select()
+          .from(auditLogs)
+          .where(
+            and(
+              eq(auditLogs.tenantId, testTenantId),
+              eq(auditLogs.resourceType, 'promotion'),
+              eq(auditLogs.resourceId, promoId)
+            )
+          )
+          .get();
+        expect(promoAudit).toMatchObject({
+          action: 'promotion.status_changed',
+          before: { status: 'active', version: 1 },
+          after: { status: 'archived', version: 2 },
+          metadata: { reason: 'customer_privacy_disposition', customerUnlinked: true },
+        });
+
+        const deleteAudit = await db
+          .select()
+          .from(auditLogs)
+          .where(
+            and(
+              eq(auditLogs.tenantId, testTenantId),
+              eq(auditLogs.resourceId, promoCustomer.id),
+              eq(auditLogs.action, 'customer.personal_data.delete')
+            )
+          )
+          .get();
+        expect(deleteAudit?.metadata).toMatchObject({
+          disposition: 'deleted',
+          releasedExclusivePromotionIds: [promoId],
+        });
+
+        // 2) customers.delete also unlinks and archives exclusive promotions and preserves synced history
+        const legacyDeleteCustomer = await caller.customers.create({
+          name: `Legacy Delete Promo ${suffix}`,
+        });
+        const legacyPromoId = `privacy-promo-legacy-${suffix}`;
+        await db.insert(promotions).values({
+          id: legacyPromoId,
+          tenantId: testTenantId,
+          name: `Legacy VIP ${suffix}`,
+          status: 'active',
+          ruleKind: 'percentage',
+          discountPct: 15,
+          customerId: legacyDeleteCustomer.id,
+          createdBy: adminUserId,
+          updatedBy: adminUserId,
+        });
+        await db.insert(syncOutbox).values({
+          id: `synced-promo-history-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'promotions',
+          entityId: legacyPromoId,
+          operation: 'create',
+          status: 'synced',
+          payload: { id: legacyPromoId, status: 'active' },
+        });
+
+        await expect(caller.customers.delete({ id: legacyDeleteCustomer.id })).resolves.toEqual({
+          success: true,
+          id: legacyDeleteCustomer.id,
+        });
+        expect(
+          await db.select().from(customers).where(eq(customers.id, legacyDeleteCustomer.id)).get()
+        ).toBeUndefined();
+        expect(
+          await db
+            .select()
+            .from(promotions)
+            .where(and(eq(promotions.tenantId, testTenantId), eq(promotions.id, legacyPromoId)))
+            .get()
+        ).toMatchObject({
+          name: '—',
+          status: 'archived',
+          customerId: null,
+          version: 2,
+        });
+        const legacySyncRows = await db
+          .select()
+          .from(syncOutbox)
+          .where(
+            and(
+              eq(syncOutbox.tenantId, testTenantId),
+              eq(syncOutbox.entityType, 'promotions'),
+              eq(syncOutbox.entityId, legacyPromoId)
+            )
+          )
+          .all();
+        expect(legacySyncRows.some(r => r.status === 'synced')).toBe(true);
+        expect(legacySyncRows.some(r => r.status === 'queued' && r.operation === 'update')).toBe(
+          true
+        );
+
+        // 3) Linked customer with sale + exclusive promotion -> anonymizes AND archives/unlinks promotion
+        const linkedPromoCustomer = await caller.customers.create({
+          name: `Linked Promo ${suffix}`,
+        });
+        await db.insert(sales).values({
+          id: `privacy-promo-sale-${suffix}`,
+          tenantId: testTenantId,
+          saleNumber: `PROMO-PRIV-${suffix}`,
+          customerId: linkedPromoCustomer.id,
+          customerNameSnapshot: linkedPromoCustomer.name,
+          receiptIdentitySnapshotVersion: 1,
+          status: 'draft',
+          createdBy: adminUserId,
+        });
+        const linkedPromoId = `privacy-promo-anonymize-${suffix}`;
+        await db.insert(promotions).values({
+          id: linkedPromoId,
+          tenantId: testTenantId,
+          name: `Linked VIP ${suffix}`,
+          status: 'active',
+          ruleKind: 'percentage',
+          discountPct: 5,
+          customerId: linkedPromoCustomer.id,
+          createdBy: adminUserId,
+          updatedBy: adminUserId,
+        });
+
+        const anonymizePreview = await caller.customers.previewPersonalDataDisposition({
+          id: linkedPromoCustomer.id,
+        });
+        expect(anonymizePreview).toMatchObject({
+          disposition: 'anonymize',
+          totalLinkedRecords: 1,
+          exclusivePromotionsCount: 1,
+        });
+
+        await expect(
+          caller.customers.disposePersonalData({
+            id: linkedPromoCustomer.id,
+            version: anonymizePreview.customer.version,
+            confirmation: anonymizePreview.customer.name,
+          })
+        ).resolves.toEqual({
+          success: true,
+          id: linkedPromoCustomer.id,
+          disposition: 'anonymized',
+        });
+        expect(
+          await db
+            .select()
+            .from(promotions)
+            .where(and(eq(promotions.tenantId, testTenantId), eq(promotions.id, linkedPromoId)))
+            .get()
+        ).toMatchObject({
+          name: '—',
+          status: 'archived',
+          customerId: null,
+          version: 2,
+        });
+
+        // Anonymized customer cannot be targeted by new promotions
+        await expect(
+          caller.promotions.create({
+            name: `Rejected Anon Promo ${suffix}`,
+            ruleKind: 'percentage',
+            discountPct: 10,
+            customerId: linkedPromoCustomer.id,
+            minQuantity: 1,
+            priority: 0,
+            combinable: false,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+        // Control promotion for another customer stayed untouched
+        expect(
+          await db
+            .select()
+            .from(promotions)
+            .where(and(eq(promotions.tenantId, testTenantId), eq(promotions.id, otherPromoId)))
+            .get()
+        ).toMatchObject({
+          name: `Other VIP ${suffix}`,
+          status: 'active',
+          customerId: otherCustomer.id,
+          version: 1,
         });
       });
     });
