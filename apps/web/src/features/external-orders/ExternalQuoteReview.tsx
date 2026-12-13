@@ -93,7 +93,7 @@ export function ExternalQuoteReview({
       )}
       <button
         type="button"
-        className="rounded bg-primary-700 px-3 py-2 text-white disabled:opacity-50"
+        className="rounded bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50"
         disabled={!confirmed || disabled || accept.isPending}
         onClick={() => {
           void submit();

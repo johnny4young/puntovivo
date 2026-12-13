@@ -93,7 +93,7 @@ function DeliverySiteQueue({ siteId }: { siteId: string }) {
         <p className="max-w-3xl text-sm text-secondary-600">{t('page.subtitle')}</p>
         <button
           type="button"
-          className="rounded bg-primary-700 px-3 py-2 text-white"
+          className="rounded bg-primary px-3 py-2 text-primary-foreground"
           onClick={() => setCreating(true)}
         >
           {t('create.title')}
