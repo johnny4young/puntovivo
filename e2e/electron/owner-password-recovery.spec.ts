@@ -1,4 +1,5 @@
 import { electronTest as test, expect } from './fixtures.js';
+import { DEFAULT_PASSWORD_POLICY } from '../../packages/shared/src/password-policy.js';
 import { attachClientIssueTracker, expectNoClientIssues } from '../web/support/app.js';
 
 const OWNER_EMAIL = 'sole-owner@example.com';
@@ -30,6 +31,11 @@ test('lets the sole owner without a recovery code reset the password from this c
   await expect(page.getByTestId('recovery-code-missing-dot')).toBeVisible({ timeout: 30_000 });
   expect(await page.evaluate(() => window.api!.session.ownerRecovery.status())).toEqual({
     available: true,
+    mode: 'single_owner',
+    // Whether this computer offers Touch ID or Windows Hello; the business has not opted in.
+    osAuthSupported: expect.any(Boolean),
+    osAuthEnabled: false,
+    passwordPolicy: DEFAULT_PASSWORD_POLICY,
   });
 
   await page.getByRole('button', { name: /user menu|menú de usuario/i }).click();

@@ -52,6 +52,8 @@ test.describe('Customer Display on the desktop app', () => {
     // also proves that a merchant can configure the feature without editing
     // SQLite or an environment file.
     await goToRoute(page, '/company?tab=modules');
+    // Single modules sit behind the collapsed fine-tuning section, below the presets.
+    await page.getByTestId('modules-fine-tuning-toggle').click();
     const moduleToggle = page.getByTestId('modules-toggle-customer-display');
     await expect(moduleToggle).toBeVisible({ timeout: 30_000 });
     await expect(moduleToggle).toHaveAttribute('aria-checked', 'false');

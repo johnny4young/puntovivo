@@ -59,7 +59,7 @@ test.describe('suspended cart on the desktop app', () => {
     await expect(labelInput).toBeVisible();
     await labelInput.fill('Mesa 5');
     await page.getByRole('button', { name: /^(Suspend|Suspender)$/ }).click();
-    await expect(page.getByTestId('checkout-open-suspended-panel')).toBeVisible({
+    await expect(page.getByTestId('sales-open-suspended')).toBeVisible({
       timeout: 15_000,
     });
     await dismissVisibleToasts(page);
@@ -70,7 +70,7 @@ test.describe('suspended cart on the desktop app', () => {
     await dismissVisibleToasts(page);
 
     // Resume cart A. The label is what proves the right draft came back.
-    await page.getByTestId('checkout-open-suspended-panel').click();
+    await page.getByTestId('sales-open-suspended').click();
     const draftCard = page.getByTestId('suspended-draft-card').first();
     await expect(draftCard).toBeVisible({ timeout: 15_000 });
     await expect(draftCard).toContainText('Mesa 5');

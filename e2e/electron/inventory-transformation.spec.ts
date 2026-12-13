@@ -6,6 +6,7 @@ import { type Locator, type Page } from '@playwright/test';
 
 import { attachClientIssueTracker, expectNoClientIssues } from '../web/support/app.js';
 import { E2E_USERS, type E2EUserProfile } from '../shared/baseline.js';
+import { openInventoryView } from '../shared/inventory-views.js';
 import { electronTest as test, expect } from './fixtures.js';
 import { goToRoute, pinPrimarySite, signIn, signOut } from './support/journey.js';
 
@@ -71,6 +72,7 @@ async function createLotProduct(page: Page, input: { name: string; sku: string; 
 
 async function receiveExactLot(page: Page) {
   await goToRoute(page, '/purchases');
+  await page.getByTestId('purchases-tab-new').click();
   // The URL changes before the route swaps, and /products has its own Add Product button.
   await expect(page.getByRole('heading', { name: /current purchase|compra actual/i })).toBeVisible({
     timeout: 30_000,
@@ -118,7 +120,7 @@ async function receiveExactLot(page: Page) {
 
 async function createAndExecuteRecipe(page: Page) {
   await goToRoute(page, '/inventory');
-  await page.getByRole('button', { name: /transformations|transformaciones/i }).click();
+  await openInventoryView(page, 'transformations');
   await expect(page.getByTestId('inventory-transformations-panel')).toBeVisible();
   await page.getByRole('button', { name: /new recipe|nueva receta/i }).click();
   const recipeDialog = page.getByRole('dialog', {
@@ -199,7 +201,7 @@ test('manager preserves lot provenance through the embedded Electron server', as
   await expect(
     page.locator('.pv-kpi').filter({ hasText: /inventory value|valor del inventario/i })
   ).toContainText(/COP\s*10[.,]000/);
-  await page.getByRole('button', { name: /transformations|transformaciones/i }).click();
+  await openInventoryView(page, 'transformations');
   const persistedHistory = page.locator('article').filter({ hasText: RECIPE_NAME }).last();
   await expect(persistedHistory).toContainText(/completed|completado/i);
   await captureEvidence(page, 'pr8-electron-lot-transformation-reload');
