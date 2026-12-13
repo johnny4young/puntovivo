@@ -42,8 +42,8 @@
       "anonymizeDescription": "This customer has linked records that must remain for fiscal, financial, or operational traceability. Personal fields will be irreversibly anonymized.",
       "linkedRecords_one": "{{count}} linked record requires retention",
       "linkedRecords_other": "{{count}} linked records require retention",
-      "exclusivePromotionsNote_one": "This customer has {{count}} exclusive promotion; it will be archived and unlinked during disposition.",
-      "exclusivePromotionsNote_other": "This customer has {{count}} exclusive promotions; they will be archived and unlinked during disposition.",
+      "exclusivePromotionsNote_one": "{{count}} exclusive promotion will be archived and unlinked.",
+      "exclusivePromotionsNote_other": "{{count}} exclusive promotions will be archived and unlinked.",
       "retentionNote": "Linked records and immutable fiscal snapshots stay intact under their retention obligations. The reusable customer profile, the recipient data on deliveries, audit details, and queued sync snapshots are scrubbed.",
       "records": {
         "sales": "Sales",

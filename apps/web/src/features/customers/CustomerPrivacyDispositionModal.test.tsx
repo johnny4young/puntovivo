@@ -62,9 +62,7 @@ describe('CustomerPrivacyDispositionModal', () => {
 
     expect(screen.getByText('Eligible for permanent deletion')).toBeInTheDocument();
     expect(
-      screen.getByText(
-        'This customer has 2 exclusive promotions; they will be archived and unlinked during disposition.'
-      )
+      screen.getByText('2 exclusive promotions will be archived and unlinked.')
     ).toBeInTheDocument();
   });
 
