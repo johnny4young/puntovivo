@@ -239,7 +239,7 @@ export function AISuggestionsPanel({
           <button
             type="button"
             data-testid="suggest-category-apply"
-            className="ml-1 rounded-full bg-primary-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-primary-700"
+            className="ml-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground hover:bg-primary-800"
             onClick={handleApplySuggestion}
           >
             {t('suggestCategory.chipApplyCta')}

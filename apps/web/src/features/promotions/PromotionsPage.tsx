@@ -821,7 +821,7 @@ export function PromotionsPage() {
                     aria-pressed={active}
                     className={
                       active
-                        ? 'rounded-lg border border-primary-600 bg-primary-600 px-3 py-1.5 text-xs font-semibold text-white'
+                        ? 'rounded-lg border border-primary bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground'
                         : 'rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-fg2 hover:bg-surface-2'
                     }
                     onClick={() =>

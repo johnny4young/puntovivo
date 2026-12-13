@@ -340,7 +340,7 @@ export function PosTouchCartSidebar({
             data-testid="pos-touch-open-cash-session"
             onClick={onOpenCashSession}
             disabled={isCharging}
-            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-primary-600 px-4 py-2 text-base font-medium text-white transition-colors hover:bg-primary-700 disabled:opacity-50"
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-base font-medium text-primary-foreground transition-colors hover:bg-primary-800 disabled:opacity-50"
           >
             <WalletCards className="h-4 w-4" aria-hidden="true" />
             {t('cart.openCashSession')}
@@ -351,7 +351,7 @@ export function PosTouchCartSidebar({
             data-testid="pos-touch-cart-charge"
             onClick={onCharge}
             disabled={!canCharge || isCharging}
-            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-primary-600 px-4 py-2 text-base font-medium text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-secondary-300 disabled:text-secondary-600"
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-base font-medium text-primary-foreground transition-colors hover:bg-primary-800 disabled:cursor-not-allowed disabled:bg-secondary-300 disabled:text-secondary-600"
           >
             <CreditCard className="h-4 w-4" aria-hidden="true" />
             {t('cart.charge')}
