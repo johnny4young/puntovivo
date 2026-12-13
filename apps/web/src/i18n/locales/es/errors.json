@@ -246,6 +246,7 @@
     "RECEIPT_TEMPLATE_PERSIST_FAILED": "No se pudo persistir el cambio en la plantilla del recibo. Refresque la lista e intente de nuevo.",
     "FISCAL_SEQUENTIAL_NOT_ADVANCED": "Otra emisión simultánea consumió el mismo número fiscal. Reintente la operación; el siguiente intento toma un número fresco.",
     "FISCAL_TAX_TOTAL_MISMATCH": "Los totales fiscales de impuestos ya no coinciden con las líneas congeladas de la venta. La venta sigue guardada, pero la emisión fiscal se detuvo para revisión.",
+    "FISCAL_CORRECTION_CONCEPT_INVALID": "El concepto fiscal de corrección seleccionado no aplica para esta operación o tipo de documento.",
     "DEVICE_PAIRING_CODE_ALLOCATION_EXHAUSTED": "No se pudo generar un código de vinculación único tras varios intentos. Espere un momento y solicite uno nuevo.",
     "CUSTOMER_LEDGER_INVALID_AMOUNT": "El importe redondeado no puede ser cero ni exceder el rango monetario permitido.",
     "CUSTOMER_TILL_PAYMENT_EXCEEDS_BALANCE": "El abono es mayor que lo que debe el cliente. Revise el monto.",

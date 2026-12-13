@@ -38,6 +38,7 @@ import {
   checkResolutionUsable,
   isCountryFiscalEnabled,
   isDianEnabled,
+  resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
 import { resolveBuyer, resolveFiscalDocumentSnapshot } from './snapshots.js';
@@ -211,6 +212,11 @@ export async function emitFiscalDocument(
   const documentNumber = `${resolution.prefix}${consecutive.toString().padStart(10, '0')}`;
   const { issueDate, issueTime } = splitIssueTimestamp(new Date(), locale.timezone);
 
+  const originalDocument =
+    kind === 'NC' || kind === 'ND'
+      ? resolveOriginalSaleFiscalDocument(tx, tenantId, saleId)
+      : undefined;
+
   const adapterInput: FiscalAdapterIssueInput = {
     tenantId,
     source,
@@ -223,8 +229,8 @@ export async function emitFiscalDocument(
     issuerNit: resolveFiscalIssuerTaxId(adapter.countryCode, tenantSettings, tenantId),
     issuerName: issuerName ?? undefined,
     tenantSettings,
-    currencyCode: locale.currency,
-    localeCode: locale.locale,
+    currencyCode: originalDocument?.currencyCode ?? locale.currency,
+    localeCode: originalDocument?.localeCode ?? locale.locale,
     paymentMethod: sale.paymentMethod,
     resolution: {
       id: resolution.id,
@@ -234,16 +240,27 @@ export async function emitFiscalDocument(
       consecutive,
       documentNumber,
     },
-    buyer: {
-      taxId: buyer.taxId,
-      taxIdTypeCode: buyer.taxIdTypeCode,
-      name: buyer.name,
-      email: buyer.email,
-      address: buyer.address,
-      city: buyer.city,
-      department: buyer.department,
-      country: buyer.country,
-    },
+    buyer: originalDocument
+      ? {
+          taxId: originalDocument.buyerTaxId,
+          taxIdTypeCode: originalDocument.buyerTaxIdTypeCode,
+          name: originalDocument.buyerName,
+          email: originalDocument.buyerEmail,
+          address: originalDocument.buyerAddress,
+          city: originalDocument.buyerCity,
+          department: originalDocument.buyerDepartment,
+          country: originalDocument.buyerCountry,
+        }
+      : {
+          taxId: buyer.taxId,
+          taxIdTypeCode: buyer.taxIdTypeCode,
+          name: buyer.name,
+          email: buyer.email,
+          address: buyer.address,
+          city: buyer.city,
+          department: buyer.department,
+          country: buyer.country,
+        },
     subtotal: documentAmounts.subtotal,
     // bucketed from the frozen lines so an INC sale hashes its
     // consumption tax into the CUFE's '04' slot instead of the IVA one.
@@ -253,7 +270,11 @@ export async function emitFiscalDocument(
     discountAmount: documentAmounts.discountAmount,
     totalAmount: documentAmounts.total,
     lines: adapterLines,
-    originalCufe: args.originalCufe,
+    originalCufe: args.originalCufe ?? originalDocument?.cufe,
+    originalKind: args.originalKind ?? originalDocument?.kind,
+    originalDocumentNumber: args.originalDocumentNumber ?? originalDocument?.documentNumber,
+    correctionConceptCode: args.correctionConceptCode,
+    correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
   };
 

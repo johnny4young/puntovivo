@@ -6,9 +6,9 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
-import { tenants } from '../../../db/schema.js';
+import { fiscalDocuments, tenants, type FiscalDocumentKind } from '../../../db/schema.js';
 import { validityBoundaryMs } from '../numbering/day-boundary.js';
 
 /**
@@ -204,4 +204,62 @@ export function checkResolutionUsable(
     };
   }
   return { ok: true };
+}
+
+const SALE_ORIGIN_DOCUMENT_KINDS: FiscalDocumentKind[] = ['DEE', 'FEV'];
+
+export interface OriginalSaleFiscalDocument {
+  cufe: string;
+  kind: FiscalDocumentKind;
+  documentNumber: string;
+  customerId: string | null;
+  buyerTaxId: string;
+  buyerTaxIdTypeCode: string;
+  buyerName: string;
+  buyerEmail: string | null;
+  buyerAddress: string | null;
+  buyerCity: string | null;
+  buyerDepartment: string | null;
+  buyerCountry: string | null;
+  currencyCode: string;
+  localeCode: string;
+  providerId: string | null;
+  status: string;
+}
+
+/** Look up the original sale's fiscal document (`DEE`/`FEV`) referenced by an `NC`/`ND`. */
+export function resolveOriginalSaleFiscalDocument(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): OriginalSaleFiscalDocument | undefined {
+  return tx
+    .select({
+      cufe: fiscalDocuments.cufe,
+      kind: fiscalDocuments.kind,
+      documentNumber: fiscalDocuments.documentNumber,
+      customerId: fiscalDocuments.customerId,
+      buyerTaxId: fiscalDocuments.buyerTaxId,
+      buyerTaxIdTypeCode: fiscalDocuments.buyerTaxIdTypeCode,
+      buyerName: fiscalDocuments.buyerName,
+      buyerEmail: fiscalDocuments.buyerEmail,
+      buyerAddress: fiscalDocuments.buyerAddress,
+      buyerCity: fiscalDocuments.buyerCity,
+      buyerDepartment: fiscalDocuments.buyerDepartment,
+      buyerCountry: fiscalDocuments.buyerCountry,
+      currencyCode: fiscalDocuments.currencyCode,
+      localeCode: fiscalDocuments.localeCode,
+      providerId: fiscalDocuments.providerId,
+      status: fiscalDocuments.status,
+    })
+    .from(fiscalDocuments)
+    .where(
+      and(
+        eq(fiscalDocuments.tenantId, tenantId),
+        eq(fiscalDocuments.source, 'sale'),
+        eq(fiscalDocuments.sourceId, saleId),
+        inArray(fiscalDocuments.kind, SALE_ORIGIN_DOCUMENT_KINDS)
+      )
+    )
+    .get();
 }

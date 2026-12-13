@@ -48,7 +48,12 @@ import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import type { EmitFiscalDocumentResult } from './types.js';
-import { isCountryFiscalEnabled, isDianEnabled, splitIssueTimestamp } from './helpers.js';
+import {
+  isCountryFiscalEnabled,
+  isDianEnabled,
+  resolveOriginalSaleFiscalDocument,
+  splitIssueTimestamp,
+} from './helpers.js';
 import { resolveBuyer, resolveFiscalDocumentSnapshot } from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
@@ -118,6 +123,10 @@ export async function enqueueFiscalEmission(args: {
   // sale lifecycle can forward `args.originalCufe` (typed
   // `string | undefined`) without violating `exactOptionalPropertyTypes`.
   originalCufe?: string | undefined;
+  originalKind?: FiscalDocumentKind | undefined;
+  originalDocumentNumber?: string | undefined;
+  correctionConceptCode?: string | undefined;
+  correctionDescription?: string | undefined;
   reasonCode?: string | undefined;
   environment?: FiscalEnvironment | undefined;
 }): Promise<EmitFiscalDocumentResult | null> {
@@ -263,6 +272,11 @@ export async function enqueueFiscalEmission(args: {
 
   const { issueDate, issueTime } = splitIssueTimestamp(new Date(), locale.timezone);
 
+  const originalDocument =
+    kind === 'NC' || kind === 'ND'
+      ? resolveOriginalSaleFiscalDocument(db, tenantId, saleId)
+      : undefined;
+
   const adapterTemplate: Omit<FiscalAdapterIssueInput, 'resolution'> = {
     tenantId,
     source,
@@ -276,19 +290,30 @@ export async function enqueueFiscalEmission(args: {
     issuerName: issuerName ?? undefined,
     // Persisted in the outbox payload: only the fiscal branch, never secrets.
     tenantSettings: freezeFiscalSettings(tenantSettings, adapter.countryCode),
-    currencyCode: locale.currency,
-    localeCode: locale.locale,
+    currencyCode: originalDocument?.currencyCode ?? locale.currency,
+    localeCode: originalDocument?.localeCode ?? locale.locale,
     paymentMethod: sale.paymentMethod,
-    buyer: {
-      taxId: buyer.taxId,
-      taxIdTypeCode: buyer.taxIdTypeCode,
-      name: buyer.name,
-      email: buyer.email,
-      address: buyer.address,
-      city: buyer.city,
-      department: buyer.department,
-      country: buyer.country,
-    },
+    buyer: originalDocument
+      ? {
+          taxId: originalDocument.buyerTaxId,
+          taxIdTypeCode: originalDocument.buyerTaxIdTypeCode,
+          name: originalDocument.buyerName,
+          email: originalDocument.buyerEmail,
+          address: originalDocument.buyerAddress,
+          city: originalDocument.buyerCity,
+          department: originalDocument.buyerDepartment,
+          country: originalDocument.buyerCountry,
+        }
+      : {
+          taxId: buyer.taxId,
+          taxIdTypeCode: buyer.taxIdTypeCode,
+          name: buyer.name,
+          email: buyer.email,
+          address: buyer.address,
+          city: buyer.city,
+          department: buyer.department,
+          country: buyer.country,
+        },
     subtotal: documentAmounts.subtotal,
     // bucketed from the frozen lines so an INC sale hashes its
     // consumption tax into the CUFE's '04' slot instead of the IVA one.
@@ -298,7 +323,11 @@ export async function enqueueFiscalEmission(args: {
     discountAmount: documentAmounts.discountAmount,
     totalAmount: documentAmounts.total,
     lines: adapterLines,
-    originalCufe: args.originalCufe,
+    originalCufe: args.originalCufe ?? originalDocument?.cufe,
+    originalKind: args.originalKind ?? originalDocument?.kind,
+    originalDocumentNumber: args.originalDocumentNumber ?? originalDocument?.documentNumber,
+    correctionConceptCode: args.correctionConceptCode,
+    correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
   };
 
