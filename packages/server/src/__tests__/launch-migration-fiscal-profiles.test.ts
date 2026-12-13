@@ -402,6 +402,20 @@ describe(' fiscal profile migration', () => {
       validUntil: '2027-10-01T04:59:59.999Z',
     });
     expect(preview.summary.ready).toBe(1);
+    const dateCells = await caller.launchMigration.previewFiscalProfiles({
+      ...input,
+      sourceName: 'profile-with-range.xlsx',
+      rows: input.rows.map(source => ({
+        ...source,
+        values: {
+          ...source.values,
+          resolutionDate: '2026-10-01T00:00:00.000Z',
+          validFrom: '2026-10-01T00:00:00.000Z',
+          validUntil: '2027-09-30T00:00:00.000Z',
+        },
+      })),
+    });
+    expect(dateCells.rows[0]?.normalized.numbering).toEqual(preview.rows[0]?.normalized.numbering);
     await caller.launchMigration.importFiscalProfiles({
       ...input,
       confirmedRealData: true,

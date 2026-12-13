@@ -3,6 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { EventEmitter } from 'node:events';
 import {
+  DIALOG_PRINT_TIMEOUT_MS,
   handlePrintReceiptRequest,
   isPrintCancellationReason,
   printJobTimeoutMs,
@@ -113,28 +114,19 @@ describe('print-receipt IPC handler', () => {
     assert.equal(isPrintCancellationReason(undefined), false);
   });
 
-  it('bounds only silent jobs, so an open print dialog can wait on the operator', () => {
+  it('gives an open print dialog a longer ceiling than a silent job, never none', () => {
     assert.equal(printJobTimeoutMs({ silent: true }), RECEIPT_PRINT_TIMEOUT_MS);
-    assert.equal(printJobTimeoutMs({ silent: false }), null);
-    assert.equal(printJobTimeoutMs({}), null);
+    assert.equal(printJobTimeoutMs({ silent: false }), DIALOG_PRINT_TIMEOUT_MS);
+    assert.equal(printJobTimeoutMs({}), DIALOG_PRINT_TIMEOUT_MS);
+    assert.ok(DIALOG_PRINT_TIMEOUT_MS > RECEIPT_PRINT_TIMEOUT_MS);
   });
 
-  it('fails a silent job whose spooler never answers and leaves a dialog job pending', async () => {
+  it('fails a job whose spooler never answers and keeps the outcome of one that does', async () => {
     const timeoutError = () => new SystemPrinterError('PRINT_TIMEOUT', 'print.systemTimeout');
     const never = new Promise<void>(() => {});
 
     await assert.rejects(settleWithin(never, 5, timeoutError), { code: 'PRINT_TIMEOUT' });
 
-    let resolveDialog!: () => void;
-    const dialog = new Promise<void>(resolve => (resolveDialog = resolve));
-    let settled = false;
-    const waiting = settleWithin(dialog, null, timeoutError).then(() => (settled = true));
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(settled, false);
-    resolveDialog();
-    await waiting;
-
-    // A job that answers in time keeps its own outcome, success or failure.
     assert.equal(await settleWithin(Promise.resolve('done'), 1_000, timeoutError), 'done');
     await assert.rejects(
       settleWithin(Promise.reject(new ReceiptPrintCancelledError()), 1_000, timeoutError),

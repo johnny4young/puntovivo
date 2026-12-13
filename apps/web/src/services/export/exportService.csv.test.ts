@@ -247,7 +247,7 @@ describe('printTable in the desktop app', () => {
     (window as { electron?: unknown }).electron = { printDocument };
     const openSpy = vi.spyOn(window, 'open');
 
-    printTable(sample, columns, { title: 'Rows' });
+    await printTable(sample, columns, { title: 'Rows' });
 
     expect(openSpy).not.toHaveBeenCalled();
     expect(printDocument).toHaveBeenCalledTimes(1);
@@ -258,23 +258,15 @@ describe('printTable in the desktop app', () => {
     expect(html).not.toContain('window.print');
   });
 
-  it('reports a failed job without throwing, and stays quiet on a cancelled dialog', async () => {
-    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  it('rejects with the reason of a failed job, and resolves on a cancelled dialog', async () => {
     const printDocument = vi
       .fn()
       .mockResolvedValueOnce({ success: false, errorCode: 'PRINT_CANCELLED' })
       .mockResolvedValueOnce({ success: false, error: 'No printer' });
     (window as { electron?: unknown }).electron = { printDocument };
 
-    printTable(sample, columns);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(consoleSpy).not.toHaveBeenCalled();
-
-    printTable(sample, columns);
-    await vi.waitFor(() =>
-      expect(consoleSpy).toHaveBeenCalledWith('Failed to print table:', 'No printer')
-    );
+    await expect(printTable(sample, columns)).resolves.toBeUndefined();
+    await expect(printTable(sample, columns)).rejects.toThrow('No printer');
   });
 });
 

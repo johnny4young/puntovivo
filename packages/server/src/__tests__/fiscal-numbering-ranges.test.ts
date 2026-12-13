@@ -928,6 +928,31 @@ describe('range alerts', () => {
     await api().fiscalNumbering.remove({ id: successor.id });
   });
 
+  it.each([
+    { gap: 'the next day', startsAfterMs: 1, covered: true },
+    { gap: 'a day later', startsAfterMs: DAY_MS + 1, covered: false },
+  ])('reports a successor that starts $gap as covered: $covered', async target => {
+    const active = (await api().fiscalNumbering.list({ siteId: saleSiteId })).find(
+      range => range.kind === 'DEE' && range.status === 'active'
+    )!;
+    const endsAt = Date.parse(active.validUntil);
+    const successor = await api().fiscalNumbering.create(
+      rangeInput({
+        siteId: saleSiteId,
+        validFrom: new Date(endsAt + target.startsAfterMs).toISOString(),
+        validUntil: new Date(endsAt + 300 * DAY_MS).toISOString(),
+      })
+    );
+    try {
+      const usage = (await api().fiscalNumbering.usage({ siteId: saleSiteId })).find(
+        entry => entry.rangeId === active.id
+      );
+      expect(usage?.hasScheduledSuccessor).toBe(target.covered);
+    } finally {
+      await api().fiscalNumbering.remove({ id: successor.id });
+    }
+  });
+
   it('stays silent for a tenant that is not in Colombia', async () => {
     const db = getDatabase();
     db.update(tenantLocaleSettings)

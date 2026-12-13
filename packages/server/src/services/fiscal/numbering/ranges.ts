@@ -753,7 +753,7 @@ export function getNumberingUsage(
       siteName: siteNames.get(range.siteId) ?? '',
       kind: range.kind,
       ...figures,
-      // A successor counts only if it is in force when this range ends.
+      // A successor counts only if it leaves no gap: the next day starts 1 ms after this range ends.
       hasScheduledSuccessor: ranges.some(
         other =>
           other.status === 'scheduled' &&
@@ -762,7 +762,7 @@ export function getNumberingUsage(
           other.id !== range.id &&
           other.currentNumber < other.toNumber &&
           validityBoundaryMs(other.validFrom, 'start') <=
-            validityBoundaryMs(range.validUntil, 'end') &&
+            validityBoundaryMs(range.validUntil, 'end') + 1 &&
           validityBoundaryMs(other.validUntil, 'end') > validityBoundaryMs(range.validUntil, 'end')
       ),
       alert: alertsOn

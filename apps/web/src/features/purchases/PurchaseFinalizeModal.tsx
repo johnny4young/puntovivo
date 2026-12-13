@@ -172,6 +172,7 @@ export function PurchaseFinalizeModal({
           </label>
           <textarea
             id="purchase-notes"
+            maxLength={2000}
             className="input mt-1 min-h-[96px]"
             placeholder={t('checkout.notesPlaceholder')}
             {...form.register('notes')}

@@ -23,6 +23,7 @@ import { describe, it, before, after } from 'node:test';
 import { strict as assert } from 'node:assert';
 import {
   createWriteStream,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -54,6 +55,7 @@ import {
   ZIP_DB_ENTRY,
   ZIP_DEVICE_ID_ENTRY,
   ZIP_MANIFEST_ENTRY,
+  assertRestorableSchema,
   assertSqliteIntegrity,
   createBackupBundle,
   createBackupFileName,
@@ -189,6 +191,36 @@ describe('createBackupFileName', () => {
       !/[/\s?]/.test(name),
       `filename '${name}' must not carry path separators or whitespace`
     );
+  });
+});
+
+describe('assertRestorableSchema', () => {
+  it('refuses a backup with more migrations than this build and accepts the rest', () => {
+    const migrationsFolder = join(scratchDir, 'restorable-migrations');
+    mkdirSync(join(migrationsFolder, 'meta'), { recursive: true });
+    writeFileSync(
+      join(migrationsFolder, 'meta', '_journal.json'),
+      JSON.stringify({
+        entries: [
+          { idx: 0, tag: 'a' },
+          { idx: 1, tag: 'b' },
+        ],
+      })
+    );
+    const check = (applied: number) => {
+      const dbPath = join(scratchDir, `restorable-${applied}.db`);
+      const db = new Database(dbPath);
+      applySqlCipherKey(db);
+      db.exec('CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY)');
+      for (let row = 0; row < applied; row++) {
+        db.exec('INSERT INTO __drizzle_migrations DEFAULT VALUES');
+      }
+      db.close();
+      assertRestorableSchema(dbPath, { encryptionKey: ENCRYPTION_KEY, migrationsFolder });
+    };
+    check(1);
+    check(2);
+    assert.throws(() => check(3), { name: 'SchemaNewerThanAppError' });
   });
 });
 

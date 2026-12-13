@@ -299,6 +299,7 @@ export function OrderReceiveModal({
           </label>
           <textarea
             id="order-receive-notes"
+            maxLength={2000}
             className="input mt-1 min-h-[96px]"
             placeholder={t('orders.receiptNotesPlaceholder')}
             {...form.register('notes')}

@@ -21,6 +21,7 @@
     "fileFilterName": "Base de datos SQLite",
     "createFailed": "No se pudo crear la copia de seguridad",
     "restoreFailed": "No se pudo restaurar la base de datos",
+    "restoreNewerVersion": "Esta copia se creó con una versión más reciente de Puntovivo. Actualice la aplicación e intente de nuevo.",
     "restoreKeyNoPending": "No hay una restauración esperando clave. Inicie la restauración de nuevo.",
     "restoreKeyInvalidShape": "La clave de respaldo debe tener 64 caracteres hexadecimales.",
     "restoreKeyMismatch": "Esa clave no abre esta copia. Verifique la clave mostrada en el equipo de origen e inténtelo de nuevo.",

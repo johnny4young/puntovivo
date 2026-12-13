@@ -38,7 +38,7 @@ import { getReceiptPrintSettings, type ReceiptPrintSettings } from './settings.j
 const printLog = createModuleLogger('print');
 
 // A stuck driver or spooler may never answer, which would leak the print window.
-// The ceiling covers the load and silent jobs; a system dialog waits on the operator.
+// Every step has a ceiling; a system dialog gets a long one because it waits on the operator.
 const printTimeoutError = () => new SystemPrinterError('PRINT_TIMEOUT', 'print.systemTimeout');
 
 async function printInEphemeralWindow(

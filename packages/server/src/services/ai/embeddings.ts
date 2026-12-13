@@ -110,8 +110,9 @@ const defaultEmbeddingRuntime: EmbeddingRuntime = {
     const result = await embedMany({
       model,
       values,
+      // One failed chunk discards the whole batch, so transient errors are
+      // retried (SDK default) inside this deadline.
       abortSignal: AbortSignal.timeout(AI_EMBEDDING_BATCH_DEADLINE_MS),
-      maxRetries: 0,
     });
     return {
       embeddings: result.embeddings.map(vector => Array.from(vector)),

@@ -6,6 +6,10 @@
 export { createModuleLogger, type PuntovivoLogger } from './logging/logger.js';
 export { captureProcessCrash } from './observability/capture.js';
 export { flushServerTelemetry, initServerTelemetryAdapter } from './observability/sentry.js';
+export {
+  assertSchemaNotNewerThanApp,
+  SchemaNewerThanAppError,
+} from './db/schema-downgrade-guard.js';
 export { resolveRuntimeConfig, type RuntimeConfig } from './config/runtime.js';
 export { createSseParser, type ParsedSseEvent } from '@puntovivo/shared/realtime-sse';
 export {

@@ -51,7 +51,7 @@ export interface UseTableExportReturn<T> {
   /** Export data to specified format */
   handleExport: (data: T[], format: ExportFormat) => Promise<void>;
   /** Print table data */
-  handlePrint: (data: T[]) => void;
+  handlePrint: (data: T[]) => Promise<void>;
   /** Clear any export error */
   clearError: () => void;
 }
@@ -256,11 +256,11 @@ export function useTableExport<T extends object>(
   );
 
   const handlePrint = useCallback(
-    (data: T[]) => {
+    async (data: T[]) => {
       try {
         setError(null);
         const visibleCols = getVisibleColumns();
-        printTable(data, visibleCols, exportOptions);
+        await printTable(data, visibleCols, exportOptions);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to print';
         setError(message);

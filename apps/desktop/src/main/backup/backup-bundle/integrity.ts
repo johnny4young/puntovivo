@@ -1,5 +1,6 @@
 // SQLite integrity check for backup/restore ( slice 31).
 
+import { assertSchemaNotNewerThanApp } from '@puntovivo/server/desktop-main';
 import Database from 'better-sqlite3';
 import { applySqlCipherKey } from './encryption.ts';
 import { applyBoundedBackupResources } from './resource-limits.ts';
@@ -44,5 +45,23 @@ export async function assertSqliteIntegrity(
     throw new Error(`Backup integrity check failed: ${reason}`, { cause: err });
   } finally {
     if (db) db.close();
+  }
+}
+
+/**
+ * Throws `SchemaNewerThanAppError` when a newer app version migrated `dbPath`.
+ * The server refuses such a database at boot, so a restore checks it while the
+ * live one is still in place.
+ */
+export function assertRestorableSchema(
+  dbPath: string,
+  options: { encryptionKey?: string | undefined; migrationsFolder: string }
+): void {
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    applySqlCipherKey(db, options.encryptionKey);
+    assertSchemaNotNewerThanApp(db, options.migrationsFolder);
+  } finally {
+    db.close();
   }
 }

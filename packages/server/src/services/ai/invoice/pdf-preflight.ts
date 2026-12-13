@@ -1,5 +1,6 @@
 import { throwServerError } from '../../../lib/errorCodes.js';
 import { createModuleLogger } from '../../../logging/logger.js';
+import { AI_PDF_PREFLIGHT_DEADLINE_MS } from '../deadline.js';
 import { summarizeProviderError } from '../provider-error.js';
 
 const log = createModuleLogger('services/ai/invoice/pdf-preflight');
@@ -10,7 +11,7 @@ const log = createModuleLogger('services/ai/invoice/pdf-preflight');
  * parser work on malformed but byte-bounded documents.
  */
 export async function assertSinglePagePdf(documentBase64: string, abortSignal?: AbortSignal) {
-  const deadline = AbortSignal.timeout(10_000);
+  const deadline = AbortSignal.timeout(AI_PDF_PREFLIGHT_DEADLINE_MS);
   const signal = abortSignal ? AbortSignal.any([abortSignal, deadline]) : deadline;
   signal.throwIfAborted();
 

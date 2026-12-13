@@ -197,11 +197,11 @@ describe('useTableExport — export handlers per format', () => {
     });
   });
 
-  it('handlePrint invokes printTable with the visible columns', () => {
+  it('handlePrint invokes printTable with the visible columns', async () => {
     const { result } = renderHook(() =>
       useTableExport<Row>({ columns, title: 'Report' })
     );
-    act(() => result.current.handlePrint(sample));
+    await act(() => result.current.handlePrint(sample));
     expect(printTable).toHaveBeenCalledOnce();
   });
 });
@@ -244,15 +244,13 @@ describe('useTableExport — error handling', () => {
     expect(result.current.error).toBe('Failed to export PDF');
   });
 
-  it('captures the message when printTable throws', () => {
+  it('captures the message when the print job fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.mocked(printTable).mockImplementationOnce(() => {
-      throw new Error('print broken');
-    });
+    vi.mocked(printTable).mockRejectedValueOnce(new Error('print broken'));
     const { result } = renderHook(() =>
       useTableExport<Row>({ columns })
     );
-    act(() => result.current.handlePrint(sample));
+    await act(() => result.current.handlePrint(sample));
     expect(result.current.error).toBe('print broken');
   });
 

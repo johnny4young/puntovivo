@@ -420,6 +420,7 @@ registerWindowIpc({ openCustomerDisplay: windowLifecycle.openCustomerDisplay });
 registerPeripheralsIpc();
 registerBackupIpc({
   dbPath: encryptionSetup.dbPath,
+  migrationsPath: encryptionSetup.migrationsPath,
   auditAnchorStatePath: encryptionSetup.auditAnchorStatePath,
   getMainWindow: windowLifecycle.getWindow,
   resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,

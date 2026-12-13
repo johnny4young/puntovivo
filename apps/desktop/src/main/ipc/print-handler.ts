@@ -36,19 +36,20 @@ export function isPrintCancellationReason(failureReason: string | undefined): bo
 
 export const RECEIPT_PRINT_TIMEOUT_MS = 60_000;
 
-// An open system dialog waits on the operator, so only a silent job, which
-// nobody can dismiss, gets a ceiling on the spooler's answer.
-export function printJobTimeoutMs(options: { silent?: boolean }): number | null {
-  return options.silent === true ? RECEIPT_PRINT_TIMEOUT_MS : null;
+export const DIALOG_PRINT_TIMEOUT_MS = 10 * 60_000;
+
+// An open system dialog waits on the operator, so it gets a long ceiling. It
+// still needs one: on Windows a hidden print window keeps the app running.
+export function printJobTimeoutMs(options: { silent?: boolean }): number {
+  return options.silent === true ? RECEIPT_PRINT_TIMEOUT_MS : DIALOG_PRINT_TIMEOUT_MS;
 }
 
-/** Settles with `work`, or rejects with `onTimeout()` once `timeoutMs` passes; null never times out. */
+/** Settles with `work`, or rejects with `onTimeout()` once `timeoutMs` passes. */
 export async function settleWithin<T>(
   work: Promise<T>,
-  timeoutMs: number | null,
+  timeoutMs: number,
   onTimeout: () => Error
 ): Promise<T> {
-  if (timeoutMs === null) return work;
   let handle: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
     handle = setTimeout(() => reject(onTimeout()), timeoutMs);

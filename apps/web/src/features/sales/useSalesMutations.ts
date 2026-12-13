@@ -208,8 +208,9 @@ export function useSalesMutations({
       );
       // best-effort auto-print after the epilogue toast so
       // the cashier sees "Sale completed" before any printer fallback
-      // warning lands.
-      await maybeAutoPrint(data as Sale);
+      // warning lands. Not awaited: the mutation stays pending until this
+      // callback settles, and an open print dialog would block the next sale.
+      void maybeAutoPrint(data as Sale);
     },
     onError: clearChargingWorkspaceOnError,
   });
@@ -226,7 +227,7 @@ export function useSalesMutations({
         result.loyaltyPointsEarned
       );
       // auto-print mirror of the fresh-create path.
-      await maybeAutoPrint(result as Sale);
+      void maybeAutoPrint(result as Sale);
     },
     onError: clearChargingWorkspaceOnError,
   });
