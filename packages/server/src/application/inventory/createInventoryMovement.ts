@@ -97,7 +97,6 @@ export async function createInventoryMovement(
         onValueDelta: values => {
           movementValue = inventoryMovementValueSnapshot(values);
         },
-        initialOnHandIfMissing: movementSiteId === primarySiteId ? previousStock : 0,
         now,
       });
 

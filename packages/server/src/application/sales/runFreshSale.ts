@@ -1011,7 +1011,6 @@ export async function runFreshSale(
               )
               .run();
           },
-          initialOnHandIfMissing: effectivePreviousStock,
           serialAware: serialTrackedProductIds.has(row.productId),
           now,
         });

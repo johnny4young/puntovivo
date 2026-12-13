@@ -157,11 +157,6 @@ export const listReplenishmentSuggestionsInput = paginationInput.extend({
   search: z.string().trim().min(1).max(120).optional(),
 });
 
-// admin reconciliation has no input. The explicit
-// empty object is declared here so every tRPC procedure has a schema anchor
-// in this file, matching project convention.
-export const reconcileBalancesInput = z.void().optional();
-
 export type ListMovementsInput = z.infer<typeof listMovementsInput>;
 export type ListStockInput = z.infer<typeof listStockInput>;
 export type ListEntriesInput = z.infer<typeof listEntriesInput>;

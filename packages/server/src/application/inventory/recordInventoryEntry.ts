@@ -135,9 +135,8 @@ async function persistInventoryEntry(
           )
         )
         .get();
-      const currentSiteStock =
-        currentSiteBalance?.onHand ??
-        (previousStock !== 0 && entrySiteId === resolvePrimarySiteId() ? previousStock : 0);
+      // No balance row means the site holds nothing, the primary included.
+      const currentSiteStock = currentSiteBalance?.onHand ?? 0;
       stockDelta =
         input.mode === 'initial' ? normalizedQuantity : normalizedQuantity - currentSiteStock;
       newStock = previousStock + stockDelta;

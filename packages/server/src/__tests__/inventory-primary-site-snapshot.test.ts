@@ -150,6 +150,19 @@ describe('primary-site balance snapshot', () => {
     expect(balancesBySite().size).toBe(2);
   });
 
+  it('opens a missing primary row at zero when stock moves at the primary itself', () => {
+    const db = getDatabase();
+    applyInventoryBalanceDelta(db, { tenantId, siteId: branchSiteId, productId, delta: 30 });
+
+    // A receipt at the primary, which has no row yet. Seeding that row from
+    // the tenant total would read 30 + 20 at the primary and 80 overall.
+    applyInventoryBalanceDelta(db, { tenantId, siteId: primarySiteId, productId, delta: 20 });
+
+    expect(balancesBySite().get(primarySiteId)).toBe(20);
+    expect(balancesBySite().get(branchSiteId)).toBe(30);
+    expect(tenantTotal()).toBe(50);
+  });
+
   it('reports the primary site it opened, and nothing when there is none', async () => {
     const db = getDatabase();
     expect(ensurePrimaryInventoryBalanceSnapshot(db, { tenantId, productId })).toBe(primarySiteId);

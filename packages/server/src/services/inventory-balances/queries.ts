@@ -1,30 +1,7 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import { inventoryBalances, products } from '../../db/schema.js';
-import type {
-  InventoryBalanceListItem,
-  InventoryBalancesSummary,
-  InventoryDiscrepancyRow,
-} from './types.js';
-
-/**
- * Read-only discrepancy detector, retired by the single-source
- * unification (Auditoría 2026-07).
- *
- * Discrepancies used to mean drift between the denormalized `products.stock`
- * cache and `Σ(inventory_balances.on_hand)`. That column has been removed:
- * `inventory_balances` is now the single source of truth and the tenant-wide
- * total is derived from it on read, so drift is structurally impossible.
- * This helper therefore always resolves to an empty list. It is retained
- * (rather than deleted) because a web client and tests still call the report
- * procedure that wraps it.
- */
-export async function listInventoryDiscrepancyCandidates(
-  _db: DatabaseInstance,
-  _tenantId: string
-): Promise<InventoryDiscrepancyRow[]> {
-  return [];
-}
+import type { InventoryBalanceListItem, InventoryBalancesSummary } from './types.js';
 
 /**
  * Lists all balances for a site, joined to product metadata.

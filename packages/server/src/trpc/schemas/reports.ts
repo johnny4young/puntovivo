@@ -111,23 +111,6 @@ export const accountingRememberSiteInput = z
   .strict();
 
 // ─────────────────────────────────────────────────────────────────
-// reports.inventory.discrepancies
-// ─────────────────────────────────────────────────────────────────
-
-export const inventoryDiscrepanciesInput = z
-  .object({
-    /**
-     * Maximum number of flagged rows returned. Tenants with deep
-     * historical drift can have thousands of flagged products; we
-     * paginate the surface to keep the panel responsive.
-     */
-    limit: z.number().int().min(1).max(500).default(100),
-  })
-  .default({ limit: 100 });
-
-export type InventoryDiscrepanciesInput = z.infer<typeof inventoryDiscrepanciesInput>;
-
-// ─────────────────────────────────────────────────────────────────
 // reports.receivables.negativeBalances
 // ─────────────────────────────────────────────────────────────────
 

@@ -16,16 +16,6 @@ export interface InventoryBalanceListItem {
   updatedAt: string;
 }
 
-export interface InventoryDiscrepancyRow {
-  productId: string;
-  productName: string;
-  productSku: string | null;
-  cachedStock: number;
-  sumOfBalances: number;
-  delta: number;
-  siteCount: number;
-}
-
 export interface InventoryBalancesSummary {
   totalOnHand: number;
   totalReserved: number;
