@@ -7,7 +7,8 @@ test.use({ actionTimeout: 15_000 });
 async function addProductToCart(page: import('@playwright/test').Page, sku: string) {
   const search = page.locator('#sales-product-search-input');
   await search.fill(sku);
-  await search.press('Enter');
+  // Enter adds the match directly once suggestions load; the key always opens the full search.
+  await page.keyboard.press('F5');
   const dialog = page.getByRole('dialog', { name: /^Add product$/i });
   await dialog.getByTestId(`product-search-row-${sku}`).click();
   await dialog.getByRole('button', { name: /^Add to cart$/i }).click();
