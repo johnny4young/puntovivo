@@ -9,7 +9,6 @@
 export type {
   InventoryBalanceListItem,
   InventoryBalancesSummary,
-  InventoryDiscrepancyRow,
 } from './inventory-balances/types.js';
 export { getPrimarySiteId } from './inventory-balances/helpers.js';
 export {
@@ -17,11 +16,7 @@ export {
   ensureInventoryBalancesForSite,
   ensurePrimaryInventoryBalanceSnapshot,
 } from './inventory-balances/seed.js';
-export {
-  applyInventoryBalanceDelta,
-  syncProductStockFromBalances,
-} from './inventory-balances/apply-delta.js';
-export { reconcileProductStockFromBalances } from './inventory-balances/reconcile.js';
+export { applyInventoryBalanceDelta } from './inventory-balances/apply-delta.js';
 export {
   productStockTotalSql,
   getProductStockTotal,
@@ -30,6 +25,5 @@ export {
 export {
   listCountableProductsBySite,
   listInventoryBalancesBySite,
-  listInventoryDiscrepancyCandidates,
   summarizeInventoryBalances,
 } from './inventory-balances/queries.js';

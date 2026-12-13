@@ -21,7 +21,6 @@ function renderBanner() {
 function installElectron(status: Record<string, unknown>) {
   window.electron = {
     getAppVersion: vi.fn(),
-    getAppPath: vi.fn(),
     getServerUrl: vi.fn(),
     getAutoUpdateStatus: vi.fn().mockResolvedValue(status),
     checkForAppUpdates: vi.fn().mockResolvedValue({ ...status, installReady: true }),

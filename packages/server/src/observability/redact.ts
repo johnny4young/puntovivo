@@ -7,11 +7,9 @@
  * helper applies the same spirit on a plain attrs bag before the
  * sink ever sees it.
  *
- * The list intentionally tracks the production REDACT_PATHS in
- * `logging/logger.ts`. When the policy expands ( will
- * formalize the diagnostic-bundle redaction surface), the two lists
- * grow together — `assertRedactionPolicyParity` in the test file
- * pins the relationship.
+ * The list tracks the production REDACT_PATHS in `logging/logger.ts`; the
+ * parity test in `observability-capture.test.ts` fails when a name is added
+ * to the logger and not here.
  *
  * Tolerant: unknown shapes (Map, Set, BigInt, custom class
  * instances) pass through untouched; we only walk plain objects and
@@ -37,6 +35,8 @@ const REDACT_FIELD_NAMES: readonly string[] = [
   'token',
   'refreshtoken',
   'jwtsecret',
+  'signingsecret',
+  'sealedsecret',
   'authorization',
   'cookie',
   // `email` is included on the local logger; we keep it here too so

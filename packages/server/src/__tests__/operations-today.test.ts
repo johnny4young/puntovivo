@@ -354,4 +354,27 @@ describe('operations.today', () => {
       .operations.dayCurve({ date: lastWeek });
     expect(foreign.hourly.every(row => row.revenue === 0)).toBe(true);
   });
+
+  it('rounds register salesTotal so SQLite float sums do not leak drift', async () => {
+    const floatSessionId = nanoid();
+    getDatabase()
+      .insert(cashSessions)
+      .values({
+        id: floatSessionId,
+        tenantId,
+        siteId,
+        cashierId: adminId,
+        registerName: 'Caja Centavos',
+        openingCountDenominations: [],
+        status: 'open',
+        openedAt: hoursAfter(todayStart, 8),
+      })
+      .run();
+    insertSale(floatSessionId, 10.1, hoursAfter(todayStart, 8.5));
+    insertSale(floatSessionId, 20.2, hoursAfter(todayStart, 8.75));
+
+    const summary = await computeOperationsToday(getDatabase(), tenantId, now);
+    const reg = summary.registers.find(r => r.sessionId === floatSessionId);
+    expect(reg?.salesTotal).toBe(30.3);
+  });
 });

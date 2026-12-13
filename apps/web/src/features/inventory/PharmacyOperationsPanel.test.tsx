@@ -536,6 +536,12 @@ describe('pharmacy operations self-management', () => {
     ).toBeVisible();
   });
 
+  it('names the employee role in words, not the stored enum', () => {
+    render(<PharmacyAuthorizationPanel isAdmin countryCode="CO" businessDate="2026-09-02" />);
+
+    expect(screen.getByRole('option', { name: 'Ana Manager · Admin' })).toBeInTheDocument();
+  });
+
   it('clamps the one-year authorization default at the end of a leap February', () => {
     render(<PharmacyAuthorizationPanel isAdmin countryCode="CO" businessDate="2028-02-29" />);
 

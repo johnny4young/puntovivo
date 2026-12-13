@@ -48,10 +48,6 @@ function getMetricValue(metric: unknown) {
   return typeof value === 'number' ? value : 0;
 }
 
-function getMetricLabel(_metric: unknown, fallback: string) {
-  return fallback;
-}
-
 function getStatMetric(
   stats: Record<string, unknown>,
   primaryKey: string,
@@ -104,10 +100,7 @@ export function DashboardPage() {
     {
       title: t('metrics.todaySales.title'),
       value: formatCurrency(getMetricValue(getStatMetric(stats, 'todayRevenue', 'revenue'))),
-      label: getMetricLabel(
-        getStatMetric(stats, 'todayRevenue', 'revenue'),
-        t('metrics.todaySales.fallbackLabel')
-      ),
+      label: t('metrics.todaySales.fallbackLabel'),
       icon: DollarSign,
       tone: 'success',
       mono: true,
@@ -115,30 +108,21 @@ export function DashboardPage() {
     {
       title: t('metrics.ordersToday.title'),
       value: formatNumber(getMetricValue(getStatMetric(stats, 'todayOrders', 'orders'))),
-      label: getMetricLabel(
-        getStatMetric(stats, 'todayOrders', 'orders'),
-        t('metrics.ordersToday.fallbackLabel')
-      ),
+      label: t('metrics.ordersToday.fallbackLabel'),
       icon: ShoppingCart,
       tone: 'primary',
     },
     {
       title: t('metrics.lowStockAlerts.title'),
       value: formatNumber(getMetricValue(getStatMetric(stats, 'lowStockCount', 'products'))),
-      label: getMetricLabel(
-        getStatMetric(stats, 'lowStockCount', 'products'),
-        t('metrics.lowStockAlerts.fallbackLabel')
-      ),
+      label: t('metrics.lowStockAlerts.fallbackLabel'),
       icon: AlertTriangle,
       tone: 'danger',
     },
     {
       title: t('metrics.thirtyDayRevenue.title'),
       value: formatCurrency(getMetricValue(getStatMetric(stats, 'revenueThirtyDays', 'revenue'))),
-      label: getMetricLabel(
-        getStatMetric(stats, 'revenueThirtyDays', 'revenue'),
-        t('metrics.thirtyDayRevenue.fallbackLabel')
-      ),
+      label: t('metrics.thirtyDayRevenue.fallbackLabel'),
       icon: BarChart3,
       tone: 'ink',
       mono: true,

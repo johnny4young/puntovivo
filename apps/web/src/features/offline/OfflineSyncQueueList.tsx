@@ -7,9 +7,9 @@
  * time since `createdAt`, and a status badge driven by
  * `attempts` + `lastError`.
  *
- * Data source: `trpc.sync.listQueue` (). The query is
- * tenant-scoped via `tenantProcedure` server-side; the renderer
- * does NOT pass any tenantId.
+ * Data source: `trpc.sync.listQueue`. The query is tenant-scoped and
+ * manager/admin only server-side; the renderer does NOT pass any
+ * tenantId and does not mount the list for other roles.
  *
  * Reuses:
  * - `useOfflineSync` for the retry CTA action — when the user
@@ -30,6 +30,7 @@ import { CheckCircle2, Loader2, RefreshCw, Inbox, AlertTriangle, Clock } from 'l
 import { Badge, type BadgeVariant } from '@/components/ui';
 import { useOfflineSync } from '@/hooks';
 import { trpc } from '@/lib/trpc';
+import { useCanViewSyncQueue } from './useCanViewSyncQueue';
 
 /**
  * Renderer-side queue row shape. Intentionally drops `tenantId`
@@ -126,9 +127,12 @@ interface OfflineSyncQueueListProps {
 export function OfflineSyncQueueList({ now }: OfflineSyncQueueListProps = {}) {
   const { t } = useTranslation('common');
   const { triggerSync, isSyncing } = useOfflineSync();
+  const utils = trpc.useUtils();
+  const canViewQueue = useCanViewSyncQueue();
   const queueQuery = trpc.sync.listQueue.useQuery(
     { limit: 50 },
     {
+      enabled: canViewQueue,
       staleTime: 10_000,
       // The hub can be unreachable while offline; let React Query
       // fail fast and re-enable when the query is refetched after
@@ -142,6 +146,8 @@ export function OfflineSyncQueueList({ now }: OfflineSyncQueueListProps = {}) {
   // `isSyncing` flipping while the operator taps Reintentar) do
   // not silently re-roll every row's elapsed-time label.
   const referenceNow = useMemo(() => now ?? new Date(), [now]);
+
+  if (!canViewQueue) return null;
 
   if (queueQuery.isLoading) {
     return (
@@ -220,7 +226,8 @@ export function OfflineSyncQueueList({ now }: OfflineSyncQueueListProps = {}) {
           type="button"
           data-testid="offline-sync-queue-retry"
           onClick={() => {
-            void triggerSync();
+            // An attempt uploads rows or bumps their attempts; either way the list is stale.
+            void triggerSync().then(() => utils.sync.listQueue.invalidate());
           }}
           disabled={isSyncing}
           className="btn-outline inline-flex min-h-[44px] items-center justify-center gap-2 disabled:opacity-60"

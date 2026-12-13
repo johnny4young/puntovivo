@@ -212,11 +212,15 @@ export function PosTouchScreen() {
   }, [cartItems]);
 
   const { currency } = useResolvedLocale();
-  // Shown and tendered as the payable total, the amount sales.create completes.
-  const summary = useMemo(() => {
-    const cart = getCartSummary(cartItems, priceIncludesTax);
-    return { ...cart, total: getPayableCartTotal(cart, currency).total };
-  }, [cartItems, currency, priceIncludesTax]);
+  const rawSummary = useMemo(
+    () => getCartSummary(cartItems, priceIncludesTax),
+    [cartItems, priceIncludesTax]
+  );
+  // Sidebar displays the payable total; checkout modals round once from rawSummary.
+  const summary = useMemo(
+    () => ({ ...rawSummary, total: getPayableCartTotal(rawSummary, currency).total }),
+    [rawSummary, currency]
+  );
 
   // The grid query is capped at perPage: 200 — surface the truncation
   // instead of silently hiding the tail of a bigger catalog.
@@ -682,7 +686,7 @@ export function PosTouchScreen() {
             paymentModalKey={paymentModalKey}
             isCashSessionModalOpen={isCashSessionModalOpen}
             cartItems={cartItems}
-            summary={summary}
+            summary={rawSummary}
             customers={(customersQuery.data?.items ?? []) as unknown as Customer[]}
             selectedCustomerId={selectedCustomer?.id ?? null}
             currency={currency}

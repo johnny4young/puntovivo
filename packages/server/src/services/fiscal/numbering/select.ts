@@ -19,6 +19,7 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { writeAuditLog } from '../../audit-logs.js';
 import { checkResolutionUsable } from '../orchestrator/helpers.js';
 import { readCoFiscalSettings } from '../packs/co/settings.js';
+import { validityBoundaryMs } from './day-boundary.js';
 
 /** A full `fiscal_numbering_resolutions` row. */
 export type NumberingRange = typeof fiscalNumberingResolutions.$inferSelect;
@@ -86,7 +87,7 @@ function missesTechnicalKey(range: NumberingRange): boolean {
 function terminalStatusOf(range: NumberingRange, at: string): 'exhausted' | 'expired' | null {
   if (range.currentNumber >= range.toNumber) return 'exhausted';
   const requested = Date.parse(at);
-  const until = Date.parse(range.validUntil);
+  const until = validityBoundaryMs(range.validUntil, 'end');
   if (Number.isFinite(requested) && Number.isFinite(until) && requested > until) return 'expired';
   return null;
 }

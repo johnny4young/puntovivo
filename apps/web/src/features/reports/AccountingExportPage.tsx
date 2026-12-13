@@ -171,8 +171,10 @@ export function AccountingExportPage() {
   const paymentUnreconciled = vouchers.filter(voucher => !voucher.paymentReconciled);
   const saleVoucherCount = vouchers.filter(voucher => voucher.kind === 'sale').length;
   const siigoCollisions = useMemo(() => findSiigoConsecutiveCollisions(vouchers), [vouchers]);
+  // While a new range loads, `vouchers` still holds the previous period.
+  const stale = vouchersQuery.isPlaceholderData;
   const blocked =
-    !validRange || truncated || unreconciled.length > 0 || paymentUnreconciled.length > 0;
+    !validRange || stale || truncated || unreconciled.length > 0 || paymentUnreconciled.length > 0;
   const siigoBlocked = blocked || siigoCollisions.length > 0;
 
   const handleExportSiigo = async () => {

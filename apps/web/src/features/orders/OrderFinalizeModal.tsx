@@ -93,6 +93,7 @@ export function OrderFinalizeModal({
           </label>
           <textarea
             id="order-notes"
+            maxLength={2000}
             className="input mt-1 min-h-[96px]"
             placeholder={t('checkout.notesPlaceholder')}
             {...form.register('notes')}

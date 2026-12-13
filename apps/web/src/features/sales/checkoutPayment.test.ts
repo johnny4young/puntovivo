@@ -6,6 +6,7 @@ import {
   getCheckoutPaymentState,
   getRequestedPaymentStatus,
   paymentsNeedBreakdown,
+  resolveCheckoutPayableTotal,
 } from './checkoutPayment';
 
 function buildPaymentValues(overrides?: Partial<SalePaymentValues>): SalePaymentValues {
@@ -25,6 +26,34 @@ function buildPaymentValues(overrides?: Partial<SalePaymentValues>): SalePayment
 }
 
 describe('checkoutPayment', () => {
+  it('rounds the grand total to the payable unit before deriving the tender payload', () => {
+    const values = buildPaymentValues({
+      tenders: [{ method: 'card', amount: 10001, reference: '' }],
+    });
+
+    const payable = resolveCheckoutPayableTotal(values, 10000.6, 'COP', 50);
+    expect(payable).toBe(10001);
+    expect(getCheckoutPaymentState(values, payable).amountReceived).toBe(10001);
+  });
+
+  it('applies the coin step only when every tender is cash', () => {
+    const cashOnly = buildPaymentValues({
+      tenders: [{ method: 'cash', amount: 10000, reference: '' }],
+    });
+    const mixed = buildPaymentValues({
+      tenders: [
+        { method: 'cash', amount: 5000, reference: '' },
+        { method: 'card', amount: 5020, reference: '' },
+      ],
+    });
+
+    expect(resolveCheckoutPayableTotal(cashOnly, 10020, 'COP', 50)).toBe(10000);
+    expect(resolveCheckoutPayableTotal(mixed, 10020, 'COP', 50)).toBe(10020);
+    expect(resolveCheckoutPayableTotal(buildPaymentValues(), 10020, 'COP', 50)).toBe(10000);
+    expect(resolveCheckoutPayableTotal(buildPaymentValues(), 10020, 'COP', null)).toBe(10020);
+    expect(resolveCheckoutPayableTotal(buildPaymentValues(), 10.126, 'USD', null)).toBe(10.13);
+  });
+
   it('keeps credit sales pending on the legacy single-tender path', () => {
     const values = buildPaymentValues({
       paymentMethod: 'credit',

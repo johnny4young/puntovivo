@@ -62,6 +62,8 @@ const printerRow: PeripheralRow = {
 };
 
 let peripheralRows: PeripheralRow[] = [];
+let peripheralsError: Error | null = null;
+const peripheralsRefetch = vi.fn();
 
 let testResponse: { status: string; message: string; details?: { kind: string } } = {
   status: 'failed',
@@ -116,9 +118,10 @@ vi.mock('@/lib/trpc', () => ({
     peripherals: {
       list: {
         useQuery: () => ({
-          data: peripheralRows,
+          data: peripheralsError ? undefined : peripheralRows,
           isLoading: false,
-          error: null,
+          error: peripheralsError,
+          refetch: peripheralsRefetch,
         }),
       },
       register: {
@@ -185,7 +188,19 @@ describe('PeripheralsPage', () => {
     vi.clearAllMocks();
     await i18next.changeLanguage('en');
     peripheralRows = [];
+    peripheralsError = null;
     testResponse = { status: 'failed', message: 'DEVICE_TIMEOUT: Check network address' };
+  });
+
+  it('shows a retryable error, not the empty state, when the list fails to load', async () => {
+    const user = userEvent.setup();
+    peripheralsError = new Error('boom');
+    render(<PeripheralsPage />);
+
+    expect(screen.queryByTestId('peripherals-empty-state')).not.toBeInTheDocument();
+    expect(screen.getByText('Unable to load devices')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(peripheralsRefetch).toHaveBeenCalledTimes(1);
   });
 
   it('refreshes the active checkout configuration after registering a device', async () => {

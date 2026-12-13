@@ -79,17 +79,6 @@
   "contingency": {
     "description": "Contingency means the document is waiting for acceptance or needs a later retry."
   },
-  "reports": {
-    "title": "Reports",
-    "empty": "No fiscal reports are available yet."
-  },
-  "wizard": {
-    "kicker": "Setup",
-    "title": "DIAN setup wizard",
-    "description": "The guided onboarding flow will capture the company tax ID, numbering resolution, and authorization credentials.",
-    "gated": "Requires an active electronic invoicing provider contract before production activation.",
-    "cta": "Learn more"
-  },
   "settings": {
     "tabTitle": "Fiscal",
     "tabDescription": "Country-specific fiscal configuration. The pack rendered below depends on the company's country.",

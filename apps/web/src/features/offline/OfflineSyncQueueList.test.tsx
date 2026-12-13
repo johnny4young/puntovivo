@@ -11,7 +11,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import i18next from '@/i18n';
-import { render, screen } from '@/test/utils';
+import type { ReactElement } from 'react';
+import { AuthContext, type AuthContextType } from '@/features/auth/AuthContext';
+import { createMockUser, render as baseRender, screen, waitFor } from '@/test/utils';
+import type { UserRole } from '@/types';
 import { OfflineSyncQueueList } from './OfflineSyncQueueList';
 
 interface MockQueueRow {
@@ -27,21 +30,33 @@ interface MockQueueRow {
 let mockRows: MockQueueRow[] = [];
 let mockIsLoading = false;
 let mockError: Error | null = null;
+let mockRole: UserRole = 'manager';
 const refetchSpy = vi.fn();
 const triggerSyncSpy = vi.fn(async () => undefined);
+const useQuerySpy = vi.fn();
+const invalidateQueueSpy = vi.fn(async () => undefined);
+
+function render(ui: ReactElement) {
+  const auth = { user: createMockUser({ role: mockRole }) } as AuthContextType;
+  return baseRender(<AuthContext.Provider value={auth}>{ui}</AuthContext.Provider>);
+}
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     sync: {
       listQueue: {
-        useQuery: () => ({
-          data: mockError ? undefined : { items: mockRows, count: mockRows.length },
-          isLoading: mockIsLoading,
-          error: mockError,
-          refetch: refetchSpy,
-        }),
+        useQuery: (input: unknown, options: { enabled?: boolean }) => {
+          useQuerySpy(input, options);
+          return {
+            data: mockError ? undefined : { items: mockRows, count: mockRows.length },
+            isLoading: mockIsLoading,
+            error: mockError,
+            refetch: refetchSpy,
+          };
+        },
       },
     },
+    useUtils: () => ({ sync: { listQueue: { invalidate: invalidateQueueSpy } } }),
   },
 }));
 
@@ -78,6 +93,18 @@ describe('OfflineSyncQueueList', () => {
     mockRows = [];
     mockIsLoading = false;
     mockError = null;
+    mockRole = 'manager';
+  });
+
+  it('neither queries nor renders for a role the server refuses', () => {
+    mockRole = 'cashier';
+    mockError = new Error('FORBIDDEN');
+    const { container } = render(<OfflineSyncQueueList />);
+    expect(container).toBeEmptyDOMElement();
+    expect(useQuerySpy).toHaveBeenLastCalledWith(
+      { limit: 50 },
+      expect.objectContaining({ enabled: false })
+    );
   });
 
   it('renders the loading skeleton when the query is pending', () => {
@@ -162,6 +189,7 @@ describe('OfflineSyncQueueList', () => {
     render(<OfflineSyncQueueList />);
     await user.click(screen.getByTestId('offline-sync-queue-retry'));
     expect(triggerSyncSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(invalidateQueueSpy).toHaveBeenCalledTimes(1));
   });
 
   it('renders neutral LATAM usted Spanish copy on es locale flip', async () => {

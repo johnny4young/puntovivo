@@ -54,7 +54,11 @@ export const createQuotationInput = z.object({
   customerId: z.string().min(1).optional(),
   /** Explicit operator-selected catalog tier; customer selection never changes it silently. */
   priceTier: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1),
-  items: z.array(quotationItemInput).min(1, 'A quotation must include at least one product line'),
+  // Same cap as sales.complete: a longer quotation could never be converted.
+  items: z
+    .array(quotationItemInput)
+    .min(1, 'A quotation must include at least one product line')
+    .max(200),
   /** ISO datetime — when the quotation expires. Optional. */
   validUntil: z.string().datetime({ offset: true }).optional(),
   notes: z.string().trim().max(1000).optional(),

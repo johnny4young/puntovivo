@@ -1,5 +1,5 @@
-// Print-to-window exporter ( slice 30). Opens a transient Blob-backed
-// window with an escapeHtml-guarded table for the browser print dialog.
+// Print exporter. The desktop app prints the escapeHtml-guarded table through
+// its main-process bridge; a browser opens a transient Blob-backed window.
 
 import { openHtmlInPrintWindow } from '@/lib/printWindow';
 import { escapeHtml } from './escape';
@@ -8,13 +8,14 @@ import type { ExportColumn, ExportOptions } from './types';
 import { formatDateTime } from '@/lib/utils';
 
 /**
- * Print table data in a new window
+ * Print table data. In the desktop app the promise rejects with the localized
+ * reason when the job fails; a cancelled dialog resolves.
  */
 export function printTable<T extends object>(
   data: T[],
   columns: ExportColumn<T>[],
   options: ExportOptions = {}
-): void {
+): Promise<void> | void {
   const { title } = options;
   const escapedTitle = title ? escapeHtml(title) : null;
 
@@ -121,19 +122,30 @@ export function printTable<T extends object>(
       <div class="footer">
         Total Records: ${data.length}
       </div>
-      <script>
+    </body>
+    </html>
+  `;
+
+  // The desktop window-open handler denies popups, so the sheet goes through
+  // the print bridge, which opens the system dialog itself.
+  const printDocument = window.electron?.printDocument;
+  if (printDocument) {
+    return printDocument(html).then(result => {
+      if (!result.success && result.errorCode !== 'PRINT_CANCELLED') {
+        throw new Error(result.error ?? result.errorCode);
+      }
+    });
+  }
+
+  const autoPrint = `<script>
         window.onload = function() {
           window.print();
           window.onafterprint = function() {
             window.close();
           };
         };
-      </script>
-    </body>
-    </html>
-  `;
-
-  const printWindow = openHtmlInPrintWindow(html);
+      </script>`;
+  const printWindow = openHtmlInPrintWindow(html.replace('</body>', `${autoPrint}</body>`));
   if (!printWindow) {
     console.error('Failed to open print window. Please allow popups for this site.');
   }

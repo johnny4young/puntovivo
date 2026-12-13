@@ -312,7 +312,6 @@ Ejemplos:
 Shell de escritorio / estación de trabajo:
 
 - `get-app-version`
-- `get-app-path`
 - `get-server-url`
 - `get-auto-update-status`
 - `check-for-app-updates`

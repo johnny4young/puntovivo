@@ -2,10 +2,10 @@
 
 **Idioma:** Español · [English](../PROJECT-STATUS.md)
 
-> Actualizado: 2026-12-03. Esta es la fuente pública de referencia sobre las
-> capacidades entregadas y la preparación para publicar versiones. La priorización
-> interna, las estimaciones y las notas de ejecución permanecen en un archivo
-> privado de planificación ignorado por Git.
+> Esta es la fuente pública de referencia sobre las capacidades entregadas y la
+> preparación para publicar versiones. La priorización interna, las estimaciones
+> y las notas de ejecución permanecen en un archivo privado de planificación
+> ignorado por Git.
 
 ## Posicionamiento del producto
 
@@ -15,6 +15,15 @@ a diez sedes. Restaurante, ferretería, carnicería y farmacia ya tienen puntos 
 entrada explícitos mediante perfiles operativos sobre ese núcleo minorista, sin
 que ello implique certificaciones legales o sectoriales independientes. La venta
 en producción sigue sujeta a certificación fiscal y validación de hardware físico.
+
+## Veredicto de preparación
+
+| Etapa                                | Veredicto                              | Evidencia y control pendiente                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Demostración de desarrollo           | **Lista**                              | Once recorridos clave de turno en navegador tienen un índice ejecutable de evidencia EN/ES y adaptativa; diez también son recorridos de Electron independientes del destino. Se automatizan presupuestos de lectura a escala de tienda, importación, respaldo cifrado, colas, arranque del runtime compilado y memoria del renderizador durante turnos largos opcionales.                                                                                                                                                                                                                                                                                                                                                                  |
+| Beta interna controlada              | **Lista con controles de publicación** | Las versiones llegan a los equipos de escritorio mediante la [política de actualización activa](https://johnny4young.github.io/puntovivo/update-policy.json) escalonada y los feeds de plataforma. Un flujo de publicación aprobado demuestra el empaquetado alojado, no la instalación en equipos representativos ni el comportamiento del actualizador. Existen un contrato de Gate 5 que falla de forma segura y está ligado a hashes, y un ejecutor independiente de Electron. Las versiones de escritorio publicadas aún requieren comprobaciones de instalación limpia, actualización mediante el actualizador de producción y rechazo de versiones inferiores en equipos representativos antes de ampliar un despliegue escalonado. |
+| Piloto minorista privado en Colombia | **No listo**                           | Requiere una vía con proveedor fiscal real, operación en contingencia, prueba de recibo fiscal firmado y validación de la impresora, cajón, lector y terminal de pago elegidos.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Venta en producción                  | **No lista**                           | Requiere certificación fiscal, evidencia de retención legal, política de soporte de hardware, receptor externo de alertas aprovisionado y observado, política de terminales de pago y un piloto observado.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Base de capacidades entregadas
 
@@ -500,86 +509,108 @@ El candidato validado actual incluye:
   automatizada de conciliación contable de día completo respaldada por auditoría
   de invariantes SQLite.
 
-## Veredicto de preparación
+### Propiedad en el primer uso
 
-| Etapa                                | Veredicto                              | Evidencia y control pendiente                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------------------ | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Demostración de desarrollo           | **Lista**                              | Once recorridos clave de turno en navegador tienen un índice ejecutable de evidencia EN/ES y adaptativa; diez también son recorridos de Electron independientes del destino. Se automatizan presupuestos de lectura a escala de tienda, importación, respaldo cifrado, colas, arranque del runtime compilado y memoria del renderizador durante turnos largos opcionales.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Beta interna controlada              | **Lista con controles de publicación** | [v1.14.4](https://github.com/johnny4young/puntovivo/releases/tag/v1.14.4) está publicada; según la comprobación del 2026-09-22, la [política de actualización activa](https://johnny4young.github.io/puntovivo/update-policy.json) y los feeds de plataforma la ofrecen al 10 por ciento. Su [flujo de publicación](https://github.com/johnny4young/puntovivo/actions/runs/35138577582) pasó, pero el empaquetado alojado no demuestra instalación en equipos representativos ni funcionamiento del actualizador. La [matriz de empaquetado/recuperación](https://github.com/johnny4young/puntovivo/actions/runs/31264233582) documentada de v1.10.1 es evidencia histórica de regresión, no evidencia del binario v1.14.4. Existen un contrato de Gate 5 que falla de forma segura y está ligado a hashes, y un ejecutor independiente de Electron; aquí no se enlaza ningún manifiesto aprobado de instalación limpia de v1.14.4, actualización mediante el actualizador de producción y rechazo real de una versión inferior. Completa Gate 5 en equipos representativos antes de promover el despliegue por encima del 10 por ciento. |
-| Piloto minorista privado en Colombia | **No listo**                           | Requiere una vía con proveedor fiscal real, operación en contingencia, prueba de recibo fiscal firmado y validación de la impresora, cajón, lector y terminal de pago elegidos.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Venta en producción                  | **No lista**                           | Requiere certificación fiscal, evidencia de retención legal, política de soporte de hardware, receptor externo de alertas aprovisionado y observado, política de terminales de pago y un piloto observado.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+Las nuevas instalaciones interactivas de escritorio e independientes pueden
+crear su primer negocio, ubicación y administrador desde la UI de inicio de
+sesión. Las instalaciones históricas conservan su propiedad existente. La
+reclamación de una sola vez no establece preparación fiscal, saldos, stock ni
+autorización de productos regulados; siguen siendo asuntos explícitos de
+configuración del gerente y validación externa. La reclamación independiente
+es solo local y requiere un código privado de arranque; Electron conserva la
+prueba en su proceso principal de confianza. Consulte la
+[Guía de inicio de sesión y acceso](LOGIN_GUIDE.md).
+
+### Contraseñas olvidadas
+
+La pantalla de ingreso ofrece recuperación sin correo:
+
+- otro administrador puede restablecer una contraseña desde Usuarios;
+- cada administrador tiene un lote de cinco códigos de recuperación de un solo
+  uso, emitido en la configuración inicial y regenerado tras confirmar la
+  contraseña actual. Los códigos se guardan como hashes y usar uno deja
+  válidos los demás;
+- en escritorio, el único usuario activo de una instalación, un administrador
+  sin códigos de recuperación confirmados, puede definir una contraseña nueva
+  desde el equipo que guarda los datos;
+- un negocio puede activar que la autenticación del sistema operativo (Touch
+  ID o Windows Hello) autorice la recuperación de un administrador en
+  escritorio. Está desactivada de forma predeterminada;
+- quien opera la instalación puede emitir desde la línea de comandos local un
+  código de emergencia de un solo uso, válido durante 15 minutos. Nunca se
+  ofrece por la red.
+
+Cada recuperación queda auditada. Consulte
+[Contraseñas olvidadas](LOGIN_GUIDE.md#contraseñas-olvidadas).
 
 ## Brechas pendientes del producto
 
 ### Publicación y operaciones
 
-- Mantén reproducible la evidencia de empaquetado entre plataformas, prueba básica
+- Mantenga reproducible la evidencia de empaquetado entre plataformas, prueba básica
   de runtime, firma, notarización y actualizaciones escalonadas para cada candidato.
   Esa frase comprende dos controles distintos que no deben confundirse: el
   pipeline de publicación controla firma y notarización, y el flujo manual entre
   sistemas reproduce empaquetado, prueba básica y recuperación cifrada con
-  artefactos sin firma. La matriz documentada de recuperación v1.10.1 es anterior
-  al binario v1.14.4 actual. Una [ejecución manual posterior para cuatro destinos](https://github.com/johnny4young/puntovivo/actions/runs/34649168839)
-  también pasó la recuperación empaquetada en septiembre, pero sobre un commit
-  de rama y no sobre el candidato publicado v1.14.4. Ninguna ejecución conserva
-  artefactos descargables. Instalar v1.14.4 de cero, actualizar mediante el
-  actualizador de producción desde una versión firmada anterior compatible y
-  rechazar versiones inferiores en equipos representativos siguen siendo
-  controles ejecutados por el operador. El recolector de Gate 5 calcula hashes
+  artefactos sin firma. Ninguno demuestra un binario publicado en una caja real:
+  la instalación limpia, la actualización mediante el actualizador de
+  producción desde una versión firmada anterior compatible y el rechazo de
+  versiones inferiores en equipos representativos siguen siendo controles
+  ejecutados por el operador para cada versión de escritorio publicada. El
+  recolector de Gate 5 calcula hashes
   de instaladores firmados, capturas, exportaciones canario, el par de bases de
   datos sin cambios y el informe independiente de Electron; su validador falla
   de forma segura ante diferencias de candidato/equipo o falta de revisión
   independiente.
-- Mantén reproducible para cada candidato el ensayo de recuperación cifrada
-  empaquetada entre plataformas. Usa como base los resultados documentados de
-  v1.10.1 con 262,865 filas y después establece expectativas operativas de tiempo
+- Mantenga reproducible para cada candidato el ensayo de recuperación cifrada
+  empaquetada entre plataformas. Establezca expectativas operativas de tiempo
   y punto de recuperación a partir de un piloto representativo, sin tratar una
   medición de un ejecutor CI como objetivo universal de servicio.
-- Valida los procedimientos entregados de fiscalidad, actualización, bóveda en
+- Valide los procedimientos entregados de fiscalidad, actualización, bóveda en
   la nube, dispositivo perdido y almacenamiento dañado frente a artefactos de
   versiones empaquetadas.
-- Aprovisiona el canal entregado de alertas operativas por HTTPS firmado contra
-  el receptor de producción seleccionado, verifica validación de firma y
-  responsabilidad de alertas en el receptor y obsérvalo durante un piloto. La
+- Aprovisione el canal entregado de alertas operativas por HTTPS firmado contra
+  el receptor de producción seleccionado, verifique la validación de firma y
+  responsabilidad de alertas en el receptor y obsérvelo durante un piloto. La
   vía de entrega de software no es un servicio de monitoreo atendido ni una
   garantía de tiempo de respuesta.
 
 ### Fiscalidad y pagos
 
-- Integra y certifica un proveedor tecnológico colombiano con credenciales de
+- Integre y certifique un proveedor tecnológico colombiano con credenciales de
   entorno de pruebas y producción.
-- Completa emisión en contingencia, manejo de reintentos y fallos definitivos,
+- Complete emisión en contingencia, manejo de reintentos y fallos definitivos,
   retención de XML firmado, prueba de QR/identificador y recuperación visible
   para el operador.
-- Valida el adaptador de terminal de pago y la política de riesgo sin conexión
+- Valide el adaptador de terminal de pago y la política de riesgo sin conexión
   con un proveedor y una terminal física elegidos.
-- Trata los paquetes de México y Chile solo como borradores hasta superar firma,
+- Trate los paquetes de México y Chile solo como borradores hasta superar firma,
   transmisión, cancelación, certificación y conformidad específica de la autoridad.
 
 ### Hardware y topología de tienda
 
-- Certifica impresoras ESC/POS, cajones RJ11 y lectores USB HID representativos,
+- Certifique impresoras ESC/POS, cajones RJ11 y lectores USB HID representativos,
   así como la vía de impresión por red compatible, en un laboratorio físico.
-- Valida ubicación, escalado, conexión/desconexión en caliente, reconexión,
+- Valide ubicación, escalado, conexión/desconexión en caliente, reconexión,
   operación de quiosco y privacidad de la Pantalla del cliente en segundos
   monitores físicos representativos. La automatización de ventanas de navegador
   y Electron no certifica ese hardware.
-- Implementa o excluye explícitamente los transportes ESC/POS directos por USB
+- Implemente o excluya explícitamente los transportes ESC/POS directos por USB
   y serie; hoy la vía segura de producción es impresión del sistema o TCP.
-- Observa la operación del Nodo de autoridad con varias cajas en una tienda real
+- Observe la operación del Nodo de autoridad con varias cajas en una tienda real
   antes de prometer escrituras de terminales satélite sin conexión o replicación
   remota entre varios nodos.
 
 ### IA e integraciones
 
-- Concilia la estimación mensual local de IA con facturas y cuotas del proveedor
+- Concilie la estimación mensual local de IA con facturas y cuotas del proveedor
   en un piloto real. El control ya cubre lenguaje, OCR, voz, catálogo semántico,
   asociación de facturas y llamadas de embeddings por consulta; cada intento de
   embedding registra su contexto de negocio e informa explícitamente costo
   estimado, cero local, desconocido o no incurrido. Los límites del proveedor
   siguen siendo el tope autorizado porque Puntovivo no puede reservar ni
   certificar por adelantado una factura de terceros.
-- Valida los archivos contables y de importación inicial generados cargándolos
+- Valide los archivos contables y de importación inicial generados cargándolos
   en cuentas reales de Siigo, Alegra y World Office antes de anunciar
   compatibilidad de conectores. Los fixtures actuales solo prueban análisis,
   mapeo, división, ensamblaje ZIP y recorridos de ida y vuelta locales; no prueban
@@ -633,7 +664,7 @@ El candidato validado actual incluye:
   automática en segundo plano aún necesitaría una concesión/señal de actividad
   acotada por dispositivo. Estacionar globalmente al iniciar el servidor sigue
   siendo deliberadamente inseguro cuando otra terminal puede estar activa.
-- Modela comisiones y desperdicio agregado al cierre diario cuando un piloto
+- Modele comisiones y desperdicio agregado al cierre diario cuando un piloto
   los requiera; el desperdicio de transformaciones se congela por ejecución,
   pero el cierre diario sigue informando comisiones y desperdicio generales
   como no disponibles en lugar de inventar ceros.
@@ -665,14 +696,14 @@ El candidato validado actual incluye:
   manual de remesas. Aplica pagos a los más antiguos primero; un origen
   registrado incorrectamente aún requiere corrección controlada del operador
   en lugar de un documento compensatorio inventado.
-- Completa la revisión efectiva por país de festivos, convenios colectivos,
-  retenciones, beneficios, deducciones legales y aportes; valida un adaptador
+- Complete la revisión efectiva por país de festivos, convenios colectivos,
+  retenciones, beneficios, deducciones legales y aportes; valide un adaptador
   real de proveedor de nómina, envío PILA/nómina electrónica, conciliación
   contable y un piloto supervisado de nómina antes de tratar revisiones internas
   de prenómina o costo laboral operativo como dinero definitivo de nómina.
-- Completa una revisión de accesibilidad con NVDA en Windows y conserva la
+- Complete una revisión de accesibilidad con NVDA en Windows y conserve la
   ergonomía del cajero en dispositivos reales en la lista de publicación.
-- Conecta la evidencia entregada de alertas con el receptor de producción
+- Conecte la evidencia entregada de alertas con el receptor de producción
   seleccionado y la rotación de responsables; los tableros de tasa de errores
   por negocio y sesiones sin fallos siguen siendo brechas separadas de
   observabilidad.
@@ -707,25 +738,3 @@ Toda publicación pública es apropiada solo después de que su candidato supere
   estado de planificación, identificadores de tickets ni colas de trabajo futuro.
 - La estrategia detallada y la planificación de ejecución pertenecen a un archivo
   privado de planificación ignorado por Git.
-
-### Propiedad en el primer uso
-
-Las nuevas instalaciones interactivas de escritorio e independientes pueden
-crear su primer negocio, ubicación y administrador desde la UI de inicio de
-sesión. Las instalaciones históricas conservan su propiedad existente. La
-reclamación de una sola vez no establece preparación fiscal, saldos, stock ni
-autorización de productos regulados; siguen siendo asuntos explícitos de
-configuración del gerente y validación externa. La reclamación independiente
-es solo local y requiere un código privado de arranque; Electron conserva la
-prueba en su proceso principal de confianza. Consulta la [Guía de inicio de sesión y acceso](LOGIN_GUIDE.md).
-
-### Contraseñas olvidadas
-
-La pantalla de ingreso ofrece recuperación sin correo. Otro administrador puede
-restablecer una contraseña desde Usuarios; cada administrador puede guardar un
-código de recuperación de un solo uso, generado tras confirmar su contraseña
-actual; y en escritorio, el único administrador activo de una instalación sin
-código de recuperación puede definir una contraseña nueva desde el equipo que
-guarda los datos. Cada restablecimiento cierra las sesiones existentes y queda
-auditado. Consulta
-[Contraseñas olvidadas](LOGIN_GUIDE.md#contraseñas-olvidadas).

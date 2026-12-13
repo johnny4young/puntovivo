@@ -61,52 +61,6 @@
     "successDetail": "item(s) added to stock",
     "error": "Unable to register purchase"
   },
-  "ocr": {
-    "title": "Invoice OCR",
-    "description": "Upload a photo of the provider invoice. The AI will read supplier details, line items and totals so you can transcribe them into the purchase.",
-    "uploadFileCta": "Upload file",
-    "takePhotoCta": "Take photo",
-    "processing": "Reading the invoice...",
-    "error": "Could not extract invoice data",
-    "footnote": "Review the extracted lines, match each one to a product in your catalog, and then add the matches to a draft purchase.",
-    "errors": {
-      "unsupportedType": "Use a JPG, PNG or WebP image.",
-      "tooLarge": "Image exceeds the 5 MB limit. Re-export it at a lower resolution.",
-      "readFailed": "Could not read the image file"
-    },
-    "fields": {
-      "supplierName": "Supplier",
-      "supplierTaxId": "Tax ID",
-      "invoiceNumber": "Invoice number",
-      "invoiceDate": "Invoice date"
-    },
-    "lines": {
-      "description": "Description",
-      "quantity": "Qty",
-      "unitPrice": "Unit price",
-      "totalLine": "Line total"
-    },
-    "totals": {
-      "subtotal": "Subtotal",
-      "taxAmount": "Tax",
-      "total": "Total"
-    },
-    "match": {
-      "cta": "Match products",
-      "loading": "Matching invoice lines to products...",
-      "retryCta": "Retry matching",
-      "suggestedColumn": "Suggested product",
-      "confidence": "{{percent}}% match",
-      "unmatchedPill": "No match — add manually",
-      "createPurchaseCta": "Create purchase with matches",
-      "unavailable": "Enable Semantic search and regenerate product embeddings to match invoice lines automatically.",
-      "toastMatched_one": "{{count}} matched line added to the draft.",
-      "toastMatched_other": "{{count}} matched lines added to the draft.",
-      "toastUnmatched_one": "{{count}} line still needs to be added manually with Search product.",
-      "toastUnmatched_other": "{{count}} lines still need to be added manually with Search product.",
-      "moduleHint": "Activate the Semantic search module to match invoice lines to products."
-    }
-  },
   "table": {
     "purchaseNumber": "Purchase #",
     "date": "Date",

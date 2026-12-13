@@ -111,7 +111,8 @@ function paymentValues(): SalePaymentValues {
 function setup(
   activeWorkspace: CartWorkspace,
   resumedResult?: Record<string, unknown>,
-  onResumedForCharge?: (saleId: string) => void
+  onResumedForCharge?: (saleId: string) => void,
+  overrides: Partial<UseSalesFlowsParams> = {}
 ) {
   const create = vi.fn(async () => ({ id: 'sale-created' }));
   const completeDraft = vi.fn(async () => ({ id: 'sale-completed' }));
@@ -125,6 +126,8 @@ function setup(
     cartItems: activeWorkspace.items,
     ownerKey: activeWorkspace.ownerKey,
     draftSummary: { itemCount: 1, subtotal: 80, taxAmount: 0, total: 80 },
+    currencyCode: 'USD',
+    cashRoundingStep: null,
     isSuspending: false,
     suspendLabelDraft: '',
     canCharge: true,
@@ -156,6 +159,7 @@ function setup(
       mutateAsync: openRestaurantCheck,
     } as unknown as UseSalesFlowsParams['openRestaurantCheckMutation'],
     onResumedForCharge,
+    ...overrides,
   };
   const hook = renderHook(() => useSalesFlows(params));
   return {
@@ -217,6 +221,43 @@ describe('useSalesFlows explicit price tier forwarding', () => {
         amountReceived: 60,
         paymentStatus: 'paid',
       })
+    );
+  });
+
+  it('sends the payable total the drawer validated, not the unrounded gross', async () => {
+    const pesos = {
+      draftSummary: { itemCount: 1, subtotal: 10020.4, taxAmount: 0, total: 10020.4 },
+      currencyCode: 'COP',
+      cashRoundingStep: 50,
+    };
+    const fresh = setup(workspace(), undefined, undefined, pesos);
+    await act(() =>
+      fresh.result.current.handleCheckout({
+        ...paymentValues(),
+        tenders: [{ method: 'cash', amount: 10000, reference: '' }],
+      })
+    );
+    // Cash only: whole pesos, then the 50-peso coin step.
+    expect(fresh.create).toHaveBeenCalledWith(
+      expect.objectContaining({ amountReceived: 10000, paymentStatus: 'paid' })
+    );
+
+    const resumed = setup(
+      workspace({ serverSaleId: 'draft-1', serverSaleNumber: 'VTA-1' }),
+      undefined,
+      undefined,
+      pesos
+    );
+    await act(() =>
+      resumed.result.current.handleCheckout({
+        ...paymentValues(),
+        paymentMethod: 'card',
+        tenders: [{ method: 'card', amount: 10020, reference: '' }],
+      })
+    );
+    // A card tender skips the coin step but still pays whole pesos.
+    expect(resumed.completeDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ amountReceived: 10020 })
     );
   });
 

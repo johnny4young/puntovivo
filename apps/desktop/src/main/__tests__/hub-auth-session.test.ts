@@ -682,6 +682,53 @@ describe('Store Hub main-process auth custody', () => {
     assert.equal(existsSync(statePath), false);
   });
 
+  it('gives up on a hub that never answers and keeps the sealed credential', async () => {
+    const statePath = tempStatePath();
+    let hang = false;
+    const auth = createHubAuthSession({
+      hubUrl: 'https://hub.example.test',
+      getStatePath: () => statePath,
+      safeStorage,
+      authTimeoutMs: 20,
+      apiTimeoutMs: 20,
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        if (!hang) {
+          return successResponse(
+            {
+              token: accessToken(1),
+              user: {
+                id: 'user-1',
+                email: 'admin@example.test',
+                role: 'admin',
+                tenantId: 'tenant-1',
+              },
+            },
+            { refresh: 'refresh-one', csrf: 'csrf-one' }
+          );
+        }
+        // A hub that accepted the socket and went silent: only the signal ends it.
+        const signal = init?.signal;
+        assert.ok(signal, 'every hub fetch must carry a timeout signal');
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }) as typeof fetch,
+    });
+    await auth.login({ email: 'admin@example.test', password: 'secret' });
+    hang = true;
+
+    // Same bounded public shape as any other transport failure.
+    assert.deepEqual(await captureHubAuthIpc(() => auth.refresh()), {
+      ok: false,
+      error: { message: HUB_AUTH_LOCAL_FAILURE_CODE, errorCode: HUB_AUTH_LOCAL_FAILURE_CODE },
+    });
+    assert.equal(existsSync(statePath), true, 'a timeout must not discard the refresh credential');
+    await assert.rejects(
+      auth.request({ path: '/api/trpc/health.check', method: 'GET', headers: {} }),
+      { name: 'TimeoutError' }
+    );
+  });
+
   it('fails closed when secure storage is unavailable', async () => {
     const auth = createHubAuthSession({
       hubUrl: 'https://hub.example.test',

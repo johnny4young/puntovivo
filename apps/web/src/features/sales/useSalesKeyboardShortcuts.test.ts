@@ -351,6 +351,27 @@ describe('useSalesKeyboardShortcuts — Ctrl/Cmd guard lift', () => {
   });
 
   // F2 rapid-cash binding.
+  describe('F1 charge', () => {
+    it('opens the payment drawer from the register', () => {
+      const onOpenPayment = vi.fn();
+      renderHook(() => useSalesKeyboardShortcuts({ ...defaultOptions, onOpenPayment }));
+
+      const event = fireKey('F1');
+      expect(onOpenPayment).toHaveBeenCalledOnce();
+      expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('stays inert while the product search dialog is open', () => {
+      const onOpenPayment = vi.fn();
+      renderHook(() =>
+        useSalesKeyboardShortcuts({ ...defaultOptions, isProductSearchOpen: true, onOpenPayment })
+      );
+
+      fireKey('F1');
+      expect(onOpenPayment).not.toHaveBeenCalled();
+    });
+  });
+
   describe('F2 fast-cash', () => {
     it('fires onFastCash on F2 and prevents the browser default outside the modal', () => {
       const onFastCash = vi.fn();

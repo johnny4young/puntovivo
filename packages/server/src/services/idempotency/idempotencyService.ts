@@ -466,14 +466,9 @@ export async function cleanupExpired(
   now: Date = new Date()
 ): Promise<number> {
   const cutoff = now.toISOString();
-  const before = await db
-    .select({ id: idempotencyKeys.id })
-    .from(idempotencyKeys)
-    .where(lte(idempotencyKeys.expiresAt, cutoff))
-    .all();
-  if (before.length === 0) return 0;
-
-  await db.delete(idempotencyKeys).where(lte(idempotencyKeys.expiresAt, cutoff));
-  log.debug({ removed: before.length }, 'idempotency cleanup swept expired rows');
-  return before.length;
+  const result = db.delete(idempotencyKeys).where(lte(idempotencyKeys.expiresAt, cutoff)).run();
+  if (result.changes > 0) {
+    log.debug({ removed: result.changes }, 'idempotency cleanup swept expired rows');
+  }
+  return result.changes;
 }

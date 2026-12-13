@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MIN_OPERATIONAL_QUANTITY } from '@puntovivo/shared/unit-math';
 import { Trash2 } from 'lucide-react';
@@ -22,6 +23,15 @@ export function OrderCartTable({
   onRemove,
 }: OrderCartTableProps) {
   const { t } = useTranslation('orders');
+  // Typed text per line, so the field can be emptied and retyped; the cart only sees valid quantities.
+  const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
+  const clearQuantityDraft = (itemKey: string) =>
+    setQuantityDrafts(previous => {
+      if (!(itemKey in previous)) return previous;
+      const next = { ...previous };
+      delete next[itemKey];
+      return next;
+    });
 
   if (items.length === 0) {
     return (
@@ -66,17 +76,28 @@ export function OrderCartTable({
                     min={MIN_OPERATIONAL_QUANTITY}
                     step="any"
                     className="input w-24"
-                    value={item.quantity}
+                    value={quantityDrafts[item.key] ?? String(item.quantity)}
                     aria-label={t('cart.quantityFor', { name: item.productName })}
-                    onChange={event =>
-                      onQuantityChange(
-                        item.key,
-                        Math.max(
-                          MIN_OPERATIONAL_QUANTITY,
-                          Number(event.target.value) || MIN_OPERATIONAL_QUANTITY
-                        )
-                      )
-                    }
+                    onChange={event => {
+                      const raw = event.target.value;
+                      setQuantityDrafts(previous => ({ ...previous, [item.key]: raw }));
+                      const parsed = Number(raw);
+                      if (
+                        raw !== '' &&
+                        Number.isFinite(parsed) &&
+                        parsed >= MIN_OPERATIONAL_QUANTITY
+                      ) {
+                        onQuantityChange(item.key, parsed);
+                      }
+                    }}
+                    onBlur={() => {
+                      const raw = quantityDrafts[item.key];
+                      clearQuantityDraft(item.key);
+                      if (raw === undefined || raw === '') return;
+                      const parsed = Number(raw);
+                      if (!Number.isFinite(parsed)) return;
+                      onQuantityChange(item.key, Math.max(MIN_OPERATIONAL_QUANTITY, parsed));
+                    }}
                   />
                 </td>
                 <td className="px-4 py-3">

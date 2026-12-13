@@ -1232,39 +1232,6 @@ describe('Inventory tRPC Router', () => {
         expect(balancesSum?.total).toBe(12);
       });
 
-      it('reconcileBalances is a no-op and the derived total already equals Σ(balances)', async () => {
-        const caller = appRouter.createCaller(createTestContext(primarySiteId));
-        const db = getDatabase();
-
-        const created = await caller.products.create(
-          buildProductInput({
-            name: 'Balances Reconcile Noop',
-            sku: 'BAL-RECON',
-            barcode: '91003',
-            stock: 30,
-          })
-        );
-
-        // Seed primary balance at 30.
-        await caller.inventory.listBalancesBySite({ siteId: primarySiteId });
-
-        // With a single source of truth there is no cache to recompute; the
-        // reconcile procedure is retained as a no-op returning productsUpdated: 0.
-        const result = await caller.inventory.reconcileBalances();
-        expect(result.productsUpdated).toBe(0);
-
-        const derived = getProductStockTotal(db, tenantId, created.id);
-        const balancesSum = await db
-          .select({
-            total: sql<number>`coalesce(sum(${inventoryBalances.onHand}), 0)`,
-          })
-          .from(inventoryBalances)
-          .where(eq(inventoryBalances.productId, created.id))
-          .get();
-        expect(derived).toBe(30);
-        expect(derived).toBe(balancesSum?.total);
-      });
-
       it('adjustStock realizes the target as Σ(balances) with no cache to drift', async () => {
         const caller = appRouter.createCaller(createTestContext(primarySiteId));
         const db = getDatabase();
@@ -1318,9 +1285,6 @@ describe('Inventory tRPC Router', () => {
         // Drop all balance rows for this product to simulate a product that
         // never got seeded (legacy data import).
         await db.delete(inventoryBalances).where(eq(inventoryBalances.productId, created.id)).run();
-
-        // reconcileBalances is retained but a no-op.
-        await caller.inventory.reconcileBalances();
 
         expect(getProductStockTotal(db, tenantId, created.id)).toBe(0);
       });

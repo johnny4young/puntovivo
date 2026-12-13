@@ -345,6 +345,7 @@ export function PurchaseReturnModal({
           </label>
           <textarea
             id="purchase-return-reason"
+            maxLength={2000}
             className="input mt-1 min-h-[96px]"
             placeholder={t('purchases.reasonPlaceholder')}
             {...form.register('reason')}

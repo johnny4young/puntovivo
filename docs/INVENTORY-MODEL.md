@@ -121,8 +121,8 @@ Additive, zero-rewrite. Migration `0003_unit_dimension_standard_code`.
    other active sites holding stock, most stock first, so the register can say
    where to transfer from. Every former `products.stock` write is gone; the sale
    stock check already keyed off `inventory_balances`. Because drift is now
-   structurally impossible, `reconcileProductStockFromBalances` and the
-   discrepancy report are retained but no-op / always-empty. The derived total
+   structurally impossible, the former `reconcileProductStockFromBalances`
+   helper and discrepancy report were removed. The derived total
    is materialized in `product_stock_totals` (tenant, product →
    total) is maintained exclusively by the SQLite triggers of migration `0008`
    (insert/update-of-on_hand/delete on `inventory_balances`), so `derive.ts`

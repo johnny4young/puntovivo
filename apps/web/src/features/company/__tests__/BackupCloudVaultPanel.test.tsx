@@ -39,7 +39,6 @@ const CONFIGURED_STATUS: BackupCloudVaultStatus = {
 function installElectron(overrides: Partial<ElectronAPI> = {}) {
   window.electron = {
     getAppVersion: vi.fn(),
-    getAppPath: vi.fn(),
     getServerUrl: vi.fn(),
     getAutoUpdateStatus: vi.fn(),
     checkForAppUpdates: vi.fn(),

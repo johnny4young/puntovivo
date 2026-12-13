@@ -14,6 +14,7 @@ import { getCartItemKey, type SaleCartItem, type SaleCartSummary } from '@/featu
 import {
   checkoutUsesCreditTender,
   getCheckoutPaymentState,
+  resolveCheckoutPayableTotal,
 } from '@/features/sales/checkoutPayment';
 import { useCartWorkspaceStore, type CartWorkspace } from '@/features/sales/useCartWorkspaceStore';
 import { type SalePaymentValues } from '@/features/sales/SalePaymentModal';
@@ -61,6 +62,9 @@ export interface UseSalesFlowsParams {
   /** `${tenantId}:${userId}` or null when signed out — drives the workspace reset/hydrate. */
   ownerKey: string | null;
   draftSummary: SaleCartSummary;
+  /** Tenant currency and cash coin step: both shape the payable total sent at checkout. */
+  currencyCode: string;
+  cashRoundingStep: number | null;
   isSuspending: boolean;
   suspendLabelDraft: string;
   canCharge: boolean;
@@ -94,6 +98,8 @@ export function useSalesFlows({
   cartItems,
   ownerKey,
   draftSummary,
+  currencyCode,
+  cashRoundingStep,
   isSuspending,
   suspendLabelDraft,
   canCharge,
@@ -137,9 +143,9 @@ export function useSalesFlows({
   }, [ownerKey]);
 
   const handleCheckout = async (values: SalePaymentValues) => {
-    // Defense in depth behind the modal's own isSaving guard: each
-    // mutate() mints a fresh idempotency envelope, so a second concurrent
-    // fire would complete the sale twice server-side.
+    // Defense in depth behind the modal's own isSaving guard: only identical
+    // inputs share an idempotency envelope, so a second fire with different
+    // values would complete the sale twice server-side.
     if (!canCharge || createMutation.isPending || completeDraftMutation.isPending) {
       return;
     }
@@ -169,7 +175,14 @@ export function useSalesFlows({
       // authority; this paired total is used only to derive legacy payment
       // status/amount fields without accidentally charging the old total.
       const checkoutBaseTotal = values.promotionTotal ?? draftSummary.total;
-      const grandTotal = checkoutBaseTotal + tipAmount + serviceChargeAmount;
+      // Rounded like the drawer and the touch register: the server rejects
+      // off-unit cash and binds manager approvals to this exact amount.
+      const grandTotal = resolveCheckoutPayableTotal(
+        values,
+        checkoutBaseTotal + tipAmount + serviceChargeAmount,
+        currencyCode,
+        cashRoundingStep
+      );
       const payment = getCheckoutPaymentState(values, grandTotal);
       // resumed carts complete via `sales.completeDraft` so
       // we do not re-send items (locked at create-time) and do not

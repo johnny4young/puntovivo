@@ -219,9 +219,9 @@ export async function computeOperationsToday(
     today: todayByHour.get(hour)?.revenue ?? 0,
     comparison: comparisonByHour.get(hour)?.revenue ?? 0,
   }));
-  const total = hourly.reduce((sum, row) => sum + row.today, 0);
+  const total = roundMoney(hourly.reduce((sum, row) => sum + row.today, 0));
   const orders = [...todayByHour.values()].reduce((sum, row) => sum + row.orders, 0);
-  const comparisonTotal = hourly.reduce((sum, row) => sum + row.comparison, 0);
+  const comparisonTotal = roundMoney(hourly.reduce((sum, row) => sum + row.comparison, 0));
 
   const fromUser = alias(users, 'handoff_from_user');
   const toUser = alias(users, 'handoff_to_user');
@@ -240,8 +240,8 @@ export async function computeOperationsToday(
       handoffReceivedCount: cashSessionHandoffs.receivedCount,
     })
     .from(cashSessions)
-    .innerJoin(users, eq(users.id, cashSessions.cashierId))
-    .innerJoin(sites, eq(sites.id, cashSessions.siteId))
+    .innerJoin(users, and(eq(users.id, cashSessions.cashierId), eq(users.tenantId, tenantId)))
+    .innerJoin(sites, and(eq(sites.id, cashSessions.siteId), eq(sites.tenantId, tenantId)))
     .leftJoin(
       cashSessionHandoffs,
       and(
@@ -249,7 +249,10 @@ export async function computeOperationsToday(
         eq(cashSessionHandoffs.toSessionId, cashSessions.id)
       )
     )
-    .leftJoin(fromUser, eq(fromUser.id, cashSessionHandoffs.fromCashierId))
+    .leftJoin(
+      fromUser,
+      and(eq(fromUser.id, cashSessionHandoffs.fromCashierId), eq(fromUser.tenantId, tenantId))
+    )
     .where(and(eq(cashSessions.tenantId, tenantId), eq(cashSessions.status, 'open')))
     .orderBy(asc(cashSessions.registerName))
     .all();
@@ -286,7 +289,7 @@ export async function computeOperationsToday(
       endsAt: scheduledShifts.endsAt,
     })
     .from(scheduledShifts)
-    .innerJoin(users, eq(users.id, scheduledShifts.userId))
+    .innerJoin(users, and(eq(users.id, scheduledShifts.userId), eq(users.tenantId, tenantId)))
     .where(
       and(
         eq(scheduledShifts.tenantId, tenantId),
@@ -308,9 +311,15 @@ export async function computeOperationsToday(
       handedOverAt: cashSessionHandoffs.handedOverAt,
     })
     .from(cashSessionHandoffs)
-    .innerJoin(sites, eq(sites.id, cashSessionHandoffs.siteId))
-    .innerJoin(fromUser, eq(fromUser.id, cashSessionHandoffs.fromCashierId))
-    .leftJoin(toUser, eq(toUser.id, cashSessionHandoffs.toCashierId))
+    .innerJoin(sites, and(eq(sites.id, cashSessionHandoffs.siteId), eq(sites.tenantId, tenantId)))
+    .innerJoin(
+      fromUser,
+      and(eq(fromUser.id, cashSessionHandoffs.fromCashierId), eq(fromUser.tenantId, tenantId))
+    )
+    .leftJoin(
+      toUser,
+      and(eq(toUser.id, cashSessionHandoffs.toCashierId), eq(toUser.tenantId, tenantId))
+    )
     .where(
       and(
         eq(cashSessionHandoffs.tenantId, tenantId),
@@ -336,7 +345,7 @@ export async function computeOperationsToday(
     return {
       ...row,
       openedBeforeToday: row.openedAt < today.startIso,
-      salesTotal: sold?.total ?? 0,
+      salesTotal: roundMoney(sold?.total ?? 0),
       salesCount: sold?.count ?? 0,
       scheduledEndAt: shiftEnd ?? null,
       lastHandoff:
@@ -375,7 +384,7 @@ export async function computeOperationsToday(
     sales: {
       total,
       orders,
-      averageTicket: orders > 0 ? Math.round((total / orders) * 100) / 100 : 0,
+      averageTicket: orders > 0 ? roundMoney(total / orders) : 0,
       comparisonDate,
       comparisonTotal,
     },

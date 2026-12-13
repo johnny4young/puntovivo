@@ -17,13 +17,18 @@ vi.mock('./OfflineCapabilityGrid', () => ({
   OfflineCapabilityGrid: ({ visible }: { visible: boolean }) =>
     visible ? <div data-testid="offline-capability-grid-stub" /> : null,
 }));
+const queueAccess = vi.hoisted(() => ({ allowed: true }));
 vi.mock('./OfflineSyncQueueList', () => ({
   OfflineSyncQueueList: () => <div data-testid="offline-sync-queue-list-stub" />,
+}));
+vi.mock('./useCanViewSyncQueue', () => ({
+  useCanViewSyncQueue: () => queueAccess.allowed,
 }));
 
 describe('OfflineModePanel', () => {
   beforeEach(async () => {
     await i18next.changeLanguage('en');
+    queueAccess.allowed = true;
   });
 
   it('renders nothing when visible=false', () => {
@@ -37,6 +42,13 @@ describe('OfflineModePanel', () => {
     expect(screen.getByTestId('offline-mode-reassurance')).toHaveTextContent(/keep selling/i);
     expect(screen.getByTestId('offline-capability-grid-stub')).toBeInTheDocument();
     expect(screen.getByTestId('offline-sync-queue-list-stub')).toBeInTheDocument();
+  });
+
+  it('leaves the sync queue out for roles that cannot read it', () => {
+    queueAccess.allowed = false;
+    render(<OfflineModePanel visible={true} />);
+    expect(screen.getByTestId('offline-capability-grid-stub')).toBeInTheDocument();
+    expect(screen.queryByTestId('offline-sync-queue-list-stub')).not.toBeInTheDocument();
   });
 
   it('uses neutral LATAM usted Spanish reassurance copy on es locale flip', async () => {

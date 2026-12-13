@@ -97,9 +97,11 @@ retail POS sellability.
   guards and site-scope guards are shared primitives, and cross-tenant
   isolation is pinned by tests.
 - 🔑 **Password recovery without email** — a forgotten password is recovered
-  from the sign-in screen through another administrator, a one-use recovery
-  code, or, for the only owner on desktop, from the computer that holds the
-  data.
+  from the sign-in screen through another administrator, one of five one-use
+  recovery codes, or, on desktop, from the computer that holds the data:
+  directly for the only owner, or after the operating-system sign-in prompt
+  where the business enabled it. An operator can also issue a 15-minute
+  emergency code from the local command line.
 - 🌎 **Bilingual, offline-first** — neutral Latin American Spanish and English
   UI, local SQLite authority, and a durable outbox/sync kernel for eventual
   cloud replication.
@@ -123,42 +125,17 @@ retail POS sellability.
 
 Puntovivo is under active development. Honest gates:
 
-| Stage                    | Verdict                   | Why                                                                                                                                                                                                                                                      |
-| ------------------------ | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Development demo         | Ready                     | The retail core, workforce, serialized inventory, launch import, privacy, backup, and operations surfaces are demonstrable and covered by automated tests.                                                                                               |
-| Controlled internal beta | Ready with release checks | Published desktop releases still require representative-host clean install, production-updater upgrade, and downgrade-refusal checks. The documented v1.10.1 packaged/recovery matrix is historical regression evidence, not proof of current artifacts. |
-| Private retail pilot     | Not yet                   | Fiscal contingency, certified provider transmission, final fiscal receipt proof, and physical POS hardware still need to close.                                                                                                                          |
-| Production sale          | No                        | Requires fiscal certification, legal retention evidence, hardware validation, externally delivered alerts, payment-terminal policy, and an observed pilot.                                                                                               |
+| Stage                    | Verdict                   | Why                                                                                                                                                        |
+| ------------------------ | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Development demo         | Ready                     | The retail core, workforce, serialized inventory, launch import, privacy, backup, and operations surfaces are demonstrable and covered by automated tests. |
+| Controlled internal beta | Ready with release checks | Published desktop releases still require representative-host clean install, production-updater upgrade, and downgrade-refusal checks.                      |
+| Private retail pilot     | Not yet                   | Fiscal contingency, certified provider transmission, final fiscal receipt proof, and physical POS hardware still need to close.                            |
+| Production sale          | No                        | Requires fiscal certification, legal retention evidence, hardware validation, externally delivered alerts, payment-terminal policy, and an observed pilot. |
 
-The canonical capability inventory, remaining gaps, and release gates live in
+The canonical capability inventory, the remaining external gates (fiscal
+provider certification, physical hardware validation, representative-host
+release checks, and an observed pilot), and the release policy live in
 [docs/PROJECT-STATUS.md](./docs/PROJECT-STATUS.md).
-
-### Remaining external gates
-
-- Real DIAN provider integration is gated on provider contract, credentials,
-  certificate, and numbering resolution.
-- Hardware printer, drawer, scanner, and terminal certification require a
-  physical lab.
-- The historical v1.10.1 manual candidate passed packaged runtime and all nine
-  encrypted recovery checks on Linux, macOS, and Windows in
-  [run 31264233582](https://github.com/johnny4young/puntovivo/actions/runs/31264233582).
-  That validation-only matrix is regression evidence for v1.10.1, not proof of
-  later binaries, release signing, or a production recovery-time
-  promise. The current `1.20.0` line
-  and [live update policy](https://johnny4young.github.io/puntovivo/update-policy.json)
-  do not substitute for representative-machine Gate 5 evidence.
-- The macOS artifact is Apple Silicon and now declares macOS 15 Sequoia as its
-  minimum. The candidate workflow separately targets Sequoia 15 and Tahoe 26;
-  Intel has no supported artifact today.
-- Moderated evidence with non-technical cashiers plus a provisioned and observed
-  external alert receiver with explicit ownership remain required before a
-  private pilot. The signed delivery software path is implemented; a staffed
-  monitoring service is not.
-- Hosted SaaS, public demo tenants, tenant clone, and micro-storefronts depend
-  on the hosted deployment substrate spike.
-- Restaurant, hardware, butchery, and pharmacy now have operating profiles over
-  the retail core; legal or vertical certification and field validation still
-  depend on a supervised pilot.
 
 ## Tech stack
 
@@ -221,16 +198,9 @@ same computer with the private installation code shown by the server. If the
 database is already owned, use its real account. See the
 [login guide](./docs/LOGIN_GUIDE.md).
 
-### Explicit development fixtures
-
-Fixture credentials are not enabled automatically when the app starts. Explicit
-disposable-data tooling can create `admin@localhost`. Its initial password is
-`Admin123!Dev` (or `PUNTOVIVO_DEV_ADMIN_PASSWORD`) only when at least one of
-`NODE_ENV` and `PUNTOVIVO_RUNTIME_ENV` is declared and every declared marker is
-`development` or `test`; otherwise it is generated. The populated demo dataset
-uses `admin@demo.co`. Before running `pnpm run seed:dev`,
-choose your own disposable database and read [DEV-SEED.md](./docs/DEV-SEED.md).
-These credentials are not a recovery path for an actual installation.
+Development fixture accounts are opt-in and are not a recovery path for an
+actual installation; see
+[DEV-SEED.md](./docs/DEV-SEED.md#fixture-accounts-and-tenant-isolation).
 
 ## Development commands
 
@@ -252,20 +222,10 @@ Run workspace commands from the repo root.
 | Electron E2E                | `pnpm run test:e2e:electron` |
 | Desktop package build       | `pnpm run build:desktop`     |
 
-### Native runtime notes
-
-better-sqlite3-multiple-ciphers v13 uses Node-API, so standalone Node 26 and
-Electron 45 load the same platform binary. Verify both runtime paths with:
-
-```bash
-pnpm --filter @puntovivo/server run native:ensure:node
-pnpm --filter @puntovivo/desktop run rebuild
-```
-
-The desktop `rebuild` name remains as a compatibility command, but it now
-verifies the Electron Node-API path without invoking node-gyp. Production
-packaging keeps only the current OS/architecture SQLite prebuild and fails if
-that target binary is missing.
+After install, verify the native SQLite binding with
+`pnpm --filter @puntovivo/server run native:ensure:node` and
+`pnpm --filter @puntovivo/desktop run native:ensure:electron`. If either fails,
+see [Troubleshooting](./docs/TROUBLESHOOTING.md#1-native-module-fails-to-load).
 
 ## Documentation
 
@@ -283,15 +243,8 @@ Start at [docs/README.md](./docs/README.md). The short version:
 Contributions are welcome. Please read
 [CONTRIBUTING.md](./CONTRIBUTING.en.md) and the
 [Code of Conduct](./CODE_OF_CONDUCT.en.md) first, and run the CI gate that matches
-the area you touched:
-
-| Area                                  | Command                      |
-| ------------------------------------- | ---------------------------- |
-| `apps/web` React or TypeScript        | `pnpm run ci:web`            |
-| `packages/server` backend             | `pnpm run ci:server`         |
-| `apps/desktop/src/main` Electron main | `pnpm run ci:desktop`        |
-| Web E2E / login / sales / inventory   | `pnpm run test:e2e:web`      |
-| Electron bootstrap / E2E              | `pnpm run test:e2e:electron` |
+the area you touched; the gates are listed under
+[Checks before opening a PR](./CONTRIBUTING.en.md#checks-before-opening-a-pr).
 
 Any user-facing UI change also needs a live web or Electron smoke in addition
 to tests. Security issues: see [docs/SECURITY.md](./docs/SECURITY.md) — please

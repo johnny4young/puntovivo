@@ -251,7 +251,8 @@ function StatefulPharmacyAuthorizationPanel({
                   <option value="">{t('pharmacy:authorizations.employeePlaceholder')}</option>
                   {userOptions.map(user => (
                     <option key={user.id} value={user.id}>
-                      {user.name} · {user.role}
+                      {user.name} ·{' '}
+                      {t(`common:userMenu.roles.${user.role}`, { defaultValue: user.role })}
                     </option>
                   ))}
                 </select>

@@ -29,8 +29,9 @@ export const getOrderInput = z.object({
 
 export const createOrderInput = z.object({
   providerId: z.string().min(1, 'Provider is required'),
-  items: z.array(orderItemInput).min(1, 'At least one item is required'),
-  notes: z.string().optional(),
+  // Bounds the work of one synchronous write transaction on the server worker.
+  items: z.array(orderItemInput).min(1, 'At least one item is required').max(1000),
+  notes: z.string().max(2000).optional(),
   status: z.enum(['draft', 'submitted']).default('submitted'),
 });
 
@@ -40,7 +41,7 @@ export const submitOrderInput = z.object({
 
 export const voidOrderInput = z.object({
   id: z.string().min(1, 'ID is required'),
-  reason: z.string().optional(),
+  reason: z.string().max(2000).optional(),
 });
 
 export type OrderItemInput = z.infer<typeof orderItemInput>;

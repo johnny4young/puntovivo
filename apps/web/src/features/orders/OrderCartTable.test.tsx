@@ -41,6 +41,32 @@ describe('OrderCartTable', () => {
 
     expect(onQuantityChange).toHaveBeenCalledWith(ITEM.key, 0.001);
   });
+  it('lets the quantity be cleared and retyped without snapping to the minimum', () => {
+    const onQuantityChange = vi.fn();
+    render(
+      <OrderCartTable
+        items={[ITEM]}
+        onQuantityChange={onQuantityChange}
+        onCostChange={vi.fn()}
+        onRemove={vi.fn()}
+      />
+    );
+
+    const input = screen.getByLabelText('Quantity for Weighted cut');
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input).toHaveValue(null);
+    expect(onQuantityChange).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '12' } });
+    expect(onQuantityChange).toHaveBeenLastCalledWith(ITEM.key, 12);
+
+    // Leaving the field empty keeps the committed quantity.
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue(1);
+    expect(onQuantityChange).toHaveBeenCalledTimes(1);
+  });
+
   it('labels the cost input for assistive technology', () => {
     const onCostChange = vi.fn();
     render(

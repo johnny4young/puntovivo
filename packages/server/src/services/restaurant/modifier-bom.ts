@@ -491,7 +491,6 @@ export function deductModifierBomInTransaction(args: {
               )
               .run();
           },
-          initialOnHandIfMissing: previousStock,
           now: args.now,
         });
       }
@@ -678,7 +677,6 @@ export function reverseModifierBomInTransaction(args: {
           )
           .run();
       },
-      initialOnHandIfMissing: previousStock,
       serviceReversal: true,
       now: args.now,
     });

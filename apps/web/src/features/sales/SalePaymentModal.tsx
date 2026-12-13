@@ -291,6 +291,9 @@ export function SalePaymentModal({
     <Drawer
       isOpen={isOpen}
       onClose={onClose}
+      closeOnBackdrop={!isSaving}
+      closeOnEsc={!isSaving}
+      showCloseButton={!isSaving}
       title={t('payment.title')}
       size="xl"
       restoreFocusTo={restoreFocusTo}

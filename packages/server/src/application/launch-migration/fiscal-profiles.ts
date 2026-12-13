@@ -160,6 +160,11 @@ function required(
   if (value === null || value === '') issues.push({ code: 'required', field });
 }
 
+/** A spreadsheet date cell arrives as UTC midnight of the day typed; read it as that day. */
+function spreadsheetDay(value: string | null | undefined): string {
+  return (value ?? '').trim().replace(/^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.000)?Z$/u, '$1');
+}
+
 /** Parse the optional DEE range columns; any one present makes the whole set required. */
 function normalizeNumbering(
   row: LaunchFiscalProfileImportRow,
@@ -172,9 +177,9 @@ function normalizeNumbering(
   const prefix = optionalText(values.numberingPrefix)?.toUpperCase() ?? '';
   const fromNumber = parsePositiveInteger(values.rangeFrom);
   const toNumber = parsePositiveInteger(values.rangeTo);
-  const resolutionDate = toColombianDayBoundary(values.resolutionDate ?? '', 'start');
-  const validFrom = toColombianDayBoundary(values.validFrom ?? '', 'start');
-  const validUntil = toColombianDayBoundary(values.validUntil ?? '', 'end');
+  const resolutionDate = toColombianDayBoundary(spreadsheetDay(values.resolutionDate), 'start');
+  const validFrom = toColombianDayBoundary(spreadsheetDay(values.validFrom), 'start');
+  const validUntil = toColombianDayBoundary(spreadsheetDay(values.validUntil), 'end');
 
   required(resolutionNumber, 'resolutionNumber', issues);
   if (resolutionNumber && resolutionNumber.length > 40) {

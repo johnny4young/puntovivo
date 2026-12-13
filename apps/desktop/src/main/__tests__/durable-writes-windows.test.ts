@@ -30,7 +30,7 @@ import { createSafeStorageAuditAnchorStore } from '../audit-anchor-store.ts';
 import { loadOrAdvanceUpdateFloor } from '../auto-updater/update-floor-store.ts';
 import { recordVersionTransition } from '../auto-updater/update-history.ts';
 import { runRecoverableDatabaseRestore } from '../database-restore-transaction.ts';
-import type { SafeStorageLike } from '../db-key-store.ts';
+import { getOrCreateDbKey, type SafeStorageLike } from '../db-key-store.ts';
 import { createSafeStorageStub } from './helpers/safe-storage.ts';
 
 const quietLog = { info() {}, warn() {}, error() {} };
@@ -164,6 +164,11 @@ describe('durable desktop writes under Windows fsync semantics', () => {
       platform: 'win32',
     });
     assert.deepEqual(reopened.read('tenant-a'), state);
+  });
+
+  it('seals the database key envelope', async () => {
+    const key = await getOrCreateDbKey(root, safeStorage(), { platform: 'win32' });
+    assert.equal(await getOrCreateDbKey(root, safeStorage(), { platform: 'win32' }), key);
   });
 
   it('restores a database through its durable copies', async () => {

@@ -48,6 +48,8 @@ interface MockProduct {
 }
 
 let mockSiteId: string | null = 'site-1';
+let mockCurrency = 'USD';
+let mockTenantSettings: Record<string, unknown> = { currency: 'USD' };
 let mockLoadingSites = false;
 let mockProducts: MockProduct[] = [];
 let mockCategories: Array<{ id: string; name: string }> = [];
@@ -131,6 +133,21 @@ vi.mock('@/features/sales/SalePaymentModal', () => ({
           }
         >
           Confirm cash
+        </button>
+        <button
+          type="button"
+          data-testid="mock-touch-confirm-split-cash"
+          onClick={() =>
+            void onSubmit({
+              customerId: approvalCustomerId ?? '',
+              paymentMethod: 'cash',
+              amountReceived: total,
+              tenders: [{ method: 'cash', amount: total }],
+              notes: '',
+            })
+          }
+        >
+          Confirm split cash
         </button>
         <button
           type="button"
@@ -351,6 +368,13 @@ vi.mock('@/lib/trpc', () => ({
         list: { invalidate: vi.fn() },
         listDrafts: { invalidate: vi.fn() },
         summary: { invalidate: vi.fn() },
+        returnableToday: { invalidate: vi.fn() },
+      },
+      dashboard: { summary: { invalidate: vi.fn() } },
+      operations: { today: { invalidate: vi.fn() } },
+      inventoryLots: {
+        list: { invalidate: vi.fn() },
+        expiring: { invalidate: vi.fn() },
       },
       restaurantTables: {
         listWithDraftStatus: { invalidate: vi.fn() },
@@ -400,12 +424,23 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 
+vi.mock('@/features/locale/LocaleProvider', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/features/locale/LocaleProvider')>();
+  return {
+    ...actual,
+    useResolvedLocale: () => ({
+      ...actual.useResolvedLocale(),
+      currency: mockCurrency,
+    }),
+  };
+});
+
 vi.mock('@/features/tenant/TenantProvider', () => ({
   useTenant: () => ({
     currentTenant: { id: 'tenant-1', name: 'Tenant 1' },
     currentSite: mockSiteId ? { id: mockSiteId, name: 'Site 1' } : null,
     isLoadingSites: mockLoadingSites,
-    tenantSettings: { currency: 'USD' },
+    tenantSettings: mockTenantSettings,
   }),
 }));
 
@@ -1180,5 +1215,29 @@ describe('PosTouchScreen — electronic invoice via payment modal', () => {
         },
       },
     });
+  });
+
+  it('avoids double rounding fractional COP totals when cashRoundingStep is configured', async () => {
+    const user = userEvent.setup();
+    mockCurrency = 'COP';
+    mockTenantSettings = { currency: 'COP', cashClose: { cashRoundingStep: 50 } };
+    mockProducts = [makeProduct({ id: 'p-1', name: 'Queso por peso', price: 10024.6 })];
+    try {
+      render(<PosTouchScreen />);
+      await user.click(screen.getByTestId('pos-touch-tile-p-1'));
+      await screen.findByTestId('pos-touch-cart-line-p-1:p-1-unit-1');
+      await user.click(screen.getByTestId('pos-touch-cart-charge'));
+      await user.click(await screen.findByTestId('mock-touch-confirm-split-cash'));
+
+      await waitFor(() => expect(createMutate).toHaveBeenCalledTimes(1));
+      // 10024.6 rounded once to step 50 is 10000; pre-rounding to 10025 first would jump to 10050.
+      expect(createMutate.mock.calls.at(-1)?.at(0)).toMatchObject({
+        paymentMethod: 'cash',
+        amountReceived: 10000,
+      });
+    } finally {
+      mockCurrency = 'USD';
+      mockTenantSettings = { currency: 'USD' };
+    }
   });
 });

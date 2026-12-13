@@ -31,6 +31,12 @@ const CSRF_HEADER_NAME = 'x-csrf-token';
 export const HUB_AUTH_STATE_FILE = 'hub-auth-session.v1.enc';
 export const HUB_AUTH_LOCAL_FAILURE_CODE = 'STORE_HUB_LOCAL_SESSION_ERROR';
 
+// A hub that accepts the connection and never answers must not pin the caller.
+// Auth matches the hub's own request ceiling; proxied calls outlive its
+// longest handler so the hub, not the proxy, ends a slow one.
+export const HUB_AUTH_TIMEOUT_MS = 30_000;
+export const HUB_API_TIMEOUT_MS = 120_000;
+
 const hubAuthLog = createModuleLogger('desktop-hub-auth');
 
 export interface HubLoginInput {
@@ -134,6 +140,9 @@ interface AuthSessionBaseOptions {
   allowInsecureLoopback?: boolean;
   platform?: NodeJS.Platform;
   fetchImpl?: typeof fetch;
+  /** Test seams; production uses the module ceilings. */
+  authTimeoutMs?: number;
+  apiTimeoutMs?: number;
 }
 
 export type CreateHubAuthSessionOptions = AuthSessionBaseOptions &
@@ -374,6 +383,8 @@ export async function captureHubAuthIpc<T>(
 
 export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubAuthSession {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const authTimeoutMs = options.authTimeoutMs ?? HUB_AUTH_TIMEOUT_MS;
+  const apiTimeoutMs = options.apiTimeoutMs ?? HUB_API_TIMEOUT_MS;
   const platform = options.platform ?? process.platform;
   const hubUrl = normalizeHubAuthUrl(options.hubUrl, options.allowInsecureLoopback ?? false);
   let currentAccessToken: string | null = null;
@@ -520,12 +531,15 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
       method: 'POST',
       headers,
       body: input === undefined ? '{}' : JSON.stringify({ '0': input }),
+      signal: AbortSignal.timeout(authTimeoutMs),
     });
     let envelope: TrpcEnvelope<T> | undefined;
     try {
       const body = (await response.json()) as TrpcEnvelope<T> | TrpcEnvelope<T>[];
       envelope = Array.isArray(body) ? body[0] : body;
-    } catch {
+    } catch (error) {
+      // A body cut off by the timeout is a transport failure, not a hub answer.
+      if (error instanceof Error && error.name === 'TimeoutError') throw error;
       throw new HubAuthRemoteError({
         message: `Store Hub returned an invalid authentication response (${response.status})`,
         status: response.status,
@@ -563,6 +577,7 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
       method: input.method,
       headers,
       ...(input.body !== undefined && input.method !== 'GET' ? { body: input.body } : {}),
+      signal: AbortSignal.timeout(apiTimeoutMs),
     });
     const responseHeaders: Record<string, string> = {};
     for (const [name, value] of response.headers.entries()) {
@@ -758,6 +773,7 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
       method: 'GET',
       redirect: 'error',
       headers: { cookie: `${REFRESH_COOKIE_NAME}=${auth.state.refreshToken}` },
+      signal: AbortSignal.timeout(authTimeoutMs),
     });
     // Only the Set-Cookie header matters; release the connection immediately.
     await bootstrap.body?.cancel().catch(() => {});

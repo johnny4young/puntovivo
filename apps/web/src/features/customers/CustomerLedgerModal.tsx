@@ -26,6 +26,7 @@ import { formatSystemNote } from '@/lib/systemNotes';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { invalidateCommittedGroups } from '@/lib/invalidateGroups';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
@@ -92,7 +93,7 @@ function buildStatementFilename(customer: Customer): string {
 }
 
 export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedgerModalProps) {
-  const { t } = useTranslation('customers');
+  const { t } = useTranslation(['customers', 'common']);
   const { user } = useAuth();
   const toast = useToast();
   const utils = trpc.useUtils();
@@ -127,9 +128,30 @@ export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedge
   // paying the customer's debt down twice.
   const addPayment = useCriticalMutation('customerLedger.addPayment', {
     onSuccess: async () => {
-      await refreshLedger();
+      // A cash abono also lands in the open drawer as a paid-in movement. The
+      // payment is committed, so a failed refresh must not read as a failed payment.
+      const [ledgerResult, groupsResult] = await Promise.allSettled([
+        refreshLedger(),
+        invalidateCommittedGroups(utils, [
+          u => u.cashSessions.getActive,
+          u => u.cashSessions.movements,
+          u => u.cashSessions.report,
+          u => u.cashSessions.myShiftSummary,
+        ]),
+      ]);
       setAbonoMode(null);
-      toast.success({ title: t('ledger.abonoModal.success') });
+      const refreshed =
+        ledgerResult.status === 'fulfilled' &&
+        groupsResult.status === 'fulfilled' &&
+        groupsResult.value;
+      if (refreshed) {
+        toast.success({ title: t('ledger.abonoModal.success') });
+      } else {
+        toast.warning({
+          title: t('ledger.abonoModal.success'),
+          description: t('common:toast.committedRefreshWarning'),
+        });
+      }
     },
     onError: onErrorToast(toast, t, { titleKey: 'ledger.abonoModal.error' }),
   });

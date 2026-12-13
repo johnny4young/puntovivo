@@ -1,10 +1,16 @@
 import { SystemPrinterError } from '../system-printer-selection.ts';
 import { beforeEach, describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
+import { EventEmitter } from 'node:events';
 import {
+  DIALOG_PRINT_TIMEOUT_MS,
   handlePrintReceiptRequest,
   isPrintCancellationReason,
+  printJobTimeoutMs,
+  RECEIPT_PRINT_TIMEOUT_MS,
   ReceiptPrintCancelledError,
+  runPrintJob,
+  settleWithin,
   type PrintReceiptHandlerDeps,
 } from '../ipc/print-handler.ts';
 import { __resetForTests, SESSION_NOT_REGISTERED } from '../session/desktopSession.ts';
@@ -106,6 +112,58 @@ describe('print-receipt IPC handler', () => {
     assert.equal(isPrintCancellationReason('Print job cancelled'), true);
     assert.equal(isPrintCancellationReason('Print job failed'), false);
     assert.equal(isPrintCancellationReason(undefined), false);
+  });
+
+  it('gives an open print dialog a longer ceiling than a silent job, never none', () => {
+    assert.equal(printJobTimeoutMs({ silent: true }), RECEIPT_PRINT_TIMEOUT_MS);
+    assert.equal(printJobTimeoutMs({ silent: false }), DIALOG_PRINT_TIMEOUT_MS);
+    assert.equal(printJobTimeoutMs({}), DIALOG_PRINT_TIMEOUT_MS);
+    assert.ok(DIALOG_PRINT_TIMEOUT_MS > RECEIPT_PRINT_TIMEOUT_MS);
+  });
+
+  it('fails a job whose spooler never answers and keeps the outcome of one that does', async () => {
+    const timeoutError = () => new SystemPrinterError('PRINT_TIMEOUT', 'print.systemTimeout');
+    const never = new Promise<void>(() => {});
+
+    await assert.rejects(settleWithin(never, 5, timeoutError), { code: 'PRINT_TIMEOUT' });
+
+    assert.equal(await settleWithin(Promise.resolve('done'), 1_000, timeoutError), 'done');
+    await assert.rejects(
+      settleWithin(Promise.reject(new ReceiptPrintCancelledError()), 1_000, timeoutError),
+      ReceiptPrintCancelledError
+    );
+  });
+
+  it('rejects a dialog print job if its hidden window closes or its renderer crashes', async () => {
+    for (const trigger of ['closed', 'render-process-gone'] as const) {
+      const win = new EventEmitter();
+      const contents = new EventEmitter();
+      let destroyed = false;
+      const target = {
+        isDestroyed: () => destroyed,
+        once: (event: 'closed', fn: () => void) => win.once(event, fn),
+        off: (event: 'closed', fn: () => void) => win.off(event, fn),
+        webContents: {
+          once: (event: 'render-process-gone', fn: () => void) => contents.once(event, fn),
+          off: (event: 'render-process-gone', fn: () => void) => contents.off(event, fn),
+          print: () => {},
+        },
+      };
+      const job = settleWithin(
+        runPrintJob(target, { silent: false }),
+        printJobTimeoutMs({ silent: false }),
+        () => new SystemPrinterError('PRINT_TIMEOUT', 'print.systemTimeout')
+      );
+      if (trigger === 'closed') {
+        destroyed = true;
+        win.emit('closed');
+      } else {
+        contents.emit('render-process-gone');
+      }
+      await assert.rejects(job, { code: 'PRINT_JOB_FAILED' });
+      assert.equal(win.listenerCount('closed'), 0);
+      assert.equal(contents.listenerCount('render-process-gone'), 0);
+    }
   });
 
   it('reports cancellation without logging a spooler failure', async () => {

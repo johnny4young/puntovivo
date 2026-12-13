@@ -21,6 +21,7 @@
     "fileFilterName": "SQLite Database",
     "createFailed": "Backup creation failed",
     "restoreFailed": "Database restore failed",
+    "restoreNewerVersion": "This backup was created by a newer version of Puntovivo. Update the application and try again.",
     "restoreKeyNoPending": "There is no restore waiting for a key. Start the restore again.",
     "restoreKeyInvalidShape": "The backup key must be 64 hexadecimal characters.",
     "restoreKeyMismatch": "That key does not open this backup. Check the key shown on the source device and try again.",
@@ -63,7 +64,8 @@
   "server": {
     "fatalCorruption": "This computer's database is damaged, so Puntovivo closed to avoid making it worse. Restore the latest backup. Support code: {{code}}",
     "fatalKey": "Puntovivo could not open the database with this computer's key and closed. Contact support before opening it again. Support code: {{code}}",
-    "fatalRestartLoop": "Puntovivo's internal server stopped several times within a few minutes, so the app closed. Open it again; if it happens again, contact support. Support code: {{code}}"
+    "fatalRestartLoop": "Puntovivo's internal server stopped several times within a few minutes, so the app closed. Open it again; if it happens again, contact support. Support code: {{code}}",
+    "fatalRestartFailed": "Puntovivo's internal server did not start again after the last operation, so the app closed. Open it again; if it does not open, contact support. Support code: {{code}}"
   },
   "recovery": {
     "osAuthPromptDarwin": "reset your Puntovivo administrator password",

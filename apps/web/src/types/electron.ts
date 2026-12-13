@@ -60,7 +60,6 @@ export interface ElectronAPI {
   ) => Promise<boolean>;
   wasAppUpdateRestartRequestedForE2e?: () => Promise<boolean>;
   getAppVersion: () => Promise<string>;
-  getAppPath: () => Promise<string>;
   getServerUrl: () => Promise<string>;
   /** Opens or focuses the sandboxed customer-facing auxiliary window when supported by the host. */
   openCustomerDisplay?: (accessId: string) => Promise<{ ok: true }>;

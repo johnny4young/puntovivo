@@ -2,7 +2,7 @@ import { afterEach, describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isHostError } from '@electron-stagewright/host-supervisor';
+import { isHostError, type HostTransport } from '@electron-stagewright/host-supervisor';
 import type { PuntovivoLogger, ServerOptions } from '@puntovivo/server';
 import type { EmbeddedServerHost } from '../server-host/contract.ts';
 import type { WorkerCrashEntry } from '../server-host/crash-log.ts';
@@ -28,11 +28,33 @@ function fakeHost(id: number): EmbeddedServerHost {
   return { url: `http://127.0.0.1:${id}`, close: async () => {} } as unknown as EmbeddedServerHost;
 }
 
-function setup(plan: FakeStart[], options: { quitting?: () => boolean } = {}) {
+function setup(
+  plan: FakeStart[],
+  options: {
+    quitting?: () => boolean;
+    /** Index of a worker that never answers `stop`, like one wedged in a provider call. */
+    deafToStop?: number;
+    stopGraceMs?: number;
+    onReload?: () => void;
+  } = {}
+) {
   const states: EmbeddedServerState[] = [];
   const fatals: FatalWorkerExit[] = [];
   const crashes: Array<Omit<WorkerCrashEntry, 'at' | 'appVersion'>> = [];
   const fake = fakeServerWorkerTransport(plan);
+  const transport: HostTransport = {
+    launch(...args) {
+      const index = fake.workers.length;
+      const channel = fake.transport.launch(...args);
+      if (index !== options.deafToStop) return channel;
+      return {
+        ...channel,
+        send: message => {
+          if (message.type !== 'stop') channel.send(message);
+        },
+      };
+    },
+  };
   let clock = 0;
   let prepares = 0;
   const lifecycle = createServerLifecycle({
@@ -46,9 +68,18 @@ function setup(plan: FakeStart[], options: { quitting?: () => boolean } = {}) {
       return 'a'.repeat(64);
     },
     prepareAuditAnchorKey: async () => 'b'.repeat(64),
-    getMainWindow: () => null,
+    getMainWindow: () =>
+      options.onReload
+        ? ({
+            isDestroyed: () => false,
+            webContents: { reload: options.onReload },
+          } as unknown as ReturnType<
+            NonNullable<Parameters<typeof createServerLifecycle>[0]['getMainWindow']>
+          >)
+        : null,
     generateJwtSecret: () => 'stable-secret',
-    transport: fake.transport,
+    transport,
+    ...(options.stopGraceMs === undefined ? {} : { stopGraceMs: options.stopGraceMs }),
     ...(options.quitting ? { isQuitting: options.quitting } : {}),
     onStateChange: state => states.push(state),
     onFatalExit: fatal => fatals.push(fatal),
@@ -278,6 +309,102 @@ describe('embedded server crash recovery', () => {
     assert.deepEqual(t.states.slice(0, 2), ['running', 'restarting']);
     assert.ok(!t.states.slice(2, -1).includes('running'));
     await t.lifecycle.stop();
+  });
+
+  it('reports a fatal state when the worker does not come back after an operation', async () => {
+    // A third worker is planned so that a retry, if one existed, would show up.
+    const t = setup([ok(1), { fail: new Error('SERVER_BIND_FAILED') }, ok(3)]);
+    setServerHost(await t.lifecycle.start());
+
+    await assert.rejects(
+      t.lifecycle.restartAround(async () => 'done'),
+      /^Error: SERVER_BIND_FAILED$/
+    );
+
+    assert.equal(getServerHost(), null);
+    assert.equal(t.lifecycle.getState(), 'fatal');
+    assert.deepEqual(
+      t.fatals.map(fatal => [fatal.cause, fatal.error.message]),
+      [['restart-failed', 'SERVER_BIND_FAILED']]
+    );
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(t.workers.length, 2, 'a failed restart is never retried');
+    await t.lifecycle.stop();
+  });
+
+  it('keeps the operation error and still reports the lost backend when both fail', async () => {
+    const t = setup([ok(1), { fail: new Error('SQLITE_CORRUPT') }]);
+    setServerHost(await t.lifecycle.start());
+
+    await assert.rejects(
+      t.lifecycle.restartAround(async () => {
+        throw new Error('restore copy failed');
+      }),
+      /^Error: restore copy failed$/
+    );
+
+    assert.equal(t.lifecycle.getState(), 'fatal');
+    assert.deepEqual(
+      t.fatals.map(fatal => fatal.cause),
+      ['corruption']
+    );
+    await t.lifecycle.stop();
+  });
+
+  it('brings the server back without running the operation when the worker stops uncleanly', async () => {
+    let reloads = 0;
+    const t = setup([ok(1), ok(2)], {
+      deafToStop: 0,
+      stopGraceMs: 10,
+      onReload: () => {
+        reloads += 1;
+      },
+    });
+    setServerHost(await t.lifecycle.start());
+
+    let ran = false;
+    await assert.rejects(
+      t.lifecycle.restartAround(
+        async () => {
+          ran = true;
+        },
+        { reloadWindow: true }
+      ),
+      error => isHostError(error, 'HOST_STOP_TIMEOUT')
+    );
+
+    assert.equal(ran, false, 'the database files are not safe to touch after an unclean stop');
+    assert.equal(reloads, 0, 'a failed operation must not reload the renderer and lose its error');
+    assert.equal(getServerHost()?.url, 'http://127.0.0.1:2');
+    assert.equal(t.lifecycle.getState(), 'running');
+    assert.equal(t.fatals.length, 0);
+    await t.lifecycle.stop();
+  });
+
+  it('refuses to start a new worker during shutdown or after a fatal exit', async () => {
+    let releaseOp!: () => void;
+    const opGate = new Promise<void>(resolve => (releaseOp = resolve));
+    const t = setup([ok(1), ok(2)]);
+    setServerHost(await t.lifecycle.start());
+
+    const restarting = t.lifecycle.restartAround(async () => {
+      await opGate;
+    });
+    const stopping = t.lifecycle.stop();
+    releaseOp();
+    await assert.rejects(restarting, /^Error: SERVER_STOPPED$/);
+    await stopping;
+    assert.equal(t.workers.length, 1, 'stop during restartAround must not spawn a replacement');
+
+    const fatalCase = setup([ok(1), { fail: new Error('SERVER_BIND_FAILED') }, ok(3)]);
+    setServerHost(await fatalCase.lifecycle.start());
+    await assert.rejects(
+      fatalCase.lifecycle.restartAround(async () => 'done'),
+      /^Error: SERVER_BIND_FAILED$/
+    );
+    await assert.rejects(fatalCase.lifecycle.start(), /^Error: SERVER_FATAL$/);
+    assert.equal(fatalCase.workers.length, 2, 'fatal state must block subsequent starts');
+    await fatalCase.lifecycle.stop();
   });
 
   it('reports the first start failure with its own cause', async () => {

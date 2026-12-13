@@ -29,7 +29,8 @@ import { connectServerWorker, createServerWorkerHost } from './server-host/worke
 export type EmbeddedServerState = 'starting' | 'running' | 'restarting' | 'fatal';
 
 export interface FatalWorkerExit {
-  cause: WorkerFatalCause | 'restart-loop';
+  /** `restart-failed`: the worker did not come back after a backup, restore or key rotation. */
+  cause: WorkerFatalCause | 'restart-loop' | 'restart-failed';
   error: Error;
 }
 
@@ -200,6 +201,9 @@ export function createServerLifecycle({
   }
 
   async function start(): Promise<EmbeddedServerHost> {
+    if (shuttingDown || isQuitting() || state === 'fatal') {
+      throw new Error(state === 'fatal' ? 'SERVER_FATAL' : 'SERVER_STOPPED');
+    }
     held = false;
     host.resume();
     explicitStarts++;
@@ -245,40 +249,47 @@ export function createServerLifecycle({
     operation: () => Promise<T>,
     options?: { reloadWindow?: boolean }
   ): Promise<T> {
+    if (shuttingDown || isQuitting() || state === 'fatal') {
+      throw new Error(state === 'fatal' ? 'SERVER_FATAL' : 'SERVER_STOPPED');
+    }
     // backup/restore IPC receives this choreography by dependency.
-    await stopHost();
     let operationFailed = false;
     let operationError: unknown;
     let result: T | undefined;
     try {
+      // An unclean stop skips the operation, but the retired worker must
+      // still be replaced: nothing else resumes a host paused here.
+      await stopHost();
       result = await operation();
     } catch (err) {
       operationFailed = true;
       operationError = err;
     }
-    try {
-      setServerHost(await start());
-      const mainWindow = getMainWindow();
-      if (options?.reloadWindow && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.reload();
-      }
-    } catch (startError) {
-      // When the operation ALSO failed, its error is the root cause
-      // the caller must see — replacing it with the restart failure
-      // would hide what actually went wrong. Log the restart failure
-      // and let the operation error propagate below.
-      if (!operationFailed) {
-        throw startError;
-      }
-      log.error(
-        {
-          reason: startError instanceof Error ? startError.message : String(startError),
-        },
-        'embedded server failed to restart after a failed operation'
-      );
+    if (shuttingDown || isQuitting()) {
+      throw operationFailed ? operationError : new Error('SERVER_STOPPED');
     }
+    let handle: EmbeddedServerHost;
+    try {
+      handle = await start();
+    } catch (startError) {
+      const error = startError instanceof Error ? startError : new Error(String(startError));
+      log.error({ reason: error.message }, 'embedded server failed to restart after an operation');
+      // Nothing retries this start, so the app has no backend: say so instead
+      // of leaving the state at running. A shutdown already owns the exit.
+      if (!shuttingDown && !isQuitting()) {
+        failFatally(classifyFatalCause(error) ?? 'restart-failed', error);
+      }
+      // When the operation ALSO failed, its error is the root cause the
+      // caller must see; the restart failure is in the log above.
+      throw operationFailed ? operationError : error;
+    }
+    setServerHost(handle);
     if (operationFailed) {
       throw operationError;
+    }
+    const mainWindow = getMainWindow();
+    if (options?.reloadWindow && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.reload();
     }
     return result as T;
   }

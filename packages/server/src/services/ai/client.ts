@@ -20,6 +20,7 @@ import { createModuleLogger } from '../../logging/logger.js';
 import { writeAuditLog } from '../audit-logs.js';
 
 import { reserveAiBudget, settleAiBudget } from './budget.js';
+import { AI_CALL_DEADLINE_MS } from './deadline.js';
 import { isDefinitiveProviderRejection } from './provider-rejection.js';
 import { logProviderFailure } from './provider-error.js';
 import { getProvider } from './providers/registry.js';
@@ -511,7 +512,7 @@ export async function completeAI(
       prompt: input.prompt,
       ...(input.maxOutputTokens !== undefined ? { maxOutputTokens: input.maxOutputTokens } : {}),
       // No client abort signal here (see AIInvocationContext.abortSignal).
-      timeout: { totalMs: 60_000 },
+      timeout: { totalMs: AI_CALL_DEADLINE_MS },
       maxRetries: 0,
       ...(providerOptions !== undefined
         ? { providerOptions: providerOptions as ProviderOptions }

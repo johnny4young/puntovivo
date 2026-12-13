@@ -173,7 +173,6 @@ export function reverseSaleItemsStock(args: ReverseSaleItemsStockArgs): string[]
           )
           .run();
       },
-      initialOnHandIfMissing: previousStock,
       // Every caller of this shared reversal also restores/returns the
       // selected serial registry rows in the same enclosing transaction.
       serialAware: true,

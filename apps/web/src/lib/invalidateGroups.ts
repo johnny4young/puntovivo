@@ -123,12 +123,19 @@ export const SALE_COMPLETION_INVALIDATIONS: ReadonlyArray<InvalidationPicker> = 
   u => u.sales.list,
   u => u.sales.listDrafts,
   u => u.sales.summary,
+  // The till return sheet lists today's sales and the dashboard sums them.
+  u => u.sales.returnableToday,
+  u => u.dashboard.summary,
+  u => u.operations.today,
   // Completing a normalized restaurant draft settles its check and may close
   // the table service in the same transaction.
   ...RESTAURANT_TABLE_INVALIDATIONS,
   // A fresh restaurant sale can consume the arrived reservation in this writer.
   u => u.reservations.list,
   ...INVENTORY_RESERVATION_INVALIDATIONS,
+  // Lot-tracked lines consume lots first-expired-first-out.
+  u => u.inventoryLots.list,
+  u => u.inventoryLots.expiring,
   // credit sales mutate the ledger, so the cupo card
   // inside SalePaymentModal must refetch on the next open.
   u => u.customerLedger.getBalance,

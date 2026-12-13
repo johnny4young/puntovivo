@@ -624,7 +624,6 @@ export async function addRestaurantRound(
               )
               .run();
           },
-          initialOnHandIfMissing: previousStock,
           serialAware: row.tracksSerials,
           now,
         });

@@ -31,6 +31,7 @@ import {
   type TelemetryEventAttrs,
 } from '../observability/index.js';
 import { __REDACT_FIELD_NAMES_FOR_TESTS } from '../observability/redact.js';
+import { __REDACT_PATHS_FOR_TESTS } from '../logging/logger.js';
 import { __withExpectedTestLogs } from '../logging/logger.js';
 
 const CAPTURED_EXCEPTION_LOG = {
@@ -270,6 +271,15 @@ describe('registerTelemetrySink', () => {
 });
 
 describe('redactErrorAttrs', () => {
+  it('covers every bare field the logger redacts', () => {
+    const loggerFields = __REDACT_PATHS_FOR_TESTS
+      .filter(path => !/[.*]/.test(path))
+      .map(path => path.toLowerCase().replace(/[_-]/g, ''));
+    for (const field of loggerFields) {
+      expect(__REDACT_FIELD_NAMES_FOR_TESTS, field).toContain(field);
+    }
+  });
+
   it('masks every name listed in __REDACT_FIELD_NAMES_FOR_TESTS', () => {
     const attrs: Record<string, unknown> = {};
     for (const field of __REDACT_FIELD_NAMES_FOR_TESTS) {

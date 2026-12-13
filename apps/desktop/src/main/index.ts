@@ -304,6 +304,7 @@ const FATAL_DIALOG_KEYS = {
   corruption: 'server.fatalCorruption',
   key: 'server.fatalKey',
   'restart-loop': 'server.fatalRestartLoop',
+  'restart-failed': 'server.fatalRestartFailed',
 } as const;
 
 /** A worker that cannot come back closes the app with a support code. */
@@ -419,6 +420,7 @@ registerWindowIpc({ openCustomerDisplay: windowLifecycle.openCustomerDisplay });
 registerPeripheralsIpc();
 registerBackupIpc({
   dbPath: encryptionSetup.dbPath,
+  migrationsPath: encryptionSetup.migrationsPath,
   auditAnchorStatePath: encryptionSetup.auditAnchorStatePath,
   getMainWindow: windowLifecycle.getWindow,
   resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,

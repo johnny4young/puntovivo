@@ -34,7 +34,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, renameSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import type { PuntovivoLogger } from '@puntovivo/server';
 import {
@@ -42,6 +42,8 @@ import {
   getDbKeyDir,
   getDbKeyEnvelopePath,
   readSealedEnvelope,
+  syncDirectoryToDisk,
+  syncFileToDisk,
   writeSealedEnvelope,
   type SafeStorageLike,
 } from './db-key-store.ts';
@@ -150,9 +152,14 @@ export async function rotateDbKeyNow({
   const newKey = randomBytes(32).toString('hex');
   await writeSealedEnvelope(stagingPath, newKey, safeStorage, platform);
   copyFileSync(dbPath, backupPath);
+  // The rekey rewrites pages in place: the rollback copy must be on disk first.
+  syncFileToDisk(backupPath);
+  syncDirectoryToDisk(dirname(backupPath), platform);
   try {
     rekeySqliteDatabase(dbPath, { fromKey: currentKey, toKey: newKey });
     await assertSqliteIntegrity(dbPath, { encryptionKey: newKey });
+    // Flush the rekeyed pages before promoting the new key and deleting the rollback copy.
+    syncFileToDisk(dbPath);
   } catch (err) {
     // The live file may be half-rewritten: roll back from the copy
     // and abandon the staged key so the install keeps its old key.
@@ -165,11 +172,14 @@ export async function rotateDbKeyNow({
     renameSync(backupPath, dbPath);
     removeSidecars(dbPath);
     removeIfPresent(stagingPath);
+    syncDirectoryToDisk(dirname(dbPath), platform);
     throw err;
   }
   // Point of no return: promote the staged envelope. From here the
   // old key no longer exists anywhere.
   renameSync(stagingPath, getDbKeyEnvelopePath(dataDir));
+  // The promoted envelope must be durable before the rollback copy goes.
+  syncDirectoryToDisk(dataDir, platform);
   removeIfPresent(backupPath);
   log.info('db encryption key rotated');
   return newKey;
@@ -250,6 +260,7 @@ export async function resolvePendingDbKeyRotation({
   if (existsSync(dbPath) && (await canOpenWithKey(dbPath, stagedKey))) {
     // The rekey completed but the promote did not: finish it.
     renameSync(stagingPath, envelopePath);
+    syncDirectoryToDisk(dataDir, platform);
     removeIfPresent(backupPath);
     log.info('completed interrupted db key rotation');
     return;
@@ -276,6 +287,7 @@ export async function resolvePendingDbKeyRotation({
     // under the canonical key is the good state.
     renameSync(backupPath, dbPath);
     removeSidecars(dbPath);
+    syncDirectoryToDisk(dirname(dbPath), platform);
     removeIfPresent(stagingPath);
     log.warn('restored pre-rotation database copy after interrupted key rotation');
     return;

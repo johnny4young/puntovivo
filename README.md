@@ -99,9 +99,12 @@ de venta minorista pueda comercializarse de forma responsable.
   controles de roles y sede son componentes compartidos, y las pruebas verifican
   el aislamiento entre negocios.
 - 🔑 **Recuperación de contraseña sin correo**: una contraseña olvidada se
-  recupera desde la pantalla de ingreso con otro administrador, un código de
-  recuperación de un solo uso o, para el único propietario en escritorio, desde
-  el equipo que guarda los datos.
+  recupera desde la pantalla de ingreso con otro administrador, uno de cinco
+  códigos de recuperación de un solo uso o, en escritorio, desde el equipo que
+  guarda los datos: directamente para el único propietario, o tras la
+  autenticación del sistema operativo donde el negocio la activó. Un operador
+  también puede emitir un código de emergencia de 15 minutos desde la línea de
+  comandos local.
 - 🌎 **Interfaz bilingüe y operación sin conexión**: español latinoamericano
   neutro e inglés, autoridad SQLite local y un núcleo persistente de bandejas
   y sincronización para replicación futura en la nube.
@@ -125,41 +128,18 @@ de venta minorista pueda comercializarse de forma responsable.
 
 Puntovivo está en desarrollo activo. Condiciones de preparación:
 
-| Etapa                      | Estado                              | Motivo                                                                                                                                                                                                                                                                                                                     |
-| -------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Demostración de desarrollo | Lista                               | El núcleo minorista, personal, inventario por número de serie, importación inicial, privacidad, respaldos y operaciones pueden demostrarse y tienen pruebas automatizadas.                                                                                                                                                 |
-| Beta interna controlada    | Lista con verificaciones de release | Los releases de escritorio publicados requieren instalación limpia en equipos representativos, actualización mediante el actualizador de producción y rechazo de versiones anteriores. La matriz documentada de empaquetado y recuperación v1.10.1 es evidencia histórica de regresión; no valida los artefactos actuales. |
-| Piloto minorista privado   | Aún no                              | Faltan contingencia fiscal, transmisión por proveedor certificado, evidencia final del recibo fiscal y validación de hardware POS físico.                                                                                                                                                                                  |
-| Venta en producción        | No                                  | Requiere certificación fiscal, evidencia legal de conservación, validación de hardware, alertas entregadas externamente, política de terminales de pago y un piloto observado.                                                                                                                                             |
+| Etapa                      | Estado                              | Motivo                                                                                                                                                                                 |
+| -------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Demostración de desarrollo | Lista                               | El núcleo minorista, personal, inventario por número de serie, importación inicial, privacidad, respaldos y operaciones pueden demostrarse y tienen pruebas automatizadas.             |
+| Beta interna controlada    | Lista con verificaciones de release | Los releases de escritorio publicados requieren instalación limpia en equipos representativos, actualización mediante el actualizador de producción y rechazo de versiones anteriores. |
+| Piloto minorista privado   | Aún no                              | Faltan contingencia fiscal, transmisión por proveedor certificado, evidencia final del recibo fiscal y validación de hardware POS físico.                                              |
+| Venta en producción        | No                                  | Requiere certificación fiscal, evidencia legal de conservación, validación de hardware, alertas entregadas externamente, política de terminales de pago y un piloto observado.         |
 
-El inventario canónico de capacidades, las brechas pendientes y los requisitos
-para releases están en [docs/PROJECT-STATUS.md](docs/es/PROJECT-STATUS.md).
-
-### Validaciones externas pendientes
-
-- La integración real con un proveedor DIAN requiere contrato, credenciales,
-  certificado y resolución de numeración.
-- La certificación de impresoras, cajones, lectores y terminales requiere un
-  laboratorio físico.
-- El candidato histórico v1.10.1 pasó el entorno empaquetado y las nueve
-  verificaciones de recuperación cifrada en Linux, macOS y Windows en la
-  [ejecución 31264233582](https://github.com/johnny4young/puntovivo/actions/runs/31264233582).
-  Esa matriz de validación es evidencia de regresión para v1.10.1; no valida
-  binarios posteriores, firmas de releases ni promete tiempos de recuperación
-  en producción. La línea actual (`1.20.0`) y la [política activa de actualización](https://johnny4young.github.io/puntovivo/update-policy.json)
-  no sustituyen la evidencia de Gate 5 en equipos representativos.
-- El artefacto macOS es para Apple Silicon y declara macOS 15 Sequoia como
-  mínimo. El workflow de candidatos prueba por separado Sequoia 15 y Tahoe 26;
-  actualmente no hay un artefacto compatible con Intel.
-- Antes de un piloto privado se requiere evidencia moderada con cajeros no
-  técnicos y un receptor externo de alertas configurado, observado y con
-  responsables explícitos. La ruta de software de entregas firmadas está
-  implementada; no existe un servicio de monitoreo atendido por personal.
-- SaaS alojado, negocios de demostración públicos, clonación de negocios y
-  microtiendas dependen de la investigación de la infraestructura de alojamiento.
-- Restaurante, ferretería, carnicería y farmacia cuentan con perfiles operativos
-  sobre el núcleo minorista; su certificación legal o sectorial y validación en
-  campo siguen pendientes de un piloto.
+El inventario canónico de capacidades, las validaciones externas pendientes
+(certificación con proveedor fiscal, validación de hardware físico,
+comprobaciones de release en equipos representativos y un piloto observado) y
+la política de publicación están en
+[docs/PROJECT-STATUS.md](docs/es/PROJECT-STATUS.md).
 
 ## Tecnologías
 
@@ -171,7 +151,7 @@ para releases están en [docs/PROJECT-STATUS.md](docs/es/PROJECT-STATUS.md).
 | Base de datos | SQLite mediante better-sqlite3-multiple-ciphers         | SQLCipher está integrado; los modos de desarrollo pueden compartir una base cifrada. |
 | ORM           | Drizzle                                                 | Las migraciones son la única vía de cambios de esquema.                              |
 | Estado        | TanStack Query + Zustand                                | Se separan el estado del servidor y el de la interfaz.                               |
-| Estilos       | Tailwind CSS v4 + CVA                                   | Consulta [docs/STYLING.md](docs/es/STYLING.md).                                      |
+| Estilos       | Tailwind CSS v4 + CVA                                   | Consulte [docs/STYLING.md](docs/es/STYLING.md).                                      |
 | Tiempo real   | SSE                                                     | `/api/realtime/*` sigue disponible para actualizaciones en vivo.                     |
 
 <div align="center">
@@ -206,7 +186,7 @@ verificada y su compilación implícita en pnpm se deniega explícitamente.
 Electron 45.2.2, como todas las líneas desde la 42, no tiene hook de instalación:
 Puntovivo instala su entorno de desarrollo cuando lo necesita, durante la
 verificación previa de escritorio. Si la instalación muestra
-`ERR_PNPM_IGNORED_BUILDS`, revisa el paquete y registra una política explícita
+`ERR_PNPM_IGNORED_BUILDS`, revise el paquete y registre una política explícita
 true/false antes de instalar de nuevo.
 
 ### Ejecución
@@ -217,27 +197,19 @@ pnpm run dev:desktop   # web dev server + Electron desktop
 pnpm run dev:web-stack # web app + standalone backend, in the browser
 ```
 
-En una instalación interactiva nueva, crea la empresa y su primer propietario
+En una instalación interactiva nueva, cree la empresa y su primer propietario
 desde la pantalla de acceso. En web independiente, la creación solo se admite
 desde el mismo equipo y requiere el código privado de instalación que muestra
-el servidor. Si la base ya tiene propietario, usa su cuenta real. Consulta
+el servidor. Si la base ya tiene propietario, use su cuenta real. Consulte
 [la guía de acceso](./docs/es/LOGIN_GUIDE.md).
 
-### Fixtures de desarrollo explícitos
-
-Las credenciales de prueba no se habilitan automáticamente al iniciar la
-aplicación. El tooling explícito para datos desechables puede crear
-`admin@localhost`. Su contraseña inicial es `Admin123!Dev` (o
-`PUNTOVIVO_DEV_ADMIN_PASSWORD`) solo si al menos uno de `NODE_ENV` y
-`PUNTOVIVO_RUNTIME_ENV` está declarado y cada marcador declarado vale
-`development` o `test`; de lo contrario, se genera. El conjunto de demostración
-usa `admin@demo.co`. Antes de ejecutar `pnpm run seed:dev`, elige
-una base desechable propia y lee [DEV-SEED.md](./docs/es/DEV-SEED.md). Estas
-credenciales no sirven para recuperar el acceso a una instalación real.
+Las cuentas de prueba de desarrollo son opcionales y no sirven para recuperar
+el acceso a una instalación real; consulte
+[DEV-SEED.md](./docs/es/DEV-SEED.md#cuentas-de-prueba-y-aislamiento-entre-negocios).
 
 ## Comandos de desarrollo
 
-Ejecuta los comandos desde la raíz del repositorio.
+Ejecute los comandos desde la raíz del repositorio.
 
 | Tarea                                       | Comando                      |
 | ------------------------------------------- | ---------------------------- |
@@ -255,24 +227,14 @@ Ejecuta los comandos desde la raíz del repositorio.
 | E2E Electron                                | `pnpm run test:e2e:electron` |
 | Compilar paquete de escritorio              | `pnpm run build:desktop`     |
 
-### Notas del entorno nativo
-
-better-sqlite3-multiple-ciphers v13 usa Node-API, por lo que Node 26 independiente
-y Electron 45 cargan el mismo binario de la plataforma. Verifica ambas rutas con:
-
-```bash
-pnpm --filter @puntovivo/server run native:ensure:node
-pnpm --filter @puntovivo/desktop run rebuild
-```
-
-El nombre `rebuild` se mantiene por compatibilidad, pero ahora verifica la ruta
-Node-API de Electron sin invocar node-gyp. El empaquetado de producción conserva
-solo el binario SQLite precompilado del sistema operativo y arquitectura
-correspondientes, y falla si ese binario no está disponible.
+Después de instalar, verifique el módulo nativo de SQLite con
+`pnpm --filter @puntovivo/server run native:ensure:node` y
+`pnpm --filter @puntovivo/desktop run native:ensure:electron`. Si alguno falla,
+consulte [Solución de problemas](./docs/es/TROUBLESHOOTING.md#1-un-módulo-nativo-no-carga).
 
 ## Documentación
 
-Comienza por [docs/README.md (índice en español)](./docs/es/README.md). Resumen:
+Comience por [docs/README.md (índice en español)](./docs/es/README.md). Resumen:
 
 - [docs/PROJECT-STATUS.md](docs/es/PROJECT-STATUS.md): capacidades disponibles, brechas y preparación para releases.
 - [docs/ARCHITECTURE.md](docs/es/ARCHITECTURE.md): estructura actual del sistema.
@@ -283,27 +245,20 @@ Comienza por [docs/README.md (índice en español)](./docs/es/README.md). Resume
 
 ## Contribuir
 
-Las contribuciones son bienvenidas. Lee primero
+Las contribuciones son bienvenidas. Lea primero
 [CONTRIBUTING.md (español)](./CONTRIBUTING.md) y el
-[Código de conducta (español)](./CODE_OF_CONDUCT.md), y ejecuta la validación de CI
-del área modificada:
-
-| Área                                                  | Comando                      |
-| ----------------------------------------------------- | ---------------------------- |
-| `apps/web` React o TypeScript                         | `pnpm run ci:web`            |
-| `packages/server` backend                             | `pnpm run ci:server`         |
-| `apps/desktop/src/main` proceso principal de Electron | `pnpm run ci:desktop`        |
-| E2E web / inicio de sesión / ventas / inventario      | `pnpm run test:e2e:web`      |
-| Inicio de Electron / E2E                              | `pnpm run test:e2e:electron` |
+[Código de conducta (español)](./CODE_OF_CONDUCT.md), y ejecute la validación de CI
+del área modificada; las validaciones están en
+[Verificaciones antes de abrir un PR](./CONTRIBUTING.md#verificaciones-antes-de-abrir-un-pr).
 
 Todo cambio visible en la interfaz requiere además una comprobación en vivo de
-web o Electron. Para problemas de seguridad, consulta
-[docs/SECURITY.md (español)](./docs/es/SECURITY.md); no abras un issue público para una
+web o Electron. Para problemas de seguridad, consulte
+[docs/SECURITY.md (español)](./docs/es/SECURITY.md); no abra un issue público para una
 vulnerabilidad.
 
 ## Apoyar el proyecto
 
-Si Puntovivo resulta útil para tu negocio o equipo, puedes apoyar su mantenimiento en [GitHub Sponsors](https://github.com/sponsors/johnny4young).
+Si Puntovivo resulta útil para su negocio o equipo, puede apoyar su mantenimiento en [GitHub Sponsors](https://github.com/sponsors/johnny4young).
 
 ## Licencia
 

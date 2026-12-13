@@ -338,7 +338,7 @@ describe('discardDraft (journal effects)', () => {
 });
 
 describe('discardDraft (multi-tenant isolation)', () => {
-  it('does not touch foreign tenant data', async () => {
+  it('refuses a sale that belongs to another tenant', async () => {
     const db = getDatabase();
     const otherTenantId = nanoid();
     const now = new Date().toISOString();
@@ -350,21 +350,18 @@ describe('discardDraft (multi-tenant isolation)', () => {
       createdAt: now,
       updatedAt: now,
     });
-    const foreignSalesBefore = await db
-      .select()
-      .from(sales)
-      .where(eq(sales.tenantId, otherTenantId))
-      .all();
-
     const productId = await seedProduct({ name: 'Discard Iso', sku: 'DD-ISO', stock: 5 });
     const draftId = await seedDraftSale(productId);
-    await discardDraft(buildContext(), { saleId: draftId });
+    // The other tenant addresses this tenant's sale by id: it must not resolve.
+    await expect(
+      discardDraft(buildContext({ tenantId: otherTenantId }), { saleId: draftId })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      cause: { errorCode: 'SALE_NOT_FOUND' },
+    });
 
-    const foreignSalesAfter = await db
-      .select()
-      .from(sales)
-      .where(eq(sales.tenantId, otherTenantId))
-      .all();
-    expect(foreignSalesAfter.length).toBe(foreignSalesBefore.length);
+    const untouched = await db.select().from(sales).where(eq(sales.id, draftId)).get();
+    expect(untouched?.tenantId).toBe(tenantId);
+    expect(untouched?.status).toBe('draft');
   });
 });

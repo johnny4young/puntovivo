@@ -511,7 +511,6 @@ export function deductBundleComponentsInTransaction(args: {
           line.cogsCents += cogsCents;
           lineValue.set(row.id, line);
         },
-        initialOnHandIfMissing: previousStock,
         now: args.now,
       });
     }
@@ -697,7 +696,6 @@ export function reverseBundleComponentsInTransaction(args: {
           )
           .run();
       },
-      initialOnHandIfMissing: previousStock,
       serviceReversal: true,
       now: args.now,
     });

@@ -110,8 +110,8 @@ Aditiva, sin reescritura. Migración `0003_unit_dimension_standard_code`.
    venta: las otras sedes activas del negocio con existencias, de mayor a menor,
    para que la caja diga desde dónde trasladar.
    Ya no se escribe `products.stock`; ventas valida `inventory_balances`.
-   `reconcileProductStockFromBalances` y el informe de discrepancias permanecen
-   sin cambios/sin filas porque esa divergencia ya no es estructuralmente posible.
+   El antiguo helper `reconcileProductStockFromBalances` y el informe de
+   discrepancias se retiraron porque esa divergencia ya no es estructuralmente posible.
    El total de negocio/producto se materializa en `product_stock_totals`,
    mantenido exclusivamente por triggers de `0008` al insertar, cambiar on_hand
    o borrar `inventory_balances`. `derive.ts` hace lookup de PK O(1), sin sumar

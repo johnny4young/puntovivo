@@ -237,6 +237,39 @@ describe('printTable', () => {
   });
 });
 
+describe('printTable in the desktop app', () => {
+  afterEach(() => {
+    delete (window as { electron?: unknown }).electron;
+  });
+
+  it('prints through the bridge instead of a popup the desktop window denies', async () => {
+    const printDocument = vi.fn().mockResolvedValue({ success: true });
+    (window as { electron?: unknown }).electron = { printDocument };
+    const openSpy = vi.spyOn(window, 'open');
+
+    await printTable(sample, columns, { title: 'Rows' });
+
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(printDocument).toHaveBeenCalledTimes(1);
+    const html = printDocument.mock.calls[0]![0] as string;
+    expect(html).toContain('<title>Rows</title>');
+    expect(html).toContain('Total Records: 2');
+    // The bridge opens the dialog itself; an auto-print script would open a second one.
+    expect(html).not.toContain('window.print');
+  });
+
+  it('rejects with the reason of a failed job, and resolves on a cancelled dialog', async () => {
+    const printDocument = vi
+      .fn()
+      .mockResolvedValueOnce({ success: false, errorCode: 'PRINT_CANCELLED' })
+      .mockResolvedValueOnce({ success: false, error: 'No printer' });
+    (window as { electron?: unknown }).electron = { printDocument };
+
+    await expect(printTable(sample, columns)).resolves.toBeUndefined();
+    await expect(printTable(sample, columns)).rejects.toThrow('No printer');
+  });
+});
+
 describe('exportService default object', () => {
   it('binds all four exporters', () => {
     expect(exportService.exportToCSV).toBe(exportToCSV);

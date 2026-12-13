@@ -12,6 +12,7 @@ import type { DatabaseInstance } from '../../db/index.js';
 import { systemAuditLogs, type NewSystemAuditLog } from '../../db/schema.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { WorkerActivityTracker } from '../../lib/worker-activity.js';
+import { cleanupExpired as deleteExpiredIdempotencyKeys } from '../idempotency/idempotencyService.js';
 import {
   listRetentionTenantIds,
   runDataRetentionSweep,
@@ -25,6 +26,8 @@ export interface DataRetentionCleanupSummary {
   evaluatedAt: string;
   tenantCount: number;
   deleted: DataRetentionSweepResult['deleted'];
+  /** Command idempotency keys past their TTL; not tenant policy, so counted apart. */
+  expiredIdempotencyKeys: number;
 }
 
 export interface DataRetentionCleanupHandle {
@@ -85,6 +88,9 @@ export function createDataRetentionCleanup(
     let tenantCount = 0;
     let completedTenantCount = 0;
     try {
+      // Lookups already ignore expired keys, so deleting them only frees space:
+      // every sale, return and cash movement leaves one behind.
+      const expiredIdempotencyKeys = await deleteExpiredIdempotencyKeys(db, startedAt);
       const tenantIds = listRetentionTenantIds(db);
       tenantCount = tenantIds.length;
       for (const tenantId of tenantIds) {
@@ -101,6 +107,7 @@ export function createDataRetentionCleanup(
         evaluatedAt: startedAt.toISOString(),
         tenantCount,
         deleted,
+        expiredIdempotencyKeys,
       };
       db.insert(systemAuditLogs)
         .values(

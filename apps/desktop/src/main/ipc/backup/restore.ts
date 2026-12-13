@@ -10,7 +10,9 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeDeviceIdToDir } from '../../device-id-store.js';
+import { SchemaNewerThanAppError } from '@puntovivo/server/desktop-main';
 import {
+  assertRestorableSchema,
   assertSqliteIntegrity,
   clearAuditHeadAnchors,
   extractBackupBundle,
@@ -185,6 +187,15 @@ async function swapRestoredDatabase(
 ): Promise<void> {
   const currentEncryptionKey = await deps.resolveDatabaseEncryptionKey();
   const targetAuditAnchorPoints = readAuditAnchorHeadPoints(extracted.dbPath, encryptionKey);
+  try {
+    assertRestorableSchema(extracted.dbPath, {
+      encryptionKey,
+      migrationsFolder: deps.migrationsPath,
+    });
+  } catch (error) {
+    if (!(error instanceof SchemaNewerThanAppError)) throw error;
+    throw new Error(t('backup.restoreNewerVersion'), { cause: error });
+  }
   await deps.runExclusiveBackupOperation(() =>
     deps.runWithServerRestart(
       async () => {

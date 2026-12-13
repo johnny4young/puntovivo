@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createDefaultValues } from './productForm.helpers';
-import { buildProductPayload } from './productPayload';
+import { buildProductPayload, shouldSendStock } from './productPayload';
 
 describe('buildProductPayload', () => {
   it('omits derived stock from tracked product updates', async () => {
@@ -142,5 +142,29 @@ describe('buildProductPayload', () => {
 
   it('removes the pharmacy profile explicitly when medicine management is disabled', async () => {
     expect(await buildProductPayload(createDefaultValues())).toHaveProperty('pharmacy', null);
+  });
+});
+
+describe('shouldSendStock', () => {
+  const physical = { ...createDefaultValues(), tracksStock: true, stock: 10 };
+
+  it('always sends the opening stock of a new product', () => {
+    expect(shouldSendStock(physical, null)).toBe(true);
+  });
+
+  it('leaves stock out of an edit that did not touch the field', () => {
+    // A sale between opening the modal and saving must not be undone.
+    expect(shouldSendStock(physical, { stock: 10 })).toBe(false);
+  });
+
+  it('sends stock when the operator changed it', () => {
+    expect(shouldSendStock({ ...physical, stock: 12 }, { stock: 10 })).toBe(true);
+  });
+
+  it('never sends it for tracked or variant-parent products', () => {
+    const changed = { ...physical, stock: 12 };
+    expect(shouldSendStock({ ...changed, tracksLots: true }, { stock: 10 })).toBe(false);
+    expect(shouldSendStock({ ...changed, tracksSerials: true }, { stock: 10 })).toBe(false);
+    expect(shouldSendStock(changed, { stock: 10, catalogType: 'variant_parent' })).toBe(false);
   });
 });

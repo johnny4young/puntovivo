@@ -2,21 +2,9 @@
 
 **Language:** English · [Español](es/TESTING.md)
 
-This document describes the current validation contract. It is an operational
-reference, not a future-work tracker. Qualification counts and measurements below
-are historical evidence for the candidate described, not fresh validation of the
-current checkout.
-
-## Server fixture concurrency
-
-The server Vitest runner uses at most four workers, and never more than Vitest's
-own default of one fewer than the available CPU parallelism. Each worker repeatedly migrates SQLite fixtures and performs
-native password hashing; letting host core count multiply that work can exhaust
-memory or time out otherwise bounded lifecycle checks. This controls fixture
-concurrency only: no suite, assertion, coverage floor or timeout is relaxed.
-Strict performance profiles still run independently, without overlapping other
-workspace gates. Keyring lifecycle checks separate restart, replacement and each
-invalid-input contract rather than placing five server boots in one test budget.
+This document is the current validation contract: which gate to run for a
+change and what each suite proves. It is not a work tracker, and a past green
+run does not validate the current checkout.
 
 ## Required workspace gates
 
@@ -38,6 +26,70 @@ Run commands from the repository root.
 
 The workspace CI commands include type checking, linting, tests, dependency
 audit, and the build or runtime measurements appropriate to that workspace.
+
+Run `ci:web`, `ci:server` and `ci:desktop` one after another on the same host:
+they include wall-clock performance profiles, and overlapping them reports
+false regressions.
+
+## Focused runs and HTTP session smoke
+
+Most server tests call routers through `appRouter.createCaller(...)` against an
+in-memory SQLite database, so they need no running server. During development,
+pass a file-name filter after the script name. Do not add `--` before the
+filter: Vitest then ignores it and runs the whole suite.
+
+```bash
+pnpm --filter @puntovivo/server run test sales --reporter=dot
+pnpm --filter @puntovivo/server run test purchases --reporter=dot
+pnpm --filter @puntovivo/server run test dashboard sync --reporter=dot
+```
+
+A focused run does not replace the workspace gate for the area.
+
+To check the cookie session over HTTP against a running development server,
+log in with a
+[seeded fixture account](./DEV-SEED.md#fixture-accounts-and-tenant-isolation).
+The API takes plain JSON, without a transformer envelope:
+
+```bash
+# 1. Log in; the jar receives the puntovivo_refresh and puntovivo_csrf cookies
+curl -i -c cookies.txt \
+  -X POST "http://localhost:8090/api/trpc/auth.login?batch=1" \
+  -H "Content-Type: application/json" \
+  -d '{"0":{"email":"<email>","password":"<password>"}}'
+
+# 2. Refresh, sending the puntovivo_csrf value from the jar as a header
+curl -i -b cookies.txt -c cookies.txt \
+  -X POST "http://localhost:8090/api/trpc/auth.refresh?batch=1" \
+  -H "x-csrf-token: <puntovivo_csrf value>" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+The refresh fails without the matching `x-csrf-token` header.
+
+## Live UI requirement
+
+Every user-facing change also requires a running-target smoke. The smoke must:
+
+1. navigate to the affected surface;
+2. assert the user-visible result or persisted round trip;
+3. check browser console and uncaught page errors;
+4. capture a screenshot when visual behavior changed;
+5. exercise Electron as well when the change crosses the preload or main
+   process boundary.
+
+Component tests alone do not prove route mounting, bundled localization,
+client-cache invalidation, or backend round trips.
+
+## Failure reporting
+
+Record the exact command, runtime, operating system, failing test, and whether
+the failure came from project code or the execution environment. Do not report
+a gate as passing when it was skipped, interrupted, or replaced by a narrower
+test.
+
+## Workspace gate details
 
 `ci:release` includes the distribution-trust verdict and packaged-binary resolver
 contracts through `test:release-script`. Pull-request release automation runs
@@ -65,7 +117,7 @@ even if the operator shell marks production; production standalone startup
 still requires SQLCipher. Playwright neither reuses an existing listener nor
 runs the dev launcher, which could stop
 another worktree's app on port 3000. A port collision fails the run instead
-of borrowing another process. Keep the configured four-worker/zero-retry
+of borrowing another process. Keep the configured two-worker, zero-retry
 full-suite contract;
 the bounded critical subset remains serial in CI.
 The suite also fails before browser boot if the server-selected local `.env`
@@ -139,6 +191,17 @@ checks keep it consistent with the schema and the SQL:
   its SQL never names), and a real `drizzle-kit` run whose `--custom`
   snapshot diff is two lines.
 
+## Server fixture concurrency
+
+The server Vitest runner uses at most four workers, and never more than Vitest's
+own default of one fewer than the available CPU parallelism. Each worker repeatedly migrates SQLite fixtures and performs
+native password hashing; letting host core count multiply that work can exhaust
+memory or time out otherwise bounded lifecycle checks. This controls fixture
+concurrency only: no suite, assertion, coverage floor or timeout is relaxed.
+Strict performance profiles still run independently, without overlapping other
+workspace gates. Keyring lifecycle checks separate restart, replacement and each
+invalid-input contract rather than placing five server boots in one test budget.
+
 ## Responsive operator shell
 
 `e2e/web/header-responsive.spec.ts` exercises real, isolated tenants with long
@@ -149,31 +212,6 @@ site and preserving it across reload, horizontal overflow and axe accessibility.
 Locale and site selection remain available on narrow screens; compact search
 retains its accessible name and keyboard shortcut. Component regressions also
 cover outside-pointer dismissal without stealing focus from the chosen control.
-
-## Local responsive-shell and delivery qualification
-
-On 2026-09-05 the isolated local candidate passed 3,935 server tests,
-3,394 web tests, 342 desktop runtime tests, 41 shared tests, 62 desktop-policy
-tests and 112 release-contract tests. The final backend and renderer combination
-passed all 155 web and 25 Electron journeys without retries. The 30-cycle
-renderer soak grew by 1.04 MiB with no document, node or listener growth.
-
-Strict sequential measurements passed unchanged limits: 50,000-product retail
-and pharmacy search, 100,000-row audit verification/redaction, Lighthouse,
-Electron launch/memory, and both 256 MiB and 1 GiB backup round trips. The 1 GiB
-sample peaked at 142.17 MiB RSS with 34.33 MiB growth. The encrypted historical
-recovery rehearsal upgraded 11 to 79 migrations, rejected downgrade and restored
-the backup under a different key. The dependency audit reported no known
-vulnerabilities and validated the installed production reachability graph.
-
-The first server run failed two local-listen fixtures with sandbox `EPERM`;
-the unrestricted rerun passed every test. The first responsive UI run exposed
-real checkout-viewport and cashier-identity regressions, which were corrected
-without changing their assertions. These remain local source/build measurements,
-not hosted CI on a final Git SHA, signed-install evidence, or physical multi-OS
-qualification. Disposable-workspace launchers invoked the same underlying tools
-without pnpm's dependency-reinstallation preflight; root CI wrappers were not
-claimed as executed verbatim in that workspace.
 
 ## Outbox lease and persistence regressions
 
@@ -190,81 +228,6 @@ optional event/metadata errors do not cause a second provider submission.
 Webhook tests cover lease loss during DNS, late HTTP responses and preservation
 of per-subscriber success across retries. External provider and printer effects
 remain at-least-once, not certified exactly-once delivery.
-
-## Integrated local qualification — 2026-09-03
-
-The restaurant-service candidate, including the identity, fiscal-recovery,
-resumed-cart, Companion-entry, and real Electron logout corrections, passed the
-mandatory local qualification matrix on macOS arm64 with Node 24.19.0,
-pnpm 11.7.0, Electron 43.4.1, and the shared
-`better-sqlite3-multiple-ciphers` 13.0.3 Node-API prebuild. Workspace and
-performance gates ran sequentially. The optional 1 GiB backup-profile exception
-is recorded separately below:
-
-- `ci:server`: 3,256 tests plus the 50,000-product search profile and bounded
-  100,000-row audit verification/redaction profile;
-- `ci:web`: 2,971 tests, production build, memory/bundle contracts, and
-  nonce-owned Lighthouse runs for authenticated boot, dashboard, sales, and
-  products;
-- `ci:desktop`: 308 tests plus 62 policy/runtime tests, the 256 MiB
-  streaming-backup profile, packaging and memory policies, and a real Electron
-  launch/memory measurement;
-- `test:e2e:web`: 124 browser journeys under four workers without retries,
-  including the full retail-day, exact-lot transformation, and bilingual
-  in-transit inventory-identity rejection round trips, plus the restaurant
-  module gate, 101-table search, structured service lifecycle, bilingual fiscal
-  incident recovery, and Companion login without broad dashboard reads;
-  `test:e2e:electron`: 14 real Electron journeys without retries, including the
-  restaurant lifecycle against the embedded Fastify server and isolated
-  SQLCipher database. Cashier handoffs invoke the visible logout action and
-  require a successful server logout rather than clearing local credentials;
-- `ci:release`: 112 release-contract tests;
-- `rehearse:upgrade-recovery`: encrypted historical upgrade from 11 to 64
-  migrations, idempotent second boot, downgrade refusal without database
-  mutation, and isolated cross-key backup restore preserving 24 fingerprints;
-  and
-- the repository audit, raw `pnpm audit --audit-level low` over the installed
-  dependency graph, setup check, and explicit Node/Electron native-runtime
-  verifiers passed with no known package vulnerabilities. Setup artifacts were
-  verified; its dev-server probes correctly reported stopped listeners after
-  test teardown, not an active development stack.
-
-The opt-in `perf:backup:release` profile measured on 2026-09-01 did **not**
-reproduce its earlier 1 GiB RSS-growth result. Three candidate samples
-grew by 106.84–112.44 MiB against the exact 96 MiB ceiling, although their
-215–220.14 MiB absolute peaks remained below the independent 256 MiB ceiling.
-The exact parent `dafb93c5` failed equivalently at +110.77 MiB/217.66 MiB on
-the same host and dependency graph. The latest mandatory 256 MiB CI profile
-passed at +26.33 MiB/134.73 MiB. This is therefore not evidence of a
-PR8 backup regression; at that checkpoint it remained allocator/runtime
-calibration or memory debt. The budget was not raised and those historical
-samples remain failed evidence.
-
-On 2026-09-04, the local backup candidate addressed payload allocation churn:
-creation reads bounded 16 KiB chunks, while stored-entry extraction reuses one
-256 KiB buffer and awaits every complete partial write before reusing bytes.
-Three predeclared, sequential strict 1 GiB samples then passed with
-32.88–33.55 MiB RSS growth and 140.72–142.88 MiB absolute peaks, below the
-unchanged 96 MiB / 256 MiB ceilings. The command was
-`pnpm --filter @puntovivo/desktop run profile:backup:release`. This is current
-local evidence for that implementation, not a retroactive pass for older runs.
-
-The same candidate passed 80 focused backup tests, the complete desktop gate
-(334 runtime tests plus 62 policy tests, including the 256 MiB profile), and a
-real Electron backup/restore smoke. Range-copy tests cover one-buffer ownership,
-short reads/writes, EOF, invalid/no-progress I/O, and verifier failure. Archive
-lifecycle tests cancel after real file data, require both descriptors to close,
-and preserve the trusted destination after asynchronous and synchronous errors.
-CRC, hash/MAC, size limits, atomic publication and legacy DEFLATE compatibility
-remain enforced.
-
-This is local candidate evidence, not representative-machine Gate 5 evidence.
-It does not prove signed clean installation, production-updater upgrade from
-the previous signed release, or downgrade refusal on Sequoia, Tahoe, Windows,
-and Linux, and it does not authorize promoting the current staged rollout. Exact timings are
-host-sensitive and remain in the command logs or ignored `.artifacts/` reports;
-the committed performance budgets, rather than this machine's measurements,
-remain the normative thresholds.
 
 ## Vertical profile and variable-measure contracts
 
@@ -308,18 +271,9 @@ bounded configuration evidence:
   changes the persisted catalog afterward, and observes the server-required
   override action in the open cashier drawer with no client errors;
 
-The isolated running-target qualification on 2026-09-01 applied both profiles
-through the authenticated UI, confirmed profile-specific templates, created and
-reloaded MT and KG products at `0.001`, persisted the active-site scanner map,
-and sent a real keyboard-wedge burst whose server lookup added `0.199 kg` to the
-cart. The long administrative sequence reached the development rate limit
-before its final lookup, so the final scan was repeated after cooldown as a
-bounded continuation with zero browser client errors. Screenshots were retained
-with the local task evidence. Physical scanner/scale certification, country-
-specific label conformance, legal metrology, and production-line certification
-remain outside that profile smoke. The profile smoke predates the separate
-transactional transformation engine; its focused software evidence is described
-below and does not turn a catalog template into an execution.
+Physical scanner and scale certification, country-specific label conformance,
+legal metrology, and production-line certification are outside these software
+contracts.
 
 ## Restaurant service contracts
 
@@ -607,20 +561,6 @@ logical expiry-suggestion links are pruned before their disposable product,
 customer, or actor. The reset is tenant-scoped, idempotent, and covered against
 cross-tenant deletion. This fixture cleanup is not a production deletion path.
 
-## Live UI requirement
-
-Every user-facing change also requires a running-target smoke. The smoke must:
-
-1. navigate to the affected surface;
-2. assert the user-visible result or persisted round trip;
-3. check browser console and uncaught page errors;
-4. capture a screenshot when visual behavior changed;
-5. exercise Electron as well when the change crosses the preload or main
-   process boundary.
-
-Component tests alone do not prove route mounting, bundled localization,
-client-cache invalidation, or backend round trips.
-
 ## Current end-to-end boundaries
 
 The browser suite covers the critical retail money path and administrative
@@ -827,21 +767,6 @@ session fails before pairing validation and before any `BrowserWindow` creation;
 the main/preload wire returns and unwraps only the bounded session envelope.
 These are browser/window software contracts; physical second-monitor layout,
 hot-plug, kiosk, scaling, and privacy remain operator-run evidence.
-
-The final qualification of this surface ran sequentially on the same local
-candidate: server 326 files / 3916 tests; Web 387 files / 3392 tests; desktop 71
-suites / 342 tests plus 62 runtime-policy tests; standard Web E2E 153/153;
-Electron E2E 25/25; and the long-shift renderer soak 1/1. Coverage remained
-86.58/77.36/83.35/88.25 percent on the server and
-82.17/75.16/75.13/84.05 percent on Web (statements/branches/functions/lines).
-The soak retained 1.69 MiB heap growth with zero document, DOM-node, or listener
-growth. Strict Lighthouse medians were 2303 ms for authenticated boot, 2270 ms
-for dashboard, 3636 ms for sales, and 2269 ms for products; all existing
-budgets passed without adjustment. The 256 MiB backup profile peaked at
-118.64 MiB RSS with 10.78 MiB growth, while Electron measured 307.6 MB main,
-138.1 MB renderer, and a 2957 ms built-runtime launch. This is local software
-evidence, not signed package, physical display, or Sequoia/Tahoe hardware
-certification.
 
 `apiBootstrap.test.ts` and the Web Vitals reporter tests verify single-flight
 safe HTTP initialization, failed-connection retry ownership, and preservation
@@ -1179,32 +1104,6 @@ requires one fresh full workflow run for Linux, macOS, and Windows against the
 same 40-character SHA. Do not copy a report between platforms or translate a
 source-level rehearsal into packaged evidence.
 
-The documented historical cross-platform encrypted-recovery baseline is manual workflow
-[run 31264233582](https://github.com/johnny4young/puntovivo/actions/runs/31264233582)
-from 2026-08-08 against the released candidate
-`c6aebb8ee27e1f6f73e593cbd0a4ff117fd8a567` (app `1.10.1`, database schema
-`35`). Linux x64, macOS arm64, and Windows x64 each passed package creation,
-the native/runtime and first-login renderer smokes, and all nine encrypted
-recovery checks over the 262,865-row profile. The downloaded manifests were
-revalidated against their actual installer, update-feed, and recovery-report
-hashes; each rejected a wrong key and corrupt bundle, preserved the source
-database, and booted the restored copy. These are validation-only manual
-candidate artifacts: they prove runtime and recovery behavior, not release
-signing, notarization, certification, or a production recovery-time commitment.
-The macOS job ran on Tahoe 26.5.2 arm64. It does not replace a separate
-Sequoia run or the representative-machine clean-install, real-updater upgrade,
-and downgrade-refusal checks required before rollout promotion.
-
-A later [four-target manual build run](https://github.com/johnny4young/puntovivo/actions/runs/34649168839)
-passed on 2026-09-11 for branch commit `ef85c941`, not a release candidate. It
-packaged, smoke-tested and rehearsed encrypted recovery on Linux, Windows,
-Sequoia and Tahoe. It predates published v1.14.4 and cannot be used as Gate 5
-evidence for that release. Neither run retains downloadable artifacts, so both
-are historical records rather than inspectable evidence. The
-[v1.14.4 release workflow](https://github.com/johnny4young/puntovivo/actions/runs/35138577582)
-passed on 2026-09-16 and published platform artifacts and an update feed; it
-also does not establish representative-machine Gate 5.
-
 ## Representative-machine Gate 5
 
 Gate 5 is deliberately outside GitHub-hosted CI. Each distributed platform and
@@ -1339,15 +1238,10 @@ pnpm run validate:gate5-evidence -- \
   --support-target macos-15-sequoia-arm64
 ```
 
-The historical v1.11.0 example illustrates the continuing limitation:
-source-level migration, sealed-floor unit tests,
-and deterministic updater E2E do **not** prove that the signed v1.10.0 → v1.11.0
-pair upgrades or that a representative machine refuses the previous signed
-installer. Gate 5 needs that observed updater round trip and visible refusal
-with unchanged database bytes. No approved Gate 5 manifest for v1.14.4, the
-latest published release as of 2026-09-22, is linked here. Its
-[live update policy](https://johnny4young.github.io/puntovivo/update-policy.json)
-still specifies a 10 percent rollout as checked on 2026-09-22.
+Source-level migration, sealed-floor unit tests, and deterministic updater E2E
+do **not** prove that a signed release pair upgrades, or that a representative
+machine refuses the previous signed installer. Gate 5 needs that observed
+updater round trip and the visible refusal with unchanged database bytes.
 
 If any recovery check fails, the host wrapper copies the bounded failure report
 before returning non-zero, and the artifact step still uploads it with the
@@ -1424,13 +1318,6 @@ release. Use a disposable Windows account, never the store's profile.
 
 Use the measured worker heap peak to set the old-generation cap (at least
 twice the peak) and the RSS alert, then record both in ADR 0034.
-
-## Failure reporting
-
-Record the exact command, runtime, operating system, failing test, and whether
-the failure came from project code or the execution environment. Do not report
-a gate as passing when it was skipped, interrupted, or replaced by a narrower
-test.
 
 ## Reservation, delivery and signed inbox regression contracts
 
@@ -1541,7 +1428,9 @@ proves that serious violations still fail and embedded frames are rejected.
 Normal browser audits retain their multi-frame execution path.
 
 ```sh
-pnpm run test:e2e:web e2e/web/employment.spec.ts e2e/web/accessibility-execution.spec.ts --workers=1
+pnpm --filter @puntovivo/server run build
+./node_modules/.bin/playwright test --config=playwright.web.config.ts \
+  e2e/web/employment.spec.ts e2e/web/accessibility-execution.spec.ts --workers=1
 pnpm run test:e2e:electron e2e/electron/employment.spec.ts
 ```
 
@@ -1721,14 +1610,6 @@ benefits, taxes, withholding, social-security contributions or legal approval.
   keeps the server-derived hours read-only in the UI, submits the authoritative
   integer second without a decimal-hours round trip, and verifies the frozen
   `ordinaryWorkedSeconds`, gross, and net amounts directly in SQLite.
-- Final local qualification after the on-demand workforce splits passed all
-  3,333 Web component tests, 151/151 Web E2E journeys, and 24/24 Electron E2E
-  journeys. The unchanged bundle budget kept `TeamSchedulePage` at 5.99 KiB
-  gzip; strict Lighthouse measured scores of 82 for authenticated boot, 81 for
-  dashboard, 75 for sales, and 82 for products. Release-contract tests passed
-  112/112, the encrypted upgrade/recovery rehearsal passed, and the production
-  dependency graph reported no known vulnerabilities. These numbers are local
-  evidence from the candidate host, not cross-platform or production certification.
 
 This evidence qualifies the internal preparation workflow only. Legal review,
 PILA, DIAN electronic payroll, a real provider adapter, bank/payment execution,

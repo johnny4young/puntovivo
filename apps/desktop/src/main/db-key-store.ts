@@ -40,8 +40,11 @@
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -176,13 +179,48 @@ export function isKeychainTemporarilyUnavailable(error: unknown): boolean {
   return error instanceof Error && /temporarily unavailable/i.test(error.message);
 }
 
+/** Flush a written file to disk before it is renamed into place or relied on. */
+export function syncFileToDisk(path: string): void {
+  // Windows backs fsync with FlushFileBuffers, which needs a writable handle;
+  // a read-only descriptor fails there with EPERM although POSIX accepts it.
+  const file = openSync(path, 'r+');
+  try {
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+}
+
+/**
+ * Flush a rename or unlink inside `directory`. Best effort: the change has
+ * already happened, so a filesystem that refuses a directory fsync must not
+ * turn it into a failure. Windows cannot fsync a directory at all.
+ */
+export function syncDirectoryToDisk(
+  directory: string,
+  platform: NodeJS.Platform = process.platform
+): void {
+  if (platform === 'win32') return;
+  try {
+    const handle = openSync(directory, 'r');
+    try {
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
+  } catch {
+    // The entry is in place; only its durability across power loss is unproven.
+  }
+}
+
 /**
  * Seal `keyHex` with safeStorage and persist it at `envelopePath`
  * atomically: write to a `.tmp` sibling with exclusive create, chmod
  * 0600 BEFORE the rename so the final inode never has weaker
- * permissions, then rename over the destination. A crash at any
- * point leaves the destination either absent, the previous envelope,
- * or the fully-written new one — never a truncated blob.
+ * permissions, fsync it, then rename over the destination and fsync
+ * the directory. A crash or power loss at any point leaves the
+ * destination either absent, the previous envelope, or the
+ * fully-written new one — never a truncated blob.
  */
 export async function writeSealedEnvelope(
   envelopePath: string,
@@ -212,6 +250,8 @@ export async function writeSealedEnvelope(
     // than abort because the keychain seal remains effective.
   }
   try {
+    // Without this a power loss can publish the name before its bytes.
+    syncFileToDisk(tmpPath);
     renameSync(tmpPath, envelopePath);
   } catch (err) {
     // Best-effort cleanup of the temp file so the next attempt does
@@ -223,6 +263,7 @@ export async function writeSealedEnvelope(
     }
     throw err;
   }
+  syncDirectoryToDisk(dirname(envelopePath), platform);
 }
 
 /**

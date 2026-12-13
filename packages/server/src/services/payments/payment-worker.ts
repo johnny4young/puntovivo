@@ -334,7 +334,14 @@ export function createPaymentWorker(opts: PaymentWorkerOptions): PaymentWorker {
     }
     for (const tenantId of tenantIds) {
       if (stopped || signal.aborted) return;
-      const markers = await readLastImportedAtMap(db, tenantId);
+      let markers: Awaited<ReturnType<typeof readLastImportedAtMap>>;
+      try {
+        markers = await readLastImportedAtMap(db, tenantId);
+      } catch (err) {
+        // This runs fire-and-forget: a rejection here would be unhandled and fatal.
+        log.warn({ err, tenantId }, 'payment worker could not read statement import markers');
+        continue;
+      }
       for (const railId of PAYMENT_RAIL_IDS) {
         if (stopped || signal.aborted) return;
         const lastImportedAt = markers[railId] ?? null;
@@ -389,7 +396,14 @@ export function createPaymentWorker(opts: PaymentWorkerOptions): PaymentWorker {
     }
     for (const tenantId of tenantIds) {
       if (stopped || signal.aborted) return;
-      const markers = await readLastImportedAtMap(db, tenantId);
+      let markers: Awaited<ReturnType<typeof readLastImportedAtMap>>;
+      try {
+        markers = await readLastImportedAtMap(db, tenantId);
+      } catch (err) {
+        // This runs fire-and-forget: a rejection here would be unhandled and fatal.
+        log.warn({ err, tenantId }, 'payment worker could not read statement import markers');
+        continue;
+      }
       for (const railId of PAYMENT_RAIL_IDS) {
         if (stopped || signal.aborted) return;
         const lastImportedAt = markers[railId] ?? null;

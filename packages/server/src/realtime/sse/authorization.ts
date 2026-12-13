@@ -64,10 +64,6 @@ function policyFor(collection: RealtimeCollection): RealtimeCollectionPolicy {
   return REALTIME_COLLECTION_POLICIES[collection];
 }
 
-export function isRealtimeCollection(value: string): value is RealtimeCollection {
-  return Object.hasOwn(REALTIME_COLLECTION_POLICIES, value);
-}
-
 /** Collections this role may hear, ignoring module state. */
 export function collectionsAllowedForRole(role: UserRole): RealtimeCollection[] {
   return KNOWN_COLLECTIONS.filter(collection => policyFor(collection).roles.includes(role));

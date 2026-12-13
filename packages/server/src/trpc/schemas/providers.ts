@@ -54,7 +54,7 @@ export const listProviderCategoryAssignmentsInput = z.object({
 
 export const replaceProviderCategoryAssignmentsInput = z.object({
   providerId: z.string().min(1, 'Provider ID is required'),
-  categoryIds: z.array(z.string().min(1, 'Category ID is required')),
+  categoryIds: z.array(z.string().min(1, 'Category ID is required')).max(1000),
 });
 
 export const searchProvidersInput = z.object({

@@ -19,7 +19,9 @@ const checkoutApprovalContextSchema = z
           })
           .strict()
       )
-      .min(1),
+      .min(1)
+      // Same ceiling as createSaleInput.items.
+      .max(200),
     paymentMethod: z.enum([
       'cash',
       'card',
@@ -29,24 +31,27 @@ const checkoutApprovalContextSchema = z
       'store_credit',
       'other',
     ]),
-    payments: z.array(
-      z
-        .object({
-          method: z.enum([
-            'cash',
-            'card',
-            'transfer',
-            'credit',
-            'loyalty',
-            'store_credit',
-            'other',
-          ]),
-          amount: z.number().finite().nonnegative(),
-          reference: z.string().nullable().optional(),
-          loyaltyPoints: z.number().int().positive().nullable().optional(),
-        })
-        .strict()
-    ),
+    payments: z
+      .array(
+        z
+          .object({
+            method: z.enum([
+              'cash',
+              'card',
+              'transfer',
+              'credit',
+              'loyalty',
+              'store_credit',
+              'other',
+            ]),
+            amount: z.number().finite().nonnegative(),
+            reference: z.string().nullable().optional(),
+            loyaltyPoints: z.number().int().positive().nullable().optional(),
+          })
+          .strict()
+      )
+      // Same ceiling as the sale input these payments are hashed against.
+      .max(20),
     amountReceived: z.number().finite().nonnegative().nullable(),
     discountAmount: z.number().finite().nonnegative(),
     total: z.number().finite().nonnegative(),

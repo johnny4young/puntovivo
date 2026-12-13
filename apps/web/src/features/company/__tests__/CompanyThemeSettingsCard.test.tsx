@@ -70,7 +70,6 @@ describe('CompanyThemeSettingsCard', () => {
 
     window.electron = {
       getAppVersion: vi.fn(),
-      getAppPath: vi.fn(),
       getServerUrl: vi.fn(),
       getAutoUpdateStatus: vi.fn(),
       checkForAppUpdates: vi.fn(),

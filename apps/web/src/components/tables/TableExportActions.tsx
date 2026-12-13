@@ -50,7 +50,7 @@ export function TableExportActions<T extends object>({
         onExportCSV={() => handleExportCSV(data)}
         onExportExcel={() => void handleExportExcel(data)}
         onExportPDF={() => void handleExportPDF(data)}
-        onPrint={() => handlePrint(data)}
+        onPrint={() => void handlePrint(data)}
         showSearch={false}
       />
 

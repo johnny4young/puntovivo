@@ -9,6 +9,7 @@
 import { eq } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import { tenants } from '../../../db/schema.js';
+import { validityBoundaryMs } from '../numbering/day-boundary.js';
 
 /**
  * Wall-clock `YYYY-MM-DD` + `HH:mm:ss±HH:MM` pair for the emission
@@ -164,8 +165,8 @@ export function checkResolutionUsable(
   requestedAt: string
 ): ResolutionUsability {
   const requested = Date.parse(requestedAt);
-  const from = Date.parse(resolution.validFrom);
-  const until = Date.parse(resolution.validUntil);
+  const from = validityBoundaryMs(resolution.validFrom, 'start');
+  const until = validityBoundaryMs(resolution.validUntil, 'end');
   const effective =
     Number.isFinite(requested) &&
     Number.isFinite(from) &&

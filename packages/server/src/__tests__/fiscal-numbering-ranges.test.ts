@@ -378,6 +378,16 @@ describe('fiscalNumbering.create — registration rules', () => {
     ).toMatchObject({ details: { field: 'validUntil', reason: 'longer_than_two_years' } });
   });
 
+  it('3. stores date-only bounds as whole Colombian days', async () => {
+    const created = await api().fiscalNumbering.create(
+      rangeInput({ validFrom: '2026-01-01', validUntil: '2027-12-31' })
+    );
+    expect(rangeRow(created.id)).toMatchObject({
+      validFrom: '2026-01-01T05:00:00.000Z',
+      validUntil: '2028-01-01T04:59:59.999Z',
+    });
+  });
+
   it('4. refuses consecutives already claimed by the same prefix, at any site', async () => {
     const first = await api().fiscalNumbering.create(
       rangeInput({ prefix: 'OVL', fromNumber: 1, toNumber: 100 })
@@ -836,6 +846,8 @@ describe('range alerts', () => {
     expect(businessDaysBetween('2026-11-13T12:00:00.000Z', '2026-11-15T12:00:00.000Z')).toBe(0);
     // Friday 20:00 in Bogotá is already Saturday in UTC; the week still has 5 working days ahead.
     expect(businessDaysBetween('2026-11-14T01:00:00.000Z', '2026-11-21T01:00:00.000Z')).toBe(5);
+    // Date-only bounds last through 23:59:59.999 in Colombia, not UTC midnight.
+    expect(businessDaysBetween('2026-11-14T01:00:00.000Z', '2026-11-20')).toBe(5);
   });
 
   it('classifies expiry and consumption against the default thresholds', () => {
@@ -914,6 +926,31 @@ describe('range alerts', () => {
     expect(usage).toMatchObject({ alert: { level: 'critical' }, hasScheduledSuccessor: true });
     expect(await fiscalCount()).toBe(before - 1);
     await api().fiscalNumbering.remove({ id: successor.id });
+  });
+
+  it.each([
+    { gap: 'the next day', startsAfterMs: 1, covered: true },
+    { gap: 'a day later', startsAfterMs: DAY_MS + 1, covered: false },
+  ])('reports a successor that starts $gap as covered: $covered', async target => {
+    const active = (await api().fiscalNumbering.list({ siteId: saleSiteId })).find(
+      range => range.kind === 'DEE' && range.status === 'active'
+    )!;
+    const endsAt = Date.parse(active.validUntil);
+    const successor = await api().fiscalNumbering.create(
+      rangeInput({
+        siteId: saleSiteId,
+        validFrom: new Date(endsAt + target.startsAfterMs).toISOString(),
+        validUntil: new Date(endsAt + 300 * DAY_MS).toISOString(),
+      })
+    );
+    try {
+      const usage = (await api().fiscalNumbering.usage({ siteId: saleSiteId })).find(
+        entry => entry.rangeId === active.id
+      );
+      expect(usage?.hasScheduledSuccessor).toBe(target.covered);
+    } finally {
+      await api().fiscalNumbering.remove({ id: successor.id });
+    }
   });
 
   it('stays silent for a tenant that is not in Colombia', async () => {

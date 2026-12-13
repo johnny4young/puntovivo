@@ -10,8 +10,7 @@ import {
   assertServiceStockMutationAllowed,
   assertSerialStockMutationAllowed,
 } from '../products/lot-tracking.js';
-import { getProductStockTotal } from './derive.js';
-import { getPrimarySiteId, getTimestamp } from './helpers.js';
+import { getTimestamp } from './helpers.js';
 import {
   applyProductValueDelta,
   readProductValuation,
@@ -20,36 +19,12 @@ import {
 } from '../product-valuation.js';
 
 /**
- * Applies a signed delta (positive = credit, negative = debit) to the
- * (tenantId, siteId, productId) balance row inside an existing transaction.
- *
- * wires this into `sales.create` / `returnSale` / `void` so
- * the site's `inventory_balances` tracks real POS activity, not just
- * transfers.
- *
- * **Seeding contract.** When seeding a missing balance row, callers may pass
- * `initialOnHandIfMissing` as the opening `on_hand` for the row. When omitted,
- * the helper uses the primary-site migration rule (the product's current
- * derived total for the primary site, 0 for everyone else). Since
- * `inventory_balances` is now the single source of truth, that derived total
- * is 0 in practice for a product with no balances yet.
- *
- * Returns the final `onHand` value written to the row or `null` when the
- * call is a no-op.
- *
- * No-op cases:
- * - `siteId` is falsy (legacy/pre-site sales) — returns `null`.
- * - `delta` is 0 — returns `null`.
- *
- * Non-finite deltas, seeds, stored balances, or derived balances fail closed;
- * silently treating them as no-ops would let an enclosing command commit its
- * other effects without the matching stock movement.
- *
- * Does NOT enforce non-negative balances; stock validation is the caller's
- * responsibility earlier in the pipeline. A resulting balance whose magnitude
- * is within QUANTITY_EPSILON is canonicalised to exactly zero, because every
- * stock guard tolerates a debit overshooting the balance by that much and the
- * residue would otherwise persist forever. A genuine shortfall stays negative.
+ * Applies a signed delta to the (tenant, site, product) balance row inside an
+ * existing transaction and returns the new on-hand, or null when it is a no-op
+ * (no site, zero delta). A missing row opens at `initialOnHandIfMissing` or 0;
+ * never pass the tenant-wide total, which counts every other site twice.
+ * Non-finite inputs fail closed. Negative balances are the caller's concern;
+ * a residue within QUANTITY_EPSILON is stored as exactly zero.
  */
 export function applyInventoryBalanceDelta(
   tx: DatabaseInstance,
@@ -58,11 +33,7 @@ export function applyInventoryBalanceDelta(
     siteId: string | null | undefined;
     productId: string;
     delta: number;
-    /**
-     * Optional opening `on_hand` snapshot for seeding a missing row. When
-     * omitted, the primary-site migration rule supplies the seed (the
-     * product's derived total, which is 0 with no balances yet).
-     */
+    /** Opening on-hand for a missing row; 0 when omitted. */
     initialOnHandIfMissing?: number;
     /**
      * True only when the caller writes the corresponding product_serials
@@ -133,16 +104,9 @@ export function applyInventoryBalanceDelta(
 
   const now = args.now ?? getTimestamp();
 
-  // Resolve the seed value. Explicit caller snapshot wins; otherwise fall
-  // back to the primary-site migration rule.
-  let seedOnHand: number;
-  if (args.initialOnHandIfMissing !== undefined) {
-    seedOnHand = args.initialOnHandIfMissing;
-  } else if (getPrimarySiteId(tx, args.tenantId) === args.siteId) {
-    seedOnHand = getProductStockTotal(tx, args.tenantId, args.productId);
-  } else {
-    seedOnHand = 0;
-  }
+  // A site with no balance row holds nothing: the tenant total is the sum of
+  // the rows that exist, so seeding from it would count other sites twice.
+  const seedOnHand = args.initialOnHandIfMissing ?? 0;
   if (!Number.isFinite(seedOnHand)) {
     throwServerError({
       trpcCode: 'CONFLICT',
@@ -257,29 +221,5 @@ export function applyInventoryBalanceDelta(
     : null;
   args.onValueDelta?.(appliedValue);
 
-  // `inventory_balances` is the single source of truth; the tenant-wide total
-  // is derived on read. There is no denormalized column to keep in lockstep,
-  // so this simply returns the freshly-computed total for callers that use it.
-  syncProductStockFromBalances(tx, {
-    tenantId: args.tenantId,
-    productId: args.productId,
-    now,
-  });
-
   return nextOnHand;
-}
-
-/**
- * Computes Σ(`inventory_balances.on_hand`) across all sites for the given
- * product and returns it. Formerly this persisted the value into the
- * denormalized `products.stock` column; that column has been removed and the
- * tenant-wide total is now derived on read, so this is a pure read — it writes
- * nothing. Retained (as a no-op writer) because `applyInventoryBalanceDelta`
- * calls it and callers may want the recomputed total.
- */
-export function syncProductStockFromBalances(
-  tx: DatabaseInstance,
-  args: { tenantId: string; productId: string; now?: string }
-): number {
-  return getProductStockTotal(tx, args.tenantId, args.productId);
 }

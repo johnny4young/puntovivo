@@ -13,6 +13,7 @@ import {
   resolvePendingDbKeyRotation,
   rotateDbKeyNow,
 } from '../db-key-rotation.ts';
+import { recordSyncedPaths } from './helpers/fsync-recorder.ts';
 import { createSafeStorageStub, unsealForTest } from './helpers/safe-storage.ts';
 
 const makeStub = () => createSafeStorageStub();
@@ -101,6 +102,35 @@ describe('db-key-rotation', () => {
     );
     assert.ok(!existsSync(getDbKeyRotationStagingPath(dataDir)), 'staging removed');
     assert.ok(!existsSync(getDbKeyRotationBackupPath(dbPath)), 'backup removed');
+  });
+
+  it('makes the staged key, the rollback copy and the promotion durable in that order', async () => {
+    const dbPath = freshDbPath();
+    const dataDir = join(dbPath, '..');
+    const stub = makeStub();
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(dataDir, { recursive: true });
+    createKeyedDb(dbPath, KEY_A);
+    await writeSealedEnvelope(getDbKeyEnvelopePath(dataDir), KEY_A, stub);
+
+    const recorder = recordSyncedPaths();
+    try {
+      await rotateDbKeyNow({ dbPath, safeStorage: stub, currentKey: KEY_A, log });
+    } finally {
+      recorder.restore();
+    }
+
+    const directory = process.platform === 'win32' ? [] : [{ path: dataDir, flags: 'r' }];
+    assert.deepEqual(recorder.synced, [
+      { path: `${getDbKeyRotationStagingPath(dataDir)}.tmp`, flags: 'r+' },
+      ...directory,
+      { path: getDbKeyRotationBackupPath(dbPath), flags: 'r+' },
+      ...directory,
+      // Rekeyed database pages must hit disk before the new key replaces the old one.
+      { path: dbPath, flags: 'r+' },
+      // The promotion, synced before the rollback copy is deleted.
+      ...directory,
+    ]);
   });
 
   it('refuses to rotate while a staged rotation is pending', async () => {

@@ -107,6 +107,12 @@ describe('invalidateGroups', () => {
     expect(visitedPaths).toContain('restaurantTables.listWithDraftStatus');
     expect(visitedPaths).toContain('restaurantServices.getTableState');
     expect(visitedPaths).toContain('reservations.list');
+    // Reads the void and return paths already refresh.
+    expect(visitedPaths).toContain('dashboard.summary');
+    expect(visitedPaths).toContain('operations.today');
+    expect(visitedPaths).toContain('sales.returnableToday');
+    expect(visitedPaths).toContain('inventoryLots.list');
+    expect(visitedPaths).toContain('inventoryLots.expiring');
   });
 
   it('rejects when any single picker rejects (Promise.all semantics)', async () => {

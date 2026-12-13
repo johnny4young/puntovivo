@@ -30,6 +30,16 @@ describe('cashSessionDenominations', () => {
     expect(total).toBe(111500);
   });
 
+  it('keeps a decimal-coin count on whole cents', () => {
+    const total = getCashSessionCountedTotal([
+      { value: 0.1, count: 3 },
+      { value: 0.05, count: 3 },
+      { value: 0.01, count: 7 },
+    ]);
+
+    expect(total).toBe(0.52);
+  });
+
   it('takes the amount from the denominations and the typed total only when none were counted', () => {
     expect(resolveCashSessionAmount(120, [{ value: 50, count: 2 }])).toBe(100);
     expect(resolveCashSessionAmount(120, [{ value: 50, count: 0 }])).toBe(120);

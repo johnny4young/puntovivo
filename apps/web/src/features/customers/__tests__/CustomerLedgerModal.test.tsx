@@ -35,6 +35,7 @@ let mockBalance = 0;
 
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
+const toastWarning = vi.fn();
 
 vi.mock('@/features/auth/AuthProvider', () => ({
   useAuth: () => ({
@@ -51,7 +52,7 @@ vi.mock('@/components/feedback/ToastProvider', () => ({
     success: toastSuccess,
     error: toastError,
     info: vi.fn(),
-    warning: vi.fn(),
+    warning: toastWarning,
   }),
 }));
 
@@ -64,6 +65,13 @@ vi.mock('@/services/export/exportService', () => ({
   buildSemanticFilename: () => 'ledger-estadocuenta-test.csv',
 }));
 
+const cashSessionInvalidations = vi.hoisted(() => ({
+  getActive: { invalidate: vi.fn(async () => undefined) },
+  movements: { invalidate: vi.fn(async () => undefined) },
+  report: { invalidate: vi.fn(async () => undefined) },
+  myShiftSummary: { invalidate: vi.fn(async () => undefined) },
+}));
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({
@@ -71,6 +79,7 @@ vi.mock('@/lib/trpc', () => ({
         list: { invalidate: vi.fn(async () => undefined) },
         getBalance: { invalidate: vi.fn(async () => undefined) },
       },
+      cashSessions: cashSessionInvalidations,
     }),
     customerLedger: {
       list: {
@@ -100,11 +109,13 @@ vi.mock('@/lib/trpc', () => ({
  */
 const criticalMutateAsync = vi.hoisted(() => vi.fn(async () => undefined));
 const criticalPaths = vi.hoisted(() => [] as string[]);
+const criticalOnSuccess = vi.hoisted(() => new Map<string, () => Promise<void>>());
 let criticalError: Error | null = null;
 
 vi.mock('@/lib/useCriticalMutation', () => ({
-  useCriticalMutation: (path: string) => {
+  useCriticalMutation: (path: string, options?: { onSuccess?: () => Promise<void> }) => {
     criticalPaths.push(path);
+    if (options?.onSuccess) criticalOnSuccess.set(path, options.onSuccess);
     return { mutateAsync: criticalMutateAsync, isPending: false, error: criticalError };
   },
 }));
@@ -132,6 +143,28 @@ describe('CustomerLedgerModal', () => {
     mockBalance = 0;
     exportToCSVMock.mockClear();
     criticalPaths.length = 0;
+  });
+
+  it('refreshes the cash-session reads after a payment, which lands in the drawer', async () => {
+    render(<CustomerLedgerModal isOpen customer={makeCustomer()} onClose={vi.fn()} />);
+
+    await criticalOnSuccess.get('customerLedger.addPayment')?.();
+
+    expect(cashSessionInvalidations.getActive.invalidate).toHaveBeenCalledTimes(1);
+    expect(cashSessionInvalidations.movements.invalidate).toHaveBeenCalledTimes(1);
+    expect(cashSessionInvalidations.report.invalidate).toHaveBeenCalledTimes(1);
+    expect(cashSessionInvalidations.myShiftSummary.invalidate).toHaveBeenCalledTimes(1);
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns when a post-payment refresh fails so stale drawer totals are not hidden', async () => {
+    cashSessionInvalidations.getActive.invalidate.mockRejectedValueOnce(new Error('network'));
+    render(<CustomerLedgerModal isOpen customer={makeCustomer()} onClose={vi.fn()} />);
+
+    await criticalOnSuccess.get('customerLedger.addPayment')?.();
+
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it('renders the empty state when the customer has no ledger entries', () => {

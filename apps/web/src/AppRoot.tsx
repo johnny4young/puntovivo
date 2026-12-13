@@ -14,6 +14,7 @@ import { ToastProvider } from './components/feedback/ToastProvider';
 import { createNavigationGuardController } from './components/navigation/navigationGuardController';
 import { NavigationGuardProvider } from './components/navigation/NavigationGuardProvider';
 import { createGuardedHistory } from './components/navigation/guardedHistory';
+import { QUERY_DEFAULT_OPTIONS } from './lib/queryDefaults';
 import { waitForDesktopServer } from './lib/runtimeConfigClient';
 import { createTrpcBatchLink, reportPasswordChangeRequiredError, trpc } from './lib/trpc';
 import { CustomerDisplayHomePlaceholder, CustomerDisplayShell } from './appLazyPages';
@@ -23,12 +24,7 @@ import App from './App';
 const queryClient = new QueryClient({
   queryCache: new QueryCache({ onError: reportPasswordChangeRequiredError }),
   mutationCache: new MutationCache({ onError: reportPasswordChangeRequiredError }),
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60 * 5,
-      retry: 1,
-    },
-  },
+  defaultOptions: QUERY_DEFAULT_OPTIONS,
 });
 
 /**

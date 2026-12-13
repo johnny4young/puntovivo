@@ -76,16 +76,21 @@ export const getPurchaseInput = z.object({
 
 export const createPurchaseInput = z.object({
   providerId: z.string().min(1, 'Provider is required'),
-  items: z.array(purchaseItemInput).min(1, 'At least one item is required'),
-  notes: z.string().optional(),
+  // Bounds the work of one synchronous write transaction on the server worker.
+  items: z.array(purchaseItemInput).min(1, 'At least one item is required').max(1000),
+  notes: z.string().max(2000).optional(),
   documentType: purchaseDocumentTypeInput,
   documentNumber: purchaseDocumentNumberInput,
 });
 
 export const createPurchaseFromOrderInput = z.object({
   orderId: z.string().min(1, 'Order is required'),
-  items: z.array(receiveOrderItemInput).min(1, 'At least one received item is required').optional(),
-  notes: z.string().optional(),
+  items: z
+    .array(receiveOrderItemInput)
+    .min(1, 'At least one received item is required')
+    .max(1000)
+    .optional(),
+  notes: z.string().max(2000).optional(),
   documentType: purchaseDocumentTypeInput,
   documentNumber: purchaseDocumentNumberInput,
 });
@@ -113,7 +118,7 @@ export const getPurchaseDocumentInput = z.object({
 
 export const voidPurchaseInput = z.object({
   id: z.string().min(1, 'ID is required'),
-  reason: z.string().optional(),
+  reason: z.string().max(2000).optional(),
 });
 
 export const returnPurchaseItemInput = z.object({
@@ -134,8 +139,8 @@ export const returnPurchaseItemInput = z.object({
 
 export const returnPurchaseInput = z.object({
   id: z.string().min(1, 'ID is required'),
-  items: z.array(returnPurchaseItemInput).min(1, 'At least one return item is required'),
-  reason: z.string().optional(),
+  items: z.array(returnPurchaseItemInput).min(1, 'At least one return item is required').max(1000),
+  reason: z.string().max(2000).optional(),
 });
 
 export type PurchaseItemInput = z.infer<typeof purchaseItemInput>;

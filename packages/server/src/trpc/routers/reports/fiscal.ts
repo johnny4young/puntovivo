@@ -457,14 +457,21 @@ export const fiscalReportsRouter = router({
       });
     }
 
-    const nowIso = new Date().toISOString();
     const worker = getDefaultFiscalWorker();
 
     if (row.status === 'retrying' || row.status === 'contingency') {
-      await ctx.db
+      const updated = ctx.db
         .update(fiscalOutbox)
-        .set({ nextRetryAt: null, updatedAt: nowIso })
-        .where(and(eq(fiscalOutbox.id, row.id), eq(fiscalOutbox.tenantId, ctx.tenantId)));
+        .set({ nextRetryAt: null, updatedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(fiscalOutbox.id, row.id),
+            eq(fiscalOutbox.tenantId, ctx.tenantId),
+            inArray(fiscalOutbox.status, ['retrying', 'contingency'])
+          )
+        )
+        .run();
+      if (updated.changes === 0) return { rearmed: false as const };
       // Best-effort drain. The kernel claim_token guards against
       // concurrent ticks if the periodic interval fires here too.
       if (worker) {
@@ -477,38 +484,77 @@ export const fiscalReportsRouter = router({
 
     if (row.status === 'dead_letter' || row.status === 'rejected') {
       const newOutboxId = nanoid();
-      await ctx.db.transaction(tx => {
-        tx.insert(fiscalOutbox)
-          .values({
-            id: newOutboxId,
-            tenantId: ctx.tenantId,
-            status: 'queued',
-            kind: row.kind,
-            fiscalDocumentId: row.fiscalDocumentId,
-            providerId: row.providerId,
-            cufe: null,
-            payload: row.payload,
-            payloadVersion: row.payloadVersion,
-            attempts: 0,
-            nextRetryAt: null,
-            lastError: null,
-            priority: -1, // ahead of regular sales
-            claimToken: null,
-            lockedAt: null,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          })
-          .run();
-        tx.update(fiscalDocuments)
-          .set({ status: 'pending', updatedAt: nowIso })
-          .where(
-            and(
-              eq(fiscalDocuments.id, input.fiscalDocumentId),
-              eq(fiscalDocuments.tenantId, ctx.tenantId)
+      const requeued = ctx.db.transaction(
+        tx => {
+          // Re-check under the write lock: block if any active or accepted attempt
+          // already exists so same-ms retries or clock skew cannot double-submit.
+          const activeOrAccepted = tx
+            .select({ id: fiscalOutbox.id })
+            .from(fiscalOutbox)
+            .where(
+              and(
+                eq(fiscalOutbox.tenantId, ctx.tenantId),
+                eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId),
+                inArray(fiscalOutbox.status, [
+                  'queued',
+                  'submitting',
+                  'retrying',
+                  'contingency',
+                  'accepted',
+                ])
+              )
             )
-          )
-          .run();
-      });
+            .get();
+          if (activeOrAccepted) return false;
+          const retryable = tx
+            .select({ id: fiscalOutbox.id })
+            .from(fiscalOutbox)
+            .where(
+              and(
+                eq(fiscalOutbox.tenantId, ctx.tenantId),
+                eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId),
+                inArray(fiscalOutbox.status, ['dead_letter', 'rejected'])
+              )
+            )
+            .get();
+          if (!retryable) return false;
+          const txNowIso = new Date().toISOString();
+          tx.insert(fiscalOutbox)
+            .values({
+              id: newOutboxId,
+              tenantId: ctx.tenantId,
+              status: 'queued',
+              kind: row.kind,
+              fiscalDocumentId: row.fiscalDocumentId,
+              providerId: row.providerId,
+              cufe: null,
+              payload: row.payload,
+              payloadVersion: row.payloadVersion,
+              attempts: 0,
+              nextRetryAt: null,
+              lastError: null,
+              // The kernel claims the highest priority first; regular sales enqueue at 0.
+              priority: 1,
+              claimToken: null,
+              lockedAt: null,
+              createdAt: txNowIso,
+              updatedAt: txNowIso,
+            })
+            .run();
+          tx.update(fiscalDocuments)
+            .set({ status: 'pending', updatedAt: txNowIso })
+            .where(
+              and(
+                eq(fiscalDocuments.id, input.fiscalDocumentId),
+                eq(fiscalDocuments.tenantId, ctx.tenantId)
+              )
+            )
+            .run();
+          return true;
+        },
+        { behavior: 'immediate' }
+      );
+      if (!requeued) return { rearmed: false as const };
       if (worker) {
         worker.tickOnce(ctx.tenantId).catch(() => {
           /* swallow */

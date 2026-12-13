@@ -11,31 +11,23 @@
  * `LocaleProvider` maintains).
  */
 
-import { useTenant } from '@/features/tenant/TenantProvider';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
-import { formatCurrency as formatCurrencyUtil, formatDate, formatDateTime } from '@/lib/utils';
+import { formatCurrency as formatCurrencyUtil, formatDateTime } from '@/lib/utils';
 
 export function useTenantSettings() {
-  const { tenantSettings, currentTenant } = useTenant();
-  const resolved = useResolvedLocale();
-  const taxRate = tenantSettings?.taxRate ?? 0;
+  // Subscribes the caller to locale changes: the formatters read the
+  // LocaleProvider singleton, which on its own would not re-render it.
+  useResolvedLocale();
 
   // `formatCurrency` without a currency argument falls through to the
   // LocaleProvider singleton — guarantees the amount renders in the
   // tenant's resolved currency regardless of what the legacy JSON
   // blob still holds.
   const formatCurrency = (amount: number) => formatCurrencyUtil(amount);
-  const formatTenantDate = (date: Date | string) => formatDate(date);
   const formatTenantDateTime = (date: Date | string) => formatDateTime(date);
 
   return {
-    tenant: currentTenant,
-    settings: tenantSettings,
     formatCurrency,
-    formatDate: formatTenantDate,
     formatDateTime: formatTenantDateTime,
-    taxRate,
-    currency: resolved.currency,
-    timezone: resolved.timezone,
   };
 }

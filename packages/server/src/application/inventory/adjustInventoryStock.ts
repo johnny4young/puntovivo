@@ -101,8 +101,8 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
           )
         )
         .get();
-      const targetOnHand =
-        targetBalance?.onHand ?? (resolvedSiteId === primarySiteId ? previousStock : 0);
+      // No balance row means the site holds nothing, the primary included.
+      const targetOnHand = targetBalance?.onHand ?? 0;
       if (delta < 0 && targetOnHand < Math.abs(delta)) {
         throwServerError({
           trpcCode: 'BAD_REQUEST',
@@ -125,7 +125,6 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
         onValueDelta: values => {
           movementValue = inventoryMovementValueSnapshot(values);
         },
-        initialOnHandIfMissing: resolvedSiteId === primarySiteId ? previousStock : 0,
         now,
       });
 

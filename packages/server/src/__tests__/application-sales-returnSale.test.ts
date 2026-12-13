@@ -715,7 +715,7 @@ describe('returnSale (site routing + journal effects)', () => {
 });
 
 describe('returnSale (multi-tenant isolation)', () => {
-  it('does not touch foreign tenant data', async () => {
+  it('refuses a sale that belongs to another tenant', async () => {
     const db = getDatabase();
     const otherTenantId = nanoid();
     const now = new Date().toISOString();
@@ -735,25 +735,22 @@ describe('returnSale (multi-tenant isolation)', () => {
       createdAt: now,
       updatedAt: now,
     });
-    const foreignSalesBefore = await db
-      .select()
-      .from(sales)
-      .where(eq(sales.tenantId, otherTenantId))
-      .all();
-
     const productId = await seedProduct({
       name: 'Return Iso',
       sku: 'RT-ISO',
       stock: 5,
     });
     const saleId = await seedCompletedCashSale(productId);
-    await returnSale(buildContext(), { id: saleId });
+    // The other tenant addresses this tenant's sale by id: it must not resolve.
+    await expect(
+      returnSale(buildContext({ tenantId: otherTenantId }), { id: saleId })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      cause: { errorCode: 'SALE_NOT_FOUND' },
+    });
 
-    const foreignSalesAfter = await db
-      .select()
-      .from(sales)
-      .where(eq(sales.tenantId, otherTenantId))
-      .all();
-    expect(foreignSalesAfter.length).toBe(foreignSalesBefore.length);
+    const untouched = await db.select().from(sales).where(eq(sales.id, saleId)).get();
+    expect(untouched?.tenantId).toBe(tenantId);
+    expect(untouched?.status).toBe('completed');
   });
 });

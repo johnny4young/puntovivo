@@ -306,7 +306,7 @@ export function AuditLogsPage() {
       payload.createdAfter = new Date(`${createdAfter}T00:00:00`).toISOString();
     }
     if (createdBefore) {
-      payload.createdBefore = new Date(`${createdBefore}T23:59:59`).toISOString();
+      payload.createdBefore = new Date(`${createdBefore}T23:59:59.999`).toISOString();
     }
     return Object.keys(payload).length > 0 ? payload : undefined;
   }, [createdAfter, createdBefore]);

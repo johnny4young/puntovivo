@@ -928,6 +928,8 @@ export function SalesScreen({
             activePriceTier={activePriceTier}
             onCustomerPriceTierChange={itemsLocked ? undefined : handlePriceTierChange}
             onClosePayment={() => {
+              // The charge owns the drawer while it is in flight; closing it would hide the outcome.
+              if (isPaymentSaving) return;
               setIsPaymentModalOpen(false);
               setFastCashTrigger(0);
             }}

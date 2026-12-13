@@ -337,7 +337,6 @@ Examples:
 Desktop shell / workstation:
 
 - `get-app-version`
-- `get-app-path`
 - `get-server-url`
 - `get-auto-update-status`
 - `check-for-app-updates`

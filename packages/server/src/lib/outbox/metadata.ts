@@ -17,7 +17,6 @@
  * @module lib/outbox/metadata
  */
 
-import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import { outboxMetadata, type OutboxKind } from '../../db/schema.js';
@@ -99,38 +98,4 @@ export async function refreshPendingCount(
     pendingCount: args.pendingCount,
     oldestPendingAt: args.oldestPendingAt,
   });
-}
-
-/**
- * Read the metadata row for `(tenantId, outboxKind)`. Returns
- * `null` when no row exists yet (no recorded activity for that
- * tenant + kind).
- */
-export async function readMetadata(
-  db: DatabaseInstance,
-  args: { tenantId: string; outboxKind: OutboxKind }
-): Promise<typeof outboxMetadata.$inferSelect | null> {
-  const row = await db
-    .select()
-    .from(outboxMetadata)
-    .where(
-      and(
-        eq(outboxMetadata.tenantId, args.tenantId),
-        eq(outboxMetadata.outboxKind, args.outboxKind)
-      )
-    )
-    .get();
-  return row ?? null;
-}
-
-/**
- * Read every metadata row for a tenant in one shot. Used by the
- * Operations Center landing page () so the panel grid is
- * served by a single query.
- */
-export async function listMetadata(
-  db: DatabaseInstance,
-  args: { tenantId: string }
-): Promise<(typeof outboxMetadata.$inferSelect)[]> {
-  return db.select().from(outboxMetadata).where(eq(outboxMetadata.tenantId, args.tenantId)).all();
 }
