@@ -76,6 +76,27 @@ export const updateCoFiscalSettingsInput = z.object({
   softwareId: z.string().trim().min(1).max(100).optional().nullable(),
   /** Write-only: reads expose only `softwarePinConfigured`. */
   softwarePin: z.string().trim().min(1).max(100).optional().nullable(),
+  organizationType: z.enum(['1', '2']).optional().nullable(),
+  taxLevelCode: z.string().trim().min(1).max(60).optional().nullable(),
+  taxRegimeCode: z.enum(['48', '49']).optional().nullable(),
+  municipalityCode: z
+    .string()
+    .trim()
+    .regex(/^\d{5}$/u, 'DANE municipality code must be 5 digits')
+    .optional()
+    .nullable(),
+  municipalityName: z.string().trim().min(1).max(100).optional().nullable(),
+  departmentCode: z
+    .string()
+    .trim()
+    .regex(/^\d{2}$/u, 'DANE department code must be 2 digits')
+    .optional()
+    .nullable(),
+  departmentName: z.string().trim().min(1).max(100).optional().nullable(),
+  addressLine: z.string().trim().min(1).max(200).optional().nullable(),
+  postalZone: z.string().trim().min(1).max(12).optional().nullable(),
+  merchantRegistration: z.string().trim().min(1).max(40).optional().nullable(),
+  fiscalEmail: z.string().trim().email().max(150).optional().nullable(),
 });
 
 /**

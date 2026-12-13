@@ -28,6 +28,67 @@ import { useToast } from '@/components/feedback/ToastProvider';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { trpc } from '@/lib/trpc';
 import { nitHint } from './coNit';
+const CO_TAX_LEVEL_PRESETS = ['R-99-PN', 'O-47', 'O-13', 'O-15', 'O-23'] as const;
+
+const CO_ISSUER_TEXT_FIELDS = [
+  {
+    name: 'merchantRegistration',
+    id: 'fiscal-co-merchant-reg',
+    placeholder: '0000000-00',
+    maxLength: 40,
+    type: 'text',
+  },
+  {
+    name: 'municipalityCode',
+    id: 'fiscal-co-municipality-code',
+    placeholder: '11001',
+    maxLength: 5,
+    type: 'text',
+  },
+  {
+    name: 'municipalityName',
+    id: 'fiscal-co-municipality-name',
+    placeholder: 'Bogotá, D.C.',
+    maxLength: 100,
+    type: 'text',
+  },
+  {
+    name: 'departmentCode',
+    id: 'fiscal-co-department-code',
+    placeholder: '11',
+    maxLength: 2,
+    type: 'text',
+  },
+  {
+    name: 'departmentName',
+    id: 'fiscal-co-department-name',
+    placeholder: 'Bogotá',
+    maxLength: 100,
+    type: 'text',
+  },
+  {
+    name: 'addressLine',
+    id: 'fiscal-co-address-line',
+    placeholder: 'Cra 7 # 71-21',
+    maxLength: 200,
+    type: 'text',
+  },
+  {
+    name: 'postalZone',
+    id: 'fiscal-co-postal-zone',
+    placeholder: '110221',
+    maxLength: 20,
+    type: 'text',
+  },
+  {
+    name: 'fiscalEmail',
+    id: 'fiscal-co-fiscal-email',
+    placeholder: 'facturacion@empresa.co',
+    maxLength: 200,
+    type: 'email',
+  },
+] as const;
+
 function getFormString(formData: FormData, key: string): string {
   const value = formData.get(key);
   return typeof value === 'string' ? value : '';
@@ -105,7 +166,16 @@ export function CompanyCoFiscalCard() {
     (coSettings.enabled ||
       coSettings.nit ||
       coSettings.softwareId ||
-      coSettings.softwarePinConfigured)
+      coSettings.softwarePinConfigured ||
+      coSettings.organizationType ||
+      coSettings.taxLevelCode ||
+      coSettings.taxRegimeCode ||
+      coSettings.municipalityCode ||
+      coSettings.departmentCode ||
+      coSettings.addressLine ||
+      coSettings.postalZone ||
+      coSettings.merchantRegistration ||
+      coSettings.fiscalEmail)
   );
   const [revealed, setRevealed] = useState(false);
   const showForm = isConfigured || revealed;
@@ -117,8 +187,23 @@ export function CompanyCoFiscalCard() {
         coSettings.environment,
         coSettings.softwareId ?? '',
         coSettings.softwarePinConfigured,
+        coSettings.organizationType ?? '',
+        coSettings.taxLevelCode ?? '',
+        coSettings.taxRegimeCode ?? '',
+        coSettings.municipalityCode ?? '',
+        coSettings.municipalityName ?? '',
+        coSettings.departmentCode ?? '',
+        coSettings.departmentName ?? '',
+        coSettings.addressLine ?? '',
+        coSettings.postalZone ?? '',
+        coSettings.merchantRegistration ?? '',
+        coSettings.fiscalEmail ?? '',
       ].join('|')
     : 'empty';
+  const storedTaxLevel = coSettings?.taxLevelCode ?? '';
+  const hasCustomTaxLevel =
+    storedTaxLevel.length > 0 &&
+    !(CO_TAX_LEVEL_PRESETS as readonly string[]).includes(storedTaxLevel);
   const updateMutation = trpc.fiscalSettings.updateCo.useMutation({
     onSuccess: async () => {
       toast.success({
@@ -154,6 +239,17 @@ export function CompanyCoFiscalCard() {
     const nextEnvironment = getFormString(formData, 'environment');
     const nextSoftwareId = getFormString(formData, 'softwareId').trim();
     const nextSoftwarePin = getFormString(formData, 'softwarePin').trim();
+    const nextOrgType = getFormString(formData, 'organizationType').trim();
+    const nextTaxLevel = getFormString(formData, 'taxLevelCode').trim();
+    const nextTaxRegime = getFormString(formData, 'taxRegimeCode').trim();
+    const nextMunicipalityCode = getFormString(formData, 'municipalityCode').trim();
+    const nextMunicipalityName = getFormString(formData, 'municipalityName').trim();
+    const nextDepartmentCode = getFormString(formData, 'departmentCode').trim();
+    const nextDepartmentName = getFormString(formData, 'departmentName').trim();
+    const nextAddressLine = getFormString(formData, 'addressLine').trim();
+    const nextPostalZone = getFormString(formData, 'postalZone').trim();
+    const nextMerchantReg = getFormString(formData, 'merchantRegistration').trim();
+    const nextFiscalEmail = getFormString(formData, 'fiscalEmail').trim();
     await updateMutation.mutateAsync({
       enabled: formData.get('enabled') === 'on',
       nit: nextNit.length > 0 ? nextNit : null,
@@ -161,6 +257,17 @@ export function CompanyCoFiscalCard() {
       softwareId: nextSoftwareId.length > 0 ? nextSoftwareId : null,
       // Blank keeps the stored PIN: the form never receives it back.
       ...(nextSoftwarePin.length > 0 ? { softwarePin: nextSoftwarePin } : {}),
+      organizationType: nextOrgType === '1' || nextOrgType === '2' ? nextOrgType : null,
+      taxLevelCode: nextTaxLevel.length > 0 ? nextTaxLevel : null,
+      taxRegimeCode: nextTaxRegime === '48' || nextTaxRegime === '49' ? nextTaxRegime : null,
+      municipalityCode: nextMunicipalityCode.length > 0 ? nextMunicipalityCode : null,
+      municipalityName: nextMunicipalityName.length > 0 ? nextMunicipalityName : null,
+      departmentCode: nextDepartmentCode.length > 0 ? nextDepartmentCode : null,
+      departmentName: nextDepartmentName.length > 0 ? nextDepartmentName : null,
+      addressLine: nextAddressLine.length > 0 ? nextAddressLine : null,
+      postalZone: nextPostalZone.length > 0 ? nextPostalZone : null,
+      merchantRegistration: nextMerchantReg.length > 0 ? nextMerchantReg : null,
+      fiscalEmail: nextFiscalEmail.length > 0 ? nextFiscalEmail : null,
     });
   };
 
@@ -309,6 +416,76 @@ export function CompanyCoFiscalCard() {
                 maxLength={100}
               />
             </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.organizationType')}
+              htmlFor="fiscal-co-org-type"
+            >
+              <select
+                id="fiscal-co-org-type"
+                name="organizationType"
+                defaultValue={coSettings?.organizationType ?? ''}
+                className="pv-input"
+              >
+                <option value="">—</option>
+                <option value="1">{t('fiscal:settings.co.fields.orgJuridica')}</option>
+                <option value="2">{t('fiscal:settings.co.fields.orgNatural')}</option>
+              </select>
+            </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.taxRegimeCode')}
+              htmlFor="fiscal-co-tax-regime"
+            >
+              <select
+                id="fiscal-co-tax-regime"
+                name="taxRegimeCode"
+                defaultValue={coSettings?.taxRegimeCode ?? ''}
+                className="pv-input"
+              >
+                <option value="">—</option>
+                <option value="48">{t('fiscal:settings.co.fields.regime48')}</option>
+                <option value="49">{t('fiscal:settings.co.fields.regime49')}</option>
+              </select>
+            </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.taxLevelCode')}
+              htmlFor="fiscal-co-tax-level"
+            >
+              <select
+                id="fiscal-co-tax-level"
+                name="taxLevelCode"
+                defaultValue={coSettings?.taxLevelCode ?? ''}
+                className="pv-input"
+              >
+                <option value="">—</option>
+                {hasCustomTaxLevel && <option value={storedTaxLevel}>{storedTaxLevel}</option>}
+                {CO_TAX_LEVEL_PRESETS.map(code => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
+            </SimpleFormField>
+
+            {CO_ISSUER_TEXT_FIELDS.map(field => (
+              <SimpleFormField
+                key={field.name}
+                label={t(`fiscal:settings.co.fields.${field.name}`)}
+                htmlFor={field.id}
+              >
+                <input
+                  id={field.id}
+                  name={field.name}
+                  type={field.type}
+                  defaultValue={coSettings?.[field.name] ?? ''}
+                  placeholder={field.placeholder}
+                  className="pv-input"
+                  maxLength={field.maxLength}
+                />
+              </SimpleFormField>
+            ))}
           </div>
 
           <div className="flex justify-end">

@@ -155,11 +155,29 @@
         "softwarePinConfiguredPlaceholder": "Configurado. Déjelo vacío para conservarlo.",
         "nitDvSuggest": "Dígito de verificación de {{nit}}: {{dv}}. Escríbalo como {{nit}}-{{dv}}.",
         "nitDvMatch": "El dígito de verificación es correcto.",
-        "nitDvMismatch": "Dígito de verificación incorrecto — el correcto es {{dv}}. La DIAN lo rechazaría."
+        "nitDvMismatch": "Dígito de verificación incorrecto — el correcto es {{dv}}. La DIAN lo rechazaría.",
+        "organizationType": "Tipo de persona",
+        "orgJuridica": "Persona jurídica (1)",
+        "orgNatural": "Persona natural (2)",
+        "taxLevelCode": "Responsabilidades fiscales",
+        "taxRegimeCode": "Régimen IVA",
+        "regime48": "Responsable de IVA (48)",
+        "regime49": "No responsable de IVA (49)",
+        "municipalityCode": "Código municipio DANE (5 dígitos)",
+        "municipalityName": "Municipio",
+        "departmentCode": "Código departamento DANE (2 dígitos)",
+        "departmentName": "Departamento",
+        "addressLine": "Dirección fiscal",
+        "postalZone": "Código postal",
+        "merchantRegistration": "Matrícula mercantil",
+        "fiscalEmail": "Correo electrónico fiscal"
       },
       "issueCodes": {
         "MISSING_NIT": "Falta el NIT del emisor o su dígito de verificación no es válido",
-        "MISSING_SOFTWARE": "Falta el identificador o el PIN del software DIAN"
+        "MISSING_SOFTWARE": "Falta el identificador o el PIN del software DIAN",
+        "MISSING_ORGANIZATION_TYPE": "El tipo de persona del emisor es obligatorio en producción",
+        "MISSING_TAX_LEVEL_CODE": "Las responsabilidades fiscales DIAN son obligatorias en producción",
+        "MISSING_ISSUER_ADDRESS": "La dirección fiscal con códigos DANE de municipio y departamento es obligatoria en producción"
       },
       "actions": {
         "save": "Guardar",

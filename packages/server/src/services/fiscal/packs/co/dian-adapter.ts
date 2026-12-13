@@ -278,6 +278,17 @@ export class ColombiaDianAdapter implements FiscalAdapter {
         providerCode: 'MISSING_SOFTWARE',
       });
     }
+    // Block production emission when mandatory DIAN UBL issuer fields are missing.
+    if (environment === '1') {
+      const profileCheck = validateCoEmissionConfig({ ...settings, environment: 'produccion' });
+      if (!profileCheck.ok) {
+        throw new FiscalProviderError('MALFORMED_REQUEST', {
+          message: `Incomplete DIAN issuer fiscal profile for production: ${profileCheck.issues.map(i => i.code).join(', ')}`,
+          providerCode: 'INCOMPLETE_ISSUER_FISCAL_PROFILE',
+          details: { issues: profileCheck.issues },
+        });
+      }
+    }
     if (
       (input.kind === 'NC' || input.kind === 'ND') &&
       (!input.originalCufe || !input.originalDocumentNumber)

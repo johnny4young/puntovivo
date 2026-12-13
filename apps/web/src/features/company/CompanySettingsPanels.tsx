@@ -10,7 +10,6 @@ import type { Company } from '@/types';
 import { CompanyAISettingsCard } from './CompanyAISettingsCard';
 import { CompanyAutoUpdateCard } from './CompanyAutoUpdateCard';
 import { CompanyClFiscalCard } from './CompanyClFiscalCard';
-import { CompanyCoFiscalCard } from './CompanyCoFiscalCard';
 import { CompanyCoNumberingCard } from './CompanyCoNumberingCard';
 import { CompanyLocaleSettingsCard } from './CompanyLocaleSettingsCard';
 import { CompanyModulesCard } from './CompanyModulesCard';
@@ -48,6 +47,9 @@ const CompanyLoyaltySettingsCard = lazy(() =>
 );
 const CompanyBackupCard = lazy(() =>
   import('./CompanyBackupCard').then(module => ({ default: module.CompanyBackupCard }))
+);
+const CompanyCoFiscalCard = lazy(() =>
+  import('./CompanyCoFiscalCard').then(module => ({ default: module.CompanyCoFiscalCard }))
 );
 
 // checkout policy controls are needed only on the Controls tab.
@@ -303,7 +305,19 @@ export function CompanySettingsPanels({
               */}
               {tenantCountryCode === 'MX' && <CompanyMxFiscalCard />}
               {tenantCountryCode === 'CL' && <CompanyClFiscalCard />}
-              {tenantCountryCode === 'CO' && <CompanyCoFiscalCard />}
+              {tenantCountryCode === 'CO' && (
+                <Suspense
+                  fallback={
+                    <CardSkeleton
+                      heightClass="h-56"
+                      tone="raised"
+                      label={t('fiscal:settings.co.title')}
+                    />
+                  }
+                >
+                  <CompanyCoFiscalCard />
+                </Suspense>
+              )}
               {tenantCountryCode === 'CO' && <CompanyCoNumberingCard />}
               {tenantCountryCode !== null && !['MX', 'CL', 'CO'].includes(tenantCountryCode) && (
                 <div className="card space-y-2 p-6">

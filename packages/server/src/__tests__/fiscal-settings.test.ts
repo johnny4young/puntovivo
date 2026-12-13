@@ -442,6 +442,14 @@ describe('fiscalSettings.updateCo', () => {
       environment: 'produccion',
       softwareId: 'sw-1',
       softwarePin: '12301',
+      organizationType: '1',
+      taxLevelCode: 'O-47',
+      taxRegimeCode: '48',
+      municipalityCode: '11001',
+      municipalityName: 'Bogotá, D.C.',
+      departmentCode: '11',
+      departmentName: 'Bogotá',
+      addressLine: 'Carrera 7 # 71-21',
     });
     expect(result.ok).toBe(true);
     expect(result.settings).toMatchObject({

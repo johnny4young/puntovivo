@@ -52,6 +52,21 @@ const FISCAL_SECRET_FIELDS: ReadonlyArray<readonly [country: string, field: stri
   ['co', 'softwarePin'],
 ];
 
+/** Non-hash CO issuer UBL profile fields overlaid on retry when absent from a frozen payload. */
+const LIVE_CO_ISSUER_PROFILE_FIELDS = [
+  'organizationType',
+  'taxLevelCode',
+  'taxRegimeCode',
+  'municipalityCode',
+  'municipalityName',
+  'departmentCode',
+  'departmentName',
+  'addressLine',
+  'postalZone',
+  'merchantRegistration',
+  'fiscalEmail',
+] as const;
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -110,13 +125,29 @@ export function withLiveFiscalSecrets(
   if (!frozen || !frozenFiscal || !liveFiscal) return frozen;
   let nextFiscal: Record<string, unknown> | null = null;
   for (const [country, field] of FISCAL_SECRET_FIELDS) {
-    const frozenBranch = asRecord(frozenFiscal[country]);
+    const baseBranch = asRecord((nextFiscal ?? frozenFiscal)[country]);
     const liveValue = asRecord(liveFiscal[country])?.[field];
-    if (!frozenBranch || liveValue === undefined) continue;
+    if (!baseBranch || liveValue === undefined) continue;
     nextFiscal = {
       ...(nextFiscal ?? frozenFiscal),
-      [country]: { ...frozenBranch, [field]: liveValue },
+      [country]: { ...baseBranch, [field]: liveValue },
     };
+  }
+  const frozenCo = asRecord((nextFiscal ?? frozenFiscal).co);
+  const liveCo = asRecord(liveFiscal.co);
+  if (frozenCo && liveCo) {
+    let coPatched: Record<string, unknown> | null = null;
+    for (const field of LIVE_CO_ISSUER_PROFILE_FIELDS) {
+      if (
+        (frozenCo[field] === undefined || frozenCo[field] === null) &&
+        liveCo[field] !== undefined
+      ) {
+        coPatched = { ...(coPatched ?? frozenCo), [field]: liveCo[field] };
+      }
+    }
+    if (coPatched) {
+      nextFiscal = { ...(nextFiscal ?? frozenFiscal), co: coPatched };
+    }
   }
   return nextFiscal ? { ...frozen, fiscal: nextFiscal } : frozen;
 }

@@ -210,6 +210,9 @@ export type FiscalValidationIssueCode =
   | 'MISSING_RANGE'
   | 'MISSING_SOFTWARE'
   | 'MISSING_CERTIFICATE'
+  | 'MISSING_ORGANIZATION_TYPE'
+  | 'MISSING_TAX_LEVEL_CODE'
+  | 'MISSING_ISSUER_ADDRESS'
   | 'INVALID_ENVIRONMENT';
 
 export interface FiscalAdapterValidationIssue {

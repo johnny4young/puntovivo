@@ -155,11 +155,29 @@
         "softwarePinConfiguredPlaceholder": "Configured. Leave blank to keep it.",
         "nitDvSuggest": "Verification digit for {{nit}}: {{dv}}. Add it as {{nit}}-{{dv}}.",
         "nitDvMatch": "Verification digit is correct.",
-        "nitDvMismatch": "Wrong verification digit — the correct one is {{dv}}. The DIAN would reject this."
+        "nitDvMismatch": "Wrong verification digit — the correct one is {{dv}}. The DIAN would reject this.",
+        "organizationType": "Person type",
+        "orgJuridica": "Legal entity (1)",
+        "orgNatural": "Individual (2)",
+        "taxLevelCode": "Tax responsibilities",
+        "taxRegimeCode": "VAT regime",
+        "regime48": "VAT liable (48)",
+        "regime49": "Non-VAT liable (49)",
+        "municipalityCode": "DANE municipality code (5 digits)",
+        "municipalityName": "Municipality",
+        "departmentCode": "DANE department code (2 digits)",
+        "departmentName": "Department",
+        "addressLine": "Fiscal address",
+        "postalZone": "Postal code",
+        "merchantRegistration": "Commercial registration",
+        "fiscalEmail": "Fiscal email"
       },
       "issueCodes": {
         "MISSING_NIT": "Issuer NIT is missing or its verification digit is invalid",
-        "MISSING_SOFTWARE": "DIAN software ID or PIN is missing"
+        "MISSING_SOFTWARE": "DIAN software ID or PIN is missing",
+        "MISSING_ORGANIZATION_TYPE": "Issuer person type is required for production",
+        "MISSING_TAX_LEVEL_CODE": "DIAN tax responsibilities are required for production",
+        "MISSING_ISSUER_ADDRESS": "Fiscal address with DANE municipality and department codes is required for production"
       },
       "actions": {
         "save": "Save",
