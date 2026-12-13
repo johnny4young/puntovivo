@@ -48,6 +48,8 @@ import {
 } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
+import { roundQuantity } from '@puntovivo/shared/unit-math';
+import { colombianDay } from '../../services/fiscal/numbering/day-boundary.js';
 import { detectPriceOverrides } from './item-resolution.js';
 import { buildFiscalQrPayload } from '../../services/fiscal/qr-builder.js';
 import type { FiscalAdapterMaturity } from '../../services/fiscal/adapter.js';
@@ -569,7 +571,7 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
   const returnedBySaleItem = new Map<string, { quantity: number; total: number }>();
   for (const row of returnedLineRows) {
     const current = returnedBySaleItem.get(row.saleItemId) ?? { quantity: 0, total: 0 };
-    current.quantity += row.quantity;
+    current.quantity = roundQuantity(current.quantity + row.quantity, 12);
     current.total = roundMoney(current.total + row.total);
     returnedBySaleItem.set(row.saleItemId, current);
   }
@@ -578,7 +580,7 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
     return {
       ...item,
       returnedQuantity: returned.quantity,
-      remainingQuantity: Math.max(0, item.quantity - returned.quantity),
+      remainingQuantity: roundQuantity(Math.max(0, item.quantity - returned.quantity), 12),
       returnedAmount: returned.total,
       returnableAmount: roundMoney(Math.max(0, item.total - returned.total)),
       lots: (originalLotsByItem.get(item.id) ?? []).map(row => ({
@@ -882,5 +884,9 @@ function formatFiscalResolution(input: {
   validFrom: string;
   validUntil: string;
 }): string {
-  return `${input.number} | ${input.prefix} ${input.from}-${input.to} | ${input.validFrom} - ${input.validUntil}`;
+  // Printed as Colombian calendar days: the stored end bound is already the
+  // next day in UTC, which would read as one day past the legal validity.
+  const validFrom = colombianDay(input.validFrom) ?? input.validFrom;
+  const validUntil = colombianDay(input.validUntil) ?? input.validUntil;
+  return `${input.number} | ${input.prefix} ${input.from}-${input.to} | ${validFrom} - ${validUntil}`;
 }

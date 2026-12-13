@@ -28,6 +28,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { checkResolutionUsable } from '../services/fiscal/orchestrator/helpers.js';
+import { colombianDay } from '../services/fiscal/numbering/day-boundary.js';
+import { toColombianDayBoundary, withinMaxValidity } from '../services/fiscal/numbering/ranges.js';
 
 const ORCHESTRATOR = path.resolve(process.cwd(), 'src/services/fiscal/orchestrator');
 
@@ -110,6 +112,39 @@ describe('numbering resolution usability', () => {
         reason: 'numbering_resolution_not_effective',
       }
     );
+  });
+
+  it('reads date-only bounds as whole Colombian days', () => {
+    const dateOnly = usableResolution({ validFrom: '2026-01-01', validUntil: '2026-12-31' });
+    // 23:00 on the last legal day in Bogota is already 2027 in UTC.
+    expect(checkResolutionUsable(dateOnly, '2027-01-01T04:00:00.000Z')).toEqual({ ok: true });
+    expect(checkResolutionUsable(dateOnly, '2027-01-01T05:00:00.000Z')).toMatchObject({
+      ok: false,
+      reason: 'numbering_resolution_not_effective',
+    });
+    // 20:00 on the eve of validFrom in Bogota is already the first day in UTC.
+    expect(checkResolutionUsable(dateOnly, '2026-01-01T01:00:00.000Z')).toMatchObject({
+      ok: false,
+      reason: 'numbering_resolution_not_effective',
+    });
+    expect(checkResolutionUsable(dateOnly, '2026-01-01T05:00:00.000Z')).toEqual({ ok: true });
+  });
+
+  it('accepts a resolution of exactly two years once its bounds are stored', () => {
+    // As stored: start of the first day and end of the last, both in Bogota.
+    const from = toColombianDayBoundary('2026-01-01', 'start')!;
+    expect(withinMaxValidity(from, toColombianDayBoundary('2028-01-01', 'end')!)).toBe(true);
+    expect(withinMaxValidity(from, toColombianDayBoundary('2028-01-02', 'end')!)).toBe(false);
+    expect(withinMaxValidity('2026-01-01', '2028-01-01')).toBe(true);
+    expect(withinMaxValidity('2026-01-01', 'not a date')).toBe(false);
+  });
+
+  it('names the Colombian day of a stored bound', () => {
+    // The last instant of Dec 31 in Bogota is already Jan 1 in UTC.
+    expect(colombianDay('2028-01-01T04:59:59.999Z')).toBe('2027-12-31');
+    expect(colombianDay('2026-01-01T05:00:00.000Z')).toBe('2026-01-01');
+    expect(colombianDay('2026-03-15')).toBe('2026-03-15');
+    expect(colombianDay('nope')).toBeNull();
   });
 
   it('carries the coordinates an operator needs to act on it', () => {

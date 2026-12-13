@@ -477,38 +477,58 @@ export const fiscalReportsRouter = router({
 
     if (row.status === 'dead_letter' || row.status === 'rejected') {
       const newOutboxId = nanoid();
-      await ctx.db.transaction(tx => {
-        tx.insert(fiscalOutbox)
-          .values({
-            id: newOutboxId,
-            tenantId: ctx.tenantId,
-            status: 'queued',
-            kind: row.kind,
-            fiscalDocumentId: row.fiscalDocumentId,
-            providerId: row.providerId,
-            cufe: null,
-            payload: row.payload,
-            payloadVersion: row.payloadVersion,
-            attempts: 0,
-            nextRetryAt: null,
-            lastError: null,
-            priority: -1, // ahead of regular sales
-            claimToken: null,
-            lockedAt: null,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          })
-          .run();
-        tx.update(fiscalDocuments)
-          .set({ status: 'pending', updatedAt: nowIso })
-          .where(
-            and(
-              eq(fiscalDocuments.id, input.fiscalDocumentId),
-              eq(fiscalDocuments.tenantId, ctx.tenantId)
+      const requeued = ctx.db.transaction(
+        tx => {
+          // Re-read under the write lock: a concurrent retry may already have
+          // queued a row, and a second one would submit the same consecutive twice.
+          const latest = tx
+            .select({ status: fiscalOutbox.status })
+            .from(fiscalOutbox)
+            .where(
+              and(
+                eq(fiscalOutbox.tenantId, ctx.tenantId),
+                eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId)
+              )
             )
-          )
-          .run();
-      });
+            .orderBy(desc(fiscalOutbox.updatedAt), desc(fiscalOutbox.createdAt))
+            .get();
+          if (latest?.status !== 'dead_letter' && latest?.status !== 'rejected') return false;
+          tx.insert(fiscalOutbox)
+            .values({
+              id: newOutboxId,
+              tenantId: ctx.tenantId,
+              status: 'queued',
+              kind: row.kind,
+              fiscalDocumentId: row.fiscalDocumentId,
+              providerId: row.providerId,
+              cufe: null,
+              payload: row.payload,
+              payloadVersion: row.payloadVersion,
+              attempts: 0,
+              nextRetryAt: null,
+              lastError: null,
+              // The kernel claims the highest priority first; regular sales enqueue at 0.
+              priority: 1,
+              claimToken: null,
+              lockedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            })
+            .run();
+          tx.update(fiscalDocuments)
+            .set({ status: 'pending', updatedAt: nowIso })
+            .where(
+              and(
+                eq(fiscalDocuments.id, input.fiscalDocumentId),
+                eq(fiscalDocuments.tenantId, ctx.tenantId)
+              )
+            )
+            .run();
+          return true;
+        },
+        { behavior: 'immediate' }
+      );
+      if (!requeued) return { rearmed: false as const };
       if (worker) {
         worker.tickOnce(ctx.tenantId).catch(() => {
           /* swallow */

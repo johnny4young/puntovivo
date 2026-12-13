@@ -25,6 +25,7 @@ import {
   isCountryFiscalEnabled,
   isDianFlagOn,
 } from '../orchestrator/helpers.js';
+import { colombianDay, toColombianDayBoundary, validityBoundaryMs } from './day-boundary.js';
 import {
   numberingEnvironmentFromSettings,
   readTenantNumberingEnvironment,
@@ -37,26 +38,19 @@ export type AuthorizedNumberingKind = (typeof AUTHORIZED_NUMBERING_KINDS)[number
 
 export const NUMBERING_PREFIX_PATTERN = /^[A-Z0-9]{1,4}$/u;
 const MAX_VALIDITY_YEARS = 2;
-/** Colombia has a fixed offset (no DST); date-only inputs are read as local days. */
-const COLOMBIA_OFFSET = '-05:00';
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
+export { toColombianDayBoundary };
 
 /**
- * A date-only value becomes the first (or last) millisecond of that day in
- * Colombia; a full timestamp passes through. Returns null when unparseable.
+ * True when `validUntil` is no more than two years after `validFrom`. Compared
+ * as calendar days: the stored bounds are the start and the end of their days,
+ * so comparing instants would reject a resolution of exactly two years.
  */
-export function toColombianDayBoundary(value: string, edge: 'start' | 'end'): string | null {
-  const trimmed = value.trim();
-  const candidate = DATE_ONLY.test(trimmed)
-    ? `${trimmed}T${edge === 'start' ? '00:00:00.000' : '23:59:59.999'}${COLOMBIA_OFFSET}`
-    : trimmed;
-  const parsed = Date.parse(candidate);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
-}
-
-/** True when `validUntil` is no more than two years after `validFrom`. */
 export function withinMaxValidity(validFrom: string, validUntil: string): boolean {
-  return Date.parse(validUntil) <= addYears(validFrom, MAX_VALIDITY_YEARS);
+  const from = colombianDay(validFrom);
+  const until = colombianDay(validUntil);
+  if (!from || !until) return false;
+  const limit = `${Number(from.slice(0, 4)) + MAX_VALIDITY_YEARS}${from.slice(4)}`;
+  return until <= limit;
 }
 const USAGE_WINDOW_DAYS = 14;
 const DAY_MS = 86_400_000;
@@ -200,12 +194,6 @@ function locked(reason: string, details: Record<string, unknown> = {}): never {
 function maskTechnicalKey(key: string | null): string | null {
   if (!key) return null;
   return key.slice(-4);
-}
-
-function addYears(iso: string, years: number): number {
-  const date = new Date(iso);
-  date.setUTCFullYear(date.getUTCFullYear() + years);
-  return date.getTime();
 }
 
 function countActiveSites(db: DatabaseInstance, tenantId: string): number {
@@ -380,8 +368,16 @@ export function createNumberingRange(
     tenantEnvironment?: FiscalNumberingEnvironment;
   }
 ): NumberingRange {
-  const { tenantId, actorId, input } = args;
+  const { tenantId, actorId } = args;
   const now = args.now ?? new Date().toISOString();
+  // Store whole Colombian days; an unparseable value stays raw so validation names the field.
+  const input: CreateNumberingRangeInput = {
+    ...args.input,
+    resolutionDate:
+      toColombianDayBoundary(args.input.resolutionDate, 'start') ?? args.input.resolutionDate,
+    validFrom: toColombianDayBoundary(args.input.validFrom, 'start') ?? args.input.validFrom,
+    validUntil: toColombianDayBoundary(args.input.validUntil, 'end') ?? args.input.validUntil,
+  };
   const { prefix, currentNumber, technicalKey } = validateNewRange(tx, tenantId, input);
 
   const draft: NumberingRange = {
@@ -745,7 +741,9 @@ export function getNumberingUsage(
     const figures = {
       remaining,
       remainingRatio: size > 0 ? remaining / size : 0,
-      daysUntilExpiry: Math.floor((Date.parse(range.validUntil) - Date.parse(now)) / DAY_MS),
+      daysUntilExpiry: Math.floor(
+        (validityBoundaryMs(range.validUntil, 'end') - Date.parse(now)) / DAY_MS
+      ),
       dailyAverage,
       daysOfStockLeft: dailyAverage > 0 ? remaining / dailyAverage : null,
     };
@@ -763,8 +761,9 @@ export function getNumberingUsage(
           other.kind === range.kind &&
           other.id !== range.id &&
           other.currentNumber < other.toNumber &&
-          Date.parse(other.validFrom) <= Date.parse(range.validUntil) &&
-          Date.parse(other.validUntil) > Date.parse(range.validUntil)
+          validityBoundaryMs(other.validFrom, 'start') <=
+            validityBoundaryMs(range.validUntil, 'end') &&
+          validityBoundaryMs(other.validUntil, 'end') > validityBoundaryMs(range.validUntil, 'end')
       ),
       alert: alertsOn
         ? classifyNumberingAlert(figures, businessDaysBetween(now, range.validUntil))

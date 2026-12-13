@@ -1118,6 +1118,8 @@ describe('fiscal outbox — retry router', () => {
       .where(eq(fiscalOutbox.fiscalDocumentId, deadDoc!.id))
       .all();
     expect(rowsAfterAccept.map(row => row.status).sort()).toEqual(['accepted', 'dead_letter']);
+    // A manual re-queue must outrank regular sales, which enqueue at priority 0.
+    expect(rowsAfterAccept.find(row => row.id === retryResult.requeuedAs)?.priority).toBe(1);
 
     const retryAfterAccepted = await caller.reports.fiscal.retryDocument({
       fiscalDocumentId: deadDoc!.id,

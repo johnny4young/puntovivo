@@ -378,6 +378,16 @@ describe('fiscalNumbering.create — registration rules', () => {
     ).toMatchObject({ details: { field: 'validUntil', reason: 'longer_than_two_years' } });
   });
 
+  it('3. stores date-only bounds as whole Colombian days', async () => {
+    const created = await api().fiscalNumbering.create(
+      rangeInput({ validFrom: '2026-01-01', validUntil: '2027-12-31' })
+    );
+    expect(rangeRow(created.id)).toMatchObject({
+      validFrom: '2026-01-01T05:00:00.000Z',
+      validUntil: '2028-01-01T04:59:59.999Z',
+    });
+  });
+
   it('4. refuses consecutives already claimed by the same prefix, at any site', async () => {
     const first = await api().fiscalNumbering.create(
       rangeInput({ prefix: 'OVL', fromNumber: 1, toNumber: 100 })
