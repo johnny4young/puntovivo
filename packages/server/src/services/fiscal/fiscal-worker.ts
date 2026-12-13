@@ -391,7 +391,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       const afterMs = now();
       const afterIso = new Date(afterMs).toISOString();
       if (circuitCheck.isProbe) {
-        circuitBreaker.releaseProbe(row.tenantId, payload.providerId);
+        recordCircuitRecovery(row.tenantId, payload.providerId, afterMs);
       }
 
       const nextResp: Record<string, unknown> = {
@@ -462,6 +462,52 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
               .set({
                 status: 'rejected',
                 providerResponse: nextResp,
+                updatedAt: afterIso,
+              })
+              .where(
+                and(
+                  eq(fiscalDocuments.id, payload.fiscalDocumentId),
+                  eq(fiscalDocuments.tenantId, row.tenantId)
+                )
+              )
+              .run();
+          },
+        };
+      }
+
+      if (status === 'voided') {
+        return {
+          ok: true,
+          persist: tx => {
+            tx.update(fiscalDocuments)
+              .set({
+                providerResponse: nextResp,
+                updatedAt: afterIso,
+              })
+              .where(
+                and(
+                  eq(fiscalDocuments.id, payload.fiscalDocumentId),
+                  eq(fiscalDocuments.tenantId, row.tenantId)
+                )
+              )
+              .run();
+          },
+        };
+      }
+
+      if (status === 'contingency') {
+        const mergedContResp = mergePreservingContingencyWindow(prevResp, nextResp, afterIso);
+        return {
+          ok: 'defer',
+          status: 'contingency',
+          nextRetryAt: new Date(
+            afterMs + computeNextSentPollMs(sentPollIntervalMs, prevPolls)
+          ).toISOString(),
+          persist: tx => {
+            tx.update(fiscalDocuments)
+              .set({
+                status: 'contingency',
+                providerResponse: mergedContResp,
                 updatedAt: afterIso,
               })
               .where(
@@ -590,13 +636,39 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       )
       .get();
 
-    // Idempotency guard: never re-issue an already-accepted document.
-    if (existingDoc?.status === 'accepted') {
+    // Idempotency guards: never re-issue an already-terminal document.
+    if (existingDoc?.status === 'accepted' || existingDoc?.status === 'voided') {
       return { ok: true };
+    }
+    if (existingDoc?.status === 'rejected') {
+      return {
+        ok: false,
+        error: toOutboxError(
+          normalizeFiscalError(
+            new FiscalProviderError('PROVIDER_REJECTED', {
+              message: 'Fiscal document is already rejected',
+              providerCode: 'ALREADY_REJECTED',
+            }),
+            adapter.providerId
+          )
+        ),
+      };
     }
 
     // Never allow a `sent` document to fall through to `issue()` or be overwritten on provider swap.
-    if (existingDoc?.status === 'sent' && isRealProviderCufe(existingDoc.cufe)) {
+    if (existingDoc?.status === 'sent') {
+      if (!isRealProviderCufe(existingDoc.cufe)) {
+        return {
+          ok: 'defer',
+          status: 'awaiting_confirmation',
+          nextRetryAt: new Date(startMs + MAX_SENT_POLL_INTERVAL_MS).toISOString(),
+          error: {
+            errorCode: 'MISSING_CUFE',
+            providerMessage: 'Sent fiscal document is missing a provider CUFE for status polling',
+            recoverable: false,
+          },
+        };
+      }
       if (adapter.providerId !== payload.providerId) {
         return {
           ok: 'defer',
@@ -731,6 +803,40 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
               },
             };
           }
+          if (remoteStatus === 'rejected') {
+            recordCircuitRecovery(row.tenantId, payload.providerId, lookupMs);
+            return {
+              ok: false,
+              error: toOutboxError(
+                normalizeFiscalError(
+                  new FiscalProviderError('PROVIDER_REJECTED', {
+                    message: 'Fiscal authority rejected previously transmitted document',
+                    providerCode: 'DIAN_STATUS_REJECTED',
+                  }),
+                  adapter.providerId
+                )
+              ),
+              persist: tx => {
+                tx.update(fiscalDocuments)
+                  .set({
+                    status: 'rejected',
+                    providerResponse: {
+                      ...(prevResp ?? {}),
+                      reconciledBeforeReissue: true,
+                      lastStatusCheckedAt: lookupIso,
+                    },
+                    updatedAt: lookupIso,
+                  })
+                  .where(
+                    and(
+                      eq(fiscalDocuments.id, payload.fiscalDocumentId),
+                      eq(fiscalDocuments.tenantId, row.tenantId)
+                    )
+                  )
+                  .run();
+              },
+            };
+          }
           if (remoteStatus === 'sent') {
             recordCircuitRecovery(row.tenantId, payload.providerId, lookupMs);
             return {
@@ -754,8 +860,39 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
               },
             };
           }
-        } catch {
-          // Status lookup failed; fall through to standard issue / outage handling.
+        } catch (lookupErr) {
+          const lookupNorm = normalizeFiscalError(lookupErr, adapter.providerId);
+          if (CIRCUIT_TRIPPING_ERROR_KINDS.has(lookupNorm.normalizedKind)) {
+            const lookupMs = now();
+            const lookupIso = new Date(lookupMs).toISOString();
+            const outage = recordCircuitOutage(
+              row.tenantId,
+              payload.providerId,
+              lookupNorm.normalizedKind,
+              lookupMs
+            );
+            return {
+              ok: 'defer',
+              status: 'contingency',
+              nextRetryAt: outage.nextProbeAtIso,
+              error: toOutboxError(lookupNorm),
+              persist: tx => {
+                tx.update(fiscalDocuments)
+                  .set({
+                    status: 'contingency',
+                    providerResponse: mergePreservingContingencyWindow(prevResp, null, lookupIso),
+                    updatedAt: lookupIso,
+                  })
+                  .where(
+                    and(
+                      eq(fiscalDocuments.id, payload.fiscalDocumentId),
+                      eq(fiscalDocuments.tenantId, row.tenantId)
+                    )
+                  )
+                  .run();
+              },
+            };
+          }
         }
       }
 
@@ -980,6 +1117,13 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         circuitBreaker.releaseProbe(row.tenantId, payload.providerId);
       }
       const docStatus = normalized.recoverable ? 'contingency' : 'rejected';
+      const nextRespOnErr = normalized.recoverable
+        ? mergePreservingContingencyWindow(
+            prevResp,
+            { contingencyReason: normalized.normalizedKind },
+            afterIso
+          )
+        : undefined;
 
       return {
         ok: false,
@@ -988,7 +1132,8 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
           tx.update(fiscalDocuments)
             .set({
               status: docStatus,
-              retries: row.attempts + 1,
+              ...(nextRespOnErr ? { providerResponse: nextRespOnErr } : {}),
+              retries: sql`${fiscalDocuments.retries} + 1`,
               updatedAt: afterIso,
             })
             .where(
@@ -1137,6 +1282,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   ): boolean {
     if (!providerId) return false;
     const snap = circuitBreaker.getSnapshot(tenantId, providerId);
+    if (snap.state === 'half_open' && snap.probeInFlight) return true;
     return (
       snap.state === 'open' &&
       snap.nextProbeAtIso !== null &&
@@ -1144,12 +1290,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     );
   }
 
-  /**
-   * Reconcile one due non-terminal document for `tenantId`:
-   * 1) Urgent `contingency` documents approaching/past their 48h deadline (ordered in SQL),
-   * 2) Due `awaiting_confirmation` (`sent` documents polled via `fetchStatus`),
-   * 3) Remaining due `contingency` documents prioritized by earliest deadline.
-   */
+  /** Reconcile one due `contingency` or `awaiting_confirmation` row for `tenantId`. */
   async function reconcileOnceRaw(tenantId: string): Promise<TickOutcome> {
     if (stopped) return { processed: false };
     const nowMs = now();
@@ -1191,24 +1332,19 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       .all()
       .map(c => ({ ...c, deadline: parseDeadlineMs(c.providerResponse) }));
 
-    // Log deadline alerts and prioritize urgent contingency rows before `sent` backlog.
-    const urgentContingency = contingencyCandidates.find(c => {
+    // Log approaching/expired deadline alerts even during open circuit cooldown.
+    const urgentAlertCandidate = contingencyCandidates.find(c => {
       const remainingMs = c.deadline.ms - nowMs;
-      return (
-        Number.isFinite(remainingMs) &&
-        remainingMs <= CONTINGENCY_DEADLINE_ALERT_MS &&
-        !isCircuitCoolingDown(tenantId, c.providerId, nowMs)
-      );
+      return Number.isFinite(remainingMs) && remainingMs <= CONTINGENCY_DEADLINE_ALERT_MS;
     });
-
-    if (urgentContingency) {
-      const remainingMs = urgentContingency.deadline.ms - nowMs;
+    if (urgentAlertCandidate) {
+      const remainingMs = urgentAlertCandidate.deadline.ms - nowMs;
       log.warn(
         {
           tenantId,
-          fiscalDocumentId: urgentContingency.fiscalDocumentId,
-          outboxRowId: urgentContingency.id,
-          contingencyDeadlineAt: urgentContingency.deadline.deadlineAt,
+          fiscalDocumentId: urgentAlertCandidate.fiscalDocumentId,
+          outboxRowId: urgentAlertCandidate.id,
+          contingencyDeadlineAt: urgentAlertCandidate.deadline.deadlineAt,
           remainingMs,
           expired: remainingMs <= 0,
         },
@@ -1216,9 +1352,11 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
           ? 'fiscal contingency deadline expired'
           : 'fiscal contingency deadline approaching'
       );
-      const claimed = claimSpecificRow(tenantId, urgentContingency.id, 'contingency', nowIso);
-      if (claimed) {
-        return processAndSettleReconciled(tenantId, claimed, 'contingency');
+      if (!isCircuitCoolingDown(tenantId, urgentAlertCandidate.providerId, nowMs)) {
+        const claimed = claimSpecificRow(tenantId, urgentAlertCandidate.id, 'contingency', nowIso);
+        if (claimed) {
+          return processAndSettleReconciled(tenantId, claimed, 'contingency');
+        }
       }
     }
 

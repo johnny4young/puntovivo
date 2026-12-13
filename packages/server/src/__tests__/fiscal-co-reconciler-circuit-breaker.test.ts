@@ -494,6 +494,9 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     const tickSpy = vi
       .spyOn(getDefaultFiscalWorker()!, 'tickOnce')
       .mockResolvedValue({ processed: false });
+    const reconcileSpy = vi
+      .spyOn(getDefaultFiscalWorker()!, 'reconcileOnce')
+      .mockResolvedValue({ processed: false });
     try {
       // Legacy stranded sent row transitions accepted -> awaiting_confirmation.
       const rSent = await caller.reports.fiscal.retryDocument({
@@ -517,7 +520,7 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
         .where(eq(fiscalOutbox.id, legacyCont.outboxId));
       expect(obCont?.status).toBe('contingency');
 
-      // Deferred awaiting_confirmation clears nextRetryAt.
+      // Deferred awaiting_confirmation clears nextRetryAt and wakes reconciler.
       const rDef = await caller.reports.fiscal.retryDocument({
         fiscalDocumentId: deferredSent.docId,
       });
@@ -528,14 +531,36 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
         .where(eq(fiscalOutbox.id, deferredSent.outboxId));
       expect(obDef?.nextRetryAt).toBeNull();
 
+      // Dead-lettered `sent` document requeues into `awaiting_confirmation` without downgrading doc to `pending`.
+      const deadLetterSent = await seedQueuedDoc({
+        docStatus: 'sent',
+        outboxStatus: 'dead_letter',
+        cufe: 'real-sent-cufe-deadletter',
+      });
+      const rDlSent = await caller.reports.fiscal.retryDocument({
+        fiscalDocumentId: deadLetterSent.docId,
+      });
+      expect(rDlSent.requeuedAs).toBeTruthy();
+      const [dlDocAfter] = await db
+        .select()
+        .from(fiscalDocuments)
+        .where(eq(fiscalDocuments.id, deadLetterSent.docId));
+      const [dlObNew] = await db
+        .select()
+        .from(fiscalOutbox)
+        .where(eq(fiscalOutbox.id, rDlSent.requeuedAs!));
+      expect(dlDocAfter?.status).toBe('sent');
+      expect(dlObNew?.status).toBe('awaiting_confirmation');
+
       // Truly accepted document remains a safe no-op.
       const rAcc = await caller.reports.fiscal.retryDocument({
         fiscalDocumentId: acceptedDoc.docId,
       });
       expect(rAcc.rearmed).toBe(false);
-      expect(tickSpy).toHaveBeenCalledTimes(3);
+      expect(tickSpy.mock.calls.length + reconcileSpy.mock.calls.length).toBe(4);
     } finally {
       tickSpy.mockRestore();
+      reconcileSpy.mockRestore();
     }
   });
 

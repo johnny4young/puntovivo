@@ -26,7 +26,7 @@
  * @module trpc/routers/reports/fiscal
  */
 
-import { and, asc, count, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { router } from '../../init.js';
 import { adminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
@@ -500,7 +500,7 @@ export const fiscalReportsRouter = router({
           eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId)
         )
       )
-      .orderBy(desc(fiscalOutbox.updatedAt), desc(fiscalOutbox.createdAt))
+      .orderBy(desc(fiscalOutbox.updatedAt), desc(fiscalOutbox.createdAt), desc(fiscalOutbox.id))
       .get();
     if (!doc || !row) {
       throwServerError({
@@ -528,6 +528,7 @@ export const fiscalReportsRouter = router({
           and(
             eq(fiscalOutbox.id, row.id),
             eq(fiscalOutbox.tenantId, ctx.tenantId),
+            isNull(fiscalOutbox.claimToken),
             inArray(fiscalOutbox.status, ['retrying', 'contingency', 'awaiting_confirmation'])
           )
         )
@@ -535,7 +536,11 @@ export const fiscalReportsRouter = router({
       if (updated.changes === 0) return { rearmed: false as const };
       if (worker) {
         worker.allowProbeNow(ctx.tenantId);
-        worker.tickOnce(ctx.tenantId).catch(() => {
+        const wake =
+          row.status === 'contingency' || row.status === 'awaiting_confirmation'
+            ? worker.reconcileOnce(ctx.tenantId)
+            : worker.tickOnce(ctx.tenantId);
+        wake.catch(() => {
           /* swallow — tick errors are logged inside the worker */
         });
       }
@@ -635,16 +640,35 @@ export const fiscalReportsRouter = router({
             )
             .get();
           if (!retryable) return false;
+          const currentDoc = tx
+            .select({ status: fiscalDocuments.status })
+            .from(fiscalDocuments)
+            .where(
+              and(
+                eq(fiscalDocuments.id, input.fiscalDocumentId),
+                eq(fiscalDocuments.tenantId, ctx.tenantId)
+              )
+            )
+            .get();
+          if (!currentDoc || currentDoc.status === 'accepted') return false;
+          // Preserve `sent` / `contingency` document status so retrying a dead-lettered
+          // status-poll never downgrades `sent` to `pending` and double-emits the invoice.
+          const nextOutboxStatus =
+            currentDoc.status === 'sent'
+              ? 'awaiting_confirmation'
+              : currentDoc.status === 'contingency'
+                ? 'contingency'
+                : 'queued';
           const txNowIso = new Date().toISOString();
           tx.insert(fiscalOutbox)
             .values({
               id: newOutboxId,
               tenantId: ctx.tenantId,
-              status: 'queued',
+              status: nextOutboxStatus,
               kind: row.kind,
               fiscalDocumentId: row.fiscalDocumentId,
               providerId: row.providerId,
-              cufe: null,
+              cufe: currentDoc.status === 'sent' ? row.cufe : null,
               payload: row.payload,
               payloadVersion: row.payloadVersion,
               attempts: 0,
@@ -658,15 +682,17 @@ export const fiscalReportsRouter = router({
               updatedAt: txNowIso,
             })
             .run();
-          tx.update(fiscalDocuments)
-            .set({ status: 'pending', updatedAt: txNowIso })
-            .where(
-              and(
-                eq(fiscalDocuments.id, input.fiscalDocumentId),
-                eq(fiscalDocuments.tenantId, ctx.tenantId)
+          if (currentDoc.status !== 'sent' && currentDoc.status !== 'contingency') {
+            tx.update(fiscalDocuments)
+              .set({ status: 'pending', updatedAt: txNowIso })
+              .where(
+                and(
+                  eq(fiscalDocuments.id, input.fiscalDocumentId),
+                  eq(fiscalDocuments.tenantId, ctx.tenantId)
+                )
               )
-            )
-            .run();
+              .run();
+          }
           return true;
         },
         { behavior: 'immediate' }

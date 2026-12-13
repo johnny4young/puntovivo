@@ -13,7 +13,6 @@ WHERE
     FROM `fiscal_outbox` latest
     WHERE latest.`fiscal_document_id` = `fiscal_outbox`.`fiscal_document_id`
       AND latest.`tenant_id` = `fiscal_outbox`.`tenant_id`
-      AND latest.`status` = 'accepted'
     ORDER BY latest.`updated_at` DESC, latest.`created_at` DESC, latest.`id` DESC
     LIMIT 1
   )
@@ -23,6 +22,7 @@ WHERE
     WHERE fd.`id` = `fiscal_outbox`.`fiscal_document_id`
       AND fd.`tenant_id` = `fiscal_outbox`.`tenant_id`
       AND fd.`status` = 'sent'
+      AND fd.`cufe` NOT LIKE 'pending-%'
   )
   AND NOT EXISTS (
     SELECT 1
@@ -46,7 +46,6 @@ WHERE
     FROM `fiscal_outbox` latest
     WHERE latest.`fiscal_document_id` = `fiscal_outbox`.`fiscal_document_id`
       AND latest.`tenant_id` = `fiscal_outbox`.`tenant_id`
-      AND latest.`status` = 'accepted'
     ORDER BY latest.`updated_at` DESC, latest.`created_at` DESC, latest.`id` DESC
     LIMIT 1
   )

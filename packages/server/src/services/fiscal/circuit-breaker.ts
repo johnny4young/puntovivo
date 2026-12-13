@@ -16,6 +16,7 @@ export type FiscalCircuitState = 'closed' | 'open' | 'half_open';
 
 export interface FiscalCircuitSnapshot {
   state: FiscalCircuitState;
+  probeInFlight: boolean;
   outageStartedAt: string | null;
   outageEndedAt: string | null;
   nextProbeAtIso: string | null;
@@ -234,6 +235,7 @@ export class FiscalCircuitBreaker {
     if (!existing) {
       return {
         state: 'closed',
+        probeInFlight: false,
         outageStartedAt: null,
         outageEndedAt: null,
         nextProbeAtIso: null,
@@ -243,6 +245,7 @@ export class FiscalCircuitBreaker {
     }
     return {
       state: existing.state,
+      probeInFlight: existing.probeInFlight,
       outageStartedAt: existing.outageStartedAt,
       outageEndedAt: existing.outageEndedAt,
       nextProbeAtIso:
