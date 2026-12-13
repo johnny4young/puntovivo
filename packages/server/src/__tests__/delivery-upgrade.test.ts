@@ -94,9 +94,9 @@ describe('Anonymized customer deliveries upgrade (0124)', () => {
       await initDatabase({ dbPath, seedData: false, migrationsFolder: prefix });
       const old = (getDatabase() as unknown as { $client: Database.Database }).$client;
       old.exec(`
-        INSERT INTO tenants (id, name, slug) VALUES ('tenant', 'Delivery', 'delivery');
-        INSERT INTO companies (id, tenant_id, name) VALUES ('company', 'tenant', 'Delivery');
-        INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('site', 'tenant', 'company', 'Central');
+        INSERT INTO tenants (id, name, slug) VALUES ('tenant', 'Delivery', 'delivery'), ('other', 'Other', 'other');
+        INSERT INTO companies (id, tenant_id, name) VALUES ('company', 'tenant', 'Delivery'), ('other-company', 'other', 'Other');
+        INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('site', 'tenant', 'company', 'Central'), ('other-site', 'other', 'other-company', 'Other');
         INSERT INTO customers (id, tenant_id, name, privacy_status) VALUES
           ('anonymized', 'tenant', '—', 'anonymized'),
           ('active', 'tenant', 'Active Recipient', 'active');
@@ -104,7 +104,9 @@ describe('Anonymized customer deliveries upgrade (0124)', () => {
         VALUES
           ('scrub', 'tenant', 'site', 'anonymized', 'Former Recipient', '3005550246', 'Calle 1 # 2-3', 'Apto 4', 'delivered', 12.5, '[{"name":"Item","quantity":1}]'),
           ('keep', 'tenant', 'site', 'active', 'Active Recipient', '3005550000', 'Calle 9 # 8-7', NULL, 'delivered', 7, NULL),
-          ('walk-in', 'tenant', 'site', NULL, 'Walk-in Recipient', NULL, 'Calle 5', NULL, 'cancelled', 3, NULL);
+          ('walk-in', 'tenant', 'site', NULL, 'Walk-in Recipient', NULL, 'Calle 5', NULL, 'cancelled', 3, NULL),
+          ('open', 'tenant', 'site', 'anonymized', 'Waiting Recipient', '3005550111', 'Calle 7', NULL, 'dispatched', 4, NULL),
+          ('foreign', 'other', 'other-site', 'anonymized', 'Foreign Recipient', NULL, 'Calle 6', NULL, 'delivered', 5, NULL);
       `);
       const before = deliveryRowsById(old);
       closeDatabase();
@@ -123,6 +125,8 @@ describe('Anonymized customer deliveries upgrade (0124)', () => {
         });
         expect(rows.keep).toEqual(before.keep);
         expect(rows['walk-in']).toEqual(before['walk-in']);
+        expect(rows.open).toEqual(before.open);
+        expect(rows.foreign).toEqual(before.foreign);
         expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
         closeDatabase();
       }

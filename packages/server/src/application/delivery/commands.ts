@@ -20,6 +20,7 @@ import {
 import { resolveTenantCurrency } from '../../lib/currency.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
+import { ANONYMIZED_DELIVERY_RECIPIENT } from '../../services/customer-privacy/disposition.js';
 import { isModuleActiveInSettings } from '../../services/modules/manifest.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import type {
@@ -341,6 +342,16 @@ export function createDeliveryFromSale(
   });
 }
 
+function isAnonymizedCustomer(tx: DatabaseInstance, tenantId: string, customerId: string | null) {
+  if (!customerId) return false;
+  const customer = tx
+    .select({ privacyStatus: customers.privacyStatus })
+    .from(customers)
+    .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)))
+    .get();
+  return customer?.privacyStatus === 'anonymized';
+}
+
 export function advanceDelivery(ctx: DeliveryCommandContext, input: AdvanceDeliveryInput) {
   return withDelivery(ctx, input.siteId, tx => {
     const scope = and(
@@ -369,6 +380,10 @@ export function advanceDelivery(ctx: DeliveryCommandContext, input: AdvanceDeliv
       });
     }
     const now = new Date().toISOString();
+    // An anonymized customer's delivery keeps the recipient only until it closes.
+    const scrubRecipient =
+      deliveryTransitions(input.toStatus).length === 0 &&
+      isAnonymizedCustomer(tx, ctx.tenantId, before.customerId);
     const after = tx
       .update(deliveryOrders)
       .set({
@@ -382,6 +397,7 @@ export function advanceDelivery(ctx: DeliveryCommandContext, input: AdvanceDeliv
         ...(input.toStatus === 'cancelled'
           ? { cancelledAt: now, cancellationReason: input.reason! }
           : {}),
+        ...(scrubRecipient ? ANONYMIZED_DELIVERY_RECIPIENT : {}),
       })
       .where(and(scope, eq(deliveryOrders.version, input.expectedVersion)))
       .returning()

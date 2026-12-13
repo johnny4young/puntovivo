@@ -1538,16 +1538,19 @@ describe('Collections tRPC Routers', () => {
           linkedRecordCounts: { deliveryOrders: 2 },
         });
 
-        await expect(
-          caller.customers.disposePersonalData({
-            id: customer.id,
-            version: preview.customer.version,
-            confirmation: preview.customer.name,
-          })
-        ).rejects.toMatchObject({
-          code: 'CONFLICT',
-          cause: { errorCode: 'DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL' },
-        });
+        for (const status of ['accepted', 'preparing', 'dispatched'] as const) {
+          await db.update(deliveryOrders).set({ status }).where(eq(deliveryOrders.id, openId));
+          await expect(
+            caller.customers.disposePersonalData({
+              id: customer.id,
+              version: preview.customer.version,
+              confirmation: preview.customer.name,
+            })
+          ).rejects.toMatchObject({
+            code: 'CONFLICT',
+            cause: { errorCode: 'DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL' },
+          });
+        }
         const blockedCustomer = await db
           .select()
           .from(customers)

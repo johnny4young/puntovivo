@@ -28,7 +28,8 @@ function toNullableString(value: string): string | null {
   return value || null;
 }
 export function CustomersPage() {
-  const { t } = useTranslation('customers');
+  // Disposal can be refused by an open delivery, whose copy lives in this lazy namespace.
+  const { t } = useTranslation(['customers', 'errors', 'fulfillmentErrors']);
   const { user } = useAuth();
   const toast = useToast();
   const utils = trpc.useUtils();

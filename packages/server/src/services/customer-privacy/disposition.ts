@@ -20,8 +20,13 @@ import {
 } from '../../db/schema.js';
 
 export const ANONYMIZED_CUSTOMER_NAME = '—';
-/** `delivery_orders.address` is NOT NULL, so anonymized deliveries keep the same placeholder. */
-export const ANONYMIZED_DELIVERY_ADDRESS = ANONYMIZED_CUSTOMER_NAME;
+/** Name and address are NOT NULL in `delivery_orders`, so both keep the placeholder. */
+export const ANONYMIZED_DELIVERY_RECIPIENT = {
+  customerName: ANONYMIZED_CUSTOMER_NAME,
+  customerPhone: null,
+  address: ANONYMIZED_CUSTOMER_NAME,
+  addressNotes: null,
+} as const;
 
 /** Deliveries still on their way need the recipient data until they are delivered or cancelled. */
 const ACTIVE_DELIVERY_STATUSES = ['accepted', 'preparing', 'dispatched'] as const;
@@ -158,13 +163,7 @@ export function anonymizeCustomerDeliveryOrders(
 ): number {
   const result = db
     .update(deliveryOrders)
-    .set({
-      customerName: ANONYMIZED_CUSTOMER_NAME,
-      customerPhone: null,
-      address: ANONYMIZED_DELIVERY_ADDRESS,
-      addressNotes: null,
-      updatedAt: now,
-    })
+    .set({ ...ANONYMIZED_DELIVERY_RECIPIENT, updatedAt: now })
     .where(and(eq(deliveryOrders.tenantId, tenantId), eq(deliveryOrders.customerId, customerId)))
     .run() as { changes?: number };
   return result.changes ?? 0;

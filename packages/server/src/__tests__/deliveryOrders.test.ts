@@ -423,6 +423,63 @@ describe('Delivery Orders tRPC Router', () => {
     ).toBe(true);
   });
 
+  it.each([
+    { toStatus: 'delivered', privacyStatus: 'anonymized' },
+    { toStatus: 'cancelled', privacyStatus: 'anonymized' },
+    { toStatus: 'delivered', privacyStatus: 'active' },
+  ] as const)(
+    'keeps the recipient until a delivery of an $privacyStatus customer is $toStatus',
+    async ({ toStatus, privacyStatus }) => {
+      const db = getDatabase();
+      const customerId = nanoid();
+      db.insert(customers)
+        .values({ id: customerId, tenantId: tenantA.tenantId, name: '—', privacyStatus })
+        .run();
+      const sale = seedSale(tenantA);
+      db.update(sales).set({ customerId }).where(eq(sales.id, sale.id)).run();
+      const recipient = {
+        customerName: 'Late Recipient',
+        customerPhone: '3005550246',
+        address: 'Late address',
+        addressNotes: 'Late notes',
+      };
+      const { id } = await caller(tenantA).deliveryOrders.createFromSale({
+        siteId: tenantA.siteId,
+        saleId: sale.id,
+        courierName: 'Courier',
+        ...recipient,
+      });
+      const advance = (
+        expectedVersion: number,
+        next: 'preparing' | 'dispatched' | typeof toStatus
+      ) =>
+        caller(tenantA).deliveryOrders.advance({
+          id,
+          siteId: tenantA.siteId,
+          expectedVersion,
+          toStatus: next,
+          ...(next === 'cancelled' ? { reason: 'Customer unreachable' } : {}),
+        });
+      const stored = () => db.select().from(deliveryOrders).where(eq(deliveryOrders.id, id)).get();
+
+      await advance(1, 'preparing');
+      await advance(2, 'dispatched');
+      expect(stored()).toMatchObject(recipient);
+
+      await advance(3, toStatus);
+      expect(stored()).toMatchObject({
+        status: toStatus,
+        version: 4,
+        customerId,
+        courierName: 'Courier',
+        totalAmount: 24,
+        ...(privacyStatus === 'anonymized'
+          ? { customerName: '—', customerPhone: null, address: '—', addressNotes: null }
+          : recipient),
+      });
+    }
+  );
+
   it('rejects foreign customers, foreign sites and read access to foreign orders', async () => {
     const customerId = nanoid();
     getDatabase()

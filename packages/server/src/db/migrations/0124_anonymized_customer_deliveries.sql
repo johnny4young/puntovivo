@@ -1,5 +1,6 @@
--- H-246: deliveries copied the recipient's name, phone and address from the customer.
--- Customers anonymized before this release kept that copy; scrub it once, idempotently.
+-- Deliveries kept a copy of the recipient's name, phone and address after the customer was
+-- anonymized; scrub it once, idempotently. Open deliveries still need the address: they are
+-- scrubbed when they close.
 UPDATE `delivery_orders`
 SET
 	`customer_name` = '—',
@@ -7,7 +8,8 @@ SET
 	`address` = '—',
 	`address_notes` = NULL,
 	`updated_at` = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-WHERE `customer_id` IN (
+WHERE `status` IN ('delivered', 'cancelled')
+AND `customer_id` IN (
 	SELECT `customers`.`id` FROM `customers`
 	WHERE `customers`.`privacy_status` = 'anonymized'
 		AND `customers`.`tenant_id` = `delivery_orders`.`tenant_id`
