@@ -577,7 +577,7 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
     }
     // Never trust renderer-supplied device identity when main owns it.
     headers.delete('x-device-id');
-    let pinnedDeviceId: string | null = null;
+    let pinnedDeviceId: string | null;
     try {
       pinnedDeviceId = (await options.getDeviceId?.())?.trim() || null;
     } catch {
@@ -586,7 +586,7 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
     if (pinnedDeviceId) {
       headers.set('x-device-id', pinnedDeviceId);
     }
-    let pinnedSiteId: string | null = null;
+    let pinnedSiteId: string | null;
     try {
       pinnedSiteId = (await options.getPairedSiteId?.())?.trim() || null;
     } catch {
