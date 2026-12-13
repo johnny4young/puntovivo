@@ -180,15 +180,18 @@ export function useSalesCart({
     setCartItems(currentItems =>
       currentItems.map(item =>
         item.key === itemKey
-          ? updateCartItem(item, {
-              quantity,
-              serialIds: item.tracksSerials
-                ? (item.serialIds ?? []).slice(
-                    0,
-                    Math.max(0, Math.floor(quantity * item.unitEquivalence))
-                  )
-                : (item.serialIds ?? []),
-            })
+          ? {
+              ...updateCartItem(item, {
+                quantity,
+                serialIds: item.tracksSerials
+                  ? (item.serialIds ?? []).slice(
+                      0,
+                      Math.max(0, Math.floor(quantity * item.unitEquivalence))
+                    )
+                  : (item.serialIds ?? []),
+              }),
+              ...(item.weightSource ? { weightSource: 'manual' as const } : {}),
+            }
           : item
       )
     );
