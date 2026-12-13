@@ -1133,6 +1133,75 @@ describe('fiscal outbox — retry router', () => {
       .all();
     expect(rowsAfterSecondRetry).toHaveLength(rowsAfterAccept.length);
   });
+
+  it('does not insert a second queued row when dead_letter and queued share the same timestamp', async () => {
+    __setFiscalAdapterForTest(
+      'CO',
+      new StubAdapter({
+        kind: 'non-recoverable',
+        errorKind: 'MALFORMED_REQUEST',
+      }) as unknown as FiscalAdapter
+    );
+    const { saleId } = await withExpectedFiscalFailure(async () => {
+      const seeded = await seedProductAndSale({
+        sku: 'OB-SAME-MS-' + nanoid(6),
+        productName: 'Outbox same-ms retry product',
+      });
+      await server.fiscalWorker.tickOnce(tenantId);
+      return seeded;
+    });
+    const { doc: deadDoc, outbox: deadOutbox } = await readFiscalDocAndOutbox(saleId);
+    expect(deadOutbox?.status).toBe('dead_letter');
+
+    const fresh = makeFreshContextFactory({
+      db: getDatabase(),
+      serverApp: server.app,
+      tenantId,
+      userId,
+      email: 'admin@localhost',
+      siteId,
+      deviceId: testDeviceId,
+      defaultRole: 'admin',
+    });
+    const caller = appRouter.createCaller(fresh());
+    // Insert a sibling queued row with the exact same timestamp as the dead_letter
+    // row (as happens on same-millisecond retries before the worker drains it).
+    const sameTs = '2099-01-01T00:00:00.000Z';
+    getDatabase()
+      .update(fiscalOutbox)
+      .set({ createdAt: sameTs, updatedAt: sameTs })
+      .where(eq(fiscalOutbox.id, deadOutbox!.id))
+      .run();
+    getDatabase()
+      .insert(fiscalOutbox)
+      .values({
+        ...deadOutbox!,
+        id: nanoid(),
+        status: 'queued',
+        attempts: 0,
+        nextRetryAt: null,
+        lastError: null,
+        priority: 1,
+        claimToken: null,
+        lockedAt: null,
+        createdAt: sameTs,
+        updatedAt: sameTs,
+      })
+      .run();
+
+    const second = await caller.reports.fiscal.retryDocument({
+      fiscalDocumentId: deadDoc!.id,
+    });
+    expect(second).toEqual({ rearmed: false });
+
+    const queuedRows = getDatabase()
+      .select()
+      .from(fiscalOutbox)
+      .where(eq(fiscalOutbox.fiscalDocumentId, deadDoc!.id))
+      .all()
+      .filter(row => row.status === 'queued');
+    expect(queuedRows).toHaveLength(1);
+  });
 });
 
 describe('fiscal outbox — pending checks integration', () => {

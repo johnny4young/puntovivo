@@ -228,7 +228,7 @@ cycle.
 
 Icons live in their own `icons` chunk. Without it, every route pulled each
 `lucide-react` icon as a separate request, 12 of them before the sales route's
-LCP. The chunk adds about 12 KB gzip to the first load of each route in exchange
+LCP. The chunk adds about 20 KB gzip to the first load of each route in exchange
 for those round trips.
 
 Employment forms and private history load only when opening the employment

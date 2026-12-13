@@ -35,6 +35,7 @@ function setup(
     /** Index of a worker that never answers `stop`, like one wedged in a provider call. */
     deafToStop?: number;
     stopGraceMs?: number;
+    onReload?: () => void;
   } = {}
 ) {
   const states: EmbeddedServerState[] = [];
@@ -67,7 +68,15 @@ function setup(
       return 'a'.repeat(64);
     },
     prepareAuditAnchorKey: async () => 'b'.repeat(64),
-    getMainWindow: () => null,
+    getMainWindow: () =>
+      options.onReload
+        ? ({
+            isDestroyed: () => false,
+            webContents: { reload: options.onReload },
+          } as unknown as ReturnType<
+            NonNullable<Parameters<typeof createServerLifecycle>[0]['getMainWindow']>
+          >)
+        : null,
     generateJwtSecret: () => 'stable-secret',
     transport,
     ...(options.stopGraceMs === undefined ? {} : { stopGraceMs: options.stopGraceMs }),
@@ -343,22 +352,59 @@ describe('embedded server crash recovery', () => {
   });
 
   it('brings the server back without running the operation when the worker stops uncleanly', async () => {
-    const t = setup([ok(1), ok(2)], { deafToStop: 0, stopGraceMs: 10 });
+    let reloads = 0;
+    const t = setup([ok(1), ok(2)], {
+      deafToStop: 0,
+      stopGraceMs: 10,
+      onReload: () => {
+        reloads += 1;
+      },
+    });
     setServerHost(await t.lifecycle.start());
 
     let ran = false;
     await assert.rejects(
-      t.lifecycle.restartAround(async () => {
-        ran = true;
-      }),
+      t.lifecycle.restartAround(
+        async () => {
+          ran = true;
+        },
+        { reloadWindow: true }
+      ),
       error => isHostError(error, 'HOST_STOP_TIMEOUT')
     );
 
     assert.equal(ran, false, 'the database files are not safe to touch after an unclean stop');
+    assert.equal(reloads, 0, 'a failed operation must not reload the renderer and lose its error');
     assert.equal(getServerHost()?.url, 'http://127.0.0.1:2');
     assert.equal(t.lifecycle.getState(), 'running');
     assert.equal(t.fatals.length, 0);
     await t.lifecycle.stop();
+  });
+
+  it('refuses to start a new worker during shutdown or after a fatal exit', async () => {
+    let releaseOp!: () => void;
+    const opGate = new Promise<void>(resolve => (releaseOp = resolve));
+    const t = setup([ok(1), ok(2)]);
+    setServerHost(await t.lifecycle.start());
+
+    const restarting = t.lifecycle.restartAround(async () => {
+      await opGate;
+    });
+    const stopping = t.lifecycle.stop();
+    releaseOp();
+    await assert.rejects(restarting, /^Error: SERVER_STOPPED$/);
+    await stopping;
+    assert.equal(t.workers.length, 1, 'stop during restartAround must not spawn a replacement');
+
+    const fatalCase = setup([ok(1), { fail: new Error('SERVER_BIND_FAILED') }, ok(3)]);
+    setServerHost(await fatalCase.lifecycle.start());
+    await assert.rejects(
+      fatalCase.lifecycle.restartAround(async () => 'done'),
+      /^Error: SERVER_BIND_FAILED$/
+    );
+    await assert.rejects(fatalCase.lifecycle.start(), /^Error: SERVER_FATAL$/);
+    assert.equal(fatalCase.workers.length, 2, 'fatal state must block subsequent starts');
+    await fatalCase.lifecycle.stop();
   });
 
   it('reports the first start failure with its own cause', async () => {

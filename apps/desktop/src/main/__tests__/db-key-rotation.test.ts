@@ -126,6 +126,8 @@ describe('db-key-rotation', () => {
       ...directory,
       { path: getDbKeyRotationBackupPath(dbPath), flags: 'r+' },
       ...directory,
+      // Rekeyed database pages must hit disk before the new key replaces the old one.
+      { path: dbPath, flags: 'r+' },
       // The promotion, synced before the rollback copy is deleted.
       ...directory,
     ]);

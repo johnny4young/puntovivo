@@ -846,6 +846,8 @@ describe('range alerts', () => {
     expect(businessDaysBetween('2026-11-13T12:00:00.000Z', '2026-11-15T12:00:00.000Z')).toBe(0);
     // Friday 20:00 in Bogotá is already Saturday in UTC; the week still has 5 working days ahead.
     expect(businessDaysBetween('2026-11-14T01:00:00.000Z', '2026-11-21T01:00:00.000Z')).toBe(5);
+    // Date-only bounds last through 23:59:59.999 in Colombia, not UTC midnight.
+    expect(businessDaysBetween('2026-11-14T01:00:00.000Z', '2026-11-20')).toBe(5);
   });
 
   it('classifies expiry and consumption against the default thresholds', () => {

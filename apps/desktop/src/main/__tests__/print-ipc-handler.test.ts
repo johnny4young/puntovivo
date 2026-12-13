@@ -1,12 +1,14 @@
 import { SystemPrinterError } from '../system-printer-selection.ts';
 import { beforeEach, describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
+import { EventEmitter } from 'node:events';
 import {
   handlePrintReceiptRequest,
   isPrintCancellationReason,
   printJobTimeoutMs,
   RECEIPT_PRINT_TIMEOUT_MS,
   ReceiptPrintCancelledError,
+  runPrintJob,
   settleWithin,
   type PrintReceiptHandlerDeps,
 } from '../ipc/print-handler.ts';
@@ -138,6 +140,38 @@ describe('print-receipt IPC handler', () => {
       settleWithin(Promise.reject(new ReceiptPrintCancelledError()), 1_000, timeoutError),
       ReceiptPrintCancelledError
     );
+  });
+
+  it('rejects a dialog print job if its hidden window closes or its renderer crashes', async () => {
+    for (const trigger of ['closed', 'render-process-gone'] as const) {
+      const win = new EventEmitter();
+      const contents = new EventEmitter();
+      let destroyed = false;
+      const target = {
+        isDestroyed: () => destroyed,
+        once: (event: 'closed', fn: () => void) => win.once(event, fn),
+        off: (event: 'closed', fn: () => void) => win.off(event, fn),
+        webContents: {
+          once: (event: 'render-process-gone', fn: () => void) => contents.once(event, fn),
+          off: (event: 'render-process-gone', fn: () => void) => contents.off(event, fn),
+          print: () => {},
+        },
+      };
+      const job = settleWithin(
+        runPrintJob(target, { silent: false }),
+        printJobTimeoutMs({ silent: false }),
+        () => new SystemPrinterError('PRINT_TIMEOUT', 'print.systemTimeout')
+      );
+      if (trigger === 'closed') {
+        destroyed = true;
+        win.emit('closed');
+      } else {
+        contents.emit('render-process-gone');
+      }
+      await assert.rejects(job, { code: 'PRINT_JOB_FAILED' });
+      assert.equal(win.listenerCount('closed'), 0);
+      assert.equal(contents.listenerCount('render-process-gone'), 0);
+    }
   });
 
   it('reports cancellation without logging a spooler failure', async () => {

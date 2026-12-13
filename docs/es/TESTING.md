@@ -6,7 +6,7 @@ Este documento es el contrato de validación vigente: qué validación ejecutar 
 
 ## Validaciones obligatorias por workspace
 
-Ejecuta los comandos desde la raíz del repositorio.
+Ejecute los comandos desde la raíz del repositorio.
 
 | Área modificada                                                              | Comando obligatorio                             |
 | ---------------------------------------------------------------------------- | ----------------------------------------------- |
@@ -71,7 +71,7 @@ Las pruebas de componentes por sí solas no demuestran montaje de rutas, localiz
 
 ## Informe de fallos
 
-Registra comando exacto, runtime, sistema operativo, prueba fallida y si el fallo provino del código del proyecto o del entorno de ejecución. No informes una validación aprobada cuando se omitió, interrumpió o reemplazó por una prueba de menor alcance.
+Registre comando exacto, runtime, sistema operativo, prueba fallida y si el fallo provino del código del proyecto o del entorno de ejecución. No informe una validación aprobada cuando se omitió, interrumpió o reemplazó por una prueba de menor alcance.
 
 ## Detalle de las validaciones por workspace
 
@@ -82,7 +82,7 @@ Una prueba de registro en `scripts/ci-path-filters.test.mjs` falla cuando un arc
 ### Aislamiento de la suite web del navegador
 
 Los comandos web de Playwright compilan el servidor antes de la configuración global. Esa configuración inicializa `packages/server/data/local.db`, sin cifrar y propiedad de la suite, mediante las migraciones y la semilla predeterminada del servidor; luego prepara las identidades E2E. Esto funciona en un checkout nuevo sin depender del tiempo de arranque del servidor ni de la base compartida de un desarrollador. Playwright inicia su propio servidor independiente `device_local` en loopback, en el puerto 8090, y el renderer Vite en `http://localhost:5173` de manera predeterminada; el modo Hub heredado o los ajustes de enlace LAN no pueden modificar ese servidor. Ambos procesos hijos propios usan explícitamente el modo de desarrollo para este fixture en texto plano, aunque el shell del operador indique producción; el arranque independiente en producción sigue requiriendo SQLCipher. Playwright no reutiliza un listener existente ni ejecuta el lanzador de desarrollo, que podría detener la aplicación de otro worktree en el puerto 3000. Una colisión de puertos hace fallar la ejecución en vez de tomar prestado otro proceso. Conserve el contrato configurado de dos workers y cero reintentos de la suite completa; el subconjunto crítico acotado sigue siendo serial en CI.
-La suite también falla antes de abrir el navegador si el `.env` local seleccionado por el servidor define `PUNTOVIVO_DB_KEY`: el fixture en texto plano no debe tomar silenciosamente la configuración SQLCipher de un operador. Ejecuta esa validación en un worktree limpio en lugar de debilitar la política de cifrado independiente.
+La suite también falla antes de abrir el navegador si el `.env` local seleccionado por el servidor define `PUNTOVIVO_DB_KEY`: el fixture en texto plano no debe tomar silenciosamente la configuración SQLCipher de un operador. Ejecute esa validación en un worktree limpio en lugar de debilitar la política de cifrado independiente.
 `PUNTOVIVO_E2E_API_ORIGIN` permite seleccionar otro puerto de backend propio. Debe ser un origen HTTP en `localhost` o `127.0.0.1`, con un puerto explícito no predeterminado distinto del puerto web dedicado 5173, y sin credenciales, ruta, consulta ni fragmento. El renderer, la sonda de salud, el enlace del backend y las sondas directas HTTP/CLI usan ese mismo puerto. El origen web propio usa el nombre de host de la API en el puerto 5173 para que las cookies estrictas de renovación sobrevivan a la navegación completa; no se flexibiliza la política de cookies de producción. Los valores de reemplazo no válidos fallan antes de iniciar cualquier servicio de prueba.
 
 ### Control incremental de tipos de pruebas del servidor

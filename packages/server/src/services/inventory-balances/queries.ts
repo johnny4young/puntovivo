@@ -31,7 +31,10 @@ export async function listInventoryBalancesBySite(
       updatedAt: inventoryBalances.updatedAt,
     })
     .from(inventoryBalances)
-    .innerJoin(products, eq(inventoryBalances.productId, products.id))
+    .innerJoin(
+      products,
+      and(eq(inventoryBalances.productId, products.id), eq(products.tenantId, tenantId))
+    )
     .where(
       and(
         eq(inventoryBalances.tenantId, tenantId),
@@ -69,7 +72,10 @@ export async function summarizeInventoryBalances(
       productsTracked: sql<number>`count(*)`,
     })
     .from(inventoryBalances)
-    .innerJoin(products, eq(inventoryBalances.productId, products.id))
+    .innerJoin(
+      products,
+      and(eq(inventoryBalances.productId, products.id), eq(products.tenantId, tenantId))
+    )
     .where(
       and(
         eq(inventoryBalances.tenantId, tenantId),
@@ -132,7 +138,10 @@ export async function listCountableProductsBySite(
       catalogType: products.catalogType,
     })
     .from(inventoryBalances)
-    .innerJoin(products, eq(inventoryBalances.productId, products.id))
+    .innerJoin(
+      products,
+      and(eq(inventoryBalances.productId, products.id), eq(products.tenantId, tenantId))
+    )
     .where(
       and(
         eq(inventoryBalances.tenantId, tenantId),

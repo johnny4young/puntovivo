@@ -230,7 +230,7 @@ cierre de inicio y rechaza un ciclo de importación `app-shell` → entrada.
 
 Los iconos viven en su propio chunk `icons`. Sin él, cada ruta pedía cada icono de
 `lucide-react` por separado, 12 de ellos antes del LCP de la ruta de ventas. El
-chunk agrega unos 12 KB en gzip a la primera carga de cada ruta a cambio de esos
+chunk agrega unos 20 KB en gzip a la primera carga de cada ruta a cambio de esos
 viajes de ida y vuelta.
 
 Los formularios laborales y el historial privado cargan solo al abrir el

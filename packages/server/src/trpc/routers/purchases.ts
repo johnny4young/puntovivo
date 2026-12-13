@@ -79,9 +79,12 @@ export const purchasesRouter = router({
           updatedAt: purchases.updatedAt,
         })
         .from(purchases)
-        .innerJoin(providers, eq(purchases.providerId, providers.id))
-        .leftJoin(orders, eq(purchases.orderId, orders.id))
-        .innerJoin(sites, eq(purchases.siteId, sites.id))
+        .innerJoin(
+          providers,
+          and(eq(purchases.providerId, providers.id), eq(providers.tenantId, ctx.tenantId))
+        )
+        .leftJoin(orders, and(eq(purchases.orderId, orders.id), eq(orders.tenantId, ctx.tenantId)))
+        .innerJoin(sites, and(eq(purchases.siteId, sites.id), eq(sites.tenantId, ctx.tenantId)))
         .where(where)
         .orderBy(desc(purchases.createdAt))
         .limit(perPage)
@@ -105,8 +108,16 @@ export const purchasesRouter = router({
             createdAt: purchaseReturns.createdAt,
           })
           .from(purchaseReturns)
-          .leftJoin(users, eq(purchaseReturns.createdBy, users.id))
-          .where(inArray(purchaseReturns.purchaseId, purchaseIds))
+          .leftJoin(
+            users,
+            and(eq(purchaseReturns.createdBy, users.id), eq(users.tenantId, ctx.tenantId))
+          )
+          .where(
+            and(
+              eq(purchaseReturns.tenantId, ctx.tenantId),
+              inArray(purchaseReturns.purchaseId, purchaseIds)
+            )
+          )
           .orderBy(desc(purchaseReturns.createdAt))
           .all()
       : [];

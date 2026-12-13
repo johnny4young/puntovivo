@@ -93,7 +93,7 @@ function buildStatementFilename(customer: Customer): string {
 }
 
 export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedgerModalProps) {
-  const { t } = useTranslation('customers');
+  const { t } = useTranslation(['customers', 'common']);
   const { user } = useAuth();
   const toast = useToast();
   const utils = trpc.useUtils();
@@ -130,7 +130,7 @@ export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedge
     onSuccess: async () => {
       // A cash abono also lands in the open drawer as a paid-in movement. The
       // payment is committed, so a failed refresh must not read as a failed payment.
-      await Promise.allSettled([
+      const [ledgerResult, groupsResult] = await Promise.allSettled([
         refreshLedger(),
         invalidateCommittedGroups(utils, [
           u => u.cashSessions.getActive,
@@ -140,7 +140,18 @@ export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedge
         ]),
       ]);
       setAbonoMode(null);
-      toast.success({ title: t('ledger.abonoModal.success') });
+      const refreshed =
+        ledgerResult.status === 'fulfilled' &&
+        groupsResult.status === 'fulfilled' &&
+        groupsResult.value;
+      if (refreshed) {
+        toast.success({ title: t('ledger.abonoModal.success') });
+      } else {
+        toast.warning({
+          title: t('ledger.abonoModal.success'),
+          description: t('common:toast.committedRefreshWarning'),
+        });
+      }
     },
     onError: onErrorToast(toast, t, { titleKey: 'ledger.abonoModal.error' }),
   });

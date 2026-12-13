@@ -19,7 +19,9 @@ const checkoutApprovalContextSchema = z
           })
           .strict()
       )
-      .min(1),
+      .min(1)
+      // Same ceiling as createSaleInput.items.
+      .max(200),
     paymentMethod: z.enum([
       'cash',
       'card',

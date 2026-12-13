@@ -201,6 +201,9 @@ export function createServerLifecycle({
   }
 
   async function start(): Promise<EmbeddedServerHost> {
+    if (shuttingDown || isQuitting() || state === 'fatal') {
+      throw new Error(state === 'fatal' ? 'SERVER_FATAL' : 'SERVER_STOPPED');
+    }
     held = false;
     host.resume();
     explicitStarts++;
@@ -246,6 +249,9 @@ export function createServerLifecycle({
     operation: () => Promise<T>,
     options?: { reloadWindow?: boolean }
   ): Promise<T> {
+    if (shuttingDown || isQuitting() || state === 'fatal') {
+      throw new Error(state === 'fatal' ? 'SERVER_FATAL' : 'SERVER_STOPPED');
+    }
     // backup/restore IPC receives this choreography by dependency.
     let operationFailed = false;
     let operationError: unknown;
@@ -258,6 +264,9 @@ export function createServerLifecycle({
     } catch (err) {
       operationFailed = true;
       operationError = err;
+    }
+    if (shuttingDown || isQuitting()) {
+      throw operationFailed ? operationError : new Error('SERVER_STOPPED');
     }
     let handle: EmbeddedServerHost;
     try {
@@ -275,12 +284,12 @@ export function createServerLifecycle({
       throw operationFailed ? operationError : error;
     }
     setServerHost(handle);
+    if (operationFailed) {
+      throw operationError;
+    }
     const mainWindow = getMainWindow();
     if (options?.reloadWindow && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.reload();
-    }
-    if (operationFailed) {
-      throw operationError;
     }
     return result as T;
   }

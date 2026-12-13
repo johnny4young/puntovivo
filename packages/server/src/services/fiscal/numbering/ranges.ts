@@ -141,7 +141,7 @@ export const NUMBERING_ALERT_THRESHOLDS = {
 
 /** Monday-to-Friday days from `from` up to `until`; public holidays are not discounted. */
 export function businessDaysBetween(from: string, until: string): number {
-  const end = Date.parse(until);
+  const end = validityBoundaryMs(until, 'end');
   let days = 0;
   for (let cursor = Date.parse(from) + DAY_MS; cursor <= end; cursor += DAY_MS) {
     // Weekday as seen in Colombia (UTC-5, no DST).

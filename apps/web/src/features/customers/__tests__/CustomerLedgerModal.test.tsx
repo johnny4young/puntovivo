@@ -35,6 +35,7 @@ let mockBalance = 0;
 
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
+const toastWarning = vi.fn();
 
 vi.mock('@/features/auth/AuthProvider', () => ({
   useAuth: () => ({
@@ -51,7 +52,7 @@ vi.mock('@/components/feedback/ToastProvider', () => ({
     success: toastSuccess,
     error: toastError,
     info: vi.fn(),
-    warning: vi.fn(),
+    warning: toastWarning,
   }),
 }));
 
@@ -154,6 +155,16 @@ describe('CustomerLedgerModal', () => {
     expect(cashSessionInvalidations.report.invalidate).toHaveBeenCalledTimes(1);
     expect(cashSessionInvalidations.myShiftSummary.invalidate).toHaveBeenCalledTimes(1);
     expect(toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns when a post-payment refresh fails so stale drawer totals are not hidden', async () => {
+    cashSessionInvalidations.getActive.invalidate.mockRejectedValueOnce(new Error('network'));
+    render(<CustomerLedgerModal isOpen customer={makeCustomer()} onClose={vi.fn()} />);
+
+    await criticalOnSuccess.get('customerLedger.addPayment')?.();
+
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it('renders the empty state when the customer has no ledger entries', () => {

@@ -744,7 +744,10 @@ describe('returnSale (multi-tenant isolation)', () => {
     // The other tenant addresses this tenant's sale by id: it must not resolve.
     await expect(
       returnSale(buildContext({ tenantId: otherTenantId }), { id: saleId })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      cause: { errorCode: 'SALE_NOT_FOUND' },
+    });
 
     const untouched = await db.select().from(sales).where(eq(sales.id, saleId)).get();
     expect(untouched?.tenantId).toBe(tenantId);

@@ -457,14 +457,21 @@ export const fiscalReportsRouter = router({
       });
     }
 
-    const nowIso = new Date().toISOString();
     const worker = getDefaultFiscalWorker();
 
     if (row.status === 'retrying' || row.status === 'contingency') {
-      await ctx.db
+      const updated = ctx.db
         .update(fiscalOutbox)
-        .set({ nextRetryAt: null, updatedAt: nowIso })
-        .where(and(eq(fiscalOutbox.id, row.id), eq(fiscalOutbox.tenantId, ctx.tenantId)));
+        .set({ nextRetryAt: null, updatedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(fiscalOutbox.id, row.id),
+            eq(fiscalOutbox.tenantId, ctx.tenantId),
+            inArray(fiscalOutbox.status, ['retrying', 'contingency'])
+          )
+        )
+        .run();
+      if (updated.changes === 0) return { rearmed: false as const };
       // Best-effort drain. The kernel claim_token guards against
       // concurrent ticks if the periodic interval fires here too.
       if (worker) {
@@ -479,20 +486,39 @@ export const fiscalReportsRouter = router({
       const newOutboxId = nanoid();
       const requeued = ctx.db.transaction(
         tx => {
-          // Re-read under the write lock: a concurrent retry may already have
-          // queued a row, and a second one would submit the same consecutive twice.
-          const latest = tx
-            .select({ status: fiscalOutbox.status })
+          // Re-check under the write lock: block if any active or accepted attempt
+          // already exists so same-ms retries or clock skew cannot double-submit.
+          const activeOrAccepted = tx
+            .select({ id: fiscalOutbox.id })
             .from(fiscalOutbox)
             .where(
               and(
                 eq(fiscalOutbox.tenantId, ctx.tenantId),
-                eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId)
+                eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId),
+                inArray(fiscalOutbox.status, [
+                  'queued',
+                  'submitting',
+                  'retrying',
+                  'contingency',
+                  'accepted',
+                ])
               )
             )
-            .orderBy(desc(fiscalOutbox.updatedAt), desc(fiscalOutbox.createdAt))
             .get();
-          if (latest?.status !== 'dead_letter' && latest?.status !== 'rejected') return false;
+          if (activeOrAccepted) return false;
+          const retryable = tx
+            .select({ id: fiscalOutbox.id })
+            .from(fiscalOutbox)
+            .where(
+              and(
+                eq(fiscalOutbox.tenantId, ctx.tenantId),
+                eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId),
+                inArray(fiscalOutbox.status, ['dead_letter', 'rejected'])
+              )
+            )
+            .get();
+          if (!retryable) return false;
+          const txNowIso = new Date().toISOString();
           tx.insert(fiscalOutbox)
             .values({
               id: newOutboxId,
@@ -511,12 +537,12 @@ export const fiscalReportsRouter = router({
               priority: 1,
               claimToken: null,
               lockedAt: null,
-              createdAt: nowIso,
-              updatedAt: nowIso,
+              createdAt: txNowIso,
+              updatedAt: txNowIso,
             })
             .run();
           tx.update(fiscalDocuments)
-            .set({ status: 'pending', updatedAt: nowIso })
+            .set({ status: 'pending', updatedAt: txNowIso })
             .where(
               and(
                 eq(fiscalDocuments.id, input.fiscalDocumentId),

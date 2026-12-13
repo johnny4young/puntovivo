@@ -145,6 +145,12 @@ describe('numbering resolution usability', () => {
     expect(colombianDay('2026-01-01T05:00:00.000Z')).toBe('2026-01-01');
     expect(colombianDay('2026-03-15')).toBe('2026-03-15');
     expect(colombianDay('nope')).toBeNull();
+    // Impossible calendar dates must not silently roll forward into the next month.
+    expect(colombianDay('2026-02-30')).toBeNull();
+    expect(colombianDay('2026-04-31')).toBeNull();
+    expect(colombianDay('2025-02-29')).toBeNull();
+    expect(toColombianDayBoundary('2026-02-30', 'start')).toBeNull();
+    expect(toColombianDayBoundary('2025-02-29', 'end')).toBeNull();
   });
 
   it('carries the coordinates an operator needs to act on it', () => {

@@ -182,6 +182,12 @@ export function useSalesMutations({
     ]
   );
 
+  const showMutationError = onErrorToast(toast, t);
+  const clearChargingWorkspaceOnError = (error: unknown) => {
+    chargingWorkspaceIdRef.current = null;
+    showMutationError(error);
+  };
+
   const createMutation = useCriticalMutation('sales.create', {
     onMutate: variables => {
       if (variables.status === 'completed') captureChargingWorkspace();
@@ -205,7 +211,7 @@ export function useSalesMutations({
       // warning lands.
       await maybeAutoPrint(data as Sale);
     },
-    onError: onErrorToast(toast, t),
+    onError: clearChargingWorkspaceOnError,
   });
 
   // completing a resumed draft. `items` is locked server
@@ -222,7 +228,7 @@ export function useSalesMutations({
       // auto-print mirror of the fresh-create path.
       await maybeAutoPrint(result as Sale);
     },
-    onError: onErrorToast(toast, t),
+    onError: clearChargingWorkspaceOnError,
   });
 
   // server calls for the suspend / resume orchestration.

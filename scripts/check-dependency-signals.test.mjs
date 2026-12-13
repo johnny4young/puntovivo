@@ -100,7 +100,9 @@ test('both accessibility gates run the same axe rule engine', () => {
 });
 
 test('Sentry Node no longer depends on the deprecated OpenTelemetry tracing SDK', () => {
-  assert.match(require('@sentry/node/package.json').version, /^11\./);
+  // Resolve from the server workspace rather than the root copy hoisted for Lighthouse.
+  const serverRequire = createRequire(new URL('../packages/server/package.json', import.meta.url));
+  assert.match(serverRequire('@sentry/node/package.json').version, /^11\./);
   assert.doesNotMatch(lockfile, /@opentelemetry\/sdk-trace-base@/);
   assert.doesNotMatch(workspaceManifest, /'@sentry\/node@/);
 });

@@ -25,10 +25,9 @@ import { createModuleLogger } from '@puntovivo/server/desktop-main';
 import { t } from '../i18n';
 import {
   handlePrintReceiptRequest,
-  isPrintCancellationReason,
   printJobTimeoutMs,
   RECEIPT_PRINT_TIMEOUT_MS,
-  ReceiptPrintCancelledError,
+  runPrintJob,
   settleWithin,
 } from './print-handler.js';
 import { getReceiptPrintSettings, type ReceiptPrintSettings } from './settings.js';
@@ -66,21 +65,11 @@ async function printInEphemeralWindow(
     );
 
     assertSession();
-    const printDone = new Promise<void>((resolve, reject) => {
-      printWindow.webContents.print(options, (success, failureReason) => {
-        if (!success) {
-          if (isPrintCancellationReason(failureReason)) {
-            reject(new ReceiptPrintCancelledError());
-            return;
-          }
-          reject(new SystemPrinterError('PRINT_JOB_FAILED', 'print.systemJobFailed'));
-          return;
-        }
-
-        resolve();
-      });
-    });
-    await settleWithin(printDone, printJobTimeoutMs(options), printTimeoutError);
+    await settleWithin(
+      runPrintJob(printWindow, options),
+      printJobTimeoutMs(options),
+      printTimeoutError
+    );
   } finally {
     if (!printWindow.isDestroyed()) {
       printWindow.close();

@@ -158,6 +158,8 @@ export async function rotateDbKeyNow({
   try {
     rekeySqliteDatabase(dbPath, { fromKey: currentKey, toKey: newKey });
     await assertSqliteIntegrity(dbPath, { encryptionKey: newKey });
+    // Flush the rekeyed pages before promoting the new key and deleting the rollback copy.
+    syncFileToDisk(dbPath);
   } catch (err) {
     // The live file may be half-rewritten: roll back from the copy
     // and abandon the staged key so the install keeps its old key.

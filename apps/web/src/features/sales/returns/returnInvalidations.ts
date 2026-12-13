@@ -15,6 +15,8 @@ export function invalidateAfterReturn(utils: ReturnType<typeof trpc.useUtils>) {
     u => u.operations.today,
     u => u.inventory.listMovements,
     u => u.inventory.listStock,
+    u => u.inventoryLots.list,
+    u => u.inventoryLots.expiring,
     u => u.products.list,
     u => u.products.search,
     u => u.customerLedger.getBalance,

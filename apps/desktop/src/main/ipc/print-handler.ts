@@ -62,6 +62,58 @@ export async function settleWithin<T>(
   }
 }
 
+export interface PrintWindowLike<TOptions> {
+  isDestroyed: () => boolean;
+  once: (event: 'closed', listener: () => void) => unknown;
+  off: (event: 'closed', listener: () => void) => unknown;
+  webContents: {
+    once: (event: 'render-process-gone', listener: () => void) => unknown;
+    off: (event: 'render-process-gone', listener: () => void) => unknown;
+    print: (options: TOptions, callback: (success: boolean, failureReason: string) => void) => void;
+  };
+}
+
+/**
+ * Runs `webContents.print` and rejects if the hidden window closes or its
+ * renderer dies before Chromium invokes the print callback.
+ */
+export function runPrintJob<TOptions>(
+  printWindow: PrintWindowLike<TOptions>,
+  options: TOptions
+): Promise<void> {
+  const { webContents } = printWindow;
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const settle = (finish: () => void) => {
+      if (settled) return;
+      settled = true;
+      printWindow.off('closed', onAborted);
+      try {
+        webContents.off('render-process-gone', onAborted);
+      } catch {
+        // WebContents may already be destroyed after window close.
+      }
+      finish();
+    };
+    const onAborted = () => {
+      settle(() => reject(new SystemPrinterError('PRINT_JOB_FAILED', 'print.systemJobFailed')));
+    };
+    printWindow.once('closed', onAborted);
+    webContents.once('render-process-gone', onAborted);
+    webContents.print(options, (success, failureReason) => {
+      if (!success) {
+        if (isPrintCancellationReason(failureReason)) {
+          settle(() => reject(new ReceiptPrintCancelledError()));
+          return;
+        }
+        settle(() => reject(new SystemPrinterError('PRINT_JOB_FAILED', 'print.systemJobFailed')));
+        return;
+      }
+      settle(resolve);
+    });
+  });
+}
+
 export interface PrintReceiptResult {
   success: boolean;
   error?: string;
