@@ -33,6 +33,7 @@ import {
   quotations,
   regimeTypes,
   saleItems,
+  saleItemPromotions,
   saleItemTaxComponents,
   saleExchanges,
   salePayments,
@@ -1651,6 +1652,227 @@ describe('Collections tRPC Routers', () => {
           privacyStatus: 'active',
         });
       });
+
+      it('erases a customer from the history of a promotion given to someone else', async () => {
+        const caller = appRouter.createCaller(adminCtx());
+        const db = getDatabase();
+        const suffix = nanoid(6);
+        const registered = await caller.customers.create({ name: `Álvaro ${suffix}` });
+        const former = await caller.customers.update({
+          id: registered.id,
+          version: registered.version,
+          name: `Former ${suffix}`,
+          creditLimit: 100,
+        });
+        const next = await caller.customers.create({ name: `Next ${suffix}` });
+        const rule = {
+          ruleKind: 'percentage' as const,
+          discountPct: 10,
+          minQuantity: 1,
+          priority: 0,
+          combinable: false,
+        };
+        const created = await caller.promotions.create({
+          ...rule,
+          name: `VIP ${former.name}`,
+          customerId: former.id,
+        });
+        await db.insert(syncConflicts).values({
+          id: `reassigned-conflict-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'promotions',
+          entityId: created.id,
+          localData: { id: created.id, customerId: next.id, name: `VIP ${next.name}` },
+          remoteData: { id: created.id, customerId: former.id, name: `VIP ${former.name}` },
+          status: 'pending',
+        });
+        // The label keeps the former customer's name after the change of owner.
+        await caller.promotions.update({
+          ...rule,
+          id: created.id,
+          version: created.version,
+          name: `VIP ${former.name}`,
+          customerId: next.id,
+        });
+
+        await db.insert(products).values({
+          id: `reassigned-product-${suffix}`,
+          tenantId: testTenantId,
+          name: 'Reassigned item',
+          sku: `REASSIGNED-${suffix}`,
+        });
+        await db.insert(sales).values({
+          id: `reassigned-sale-${suffix}`,
+          tenantId: testTenantId,
+          saleNumber: `REASSIGNED-${suffix}`,
+          customerId: next.id,
+          status: 'draft',
+          createdBy: adminUserId,
+        });
+        await db.insert(saleItems).values({
+          id: `reassigned-item-${suffix}`,
+          saleId: `reassigned-sale-${suffix}`,
+          productId: `reassigned-product-${suffix}`,
+          quantity: 1,
+          unitPrice: 20,
+          total: 18,
+        });
+        // Synced rows are purged, so the former name is only left in the audit history.
+        await db.delete(syncOutbox).where(eq(syncOutbox.entityId, former.id));
+        // Sold under the name the customer had before, typed without its accent.
+        await db.insert(saleItemPromotions).values({
+          id: `reassigned-line-${suffix}`,
+          tenantId: testTenantId,
+          saleItemId: `reassigned-item-${suffix}`,
+          promotionId: created.id,
+          promotionVersion: created.version,
+          nameSnapshot: `vip ALVARO  ${suffix}`,
+          discountPct: 10,
+          discountAmount: 2,
+          priority: 0,
+          combinable: false,
+          position: 0,
+          source: 'manual',
+        });
+        const soldLine = { id: `reassigned-line-${suffix}`, nameSnapshot: `vip ALVARO  ${suffix}` };
+        await db.insert(syncOutbox).values({
+          id: `reassigned-line-copy-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'sale_item_promotions',
+          entityId: soldLine.id,
+          operation: 'create',
+          payload: soldLine,
+          status: 'synced',
+        });
+        await db.insert(syncConflicts).values({
+          id: `reassigned-line-conflict-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'sale_item_promotions',
+          entityId: soldLine.id,
+          localData: soldLine,
+          remoteData: soldLine,
+          status: 'pending',
+        });
+
+        await caller.customers.delete({ id: former.id });
+
+        const lineCopies = db
+          .select()
+          .from(syncOutbox)
+          .where(eq(syncOutbox.entityId, soldLine.id))
+          .all();
+        expect(lineCopies).toHaveLength(2);
+        expect(lineCopies).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ operation: 'create', status: 'synced' }),
+            expect.objectContaining({ operation: 'update', status: 'queued' }),
+          ])
+        );
+        const lineConflict = db
+          .select()
+          .from(syncConflicts)
+          .where(eq(syncConflicts.entityId, soldLine.id))
+          .get();
+        expect(JSON.stringify([lineCopies, lineConflict])).not.toContain('ALVARO');
+
+        expect(
+          db
+            .select({ name: saleItemPromotions.nameSnapshot })
+            .from(saleItemPromotions)
+            .where(eq(saleItemPromotions.promotionId, created.id))
+            .get()
+        ).toEqual({ name: '—' });
+
+        const promotion = db.select().from(promotions).where(eq(promotions.id, created.id)).get();
+        expect(promotion).toMatchObject({ customerId: next.id, name: 'VIP —', status: 'draft' });
+        const outbox = db
+          .select()
+          .from(syncOutbox)
+          .where(eq(syncOutbox.entityId, created.id))
+          .all();
+        expect(outbox.map(row => row.operation)).toContain('create');
+        const conflict = db
+          .select()
+          .from(syncConflicts)
+          .where(eq(syncConflicts.entityId, created.id))
+          .get();
+        expect(conflict).toMatchObject({
+          status: 'pending',
+          localData: { customerId: next.id },
+          remoteData: { customerId: null, name: '—', status: 'archived' },
+        });
+        const audits = db
+          .select()
+          .from(auditLogs)
+          .where(eq(auditLogs.resourceId, created.id))
+          .all();
+        expect(audits.length).toBeGreaterThan(0);
+        for (const copies of [outbox, conflict, audits]) {
+          expect(JSON.stringify(copies)).not.toContain(former.id);
+          expect(JSON.stringify(copies)).not.toContain(former.name);
+        }
+      });
+
+      it.each(['outbox', 'conflict'] as const)(
+        'finds a reassigned promotion when only its %s copy remembers the customer',
+        async store => {
+          const caller = appRouter.createCaller(adminCtx());
+          const db = getDatabase();
+          const suffix = nanoid(6);
+          const former = await caller.customers.create({ name: `Former ${suffix}` });
+          const next = await caller.customers.create({ name: `Next ${suffix}` });
+          const created = await caller.promotions.create({
+            ruleKind: 'percentage',
+            discountPct: 10,
+            minQuantity: 1,
+            priority: 0,
+            combinable: false,
+            name: `VIP ${former.name}`,
+            customerId: next.id,
+          });
+          const stale = { id: created.id, customerId: former.id, name: `VIP ${former.name}` };
+          if (store === 'outbox') {
+            await db
+              .update(syncOutbox)
+              .set({ payload: stale })
+              .where(eq(syncOutbox.entityId, created.id));
+          } else {
+            await db.insert(syncConflicts).values({
+              id: `remembered-conflict-${suffix}`,
+              tenantId: testTenantId,
+              entityType: 'promotions',
+              entityId: created.id,
+              localData: { ...stale, status: 'active' },
+              remoteData: null,
+              status: 'pending',
+            });
+          }
+
+          await caller.customers.delete({ id: former.id });
+
+          const promotion = db.select().from(promotions).where(eq(promotions.id, created.id)).get();
+          expect(promotion).toMatchObject({ customerId: next.id, name: 'VIP —' });
+          const conflict = db
+            .select()
+            .from(syncConflicts)
+            .where(eq(syncConflicts.entityId, created.id))
+            .get();
+          // Keeping the local copy must not reopen the discount to every customer.
+          if (store === 'conflict') {
+            expect(conflict?.localData).toMatchObject({ customerId: next.id, status: 'draft' });
+          }
+          const outbox = db
+            .select()
+            .from(syncOutbox)
+            .where(eq(syncOutbox.entityId, created.id))
+            .all();
+          expect(outbox.length).toBeGreaterThan(0);
+          for (const copies of [outbox, conflict ?? null]) {
+            expect(JSON.stringify(copies)).not.toContain(former.id);
+            expect(JSON.stringify(copies)).not.toContain(former.name);
+          }
+        }
+      );
 
       it('archives and unlinks exclusive promotions when deleting or anonymizing a customer', async () => {
         const caller = appRouter.createCaller(adminCtx());
