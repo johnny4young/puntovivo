@@ -96,7 +96,7 @@ type SettingsPayload = {
   modelId: string | null;
   defaultModelId: string;
   effectiveModelId: string;
-  retiredModelMigratedFrom?: string | null;
+  modelMigratedFrom?: string | null;
   providerConfigured: boolean;
   currentMonthSpendUsd: number;
   currentMonthUnknownCostCalls: number;
@@ -442,27 +442,28 @@ describe('CompanyAISettingsCard ( slice 2 — Test transcription)', () => {
     );
   });
 
-  it('shows the adaptive thinking hint for claude-haiku-5-5 and retirement/migration notices', async () => {
+  it('shows the retirement warning and the replaced-model notice', async () => {
     mockSettingsState = {
       ...defaultSettings,
       providerId: 'anthropic',
       modelId: null,
       defaultModelId: 'claude-haiku-5-5',
       effectiveModelId: 'claude-haiku-5-5',
-      retiredModelMigratedFrom: 'claude-sonnet-4-5-20250929',
+      modelMigratedFrom: 'claude-does-not-exist',
     };
     render(<CompanyAISettingsCard />);
-    expect(screen.getByTestId('ai-adaptive-thinking-note')).toHaveTextContent(
-      'claude-haiku-5-5 uses adaptive thinking by default.'
-    );
-    expect(screen.getByTestId('ai-retired-model-migrated-notice')).toHaveTextContent(
-      'claude-sonnet-4-5-20250929'
-    );
+    const notice =
+      'Model claude-does-not-exist is not available. The default model (claude-haiku-5-5) is in use. Save to dismiss this notice.';
+    expect(screen.getByTestId('ai-model-migrated-notice')).toHaveTextContent(notice);
+
+    // The notice names the saved provider's default, not an unsaved selection's.
+    fireEvent.change(screen.getByTestId('ai-provider-select'), { target: { value: 'openai' } });
+    expect(screen.getByTestId('ai-model-migrated-notice')).toHaveTextContent(notice);
+    fireEvent.change(screen.getByTestId('ai-provider-select'), { target: { value: 'anthropic' } });
 
     fireEvent.change(screen.getByTestId('ai-model-input'), {
       target: { value: 'claude-opus-4-5' },
     });
-    expect(screen.queryByTestId('ai-adaptive-thinking-note')).not.toBeInTheDocument();
     expect(screen.getByTestId('ai-model-retiring-warning')).toHaveTextContent('2027-01-22');
 
     // Prototype keys never falsely match retiringModels.

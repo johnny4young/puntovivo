@@ -38,7 +38,7 @@ export interface TokenUsage {
 export interface ProviderPricing {
   /** Map from model id (provider-specific) to its pricing row. */
   readonly models: Readonly<Record<string, ModelPricing>>;
-  /** Compute USD cost; unknown model ids fall back to the highest tier with a warning. */
+  /** Compute USD cost; an id missing from the table is billed at its highest rates. */
   calculateCostUsd(modelId: string, usage: TokenUsage): number;
 }
 
@@ -53,7 +53,7 @@ export interface AIProvider {
   readonly supportedModelIds?: readonly string[];
   /** Model ids scheduled for retirement, mapped to their ISO retirement date. */
   readonly retiringModels?: Readonly<Record<string, string>>;
-  /** Model ids already retired by the provider and migrated back to default. */
+  /** Model ids already retired by the provider; saving one gets its own error. */
   readonly retiredModelIds?: readonly string[];
   readonly pricing: ProviderPricing;
 

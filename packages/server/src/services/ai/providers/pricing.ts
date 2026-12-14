@@ -22,8 +22,9 @@ export function highestPricing(table: Readonly<Record<string, ModelPricing>>): M
 }
 
 /**
- * The row for a known model id, else `highest` with a warning, so an id
- * missing from the table can never under-report spend against the budget.
+ * The row for a known model id, else `highest` with a warning. Stored settings
+ * already resolve unknown ids to the default, so this only guards a caller
+ * that passes its own id: it can never under-report spend against the budget.
  */
 export function knownPricingOrHighest(
   providerId: AIProviderId,

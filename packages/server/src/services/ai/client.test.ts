@@ -949,23 +949,33 @@ describe('settings round-trip', () => {
     expect(openaiSettings.modelId).toBeNull();
   });
 
-  it('keeps a stored override from before the allowlist out of the way of unrelated saves', async () => {
+  const storeOverride = (providerId: string, modelId: string) =>
+    getDatabase()
+      .update(tenants)
+      .set({ settings: { ai: { enabled: true, providerId, modelId } } })
+      .where(eq(tenants.id, tenantId))
+      .run();
+
+  it.each([
+    ['anthropic', 'claude-3-5-haiku-20241022'],
+    ['anthropic', 'claude-does-not-exist'],
+    ['openai', 'gpt-does-not-exist'],
+  ])('moves a stored %s model %s to the default and keeps the notice', async (provider, model) => {
     const db = getDatabase();
-    const storeOverride = (providerId: string, modelId: string) =>
-      db
-        .update(tenants)
-        .set({ settings: { ai: { enabled: true, providerId, modelId } } })
-        .where(eq(tenants.id, tenantId))
-        .run();
+    storeOverride(provider, model);
+    const resolved = await resolveAISettings(db, tenantId);
+    expect(resolved).toMatchObject({ modelId: null, modelMigratedFrom: model });
 
-    storeOverride('anthropic', 'claude-3-5-haiku-20241022');
-    const retired = await resolveAISettings(db, tenantId);
-    expect(retired.modelId).toBeNull();
-    expect(retired.retiredModelMigratedFrom).toBe('claude-3-5-haiku-20241022');
-
-    storeOverride('openai', 'gpt-4.1-nano');
+    // An unrelated save still works and does not dismiss the notice.
     const saved = await writeAISettings(db, tenantId, { monthlyBudgetUsd: 5 });
-    expect(saved.monthlyBudgetUsd).toBe(5);
-    expect(saved.modelId).toBe('gpt-4.1-nano');
+    expect(saved).toMatchObject({ monthlyBudgetUsd: 5, modelId: null, modelMigratedFrom: model });
+  });
+
+  it('keeps any stored Ollama tag, because the operator pulls them', async () => {
+    storeOverride('ollama', 'qwen2.5:14b');
+    expect(await resolveAISettings(getDatabase(), tenantId)).toMatchObject({
+      modelId: 'qwen2.5:14b',
+      modelMigratedFrom: null,
+    });
   });
 });

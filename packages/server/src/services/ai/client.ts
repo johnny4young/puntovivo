@@ -75,11 +75,15 @@ export function resolveAISettingsInTransaction(db: DatabaseInstance, tenantId: s
   const provider = getProvider(providerId);
   const rawModelId =
     typeof ai.modelId === 'string' && ai.modelId.trim().length > 0 ? ai.modelId.trim() : null;
-  const isRetired =
-    rawModelId !== null && (provider.retiredModelIds?.includes(rawModelId) ?? false);
+  // A stored id the provider no longer lists (retired or never supported)
+  // resolves to the default; Ollama has no list, so its ids always pass.
+  const isUnavailable =
+    rawModelId !== null &&
+    provider.supportedModelIds !== undefined &&
+    !provider.supportedModelIds.includes(rawModelId);
   const storedMigrationFrom =
-    typeof ai.retiredModelMigratedFrom === 'string' && ai.retiredModelMigratedFrom.trim().length > 0
-      ? ai.retiredModelMigratedFrom.trim()
+    typeof ai.modelMigratedFrom === 'string' && ai.modelMigratedFrom.trim().length > 0
+      ? ai.modelMigratedFrom.trim()
       : null;
 
   return {
@@ -89,8 +93,8 @@ export function resolveAISettingsInTransaction(db: DatabaseInstance, tenantId: s
         ? ai.monthlyBudgetUsd
         : DEFAULT_AI_SETTINGS.monthlyBudgetUsd,
     providerId,
-    modelId: isRetired ? null : rawModelId,
-    retiredModelMigratedFrom: isRetired ? rawModelId : storedMigrationFrom,
+    modelId: isUnavailable ? null : rawModelId,
+    modelMigratedFrom: isUnavailable ? rawModelId : storedMigrationFrom,
     features: mergeFeatureFlags(ai.features),
   };
 }
@@ -270,8 +274,8 @@ export async function writeAISettings(
     nextModelId = current.modelId;
   }
 
-  // Validate only an override this patch sets, so a stored id from before the
-  // allowlist never blocks an unrelated save (budget, features).
+  // Validate only an override this patch sets; a stored unavailable id was
+  // already resolved to the default above.
   if (
     normalizedPatchModelId !== undefined &&
     nextModelId !== null &&
@@ -309,11 +313,11 @@ export async function writeAISettings(
       patch.monthlyBudgetUsd !== undefined ? patch.monthlyBudgetUsd : current.monthlyBudgetUsd,
     providerId: nextProviderId,
     modelId: nextModelId,
-    // Dismiss the retired-model migration banner once the admin saves model/provider settings.
-    retiredModelMigratedFrom:
+    // Dismiss the migration notice once the admin saves model/provider settings.
+    modelMigratedFrom:
       patch.modelId !== undefined || patch.providerId !== undefined
         ? null
-        : (current.retiredModelMigratedFrom ?? null),
+        : (current.modelMigratedFrom ?? null),
     features: mergePatchFeatures(current.features, patch.features),
   };
 

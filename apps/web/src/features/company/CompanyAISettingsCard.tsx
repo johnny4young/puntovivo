@@ -90,9 +90,7 @@ export function CompanyAISettingsCard() {
     retiringModels && Object.hasOwn(retiringModels, effectiveModelId)
       ? retiringModels[effectiveModelId]!
       : null;
-  const retiredModelMigratedFrom = data?.retiredModelMigratedFrom ?? null;
-  const showsAdaptiveThinkingNote =
-    providerId === 'anthropic' && effectiveModelId === 'claude-haiku-5-5';
+  const modelMigratedFrom = data?.modelMigratedFrom ?? null;
   const budgetNumber = (() => {
     const parsed = Number(budgetInput);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
@@ -217,11 +215,6 @@ export function CompanyAISettingsCard() {
             </datalist>
           )}
           <p className="help">{t('aiSettings:card.modelHint')}</p>
-          {showsAdaptiveThinkingNote && (
-            <p className="help text-fg2" data-testid="ai-adaptive-thinking-note">
-              {t('aiSettings:card.haikuAdaptiveThinkingHint')}
-            </p>
-          )}
           {retiringDate !== null && (
             <div
               className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900"
@@ -234,15 +227,15 @@ export function CompanyAISettingsCard() {
               })}
             </div>
           )}
-          {retiredModelMigratedFrom !== null && (
+          {modelMigratedFrom !== null && (
             <div
               className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900"
               role="status"
-              data-testid="ai-retired-model-migrated-notice"
+              data-testid="ai-model-migrated-notice"
             >
-              {t('aiSettings:card.retiredModelMigratedNotice', {
-                retiredModel: retiredModelMigratedFrom,
-                defaultModelId,
+              {t('aiSettings:card.modelMigratedNotice', {
+                model: modelMigratedFrom,
+                defaultModelId: data?.defaultModelId,
               })}
             </div>
           )}

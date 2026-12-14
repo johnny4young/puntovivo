@@ -55,7 +55,7 @@ export const settingsRouter = router({
       modelId: settings.modelId,
       defaultModelId: provider.defaultModelId,
       effectiveModelId: settings.modelId ?? provider.defaultModelId,
-      retiredModelMigratedFrom: settings.retiredModelMigratedFrom ?? null,
+      modelMigratedFrom: settings.modelMigratedFrom ?? null,
       providerConfigured: provider.isConfigured(),
       currentMonthSpendUsd: costSummary.knownSpendUsd,
       currentMonthUnknownCostCalls: costSummary.unknownCostCalls,

@@ -1,8 +1,70 @@
-import { describe, expect, it } from 'vitest';
+import { generateText } from 'ai';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { anthropicProvider } from './anthropic.js';
 
+/** Run one real-SDK call against a stubbed network and return what was sent. */
+async function sentRequest(modelId: string, kind: 'languageModel' | 'visionModel') {
+  vi.stubEnv('ANTHROPIC_API_KEY', 'test-key');
+  const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+    Response.json({
+      type: 'message',
+      id: 'msg_test',
+      model: modelId,
+      role: 'assistant',
+      content: [{ type: 'text', text: 'pong' }],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 10, output_tokens: 2 },
+    })
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  await anthropicProvider.ensureReady!();
+  const { warnings } = await generateText({
+    model: anthropicProvider[kind]!(modelId),
+    instructions: 'system',
+    prompt: 'ping',
+    maxOutputTokens: 32,
+    maxRetries: 0,
+    providerOptions: anthropicProvider.cacheControlForSystemPrompt() as never,
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)) as Record<string, unknown>;
+  return { body, warnings };
+}
+
 describe('ai/providers/anthropic', () => {
+  describe('thinking', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    it.each(['languageModel', 'visionModel'] as const)(
+      'turns thinking off for claude-haiku-5-5 through %s',
+      async kind => {
+        const { body } = await sentRequest('claude-haiku-5-5', kind);
+        expect(body).toMatchObject({
+          model: 'claude-haiku-5-5',
+          max_tokens: 32,
+          thinking: { type: 'disabled' },
+          // The caller's own provider options survive the merge.
+          cache_control: { type: 'ephemeral' },
+        });
+      }
+    );
+
+    // The SDK drops or rewrites an unsupported `disabled` with a warning, so
+    // no warning means the option was never passed.
+    it.each(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'])(
+      'does not pass the option to %s, which cannot disable thinking',
+      async modelId => {
+        const { body, warnings } = await sentRequest(modelId, 'languageModel');
+        expect(body).not.toHaveProperty('thinking');
+        expect(warnings ?? []).toEqual([]);
+      }
+    );
+  });
+
   describe('pricing.calculateCostUsd', () => {
     it('computes Sonnet 4.6 cost from input + output tokens', () => {
       // 1000 input → 1000/1e6 * $3 = $0.003

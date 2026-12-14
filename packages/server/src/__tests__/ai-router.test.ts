@@ -734,12 +734,12 @@ describe('ai.settings.update', () => {
     const fetched = await caller.ai.settings.get();
     expect(fetched.modelId).toBeNull();
     expect(fetched.effectiveModelId).toBe('claude-haiku-5-5');
-    expect(fetched.retiredModelMigratedFrom).toBe('claude-sonnet-4-5-20250929');
+    expect(fetched.modelMigratedFrom).toBe('claude-sonnet-4-5-20250929');
 
     // Saving model settings clears the migration notice.
     await caller.ai.settings.update({ modelId: null });
     const afterSave = await caller.ai.settings.get();
-    expect(afterSave.retiredModelMigratedFrom).toBeNull();
+    expect(afterSave.modelMigratedFrom).toBeNull();
   });
 
   it('preserves the dedicated Co-pilot response mode across generic settings patches', async () => {

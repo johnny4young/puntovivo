@@ -12,16 +12,22 @@ import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { highestPricing, knownPricingOrHighest } from './pricing.js';
 import type { AIProvider, ModelPricing, ProviderPricing, TokenUsage } from './types.js';
 
-let loadedAnthropicSdk: typeof import('@ai-sdk/anthropic') | null = null;
-let anthropicSdkPromise: Promise<typeof import('@ai-sdk/anthropic')> | null = null;
+type AnthropicRuntime = typeof import('@ai-sdk/anthropic') & {
+  ai: Pick<typeof import('ai'), 'defaultSettingsMiddleware' | 'wrapLanguageModel'>;
+};
+
+let loadedAnthropicSdk: AnthropicRuntime | null = null;
+let anthropicSdkPromise: Promise<AnthropicRuntime> | null = null;
 
 async function ensureAnthropicSdk(): Promise<void> {
   if (loadedAnthropicSdk) return;
-  anthropicSdkPromise ??= import('@ai-sdk/anthropic');
+  anthropicSdkPromise ??= Promise.all([import('@ai-sdk/anthropic'), import('ai')]).then(
+    ([sdk, ai]) => ({ ...sdk, ai })
+  );
   loadedAnthropicSdk = await anthropicSdkPromise;
 }
 
-function requireAnthropicSdk(): typeof import('@ai-sdk/anthropic') {
+function requireAnthropicSdk(): AnthropicRuntime {
   if (!loadedAnthropicSdk) {
     throw new Error('Anthropic SDK not loaded; await provider.ensureReady() first');
   }
@@ -29,8 +35,8 @@ function requireAnthropicSdk(): typeof import('@ai-sdk/anthropic') {
 }
 
 /**
- * USD per 1M tokens. Default ships as `claude-haiku-5-5` (adaptive thinking
- * enabled by default; tiered prompt pricing at 100k prompt tokens).
+ * USD per 1M tokens. Default ships as `claude-haiku-5-5` (tiered pricing at
+ * 100k prompt tokens).
  */
 const HAIKU_5_5_SHORT_PROMPT_LIMIT = 100_000;
 const HAIKU_5_5_SHORT_PRICING: ModelPricing = {
@@ -125,6 +131,25 @@ const PRICING: ProviderPricing = {
   },
 };
 
+/**
+ * Haiku 5.5 thinks by default and thinking counts toward `max_tokens`, so a
+ * short cap could end before any text. Add only ids that accept `disabled`:
+ * https://platform.claude.com/docs/en/build-with-claude/thinking
+ */
+const THINKING_OFF_MODEL_IDS: readonly string[] = ['claude-haiku-5-5'];
+
+function chatModel(modelId: string): LanguageModelV4 {
+  const { anthropic, ai } = requireAnthropicSdk();
+  const model = anthropic(modelId);
+  if (!THINKING_OFF_MODEL_IDS.includes(modelId)) return model;
+  return ai.wrapLanguageModel({
+    model,
+    middleware: ai.defaultSettingsMiddleware({
+      settings: { providerOptions: { anthropic: { thinking: { type: 'disabled' } } } },
+    }),
+  });
+}
+
 export const anthropicProvider: AIProvider = {
   id: 'anthropic',
   defaultModelId: DEFAULT_MODEL_ID,
@@ -142,7 +167,7 @@ export const anthropicProvider: AIProvider = {
   },
 
   languageModel(modelId: string): LanguageModelV4 {
-    return requireAnthropicSdk().anthropic(modelId);
+    return chatModel(modelId);
   },
 
   // every Claude 3+ language model supports image content in
@@ -151,7 +176,7 @@ export const anthropicProvider: AIProvider = {
   // service layer can gate on `provider.visionModel` rather than
   // guessing per provider id.
   visionModel(modelId: string): LanguageModelV4 {
-    return requireAnthropicSdk().anthropic(modelId);
+    return chatModel(modelId);
   },
 
   cacheControlForSystemPrompt(): Record<string, unknown> {
