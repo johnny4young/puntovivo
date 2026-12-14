@@ -129,6 +129,7 @@ const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'kds.routing.saved',
   'kds.routing.removed',
   'customer.credit_limit.update',
+  'customer.name.update',
   'customer.price_tier.update',
   'customer.personal_data.export',
   'customer.personal_data.delete',

@@ -526,6 +526,9 @@ export const auditLogActionEnum = [
   // (the credit-sales feature put the cupo on the customer row instead);
   // these two actions cover the two real mutation surfaces.
   'customer.credit_limit.update',
+  // A rename keeps the former name here, so a later privacy disposal can find
+  // it in promotion history and labels. The disposal then redacts this row.
+  'customer.name.update',
   // a customer's price tier moved - this shifts the reference
   // the price-override detector judges sales against, so the flip
   // itself must be auditable.

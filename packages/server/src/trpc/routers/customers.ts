@@ -548,6 +548,7 @@ export const customersRouter = router({
       updates.creditLimit !== undefined ? roundMoney(updates.creditLimit) : priorCreditLimit;
     const creditLimitChanged =
       updates.creditLimit !== undefined && nextCreditLimit !== priorCreditLimit;
+    const nextName = updates.name ?? existing.name;
 
     await ctx.db.transaction(tx => {
       // optimistic-concurrency guard. The version predicate makes
@@ -566,6 +567,20 @@ export const customersRouter = router({
         )
         .run() as { changes?: number };
       assertVersionedWriteApplied('customer', versionedUpdate.changes ?? 0, input.version);
+      if (nextName !== existing.name) {
+        // `customerName` is where a privacy disposal looks for former names.
+        writeAuditLog({
+          tx,
+          tenantId: ctx.tenantId,
+          actorId: ctx.user!.id,
+          action: 'customer.name.update',
+          resourceType: 'customer',
+          resourceId: id,
+          before: { name: existing.name },
+          after: { name: nextName },
+          metadata: { customerName: existing.name },
+        });
+      }
       if (priceTierChanged) {
         // The tier is the price-override detector's baseline: flipping
         // it can convert flagged discounts into unflagged normal sales,
