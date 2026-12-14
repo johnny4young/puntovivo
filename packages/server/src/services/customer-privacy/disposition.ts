@@ -9,6 +9,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  auditLogs,
   customerLedgerEntries,
   customers,
   deliveryOrders,
@@ -21,7 +22,7 @@ import {
   syncConflicts,
   syncOutbox,
 } from '../../db/schema.js';
-import { writeAuditLog } from '../audit-logs.js';
+import { redactAuditLogPayloads, writeAuditLog } from '../audit-logs.js';
 import { enqueueSyncInTransaction } from '../sync/enqueue.js';
 
 export const ANONYMIZED_CUSTOMER_NAME = '—';
@@ -177,6 +178,23 @@ export function releaseCustomerExclusivePromotions(
     return [];
   }
 
+  // Earlier promotion snapshots carry the customer's id and often their name.
+  const priorPromotionAuditIds = tx
+    .select({ id: auditLogs.id })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.tenantId, args.tenantId),
+        eq(auditLogs.resourceType, 'promotion'),
+        inArray(
+          auditLogs.resourceId,
+          rows.map(row => row.id)
+        )
+      )
+    )
+    .all()
+    .map(row => row.id);
+
   const releasedIds: string[] = [];
   for (const row of rows) {
     tx.update(promotions)
@@ -226,18 +244,16 @@ export function releaseCustomerExclusivePromotions(
         .get()
     );
 
-    if (unsyncedRows.length > 0) {
-      tx.delete(syncOutbox)
-        .where(
-          and(
-            eq(syncOutbox.tenantId, args.tenantId),
-            eq(syncOutbox.entityType, 'promotions'),
-            eq(syncOutbox.entityId, row.id),
-            inArray(syncOutbox.status, [...UNSYNCED_OUTBOX_STATUSES])
-          )
+    // Synced rows also hold the customer link in their payload, so the whole history goes.
+    tx.delete(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, args.tenantId),
+          eq(syncOutbox.entityType, 'promotions'),
+          eq(syncOutbox.entityId, row.id)
         )
-        .run();
-    }
+      )
+      .run();
 
     const updated = tx
       .select()
@@ -295,6 +311,13 @@ export function releaseCustomerExclusivePromotions(
 
     releasedIds.push(row.id);
   }
+
+  redactAuditLogPayloads({
+    tx,
+    tenantId: args.tenantId,
+    ids: priorPromotionAuditIds,
+    redactedAt: args.now,
+  });
 
   return releasedIds;
 }

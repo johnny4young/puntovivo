@@ -1843,31 +1843,31 @@ describe('Collections tRPC Routers', () => {
           releasedExclusivePromotionIds: [promoId],
         });
 
-        // 2) customers.delete also unlinks and archives exclusive promotions and preserves synced history
+        // 2) customers.delete also unlinks and archives exclusive promotions and scrubs their history
         const legacyDeleteCustomer = await caller.customers.create({
           name: `Legacy Delete Promo ${suffix}`,
         });
-        const legacyPromoId = `privacy-promo-legacy-${suffix}`;
-        await db.insert(promotions).values({
-          id: legacyPromoId,
-          tenantId: testTenantId,
-          name: `Legacy VIP ${suffix}`,
-          status: 'active',
+        const legacyPromo = await caller.promotions.create({
+          name: `VIP ${legacyDeleteCustomer.name} 15%`,
           ruleKind: 'percentage',
           discountPct: 15,
           customerId: legacyDeleteCustomer.id,
-          createdBy: adminUserId,
-          updatedBy: adminUserId,
+          minQuantity: 1,
+          priority: 0,
+          combinable: false,
         });
-        await db.insert(syncOutbox).values({
-          id: `synced-promo-history-${suffix}`,
-          tenantId: testTenantId,
-          entityType: 'promotions',
-          entityId: legacyPromoId,
-          operation: 'create',
-          status: 'synced',
-          payload: { id: legacyPromoId, status: 'active' },
-        });
+        const legacyPromoId = legacyPromo.id;
+        await db
+          .update(syncOutbox)
+          .set({ status: 'synced' })
+          .where(
+            and(
+              eq(syncOutbox.tenantId, testTenantId),
+              eq(syncOutbox.entityType, 'promotions'),
+              eq(syncOutbox.entityId, legacyPromoId)
+            )
+          )
+          .run();
 
         await expect(caller.customers.delete({ id: legacyDeleteCustomer.id })).resolves.toEqual({
           success: true,
@@ -1899,10 +1899,29 @@ describe('Collections tRPC Routers', () => {
             )
           )
           .all();
-        expect(legacySyncRows.some(r => r.status === 'synced')).toBe(true);
-        expect(legacySyncRows.some(r => r.status === 'queued' && r.operation === 'update')).toBe(
-          true
-        );
+        // Synced rows held the customer's name and id, so none survive; the scrubbed update replaces them.
+        expect(legacySyncRows).toHaveLength(1);
+        expect(legacySyncRows[0]).toMatchObject({ status: 'queued', operation: 'update' });
+        expect(JSON.stringify(legacySyncRows)).not.toContain(legacyDeleteCustomer.name);
+        expect(JSON.stringify(legacySyncRows)).not.toContain(legacyDeleteCustomer.id);
+        const legacyPromoAudits = await db
+          .select()
+          .from(auditLogs)
+          .where(
+            and(
+              eq(auditLogs.tenantId, testTenantId),
+              eq(auditLogs.resourceType, 'promotion'),
+              eq(auditLogs.resourceId, legacyPromoId)
+            )
+          )
+          .all();
+        expect(legacyPromoAudits.find(row => row.action === 'promotion.create')).toMatchObject({
+          before: null,
+          after: null,
+          metadata: null,
+        });
+        expect(JSON.stringify(legacyPromoAudits)).not.toContain(legacyDeleteCustomer.name);
+        expect(JSON.stringify(legacyPromoAudits)).not.toContain(legacyDeleteCustomer.id);
 
         // 3) Linked customer with sale + exclusive promotion -> anonymizes AND archives/unlinks promotion
         const linkedPromoCustomer = await caller.customers.create({
