@@ -9,6 +9,7 @@ import { translateServerError } from '@/lib/translateServerError';
 import { formatDateTime } from '@/lib/utils';
 import type { AuditLogEntry } from '@/types';
 import { AuditLogSummary } from './AuditLogSummary';
+import { getMigrationClearedBarcode, resolveAuditActorLabel } from './auditLogActor';
 import { getAuditLogsExportColumns } from './auditLogsExport';
 
 // A deleted resource keeps the name its snapshot recorded.
@@ -54,12 +55,13 @@ export function AuditLogsTable({ items, isLoading, error, onRetry }: AuditLogsTa
         header: () => t('history.columns.actor'),
         cell: ({ row }) => {
           const { actorName, actorEmail } = row.original;
+          const bySystem = getMigrationClearedBarcode(row.original) !== null;
           return (
             <div className="flex flex-col">
               <span className="text-sm text-secondary-900">
-                {actorName ?? actorEmail ?? row.original.actorId}
+                {resolveAuditActorLabel(row.original, t)}
               </span>
-              {actorName && actorEmail && (
+              {!bySystem && actorName && actorEmail && (
                 <span className="text-xs text-secondary-500">{actorEmail}</span>
               )}
             </div>

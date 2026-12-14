@@ -38,6 +38,7 @@
     }
   },
   "history": {
+    "systemActor": "System",
     "title": "Recent audit events",
     "description": "Reverse-chronological. Use the filters to narrow the view to a specific action, resource, or date range.",
     "loading": "Loading audit events…",
@@ -364,6 +365,7 @@
     "vat_rate": "Tax rate"
   },
   "summary": {
+    "migrationBarcodeCleared": "A system update removed the duplicate barcode {{barcode}}",
     "voidReason": "Reason: {{reason}}",
     "transferCreate_one": "{{quantity}} unit · {{from}} → {{to}} · {{status}}",
     "transferCreate_other": "{{quantity}} units · {{from}} → {{to}} · {{status}}",

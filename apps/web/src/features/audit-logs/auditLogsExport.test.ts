@@ -55,6 +55,17 @@ describe('getAuditLogsExportColumns', () => {
     expect(resourceTypeColumn?.formatter?.(entry.resourceType, entry)).toBe('Cotización');
   });
 
+  it('exports the system as the actor of a migration row', () => {
+    const actor = getAuditLogsExportColumns(i18n.t.bind(i18n)).find(c => c.key === 'actorName')!;
+    const migrated = buildEntry({
+      action: 'product.update',
+      before: { barcode: '7702004003508' },
+      metadata: { source: 'migration' },
+    });
+    expect(actor.formatter?.(migrated.actorName, migrated)).toBe('System');
+    expect(actor.formatter?.('Administrator', buildEntry())).toBe('Administrator');
+  });
+
   it('createdAt formatter is robust against missing values', () => {
     const columns = getAuditLogsExportColumns(i18n.t.bind(i18n));
     const fmt = columns.find(c => c.key === 'createdAt')!.formatter!;
