@@ -430,6 +430,7 @@ async function persistProduct(
           data: {
             id,
             ...syncableProductInput,
+            barcode: normalizedBarcode,
             ...normalizedPricing,
             taxRate: taxSummary.taxRate,
             taxKind: taxSummary.taxKind,

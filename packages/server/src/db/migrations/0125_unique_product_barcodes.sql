@@ -10,6 +10,30 @@ FROM `unit_x_product` WHERE `barcode` IS NOT NULL;--> statement-breakpoint
 -- holder loses it. Inactive products keep their codes. The trim set matches
 -- JavaScript String.prototype.trim, which the write path uses.
 UPDATE `products` SET `barcode` = NULL WHERE `barcode` IS NOT NULL AND trim(`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) = '';--> statement-breakpoint
+-- A padded product code never scans. It must not take the code from the packaging
+-- the scan resolves today, unless that is the product's own base presentation.
+UPDATE `products`
+SET `barcode` = NULL
+WHERE `id` IN (
+	SELECT `padded`.`id`
+	FROM `products` AS `padded`
+	INNER JOIN (
+		SELECT `own`.`tenant_id`, `packaging`.`barcode`, `packaging`.`product_id`, `packaging`.`is_base`,
+			ROW_NUMBER() OVER (
+				PARTITION BY `own`.`tenant_id`, `packaging`.`barcode`
+				ORDER BY `packaging`.`is_base` DESC, `packaging`.`unit_id` ASC, `packaging`.`product_id` ASC
+			) AS `rn`
+		FROM `unit_x_product` AS `packaging`
+		INNER JOIN `products` AS `own` ON `own`.`id` = `packaging`.`product_id` AND `own`.`is_active` = 1
+		WHERE `packaging`.`barcode` IS NOT NULL
+	) AS `scanned`
+		ON `scanned`.`rn` = 1
+		AND `scanned`.`tenant_id` = `padded`.`tenant_id`
+		AND `scanned`.`barcode` = trim(`padded`.`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))
+	WHERE `padded`.`is_active` = 1
+		AND `padded`.`barcode` != trim(`padded`.`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))
+		AND (`scanned`.`product_id` != `padded`.`id` OR `scanned`.`is_base` = 0)
+);--> statement-breakpoint
 UPDATE `products`
 SET `barcode` = NULL
 WHERE `id` IN (

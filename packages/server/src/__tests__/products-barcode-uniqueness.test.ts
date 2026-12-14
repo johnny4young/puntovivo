@@ -47,6 +47,11 @@ function seedDuplicateBarcodes(sqlite: Database.Database) {
   insertProduct.run('prod-t2-dup', 'tenant-2', 'Tenant 2 duplicate', 'SKU-T2D', 'DUP-01', 1);
   insertProduct.run('prod-trim', 'tenant-1', 'Trimmed only', 'SKU-TR', ' SOLO-01 ', 1);
   insertProduct.run('prod-clean', 'tenant-1', 'Untouched', 'SKU-C', 'CLEAN-01', 1);
+  // A padded code never scans, so it must not take the code from a package that does.
+  insertProduct.run('prod-padded-case', 'tenant-1', 'Padded case code', 'SKU-PC', 'CASE-01 ', 1);
+  insertProduct.run('prod-case', 'tenant-1', 'Sold by case', 'SKU-CA', null, 1);
+  insertProduct.run('prod-padded-own', 'tenant-1', 'Padded rival', 'SKU-PO', 'OWN-01 ', 1);
+  insertProduct.run('prod-own', 'tenant-1', 'Own base code', 'SKU-O', 'OWN-01 ', 1);
   sqlite.exec(`
     UPDATE products SET version = 4, sync_version = 7, sync_status = 'synced', updated_at = '2026-01-01T00:00:00.000Z';
     UPDATE products SET sync_version = NULL WHERE id = 'prod-nbsp';
@@ -64,6 +69,10 @@ function seedDuplicateBarcodes(sqlite: Database.Database) {
   // A packaging code shadowed by an active product barcode never scanned, so it is cleared.
   insertPackaging.run('uxp-shadowed', 'prod-a-later', 'unit-a', 1, 1, 'DUP-01');
   insertPackaging.run('uxp-t2', 'prod-t2', 'unit-t2', 12, 0, 'PACK-DUP');
+  insertPackaging.run('uxp-scans-case', 'prod-case', 'unit-b', 12, 0, 'CASE-01');
+  // The own base presentation may repeat the product code, and it wins the scan over another case.
+  insertPackaging.run('uxp-own-base', 'prod-own', 'unit-b', 1, 1, 'OWN-01');
+  insertPackaging.run('uxp-own-loser', 'prod-case', 'unit-a', 6, 0, 'OWN-01');
   sqlite.exec("UPDATE unit_x_product SET updated_at = '2026-01-01T00:00:00.000Z'");
 }
 
@@ -108,6 +117,12 @@ const CLEARED_ROWS = [
     barcode: 'PACK-DUP',
     unitId: 'unit-b',
   }),
+  clearedRow('packaging', 'uxp-own-loser', {
+    productId: 'prod-case',
+    name: 'Sold by case',
+    barcode: 'OWN-01',
+    unitId: 'unit-a',
+  }),
   clearedRow('packaging', 'uxp-shadowed', {
     productId: 'prod-a-later',
     name: 'Later duplicate',
@@ -128,6 +143,16 @@ const CLEARED_ROWS = [
     productId: 'prod-padded',
     name: 'Padded duplicate',
     barcode: '  DUP-01  ',
+  }),
+  clearedRow('product', 'prod-padded-case', {
+    productId: 'prod-padded-case',
+    name: 'Padded case code',
+    barcode: 'CASE-01 ',
+  }),
+  clearedRow('product', 'prod-padded-own', {
+    productId: 'prod-padded-own',
+    name: 'Padded rival',
+    barcode: 'OWN-01 ',
   }),
   clearedRow('product', 'prod-t2-dup', {
     tenantId: 'tenant-2',
@@ -258,6 +283,10 @@ for (const encrypted of [false, true]) {
           'prod-t2-dup': null,
           'prod-trim': 'SOLO-01',
           'prod-clean': 'CLEAN-01',
+          'prod-padded-case': null,
+          'prod-case': null,
+          'prod-padded-own': null,
+          'prod-own': 'OWN-01',
         });
         expect(
           Object.fromEntries(
@@ -275,6 +304,9 @@ for (const encrypted of [false, true]) {
           'uxp-live': 'LIVE-PACK',
           'uxp-shadowed': null,
           'uxp-t2': 'PACK-DUP',
+          'uxp-scans-case': 'CASE-01',
+          'uxp-own-base': 'OWN-01',
+          'uxp-own-loser': null,
         });
 
         expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
@@ -300,6 +332,10 @@ for (const encrypted of [false, true]) {
           'prod-t2-dup': BUMPED,
           'prod-trim': BUMPED,
           'prod-clean': UNTOUCHED,
+          'prod-padded-case': BUMPED,
+          'prod-case': BUMPED,
+          'prod-padded-own': BUMPED,
+          'prod-own': BUMPED,
         });
         expect(
           sqlite
@@ -308,7 +344,7 @@ for (const encrypted of [false, true]) {
             )
             .pluck()
             .all()
-        ).toEqual(['uxp-case', 'uxp-shadowed']);
+        ).toEqual(['uxp-case', 'uxp-own-loser', 'uxp-shadowed']);
 
         const insert = sqlite.prepare(
           "INSERT INTO products (id, tenant_id, name, sku, barcode, is_active) VALUES (?, 'tenant-1', ?, ?, 'DUP-01', ?)"
@@ -323,7 +359,7 @@ for (const encrypted of [false, true]) {
           expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
           expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({
             valid: true,
-            checkedCount: 6,
+            checkedCount: 9,
             unchainedCount: 0,
             anchored: encrypted,
           });

@@ -19,6 +19,7 @@ import {
   products,
   sitePeripherals,
   sites,
+  syncOutbox,
   tenants,
   unitXProduct,
   units,
@@ -770,5 +771,29 @@ describe('products.lookupByBarcode', () => {
     await expect(
       admin.products.update({ id: original.id, version: deleted.version, isActive: true })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('syncs the barcode it stored when the typed code is padded or blank', async () => {
+    const admin = appRouter.createCaller(makeContext('admin'));
+    for (const [typed, stored] of [
+      ['  SYNC-EAN ', 'SYNC-EAN'],
+      ['   ', null],
+    ] as const) {
+      const { id } = await admin.products.create({
+        name: 'Sincronizado',
+        sku: `SKU-SYNC-${nanoid(6)}`,
+        price: 100,
+        cost: 50,
+        barcode: typed,
+      });
+      createdProductIds.add(id);
+      const event = await getDatabase()
+        .select({ payload: syncOutbox.payload })
+        .from(syncOutbox)
+        .where(and(eq(syncOutbox.entityType, 'products'), eq(syncOutbox.entityId, id)))
+        .get();
+      expect((await admin.products.getById({ id })).barcode).toBe(stored);
+      expect(event?.payload).toMatchObject({ barcode: stored });
+    }
   });
 });
