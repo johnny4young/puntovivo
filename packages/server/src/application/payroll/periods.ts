@@ -5,9 +5,9 @@ import type { z } from 'zod';
 import type { DatabaseInstance } from '../../db/index.js';
 import { payrollPeriods, payrollRuns, tenants, type PayrollPeriod } from '../../db/schema.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
-import { resolveColombiaPayrollPolicy } from '../../services/payroll/policy.js';
+import { readTenantPayrollAnnualOverrides } from '../../services/payroll/annual-overrides.js';
+import { resolveColombiaPayrollPolicySegments } from '../../services/payroll/policy.js';
 import { resolveTenantBusinessClock } from '../../services/pharmacy/business-clock.js';
-import { addCalendarDays } from '../../services/reports/day-window.js';
 import { closePayrollPeriodInput, createPayrollPeriodInput } from '../../trpc/schemas/payroll.js';
 import type { WorkforceCommandContext } from '../workforce/writer.js';
 import { withPayrollWriter } from '../workforce/writer.js';
@@ -20,10 +20,17 @@ function validateClock(countryCode: string): void {
   if (countryCode !== 'CO') denyPayroll('country');
 }
 
-function validatePolicyWindow(fromDate: string, untilDate: string): void {
-  const first = resolveColombiaPayrollPolicy(fromDate);
-  const last = resolveColombiaPayrollPolicy(addCalendarDays(untilDate, -1));
-  if (!first || !last || first.policyVersion !== last.policyVersion) denyPayroll('policy');
+function validatePolicyWindow(
+  db: DatabaseInstance,
+  tenantId: string,
+  fromDate: string,
+  untilDate: string
+): void {
+  const overrides = readTenantPayrollAnnualOverrides(db, tenantId);
+  const resolved = resolveColombiaPayrollPolicySegments(fromDate, untilDate, overrides);
+  if (!resolved.ok) {
+    denyPayroll('policy', { missingDate: resolved.missingDate });
+  }
 }
 
 function finishPeriod(
@@ -43,10 +50,10 @@ export async function createPayrollPeriod(
   const input = createPayrollPeriodInput.parse(raw);
   const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
   validateClock(clock.countryCode);
-  validatePolicyWindow(input.fromDate, input.untilDate);
   return withPayrollWriter(
     ctx,
     tx => {
+      validatePolicyWindow(tx, ctx.tenantId, input.fromDate, input.untilDate);
       const tenant = tx
         .select({ currencyCode: tenants.defaultCurrencyCode })
         .from(tenants)
