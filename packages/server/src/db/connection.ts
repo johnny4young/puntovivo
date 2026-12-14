@@ -29,6 +29,11 @@ import {
   normalizeSqliteBusyTimeoutMs,
 } from './options.js';
 import { assertSchemaNotNewerThanApp } from './schema-downgrade-guard.js';
+import {
+  createPreMigrationBackup,
+  hasPendingMigrations,
+  isFileBackedDbPath,
+} from './pre-migration-backup.js';
 import * as schema from './schema.js';
 import { seedDefaultData } from './seed.js';
 import type { DatabaseInstance } from './types.js';
@@ -128,6 +133,8 @@ async function initializeDatabaseCandidate(
     encryptionKey,
     sqliteBusyTimeoutMs,
     nativeBindingPath,
+    appVersion,
+    preMigrationBackupDir,
   } = options;
   const effectiveMigrationsFolder = migrationsFolder ?? getDefaultMigrationsFolder();
   const busyTimeoutMs = normalizeSqliteBusyTimeoutMs(sqliteBusyTimeoutMs);
@@ -268,7 +275,10 @@ async function initializeDatabaseCandidate(
     // refused downgrade never mutates `__drizzle_migrations` (the guard is
     // count-based, so unaligned timestamps cannot affect its verdict), and
     // before drizzleMigrate touches anything.
-    assertSchemaNotNewerThanApp(sqlite, effectiveMigrationsFolder);
+    assertSchemaNotNewerThanApp(sqlite, effectiveMigrationsFolder, {
+      dbPath,
+      preMigrationBackupDir,
+    });
 
     // Recover one known development-era tracking gap conservatively: some
     // v1.7.0 databases already carry the complete 0011 checkout-timing schema
@@ -324,6 +334,24 @@ async function initializeDatabaseCandidate(
       }
     };
     const appliedMigrationsBefore = countAppliedMigrations();
+
+    // Automatic encrypted pre-migration backup: when an existing on-disk
+    // database has pending migrations, snapshot it with the exact same cipher
+    // key BEFORE Drizzle runs any DDL. Any backup failure aborts boot cleanly
+    // without touching the schema.
+    if (
+      appliedMigrationsBefore > 0 &&
+      isFileBackedDbPath(dbPath) &&
+      hasPendingMigrations(sqlite, effectiveMigrationsFolder)
+    ) {
+      const backupPath = createPreMigrationBackup({
+        sqlite,
+        dbPath,
+        appVersion,
+        backupDir: preMigrationBackupDir,
+      });
+      dbLog.info({ dbPath, backupPath }, 'created automatic pre-migration database backup');
+    }
 
     // table-rebuild migrations (e.g. adding a CHECK to a core
     // table) must run with foreign-key enforcement OFF at the connection

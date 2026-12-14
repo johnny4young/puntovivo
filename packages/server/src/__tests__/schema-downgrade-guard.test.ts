@@ -90,10 +90,36 @@ describe('assertSchemaNotNewerThanApp (A-06)', () => {
     try {
       expect(() => assertSchemaNotNewerThanApp(sqlite, folder)).toThrow(SchemaNewerThanAppError);
       expect(() => assertSchemaNotNewerThanApp(sqlite, folder)).toThrow(
-        /NEWER than this build[\s\S]*restore the pre-update database backup/
+        /NEWER than this build[\s\S]*No automatic pre-migration backup was found/
       );
     } finally {
       rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('includes the real pre-migration backup path in SchemaNewerThanAppError when one exists', () => {
+    const folder = journalFolderWith(appliedCount - 1);
+    const backupDir = mkdtempSync(join(tmpdir(), 'pv-downgrade-bak-'));
+    const backupFile = join(
+      backupDir,
+      'puntovivo-pre-migration-v1.22.0-2026-06-01T12-00-00-000Z-abcd1234.db'
+    );
+    writeFileSync(backupFile, 'backup-bytes', 'utf8');
+    try {
+      let caught: unknown;
+      try {
+        assertSchemaNotNewerThanApp(sqlite, folder, { preMigrationBackupDir: backupDir });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(SchemaNewerThanAppError);
+      const err = caught as SchemaNewerThanAppError;
+      expect(err.code).toBe('SCHEMA_NEWER_THAN_APP');
+      expect(err.latestPreMigrationBackupPath).toBe(backupFile);
+      expect(err.message).toContain(backupFile);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+      rmSync(backupDir, { recursive: true, force: true });
     }
   });
 

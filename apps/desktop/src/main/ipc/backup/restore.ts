@@ -6,11 +6,16 @@
 
 import { app, dialog, type OpenDialogOptions } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, chmod, copyFile, lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeDeviceIdToDir } from '../../device-id-store.js';
-import { SchemaNewerThanAppError } from '@puntovivo/server/desktop-main';
+import {
+  listPreMigrationBackupsAsync,
+  SchemaNewerThanAppError,
+  type PreMigrationBackupEntry,
+} from '@puntovivo/server/desktop-main';
 import {
   assertRestorableSchema,
   assertSqliteIntegrity,
@@ -30,7 +35,10 @@ import { t } from '../../i18n';
 import * as desktopSession from '../../session/desktopSession.js';
 import type { BackupIpcDeps, DesktopDatabaseActionResult } from './contracts.js';
 import { backupLog } from './runtime.js';
-import { runRecoverableDatabaseRestore } from '../../database-restore-transaction.js';
+import {
+  preserveDatabaseCopy,
+  runRecoverableDatabaseRestore,
+} from '../../database-restore-transaction.js';
 
 export async function handleRestoreDatabaseBackup(
   deps: BackupIpcDeps
@@ -464,6 +472,199 @@ export async function handleProvideRestoreKey(
     if (!keepPending && pendingRestore === pending) {
       await clearPendingRestore();
     }
+  }
+}
+
+export interface PreMigrationBackupSummary {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+  appVersion: string | null;
+}
+
+export async function handleListPreMigrationBackups(
+  deps: Pick<BackupIpcDeps, 'dbPath'>
+): Promise<{ success: boolean; backups: PreMigrationBackupSummary[]; error?: string }> {
+  desktopSession.requireOneOfRoles(['admin']);
+  try {
+    const entries = await listPreMigrationBackupsAsync(deps.dbPath);
+    return {
+      success: true,
+      backups: entries.map(entry => ({
+        filename: entry.filename,
+        sizeBytes: entry.sizeBytes,
+        createdAt: entry.createdAt,
+        appVersion: entry.appVersion,
+      })),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : t('backup.restoreFailed');
+    backupLog.error({ err: error }, 'failed to list pre-migration backups');
+    return { success: false, backups: [], error: message };
+  }
+}
+
+async function stagePreMigrationBackupFile(
+  sourcePath: string,
+  stagingDir: string,
+  resolveEncryptionKey: () => Promise<string>
+): Promise<{ stagedDbPath: string; encryptionKey: string }> {
+  const sourceStat = await lstat(sourcePath);
+  if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) {
+    throw new Error('Pre-migration backup must be a regular local file');
+  }
+  const stagedDbPath = join(stagingDir, 'puntovivo.db');
+  await copyFile(sourcePath, stagedDbPath, constants.COPYFILE_EXCL);
+  await chmod(stagedDbPath, 0o600);
+
+  // Desktop pre-migration backups are always SQLCipher-encrypted with this install's key.
+  // Never accept or re-anchor a planted cleartext file.
+  const encryptionKey = await resolveEncryptionKey();
+  await assertSqliteIntegrity(stagedDbPath, { encryptionKey });
+  return { stagedDbPath, encryptionKey };
+}
+
+/**
+ * Restore an automatic pre-migration backup chosen by its enumerated filename.
+ * Rejects any filename not present in the device's `pre-migration/` listing so
+ * the renderer can never request an arbitrary filesystem path.
+ */
+export async function handleRestorePreMigrationBackup(
+  deps: BackupIpcDeps,
+  filename: unknown
+): Promise<DesktopDatabaseActionResult> {
+  desktopSession.requireOneOfRoles(['admin']);
+  if (typeof filename !== 'string' || filename.trim().length === 0) {
+    return {
+      success: false,
+      cancelled: false,
+      error: t('backup.preMigrationNotFound'),
+    };
+  }
+
+  const entry: PreMigrationBackupEntry | undefined = (
+    await listPreMigrationBackupsAsync(deps.dbPath)
+  ).find(item => item.filename === filename);
+  if (!entry) {
+    return {
+      success: false,
+      cancelled: false,
+      error: t('backup.preMigrationNotFound'),
+    };
+  }
+
+  const stagingDir = await mkdtemp(join(tmpdir(), 'puntovivo-restore-premig-'));
+  try {
+    const { stagedDbPath, encryptionKey } = await stagePreMigrationBackupFile(
+      entry.path,
+      stagingDir,
+      deps.resolveDatabaseEncryptionKey
+    );
+    await swapRestoredDatabase(deps, { dbPath: stagedDbPath, format: 'sqlite' }, encryptionKey);
+    backupLog.info({ filename: entry.filename }, 'pre-migration backup restored');
+    return {
+      success: true,
+      cancelled: false,
+      path: entry.path,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : t('backup.restoreFailed');
+    backupLog.error(
+      { err: error, filename: entry.filename },
+      'failed to restore pre-migration backup'
+    );
+    return {
+      success: false,
+      cancelled: false,
+      error: message,
+    };
+  } finally {
+    await rm(stagingDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Find the newest pre-migration backup that opens under this install's SQLCipher
+ * key AND whose schema is compatible with `migrationsPath`.
+ */
+export async function findCompatibleOfflinePreMigrationBackup(options: {
+  dbPath: string;
+  migrationsPath: string;
+  resolveDatabaseEncryptionKey: () => Promise<string>;
+}): Promise<PreMigrationBackupEntry | null> {
+  const candidates = await listPreMigrationBackupsAsync(options.dbPath);
+  for (const entry of candidates) {
+    const stagingDir = await mkdtemp(join(tmpdir(), 'puntovivo-restore-probe-'));
+    try {
+      const { stagedDbPath, encryptionKey } = await stagePreMigrationBackupFile(
+        entry.path,
+        stagingDir,
+        options.resolveDatabaseEncryptionKey
+      );
+      assertRestorableSchema(stagedDbPath, {
+        encryptionKey,
+        migrationsFolder: options.migrationsPath,
+      });
+      return entry;
+    } catch {
+      // Incompatible schema or corrupt candidate — check older backups.
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true });
+    }
+  }
+  return null;
+}
+
+/**
+ * Offline recovery path used during desktop boot when the embedded server
+ * refused to start because the database schema is newer than this app build.
+ * Preserves a safety copy of the replaced newer database before swapping.
+ */
+export async function restorePreMigrationBackupOffline(options: {
+  backupPath: string;
+  dbPath: string;
+  migrationsPath: string;
+  auditAnchorStatePath: string;
+  resolveDatabaseEncryptionKey: () => Promise<string>;
+  replaceAuditAnchorState: BackupIpcDeps['replaceAuditAnchorState'];
+}): Promise<{ preservedNewerDbPath: string }> {
+  const stagingDir = await mkdtemp(join(tmpdir(), 'puntovivo-restore-downgrade-'));
+  try {
+    const { stagedDbPath, encryptionKey } = await stagePreMigrationBackupFile(
+      options.backupPath,
+      stagingDir,
+      options.resolveDatabaseEncryptionKey
+    );
+    const targetAuditAnchorPoints = readAuditAnchorHeadPoints(stagedDbPath, encryptionKey);
+    assertRestorableSchema(stagedDbPath, {
+      encryptionKey,
+      migrationsFolder: options.migrationsPath,
+    });
+
+    // The safety copy is the only way back to post-upgrade records, so no copy means no restore.
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const preservedNewerDbPath = await preserveDatabaseCopy({
+      dbPath: options.dbPath,
+      encryptionKey,
+      destination: `${options.dbPath}.before-downgrade-restore-${stamp}.db`,
+    });
+
+    await runRecoverableDatabaseRestore({
+      dbPath: options.dbPath,
+      targetDatabasePath: stagedDbPath,
+      currentEncryptionKey: encryptionKey,
+      auditAnchorStatePath: options.auditAnchorStatePath,
+      targetAuditAnchorPoints,
+      replaceAuditAnchorState: options.replaceAuditAnchorState,
+      log: backupLog,
+    });
+    backupLog.info(
+      { backupPath: options.backupPath, preservedNewerDbPath },
+      'offline downgrade recovery restored backup'
+    );
+    return { preservedNewerDbPath };
+  } finally {
+    await rm(stagingDir, { recursive: true, force: true });
   }
 }
 

@@ -31,7 +31,14 @@
     "passphraseUnsupported": "This computer does not encrypt its database, so the backup cannot be protected with a passphrase.",
     "passphraseTooShort": "The backup passphrase must be at least 10 characters.",
     "createInProgress": "Another backup creation is already in progress.",
-    "diskSpaceLow": "There is not enough free disk space for this backup. Free up space or choose another drive."
+    "diskSpaceLow": "There is not enough free disk space for this backup. Free up space or choose another drive.",
+    "preMigrationNotFound": "That automatic pre-migration backup is no longer available on this computer.",
+    "preMigrationDowngradeTitle": "Database requires a newer version",
+    "preMigrationDowngradeMessage": "This database was upgraded by a newer version of Puntovivo, so this build cannot open it directly.\n\nA compatible automatic pre-migration backup from {{date}} was found:\n{{path}}\n\nWARNING: Restoring rolls back all sales, cash sessions, and changes recorded after {{date}}. A safety copy of the current database is saved beside it before replacing.",
+    "preMigrationDowngradeRestoreCta": "Restore pre-migration backup",
+    "preMigrationDowngradeQuitCta": "Quit",
+    "preMigrationDowngradeAuthUnavailable": "This database was upgraded by a newer version of Puntovivo, so this build cannot open it.\n\nRestoring the automatic backup from {{date}} requires the operating system sign-in (Touch ID or Windows Hello), which this computer does not offer. Open the newer version of Puntovivo instead.",
+    "preMigrationDowngradeRestoreFailed": "The automatic pre-migration backup could not be restored: {{reason}}"
   },
   "print": {
     "receiptFailed": "Receipt printing failed",
@@ -65,7 +72,9 @@
     "fatalCorruption": "This computer's database is damaged, so Puntovivo closed to avoid making it worse. Restore the latest backup. Support code: {{code}}",
     "fatalKey": "Puntovivo could not open the database with this computer's key and closed. Contact support before opening it again. Support code: {{code}}",
     "fatalRestartLoop": "Puntovivo's internal server stopped several times within a few minutes, so the app closed. Open it again; if it happens again, contact support. Support code: {{code}}",
-    "fatalRestartFailed": "Puntovivo's internal server did not start again after the last operation, so the app closed. Open it again; if it does not open, contact support. Support code: {{code}}"
+    "fatalRestartFailed": "Puntovivo's internal server did not start again after the last operation, so the app closed. Open it again; if it does not open, contact support. Support code: {{code}}",
+    "fatalSchemaDowngrade": "This database was migrated by a newer version of Puntovivo. Install the newer version or restore a pre-migration backup. Support code: {{code}}",
+    "fatalPreMigrationBackup": "Puntovivo could not create a safety backup before upgrading the database, so the migration was cancelled and no data was altered. Free up disk space and try again. Support code: {{code}}"
   },
   "recovery": {
     "osAuthPromptDarwin": "reset your Puntovivo administrator password",
