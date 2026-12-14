@@ -86,5 +86,9 @@
     "testErrorTitle": "La prueba de IA falló",
     "transcribeSuccessTitle": "Transcripción exitosa",
     "transcribeErrorTitle": "La transcripción falló"
+  },
+  "server": {
+    "AI_MODEL_RETIRED": "El modelo {{model}} fue retirado por {{provider}}. Deje el campo vacío para usar {{defaultModel}} o elija un modelo compatible.",
+    "AI_MODEL_UNKNOWN": "El modelo {{model}} no es compatible con {{provider}}. Elija uno de los modelos compatibles: {{supportedModels}}."
   }
 }

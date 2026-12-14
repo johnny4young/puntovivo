@@ -86,5 +86,9 @@
     "testErrorTitle": "AI test call failed",
     "transcribeSuccessTitle": "Transcription succeeded",
     "transcribeErrorTitle": "Transcription failed"
+  },
+  "server": {
+    "AI_MODEL_RETIRED": "Model {{model}} has been retired by {{provider}}. Leave the field blank to use {{defaultModel}} or choose a supported model.",
+    "AI_MODEL_UNKNOWN": "Unknown model {{model}} for provider {{provider}}. Choose one of the supported models: {{supportedModels}}."
   }
 }

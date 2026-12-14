@@ -94,9 +94,10 @@ describe('0125_migrate_retired_ai_models migration', () => {
 
       expect(sqlite.pragma('foreign_key_check')).toEqual([]);
 
-      const rows = sqlite
-        .prepare('SELECT id, settings FROM tenants ORDER BY id')
-        .all() as Array<{ id: string; settings: string }>;
+      const rows = sqlite.prepare('SELECT id, settings FROM tenants ORDER BY id').all() as Array<{
+        id: string;
+        settings: string;
+      }>;
       const parsed = Object.fromEntries(rows.map(r => [r.id, JSON.parse(r.settings)]));
 
       expect(parsed['t-retired-sonnet'].ai.modelId).toBeNull();

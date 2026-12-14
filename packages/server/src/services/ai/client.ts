@@ -245,8 +245,7 @@ export async function writeAISettings(
   patch: WriteAISettingsPatch
 ): Promise<AISettings> {
   const current = await resolveAISettings(db, tenantId);
-  const nextProviderId =
-    patch.providerId !== undefined ? patch.providerId : current.providerId;
+  const nextProviderId = patch.providerId !== undefined ? patch.providerId : current.providerId;
   const normalizedPatchModelId =
     patch.modelId === undefined
       ? undefined

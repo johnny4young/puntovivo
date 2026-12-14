@@ -927,7 +927,10 @@ describe('settings round-trip', () => {
   it('rejects unknown and retired models with localized error codes and clears foreign overrides on provider switch', async () => {
     const db = getDatabase();
     await expect(
-      writeAISettings(db, tenantId, { providerId: 'anthropic', modelId: 'claude-sonnet-4-5-20250929' })
+      writeAISettings(db, tenantId, {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4-5-20250929',
+      })
     ).rejects.toMatchObject({ cause: { errorCode: 'AI_MODEL_RETIRED' } });
 
     await expect(
