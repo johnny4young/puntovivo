@@ -490,9 +490,9 @@
       },
       "preMigration": {
         "title": "Pre-migration backups",
-        "description": "Created before schema upgrades (keeps last 3).",
         "restoreAction": "Restore",
-        "versionBadge": "v{{version}}",
+        "versionBadge": "Before v{{version}}",
+        "unreadable": "Cannot be opened with the current key",
         "confirmTitle": "Restore pre-migration backup",
         "confirmMessage": "Replaces the database with {{filename}}, discarding later changes, and reloads. Continue?",
         "confirmCta": "Restore backup"

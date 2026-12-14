@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -107,6 +107,7 @@ describe('CompanyBackupCard', () => {
           sizeBytes: 2_097_152,
           createdAt: '2026-06-01T12:00:00.000Z',
           appVersion: '1.22.0',
+          restorable: true,
         },
       ],
     });
@@ -143,7 +144,8 @@ describe('CompanyBackupCard', () => {
         'puntovivo-pre-migration-m1-v1.22.0-2026-06-01T12-00-00-000Z-a1b2c3d4.db'
       )
     ).toBeInTheDocument();
-    expect(within(section).getByText('v1.22.0')).toBeInTheDocument();
+    // The version is the one whose upgrade the copy precedes, not the one that wrote its data.
+    expect(within(section).getByText('Before v1.22.0')).toBeInTheDocument();
 
     await user.click(
       screen.getByTestId(
@@ -158,6 +160,118 @@ describe('CompanyBackupCard', () => {
     expect(restorePreMigrationBackup).toHaveBeenCalledWith(
       'puntovivo-pre-migration-m1-v1.22.0-2026-06-01T12-00-00-000Z-a1b2c3d4.db'
     );
+  });
+
+  describe('pre-migration listing', () => {
+    const copy = (filename: string, restorable = true) => ({
+      filename,
+      sizeBytes: 2048,
+      createdAt: '2026-06-01T12:00:00.000Z',
+      appVersion: '1.22.0',
+      restorable,
+    });
+    const listed = (...backups: ReturnType<typeof copy>[]) => ({ success: true, backups });
+
+    function stubElectron(overrides: Partial<NonNullable<typeof window.electron>>) {
+      window.electron = {
+        getAppVersion: vi.fn(),
+        getServerUrl: vi.fn(),
+        getAutoUpdateStatus: vi.fn(),
+        checkForAppUpdates: vi.fn(),
+        restartToApplyAppUpdate: vi.fn(),
+        getTraySettings: vi.fn(),
+        updateTraySettings: vi.fn(),
+        getThemePreference: vi.fn(),
+        updateThemePreference: vi.fn(),
+        getReceiptPrintSettings: vi.fn(),
+        updateReceiptPrintSettings: vi.fn(),
+        printReceipt: vi.fn(),
+        restoreDatabaseBackup: vi.fn(),
+        createDatabaseBackup: vi.fn(),
+        ...overrides,
+      };
+    }
+
+    it.each([
+      [
+        'creating a backup',
+        async (user: ReturnType<typeof userEvent.setup>) => {
+          await user.click(screen.getByRole('button', { name: /create backup/i }));
+          await user.click(screen.getByTestId('backup-create-confirm'));
+        },
+      ],
+      [
+        'restoring a listed copy',
+        async (user: ReturnType<typeof userEvent.setup>) => {
+          await user.click(screen.getByTestId('restore-premigration-first.db'));
+          await user.click(screen.getAllByRole('button', { name: /restore backup/i }).at(-1)!);
+        },
+      ],
+      [
+        'rotating the key',
+        async (user: ReturnType<typeof userEvent.setup>) => {
+          await user.click(screen.getByTestId('backup-rotate-key'));
+          await user.click(screen.getByRole('button', { name: 'Rotate key' }));
+        },
+      ],
+      [
+        'returning to the window',
+        async () => {
+          await act(async () => {
+            fireEvent.focus(window);
+          });
+        },
+      ],
+    ])('shows the files on disk after %s', async (_name, perform) => {
+      const user = userEvent.setup();
+      const listPreMigrationBackups = vi.fn().mockResolvedValue(listed(copy('first.db')));
+      const done = { success: true, cancelled: false };
+      stubElectron({
+        listPreMigrationBackups,
+        createDatabaseBackup: vi.fn().mockResolvedValue(done),
+        restorePreMigrationBackup: vi.fn().mockResolvedValue(done),
+        rotateDbEncryptionKey: vi.fn().mockResolvedValue({ success: true }),
+      });
+      renderWithToast(<CompanyBackupCard />);
+      expect(await screen.findByText('first.db')).toBeInTheDocument();
+
+      listPreMigrationBackups.mockResolvedValue(listed(copy('second.db')));
+      await perform(user);
+
+      expect(await screen.findByText('second.db')).toBeInTheDocument();
+      expect(screen.queryByText('first.db')).not.toBeInTheDocument();
+    });
+
+    it('ignores a slow earlier read that answers after a newer one', async () => {
+      let answerFirst: (value: ReturnType<typeof listed>) => void = () => {};
+      const listPreMigrationBackups = vi
+        .fn()
+        .mockReturnValueOnce(new Promise(resolve => (answerFirst = resolve)))
+        .mockResolvedValue(listed(copy('current.db')));
+      stubElectron({ listPreMigrationBackups });
+      renderWithToast(<CompanyBackupCard />);
+      fireEvent.focus(window);
+      expect(await screen.findByText('current.db')).toBeInTheDocument();
+
+      await act(async () => answerFirst(listed(copy('stale.db'))));
+
+      await waitFor(() => expect(screen.getByText('current.db')).toBeInTheDocument());
+      expect(screen.queryByText('stale.db')).not.toBeInTheDocument();
+    });
+
+    it('marks a copy that does not open and offers no restore for it', async () => {
+      stubElectron({
+        listPreMigrationBackups: vi
+          .fn()
+          .mockResolvedValue(listed(copy('good.db'), copy('retired-key.db', false))),
+      });
+      renderWithToast(<CompanyBackupCard />);
+
+      expect(await screen.findByTestId('restore-premigration-good.db')).toBeEnabled();
+      expect(screen.queryByTestId('restore-premigration-retired-key.db')).not.toBeInTheDocument();
+      const row = screen.getByText('retired-key.db').closest('li')!;
+      expect(within(row).getByText('Cannot be opened with the current key')).toBeInTheDocument();
+    });
   });
 
   it('passes a valid passphrase through and rejects a short one inline', async () => {

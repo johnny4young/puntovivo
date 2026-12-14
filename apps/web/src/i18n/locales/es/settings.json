@@ -490,9 +490,9 @@
       },
       "preMigration": {
         "title": "Respaldos previos a migración",
-        "description": "Creados antes de actualizar el esquema (conserva 3).",
         "restoreAction": "Restaurar",
-        "versionBadge": "v{{version}}",
+        "versionBadge": "Antes de la v{{version}}",
+        "unreadable": "No se puede abrir con la clave actual",
         "confirmTitle": "Restaurar respaldo previo a migración",
         "confirmMessage": "Reemplaza la base con {{filename}}, descarta cambios posteriores y recarga la app. ¿Continuar?",
         "confirmCta": "Restaurar respaldo"

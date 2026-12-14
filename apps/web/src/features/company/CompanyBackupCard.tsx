@@ -10,7 +10,7 @@ import {
   Save,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ConfirmModal, Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
@@ -22,7 +22,7 @@ import { BackupProtectionPanel } from './BackupProtectionPanel';
 import { BackupCloudVaultPanel } from './BackupCloudVaultPanel';
 import { BackupRestoreDrillPanel } from './BackupRestoreDrillPanel';
 import { BackupSchedulePanel } from './BackupSchedulePanel';
-import { Button } from '@/components/ui';
+import { Badge, Button } from '@/components/ui';
 import { DeepLinkFocusTarget } from '@/components/experience/DeepLinkFocusTarget';
 import { generateBackupPassphrase } from './backupPassphrase';
 type BackupAction = 'backup' | 'restore' | 'rotate' | null;
@@ -42,6 +42,7 @@ interface PreMigrationBackupItem {
   sizeBytes: number;
   createdAt: string;
   appVersion: string | null;
+  restorable: boolean;
 }
 function formatPreMigrationSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -89,6 +90,33 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
   const electron = typeof window !== 'undefined' ? window.electron : undefined;
   const isDesktop = Boolean(electron);
 
+  // Reads overlap when an action ends while another is in flight; only the latest may win.
+  const latestListingRef = useRef(0);
+  const refreshPreMigrationBackups = useCallback(() => {
+    const listing = ++latestListingRef.current;
+    void electron
+      ?.listPreMigrationBackups?.()
+      .then(result => {
+        if (result.success && listing === latestListingRef.current) {
+          setPreMigrationBackups(result.backups);
+        }
+      })
+      .catch(() => {
+        // Optional desktop recovery listing; keep what is on screen if unavailable.
+      });
+  }, [electron]);
+
+  useEffect(() => {
+    if (activeAction !== null) return;
+    refreshPreMigrationBackups();
+  }, [activeAction, refreshPreMigrationBackups]);
+
+  useEffect(() => {
+    // Copies can also be added or removed from the file manager.
+    window.addEventListener('focus', refreshPreMigrationBackups);
+    return () => window.removeEventListener('focus', refreshPreMigrationBackups);
+  }, [refreshPreMigrationBackups]);
+
   useEffect(() => {
     let cancelled = false;
     void electron
@@ -99,16 +127,6 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
       .catch(() => {
         // Non-secret status probe; the button stays enabled and the
         // rotation handler reports its own closed error codes.
-      });
-    void electron
-      ?.listPreMigrationBackups?.()
-      .then(result => {
-        if (!cancelled && result.success) {
-          setPreMigrationBackups(result.backups);
-        }
-      })
-      .catch(() => {
-        // Optional desktop recovery listing; omit section if unavailable.
       });
     return () => {
       cancelled = true;
@@ -631,14 +649,9 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
               className="rounded-2xl border border-line bg-surface-2/60 p-4 space-y-3"
               data-testid="pre-migration-backups-section"
             >
-              <div className="space-y-0.5">
-                <h3 className="text-sm font-semibold text-secondary-950">
-                  {t('company.backup.preMigration.title')}
-                </h3>
-                <p className="text-xs text-secondary-500">
-                  {t('company.backup.preMigration.description')}
-                </p>
-              </div>
+              <h3 className="text-sm font-semibold text-secondary-950">
+                {t('company.backup.preMigration.title')}
+              </h3>
               <ul className="divide-y divide-line rounded-xl border border-line bg-surface-1">
                 {preMigrationBackups.map(entry => (
                   <li
@@ -664,17 +677,21 @@ export function CompanyBackupCard({ focusRestore = false }: CompanyBackupCardPro
                         {formatPreMigrationSize(entry.sizeBytes)}
                       </p>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="compact"
-                      disabled={activeAction !== null}
-                      data-testid={`restore-premigration-${entry.filename}`}
-                      onClick={() => setSelectedPreMigrationBackup(entry.filename)}
-                    >
-                      <HardDriveDownload aria-hidden="true" />
-                      {t('company.backup.preMigration.restoreAction')}
-                    </Button>
+                    {entry.restorable ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="compact"
+                        disabled={activeAction !== null}
+                        data-testid={`restore-premigration-${entry.filename}`}
+                        onClick={() => setSelectedPreMigrationBackup(entry.filename)}
+                      >
+                        <HardDriveDownload aria-hidden="true" />
+                        {t('company.backup.preMigration.restoreAction')}
+                      </Button>
+                    ) : (
+                      <Badge variant="warning">{t('company.backup.preMigration.unreadable')}</Badge>
+                    )}
                   </li>
                 ))}
               </ul>
