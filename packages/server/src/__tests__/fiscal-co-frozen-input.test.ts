@@ -309,6 +309,11 @@ describe('a tip larger than the sale', () => {
     expect(intent()).toMatchObject(refused);
     expect(numbers()).toBe(before);
 
+    await api().sales.void({ id: sale.id, reason: 'Propina' });
+    await server.fiscalWorker.tickOnce(tenantId);
+    const documents = db.select().from(fiscalDocuments).all();
+    expect(documents.filter(document => document.sourceId === sale.id)).toEqual([]);
+
     const allowed = await sell(10_000, { tipAmount: 10_000 });
     expect((await waitForDocument(allowed.id, 'DEE')).xmlRef).toContain(
       '<cbc:BaseAmount currencyID="COP">10000.00</cbc:BaseAmount>'
