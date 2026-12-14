@@ -89,16 +89,14 @@ export function ProductsPage() {
   // Realized 30-day gross margin per product is loaded on demand so opening
   // Products does not trigger a full 30-day margin scan on the server thread.
   const [showMarginColumn, setShowMarginColumn] = useState(false);
-  const [marginWindow] = useState(createMarginWindow);
+  const [marginWindow, setMarginWindow] = useState(createMarginWindow);
   const marginQuery = trpc.reports.profit.margin.useQuery(marginWindow, {
     enabled: isAdmin && showMarginColumn,
     staleTime: 5 * 60_000,
   });
   const marginByProduct = useMemo(() => {
-    if (!isAdmin || !showMarginColumn) return null;
-    return new Map(
-      (marginQuery.data?.products ?? []).map(row => [row.productId, row.grossMarginPct])
-    );
+    if (!isAdmin || !showMarginColumn || !marginQuery.data) return null;
+    return new Map(marginQuery.data.products.map(row => [row.productId, row.grossMarginPct]));
   }, [isAdmin, showMarginColumn, marginQuery.data]);
 
   // the semantic-search toggle/state machine + module gate lives in
@@ -534,7 +532,13 @@ export function ProductsPage() {
                 <button
                   type="button"
                   aria-pressed={showMarginColumn}
-                  onClick={() => setShowMarginColumn(current => !current)}
+                  onClick={() => {
+                    setShowMarginColumn(current => {
+                      const next = !current;
+                      if (next) setMarginWindow(createMarginWindow());
+                      return next;
+                    });
+                  }}
                   data-testid="toggle-product-margin-column"
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors',
@@ -560,6 +564,18 @@ export function ProductsPage() {
                 tone="warning"
                 icon={AlertTriangle}
                 title={translateServerError(marginQuery.error, t, t('table.marginUnavailable'))}
+                action={
+                  <button
+                    type="button"
+                    className="btn-outline text-xs"
+                    onClick={() => {
+                      setMarginWindow(createMarginWindow());
+                      void marginQuery.refetch();
+                    }}
+                  >
+                    {t('errors:boundary.retry')}
+                  </button>
+                }
                 role="alert"
               />
             )}

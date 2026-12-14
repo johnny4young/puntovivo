@@ -932,5 +932,9 @@ describe('ProductsPage default column set', () => {
       enabled?: boolean;
     };
     expect(enabledOptions?.enabled).toBe(true);
+    // While margin data has not arrived yet, rows must not show the "no sales" tooltip.
+    expect(
+      screen.queryByTitle(i18next.t('products:table.marginNoSales'))
+    ).not.toBeInTheDocument();
   });
 });

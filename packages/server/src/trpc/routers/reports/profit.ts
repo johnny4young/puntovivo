@@ -44,24 +44,35 @@ export const profitReportsRouter = router({
       ...(scopedSiteId ? { siteId: scopedSiteId } : {}),
       ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
     };
+    // Clamp live/future upper bounds to request start so mid-query writes across
+    // monthly chunk yields cannot half-enter later slices.
+    const requestStartIso = new Date().toISOString();
     if (input.fromDay && input.toDay) {
       const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
       const { startIso } = resolveUtcDayWindow(input.fromDay, locale.timezone);
       const { endExclusiveIso } = resolveUtcDayWindow(input.toDay, locale.timezone);
+      const clampedTo =
+        startIso <= requestStartIso && endExclusiveIso > requestStartIso
+          ? requestStartIso
+          : endExclusiveIso;
       return computeProfitMarginReportChunked(ctx.db, {
         tenantId: ctx.tenantId,
         fromDate: startIso,
-        toDate: endExclusiveIso,
-        toDateExclusive: true,
+        toDate: clampedTo,
+        toDateExclusive: clampedTo === endExclusiveIso,
         limit: input.limit,
         ...filterFields,
       });
     }
+    const fromIso = new Date(input.fromDate!).toISOString();
+    const rawToIso = new Date(input.toDate!).toISOString();
+    const toIso =
+      fromIso <= requestStartIso && rawToIso > requestStartIso ? requestStartIso : rawToIso;
     return computeProfitMarginReportChunked(ctx.db, {
       tenantId: ctx.tenantId,
       // Stored timestamps are UTC ISO text, so offsets must be normalized before comparing.
-      fromDate: new Date(input.fromDate!).toISOString(),
-      toDate: new Date(input.toDate!).toISOString(),
+      fromDate: fromIso,
+      toDate: toIso,
       limit: input.limit,
       ...filterFields,
     });

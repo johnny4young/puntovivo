@@ -56,6 +56,7 @@ let mockLoading = false;
 let mockError: { message: string } | null = null;
 let mockSites: Array<{ id: string; name: string; isActive: boolean }> = [];
 let lastMarginInput: Record<string, unknown> | null = null;
+let lastMarginOptions: { enabled?: boolean } | null = null;
 const exportToCSVMock = vi.fn();
 const downloadFileMock = vi.fn();
 
@@ -95,8 +96,9 @@ vi.mock('@/lib/trpc', () => ({
     reports: {
       profit: {
         margin: {
-          useQuery: (input: Record<string, unknown>) => {
+          useQuery: (input: Record<string, unknown>, options?: { enabled?: boolean }) => {
             lastMarginInput = input;
+            lastMarginOptions = options ?? null;
             return {
               data: mockData,
               isLoading: mockLoading,
@@ -386,5 +388,16 @@ describe('ProfitMarginReportPage', () => {
     } finally {
       await act(() => i18n.changeLanguage('es'));
     }
+  });
+
+  it('disables the query and explains the 366-day limit when the selected range exceeds 366 days', () => {
+    render(<ProfitMarginReportPage />);
+    const fromInput = screen.getByLabelText(/desde|from/i, { selector: 'input' });
+    const toInput = screen.getByLabelText(/hasta|to/i, { selector: 'input' });
+    fireEvent.change(fromInput, { target: { value: '2024-01-01' } });
+    fireEvent.change(toInput, { target: { value: '2025-12-31' } });
+
+    expect(lastMarginOptions?.enabled).toBe(false);
+    expect(screen.getByRole('alert')).toHaveTextContent(/366/);
   });
 });

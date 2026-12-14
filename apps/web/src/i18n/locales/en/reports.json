@@ -20,6 +20,7 @@
     },
     "loading": "Loading the report…",
     "error": "The profitability report could not be loaded.",
+    "rangeTooLarge": "Select a date range of up to {{maxDays}} days to calculate profitability.",
     "summary": {
       "revenue": "Net product revenue",
       "cogs": "Cost of goods sold",

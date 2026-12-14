@@ -20,7 +20,7 @@
  */
 
 import { normalizedQuantity, roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, asc, eq, inArray, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lt, lte, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   cashSessions,
@@ -399,33 +399,48 @@ function findEligibleSaleIdsForSlice(
   const upperCompletedCondition = slice.exclusive
     ? lt(completedAt, slice.to)
     : lte(completedAt, slice.to);
-  const datedReturnUpperSql = slice.exclusive
-    ? sql`dated_return.created_at < ${slice.to}`
-    : sql`dated_return.created_at <= ${slice.to}`;
+  const datedReturnUpperCondition = slice.exclusive
+    ? lt(saleReturns.createdAt, slice.to)
+    : lte(saleReturns.createdAt, slice.to);
   const siteFilterCondition = buildSiteFilterCondition(input.tenantId, input.siteId);
 
-  const rows = db
+  // Split into two slice-bounded range scans so SQLite uses the date indexes
+  // instead of walking store history from the beginning on every monthly slice.
+  const directRows = db
     .select({ id: sales.id })
     .from(sales)
     .where(
       and(
         eq(sales.tenantId, input.tenantId),
         eq(sales.status, 'completed'),
+        gte(completedAt, slice.from),
         upperCompletedCondition,
-        ...(siteFilterCondition ? [siteFilterCondition] : []),
-        sql`(${completedAt} >= ${slice.from} or exists (
-          select 1 from sale_returns dated_return
-          where dated_return.tenant_id = ${input.tenantId}
-            and dated_return.sale_id = ${sales.id}
-            and dated_return.created_at >= ${slice.from}
-            and ${datedReturnUpperSql}
-        ))`
+        ...(siteFilterCondition ? [siteFilterCondition] : [])
       )
     )
-    .orderBy(asc(sales.id))
     .all();
 
-  return rows.map(row => row.id);
+  const returnRows = db
+    .select({ id: sales.id })
+    .from(saleReturns)
+    .innerJoin(sales, eq(saleReturns.saleId, sales.id))
+    .where(
+      and(
+        eq(saleReturns.tenantId, input.tenantId),
+        gte(saleReturns.createdAt, slice.from),
+        datedReturnUpperCondition,
+        eq(sales.tenantId, input.tenantId),
+        eq(sales.status, 'completed'),
+        upperCompletedCondition,
+        ...(siteFilterCondition ? [siteFilterCondition] : [])
+      )
+    )
+    .all();
+
+  const merged = new Set<string>();
+  for (const row of directRows) merged.add(row.id);
+  for (const row of returnRows) merged.add(row.id);
+  return [...merged].sort();
 }
 
 /**
@@ -465,7 +480,6 @@ export async function computeProfitMarginReportChunked(
   const slices = splitIntoMonthlySlices(input.fromDate, input.toDate, input.toDateExclusive);
   const acc = createProfitMarginAccumulator();
   const seenSaleIds = new Set<string>();
-  let chunksProcessed = 0;
 
   for (const slice of slices) {
     const sliceSaleIds = db.transaction(
@@ -487,19 +501,16 @@ export async function computeProfitMarginReportChunked(
         },
         { behavior: 'deferred' }
       );
-      chunksProcessed += 1;
       await yieldToEventLoop();
       if (options?.onChunk) await options.onChunk();
     }
 
     if (pendingIds.length === 0 && slices.length > 1) {
-      chunksProcessed += 1;
       await yieldToEventLoop();
       if (options?.onChunk) await options.onChunk();
     }
   }
 
-  void chunksProcessed;
   return finalizeProfitMarginReport(acc, input.limit);
 }
 

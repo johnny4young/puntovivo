@@ -59,6 +59,18 @@ function presetRange(
 }
 
 /** Realized gross & net margin over tenant-local calendar days (admin-only finance surface). */
+const MAX_PROFIT_MARGIN_RANGE_DAYS = 366;
+
+function inclusiveCalendarDays(fromYmd: string, toYmd: string): number {
+  const fromParts = fromYmd.split('-').map(Number);
+  const toParts = toYmd.split('-').map(Number);
+  if (fromParts.length !== 3 || toParts.length !== 3) return 0;
+  const fromUtc = Date.UTC(fromParts[0]!, fromParts[1]! - 1, fromParts[2]!);
+  const toUtc = Date.UTC(toParts[0]!, toParts[1]! - 1, toParts[2]!);
+  if (!Number.isFinite(fromUtc) || !Number.isFinite(toUtc)) return 0;
+  return Math.floor((toUtc - fromUtc) / 86_400_000) + 1;
+}
+
 export function ProfitMarginReportPage() {
   const { t } = useTranslation('reports');
   const locale = useResolvedLocale();
@@ -89,7 +101,10 @@ export function ProfitMarginReportPage() {
     [fromDate, toDate, selectedSiteId, selectedMethod]
   );
 
+  const rangeTooLarge = inclusiveCalendarDays(fromDate, toDate) > MAX_PROFIT_MARGIN_RANGE_DAYS;
+
   const marginQuery = trpc.reports.profit.margin.useQuery(input, {
+    enabled: !rangeTooLarge,
     staleTime: 30_000,
     placeholderData: keepPreviousData,
   });
@@ -97,7 +112,7 @@ export function ProfitMarginReportPage() {
   // While new filters load, the tables still show the previous answer; the
   // exports are named after the new range, so they wait for fresh data.
   const stale = marginQuery.isPlaceholderData;
-  const data: ProfitMarginReport | undefined = marginQuery.data;
+  const data: ProfitMarginReport | undefined = rangeTooLarge ? undefined : marginQuery.data;
   const summary = data?.summary;
   const products = data?.products ?? [];
   const byPaymentMethod = data?.byPaymentMethod ?? [];
@@ -283,9 +298,20 @@ export function ProfitMarginReportPage() {
         )}
       </div>
 
-      {marginQuery.isLoading && <p className="text-sm text-secondary-500">{t('margin.loading')}</p>}
+      {rangeTooLarge && (
+        <StatusStrip
+          tone="warning"
+          icon={AlertTriangle}
+          title={t('margin.rangeTooLarge', { maxDays: MAX_PROFIT_MARGIN_RANGE_DAYS })}
+          role="alert"
+        />
+      )}
 
-      {marginQuery.error && (
+      {!rangeTooLarge && marginQuery.isLoading && (
+        <p className="text-sm text-secondary-500">{t('margin.loading')}</p>
+      )}
+
+      {!rangeTooLarge && marginQuery.error && (
         <StatusStrip
           tone="danger"
           icon={AlertTriangle}
