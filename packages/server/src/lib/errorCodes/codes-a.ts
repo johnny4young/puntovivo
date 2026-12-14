@@ -882,4 +882,6 @@ export const SERVER_ERROR_CODES_A = {
   FISCAL_NUMBERING_RESOLUTION_UNUSABLE: 'FISCAL_NUMBERING_RESOLUTION_UNUSABLE',
   /** Frozen IVA + INC line buckets do not reconstruct the sale header tax total. */
   FISCAL_TAX_TOTAL_MISMATCH: 'FISCAL_TAX_TOTAL_MISMATCH',
+  /** DIAN NC/ND correction concept code does not match the operation or original document kind. */
+  FISCAL_CORRECTION_CONCEPT_INVALID: 'FISCAL_CORRECTION_CONCEPT_INVALID',
 } as const;

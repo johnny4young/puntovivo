@@ -46,9 +46,16 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { CONSUMIDOR_FINAL, type FiscalEnvironment } from '../cufe.js';
 import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
+import { resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import type { EmitFiscalDocumentResult } from './types.js';
-import { isCountryFiscalEnabled, isDianEnabled, splitIssueTimestamp } from './helpers.js';
+import {
+  isCountryFiscalEnabled,
+  isDianEnabled,
+  issuedCufe,
+  resolveOriginalSaleFiscalDocument,
+  splitIssueTimestamp,
+} from './helpers.js';
 import { resolveBuyer, resolveFiscalDocumentSnapshot } from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
@@ -118,6 +125,10 @@ export async function enqueueFiscalEmission(args: {
   // sale lifecycle can forward `args.originalCufe` (typed
   // `string | undefined`) without violating `exactOptionalPropertyTypes`.
   originalCufe?: string | undefined;
+  originalKind?: FiscalDocumentKind | undefined;
+  originalDocumentNumber?: string | undefined;
+  correctionConceptCode?: string | undefined;
+  correctionDescription?: string | undefined;
   reasonCode?: string | undefined;
   environment?: FiscalEnvironment | undefined;
 }): Promise<EmitFiscalDocumentResult | null> {
@@ -263,6 +274,11 @@ export async function enqueueFiscalEmission(args: {
 
   const { issueDate, issueTime } = splitIssueTimestamp(new Date(), locale.timezone);
 
+  const originalDocument =
+    kind === 'NC' || kind === 'ND'
+      ? resolveOriginalSaleFiscalDocument(db, tenantId, saleId)
+      : undefined;
+
   const adapterTemplate: Omit<FiscalAdapterIssueInput, 'resolution'> = {
     tenantId,
     source,
@@ -276,19 +292,30 @@ export async function enqueueFiscalEmission(args: {
     issuerName: issuerName ?? undefined,
     // Persisted in the outbox payload: only the fiscal branch, never secrets.
     tenantSettings: freezeFiscalSettings(tenantSettings, adapter.countryCode),
-    currencyCode: locale.currency,
-    localeCode: locale.locale,
+    currencyCode: originalDocument?.currencyCode ?? locale.currency,
+    localeCode: originalDocument?.localeCode ?? locale.locale,
     paymentMethod: sale.paymentMethod,
-    buyer: {
-      taxId: buyer.taxId,
-      taxIdTypeCode: buyer.taxIdTypeCode,
-      name: buyer.name,
-      email: buyer.email,
-      address: buyer.address,
-      city: buyer.city,
-      department: buyer.department,
-      country: buyer.country,
-    },
+    buyer: originalDocument
+      ? {
+          taxId: originalDocument.buyerTaxId,
+          taxIdTypeCode: originalDocument.buyerTaxIdTypeCode,
+          name: originalDocument.buyerName,
+          email: originalDocument.buyerEmail,
+          address: originalDocument.buyerAddress,
+          city: originalDocument.buyerCity,
+          department: originalDocument.buyerDepartment,
+          country: originalDocument.buyerCountry,
+        }
+      : {
+          taxId: buyer.taxId,
+          taxIdTypeCode: buyer.taxIdTypeCode,
+          name: buyer.name,
+          email: buyer.email,
+          address: buyer.address,
+          city: buyer.city,
+          department: buyer.department,
+          country: buyer.country,
+        },
     subtotal: documentAmounts.subtotal,
     // bucketed from the frozen lines so an INC sale hashes its
     // consumption tax into the CUFE's '04' slot instead of the IVA one.
@@ -298,9 +325,24 @@ export async function enqueueFiscalEmission(args: {
     discountAmount: documentAmounts.discountAmount,
     totalAmount: documentAmounts.total,
     lines: adapterLines,
-    originalCufe: args.originalCufe,
+    originalCufe: args.originalCufe ?? issuedCufe(originalDocument),
+    originalKind: args.originalKind ?? originalDocument?.kind,
+    originalDocumentNumber: args.originalDocumentNumber ?? originalDocument?.documentNumber,
+    correctionConceptCode: args.correctionConceptCode,
+    correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
   };
+
+  if (adapter.countryCode === 'CO' && (kind === 'NC' || kind === 'ND')) {
+    const discrepancy = resolveDianDiscrepancyResponse(adapterTemplate);
+    if (!discrepancy.ok || !adapterTemplate.originalCufe) {
+      args.log.warn(
+        { tenantId, kind, reason: discrepancy.ok ? 'original_not_issued' : discrepancy.reason },
+        'fiscal note is not valid for DIAN; skipping enqueue before numbering'
+      );
+      return null;
+    }
+  }
 
   const fiscalDocumentId = nanoid();
   // Placeholder CUFE — random unique token that satisfies the
@@ -377,7 +419,8 @@ export async function enqueueFiscalEmission(args: {
       // rolls back: no folio burned, no fiscal_documents row created,
       // no outbox row enqueued.
       if (adapter.countryCode === 'CL') {
-        const buyerHasRut = !!buyer.taxId && buyer.taxId !== CONSUMIDOR_FINAL.taxId;
+        const { taxId } = adapterTemplate.buyer;
+        const buyerHasRut = !!taxId && taxId !== CONSUMIDOR_FINAL.taxId;
         const tipoDte = mapInternalKindToTipoDte(source, buyerHasRut);
         const allocation = allocateNextFolio(writeTx, { tenantId, tipoDte });
         adapterInput.chileAllocation = {
@@ -403,22 +446,22 @@ export async function enqueueFiscalEmission(args: {
           documentNumber,
           cufe: placeholderCufe,
           status: 'pending',
-          customerId: buyer.customerId,
-          buyerTaxId: buyer.taxId,
-          buyerTaxIdTypeCode: buyer.taxIdTypeCode,
-          buyerName: buyer.name,
-          buyerEmail: buyer.email,
-          buyerAddress: buyer.address,
-          buyerCity: buyer.city,
-          buyerDepartment: buyer.department,
-          buyerCountry: buyer.country,
+          customerId: originalDocument ? originalDocument.customerId : buyer.customerId,
+          buyerTaxId: adapterTemplate.buyer.taxId,
+          buyerTaxIdTypeCode: adapterTemplate.buyer.taxIdTypeCode,
+          buyerName: adapterTemplate.buyer.name,
+          buyerEmail: adapterTemplate.buyer.email,
+          buyerAddress: adapterTemplate.buyer.address,
+          buyerCity: adapterTemplate.buyer.city,
+          buyerDepartment: adapterTemplate.buyer.department,
+          buyerCountry: adapterTemplate.buyer.country,
           subtotal: documentAmounts.subtotal,
           taxAmount: documentAmounts.taxAmount,
           discountAmount: documentAmounts.discountAmount,
           totalAmount: documentAmounts.total,
-          currencyCode: locale.currency,
-          localeCode: locale.locale,
-          originalCufe: args.originalCufe ?? null,
+          currencyCode: adapterTemplate.currencyCode,
+          localeCode: adapterTemplate.localeCode,
+          originalCufe: adapterTemplate.originalCufe ?? null,
           reasonCode: args.reasonCode ?? null,
           providerId: adapter.providerId,
           providerResponse: null,

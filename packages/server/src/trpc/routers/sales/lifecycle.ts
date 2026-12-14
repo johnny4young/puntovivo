@@ -244,6 +244,7 @@ export const salesLifecycleProcedures = {
       const result = await returnSaleService(buildLifecycleContext(ctx), {
         id: input.id,
         reason: input.reason,
+        correctionConceptCode: input.correctionConceptCode,
         approvalRequestId: input.approvalRequestId,
         items: input.items,
         destination: input.destination,
@@ -266,6 +267,7 @@ export const salesLifecycleProcedures = {
       const result = await voidSaleService(buildLifecycleContext(ctx), {
         id: input.id,
         reason: input.reason,
+        correctionConceptCode: input.correctionConceptCode,
         approvalRequestId: input.approvalRequestId,
       });
       return result.sale;

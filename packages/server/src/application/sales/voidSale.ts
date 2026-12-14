@@ -105,6 +105,7 @@ export interface VoidSaleInput {
   id: string;
   // explicit `| undefined` on Zod-optional field.
   reason?: string | null | undefined;
+  correctionConceptCode?: '2' | undefined;
   approvalRequestId?: string | undefined;
 }
 
@@ -247,6 +248,7 @@ export async function voidSale(
         },
       })
     : null;
+  const cleanReason = input.reason?.trim() || undefined;
   const preparedFiscalIntent =
     originalSaleSiteId && fiscalSnapshot
       ? await prepareSaleFiscalIntent({
@@ -265,7 +267,9 @@ export async function voidSale(
           sourceId: input.id,
           kind: 'NC',
           originalCufe: await getOriginalSaleDocumentCufe(ctx.db, ctx.tenantId, input.id),
-          reasonCode: input.reason ?? undefined,
+          correctionConceptCode: '2',
+          correctionDescription: cleanReason,
+          reasonCode: cleanReason,
         })
       : null;
 

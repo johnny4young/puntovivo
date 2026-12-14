@@ -30,6 +30,10 @@ export interface EmitFiscalDocumentArgs {
   // `originalCufe: maybeCufe` (built from a nullable DB row) without
   // violating `exactOptionalPropertyTypes`.
   originalCufe?: string | undefined;
+  originalKind?: FiscalDocumentKind | undefined;
+  originalDocumentNumber?: string | undefined;
+  correctionConceptCode?: string | undefined;
+  correctionDescription?: string | undefined;
   reasonCode?: string | undefined;
   /** Country-specific adapter selected by the sale lifecycle caller. */
   adapter: FiscalAdapter;
