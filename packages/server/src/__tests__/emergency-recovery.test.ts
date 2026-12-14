@@ -526,6 +526,18 @@ describe('emergency recovery code lifecycle', () => {
     ).rejects.toMatchObject({ cause: { errorCode: 'AUTH_RECOVERY_INVALID' } });
   });
 
+  async function reopenMemoryServer() {
+    server = await createServer({
+      dbPath: ':memory:',
+      port: 0,
+      seedData: false,
+    });
+    server.db
+      .insert(tenants)
+      .values({ id: tenantId, name: 'Test Store', slug: `store-${tenantId}`, isActive: true })
+      .run();
+  }
+
   it('runs standalone CLI end-to-end with 0600 output file and never writes an empty file on failure', async () => {
     await server.close();
     closeDatabase();
@@ -706,8 +718,16 @@ describe('emergency recovery code lifecycle', () => {
       } finally {
         rmSync(desktopDir, { recursive: true, force: true });
       }
+    } finally {
+      await reopenMemoryServer();
+    }
+  });
 
-      // Encrypted standalone DB preserves audit chain head MAC and allows server restart + recoverWithCode.
+  it('recovers with a code the CLI issued on an encrypted database', async () => {
+    await server.close();
+    closeDatabase();
+    try {
+      // The CLI keeps the audit chain head, so the server still starts.
       const encKey = 'a'.repeat(64);
       const encDbPath = join(tempDir, 'cli-encrypted.db');
       const encServer = await createServer({
@@ -775,15 +795,7 @@ describe('emergency recovery code lifecycle', () => {
       await booted.close();
       closeDatabase();
     } finally {
-      server = await createServer({
-        dbPath: ':memory:',
-        port: 0,
-        seedData: false,
-      });
-      server.db
-        .insert(tenants)
-        .values({ id: tenantId, name: 'Test Store', slug: `store-${tenantId}`, isActive: true })
-        .run();
+      await reopenMemoryServer();
     }
   });
 });
