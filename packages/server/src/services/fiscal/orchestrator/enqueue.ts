@@ -46,7 +46,10 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { CONSUMIDOR_FINAL, type FiscalEnvironment } from '../cufe.js';
 import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
-import { resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
+import {
+  resolveDianDiscrepancyResponse,
+  validateColombiaMonetaryTotals,
+} from '../packs/co/ubl21-xml.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import type { EmitFiscalDocumentResult } from './types.js';
 import {
@@ -345,6 +348,17 @@ export async function enqueueFiscalEmission(args: {
       args.log.warn(
         { tenantId, kind, reason: discrepancy.ok ? 'original_not_issued' : discrepancy.reason },
         'fiscal note is not valid for DIAN; skipping enqueue before numbering'
+      );
+      return null;
+    }
+  }
+
+  if (adapter.countryCode === 'CO') {
+    const monetaryCheck = validateColombiaMonetaryTotals(adapterTemplate);
+    if (!monetaryCheck.ok) {
+      args.log.warn(
+        { tenantId, kind, reason: monetaryCheck.message },
+        'fiscal totals do not reconcile; skipping enqueue before numbering'
       );
       return null;
     }

@@ -1,6 +1,6 @@
 /**
  * DIAN tip & service charge modeled as header `cac:AllowanceCharge` (`ChargeIndicator=true`)
- * + `ChargeTotalAmount`, without synthetic 0%-VAT product lines (#664).
+ * + `ChargeTotalAmount`, without synthetic 0%-VAT product lines.
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { FiscalAdapterIssueInput } from '../services/fiscal/adapter.js';
@@ -11,6 +11,8 @@ import {
 } from '../services/fiscal/packs/co/ubl21-xml.js';
 import { ColombiaDianAdapter } from '../services/fiscal/packs/co/dian-adapter.js';
 import { ColombiaMockAdapter } from '../services/fiscal/packs/co/mock-adapter.js';
+import type { DatabaseInstance } from '../db/index.js';
+import { hydrateLegacyHeaderCharges } from '../services/fiscal/orchestrator/helpers.js';
 import { serializeCfdi40 } from '../services/fiscal/packs/mx/cfdi40-xml/serialize.js';
 
 function makeFevWithCharges(
@@ -93,7 +95,7 @@ function makeFevWithCharges(
   };
 }
 
-describe('DIAN tip & service charge header AllowanceCharge (#664)', () => {
+describe('DIAN tip & service charge header AllowanceCharge', () => {
   it('emits tip and service charge as header AllowanceCharge (ChargeIndicator=true) with ReasonCode, MultiplierFactorNumeric, and ChargeTotalAmount', () => {
     const input = makeFevWithCharges();
     const totals = computeColombiaLegalMonetaryTotals(input);
@@ -119,6 +121,51 @@ describe('DIAN tip & service charge header AllowanceCharge (#664)', () => {
     expect(xml).toContain('<cbc:ChargeTotalAmount currencyID="COP">15.00</cbc:ChargeTotalAmount>');
     expect(xml).toContain('<cbc:PayableAmount currencyID="COP">123.00</cbc:PayableAmount>');
     expect(xml).not.toContain('<cac:InvoiceLine><cbc:ID>2</cbc:ID>');
+  });
+
+  it('replays a return frozen with its charges as lines without counting them twice', () => {
+    const product = makeFevWithCharges().lines[0]!;
+    const chargeLine = (lineNumber: number, kind: string, productName: string, amount: number) => ({
+      ...product,
+      lineNumber,
+      productName,
+      productSku: null,
+      unitPrice: amount,
+      taxRate: 0,
+      taxAmount: 0,
+      lineTotal: amount,
+      taxCategoryCode: '01',
+      taxComponents: [
+        {
+          componentKey: `return-adjustment:${kind}`,
+          taxKind: 'iva' as const,
+          taxRate: 0,
+          taxableAmount: amount,
+          taxAmount: 0,
+          taxCategoryCode: '01',
+          position: 0,
+        },
+      ],
+    });
+    const { tipAmount: _tip, serviceChargeAmount: _service, ...current } = makeFevWithCharges();
+    const legacy: FiscalAdapterIssueInput = {
+      ...current,
+      source: 'return',
+      kind: 'NC',
+      subtotal: 115,
+      lines: [
+        product,
+        chargeLine(2, 'tip', 'Propina', 10),
+        chargeLine(3, 'service_charge', 'Cargo por servicio', 5),
+      ],
+    };
+    // The payload is complete, so hydration must not need the database.
+    const hydrated = hydrateLegacyHeaderCharges({} as DatabaseInstance, 'tenant', legacy);
+    expect(hydrated).toMatchObject({ subtotal: 115, tipAmount: 0, serviceChargeAmount: 0 });
+    expect(validateColombiaMonetaryTotals(hydrated)).toMatchObject({
+      ok: true,
+      monetary: { payableAmount: 123 },
+    });
   });
 
   it('reconciles simultaneous line discount, header discount, tip, and service charge across FEV, DEE, NC, and ND', () => {

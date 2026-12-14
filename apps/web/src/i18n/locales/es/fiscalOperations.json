@@ -58,6 +58,7 @@
         "original_dee_not_accepted": "Esperando la aceptación de la factura original antes de emitir la nota crédito.",
         "original_dee_changed": "La referencia de la factura original ya no coincide con su valor congelado.",
         "original_dee_contract_changed": "La factura original usa un contrato de país o proveedor diferente.",
+        "monetary_total_mismatch": "Los totales del documento no concilian con sus líneas y cargos. Reintentar no lo corrige.",
         "invalid_discrepancy_response": "El concepto de corrección no es válido para el documento original.",
         "FISCAL_INTENT_MATERIALIZATION_FAILED": "La creación del documento falló y continúa en una cola segura."
       }

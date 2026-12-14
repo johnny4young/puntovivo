@@ -696,6 +696,13 @@ function materializeClaimedIntent(
             reason: discrepancy.reason,
           });
         }
+        const monetaryCheck = validateColombiaMonetaryTotals(adapterInput);
+        if (!monetaryCheck.ok) {
+          throw new FiscalIntentBlockedError('monetary_total_mismatch', {
+            message: monetaryCheck.message,
+            ...monetaryCheck.details,
+          });
+        }
       }
       if (payload.countryCode === 'CL') {
         const buyerHasRut =
