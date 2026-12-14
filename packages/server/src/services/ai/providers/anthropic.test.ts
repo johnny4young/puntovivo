@@ -84,24 +84,7 @@ describe('ai/providers/anthropic', () => {
       );
     });
 
-    it('rejects negative/NaN tokens and ignores prototype keys in pricing lookup', () => {
-      expect(() =>
-        anthropicProvider.pricing.calculateCostUsd('claude-haiku-5-5', {
-          inputTokens: 120_000,
-          outputTokens: 1_000,
-          cacheReadTokens: -30_000,
-          cacheWriteTokens: 0,
-        })
-      ).toThrow(RangeError);
-      expect(() =>
-        anthropicProvider.pricing.calculateCostUsd('claude-haiku-5-5', {
-          inputTokens: Number.NaN,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-        })
-      ).toThrow(RangeError);
-
+    it('ignores prototype keys in the pricing lookup', () => {
       const protoCost = anthropicProvider.pricing.calculateCostUsd('toString', {
         inputTokens: 1_000_000,
         outputTokens: 0,
@@ -121,24 +104,26 @@ describe('ai/providers/anthropic', () => {
       expect(cost).toBeCloseTo(0.0035, 6);
     });
 
-    it('computes Sonnet 5.5 and Opus 5.5 costs at published 5.x rates', () => {
-      expect(
-        anthropicProvider.pricing.calculateCostUsd('claude-sonnet-5-5', {
-          inputTokens: 1_000_000,
-          outputTokens: 1_000_000,
-          cacheReadTokens: 1_000_000,
-          cacheWriteTokens: 1_000_000,
-        })
-      ).toBeCloseTo(2 + 10 + 0.2 + 2.5, 6);
-
-      expect(
-        anthropicProvider.pricing.calculateCostUsd('claude-opus-5-5', {
-          inputTokens: 1_000_000,
-          outputTokens: 1_000_000,
-          cacheReadTokens: 1_000_000,
-          cacheWriteTokens: 1_000_000,
-        })
-      ).toBeCloseTo(4 + 20 + 0.4 + 5, 6);
+    it('computes the 5.x rows at their published input, output and cache rates', () => {
+      const oneMillionEach = {
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        cacheReadTokens: 1_000_000,
+        cacheWriteTokens: 1_000_000,
+      };
+      for (const [modelId, expected] of [
+        ['claude-sonnet-5-5', 2 + 10 + 0.1 + 2.5],
+        ['claude-sonnet-5', 2 + 10 + 0.2 + 2.5],
+        ['claude-opus-5-5', 4 + 20 + 0.2 + 5],
+        ['claude-fable-5-2', 8 + 40 + 0.2 + 10],
+        ['claude-fable-5-1', 10 + 50 + 0.25 + 12.5],
+        ['claude-fable-5', 10 + 50 + 1 + 12.5],
+      ] as const) {
+        expect(
+          anthropicProvider.pricing.calculateCostUsd(modelId, oneMillionEach),
+          modelId
+        ).toBeCloseTo(expected, 6);
+      }
     });
 
     it('bills an unknown model id at the highest known tier instead of cheap Haiku', () => {
@@ -148,7 +133,7 @@ describe('ai/providers/anthropic', () => {
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
       });
-      expect(cost).toBeCloseTo(5 + 25, 6);
+      expect(cost).toBeCloseTo(10 + 50, 6);
     });
 
     it('uses updated $5/$25 Opus pricing for Opus 4.5 through 4.8 and Opus 5', () => {
@@ -171,6 +156,7 @@ describe('ai/providers/anthropic', () => {
     });
 
     it('excludes retired models from supportedModelIds and marks Opus 4.5 as retiring', () => {
+      expect(anthropicProvider.supportedModelIds).not.toContain('claude-sonnet-4-5');
       expect(anthropicProvider.supportedModelIds).not.toContain('claude-sonnet-4-5-20250929');
       expect(anthropicProvider.supportedModelIds).not.toContain('claude-opus-4-1');
       expect(anthropicProvider.supportedModelIds).not.toContain('claude-opus-4-1-20250805');

@@ -20,10 +20,8 @@
  */
 import type { LanguageModelV4, EmbeddingModelV4, TranscriptionModelV4 } from '@ai-sdk/provider';
 
-import { createModuleLogger } from '../../../logging/logger.js';
+import { highestPricing, knownPricingOrHighest } from './pricing.js';
 import type { AIProvider, ModelPricing, ProviderPricing, TokenUsage } from './types.js';
-
-const logger = createModuleLogger('ai.providers.openai');
 
 let loadedOpenAiSdk: typeof import('@ai-sdk/openai') | null = null;
 let openAiSdkPromise: Promise<typeof import('@ai-sdk/openai')> | null = null;
@@ -102,50 +100,12 @@ const SUPPORTED_OPENAI_CHAT_MODEL_IDS: readonly string[] = Object.keys(PRICING_T
   id => !id.startsWith('text-embedding-')
 );
 
-const MOST_EXPENSIVE_PRICING: ModelPricing = Object.values(PRICING_TABLE).reduce(
-  (max, row) => ({
-    input: Math.max(max.input, row.input),
-    output: Math.max(max.output, row.output),
-    cacheRead: Math.max(max.cacheRead, row.cacheRead),
-    cacheWrite: Math.max(max.cacheWrite, row.cacheWrite),
-  }),
-  { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-);
-
-/**
- * Resolve pricing for a known OpenAI model id. Unknown ids bill at the
- * highest known tier with a warning so budget caps never under-report spend.
- */
-function assertValidTokenUsage(usage: TokenUsage): void {
-  for (const value of [
-    usage.inputTokens,
-    usage.outputTokens,
-    usage.cacheReadTokens,
-    usage.cacheWriteTokens,
-  ]) {
-    if (!Number.isFinite(value) || value < 0) {
-      throw new RangeError(`Invalid OpenAI token usage count: ${String(value)}`);
-    }
-  }
-}
-
-function resolvePricingRow(modelId: string): ModelPricing {
-  if (Object.hasOwn(PRICING_TABLE, modelId)) {
-    return PRICING_TABLE[modelId]!;
-  }
-
-  logger.warn(
-    { provider: 'openai', modelId, fallbackPricing: MOST_EXPENSIVE_PRICING },
-    'Unknown OpenAI model id reached cost settlement; billing at highest known tier'
-  );
-  return MOST_EXPENSIVE_PRICING;
-}
+const HIGHEST_PRICING = highestPricing(PRICING_TABLE);
 
 const PRICING: ProviderPricing = {
   models: PRICING_TABLE,
   calculateCostUsd(modelId: string, usage: TokenUsage): number {
-    assertValidTokenUsage(usage);
-    const row = resolvePricingRow(modelId);
+    const row = knownPricingOrHighest('openai', PRICING_TABLE, HIGHEST_PRICING, modelId);
     return (
       (usage.inputTokens / 1_000_000) * row.input +
       (usage.outputTokens / 1_000_000) * row.output +

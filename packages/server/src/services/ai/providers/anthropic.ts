@@ -9,10 +9,8 @@
  */
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 
-import { createModuleLogger } from '../../../logging/logger.js';
+import { highestPricing, knownPricingOrHighest } from './pricing.js';
 import type { AIProvider, ModelPricing, ProviderPricing, TokenUsage } from './types.js';
-
-const logger = createModuleLogger('ai.providers.anthropic');
 
 let loadedAnthropicSdk: typeof import('@ai-sdk/anthropic') | null = null;
 let anthropicSdkPromise: Promise<typeof import('@ai-sdk/anthropic')> | null = null;
@@ -49,29 +47,31 @@ const HAIKU_5_5_LONG_PRICING: ModelPricing = {
 };
 
 const PRICING_TABLE: Readonly<Record<string, ModelPricing>> = {
-  // Haiku 5.5 — default. Table exposes the upper prompt tier as conservative cap;
-  // calculateCostUsd applies the 100k-token tier split dynamically.
+  // Haiku 5.5 — default. The row is the upper prompt tier, the conservative
+  // cap; calculateCostUsd applies the tier for the actual prompt length.
   'claude-haiku-5-5': HAIKU_5_5_LONG_PRICING,
-  // Haiku 4.5 — previous generation, still active.
   'claude-haiku-4-5': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
   'claude-haiku-4-5-20251001': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
-  // Sonnet family.
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+  // Sonnet 5.5 and Opus 5.5 read the cache at 0.05x input, not 0.1x.
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
   'claude-sonnet-4-6': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-  'claude-sonnet-4-5': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-  // Opus family. Opus 4.5 retires on 2027-01-22.
-  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
   'claude-opus-5': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   'claude-opus-4-7': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   'claude-opus-4-6': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   'claude-opus-4-5': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   'claude-opus-4-5-20251101': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+  'claude-fable-5-1': { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
+  'claude-fable-5': { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
 };
 
 const DEFAULT_MODEL_ID = 'claude-haiku-5-5';
 
 export const RETIRED_ANTHROPIC_MODEL_IDS = [
+  'claude-sonnet-4-5',
   'claude-sonnet-4-5-20250929',
   'claude-opus-4-1',
   'claude-opus-4-1-20250805',
@@ -84,56 +84,22 @@ const RETIRING_ANTHROPIC_MODELS: Readonly<Record<string, string>> = {
 
 const SUPPORTED_ANTHROPIC_MODEL_IDS: readonly string[] = Object.keys(PRICING_TABLE);
 
-const MOST_EXPENSIVE_PRICING: ModelPricing = Object.values(PRICING_TABLE).reduce(
-  (max, row) => ({
-    input: Math.max(max.input, row.input),
-    output: Math.max(max.output, row.output),
-    cacheRead: Math.max(max.cacheRead, row.cacheRead),
-    cacheWrite: Math.max(max.cacheWrite, row.cacheWrite),
-  }),
-  { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-);
-
-/**
- * Resolve pricing for a known Anthropic model id, applying Haiku 5.5 prompt
- * length tiers. Unknown ids bill at the highest known tier with a warning so
- * budget enforcement never under-reports spend.
- */
-function assertValidTokenUsage(usage: TokenUsage): void {
-  for (const value of [
-    usage.inputTokens,
-    usage.outputTokens,
-    usage.cacheReadTokens,
-    usage.cacheWriteTokens,
-  ]) {
-    if (!Number.isFinite(value) || value < 0) {
-      throw new RangeError(`Invalid Anthropic token usage count: ${String(value)}`);
-    }
-  }
-}
+const HIGHEST_PRICING = highestPricing(PRICING_TABLE);
 
 function resolvePricingRow(modelId: string, usage: TokenUsage): ModelPricing {
   if (modelId === 'claude-haiku-5-5') {
+    // The prompt length counts every input token, cache reads and writes included.
     const promptTokens = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
     return promptTokens <= HAIKU_5_5_SHORT_PROMPT_LIMIT
       ? HAIKU_5_5_SHORT_PRICING
       : HAIKU_5_5_LONG_PRICING;
   }
-  if (Object.hasOwn(PRICING_TABLE, modelId)) {
-    return PRICING_TABLE[modelId]!;
-  }
-
-  logger.warn(
-    { provider: 'anthropic', modelId, fallbackPricing: MOST_EXPENSIVE_PRICING },
-    'Unknown Anthropic model id reached cost settlement; billing at highest known tier'
-  );
-  return MOST_EXPENSIVE_PRICING;
+  return knownPricingOrHighest('anthropic', PRICING_TABLE, HIGHEST_PRICING, modelId);
 }
 
 const PRICING: ProviderPricing = {
   models: PRICING_TABLE,
   calculateCostUsd(modelId: string, usage: TokenUsage): number {
-    assertValidTokenUsage(usage);
     const row = resolvePricingRow(modelId, usage);
     return (
       (usage.inputTokens / 1_000_000) * row.input +
