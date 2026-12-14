@@ -793,6 +793,20 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     expect(stored()).toMatchObject({ activeUserId: userId, pairedSiteId: siteAId });
   });
 
+  it('does not let a cashier bind a terminal through a site recorded under another kind', async () => {
+    const cashier = await seedCashier();
+    const hub = await cashier.auth.registerDevice({
+      kind: 'desktop',
+      name: 'Equipo',
+      siteId: siteBId,
+    });
+    await expect(
+      cashier.auth.registerDevice({ kind: 'hub_client', name: 'Equipo', deviceId: hub.deviceId })
+    ).rejects.toMatchObject({ cause: { errorCode: 'DEVICE_SITE_AUTHORIZATION_REQUIRED' } });
+    const ctx = await makeContext({ deviceIdHeader: hub.deviceId, siteIdHeader: siteAId });
+    expect(ctx.pairedSiteId).toBeNull();
+  });
+
   it('lets a paired terminal close the day when the business has a single site', async () => {
     const db = getDatabase();
     const now = new Date().toISOString();

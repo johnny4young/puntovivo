@@ -116,7 +116,9 @@ export async function registerDevice(
               message: 'A paired hub client cannot change its site or its kind during registration',
             });
           }
-          if (!confined && input.kind === 'hub_client' && refusesSite(input.pairedSiteId)) {
+          // A site recorded under another kind starts to confine once it is a hub client.
+          const resultingSite = input.pairedSiteId ?? existing.pairedSiteId;
+          if (!confined && input.kind === 'hub_client' && refusesSite(resultingSite)) {
             // Free the terminal, or the administrator this refusal asks for finds it taken.
             if (existing.activeUserId === input.userId) {
               tx.update(devices)
