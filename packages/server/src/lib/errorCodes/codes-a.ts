@@ -832,6 +832,8 @@ export const SERVER_ERROR_CODES_A = {
    * FISCAL_GIRO_INVALID en una iteración futura (deferred).
    */
   FISCAL_REGIMEN_INVALID: 'FISCAL_REGIMEN_INVALID',
+  /** The DANE municipality code does not belong to the selected department. */
+  FISCAL_DANE_CODE_MISMATCH: 'FISCAL_DANE_CODE_MISMATCH',
 
   // ---  pack Chile fundación ---
   /**

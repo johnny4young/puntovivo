@@ -464,6 +464,7 @@ export const KNOWN_SERVER_ERROR_CODES = [
   // ---  pack México fundación ---
   'FISCAL_RFC_INVALID',
   'FISCAL_REGIMEN_INVALID',
+  'FISCAL_DANE_CODE_MISMATCH',
   // ---  pack Chile fundación ---
   'FISCAL_RUT_INVALID',
   // ---  pack Colombia config card ---

@@ -186,6 +186,7 @@
     "FISCAL_PACK_NOT_AVAILABLE": "La emisión fiscal para este país aún no está disponible. La venta se completó sin documento fiscal; vuelva a intentarlo cuando salga el paquete del país.",
     "FISCAL_RFC_INVALID": "El RFC del emisor mexicano no es válido. Revise la longitud (12 para persona moral, 13 para persona física), la estructura, la fecha embebida y la homoclave.",
     "FISCAL_REGIMEN_INVALID": "El código de régimen fiscal o giro comercial no está en el catálogo. Elija uno de los códigos soportados.",
+    "FISCAL_DANE_CODE_MISMATCH": "El código de municipio no pertenece a ese departamento. Sus dos primeros dígitos deben coincidir con el código de departamento.",
     "FISCAL_RUT_INVALID": "El RUT del emisor chileno no es válido. Revise el formato (cuerpo-dígito verificador) y que el dígito coincida con el cuerpo.",
     "FISCAL_NIT_INVALID": "El NIT del emisor colombiano no es válido: revise el dígito de verificación (por ejemplo 900373115-3).",
     "ELECTRONIC_INVOICE_UNAVAILABLE": "La factura electrónica no está disponible en esta sede ahora. Desmarque la solicitud para cobrar con el documento POS.",

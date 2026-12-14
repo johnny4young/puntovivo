@@ -36,6 +36,8 @@ import { tenants } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getFiscalAdapter } from '../../services/fiscal/registry.js';
+import { rearmConfigurationBlockedIntents } from '../../services/fiscal/orchestrator.js';
+import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
 import { findRegimenFiscal } from '../../services/fiscal/packs/mx/catalogs/index.js';
 import { validateRfc } from '../../services/fiscal/packs/mx/rfc.js';
 import { validateNit } from '../../services/fiscal/packs/co/nit.js';
@@ -55,6 +57,7 @@ import {
 } from '../../services/fiscal/packs/cl/settings.js';
 import { peekActiveCaf } from '../../services/fiscal/packs/cl/caf-allocator.js';
 import {
+  normalizeDianTaxLevelCode,
   mergeCoFiscalSettingsIntoTenantSettings,
   readCoFiscalSettings,
   toCoFiscalSettingsView,
@@ -369,6 +372,19 @@ export const fiscalSettingsRouter = router({
       }
     }
 
+    if (
+      input.taxLevelCode !== undefined &&
+      input.taxLevelCode !== null &&
+      !normalizeDianTaxLevelCode(input.taxLevelCode)
+    ) {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'FISCAL_REGIMEN_INVALID',
+        message: `El código de responsabilidad fiscal DIAN ${input.taxLevelCode} no es válido (use O-13, O-15, O-23, O-47 o R-99-PN).`,
+        details: { field: 'fiscal.co.taxLevelCode' },
+      });
+    }
+
     // Persistencia: lee el blob actual, aplica el patch en la rama
     // fiscal.co + el flag legacy, y reescribe el blob completo
     // (preserva fiscal.mx, fiscal.cl, ai, modules, etc.).
@@ -381,13 +397,41 @@ export const fiscalSettingsRouter = router({
     if (input.environment !== undefined) partial.environment = input.environment;
     if (input.softwareId !== undefined) partial.softwareId = input.softwareId;
     if (input.softwarePin !== undefined) partial.softwarePin = input.softwarePin;
+    if (input.organizationType !== undefined) partial.organizationType = input.organizationType;
+    if (input.taxLevelCode !== undefined) {
+      partial.taxLevelCode = input.taxLevelCode && normalizeDianTaxLevelCode(input.taxLevelCode);
+    }
+    if (input.taxRegimeCode !== undefined) partial.taxRegimeCode = input.taxRegimeCode;
+    if (input.municipalityCode !== undefined) partial.municipalityCode = input.municipalityCode;
+    if (input.municipalityName !== undefined) partial.municipalityName = input.municipalityName;
+    if (input.departmentCode !== undefined) partial.departmentCode = input.departmentCode;
+    if (input.departmentName !== undefined) partial.departmentName = input.departmentName;
+    if (input.addressLine !== undefined) partial.addressLine = input.addressLine;
+    if (input.postalZone !== undefined) partial.postalZone = input.postalZone;
+    if (input.merchantRegistration !== undefined) {
+      partial.merchantRegistration = input.merchantRegistration;
+    }
+    if (input.fiscalEmail !== undefined) partial.fiscalEmail = input.fiscalEmail;
 
     const beforeCo = toCoFiscalSettingsView(readCoFiscalSettings(tenantSettings));
     const nextSettings = mergeCoFiscalSettingsIntoTenantSettings(tenantSettings, partial);
     const nextCo = readCoFiscalSettings(nextSettings);
+    if (
+      nextCo.municipalityCode &&
+      nextCo.departmentCode &&
+      !nextCo.municipalityCode.startsWith(nextCo.departmentCode)
+    ) {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'FISCAL_DANE_CODE_MISMATCH',
+        message: `El código DANE de municipio (${nextCo.municipalityCode}) no coincide con el departamento (${nextCo.departmentCode}).`,
+        details: { field: 'fiscal.co.municipalityCode' },
+      });
+    }
     const afterCo = toCoFiscalSettingsView(nextCo);
+    const validation = validateCoEmissionConfig(nextCo);
 
-    ctx.db.transaction(tx => {
+    const rearmed = ctx.db.transaction(tx => {
       tx.update(tenants)
         .set({ settings: nextSettings, updatedAt: new Date().toISOString() })
         .where(eq(tenants.id, ctx.tenantId))
@@ -402,12 +446,26 @@ export const fiscalSettingsRouter = router({
         before: { countryCode: 'CO', ...beforeCo },
         after: { countryCode: 'CO', ...afterCo },
       });
+      if (!nextCo.enabled || !validation.ok) return 0;
+      return rearmConfigurationBlockedIntents(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.user!.id,
+        countryCode: 'CO',
+        liveSettings: nextSettings,
+      });
     });
+    if (rearmed > 0) {
+      getDefaultFiscalWorker()
+        ?.tickOnce(ctx.tenantId)
+        .catch(() => {
+          /* worker owns diagnostics and the queued intents stay recoverable */
+        });
+    }
 
     return {
       ok: true as const,
-      settings: toCoFiscalSettingsView(nextCo),
-      validation: validateCoEmissionConfig(nextCo),
+      settings: afterCo,
+      validation,
     };
   }),
 

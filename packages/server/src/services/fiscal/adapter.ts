@@ -126,6 +126,13 @@ export interface FiscalAdapterResolution {
   documentNumber: string;
 }
 
+/** Drawer that rang a sale. */
+export interface FiscalPosRegister {
+  registerName: string;
+  cashierName: string | null;
+  siteName: string | null;
+}
+
 /** Full input shape for `issue()`. */
 export interface FiscalAdapterIssueInput {
   tenantId: string;
@@ -152,6 +159,8 @@ export interface FiscalAdapterIssueInput {
   paymentMethod?: string | undefined;
   resolution: FiscalAdapterResolution;
   buyer: FiscalAdapterBuyer;
+  /** Drawer that rang the sale; the Colombian POS document must name it and its cashier. */
+  posRegister?: FiscalPosRegister | undefined;
   /** Header totals — already computed by the orchestrator. */
   subtotal: number;
   ivaAmount: number;
@@ -265,6 +274,9 @@ export type FiscalValidationIssueCode =
   | 'MISSING_RANGE'
   | 'MISSING_SOFTWARE'
   | 'MISSING_CERTIFICATE'
+  | 'MISSING_ORGANIZATION_TYPE'
+  | 'MISSING_TAX_LEVEL_CODE'
+  | 'MISSING_ISSUER_ADDRESS'
   | 'INVALID_ENVIRONMENT';
 
 export interface FiscalAdapterValidationIssue {

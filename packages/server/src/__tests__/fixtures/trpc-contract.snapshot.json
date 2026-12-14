@@ -1070,7 +1070,7 @@
   {
     "path": "fiscalSettings.updateCo",
     "kind": "mutation",
-    "input": "object{enabled?:boolean,environment?:enum(\"habilitacion\"|\"produccion\"),nit?:string[minLength=1,maxLength=20]|null,softwareId?:string[minLength=1,maxLength=100]|null,softwarePin?:string[minLength=1,maxLength=100]|null}",
+    "input": "object{addressLine?:string[minLength=1,maxLength=200]|null,departmentCode?:string|null,departmentName?:string[minLength=1,maxLength=100]|null,enabled?:boolean,environment?:enum(\"habilitacion\"|\"produccion\"),fiscalEmail?:string[format=email,maxLength=150]|null,merchantRegistration?:string[minLength=1,maxLength=40]|null,municipalityCode?:string|null,municipalityName?:string[minLength=1,maxLength=100]|null,nit?:string[minLength=1,maxLength=20]|null,organizationType?:enum(\"1\"|\"2\")|null,postalZone?:string[minLength=1,maxLength=12]|null,softwareId?:string[minLength=1,maxLength=100]|null,softwarePin?:string[minLength=1,maxLength=100]|null,taxLevelCode?:string[minLength=1,maxLength=60]|null,taxRegimeCode?:enum(\"48\"|\"49\")|null}",
     "output": "inferred"
   },
   {

@@ -8,12 +8,239 @@ import {
   type FiscalAdapterLine,
 } from '../../adapter.js';
 import { computeNitVerificationDigit } from './nit.js';
-import { readCoFiscalSettings } from './settings.js';
+import { readCoFiscalSettings, type CoFiscalSettings } from './settings.js';
 
 const DIAN_SCHEME_AGENCY_ID = '195';
 const DIAN_SCHEME_AGENCY_NAME = 'CO, DIAN (Dirección de Impuestos y Aduanas Nacionales)';
 const DIAN_NIT_TYPE_CODE = '31';
 const DIAN_AUTH_PROVIDER_NIT = '800197268';
+const DIAN_DEFAULT_MERCHANT_REGISTRATION = '0000000-00';
+const DIAN_CONSUMIDOR_FINAL_ID = '222222222222';
+
+/** DIAN caps every POS extension value at 100 characters. */
+const POS_EXTENSION_VALUE_MAX = 100;
+
+/** Map Puntovivo payment methods to DIAN Table 13.3.4.2 PaymentMeansCode and PaymentMeans ID (1=Contado, 2=Crédito). */
+export function mapPaymentMethodToDianPaymentMeans(paymentMethod: string | null | undefined): {
+  paymentFormId: '1' | '2';
+  paymentMeansCode: string;
+} {
+  const normalized = (paymentMethod ?? 'cash').trim().toLowerCase();
+  if (normalized === 'credit') {
+    return { paymentFormId: '2', paymentMeansCode: 'ZZZ' };
+  }
+  if (normalized === 'cash') {
+    return { paymentFormId: '1', paymentMeansCode: '10' };
+  }
+  if (normalized === 'debit' || normalized === 'debit_card') {
+    return { paymentFormId: '1', paymentMeansCode: '49' };
+  }
+  if (normalized === 'card' || normalized === 'credit_card') {
+    return { paymentFormId: '1', paymentMeansCode: '48' };
+  }
+  if (normalized === 'transfer' || normalized === 'bank_transfer') {
+    return { paymentFormId: '1', paymentMeansCode: '47' };
+  }
+  if (normalized === 'nequi' || normalized === 'daviplata' || normalized === 'pse') {
+    return { paymentFormId: '1', paymentMeansCode: '42' };
+  }
+  return { paymentFormId: '1', paymentMeansCode: 'ZZZ' };
+}
+
+function buildDianAddressInner(args: {
+  municipalityCode?: string | null | undefined;
+  cityName?: string | null | undefined;
+  postalZone?: string | null | undefined;
+  departmentName?: string | null | undefined;
+  departmentCode?: string | null | undefined;
+  addressLine?: string | null | undefined;
+  countryCode?: string | null | undefined;
+}): string {
+  const countryCode = (args.countryCode ?? 'CO').trim().toUpperCase() || 'CO';
+  return (
+    (args.municipalityCode ? `<cbc:ID>${escapeXml(args.municipalityCode)}</cbc:ID>` : '') +
+    (args.cityName ? `<cbc:CityName>${escapeXml(args.cityName)}</cbc:CityName>` : '') +
+    (args.postalZone ? `<cbc:PostalZone>${escapeXml(args.postalZone)}</cbc:PostalZone>` : '') +
+    (args.departmentName
+      ? `<cbc:CountrySubentity>${escapeXml(args.departmentName)}</cbc:CountrySubentity>`
+      : '') +
+    (args.departmentCode
+      ? `<cbc:CountrySubentityCode>${escapeXml(args.departmentCode)}</cbc:CountrySubentityCode>`
+      : '') +
+    (args.addressLine
+      ? `<cac:AddressLine><cbc:Line>${escapeXml(args.addressLine)}</cbc:Line></cac:AddressLine>`
+      : '') +
+    `<cac:Country><cbc:IdentificationCode>${escapeXml(countryCode)}</cbc:IdentificationCode><cbc:Name languageID="es">${countryCode === 'CO' ? 'Colombia' : escapeXml(countryCode)}</cbc:Name></cac:Country>`
+  );
+}
+
+function buildSupplierPartyXml(
+  input: FiscalAdapterIssueInput,
+  settings: CoFiscalSettings,
+  issuerAttrs: string,
+  mode: 'draft' | 'dian'
+): string {
+  const issuerName = input.issuerName ?? input.issuerNit;
+  const organizationType = settings.organizationType ?? '1';
+  const taxRegimeCode = settings.taxRegimeCode ?? '48';
+  const taxLevelCode = settings.taxLevelCode ?? 'R-99-PN';
+  const issuerTaxSchemeCode = taxRegimeCode === '49' ? 'ZZ' : '01';
+  const merchantReg =
+    settings.merchantRegistration ?? (mode === 'draft' ? DIAN_DEFAULT_MERCHANT_REGISTRATION : null);
+  const useDraftAddressDefaults = mode === 'draft' && !settings.municipalityCode;
+  const addressInner = buildDianAddressInner({
+    municipalityCode: settings.municipalityCode ?? (useDraftAddressDefaults ? '11001' : null),
+    cityName: settings.municipalityName ?? (useDraftAddressDefaults ? 'Bogotá, D.C.' : null),
+    postalZone: settings.postalZone,
+    departmentName: settings.departmentName ?? (useDraftAddressDefaults ? 'Bogotá' : null),
+    departmentCode: settings.departmentCode ?? (useDraftAddressDefaults ? '11' : null),
+    addressLine:
+      settings.addressLine ?? (mode === 'draft' ? 'Dirección fiscal no registrada' : null),
+    countryCode: 'CO',
+  });
+  const contactXml = settings.fiscalEmail
+    ? `<cac:Contact><cbc:ElectronicMail>${escapeXml(settings.fiscalEmail)}</cbc:ElectronicMail></cac:Contact>`
+    : '';
+  const merchantRegNameXml = merchantReg ? `<cbc:Name>${escapeXml(merchantReg)}</cbc:Name>` : '';
+
+  return (
+    `<cac:AccountingSupplierParty>` +
+    `<cbc:AdditionalAccountID>${escapeXml(organizationType)}</cbc:AdditionalAccountID>` +
+    `<cac:Party>` +
+    `<cac:PartyName><cbc:Name>${escapeXml(issuerName)}</cbc:Name></cac:PartyName>` +
+    `<cac:PhysicalLocation><cac:Address>${addressInner}</cac:Address></cac:PhysicalLocation>` +
+    `<cac:PartyTaxScheme>` +
+    `<cbc:RegistrationName>${escapeXml(issuerName)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>` +
+    `<cbc:TaxLevelCode listName="${escapeXml(taxRegimeCode)}">${escapeXml(taxLevelCode)}</cbc:TaxLevelCode>` +
+    `<cac:RegistrationAddress>${addressInner}</cac:RegistrationAddress>` +
+    `${taxScheme(issuerTaxSchemeCode)}` +
+    `</cac:PartyTaxScheme>` +
+    `<cac:PartyLegalEntity>` +
+    `<cbc:RegistrationName>${escapeXml(issuerName)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>` +
+    `<cac:CorporateRegistrationScheme>` +
+    (input.resolution.prefix ? `<cbc:ID>${escapeXml(input.resolution.prefix)}</cbc:ID>` : '') +
+    merchantRegNameXml +
+    `</cac:CorporateRegistrationScheme>` +
+    `</cac:PartyLegalEntity>` +
+    contactXml +
+    `</cac:Party>` +
+    `</cac:AccountingSupplierParty>`
+  );
+}
+
+function isDeeFamily(input: FiscalAdapterIssueInput): boolean {
+  return input.kind === 'DEE' || input.originalKind === 'DEE';
+}
+
+function isConsumidorFinal(input: FiscalAdapterIssueInput): boolean {
+  return input.buyer.taxId.replace(/\D/g, '') === DIAN_CONSUMIDOR_FINAL_ID;
+}
+
+function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
+  const consumidorFinal = isConsumidorFinal(input);
+  const deeFamily = isDeeFamily(input);
+  const taxIdTypeCode = consumidorFinal ? '13' : input.buyer.taxIdTypeCode;
+  const buyerAttrs = companyIdAttributes(taxIdTypeCode, input.buyer.taxId);
+  const buyerAccountId = taxIdTypeCode === DIAN_NIT_TYPE_CODE ? '1' : '2';
+  const buyerRegime = buyerAccountId === '1' ? '48' : '49';
+  // DIAN rejects an equivalent document whose buyer tax scheme is not ZZ.
+  const buyerTaxSchemeCode = buyerRegime === '48' && !deeFamily ? '01' : 'ZZ';
+  const partyIdentification =
+    buyerAccountId === '2' || deeFamily
+      ? `<cac:PartyIdentification><cbc:ID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:ID></cac:PartyIdentification>`
+      : '';
+  // An anonymous sale must not carry a personal email into the fiscal document.
+  const buyerContact =
+    input.buyer.email && !consumidorFinal
+      ? `<cac:Contact><cbc:ElectronicMail>${escapeXml(input.buyer.email)}</cbc:ElectronicMail></cac:Contact>`
+      : '';
+
+  // The optional address groups stay out: customers have no DANE codes, and
+  // DIAN rejects a registration address without them.
+  return (
+    `<cac:AccountingCustomerParty>` +
+    `<cbc:AdditionalAccountID>${buyerAccountId}</cbc:AdditionalAccountID>` +
+    `<cac:Party>` +
+    partyIdentification +
+    `<cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName>` +
+    `<cac:PartyTaxScheme>` +
+    `<cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>` +
+    `<cbc:TaxLevelCode listName="${buyerRegime}">R-99-PN</cbc:TaxLevelCode>` +
+    `${taxScheme(buyerTaxSchemeCode)}` +
+    `</cac:PartyTaxScheme>` +
+    `<cac:PartyLegalEntity>` +
+    `<cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>` +
+    `</cac:PartyLegalEntity>` +
+    buyerContact +
+    `</cac:Party>` +
+    `</cac:AccountingCustomerParty>`
+  );
+}
+
+function buildPaymentMeansXml(input: FiscalAdapterIssueInput): string {
+  const { paymentFormId, paymentMeansCode } = mapPaymentMethodToDianPaymentMeans(
+    input.paymentMethod
+  );
+  const dueDateXml =
+    paymentFormId === '2'
+      ? `<cbc:PaymentDueDate>${escapeXml(input.issueDate)}</cbc:PaymentDueDate>`
+      : '';
+  return (
+    `<cac:PaymentMeans>` +
+    `<cbc:ID>${paymentFormId}</cbc:ID>` +
+    `<cbc:PaymentMeansCode>${escapeXml(paymentMeansCode)}</cbc:PaymentMeansCode>` +
+    dueDateXml +
+    `</cac:PaymentMeans>`
+  );
+}
+
+function posExtension(
+  wrapper: string,
+  group: string,
+  pairs: ReadonlyArray<readonly [name: string, value: string]>
+): string {
+  const content = pairs
+    .map(
+      ([name, value]) =>
+        `<Name>${name}</Name><Value>${escapeXml(value.slice(0, POS_EXTENSION_VALUE_MAX))}</Value>`
+    )
+    .join('');
+  return `<ext:UBLExtension><ext:ExtensionContent><${wrapper}><${group}>${content}</${group}></${wrapper}></ext:ExtensionContent></ext:UBLExtension>`;
+}
+
+/** The three POS extensions: literal Name/Value pairs, each group in its own UBLExtension. */
+function buildDeePosExtensionsXml(
+  input: FiscalAdapterIssueInput,
+  settings: CoFiscalSettings
+): string {
+  if (input.kind !== 'DEE') return '';
+  const register = input.posRegister;
+  const location = [register?.siteName, settings.addressLine].filter(Boolean).join(' - ');
+  return (
+    posExtension('FabricanteSoftware', 'InformacionDelFabricanteDelSoftware', [
+      ['NombreApellido', 'Puntovivo'],
+      ['RazonSocial', 'Puntovivo POS'],
+      ['NombreSoftware', 'Puntovivo'],
+    ]) +
+    posExtension('BeneficiosComprador', 'InformacionBeneficiosComprador', [
+      ['Codigo', input.buyer.taxId],
+      ['NombresApellidos', input.buyer.name],
+      ['Puntos', '0'],
+    ]) +
+    posExtension('PuntoVenta', 'InformacionCajaVenta', [
+      ['PlacaCaja', register?.registerName || input.resolution.prefix || 'POS'],
+      ['UbicaciónCaja', location || 'Caja Principal'],
+      ['Cajero', register?.cashierName || 'POS'],
+      ['TipoCaja', 'POS'],
+      ['CódigoVenta', input.resolution.documentNumber],
+      ['SubTotal', amount(input.subtotal)],
+    ])
+  );
+}
 
 export interface ColombiaUbl21BuildOptions {
   /** 'draft' preserves local inspection identifiers; 'dian' emits DIAN 1.9 / DEE POS 1.0 profile IDs. */
@@ -77,6 +304,7 @@ function amount(value: number): string {
 function taxName(code: string): string {
   if (code === '04') return 'INC';
   if (code === '03') return 'ICA';
+  if (code === 'ZZ') return 'No aplica';
   return 'IVA';
 }
 
@@ -284,6 +512,7 @@ function buildDianExtensions(input: FiscalAdapterIssueInput, documentCode: strin
     `<sts:QRCode>${escapeXml(qrUrl)}</sts:QRCode>` +
     `</sts:DianExtensions>` +
     `</ext:ExtensionContent></ext:UBLExtension>` +
+    buildDeePosExtensionsXml(input, settings) +
     `<ext:UBLExtension><ext:ExtensionContent/></ext:UBLExtension>` +
     `</ext:UBLExtensions>`
   );
@@ -608,8 +837,11 @@ export function buildColombiaUbl21DraftXml(
       ? `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${escapeXml(input.originalDocumentNumber)}</cbc:ID><cbc:UUID schemeName="${input.originalKind === 'FEV' ? 'CUFE-SHA384' : 'CUDE-SHA384'}">${escapeXml(input.originalCufe)}</cbc:UUID></cac:InvoiceDocumentReference></cac:BillingReference>`
       : '';
 
+  const settings = readCoFiscalSettings(input.tenantSettings);
   const issuerAttrs = companyIdAttributes(DIAN_NIT_TYPE_CODE, input.issuerNit);
-  const buyerAttrs = companyIdAttributes(input.buyer.taxIdTypeCode, input.buyer.taxId);
+  const supplierPartyXml = buildSupplierPartyXml(input, settings, issuerAttrs, mode);
+  const customerPartyXml = buildCustomerPartyXml(input);
+  const paymentMeansXml = buildPaymentMeansXml(input);
 
   const lines = input.lines
     .map(line => {
@@ -662,9 +894,11 @@ export function buildColombiaUbl21DraftXml(
     `<cbc:LineCountNumeric>${input.lines.length}</cbc:LineCountNumeric>` +
     discrepancyResponseXml +
     billingReferenceXml +
-    `<cac:AccountingSupplierParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.issuerName ?? input.issuerNit)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.issuerName ?? input.issuerNit)}</cbc:RegistrationName><cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingSupplierParty>` +
-    `<cac:AccountingCustomerParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName><cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingCustomerParty>` +
-    headerAllowanceXml +
+    supplierPartyXml +
+    customerPartyXml +
+    (input.kind === 'ND'
+      ? headerAllowanceXml + paymentMeansXml
+      : paymentMeansXml + headerAllowanceXml) +
     headerTaxTotals +
     `<cac:${shape.monetaryTotal}><cbc:LineExtensionAmount currencyID="${currency}">${amount(monetary.lineExtensionAmount)}</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="${currency}">${amount(monetary.taxExclusiveAmount)}</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount currencyID="${currency}">${amount(monetary.taxInclusiveAmount)}</cbc:TaxInclusiveAmount><cbc:AllowanceTotalAmount currencyID="${currency}">${amount(monetary.allowanceTotalAmount)}</cbc:AllowanceTotalAmount>${chargeTotalXml}<cbc:PayableAmount currencyID="${currency}">${amount(monetary.payableAmount)}</cbc:PayableAmount></cac:${shape.monetaryTotal}>` +
     lines +

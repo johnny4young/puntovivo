@@ -42,7 +42,7 @@ import {
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
-import { resolveBuyer, resolveFiscalDocumentSnapshot } from './snapshots.js';
+import { resolveBuyer, resolveFiscalDocumentSnapshot, resolvePosRegister } from './snapshots.js';
 
 /**
  * Emit a fiscal document for a sale-lifecycle event (legacy synchronous
@@ -237,6 +237,7 @@ export async function emitFiscalDocument(
     currencyCode: originalDocument?.currencyCode ?? locale.currency,
     localeCode: originalDocument?.localeCode ?? locale.locale,
     paymentMethod: sale.paymentMethod,
+    posRegister: kind === 'DEE' ? resolvePosRegister(tx, tenantId, saleId) : undefined,
     resolution: {
       id: resolution.id,
       resolutionNumber: resolution.resolutionNumber,

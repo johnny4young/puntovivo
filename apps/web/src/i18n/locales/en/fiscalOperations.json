@@ -52,7 +52,7 @@
         "numbering_resolution_exhausted": "The numbering range is exhausted.",
         "sale_lines_missing": "The frozen sale has no fiscal lines.",
         "tax_header_mismatch": "The fiscal header does not reconcile with its frozen lines.",
-        "adapter_configuration_invalid": "Fiscal configuration is incomplete (for example the NIT or the DIAN software). Complete it and recheck.",
+        "adapter_configuration_invalid": "Fiscal configuration is incomplete (for example the NIT, the DIAN software or the issuer profile). Complete it and recheck.",
         "adapter_configuration_validation_failed": "Provider configuration could not be validated.",
         "fiscal_provider_changed": "The active provider no longer matches the frozen sale contract.",
         "original_dee_not_accepted": "Waiting for the original invoice to be accepted before issuing the credit note.",
