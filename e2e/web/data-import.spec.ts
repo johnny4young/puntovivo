@@ -275,7 +275,7 @@ test.describe('launch data import', () => {
     await page.goto('/sales');
     const salesSearch = page.locator('#sales-product-search-input');
     await salesSearch.fill(serviceSku);
-    await salesSearch.press('Enter');
+    await page.keyboard.press('F5');
     const salesDialog = page.getByRole('dialog', { name: 'Add product' });
     const serviceRow = salesDialog.getByTestId(`product-search-row-${serviceSku}`);
     await expect(serviceRow).toBeVisible({ timeout: 15_000 });
