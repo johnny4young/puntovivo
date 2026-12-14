@@ -191,6 +191,7 @@
     "FISCAL_NIT_INVALID": "The Colombian issuer NIT is not valid: check the verification digit (for example 900373115-3).",
     "ELECTRONIC_INVOICE_UNAVAILABLE": "This site cannot issue an electronic invoice right now. Clear the request to charge with the POS document.",
     "ELECTRONIC_INVOICE_BUYER_INVALID": "Check the buyer details for the electronic invoice.",
+    "FISCAL_CONTINGENCY_RANGE_INVALID": "Fill in the contingency resolution, prefix, first and last number, or leave all four empty. The first number cannot be greater than the last.",
     "FISCAL_NUMBERING_RANGE_INVALID": "The numbering range breaks a DIAN rule. Check the prefix, the consecutives, the validity (two years at most) and the electronic invoice technical key.",
     "FISCAL_RETURN_SNAPSHOT_UNKNOWN": "No sale-time product description was recorded, so no credit note can be issued.",
     "FISCAL_LINE_SNAPSHOT_UNKNOWN": "This line has no sale-time product description, so it cannot be placed on a fiscal document.",

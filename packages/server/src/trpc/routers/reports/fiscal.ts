@@ -73,7 +73,54 @@ import {
   FISCAL_XML_MIME_UTF8,
   type ServerExportEnvelope,
 } from '../../../services/exports/envelope.js';
+import { computeDianContingencyDeadline } from '../../../services/fiscal/packs/co/dian-adapter.js';
 import { writeAuditLog } from '../../../services/audit-logs.js';
+
+export interface FiscalContingencySummary {
+  /** `legacy_08` marks rows labelled before causes were recorded. */
+  typeCode: '03' | '04' | '08' | 'legacy_08';
+  cause: 'issuer_outage' | 'dian_outage' | 'unknown';
+  startedAt: string;
+  serviceRestoredAt: string | null;
+  deadlineAt: string | null;
+  isExpired: boolean;
+}
+
+/** Contingency data of a signed document; null when it is only waiting for a retry. */
+export function parseContingencySummary(
+  status: string,
+  emittedAt: string,
+  providerResponse: unknown
+): FiscalContingencySummary | null {
+  const signed = (providerResponse ?? {}) as Record<string, unknown>;
+  const readText = (value: unknown) => (typeof value === 'string' && value ? value : null);
+  const rawType = signed.contingencyType;
+  if (rawType !== '03' && rawType !== '04' && rawType !== '08') return null;
+
+  const cause =
+    signed.contingencyCause === 'issuer_outage' || signed.contingencyCause === 'dian_outage'
+      ? signed.contingencyCause
+      : 'unknown';
+  const startedAt = readText(signed.contingencyStartedAt) ?? emittedAt;
+  const serviceRestoredAt = readText(signed.serviceRestoredAt);
+  const { deadlineAtIso: deadlineAt } = computeDianContingencyDeadline(
+    startedAt,
+    serviceRestoredAt
+  );
+  return {
+    typeCode: rawType === '08' && cause === 'unknown' ? 'legacy_08' : rawType,
+    cause,
+    startedAt,
+    serviceRestoredAt,
+    deadlineAt,
+    // The legal clock only runs once the service is back.
+    isExpired:
+      status === 'contingency' &&
+      serviceRestoredAt !== null &&
+      deadlineAt !== null &&
+      Date.parse(deadlineAt) < Date.now(),
+  };
+}
 
 const UNRESOLVED_FISCAL_INTENT_STATUSES = [
   'queued',
@@ -110,6 +157,7 @@ const LIST_SELECT_COLUMNS = {
   currencyCode: fiscalDocuments.currencyCode,
   emittedAt: fiscalDocuments.emittedAt,
   providerId: fiscalDocuments.providerId,
+  providerResponse: fiscalDocuments.providerResponse,
   retries: fiscalDocuments.retries,
   resolutionNumber: fiscalNumberingResolutions.resolutionNumber,
   // : presence-only flag (boolean) so the list UI knows
@@ -240,9 +288,10 @@ export const fiscalReportsRouter = router({
       .all();
     // derive pack maturity per row from the stored providerId
     // so the list never presents a mock/draft document as production.
-    const items = rows.map(row => ({
+    const items = rows.map(({ providerResponse, ...row }) => ({
       ...row,
       maturity: maturityForProvider(row.providerId),
+      contingency: parseContingencySummary(row.status, row.emittedAt, providerResponse),
     }));
     const totalRow = await ctx.db
       .select({ total: count() })
@@ -391,7 +440,7 @@ export const fiscalReportsRouter = router({
         message: 'Fiscal document not found',
       });
     }
-    const { siteId: headerSiteId, ...headerPublic } = header;
+    const { siteId: headerSiteId, providerResponse, ...headerPublic } = header;
     assertPairedDeviceRecordSite(ctx, headerSiteId);
 
     const lines = await ctx.db
@@ -450,7 +499,15 @@ export const fiscalReportsRouter = router({
     }
 
     return {
-      header: { ...headerPublic, maturity: maturityForProvider(headerPublic.providerId) },
+      header: {
+        ...headerPublic,
+        maturity: maturityForProvider(headerPublic.providerId),
+        contingency: parseContingencySummary(
+          headerPublic.status,
+          headerPublic.emittedAt,
+          providerResponse
+        ),
+      },
       lines: lines.map(line => ({
         ...line,
         taxComponents: componentsByLine.get(line.id) ?? [

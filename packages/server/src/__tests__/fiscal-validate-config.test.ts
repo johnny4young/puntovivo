@@ -97,8 +97,16 @@ describe('validateCoEmissionConfig', () => {
     expect(Object.keys(readCoFiscalSettings(stored)).sort()).toEqual(
       [
         'addressLine',
+        'contingencyCurrentNumber',
+        'contingencyPrefix',
+        'contingencyRangeFrom',
+        'contingencyRangeTo',
+        'contingencyResolutionNumber',
         'departmentCode',
         'departmentName',
+        'dianOutageDeclared',
+        'dianOutageRestoredAt',
+        'dianOutageStartedAt',
         'enabled',
         'environment',
         'fiscalEmail',

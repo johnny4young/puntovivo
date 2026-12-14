@@ -191,6 +191,7 @@
     "FISCAL_NIT_INVALID": "El NIT del emisor colombiano no es válido: revise el dígito de verificación (por ejemplo 900373115-3).",
     "ELECTRONIC_INVOICE_UNAVAILABLE": "La factura electrónica no está disponible en esta sede ahora. Desmarque la solicitud para cobrar con el documento POS.",
     "ELECTRONIC_INVOICE_BUYER_INVALID": "Revise los datos del comprador para la factura electrónica.",
+    "FISCAL_CONTINGENCY_RANGE_INVALID": "Complete la resolución, el prefijo y los números inicial y final de contingencia, o deje los cuatro campos vacíos. El número inicial no puede ser mayor que el final.",
     "FISCAL_NUMBERING_RANGE_INVALID": "El rango de numeración no cumple las reglas DIAN. Revise el prefijo, los consecutivos, la vigencia (máximo dos años) y la clave técnica de la factura electrónica.",
     "FISCAL_RETURN_SNAPSHOT_UNKNOWN": "No hay descripción del producto registrada en la venta, así que no se puede emitir la nota crédito.",
     "FISCAL_LINE_SNAPSHOT_UNKNOWN": "Esta línea no tiene descripción del producto registrada en la venta, así que no se puede incluir en un documento fiscal.",

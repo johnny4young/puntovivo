@@ -77,7 +77,20 @@
     }
   },
   "contingency": {
-    "description": "Contingencia significa que el documento espera aceptación o requiere un reintento posterior."
+    "description": "Contingencia significa que el documento espera aceptación o requiere un reintento posterior.",
+    "typeLabel": "Tipo de contingencia",
+    "causeLabel": "Causa",
+    "startedAt": "Inicio de contingencia",
+    "restoredAt": "Restablecimiento",
+    "deadlineAt": "Plazo 48 h",
+    "deadlineExpired": "Vencido",
+    "type03": "Tipo 03 (Emisor)",
+    "type04": "Tipo 04 (DIAN)",
+    "type08": "Tipo 08 (DIAN)",
+    "legacy08": "Histórico 08",
+    "causeIssuer": "Falla de conectividad del emisor",
+    "causeDian": "Indisponibilidad de la DIAN",
+    "causeUnknown": "Sin clasificar"
   },
   "settings": {
     "tabTitle": "Fiscal",
@@ -156,6 +169,13 @@
         "nitDvSuggest": "Dígito de verificación de {{nit}}: {{dv}}. Escríbalo como {{nit}}-{{dv}}.",
         "nitDvMatch": "El dígito de verificación es correcto.",
         "nitDvMismatch": "Dígito de verificación incorrecto — el correcto es {{dv}}. La DIAN lo rechazaría.",
+        "dianOutageDeclared": "Declarar indisponibilidad de la DIAN",
+        "dianOutageHelp": "Las facturas salen como tipo 04 y los documentos POS como tipo 08 hasta que desactive esta opción.",
+        "dianOutageActiveBadge": "Contingencia DIAN activa",
+        "contingencyResolution": "Resolución tipo 03",
+        "contingencyPrefix": "Prefijo tipo 03",
+        "contingencyRangeFrom": "Tipo 03 desde",
+        "contingencyRangeTo": "Tipo 03 hasta",
         "organizationType": "Tipo de persona",
         "orgJuridica": "Persona jurídica (1)",
         "orgNatural": "Persona natural (2)",

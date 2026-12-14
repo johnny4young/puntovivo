@@ -854,6 +854,8 @@ export const SERVER_ERROR_CODES_A = {
   FISCAL_NIT_INVALID: 'FISCAL_NIT_INVALID',
   /** A numbering range breaks a registration rule; `details` carries `{ field, reason }`. */
   FISCAL_NUMBERING_RANGE_INVALID: 'FISCAL_NUMBERING_RANGE_INVALID',
+  /** The Colombian contingency range is half filled in or inverted. */
+  FISCAL_CONTINGENCY_RANGE_INVALID: 'FISCAL_CONTINGENCY_RANGE_INVALID',
   /** A numbering range would share consecutives with another range of the same kind, environment and prefix. */
   FISCAL_NUMBERING_RANGE_OVERLAP: 'FISCAL_NUMBERING_RANGE_OVERLAP',
   /** The requested change is not allowed in the range's current state (issued numbers, terminal status). */

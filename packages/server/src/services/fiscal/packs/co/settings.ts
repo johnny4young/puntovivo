@@ -27,6 +27,9 @@
 import type { FiscalAdapterValidationIssue, FiscalAdapterValidationResult } from '../../adapter.js';
 import { validateNit } from './nit.js';
 
+/** `03` and `04` belong to invoices; `08` is the DIAN outage code of the POS document. */
+export type DianContingencyTypeCode = '03' | '04' | '08';
+export type DianContingencyCause = 'issuer_outage' | 'dian_outage';
 /** DIAN Table 13.2.2 / Tipo de Organización Jurídica: `'1'` Jurídica, `'2'` Natural. */
 export type DianOrganizationType = '1' | '2';
 
@@ -67,6 +70,22 @@ export interface CoFiscalSettings {
    * value: never return it to a client. `null` until captured.
    */
   softwarePin: string | null;
+  /** Admin-declared DIAN service outage; routes emissions to contingency. */
+  dianOutageDeclared: boolean;
+  /** ISO timestamp recorded when an admin declares a DIAN outage. */
+  dianOutageStartedAt: string | null;
+  /** ISO timestamp recorded when DIAN service is declared restored (48h clock). */
+  dianOutageRestoredAt: string | null;
+  /** Optional DIAN resolution number authorized for contingency type 03. */
+  contingencyResolutionNumber: string | null;
+  /** Optional prefix for contingency type 03 numbering range. */
+  contingencyPrefix: string | null;
+  /** Optional start consecutive for contingency type 03 numbering range. */
+  contingencyRangeFrom: number | null;
+  /** Optional end consecutive for contingency type 03 numbering range. */
+  contingencyRangeTo: number | null;
+  /** Last issued consecutive within the contingency type 03 numbering range. */
+  contingencyCurrentNumber: number | null;
   /** DIAN AdditionalAccountID: `'1'` Persona Jurídica, `'2'` Persona Natural. */
   organizationType: DianOrganizationType | null;
   /** DIAN TaxLevelCode (e.g. `'O-47'`, `'R-99-PN'`, semicolon-separated). */
@@ -97,6 +116,14 @@ const DEFAULT_CO_SETTINGS: CoFiscalSettings = {
   environment: 'habilitacion',
   softwareId: null,
   softwarePin: null,
+  dianOutageDeclared: false,
+  dianOutageStartedAt: null,
+  dianOutageRestoredAt: null,
+  contingencyResolutionNumber: null,
+  contingencyPrefix: null,
+  contingencyRangeFrom: null,
+  contingencyRangeTo: null,
+  contingencyCurrentNumber: null,
   organizationType: null,
   taxLevelCode: null,
   taxRegimeCode: null,
@@ -116,6 +143,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+function readPositiveInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
 /** Blob keys from builds that stored numbering outside the resolutions table. */
@@ -148,6 +179,14 @@ export function readCoFiscalSettings(
     environment,
     softwareId: readString(co.softwareId),
     softwarePin: readString(co.softwarePin),
+    dianOutageDeclared: co.dianOutageDeclared === true,
+    dianOutageStartedAt: readString(co.dianOutageStartedAt),
+    dianOutageRestoredAt: readString(co.dianOutageRestoredAt),
+    contingencyResolutionNumber: readString(co.contingencyResolutionNumber),
+    contingencyPrefix: readString(co.contingencyPrefix),
+    contingencyRangeFrom: readPositiveInt(co.contingencyRangeFrom),
+    contingencyRangeTo: readPositiveInt(co.contingencyRangeTo),
+    contingencyCurrentNumber: readPositiveInt(co.contingencyCurrentNumber),
     organizationType:
       co.organizationType === '1' || co.organizationType === '2' ? co.organizationType : null,
     taxLevelCode: readString(co.taxLevelCode),
@@ -206,6 +245,30 @@ export function mergeCoFiscalSettingsIntoTenantSettings(
   if (patch.environment !== undefined) coBranch.environment = patch.environment;
   if (patch.softwareId !== undefined) coBranch.softwareId = patch.softwareId;
   if (patch.softwarePin !== undefined) coBranch.softwarePin = patch.softwarePin;
+  if (patch.dianOutageDeclared !== undefined) {
+    coBranch.dianOutageDeclared = patch.dianOutageDeclared;
+  }
+  if (patch.dianOutageStartedAt !== undefined) {
+    coBranch.dianOutageStartedAt = patch.dianOutageStartedAt;
+  }
+  if (patch.dianOutageRestoredAt !== undefined) {
+    coBranch.dianOutageRestoredAt = patch.dianOutageRestoredAt;
+  }
+  if (patch.contingencyResolutionNumber !== undefined) {
+    coBranch.contingencyResolutionNumber = patch.contingencyResolutionNumber;
+  }
+  if (patch.contingencyPrefix !== undefined) {
+    coBranch.contingencyPrefix = patch.contingencyPrefix;
+  }
+  if (patch.contingencyRangeFrom !== undefined) {
+    coBranch.contingencyRangeFrom = patch.contingencyRangeFrom;
+  }
+  if (patch.contingencyRangeTo !== undefined) {
+    coBranch.contingencyRangeTo = patch.contingencyRangeTo;
+  }
+  if (patch.contingencyCurrentNumber !== undefined) {
+    coBranch.contingencyCurrentNumber = patch.contingencyCurrentNumber;
+  }
   if (patch.organizationType !== undefined) coBranch.organizationType = patch.organizationType;
   if (patch.taxLevelCode !== undefined) coBranch.taxLevelCode = patch.taxLevelCode;
   if (patch.taxRegimeCode !== undefined) coBranch.taxRegimeCode = patch.taxRegimeCode;

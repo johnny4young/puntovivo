@@ -8,7 +8,12 @@ import {
   type FiscalAdapterLine,
 } from '../../adapter.js';
 import { computeNitVerificationDigit } from './nit.js';
-import { readCoFiscalSettings, type CoFiscalSettings } from './settings.js';
+import {
+  readCoFiscalSettings,
+  type CoFiscalSettings,
+  type DianContingencyCause,
+  type DianContingencyTypeCode,
+} from './settings.js';
 
 const DIAN_SCHEME_AGENCY_ID = '195';
 const DIAN_SCHEME_AGENCY_NAME = 'CO, DIAN (Dirección de Impuestos y Aduanas Nacionales)';
@@ -242,16 +247,16 @@ function buildDeePosExtensionsXml(
   );
 }
 
+export interface DianContingencyMetadata {
+  typeCode: DianContingencyTypeCode;
+  cause: DianContingencyCause;
+  reason?: string | undefined;
+}
+
 export interface ColombiaUbl21BuildOptions {
   /** 'draft' preserves local inspection identifiers; 'dian' emits DIAN 1.9 / DEE POS 1.0 profile IDs. */
   mode?: 'draft' | 'dian';
-  /** Optional DIAN contingency type 08 metadata (48-hour recovery window). */
-  contingency?: {
-    typeCode?: '08';
-    reason?: string;
-    startedAtIso?: string;
-    deadlineAtIso?: string;
-  };
+  contingency?: DianContingencyMetadata | undefined;
 }
 
 // Strip XML 1.0 illegal control characters and unpaired UTF-16 surrogates
@@ -427,7 +432,7 @@ function buildHeaderTaxTotals(currency: string, input: FiscalAdapterIssueInput):
 function documentShape(
   kind: FiscalAdapterIssueInput['kind'],
   originalKind: FiscalAdapterIssueInput['originalKind'],
-  isContingency: boolean
+  contingencyTypeCode: DianContingencyTypeCode | null
 ) {
   const correctsInvoice = originalKind === 'FEV';
   if (kind === 'NC') {
@@ -462,7 +467,7 @@ function documentShape(
         : 'DIAN 2.1: Nota de ajuste débito al documento equivalente',
     } as const;
   }
-  const typeCode = kind === 'FEV' ? (isContingency ? '03' : '01') : '20';
+  const typeCode = contingencyTypeCode ?? (kind === 'FEV' ? '01' : '20');
   return {
     root: 'Invoice',
     namespace: 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2',
@@ -770,7 +775,7 @@ function buildDiscrepancyResponseXml(
 }
 
 /**
- * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 08).
+ * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 03, 04 y 08).
  * In 'draft' mode it preserves the unsigned local inspection CustomizationID;
  * in 'dian' mode it emits the official DIAN profile IDs ready for XAdES-EPES signing.
  */
@@ -780,9 +785,11 @@ export function buildColombiaUbl21DraftXml(
   options: ColombiaUbl21BuildOptions = {}
 ): string {
   const mode = options.mode ?? 'draft';
-  const isContingency = Boolean(options.contingency);
-  const shape = documentShape(input.kind, input.originalKind, isContingency);
-  const scheme = input.kind === 'FEV' ? 'CUFE-SHA384' : 'CUDE-SHA384';
+  const contingencyTypeCode = options.contingency?.typeCode ?? null;
+  const shape = documentShape(input.kind, input.originalKind, contingencyTypeCode);
+  // DIAN assigns no technical key to a contingency range, so type 03 hashes the PIN.
+  const scheme =
+    input.kind === 'FEV' && contingencyTypeCode !== '03' ? 'CUFE-SHA384' : 'CUDE-SHA384';
   const uuid = `<cbc:UUID schemeID="${escapeXml(input.environment)}" schemeName="${scheme}">${escapeXml(documentCode)}</cbc:UUID>`;
   const currency = escapeXml(input.currencyCode);
 
@@ -820,13 +827,17 @@ export function buildColombiaUbl21DraftXml(
 
   const contingencyNoteXml = options.contingency
     ? `<cbc:Note>${escapeXml(
-        `CONTINGENCIA_TIPO_${options.contingency.typeCode ?? '08'}` +
-          (options.contingency.reason ? ` · ${options.contingency.reason}` : '') +
-          (options.contingency.deadlineAtIso
-            ? ` · Plazo 48h: ${options.contingency.deadlineAtIso}`
-            : '')
+        `CONTINGENCIA_TIPO_${options.contingency.typeCode}` +
+          ` (${options.contingency.cause === 'dian_outage' ? 'DIAN' : 'EMISOR'})` +
+          (options.contingency.reason ? ` · ${options.contingency.reason}` : '')
       )}</cbc:Note>`
     : '';
+
+  // DIAN rejects types 03 and 08 without a reference to the document handed to the buyer.
+  const additionalDocRefXml =
+    contingencyTypeCode === '03' || contingencyTypeCode === '08'
+      ? `<cac:AdditionalDocumentReference><cbc:ID>${escapeXml(input.resolution.documentNumber)}</cbc:ID><cbc:IssueDate>${escapeXml(input.issueDate)}</cbc:IssueDate><cbc:DocumentTypeCode>${contingencyTypeCode}</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>`
+      : '';
 
   const discrepancyResponseXml = buildDiscrepancyResponseXml(input, mode);
 
@@ -894,6 +905,7 @@ export function buildColombiaUbl21DraftXml(
     `<cbc:LineCountNumeric>${input.lines.length}</cbc:LineCountNumeric>` +
     discrepancyResponseXml +
     billingReferenceXml +
+    additionalDocRefXml +
     supplierPartyXml +
     customerPartyXml +
     (input.kind === 'ND'

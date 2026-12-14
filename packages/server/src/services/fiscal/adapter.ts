@@ -161,6 +161,8 @@ export interface FiscalAdapterIssueInput {
   buyer: FiscalAdapterBuyer;
   /** Drawer that rang the sale; the Colombian POS document must name it and its cashier. */
   posRegister?: FiscalPosRegister | undefined;
+  /** An earlier attempt may have arrived, so this one must not take another number. */
+  submissionUnconfirmed?: boolean | undefined;
   /** Header totals — already computed by the orchestrator. */
   subtotal: number;
   ivaAmount: number;
@@ -335,4 +337,19 @@ export interface FiscalAdapter {
   issue(input: FiscalAdapterIssueInput): Promise<FiscalAdapterIssueResult>;
   voidDocument(input: FiscalAdapterVoidInput): Promise<FiscalAdapterIssueResult>;
   fetchStatus(cufe: string, context?: FiscalStatusContext): Promise<FiscalDocumentStatus>;
+
+  /**
+   * Optional: retransmit an already-signed contingency XML document once the
+   * authority is reachable again, preserving the original signed XML and CUFE
+   * instead of issuing a second document under an ordinary consecutive.
+   */
+  transmitSignedContingencyXml?(input: {
+    signedXml: string;
+    cufe: string;
+    environment: FiscalEnvironment;
+    kind: FiscalDocumentKind;
+    issuerNit: string;
+    consecutive: number;
+    previousProviderResponse?: Record<string, unknown> | null | undefined;
+  }): Promise<FiscalAdapterIssueResult>;
 }

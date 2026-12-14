@@ -671,7 +671,7 @@ describe('ColombiaDianAdapter + WS-Security SOAP 1.2 against mock DIAN transport
     });
   });
 
-  it('falls back to signed Contingencia tipo 08 (48h) on DIAN 503 outage, or throws recoverable error when configured for outbox worker', async () => {
+  it('falls back to signed Contingencia tipo 04 (48h) on DIAN 503 outage, or throws recoverable error when configured for outbox worker', async () => {
     mockMode = 'outage';
     const fallbackAdapter = new ColombiaDianAdapter({
       credentials: validCreds,
@@ -682,11 +682,13 @@ describe('ColombiaDianAdapter + WS-Security SOAP 1.2 against mock DIAN transport
     const contingency = await fallbackAdapter.issue(buildSampleInput());
     expect(contingency.status).toBe('contingency');
     expect(contingency.providerResponse).toMatchObject({
-      contingencyType: '08',
+      contingencyType: '04',
+      contingencyCause: 'dian_outage',
       contingencyDeadlineAt: '2026-11-28T14:30:00.000Z',
     });
-    expect(contingency.xmlRef).toContain('<cbc:InvoiceTypeCode>03</cbc:InvoiceTypeCode>');
-    expect(contingency.xmlRef).toContain('CONTINGENCIA_TIPO_08');
+    expect(contingency.xmlRef).toContain('<cbc:InvoiceTypeCode>04</cbc:InvoiceTypeCode>');
+    expect(contingency.xmlRef).toContain('CONTINGENCIA_TIPO_04');
+    expect(contingency.xmlRef).not.toContain('CONTINGENCIA_TIPO_08');
     expect(verifyDianXadesSignature(contingency.xmlRef!).valid).toBe(true);
 
     const workerAdapter = new ColombiaDianAdapter({
@@ -699,7 +701,7 @@ describe('ColombiaDianAdapter + WS-Security SOAP 1.2 against mock DIAN transport
     await expect(workerAdapter.issue(buildSampleInput())).rejects.toMatchObject({
       name: 'FiscalProviderError',
       normalizedKind: 'PROVIDER_5XX',
-      providerCode: 'CONTINGENCY_08',
+      providerCode: 'CONTINGENCY_04',
     });
   });
 
@@ -802,7 +804,7 @@ describe('ColombiaDianAdapter transport classification and DIAN content rules', 
     expect(calls[1]!.body).toContain('IWcfDianCustomerServices/GetStatus');
   });
 
-  it('goes to contingency when DIAN cannot confirm a timed-out submission', async () => {
+  it('keeps a timed-out submission for retry when DIAN cannot confirm it', async () => {
     const { impl } = scriptedFetch([
       () => {
         throw new DOMException('The operation timed out.', 'TimeoutError');
@@ -811,10 +813,10 @@ describe('ColombiaDianAdapter transport classification and DIAN content rules', 
         throw new TypeError('fetch failed');
       },
     ]);
-    const result = await adapterWith(impl, endpoint).issue(buildSampleInput());
-
-    expect(result.status).toBe('contingency');
-    expect(result.providerResponse).toMatchObject({ contingencyReason: 'DIAN_UNREACHABLE' });
+    await expect(adapterWith(impl, endpoint).issue(buildSampleInput())).rejects.toMatchObject({
+      normalizedKind: 'PROVIDER_5XX',
+      providerCode: 'SUBMISSION_UNCONFIRMED',
+    });
   });
 
   it('polls the environment the document was issued in and refuses to guess it', async () => {
