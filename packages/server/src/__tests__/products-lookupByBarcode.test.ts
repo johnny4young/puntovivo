@@ -694,7 +694,11 @@ describe('products.lookupByBarcode', () => {
   it('enforces tenant-scoped uniqueness on product and packaging barcodes while allowing nulls and other tenants', async () => {
     const db = getDatabase();
     const first = await insertProduct({ tenantId, barcode: 'UNIQ-PROD', name: 'Producto Único A' });
-    const second = await insertProduct({ tenantId, barcode: 'UNIQ-PROD-B', name: 'Producto Único B' });
+    const second = await insertProduct({
+      tenantId,
+      barcode: 'UNIQ-PROD-B',
+      name: 'Producto Único B',
+    });
 
     // Duplicate products.barcode inside the same tenant is rejected by SQLite.
     await expect(

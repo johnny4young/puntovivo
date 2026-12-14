@@ -365,10 +365,7 @@ async function loadExistingKeys(
           .select({ barcode: unitXProduct.barcode })
           .from(unitXProduct)
           .where(
-            and(
-              eq(unitXProduct.tenantId, ctx.tenantId),
-              inArray(unitXProduct.barcode, barcodeKeys)
-            )
+            and(eq(unitXProduct.tenantId, ctx.tenantId), inArray(unitXProduct.barcode, barcodeKeys))
           )
           .all()
       : [];
