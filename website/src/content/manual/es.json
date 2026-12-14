@@ -649,13 +649,14 @@
           "id": "profitability-report",
           "title": "Analizar rentabilidad por período, medio de pago y producto",
           "where": "Facturación y control → Rentabilidad · administrador",
-          "intro": "Para revisar cualquier rango de fechas o comparar el margen entre sedes, utilice el reporte dedicado de Rentabilidad con filtro en un clic y exportación CSV.",
+          "intro": "Para revisar un rango de hasta 366 días o comparar el margen entre sedes, utilice el reporte dedicado de Rentabilidad con filtro en un clic y exportación CSV.",
           "steps": [
             "Abra Facturación y control → Rentabilidad. Elija fechas exactas con Desde y Hasta o use los botones rápidos Hoy, Esta semana, Mes actual y Mes anterior.",
             "Si opera varias sucursales, filtre por una Sede específica o mantenga Todas las sedes para ver el consolidado del negocio.",
             "Revise las tarjetas superiores (ingresos netos por productos, costo de lo vendido con detalle de lotes vs costo congelado, ganancia bruta, comisiones y margen) junto con la tabla Por medio de pago.",
             "Haga clic sobre cualquier fila de la tabla Por medio de pago (por ejemplo, Efectivo, Tarjeta o Nequi Caja): los totales superiores y la tabla Por producto de abajo se filtran al instante para mostrar solo lo vendido con ese medio.",
-            "Use el botón Exportar CSV en la tabla Por medio de pago o en Por producto para descargar los datos listos para hoja de cálculo o revisión contable."
+            "Use el botón Exportar CSV en la tabla Por medio de pago o en Por producto para descargar los datos listos para hoja de cálculo o revisión contable.",
+            "Para ver el margen de cada producto junto al catálogo, abra Productos y pulse Ver margen (30 días): la columna se carga solo cuando la solicita."
           ],
           "check": "El costo siempre refleja los lotes consumidos o el costo del producto congelado en el momento de la venta, nunca el costo actual del catálogo. Los impuestos, propinas y cargos de servicio se excluyen para medir la ganancia real de mercancía.",
           "screenshot": {
