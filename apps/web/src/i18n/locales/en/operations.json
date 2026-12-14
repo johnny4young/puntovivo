@@ -715,6 +715,7 @@
       "noPermission": "Only admins can create pairing codes."
     },
     "devices": {
+      "unpaired": "Not paired",
       "title": "Registered devices",
       "description": "Authority nodes, web clients, and hub-client terminals registered for this business.",
       "refresh": "Refresh",

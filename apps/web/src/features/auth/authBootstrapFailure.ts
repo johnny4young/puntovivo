@@ -53,11 +53,15 @@ export function isDeviceIdentityChanged(error: unknown): boolean {
   return record(record(error).data).errorCode === 'AUTH_IDENTITY_CHANGED';
 }
 
-/** Refusals that leave this terminal unable to sell until someone fixes its site. */
+const DEVICE_SITE_REFUSALS: ReadonlySet<unknown> = new Set([
+  'DEVICE_SITE_AUTHORIZATION_REQUIRED',
+  'DEVICE_PAIRED_SITE_MISMATCH',
+  'AUTHORITY_PAIRING_CODE_INVALID',
+  'AUTHORITY_PAIRING_CODE_EXPIRED',
+  'AUTHORITY_PAIRING_CODE_USED',
+]);
+
+/** Refusals that leave this terminal unable to sell until it gets a valid pairing code. */
 export function isDeviceSiteRefused(error: unknown): boolean {
-  const { errorCode } = record(record(error).data);
-  return (
-    errorCode === 'DEVICE_SITE_AUTHORIZATION_REQUIRED' ||
-    errorCode === 'DEVICE_PAIRED_SITE_MISMATCH'
-  );
+  return DEVICE_SITE_REFUSALS.has(record(record(error).data).errorCode);
 }

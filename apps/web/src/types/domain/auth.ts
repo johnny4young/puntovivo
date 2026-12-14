@@ -135,6 +135,8 @@ export interface Sequential {
 export interface LoginCredentials {
   email: string;
   password: string;
+  /** One-time code that binds this terminal to a site. */
+  pairingCode?: string;
 }
 
 export interface AuthResponse {

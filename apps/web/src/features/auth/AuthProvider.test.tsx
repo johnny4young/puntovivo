@@ -668,6 +668,28 @@ describe('AuthProvider — login flow', () => {
     }
   );
 
+  it('ends the sign-in when the terminal cannot use its pairing code', async () => {
+    refreshMutateMock.mockRejectedValue(
+      new TRPCClientError('You must be logged in to perform this action')
+    );
+    const failure = { data: { code: 'TOO_MANY_REQUESTS' } };
+    loginMutateMock.mockResolvedValue({ token: 'cashier-token' });
+    registerDeviceMutateMock.mockRejectedValue(failure);
+    const { result } = renderHook(() => useAuth(), { wrapper: wrap });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    const credentials = { email: 'cashier@example.test', password: 'secret' };
+    await act(async () => {
+      await expect(result.current.login({ ...credentials, pairingCode: 'ABCD-1234' })).rejects.toBe(
+        failure
+      );
+    });
+    expect(loginMutateMock).toHaveBeenCalledWith(credentials);
+    expect(registerDeviceMutateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ pairingCode: 'ABCD-1234' })
+    );
+    expect(result.current.isAuthenticated).toBe(false);
+  });
+
   it.each(['QuotaExceededError', 'SecurityError'])(
     'rejects partial login despite %s during terminal adoption teardown',
     async name => {

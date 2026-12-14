@@ -342,7 +342,16 @@ export function AuthorityHealthPanel({
                       <tr key={device.id}>
                         <td className="font-medium text-secondary-900">{device.name}</td>
                         <td className="muted">{t(roleLabelKey(device.authorityRole))}</td>
-                        <td className="muted">{device.pairedSiteName ?? '—'}</td>
+                        <td className="muted">
+                          {device.pairedSiteName ??
+                            (device.authorityRole === 'hub_client' &&
+                            device.healthStatus !== 'revoked' &&
+                            sites.length > 1 ? (
+                              <Badge variant="warning">{t('authority.devices.unpaired')}</Badge>
+                            ) : (
+                              '—'
+                            ))}
+                        </td>
                         <td>
                           <Badge variant={healthBadgeTone(device.healthStatus)} marker="dot">
                             {t(`authority.health.${device.healthStatus}`)}

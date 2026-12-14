@@ -428,6 +428,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     async (credentials: LoginCredentials) => {
       const generation = ++bootGeneration.current;
       const isCurrent = () => generation === bootGeneration.current;
+      let deviceRefused = false;
       setIsLoading(true);
       setError(null);
 
@@ -500,6 +501,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
             name: friendlyName,
             deviceId: existing ?? undefined,
             siteId: runtimeConfig.siteId ?? undefined,
+            ...(credentials.pairingCode ? { pairingCode: credentials.pairingCode } : {}),
             appVersion,
             metadata: {
               authorityMode: runtimeMode,
@@ -510,7 +512,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
           if (!isCurrent()) return;
           await storeDeviceId(result.deviceId);
         } catch (deviceErr) {
-          if (isDeviceIdentityChanged(deviceErr) || isDeviceSiteRefused(deviceErr)) {
+          // With a code, entering unpaired would hide that the pairing failed.
+          if (
+            credentials.pairingCode ||
+            isDeviceIdentityChanged(deviceErr) ||
+            isDeviceSiteRefused(deviceErr)
+          ) {
+            deviceRefused = true;
             throw deviceErr;
           }
           console.warn('Device registration failed during login:', deviceErr);
@@ -568,7 +576,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         navigate(getCompanionLoginDestination(session.user.role, location.state) ?? postLoginRoute);
       } catch (err) {
         if (!isCurrent()) return;
-        if (isDeviceIdentityChanged(err) || isDeviceSiteRefused(err)) {
+        if (deviceRefused || isDeviceIdentityChanged(err) || isDeviceSiteRefused(err)) {
           // A new password login does not authorize silently taking over an
           // active terminal. Keep the prior owner's recoverable workspace.
           clearLocalSession({ preserveWorkspaces: true });

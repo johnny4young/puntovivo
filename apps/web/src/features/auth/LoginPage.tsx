@@ -11,7 +11,7 @@ import { useRevalidateOnLanguageChange } from '@/hooks/useRevalidateOnLanguageCh
 import { BrandMark } from '@/components/brand/BrandMark';
 import { translateServerError } from '@/lib/translateServerError';
 import type { LoginCredentials } from '@/types';
-import { isDeviceIdentityChanged } from './authBootstrapFailure';
+import { isDeviceIdentityChanged, isDeviceSiteRefused } from './authBootstrapFailure';
 
 const PasswordRecoveryPanel = lazy(() =>
   import('./PasswordRecoveryPanel').then(module => ({ default: module.PasswordRecoveryPanel }))
@@ -46,6 +46,7 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [passwordUpdated, setPasswordUpdated] = useState(false);
+  const [needsPairingCode, setNeedsPairingCode] = useState(false);
   const {
     register,
     handleSubmit,
@@ -60,9 +61,12 @@ export function LoginPage() {
   const onSubmit = async (data: LoginCredentials) => {
     setPasswordUpdated(false);
     try {
-      await login(data);
-    } catch {
-      // Error is handled by AuthProvider.
+      const { pairingCode, ...credentials } = data;
+      const code = pairingCode?.trim();
+      await login(code ? { ...credentials, pairingCode: code } : credentials);
+    } catch (loginError) {
+      // AuthProvider reports the error; a refused terminal also needs its code.
+      if (isDeviceSiteRefused(loginError)) setNeedsPairingCode(true);
     }
   };
 
@@ -265,6 +269,24 @@ export function LoginPage() {
                       </p>
                     )}
                   </div>
+
+                  {needsPairingCode && (
+                    <div className="space-y-2">
+                      <label htmlFor="pairing-code" className="label">
+                        {t('login.pairingCodeLabel')}
+                      </label>
+                      <input
+                        id="pairing-code"
+                        type="text"
+                        autoComplete="one-time-code"
+                        autoCapitalize="characters"
+                        spellCheck={false}
+                        maxLength={32}
+                        className="input font-mono"
+                        {...register('pairingCode')}
+                      />
+                    </div>
+                  )}
 
                   <button
                     type="submit"

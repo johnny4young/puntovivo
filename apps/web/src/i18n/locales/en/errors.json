@@ -199,7 +199,7 @@
     "FISCAL_DOCUMENT_NOT_FOUND": "The fiscal document or its retry row could not be found.",
     "DEVICE_NOT_REGISTERED": "This device is not registered for your organization. Sign out and sign back in to reconnect the device.",
     "DEVICE_PAIRED_SITE_MISMATCH": "This terminal is paired to a different site and cannot operate on the requested site.",
-    "DEVICE_SITE_AUTHORIZATION_REQUIRED": "An administrator must sign in on this terminal once to link it to its site.",
+    "DEVICE_SITE_AUTHORIZATION_REQUIRED": "Enter the pairing code for your site. An administrator creates it in Operations.",
     "SITE_HAS_PAIRED_DEVICES": "This site still has paired terminals. Revoke them before deactivating or deleting it.",
     "SITE_HEADER_REQUIRED": "Select an active site before running this operation.",
     "SITE_INVALID": "The selected site is no longer active or available.",

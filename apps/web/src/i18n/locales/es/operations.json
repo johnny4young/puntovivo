@@ -715,6 +715,7 @@
       "noPermission": "Solo el administrador puede crear códigos de emparejamiento."
     },
     "devices": {
+      "unpaired": "Sin emparejar",
       "title": "Dispositivos registrados",
       "description": "Nodos de autoridad, clientes web y terminales conectados registrados para este negocio.",
       "refresh": "Actualizar",
