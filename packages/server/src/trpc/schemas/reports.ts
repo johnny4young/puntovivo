@@ -8,6 +8,10 @@
  * @module trpc/schemas/reports
  */
 
+import {
+  exceedsProfitMarginRange,
+  PROFIT_MARGIN_MAX_RANGE_DAYS,
+} from '@puntovivo/shared/profit-report-range';
 import { z } from 'zod';
 import {
   cashDifferenceReasonEnum,
@@ -178,9 +182,6 @@ export type DiagnosticsExportInput = z.infer<typeof diagnosticsExportInput>;
 // margin / COGS report sourced from the sale_item_lots ledger.
 // ─────────────────────────────────────────────────────────────────
 
-export const PROFIT_MARGIN_MAX_RANGE_DAYS = 366;
-const MS_PER_DAY = 86_400_000;
-
 export const profitMarginInput = z
   .object({
     /** Inclusive lower bound on checkout/return event time (ISO 8601 with offset). */
@@ -232,13 +233,7 @@ export const profitMarginInput = z
         });
         return;
       }
-      const daySpan =
-        Math.floor(
-          (Date.parse(`${value.toDay}T00:00:00.000Z`) -
-            Date.parse(`${value.fromDay}T00:00:00.000Z`)) /
-            MS_PER_DAY
-        ) + 1;
-      if (daySpan > PROFIT_MARGIN_MAX_RANGE_DAYS) {
+      if (exceedsProfitMarginRange(value.fromDay, value.toDay)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: `Date range cannot exceed ${PROFIT_MARGIN_MAX_RANGE_DAYS} days`,
@@ -264,7 +259,7 @@ export const profitMarginInput = z
     }
     if (
       Date.parse(value.toDate) - Date.parse(value.fromDate) >
-      PROFIT_MARGIN_MAX_RANGE_DAYS * MS_PER_DAY
+      PROFIT_MARGIN_MAX_RANGE_DAYS * 86_400_000
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

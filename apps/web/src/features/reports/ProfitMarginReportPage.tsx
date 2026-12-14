@@ -4,6 +4,10 @@ import { keepPreviousData } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 import {
+  exceedsProfitMarginRange,
+  PROFIT_MARGIN_MAX_RANGE_DAYS,
+} from '@puntovivo/shared/profit-report-range';
+import {
   AlertTriangle,
   Banknote,
   BadgePercent,
@@ -59,18 +63,6 @@ function presetRange(
 }
 
 /** Realized gross & net margin over tenant-local calendar days (admin-only finance surface). */
-const MAX_PROFIT_MARGIN_RANGE_DAYS = 366;
-
-function inclusiveCalendarDays(fromYmd: string, toYmd: string): number {
-  const fromParts = fromYmd.split('-').map(Number);
-  const toParts = toYmd.split('-').map(Number);
-  if (fromParts.length !== 3 || toParts.length !== 3) return 0;
-  const fromUtc = Date.UTC(fromParts[0]!, fromParts[1]! - 1, fromParts[2]!);
-  const toUtc = Date.UTC(toParts[0]!, toParts[1]! - 1, toParts[2]!);
-  if (!Number.isFinite(fromUtc) || !Number.isFinite(toUtc)) return 0;
-  return Math.floor((toUtc - fromUtc) / 86_400_000) + 1;
-}
-
 export function ProfitMarginReportPage() {
   const { t } = useTranslation('reports');
   const locale = useResolvedLocale();
@@ -101,7 +93,7 @@ export function ProfitMarginReportPage() {
     [fromDate, toDate, selectedSiteId, selectedMethod]
   );
 
-  const rangeTooLarge = inclusiveCalendarDays(fromDate, toDate) > MAX_PROFIT_MARGIN_RANGE_DAYS;
+  const rangeTooLarge = exceedsProfitMarginRange(fromDate, toDate);
 
   const marginQuery = trpc.reports.profit.margin.useQuery(input, {
     enabled: !rangeTooLarge,
@@ -302,7 +294,7 @@ export function ProfitMarginReportPage() {
         <StatusStrip
           tone="warning"
           icon={AlertTriangle}
-          title={t('margin.rangeTooLarge', { maxDays: MAX_PROFIT_MARGIN_RANGE_DAYS })}
+          title={t('margin.rangeTooLarge', { maxDays: PROFIT_MARGIN_MAX_RANGE_DAYS })}
           role="alert"
         />
       )}

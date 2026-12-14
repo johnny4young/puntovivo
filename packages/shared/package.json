@@ -95,6 +95,11 @@
       "import": "./dist/loyalty-bounds.js",
       "default": "./dist/loyalty-bounds.js"
     },
+    "./profit-report-range": {
+      "types": "./src/profit-report-range.ts",
+      "import": "./dist/profit-report-range.js",
+      "default": "./dist/profit-report-range.js"
+    },
     "./iso-date": {
       "types": "./src/iso-date.ts",
       "import": "./dist/iso-date.js",
