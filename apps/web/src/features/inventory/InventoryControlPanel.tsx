@@ -128,7 +128,7 @@ function CountCreateModal({
       }
     >
       <div className="space-y-4">
-        <div className="rounded-xl border border-info-200 bg-info-50 p-4 text-sm text-info-900">
+        <div className="rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">
           <p className="font-medium">{t('count.blindTitle')}</p>
           <p className="mt-1">{t('count.blindDescription', { site: siteName })}</p>
         </div>
