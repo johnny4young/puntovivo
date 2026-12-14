@@ -625,10 +625,6 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     expect(new Set((await owner.operations.today()).registers.map(r => r.siteId))).toEqual(
       new Set([siteAId, siteBId])
     );
-    const revenue = (curve: { hourly: Array<{ revenue: number }> }) =>
-      curve.hourly.reduce((sum, hour) => sum + hour.revenue, 0);
-    const date = today.businessDate;
-    expect(today.sales.total).toBe(revenue(await paired.operations.dayCurve({ date })));
   });
 
   it('keeps business-wide figures off a paired terminal while there are other sites', async () => {
@@ -834,6 +830,15 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     expect((await owner.dashboard.summary()).stats.todayRevenue.value).toBe(6_000);
     expect((await paired.sales.summary()).todaySalesTotal).toBe(1_000);
     expect((await owner.sales.summary()).todaySalesTotal).toBe(6_000);
+    for (const [caller, revenue] of [
+      [paired, 1_000],
+      [owner, 6_000],
+    ] as const) {
+      const today = await caller.operations.today();
+      expect(today.sales.total).toBe(revenue);
+      const { hourly } = await caller.operations.dayCurve({ date: today.businessDate });
+      expect(hourly.reduce((sum, hour) => sum + hour.revenue, 0)).toBe(revenue);
+    }
     const listed = await paired.sales.list({ page: 1, perPage: 50 });
     expect(listed.items.map(item => item.id)).toEqual([own.id]);
     expect(listed.totalItems).toBe(1);
