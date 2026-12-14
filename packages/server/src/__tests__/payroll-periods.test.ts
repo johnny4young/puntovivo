@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closePayrollPeriod, createPayrollPeriod } from '../application/payroll/periods.js';
+import {
+  readTenantPayrollAnnualOverrides,
+  setTenantPayrollAnnualOverride,
+} from '../services/payroll/annual-overrides.js';
 import type { WorkforceCommandContext } from '../application/workforce/writer.js';
 import { closeDatabase, getDatabase, initDatabase } from '../db/index.js';
 import { auditLogs, payrollPeriods } from '../db/schema.js';
@@ -149,23 +153,66 @@ describe('payroll period application service', () => {
     ).rejects.toMatchObject({ reason: 'currency' });
   });
 
-  it('fails closed when a period crosses a policy transition or lacks a reviewed policy', async () => {
+  it('allows 2027 and policy-spanning periods while failing closed with missingDate when uncovered', async () => {
+    const splitPeriod = await createPayrollPeriod(context(), {
+      ...createInput,
+      frequency: 'semimonthly',
+      fromDate: '2027-06-25',
+      untilDate: '2027-07-10',
+      payDate: '2027-07-12',
+    });
+    expect(splitPeriod.status).toBe('open');
+
+    const jan2027 = await createPayrollPeriod(context(), {
+      ...createInput,
+      frequency: 'semimonthly',
+      fromDate: '2027-01-01',
+      untilDate: '2027-01-16',
+      payDate: '2027-01-16',
+    });
+    expect(jan2027.status).toBe('open');
+
     await expect(
       createPayrollPeriod(context(), {
         ...createInput,
-        fromDate: '2026-07-01',
-        untilDate: '2026-07-16',
-        payDate: '2026-07-20',
+        fromDate: '2028-01-01',
+        untilDate: '2028-02-01',
+        payDate: '2028-02-05',
       })
-    ).rejects.toMatchObject({ reason: 'policy' });
-    await expect(
-      createPayrollPeriod(context(), {
-        ...createInput,
-        fromDate: '2027-01-01',
-        untilDate: '2027-02-01',
-        payDate: '2027-02-05',
-      })
-    ).rejects.toMatchObject({ reason: 'policy' });
+    ).rejects.toMatchObject({ reason: 'policy', details: { missingDate: '2028-01-01' } });
+  });
+
+  it('persists and audits admin annual SMMLV/transport overrides per tenant', () => {
+    const db = getDatabase();
+    const saved = setTenantPayrollAnnualOverride(db, {
+      tenantId: 'tenant',
+      actorId: 'admin',
+      year: 2027,
+      minimumMonthlyWage: 1_900_000,
+      transportAssistance: 270_000,
+      note: 'Decreto SMMLV 2027',
+    });
+    expect(saved).toMatchObject({
+      year: 2027,
+      minimumMonthlyWage: 1_900_000,
+      transportAssistance: 270_000,
+    });
+    expect(readTenantPayrollAnnualOverrides(db, 'tenant')['2027']).toMatchObject({
+      minimumMonthlyWage: 1_900_000,
+      transportAssistance: 270_000,
+    });
+    expect(readTenantPayrollAnnualOverrides(db, 'foreign')).toEqual({});
+    const audit = db
+      .select()
+      .from(auditLogs)
+      .all()
+      .find(row => row.action === 'payroll_policy.annual_override.updated');
+    expect(audit).toMatchObject({
+      tenantId: 'tenant',
+      actorId: 'admin',
+      resourceType: 'tenant',
+      resourceId: 'tenant',
+    });
   });
 
   it('closes only after the regular run is approved and no run remains unfinished', async () => {

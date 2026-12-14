@@ -141,14 +141,20 @@ describe('ColombiaMockAdapter.issue', () => {
 
   it('keys credit and debit notes by the software PIN (CUDE)', async () => {
     const adapter = new ColombiaMockAdapter();
-    const adjustmentCodes = {
+    const expectedMarkers = {
       NC: '<cbc:CreditNoteTypeCode>94</cbc:CreditNoteTypeCode>',
       ND: '<cac:RequestedMonetaryTotal>',
     };
     for (const kind of ['NC', 'ND'] as const) {
-      const input = buildIssueInput({ kind, tenantSettings: CO_SETTINGS });
+      const input = buildIssueInput({
+        kind,
+        originalCufe: 'b'.repeat(96),
+        originalDocumentNumber: 'POS-0001',
+        correctionConceptCode: kind === 'NC' ? '2' : '3',
+        tenantSettings: CO_SETTINGS,
+      });
       const result = await adapter.issue(input);
-      expect(result.xmlRef).toContain(adjustmentCodes[kind]);
+      expect(result.xmlRef).toContain(expectedMarkers[kind]);
       expect(result.cufe).toBe(
         computeCude({ ...hashFields(input, '900373115'), softwarePin: '12301' })
       );

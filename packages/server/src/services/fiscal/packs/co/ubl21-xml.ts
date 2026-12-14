@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { roundMoney } from '../../../../lib/money.js';
-import type { FiscalAdapterIssueInput, FiscalAdapterLine } from '../../adapter.js';
+import {
+  DIAN_DEE_NC_CORRECTION_CONCEPTS,
+  DIAN_FEV_NC_CORRECTION_CONCEPTS,
+  DIAN_ND_CORRECTION_CONCEPTS,
+  type FiscalAdapterIssueInput,
+  type FiscalAdapterLine,
+} from '../../adapter.js';
 import { computeNitVerificationDigit } from './nit.js';
 import { readCoFiscalSettings } from './settings.js';
 
@@ -21,8 +27,42 @@ export interface ColombiaUbl21BuildOptions {
   };
 }
 
+// Strip XML 1.0 illegal control characters and unpaired UTF-16 surrogates
+// before XML entity escaping so arbitrary cashier notes cannot break signing.
+function stripIllegalXmlChars(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i]! + input[i + 1]!;
+        i++;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      (code >= 0x20 && code <= 0x7e) ||
+      (code >= 0x80 && code <= 0xd7ff) ||
+      (code >= 0xe000 && code <= 0xfffd)
+    ) {
+      out += input[i]!;
+    }
+  }
+  return out;
+}
+
+function truncateCodePoints(input: string, maxCodePoints: number): string {
+  const points = Array.from(input);
+  return points.length <= maxCodePoints ? input : points.slice(0, maxCodePoints).join('');
+}
+
 function escapeXml(value: unknown): string {
-  return String(value ?? '')
+  return stripIllegalXmlChars(String(value ?? ''))
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -175,7 +215,7 @@ function documentShape(
       customizationId: '20',
       profileId: correctsInvoice
         ? 'DIAN 2.1: Nota Crédito de Factura Electrónica de Venta'
-        : 'DIAN 2.1: Nota de Ajuste al Documento Equivalente Electrónico',
+        : 'DIAN 2.1: Nota de ajuste crédito al documento equivalente',
     } as const;
   }
   if (kind === 'ND') {
@@ -188,10 +228,10 @@ function documentShape(
       typeElement: null,
       typeCode: correctsInvoice ? '92' : '93',
       monetaryTotal: 'RequestedMonetaryTotal' as const,
-      customizationId: '30',
+      customizationId: correctsInvoice ? '30' : '20',
       profileId: correctsInvoice
         ? 'DIAN 2.1: Nota Débito de Factura Electrónica de Venta'
-        : 'DIAN 2.1: Nota de Ajuste Débito al Documento Equivalente Electrónico',
+        : 'DIAN 2.1: Nota de ajuste débito al documento equivalente',
     } as const;
   }
   const typeCode = kind === 'FEV' ? (isContingency ? '03' : '01') : '20';
@@ -371,6 +411,135 @@ function formatMultiplierFactor(chargeAmount: number, baseAmount: number): strin
   return amount(factor);
 }
 
+export interface ResolvedDianDiscrepancyResponse {
+  referenceId: string;
+  responseCode: string;
+  description: string;
+}
+
+/** The return screens store these keys; a legal document needs readable Spanish. */
+const RETURN_REASON_LABELS: Record<string, string> = {
+  expired: 'Vencido o en mal estado',
+  duplicate: 'Compra duplicada',
+  wrong_item: 'Cambio de producto',
+  charge_error: 'Error de cobro',
+  other: '',
+};
+
+/**
+ * Resolve and validate the DIAN `<cac:DiscrepancyResponse>` payload. Notes on a
+ * FEV use the FE 1.9 tables (`NC` `1`..`6`, `ND` `1`..`4`); both notes on a DEE
+ * use the DEE 1.0 table (`1`..`5`).
+ * Returns `{ ok: true, value: null }` for non-note documents (FEV/DEE) and
+ * `{ ok: false, reason }` when a note lacks a valid concept or reference number.
+ */
+export function resolveDianDiscrepancyResponse(
+  input: Pick<
+    FiscalAdapterIssueInput,
+    | 'kind'
+    | 'originalKind'
+    | 'source'
+    | 'originalDocumentNumber'
+    | 'correctionConceptCode'
+    | 'correctionDescription'
+    | 'reasonCode'
+  >
+): { ok: true; value: ResolvedDianDiscrepancyResponse | null } | { ok: false; reason: string } {
+  if (input.kind !== 'NC' && input.kind !== 'ND') {
+    return { ok: true, value: null };
+  }
+
+  const referenceId = stripIllegalXmlChars(input.originalDocumentNumber ?? '').trim();
+  if (!referenceId) {
+    return {
+      ok: false,
+      reason: 'DIAN note is missing the referenced document number for DiscrepancyResponse',
+    };
+  }
+
+  // Both adjustment notes of an equivalent document share one concept table.
+  const catalog: Record<string, string> =
+    input.originalKind !== 'FEV'
+      ? DIAN_DEE_NC_CORRECTION_CONCEPTS
+      : input.kind === 'NC'
+        ? DIAN_FEV_NC_CORRECTION_CONCEPTS
+        : DIAN_ND_CORRECTION_CONCEPTS;
+
+  const explicitCode =
+    input.correctionConceptCode !== undefined ? input.correctionConceptCode.trim() : undefined;
+  const inferredCode =
+    explicitCode !== undefined
+      ? explicitCode
+      : input.kind === 'NC'
+        ? input.source === 'void'
+          ? '2'
+          : input.source === 'return'
+            ? '1'
+            : undefined
+        : undefined;
+
+  if (!inferredCode || !Object.hasOwn(catalog, inferredCode)) {
+    const allowed = Object.keys(catalog).join(', ');
+    return {
+      ok: false,
+      reason: `DIAN ${input.kind} requires a valid correction concept code (${allowed}); received ${JSON.stringify(explicitCode ?? null)}`,
+    };
+  }
+
+  const officialLabel = catalog[inferredCode]!;
+  const reason = stripIllegalXmlChars(input.correctionDescription ?? input.reasonCode ?? '').trim();
+  const rawDescription = Object.hasOwn(RETURN_REASON_LABELS, reason)
+    ? RETURN_REASON_LABELS[reason]!
+    : reason;
+  // DIAN CBF04/DBF04 expect Description >= 20 chars aligned with the official concept.
+  let composedDescription = rawDescription || officialLabel;
+  if (rawDescription && Array.from(rawDescription).length < 20) {
+    composedDescription = `${officialLabel}: ${rawDescription}`;
+  }
+  if (Array.from(composedDescription).length < 20) {
+    composedDescription = `${composedDescription} sobre documento ${referenceId}`;
+  }
+  const description = truncateCodePoints(composedDescription, 500);
+
+  return {
+    ok: true,
+    value: {
+      referenceId,
+      responseCode: inferredCode,
+      description,
+    },
+  };
+}
+
+function buildDiscrepancyResponseXml(
+  input: FiscalAdapterIssueInput,
+  mode: 'draft' | 'dian'
+): string {
+  if (input.kind !== 'NC' && input.kind !== 'ND') return '';
+  if (!input.originalCufe || !input.originalDocumentNumber) {
+    if (mode === 'dian') {
+      throw new Error('DIAN note requires originalCufe and originalDocumentNumber');
+    }
+    return '';
+  }
+  const resolved = resolveDianDiscrepancyResponse(input);
+  if (!resolved.ok) {
+    if (mode === 'dian') {
+      throw new Error(resolved.reason);
+    }
+    return '';
+  }
+  if (!resolved.value) return '';
+  const { referenceId, responseCode, description } = resolved.value;
+  return (
+    `<cac:DiscrepancyResponse>` +
+    `<cbc:ReferenceID>${escapeXml(referenceId)}</cbc:ReferenceID>` +
+    `<cbc:ResponseCode>${escapeXml(responseCode)}</cbc:ResponseCode>` +
+    `<cbc:Description>${escapeXml(description)}</cbc:Description>` +
+    `</cac:DiscrepancyResponse>`
+  );
+}
+
 /**
  * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 08).
  * In 'draft' mode it preserves the unsigned local inspection CustomizationID;
@@ -430,6 +599,8 @@ export function buildColombiaUbl21DraftXml(
       )}</cbc:Note>`
     : '';
 
+  const discrepancyResponseXml = buildDiscrepancyResponseXml(input, mode);
+
   const billingReferenceXml =
     (input.kind === 'NC' || input.kind === 'ND') &&
     input.originalCufe &&
@@ -445,7 +616,15 @@ export function buildColombiaUbl21DraftXml(
       const lineExtension = roundMoney(line.lineTotal - line.taxAmount);
       const baseUnitPrice =
         line.quantity > 0 ? roundMoney((lineExtension + line.discountAmount) / line.quantity) : 0;
-      return `<cac:${shape.line}><cbc:ID>${line.lineNumber}</cbc:ID><cbc:${shape.quantity} unitCode="${escapeXml(line.unitMeasureCode)}">${escapeXml(line.quantity)}</cbc:${shape.quantity}><cbc:LineExtensionAmount currencyID="${currency}">${amount(lineExtension)}</cbc:LineExtensionAmount>${line.discountAmount > 0 ? `<cac:AllowanceCharge><cbc:ID>1</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:Amount currencyID="${currency}">${amount(line.discountAmount)}</cbc:Amount></cac:AllowanceCharge>` : ''}<cac:TaxTotal><cbc:TaxAmount currencyID="${currency}">${amount(line.taxAmount)}</cbc:TaxAmount>${lineTaxSubtotals(input.currencyCode, line)}</cac:TaxTotal><cac:Item><cbc:Description>${escapeXml(line.productName)}</cbc:Description>${line.productSku ? `<cac:SellersItemIdentification><cbc:ID>${escapeXml(line.productSku)}</cbc:ID></cac:SellersItemIdentification>` : ''}</cac:Item><cac:Price><cbc:PriceAmount currencyID="${currency}">${amount(baseUnitPrice)}</cbc:PriceAmount><cbc:BaseQuantity unitCode="${escapeXml(line.unitMeasureCode)}">1</cbc:BaseQuantity></cac:Price></cac:${shape.line}>`;
+      const allowance =
+        line.discountAmount > 0
+          ? `<cac:AllowanceCharge><cbc:ID>1</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:Amount currencyID="${currency}">${amount(line.discountAmount)}</cbc:Amount></cac:AllowanceCharge>`
+          : '';
+      const taxTotal = `<cac:TaxTotal><cbc:TaxAmount currencyID="${currency}">${amount(line.taxAmount)}</cbc:TaxAmount>${lineTaxSubtotals(input.currencyCode, line)}</cac:TaxTotal>`;
+      // The UBL schema orders these two differently on invoice and note lines.
+      const allowanceAndTax =
+        shape.line === 'InvoiceLine' ? allowance + taxTotal : taxTotal + allowance;
+      return `<cac:${shape.line}><cbc:ID>${line.lineNumber}</cbc:ID><cbc:${shape.quantity} unitCode="${escapeXml(line.unitMeasureCode)}">${escapeXml(line.quantity)}</cbc:${shape.quantity}><cbc:LineExtensionAmount currencyID="${currency}">${amount(lineExtension)}</cbc:LineExtensionAmount>${allowanceAndTax}<cac:Item><cbc:Description>${escapeXml(line.productName)}</cbc:Description>${line.productSku ? `<cac:SellersItemIdentification><cbc:ID>${escapeXml(line.productSku)}</cbc:ID></cac:SellersItemIdentification>` : ''}</cac:Item><cac:Price><cbc:PriceAmount currencyID="${currency}">${amount(baseUnitPrice)}</cbc:PriceAmount><cbc:BaseQuantity unitCode="${escapeXml(line.unitMeasureCode)}">1</cbc:BaseQuantity></cac:Price></cac:${shape.line}>`;
     })
     .join('');
 
@@ -481,6 +660,7 @@ export function buildColombiaUbl21DraftXml(
     contingencyNoteXml +
     `<cbc:DocumentCurrencyCode>${currency}</cbc:DocumentCurrencyCode>` +
     `<cbc:LineCountNumeric>${input.lines.length}</cbc:LineCountNumeric>` +
+    discrepancyResponseXml +
     billingReferenceXml +
     `<cac:AccountingSupplierParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.issuerName ?? input.issuerNit)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.issuerName ?? input.issuerNit)}</cbc:RegistrationName><cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingSupplierParty>` +
     `<cac:AccountingCustomerParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName><cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingCustomerParty>` +

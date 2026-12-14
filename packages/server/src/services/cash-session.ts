@@ -32,10 +32,12 @@ export {
   getPersistedSaleCashContribution,
   insertCashMovement,
 } from './cash-session/movements.js';
+export type { RefundCashSessionCandidate } from './cash-session/queries.js';
 export {
   getActiveCashSessionForCashier,
   getOpenCashSessionForRegister,
   requireActiveCashSession,
+  resolveRefundCashSession,
 } from './cash-session/queries.js';
 export {
   ensureRegisterAssignmentTemplate,

@@ -85,6 +85,7 @@ const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'employment_contract.changed',
   'payroll_profile.changed',
   'payroll_period.changed',
+  'payroll_policy.annual_override.updated',
   'payroll_run.changed',
   'payroll_provider_job.changed',
   'schedule_plan.changed',

@@ -38,6 +38,12 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastInfo: vi.fn(),
   saleQueryError: null as Error | null,
+  activeCashSession: {
+    data: null as { id: string; registerName: string } | null,
+    isLoading: false,
+    isFetching: false,
+    error: null as Error | null,
+  },
   sale: {
     id: 'sale-1',
     saleNumber: 'VTA-0001',
@@ -49,6 +55,9 @@ const mocks = vi.hoisted(() => ({
     // hid the void button without any return having happened.
     returnState: null as null | 'partially_refunded' | 'refunded',
     receiptPresentationSnapshotVersion: null as number | null,
+    cashSessionStatus: 'open' as 'open' | 'closed' | null,
+    cashSessionRegisterName: 'Caja 1' as string | null,
+    cashContributionAmount: 0,
     total: 125,
     currencyCode: 'COP',
     items: [],
@@ -121,6 +130,11 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
     },
+    cashSessions: {
+      getActive: {
+        useQuery: () => mocks.activeCashSession,
+      },
+    },
     lossPrevention: {
       evaluateShiftAction: {
         useQuery: ({ action }: { action: 'sale_refund' | 'sale_void' }) =>
@@ -180,7 +194,30 @@ vi.mock('@/components/form-controls/Modal', () => ({
       {children}
     </button>
   ),
-  ConfirmModal: () => null,
+  ConfirmModal: ({
+    isOpen,
+    title,
+    message,
+    confirmText,
+    confirmDisabled,
+    children,
+  }: {
+    isOpen: boolean;
+    title?: string;
+    message?: string;
+    confirmText?: string;
+    confirmDisabled?: boolean;
+    children?: ReactNode;
+  }) =>
+    isOpen ? (
+      <section aria-label={title}>
+        <p>{message}</p>
+        {children}
+        <button type="button" disabled={confirmDisabled}>
+          {confirmText}
+        </button>
+      </section>
+    ) : null,
 }));
 
 vi.mock('@/features/sales/RefundConfirmOverlay', () => ({
@@ -232,7 +269,12 @@ describe('SaleDetailsModal shift policy', () => {
     mocks.toastInfo.mockReset();
     mocks.saleQueryError = null;
     mocks.sale.paymentStatus = 'paid';
+    mocks.sale.returnState = null;
     mocks.sale.receiptPresentationSnapshotVersion = null;
+    mocks.sale.cashSessionStatus = 'open';
+    mocks.sale.cashSessionRegisterName = 'Caja 1';
+    mocks.sale.cashContributionAmount = 0;
+    mocks.activeCashSession = { data: null, isLoading: false, isFetching: false, error: null };
   });
 
   it('lets the opener close too once an exchange ticket starts', () => {
@@ -447,5 +489,94 @@ describe('SaleDetailsModal shift policy', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong. Please try again.');
     expect(screen.getByRole('alert')).not.toHaveTextContent('SQLITE_CORRUPT');
+  });
+
+  it('shows which shift receives the cash outflow when voiding a cash sale', async () => {
+    mocks.approval.allApproved = true;
+    mocks.sale.cashContributionAmount = 125;
+    mocks.sale.cashSessionStatus = 'closed';
+    mocks.activeCashSession = {
+      data: { id: 'session-2', registerName: 'Caja 2' },
+      isLoading: false,
+      isFetching: false,
+      error: null,
+    };
+
+    const { rerender } = render(
+      <SaleDetailsModal
+        saleId="sale-1"
+        isOpen
+        onClose={vi.fn()}
+        receiptShareSection={receiptShareSection}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Void Sale' }));
+    expect(
+      await screen.findByText(
+        'Original shift is closed. Cash refund will post to your open shift (Caja 2).'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: 'Void Sale' }).querySelector('button')
+    ).not.toBeDisabled();
+
+    mocks.activeCashSession = { data: null, isLoading: false, isFetching: false, error: null };
+    rerender(
+      <SaleDetailsModal
+        saleId="sale-1"
+        isOpen
+        onClose={vi.fn()}
+        receiptShareSection={receiptShareSection}
+      />
+    );
+    expect(
+      screen.getByText('Original shift is closed. Open a cash shift to record the cash refund.')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: 'Void Sale' }).querySelector('button')
+    ).toBeDisabled();
+
+    // Error state fails closed with explicit error copy
+    mocks.activeCashSession = {
+      data: null,
+      isLoading: false,
+      isFetching: false,
+      error: new Error('network error'),
+    };
+    rerender(
+      <SaleDetailsModal
+        saleId="sale-1"
+        isOpen
+        onClose={vi.fn()}
+        receiptShareSection={receiptShareSection}
+      />
+    );
+    expect(
+      screen.getByText('Could not verify your cash shift. Retry before voiding.')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: 'Void Sale' }).querySelector('button')
+    ).toBeDisabled();
+
+    // Background refetch state also fails closed
+    mocks.activeCashSession = {
+      data: { id: 'session-2', registerName: 'Caja 2' },
+      isLoading: false,
+      isFetching: true,
+      error: null,
+    };
+    rerender(
+      <SaleDetailsModal
+        saleId="sale-1"
+        isOpen
+        onClose={vi.fn()}
+        receiptShareSection={receiptShareSection}
+      />
+    );
+    expect(screen.getByText('Checking active cash shift...')).toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: 'Void Sale' }).querySelector('button')
+    ).toBeDisabled();
   });
 });

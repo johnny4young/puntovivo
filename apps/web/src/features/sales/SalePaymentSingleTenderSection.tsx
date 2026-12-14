@@ -4,6 +4,7 @@ import { LayoutGrid } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { UseFormReturn } from 'react-hook-form';
 
+import { formatCurrency } from '@/lib/utils';
 import type { PaymentMethod } from '@/types';
 import { CashKeypad } from './CashKeypad';
 import { applyCashKeypadKey, type CashKeypadKey } from './cashTender';
@@ -150,6 +151,12 @@ export function SalePaymentSingleTenderSection({
                 void amountField.onChange(event);
               }}
             />
+            {/* Number inputs cannot group thousands, and 100000 reads like 1000000. */}
+            {amountReceivedValue >= 1000 && (
+              <span className="sale-pay-received-echo" aria-hidden="true">
+                {formatCurrency(amountReceivedValue)}
+              </span>
+            )}
           </div>
         </div>
       )}

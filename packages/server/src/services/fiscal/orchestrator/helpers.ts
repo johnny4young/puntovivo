@@ -6,9 +6,16 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
-import { saleReturns, sales, tenants } from '../../../db/schema.js';
+import {
+  fiscalDocuments,
+  fiscalEmissionIntents,
+  saleReturns,
+  sales,
+  tenants,
+  type FiscalDocumentKind,
+} from '../../../db/schema.js';
 import { roundMoney } from '../../../lib/money.js';
 import type { FiscalAdapterIssueInput } from '../adapter.js';
 import { validityBoundaryMs } from '../numbering/day-boundary.js';
@@ -268,4 +275,90 @@ export function hydrateLegacyHeaderCharges<
     tipAmount,
     serviceChargeAmount,
   };
+}
+
+const SALE_ORIGIN_DOCUMENT_KINDS: FiscalDocumentKind[] = ['DEE', 'FEV'];
+
+export interface OriginalSaleFiscalDocument {
+  cufe: string;
+  kind: FiscalDocumentKind;
+  documentNumber: string;
+  customerId: string | null;
+  buyerTaxId: string;
+  buyerTaxIdTypeCode: string;
+  buyerName: string;
+  buyerEmail: string | null;
+  buyerAddress: string | null;
+  buyerCity: string | null;
+  buyerDepartment: string | null;
+  buyerCountry: string | null;
+  currencyCode: string;
+  localeCode: string;
+  providerId: string | null;
+  status: string;
+}
+
+/** Look up the original sale's fiscal document (`DEE`/`FEV`) referenced by an `NC`/`ND`. */
+export function resolveOriginalSaleFiscalDocument(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): OriginalSaleFiscalDocument | undefined {
+  return tx
+    .select({
+      cufe: fiscalDocuments.cufe,
+      kind: fiscalDocuments.kind,
+      documentNumber: fiscalDocuments.documentNumber,
+      customerId: fiscalDocuments.customerId,
+      buyerTaxId: fiscalDocuments.buyerTaxId,
+      buyerTaxIdTypeCode: fiscalDocuments.buyerTaxIdTypeCode,
+      buyerName: fiscalDocuments.buyerName,
+      buyerEmail: fiscalDocuments.buyerEmail,
+      buyerAddress: fiscalDocuments.buyerAddress,
+      buyerCity: fiscalDocuments.buyerCity,
+      buyerDepartment: fiscalDocuments.buyerDepartment,
+      buyerCountry: fiscalDocuments.buyerCountry,
+      currencyCode: fiscalDocuments.currencyCode,
+      localeCode: fiscalDocuments.localeCode,
+      providerId: fiscalDocuments.providerId,
+      status: fiscalDocuments.status,
+    })
+    .from(fiscalDocuments)
+    .where(
+      and(
+        eq(fiscalDocuments.tenantId, tenantId),
+        eq(fiscalDocuments.source, 'sale'),
+        eq(fiscalDocuments.sourceId, saleId),
+        inArray(fiscalDocuments.kind, SALE_ORIGIN_DOCUMENT_KINDS)
+      )
+    )
+    .get();
+}
+
+/** Origin kind, falling back to the sale's intent while its document is still pending. */
+export function resolveOriginalSaleDocumentKind(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): FiscalDocumentKind | undefined {
+  return (
+    resolveOriginalSaleFiscalDocument(tx, tenantId, saleId)?.kind ??
+    tx
+      .select({ kind: fiscalEmissionIntents.kind })
+      .from(fiscalEmissionIntents)
+      .where(
+        and(
+          eq(fiscalEmissionIntents.tenantId, tenantId),
+          eq(fiscalEmissionIntents.source, 'sale'),
+          eq(fiscalEmissionIntents.sourceId, saleId),
+          inArray(fiscalEmissionIntents.kind, SALE_ORIGIN_DOCUMENT_KINDS)
+        )
+      )
+      .get()?.kind
+  );
+}
+
+/** A `pending-` CUFE is a local placeholder and must never reach a note's XML. */
+export function issuedCufe(document: { cufe: string } | undefined): string | undefined {
+  return document && !document.cufe.startsWith('pending-') ? document.cufe : undefined;
 }

@@ -6,6 +6,7 @@ import {
   mergeBarcodeCartItem,
   updateCartItem,
   type SaleCartItem,
+  type WeightSource,
 } from '@/features/sales/saleCart';
 import type { ProductSearchSelection } from '@/types';
 
@@ -49,11 +50,16 @@ export function applyWeighedQuantity(
   items: SaleCartItem[],
   selection: ProductSearchSelection,
   previous: number,
-  next: number
+  next: number,
+  weightSource?: WeightSource
 ): SaleCartItem[] {
   const key = getCartItemKey(selection.product.id, selection.unit.unitId);
   if (!items.some(item => item.key === key)) {
-    return mergeBarcodeCartItem(items, selection, { quantity: next, price: null });
+    return mergeBarcodeCartItem(items, selection, {
+      quantity: next,
+      price: null,
+      ...(weightSource ? { weightSource } : {}),
+    });
   }
   const built = buildCartItem(selection);
   return items.map(item =>
@@ -63,6 +69,11 @@ export function applyWeighedQuantity(
             quantity: roundQuantity(Math.max(item.quantity - previous, 0) + next, 6),
           }),
           availableStock: built.availableStock,
+          // Weight already on the line from elsewhere makes the source mixed.
+          weightSource:
+            item.quantity <= previous || item.weightSource === weightSource
+              ? weightSource
+              : undefined,
         }
       : item
   );

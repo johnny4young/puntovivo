@@ -14,8 +14,10 @@ import type { BackupIpcDeps } from './backup/contracts.js';
 import { handleCancelDatabaseBackup, handleCreateDatabaseBackup } from './backup/create.js';
 import {
   handleCancelRestoreStaging,
+  handleListPreMigrationBackups,
   handleProvideRestoreKey,
   handleRestoreDatabaseBackup,
+  handleRestorePreMigrationBackup,
 } from './backup/restore.js';
 import { handleGetBackupEncryptionKey } from './backup/encryption-key.js';
 import {
@@ -38,7 +40,7 @@ import {
 } from './backup/schedule.js';
 
 export type { BackupIpcDeps, DesktopDatabaseActionResult } from './backup/contracts.js';
-export { clearPendingRestore } from './backup/restore.js';
+export { clearPendingRestore, type PreMigrationBackupSummary } from './backup/restore.js';
 
 export function registerBackupIpc(deps: BackupIpcDeps): void {
   ipcMain.handle('create-database-backup', (_event, passphrase: unknown) =>
@@ -48,6 +50,10 @@ export function registerBackupIpc(deps: BackupIpcDeps): void {
     captureDesktopIpcSessionResult(() => handleCancelDatabaseBackup())
   );
   ipcMain.handle('restore-database-backup', () => handleRestoreDatabaseBackup(deps));
+  ipcMain.handle('list-pre-migration-backups', () => handleListPreMigrationBackups(deps));
+  ipcMain.handle('restore-pre-migration-backup', (_event, filename: unknown) =>
+    handleRestorePreMigrationBackup(deps, filename)
+  );
   // cross-device restore completion + admin key reveal.
   ipcMain.handle('provide-restore-key', (_event, token: unknown, keyHex: unknown) =>
     handleProvideRestoreKey(deps, token, keyHex)

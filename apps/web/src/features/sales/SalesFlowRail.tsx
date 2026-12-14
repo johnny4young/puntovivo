@@ -220,6 +220,7 @@ function railVisibility(
   needsAttention: boolean
 ): string | undefined {
   if (isHubBlocked) return undefined;
-  if (!hasCashSession) return 'max-md:hidden';
+  // Register screens show the register, its float and the key to open it in the dock.
+  if (!hasCashSession) return 'max-md:hidden till:hidden';
   return needsAttention ? 'lg:hidden' : 'max-md:hidden lg:hidden';
 }

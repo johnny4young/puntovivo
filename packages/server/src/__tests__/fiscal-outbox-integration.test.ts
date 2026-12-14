@@ -64,6 +64,7 @@ import type {
   FiscalAdapterValidationResult,
   FiscalAdapterVoidInput,
 } from '../services/fiscal/adapter.js';
+import { enqueueFiscalEmission } from '../services/fiscal/orchestrator/enqueue.js';
 import { computeCude } from '../services/fiscal/cude.js';
 import { computeCufe } from '../services/fiscal/cufe.js';
 import { registerDevice } from '../services/devices/devicesService.js';
@@ -1456,6 +1457,188 @@ describe('durable credit notes with the real Colombia mock', () => {
       })
     );
     expect(doc!.xmlRef).toContain('schemeName="CUDE-SHA384"');
+  });
+
+  const noteNumber = () =>
+    getDatabase()
+      .select({ currentNumber: fiscalNumberingResolutions.currentNumber })
+      .from(fiscalNumberingResolutions)
+      .where(
+        and(
+          eq(fiscalNumberingResolutions.tenantId, tenantId),
+          eq(fiscalNumberingResolutions.kind, 'NC')
+        )
+      )
+      .get()!.currentNumber;
+
+  it('refuses an invoice-only concept while the POS document is still pending', async () => {
+    const db = getDatabase();
+    await server.fiscalWorker.stop();
+    const setDeeStatus = (status: 'active' | 'retired') =>
+      db
+        .update(fiscalNumberingResolutions)
+        .set({ status, isActive: status === 'active' })
+        .where(eq(fiscalNumberingResolutions.id, resolutionId))
+        .run();
+    setDeeStatus('retired');
+    try {
+      const { saleId } = await seedProductAndSale({
+        sku: `PEND6-${nanoid()}`,
+        productName: 'Pending origin product',
+      });
+      const fresh = makeFreshContextFactory({
+        db,
+        serverApp: server.app,
+        tenantId,
+        userId,
+        email: 'admin@localhost',
+        siteId,
+        deviceId: testDeviceId,
+        defaultRole: 'admin',
+      });
+      expect((await readFiscalDocAndOutbox(saleId)).doc).toBeUndefined();
+      const line = db.select().from(saleItems).where(eq(saleItems.saleId, saleId)).get()!;
+      await expect(
+        appRouter.createCaller(fresh()).sales.returnSale({
+          id: saleId,
+          items: [{ saleItemId: line.id, quantity: 1 }],
+          correctionConceptCode: '6',
+        })
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({ errorCode: 'FISCAL_CORRECTION_CONCEPT_INVALID' }),
+      });
+      expect(db.select().from(sales).where(eq(sales.id, saleId)).get()!.returnState).toBeNull();
+    } finally {
+      setDeeStatus('active');
+      server.fiscalWorker.start();
+    }
+  });
+
+  it('never spends a consecutive on a re-armed note with an invalid concept', async () => {
+    const db = getDatabase();
+    const { saleId } = await seedProductAndSale({
+      sku: `REARM-${nanoid()}`,
+      productName: 'Re-armed note product',
+    });
+    await server.fiscalWorker.tickOnce(tenantId);
+    await server.fiscalWorker.stop();
+    try {
+      const sale = db.select().from(sales).where(eq(sales.id, saleId)).get()!;
+      const snapshot = await resolveFiscalDocumentSnapshot(db, {
+        tenantId,
+        source: 'void',
+        sourceId: saleId,
+        saleId,
+        sale,
+      });
+      const log = { warn: () => {}, debug: () => {} };
+      const prepared = await prepareSaleFiscalIntent({
+        db,
+        tenantId,
+        userId,
+        saleId,
+        siteId,
+        customerId: sale.customerId,
+        paymentMethod: sale.paymentMethod,
+        amounts: snapshot.amounts,
+        lines: snapshot.lines,
+        completedAt: new Date().toISOString(),
+        source: 'void',
+        sourceId: saleId,
+        kind: 'NC',
+        correctionConceptCode: '6',
+        log,
+      });
+      expect(prepared).toMatchObject({
+        status: 'blocked',
+        lastError: { reason: 'invalid_discrepancy_response' },
+      });
+      db.transaction(tx => insertFiscalIntentInTransaction(tx, prepared!));
+      db.update(fiscalEmissionIntents)
+        .set({ status: 'queued' })
+        .where(eq(fiscalEmissionIntents.id, prepared!.id))
+        .run();
+      const before = noteNumber();
+      expect(
+        await materializeFiscalEmissionIntent({ db, tenantId, intentId: prepared!.id, log })
+      ).toBeNull();
+      expect(noteNumber()).toBe(before);
+      expect(
+        db
+          .select()
+          .from(fiscalEmissionIntents)
+          .where(eq(fiscalEmissionIntents.id, prepared!.id))
+          .get()
+      ).toMatchObject({
+        status: 'blocked',
+        lastError: { reason: 'invalid_discrepancy_response' },
+      });
+    } finally {
+      server.fiscalWorker.start();
+    }
+  });
+
+  it('enqueues a direct note only when it is valid, and stores what it sends', async () => {
+    const db = getDatabase();
+    const { saleId } = await seedProductAndSale({
+      sku: `ENQ-${nanoid()}`,
+      productName: 'Direct note product',
+    });
+    await server.fiscalWorker.tickOnce(tenantId);
+    const { doc: original } = await readFiscalDocAndOutbox(saleId);
+    await server.fiscalWorker.stop();
+    try {
+      const enqueue = (correctionConceptCode: string) =>
+        enqueueFiscalEmission({
+          db,
+          tenantId,
+          userId,
+          source: 'void',
+          sourceId: saleId,
+          saleId,
+          kind: 'NC',
+          correctionConceptCode,
+          log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+        });
+      const before = noteNumber();
+      expect(await enqueue('9')).toBeNull();
+
+      db.update(fiscalDocuments)
+        .set({ cufe: `pending-${nanoid(40)}` })
+        .where(eq(fiscalDocuments.id, original!.id))
+        .run();
+      expect(await enqueue('2')).toBeNull();
+      expect(noteNumber()).toBe(before);
+
+      db.update(fiscalDocuments)
+        .set({ cufe: original!.cufe })
+        .where(eq(fiscalDocuments.id, original!.id))
+        .run();
+      const now = new Date().toISOString();
+      const customerId = nanoid();
+      db.insert(customers)
+        .values({
+          id: customerId,
+          tenantId,
+          name: 'Cliente Posterior',
+          taxId: '1020304050',
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+      db.update(sales).set({ customerId }).where(eq(sales.id, saleId)).run();
+      const note = await enqueue('2');
+      expect(
+        db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, note!.id)).get()
+      ).toMatchObject({
+        originalCufe: original!.cufe,
+        buyerName: original!.buyerName,
+        buyerTaxId: original!.buyerTaxId,
+        customerId: original!.customerId,
+      });
+    } finally {
+      server.fiscalWorker.start();
+    }
   });
 
   it('waits for original fiscal evidence without exhausting the transient retry budget', async () => {

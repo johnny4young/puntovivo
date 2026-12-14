@@ -397,12 +397,36 @@ export const payrollRuns = sqliteTable(
 );
 
 /** Effective policy facts frozen into one calculation revision. */
+export interface PayrollAnnualParameterOverride {
+  year: number;
+  minimumMonthlyWage: number;
+  transportAssistance: number;
+  note: string;
+  updatedAt: string;
+  updatedByUserId: string;
+}
+
+export interface PayrollPolicySegmentSnapshot {
+  fromDate: string;
+  untilDate: string;
+  days: number;
+  policyVersion: string;
+  weeklyRegularSeconds: number;
+  restDayPremiumRate: number;
+  minimumMonthlyWage: number | null;
+  transportAssistance: number | null;
+}
+
 export interface PayrollPolicySnapshot {
   policyVersion: string;
   countryCode: 'CO';
   effectiveFrom: string;
   effectiveUntil: string | null;
-  legalStatus: 'review_required' | 'transitional_pending_judicial_review';
+  legalStatus:
+    | 'review_required'
+    | 'transitional_pending_judicial_review'
+    | 'provisional_pending_annual_decree'
+    | 'admin_confirmed_annual_decree';
   sourceUrls: string[];
   reviewedAt: string;
   minimumMonthlyWage: number | null;
@@ -433,6 +457,8 @@ export interface PayrollPolicySnapshot {
     rate: number;
   }>;
   limitations: string[];
+  annualOverrideApplied?: PayrollAnnualParameterOverride | null;
+  policySegments?: PayrollPolicySegmentSnapshot[];
 }
 
 export const payrollRunRevisions = sqliteTable(

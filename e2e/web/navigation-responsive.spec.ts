@@ -120,6 +120,25 @@ test.describe('responsive workspace navigation', () => {
     await expectNoClientIssues(tracker);
   });
 
+  test('the register opens its navigation from the menu key on a short desktop', async ({
+    page,
+  }) => {
+    const tracker = attachClientIssueTracker(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await loginAs(page, 'admin');
+    await page.goto('/sales');
+    await expect(page.locator('#sales-product-search-input')).toBeVisible();
+
+    await page.getByRole('button', { name: /open navigation/i }).click();
+    const dialog = page.getByRole('dialog', { name: 'Task and tools navigation' });
+    await dialog.getByRole('link', { name: 'See what matters today' }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    // Away from the register the full sidebar is back.
+    await expect(page.getByTestId('sidebar-primary-task-today')).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expectNoClientIssues(tracker);
+  });
+
   test('admin sees frequent tasks before advanced tools on Spanish desktop', async ({ page }) => {
     const tracker = attachClientIssueTracker(page);
     await page.setViewportSize({ width: 1440, height: 900 });

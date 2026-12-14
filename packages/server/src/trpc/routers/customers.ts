@@ -43,6 +43,7 @@ import {
   anonymizeCustomerDeliveryOrders,
   countActiveCustomerDeliveryOrders,
   getCustomerPrivacyDispositionPreview,
+  releaseCustomerExclusivePromotions,
 } from '../../services/customer-privacy/disposition.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
@@ -282,6 +283,13 @@ export const customersRouter = router({
             )
             .run();
 
+          const releasedExclusivePromotionIds = releaseCustomerExclusivePromotions(tx, {
+            tenantId: ctx.tenantId,
+            customerId: input.id,
+            actorId: ctx.user!.id,
+            now,
+          });
+
           if (preview.disposition === 'delete') {
             const versionedDelete = tx
               .delete(customers)
@@ -306,6 +314,9 @@ export const customersRouter = router({
               metadata: {
                 disposition: 'deleted',
                 linkedRecordCounts: preview.linkedRecordCounts,
+                ...(releasedExclusivePromotionIds.length > 0
+                  ? { releasedExclusivePromotionIds }
+                  : {}),
               },
             });
 
@@ -372,6 +383,9 @@ export const customersRouter = router({
             metadata: {
               disposition: 'anonymized',
               linkedRecordCounts: preview.linkedRecordCounts,
+              ...(releasedExclusivePromotionIds.length > 0
+                ? { releasedExclusivePromotionIds }
+                : {}),
             },
           });
 
@@ -661,6 +675,12 @@ export const customersRouter = router({
             )
           )
           .run();
+        const releasedExclusivePromotionIds = releaseCustomerExclusivePromotions(tx, {
+          tenantId: ctx.tenantId,
+          customerId: input.id,
+          actorId: ctx.user!.id,
+          now: redactedAt,
+        });
         tx.delete(customers)
           .where(and(eq(customers.id, input.id), eq(customers.tenantId, ctx.tenantId)))
           .run();
@@ -671,7 +691,11 @@ export const customersRouter = router({
           action: 'customer.personal_data.delete',
           resourceType: 'customer',
           resourceId: input.id,
-          metadata: { disposition: 'deleted', linkedRecordCounts: preview.linkedRecordCounts },
+          metadata: {
+            disposition: 'deleted',
+            linkedRecordCounts: preview.linkedRecordCounts,
+            ...(releasedExclusivePromotionIds.length > 0 ? { releasedExclusivePromotionIds } : {}),
+          },
         });
       },
       { behavior: 'immediate' }

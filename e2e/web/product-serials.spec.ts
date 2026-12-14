@@ -117,6 +117,8 @@ test('admin receives, sells and traces one exact serialized unit', async ({ page
   ).toBeVisible({ timeout: 15_000 });
   await cartLine.getByRole('button', { name: `Remove ${productName}` }).click();
 
+  // Shorter screens put the register's navigation behind its menu key.
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByTestId('sidebar-primary-task-inventory').click();
   await expect(page).toHaveURL(/\/inventory$/);
   await page.getByLabel('Serial number').fill(serialNumber.toLowerCase());

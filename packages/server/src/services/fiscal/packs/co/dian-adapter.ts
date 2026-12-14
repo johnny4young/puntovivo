@@ -35,6 +35,7 @@ import { readCoFiscalSettings, validateCoEmissionConfig } from './settings.js';
 import {
   buildColombiaUbl21DraftXml,
   colombiaTaxSchemeTotals,
+  resolveDianDiscrepancyResponse,
   validateColombiaMonetaryTotals,
 } from './ubl21-xml.js';
 import { inspectX509Certificate, signDianUblXml } from './xades-signer.js';
@@ -302,6 +303,15 @@ export class ColombiaDianAdapter implements FiscalAdapter {
         message: 'DIAN note is missing the CUFE or number of the document it corrects',
         providerCode: 'MISSING_BILLING_REFERENCE',
       });
+    }
+    if (input.kind === 'NC' || input.kind === 'ND') {
+      const discrepancy = resolveDianDiscrepancyResponse(input);
+      if (!discrepancy.ok) {
+        throw new FiscalProviderError('MALFORMED_REQUEST', {
+          message: discrepancy.reason,
+          providerCode: 'INVALID_DISCREPANCY_RESPONSE',
+        });
+      }
     }
 
     let cufe: string;

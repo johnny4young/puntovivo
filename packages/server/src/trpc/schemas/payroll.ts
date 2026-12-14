@@ -291,3 +291,12 @@ export const getPayrollRunRevisionInput = z
     limit: z.number().int().min(1).max(50).default(25),
   })
   .strict();
+
+export const setPayrollAnnualOverrideInput = z
+  .object({
+    year: z.number().int().min(2027).max(2099),
+    minimumMonthlyWage: z.number().int().min(1_000_000).max(10_000_000),
+    transportAssistance: z.number().int().min(0).max(5_000_000),
+    note: z.string().trim().min(5).max(300),
+  })
+  .strict();

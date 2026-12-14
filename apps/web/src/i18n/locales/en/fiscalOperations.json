@@ -58,6 +58,7 @@
         "original_dee_not_accepted": "Waiting for the original invoice to be accepted before issuing the credit note.",
         "original_dee_changed": "The original invoice reference no longer matches its frozen value.",
         "original_dee_contract_changed": "The original invoice uses a different country or provider contract.",
+        "invalid_discrepancy_response": "The correction concept is not valid for the original document.",
         "FISCAL_INTENT_MATERIALIZATION_FAILED": "Document creation failed and remains safely queued."
       }
     },

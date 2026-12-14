@@ -279,6 +279,7 @@ private storage details do not enter the operation journal.
 - `workforce.payroll.runs.recalculate`
 - `workforce.payroll.runs.review`
 - `workforce.payroll.runs.approve`
+- `workforce.payroll.policy.setAnnualOverride`
 
 These administrator-only commands retain private payroll evidence in its own
 ledger and use minimal generic audit/outbox/result projections. Calculation,

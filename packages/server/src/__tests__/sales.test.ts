@@ -1392,7 +1392,7 @@ describe('Sales tRPC Router', () => {
     });
   });
 
-  it('voids a sale tied to a closed cash session without touching any cash movement', async () => {
+  it('voids a sale tied to a closed cash session and records the refund in the active open session', async () => {
     const db = getDatabase();
     const productId = nanoid();
     const saleId = nanoid();
@@ -1501,6 +1501,12 @@ describe('Sales tRPC Router', () => {
       total: 20,
     });
 
+    const activeBefore = await db
+      .select({ expectedBalance: cashSessions.expectedBalance })
+      .from(cashSessions)
+      .where(eq(cashSessions.id, activeCashSessionId))
+      .get();
+
     const caller = appRouter.createCaller(createTestContext());
     const voided = await caller.sales.void({
       id: saleId,
@@ -1517,13 +1523,27 @@ describe('Sales tRPC Router', () => {
       .get();
     expect(closedSessionAfterVoid?.expectedBalance).toBe(70);
 
-    // And no cash movement should be recorded for this void.
+    // Refund cash movement must be recorded in the actor's active open session.
     const movements = await db
       .select()
       .from(cashMovements)
       .where(eq(cashMovements.referenceId, saleId))
       .all();
-    expect(movements).toHaveLength(0);
+    expect(movements).toHaveLength(1);
+    expect(movements[0]).toMatchObject({
+      sessionId: activeCashSessionId,
+      type: 'refund',
+      amount: 20,
+    });
+
+    // Restore active session balance so downstream suite assertions see a clean baseline.
+    if (activeBefore) {
+      await db
+        .update(cashSessions)
+        .set({ expectedBalance: activeBefore.expectedBalance })
+        .where(eq(cashSessions.id, activeCashSessionId))
+        .run();
+    }
   });
 
   it('refunds a completed sale, restores stock, and excludes it from revenue KPIs', async () => {

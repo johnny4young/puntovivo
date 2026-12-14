@@ -192,6 +192,7 @@ describe('DIAN tip & service charge header AllowanceCharge (#664)', () => {
         ...base,
         kind: 'ND',
         source: 'sale',
+        correctionConceptCode: '3',
         originalCufe: 'a'.repeat(96),
         originalKind: 'FEV',
         originalDocumentNumber: 'FEV101',

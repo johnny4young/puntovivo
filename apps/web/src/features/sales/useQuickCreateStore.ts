@@ -28,6 +28,8 @@ export interface QuickCreateRequest {
    * (palette dispatch path).
    */
   defaultName: string | null;
+  /** Scanned code that matched nothing, ready in the product form. */
+  barcode?: string | undefined;
 }
 
 interface QuickCreateState {

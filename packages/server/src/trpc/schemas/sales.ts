@@ -368,10 +368,14 @@ export const updateSaleInput = z
   })
   .strict();
 
+export const dianNcCorrectionConceptEnum = z.enum(['1', '2', '3', '4', '5', '6']);
+
 export const voidSaleInput = z
   .object({
     id: z.string().min(1, 'ID is required'),
-    reason: z.string().optional(),
+    reason: z.string().trim().max(500).optional(),
+    // Full sale annulment always maps to DIAN concept code 2.
+    correctionConceptCode: z.literal('2').optional(),
     approvalRequestId: z.string().min(1).optional(),
   })
   .strict();
@@ -462,6 +466,7 @@ export const returnSaleInput = z
     ...returnSelectionShape,
     externalReferences: returnExternalReferencesInput,
     reason: z.string().trim().max(500).optional(),
+    correctionConceptCode: dianNcCorrectionConceptEnum.optional(),
     approvalRequestId: z.string().min(1).optional(),
     // Settlement split the cashier saw in the preview; a drift rejects the return.
     expectedSettlement: z

@@ -131,6 +131,14 @@ export function CustomerPrivacyDispositionModal({
               </div>
             </div>
 
+            {preview.exclusivePromotionsCount > 0 && (
+              <div className="rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900">
+                {t('privacy.disposition.exclusivePromotionsNote', {
+                  count: preview.exclusivePromotionsCount,
+                })}
+              </div>
+            )}
+
             {isAnonymizing && (
               <div>
                 <p className="text-sm font-semibold text-secondary-900">

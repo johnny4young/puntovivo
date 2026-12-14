@@ -8,6 +8,7 @@ import { FirstSaleGuide } from '@/features/onboarding/FirstSaleGuide';
 import { AutoUpdateBanner } from '@/features/company/AutoUpdateBanner';
 import { useAuth } from '@/features/auth/AuthProvider';
 import { cn } from '@/lib/utils';
+import { TillStripSlot, useTillShell } from './tillShell';
 
 const RecoveryCodesBanner = lazy(() =>
   import('@/features/auth/RecoveryCodesBanner').then(module => ({
@@ -21,11 +22,14 @@ export function MainLayout() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [firstSaleGuideRequest, setFirstSaleGuideRequest] = useState(0);
   const location = useLocation();
+  const tillShell = useTillShell();
+  const [stripSlot, setStripSlot] = useState<HTMLDivElement | null>(null);
 
   return (
     <div className="app-shell">
       <Sidebar
         collapsed={sidebarCollapsed}
+        drawerOnly={tillShell}
         mobileOpen={mobileSidebarOpen}
         onToggleCollapse={() => setSidebarCollapsed(current => !current)}
         onCloseMobile={() => setMobileSidebarOpen(false)}
@@ -34,10 +38,11 @@ export function MainLayout() {
       <div
         className={cn(
           'operator-workspace relative min-h-screen min-w-0 transition-[margin] duration-300',
-          sidebarCollapsed ? 'xl:ml-[6.5rem]' : 'xl:ml-[18.5rem]'
+          !tillShell && (sidebarCollapsed ? 'xl:ml-[6.5rem]' : 'xl:ml-[18.5rem]')
         )}
       >
         <Header
+          stripSlotRef={tillShell ? setStripSlot : undefined}
           onOpenSidebar={() => setMobileSidebarOpen(true)}
           onOpenFirstSaleGuide={() => setFirstSaleGuideRequest(request => request + 1)}
         />
@@ -53,8 +58,15 @@ export function MainLayout() {
           autoOpen={location.pathname === '/dashboard'}
         />
 
-        <main className="operator-canvas min-w-0 px-4 py-4 sm:px-6 sm:py-6 xl:px-8">
-          <Outlet />
+        <main
+          className={cn(
+            'operator-canvas min-w-0',
+            tillShell ? 'px-3 py-2' : 'px-4 py-4 sm:px-6 sm:py-6 xl:px-8'
+          )}
+        >
+          <TillStripSlot value={stripSlot}>
+            <Outlet />
+          </TillStripSlot>
         </main>
       </div>
       {/* per-release announcement overlay. Surfaces once

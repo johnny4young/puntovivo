@@ -162,7 +162,7 @@ export function DeliveryCreateForm({
         <button
           type="submit"
           disabled={pending || (mode === 'sale' && !saleReady)}
-          className="rounded bg-primary-700 px-3 py-2 text-white disabled:opacity-50"
+          className="rounded bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50"
         >
           {pending ? t('create.saving') : t('create.submit')}
         </button>

@@ -41,7 +41,11 @@ import type {
 import type { FiscalDocumentStatus } from '../../../../db/schema.js';
 import { splitIssueTimestamp } from '../../orchestrator/helpers.js';
 import { readCoFiscalSettings, validateCoEmissionConfig } from './settings.js';
-import { buildColombiaUbl21DraftXml, validateColombiaMonetaryTotals } from './ubl21-xml.js';
+import {
+  buildColombiaUbl21DraftXml,
+  resolveDianDiscrepancyResponse,
+  validateColombiaMonetaryTotals,
+} from './ubl21-xml.js';
 import { applySoakFiscalFaults } from './soak-faults.js';
 
 export interface MockAdapterOptions {
@@ -93,6 +97,24 @@ export class ColombiaMockAdapter implements FiscalAdapter {
     const thrown = this.options.throwOracle?.(input);
     if (thrown) {
       throw thrown;
+    }
+    if (
+      (input.kind === 'NC' || input.kind === 'ND') &&
+      (!input.originalCufe || !input.originalDocumentNumber)
+    ) {
+      throw new FiscalProviderError('MALFORMED_REQUEST', {
+        message: 'DIAN note is missing the CUFE or number of the document it corrects',
+        providerCode: 'MISSING_BILLING_REFERENCE',
+      });
+    }
+    if (input.kind === 'NC' || input.kind === 'ND') {
+      const discrepancy = resolveDianDiscrepancyResponse(input);
+      if (!discrepancy.ok) {
+        throw new FiscalProviderError('MALFORMED_REQUEST', {
+          message: discrepancy.reason,
+          providerCode: 'INVALID_DISCREPANCY_RESPONSE',
+        });
+      }
     }
     const monetaryValidation = validateColombiaMonetaryTotals(input);
     if (!monetaryValidation.ok) {

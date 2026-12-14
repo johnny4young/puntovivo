@@ -24,6 +24,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { findLatestCompatiblePreMigrationBackup } from './pre-migration-backup.js';
 
 /** The two calls the guard needs from better-sqlite3's Database. */
 interface SqliteLike {
@@ -35,17 +36,39 @@ interface JournalLike {
   entries: Array<{ idx: number; tag: string }>;
 }
 
+export interface SchemaDowngradeGuardOptions {
+  /** On-disk database path used to locate the latest automatic pre-migration backup. */
+  dbPath?: string | undefined;
+  /** Optional custom pre-migration backup directory. */
+  preMigrationBackupDir?: string | undefined;
+}
+
 /** Raised when the DB schema is newer than the running build. */
 export class SchemaNewerThanAppError extends Error {
-  constructor(applied: number, bundled: number) {
+  readonly code = 'SCHEMA_NEWER_THAN_APP';
+  readonly applied: number;
+  readonly bundled: number;
+  readonly latestPreMigrationBackupPath: string | null;
+
+  constructor(
+    applied: number,
+    bundled: number,
+    latestPreMigrationBackupPath: string | null = null
+  ) {
+    const backupGuidance = latestPreMigrationBackupPath
+      ? `Restore the latest automatic pre-migration backup at: ${latestPreMigrationBackupPath}`
+      : 'No automatic pre-migration backup was found in the pre-migration backup folder; update the app to the latest version or restore a manual backup.';
     super(
       `database schema is NEWER than this build: ${applied} migrations applied, ` +
         `but this app only knows ${bundled}. A newer version of Puntovivo already ` +
         `migrated this database - running an older binary against it risks data ` +
         `corruption, so startup was refused. Fix: update the app to the latest ` +
-        `version (or restore the pre-update database backup before downgrading).`
+        `version. ${backupGuidance}`
     );
     this.name = 'SchemaNewerThanAppError';
+    this.applied = applied;
+    this.bundled = bundled;
+    this.latestPreMigrationBackupPath = latestPreMigrationBackupPath;
   }
 }
 
@@ -54,7 +77,11 @@ export class SchemaNewerThanAppError extends Error {
  * more rows than the bundled journal has entries. No-op on fresh DBs (no
  * tracking table yet) and on pending upgrades (applied ≤ bundled).
  */
-export function assertSchemaNotNewerThanApp(sqlite: SqliteLike, migrationsFolder: string): void {
+export function assertSchemaNotNewerThanApp(
+  sqlite: SqliteLike,
+  migrationsFolder: string,
+  options?: SchemaDowngradeGuardOptions
+): void {
   let applied: number;
   try {
     const row = sqlite.prepare('SELECT COUNT(*) AS n FROM __drizzle_migrations').get() as
@@ -72,7 +99,12 @@ export function assertSchemaNotNewerThanApp(sqlite: SqliteLike, migrationsFolder
   const bundled = journal.entries.length;
 
   if (applied > bundled) {
-    throw new SchemaNewerThanAppError(applied, bundled);
+    const latestBackup = findLatestCompatiblePreMigrationBackup(
+      options?.dbPath,
+      bundled,
+      options?.preMigrationBackupDir
+    );
+    throw new SchemaNewerThanAppError(applied, bundled, latestBackup?.path ?? null);
   }
 }
 
