@@ -228,9 +228,11 @@ export function hydrateLegacyHeaderCharges<
   if (adapterInput.tipAmount !== undefined || adapterInput.serviceChargeAmount !== undefined) {
     return adapterInput;
   }
-  const chargesAreLines = adapterInput.lines.some(line =>
-    line.taxComponents?.some(component => component.componentKey.startsWith('return-adjustment:'))
-  );
+  const chargesAreLines =
+    adapterInput.source === 'return' &&
+    adapterInput.lines.some(line =>
+      line.taxComponents?.some(component => component.componentKey.startsWith('return-adjustment:'))
+    );
   if (chargesAreLines) return { ...adapterInput, tipAmount: 0, serviceChargeAmount: 0 };
 
   const source = adapterInput.source === 'return' ? saleReturns : sales;

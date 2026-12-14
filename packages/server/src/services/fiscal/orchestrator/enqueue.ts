@@ -354,6 +354,8 @@ export async function enqueueFiscalEmission(args: {
   }
 
   if (adapter.countryCode === 'CO') {
+    // A stale tax header keeps its own error instead of reading as a bad total.
+    assertFiscalTaxHeaderParity(documentAmounts.taxAmount, headerTaxTotals);
     const monetaryCheck = validateColombiaMonetaryTotals(adapterTemplate);
     if (!monetaryCheck.ok) {
       args.log.warn(
