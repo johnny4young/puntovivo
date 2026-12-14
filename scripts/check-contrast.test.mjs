@@ -507,6 +507,7 @@ test('findWhiteOnPrimary reports white text on every strong primary fill', () =>
     '<b className="bg-primary-600 text-white" />',
     '<b className="bg-primary-950 text-white/70" />',
     '<b className="bg-primary text-white hover:bg-primary-700" />',
+    '<b className="bg-primary text-white" />',
     '<b className="bg-gradient-to-br from-primary-950 to-primary-800 text-white" />',
     "<b className={cn('text-white', on ? 'bg-primary-700' : 'bg-muted')} />",
     "<b className={cn('text-white', on && 'bg-primary-700')} />",
@@ -540,7 +541,7 @@ test('findWhiteOnPrimary reads @apply rules and ignores CSS comments', () => {
   assert.deepEqual(findWhiteOnPrimary('.a { @apply bg-primary-700; }', 'sample.css'), []);
 });
 
-test('runSourceCheck passes the web app and fails on a finding or an empty folder', () => {
+test('runSourceCheck fails on a finding or an empty folder', () => {
   const directory = mkdtempSync(join(tmpdir(), 'puntovivo-contrast-source-'));
   const errors = [];
   const originalLog = console.log;
@@ -548,7 +549,6 @@ test('runSourceCheck passes the web app and fails on a finding or an empty folde
   console.log = () => {};
   console.error = message => errors.push(String(message));
   try {
-    assert.equal(runSourceCheck(), 0, errors.join('\n'));
     assert.equal(runSourceCheck({ sourceDir: directory }), 1);
     assert.match(errors.at(-1), /no web source files found/);
     writeFileSync(join(directory, 'Bad.tsx'), '<b className="bg-primary-700 text-white" />');

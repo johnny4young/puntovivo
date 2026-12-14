@@ -400,7 +400,7 @@ export async function runCli({ themeFile = DEFAULT_THEME_FILE } = {}) {
   return 0;
 }
 
-const STRONG_PRIMARY_FILL = /^(?:bg|from|via|to)-primary-(?:[6-8]00|9[05]0)$/;
+const STRONG_PRIMARY_FILL = /^(?:bg|from|via|to)-primary(?:-(?:[6-8]00|9[05]0))?$/;
 const WHITE_TEXT = /^text-white$/;
 
 /** Keep only the classes this check compares, without variants or opacity. */
