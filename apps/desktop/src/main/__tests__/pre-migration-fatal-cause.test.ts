@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { classifyFatalCause } from '../server-host/fatal-cause.ts';
 
-describe('classifyFatalCause pre-migration & downgrade causes (#674)', () => {
+describe('classifyFatalCause pre-migration & downgrade causes', () => {
   it('classifies SCHEMA_NEWER_THAN_APP as schema-downgrade across worker serialization', () => {
     const withCode = Object.assign(new Error('Database schema is newer'), {
       code: 'SCHEMA_NEWER_THAN_APP',

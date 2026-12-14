@@ -335,7 +335,7 @@ async function initializeDatabaseCandidate(
     };
     const appliedMigrationsBefore = countAppliedMigrations();
 
-    // Automatic encrypted pre-migration backup (#674): when an existing on-disk
+    // Automatic encrypted pre-migration backup: when an existing on-disk
     // database has pending migrations, snapshot it with the exact same cipher
     // key BEFORE Drizzle runs any DDL. Any backup failure aborts boot cleanly
     // without touching the schema.

@@ -1,5 +1,5 @@
 /**
- * Automatic pre-migration SQLite backup (#674 / H-064).
+ * Automatic pre-migration SQLite backup.
  *
  * Creates a consistent, same-key-encrypted (SQLCipher) snapshot via `VACUUM INTO`
  * inside `<dirname(dbPath)>/pre-migration/` immediately before Drizzle applies

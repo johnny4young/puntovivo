@@ -1,5 +1,5 @@
 /**
- * Automatic pre-migration backup & fail-closed migration tests (#674 / H-064).
+ * Automatic pre-migration backup & fail-closed migration tests.
  */
 import Database from 'better-sqlite3';
 import {
@@ -52,7 +52,7 @@ function createMigrationFolder(migrations: Array<{ tag: string; sql: string }>):
   return dir;
 }
 
-describe('pre-migration automatic backup (#674)', () => {
+describe('pre-migration automatic backup', () => {
   it('creates an encrypted pre-migration backup before applying pending migrations and skips steady-state boots', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'pv-premig-enc-'));
     const dbPath = join(workDir, 'puntovivo.db');
