@@ -26,6 +26,7 @@ import { runCopilotChat, runReadOnlySQL } from '../services/ai/copilot.js';
 import type { CopilotChatMessage } from '../services/ai/copilot.js';
 import { resolveAISettings } from '../services/ai/client.js';
 import { ServerErrorWithCode } from '../lib/errorCodes.js';
+import { anthropicProvider } from '../services/ai/providers/anthropic.js';
 import type { AIProvider } from '../services/ai/providers/types.js';
 
 const NOW = new Date('2026-09-21T12:00:00Z');
@@ -246,6 +247,32 @@ describe('copilot provider boundary (real AI SDK, no remote calls)', () => {
       expect(added[0]?.costUsd).toBeCloseTo((steps.length * 35) / 1_000_000, 10);
     }
   );
+
+  it('prices each SDK step on its own so Haiku 5.5 keeps the short-prompt tier', async () => {
+    const longStep = (query?: string): LanguageModelV4GenerateResult => ({
+      ...step(query),
+      usage: {
+        inputTokens: { total: 60_000, noCache: 60_000, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 100, text: 100, reasoning: 0 },
+      },
+    });
+    const model = new MockLanguageModelV4({
+      doGenerate: [longStep('SELECT COUNT(*) AS n FROM sales_summary'), longStep()],
+    });
+    const provider: AIProvider = {
+      ...anthropicProvider,
+      defaultModelId: 'claude-haiku-5-5',
+      isConfigured: () => true,
+      languageModel: () => model,
+    };
+    const result = await runCopilotChat(
+      { db: getDatabase(), tenantId, siteId, userId },
+      { messages: [{ role: 'user', content: 'Count sales.' }] },
+      { now: NOW, factory: () => provider }
+    );
+    // Two 60k-token prompts, each under the 100k tier: $0.10 in, $0.50 out per MTok.
+    expect(result.costUsd).toBeCloseTo((120_000 * 0.1 + 200 * 0.5) / 1_000_000, 10);
+  });
 
   it('protects old history and the current turn, not only SQL output', async () => {
     const { calls } = await chat('SELECT COUNT(*) AS n, SUM(total) AS amount FROM sales_summary', [

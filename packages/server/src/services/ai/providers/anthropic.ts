@@ -70,11 +70,26 @@ const PRICING_TABLE: Readonly<Record<string, ModelPricing>> = {
 
 const DEFAULT_MODEL_ID = 'claude-haiku-5-5';
 
+// Retired on the Claude API per Anthropic's model deprecations page, plus the
+// undated aliases of those snapshots.
 export const RETIRED_ANTHROPIC_MODEL_IDS = [
   'claude-sonnet-4-5',
   'claude-sonnet-4-5-20250929',
   'claude-opus-4-1',
   'claude-opus-4-1-20250805',
+  'claude-opus-4-0',
+  'claude-opus-4-20250514',
+  'claude-sonnet-4-0',
+  'claude-sonnet-4-20250514',
+  'claude-3-7-sonnet-20250219',
+  'claude-3-5-haiku-20241022',
+  'claude-3-haiku-20240307',
+  'claude-3-5-sonnet-20240620',
+  'claude-3-5-sonnet-20241022',
+  'claude-3-opus-20240229',
+  'claude-3-sonnet-20240229',
+  'claude-2.1',
+  'claude-2.0',
 ] as const;
 
 const RETIRING_ANTHROPIC_MODELS: Readonly<Record<string, string>> = {

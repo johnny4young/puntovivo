@@ -948,4 +948,24 @@ describe('settings round-trip', () => {
     expect(openaiSettings.providerId).toBe('openai');
     expect(openaiSettings.modelId).toBeNull();
   });
+
+  it('keeps a stored override from before the allowlist out of the way of unrelated saves', async () => {
+    const db = getDatabase();
+    const storeOverride = (providerId: string, modelId: string) =>
+      db
+        .update(tenants)
+        .set({ settings: { ai: { enabled: true, providerId, modelId } } })
+        .where(eq(tenants.id, tenantId))
+        .run();
+
+    storeOverride('anthropic', 'claude-3-5-haiku-20241022');
+    const retired = await resolveAISettings(db, tenantId);
+    expect(retired.modelId).toBeNull();
+    expect(retired.retiredModelMigratedFrom).toBe('claude-3-5-haiku-20241022');
+
+    storeOverride('openai', 'gpt-4.1-nano');
+    const saved = await writeAISettings(db, tenantId, { monthlyBudgetUsd: 5 });
+    expect(saved.monthlyBudgetUsd).toBe(5);
+    expect(saved.modelId).toBe('gpt-4.1-nano');
+  });
 });

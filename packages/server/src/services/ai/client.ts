@@ -270,7 +270,10 @@ export async function writeAISettings(
     nextModelId = current.modelId;
   }
 
+  // Validate only an override this patch sets, so a stored id from before the
+  // allowlist never blocks an unrelated save (budget, features).
   if (
+    normalizedPatchModelId !== undefined &&
     nextModelId !== null &&
     targetProvider.supportedModelIds !== undefined &&
     !targetProvider.supportedModelIds.includes(nextModelId)
