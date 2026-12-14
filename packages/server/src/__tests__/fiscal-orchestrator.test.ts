@@ -852,32 +852,38 @@ describe('emitFiscalDocument', () => {
     expect(stored?.buyerEmail).toBeNull();
   });
 
-  it('stamps type 13 when a customer has no taxId, whatever identification type it carries', async () => {
+  it.each([
+    ['has no taxId', null],
+    ['is saved with the consumidor final id', '222222222222'],
+  ])('stamps type 13 when a NIT customer %s', async (_label, customerTaxId) => {
     const db = getDatabase();
     const now = new Date().toISOString();
-    await db.insert(identificationTypes).values({
-      id: 'id-type-nit-no-taxid',
-      tenantId: harness.tenantId,
-      name: 'NIT',
-      code: 'NIT',
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    });
+    await db
+      .insert(identificationTypes)
+      .values({
+        id: 'id-type-nit-cf',
+        tenantId: harness.tenantId,
+        name: 'NIT',
+        code: 'NIT',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing();
     await db.insert(customers).values({
-      id: 'customer-without-taxid',
+      id: `customer-cf-nit-${customerTaxId ?? 'none'}`,
       tenantId: harness.tenantId,
       name: 'Cliente Sin Documento',
-      taxId: null,
-      identificationTypeId: 'id-type-nit-no-taxid',
+      taxId: customerTaxId,
+      identificationTypeId: 'id-type-nit-cf',
       isActive: true,
       createdAt: now,
       updatedAt: now,
     });
     const saleId = await seedCompletedSale({
       harness,
-      saleNumber: 'SALE-NO-TAXID-0001',
-      customerId: 'customer-without-taxid',
+      saleNumber: `SALE-CF-NIT-${customerTaxId ?? 'none'}`,
+      customerId: `customer-cf-nit-${customerTaxId ?? 'none'}`,
     });
 
     const result = await emitFiscalDocument({
