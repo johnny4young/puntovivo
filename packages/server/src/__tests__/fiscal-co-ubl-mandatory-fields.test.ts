@@ -374,4 +374,39 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
       fiscalEmail: 'facturacion@empresa.co',
     });
   });
+
+  it.each([
+    ['49', 8, '04', 'INC'],
+    ['49', 0, 'ZZ', 'No aplica'],
+    ['48', 8, '01', 'IVA'],
+  ])(
+    'declares the issuer tax of regime %s with INC %d as %s',
+    (taxRegimeCode, incAmount, code, name) => {
+      const inc = incAmount > 0;
+      const base = makeInput();
+      const { co } = COMPLETE_CO_SETTINGS.fiscal;
+      const xml = buildColombiaUbl21DraftXml(
+        makeInput({
+          tenantSettings: { fiscal_dian_enabled: true, fiscal: { co: { ...co, taxRegimeCode } } },
+          ivaAmount: 0,
+          incAmount,
+          totalAmount: 100 + incAmount,
+          lines: [
+            {
+              ...base.lines[0]!,
+              taxRate: incAmount,
+              taxAmount: incAmount,
+              taxCategoryCode: inc ? '04' : '01',
+              lineTotal: 100 + incAmount,
+            },
+          ],
+        }),
+        'DEMO-CUFE'
+      );
+      const issuer = /<cac:AccountingSupplierParty>.*<\/cac:AccountingSupplierParty>/.exec(xml)![0];
+      expect(issuer).toContain(
+        `<cac:TaxScheme><cbc:ID>${code}</cbc:ID><cbc:Name>${name}</cbc:Name></cac:TaxScheme>`
+      );
+    }
+  );
 });

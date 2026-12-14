@@ -91,7 +91,10 @@ function buildSupplierPartyXml(
   const organizationType = settings.organizationType ?? '1';
   const taxRegimeCode = settings.taxRegimeCode ?? '48';
   const taxLevelCode = settings.taxLevelCode ?? 'R-99-PN';
-  const issuerTaxSchemeCode = taxRegimeCode === '49' ? 'ZZ' : '01';
+  // The issuer group only admits 01 or 04. No setting states INC, so it counts when the
+  // document charges it; without that, an issuer outside VAT stays undetermined.
+  const schemeOutsideVat = input.incAmount > 0 ? '04' : 'ZZ';
+  const issuerTaxSchemeCode = taxRegimeCode === '49' ? schemeOutsideVat : '01';
   const merchantReg =
     settings.merchantRegistration ?? (mode === 'draft' ? DIAN_DEFAULT_MERCHANT_REGISTRATION : null);
   const useDraftAddressDefaults = mode === 'draft' && !settings.municipalityCode;
