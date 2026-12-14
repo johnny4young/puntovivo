@@ -14,6 +14,7 @@ import {
   cashSessions,
   fiscalDocuments,
   fiscalEmissionIntents,
+  fiscalOutbox,
   fiscalNumberingResolutions,
   products,
   saleItems,
@@ -102,11 +103,13 @@ async function seedSale(args: {
 async function seedFiscalDoc(args: {
   saleId: string;
   status: 'pending' | 'sent' | 'accepted' | 'rejected' | 'contingency';
+  outboxStatus?: 'awaiting_confirmation' | 'accepted';
 }) {
   const db = getDatabase();
   const now = new Date().toISOString();
+  const id = nanoid();
   await db.insert(fiscalDocuments).values({
-    id: nanoid(),
+    id,
     tenantId,
     source: 'sale',
     sourceId: args.saleId,
@@ -131,6 +134,15 @@ async function seedFiscalDoc(args: {
     emittedAt: now,
     updatedAt: now,
   });
+  if (args.outboxStatus) {
+    await db.insert(fiscalOutbox).values({
+      id: nanoid(),
+      tenantId,
+      fiscalDocumentId: id,
+      status: args.outboxStatus,
+      payload: {},
+    });
+  }
 }
 
 async function seedFiscalIntent(
@@ -307,7 +319,23 @@ describe('getPendingChecksForSession', () => {
     ]);
   });
 
-  it('excludes accepted/sent/rejected fiscal documents', async () => {
+  it('counts sent fiscal documents awaiting DIAN confirmation as pending', async () => {
+    const sessionId = await seedSession('sent-awaiting');
+    const saleId = await seedSale({
+      sessionId,
+      saleNumber: 'SN-' + nanoid(6),
+      status: 'completed',
+      paymentStatus: 'paid',
+    });
+    await seedFiscalDoc({ saleId, status: 'sent', outboxStatus: 'awaiting_confirmation' });
+    // A demo pack finishes in `sent`: nobody will ever confirm it.
+    await seedFiscalDoc({ saleId, status: 'sent', outboxStatus: 'accepted' });
+    const result = await getPendingChecksForSession(getDatabase(), tenantId, sessionId);
+    expect(result.pendingFiscalDocuments).toBe(1);
+    expect(result.fiscalSamples[0]?.status).toBe('sent');
+  });
+
+  it('excludes accepted and rejected fiscal documents', async () => {
     const sessionId = await seedSession('accepted-only');
     const saleId = await seedSale({
       sessionId,
@@ -316,6 +344,7 @@ describe('getPendingChecksForSession', () => {
       paymentStatus: 'paid',
     });
     await seedFiscalDoc({ saleId, status: 'accepted' });
+    await seedFiscalDoc({ saleId, status: 'rejected' });
     const result = await getPendingChecksForSession(getDatabase(), tenantId, sessionId);
     expect(result.pendingFiscalDocuments).toBe(0);
   });

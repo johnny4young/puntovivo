@@ -29,13 +29,14 @@
  * @module trpc/routers/fiscal-settings
  */
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { router } from '../init.js';
 import { adminProcedure } from '../middleware/roles.js';
-import { fiscalDocuments, fiscalOutbox, tenants } from '../../db/schema.js';
+import { tenants } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getFiscalAdapter } from '../../services/fiscal/registry.js';
+import { restoreContingencyDocuments } from '../../services/fiscal/contingency-restoration.js';
 import { rearmConfigurationBlockedIntents } from '../../services/fiscal/orchestrator.js';
 import { findRegimenFiscal } from '../../services/fiscal/packs/mx/catalogs/index.js';
 import { validateRfc } from '../../services/fiscal/packs/mx/rfc.js';
@@ -63,7 +64,6 @@ import {
   validateCoEmissionConfig,
   type CoFiscalSettingsPatch,
 } from '../../services/fiscal/packs/co/settings.js';
-import { computeDianContingencyDeadline } from '../../services/fiscal/packs/co/dian-adapter.js';
 import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
 import {
   getActiveCafInput,
@@ -512,58 +512,9 @@ export const fiscalSettingsRouter = router({
 
       // The 48 hours start when DIAN is back, and only for the documents its outage produced.
       if (outageRestoredNow) {
-        const open = tx
-          .select({
-            id: fiscalDocuments.id,
-            emittedAt: fiscalDocuments.emittedAt,
-            providerResponse: fiscalDocuments.providerResponse,
-          })
-          .from(fiscalDocuments)
-          .where(
-            and(
-              eq(fiscalDocuments.tenantId, ctx.tenantId),
-              eq(fiscalDocuments.status, 'contingency'),
-              sql`json_extract(${fiscalDocuments.providerResponse}, '$.contingencyType') IS NOT NULL`
-            )
-          )
-          .all();
-        for (const doc of open) {
-          const signed = doc.providerResponse as Record<string, unknown>;
-          if (signed.contingencyCause !== 'dian_outage' || signed.serviceRestoredAt) continue;
-          const startedAt =
-            typeof signed.contingencyStartedAt === 'string'
-              ? signed.contingencyStartedAt
-              : doc.emittedAt;
-          const deadline = computeDianContingencyDeadline(startedAt, nowIso);
-          tx.update(fiscalDocuments)
-            .set({
-              providerResponse: {
-                ...signed,
-                serviceRestoredAt: nowIso,
-                contingencyDeadlineAt: deadline.deadlineAtIso,
-                contingencyDeadlineBasis: deadline.deadlineBasis,
-              },
-              updatedAt: nowIso,
-            })
-            .where(and(eq(fiscalDocuments.tenantId, ctx.tenantId), eq(fiscalDocuments.id, doc.id)))
-            .run();
-          restoredDocIds.push(doc.id);
-        }
-
-        // The declared outage held every signed document, whatever its cause.
-        tx.update(fiscalOutbox)
-          .set({ status: 'queued', attempts: 0, nextRetryAt: null, updatedAt: nowIso })
-          .where(
-            and(
-              eq(fiscalOutbox.tenantId, ctx.tenantId),
-              inArray(
-                fiscalOutbox.fiscalDocumentId,
-                open.map(doc => doc.id)
-              ),
-              inArray(fiscalOutbox.status, ['retrying', 'contingency', 'dead_letter'])
-            )
-          )
-          .run();
+        restoredDocIds.push(
+          ...restoreContingencyDocuments(tx, ctx.tenantId, nowIso, { liftedByAdmin: true })
+        );
       }
 
       writeAuditLog({
@@ -593,11 +544,11 @@ export const fiscalSettingsRouter = router({
       });
     });
     if (rearmed > 0 || restoredDocIds.length > 0) {
-      getDefaultFiscalWorker()
-        ?.tickOnce(ctx.tenantId)
-        .catch(() => {
-          /* worker owns diagnostics and the queued intents stay recoverable */
-        });
+      const worker = getDefaultFiscalWorker();
+      worker?.allowProbeNow(ctx.tenantId);
+      worker?.tickOnce(ctx.tenantId).catch(() => {
+        /* worker owns diagnostics and the queued intents stay recoverable */
+      });
     }
 
     return {

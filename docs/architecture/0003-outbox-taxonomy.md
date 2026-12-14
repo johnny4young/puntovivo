@@ -42,7 +42,7 @@ interface OutboxRow<TPayload, TStatus extends string = string> {
 | Queue             | Purpose and current boundary                                                                                                                                                   | Lifecycle vocabulary                                                                                                              |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
 | `sync_outbox`     | Tenant-scoped domain intent for synchronization; the current push acknowledges local intent, not atomic delivery into another database. Manual recovery follows ADR-0004/0005. | `queued`, `submitting`, `synced`, `conflict`, `retrying`, `dead_letter`, plus terminal `local_only` where transport is forbidden. |
-| `fiscal_outbox`   | Provider communication for an immutable fiscal document; local mock/draft operation does not establish authority certification.                                                | `queued`, `submitting`, `accepted`, `rejected`, `contingency`, `retrying`, `dead_letter`.                                         |
+| `fiscal_outbox`   | Provider communication for an immutable fiscal document; local mock/draft operation does not establish authority certification.                                                | `queued`, `submitting`, `awaiting_confirmation`, `accepted`, `rejected`, `contingency`, `retrying`, `dead_letter`.                |
 | `payment_outbox`  | Payment-rail intent and reconciliation. The software contract does not certify a live terminal or provider.                                                                    | `queued`, `submitting`, `approved`, `declined`, `timeout`, `retrying`, `settled`, `dead_letter`.                                  |
 | `webhook_outbox`  | Signed outbound events to a provisioned HTTPS receiver; the HTTP delivery worker is implemented.                                                                               | `queued`, `submitting`, `delivered`, `failed`, `retrying`, `dead_letter`.                                                         |
 | `hardware_outbox` | Recoverable receipt/drawer effects after the business transaction; direct USB/serial support is not implied.                                                                   | `queued`, `submitting`, `printed`, `failed`, `retrying`, `dead_letter`.                                                           |
@@ -66,6 +66,12 @@ provider communication. Its `kind` distinguishes `emit`, `cancel`,
 `retry_contingency` and `fetch_status`. `contingency` preserves the local sale
 while provider work is pending; it is not proof of legal contingency
 certification for a country pack.
+
+Only an answer from the authority ends a fiscal row. `awaiting_confirmation`
+polls the status of a submitted document; `contingency` waits for the provider
+to come back and retransmits what was already signed. Neither spends the retry
+budget. After a transport failure a per-tenant circuit breaker, kept in memory,
+stops sending until its next probe.
 
 The bounded generic backoff is 1 minute, 5 minutes, 15 minutes, 1 hour, 6 hours
 and 24 hours, with a finite attempt budget and `dead_letter` recovery. A

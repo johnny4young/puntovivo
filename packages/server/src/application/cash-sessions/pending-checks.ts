@@ -8,8 +8,8 @@
  *
  * 1. Pending fiscal documents — `fiscal_documents` rows joined to
  * `sales` filtered by `cash_session_id`, with `status IN
- * ('pending', 'contingency')`. These are DEEs/NCs the country
- * adapter could not finalize at sale-time (typical: PT outage).
+ * ('pending', 'sent', 'contingency')`. These are documents the
+ * authority has not confirmed yet (typical: PT outage).
  * Reusing `fiscal_documents.status` rather than the future
  * `fiscal_outbox` () means coverage today is already correct
  * for the rows the orchestrator wrote.
@@ -34,13 +34,19 @@
  * @module application/cash-sessions/pending-checks
  */
 
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, exists, inArray, ne, or } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
-import { fiscalDocuments, fiscalEmissionIntents, saleReturns, sales } from '../../db/schema.js';
+import {
+  fiscalDocuments,
+  fiscalEmissionIntents,
+  fiscalOutbox,
+  saleReturns,
+  sales,
+} from '../../db/schema.js';
 import type { PendingChecksResult, PendingFiscalSample, PendingPaymentSample } from './types.js';
 
 const PENDING_SAMPLE_LIMIT = 5;
-const PENDING_FISCAL_STATUSES = ['pending', 'contingency'] as const;
+const PENDING_FISCAL_STATUSES = ['pending', 'sent', 'contingency'] as const;
 const PENDING_FISCAL_INTENT_STATUSES = [
   'queued',
   'materializing',
@@ -52,7 +58,7 @@ const PENDING_PAYMENT_STATUSES = ['pending', 'partial'] as const;
 
 /**
  * Counts fiscal documents the country adapter has not yet confirmed
- * (`pending` or `contingency`) for sales scoped to the given session.
+ * (`pending`, `sent`, or `contingency`) for sales scoped to the given session.
  *
  * Note: the join through `sales.cashSessionId` means a return whose
  * ORIGINAL sale lived on a different session is NOT counted against
@@ -97,7 +103,23 @@ export async function getPendingFiscalForSession(
         eq(fiscalDocuments.tenantId, tenantId),
         eq(sales.tenantId, tenantId),
         eq(sales.cashSessionId, sessionId),
-        inArray(fiscalDocuments.status, [...PENDING_FISCAL_STATUSES])
+        inArray(fiscalDocuments.status, [...PENDING_FISCAL_STATUSES]),
+        // Demo packs leave `sent` as their last state; only a live row still waits for a verdict.
+        or(
+          ne(fiscalDocuments.status, 'sent'),
+          exists(
+            db
+              .select({ id: fiscalOutbox.id })
+              .from(fiscalOutbox)
+              .where(
+                and(
+                  eq(fiscalOutbox.tenantId, tenantId),
+                  eq(fiscalOutbox.fiscalDocumentId, fiscalDocuments.id),
+                  ne(fiscalOutbox.status, 'accepted')
+                )
+              )
+          )
+        )
       )
     )
     .all();

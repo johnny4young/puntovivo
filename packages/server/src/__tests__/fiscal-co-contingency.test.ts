@@ -24,7 +24,6 @@ import {
   __setFiscalAdapterForTest,
 } from '../services/fiscal/registry.js';
 import { getDefaultFiscalWorker } from '../services/fiscal/fiscal-worker.js';
-import { __withExpectedTestLogs } from '../logging/logger.js';
 import {
   ColombiaDianAdapter,
   computeDianContingencyDeadline,
@@ -284,6 +283,48 @@ describe('DIAN contingency types', () => {
         makeInputWithCo(CONTINGENCY_RANGE, { submissionUnconfirmed: true })
       )
     ).rejects.toMatchObject({ providerCode: 'SUBMISSION_UNCONFIRMED' });
+  });
+
+  it.each([
+    [down, 'dian_outage'],
+    [offline, 'issuer_outage'],
+  ])('names who was down when a status or a retransmission fails', async (answer, cause) => {
+    const failure = { normalizedKind: 'PROVIDER_5XX', details: { contingencyCause: cause } };
+    await expect(
+      adapterAnswering(answer).adapter.fetchStatus('a'.repeat(96), { environment: '2' })
+    ).rejects.toMatchObject(failure);
+    await expect(
+      adapterAnswering(answer).adapter.transmitSignedContingencyXml({
+        signedXml: '<Invoice/>',
+        cufe: 'a'.repeat(96),
+        environment: '2',
+        kind: 'FEV',
+        issuerNit: '900373115-3',
+        consecutive: 1,
+      })
+    ).rejects.toMatchObject(failure);
+  });
+
+  it('signs under a known outage without calling DIAN', async () => {
+    const { adapter, fetchSpy } = adapterAnswering(confirmed);
+    const signed = await adapter.issue(
+      makeFevInput({
+        knownOutage: {
+          cause: 'dian_outage',
+          reasonCode: 'DIAN_HTTP_503',
+          startedAtIso: '2026-11-26T13:00:00.000Z',
+        },
+      })
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(signed).toMatchObject({
+      status: 'contingency',
+      providerResponse: {
+        contingencyType: '04',
+        contingencyReason: 'DIAN_HTTP_503',
+        contingencyStartedAt: '2026-11-26T13:00:00.000Z',
+      },
+    });
   });
 
   it('confirms a number DIAN already holds instead of rejecting the document', async () => {
@@ -622,13 +663,16 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
     const tickSpy = vi
       .spyOn(getDefaultFiscalWorker()!, 'tickOnce')
       .mockResolvedValueOnce({ processed: false });
+    const probeSpy = vi.spyOn(getDefaultFiscalWorker()!, 'allowProbeNow');
     await caller.fiscalSettings.updateCo({
       contingencyRangeFrom: 200,
       contingencyRangeTo: 300,
       dianOutageDeclared: false,
     });
     expect(tickSpy).toHaveBeenCalledWith(tenantId);
+    expect(probeSpy).toHaveBeenCalledWith(tenantId);
     tickSpy.mockRestore();
+    probeSpy.mockRestore();
 
     const [updatedTenant] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
     const co = (updatedTenant?.settings as Record<string, Record<string, Record<string, unknown>>>)
@@ -647,10 +691,10 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
 
     const [ob04] = await db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outbox04Id));
     const [ob03] = await db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outbox03Id));
-    expect(ob04?.status).toBe('queued');
+    expect(ob04?.status).toBe('contingency');
     expect(ob04?.attempts).toBe(0);
     // The declared outage held it too; its deadline does not depend on DIAN.
-    expect(ob03?.status).toBe('queued');
+    expect(ob03?.status).toBe('contingency');
 
     await caller.fiscalSettings.updateCo({ contingencyPrefix: 'CONTB' });
     const reset = await db.select().from(tenants).where(eq(tenants.id, tenantId)).get();
@@ -773,21 +817,16 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
     const worker = getDefaultFiscalWorker();
     expect(worker).toBeTruthy();
 
-    await __withExpectedTestLogs(
-      [{ level: 'warn', module: 'fiscal-outbox-worker', message: 'outbox row failed' }],
-      async () => {
-        await worker!.tickOnce(tenantId);
-      }
-    );
+    await worker!.tickOnce(tenantId);
 
-    // 1. Outbox stays non-terminal ('retrying'), doc saved signed XML & CONT200, cursor advanced to 200.
+    // 1. Outbox stays non-terminal, doc saved signed XML & CONT200, cursor advanced to 200.
     const [obAfter1] = await db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outboxId));
     const [docAfter1] = await db
       .select()
       .from(fiscalDocuments)
       .where(eq(fiscalDocuments.id, docId));
     const [tenAfter1] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
-    expect(obAfter1?.status).toBe('retrying');
+    expect(obAfter1).toMatchObject({ status: 'contingency', attempts: 0 });
     expect(docAfter1?.status).toBe('contingency');
     expect(docAfter1?.documentNumber).toBe('CONT200');
     expect(docAfter1?.xmlRef).toBe(signedContingencyXml);
@@ -818,12 +857,7 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
       .update(fiscalOutbox)
       .set({ nextRetryAt: new Date(Date.now() - 1000).toISOString() })
       .where(eq(fiscalOutbox.id, outboxId));
-    await __withExpectedTestLogs(
-      [{ level: 'warn', module: 'fiscal-outbox-worker', message: 'outbox row failed' }],
-      async () => {
-        await worker!.tickOnce(tenantId);
-      }
-    );
+    await worker!.tickOnce(tenantId);
     expect(issueSpy).toHaveBeenCalledTimes(1);
     expect(transmitSpy).not.toHaveBeenCalled();
     const held = await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, docId)).get();
@@ -831,6 +865,7 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
     await declareOutage(false);
 
     // 3. Once it is over, the retry sends the signed XML instead of issuing again.
+    worker!.allowProbeNow(tenantId);
     await db
       .update(fiscalOutbox)
       .set({ nextRetryAt: new Date(Date.now() - 1000).toISOString() })

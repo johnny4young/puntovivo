@@ -26,7 +26,7 @@
  * @module trpc/routers/reports/fiscal
  */
 
-import { and, asc, count, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { router } from '../../init.js';
 import { adminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
@@ -272,7 +272,10 @@ export const fiscalReportsRouter = router({
     }
 
     const rows = await ctx.db
-      .select(LIST_SELECT_COLUMNS)
+      .select({
+        ...LIST_SELECT_COLUMNS,
+        providerResponse: fiscalDocuments.providerResponse,
+      })
       .from(fiscalDocuments)
       .innerJoin(
         fiscalNumberingResolutions,
@@ -547,6 +550,19 @@ export const fiscalReportsRouter = router({
    * Admin-only. Tenant-scoped via `ctx.tenantId`.
    */
   retryDocument: adminProcedure.input(retryFiscalDocumentInput).mutation(async ({ ctx, input }) => {
+    const doc = await ctx.db
+      .select({
+        id: fiscalDocuments.id,
+        status: fiscalDocuments.status,
+      })
+      .from(fiscalDocuments)
+      .where(
+        and(
+          eq(fiscalDocuments.id, input.fiscalDocumentId),
+          eq(fiscalDocuments.tenantId, ctx.tenantId)
+        )
+      )
+      .get();
     const row = await ctx.db
       .select()
       .from(fiscalOutbox)
@@ -556,9 +572,9 @@ export const fiscalReportsRouter = router({
           eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId)
         )
       )
-      .orderBy(desc(fiscalOutbox.updatedAt), desc(fiscalOutbox.createdAt))
+      .orderBy(desc(fiscalOutbox.updatedAt), desc(fiscalOutbox.createdAt), desc(fiscalOutbox.id))
       .get();
-    if (!row) {
+    if (!doc || !row) {
       throwServerError({
         trpcCode: 'NOT_FOUND',
         errorCode: 'FISCAL_DOCUMENT_NOT_FOUND',
@@ -586,25 +602,37 @@ export const fiscalReportsRouter = router({
       assertPairedDeviceRecordSite(ctx, docSite?.siteId);
     }
 
+    if (doc.status === 'accepted') {
+      return { rearmed: false as const };
+    }
+
     const worker = getDefaultFiscalWorker();
 
-    if (row.status === 'retrying' || row.status === 'contingency') {
+    if (
+      row.status === 'retrying' ||
+      row.status === 'contingency' ||
+      row.status === 'awaiting_confirmation'
+    ) {
       const updated = ctx.db
         .update(fiscalOutbox)
-        .set({ nextRetryAt: null, updatedAt: new Date().toISOString() })
+        .set({ nextRetryAt: null, priority: 1, updatedAt: new Date().toISOString() })
         .where(
           and(
             eq(fiscalOutbox.id, row.id),
             eq(fiscalOutbox.tenantId, ctx.tenantId),
-            inArray(fiscalOutbox.status, ['retrying', 'contingency'])
+            isNull(fiscalOutbox.claimToken),
+            inArray(fiscalOutbox.status, ['retrying', 'contingency', 'awaiting_confirmation'])
           )
         )
         .run();
       if (updated.changes === 0) return { rearmed: false as const };
-      // Best-effort drain. The kernel claim_token guards against
-      // concurrent ticks if the periodic interval fires here too.
       if (worker) {
-        worker.tickOnce(ctx.tenantId).catch(() => {
+        worker.allowProbeNow(ctx.tenantId);
+        const wake =
+          row.status === 'contingency' || row.status === 'awaiting_confirmation'
+            ? worker.reconcileOnce(ctx.tenantId)
+            : worker.tickOnce(ctx.tenantId);
+        wake.catch(() => {
           /* swallow — tick errors are logged inside the worker */
         });
       }
@@ -627,6 +655,7 @@ export const fiscalReportsRouter = router({
                 inArray(fiscalOutbox.status, [
                   'queued',
                   'submitting',
+                  'awaiting_confirmation',
                   'retrying',
                   'contingency',
                   'accepted',
@@ -647,21 +676,40 @@ export const fiscalReportsRouter = router({
             )
             .get();
           if (!retryable) return false;
+          const currentDoc = tx
+            .select({ status: fiscalDocuments.status })
+            .from(fiscalDocuments)
+            .where(
+              and(
+                eq(fiscalDocuments.id, input.fiscalDocumentId),
+                eq(fiscalDocuments.tenantId, ctx.tenantId)
+              )
+            )
+            .get();
+          if (!currentDoc || currentDoc.status === 'accepted') return false;
+          // A sent or signed document keeps its status, so a retry never issues it twice.
+          const nextOutboxStatus =
+            currentDoc.status === 'sent'
+              ? 'awaiting_confirmation'
+              : currentDoc.status === 'contingency'
+                ? 'contingency'
+                : 'queued';
           const txNowIso = new Date().toISOString();
           tx.insert(fiscalOutbox)
             .values({
               id: newOutboxId,
               tenantId: ctx.tenantId,
-              status: 'queued',
+              status: nextOutboxStatus,
               kind: row.kind,
               fiscalDocumentId: row.fiscalDocumentId,
               providerId: row.providerId,
-              cufe: null,
+              cufe: currentDoc.status === 'sent' ? row.cufe : null,
               payload: row.payload,
               payloadVersion: row.payloadVersion,
               attempts: 0,
               nextRetryAt: null,
-              lastError: null,
+              // Only a verdict proves that the authority does not hold the document.
+              lastError: row.lastError?.errorCode === 'PROVIDER_REJECTED' ? null : row.lastError,
               // The kernel claims the highest priority first; regular sales enqueue at 0.
               priority: 1,
               claimToken: null,
@@ -670,21 +718,24 @@ export const fiscalReportsRouter = router({
               updatedAt: txNowIso,
             })
             .run();
-          tx.update(fiscalDocuments)
-            .set({ status: 'pending', updatedAt: txNowIso })
-            .where(
-              and(
-                eq(fiscalDocuments.id, input.fiscalDocumentId),
-                eq(fiscalDocuments.tenantId, ctx.tenantId)
+          if (currentDoc.status !== 'sent' && currentDoc.status !== 'contingency') {
+            tx.update(fiscalDocuments)
+              .set({ status: 'pending', updatedAt: txNowIso })
+              .where(
+                and(
+                  eq(fiscalDocuments.id, input.fiscalDocumentId),
+                  eq(fiscalDocuments.tenantId, ctx.tenantId)
+                )
               )
-            )
-            .run();
+              .run();
+          }
           return true;
         },
         { behavior: 'immediate' }
       );
       if (!requeued) return { rearmed: false as const };
       if (worker) {
+        worker.allowProbeNow(ctx.tenantId);
         worker.tickOnce(ctx.tenantId).catch(() => {
           /* swallow */
         });

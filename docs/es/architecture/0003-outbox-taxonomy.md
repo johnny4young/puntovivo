@@ -41,7 +41,7 @@ interface OutboxRow<TPayload, TStatus extends string = string> {
 | Cola              | Propósito y límite actual                                                                                                                            | Estados                                                                                                                    |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `sync_outbox`     | Intención de dominio del negocio; el push actual confirma intención local, no entrega atómica en otra base. Recuperación manual según ADR-0004/0005. | `queued`, `submitting`, `synced`, `conflict`, `retrying`, `dead_letter` y terminal `local_only` si se prohíbe transportar. |
-| `fiscal_outbox`   | Comunicación de proveedor de un documento inmutable; mock/borrador local no certifica autoridad.                                                     | `queued`, `submitting`, `accepted`, `rejected`, `contingency`, `retrying`, `dead_letter`.                                  |
+| `fiscal_outbox`   | Comunicación de proveedor de un documento inmutable; mock/borrador local no certifica autoridad.                                                     | `queued`, `submitting`, `awaiting_confirmation`, `accepted`, `rejected`, `contingency`, `retrying`, `dead_letter`.         |
 | `payment_outbox`  | Intención de medio de pago y conciliación; el contrato no homologa terminal ni proveedor real.                                                       | `queued`, `submitting`, `approved`, `declined`, `timeout`, `retrying`, `settled`, `dead_letter`.                           |
 | `webhook_outbox`  | Eventos salientes firmados a receptor HTTPS aprovisionado; el worker HTTP está implementado.                                                         | `queued`, `submitting`, `delivered`, `failed`, `retrying`, `dead_letter`.                                                  |
 | `hardware_outbox` | Efectos recuperables de recibo/cajón tras la transacción; no implica USB/serie directo.                                                              | `queued`, `submitting`, `printed`, `failed`, `retrying`, `dead_letter`.                                                    |
@@ -63,6 +63,13 @@ confirmar el comando local original.
 `kind` distingue `emit`, `cancel`, `retry_contingency` y `fetch_status`.
 `contingency` conserva la venta local mientras espera al proveedor; no prueba
 certificación legal de contingencia del pack de país.
+
+Solo una respuesta de la autoridad termina una fila fiscal.
+`awaiting_confirmation` consulta el estado de un documento enviado;
+`contingency` espera a que el proveedor vuelva y retransmite lo ya firmado.
+Ninguno gasta el presupuesto de reintentos. Tras un fallo de transporte, un
+cortocircuito por negocio, guardado en memoria, deja de enviar hasta su próxima
+prueba.
 
 El backoff genérico acotado es 1 minuto, 5 minutos, 15 minutos, 1 hora, 6 horas
 y 24 horas, con presupuesto finito y recuperación `dead_letter`. Cada worker

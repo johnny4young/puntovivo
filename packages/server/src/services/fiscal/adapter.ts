@@ -30,6 +30,7 @@ import type {
 } from '../../db/schema.js';
 import type { FiscalEnvironment } from './cufe.js';
 import type { TaxKind } from '../../db/schema.js';
+import type { DianContingencyCause } from './packs/co/settings.js';
 
 /**
  * Official DIAN Anexo Técnico FE 1.9 (Res. 000165/2023) — Credit Note (`NC`,
@@ -163,6 +164,9 @@ export interface FiscalAdapterIssueInput {
   posRegister?: FiscalPosRegister | undefined;
   /** An earlier attempt may have arrived, so this one must not take another number. */
   submissionUnconfirmed?: boolean | undefined;
+  /** An outage another document already proved: sign in contingency without trying the network. */
+  knownOutage?:
+    { cause: DianContingencyCause; reasonCode: string; startedAtIso: string } | undefined;
   /** Header totals — already computed by the orchestrator. */
   subtotal: number;
   ivaAmount: number;
@@ -244,6 +248,8 @@ export interface FiscalAdapterCapabilities {
   supportsVoid: boolean;
   supportsDebitNote: boolean;
   supportsFetchStatus: boolean;
+  /** `issue` reaches the authority. Without it there is no outage and no verdict to wait for. */
+  transmits?: boolean;
 }
 
 /**
