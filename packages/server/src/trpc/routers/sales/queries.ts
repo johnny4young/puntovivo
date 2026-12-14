@@ -35,17 +35,22 @@ import { getSaleRecord } from '../../../application/sales/sale-read.js';
 import {
   datedRevenueSaleConditions,
   netSaleTotalSql,
+  soldAtSiteCondition,
   windowReturnedAmountSql,
 } from '../../../services/reports/net-sales.js';
 import { getRevenueEligibleSaleConditions } from './helpers.js';
 import { getElectronicInvoiceAvailability } from '../../../application/sales/electronicInvoice.js';
-import { ensureTenantSite } from '../../middleware/tenantSite.js';
+import { assertPairedDeviceSite, ensureTenantSite } from '../../middleware/tenantSite.js';
 import { resolveTenantBusinessClock } from '../../../services/pharmacy/business-clock.js';
 import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
 
 /** The drawer a sale was rung on; its site is where the sale can be returned. */
 const saleDrawer = (tenantId: string) =>
   and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, tenantId));
+
+/** Rung at the site, or a draft whose drawer and table do not place it at another one. */
+const saleReachableAtSite = (tenantId: string, siteId: string) =>
+  sql`(${sales.cashSessionId} IS NULL OR ${sales.cashSessionId} IN (SELECT id FROM ${cashSessions} WHERE ${cashSessions.siteId} = ${siteId} AND ${cashSessions.tenantId} = ${tenantId})) AND (${sales.tableId} IS NULL OR ${sales.tableId} IN (SELECT id FROM ${restaurantTables} WHERE ${restaurantTables.siteId} = ${siteId} AND ${restaurantTables.tenantId} = ${tenantId}))`;
 
 const completedInstant = sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt}))`;
 
@@ -63,7 +68,11 @@ export const salesQueryProcedures = {
     const endOfToday = new Date(startOfToday);
     endOfToday.setDate(endOfToday.getDate() + 1);
 
-    const completedSaleConditions = getRevenueEligibleSaleConditions(ctx.tenantId);
+    const atPairedSite = soldAtSiteCondition(ctx.tenantId, ctx.pairedSiteId);
+    const completedSaleConditions = [
+      ...getRevenueEligibleSaleConditions(ctx.tenantId),
+      atPairedSite,
+    ];
     const netSaleTotal = netSaleTotalSql(ctx.tenantId);
     // Today's revenue is a PERIOD figure, so returns book as dated events:
     // gross sold today, minus refunds recorded today whatever day their sale
@@ -75,7 +84,12 @@ export const salesQueryProcedures = {
     // 23:59:59.999 the gross-sales comparison uses. Passing the inclusive
     // bound dropped a refund recorded in that final millisecond.
     const todayToExclusive = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000).toISOString();
-    const todayRefunds = windowReturnedAmountSql(ctx.tenantId, todayFrom, todayToExclusive);
+    const todayRefunds = windowReturnedAmountSql(
+      ctx.tenantId,
+      todayFrom,
+      todayToExclusive,
+      ctx.pairedSiteId
+    );
 
     const [today, totals, pending] = await Promise.all([
       ctx.db
@@ -86,6 +100,7 @@ export const salesQueryProcedures = {
         .where(
           and(
             ...datedRevenueSaleConditions(ctx.tenantId),
+            atPairedSite,
             gte(sales.createdAt, todayFrom),
             lte(sales.createdAt, todayTo)
           )
@@ -127,6 +142,7 @@ export const salesQueryProcedures = {
     const offset = (page - 1) * perPage;
 
     const conditions = [eq(sales.tenantId, ctx.tenantId)];
+    if (ctx.pairedSiteId) conditions.push(saleReachableAtSite(ctx.tenantId, ctx.pairedSiteId));
     if (customerId) conditions.push(eq(sales.customerId, customerId));
     if (status) {
       conditions.push(eq(sales.status, status));
@@ -247,6 +263,7 @@ export const salesQueryProcedures = {
           total: sales.total,
           completedAt: completedInstant,
           registerName: cashSessions.registerName,
+          siteId: cashSessions.siteId,
         })
         .from(sales)
         .leftJoin(cashSessions, saleDrawer(ctx.tenantId))
@@ -259,7 +276,10 @@ export const salesQueryProcedures = {
           )
         )
         .get();
-      return row ?? null;
+      if (!row) return null;
+      const { siteId, ...receipt } = row;
+      assertPairedDeviceSite(ctx, siteId);
+      return receipt;
     }),
   /** Today's completed sales at the active site that still have something to return. */
   returnableToday: cashierManagerOrAdminProcedure.query(async ({ ctx }) => {
@@ -395,11 +415,8 @@ export const salesQueryProcedures = {
         );
       }
 
-      if (siteFilter) {
-        conditions.push(
-          sql`(${sales.cashSessionId} IS NULL OR ${sales.cashSessionId} IN (SELECT id FROM ${cashSessions} WHERE ${cashSessions.siteId} = ${siteFilter} AND ${cashSessions.tenantId} = ${ctx.tenantId})) AND (${sales.tableId} IS NULL OR ${sales.tableId} IN (SELECT id FROM ${restaurantTables} WHERE ${restaurantTables.siteId} = ${siteFilter} AND ${restaurantTables.tenantId} = ${ctx.tenantId}))`
-        );
-      }
+      const reachableSiteId = siteFilter ?? ctx.pairedSiteId;
+      if (reachableSiteId) conditions.push(saleReachableAtSite(ctx.tenantId, reachableSiteId));
 
       if (search && search.length > 0) {
         const pattern = `%${search.toLowerCase()}%`;

@@ -31,6 +31,7 @@ import {
 import {
   assertTenantSite,
   claimPairingCodeForDevice,
+  readClaimablePairingCode,
   inferAuthorityRole,
 } from '../../../services/devices/authority.js';
 import { bindDeviceSession } from '../../../services/devices/deviceSessions.js';
@@ -803,7 +804,33 @@ export const authMutationProcedures = {
           message: 'authenticated tenant context required',
         });
       }
+      if (ctx.pairedSiteId && ctx.boundDeviceId) {
+        if (!input.deviceId || input.deviceId !== ctx.boundDeviceId) {
+          throwServerError({
+            trpcCode: 'FORBIDDEN',
+            errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+            message: 'A session bound to a paired device cannot rebind to another device',
+          });
+        }
+      }
+      // A code is an administrator's grant, so it decides the site by itself.
+      const codeSiteId = input.pairingCode
+        ? (
+            await readClaimablePairingCode(ctx.db, {
+              tenantId: ctx.tenantId,
+              code: input.pairingCode,
+            })
+          ).siteId
+        : null;
       if (input.siteId) {
+        const grantedSiteId = codeSiteId ?? ctx.pairedSiteId;
+        if (grantedSiteId && input.siteId !== grantedSiteId) {
+          throwServerError({
+            trpcCode: 'FORBIDDEN',
+            errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+            message: 'This terminal is paired to a different site and cannot register for another',
+          });
+        }
         await assertTenantSite(ctx.db, ctx.tenantId, input.siteId);
       }
       const result = await registerDeviceService(ctx.db, {
@@ -813,7 +840,8 @@ export const authMutationProcedures = {
         name: input.name,
         deviceId: input.deviceId,
         authorityRole: inferAuthorityRole(input.kind),
-        pairedSiteId: input.siteId ?? null,
+        pairedSiteId: codeSiteId ? undefined : input.siteId,
+        refuseNewSiteBinding: ctx.user.role !== 'admin' && !codeSiteId,
         appVersion: input.appVersion ?? null,
         dbSchemaVersion: input.dbSchemaVersion ?? getCurrentSchemaVersion(ctx.db),
         metadata: input.metadata,

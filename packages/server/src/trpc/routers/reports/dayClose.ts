@@ -13,6 +13,7 @@ import { router } from '../../init.js';
 import { asCriticalCommandContext } from '../../middleware/commandEnvelope.js';
 import { criticalCommandManagerOrAdminProcedure } from '../../middleware/criticalCommand.js';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
+import { assertNotPairedDeviceForTenantWideAction } from '../../middleware/tenantSite.js';
 import {
   comprehensiveDayCloseReportOutput,
   dayCloseChecklistOutput,
@@ -26,23 +27,28 @@ export const dayCloseReportsRouter = router({
   preview: managerOrAdminProcedure
     .input(dayClosePreviewInput)
     .output(comprehensiveDayCloseReportOutput)
-    .query(({ ctx, input }) =>
-      computeComprehensiveDayCloseReport(ctx.db, {
+    .query(({ ctx, input }) => {
+      assertNotPairedDeviceForTenantWideAction(ctx);
+      return computeComprehensiveDayCloseReport(ctx.db, {
         tenantId: ctx.tenantId,
         date: input.date,
-      })
-    ),
+      });
+    }),
   /** Registers and parked sales behind the guided close, row by row. */
   checklist: managerOrAdminProcedure
     .input(dayClosePreviewInput)
     .output(dayCloseChecklistOutput)
-    .query(({ ctx, input }) =>
-      computeDayCloseChecklist(ctx.db, { tenantId: ctx.tenantId, date: input.date })
-    ),
+    .query(({ ctx, input }) => {
+      assertNotPairedDeviceForTenantWideAction(ctx);
+      return computeDayCloseChecklist(ctx.db, { tenantId: ctx.tenantId, date: input.date });
+    }),
   signoff: managerOrAdminProcedure
     .input(dayClosePreviewInput)
     .output(dayCloseSignoffOutput.nullable())
-    .query(({ ctx, input }) => getDayCloseSignoff(ctx.db, ctx.tenantId, input.date)),
+    .query(({ ctx, input }) => {
+      assertNotPairedDeviceForTenantWideAction(ctx);
+      return getDayCloseSignoff(ctx.db, ctx.tenantId, input.date);
+    }),
   /**
    * Same evidence, same hash verification, without the report snapshot.
    * The companion asks only whether the day is signed and by whom, and a
@@ -52,11 +58,15 @@ export const dayCloseReportsRouter = router({
   signoffMetadata: managerOrAdminProcedure
     .input(dayClosePreviewInput)
     .output(dayCloseSignoffMetadataOutput.nullable())
-    .query(({ ctx, input }) => getDayCloseSignoffMetadata(ctx.db, ctx.tenantId, input.date)),
+    .query(({ ctx, input }) => {
+      assertNotPairedDeviceForTenantWideAction(ctx);
+      return getDayCloseSignoffMetadata(ctx.db, ctx.tenantId, input.date);
+    }),
   signOff: criticalCommandManagerOrAdminProcedure
     .input(dayCloseSignOffInput)
     .output(dayCloseSignoffMetadataOutput)
     .mutation(async ({ ctx, input }) => {
+      assertNotPairedDeviceForTenantWideAction(ctx);
       const criticalCtx = asCriticalCommandContext(ctx);
       const signed = await signDayClose(criticalCtx.db, {
         tenantId: criticalCtx.tenantId,

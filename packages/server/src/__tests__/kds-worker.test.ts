@@ -109,7 +109,8 @@ it('two worker instances claim the same durable notification exactly once', asyn
   expect(broadcast).toHaveBeenCalledWith(
     'kds.order.updated',
     { eventId, orderId: order.id, siteId },
-    tenantId
+    tenantId,
+    { siteId }
   );
   expect(
     getDatabase().select().from(kdsOutbox).where(eq(kdsOutbox.eventId, eventId)).get()?.status
@@ -267,7 +268,8 @@ it.each(['payload', 'last_error'])(
     expect(broadcast).toHaveBeenCalledWith(
       'kds.order.updated',
       { eventId: next.eventId, orderId: next.order.id, siteId },
-      tenantId
+      tenantId,
+      { siteId }
     );
     expect(
       db

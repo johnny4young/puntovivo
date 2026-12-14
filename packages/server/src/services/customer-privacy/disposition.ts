@@ -6,7 +6,7 @@
  * fiscal and financial evidence remains intact under its original retention
  * obligations.
  */
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql, type AnyColumn } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
@@ -18,6 +18,7 @@ import {
   pharmacyPrescriptionEvidence,
   promotions,
   quotations,
+  saleItemPromotions,
   sales,
   syncConflicts,
   syncOutbox,
@@ -153,11 +154,331 @@ export function countExclusiveCustomerPromotions(
 
 const UNSYNCED_OUTBOX_STATUSES = ['queued', 'retrying', 'submitting', 'dead_letter'] as const;
 
+type PromotionSnapshot = Record<string, unknown> | null | undefined;
+
+const linksCustomer = (snapshot: AnyColumn, customerId: string) =>
+  sql`json_extract(${snapshot}, '$.customerId') = ${customerId}`;
+
+const normalizeLabel = (value: string) =>
+  value
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .toLocaleLowerCase('en-US');
+
+/** Finds and removes every name the customer has had, whatever its case or accents. */
+function createCustomerNameEraser(
+  tx: DatabaseInstance,
+  args: { tenantId: string; customerId: string }
+) {
+  const profile = tx
+    .select({ name: customers.name })
+    .from(customers)
+    .where(and(eq(customers.tenantId, args.tenantId), eq(customers.id, args.customerId)))
+    .get();
+  const audits = tx
+    .select({ metadata: auditLogs.metadata })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.tenantId, args.tenantId),
+        eq(auditLogs.resourceType, 'customer'),
+        eq(auditLogs.resourceId, args.customerId)
+      )
+    )
+    .all();
+  const synced = tx
+    .select({ payload: syncOutbox.payload })
+    .from(syncOutbox)
+    .where(
+      and(
+        eq(syncOutbox.tenantId, args.tenantId),
+        eq(syncOutbox.entityType, 'customers'),
+        eq(syncOutbox.entityId, args.customerId)
+      )
+    )
+    .all();
+  const sold = tx
+    .selectDistinct({ name: sales.customerNameSnapshot })
+    .from(sales)
+    .where(and(eq(sales.tenantId, args.tenantId), eq(sales.customerId, args.customerId)))
+    .all();
+  const delivered = tx
+    .selectDistinct({ name: deliveryOrders.customerName })
+    .from(deliveryOrders)
+    .where(
+      and(
+        eq(deliveryOrders.tenantId, args.tenantId),
+        eq(deliveryOrders.customerId, args.customerId)
+      )
+    )
+    .all();
+  const names = [
+    profile?.name,
+    ...[...sold, ...delivered].map(row => row.name),
+    ...audits.map(row => (row.metadata as PromotionSnapshot)?.customerName),
+    ...synced.map(row => row.payload?.name),
+  ].filter((name): name is string => typeof name === 'string' && normalizeLabel(name) !== '');
+  // Longest first, so a short former name does not leave half of a longer one.
+  const known = [...new Set(names)].sort((a, b) => b.length - a.length);
+  const carriesName = (label: unknown): label is string =>
+    typeof label === 'string' &&
+    known.some(name => normalizeLabel(label).includes(normalizeLabel(name)));
+  const erase = (label: string) => {
+    const cleaned = known.reduce(
+      (text, name) => text.replaceAll(name, ANONYMIZED_CUSTOMER_NAME),
+      label
+    );
+    return carriesName(cleaned) ? ANONYMIZED_CUSTOMER_NAME : cleaned;
+  };
+  return { carriesName, erase };
+}
+
+type CustomerNameEraser = ReturnType<typeof createCustomerNameEraser>;
+
+/** Receipts print the label frozen on each sale line; the discount evidence stays. */
+function scrubSoldPromotionLabels(
+  tx: DatabaseInstance,
+  tenantId: string,
+  promotionIds: string[],
+  names: CustomerNameEraser
+): void {
+  const lines = tx
+    .select({ id: saleItemPromotions.id, name: saleItemPromotions.nameSnapshot })
+    .from(saleItemPromotions)
+    .where(
+      and(
+        eq(saleItemPromotions.tenantId, tenantId),
+        inArray(saleItemPromotions.promotionId, promotionIds)
+      )
+    )
+    .all();
+  for (const line of lines.filter(row => names.carriesName(row.name))) {
+    const thisLine = and(
+      eq(saleItemPromotions.tenantId, tenantId),
+      eq(saleItemPromotions.id, line.id)
+    );
+    tx.update(saleItemPromotions)
+      .set({ nameSnapshot: names.erase(line.name) })
+      .where(thisLine)
+      .run();
+    const data = { ...tx.select().from(saleItemPromotions).where(thisLine).get()! };
+
+    const copies = and(
+      eq(syncOutbox.tenantId, tenantId),
+      eq(syncOutbox.entityType, 'sale_item_promotions'),
+      eq(syncOutbox.entityId, line.id)
+    );
+    const unsent = tx
+      .select({ id: syncOutbox.id })
+      .from(syncOutbox)
+      .where(and(copies, inArray(syncOutbox.status, [...UNSYNCED_OUTBOX_STATUSES])))
+      .get();
+    tx.update(syncOutbox).set({ payload: data }).where(copies).run();
+    // A row still waiting leaves with the clean label; a sent one needs a correction.
+    if (!unsent) {
+      enqueueSyncInTransaction(
+        { db: tx, tenantId, envelope: null, deviceId: null },
+        { entityType: 'sale_item_promotions', entityId: line.id, operation: 'update', data }
+      );
+    }
+    tx.update(syncConflicts)
+      .set({ localData: data, remoteData: null })
+      .where(
+        and(
+          eq(syncConflicts.tenantId, tenantId),
+          eq(syncConflicts.entityType, 'sale_item_promotions'),
+          eq(syncConflicts.entityId, line.id)
+        )
+      )
+      .run();
+  }
+}
+
+/**
+ * Promotions given to another customer may still carry this one, by id or by
+ * name, in their label, audit history and sync copies. Returns the audit rows
+ * to redact; the rest is scrubbed here.
+ */
+function scrubReassignedPromotions(
+  tx: DatabaseInstance,
+  args: { tenantId: string; customerId: string; actorId: string; now: string },
+  names: CustomerNameEraser
+): string[] {
+  const ofPromotions = and(
+    eq(auditLogs.tenantId, args.tenantId),
+    eq(auditLogs.resourceType, 'promotion')
+  );
+  // Any store can be the last one to remember the link: audits expire or are redacted.
+  const linkedIds = [
+    ...tx
+      .select({ id: auditLogs.resourceId })
+      .from(auditLogs)
+      .where(
+        and(
+          ofPromotions,
+          or(
+            linksCustomer(auditLogs.before, args.customerId),
+            linksCustomer(auditLogs.after, args.customerId)
+          )
+        )
+      )
+      .all(),
+    ...tx
+      .select({ id: syncOutbox.entityId })
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, args.tenantId),
+          eq(syncOutbox.entityType, 'promotions'),
+          linksCustomer(syncOutbox.payload, args.customerId)
+        )
+      )
+      .all(),
+    ...tx
+      .select({ id: syncConflicts.entityId })
+      .from(syncConflicts)
+      .where(
+        and(
+          eq(syncConflicts.tenantId, args.tenantId),
+          eq(syncConflicts.entityType, 'promotions'),
+          or(
+            linksCustomer(syncConflicts.localData, args.customerId),
+            linksCustomer(syncConflicts.remoteData, args.customerId)
+          )
+        )
+      )
+      .all(),
+  ].flatMap(row => row.id ?? []);
+  const formerIds = tx
+    .select({ id: promotions.id })
+    .from(promotions)
+    .where(
+      and(
+        eq(promotions.tenantId, args.tenantId),
+        inArray(promotions.id, [...new Set(linkedIds)]),
+        sql`${promotions.customerId} IS NOT ${args.customerId}`
+      )
+    )
+    .all()
+    .map(row => row.id);
+  if (formerIds.length === 0) return [];
+
+  const carriesCustomer = (snapshot: PromotionSnapshot) =>
+    snapshot?.customerId === args.customerId || names.carriesName(snapshot?.name);
+
+  // Read before the label changes, so the rows written below are not redacted.
+  const auditIds = tx
+    .select({ id: auditLogs.id, before: auditLogs.before, after: auditLogs.after })
+    .from(auditLogs)
+    .where(and(ofPromotions, inArray(auditLogs.resourceId, formerIds)))
+    .all()
+    .filter(
+      row =>
+        carriesCustomer(row.before as PromotionSnapshot) ||
+        carriesCustomer(row.after as PromotionSnapshot)
+    )
+    .map(row => row.id);
+
+  for (const id of formerIds) {
+    const thisPromotion = and(eq(promotions.tenantId, args.tenantId), eq(promotions.id, id));
+    let current = tx.select().from(promotions).where(thisPromotion).get()!;
+    const renamed = names.carriesName(current.name);
+    if (renamed) {
+      const version = current.version + 1;
+      tx.update(promotions)
+        .set({
+          name: names.erase(current.name),
+          version,
+          updatedBy: args.actorId,
+          updatedAt: args.now,
+        })
+        .where(thisPromotion)
+        .run();
+      writeAuditLog({
+        tx,
+        tenantId: args.tenantId,
+        actorId: args.actorId,
+        action: 'promotion.update',
+        resourceType: 'promotion',
+        resourceId: id,
+        before: { version: current.version },
+        after: { version },
+        metadata: { reason: 'customer_privacy_disposition' },
+      });
+      current = tx.select().from(promotions).where(thisPromotion).get()!;
+    }
+
+    // A queued operation stays queued, with the state the promotion has today.
+    const copies = tx
+      .select({ id: syncOutbox.id, payload: syncOutbox.payload })
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, args.tenantId),
+          eq(syncOutbox.entityType, 'promotions'),
+          eq(syncOutbox.entityId, id)
+        )
+      )
+      .all();
+    for (const copy of copies.filter(row => carriesCustomer(row.payload))) {
+      tx.update(syncOutbox)
+        .set({ payload: { ...current } })
+        .where(and(eq(syncOutbox.tenantId, args.tenantId), eq(syncOutbox.id, copy.id)))
+        .run();
+    }
+    if (renamed) {
+      enqueueSyncInTransaction(
+        { db: tx, tenantId: args.tenantId, envelope: null, deviceId: null },
+        { entityType: 'promotions', entityId: id, operation: 'update', data: { ...current } }
+      );
+    }
+
+    const conflicts = tx
+      .select()
+      .from(syncConflicts)
+      .where(
+        and(
+          eq(syncConflicts.tenantId, args.tenantId),
+          eq(syncConflicts.entityType, 'promotions'),
+          eq(syncConflicts.entityId, id)
+        )
+      )
+      .all();
+    for (const conflict of conflicts.filter(
+      row => carriesCustomer(row.localData) || carriesCustomer(row.remoteData)
+    )) {
+      tx.update(syncConflicts)
+        .set({
+          ...(carriesCustomer(conflict.localData) ? { localData: { ...current } } : {}),
+          // Archived, so no one can apply it as a discount open to every customer.
+          ...(carriesCustomer(conflict.remoteData)
+            ? {
+                remoteData: {
+                  ...conflict.remoteData,
+                  customerId: null,
+                  name: ANONYMIZED_CUSTOMER_NAME,
+                  status: 'archived',
+                },
+              }
+            : {}),
+        })
+        .where(and(eq(syncConflicts.tenantId, args.tenantId), eq(syncConflicts.id, conflict.id)))
+        .run();
+    }
+  }
+  scrubSoldPromotionLabels(tx, args.tenantId, formerIds, names);
+  return auditIds;
+}
+
 /**
  * Archives, scrubs, and unlinks customer-exclusive promotions before deleting
  * or anonymizing the customer. Archiving prevents a null `customerId` from
  * turning an exclusive rule into an active tenant-wide discount while keeping
- * the row intact for any historical `sale_item_promotions` references.
+ * the row intact for any historical `sale_item_promotions` references. Call it
+ * before the customer's own audit and sync history is erased: former names come
+ * from there.
  */
 export function releaseCustomerExclusivePromotions(
   tx: DatabaseInstance,
@@ -174,9 +495,14 @@ export function releaseCustomerExclusivePromotions(
     .where(and(eq(promotions.tenantId, args.tenantId), eq(promotions.customerId, args.customerId)))
     .all();
 
-  if (rows.length === 0) {
-    return [];
-  }
+  const names = createCustomerNameEraser(tx, args);
+  scrubSoldPromotionLabels(
+    tx,
+    args.tenantId,
+    rows.map(row => row.id),
+    names
+  );
+  const reassignedAuditIds = scrubReassignedPromotions(tx, args, names);
 
   // Earlier promotion snapshots carry the customer's id and often their name.
   const priorPromotionAuditIds = tx
@@ -315,7 +641,7 @@ export function releaseCustomerExclusivePromotions(
   redactAuditLogPayloads({
     tx,
     tenantId: args.tenantId,
-    ids: priorPromotionAuditIds,
+    ids: [...priorPromotionAuditIds, ...reassignedAuditIds],
     redactedAt: args.now,
   });
 

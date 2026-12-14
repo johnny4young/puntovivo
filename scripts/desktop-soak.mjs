@@ -420,6 +420,9 @@ export async function runSoak(options) {
       name: 'desktop soak',
     });
     cashier.headers['x-device-id'] = device.deviceId;
+    const siteList = await cashier.call('query', 'sites.list', {});
+    const initialSiteId = siteList?.activeSiteId ?? siteList?.items?.[0]?.id;
+    if (initialSiteId) cashier.headers['x-site-id'] = initialSiteId;
     const session = await cashier.call('query', 'cashSessions.getActive', {});
     if (!session) throw new Error('the fixture cashier has no open cash session');
     cashier.headers['x-site-id'] = session.siteId;

@@ -33,6 +33,7 @@ import {
   authBootstrapRecovery,
   isUnauthorizedAuthFailure,
   isDeviceIdentityChanged,
+  isDeviceSiteRefused,
   type AuthBootstrapRecovery,
 } from './authBootstrapFailure';
 import { refreshSessionOnce } from './bootSessionRefresh';
@@ -509,7 +510,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
           if (!isCurrent()) return;
           await storeDeviceId(result.deviceId);
         } catch (deviceErr) {
-          if (isDeviceIdentityChanged(deviceErr)) throw deviceErr;
+          if (isDeviceIdentityChanged(deviceErr) || isDeviceSiteRefused(deviceErr)) {
+            throw deviceErr;
+          }
           console.warn('Device registration failed during login:', deviceErr);
         }
 
@@ -565,7 +568,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         navigate(getCompanionLoginDestination(session.user.role, location.state) ?? postLoginRoute);
       } catch (err) {
         if (!isCurrent()) return;
-        if (isDeviceIdentityChanged(err)) {
+        if (isDeviceIdentityChanged(err) || isDeviceSiteRefused(err)) {
           // A new password login does not authorize silently taking over an
           // active terminal. Keep the prior owner's recoverable workspace.
           clearLocalSession({ preserveWorkspaces: true });

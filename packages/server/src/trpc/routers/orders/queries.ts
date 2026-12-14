@@ -16,6 +16,7 @@ export const ordersQueryProcedures = {
     const { page, perPage, providerId, status, fromDate, toDate } = input;
     const offset = (page - 1) * perPage;
     const conditions = [eq(orders.tenantId, ctx.tenantId)];
+    if (ctx.pairedSiteId) conditions.push(eq(orders.siteId, ctx.pairedSiteId));
 
     if (providerId) conditions.push(eq(orders.providerId, providerId));
     if (status) conditions.push(eq(orders.status, status));

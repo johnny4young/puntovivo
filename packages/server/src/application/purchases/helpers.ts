@@ -17,6 +17,7 @@ import type { DatabaseInstance } from '../../db/index.js';
 import { inventoryBalances, providers, sequentials, sites } from '../../db/schema.js';
 import { ensureInventoryBalancesForSite } from '../../services/inventory-balances.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import { resolveWriteSiteIdOrRejectMultiSite } from '../../trpc/middleware/tenantSite.js';
 import type { PurchaseSequentialContext, PurchaseSiteContext } from './types.js';
 
 export function buildVoidedPurchaseNotes(existingNotes: string | null, reason: string | undefined) {
@@ -148,6 +149,7 @@ export function getPurchaseSequentialContextInTransaction(
     });
   }
 
+  const fallbackSiteId = resolveWriteSiteIdOrRejectMultiSite(db, tenantId, null);
   const fallbackSequential = db
     .select({
       id: sequentials.id,
@@ -158,7 +160,9 @@ export function getPurchaseSequentialContextInTransaction(
     })
     .from(sequentials)
     .innerJoin(sites, eq(sequentials.siteId, sites.id))
-    .where(and(...baseConditions))
+    .where(
+      and(...baseConditions, ...(fallbackSiteId ? [eq(sequentials.siteId, fallbackSiteId)] : []))
+    )
     .orderBy(asc(sites.name))
     .get();
 

@@ -66,7 +66,13 @@ export const cashReportsRouter = router({
         })
         .from(cashSessions)
         .innerJoin(sites, eq(cashSessions.siteId, sites.id))
-        .where(and(eq(cashSessions.tenantId, ctx.tenantId), eq(cashSessions.status, 'open')))
+        .where(
+          and(
+            eq(cashSessions.tenantId, ctx.tenantId),
+            eq(cashSessions.status, 'open'),
+            ...(ctx.pairedSiteId ? [eq(cashSessions.siteId, ctx.pairedSiteId)] : [])
+          )
+        )
         .all();
 
       // 2. Closed sessions in the 30-day window — drives both the
@@ -90,7 +96,8 @@ export const cashReportsRouter = router({
           and(
             eq(cashSessions.tenantId, ctx.tenantId),
             eq(cashSessions.status, 'closed'),
-            gte(cashSessions.closedAt, sinceIso)
+            gte(cashSessions.closedAt, sinceIso),
+            ...(ctx.pairedSiteId ? [eq(cashSessions.siteId, ctx.pairedSiteId)] : [])
           )
         )
         .all();

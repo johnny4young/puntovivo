@@ -965,6 +965,7 @@
             "For AI features, configure provider and credentials in Manage business before enabling them. External providers may receive configured context data and incur charges on your provider account.",
             "For Customer display, enable the module and open the second window from checkout: it mirrors the local cart and is not a certified pole-display hardware driver.",
             "For Live tracking (Companion), enable the module and sign in with admin, manager, or viewer; it hides operational data while offline so stale figures are never mistaken for live balances.",
+            "To connect a till to a Store Hub with several sites, an admin must sign in once on that till: this pairs it with the site configured on the computer. From then on it only reads and operates that site, although it can ship transfers to the others. Day close, receivables, and site changes are done from the main computer, and a site cannot be deactivated while it has active paired tills.",
             "For electronic invoicing and fiscal reports, verify your country adapter status and configure real certificates and resolutions before issuing live documents."
           ],
           "check": "Electronic invoicing requires a real provider, certificates, and authority authorization: local drafts never replace them. Check Status and Roadmap to see what is field-verified vs pending.",

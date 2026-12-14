@@ -16,6 +16,7 @@ import {
   gatedAdmin,
   projectRuntimeForManifest,
 } from './helpers.js';
+import { assertNotPairedDeviceForTenantWideAction } from '../../../middleware/tenantSite.js';
 
 export const previewProcedures = {
   /**
@@ -25,6 +26,7 @@ export const previewProcedures = {
    * which is cheap on the kernel-stamped `created_at` index path.
    */
   preview: gatedAdmin.input(diagnosticsPreviewInput).query(async ({ ctx, input }) => {
+    assertNotPairedDeviceForTenantWideAction(ctx);
     const { fromDate, toDate } = input;
 
     const eventsCountRow = await ctx.db

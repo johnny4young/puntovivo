@@ -369,10 +369,14 @@ describe('authority router', () => {
     const callerA = appRouter.createCaller(buildCtx(tenantA, 'admin'));
     const callerB = appRouter.createCaller(buildCtx(tenantB, 'admin'));
 
+    await callerB.auth.registerDevice({ kind: 'hub_client', name: 'Tenant B till' });
+
     const statusA = await callerA.authority.status();
     const statusB = await callerB.authority.status();
 
-    expect(statusA.devices.some(device => device.name === 'Wrong tenant')).toBe(false);
-    expect(statusB.devices.some(device => device.name === 'Wrong tenant')).toBe(true);
+    expect(statusA.devices.some(device => device.name === 'Tenant B till')).toBe(false);
+    expect(statusB.devices.some(device => device.name === 'Tenant B till')).toBe(true);
+    // A refused pairing code must not leave a terminal behind.
+    expect(statusB.devices.some(device => device.name === 'Wrong tenant')).toBe(false);
   });
 });

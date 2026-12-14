@@ -122,6 +122,8 @@ export function InventoryBalancesPanel({ sites, sitesLoading }: InventoryBalance
       enabled: effectiveSiteId.length > 0,
     }
   );
+  const destinationsQuery = trpc.transfers.destinations.useQuery();
+  const transferSites = (destinationsQuery.data ?? []).map(site => ({ ...site, isActive: true }));
   const createTransferMutation = useCriticalMutation('transfers.create', {
     onSuccess: async () => {
       await Promise.all([
@@ -142,7 +144,7 @@ export function InventoryBalancesPanel({ sites, sitesLoading }: InventoryBalance
     },
   });
   const columns = useMemo(() => buildBalanceColumns(t), [t]);
-  const canTransfer = activeSites.length >= 2;
+  const canTransfer = transferSites.length >= 2;
   const handleCloseTransferModal = useCallback(() => {
     setIsTransferOpen(false);
     createTransferMutation.reset();
@@ -294,7 +296,7 @@ export function InventoryBalancesPanel({ sites, sitesLoading }: InventoryBalance
           <InventoryTransferModal
             key="open"
             isOpen
-            sites={activeSites}
+            sites={transferSites}
             sourceBalances={items}
             initialFromSiteId={effectiveSiteId}
             isSaving={createTransferMutation.isPending}

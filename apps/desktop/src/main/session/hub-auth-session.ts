@@ -573,6 +573,16 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
         headers.set(normalizedName, value);
       }
     }
+    // Main's id wins. Without one the renderer's still travels: the server checks it.
+    let pinnedDeviceId: string | null;
+    try {
+      pinnedDeviceId = (await options.getDeviceId?.())?.trim() || null;
+    } catch {
+      pinnedDeviceId = null;
+    }
+    if (pinnedDeviceId) {
+      headers.set('x-device-id', pinnedDeviceId);
+    }
     const response = await fetchImpl(target, {
       method: input.method,
       headers,
@@ -632,6 +642,12 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
         accept: 'text/event-stream',
         authorization: `Bearer ${token}`,
       });
+      try {
+        const pinnedDeviceId = (await options.getDeviceId?.())?.trim() || null;
+        if (pinnedDeviceId) headers.set('x-device-id', pinnedDeviceId);
+      } catch {
+        // Best-effort device header pinning on realtime streams.
+      }
       if (input.lastEventId) headers.set('last-event-id', input.lastEventId);
       const response = await fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
       if (response.status === 401 && allowRefresh) {

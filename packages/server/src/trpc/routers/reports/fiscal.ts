@@ -30,6 +30,7 @@ import { and, asc, count, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { router } from '../../init.js';
 import { adminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
+import { assertPairedDeviceRecordSite } from '../../middleware/tenantSite.js';
 import {
   fiscalDocumentItems,
   fiscalDocumentItemTaxComponents,
@@ -37,6 +38,7 @@ import {
   fiscalEmissionIntents,
   fiscalNumberingResolutions,
   fiscalOutbox,
+  cashSessions,
   sales,
   tenants,
 } from '../../../db/schema.js';
@@ -178,8 +180,9 @@ export const fiscalReportsRouter = router({
       const conditions = [
         eq(fiscalEmissionIntents.tenantId, ctx.tenantId),
         inArray(fiscalEmissionIntents.status, statuses),
+        ...(ctx.pairedSiteId ? [eq(cashSessions.siteId, ctx.pairedSiteId)] : []),
       ];
-      const rows = await ctx.db
+      const baseFrom = ctx.db
         .select({
           id: fiscalEmissionIntents.id,
           source: fiscalEmissionIntents.source,
@@ -200,15 +203,40 @@ export const fiscalReportsRouter = router({
             eq(sales.id, fiscalEmissionIntents.saleId),
             eq(sales.tenantId, fiscalEmissionIntents.tenantId)
           )
-        )
+        );
+      const rows = (
+        ctx.pairedSiteId
+          ? baseFrom.innerJoin(
+              cashSessions,
+              and(eq(sales.cashSessionId, cashSessions.id), eq(cashSessions.tenantId, ctx.tenantId))
+            )
+          : baseFrom
+      )
         .where(and(...conditions))
         .orderBy(desc(fiscalEmissionIntents.createdAt), desc(fiscalEmissionIntents.id))
         .limit(input.limit)
         .offset(input.offset)
         .all();
-      const totalRow = await ctx.db
-        .select({ total: count() })
-        .from(fiscalEmissionIntents)
+      const totalQuery = ctx.db.select({ total: count() }).from(fiscalEmissionIntents);
+      const totalRow = (
+        ctx.pairedSiteId
+          ? totalQuery
+              .innerJoin(
+                sales,
+                and(
+                  eq(sales.id, fiscalEmissionIntents.saleId),
+                  eq(sales.tenantId, fiscalEmissionIntents.tenantId)
+                )
+              )
+              .innerJoin(
+                cashSessions,
+                and(
+                  eq(sales.cashSessionId, cashSessions.id),
+                  eq(cashSessions.tenantId, ctx.tenantId)
+                )
+              )
+          : totalQuery
+      )
         .where(and(...conditions))
         .get();
       return {
@@ -239,6 +267,9 @@ export const fiscalReportsRouter = router({
     if (input.source) conditions.push(eq(fiscalDocuments.source, input.source));
     if (input.fromDate) conditions.push(gte(fiscalDocuments.emittedAt, input.fromDate));
     if (input.toDate) conditions.push(lte(fiscalDocuments.emittedAt, input.toDate));
+    if (ctx.pairedSiteId) {
+      conditions.push(eq(fiscalNumberingResolutions.siteId, ctx.pairedSiteId));
+    }
 
     const rows = await ctx.db
       .select(LIST_SELECT_COLUMNS)
@@ -265,6 +296,13 @@ export const fiscalReportsRouter = router({
     const totalRow = await ctx.db
       .select({ total: count() })
       .from(fiscalDocuments)
+      .innerJoin(
+        fiscalNumberingResolutions,
+        and(
+          eq(fiscalNumberingResolutions.id, fiscalDocuments.resolutionId),
+          eq(fiscalNumberingResolutions.tenantId, ctx.tenantId)
+        )
+      )
       .where(and(...conditions))
       .get();
 
@@ -306,8 +344,16 @@ export const fiscalReportsRouter = router({
           cufe: fiscalDocuments.cufe,
           xmlRef: fiscalDocuments.xmlRef,
           localeCode: fiscalDocuments.localeCode,
+          siteId: fiscalNumberingResolutions.siteId,
         })
         .from(fiscalDocuments)
+        .leftJoin(
+          fiscalNumberingResolutions,
+          and(
+            eq(fiscalNumberingResolutions.id, fiscalDocuments.resolutionId),
+            eq(fiscalNumberingResolutions.tenantId, ctx.tenantId)
+          )
+        )
         .where(
           and(eq(fiscalDocuments.tenantId, ctx.tenantId), eq(fiscalDocuments.id, input.documentId))
         )
@@ -320,6 +366,7 @@ export const fiscalReportsRouter = router({
           message: 'Fiscal document XML not available',
         });
       }
+      assertPairedDeviceRecordSite(ctx, row.siteId);
 
       // `localeCode` is `es-CO`, `es-MX`, `es-CL`, etc. Extract the
       // 2-letter country tag (mirrors the helper used in
@@ -372,7 +419,10 @@ export const fiscalReportsRouter = router({
    */
   getByCufe: adminProcedure.input(getFiscalDocumentByCufeInput).query(async ({ ctx, input }) => {
     const header = await ctx.db
-      .select(LIST_SELECT_COLUMNS)
+      .select({
+        ...LIST_SELECT_COLUMNS,
+        siteId: fiscalNumberingResolutions.siteId,
+      })
       .from(fiscalDocuments)
       .innerJoin(
         fiscalNumberingResolutions,
@@ -390,6 +440,8 @@ export const fiscalReportsRouter = router({
         message: 'Fiscal document not found',
       });
     }
+    const { siteId: headerSiteId, providerResponse, ...headerPublic } = header;
+    assertPairedDeviceRecordSite(ctx, headerSiteId);
 
     const lines = await ctx.db
       .select({
@@ -446,15 +498,14 @@ export const fiscalReportsRouter = router({
       componentsByLine.set(component.fiscalDocumentItemId, group);
     }
 
-    const { providerResponse: headerProviderResponse, ...headerRest } = header;
     return {
       header: {
-        ...headerRest,
-        maturity: maturityForProvider(headerRest.providerId),
+        ...headerPublic,
+        maturity: maturityForProvider(headerPublic.providerId),
         contingency: parseContingencySummary(
-          headerRest.status,
-          headerRest.emittedAt,
-          headerProviderResponse
+          headerPublic.status,
+          headerPublic.emittedAt,
+          providerResponse
         ),
       },
       lines: lines.map(line => ({
@@ -513,6 +564,26 @@ export const fiscalReportsRouter = router({
         errorCode: 'FISCAL_DOCUMENT_NOT_FOUND',
         message: 'Fiscal document has no outbox row',
       });
+    }
+    if (ctx.pairedSiteId) {
+      const docSite = await ctx.db
+        .select({ siteId: fiscalNumberingResolutions.siteId })
+        .from(fiscalDocuments)
+        .innerJoin(
+          fiscalNumberingResolutions,
+          and(
+            eq(fiscalNumberingResolutions.id, fiscalDocuments.resolutionId),
+            eq(fiscalNumberingResolutions.tenantId, ctx.tenantId)
+          )
+        )
+        .where(
+          and(
+            eq(fiscalDocuments.tenantId, ctx.tenantId),
+            eq(fiscalDocuments.id, input.fiscalDocumentId)
+          )
+        )
+        .get();
+      assertPairedDeviceRecordSite(ctx, docSite?.siteId);
     }
 
     const worker = getDefaultFiscalWorker();
@@ -646,8 +717,17 @@ export const fiscalReportsRouter = router({
             attempts: fiscalEmissionIntents.attempts,
             payload: fiscalEmissionIntents.payload,
             lastError: fiscalEmissionIntents.lastError,
+            siteId: cashSessions.siteId,
           })
           .from(fiscalEmissionIntents)
+          .leftJoin(
+            sales,
+            and(eq(sales.id, fiscalEmissionIntents.saleId), eq(sales.tenantId, ctx.tenantId))
+          )
+          .leftJoin(
+            cashSessions,
+            and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, ctx.tenantId))
+          )
           .where(
             and(
               eq(fiscalEmissionIntents.id, input.intentId),
@@ -662,6 +742,7 @@ export const fiscalReportsRouter = router({
             message: 'Fiscal emission intent not found',
           });
         }
+        assertPairedDeviceRecordSite(ctx, row.siteId);
         if (row.status === 'materialized' || row.status === 'materializing') {
           return { rearmed: false as const, status: row.status };
         }

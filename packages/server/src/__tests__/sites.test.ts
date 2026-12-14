@@ -139,12 +139,12 @@ describe('Sites tRPC Router', () => {
     expect(result.items.some(site => site.id === warehouseSiteId)).toBe(true);
   });
 
-  it('falls back to the default active site when no site is provided', async () => {
+  it('does not silently fall back to the first site when multiple active sites exist and x-site-id is omitted', async () => {
     const caller = appRouter.createCaller(await createTestContext());
 
     const result = await caller.sites.list();
 
-    expect(result.activeSiteId).toBe(mainSiteId);
+    expect(result.activeSiteId).toBeNull();
   });
 
   it('leaves the request without a site when the header names another tenant site', async () => {

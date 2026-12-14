@@ -5,6 +5,10 @@ import type { UserRole } from '@puntovivo/shared/roles';
 
 import { verifyAccessToken } from '../../security/authTokens.js';
 import {
+  firstHeaderValue,
+  resolveDeviceSiteConfinement,
+} from '../../services/devices/siteConfinement.js';
+import {
   isRealtimeSubscriptionStillAuthorized,
   resolveRealtimeSubscription,
 } from './authorization.js';
@@ -19,19 +23,10 @@ interface SsePluginOptions {
 export interface RealtimeIdentity {
   tenantId: string;
   role: UserRole;
+  pairedSiteId?: string | null | undefined;
+  pairedSiteMismatch?: boolean | undefined;
 }
 
-/**
- * Resolve tenant AND role from the canonical access session on every stream
- * check. The role is part of the identity because it decides which
- * collections the stream may carry.
- *
- * A mid-shift demotion is already fatal one level down — `verifyAccessToken`
- * rejects a token whose role no longer matches the stored user — so the
- * heartbeat's role comparison below is defense in depth rather than the
- * mechanism: it keeps the stream honest even if that invariant is ever
- * relaxed to let a token outlive a role change.
- */
 export async function resolveRealtimeIdentity(
   request: FastifyRequest
 ): Promise<RealtimeIdentity | null> {
@@ -39,7 +34,21 @@ export async function resolveRealtimeIdentity(
   if (!payload?.tenantId || !payload.role) {
     return null;
   }
-  return { tenantId: payload.tenantId, role: payload.role };
+  const db = (request.server as { db?: typeof request.server.db } | undefined)?.db;
+  const siteHeader = firstHeaderValue(request.headers['x-site-id']);
+  const confinement = db
+    ? await resolveDeviceSiteConfinement(db, {
+        tenantId: payload.tenantId,
+        familyId: payload.familyId,
+        deviceId: firstHeaderValue(request.headers['x-device-id']),
+      })
+    : null;
+  const pairedSiteId = confinement?.pairedSiteId ?? null;
+  let pairedSiteMismatch = confinement?.deviceHeaderMismatch ?? false;
+  if (pairedSiteId && siteHeader && siteHeader !== pairedSiteId) {
+    pairedSiteMismatch = true;
+  }
+  return { tenantId: payload.tenantId, role: payload.role, pairedSiteId, pairedSiteMismatch };
 }
 
 /** Resolve the tenant from the canonical access session on every stream check. */
@@ -98,7 +107,13 @@ const ssePluginCallback: FastifyPluginCallback<SsePluginOptions> = (fastify, opt
           .send({ error: 'Realtime subscription requires authentication' });
       }
 
-      const { tenantId, role } = identity;
+      const { tenantId, role, pairedSiteId, pairedSiteMismatch } = identity;
+      if (pairedSiteMismatch) {
+        return reply
+          .code(403)
+          .headers(corsHeaders)
+          .send({ error: 'This terminal is paired to a different site' });
+      }
       // Authorize BEFORE any stream header is written: a rejected
       // subscription must look like an ordinary JSON error, not a stream
       // that opens and then dies.
@@ -140,6 +155,7 @@ const ssePluginCallback: FastifyPluginCallback<SsePluginOptions> = (fastify, opt
         reply,
         collections,
         tenantId,
+        pairedSiteId: pairedSiteId ?? null,
         connectedAt: new Date(),
       };
       manager.addClient(client);
@@ -190,7 +206,8 @@ const ssePluginCallback: FastifyPluginCallback<SsePluginOptions> = (fastify, opt
             if (
               !activeIdentity ||
               activeIdentity.tenantId !== tenantId ||
-              activeIdentity.role !== role
+              activeIdentity.role !== role ||
+              (activeIdentity.pairedSiteId ?? null) !== (pairedSiteId ?? null)
             ) {
               endConnection();
               return;
