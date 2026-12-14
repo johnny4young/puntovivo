@@ -1813,6 +1813,111 @@ describe('Collections tRPC Routers', () => {
         }
       });
 
+      it.each(['delete', 'disposePersonalData'] as const)(
+        'remembers every former name of a renamed customer until %s erases them',
+        async disposal => {
+          const caller = appRouter.createCaller(adminCtx());
+          const db = getDatabase();
+          const suffix = nanoid(6);
+          const names = [`Beatriz ${suffix}`, `Carolina ${suffix}`, `Daniela ${suffix}`];
+          const registered = await caller.customers.create({ name: names[0]! });
+          const next = await caller.customers.create({ name: `Next ${suffix}` });
+          const rule = {
+            ruleKind: 'percentage' as const,
+            discountPct: 10,
+            minQuantity: 1,
+            priority: 0,
+            combinable: false,
+          };
+          const created = await caller.promotions.create({
+            ...rule,
+            name: `VIP ${names[0]}`,
+            customerId: registered.id,
+          });
+          await caller.promotions.update({
+            ...rule,
+            id: created.id,
+            version: created.version,
+            name: `VIP ${names[0]} y ${names[1]}`,
+            customerId: next.id,
+          });
+          const renamed = await caller.customers.update({
+            id: registered.id,
+            version: registered.version,
+            name: names[1],
+          });
+          const current = await caller.customers.update({
+            id: registered.id,
+            version: renamed.version,
+            name: names[2],
+          });
+          // Saving the same name again is not a rename.
+          const saved = await caller.customers.update({
+            id: registered.id,
+            version: current.version,
+            name: names[2],
+            city: 'Cali',
+          });
+
+          const ofCustomer = and(
+            eq(auditLogs.tenantId, testTenantId),
+            eq(auditLogs.resourceType, 'customer'),
+            eq(auditLogs.resourceId, registered.id)
+          );
+          const renames = db
+            .select()
+            .from(auditLogs)
+            .where(and(ofCustomer, eq(auditLogs.action, 'customer.name.update')))
+            .all();
+          expect(renames).toHaveLength(2);
+          expect(renames).toEqual(
+            expect.arrayContaining(
+              [
+                [names[0], names[1]],
+                [names[1], names[2]],
+              ].map(([before, after]) =>
+                expect.objectContaining({
+                  before: { name: before },
+                  after: { name: after },
+                  metadata: { customerName: before },
+                })
+              )
+            )
+          );
+
+          // Sent sync rows are purged, so only the audit trail remembers the former names.
+          await db.delete(syncOutbox).where(eq(syncOutbox.entityId, registered.id));
+          if (disposal === 'delete') {
+            await caller.customers.delete({ id: registered.id });
+          } else {
+            await caller.customers.disposePersonalData({
+              id: registered.id,
+              version: saved.version,
+              confirmation: saved.name,
+            });
+          }
+
+          const promotion = db.select().from(promotions).where(eq(promotions.id, created.id)).get();
+          expect(promotion).toMatchObject({ customerId: next.id, name: 'VIP — y —' });
+          const survivors = [
+            db.select().from(auditLogs).where(eq(auditLogs.tenantId, testTenantId)).all(),
+            db.select().from(syncOutbox).where(eq(syncOutbox.tenantId, testTenantId)).all(),
+            db.select().from(customers).where(eq(customers.tenantId, testTenantId)).all(),
+            promotion,
+          ];
+          for (const name of names) {
+            expect(JSON.stringify(survivors)).not.toContain(name);
+          }
+          // The rename stays on record, without the names.
+          const redacted = db
+            .select()
+            .from(auditLogs)
+            .where(and(ofCustomer, eq(auditLogs.action, 'customer.name.update')))
+            .all();
+          expect(redacted).toHaveLength(2);
+        }
+      );
+
       it.each(['outbox', 'conflict'] as const)(
         'finds a reassigned promotion when only its %s copy remembers the customer',
         async store => {

@@ -13,17 +13,56 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, initDatabase } from '../db/index.js';
 import {
   DEFAULT_MAX_PRE_MIGRATION_BACKUPS,
   PreMigrationBackupError,
+  canOpenPreMigrationBackup,
   createPreMigrationBackup,
+  findLatestCompatiblePreMigrationBackup,
   findLatestPreMigrationBackup,
   listPreMigrationBackups,
   listPreMigrationBackupsAsync,
   resolvePreMigrationBackupDir,
 } from '../db/pre-migration-backup.js';
+
+const diskSpace = vi.hoisted(() => ({ availableBytes: null as number | null }));
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    statfsSync: (path: string) =>
+      diskSpace.availableBytes === null
+        ? actual.statfsSync(path)
+        : { bavail: diskSpace.availableBytes, bsize: 1 },
+  };
+});
+
+afterEach(() => {
+  diskSpace.availableBytes = null;
+});
+
+/** Writes a real pre-migration copy, encrypted when a key is given. */
+function plantBackup(
+  dbPath: string,
+  options: { applied: number; second: number; encryptionKey?: string; payloadBytes?: number }
+): string {
+  const dir = resolvePreMigrationBackupDir(dbPath);
+  mkdirSync(dir, { recursive: true });
+  const stamp = `2026-05-01T00-00-${String(options.second).padStart(2, '0')}-000Z`;
+  const path = join(
+    dir,
+    `puntovivo-pre-migration-m${options.applied}-v1.0.0-${stamp}-${String(options.second).padStart(8, '0')}.db`
+  );
+  const copy = new Database(path);
+  if (options.encryptionKey) applySqlCipherV4Key(copy, options.encryptionKey);
+  copy.exec('CREATE TABLE t (payload BLOB)');
+  copy.prepare('INSERT INTO t VALUES (zeroblob(?))').run(options.payloadBytes ?? 1);
+  copy.close();
+  return path;
+}
 
 function applySqlCipherV4Key(db: Database.Database, keyHex: string): void {
   db.pragma("cipher = 'sqlcipher'");
@@ -272,12 +311,7 @@ describe('pre-migration automatic backup', () => {
       // Plant 3 future-dated older backups and a symlink decoy + orphaned .tmp file.
       const futureTime = new Date(Date.UTC(2030, 0, 1));
       for (let i = 0; i < 3; i += 1) {
-        const fakePath = join(
-          dir,
-          `puntovivo-pre-migration-m1-v1.${i}.0-2030-01-01T00-00-0${i}-000Z-aaaa000${i}.db`
-        );
-        writeFileSync(fakePath, 'older-copy', 'utf8');
-        utimesSync(fakePath, futureTime, futureTime);
+        utimesSync(plantBackup(dbPath, { applied: 1, second: i }), futureTime, futureTime);
       }
       const decoyTarget = join(workDir, 'outside-secret.txt');
       writeFileSync(decoyTarget, 'secret', 'utf8');
@@ -304,6 +338,103 @@ describe('pre-migration automatic backup', () => {
       expect(listed).toHaveLength(DEFAULT_MAX_PRE_MIGRATION_BACKUPS);
       expect(listed.some(entry => entry.path === freshPath)).toBe(true);
       expect(listed.some(entry => entry.filename.includes('deadbeef'))).toBe(false);
+    } finally {
+      raw.close();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps copies it can open when an interrupted key rotation left copies under the old key', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'pv-premig-rotated-'));
+    const dbPath = join(workDir, 'puntovivo.db');
+    const encryptionKey = 'b'.repeat(64);
+    const retiredKey = 'a'.repeat(64);
+    const v1 = { tag: '0000_v1', sql: 'CREATE TABLE sample_items (id TEXT PRIMARY KEY);' };
+    const v1Folder = createMigrationFolder([v1]);
+    const v2Folder = createMigrationFolder([
+      v1,
+      { tag: '0001_v2', sql: 'ALTER TABLE sample_items ADD COLUMN note TEXT;' },
+    ]);
+    const boot = async (migrationsFolder: string) => {
+      await initDatabase({ dbPath, encryptionKey, migrationsFolder, seedData: false });
+      closeDatabase();
+    };
+
+    try {
+      await boot(v1Folder);
+      // Old-key copies sort first, so counting them would evict the good ones.
+      const retired = [1, 2, 3].map(second =>
+        plantBackup(dbPath, { applied: 5, second, encryptionKey: retiredKey })
+      );
+      const readable = [4, 5, 6].map(second =>
+        plantBackup(dbPath, { applied: 1, second, encryptionKey })
+      );
+
+      await boot(v2Folder);
+
+      const remaining = listPreMigrationBackups(dbPath);
+      const usable = remaining.filter(entry =>
+        canOpenPreMigrationBackup(entry.path, encryptionKey)
+      );
+      expect(usable).toHaveLength(DEFAULT_MAX_PRE_MIGRATION_BACKUPS);
+      expect(readable.filter(path => existsSync(path))).toHaveLength(2);
+      // A copy that does not open is never deleted: the key could be the wrong one.
+      expect(retired.every(path => existsSync(path))).toBe(true);
+    } finally {
+      closeDatabase();
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(v1Folder, { recursive: true, force: true });
+      rmSync(v2Folder, { recursive: true, force: true });
+    }
+  });
+
+  it('recommends the newest compatible copy that opens with the current key', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'pv-premig-recommend-'));
+    const dbPath = join(workDir, 'puntovivo.db');
+    const encryptionKey = 'b'.repeat(64);
+    try {
+      const retired = plantBackup(dbPath, {
+        applied: 2,
+        second: 2,
+        encryptionKey: 'a'.repeat(64),
+      });
+      const cleartext = plantBackup(dbPath, { applied: 2, second: 3 });
+      const readable = plantBackup(dbPath, { applied: 1, second: 1, encryptionKey });
+
+      expect(canOpenPreMigrationBackup(retired, encryptionKey)).toBe(false);
+      expect(canOpenPreMigrationBackup(cleartext, encryptionKey)).toBe(false);
+      expect(
+        findLatestCompatiblePreMigrationBackup(dbPath, 2, undefined, encryptionKey)?.path
+      ).toBe(readable);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('counts the copy it is about to prune as room for the migration, not as room for the copy', () => {
+    const MIB = 1024 * 1024;
+    const workDir = mkdtempSync(join(tmpdir(), 'pv-premig-space-'));
+    const dbPath = join(workDir, 'puntovivo.db');
+    const raw = new Database(dbPath);
+    const snapshot = () => createPreMigrationBackup({ sqlite: raw, dbPath, maxRetained: 1 });
+    try {
+      raw.exec('CREATE TABLE t (payload BLOB)');
+      raw.prepare('INSERT INTO t VALUES (zeroblob(?))').run(20 * MIB);
+
+      // Nothing to prune: the copy and the migration both need free space.
+      diskSpace.availableBytes = 30 * MIB;
+      expect(snapshot).toThrow(/Insufficient disk space/);
+
+      const previous = plantBackup(dbPath, { applied: 1, second: 1, payloadBytes: 20 * MIB });
+      const fresh = snapshot();
+      expect(existsSync(fresh)).toBe(true);
+      expect(existsSync(previous)).toBe(false);
+
+      // Old copies are still on disk while the new one is written, however many there are.
+      plantBackup(dbPath, { applied: 1, second: 2, payloadBytes: 20 * MIB });
+      diskSpace.availableBytes = 18 * MIB;
+      expect(snapshot).toThrow(/Insufficient disk space/);
+      expect(existsSync(fresh)).toBe(true);
     } finally {
       raw.close();
       rmSync(workDir, { recursive: true, force: true });

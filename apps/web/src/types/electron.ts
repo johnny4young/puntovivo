@@ -187,6 +187,7 @@ export interface ElectronAPI {
       sizeBytes: number;
       createdAt: string;
       appVersion: string | null;
+      restorable: boolean;
     }>;
     error?: string;
   }>;

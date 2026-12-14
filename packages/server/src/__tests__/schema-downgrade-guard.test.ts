@@ -13,6 +13,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
@@ -104,7 +105,9 @@ describe('assertSchemaNotNewerThanApp (A-06)', () => {
       backupDir,
       'puntovivo-pre-migration-v1.22.0-2026-06-01T12-00-00-000Z-abcd1234.db'
     );
-    writeFileSync(backupFile, 'backup-bytes', 'utf8');
+    const backup = new Database(backupFile);
+    backup.exec('CREATE TABLE t (id INTEGER)');
+    backup.close();
     try {
       let caught: unknown;
       try {

@@ -11,6 +11,7 @@ export {
   SchemaNewerThanAppError,
 } from './db/schema-downgrade-guard.js';
 export {
+  canOpenPreMigrationBackup,
   findLatestCompatiblePreMigrationBackup,
   findLatestPreMigrationBackup,
   listPreMigrationBackups,

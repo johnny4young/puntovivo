@@ -490,9 +490,9 @@
       },
       "preMigration": {
         "title": "Pre-migration backups",
-        "description": "Created before schema upgrades (keeps last 3).",
         "restoreAction": "Restore",
-        "versionBadge": "v{{version}}",
+        "versionBadge": "Before v{{version}}",
+        "unreadable": "Cannot be opened with the current key",
         "confirmTitle": "Restore pre-migration backup",
         "confirmMessage": "Replaces the database with {{filename}}, discarding later changes, and reloads. Continue?",
         "confirmCta": "Restore backup"
@@ -567,7 +567,7 @@
         "button": "Rotate encryption key",
         "rotating": "Rotating key…",
         "confirmTitle": "Rotate the database encryption key?",
-        "confirmMessage": "Puntovivo will briefly stop, re-encrypt the local database under a brand-new key sealed in this computer, and start again. Backups made before the rotation still open with the key that protected them, so store the current recovery key before rotating if you keep external bundles.",
+        "confirmMessage": "Puntovivo will briefly stop, re-encrypt the local database under a brand-new key sealed in this computer, and start again. Backups made before the rotation still open with the key that protected them, so store the current recovery key before rotating if you keep external bundles. Pre-migration backups are deleted.",
         "confirmCta": "Rotate key",
         "success": "Encryption key rotated",
         "successDescription": "The local database is now protected by a new key sealed in this computer.",
