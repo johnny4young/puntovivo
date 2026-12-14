@@ -59,6 +59,56 @@ describe('ai/providers/anthropic', () => {
           (10_000 / 1_000_000) * 0.625,
         8
       );
+
+      // Exact 100,000 boundary (including cache tokens) stays short tier; 100,001 flips to long tier.
+      const atBoundary = anthropicProvider.pricing.calculateCostUsd('claude-haiku-5-5', {
+        inputTokens: 60_000,
+        outputTokens: 0,
+        cacheReadTokens: 30_000,
+        cacheWriteTokens: 10_000,
+      });
+      expect(atBoundary).toBeCloseTo(
+        (60_000 / 1_000_000) * 0.1 + (30_000 / 1_000_000) * 0.01 + (10_000 / 1_000_000) * 0.125,
+        8
+      );
+
+      const overBoundary = anthropicProvider.pricing.calculateCostUsd('claude-haiku-5-5', {
+        inputTokens: 60_001,
+        outputTokens: 0,
+        cacheReadTokens: 30_000,
+        cacheWriteTokens: 10_000,
+      });
+      expect(overBoundary).toBeCloseTo(
+        (60_001 / 1_000_000) * 0.5 + (30_000 / 1_000_000) * 0.05 + (10_000 / 1_000_000) * 0.625,
+        8
+      );
+    });
+
+    it('rejects negative/NaN tokens and ignores prototype keys in pricing lookup', () => {
+      expect(() =>
+        anthropicProvider.pricing.calculateCostUsd('claude-haiku-5-5', {
+          inputTokens: 120_000,
+          outputTokens: 1_000,
+          cacheReadTokens: -30_000,
+          cacheWriteTokens: 0,
+        })
+      ).toThrow(RangeError);
+      expect(() =>
+        anthropicProvider.pricing.calculateCostUsd('claude-haiku-5-5', {
+          inputTokens: Number.NaN,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        })
+      ).toThrow(RangeError);
+
+      const protoCost = anthropicProvider.pricing.calculateCostUsd('toString', {
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      });
+      expect(protoCost).toBeGreaterThan(0);
     });
 
     it('computes Haiku 4.5 cost from input + output tokens', () => {

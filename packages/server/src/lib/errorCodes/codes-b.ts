@@ -93,6 +93,10 @@ export const SERVER_ERROR_CODES_B = {
    * raise the budget, wait for next month, or disable the feature.
    */
   AI_BUDGET_EXCEEDED: 'AI_BUDGET_EXCEEDED',
+  /** Admin attempted to save an AI model id that has been retired by its provider. */
+  AI_MODEL_RETIRED: 'AI_MODEL_RETIRED',
+  /** Admin attempted to save an AI model id not in the selected provider's allowlist. */
+  AI_MODEL_UNKNOWN: 'AI_MODEL_UNKNOWN',
   /**
    * Another remote AI call for the tenant is still in flight. Admission is
    * one call at a time per tenant; the caller can retry in a moment. Not a

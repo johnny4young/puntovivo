@@ -85,7 +85,11 @@ export function CompanyAISettingsCard() {
     selectedProviderEntry?.defaultModelId ?? data?.defaultModelId ?? data?.effectiveModelId ?? '';
   const supportedModelIds = selectedProviderEntry?.supportedModelIds ?? [];
   const effectiveModelId = modelOverride.trim() || defaultModelId;
-  const retiringDate = selectedProviderEntry?.retiringModels?.[effectiveModelId] ?? null;
+  const retiringModels = selectedProviderEntry?.retiringModels;
+  const retiringDate =
+    retiringModels && Object.hasOwn(retiringModels, effectiveModelId)
+      ? retiringModels[effectiveModelId]!
+      : null;
   const retiredModelMigratedFrom = data?.retiredModelMigratedFrom ?? null;
   const showsAdaptiveThinkingNote =
     providerId === 'anthropic' && effectiveModelId === 'claude-haiku-5-5';
@@ -165,9 +169,15 @@ export function CompanyAISettingsCard() {
               id="ai-provider-select"
               className="flex-1 cursor-pointer appearance-none border-0 bg-transparent p-0 text-inherit outline-none"
               value={providerId}
-              onChange={event =>
-                setProviderLocal(event.target.value as 'anthropic' | 'openai' | 'ollama')
-              }
+              onChange={event => {
+                const nextProviderId = event.target.value as 'anthropic' | 'openai' | 'ollama';
+                setProviderLocal(nextProviderId);
+                const trimmed = modelOverride.trim();
+                const nextEntry = availableProviders.find(p => p.id === nextProviderId);
+                if (trimmed && !nextEntry?.supportedModelIds?.includes(trimmed)) {
+                  setModelLocal('');
+                }
+              }}
               data-testid="ai-provider-select"
             >
               {availableProviders.map(provider => (

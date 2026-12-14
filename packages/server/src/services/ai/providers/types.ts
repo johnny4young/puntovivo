@@ -38,11 +38,7 @@ export interface TokenUsage {
 export interface ProviderPricing {
   /** Map from model id (provider-specific) to its pricing row. */
   readonly models: Readonly<Record<string, ModelPricing>>;
-  /**
-   * Compute USD cost for a single completion. Unknown model ids fall back
-   * to the provider's most expensive pricing row (with a warning log) so
-   * budget caps can never be under-billed by a cheap default.
-   */
+  /** Compute USD cost; unknown model ids fall back to the highest tier with a warning. */
   calculateCostUsd(modelId: string, usage: TokenUsage): number;
 }
 

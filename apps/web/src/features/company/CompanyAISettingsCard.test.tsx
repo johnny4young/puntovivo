@@ -160,6 +160,7 @@ const defaultSettings: SettingsPayload = {
 
 let mockSettingsState: SettingsPayload = { ...defaultSettings };
 const reconcileMutate = vi.fn();
+const updateMutate = vi.fn();
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
@@ -174,7 +175,7 @@ vi.mock('@/lib/trpc', () => ({
           useQuery: () => ({ data: mockSettingsState, isLoading: false, error: null }),
         },
         update: {
-          useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+          useMutation: () => ({ mutate: updateMutate, isPending: false }),
         },
       },
       completeTest: {
@@ -463,5 +464,31 @@ describe('CompanyAISettingsCard ( slice 2 — Test transcription)', () => {
     });
     expect(screen.queryByTestId('ai-adaptive-thinking-note')).not.toBeInTheDocument();
     expect(screen.getByTestId('ai-model-retiring-warning')).toHaveTextContent('2027-01-22');
+
+    // Prototype keys never falsely match retiringModels.
+    fireEvent.change(screen.getByTestId('ai-model-input'), {
+      target: { value: 'toString' },
+    });
+    expect(screen.queryByTestId('ai-model-retiring-warning')).not.toBeInTheDocument();
+  });
+
+  it('clears incompatible model override when switching providers before saving', () => {
+    mockSettingsState = {
+      ...defaultSettings,
+      providerId: 'anthropic',
+      modelId: 'claude-opus-4-7',
+      defaultModelId: 'claude-haiku-5-5',
+      effectiveModelId: 'claude-opus-4-7',
+    };
+    render(<CompanyAISettingsCard />);
+    fireEvent.change(screen.getByTestId('ai-provider-select'), {
+      target: { value: 'ollama' },
+    });
+    expect(screen.getByTestId('ai-model-input')).toHaveValue('');
+    updateMutate.mockClear();
+    fireEvent.click(screen.getByTestId('ai-save-button'));
+    expect(updateMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'ollama', modelId: null })
+    );
   });
 });

@@ -923,4 +923,26 @@ describe('settings round-trip', () => {
     expect(settings.enabled).toBe(true);
     expect(settings.monthlyBudgetUsd).toBe(25);
   });
+
+  it('rejects unknown and retired models with localized error codes and clears foreign overrides on provider switch', async () => {
+    const db = getDatabase();
+    await expect(
+      writeAISettings(db, tenantId, { providerId: 'anthropic', modelId: 'claude-sonnet-4-5-20250929' })
+    ).rejects.toMatchObject({ cause: { errorCode: 'AI_MODEL_RETIRED' } });
+
+    await expect(
+      writeAISettings(db, tenantId, { providerId: 'anthropic', modelId: 'claude-does-not-exist' })
+    ).rejects.toMatchObject({ cause: { errorCode: 'AI_MODEL_UNKNOWN' } });
+
+    await writeAISettings(db, tenantId, { providerId: 'anthropic', modelId: 'claude-opus-4-7' });
+    // Switching to Ollama or OpenAI without specifying modelId clears the Anthropic override.
+    const ollamaSettings = await writeAISettings(db, tenantId, { providerId: 'ollama' });
+    expect(ollamaSettings.providerId).toBe('ollama');
+    expect(ollamaSettings.modelId).toBeNull();
+
+    await writeAISettings(db, tenantId, { providerId: 'anthropic', modelId: 'claude-opus-4-7' });
+    const openaiSettings = await writeAISettings(db, tenantId, { providerId: 'openai' });
+    expect(openaiSettings.providerId).toBe('openai');
+    expect(openaiSettings.modelId).toBeNull();
+  });
 });

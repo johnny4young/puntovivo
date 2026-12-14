@@ -248,6 +248,8 @@
     "CREDIT_SALE_FORBIDDEN": "Solo gerentes y administradores pueden cargar una venta a la cuenta de un cliente.",
     "REFUND_PARTIAL_CREDIT_NOT_SUPPORTED": "Las devoluciones de ventas cobradas con crédito aún no están disponibles. Revierta el movimiento de la cuenta del cliente manualmente y luego anule la venta.",
     "AI_QUOTA_EXCEEDED": "Este sitio ya consumió su cuota mensual de IA. El contador se renueva el primer día del mes siguiente.",
+    "AI_MODEL_RETIRED": "El modelo {{model}} fue retirado por {{provider}}. Deje el campo vacío para usar {{defaultModel}} o elija un modelo compatible.",
+    "AI_MODEL_UNKNOWN": "El modelo {{model}} no es compatible con {{provider}}. Elija uno de los modelos compatibles: {{supportedModels}}.",
     "CASH_SESSION_LOAD_FAILED": "No se pudo cargar la sesión de caja después de crearla. Refresque y vuelva a intentarlo; el cambio puede haber quedado persistido.",
     "CASH_MOVEMENT_INVALID_AMOUNT": "El monto del movimiento de caja debe ser un número positivo mayor que cero.",
     "CASH_MOVEMENT_UNSUPPORTED_TYPE": "Tipo de movimiento de caja no soportado. Contacte soporte si sigue viendo este error.",

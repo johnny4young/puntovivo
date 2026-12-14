@@ -248,6 +248,8 @@
     "CREDIT_SALE_FORBIDDEN": "Only managers and administrators can charge a sale to a customer's account.",
     "REFUND_PARTIAL_CREDIT_NOT_SUPPORTED": "Refunds for sales charged to credit are not yet supported. Reverse the customer account entry manually and then void the sale.",
     "AI_QUOTA_EXCEEDED": "This site has used its monthly AI quota. The counter renews on the first day of next month.",
+    "AI_MODEL_RETIRED": "Model {{model}} has been retired by {{provider}}. Leave the field blank to use {{defaultModel}} or choose a supported model.",
+    "AI_MODEL_UNKNOWN": "Unknown model {{model}} for provider {{provider}}. Choose one of the supported models: {{supportedModels}}.",
     "CASH_SESSION_LOAD_FAILED": "The cash session record could not be loaded after creation. Refresh and try again; the change might still be persisted.",
     "CASH_MOVEMENT_INVALID_AMOUNT": "The cash movement amount must be a positive number greater than zero.",
     "CASH_MOVEMENT_UNSUPPORTED_TYPE": "Unsupported cash movement type. Contact support if you keep seeing this error.",

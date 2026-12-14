@@ -99,6 +99,19 @@ const MOST_EXPENSIVE_PRICING: ModelPricing = Object.values(PRICING_TABLE).reduce
  * length tiers. Unknown ids bill at the highest known tier with a warning so
  * budget enforcement never under-reports spend.
  */
+function assertValidTokenUsage(usage: TokenUsage): void {
+  for (const value of [
+    usage.inputTokens,
+    usage.outputTokens,
+    usage.cacheReadTokens,
+    usage.cacheWriteTokens,
+  ]) {
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(`Invalid Anthropic token usage count: ${String(value)}`);
+    }
+  }
+}
+
 function resolvePricingRow(modelId: string, usage: TokenUsage): ModelPricing {
   if (modelId === 'claude-haiku-5-5') {
     const promptTokens = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
@@ -106,8 +119,9 @@ function resolvePricingRow(modelId: string, usage: TokenUsage): ModelPricing {
       ? HAIKU_5_5_SHORT_PRICING
       : HAIKU_5_5_LONG_PRICING;
   }
-  const row = PRICING_TABLE[modelId];
-  if (row) return row;
+  if (Object.hasOwn(PRICING_TABLE, modelId)) {
+    return PRICING_TABLE[modelId]!;
+  }
 
   logger.warn(
     { provider: 'anthropic', modelId, fallbackPricing: MOST_EXPENSIVE_PRICING },
@@ -119,6 +133,7 @@ function resolvePricingRow(modelId: string, usage: TokenUsage): ModelPricing {
 const PRICING: ProviderPricing = {
   models: PRICING_TABLE,
   calculateCostUsd(modelId: string, usage: TokenUsage): number {
+    assertValidTokenUsage(usage);
     const row = resolvePricingRow(modelId, usage);
     return (
       (usage.inputTokens / 1_000_000) * row.input +

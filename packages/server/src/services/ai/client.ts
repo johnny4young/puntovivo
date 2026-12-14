@@ -54,14 +54,20 @@ export interface AIInvocationContext {
  * `DEFAULT_AI_SETTINGS` for any field the row hasn't set yet. Returned
  * value is type-safe even when the JSON blob contains garbage.
  */
+function asPlainObject(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {};
+}
+
 export function resolveAISettingsInTransaction(db: DatabaseInstance, tenantId: string): AISettings {
   const tenant = db
     .select({ settings: tenants.settings })
     .from(tenants)
     .where(eq(tenants.id, tenantId))
     .get();
-  const blob = (tenant?.settings ?? {}) as Record<string, unknown>;
-  const ai = (blob.ai ?? {}) as Partial<AISettings>;
+  const blob = asPlainObject(tenant?.settings);
+  const ai = asPlainObject(blob.ai) as Partial<AISettings>;
   const providerId =
     ai.providerId === 'anthropic' || ai.providerId === 'openai' || ai.providerId === 'ollama'
       ? ai.providerId
@@ -250,16 +256,15 @@ export async function writeAISettings(
   const targetProvider = getProvider(nextProviderId);
 
   // If the admin switches providers without specifying a model override, drop
-  // an incompatible override from the old provider rather than failing a switch.
+  // any override not supported by the target provider (including Ollama).
   let nextModelId: string | null;
   if (normalizedPatchModelId !== undefined) {
     nextModelId = normalizedPatchModelId;
   } else if (
     patch.providerId !== undefined &&
-    patch.providerId !== current.providerId &&
+    targetProvider.id !== getProvider(current.providerId).id &&
     current.modelId !== null &&
-    targetProvider.supportedModelIds !== undefined &&
-    !targetProvider.supportedModelIds.includes(current.modelId)
+    !targetProvider.supportedModelIds?.includes(current.modelId)
   ) {
     nextModelId = null;
   } else {
@@ -272,11 +277,27 @@ export async function writeAISettings(
     !targetProvider.supportedModelIds.includes(nextModelId)
   ) {
     const isRetired = targetProvider.retiredModelIds?.includes(nextModelId) ?? false;
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: isRetired
-        ? `Model "${nextModelId}" has been retired by ${targetProvider.id}. Leave blank to use ${targetProvider.defaultModelId} or pick a supported model.`
-        : `Unknown model "${nextModelId}" for provider ${targetProvider.id}. Supported models: ${targetProvider.supportedModelIds.join(', ')}`,
+    if (isRetired) {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'AI_MODEL_RETIRED',
+        message: `Model "${nextModelId}" has been retired by ${targetProvider.id}. Leave blank to use ${targetProvider.defaultModelId} or pick a supported model.`,
+        details: {
+          model: nextModelId,
+          provider: targetProvider.id,
+          defaultModel: targetProvider.defaultModelId,
+        },
+      });
+    }
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'AI_MODEL_UNKNOWN',
+      message: `Unknown model "${nextModelId}" for provider ${targetProvider.id}. Supported models: ${targetProvider.supportedModelIds.join(', ')}`,
+      details: {
+        model: nextModelId,
+        provider: targetProvider.id,
+        supportedModels: targetProvider.supportedModelIds.join(', '),
+      },
     });
   }
 
@@ -299,7 +320,7 @@ export async function writeAISettings(
     .from(tenants)
     .where(eq(tenants.id, tenantId))
     .get();
-  const settings = (tenant?.settings ?? {}) as Record<string, unknown>;
+  const settings = asPlainObject(tenant?.settings);
   settings.ai = next;
   await db
     .update(tenants)
@@ -330,14 +351,8 @@ export async function setCopilotResponseMode(
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Tenant not found' });
     }
 
-    const settings =
-      tenant.settings && typeof tenant.settings === 'object'
-        ? (tenant.settings as Record<string, unknown>)
-        : {};
-    const rawAi =
-      settings.ai && typeof settings.ai === 'object'
-        ? (settings.ai as Record<string, unknown>)
-        : {};
+    const settings = asPlainObject(tenant.settings);
+    const rawAi = asPlainObject(settings.ai);
     const rawFeatures =
       rawAi.features && typeof rawAi.features === 'object' ? rawAi.features : undefined;
     const features = mergeFeatureFlags(rawFeatures);
