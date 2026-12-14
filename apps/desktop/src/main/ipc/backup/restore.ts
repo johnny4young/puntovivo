@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeDeviceIdToDir } from '../../device-id-store.js';
 import {
-  listPreMigrationBackups,
+  listPreMigrationBackupsAsync,
   SchemaNewerThanAppError,
   type PreMigrationBackupEntry,
 } from '@puntovivo/server/desktop-main';
@@ -35,7 +35,10 @@ import { t } from '../../i18n';
 import * as desktopSession from '../../session/desktopSession.js';
 import type { BackupIpcDeps, DesktopDatabaseActionResult } from './contracts.js';
 import { backupLog } from './runtime.js';
-import { runRecoverableDatabaseRestore } from '../../database-restore-transaction.js';
+import {
+  preserveDatabaseCopy,
+  runRecoverableDatabaseRestore,
+} from '../../database-restore-transaction.js';
 
 export async function handleRestoreDatabaseBackup(
   deps: BackupIpcDeps
@@ -484,7 +487,7 @@ export async function handleListPreMigrationBackups(
 ): Promise<{ success: boolean; backups: PreMigrationBackupSummary[]; error?: string }> {
   desktopSession.requireOneOfRoles(['admin']);
   try {
-    const entries = listPreMigrationBackups(deps.dbPath);
+    const entries = await listPreMigrationBackupsAsync(deps.dbPath);
     return {
       success: true,
       backups: entries.map(entry => ({
@@ -539,9 +542,9 @@ export async function handleRestorePreMigrationBackup(
     };
   }
 
-  const entry: PreMigrationBackupEntry | undefined = listPreMigrationBackups(deps.dbPath).find(
-    item => item.filename === filename
-  );
+  const entry: PreMigrationBackupEntry | undefined = (
+    await listPreMigrationBackupsAsync(deps.dbPath)
+  ).find(item => item.filename === filename);
   if (!entry) {
     return {
       success: false,
@@ -589,7 +592,7 @@ export async function findCompatibleOfflinePreMigrationBackup(options: {
   migrationsPath: string;
   resolveDatabaseEncryptionKey: () => Promise<string>;
 }): Promise<PreMigrationBackupEntry | null> {
-  const candidates = listPreMigrationBackups(options.dbPath);
+  const candidates = await listPreMigrationBackupsAsync(options.dbPath);
   for (const entry of candidates) {
     const stagingDir = await mkdtemp(join(tmpdir(), 'puntovivo-restore-probe-'));
     try {
@@ -624,7 +627,7 @@ export async function restorePreMigrationBackupOffline(options: {
   auditAnchorStatePath: string;
   resolveDatabaseEncryptionKey: () => Promise<string>;
   replaceAuditAnchorState: BackupIpcDeps['replaceAuditAnchorState'];
-}): Promise<{ preservedNewerDbPath: string | null }> {
+}): Promise<{ preservedNewerDbPath: string }> {
   const stagingDir = await mkdtemp(join(tmpdir(), 'puntovivo-restore-downgrade-'));
   try {
     const { stagedDbPath, encryptionKey } = await stagePreMigrationBackupFile(
@@ -638,20 +641,13 @@ export async function restorePreMigrationBackupOffline(options: {
       migrationsFolder: options.migrationsPath,
     });
 
-    // Preserve a safety copy of the newer database so post-upgrade records are not lost irreversibly.
-    let preservedNewerDbPath: string | null = null;
-    try {
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const safetyPath = `${options.dbPath}.before-downgrade-restore-${stamp}.db`;
-      await copyFile(options.dbPath, safetyPath, constants.COPYFILE_EXCL);
-      await chmod(safetyPath, 0o600).catch(() => undefined);
-      preservedNewerDbPath = safetyPath;
-    } catch (err) {
-      backupLog.warn(
-        { err },
-        'could not save safety copy of newer database before downgrade restore'
-      );
-    }
+    // The safety copy is the only way back to post-upgrade records, so no copy means no restore.
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const preservedNewerDbPath = await preserveDatabaseCopy({
+      dbPath: options.dbPath,
+      encryptionKey,
+      destination: `${options.dbPath}.before-downgrade-restore-${stamp}.db`,
+    });
 
     await runRecoverableDatabaseRestore({
       dbPath: options.dbPath,

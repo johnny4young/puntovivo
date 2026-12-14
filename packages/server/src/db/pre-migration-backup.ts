@@ -26,6 +26,8 @@ import {
   statfsSync,
   statSync,
 } from 'node:fs';
+import { lstat, readdir } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type Database from 'better-sqlite3';
 
@@ -133,6 +135,35 @@ function sweepOrphanedTempFiles(backupDir: string): void {
  * List completed pre-migration backups inside a concrete backup directory, sorted newest-first.
  * Rejects symlinks (`lstatSync`) and ignores temporary `.tmp` files.
  */
+type ListedBackup = PreMigrationBackupEntry & { mtimeMs: number };
+
+const isBackupFilename = (filename: string) =>
+  filename.startsWith(PRE_MIGRATION_FILE_PREFIX) && filename.endsWith(PRE_MIGRATION_FILE_SUFFIX);
+
+function toListedBackup(filename: string, fullPath: string, stats: Stats): ListedBackup | null {
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.size === 0) return null;
+  const meta = parsePreMigrationMetadata(filename);
+  return {
+    filename,
+    path: fullPath,
+    sizeBytes: stats.size,
+    createdAt: stats.mtime.toISOString(),
+    appVersion: meta.appVersion,
+    appliedMigrations: meta.appliedMigrations,
+    mtimeMs: stats.mtimeMs,
+  };
+}
+
+function sortListedBackups(backups: ListedBackup[]): PreMigrationBackupEntry[] {
+  backups.sort(
+    (a, b) =>
+      (b.appliedMigrations ?? -1) - (a.appliedMigrations ?? -1) ||
+      b.mtimeMs - a.mtimeMs ||
+      b.filename.localeCompare(a.filename)
+  );
+  return backups.map(({ mtimeMs: _mtimeMs, ...entry }) => entry);
+}
+
 export function listPreMigrationBackupsInDir(backupDir: string): PreMigrationBackupEntry[] {
   if (!existsSync(backupDir)) return [];
   let entries: string[];
@@ -141,39 +172,42 @@ export function listPreMigrationBackupsInDir(backupDir: string): PreMigrationBac
   } catch {
     return [];
   }
-  const backups: Array<PreMigrationBackupEntry & { mtimeMs: number }> = [];
-  for (const filename of entries) {
-    if (
-      !filename.startsWith(PRE_MIGRATION_FILE_PREFIX) ||
-      !filename.endsWith(PRE_MIGRATION_FILE_SUFFIX)
-    ) {
-      continue;
-    }
+  const backups: ListedBackup[] = [];
+  for (const filename of entries.filter(isBackupFilename)) {
     const fullPath = join(backupDir, filename);
     try {
-      const stats = lstatSync(fullPath);
-      if (!stats.isFile() || stats.isSymbolicLink() || stats.size === 0) continue;
-      const meta = parsePreMigrationMetadata(filename);
-      backups.push({
-        filename,
-        path: fullPath,
-        sizeBytes: stats.size,
-        createdAt: stats.mtime.toISOString(),
-        appVersion: meta.appVersion,
-        appliedMigrations: meta.appliedMigrations,
-        mtimeMs: stats.mtimeMs,
-      });
+      const listed = toListedBackup(filename, fullPath, lstatSync(fullPath));
+      if (listed) backups.push(listed);
     } catch {
       // Skip entries that vanished or cannot be stat'd.
     }
   }
-  backups.sort(
-    (a, b) =>
-      (b.appliedMigrations ?? -1) - (a.appliedMigrations ?? -1) ||
-      b.mtimeMs - a.mtimeMs ||
-      b.filename.localeCompare(a.filename)
+  return sortListedBackups(backups);
+}
+
+/** Non-blocking listing for the Electron main process. */
+export async function listPreMigrationBackupsAsync(
+  dbPath: string | undefined
+): Promise<PreMigrationBackupEntry[]> {
+  if (!dbPath || !isFileBackedDbPath(dbPath)) return [];
+  const backupDir = resolvePreMigrationBackupDir(dbPath);
+  let entries: string[];
+  try {
+    entries = await readdir(backupDir);
+  } catch {
+    return [];
+  }
+  const listed = await Promise.all(
+    entries.filter(isBackupFilename).map(async filename => {
+      const fullPath = join(backupDir, filename);
+      try {
+        return toListedBackup(filename, fullPath, await lstat(fullPath));
+      } catch {
+        return null;
+      }
+    })
   );
-  return backups.map(({ mtimeMs: _mtimeMs, ...entry }) => entry);
+  return sortListedBackups(listed.filter((entry): entry is ListedBackup => entry !== null));
 }
 
 /**

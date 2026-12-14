@@ -14,6 +14,7 @@ export {
   findLatestCompatiblePreMigrationBackup,
   findLatestPreMigrationBackup,
   listPreMigrationBackups,
+  listPreMigrationBackupsAsync,
   PreMigrationBackupError,
   resolvePreMigrationBackupDir,
   type PreMigrationBackupEntry,

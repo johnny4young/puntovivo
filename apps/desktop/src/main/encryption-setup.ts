@@ -6,8 +6,9 @@
  */
 
 import type { App, SafeStorage } from 'electron';
-import { existsSync, rmSync, statSync } from 'node:fs';
-import { listPreMigrationBackups } from '@puntovivo/server/desktop-main';
+import { existsSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { listPreMigrationBackupsAsync } from '@puntovivo/server/desktop-main';
 import { join } from 'node:path';
 import type { PuntovivoLogger } from '@puntovivo/server';
 import type { AuditAnchorStore } from '@puntovivo/server/audit-anchor';
@@ -249,9 +250,9 @@ export function createEncryptionSetup({
       platform,
     });
     cachedEncryptionKey = newKey;
-    for (const stale of listPreMigrationBackups(dbPath)) {
+    for (const stale of await listPreMigrationBackupsAsync(dbPath)) {
       try {
-        rmSync(stale.path, { force: true });
+        await rm(stale.path, { force: true });
       } catch (err) {
         log.warn(
           { err, path: stale.path },

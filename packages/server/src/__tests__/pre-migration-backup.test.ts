@@ -21,6 +21,7 @@ import {
   createPreMigrationBackup,
   findLatestPreMigrationBackup,
   listPreMigrationBackups,
+  listPreMigrationBackupsAsync,
   resolvePreMigrationBackupDir,
 } from '../db/pre-migration-backup.js';
 
@@ -159,7 +160,7 @@ describe('pre-migration automatic backup (#674)', () => {
     }
   });
 
-  it('retains only the 3 newest pre-migration backups', () => {
+  it('retains only the 3 newest pre-migration backups', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'pv-premig-retain-'));
     const dbPath = join(workDir, 'puntovivo.db');
     const raw = new Database(dbPath);
@@ -178,6 +179,8 @@ describe('pre-migration automatic backup (#674)', () => {
 
       const listed = listPreMigrationBackups(dbPath);
       expect(listed).toHaveLength(DEFAULT_MAX_PRE_MIGRATION_BACKUPS);
+      // The main process lists without blocking and must see the same order.
+      expect(await listPreMigrationBackupsAsync(dbPath)).toEqual(listed);
       // Oldest 2 must have been pruned, newest 3 kept.
       expect(existsSync(created[0]!)).toBe(false);
       expect(existsSync(created[1]!)).toBe(false);
