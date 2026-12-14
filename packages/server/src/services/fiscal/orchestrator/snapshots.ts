@@ -162,10 +162,13 @@ export async function resolveBuyer(
     taxIdTypeCode = '13';
   }
 
+  // The generic consumidor final ID is always type 13, whatever type the customer carries.
+  const taxId = row.taxId?.trim() ? row.taxId : null;
+  const isConsumidorFinal = !taxId || taxId.replace(/\D/g, '') === CONSUMIDOR_FINAL.taxId;
   return {
     customerId: row.id,
-    taxId: row.taxId ?? CONSUMIDOR_FINAL.taxId,
-    taxIdTypeCode,
+    taxId: taxId ?? CONSUMIDOR_FINAL.taxId,
+    taxIdTypeCode: isConsumidorFinal ? CONSUMIDOR_FINAL.taxIdTypeCode : taxIdTypeCode,
     name: row.name,
     email: row.email,
     address: row.address,

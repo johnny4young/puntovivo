@@ -48,8 +48,8 @@ export function buildReceptor(
   input: FiscalAdapterIssueInput,
   fallbackPostalCode: string
 ): ResolvedReceptor {
-  // Consumidor final: el orchestrator setea taxIdTypeCode='31'
-  // (NIT en CO) + taxId='222222222222' cuando customerId es null.
+  // Consumidor final: el orchestrator setea taxIdTypeCode='13'
+  // (CC en CO) + taxId='222222222222' cuando customerId es null.
   // Ese mismo path en MX se traduce a XAXX010101000 + UsoCFDI S01.
   const isConsumidorFinal = input.buyer.taxId === '222222222222';
   if (isConsumidorFinal) {

@@ -119,14 +119,12 @@ export function computeCufe(input: CufeInput): string {
 }
 
 /**
- * Convenience constant: the fixed buyer identity DIAN prescribes for
- * point-of-sale transactions with no identified customer ("consumidor
- * final"). Emitters use NIT 222222222222 with DIAN ID type code 31,
- * and the buyer name is rendered as the Spanish string "Consumidor
- * final" in the fiscal document XML.
+ * Fixed buyer identity prescribed by the DIAN FE 1.9 / DEE 1.0 Anexo Técnico
+ * for POS transactions with no identified customer ("consumidor final"):
+ * ID 222222222222, type code 13 (cédula de ciudadanía, natural person, no DV).
  */
 export const CONSUMIDOR_FINAL = {
   taxId: '222222222222',
-  taxIdTypeCode: '31',
+  taxIdTypeCode: '13',
   name: 'Consumidor final',
 } as const;

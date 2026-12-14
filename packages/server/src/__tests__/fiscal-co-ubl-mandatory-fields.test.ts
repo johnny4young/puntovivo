@@ -183,14 +183,14 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     ]);
   });
 
-  it('emits DEE POS 1.0 groups and normalizes real CONSUMIDOR_FINAL (taxIdTypeCode=31) to Persona Natural type 13 / regime 49 / ZZ', () => {
+  it('emits DEE POS 1.0 groups and normalizes a legacy consumidor final row stored as type 31 to Persona Natural type 13 / regime 49 / ZZ', () => {
     const cfXml = buildColombiaUbl21DraftXml(
       makeInput({
         kind: 'DEE',
         paymentMethod: 'cash',
         buyer: {
           taxId: CONSUMIDOR_FINAL.taxId,
-          taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
+          taxIdTypeCode: '31',
           name: CONSUMIDOR_FINAL.name,
           email: 'alguien@correo.co',
           address: null,

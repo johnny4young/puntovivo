@@ -11,7 +11,7 @@
  * software PIN; buyer + line snapshots
  * land on the fiscal_documents / fiscal_document_items rows.
  * - Consumidor final (customerId null) → buyer defaults to DIAN constants
- * (222222222222, '31', 'Consumidor final') without touching customers.
+ * (222222222222, '13', 'Consumidor final') without touching customers.
  * - Buyer snapshot immutability: mutating `customers.name` post-emission
  * leaves `fiscal_documents.buyer_name` unchanged.
  * - Line snapshot immutability: mutating `products.name` post-emission
@@ -35,6 +35,7 @@ import {
   fiscalDocuments,
   fiscalNumberingResolutions,
   fiscalOutbox,
+  identificationTypes,
   products,
   saleItems,
   sales,
@@ -846,9 +847,63 @@ describe('emitFiscalDocument', () => {
       .get();
     expect(stored?.customerId).toBeNull();
     expect(stored?.buyerTaxId).toBe(CONSUMIDOR_FINAL.taxId);
-    expect(stored?.buyerTaxIdTypeCode).toBe(CONSUMIDOR_FINAL.taxIdTypeCode);
+    expect(stored?.buyerTaxIdTypeCode).toBe('13');
     expect(stored?.buyerName).toBe(CONSUMIDOR_FINAL.name);
     expect(stored?.buyerEmail).toBeNull();
+  });
+
+  it.each([
+    ['has no taxId', null],
+    ['is saved with the consumidor final id', '222222222222'],
+  ])('stamps type 13 when a NIT customer %s', async (_label, customerTaxId) => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    await db
+      .insert(identificationTypes)
+      .values({
+        id: 'id-type-nit-cf',
+        tenantId: harness.tenantId,
+        name: 'NIT',
+        code: 'NIT',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing();
+    await db.insert(customers).values({
+      id: `customer-cf-nit-${customerTaxId ?? 'none'}`,
+      tenantId: harness.tenantId,
+      name: 'Cliente Sin Documento',
+      taxId: customerTaxId,
+      identificationTypeId: 'id-type-nit-cf',
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const saleId = await seedCompletedSale({
+      harness,
+      saleNumber: `SALE-CF-NIT-${customerTaxId ?? 'none'}`,
+      customerId: `customer-cf-nit-${customerTaxId ?? 'none'}`,
+    });
+
+    const result = await emitFiscalDocument({
+      tx: db,
+      tenantId: harness.tenantId,
+      userId: harness.userId,
+      source: 'sale',
+      sourceId: saleId,
+      saleId,
+      kind: 'DEE',
+      adapter,
+    });
+
+    const stored = await db
+      .select()
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, result!.id))
+      .get();
+    expect(stored?.buyerTaxId).toBe(CONSUMIDOR_FINAL.taxId);
+    expect(stored?.buyerTaxIdTypeCode).toBe('13');
   });
 
   it('uses the numbering resolution that belongs to the sale site', async () => {

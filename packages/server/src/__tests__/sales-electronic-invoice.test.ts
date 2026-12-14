@@ -313,6 +313,7 @@ describe('sales.create — Colombian sale document', () => {
     const doc = await waitForDocument(sale.id, 'DEE');
     expect(doc).toMatchObject({
       totalAmount: ABOVE_FIVE_UVT,
+      buyerTaxIdTypeCode: '13',
       buyerTaxId: '222222222222',
       buyerName: 'Consumidor final',
       buyerEmail: null,
