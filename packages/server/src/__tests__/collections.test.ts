@@ -1679,18 +1679,19 @@ describe('Collections tRPC Routers', () => {
           remoteData: { id: created.id, customerId: former.id, name: `VIP ${former.name}` },
           status: 'pending',
         });
+        // The label keeps the former customer's name after the change of owner.
         await caller.promotions.update({
           ...rule,
           id: created.id,
           version: created.version,
-          name: `VIP ${next.name}`,
+          name: `VIP ${former.name}`,
           customerId: next.id,
         });
 
         await caller.customers.delete({ id: former.id });
 
         const promotion = db.select().from(promotions).where(eq(promotions.id, created.id)).get();
-        expect(promotion).toMatchObject({ customerId: next.id, name: `VIP ${next.name}` });
+        expect(promotion).toMatchObject({ customerId: next.id, name: 'VIP —', status: 'draft' });
         const outbox = db
           .select()
           .from(syncOutbox)

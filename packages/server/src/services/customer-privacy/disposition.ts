@@ -153,53 +153,150 @@ export function countExclusiveCustomerPromotions(
 
 const UNSYNCED_OUTBOX_STATUSES = ['queued', 'retrying', 'submitting', 'dead_letter'] as const;
 
-const namesCustomer = (snapshot: AnyColumn, customerId: string) =>
+type PromotionSnapshot = Record<string, unknown> | null | undefined;
+
+const linksCustomer = (snapshot: AnyColumn, customerId: string) =>
   sql`json_extract(${snapshot}, '$.customerId') = ${customerId}`;
 
-/** Sync copies of promotions that were this customer's before being given to another one. */
-function scrubReassignedPromotionCopies(
+/**
+ * Promotions given to another customer may still carry this one, by id or by
+ * name, in their label, audit history and sync copies. Returns the audit rows
+ * to redact; the rest is scrubbed here.
+ */
+function scrubReassignedPromotions(
   tx: DatabaseInstance,
-  args: { tenantId: string; customerId: string }
-): void {
-  const copies = tx
-    .select({ id: syncOutbox.id, promotion: promotions })
-    .from(syncOutbox)
-    .innerJoin(
-      promotions,
-      and(eq(promotions.id, syncOutbox.entityId), eq(promotions.tenantId, args.tenantId))
-    )
+  args: { tenantId: string; customerId: string; actorId: string; now: string }
+): string[] {
+  const ofPromotions = and(
+    eq(auditLogs.tenantId, args.tenantId),
+    eq(auditLogs.resourceType, 'promotion')
+  );
+  const formerIds = tx
+    .selectDistinct({ id: promotions.id })
+    .from(promotions)
+    .innerJoin(auditLogs, eq(auditLogs.resourceId, promotions.id))
     .where(
       and(
-        eq(syncOutbox.tenantId, args.tenantId),
-        eq(syncOutbox.entityType, 'promotions'),
-        namesCustomer(syncOutbox.payload, args.customerId),
-        sql`${promotions.customerId} IS NOT ${args.customerId}`
+        ofPromotions,
+        eq(promotions.tenantId, args.tenantId),
+        sql`${promotions.customerId} IS NOT ${args.customerId}`,
+        or(
+          linksCustomer(auditLogs.before, args.customerId),
+          linksCustomer(auditLogs.after, args.customerId)
+        )
       )
     )
-    .all();
-  // The operation stays queued, with the state the promotion has today.
-  for (const copy of copies) {
-    tx.update(syncOutbox)
-      .set({ payload: { ...copy.promotion } })
-      .where(and(eq(syncOutbox.tenantId, args.tenantId), eq(syncOutbox.id, copy.id)))
-      .run();
-  }
+    .all()
+    .map(row => row.id);
+  if (formerIds.length === 0) return [];
 
-  for (const side of ['localData', 'remoteData'] as const) {
-    const snapshot = syncConflicts[side];
-    tx.update(syncConflicts)
-      .set({
-        [side]: sql`json_set(${snapshot}, '$.customerId', null, '$.name', ${ANONYMIZED_CUSTOMER_NAME})`,
-      })
+  const customerName = tx
+    .select({ name: customers.name })
+    .from(customers)
+    .where(and(eq(customers.tenantId, args.tenantId), eq(customers.id, args.customerId)))
+    .get()?.name;
+  const carriesName = (name: unknown): name is string =>
+    typeof name === 'string' && Boolean(customerName) && name.includes(customerName!);
+  const carriesCustomer = (snapshot: PromotionSnapshot) =>
+    snapshot?.customerId === args.customerId || carriesName(snapshot?.name);
+  const scrubbed = (snapshot: PromotionSnapshot) =>
+    snapshot && carriesCustomer(snapshot)
+      ? {
+          ...snapshot,
+          customerId: snapshot.customerId === args.customerId ? null : snapshot.customerId,
+          name: ANONYMIZED_CUSTOMER_NAME,
+        }
+      : snapshot;
+
+  // Read before the label changes, so the rows written below are not redacted.
+  const auditIds = tx
+    .select({ id: auditLogs.id, before: auditLogs.before, after: auditLogs.after })
+    .from(auditLogs)
+    .where(and(ofPromotions, inArray(auditLogs.resourceId, formerIds)))
+    .all()
+    .filter(
+      row =>
+        carriesCustomer(row.before as PromotionSnapshot) ||
+        carriesCustomer(row.after as PromotionSnapshot)
+    )
+    .map(row => row.id);
+
+  for (const id of formerIds) {
+    const thisPromotion = and(eq(promotions.tenantId, args.tenantId), eq(promotions.id, id));
+    let current = tx.select().from(promotions).where(thisPromotion).get()!;
+    const renamed = carriesName(current.name);
+    if (renamed) {
+      const version = current.version + 1;
+      tx.update(promotions)
+        .set({
+          name: current.name.replaceAll(customerName!, ANONYMIZED_CUSTOMER_NAME),
+          version,
+          updatedBy: args.actorId,
+          updatedAt: args.now,
+        })
+        .where(thisPromotion)
+        .run();
+      writeAuditLog({
+        tx,
+        tenantId: args.tenantId,
+        actorId: args.actorId,
+        action: 'promotion.update',
+        resourceType: 'promotion',
+        resourceId: id,
+        before: { version: current.version },
+        after: { version },
+        metadata: { reason: 'customer_privacy_disposition' },
+      });
+      current = tx.select().from(promotions).where(thisPromotion).get()!;
+    }
+
+    // A queued operation stays queued, with the state the promotion has today.
+    const copies = tx
+      .select({ id: syncOutbox.id, payload: syncOutbox.payload })
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, args.tenantId),
+          eq(syncOutbox.entityType, 'promotions'),
+          eq(syncOutbox.entityId, id)
+        )
+      )
+      .all();
+    for (const copy of copies.filter(row => carriesCustomer(row.payload))) {
+      tx.update(syncOutbox)
+        .set({ payload: { ...current } })
+        .where(and(eq(syncOutbox.tenantId, args.tenantId), eq(syncOutbox.id, copy.id)))
+        .run();
+    }
+    if (renamed) {
+      enqueueSyncInTransaction(
+        { db: tx, tenantId: args.tenantId, envelope: null, deviceId: null },
+        { entityType: 'promotions', entityId: id, operation: 'update', data: { ...current } }
+      );
+    }
+
+    const conflicts = tx
+      .select()
+      .from(syncConflicts)
       .where(
         and(
           eq(syncConflicts.tenantId, args.tenantId),
           eq(syncConflicts.entityType, 'promotions'),
-          namesCustomer(snapshot, args.customerId)
+          eq(syncConflicts.entityId, id)
         )
       )
-      .run();
+      .all();
+    for (const conflict of conflicts) {
+      tx.update(syncConflicts)
+        .set({
+          localData: scrubbed(conflict.localData) ?? null,
+          remoteData: scrubbed(conflict.remoteData) ?? null,
+        })
+        .where(and(eq(syncConflicts.tenantId, args.tenantId), eq(syncConflicts.id, conflict.id)))
+        .run();
+    }
   }
+  return auditIds;
 }
 
 /**
@@ -223,10 +320,9 @@ export function releaseCustomerExclusivePromotions(
     .where(and(eq(promotions.tenantId, args.tenantId), eq(promotions.customerId, args.customerId)))
     .all();
 
-  scrubReassignedPromotionCopies(tx, args);
+  const reassignedAuditIds = scrubReassignedPromotions(tx, args);
 
-  // Earlier snapshots carry the customer's id and often their name, also in
-  // promotions that now belong to somebody else.
+  // Earlier promotion snapshots carry the customer's id and often their name.
   const priorPromotionAuditIds = tx
     .select({ id: auditLogs.id })
     .from(auditLogs)
@@ -234,13 +330,9 @@ export function releaseCustomerExclusivePromotions(
       and(
         eq(auditLogs.tenantId, args.tenantId),
         eq(auditLogs.resourceType, 'promotion'),
-        or(
-          inArray(
-            auditLogs.resourceId,
-            rows.map(row => row.id)
-          ),
-          namesCustomer(auditLogs.before, args.customerId),
-          namesCustomer(auditLogs.after, args.customerId)
+        inArray(
+          auditLogs.resourceId,
+          rows.map(row => row.id)
         )
       )
     )
@@ -367,7 +459,7 @@ export function releaseCustomerExclusivePromotions(
   redactAuditLogPayloads({
     tx,
     tenantId: args.tenantId,
-    ids: priorPromotionAuditIds,
+    ids: [...priorPromotionAuditIds, ...reassignedAuditIds],
     redactedAt: args.now,
   });
 
