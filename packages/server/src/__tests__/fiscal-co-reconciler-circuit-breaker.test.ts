@@ -758,6 +758,72 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').failureCount).toBe(1);
   });
 
+  it('remembers when the outage began after a restart', async () => {
+    const restartedAt = '2026-12-01T15:00:00.000Z';
+    const issue = vi.fn<FiscalAdapter['issue']>().mockImplementation(async input => ({
+      cufe: `cufe-${input.resolution.consecutive}`,
+      status: 'contingency',
+      providerId: 'co-dian-direct',
+      providerResponse: { ...SIGNED_IN_OUTAGE, contingencyStartedAt: restartedAt },
+      xmlRef: '<Invoice>signed</Invoice>',
+    }));
+    await seedSigned({ nextRetryAt: '2099-01-01T00:00:00.000Z', lastError: HELD });
+    const first = await seedQueuedDoc();
+    await seedQueuedDoc();
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({ issue, transmit: vi.fn() }),
+      now: () => Date.parse(restartedAt),
+    });
+    await worker.tickOnce(tenantId);
+    await worker.tickOnce(tenantId);
+
+    expect((await readBoth(first)).doc.providerResponse).toEqual(SIGNED_IN_OUTAGE);
+    expect(issue.mock.calls[1]![0].knownOutage).toMatchObject({
+      startedAtIso: SIGNED_IN_OUTAGE.contingencyStartedAt,
+    });
+  });
+
+  it.each(['dian_outage', 'issuer_outage'] as const)(
+    'does not resurrect an ended %s after a restart',
+    async contingencyCause => {
+      let clockMs = Date.parse('2026-12-02T10:00:00.000Z');
+      const waiting = { nextRetryAt: '2099-01-01T00:00:00.000Z' };
+      const providerResponse = { ...SIGNED_IN_OUTAGE, contingencyCause };
+      const transmit = vi
+        .fn<NonNullable<FiscalAdapter['transmitSignedContingencyXml']>>()
+        .mockImplementationOnce(async input => ({
+          cufe: input.cufe,
+          status: 'accepted',
+          providerId: 'co-dian-direct',
+          providerResponse: null,
+          xmlRef: input.signedXml,
+        }))
+        .mockRejectedValue(unavailable('DOWN', { contingencyCause }));
+      const startWorker = () =>
+        createFiscalWorker({
+          db: getDatabase(),
+          resolveAdapter: () => makeStubAdapter({ transmit }),
+          now: () => clockMs,
+        });
+      await seedSigned({ providerResponse });
+      const stranded = await seedSigned({ providerResponse, ...waiting });
+      await startWorker().reconcileOnce(tenantId);
+
+      await getDatabase()
+        .update(fiscalOutbox)
+        .set({ nextRetryAt: null })
+        .where(eq(fiscalOutbox.id, stranded.outboxId));
+      clockMs = Date.parse('2026-12-05T10:00:00.000Z');
+      const restarted = startWorker();
+      await restarted.reconcileOnce(tenantId);
+      expect(restarted.getCircuitSnapshot(tenantId, 'co-dian-direct')).toMatchObject({
+        state: 'open',
+        outageStartedAt: '2026-12-05T10:00:00.000Z',
+      });
+    }
+  );
+
   it('waits unsigned after a timeout, and knows which document may have arrived', async () => {
     let clockMs = Date.parse('2026-12-01T12:00:00.000Z');
     const issue = vi

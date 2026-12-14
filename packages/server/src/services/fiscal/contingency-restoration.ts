@@ -4,10 +4,40 @@
  * @module services/fiscal/contingency-restoration
  */
 
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import { fiscalDocuments, fiscalOutbox } from '../../db/schema.js';
 import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
+import type { DianContingencyCause } from './packs/co/settings.js';
+
+/**
+ * Start of an outage that has not ended, read from the documents it signed.
+ * Null when there is none: an ended outage marks all of its documents.
+ */
+export function findOpenOutageStart(
+  db: DatabaseInstance,
+  tenantId: string,
+  providerId: string,
+  cause: DianContingencyCause
+): string | null {
+  const response = (key: string) =>
+    sql<string | null>`json_extract(${fiscalDocuments.providerResponse}, ${`$.${key}`})`;
+  const row = db
+    .select({ startedAt: sql<string | null>`min(${response('contingencyStartedAt')})` })
+    .from(fiscalDocuments)
+    .where(
+      and(
+        eq(fiscalDocuments.tenantId, tenantId),
+        eq(fiscalDocuments.status, 'contingency'),
+        eq(fiscalDocuments.providerId, providerId),
+        eq(response('contingencyCause'), cause),
+        isNull(response('serviceRestoredAt')),
+        isNull(response('outageEndedAt'))
+      )
+    )
+    .get();
+  return row?.startedAt && Number.isFinite(Date.parse(row.startedAt)) ? row.startedAt : null;
+}
 
 /**
  * Start the 48 hours for the documents a DIAN outage produced and make every
@@ -37,7 +67,16 @@ export function restoreContingencyDocuments(
   const restoredIds: string[] = [];
   for (const doc of signed) {
     const response = doc.providerResponse as Record<string, unknown>;
-    if (response.contingencyCause !== 'dian_outage' || response.serviceRestoredAt) continue;
+    if (response.serviceRestoredAt || response.outageEndedAt) continue;
+    if (response.contingencyCause !== 'dian_outage') {
+      // Lifting a declared DIAN outage says nothing about the issuer's own connection.
+      if (options.liftedByAdmin) continue;
+      tx.update(fiscalDocuments)
+        .set({ providerResponse: { ...response, outageEndedAt: nowIso }, updatedAt: nowIso })
+        .where(and(eq(fiscalDocuments.tenantId, tenantId), eq(fiscalDocuments.id, doc.id)))
+        .run();
+      continue;
+    }
     const startedAt =
       typeof response.contingencyStartedAt === 'string'
         ? response.contingencyStartedAt

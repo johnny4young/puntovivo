@@ -140,18 +140,23 @@ export class FiscalCircuitBreaker {
     providerId: string,
     reason: string,
     nowMs = this.now(),
-    cause: DianContingencyCause | null = null
+    cause: DianContingencyCause | null = null,
+    /** Start the signed documents remember, for an outage older than this process. */
+    storedStartedAt: string | null = null
   ): FiscalCircuitFailureResult {
     const k = this.key(tenantId, providerId);
     const existing = this.entries.get(k);
     const nowIso = new Date(nowMs).toISOString();
     const nextProbeAtIso = new Date(nowMs + this.cooldownMs).toISOString();
+    const earliest = (iso: string) =>
+      storedStartedAt && Date.parse(storedStartedAt) < Date.parse(iso) ? storedStartedAt : iso;
 
     if (!existing || existing.state === 'closed') {
+      const outageStartedAt = earliest(nowIso);
       const next: CircuitEntry = {
         state: 'open',
         openedAtMs: nowMs,
-        outageStartedAt: nowIso,
+        outageStartedAt,
         outageEndedAt: null,
         lastFailureReason: reason,
         cause,
@@ -161,7 +166,7 @@ export class FiscalCircuitBreaker {
       this.entries.set(k, next);
       return {
         transitionedToOpen: true,
-        outageStartedAt: nowIso,
+        outageStartedAt,
         nextProbeAtIso,
         failureCount: 1,
       };
@@ -169,7 +174,7 @@ export class FiscalCircuitBreaker {
 
     existing.state = 'open';
     existing.openedAtMs = Math.max(existing.openedAtMs ?? 0, nowMs);
-    existing.outageStartedAt = existing.outageStartedAt ?? nowIso;
+    existing.outageStartedAt = earliest(existing.outageStartedAt ?? nowIso);
     existing.outageEndedAt = null;
     existing.lastFailureReason = reason;
     existing.cause = cause;
