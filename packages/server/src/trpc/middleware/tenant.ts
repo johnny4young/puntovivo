@@ -9,8 +9,12 @@ import { TRPCError } from '@trpc/server';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { middleware } from '../init.js';
 import { protectedProcedure } from './auth.js';
-import { resolveInputRecordSite, withPairedSiteFilter } from './pairedRecordSite.js';
-import { assertPairedDeviceSite } from './tenantSite.js';
+import {
+  isBusinessWideProcedure,
+  resolveInputRecordSite,
+  withPairedSiteFilter,
+} from './pairedRecordSite.js';
+import { assertNotPairedDeviceForTenantWideAction, assertPairedDeviceSite } from './tenantSite.js';
 
 /**
  * Bootstrap and discovery procedures that must stay reachable even when a
@@ -70,6 +74,9 @@ const requireTenant = middleware(async ({ ctx, path, next }) => {
 const confineToPairedSite = middleware(async ({ ctx, path, getRawInput, next }) => {
   if (!ctx.tenantId || !ctx.pairedSiteId || STALE_SITE_HEADER_RECOVERY_PATHS.has(path)) {
     return next();
+  }
+  if (isBusinessWideProcedure(path)) {
+    assertNotPairedDeviceForTenantWideAction({ ...ctx, tenantId: ctx.tenantId });
   }
   const rawInput = await getRawInput();
   const record =

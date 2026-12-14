@@ -19,6 +19,7 @@ import {
   inventoryTransformationRecipes,
   inventoryTransformations,
   kdsOrders,
+  managerApprovalRequests,
   orders,
   paymentOutbox,
   pharmacyFneAuthorizations,
@@ -54,6 +55,7 @@ const SITE_OWNED_TABLES = {
   inventoryTransformationRecipes,
   inventoryTransformations,
   kdsOrders,
+  managerApprovalRequests,
   orders,
   pharmacyFneAuthorizations,
   pharmacyProfessionalAuthorizations,
@@ -284,6 +286,11 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
   ],
   [siteOf('registerIncidents'), 'id', ['registerIncidents.resolve']],
   [siteOf('sequentials'), 'id', ['sequentials.delete']],
+  [
+    siteOf('managerApprovalRequests'),
+    'requestId',
+    ['managerApprovals.decideWithPin', 'managerApprovals.cancel'],
+  ],
 ];
 
 const GUARD_BY_PATH = new Map(
@@ -309,10 +316,24 @@ const OPTIONAL_SITE_FILTERS: ReadonlySet<string> = new Set([
   'sequentials.list',
 ]);
 
+/** Figures of the whole business with no site to narrow them to. */
+const BUSINESS_WIDE_PROCEDURES: readonly string[] = [
+  'companion.snapshot',
+  'operations.morningRecap',
+  'payments.listProposals',
+  'payments.methodBreakdown',
+  'payments.reviewProposal',
+];
+
+export function isBusinessWideProcedure(path: string): boolean {
+  return path.startsWith('workforce.payroll.') || BUSINESS_WIDE_PROCEDURES.includes(path);
+}
+
 /** Every procedure this module confines, so a test can check each one still exists. */
 export const PAIRED_SITE_PROCEDURES: readonly string[] = [
   ...GUARD_BY_PATH.keys(),
   ...OPTIONAL_SITE_FILTERS,
+  ...BUSINESS_WIDE_PROCEDURES,
 ];
 
 /** Site that owns the record the input names, or undefined when nothing has to be compared. */

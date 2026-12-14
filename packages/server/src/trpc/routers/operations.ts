@@ -44,12 +44,14 @@ export const operationsRouter = router({
     }),
 
   /** The manager's day: sales against last week, hourly curve, open registers, shifts and the pending queue. */
-  today: managerOrAdminProcedure.query(({ ctx }) => computeOperationsToday(ctx.db, ctx.tenantId)),
+  today: managerOrAdminProcedure.query(({ ctx }) =>
+    computeOperationsToday(ctx.db, ctx.tenantId, undefined, ctx.pairedSiteId)
+  ),
 
   /** Revenue per hour of a past business day, for the sealed day's arc. */
   dayCurve: managerOrAdminProcedure
     .input(dayClosePreviewInput)
-    .query(({ ctx, input }) => computeDayCurve(ctx.db, ctx.tenantId, input.date)),
+    .query(({ ctx, input }) => computeDayCurve(ctx.db, ctx.tenantId, input.date, ctx.pairedSiteId)),
 
   /** The owner's phone before opening: yesterday sealed, DIAN since the seal, backup, what to open. */
   morningRecap: managerOrAdminProcedure.query(({ ctx }) =>

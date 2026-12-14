@@ -33,6 +33,7 @@ import {
   iterateInventoryLotEventsNewestFirst,
   writeInventoryLotEvent,
 } from '../../services/pharmacy/lot-events.js';
+import { soldAtSiteCondition } from '../../services/reports/net-sales.js';
 import { normalizeSanitaryRegistration } from '../../services/pharmacy/product-profile.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import type {
@@ -666,12 +667,14 @@ export function listRecallAffectedSales(
   db: DatabaseInstance,
   tenantId: string,
   input: { id: string; page: number; perPage: number },
-  includeCustomerIdentity: boolean
+  includeCustomerIdentity: boolean,
+  siteId?: string | null
 ) {
   requirePharmacyRecall(db, tenantId, input.id);
   const where = and(
     eq(pharmacyRecallLots.recallId, input.id),
-    eq(pharmacyRecallLots.tenantId, tenantId)
+    eq(pharmacyRecallLots.tenantId, tenantId),
+    soldAtSiteCondition(tenantId, siteId)
   );
   const total = Number(
     db

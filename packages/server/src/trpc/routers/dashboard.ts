@@ -13,7 +13,7 @@ import { and, asc, desc, eq, lte, sql } from 'drizzle-orm';
 import { router } from '../init.js';
 import { dashboardReadProcedure } from '../middleware/roles.js';
 import { customers, products, sales } from '../../db/schema.js';
-import { productStockTotalSql } from '../../services/inventory-balances/derive.js';
+import { productStockSql } from '../../services/inventory-balances/derive.js';
 import {
   dailyDatedRevenueSql,
   netSaleTotalSql,
@@ -52,6 +52,7 @@ export const dashboardRouter = router({
     const endExclusiveIso = windows[29]!.endExclusiveIso;
     const lastSevenDaysStart = windows[23]!.startIso;
 
+    const stock = productStockSql(ctx.pairedSiteId);
     const completedSaleConditions = getRevenueEligibleSaleConditions(ctx.tenantId);
     const netSaleTotal = netSaleTotalSql(ctx.tenantId);
     // Completion is authoritative; historical rows retain their created-at fallback.
@@ -78,7 +79,7 @@ export const dashboardRouter = router({
             // every service permanently low-stock and evict the physical
             // products that are actually running out.
             eq(products.tracksStock, true),
-            lte(productStockTotalSql, products.minStock)
+            lte(stock, products.minStock)
           )
         )
         .get(),
@@ -87,7 +88,7 @@ export const dashboardRouter = router({
           productId: products.id,
           name: products.name,
           sku: products.sku,
-          stock: productStockTotalSql,
+          stock,
           minStock: products.minStock,
         })
         .from(products)
@@ -100,10 +101,10 @@ export const dashboardRouter = router({
             // every service permanently low-stock and evict the physical
             // products that are actually running out.
             eq(products.tracksStock, true),
-            lte(productStockTotalSql, products.minStock)
+            lte(stock, products.minStock)
           )
         )
-        .orderBy(asc(productStockTotalSql), desc(products.updatedAt))
+        .orderBy(asc(stock), desc(products.updatedAt))
         .limit(5)
         .all(),
       ctx.db

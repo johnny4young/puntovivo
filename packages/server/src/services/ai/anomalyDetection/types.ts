@@ -83,6 +83,8 @@ export interface AnomalyDetectionInput {
   tenantId: string;
   from: Date;
   to: Date;
+  /** Keep only the cashiers who ran a drawer there; the baseline stays business-wide. */
+  siteId?: string | null | undefined;
 }
 
 /**

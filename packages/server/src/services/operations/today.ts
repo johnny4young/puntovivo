@@ -1,5 +1,5 @@
 /**
- * The manager's day across every site in one read: what sold against the
+ * The manager's day in one read, across every site or narrowed to one: what sold against the
  * same weekday last week, how sales moved hour by hour, which registers are
  * open, who works when, and the pending queue ordered by what blocks the close.
  *
@@ -162,11 +162,17 @@ export interface DayCurve {
 }
 
 /** Revenue and orders per hour of one business day; the definition Hoy and the day curve share. */
-function revenueByHour(db: DatabaseInstance, tenantId: string, date: string, timezone: string) {
+function revenueByHour(
+  db: DatabaseInstance,
+  tenantId: string,
+  date: string,
+  timezone: string,
+  siteId?: string | null
+) {
   const hours = hourWindows(date, timezone);
   const byHour = new Map(
     db
-      .all<DailyRevenueRow>(dailyDatedRevenueSql(tenantId, hours))
+      .all<DailyRevenueRow>(dailyDatedRevenueSql(tenantId, hours, siteId))
       .filter(row => row.date !== null)
       .map(row => [Number(row.date), row])
   );
@@ -178,9 +184,10 @@ export function dayCurveIn(
   db: DatabaseInstance,
   tenantId: string,
   date: string,
-  timezone: string
+  timezone: string,
+  siteId?: string | null
 ): DayCurve {
-  const { hours, byHour } = revenueByHour(db, tenantId, date, timezone);
+  const { hours, byHour } = revenueByHour(db, tenantId, date, timezone, siteId);
   return {
     date,
     dayStartIso: resolveUtcDayWindow(date, timezone).startIso,
@@ -192,16 +199,18 @@ export function dayCurveIn(
 export async function computeDayCurve(
   db: DatabaseInstance,
   tenantId: string,
-  date: string
+  date: string,
+  siteId?: string | null
 ): Promise<DayCurve> {
   const { timezone } = await resolveTenantBusinessClock(db, tenantId);
-  return dayCurveIn(db, tenantId, date, timezone);
+  return dayCurveIn(db, tenantId, date, timezone, siteId);
 }
 
 export async function computeOperationsToday(
   db: DatabaseInstance,
   tenantId: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  siteId?: string | null
 ): Promise<OperationsToday> {
   const { businessDate, timezone } = await resolveTenantBusinessClock(db, tenantId, now);
   const comparisonDate = addCalendarDays(businessDate, -7);
@@ -211,9 +220,16 @@ export async function computeOperationsToday(
     db,
     tenantId,
     businessDate,
-    timezone
+    timezone,
+    siteId
   );
-  const { byHour: comparisonByHour } = revenueByHour(db, tenantId, comparisonDate, timezone);
+  const { byHour: comparisonByHour } = revenueByHour(
+    db,
+    tenantId,
+    comparisonDate,
+    timezone,
+    siteId
+  );
   const hourly = todayHours.map((_, hour) => ({
     hour,
     today: todayByHour.get(hour)?.revenue ?? 0,
@@ -253,7 +269,13 @@ export async function computeOperationsToday(
       fromUser,
       and(eq(fromUser.id, cashSessionHandoffs.fromCashierId), eq(fromUser.tenantId, tenantId))
     )
-    .where(and(eq(cashSessions.tenantId, tenantId), eq(cashSessions.status, 'open')))
+    .where(
+      and(
+        eq(cashSessions.tenantId, tenantId),
+        eq(cashSessions.status, 'open'),
+        siteId ? eq(cashSessions.siteId, siteId) : undefined
+      )
+    )
     .orderBy(asc(cashSessions.registerName))
     .all();
 
@@ -295,7 +317,8 @@ export async function computeOperationsToday(
         eq(scheduledShifts.tenantId, tenantId),
         ne(scheduledShifts.status, 'cancelled'),
         lt(scheduledShifts.startsAt, today.endExclusiveIso),
-        gte(scheduledShifts.endsAt, today.startIso)
+        gte(scheduledShifts.endsAt, today.startIso),
+        siteId ? eq(scheduledShifts.siteId, siteId) : undefined
       )
     )
     .orderBy(asc(scheduledShifts.startsAt))
@@ -324,7 +347,8 @@ export async function computeOperationsToday(
       and(
         eq(cashSessionHandoffs.tenantId, tenantId),
         eq(cashSessionHandoffs.status, 'pending'),
-        eq(sites.isActive, true)
+        eq(sites.isActive, true),
+        siteId ? eq(cashSessionHandoffs.siteId, siteId) : undefined
       )
     )
     .orderBy(desc(cashSessionHandoffs.handedOverAt))
@@ -374,7 +398,7 @@ export async function computeOperationsToday(
       }
     : null;
 
-  const pending = collectPending(db, { tenantId, now, registers });
+  const pending = collectPending(db, { tenantId, now, registers, siteId });
 
   return {
     businessDate,
@@ -424,9 +448,14 @@ function handoffReceiver(
 
 async function collectPending(
   db: DatabaseInstance,
-  args: { tenantId: string; now: Date; registers: TodayRegister[] }
+  args: {
+    tenantId: string;
+    now: Date;
+    registers: TodayRegister[];
+    siteId?: string | null | undefined;
+  }
 ): Promise<TodayPendingItem[]> {
-  const { tenantId, now, registers } = args;
+  const { tenantId, now, registers, siteId } = args;
   const items: TodayPendingItem[] = [];
 
   const approvals = db
@@ -454,7 +483,8 @@ async function collectPending(
       and(
         eq(managerApprovalRequests.tenantId, tenantId),
         eq(managerApprovalRequests.status, 'pending'),
-        gte(managerApprovalRequests.expiresAt, now.toISOString())
+        gte(managerApprovalRequests.expiresAt, now.toISOString()),
+        siteId ? eq(managerApprovalRequests.siteId, siteId) : undefined
       )
     )
     .orderBy(asc(managerApprovalRequests.requestedAt))
@@ -489,7 +519,7 @@ async function collectPending(
     });
   }
 
-  for (const incident of listOpenRegisterIncidents(db, tenantId)) {
+  for (const incident of listOpenRegisterIncidents(db, tenantId, siteId ?? undefined)) {
     items.push({
       kind: 'incident',
       id: incident.id,

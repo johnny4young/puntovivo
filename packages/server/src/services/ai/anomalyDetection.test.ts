@@ -264,8 +264,8 @@ async function makeSession(opts: {
 const NOW = new Date('2026-04-30T12:00:00.000Z');
 const FROM = new Date(NOW.getTime() - 30 * 24 * 60 * 60 * 1000); // 30 days back
 
-function detect(tenantId: string) {
-  return detectAnomalies(getDatabase(), { tenantId, from: FROM, to: NOW });
+function detect(tenantId: string, siteId?: string) {
+  return detectAnomalies(getDatabase(), { tenantId, from: FROM, to: NOW, siteId });
 }
 
 // ============================================================================
@@ -373,6 +373,11 @@ describe('detectAnomalies — voidRate (Voids fantasma)', () => {
     expect(voidAlerts[0]?.cashierName).toBe('Carlos');
     expect(voidAlerts[0]?.severity).toBe('high');
     expect(voidAlerts[0]?.observed).toBeGreaterThan(0.4);
+
+    // A paired terminal only hears about the cashiers of its own site.
+    expect((await detect(tenantA, 'another-site')).alerts).toEqual([]);
+    const atSite = (await detect(tenantA, siteA)).alerts;
+    expect(atSite.map(alert => [alert.kind, alert.cashierId])).toContainEqual(['voidRate', carlos]);
   });
 
   it('returns no alerts when all cashiers void at similar rates', async () => {
