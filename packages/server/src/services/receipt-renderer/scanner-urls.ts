@@ -93,8 +93,12 @@ export function claimFiscalAppendixQr(document: RenderFiscal, emitted: Set<strin
  * from the placeholder to the real SVG.
  */
 export const QR_DEFAULT_PIXEL_SIZE = 78;
-/** Side of the mandatory fiscal QR, quiet zone included; DIAN asks for at least 20 mm of code. */
-export const FISCAL_QR_SIZE_MM = 25;
+/**
+ * Side of the mandatory fiscal QR, quiet zone included. One size for every
+ * country: it leaves more than the 27.5 mm of code SAT asks for (DIAN asks for
+ * 20 mm) and still fits a 58 mm roll.
+ */
+export const FISCAL_QR_SIZE_MM = 33;
 /** mm-to-pixel scale used to size the inline SVG when the
  * block declares `sizeMm`. Matches the design-system ratio (1 mm ≈
  * 3.78 px on screen at 96 dpi); the printer firmware re-rasters from

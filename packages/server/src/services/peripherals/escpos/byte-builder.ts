@@ -29,7 +29,7 @@
  * @module services/peripherals/escpos/byte-builder
  */
 
-import { encodeQrEscposBytes } from '../../qr-encoder.js';
+import { encodeQrEscposBytes, escposQrModuleSize } from '../../qr-encoder.js';
 import type { FiscalDocumentKind, FiscalDocumentStatus } from '../../../db/schema.js';
 import { buildFiscalEvidence } from './fiscal-evidence.js';
 
@@ -293,7 +293,7 @@ export function buildEscPosBytes(doc: ReceiptDocument, opts: BuildEscPosBytesOpt
     if (line.qrData) {
       const qrBytes = encodeQrEscposBytes(line.qrData, {
         errorCorrectionLevel: 'M',
-        moduleSize: opts.paperWidth === '58mm' ? 4 : 6,
+        moduleSize: escposQrModuleSize(line.qrData, opts.paperWidth),
       });
       if (qrBytes) {
         chunks.push(new Uint8Array(qrBytes));

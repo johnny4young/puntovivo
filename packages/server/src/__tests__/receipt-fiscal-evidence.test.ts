@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import { describe, expect, it } from 'vitest';
 import type { SaleFiscalDocumentRow } from '../application/sales/sale-read.js';
 import {
@@ -38,8 +39,11 @@ function decodeAscii(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('latin1');
 }
 
-/** Bytes of the receipt printed without a template, decoded as text. */
-function directReceiptText(row: SaleFiscalDocumentRow): string {
+/** Bytes of the receipt printed without a template. */
+function directReceiptBytes(
+  row: SaleFiscalDocumentRow,
+  paperWidth: '58mm' | '80mm' = '80mm'
+): Uint8Array {
   const directDoc = buildSaleReceiptDocument({
     header: { tenantName: 'Mi Tienda S.A.S.' },
     saleNumber: 'V-001',
@@ -50,7 +54,26 @@ function directReceiptText(row: SaleFiscalDocumentRow): string {
     formatCurrency: value => `$${value}`,
     fiscalDocuments: toSaleReceiptFiscalDocuments([row]),
   });
-  return decodeAscii(buildEscPosBytes(directDoc, { paperWidth: '80mm', characterSet: 'cp858' }));
+  return buildEscPosBytes(directDoc, { paperWidth, characterSet: 'cp858' });
+}
+
+/**
+ * Printed side of the code at 8 dots per mm, without the quiet zone. The
+ * printer chooses the encoding, so it is measured at both ends: mixed modes
+ * give the fewest modules and byte mode the most.
+ */
+function escposQrCodeMm(bytes: Uint8Array, payload: string) {
+  const sizeCommand = Buffer.from([0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43]);
+  const at = Buffer.from(bytes).indexOf(sizeCommand);
+  expect(at).toBeGreaterThanOrEqual(0);
+  const dots = bytes[at + sizeCommand.length]!;
+  const options = { errorCorrectionLevel: 'M' } as const;
+  const mixed = QRCode.create(payload, options);
+  const byteMode = QRCode.create([{ data: Buffer.from(payload), mode: 'byte' }], options);
+  return {
+    narrowestMm: (mixed.modules.size * dots) / 8,
+    widestMm: (byteMode.modules.size * dots) / 8,
+  };
 }
 
 describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
@@ -94,7 +117,7 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
         documentNumber: `${kind}0000000001`,
       });
 
-      const directText = directReceiptText(row);
+      const directText = decodeAscii(directReceiptBytes(row));
       const localized = localizeRenderFiscal(row, 'es');
       const data = {
         ...buildPreviewData('fiscal_dee'),
@@ -165,21 +188,52 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
     }
   });
 
-  it('gives the appendix QR the same 25 mm as the template block, above the 20 mm DIAN asks for', () => {
-    const localized = localizeRenderFiscal(makeFiscalRow(), 'es');
+  // DIAN technical annex 1.9 asks for 20 mm and SAT Anexo 20 (section I.D) for 27.5 mm a side.
+  const fullCufe = '9f3c1ad07be2'.repeat(8);
+  const satQr = 'https://verificacfdi.facturaelectronica.sat.gob.mx/default.aspx?id=';
+  it.each([
+    ['CO', `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${fullCufe}`],
+    ['MX', `${satQr}5803EB8D-81CD-4557-8719-26632D2FA434&re=ABC010101AB1&rr=ABC020202AB2&tt=1.0`],
+    [
+      'MX',
+      `${satQr}5803EB8D-81CD-4557-8719-26632D2FA434&re=VISM990101474&rr=XAXX010101000&tt=0000014300.000000&fe=rH8/bw==`,
+    ],
+    ['MX', satQr.padEnd(198, 'a')],
+  ])('prints a %s QR of at least 27.5 mm of code that fits 58 and 80 mm rolls', (country, qr) => {
+    const row = makeFiscalRow({ countryCode: country, qrPayload: qr });
+    const localized = localizeRenderFiscal(row, 'es');
     const data = {
       ...buildPreviewData('fiscal_dee'),
       fiscal: localized,
       fiscalDocuments: [localized],
     };
 
-    const { html } = renderReceipt(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS);
-    expect(html).toMatch(/class="fiscal-evidence-qr"><div [^>]*style="width: 25mm; height: 25mm;"/);
+    for (const [paperWidth, printableMm] of [
+      ['58mm', 48],
+      ['80mm', 72],
+    ] as const) {
+      const outputs = [
+        renderReceipt({ ...layoutWithoutQr, paperWidth }, data, DEFAULT_RECEIPT_RENDER_LABELS),
+        renderReceipt({ ...layoutWithQr, paperWidth }, data, DEFAULT_RECEIPT_RENDER_LABELS),
+      ];
+      const escpos = [...outputs.map(output => output.escpos), directReceiptBytes(row, paperWidth)];
+      for (const bytes of escpos) {
+        const { narrowestMm, widestMm } = escposQrCodeMm(bytes, qr);
+        expect(narrowestMm).toBeGreaterThanOrEqual(27.5);
+        expect(widestMm).toBeLessThanOrEqual(printableMm);
+      }
+
+      const [, side, units] = outputs[0]!.html.match(
+        /fiscal-evidence-qr"><div [^>]*width: ([\d.]+)mm;[^>]*><svg [^>]*viewBox="0 0 (\d+) /
+      )!;
+      expect(Number(side)).toBeLessThanOrEqual(printableMm);
+      expect((Number(side) * (Number(units) - 8)) / Number(units)).toBeGreaterThanOrEqual(27.5);
+    }
   });
 
   it('keeps a hostile QR scheme and its legend out of the direct receipt and the appendix', () => {
     const row = makeFiscalRow({ qrPayload: 'javascript:alert(1)' });
-    const direct = directReceiptText(row);
+    const direct = decodeAscii(directReceiptBytes(row));
     expect(direct).not.toContain('javascript:');
     expect(direct).not.toContain('Verifique en DIAN');
 
@@ -199,7 +253,7 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
     ).not.toContain('javascript:');
   });
 
-  it('uses 58mm QR moduleSize 4 and handles NC, MX, CL, and multi-document receipts', () => {
+  it('handles NC, MX, CL, and multi-document receipts', () => {
     const ncRow = makeFiscalRow({ kind: 'NC', documentNumber: 'NC0000000001' });
     const mxRow = makeFiscalRow({
       countryCode: 'MX',
@@ -234,9 +288,6 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
       },
       DEFAULT_RECEIPT_RENDER_LABELS
     );
-    // GS ( k pL=3 pH=0 cn=49 fn=67 n=4 (moduleSize 4 for 58mm paper)
-    const moduleSize4Seq = Buffer.from([0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, 0x04]);
-    expect(Buffer.from(rendered.escpos).includes(moduleSize4Seq)).toBe(true);
     expect(rendered.html).toContain('Verifique en DIAN');
     expect(rendered.html).toContain('Verifique en SAT');
     expect(rendered.html).toContain('Verifique en SII');

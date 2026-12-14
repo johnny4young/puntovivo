@@ -9,7 +9,7 @@
  */
 import type { ReceiptBlock, ReceiptLayout } from '../../trpc/schemas/receiptTemplates.js';
 import { encodeCode128EscposBytes } from '../barcode128-encoder.js';
-import { encodeQrEscposBytes } from '../qr-encoder.js';
+import { encodeQrEscposBytes, escposQrModuleSize } from '../qr-encoder.js';
 import {
   encodeForCharset,
   wrapToColumns,
@@ -126,7 +126,9 @@ export function renderFiscalEvidenceEscPos(
       const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
       out.push(...escposAlign('center'));
       if (qr) {
-        const qrBytes = encodeQrEscposBytes(qr, { moduleSize: paperWidthChars <= 32 ? 4 : 6 });
+        const qrBytes = encodeQrEscposBytes(qr, {
+          moduleSize: escposQrModuleSize(qr, paperWidthChars <= 32 ? '58mm' : '80mm'),
+        });
         out.push(...(qrBytes ?? bytesFromString(`[QR: ${qr}]`, characterSet)), ...escposLine());
       }
       if (document.verificationLegend) {
@@ -257,7 +259,7 @@ export function renderBlockEscPos(
       // (`javascript:`, `data:`, …) off the printer.
       const resolved = safeResolvedScannerSource(block.source, data);
       const qrBytes = encodeQrEscposBytes(resolved, {
-        moduleSize: paperWidthChars <= 32 ? 4 : 6,
+        moduleSize: escposQrModuleSize(resolved, paperWidthChars <= 32 ? '58mm' : '80mm'),
       });
       if (qrBytes) {
         return [...escposAlign('center'), ...qrBytes, ...escposLine(), ...escposAlign('left')];

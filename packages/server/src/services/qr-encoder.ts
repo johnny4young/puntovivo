@@ -36,6 +36,7 @@
  */
 
 import QRCode from 'qrcode';
+import { PRINT_TOKENS } from './print-tokens.js';
 
 export type QrErrorCorrectionLevel = 'L' | 'M' | 'Q' | 'H';
 
@@ -224,6 +225,26 @@ export function encodeQrEscposBytes(
   out.push(GS, LPAREN, QR_CN, 0x03, 0x00, 0x31, QR_FN_PRINT, 0x30);
 
   return out;
+}
+
+/**
+ * Dots per module of a printed QR: on either roll a certified DIAN or SAT
+ * payload comes out above the 27.5 mm SAT asks for (DIAN asks for 20 mm). A
+ * longer payload gets smaller modules, since the printer drops a symbol wider
+ * than the roll; modules are counted in byte mode, the widest it can choose.
+ */
+export function escposQrModuleSize(source: string, paperWidth: '58mm' | '80mm'): number {
+  const narrow = paperWidth === '58mm';
+  const preferred = narrow ? 5 : 6;
+  const printableDots = narrow ? PRINT_TOKENS.paper58mmDots : PRINT_TOKENS.paper80mmDots;
+  try {
+    const { modules } = QRCode.create([{ data: Buffer.from(source.trim()), mode: 'byte' }], {
+      errorCorrectionLevel: DEFAULT_EC_LEVEL,
+    });
+    return clampModuleSize(Math.min(preferred, Math.floor(printableDots / modules.size)));
+  } catch {
+    return preferred;
+  }
 }
 
 function clampModuleSize(value: number): number {
