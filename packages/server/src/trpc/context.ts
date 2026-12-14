@@ -81,17 +81,8 @@ export async function createContext({
     tenantId = payload.tenantId;
   }
 
-  // Resolve the active site for this request. Precedence:
-  //   1. Session-bound hub client (`device_sessions` -> `devices.paired_site_id`)
-  //      is authoritative even if `x-device-id` is omitted or forged; fall back
-  //      to `x-device-id` when the session has no device binding yet.
-  //   2. A paired device's `paired_site_id` pins the request to that site and
-  //      rejects any conflicting `x-site-id` header (`DEVICE_PAIRED_SITE_MISMATCH`).
-  //   3. Otherwise an explicit `x-site-id` header is honored ONLY when it names
-  //      an active site owned by this tenant.
-  //   4. When `x-site-id` is omitted, fallback to the sole active site ONLY for
-  //      single-site tenants. Multi-site tenants receive `siteId = null` and
-  //      `SITE_HEADER_REQUIRED` so writes never land silently in site #1.
+  // The paired site always wins over the header. Without one, the header must name
+  // an active site of this tenant, and its absence is tolerated only with a single site.
   if (tenantId) {
     const requestedSiteId = firstHeaderValue(req.headers['x-site-id']);
 

@@ -84,17 +84,12 @@ export async function registerDevice(
 ): Promise<RegisteredDevice> {
   const nowIso = now.toISOString();
   const authorityRole = input.authorityRole ?? inferAuthorityRole(input.kind);
-  const assertMayBindSite = () => {
-    if (input.refuseNewSiteBinding && input.kind === 'hub_client' && input.pairedSiteId) {
-      throwServerError({
-        trpcCode: 'FORBIDDEN',
-        errorCode: 'DEVICE_SITE_AUTHORIZATION_REQUIRED',
-        message: 'Only an administrator or a valid pairing code may bind a hub client to a site',
-      });
-    }
-  };
+  const refusesSite = (siteId: string | null | undefined) =>
+    Boolean(input.refuseNewSiteBinding && siteId);
   const result = db.transaction(
     tx => {
+      let pairedSiteId = input.pairedSiteId;
+      let hubClient = input.kind === 'hub_client';
       if (input.deviceId) {
         const existing = tx
           .select({
@@ -121,7 +116,16 @@ export async function registerDevice(
               message: 'A paired hub client cannot change its site or its kind during registration',
             });
           }
-          if (!confined) assertMayBindSite();
+          if (!confined && input.kind === 'hub_client' && refusesSite(input.pairedSiteId)) {
+            // Free the terminal, or the administrator this refusal asks for finds it taken.
+            if (existing.activeUserId === input.userId) {
+              tx.update(devices)
+                .set({ activeUserId: null, updatedAt: nowIso })
+                .where(and(eq(devices.tenantId, input.tenantId), eq(devices.id, existing.id)))
+                .run();
+            }
+            return null;
+          }
           const identityChanged = existing.activeUserId !== input.userId;
           if (identityChanged && existing.activeUserId) {
             if (!input.allowIdentityChange) {
@@ -165,9 +169,14 @@ export async function registerDevice(
             .run();
           return { deviceId: existing.id, registeredAt: nowIso, created: false };
         }
+        // A revoked terminal keeps its pairing: signing in again must not lift it.
+        if (existing?.confined && existing.pairedSiteId) {
+          pairedSiteId ??= existing.pairedSiteId;
+          hubClient = true;
+        }
       }
 
-      assertMayBindSite();
+      if (hubClient && refusesSite(pairedSiteId)) return null;
       const newId = nanoid();
       tx.insert(devices)
         .values({
@@ -180,7 +189,7 @@ export async function registerDevice(
           identityVersion: 1,
           lastSeenAt: nowIso,
           authorityRole,
-          pairedSiteId: input.pairedSiteId ?? null,
+          pairedSiteId: pairedSiteId ?? null,
           appVersion: input.appVersion ?? null,
           dbSchemaVersion: input.dbSchemaVersion ?? null,
           isActive: true,
@@ -193,6 +202,14 @@ export async function registerDevice(
     },
     { behavior: 'immediate' }
   );
+  // Thrown after the commit so that freeing the terminal is not rolled back.
+  if (!result) {
+    throwServerError({
+      trpcCode: 'FORBIDDEN',
+      errorCode: 'DEVICE_SITE_AUTHORIZATION_REQUIRED',
+      message: 'Only an administrator or a valid pairing code may bind a hub client to a site',
+    });
+  }
 
   if (result.created) {
     log.info(

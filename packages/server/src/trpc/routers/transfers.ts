@@ -12,8 +12,8 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
-import { transferOrders } from '../../db/schema.js';
+import { and, asc, eq } from 'drizzle-orm';
+import { sites, transferOrders } from '../../db/schema.js';
 import type { Context } from '../context.js';
 import { router } from '../init.js';
 import { assertPairedDeviceSite } from '../middleware/tenantSite.js';
@@ -77,6 +77,16 @@ export const transfersRouter = router({
         completeInTransaction: critical.completeInTransaction,
       });
     }),
+
+  /** Active sites by name only: a paired terminal ships to sites it cannot otherwise read. */
+  destinations: managerOrAdminProcedure.query(({ ctx }) =>
+    ctx.db
+      .select({ id: sites.id, name: sites.name })
+      .from(sites)
+      .where(and(eq(sites.tenantId, ctx.tenantId), eq(sites.isActive, true)))
+      .orderBy(asc(sites.name))
+      .all()
+  ),
 
   list: managerOrAdminProcedure.input(listTransfersInput).query(async ({ ctx, input }) => {
     const items = await listRecentTransfers(ctx.db, ctx.tenantId, {

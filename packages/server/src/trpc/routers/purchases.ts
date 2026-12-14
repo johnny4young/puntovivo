@@ -48,6 +48,7 @@ export const purchasesRouter = router({
     const { page, perPage, providerId, status, fromDate, toDate } = input;
     const offset = (page - 1) * perPage;
     const conditions = [eq(purchases.tenantId, ctx.tenantId)];
+    if (ctx.pairedSiteId) conditions.push(eq(purchases.siteId, ctx.pairedSiteId));
 
     if (providerId) conditions.push(eq(purchases.providerId, providerId));
     if (status) conditions.push(eq(purchases.status, status));

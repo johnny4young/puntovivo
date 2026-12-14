@@ -17,7 +17,7 @@ import { and, eq } from 'drizzle-orm';
 import { cashierManagerOrAdminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
 import { criticalCommandCashierManagerOrAdminProcedure } from '../../middleware/criticalCommand.js';
 import { asCriticalCommandContext } from '../../middleware/commandEnvelope.js';
-import { assertPairedDeviceRecordSite, requireRequestSiteId } from '../../middleware/tenantSite.js';
+import { requireRequestSiteId } from '../../middleware/tenantSite.js';
 import { cashSessions, sales } from '../../../db/schema.js';
 import { enqueueSync } from '../../../services/sync/enqueue.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
@@ -187,17 +187,6 @@ export const salesLifecycleProcedures = {
       });
     }
 
-    if (ctx.pairedSiteId && existing.cashSessionId) {
-      const saleSession = await ctx.db
-        .select({ siteId: cashSessions.siteId })
-        .from(cashSessions)
-        .where(
-          and(eq(cashSessions.id, existing.cashSessionId), eq(cashSessions.tenantId, ctx.tenantId))
-        )
-        .get();
-      assertPairedDeviceRecordSite(ctx, saleSession?.siteId);
-    }
-
     if (existing.status === 'voided') {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
@@ -279,26 +268,6 @@ export const salesLifecycleProcedures = {
     .input(voidSaleInput)
     .mutation(async ({ ctx, input }) => {
       requireRequestSiteId(ctx);
-      if (ctx.pairedSiteId) {
-        const targetSale = await ctx.db
-          .select({ cashSessionId: sales.cashSessionId })
-          .from(sales)
-          .where(and(eq(sales.id, input.id), eq(sales.tenantId, ctx.tenantId)))
-          .get();
-        if (targetSale?.cashSessionId) {
-          const targetSession = await ctx.db
-            .select({ siteId: cashSessions.siteId })
-            .from(cashSessions)
-            .where(
-              and(
-                eq(cashSessions.id, targetSale.cashSessionId),
-                eq(cashSessions.tenantId, ctx.tenantId)
-              )
-            )
-            .get();
-          assertPairedDeviceRecordSite(ctx, targetSession?.siteId);
-        }
-      }
       const result = await voidSaleService(buildLifecycleContext(ctx), {
         id: input.id,
         reason: input.reason,
@@ -427,20 +396,6 @@ export const salesLifecycleProcedures = {
               errorCode: 'SALE_REPRINT_DRAFT_FORBIDDEN',
               message: 'Draft sales have no receipt to reprint',
             });
-          }
-
-          if (ctx.pairedSiteId && existing.cashSessionId) {
-            const saleSession = tx
-              .select({ siteId: cashSessions.siteId })
-              .from(cashSessions)
-              .where(
-                and(
-                  eq(cashSessions.id, existing.cashSessionId),
-                  eq(cashSessions.tenantId, ctx.tenantId)
-                )
-              )
-              .get();
-            assertPairedDeviceRecordSite(ctx, saleSession?.siteId);
           }
 
           const actorRole = ctx.user?.role;

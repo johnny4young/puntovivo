@@ -11,6 +11,7 @@
 import { router } from '../../init.js';
 import { managerOrAdminProcedureWithModule } from '../../middleware/modules.js';
 import { adminProcedure } from '../../middleware/roles.js';
+import { assertPairedDeviceSite } from '../../middleware/tenantSite.js';
 import {
   resolveAISettings,
   runCopilotChat,
@@ -46,11 +47,9 @@ export const copilotRouter = router({
       // The body selects the analytics data scope; the header only gives the
       // model a UI focus site. A tenant-wide snapshot consumes the quota of
       // every site it can read, rather than bypassing per-site quotas.
-      const quotaSiteIds = await resolveCopilotQuotaSites(
-        ctx.db,
-        ctx.tenantId,
-        input.context?.siteId
-      );
+      const scopeSiteId = input.context?.siteId ?? ctx.pairedSiteId ?? undefined;
+      assertPairedDeviceSite(ctx, scopeSiteId);
+      const quotaSiteIds = await resolveCopilotQuotaSites(ctx.db, ctx.tenantId, scopeSiteId);
       await requireCopilotQuotasForSites({
         db: ctx.db,
         tenantId: ctx.tenantId,

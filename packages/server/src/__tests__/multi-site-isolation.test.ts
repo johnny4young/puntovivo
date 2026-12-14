@@ -19,7 +19,10 @@ import {
   companies,
   devices,
   deviceSessions,
+  providers,
+  purchases,
   sales,
+  sequentials,
   sites,
   tenants,
   transferOrders,
@@ -28,6 +31,10 @@ import {
 import { SseManager } from '../realtime/sse/manager.js';
 import { signAccessToken } from '../security/authTokens.js';
 import { createContext, type Context } from '../trpc/context.js';
+import {
+  PAIRED_SITE_PROCEDURES,
+  withPairedSiteFilter,
+} from '../trpc/middleware/pairedRecordSite.js';
 import { appRouter } from '../trpc/router.js';
 
 describe('Multi-site device pairing & x-site-id enforcement', () => {
@@ -599,6 +606,7 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
       return appRouter.createCaller(ctx);
     };
     const refused = { cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' } };
+    expect((await caller().transfers.destinations()).map(site => site.id)).toContain(siteC);
     const listed = await caller().transfers.list({});
     expect(listed.items.map(item => item.id).sort()).toEqual([outbound.id, inbound.id].sort());
     await expect(caller().transfers.getById({ id: inbound.id })).resolves.toBeDefined();
@@ -654,6 +662,195 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     const listed = await paired.sales.list({ page: 1, perPage: 50 });
     expect(listed.items.map(item => item.id)).toEqual([own.id]);
     expect(listed.totalItems).toBe(1);
+
+    await expect(paired.sales.getById({ id: own.id })).resolves.toMatchObject({ id: own.id });
+    await expect(paired.sales.getById({ id: other.id })).rejects.toMatchObject({
+      cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' },
+    });
+    await expect(paired.sales.findByReceipt({ code: other.saleNumber })).rejects.toMatchObject({
+      cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' },
+    });
+    expect(await owner.sales.findByReceipt({ code: other.saleNumber })).toMatchObject({
+      id: other.id,
+    });
+  });
+
+  it('refuses another site by record id and narrows reads that name no site', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const providerId = nanoid();
+    db.insert(providers)
+      .values({ id: providerId, tenantId, name: 'Proveedor', createdAt: now, updatedAt: now })
+      .run();
+    const [own, other] = [siteAId, siteBId].map(siteId => ({
+      id: nanoid(),
+      tenantId,
+      purchaseNumber: `ISO-${nanoid(6)}`,
+      providerId,
+      siteId,
+      createdBy: userId,
+    }));
+    db.insert(purchases).values([own!, other!]).run();
+
+    const ctx = await makeContext({ deviceIdHeader: pairedDeviceAId, siteIdHeader: siteAId });
+    const paired = appRouter.createCaller(ctx);
+    const refused = { cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' } };
+    const listed = await paired.purchases.list({ page: 1, perPage: 50 });
+    expect(listed.items.map(item => item.id)).toEqual([own!.id]);
+    await expect(paired.purchases.getById({ id: own!.id })).resolves.toBeDefined();
+    await expect(paired.purchases.getById({ id: other!.id })).rejects.toMatchObject(refused);
+    await expect(
+      paired.purchases.returnPurchase({ id: other!.id, items: [], reason: 'Error' } as never)
+    ).rejects.toMatchObject(refused);
+
+    const ownNumbering = db
+      .select()
+      .from(sequentials)
+      .where(eq(sequentials.siteId, siteAId))
+      .get()!;
+    db.insert(sequentials)
+      .values({ ...ownNumbering, id: nanoid(), siteId: siteBId })
+      .run();
+    const numbering = await paired.sequentials.list({});
+    expect(new Set(numbering.items.map(item => item.siteId))).toEqual(new Set([siteAId]));
+  });
+
+  it('declares only procedures that exist and accept the input it reads', () => {
+    const procedures = (
+      appRouter as unknown as {
+        _def: { procedures: Record<string, { _def: { inputs: Array<{ shape?: object }> } }> };
+      }
+    )._def.procedures;
+    for (const path of PAIRED_SITE_PROCEDURES) {
+      expect(procedures[path], path).toBeDefined();
+      const filled = withPairedSiteFilter(path, undefined, siteAId);
+      if (filled) {
+        const accepted = procedures[path]!._def.inputs.some(input => {
+          const schema = input as unknown as { safeParse: (value: unknown) => { data?: unknown } };
+          const parsed = schema.safeParse(filled).data as { siteId?: string } | undefined;
+          return parsed?.siteId === siteAId;
+        });
+        expect(accepted, `${path} drops siteId`).toBe(true);
+      }
+    }
+  });
+
+  it('keeps the pairing of a revoked terminal until an administrator signs in on it', async () => {
+    const db = getDatabase();
+    const cashier = await seedCashier();
+    const now = new Date().toISOString();
+    const revoked = nanoid();
+    db.insert(devices)
+      .values({
+        id: revoked,
+        tenantId,
+        kind: 'hub_client',
+        name: 'Caja revocada',
+        registeredByUserId: userId,
+        authorityRole: 'hub_client',
+        pairedSiteId: siteAId,
+        isActive: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    for (const kind of ['hub_client', 'web'] as const) {
+      await expect(
+        cashier.auth.registerDevice({ kind, name: 'Caja revocada', deviceId: revoked })
+      ).rejects.toMatchObject({ cause: { errorCode: 'DEVICE_SITE_AUTHORIZATION_REQUIRED' } });
+    }
+    const admin = appRouter.createCaller(await makeContext({ siteIdHeader: siteAId }));
+    const renewed = await admin.auth.registerDevice({
+      kind: 'hub_client',
+      name: 'Caja revocada',
+      deviceId: revoked,
+    });
+    expect(renewed.deviceId).not.toBe(revoked);
+    expect(
+      db.select().from(devices).where(eq(devices.id, renewed.deviceId)).get()?.pairedSiteId
+    ).toBe(siteAId);
+  });
+
+  it('frees a terminal it refuses so the administrator can take it', async () => {
+    const db = getDatabase();
+    const cashier = await seedCashier();
+    const till = await cashier.auth.registerDevice({ kind: 'hub_client', name: 'Caja sin sede' });
+    const binding = {
+      kind: 'hub_client' as const,
+      name: 'Caja sin sede',
+      deviceId: till.deviceId,
+      siteId: siteAId,
+    };
+    await expect(cashier.auth.registerDevice(binding)).rejects.toMatchObject({
+      cause: { errorCode: 'DEVICE_SITE_AUTHORIZATION_REQUIRED' },
+    });
+    const stored = () => db.select().from(devices).where(eq(devices.id, till.deviceId)).get();
+    expect(stored()).toMatchObject({ activeUserId: null, pairedSiteId: null });
+    const admin = appRouter.createCaller(await makeContext({ siteIdHeader: siteAId }));
+    await expect(admin.auth.registerDevice(binding)).resolves.toMatchObject({
+      deviceId: till.deviceId,
+    });
+    expect(stored()).toMatchObject({ activeUserId: userId, pairedSiteId: siteAId });
+  });
+
+  it('lets a paired terminal close the day when the business has a single site', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const deviceId = nanoid();
+    db.insert(devices)
+      .values({
+        id: deviceId,
+        tenantId: singleSiteTenantId,
+        kind: 'hub_client',
+        name: 'Caja única',
+        registeredByUserId: singleSiteUserId,
+        authorityRole: 'hub_client',
+        pairedSiteId: singleSiteId,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    const owner = db.select().from(users).where(eq(users.id, singleSiteUserId)).get()!;
+    const ctx = await makeContext({
+      forTenantId: singleSiteTenantId,
+      forUserId: singleSiteUserId,
+      forEmail: owner.email,
+      forSessionVersion: owner.sessionVersion,
+      deviceIdHeader: deviceId,
+    });
+    expect(ctx.pairedSiteId).toBe(singleSiteId);
+    await expect(
+      appRouter.createCaller(ctx).reports.dayClose.preview({ date: '2026-06-01' })
+    ).resolves.toBeDefined();
+  });
+
+  it('refuses a pairing code whose site was deactivated after it was issued', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const company = db.select().from(companies).where(eq(companies.tenantId, tenantId)).get()!;
+    const closing = nanoid();
+    db.insert(sites)
+      .values({
+        id: closing,
+        tenantId,
+        companyId: company.id,
+        name: 'Sede por cerrar',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    const admin = appRouter.createCaller(await makeContext({ siteIdHeader: siteAId }));
+    const { code } = await admin.authority.createPairingCode({
+      siteId: closing,
+      expiresInMinutes: 10,
+    });
+    db.update(sites).set({ isActive: false }).where(eq(sites.id, closing)).run();
+    const cashier = await seedCashier();
+    await expect(
+      cashier.auth.registerDevice({ kind: 'hub_client', name: 'Caja', pairingCode: code })
+    ).rejects.toMatchObject({ cause: { errorCode: 'AUTHORITY_SITE_NOT_FOUND' } });
   });
 
   it('sends a sale event only to unconfined streams and to its own site', () => {

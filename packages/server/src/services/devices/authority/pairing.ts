@@ -128,6 +128,8 @@ export async function readClaimablePairingCode(
     });
   }
 
+  // The site may have been deactivated after the code was issued.
+  await assertTenantSite(db, args.tenantId, row.siteId);
   return row;
 }
 

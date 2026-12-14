@@ -841,7 +841,7 @@ export const authMutationProcedures = {
         deviceId: input.deviceId,
         authorityRole: inferAuthorityRole(input.kind),
         pairedSiteId: codeSiteId ? undefined : input.siteId,
-        refuseNewSiteBinding: ctx.user.role !== 'admin',
+        refuseNewSiteBinding: ctx.user.role !== 'admin' && !codeSiteId,
         appVersion: input.appVersion ?? null,
         dbSchemaVersion: input.dbSchemaVersion ?? getCurrentSchemaVersion(ctx.db),
         metadata: input.metadata,

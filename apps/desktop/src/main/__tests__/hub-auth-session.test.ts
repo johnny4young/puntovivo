@@ -1235,6 +1235,25 @@ describe('Store Hub main-process auth custody', () => {
     assert.equal(captured.headers?.get('x-device-id'), 'device-paired-a');
     assert.equal(captured.headers?.get('x-site-id'), 'site-b');
   });
+
+  it('keeps the renderer device id while main has none, so the hub can still check it', async () => {
+    let sent: Headers | null = null;
+    const auth = createHubAuthSession({
+      hubUrl: 'https://hub.example.test',
+      credentialPersistence: 'memory',
+      getDeviceId: async () => null,
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        sent = new Headers(init?.headers);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+    });
+    await auth.request({
+      path: '/api/trpc/sites.list',
+      method: 'GET',
+      headers: { 'x-device-id': 'device-paired-a' },
+    });
+    assert.equal((sent as Headers | null)?.get('x-device-id'), 'device-paired-a');
+  });
 });
 
 /** Policy-compliant throwaway credential, unique per test run. */

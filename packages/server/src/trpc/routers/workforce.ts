@@ -18,7 +18,7 @@ import {
 import { router } from '../init.js';
 import { asCriticalCommandContext, commandEnvelope } from '../middleware/commandEnvelope.js';
 import { adminProcedure, managerOrAdminProcedure } from '../middleware/roles.js';
-import { ensureTenantSite } from '../middleware/tenantSite.js';
+import { assertPairedDeviceSite, ensureTenantSite } from '../middleware/tenantSite.js';
 import { workforceErrors } from '../middleware/workforceErrors.js';
 import { timeOffRouter } from './timeOff.js';
 import { availabilityRouter } from './availability.js';
@@ -75,6 +75,7 @@ export const workforceRouter = router({
       return listEmploymentContractEvents(ctx.db, ctx.tenantId, input);
     }),
     create: command.input(createEmploymentContractInput).mutation(async ({ ctx, input }) => {
+      assertPairedDeviceSite(ctx, input.terms.siteId);
       await ensureTenantSite(ctx.db, ctx.tenantId, input.terms.siteId);
       return createEmploymentContract(asCriticalCommandContext(ctx), input);
     }),
@@ -84,6 +85,7 @@ export const workforceRouter = router({
     }),
     replace: command.input(replaceEmploymentContractInput).mutation(async ({ ctx, input }) => {
       await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      assertPairedDeviceSite(ctx, input.terms.siteId);
       await ensureTenantSite(ctx.db, ctx.tenantId, input.terms.siteId);
       return replaceEmploymentContract(asCriticalCommandContext(ctx), input);
     }),

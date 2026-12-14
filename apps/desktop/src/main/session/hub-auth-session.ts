@@ -573,8 +573,7 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
         headers.set(normalizedName, value);
       }
     }
-    // Never trust renderer-supplied device identity when main owns it.
-    headers.delete('x-device-id');
+    // Main's id wins. Without one the renderer's still travels: the server checks it.
     let pinnedDeviceId: string | null;
     try {
       pinnedDeviceId = (await options.getDeviceId?.())?.trim() || null;

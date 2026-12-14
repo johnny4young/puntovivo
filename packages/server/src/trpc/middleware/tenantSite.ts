@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, ne } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import { sites } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
@@ -60,11 +60,27 @@ export function assertPairedDeviceRecordSite(
 }
 
 /**
- * Reject tenant-wide operations (such as tenant-wide day close or full
- * diagnostics export) when invoked from a site-paired terminal.
+ * Reject tenant-wide operations (such as the day close) from a paired terminal
+ * when the business has other active sites. With a single site both scopes are
+ * the same, so the till keeps working.
  */
-export function assertNotPairedDeviceForTenantWideAction(ctx: Pick<Context, 'pairedSiteId'>): void {
-  if (ctx.pairedSiteId) {
+export function assertNotPairedDeviceForTenantWideAction(
+  ctx: Pick<Context, 'db' | 'pairedSiteId'> & { tenantId: string }
+): void {
+  if (!ctx.pairedSiteId) return;
+  const otherSite = ctx.db
+    .select({ id: sites.id })
+    .from(sites)
+    .where(
+      and(
+        eq(sites.tenantId, ctx.tenantId),
+        eq(sites.isActive, true),
+        ne(sites.id, ctx.pairedSiteId)
+      )
+    )
+    .limit(1)
+    .get();
+  if (otherSite) {
     throwServerError({
       trpcCode: 'FORBIDDEN',
       errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',

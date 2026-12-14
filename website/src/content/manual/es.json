@@ -132,8 +132,16 @@
       "desc": "Configuración inicial, rentabilidad por medio de pago, comisiones, usuarios y respaldos cifrados.",
       "links": [
         { "label": "Empiece su primer negocio", "route": "/docs/empezar", "hash": "start" },
-        { "label": "Ganancias y comisiones v1.21.0", "route": "/docs/rentabilidad", "hash": "payment-profitability" },
-        { "label": "Recuperar clave de administrador", "route": "/docs/administracion", "hash": "admin-recovery" }
+        {
+          "label": "Ganancias y comisiones v1.21.0",
+          "route": "/docs/rentabilidad",
+          "hash": "payment-profitability"
+        },
+        {
+          "label": "Recuperar clave de administrador",
+          "route": "/docs/administracion",
+          "hash": "admin-recovery"
+        }
       ]
     },
     {
@@ -141,9 +149,21 @@
       "role": "Gerente de sede",
       "desc": "Control de inventario, compras a proveedores, transferencias entre sedes y Cierre del día.",
       "links": [
-        { "label": "Recibir y transferir inventario", "route": "/docs/operacion", "hash": "inventory" },
-        { "label": "Compras, proveedores y cuentas", "route": "/docs/operacion", "hash": "purchasing" },
-        { "label": "Revisar y firmar el Cierre del día", "route": "/docs/rentabilidad", "hash": "day-close" }
+        {
+          "label": "Recibir y transferir inventario",
+          "route": "/docs/operacion",
+          "hash": "inventory"
+        },
+        {
+          "label": "Compras, proveedores y cuentas",
+          "route": "/docs/operacion",
+          "hash": "purchasing"
+        },
+        {
+          "label": "Revisar y firmar el Cierre del día",
+          "route": "/docs/rentabilidad",
+          "hash": "day-close"
+        }
       ]
     },
     {
@@ -218,8 +238,16 @@
             "caption": "Al iniciar sesión, la barra lateral reúne las tareas frecuentes y el acceso a Configurar el negocio."
           },
           "related": [
-            { "route": "/docs/empezar", "hash": "setup", "label": "Completar la configuración guiada" },
-            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recuperar clave de administrador" }
+            {
+              "route": "/docs/empezar",
+              "hash": "setup",
+              "label": "Completar la configuración guiada"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "admin-recovery",
+              "label": "Recuperar clave de administrador"
+            }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -238,7 +266,11 @@
           "check": "El indicador de base operativa lista ayuda a revisar configuración interna: no certifica obligaciones legales, facturación electrónica ni compatibilidad de hardware físico.",
           "related": [
             { "route": "/docs/empezar", "hash": "profiles", "label": "Elegir un tipo de negocio" },
-            { "route": "/docs/empezar", "hash": "products", "label": "Crear productos, precios e impuestos" }
+            {
+              "route": "/docs/empezar",
+              "hash": "products",
+              "label": "Crear productos, precios e impuestos"
+            }
           ],
           "source": "apps/web/src/features/company/companyGuidedSetup.ts"
         },
@@ -256,8 +288,16 @@
           ],
           "check": "Los perfiles nunca modifican sus ajustes de IA ni de eventos. Pantalla cliente viene apagada en todos los perfiles y se habilita expresamente. Los permisos por rol siempre siguen vigentes.",
           "related": [
-            { "route": "/docs/verticales", "hash": "", "label": "Explorar las 7 guías por tipo de negocio" },
-            { "route": "/docs/empezar", "hash": "products", "label": "Crear productos, precios e impuestos" }
+            {
+              "route": "/docs/verticales",
+              "hash": "",
+              "label": "Explorar las 7 guías por tipo de negocio"
+            },
+            {
+              "route": "/docs/empezar",
+              "hash": "products",
+              "label": "Crear productos, precios e impuestos"
+            }
           ],
           "source": "packages/server/src/services/modules/presets.ts"
         },
@@ -282,7 +322,11 @@
             "caption": "Vista de catálogo con precios, existencias por sede y acceso rápido a edición o importación."
           },
           "related": [
-            { "route": "/docs/operacion", "hash": "inventory", "label": "Recibir y controlar inventario" },
+            {
+              "route": "/docs/operacion",
+              "hash": "inventory",
+              "label": "Recibir y controlar inventario"
+            },
             { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" }
           ],
           "source": "docs/INVENTORY-MODEL.md"
@@ -312,9 +356,21 @@
           ],
           "check": "Una caja abierta por otro operador no puede abrirse al mismo tiempo por un segundo usuario. Si hay un faltante o sobrante, revise devoluciones y movimientos de efectivo; nunca cree una venta ficticia para cuadrar el cajón.",
           "related": [
-            { "route": "/docs/operacion", "hash": "cash-handoff", "label": "Entregar y recibir caja entre turnos" },
-            { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar y recuperar ventas pendientes" },
-            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Revisar y firmar el Cierre del día" }
+            {
+              "route": "/docs/operacion",
+              "hash": "cash-handoff",
+              "label": "Entregar y recibir caja entre turnos"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "sales",
+              "label": "Cobrar y recuperar ventas pendientes"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "day-close",
+              "label": "Revisar y firmar el Cierre del día"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/sales.json"
         },
@@ -333,7 +389,11 @@
           "check": "Entregar turno cierra la sesión del cajero saliente y crea un relevo auditable; si el conteo presenta faltante o sobrante, un gerente puede registrar la explicación de la diferencia desde Hoy antes de firmar el Cierre del día.",
           "related": [
             { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" },
-            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Revisar y firmar el Cierre del día" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "day-close",
+              "label": "Revisar y firmar el Cierre del día"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/sales.json"
         },
@@ -359,10 +419,26 @@
             "caption": "Pantalla de mostrador con búsqueda rápida, carrito en vivo y acceso directo a cobro o suspensión."
           },
           "related": [
-            { "route": "/docs/operacion", "hash": "phone-pos-quick-keys", "label": "Vender desde el celular y teclas rápidas" },
-            { "route": "/docs/operacion", "hash": "promotions-combos", "label": "Promociones, combos y etiquetas" },
-            { "route": "/docs/operacion", "hash": "returns", "label": "Devolver, cambiar o anular una venta" },
-            { "route": "/docs/administracion", "hash": "printing", "label": "Configurar recibos e impresoras" }
+            {
+              "route": "/docs/operacion",
+              "hash": "phone-pos-quick-keys",
+              "label": "Vender desde el celular y teclas rápidas"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "promotions-combos",
+              "label": "Promociones, combos y etiquetas"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "returns",
+              "label": "Devolver, cambiar o anular una venta"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "printing",
+              "label": "Configurar recibos e impresoras"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         },
@@ -380,8 +456,16 @@
           ],
           "check": "El escaneo con cámara requiere un contexto seguro del navegador y permiso explícito del usuario; en escritorio use lector físico USB/Bluetooth. Las teclas rápidas por valor siempre respetan el precio de catálogo y el paso fraccionario del producto.",
           "related": [
-            { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar, dividir pagos y suspender ventas" },
-            { "route": "/docs/operacion", "hash": "promotions-combos", "label": "Promociones, combos y etiquetas" }
+            {
+              "route": "/docs/operacion",
+              "hash": "sales",
+              "label": "Cobrar, dividir pagos y suspender ventas"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "promotions-combos",
+              "label": "Promociones, combos y etiquetas"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/sales.json"
         },
@@ -399,7 +483,11 @@
           ],
           "check": "Un combo no permite anidarse dentro de otro combo ni incluir componentes controlados por lote o número de serie; si falta stock en algún componente, la venta se detiene antes de descontar parcialmente el inventario.",
           "related": [
-            { "route": "/docs/empezar", "hash": "products", "label": "Crear productos, precios y unidades" },
+            {
+              "route": "/docs/empezar",
+              "hash": "products",
+              "label": "Crear productos, precios y unidades"
+            },
             { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar en caja" }
           ],
           "source": "packages/server/src/services/product-bundles.ts"
@@ -419,7 +507,11 @@
           "check": "Al devolver o anular una venta fiada, primero se reduce lo que el cliente debe (nunca por debajo de cero); la parte que ya había pagado vuelve como saldo a favor, no en efectivo. Devolver un lote vencido o bloqueado no lo habilita automáticamente para volver a venderse. Ante una desconexión durante el reembolso, consulte primero el estado de la venta antes de repetir la operación.",
           "related": [
             { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" },
-            { "route": "/docs/operacion", "hash": "inventory", "label": "Recibir y controlar inventario" }
+            {
+              "route": "/docs/operacion",
+              "hash": "inventory",
+              "label": "Recibir y controlar inventario"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         },
@@ -437,8 +529,16 @@
           ],
           "check": "No cambie el modo de seguimiento de un producto para saltarse lotes, series o mercancía en tránsito. Los lotes bloqueados o en cuarentena permanecen fuera de venta hasta resolver su estado.",
           "related": [
-            { "route": "/docs/operacion", "hash": "purchasing", "label": "Comprar a proveedores y cotizar" },
-            { "route": "/docs/empezar", "hash": "products", "label": "Crear productos, precios e impuestos" }
+            {
+              "route": "/docs/operacion",
+              "hash": "purchasing",
+              "label": "Comprar a proveedores y cotizar"
+            },
+            {
+              "route": "/docs/empezar",
+              "hash": "products",
+              "label": "Crear productos, precios e impuestos"
+            }
           ],
           "source": "docs/INVENTORY-MODEL.md"
         },
@@ -456,8 +556,16 @@
           ],
           "check": "Revise costos y cantidades antes de confirmar la recepción, ya que el costo recibido alimenta la rentabilidad futura. Para devolver mercancía ya recibida use la devolución al proveedor vinculada a la compra.",
           "related": [
-            { "route": "/docs/operacion", "hash": "inventory", "label": "Recibir y controlar inventario" },
-            { "route": "/docs/rentabilidad", "hash": "profitability-report", "label": "Analizar rentabilidad por producto" }
+            {
+              "route": "/docs/operacion",
+              "hash": "inventory",
+              "label": "Recibir y controlar inventario"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "profitability-report",
+              "label": "Analizar rentabilidad por producto"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         }
@@ -494,7 +602,11 @@
             "caption": "Lista de control del Cierre del día con conciliación de cajas, pagos y firma del responsable."
           },
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Ver rentabilidad por medio de pago en el Cierre del día" },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "payment-profitability",
+              "label": "Ver rentabilidad por medio de pago en el Cierre del día"
+            },
             { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" }
           ],
           "source": "apps/web/src/i18n/locales/es/reports.json"
@@ -520,8 +632,16 @@
             "caption": "Cierre del día en v1.21.0: desglose de ingresos netos, costo, ganancia bruta, comisiones, ganancia neta y margen por medio y sub-canal."
           },
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "profitability-report", "label": "Analizar cualquier fecha en Rentabilidad" },
-            { "route": "/docs/rentabilidad", "hash": "commissions-managers", "label": "Configurar comisiones y permiso para gerentes" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "profitability-report",
+              "label": "Analizar cualquier fecha en Rentabilidad"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "commissions-managers",
+              "label": "Configurar comisiones y permiso para gerentes"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/reports.json"
         },
@@ -546,8 +666,16 @@
             "caption": "Reporte de Rentabilidad: botones rápidos de fecha, filtro en un clic por medio de pago y descarga CSV independiente para cada tabla."
           },
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "commissions-managers", "label": "Configurar comisiones de datáfono y visibilidad para gerentes" },
-            { "route": "/docs/administracion", "hash": "updates", "label": "Cómo actualizar a la v1.21.0" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "commissions-managers",
+              "label": "Configurar comisiones de datáfono y visibilidad para gerentes"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "updates",
+              "label": "Cómo actualizar a la v1.21.0"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/reports.json"
         },
@@ -565,7 +693,11 @@
           ],
           "check": "El reporte no modifica ningún saldo. Mientras un saldo siga negativo, se muestra como saldo a favor y se descuenta de la siguiente venta a crédito del cliente. Para corregirlo, un administrador registra un ajuste desde la cuenta corriente del cliente.",
           "related": [
-            { "route": "/docs/operacion", "hash": "returns", "label": "Devolver o anular una venta" }
+            {
+              "route": "/docs/operacion",
+              "hash": "returns",
+              "label": "Devolver o anular una venta"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/receivables.json"
         },
@@ -590,9 +722,21 @@
             "caption": "Configurar el negocio → General → Cierre de caja: comisiones por medio de pago (%) y permiso opcional para gerentes."
           },
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Consultar ganancias por medio de pago" },
-            { "route": "/docs/rentabilidad", "hash": "owner-companion", "label": "Seguir el día y aprobar desde el celular (Companion)" },
-            { "route": "/docs/administracion", "hash": "users", "label": "Gestionar usuarios y roles" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "payment-profitability",
+              "label": "Consultar ganancias por medio de pago"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "owner-companion",
+              "label": "Seguir el día y aprobar desde el celular (Companion)"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "users",
+              "label": "Gestionar usuarios y roles"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/settings.json"
         },
@@ -610,8 +754,16 @@
           ],
           "check": "Si el teléfono pierde conexión, Companion oculta las cifras para evitar mostrar saldos desactualizados; si no puede llegar al servidor, marca las últimas cifras como no actualizadas. Puntovivo no reintenta un aviso fallido y el servicio push del teléfono lo descarta al vencer. Al cerrar sesión o revocar sus sesiones, el teléfono deja de recibir avisos de inmediato.",
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Revisar y firmar el Cierre del día" },
-            { "route": "/docs/operacion", "hash": "cash-handoff", "label": "Entregar y recibir caja entre turnos" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "day-close",
+              "label": "Revisar y firmar el Cierre del día"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "cash-handoff",
+              "label": "Entregar y recibir caja entre turnos"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         }
@@ -647,9 +799,21 @@
             "caption": "Administración de usuarios, roles y asignaciones por sede sin compartir la cuenta propietaria."
           },
           "related": [
-            { "route": "/docs/administracion", "hash": "password-policy", "label": "Configurar la política de contraseñas" },
-            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Si olvidó la contraseña del administrador" },
-            { "route": "/docs/administracion", "hash": "backup", "label": "Respaldar y recuperar el negocio" }
+            {
+              "route": "/docs/administracion",
+              "hash": "password-policy",
+              "label": "Configurar la política de contraseñas"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "admin-recovery",
+              "label": "Si olvidó la contraseña del administrador"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "backup",
+              "label": "Respaldar y recuperar el negocio"
+            }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -668,7 +832,11 @@
           "check": "Cambiar la política no bloquea de golpe a quienes ya tienen una contraseña válida, salvo cuando vence la caducidad configurada. Antes de exigir caducidad periódica, asegúrese de tener respaldada la recuperación de su cuenta administradora.",
           "related": [
             { "route": "/docs/administracion", "hash": "users", "label": "Crear usuarios y roles" },
-            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recuperar la contraseña del administrador" }
+            {
+              "route": "/docs/administracion",
+              "hash": "admin-recovery",
+              "label": "Recuperar la contraseña del administrador"
+            }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -689,7 +857,11 @@
           "check": "Nunca borre la base de datos ni reinstale limpiando datos para recuperar una clave: eso eliminaría ventas, inventario y clientes. La recuperación local de usuario único se desactiva al crear la primera cuenta de personal y no funciona por HTTP ni desde un cliente Store Hub remoto.",
           "related": [
             { "route": "/docs/administracion", "hash": "users", "label": "Crear usuarios y roles" },
-            { "route": "/docs/administracion", "hash": "backup", "label": "Respaldar y recuperar el negocio" }
+            {
+              "route": "/docs/administracion",
+              "hash": "backup",
+              "label": "Respaldar y recuperar el negocio"
+            }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -707,8 +879,16 @@
           ],
           "check": "USB directo y puerto serie ESC/POS aparecen como no implementados. Que el servidor acepte un trabajo de impresión no prueba físicamente papel, corte ni apertura de cajón RJ11: valide siempre un ticket de prueba real antes de abrir turno. Si actualiza desde v1.15.1, vuelva a elegir la impresora del sistema en cada equipo de escritorio.",
           "related": [
-            { "route": "/docs/operacion", "hash": "sales", "label": "Cobrar y reimprimir desde el detalle" },
-            { "route": "/docs/faq", "hash": "faq-printing", "label": "Resolver problemas de impresión" }
+            {
+              "route": "/docs/operacion",
+              "hash": "sales",
+              "label": "Cobrar y reimprimir desde el detalle"
+            },
+            {
+              "route": "/docs/faq",
+              "hash": "faq-printing",
+              "label": "Resolver problemas de impresión"
+            }
           ],
           "source": "docs/HARDWARE-POS.md"
         },
@@ -726,8 +906,16 @@
           ],
           "check": "Restaurar sustituye los datos de la instalación actual: confirme empresa, fecha y clave antes de aceptar. Si falla la verificación de integridad, no fuerce la restauración y conserve el equipo original. En web estos controles nativos son exclusivos de escritorio.",
           "related": [
-            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recuperar clave de administrador" },
-            { "route": "/docs/administracion", "hash": "updates", "label": "Actualizar Puntovivo sin perder datos" }
+            {
+              "route": "/docs/administracion",
+              "hash": "admin-recovery",
+              "label": "Recuperar clave de administrador"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "updates",
+              "label": "Actualizar Puntovivo sin perder datos"
+            }
           ],
           "source": "docs/OPERATIONS-RUNBOOKS.md"
         },
@@ -745,7 +933,11 @@
           ],
           "check": "Nunca desinstale borrando la carpeta de datos del usuario para actualizar. Las actualizaciones verifican firma criptográfica y no instalan silenciosamente paquetes sin verificación.",
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Novedades de rentabilidad en v1.21.0" },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "payment-profitability",
+              "label": "Novedades de rentabilidad en v1.21.0"
+            },
             { "route": "/docs/administracion", "hash": "backup", "label": "Crear respaldo previo" }
           ],
           "source": "docs/OPERATIONS-RUNBOOKS.md"
@@ -764,8 +956,16 @@
           ],
           "check": "Registrar un rango en Puntovivo no crea ni tramita autorizaciones ante la DIAN: exige resolución, certificado digital y habilitación oficial vigente de su empresa. Un borrador local nunca sustituye una factura aceptada por la autoridad fiscal.",
           "related": [
-            { "route": "/docs/administracion", "hash": "optional", "label": "Herramientas opcionales y límites honestos" },
-            { "route": "/docs/empezar", "hash": "setup", "label": "Completar la configuración guiada" }
+            {
+              "route": "/docs/administracion",
+              "hash": "optional",
+              "label": "Herramientas opcionales y límites honestos"
+            },
+            {
+              "route": "/docs/empezar",
+              "hash": "setup",
+              "label": "Completar la configuración guiada"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         },
@@ -779,6 +979,7 @@
             "Para funciones de IA, configure proveedor y credenciales en Configurar el negocio antes de activarlas. Usar proveedores externos puede enviar datos del contexto configurado y generar costos en su cuenta del proveedor.",
             "Para Pantalla cliente, habilite el módulo y ábrala desde ventas: actúa como espejo local del carrito, no como controlador certificado de visor dedicado.",
             "Para Seguimiento en vivo (Companion), active el módulo y acceda con rol administrador, gerente o consulta; al quedar sin conexión oculta los datos para no mostrar saldos desactualizados.",
+            "Para conectar una caja a un Store Hub con varias sedes, un administrador debe iniciar sesión una vez en esa caja: así queda emparejada con la sede configurada en el equipo. Desde entonces solo consulta y opera esa sede, aunque puede enviar traslados a las demás. El Cierre del día, la cartera y los cambios de sede se hacen desde el equipo principal, y una sede no se puede desactivar mientras tenga cajas emparejadas activas.",
             "Para facturación electrónica y reportes fiscales, revise primero el estado real del adaptador de su país y configure certificados y resoluciones reales antes de emitir."
           ],
           "check": "La facturación electrónica exige proveedor, certificados y habilitación real ante la autoridad fiscal; los borradores locales no la sustituyen. Consulte Estado y Roadmap para ver qué está probado en campo y qué sigue pendiente.",

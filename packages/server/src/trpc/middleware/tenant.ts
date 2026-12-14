@@ -9,6 +9,8 @@ import { TRPCError } from '@trpc/server';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { middleware } from '../init.js';
 import { protectedProcedure } from './auth.js';
+import { resolveInputRecordSite, withPairedSiteFilter } from './pairedRecordSite.js';
+import { assertPairedDeviceSite } from './tenantSite.js';
 
 /**
  * Bootstrap and discovery procedures that must stay reachable even when a
@@ -21,7 +23,7 @@ const STALE_SITE_HEADER_RECOVERY_PATHS = new Set([
   'auth.logout',
 ]);
 
-const requireTenant = middleware(async ({ ctx, path, getRawInput, next }) => {
+const requireTenant = middleware(async ({ ctx, path, next }) => {
   if (!ctx.tenantId) {
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -56,37 +58,6 @@ const requireTenant = middleware(async ({ ctx, path, getRawInput, next }) => {
     });
   }
 
-  if (ctx.pairedSiteId && !isRecoveryPath) {
-    const rawInput = await getRawInput();
-    if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
-      const record = rawInput as Record<string, unknown>;
-      if (
-        typeof record.siteId === 'string' &&
-        record.siteId.length > 0 &&
-        record.siteId !== ctx.pairedSiteId
-      ) {
-        throwServerError({
-          trpcCode: 'FORBIDDEN',
-          errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
-          message:
-            'This terminal is paired to a different site and cannot operate on the requested site',
-        });
-      }
-      if (
-        path === 'transfers.create' &&
-        typeof record.fromSiteId === 'string' &&
-        record.fromSiteId.length > 0 &&
-        record.fromSiteId !== ctx.pairedSiteId
-      ) {
-        throwServerError({
-          trpcCode: 'FORBIDDEN',
-          errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
-          message: 'A paired terminal may only initiate transfers from its own paired site',
-        });
-      }
-    }
-  }
-
   return next({
     ctx: {
       ...ctx,
@@ -95,4 +66,22 @@ const requireTenant = middleware(async ({ ctx, path, getRawInput, next }) => {
   });
 });
 
-export const tenantProcedure = protectedProcedure.use(requireTenant);
+/** Confine a paired terminal to its site, whether the input names a site, a record or nothing. */
+const confineToPairedSite = middleware(async ({ ctx, path, getRawInput, next }) => {
+  if (!ctx.tenantId || !ctx.pairedSiteId || STALE_SITE_HEADER_RECOVERY_PATHS.has(path)) {
+    return next();
+  }
+  const rawInput = await getRawInput();
+  const record =
+    rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+  const requestedSiteId = path === 'transfers.create' ? record.fromSiteId : record.siteId;
+  if (typeof requestedSiteId === 'string') assertPairedDeviceSite(ctx, requestedSiteId);
+  assertPairedDeviceSite(ctx, resolveInputRecordSite(ctx.db, ctx.tenantId, path, record));
+
+  const filtered = withPairedSiteFilter(path, rawInput, ctx.pairedSiteId);
+  return filtered ? next({ getRawInput: async () => filtered }) : next();
+});
+
+export const tenantProcedure = protectedProcedure.use(requireTenant).use(confineToPairedSite);
