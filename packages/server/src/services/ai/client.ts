@@ -62,17 +62,29 @@ export function resolveAISettingsInTransaction(db: DatabaseInstance, tenantId: s
     .get();
   const blob = (tenant?.settings ?? {}) as Record<string, unknown>;
   const ai = (blob.ai ?? {}) as Partial<AISettings>;
+  const providerId =
+    ai.providerId === 'anthropic' || ai.providerId === 'openai' || ai.providerId === 'ollama'
+      ? ai.providerId
+      : DEFAULT_AI_SETTINGS.providerId;
+  const provider = getProvider(providerId);
+  const rawModelId =
+    typeof ai.modelId === 'string' && ai.modelId.trim().length > 0 ? ai.modelId.trim() : null;
+  const isRetired =
+    rawModelId !== null && (provider.retiredModelIds?.includes(rawModelId) ?? false);
+  const storedMigrationFrom =
+    typeof ai.retiredModelMigratedFrom === 'string' && ai.retiredModelMigratedFrom.trim().length > 0
+      ? ai.retiredModelMigratedFrom.trim()
+      : null;
+
   return {
     enabled: typeof ai.enabled === 'boolean' ? ai.enabled : DEFAULT_AI_SETTINGS.enabled,
     monthlyBudgetUsd:
       typeof ai.monthlyBudgetUsd === 'number' && ai.monthlyBudgetUsd >= 0
         ? ai.monthlyBudgetUsd
         : DEFAULT_AI_SETTINGS.monthlyBudgetUsd,
-    providerId:
-      ai.providerId === 'anthropic' || ai.providerId === 'openai' || ai.providerId === 'ollama'
-        ? ai.providerId
-        : DEFAULT_AI_SETTINGS.providerId,
-    modelId: typeof ai.modelId === 'string' && ai.modelId.length > 0 ? ai.modelId : null,
+    providerId,
+    modelId: isRetired ? null : rawModelId,
+    retiredModelMigratedFrom: isRetired ? rawModelId : storedMigrationFrom,
     features: mergeFeatureFlags(ai.features),
   };
 }
@@ -227,12 +239,58 @@ export async function writeAISettings(
   patch: WriteAISettingsPatch
 ): Promise<AISettings> {
   const current = await resolveAISettings(db, tenantId);
+  const nextProviderId =
+    patch.providerId !== undefined ? patch.providerId : current.providerId;
+  const normalizedPatchModelId =
+    patch.modelId === undefined
+      ? undefined
+      : patch.modelId === null
+        ? null
+        : patch.modelId.trim() || null;
+  const targetProvider = getProvider(nextProviderId);
+
+  // If the admin switches providers without specifying a model override, drop
+  // an incompatible override from the old provider rather than failing a switch.
+  let nextModelId: string | null;
+  if (normalizedPatchModelId !== undefined) {
+    nextModelId = normalizedPatchModelId;
+  } else if (
+    patch.providerId !== undefined &&
+    patch.providerId !== current.providerId &&
+    current.modelId !== null &&
+    targetProvider.supportedModelIds !== undefined &&
+    !targetProvider.supportedModelIds.includes(current.modelId)
+  ) {
+    nextModelId = null;
+  } else {
+    nextModelId = current.modelId;
+  }
+
+  if (
+    nextModelId !== null &&
+    targetProvider.supportedModelIds !== undefined &&
+    !targetProvider.supportedModelIds.includes(nextModelId)
+  ) {
+    const isRetired = targetProvider.retiredModelIds?.includes(nextModelId) ?? false;
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: isRetired
+        ? `Model "${nextModelId}" has been retired by ${targetProvider.id}. Leave blank to use ${targetProvider.defaultModelId} or pick a supported model.`
+        : `Unknown model "${nextModelId}" for provider ${targetProvider.id}. Supported models: ${targetProvider.supportedModelIds.join(', ')}`,
+    });
+  }
+
   const next: AISettings = {
     enabled: patch.enabled ?? current.enabled,
     monthlyBudgetUsd:
       patch.monthlyBudgetUsd !== undefined ? patch.monthlyBudgetUsd : current.monthlyBudgetUsd,
-    providerId: patch.providerId !== undefined ? patch.providerId : current.providerId,
-    modelId: patch.modelId !== undefined ? patch.modelId : current.modelId,
+    providerId: nextProviderId,
+    modelId: nextModelId,
+    // Dismiss the retired-model migration banner once the admin saves model/provider settings.
+    retiredModelMigratedFrom:
+      patch.modelId !== undefined || patch.providerId !== undefined
+        ? null
+        : (current.retiredModelMigratedFrom ?? null),
     features: mergePatchFeatures(current.features, patch.features),
   };
 

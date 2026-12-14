@@ -49,6 +49,8 @@ export function getProvider(id?: AIProviderId | null): AIProvider {
 export interface ProviderListing {
   id: AIProviderId;
   defaultModelId: string;
+  supportedModelIds?: readonly string[] | undefined;
+  retiringModels?: Readonly<Record<string, string>> | undefined;
 }
 
 export function listProviders(): ReadonlyArray<ProviderListing> {
@@ -57,6 +59,8 @@ export function listProviders(): ReadonlyArray<ProviderListing> {
     return {
       id,
       defaultModelId: provider.defaultModelId,
+      ...(provider.supportedModelIds ? { supportedModelIds: provider.supportedModelIds } : {}),
+      ...(provider.retiringModels ? { retiringModels: provider.retiringModels } : {}),
     };
   });
 }

@@ -68,15 +68,22 @@ describe('ai/providers/openai', () => {
       expect(cost).toBeCloseTo(10, 6);
     });
 
-    it('falls back to gpt-4.1-mini pricing for an unknown model id', () => {
-      // 1M input tokens at gpt-4.1-mini rate ($0.40) = $0.40
+    it('bills an unknown model id at the highest known tier instead of cheap gpt-4.1-mini', () => {
+      // Highest tier in PRICING_TABLE is gpt-4o ($2.50 input / $10.00 output).
       const cost = openaiProvider.pricing.calculateCostUsd('gpt-future-9000', {
         inputTokens: 1_000_000,
-        outputTokens: 0,
+        outputTokens: 1_000_000,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
       });
-      expect(cost).toBeCloseTo(0.4, 6);
+      expect(cost).toBeCloseTo(2.5 + 10, 6);
+    });
+
+    it('advertises only chat models in supportedModelIds (excluding embeddings)', () => {
+      expect(openaiProvider.supportedModelIds).toContain('gpt-4.1-mini');
+      expect(openaiProvider.supportedModelIds).toContain('gpt-4o');
+      expect(openaiProvider.supportedModelIds).not.toContain('text-embedding-3-small');
+      expect(openaiProvider.supportedModelIds).not.toContain('text-embedding-3-large');
     });
   });
 

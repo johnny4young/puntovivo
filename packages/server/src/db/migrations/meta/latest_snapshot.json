@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "df20eeea-c02c-4187-b6fe-c735fb758a75",
+  "id": "c0c6651a-b30b-4fae-a078-4e0151f5eef7",
   "internal": {
     "indexes": {}
   },
-  "prevId": "03518bd2-6f95-42d3-98ef-c94d402120ae",
+  "prevId": "df20eeea-c02c-4187-b6fe-c735fb758a75",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {

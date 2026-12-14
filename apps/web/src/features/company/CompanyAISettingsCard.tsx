@@ -83,6 +83,12 @@ export function CompanyAISettingsCard() {
   );
   const defaultModelId =
     selectedProviderEntry?.defaultModelId ?? data?.defaultModelId ?? data?.effectiveModelId ?? '';
+  const supportedModelIds = selectedProviderEntry?.supportedModelIds ?? [];
+  const effectiveModelId = modelOverride.trim() || defaultModelId;
+  const retiringDate = selectedProviderEntry?.retiringModels?.[effectiveModelId] ?? null;
+  const retiredModelMigratedFrom = data?.retiredModelMigratedFrom ?? null;
+  const showsAdaptiveThinkingNote =
+    providerId === 'anthropic' && effectiveModelId === 'claude-haiku-5-5';
   const budgetNumber = (() => {
     const parsed = Number(budgetInput);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
@@ -183,6 +189,7 @@ export function CompanyAISettingsCard() {
             <input
               id="ai-model-input"
               type="text"
+              list={supportedModelIds.length > 0 ? 'ai-model-options' : undefined}
               className="w-full border-0 bg-transparent p-0 text-inherit outline-none placeholder:text-fg4"
               value={modelOverride}
               onChange={event => setModelLocal(event.target.value)}
@@ -192,7 +199,43 @@ export function CompanyAISettingsCard() {
               data-testid="ai-model-input"
             />
           </span>
+          {supportedModelIds.length > 0 && (
+            <datalist id="ai-model-options">
+              {supportedModelIds.map(id => (
+                <option key={id} value={id} />
+              ))}
+            </datalist>
+          )}
           <p className="help">{t('aiSettings:card.modelHint')}</p>
+          {showsAdaptiveThinkingNote && (
+            <p className="help text-fg2" data-testid="ai-adaptive-thinking-note">
+              {t('aiSettings:card.haikuAdaptiveThinkingHint')}
+            </p>
+          )}
+          {retiringDate !== null && (
+            <div
+              className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900"
+              role="status"
+              data-testid="ai-model-retiring-warning"
+            >
+              {t('aiSettings:card.modelRetiringWarning', {
+                model: effectiveModelId,
+                date: retiringDate,
+              })}
+            </div>
+          )}
+          {retiredModelMigratedFrom !== null && (
+            <div
+              className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900"
+              role="status"
+              data-testid="ai-retired-model-migrated-notice"
+            >
+              {t('aiSettings:card.retiredModelMigratedNotice', {
+                retiredModel: retiredModelMigratedFrom,
+                defaultModelId,
+              })}
+            </div>
+          )}
         </div>
       </div>
 

@@ -9,7 +9,10 @@
  */
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 
+import { createModuleLogger } from '../../../logging/logger.js';
 import type { AIProvider, ModelPricing, ProviderPricing, TokenUsage } from './types.js';
+
+const logger = createModuleLogger('ai.providers.anthropic');
 
 let loadedAnthropicSdk: typeof import('@ai-sdk/anthropic') | null = null;
 let anthropicSdkPromise: Promise<typeof import('@ai-sdk/anthropic')> | null = null;
@@ -28,82 +31,95 @@ function requireAnthropicSdk(): typeof import('@ai-sdk/anthropic') {
 }
 
 /**
- * USD per 1M tokens. Operator updates this table when Anthropic
- * publishes new model pricing or when a new Sonnet / Opus / Haiku
- * revision lands. The default model id below is what
- * `defaultModelId` resolves to when the tenant hasn't picked an
- * override.
- *
- * Each entry lists either an alias (`claude-sonnet-4-6`) or a pinned
- * snapshot (`claude-sonnet-4-5-20250929`). Aliases route to the
- * latest snapshot Anthropic publishes; snapshots are the safe pin
- * once production traffic depends on a specific behaviour. The audit
- * log carries whatever id the caller resolved, so historical cost
- * math stays correct across alias rotations.
- *
- * Default ships as Haiku 4.5 — significantly cheaper than Sonnet
- * (~$1 / $5 per 1M vs $3 / $15) and more than capable for the
- * connection-test smoke and most  co-pilot turns. Operators
- * with a higher quality bar can flip to Sonnet 4.6 (or Opus 4.7) per
- * tenant via the AI Settings card.
+ * USD per 1M tokens. Default ships as `claude-haiku-5-5` (adaptive thinking
+ * enabled by default; tiered prompt pricing at 100k prompt tokens).
  */
-const PRICING_TABLE: Readonly<Record<string, ModelPricing>> = {
-  // Haiku 4.5 — default. Lowest cost, fastest latency.
-  'claude-haiku-4-5': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
-  'claude-haiku-4-5-20251001': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
-  // Sonnet family — production chat / tool-calling. 4.6 is the alias
-  // currently published; 4.5 still listed for callers who pin the
-  // older snapshot.
-  'claude-sonnet-4-6': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-  'claude-sonnet-4-5': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-  'claude-sonnet-4-5-20250929': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-  // Opus family — premium tier; ~5x Sonnet cost. Use only when the
-  // workload genuinely needs the strongest reasoning.
-  'claude-opus-4-7': { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
-  'claude-opus-4-6': { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
-  'claude-opus-4-5-20251101': { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
-  'claude-opus-4-1': { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
-  'claude-opus-4-1-20250805': { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
+const HAIKU_5_5_SHORT_PROMPT_LIMIT = 100_000;
+const HAIKU_5_5_SHORT_PRICING: ModelPricing = {
+  input: 0.1,
+  output: 0.5,
+  cacheRead: 0.01,
+  cacheWrite: 0.125,
+};
+const HAIKU_5_5_LONG_PRICING: ModelPricing = {
+  input: 0.5,
+  output: 2.5,
+  cacheRead: 0.05,
+  cacheWrite: 0.625,
 };
 
-const FALLBACK_MODEL_ID = 'claude-haiku-4-5';
+const PRICING_TABLE: Readonly<Record<string, ModelPricing>> = {
+  // Haiku 5.5 — default. Table exposes the upper prompt tier as conservative cap;
+  // calculateCostUsd applies the 100k-token tier split dynamically.
+  'claude-haiku-5-5': HAIKU_5_5_LONG_PRICING,
+  // Haiku 4.5 — previous generation, still active.
+  'claude-haiku-4-5': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+  'claude-haiku-4-5-20251001': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+  // Sonnet family.
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+  'claude-sonnet-4-6': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  'claude-sonnet-4-5': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  // Opus family. Opus 4.5 retires on 2027-01-22.
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
+  'claude-opus-5': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-7': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-6': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-5': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-5-20251101': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+};
+
+const DEFAULT_MODEL_ID = 'claude-haiku-5-5';
+
+export const RETIRED_ANTHROPIC_MODEL_IDS = [
+  'claude-sonnet-4-5-20250929',
+  'claude-opus-4-1',
+  'claude-opus-4-1-20250805',
+] as const;
+
+const RETIRING_ANTHROPIC_MODELS: Readonly<Record<string, string>> = {
+  'claude-opus-4-5': '2027-01-22',
+  'claude-opus-4-5-20251101': '2027-01-22',
+};
+
+const SUPPORTED_ANTHROPIC_MODEL_IDS: readonly string[] = Object.keys(PRICING_TABLE);
+
+const MOST_EXPENSIVE_PRICING: ModelPricing = Object.values(PRICING_TABLE).reduce(
+  (max, row) => ({
+    input: Math.max(max.input, row.input),
+    output: Math.max(max.output, row.output),
+    cacheRead: Math.max(max.cacheRead, row.cacheRead),
+    cacheWrite: Math.max(max.cacheWrite, row.cacheWrite),
+  }),
+  { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+);
 
 /**
- * Returns the pricing row for `modelId` or falls back to
- * `FALLBACK_MODEL_ID`. Throws (Categoría B per ) when the
- * fallback itself is missing — that is a programmer-assert: the
- * registry is statically defined above, so this branch only fires
- * if someone removes the fallback row without updating
- * `FALLBACK_MODEL_ID`.  — added the explicit guard so
- * `noUncheckedIndexedAccess` can narrow the lookup to a defined row.
+ * Resolve pricing for a known Anthropic model id, applying Haiku 5.5 prompt
+ * length tiers. Unknown ids bill at the highest known tier with a warning so
+ * budget enforcement never under-reports spend.
  */
-function resolvePricingRow(modelId: string): {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-} {
-  const row = PRICING_TABLE[modelId] ?? PRICING_TABLE[FALLBACK_MODEL_ID];
-  if (!row) {
-    throw new Error(
-      `anthropic provider: PRICING_TABLE missing fallback model ${FALLBACK_MODEL_ID}`,
-      {
-        cause: {
-          provider: 'anthropic',
-          requestedModel: modelId,
-          fallbackModel: FALLBACK_MODEL_ID,
-          catalog: 'PRICING_TABLE',
-        },
-      }
-    );
+function resolvePricingRow(modelId: string, usage: TokenUsage): ModelPricing {
+  if (modelId === 'claude-haiku-5-5') {
+    const promptTokens = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+    return promptTokens <= HAIKU_5_5_SHORT_PROMPT_LIMIT
+      ? HAIKU_5_5_SHORT_PRICING
+      : HAIKU_5_5_LONG_PRICING;
   }
-  return row;
+  const row = PRICING_TABLE[modelId];
+  if (row) return row;
+
+  logger.warn(
+    { provider: 'anthropic', modelId, fallbackPricing: MOST_EXPENSIVE_PRICING },
+    'Unknown Anthropic model id reached cost settlement; billing at highest known tier'
+  );
+  return MOST_EXPENSIVE_PRICING;
 }
 
 const PRICING: ProviderPricing = {
   models: PRICING_TABLE,
   calculateCostUsd(modelId: string, usage: TokenUsage): number {
-    const row = resolvePricingRow(modelId);
+    const row = resolvePricingRow(modelId, usage);
     return (
       (usage.inputTokens / 1_000_000) * row.input +
       (usage.outputTokens / 1_000_000) * row.output +
@@ -115,7 +131,10 @@ const PRICING: ProviderPricing = {
 
 export const anthropicProvider: AIProvider = {
   id: 'anthropic',
-  defaultModelId: FALLBACK_MODEL_ID,
+  defaultModelId: DEFAULT_MODEL_ID,
+  supportedModelIds: SUPPORTED_ANTHROPIC_MODEL_IDS,
+  retiringModels: RETIRING_ANTHROPIC_MODELS,
+  retiredModelIds: RETIRED_ANTHROPIC_MODEL_IDS,
   pricing: PRICING,
 
   isConfigured(): boolean {

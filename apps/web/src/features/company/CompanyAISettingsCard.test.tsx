@@ -96,10 +96,17 @@ type SettingsPayload = {
   modelId: string | null;
   defaultModelId: string;
   effectiveModelId: string;
+  retiredModelMigratedFrom?: string | null;
   providerConfigured: boolean;
   currentMonthSpendUsd: number;
   currentMonthUnknownCostCalls: number;
-  availableProviders: Array<{ id: string; defaultModelId: string; isImplemented: boolean }>;
+  availableProviders: Array<{
+    id: string;
+    defaultModelId: string;
+    supportedModelIds?: readonly string[];
+    retiringModels?: Readonly<Record<string, string>>;
+    isImplemented: boolean;
+  }>;
   transcriptionAvailable: boolean;
   // per-site monthly quota projection.
   quotas: {
@@ -119,8 +126,19 @@ const defaultSettings: SettingsPayload = {
   currentMonthSpendUsd: 0,
   currentMonthUnknownCostCalls: 0,
   availableProviders: [
-    { id: 'anthropic', defaultModelId: 'claude-haiku-4-5', isImplemented: true },
-    { id: 'openai', defaultModelId: 'gpt-4.1-mini', isImplemented: true },
+    {
+      id: 'anthropic',
+      defaultModelId: 'claude-haiku-5-5',
+      supportedModelIds: ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-4-5'],
+      retiringModels: { 'claude-opus-4-5': '2027-01-22' },
+      isImplemented: true,
+    },
+    {
+      id: 'openai',
+      defaultModelId: 'gpt-4.1-mini',
+      supportedModelIds: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o'],
+      isImplemented: true,
+    },
     { id: 'ollama', defaultModelId: 'llama3.2', isImplemented: true },
   ],
   transcriptionAvailable: true,
@@ -421,5 +439,29 @@ describe('CompanyAISettingsCard ( slice 2 — Test transcription)', () => {
     expect(screen.getByTestId('ai-unknown-cost-warning')).toHaveTextContent(
       '1 llamada de este mes no tiene una estimación de costo del proveedor'
     );
+  });
+
+  it('shows the adaptive thinking hint for claude-haiku-5-5 and retirement/migration notices', async () => {
+    mockSettingsState = {
+      ...defaultSettings,
+      providerId: 'anthropic',
+      modelId: null,
+      defaultModelId: 'claude-haiku-5-5',
+      effectiveModelId: 'claude-haiku-5-5',
+      retiredModelMigratedFrom: 'claude-sonnet-4-5-20250929',
+    };
+    render(<CompanyAISettingsCard />);
+    expect(screen.getByTestId('ai-adaptive-thinking-note')).toHaveTextContent(
+      'claude-haiku-5-5 uses adaptive thinking by default.'
+    );
+    expect(screen.getByTestId('ai-retired-model-migrated-notice')).toHaveTextContent(
+      'claude-sonnet-4-5-20250929'
+    );
+
+    fireEvent.change(screen.getByTestId('ai-model-input'), {
+      target: { value: 'claude-opus-4-5' },
+    });
+    expect(screen.queryByTestId('ai-adaptive-thinking-note')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ai-model-retiring-warning')).toHaveTextContent('2027-01-22');
   });
 });
