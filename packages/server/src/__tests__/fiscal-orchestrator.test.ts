@@ -917,7 +917,9 @@ describe('emitFiscalDocument', () => {
     const nitRow = await db
       .select({ id: identificationTypes.id })
       .from(identificationTypes)
-      .where(and(eq(identificationTypes.tenantId, harness.tenantId), eq(identificationTypes.code, 'NIT')))
+      .where(
+        and(eq(identificationTypes.tenantId, harness.tenantId), eq(identificationTypes.code, 'NIT'))
+      )
       .get();
     for (const [suffix, taxId, idTypeId] of [
       ['punct', '---', null],

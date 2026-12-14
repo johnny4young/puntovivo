@@ -319,8 +319,9 @@ describe('sales.create — Colombian sale document', () => {
       buyerEmail: null,
     });
     const customerXml =
-      /<cac:AccountingCustomerParty>.*<\/cac:AccountingCustomerParty>/.exec(doc.xmlRef ?? '')?.[0] ??
-      '';
+      /<cac:AccountingCustomerParty>.*<\/cac:AccountingCustomerParty>/.exec(
+        doc.xmlRef ?? ''
+      )?.[0] ?? '';
     expect(customerXml).toContain('schemeName="13"');
     expect(customerXml).not.toContain('schemeID=');
   });

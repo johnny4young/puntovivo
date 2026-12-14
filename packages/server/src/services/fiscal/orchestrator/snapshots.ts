@@ -135,8 +135,7 @@ export async function resolveBuyer(
   let taxIdTypeCode = abbrToDianCode(
     readCatalogCode(tx, tenantId, identificationTypes, row.identificationTypeId)
   );
-  const baseTaxId =
-    taxIdTypeCode === '31' ? trimmedTaxId.replace(/\s*-\s*\d$/, '') : trimmedTaxId;
+  const baseTaxId = taxIdTypeCode === '31' ? trimmedTaxId.replace(/\s*-\s*\d$/, '') : trimmedTaxId;
   if (
     !trimmedTaxId ||
     baseTaxId.replace(/[.\s-]/g, '').length === 0 ||

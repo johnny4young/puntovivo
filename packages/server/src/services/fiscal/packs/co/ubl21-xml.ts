@@ -151,7 +151,9 @@ function isConsumidorFinal(input: FiscalAdapterIssueInput): boolean {
 function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
   const consumidorFinal = isConsumidorFinal(input);
   const deeFamily = isDeeFamily(input);
-  const taxIdTypeCode = consumidorFinal ? CONSUMIDOR_FINAL.taxIdTypeCode : input.buyer.taxIdTypeCode;
+  const taxIdTypeCode = consumidorFinal
+    ? CONSUMIDOR_FINAL.taxIdTypeCode
+    : input.buyer.taxIdTypeCode;
   const buyerTaxId = consumidorFinal ? CONSUMIDOR_FINAL.taxId : input.buyer.taxId;
   const buyerName = consumidorFinal ? CONSUMIDOR_FINAL.name : input.buyer.name;
   const buyerAttrs = companyIdAttributes(taxIdTypeCode, buyerTaxId);
@@ -338,9 +340,7 @@ function taxScheme(code: string): string {
 function companyIdAttributes(taxIdTypeCode: string, taxIdDigits: string): string {
   const digits = taxIdDigits.replace(/\D/g, '');
   const dvAttr =
-    taxIdTypeCode === DIAN_NIT_TYPE_CODE &&
-    digits.length >= 5 &&
-    digits !== CONSUMIDOR_FINAL.taxId
+    taxIdTypeCode === DIAN_NIT_TYPE_CODE && digits.length >= 5 && digits !== CONSUMIDOR_FINAL.taxId
       ? ` schemeID="${computeNitVerificationDigit(digits)}"`
       : '';
   return `schemeAgencyID="${DIAN_SCHEME_AGENCY_ID}" schemeAgencyName="${escapeXml(DIAN_SCHEME_AGENCY_NAME)}"${dvAttr} schemeName="${escapeXml(taxIdTypeCode)}"`;
