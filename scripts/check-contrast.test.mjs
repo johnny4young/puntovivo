@@ -30,7 +30,7 @@ import {
   evaluateScope,
   resolveCustomProperty,
   resolveThemeScopes,
-  findWhiteOnPrimary,
+  findWhiteOnStrongFill,
   runCli,
   runSourceCheck,
 } from './check-contrast.mjs';
@@ -501,13 +501,21 @@ test('contrast gate explains why an enforced theme pair cannot be measured', asy
   );
 });
 
-test('findWhiteOnPrimary reports white text on every strong primary fill', () => {
+test('findWhiteOnStrongFill reports white text on every strong fill', () => {
   const unsafe = [
     '<button className="rounded bg-primary-700 px-3 text-white" />',
     '<b className="bg-primary-600 text-white" />',
     '<b className="bg-primary-950 text-white/70" />',
     '<b className="bg-primary text-white hover:bg-primary-700" />',
     '<b className="bg-primary text-white" />',
+    '<b className="bg-primary-500 text-white" />',
+    '<aside className="rounded-3xl bg-secondary-950 p-7 text-white" />',
+    '<b className="bg-secondary text-white" />',
+    '<button className="bg-danger-600 text-white hover:bg-danger-700" />',
+    '<b className="bg-danger-700 text-white" />',
+    '<b className="bg-destructive text-white" />',
+    '<b className="bg-success-600 text-white" />',
+    '<b className="bg-warning-500 text-white" />',
     '<b className="bg-gradient-to-br from-primary-950 to-primary-800 text-white" />',
     "<b className={cn('text-white', on ? 'bg-primary-700' : 'bg-muted')} />",
     "<b className={cn('text-white', on && 'bg-primary-700')} />",
@@ -516,29 +524,33 @@ test('findWhiteOnPrimary reports white text on every strong primary fill', () =>
     "const tone = { active: 'bg-primary-700 text-white' };",
   ];
   for (const source of unsafe) {
-    assert.deepEqual(findWhiteOnPrimary(`\n${source}`, 'sample.tsx'), [2], source);
+    assert.deepEqual(findWhiteOnStrongFill(`\n${source}`, 'sample.tsx'), [2], source);
   }
 });
 
-test('findWhiteOnPrimary allows paired foregrounds and separate branches', () => {
+test('findWhiteOnStrongFill allows paired foregrounds and separate branches', () => {
   const safe = [
     '<b className="bg-primary text-primary-foreground hover:bg-primary-800" />',
-    '<b className="bg-danger-700 text-white" />',
+    '<b className="bg-destructive text-destructive-foreground" />',
+    '<b className="bg-danger-600 text-destructive-foreground hover:bg-danger-700" />',
+    '<b className="bg-secondary-950 text-secondary-50" />',
+    '<b className="bg-danger-50 text-danger-700" />',
+    '<b className="bg-rail text-white" />',
     '<b className="checked:bg-primary-600" />',
     '<b className="border-primary-700 text-white" />',
-    "<b className={on ? 'bg-primary-800 text-primary-foreground' : 'bg-danger-700 text-white'} />",
-    "<b className={cn('p-2', on ? 'bg-primary-800' : 'bg-danger-700 text-white')} />",
+    "<b className={on ? 'bg-primary-800 text-primary-foreground' : 'bg-rail text-white'} />",
+    "<b className={cn('p-2', on ? 'bg-primary-800' : 'bg-rail text-white')} />",
   ];
   for (const source of safe) {
-    assert.deepEqual(findWhiteOnPrimary(source, 'sample.tsx'), [], source);
+    assert.deepEqual(findWhiteOnStrongFill(source, 'sample.tsx'), [], source);
   }
 });
 
-test('findWhiteOnPrimary reads @apply rules and ignores CSS comments', () => {
+test('findWhiteOnStrongFill reads @apply rules and ignores CSS comments', () => {
   const css =
     '/* @apply bg-primary-700 text-white;\n */\n.a {\n  @apply bg-primary-700 text-white;\n}';
-  assert.deepEqual(findWhiteOnPrimary(css, 'sample.css'), [4]);
-  assert.deepEqual(findWhiteOnPrimary('.a { @apply bg-primary-700; }', 'sample.css'), []);
+  assert.deepEqual(findWhiteOnStrongFill(css, 'sample.css'), [4]);
+  assert.deepEqual(findWhiteOnStrongFill('.a { @apply bg-primary-700; }', 'sample.css'), []);
 });
 
 test('runSourceCheck fails on a finding or an empty folder', () => {

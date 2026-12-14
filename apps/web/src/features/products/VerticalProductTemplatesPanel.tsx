@@ -95,7 +95,7 @@ export function VerticalProductTemplatesPanel({
             <button
               key={template.id}
               type="button"
-              className="rounded-xl border border-line bg-white px-3 py-3 text-left transition hover:border-primary-300 hover:bg-primary-50"
+              className="rounded-xl border border-line bg-surface px-3 py-3 text-left transition hover:border-primary-300 hover:bg-primary-50"
               data-testid={`product-template-${template.id}`}
               onClick={() => applyTemplate(template.id)}
             >

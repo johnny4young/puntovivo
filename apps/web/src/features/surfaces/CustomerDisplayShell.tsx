@@ -35,7 +35,7 @@ export function CustomerDisplayShell() {
       className="flex min-h-screen flex-col bg-gradient-to-br from-primary-50 to-secondary-50 text-secondary-950"
       data-testid="customer-display-shell"
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/70 bg-white/80 px-5 py-3 backdrop-blur sm:px-8">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/70 dark:border-line bg-surface/80 px-5 py-3 backdrop-blur sm:px-8">
         <div className="flex min-w-0 items-center gap-3">
           <span
             className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-primary font-display text-sm font-bold text-primary-foreground shadow-sm"
@@ -60,7 +60,7 @@ export function CustomerDisplayShell() {
             id="customer-display-language"
             value={language}
             onChange={event => handleLanguageChange(event.target.value as LanguagePreference)}
-            className="min-h-11 rounded-xl border border-line bg-white px-3 text-sm font-semibold text-secondary-700"
+            className="min-h-11 rounded-xl border border-line bg-surface px-3 text-sm font-semibold text-secondary-700"
           >
             <option value="system">{t('common:language.options.system')}</option>
             <option value="es">{t('common:language.options.es')}</option>
@@ -69,7 +69,7 @@ export function CustomerDisplayShell() {
           <button
             type="button"
             onClick={() => window.close()}
-            className="grid h-11 w-11 place-items-center rounded-xl border border-line bg-white text-secondary-600 transition hover:border-danger-300 hover:text-danger-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary-100"
+            className="grid h-11 w-11 place-items-center rounded-xl border border-line bg-surface text-secondary-600 transition hover:border-danger-300 hover:text-danger-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary-100"
             aria-label={t('customerDisplay:shell.close')}
             title={t('customerDisplay:shell.close')}
             data-testid="customer-display-close"

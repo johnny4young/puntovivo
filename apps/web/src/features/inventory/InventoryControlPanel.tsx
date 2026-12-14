@@ -231,7 +231,7 @@ function ReplenishmentTable({
             <th className="px-4 py-3 text-right">{t('replenishment.suggested')}</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-secondary-200 bg-white">
+        <tbody className="divide-y divide-secondary-200 bg-surface">
           {items.map(item => (
             <tr key={item.productId}>
               <td className="px-4 py-3">
@@ -429,7 +429,7 @@ function SiteInventoryControlPanel({ currentSite }: { currentSite: InventorySite
                   <th className="px-4 py-3 text-right">{t('inventoryControls:count.actions')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-secondary-200 bg-white">
+              <tbody className="divide-y divide-secondary-200 bg-surface">
                 {sessions.map(session => (
                   <tr key={session.id}>
                     <td className="px-4 py-3">{formatDateTime(session.createdAt)}</td>

@@ -20,8 +20,8 @@
  * are supported: translucent contrast needs a compositing backdrop that this
  * static token-only check does not know.
  *
- * It also scans the web source for white text on a strong primary fill. That
- * ramp turns light in dark mode, so white only passes AA in light mode.
+ * It also scans the web source for white text on a strong fill. The color
+ * ramps turn light in dark mode, so white cannot pass AA in both themes.
  *
  * Wired into `ci:web` after the bundle-size gate.
  *
@@ -62,6 +62,13 @@ export const ENFORCED_PAIRS = [
   ['primary-950', 'primary-foreground'],
   ['secondary', 'secondary-foreground'],
   ['destructive', 'destructive-foreground'],
+  // Strong fills that flip with the theme and keep a paired foreground.
+  ['danger-600', 'destructive-foreground'],
+  ['danger-700', 'destructive-foreground'],
+  ['success-700', 'surface'],
+  ['secondary-950', 'secondary-50'],
+  ['secondary-950', 'secondary-300'],
+  ['secondary-900', 'secondary-50'],
   // slice B: `text-muted-foreground` is the canonical "dim
   // body" text token in this codebase. It renders against three
   // surface colors in practice — the page `--background`, the
@@ -400,7 +407,8 @@ export async function runCli({ themeFile = DEFAULT_THEME_FILE } = {}) {
   return 0;
 }
 
-const STRONG_PRIMARY_FILL = /^(?:bg|from|via|to)-primary(?:-(?:[6-8]00|9[05]0))?$/;
+const STRONG_FILL =
+  /^(?:bg|from|via|to)-(?:primary|secondary|destructive|(?:primary|secondary|danger|success|warning)-(?:[5-8]00|9[05]0))$/;
 const WHITE_TEXT = /^text-white$/;
 
 /** Keep only the classes this check compares, without variants or opacity. */
@@ -408,7 +416,7 @@ function relevantClasses(text) {
   return text
     .split(/\s+/)
     .map(token => token.split(':').at(-1).replace(/^!|!$/g, '').split('/')[0])
-    .filter(token => STRONG_PRIMARY_FILL.test(token) || WHITE_TEXT.test(token))
+    .filter(token => STRONG_FILL.test(token) || WHITE_TEXT.test(token))
     .join(' ');
 }
 
@@ -461,11 +469,11 @@ function classAlternatives(node) {
 
 const isUnsafe = classes => {
   const tokens = classes.split(' ');
-  return tokens.some(t => STRONG_PRIMARY_FILL.test(t)) && tokens.some(t => WHITE_TEXT.test(t));
+  return tokens.some(t => STRONG_FILL.test(t)) && tokens.some(t => WHITE_TEXT.test(t));
 };
 
-/** Return the 1-based lines that put white text on a strong primary fill. */
-export function findWhiteOnPrimary(source, fileName) {
+/** Return the 1-based lines that put white text on a strong fill. */
+export function findWhiteOnStrongFill(source, fileName) {
   if (fileName.endsWith('.css')) {
     // Blank the comments but keep their line breaks so reported lines stay exact.
     const css = source.replace(/\/\*[\s\S]*?\*\//g, text => text.replace(/[^\n]/g, ' '));
@@ -509,17 +517,17 @@ export function runSourceCheck({ sourceDir = DEFAULT_SOURCE_DIR } = {}) {
     return 1;
   }
   const findings = files.flatMap(file =>
-    findWhiteOnPrimary(readFileSync(file, 'utf8'), file).map(
+    findWhiteOnStrongFill(readFileSync(file, 'utf8'), file).map(
       line => `  - ${relative(REPO_ROOT, file)}:${line}`
     )
   );
   if (findings.length > 0) {
     console.error(
-      `check-contrast: white text on a strong primary fill is unreadable in dark mode; use text-primary-foreground:\n${findings.join('\n')}`
+      `check-contrast: white text on a strong fill fails AA in at least one theme; use the paired foreground (text-primary-foreground, text-destructive-foreground, text-secondary-50 or text-surface):\n${findings.join('\n')}`
     );
     return 1;
   }
-  console.log(`PASS: no white text on a strong primary fill in ${files.length} source files.`);
+  console.log(`PASS: no white text on a strong fill in ${files.length} source files.`);
   return 0;
 }
 

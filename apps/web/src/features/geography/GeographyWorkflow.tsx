@@ -70,7 +70,7 @@ export function GeographyLevelNav({
               className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg border text-xs font-bold ${
                 selected
                   ? 'border-primary-foreground/20 bg-primary-foreground/10 text-primary-foreground'
-                  : 'border-secondary-200 bg-white text-secondary-700'
+                  : 'border-secondary-200 bg-surface text-secondary-700'
               }`}
               aria-hidden="true"
             >
