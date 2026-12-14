@@ -1652,6 +1652,73 @@ describe('Collections tRPC Routers', () => {
         });
       });
 
+      it('erases a customer from the history of a promotion given to someone else', async () => {
+        const caller = appRouter.createCaller(adminCtx());
+        const db = getDatabase();
+        const suffix = nanoid(6);
+        const former = await caller.customers.create({ name: `Former ${suffix}` });
+        const next = await caller.customers.create({ name: `Next ${suffix}` });
+        const rule = {
+          ruleKind: 'percentage' as const,
+          discountPct: 10,
+          minQuantity: 1,
+          priority: 0,
+          combinable: false,
+        };
+        const created = await caller.promotions.create({
+          ...rule,
+          name: `VIP ${former.name}`,
+          customerId: former.id,
+        });
+        await db.insert(syncConflicts).values({
+          id: `reassigned-conflict-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'promotions',
+          entityId: created.id,
+          localData: { id: created.id, customerId: next.id, name: `VIP ${next.name}` },
+          remoteData: { id: created.id, customerId: former.id, name: `VIP ${former.name}` },
+          status: 'pending',
+        });
+        await caller.promotions.update({
+          ...rule,
+          id: created.id,
+          version: created.version,
+          name: `VIP ${next.name}`,
+          customerId: next.id,
+        });
+
+        await caller.customers.delete({ id: former.id });
+
+        const promotion = db.select().from(promotions).where(eq(promotions.id, created.id)).get();
+        expect(promotion).toMatchObject({ customerId: next.id, name: `VIP ${next.name}` });
+        const outbox = db
+          .select()
+          .from(syncOutbox)
+          .where(eq(syncOutbox.entityId, created.id))
+          .all();
+        expect(outbox.map(row => row.operation)).toContain('create');
+        const conflict = db
+          .select()
+          .from(syncConflicts)
+          .where(eq(syncConflicts.entityId, created.id))
+          .get();
+        expect(conflict).toMatchObject({
+          status: 'pending',
+          localData: { customerId: next.id },
+          remoteData: { customerId: null, name: '—' },
+        });
+        const audits = db
+          .select()
+          .from(auditLogs)
+          .where(eq(auditLogs.resourceId, created.id))
+          .all();
+        expect(audits.length).toBeGreaterThan(0);
+        for (const copies of [outbox, conflict, audits]) {
+          expect(JSON.stringify(copies)).not.toContain(former.id);
+          expect(JSON.stringify(copies)).not.toContain(former.name);
+        }
+      });
+
       it('archives and unlinks exclusive promotions when deleting or anonymizing a customer', async () => {
         const caller = appRouter.createCaller(adminCtx());
         const db = getDatabase();

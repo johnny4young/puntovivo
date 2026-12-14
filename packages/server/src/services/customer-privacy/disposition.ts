@@ -6,7 +6,7 @@
  * fiscal and financial evidence remains intact under its original retention
  * obligations.
  */
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql, type AnyColumn } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
@@ -153,6 +153,55 @@ export function countExclusiveCustomerPromotions(
 
 const UNSYNCED_OUTBOX_STATUSES = ['queued', 'retrying', 'submitting', 'dead_letter'] as const;
 
+const namesCustomer = (snapshot: AnyColumn, customerId: string) =>
+  sql`json_extract(${snapshot}, '$.customerId') = ${customerId}`;
+
+/** Sync copies of promotions that were this customer's before being given to another one. */
+function scrubReassignedPromotionCopies(
+  tx: DatabaseInstance,
+  args: { tenantId: string; customerId: string }
+): void {
+  const copies = tx
+    .select({ id: syncOutbox.id, promotion: promotions })
+    .from(syncOutbox)
+    .innerJoin(
+      promotions,
+      and(eq(promotions.id, syncOutbox.entityId), eq(promotions.tenantId, args.tenantId))
+    )
+    .where(
+      and(
+        eq(syncOutbox.tenantId, args.tenantId),
+        eq(syncOutbox.entityType, 'promotions'),
+        namesCustomer(syncOutbox.payload, args.customerId),
+        sql`${promotions.customerId} IS NOT ${args.customerId}`
+      )
+    )
+    .all();
+  // The operation stays queued, with the state the promotion has today.
+  for (const copy of copies) {
+    tx.update(syncOutbox)
+      .set({ payload: { ...copy.promotion } })
+      .where(and(eq(syncOutbox.tenantId, args.tenantId), eq(syncOutbox.id, copy.id)))
+      .run();
+  }
+
+  for (const side of ['localData', 'remoteData'] as const) {
+    const snapshot = syncConflicts[side];
+    tx.update(syncConflicts)
+      .set({
+        [side]: sql`json_set(${snapshot}, '$.customerId', null, '$.name', ${ANONYMIZED_CUSTOMER_NAME})`,
+      })
+      .where(
+        and(
+          eq(syncConflicts.tenantId, args.tenantId),
+          eq(syncConflicts.entityType, 'promotions'),
+          namesCustomer(snapshot, args.customerId)
+        )
+      )
+      .run();
+  }
+}
+
 /**
  * Archives, scrubs, and unlinks customer-exclusive promotions before deleting
  * or anonymizing the customer. Archiving prevents a null `customerId` from
@@ -174,11 +223,10 @@ export function releaseCustomerExclusivePromotions(
     .where(and(eq(promotions.tenantId, args.tenantId), eq(promotions.customerId, args.customerId)))
     .all();
 
-  if (rows.length === 0) {
-    return [];
-  }
+  scrubReassignedPromotionCopies(tx, args);
 
-  // Earlier promotion snapshots carry the customer's id and often their name.
+  // Earlier snapshots carry the customer's id and often their name, also in
+  // promotions that now belong to somebody else.
   const priorPromotionAuditIds = tx
     .select({ id: auditLogs.id })
     .from(auditLogs)
@@ -186,9 +234,13 @@ export function releaseCustomerExclusivePromotions(
       and(
         eq(auditLogs.tenantId, args.tenantId),
         eq(auditLogs.resourceType, 'promotion'),
-        inArray(
-          auditLogs.resourceId,
-          rows.map(row => row.id)
+        or(
+          inArray(
+            auditLogs.resourceId,
+            rows.map(row => row.id)
+          ),
+          namesCustomer(auditLogs.before, args.customerId),
+          namesCustomer(auditLogs.after, args.customerId)
         )
       )
     )
