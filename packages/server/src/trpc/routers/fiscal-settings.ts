@@ -62,6 +62,7 @@ import {
   readCoFiscalSettings,
   toCoFiscalSettingsView,
   validateCoEmissionConfig,
+  validateCoIssuerProfile,
   type CoFiscalSettingsPatch,
 } from '../../services/fiscal/packs/co/settings.js';
 import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
@@ -143,7 +144,7 @@ export const fiscalSettingsRouter = router({
     return {
       countryCode: 'CO' as const,
       settings: toCoFiscalSettingsView(co),
-      validation: validateCoEmissionConfig(co),
+      validation: validateCoIssuerProfile(co),
       providerId: adapter.providerId,
       maturity: adapter.maturity,
     };
@@ -399,7 +400,7 @@ export const fiscalSettingsRouter = router({
     const nowIso = new Date().toISOString();
     let nextCo = readCoFiscalSettings(null);
     const restoredDocIds: string[] = [];
-    let validation = validateCoEmissionConfig(nextCo);
+    let validation = validateCoIssuerProfile(nextCo);
 
     const rearmed = ctx.db.transaction(tx => {
       const tenantRow = tx
@@ -502,7 +503,7 @@ export const fiscalSettingsRouter = router({
           details: { field: 'fiscal.co.municipalityCode' },
         });
       }
-      validation = validateCoEmissionConfig(nextCo);
+      validation = validateCoIssuerProfile(nextCo);
       const afterCo = toCoFiscalSettingsView(nextCo);
 
       tx.update(tenants)
@@ -535,7 +536,7 @@ export const fiscalSettingsRouter = router({
             }
           : {}),
       });
-      if (!nextCo.enabled || !validation.ok) return 0;
+      if (!nextCo.enabled || !validateCoEmissionConfig(nextCo).ok) return 0;
       return rearmConfigurationBlockedIntents(tx, {
         tenantId: ctx.tenantId,
         actorId: ctx.user!.id,

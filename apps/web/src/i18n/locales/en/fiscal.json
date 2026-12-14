@@ -212,9 +212,9 @@
       "issueCodes": {
         "MISSING_NIT": "Issuer NIT is missing or its verification digit is invalid",
         "MISSING_SOFTWARE": "DIAN software ID or PIN is missing",
-        "MISSING_ORGANIZATION_TYPE": "Issuer person type is required for production",
-        "MISSING_TAX_LEVEL_CODE": "DIAN tax responsibilities are required for production",
-        "MISSING_ISSUER_ADDRESS": "Fiscal address with DANE municipality and department codes is required for production"
+        "MISSING_ORGANIZATION_TYPE": "Issuer person type is missing",
+        "MISSING_TAX_LEVEL_CODE": "DIAN tax responsibility or VAT regime is missing",
+        "MISSING_ISSUER_ADDRESS": "Fiscal address with DANE municipality and department codes is missing"
       },
       "actions": {
         "save": "Save",

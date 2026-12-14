@@ -212,9 +212,9 @@
       "issueCodes": {
         "MISSING_NIT": "Falta el NIT del emisor o su dígito de verificación no es válido",
         "MISSING_SOFTWARE": "Falta el identificador o el PIN del software DIAN",
-        "MISSING_ORGANIZATION_TYPE": "El tipo de persona del emisor es obligatorio en producción",
-        "MISSING_TAX_LEVEL_CODE": "Las responsabilidades fiscales DIAN son obligatorias en producción",
-        "MISSING_ISSUER_ADDRESS": "La dirección fiscal con códigos DANE de municipio y departamento es obligatoria en producción"
+        "MISSING_ORGANIZATION_TYPE": "Falta el tipo de persona del emisor",
+        "MISSING_TAX_LEVEL_CODE": "Falta la responsabilidad fiscal ante la DIAN o el régimen de IVA",
+        "MISSING_ISSUER_ADDRESS": "Falta la dirección fiscal con los códigos DANE de municipio y departamento"
       },
       "actions": {
         "save": "Guardar",
