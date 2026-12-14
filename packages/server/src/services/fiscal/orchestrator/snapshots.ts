@@ -10,6 +10,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
+  cashSessions,
   customers,
   fiscalIdentificationTypes,
   identificationTypes,
@@ -19,10 +20,14 @@ import {
   saleReturns,
   saleItems,
   saleItemTaxComponents,
+  sales,
+  sites,
   units,
+  users,
 } from '../../../db/schema.js';
 import { roundMoney } from '../../../lib/money.js';
 import { CONSUMIDOR_FINAL } from '../cufe.js';
+import type { FiscalPosRegister } from '../adapter.js';
 import type { ResolvedBuyer, ResolvedLine } from './types.js';
 import type { FiscalDocumentSource } from '../../../db/schema.js';
 import { abbrToDianCode } from './helpers.js';
@@ -122,6 +127,29 @@ export async function resolveBuyer(
     department: row.state,
     country: row.country,
   };
+}
+
+/** Drawer, cashier and site that rang the sale, or undefined for a sale without a drawer. */
+export function resolvePosRegister(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): FiscalPosRegister | undefined {
+  return tx
+    .select({
+      registerName: cashSessions.registerName,
+      cashierName: users.name,
+      siteName: sites.name,
+    })
+    .from(sales)
+    .innerJoin(
+      cashSessions,
+      and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, tenantId))
+    )
+    .leftJoin(users, and(eq(users.id, cashSessions.cashierId), eq(users.tenantId, tenantId)))
+    .leftJoin(sites, and(eq(sites.id, cashSessions.siteId), eq(sites.tenantId, tenantId)))
+    .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
+    .get();
 }
 
 export async function resolveLines(

@@ -36,13 +36,11 @@ export type DianTaxRegimeCode = '48' | '49';
 /** Official DIAN Table 13.2.6.1 fiscal responsibility codes allowed in `cbc:TaxLevelCode`. */
 export const DIAN_TAX_LEVEL_CODES = ['O-13', 'O-15', 'O-23', 'O-47', 'R-99-PN'] as const;
 
-export function isValidDianTaxLevelCode(value: string): boolean {
-  const parts = value
-    .split(';')
-    .map(part => part.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return false;
-  return parts.every(part => (DIAN_TAX_LEVEL_CODES as readonly string[]).includes(part));
+/** Canonical `O-13;O-15` form, or null when any code is outside the DIAN list. */
+export function normalizeDianTaxLevelCode(value: string): string | null {
+  const parts = [...new Set(value.split(';').map(part => part.trim()))].filter(Boolean);
+  const known = parts.every(part => (DIAN_TAX_LEVEL_CODES as readonly string[]).includes(part));
+  return parts.length > 0 && known ? parts.join(';') : null;
 }
 
 /**
@@ -257,7 +255,7 @@ export function validateCoEmissionConfig(
     }
     if (
       !settings.taxLevelCode ||
-      !isValidDianTaxLevelCode(settings.taxLevelCode) ||
+      !normalizeDianTaxLevelCode(settings.taxLevelCode) ||
       !settings.taxRegimeCode
     ) {
       issues.push({

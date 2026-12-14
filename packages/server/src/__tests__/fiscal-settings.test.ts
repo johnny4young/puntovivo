@@ -588,6 +588,17 @@ describe('fiscalSettings.updateCo', () => {
     expect(co).toMatchObject({ nit: '900123456-8', softwareId: 'sw-1' });
   });
 
+  it('guarda responsabilidades normalizadas y rechaza un municipio de otro departamento', async () => {
+    const caller = appRouter.createCaller(
+      createCtx({ tenantId: tenantA, userId: adminA, role: 'admin' })
+    );
+    const saved = await caller.fiscalSettings.updateCo({ taxLevelCode: 'O-13; O-15;O-13' });
+    expect(saved.settings.taxLevelCode).toBe('O-13;O-15');
+    await expect(
+      caller.fiscalSettings.updateCo({ municipalityCode: '05001', departmentCode: '11' })
+    ).rejects.toMatchObject({ cause: { errorCode: 'FISCAL_DANE_CODE_MISMATCH' } });
+  });
+
   it('no toca otras ramas fiscales (preserva fiscal.mx)', async () => {
     const caller = appRouter.createCaller(
       createCtx({ tenantId: tenantA, userId: adminA, role: 'admin' })

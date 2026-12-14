@@ -36,6 +36,8 @@ import { tenants } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getFiscalAdapter } from '../../services/fiscal/registry.js';
+import { rearmConfigurationBlockedIntents } from '../../services/fiscal/orchestrator.js';
+import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
 import { findRegimenFiscal } from '../../services/fiscal/packs/mx/catalogs/index.js';
 import { validateRfc } from '../../services/fiscal/packs/mx/rfc.js';
 import { validateNit } from '../../services/fiscal/packs/co/nit.js';
@@ -55,7 +57,7 @@ import {
 } from '../../services/fiscal/packs/cl/settings.js';
 import { peekActiveCaf } from '../../services/fiscal/packs/cl/caf-allocator.js';
 import {
-  isValidDianTaxLevelCode,
+  normalizeDianTaxLevelCode,
   mergeCoFiscalSettingsIntoTenantSettings,
   readCoFiscalSettings,
   toCoFiscalSettingsView,
@@ -373,7 +375,7 @@ export const fiscalSettingsRouter = router({
     if (
       input.taxLevelCode !== undefined &&
       input.taxLevelCode !== null &&
-      !isValidDianTaxLevelCode(input.taxLevelCode)
+      !normalizeDianTaxLevelCode(input.taxLevelCode)
     ) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
@@ -396,7 +398,9 @@ export const fiscalSettingsRouter = router({
     if (input.softwareId !== undefined) partial.softwareId = input.softwareId;
     if (input.softwarePin !== undefined) partial.softwarePin = input.softwarePin;
     if (input.organizationType !== undefined) partial.organizationType = input.organizationType;
-    if (input.taxLevelCode !== undefined) partial.taxLevelCode = input.taxLevelCode;
+    if (input.taxLevelCode !== undefined) {
+      partial.taxLevelCode = input.taxLevelCode && normalizeDianTaxLevelCode(input.taxLevelCode);
+    }
     if (input.taxRegimeCode !== undefined) partial.taxRegimeCode = input.taxRegimeCode;
     if (input.municipalityCode !== undefined) partial.municipalityCode = input.municipalityCode;
     if (input.municipalityName !== undefined) partial.municipalityName = input.municipalityName;
@@ -419,14 +423,15 @@ export const fiscalSettingsRouter = router({
     ) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
-        errorCode: 'FISCAL_REGIMEN_INVALID',
+        errorCode: 'FISCAL_DANE_CODE_MISMATCH',
         message: `El código DANE de municipio (${nextCo.municipalityCode}) no coincide con el departamento (${nextCo.departmentCode}).`,
         details: { field: 'fiscal.co.municipalityCode' },
       });
     }
     const afterCo = toCoFiscalSettingsView(nextCo);
+    const validation = validateCoEmissionConfig(nextCo);
 
-    ctx.db.transaction(tx => {
+    const rearmed = ctx.db.transaction(tx => {
       tx.update(tenants)
         .set({ settings: nextSettings, updatedAt: new Date().toISOString() })
         .where(eq(tenants.id, ctx.tenantId))
@@ -441,12 +446,26 @@ export const fiscalSettingsRouter = router({
         before: { countryCode: 'CO', ...beforeCo },
         after: { countryCode: 'CO', ...afterCo },
       });
+      if (!nextCo.enabled || !validation.ok) return 0;
+      return rearmConfigurationBlockedIntents(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.user!.id,
+        countryCode: 'CO',
+        liveSettings: nextSettings,
+      });
     });
+    if (rearmed > 0) {
+      getDefaultFiscalWorker()
+        ?.tickOnce(ctx.tenantId)
+        .catch(() => {
+          /* worker owns diagnostics and the queued intents stay recoverable */
+        });
+    }
 
     return {
       ok: true as const,
-      settings: toCoFiscalSettingsView(nextCo),
-      validation: validateCoEmissionConfig(nextCo),
+      settings: afterCo,
+      validation,
     };
   }),
 

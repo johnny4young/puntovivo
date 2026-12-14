@@ -26,6 +26,7 @@ import {
   type FiscalEmissionIntentRow,
 } from '../../../db/schema.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
+import { writeAuditLog } from '../../audit-logs.js';
 import type { PuntovivoLogger } from '../../../logging/logger.js';
 import { resolveTenantLocale } from '../../tenant-locale.js';
 import {
@@ -61,7 +62,7 @@ import {
   resolveDianDiscrepancyResponse,
   validateColombiaMonetaryTotals,
 } from '../packs/co/ubl21-xml.js';
-import { resolveBuyer, type FiscalMonetarySnapshot } from './snapshots.js';
+import { resolveBuyer, resolvePosRegister, type FiscalMonetarySnapshot } from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -466,6 +467,68 @@ export function refreshBlockedIntentIssuerContract(
   };
 }
 
+/**
+ * Re-arm every intent of one country that was waiting only for its issuer
+ * configuration, so completing the settings resumes emission by itself.
+ */
+export function rearmConfigurationBlockedIntents(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    actorId: string;
+    countryCode: string;
+    liveSettings: Record<string, unknown>;
+  }
+): number {
+  const nowIso = new Date().toISOString();
+  const ownedAndBlocked = and(
+    eq(fiscalEmissionIntents.tenantId, args.tenantId),
+    eq(fiscalEmissionIntents.status, 'blocked')
+  );
+  const blocked = tx
+    .select({
+      id: fiscalEmissionIntents.id,
+      attempts: fiscalEmissionIntents.attempts,
+      payload: fiscalEmissionIntents.payload,
+      lastError: fiscalEmissionIntents.lastError,
+    })
+    .from(fiscalEmissionIntents)
+    .where(ownedAndBlocked)
+    .all();
+  let rearmed = 0;
+  for (const row of blocked) {
+    const payload = refreshBlockedIntentIssuerContract(
+      row.payload,
+      row.lastError,
+      args.liveSettings
+    );
+    if (payload?.countryCode !== args.countryCode) continue;
+    tx.update(fiscalEmissionIntents)
+      .set({
+        payload: payload as unknown as Record<string, unknown>,
+        status: 'queued',
+        nextRetryAt: null,
+        claimToken: null,
+        lockedAt: null,
+        updatedAt: nowIso,
+      })
+      .where(and(eq(fiscalEmissionIntents.id, row.id), ownedAndBlocked))
+      .run();
+    writeAuditLog({
+      tx,
+      tenantId: args.tenantId,
+      actorId: args.actorId,
+      action: 'fiscal.intent.rearmed',
+      resourceType: 'fiscal_emission_intent',
+      resourceId: row.id,
+      before: { status: 'blocked', attempts: row.attempts },
+      after: { status: 'queued', attempts: row.attempts, issuerContractRefreshed: true },
+    });
+    rearmed += 1;
+  }
+  return rearmed;
+}
+
 function isIntentPayloadV1(value: unknown): value is FiscalEmissionIntentPayloadV1 {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const candidate = value as Partial<FiscalEmissionIntentPayloadV1>;
@@ -655,6 +718,8 @@ function materializeClaimedIntent(
       );
       const adapterInput: FiscalAdapterIssueInput = {
         ...hydratedAdapterInput,
+        posRegister:
+          row.kind === 'DEE' ? resolvePosRegister(tx, row.tenantId, row.saleId) : undefined,
         originalCufe,
         ...(originalDocument
           ? {

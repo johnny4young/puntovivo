@@ -17,34 +17,8 @@ const DIAN_AUTH_PROVIDER_NIT = '800197268';
 const DIAN_DEFAULT_MERCHANT_REGISTRATION = '0000000-00';
 const DIAN_CONSUMIDOR_FINAL_ID = '222222222222';
 
-const ISO_COUNTRY_NAMES: Record<string, string> = {
-  colombia: 'CO',
-  co: 'CO',
-  mexico: 'MX',
-  méxico: 'MX',
-  mx: 'MX',
-  chile: 'CL',
-  cl: 'CL',
-  'united states': 'US',
-  'estados unidos': 'US',
-  usa: 'US',
-  us: 'US',
-  ecuador: 'EC',
-  peru: 'PE',
-  perú: 'PE',
-  panama: 'PA',
-  panamá: 'PA',
-  spain: 'ES',
-  españa: 'ES',
-};
-
-function normalizeIsoCountryCode(raw: string | null | undefined): string | null {
-  if (!raw) return 'CO';
-  const trimmed = raw.trim();
-  if (!trimmed) return 'CO';
-  if (/^[A-Za-z]{2}$/u.test(trimmed)) return trimmed.toUpperCase();
-  return ISO_COUNTRY_NAMES[trimmed.toLowerCase()] ?? null;
-}
+/** DIAN caps every POS extension value at 100 characters. */
+const POS_EXTENSION_VALUE_MAX = 100;
 
 /** Map Puntovivo payment methods to DIAN Table 13.3.4.2 PaymentMeansCode and PaymentMeans ID (1=Contado, 2=Crédito). */
 export function mapPaymentMethodToDianPaymentMeans(paymentMethod: string | null | undefined): {
@@ -146,7 +120,7 @@ function buildSupplierPartyXml(
     `<cbc:RegistrationName>${escapeXml(issuerName)}</cbc:RegistrationName>` +
     `<cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>` +
     `<cac:CorporateRegistrationScheme>` +
-    `<cbc:ID>${escapeXml(input.resolution.prefix)}</cbc:ID>` +
+    (input.resolution.prefix ? `<cbc:ID>${escapeXml(input.resolution.prefix)}</cbc:ID>` : '') +
     merchantRegNameXml +
     `</cac:CorporateRegistrationScheme>` +
     `</cac:PartyLegalEntity>` +
@@ -156,51 +130,45 @@ function buildSupplierPartyXml(
   );
 }
 
-function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
-  const isConsumidorFinal = input.buyer.taxId.replace(/\D/g, '') === DIAN_CONSUMIDOR_FINAL_ID;
-  const effectiveTaxIdTypeCode = isConsumidorFinal ? '13' : input.buyer.taxIdTypeCode;
-  const buyerAttrs = companyIdAttributes(effectiveTaxIdTypeCode, input.buyer.taxId);
-  const buyerAccountId =
-    isConsumidorFinal || effectiveTaxIdTypeCode !== DIAN_NIT_TYPE_CODE ? '2' : '1';
-  const buyerRegime = buyerAccountId === '1' ? '48' : '49';
-  const buyerTaxSchemeCode = buyerRegime === '48' ? '01' : 'ZZ';
-  const buyerCountryIso = normalizeIsoCountryCode(input.buyer.country);
-  // Only emit buyer address when address line, city, and a valid ISO country code are present.
-  const hasCompleteBuyerAddress = Boolean(
-    !isConsumidorFinal && input.buyer.address && input.buyer.city && buyerCountryIso
-  );
-  const buyerAddressInner = hasCompleteBuyerAddress
-    ? buildDianAddressInner({
-        cityName: input.buyer.city,
-        departmentName: input.buyer.department,
-        addressLine: input.buyer.address,
-        countryCode: buyerCountryIso,
-      })
-    : '';
-  const buyerPhysicalLocation = hasCompleteBuyerAddress
-    ? `<cac:PhysicalLocation><cac:Address>${buyerAddressInner}</cac:Address></cac:PhysicalLocation>`
-    : '';
-  const buyerRegAddress = hasCompleteBuyerAddress
-    ? `<cac:RegistrationAddress>${buyerAddressInner}</cac:RegistrationAddress>`
-    : '';
-  const buyerContact = input.buyer.email
-    ? `<cac:Contact><cbc:ElectronicMail>${escapeXml(input.buyer.email)}</cbc:ElectronicMail></cac:Contact>`
-    : '';
+function isDeeFamily(input: FiscalAdapterIssueInput): boolean {
+  return input.kind === 'DEE' || input.originalKind === 'DEE';
+}
 
+function isConsumidorFinal(input: FiscalAdapterIssueInput): boolean {
+  return input.buyer.taxId.replace(/\D/g, '') === DIAN_CONSUMIDOR_FINAL_ID;
+}
+
+function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
+  const consumidorFinal = isConsumidorFinal(input);
+  const deeFamily = isDeeFamily(input);
+  const taxIdTypeCode = consumidorFinal ? '13' : input.buyer.taxIdTypeCode;
+  const buyerAttrs = companyIdAttributes(taxIdTypeCode, input.buyer.taxId);
+  const buyerAccountId = taxIdTypeCode === DIAN_NIT_TYPE_CODE ? '1' : '2';
+  const buyerRegime = buyerAccountId === '1' ? '48' : '49';
+  // DIAN rejects an equivalent document whose buyer tax scheme is not ZZ.
+  const buyerTaxSchemeCode = buyerRegime === '48' && !deeFamily ? '01' : 'ZZ';
+  const partyIdentification =
+    buyerAccountId === '2' || deeFamily
+      ? `<cac:PartyIdentification><cbc:ID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:ID></cac:PartyIdentification>`
+      : '';
+  // An anonymous sale must not carry a personal email into the fiscal document.
+  const buyerContact =
+    input.buyer.email && !consumidorFinal
+      ? `<cac:Contact><cbc:ElectronicMail>${escapeXml(input.buyer.email)}</cbc:ElectronicMail></cac:Contact>`
+      : '';
+
+  // The optional address groups stay out: customers have no DANE codes, and
+  // DIAN rejects a registration address without them.
   return (
     `<cac:AccountingCustomerParty>` +
     `<cbc:AdditionalAccountID>${buyerAccountId}</cbc:AdditionalAccountID>` +
     `<cac:Party>` +
-    (buyerAccountId === '2'
-      ? `<cac:PartyIdentification><cbc:ID schemeName="${escapeXml(effectiveTaxIdTypeCode)}">${escapeXml(input.buyer.taxId)}</cbc:ID></cac:PartyIdentification>`
-      : '') +
+    partyIdentification +
     `<cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName>` +
-    buyerPhysicalLocation +
     `<cac:PartyTaxScheme>` +
     `<cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName>` +
     `<cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>` +
     `<cbc:TaxLevelCode listName="${buyerRegime}">R-99-PN</cbc:TaxLevelCode>` +
-    buyerRegAddress +
     `${taxScheme(buyerTaxSchemeCode)}` +
     `</cac:PartyTaxScheme>` +
     `<cac:PartyLegalEntity>` +
@@ -230,45 +198,47 @@ function buildPaymentMeansXml(input: FiscalAdapterIssueInput): string {
   );
 }
 
+function posExtension(
+  wrapper: string,
+  group: string,
+  pairs: ReadonlyArray<readonly [name: string, value: string]>
+): string {
+  const content = pairs
+    .map(
+      ([name, value]) =>
+        `<Name>${name}</Name><Value>${escapeXml(value.slice(0, POS_EXTENSION_VALUE_MAX))}</Value>`
+    )
+    .join('');
+  return `<ext:UBLExtension><ext:ExtensionContent><${wrapper}><${group}>${content}</${group}></${wrapper}></ext:ExtensionContent></ext:UBLExtension>`;
+}
+
+/** The three POS extensions: literal Name/Value pairs, each group in its own UBLExtension. */
 function buildDeePosExtensionsXml(
   input: FiscalAdapterIssueInput,
   settings: CoFiscalSettings
 ): string {
   if (input.kind !== 'DEE') return '';
-  const isConsumidorFinal = input.buyer.taxId.replace(/\D/g, '') === DIAN_CONSUMIDOR_FINAL_ID;
-  const location =
-    [settings.municipalityName, settings.addressLine].filter(Boolean).join(' - ') ||
-    'Caja Principal';
-  const buyerBenefitsXml = isConsumidorFinal
-    ? ''
-    : `<sts:InformacionBeneficiosComprador>` +
-      `<sts:Codigo>${escapeXml(input.buyer.taxId)}</sts:Codigo>` +
-      `<sts:NombresApellidos>${escapeXml(input.buyer.name)}</sts:NombresApellidos>` +
-      `<sts:Puntos>0</sts:Puntos>` +
-      `</sts:InformacionBeneficiosComprador>`;
+  const register = input.posRegister;
+  const location = [register?.siteName, settings.addressLine].filter(Boolean).join(' - ');
   return (
-    `<ext:UBLExtension><ext:ExtensionContent>` +
-    `<sts:CustomTagGeneral>` +
-    buyerBenefitsXml +
-    `<sts:PuntoVenta>` +
-    `<sts:InformacionCajaVenta>` +
-    `<sts:PlacaCaja>${escapeXml(input.resolution.prefix)}</sts:PlacaCaja>` +
-    `<sts:UbicacionCaja>${escapeXml(location)}</sts:UbicacionCaja>` +
-    `<sts:Cajero>POS</sts:Cajero>` +
-    `<sts:TipoCaja>POS</sts:TipoCaja>` +
-    `<sts:CodigoVenta>${escapeXml(input.resolution.documentNumber)}</sts:CodigoVenta>` +
-    `<sts:SubTotal>${amount(input.subtotal)}</sts:SubTotal>` +
-    `</sts:InformacionCajaVenta>` +
-    `</sts:PuntoVenta>` +
-    `<sts:FabricanteSoftware>` +
-    `<sts:InformacionDelFabricanteDelSoftware>` +
-    `<sts:NombreApellido>Puntovivo</sts:NombreApellido>` +
-    `<sts:RazonSocial>Puntovivo POS</sts:RazonSocial>` +
-    `<sts:NombreSoftware>Puntovivo</sts:NombreSoftware>` +
-    `</sts:InformacionDelFabricanteDelSoftware>` +
-    `</sts:FabricanteSoftware>` +
-    `</sts:CustomTagGeneral>` +
-    `</ext:ExtensionContent></ext:UBLExtension>`
+    posExtension('FabricanteSoftware', 'InformacionDelFabricanteDelSoftware', [
+      ['NombreApellido', 'Puntovivo'],
+      ['RazonSocial', 'Puntovivo POS'],
+      ['NombreSoftware', 'Puntovivo'],
+    ]) +
+    posExtension('BeneficiosComprador', 'InformacionBeneficiosComprador', [
+      ['Codigo', input.buyer.taxId],
+      ['NombresApellidos', input.buyer.name],
+      ['Puntos', '0'],
+    ]) +
+    posExtension('PuntoVenta', 'InformacionCajaVenta', [
+      ['PlacaCaja', register?.registerName || input.resolution.prefix || 'POS'],
+      ['UbicaciónCaja', location || 'Caja Principal'],
+      ['Cajero', register?.cashierName || 'POS'],
+      ['TipoCaja', 'POS'],
+      ['CódigoVenta', input.resolution.documentNumber],
+      ['SubTotal', amount(input.subtotal)],
+    ])
   );
 }
 

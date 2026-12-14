@@ -172,6 +172,23 @@
         "merchantRegistration": "Matrícula mercantil",
         "fiscalEmail": "Correo electrónico fiscal"
       },
+      "taxLevels": {
+        "O-13": "Gran contribuyente (O-13)",
+        "O-15": "Autorretenedor (O-15)",
+        "O-23": "Agente de retención IVA (O-23)",
+        "O-47": "Régimen simple de tributación (O-47)",
+        "R-99-PN": "No aplica u otros (R-99-PN)"
+      },
+      "placeholders": {
+        "merchantRegistration": "ej. 0123456-78",
+        "municipalityCode": "ej. 11001",
+        "municipalityName": "ej. Bogotá, D.C.",
+        "departmentCode": "ej. 11",
+        "departmentName": "ej. Bogotá",
+        "addressLine": "ej. Cra 7 # 71-21",
+        "postalZone": "ej. 110221",
+        "fiscalEmail": "ej. facturacion@empresa.co"
+      },
       "issueCodes": {
         "MISSING_NIT": "Falta el NIT del emisor o su dígito de verificación no es válido",
         "MISSING_SOFTWARE": "Falta el identificador o el PIN del software DIAN",

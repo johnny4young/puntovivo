@@ -1,5 +1,5 @@
 /**
- * DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups (#660).
+ * DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups.
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { FiscalAdapterIssueInput } from '../services/fiscal/adapter.js';
@@ -9,6 +9,7 @@ import {
 } from '../services/fiscal/packs/co/ubl21-xml.js';
 import { ColombiaDianAdapter } from '../services/fiscal/packs/co/dian-adapter.js';
 import {
+  normalizeDianTaxLevelCode,
   validateCoEmissionConfig,
   readCoFiscalSettings,
 } from '../services/fiscal/packs/co/settings.js';
@@ -21,7 +22,7 @@ const COMPLETE_CO_SETTINGS = {
     co: {
       nit: '900373115-3',
       environment: 'produccion',
-      softwareId: 'sw-co-660',
+      softwareId: 'sw-co-ubl',
       softwarePin: '54321',
       organizationType: '1',
       taxLevelCode: 'O-47',
@@ -40,9 +41,9 @@ const COMPLETE_CO_SETTINGS = {
 
 function makeInput(overrides: Partial<FiscalAdapterIssueInput> = {}): FiscalAdapterIssueInput {
   return {
-    tenantId: 'tenant-co-660',
+    tenantId: 'tenant-co-ubl',
     source: 'sale',
-    sourceId: 'sale-660',
+    sourceId: 'sale-ubl',
     kind: 'FEV',
     issueDate: '2026-11-26',
     issueTime: '14:30:00-05:00',
@@ -106,7 +107,7 @@ function assertOrderedTags(xml: string, tags: string[]): void {
   }
 }
 
-describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups (#660)', () => {
+describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups', () => {
   it('emits full AccountingSupplierParty, AccountingCustomerParty, and PaymentMeans in strict UBL 2.1 XSD order for FEV, NC, and ND', () => {
     for (const kind of ['FEV', 'NC', 'ND'] as const) {
       const xml = buildColombiaUbl21DraftXml(
@@ -118,6 +119,7 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
                 originalCufe: 'a'.repeat(96),
                 originalKind: 'FEV',
                 originalDocumentNumber: 'FEV1001',
+                correctionConceptCode: '1',
               }
             : {}),
         }),
@@ -143,7 +145,6 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
         '</cac:AccountingSupplierParty>',
         '<cac:AccountingCustomerParty>',
         '<cbc:AdditionalAccountID>1</cbc:AdditionalAccountID>',
-        '<cac:PhysicalLocation>',
         '<cbc:TaxLevelCode listName="48">R-99-PN</cbc:TaxLevelCode>',
         '<cac:PartyLegalEntity>',
         '<cac:Contact><cbc:ElectronicMail>compras@cliente.co</cbc:ElectronicMail></cac:Contact>',
@@ -155,6 +156,9 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
         '<cac:TaxTotal>',
         kind === 'ND' ? '<cac:RequestedMonetaryTotal>' : '<cac:LegalMonetaryTotal>',
       ]);
+      const buyer = xml.slice(xml.indexOf('<cac:AccountingCustomerParty>'));
+      expect(buyer).not.toContain('<cac:RegistrationAddress>');
+      expect(buyer).not.toContain('<cac:PhysicalLocation>');
     }
 
     // DebitNote with header allowance places AllowanceCharge BEFORE PaymentMeans (UBL DebitNote-2 XSD).
@@ -165,6 +169,7 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
         originalCufe: 'a'.repeat(96),
         originalKind: 'FEV',
         originalDocumentNumber: 'FEV1001',
+        correctionConceptCode: '1',
         discountAmount: 10,
       }),
       'b'.repeat(96),
@@ -187,7 +192,7 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
           taxId: CONSUMIDOR_FINAL.taxId,
           taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
           name: CONSUMIDOR_FINAL.name,
-          email: null,
+          email: 'alguien@correo.co',
           address: null,
           city: null,
           department: null,
@@ -198,14 +203,15 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
       { mode: 'dian' }
     );
 
-    expect(cfXml).not.toContain('<sts:InformacionBeneficiosComprador>');
-    expect(cfXml).toContain('<sts:InformacionCajaVenta>');
-    expect(cfXml).toContain('<sts:InformacionDelFabricanteDelSoftware>');
+    expect(cfXml).not.toContain('alguien@correo.co');
+    for (const group of ['FabricanteSoftware', 'BeneficiosComprador', 'PuntoVenta']) {
+      expect(cfXml).toContain(`<ext:UBLExtension><ext:ExtensionContent><${group}>`);
+    }
     expect(cfXml).toContain(
       '<cac:AccountingCustomerParty><cbc:AdditionalAccountID>2</cbc:AdditionalAccountID>'
     );
-    expect(cfXml).toContain(
-      '<cac:PartyIdentification><cbc:ID schemeName="13">222222222222</cbc:ID></cac:PartyIdentification>'
+    expect(cfXml).toMatch(
+      /<cac:PartyIdentification><cbc:ID [^>]*schemeName="13"[^>]*>222222222222<\/cbc:ID>/
     );
     expect(cfXml).toContain('<cbc:TaxLevelCode listName="49">R-99-PN</cbc:TaxLevelCode>');
     expect(cfXml).toContain(
@@ -213,7 +219,6 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     );
     expect(cfXml).not.toContain('schemeName="31">222222222222');
 
-    // Identified buyer on DEE emits InformacionBeneficiosComprador and normalizes 'Colombia' -> ISO 'CO'.
     const identifiedDeeXml = buildColombiaUbl21DraftXml(
       makeInput({
         kind: 'DEE',
@@ -227,15 +232,33 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
           department: 'Bogotá',
           country: 'Colombia',
         },
+        posRegister: {
+          registerName: 'Caja 2 & barra',
+          cashierName: 'Ana Ruiz',
+          siteName: 'N'.repeat(120),
+        },
       }),
       'c'.repeat(96),
       { mode: 'dian' }
     );
-    expect(identifiedDeeXml).toContain('<sts:InformacionBeneficiosComprador>');
-    expect(identifiedDeeXml).toContain('<cbc:IdentificationCode>CO</cbc:IdentificationCode>');
-    expect(identifiedDeeXml).not.toContain(
-      '<cbc:IdentificationCode>COLOMBIA</cbc:IdentificationCode>'
+    expect(identifiedDeeXml).toContain('<Name>PlacaCaja</Name><Value>Caja 2 &amp; barra</Value>');
+    expect(identifiedDeeXml).toContain('<Name>Cajero</Name><Value>Ana Ruiz</Value>');
+    expect(identifiedDeeXml).toContain(
+      `<Name>UbicaciónCaja</Name><Value>${'N'.repeat(100)}</Value>`
     );
+    const buyer = identifiedDeeXml.slice(
+      identifiedDeeXml.indexOf('<cac:AccountingCustomerParty>'),
+      identifiedDeeXml.indexOf('</cac:AccountingCustomerParty>')
+    );
+    expect(buyer).toContain('<cac:PartyIdentification>');
+    expect(buyer).toContain('<cac:TaxScheme><cbc:ID>ZZ</cbc:ID>');
+    expect(buyer).not.toContain('<cac:TaxScheme><cbc:ID>01</cbc:ID>');
+  });
+
+  it('normalizes tax responsibilities and refuses codes outside the DIAN list', () => {
+    expect(normalizeDianTaxLevelCode(' O-13 ; O-15;O-13;')).toBe('O-13;O-15');
+    expect(normalizeDianTaxLevelCode('O-13;O-99')).toBeNull();
+    expect(normalizeDianTaxLevelCode(' ; ')).toBeNull();
   });
 
   it('maps payment methods to DIAN Table 13.3.4.2 PaymentMeansCode and credit PaymentDueDate', () => {
@@ -281,7 +304,7 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
         co: {
           nit: '900373115-3',
           environment: 'produccion',
-          softwareId: 'sw-co-660',
+          softwareId: 'sw-co-ubl',
           softwarePin: '54321',
         },
       },
@@ -311,7 +334,8 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
       adapter.issue(makeInput({ environment: '1', tenantSettings: incompleteSettings }))
     ).rejects.toMatchObject({
       name: 'FiscalProviderError',
-      normalizedKind: 'MALFORMED_REQUEST',
+      // A numbered document must survive until the profile is completed.
+      normalizedKind: 'UNKNOWN',
       providerCode: 'INCOMPLETE_ISSUER_FISCAL_PROFILE',
     });
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -338,5 +362,16 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     );
     expect(readCoFiscalSettings(hydrated).municipalityCode).toBe('11001');
     expect(readCoFiscalSettings(hydrated).organizationType).toBe('1');
+
+    // A frozen address is never completed with lines of the new one.
+    const moved = withLiveFiscalSecrets(
+      { fiscal: { co: { municipalityCode: '05001', departmentCode: '05' } } },
+      COMPLETE_CO_SETTINGS
+    );
+    expect(readCoFiscalSettings(moved)).toMatchObject({
+      municipalityCode: '05001',
+      addressLine: null,
+      fiscalEmail: 'facturacion@empresa.co',
+    });
   });
 });

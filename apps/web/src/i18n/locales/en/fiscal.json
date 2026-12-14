@@ -172,6 +172,23 @@
         "merchantRegistration": "Commercial registration",
         "fiscalEmail": "Fiscal email"
       },
+      "taxLevels": {
+        "O-13": "Large taxpayer (O-13)",
+        "O-15": "Self-withholder (O-15)",
+        "O-23": "VAT withholding agent (O-23)",
+        "O-47": "Simple tax regime (O-47)",
+        "R-99-PN": "Not applicable or other (R-99-PN)"
+      },
+      "placeholders": {
+        "merchantRegistration": "e.g. 0123456-78",
+        "municipalityCode": "e.g. 11001",
+        "municipalityName": "e.g. Bogotá, D.C.",
+        "departmentCode": "e.g. 11",
+        "departmentName": "e.g. Bogotá",
+        "addressLine": "e.g. Cra 7 # 71-21",
+        "postalZone": "e.g. 110221",
+        "fiscalEmail": "e.g. billing@company.co"
+      },
       "issueCodes": {
         "MISSING_NIT": "Issuer NIT is missing or its verification digit is invalid",
         "MISSING_SOFTWARE": "DIAN software ID or PIN is missing",

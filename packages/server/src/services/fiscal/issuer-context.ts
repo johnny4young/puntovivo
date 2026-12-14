@@ -52,20 +52,24 @@ const FISCAL_SECRET_FIELDS: ReadonlyArray<readonly [country: string, field: stri
   ['co', 'softwarePin'],
 ];
 
-/** Non-hash CO issuer UBL profile fields overlaid on retry when absent from a frozen payload. */
-const LIVE_CO_ISSUER_PROFILE_FIELDS = [
-  'organizationType',
-  'taxLevelCode',
-  'taxRegimeCode',
-  'municipalityCode',
-  'municipalityName',
-  'departmentCode',
-  'departmentName',
-  'addressLine',
-  'postalZone',
-  'merchantRegistration',
-  'fiscalEmail',
-] as const;
+/**
+ * CO issuer profile groups, outside the document hash, read live when a frozen
+ * payload predates them. A group is taken whole so two addresses never mix.
+ */
+const LIVE_CO_ISSUER_PROFILE_GROUPS: ReadonlyArray<readonly string[]> = [
+  ['organizationType'],
+  ['taxLevelCode', 'taxRegimeCode'],
+  [
+    'municipalityCode',
+    'municipalityName',
+    'departmentCode',
+    'departmentName',
+    'addressLine',
+    'postalZone',
+  ],
+  ['merchantRegistration'],
+  ['fiscalEmail'],
+];
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -113,8 +117,8 @@ export function withoutFiscalSecrets(settings: Record<string, unknown>): Record<
 }
 
 /**
- * Re-attach the live fiscal secrets to a frozen settings snapshot at
- * emission time. Only branches the snapshot already carries are touched.
+ * Re-attach to a frozen settings snapshot what emission reads live: the fiscal
+ * secrets, plus any CO issuer profile group the snapshot never had.
  */
 export function withLiveFiscalSecrets(
   frozen: Record<string, unknown> | undefined,
@@ -137,11 +141,10 @@ export function withLiveFiscalSecrets(
   const liveCo = asRecord(liveFiscal.co);
   if (frozenCo && liveCo) {
     let coPatched: Record<string, unknown> | null = null;
-    for (const field of LIVE_CO_ISSUER_PROFILE_FIELDS) {
-      if (
-        (frozenCo[field] === undefined || frozenCo[field] === null) &&
-        liveCo[field] !== undefined
-      ) {
+    for (const group of LIVE_CO_ISSUER_PROFILE_GROUPS) {
+      if (group.some(field => (frozenCo[field] ?? null) !== null)) continue;
+      for (const field of group) {
+        if (liveCo[field] === undefined) continue;
         coPatched = { ...(coPatched ?? frozenCo), [field]: liveCo[field] };
       }
     }

@@ -1272,6 +1272,61 @@ describe('fiscal outbox — pending checks integration', () => {
 });
 
 describe('durable credit notes with the real Colombia mock', () => {
+  it('resumes blocked emissions when the issuer settings are completed', async () => {
+    const db = getDatabase();
+    const readSettings = () =>
+      db.select({ settings: tenants.settings }).from(tenants).where(eq(tenants.id, tenantId)).get()!
+        .settings as Record<string, unknown>;
+    const writeSettings = (settings: Record<string, unknown>) =>
+      db.update(tenants).set({ settings }).where(eq(tenants.id, tenantId)).run();
+    const original = readSettings();
+    writeSettings({ ...original, fiscal: { co: { nit: '900373115-3' } } });
+    try {
+      const { saleId } = await seedProductAndSale({
+        sku: `REARM-${nanoid()}`,
+        productName: 'Waiting for settings',
+      });
+      const intent = () =>
+        db
+          .select()
+          .from(fiscalEmissionIntents)
+          .where(eq(fiscalEmissionIntents.sourceId, saleId))
+          .get()!;
+      expect(intent().status).toBe('blocked');
+
+      const fresh = makeFreshContextFactory({
+        db,
+        serverApp: server.app,
+        tenantId,
+        userId,
+        email: 'admin@localhost',
+        siteId,
+        deviceId: testDeviceId,
+        defaultRole: 'admin',
+      });
+      const save = (patch: { softwareId: string; softwarePin?: string }) =>
+        appRouter.createCaller(fresh()).fiscalSettings.updateCo({ enabled: true, ...patch });
+      await save({ softwareId: 'sw-live' });
+      expect(intent().status).toBe('blocked');
+
+      await save({ softwareId: 'sw-live', softwarePin: '55555' });
+      expect(intent().status).not.toBe('blocked');
+      const { outbox } = await waitForFiscalDocument(saleId);
+      const { adapterInput } = outbox!.payload as { adapterInput: FiscalAdapterIssueInput };
+      expect(adapterInput.kind).toBe('DEE');
+      expect(adapterInput.posRegister).toMatchObject({
+        registerName: expect.any(String),
+        cashierName: expect.any(String),
+        siteName: expect.any(String),
+      });
+    } finally {
+      writeSettings({
+        ...original,
+        fiscal: { co: { nit: '900373115-3', softwareId: 'sw-test', softwarePin: '12301' } },
+      });
+    }
+  });
+
   it('blocks a sale without DIAN software and recovers it once the config is fixed', async () => {
     const db = getDatabase();
     const original = db

@@ -295,11 +295,11 @@ export class ColombiaDianAdapter implements FiscalAdapter {
         providerCode: 'MISSING_SOFTWARE',
       });
     }
-    // Block production emission when mandatory DIAN UBL issuer fields are missing.
+    // Recoverable: the document already has its number, and the profile can still be completed.
     if (environment === '1') {
       const profileCheck = validateCoEmissionConfig({ ...settings, environment: 'produccion' });
       if (!profileCheck.ok) {
-        throw new FiscalProviderError('MALFORMED_REQUEST', {
+        throw new FiscalProviderError('UNKNOWN', {
           message: `Incomplete DIAN issuer fiscal profile for production: ${profileCheck.issues.map(i => i.code).join(', ')}`,
           providerCode: 'INCOMPLETE_ISSUER_FISCAL_PROFILE',
           details: { issues: profileCheck.issues },
