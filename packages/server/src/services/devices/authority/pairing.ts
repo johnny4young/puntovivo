@@ -133,28 +133,21 @@ export async function readClaimablePairingCode(
   return row;
 }
 
-export async function claimPairingCodeForDevice(
-  db: DatabaseInstance,
+/** Runs in the transaction that registers the terminal, so a lost race leaves neither. */
+export function claimPairingCode(
+  tx: DatabaseInstance,
   args: {
     tenantId: string;
+    /** Row already validated by `readClaimablePairingCode`. */
+    pairingCode: { id: string; siteId: string; status: string };
     code: string;
     deviceId: string;
-    /**
-     * the authenticated user who is claiming the pairing
-     * code on behalf of the device. When supplied, a
-     * `device.pairing.claimed` audit row lands inside the same
-     * transaction as the device + pairing_code mutations. Made
-     * optional so callers that already have a tenant context but
-     * no user (currently none in-tree, future automation) do not
-     * break; the audit row is simply skipped in that case.
-     */
-    actorUserId?: string;
+    actorUserId: string;
   },
   now: Date = new Date()
-): Promise<{ deviceId: string; siteId: string }> {
-  const row = await readClaimablePairingCode(db, args, now);
-
-  const device = await db
+): void {
+  const row = args.pairingCode;
+  const device = tx
     .select({ id: devices.id, kind: devices.kind, isActive: devices.isActive })
     .from(devices)
     .where(and(eq(devices.tenantId, args.tenantId), eq(devices.id, args.deviceId)))
@@ -179,65 +172,67 @@ export async function claimPairingCodeForDevice(
   }
 
   const nowIso = now.toISOString();
-  db.transaction(tx => {
-    const claimResult = tx
-      .update(devicePairingCodes)
-      .set({
-        status: 'claimed',
-        claimedByDeviceId: args.deviceId,
-        claimedAt: nowIso,
-        updatedAt: nowIso,
-      })
-      .where(
-        and(
-          eq(devicePairingCodes.tenantId, args.tenantId),
-          eq(devicePairingCodes.id, row.id),
-          eq(devicePairingCodes.status, 'pending')
-        )
+  const claimResult = tx
+    .update(devicePairingCodes)
+    .set({
+      status: 'claimed',
+      claimedByDeviceId: args.deviceId,
+      claimedAt: nowIso,
+      updatedAt: nowIso,
+    })
+    .where(
+      and(
+        eq(devicePairingCodes.tenantId, args.tenantId),
+        eq(devicePairingCodes.id, row.id),
+        eq(devicePairingCodes.status, 'pending')
       )
-      .run();
+    )
+    .run();
 
-    if (claimResult.changes !== 1) {
-      throwServerError({
-        trpcCode: 'CONFLICT',
-        errorCode: 'AUTHORITY_PAIRING_CODE_USED',
-        message: 'Pairing code has already been used or revoked',
-        details: { status: row.status },
-      });
-    }
+  if (claimResult.changes !== 1) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'AUTHORITY_PAIRING_CODE_USED',
+      message: 'Pairing code has already been used or revoked',
+      details: { status: row.status },
+    });
+  }
 
-    tx.update(devices)
-      .set({
-        authorityRole: 'hub_client',
-        pairedSiteId: row.siteId,
-        lastSeenAt: nowIso,
-        updatedAt: nowIso,
-      })
-      .where(and(eq(devices.tenantId, args.tenantId), eq(devices.id, args.deviceId)))
-      .run();
+  tx.update(devices)
+    .set({
+      authorityRole: 'hub_client',
+      pairedSiteId: row.siteId,
+      lastSeenAt: nowIso,
+      updatedAt: nowIso,
+    })
+    .where(and(eq(devices.tenantId, args.tenantId), eq(devices.id, args.deviceId)))
+    .run();
 
-    // emit the audit row inside the same transaction so a
-    // claim that ultimately rolls back (e.g. constraint violation on
-    // the devices UPDATE above) does not leave an orphan audit
-    // entry. Mask the pairing code down to its last 4 characters in
-    // metadata so the audit trail can correlate a handover ticket
-    // without leaking the full secret.
-    if (args.actorUserId) {
-      writeAuditLog({
-        tx,
-        tenantId: args.tenantId,
-        actorId: args.actorUserId,
-        action: 'device.pairing.claimed',
-        resourceType: 'device',
-        resourceId: args.deviceId,
-        metadata: {
-          pairingCodeMasked: args.code.slice(-4),
-          siteId: row.siteId,
-          kind: device.kind,
-        },
-      });
-    }
+  // Only the last 4 characters: enough to match a handover note without leaking the code.
+  writeAuditLog({
+    tx,
+    tenantId: args.tenantId,
+    actorId: args.actorUserId,
+    action: 'device.pairing.claimed',
+    resourceType: 'device',
+    resourceId: args.deviceId,
+    metadata: {
+      pairingCodeMasked: args.code.slice(-4),
+      siteId: row.siteId,
+      kind: device.kind,
+    },
   });
+}
 
-  return { deviceId: args.deviceId, siteId: row.siteId };
+export async function claimPairingCodeForDevice(
+  db: DatabaseInstance,
+  args: { tenantId: string; code: string; deviceId: string; actorUserId: string },
+  now: Date = new Date()
+): Promise<{ deviceId: string; siteId: string }> {
+  const pairingCode = await readClaimablePairingCode(db, args, now);
+  db.transaction(
+    tx => claimPairingCode(tx as unknown as DatabaseInstance, { ...args, pairingCode }, now),
+    { behavior: 'immediate' }
+  );
+  return { deviceId: args.deviceId, siteId: pairingCode.siteId };
 }

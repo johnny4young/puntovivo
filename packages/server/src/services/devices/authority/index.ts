@@ -17,6 +17,7 @@ export type {
 export { inferAuthorityRole, assertTenantSite } from './helpers.js';
 export {
   createPairingCode,
+  claimPairingCode,
   claimPairingCodeForDevice,
   readClaimablePairingCode,
 } from './pairing.js';

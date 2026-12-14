@@ -30,7 +30,7 @@ import {
 } from '../../../services/devices/devicesService.js';
 import {
   assertTenantSite,
-  claimPairingCodeForDevice,
+  claimPairingCode,
   readClaimablePairingCode,
   inferAuthorityRole,
 } from '../../../services/devices/authority.js';
@@ -814,14 +814,10 @@ export const authMutationProcedures = {
         }
       }
       // A code is an administrator's grant, so it decides the site by itself.
-      const codeSiteId = input.pairingCode
-        ? (
-            await readClaimablePairingCode(ctx.db, {
-              tenantId: ctx.tenantId,
-              code: input.pairingCode,
-            })
-          ).siteId
-        : null;
+      const { tenantId, user } = ctx;
+      const code = input.pairingCode;
+      const pairingCode = code ? await readClaimablePairingCode(ctx.db, { tenantId, code }) : null;
+      const codeSiteId = pairingCode?.siteId ?? null;
       if (input.siteId) {
         const grantedSiteId = codeSiteId ?? ctx.pairedSiteId;
         if (grantedSiteId && input.siteId !== grantedSiteId) {
@@ -845,15 +841,18 @@ export const authMutationProcedures = {
         appVersion: input.appVersion ?? null,
         dbSchemaVersion: input.dbSchemaVersion ?? getCurrentSchemaVersion(ctx.db),
         metadata: input.metadata,
+        onRegistered:
+          code && pairingCode
+            ? (tx, deviceId) =>
+                claimPairingCode(tx, {
+                  tenantId,
+                  pairingCode,
+                  code,
+                  deviceId,
+                  actorUserId: user.id,
+                })
+            : undefined,
       });
-      if (input.pairingCode) {
-        await claimPairingCodeForDevice(ctx.db, {
-          tenantId: ctx.tenantId,
-          code: input.pairingCode,
-          deviceId: result.deviceId,
-          actorUserId: ctx.user.id,
-        });
-      }
       if (ctx.user.familyId) {
         bindDeviceSession(ctx.db, {
           tenantId: ctx.tenantId,
