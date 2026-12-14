@@ -645,6 +645,30 @@ export function validateColombiaMonetaryTotals(
   return { ok: true, monetary };
 }
 
+/**
+ * What must hold before an invoice or POS document takes a number. DIAN rejects
+ * a charge above its own base (FAQ07/DEAQ07) and a base above the document
+ * total (FAQ09/DEAQ09), so a tip larger than the sale satisfies neither. On
+ * notes the second rule is only a notification.
+ */
+export function findColombiaTotalsDefect(
+  input: Parameters<typeof validateColombiaMonetaryTotals>[0] &
+    Pick<FiscalAdapterIssueInput, 'kind'>
+): { reason: string; message: string; details: Record<string, unknown> } | null {
+  const check = validateColombiaMonetaryTotals(input);
+  if (!check.ok) {
+    return { reason: 'monetary_total_mismatch', message: check.message, details: check.details };
+  }
+  const { tipAmount, serviceChargeAmount, taxInclusiveAmount } = check.monetary;
+  const isNote = input.kind === 'NC' || input.kind === 'ND';
+  if (isNote || Math.max(tipAmount, serviceChargeAmount) <= taxInclusiveAmount) return null;
+  return {
+    reason: 'charge_exceeds_total',
+    message: 'DIAN rejects a tip or service charge larger than the document total',
+    details: { tipAmount, serviceChargeAmount, taxInclusiveAmount },
+  };
+}
+
 function formatMultiplierFactor(chargeAmount: number, baseAmount: number): string {
   const factor = baseAmount > 0 ? Math.min(100, roundMoney((chargeAmount / baseAmount) * 100)) : 0;
   return amount(factor);

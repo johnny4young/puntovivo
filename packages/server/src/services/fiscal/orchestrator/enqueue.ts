@@ -46,10 +46,7 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { CONSUMIDOR_FINAL, type FiscalEnvironment } from '../cufe.js';
 import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
-import {
-  resolveDianDiscrepancyResponse,
-  validateColombiaMonetaryTotals,
-} from '../packs/co/ubl21-xml.js';
+import { resolveDianDiscrepancyResponse, findColombiaTotalsDefect } from '../packs/co/ubl21-xml.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import type { EmitFiscalDocumentResult } from './types.js';
 import {
@@ -363,10 +360,10 @@ export async function enqueueFiscalEmission(args: {
   if (adapter.countryCode === 'CO') {
     // A stale tax header keeps its own error instead of reading as a bad total.
     assertFiscalTaxHeaderParity(documentAmounts.taxAmount, headerTaxTotals);
-    const monetaryCheck = validateColombiaMonetaryTotals(adapterTemplate);
-    if (!monetaryCheck.ok) {
+    const defect = findColombiaTotalsDefect(adapterTemplate);
+    if (defect) {
       args.log.warn(
-        { tenantId, kind, reason: monetaryCheck.message },
+        { tenantId, kind, reason: defect.message },
         'fiscal totals do not reconcile; skipping enqueue before numbering'
       );
       return null;

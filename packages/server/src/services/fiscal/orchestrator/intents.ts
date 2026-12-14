@@ -58,10 +58,7 @@ import {
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
-import {
-  resolveDianDiscrepancyResponse,
-  validateColombiaMonetaryTotals,
-} from '../packs/co/ubl21-xml.js';
+import { findColombiaTotalsDefect, resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
 import {
   distinctPaymentMethods,
   resolveBuyer,
@@ -319,13 +316,10 @@ export async function prepareSaleFiscalIntent(
     }
   }
   if (status === 'queued' && adapter.countryCode === 'CO') {
-    const monetaryCheck = validateColombiaMonetaryTotals(adapterInput);
-    if (!monetaryCheck.ok) {
+    const defect = findColombiaTotalsDefect(adapterInput);
+    if (defect) {
       status = 'blocked';
-      lastError = blockedError('monetary_total_mismatch', {
-        message: monetaryCheck.message,
-        ...monetaryCheck.details,
-      });
+      lastError = blockedError(defect.reason, { message: defect.message, ...defect.details });
     }
   }
   if (status === 'queued' && adapter.countryCode === 'CO' && (kind === 'NC' || kind === 'ND')) {
@@ -772,11 +766,11 @@ function materializeClaimedIntent(
             reason: discrepancy.reason,
           });
         }
-        const monetaryCheck = validateColombiaMonetaryTotals(adapterInput);
-        if (!monetaryCheck.ok) {
-          throw new FiscalIntentBlockedError('monetary_total_mismatch', {
-            message: monetaryCheck.message,
-            ...monetaryCheck.details,
+        const defect = findColombiaTotalsDefect(adapterInput);
+        if (defect) {
+          throw new FiscalIntentBlockedError(defect.reason, {
+            message: defect.message,
+            ...defect.details,
           });
         }
       }

@@ -59,6 +59,7 @@
         "original_dee_changed": "The original invoice reference no longer matches its frozen value.",
         "original_dee_contract_changed": "The original invoice uses a different country or provider contract.",
         "monetary_total_mismatch": "The document totals do not reconcile with its lines and charges. Retrying does not fix it.",
+        "charge_exceeds_total": "The tip or the service charge is larger than the sale total, and DIAN does not accept that document. Retrying does not fix it: void the sale and record it again with a smaller amount.",
         "invalid_discrepancy_response": "The correction concept is not valid for the original document.",
         "FISCAL_INTENT_MATERIALIZATION_FAILED": "Document creation failed and remains safely queued."
       }

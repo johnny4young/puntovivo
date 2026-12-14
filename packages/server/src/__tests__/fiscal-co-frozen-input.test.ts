@@ -10,6 +10,7 @@ import { getDatabase } from '../db/index.js';
 import {
   customers,
   fiscalDocuments,
+  fiscalEmissionIntents,
   fiscalNumberingResolutions,
   inventoryBalances,
   products,
@@ -268,6 +269,38 @@ describe('payment means of a Colombian sale', () => {
     const xml = (await waitForDocument(sale.id, 'DEE')).xmlRef!;
     expect(xml.match(/<cac:PaymentMeans>.*<\/cac:PaymentMeans>/)![0]).toBe(
       paymentGroup('1', '10') + paymentGroup('1', '48')
+    );
+  });
+});
+
+describe('a tip larger than the sale', () => {
+  it('is refused before numbering, also when the intent is queued again', async () => {
+    const db = getDatabase();
+    const numbers = () =>
+      db
+        .select({ current: fiscalNumberingResolutions.currentNumber })
+        .from(fiscalNumberingResolutions)
+        .where(eq(fiscalNumberingResolutions.kind, 'DEE'))
+        .get()!.current;
+    const before = numbers();
+    const sale = await sell(10_000, { tipAmount: 10_001 });
+    const intent = () =>
+      db
+        .select()
+        .from(fiscalEmissionIntents)
+        .where(eq(fiscalEmissionIntents.sourceId, sale.id))
+        .get()!;
+    const refused = { status: 'blocked', lastError: { reason: 'charge_exceeds_total' } };
+    expect(intent()).toMatchObject(refused);
+
+    await api().reports.fiscal.retryIntent({ intentId: intent().id });
+    await server.fiscalWorker.tickOnce(tenantId);
+    expect(intent()).toMatchObject(refused);
+    expect(numbers()).toBe(before);
+
+    const allowed = await sell(10_000, { tipAmount: 10_000 });
+    expect((await waitForDocument(allowed.id, 'DEE')).xmlRef).toContain(
+      '<cbc:BaseAmount currencyID="COP">10000.00</cbc:BaseAmount>'
     );
   });
 });
