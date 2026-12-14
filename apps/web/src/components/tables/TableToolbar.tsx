@@ -85,7 +85,7 @@ function Dropdown({ isOpen, onClose, children, className }: DropdownProps) {
     <div
       ref={ref}
       className={cn(
-        'absolute top-full left-0 mt-1 z-50 min-w-[180px] rounded-md border border-secondary-200 bg-white shadow-lg ring-1 ring-black ring-opacity-5',
+        'absolute top-full left-0 mt-1 z-50 min-w-[180px] rounded-md border border-secondary-200 bg-surface shadow-lg ring-1 ring-black ring-opacity-5',
         className
       )}
     >

@@ -45,7 +45,7 @@ export function ImportModePanel({ disabled, onSelect, selected }: ImportModePane
               'relative rounded-xl border p-4 text-left transition-colors focus-within:ring-2 focus-within:ring-primary-300',
               selected === key
                 ? 'border-primary-300 bg-primary-50 ring-1 ring-primary-200'
-                : 'border-line bg-white',
+                : 'border-line bg-surface',
               disabled
                 ? 'cursor-not-allowed opacity-60'
                 : 'cursor-pointer hover:border-secondary-300 hover:bg-secondary-50'
@@ -119,7 +119,7 @@ export function ImportModePanel({ disabled, onSelect, selected }: ImportModePane
                     buttonVariants({
                       variant: 'outline',
                     }),
-                    'bg-white'
+                    'bg-surface'
                   )}
                   to="/company"
                 >
@@ -130,7 +130,7 @@ export function ImportModePanel({ disabled, onSelect, selected }: ImportModePane
                     buttonVariants({
                       variant: 'outline',
                     }),
-                    'bg-white'
+                    'bg-surface'
                   )}
                   to="/audit-logs"
                 >

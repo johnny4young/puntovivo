@@ -176,7 +176,7 @@ export function PharmacyFnePanel({
 
   return (
     <div className="space-y-5" data-testid="pharmacy-fne-panel">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-secondary-200 bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-secondary-200 bg-surface p-4">
         <div className="flex items-center gap-3">
           <BookOpenCheck className="h-5 w-5 text-primary-700" aria-hidden="true" />
           <Badge variant={fneEnabled ? 'success' : 'warning'} data-testid="pharmacy-fne-status">

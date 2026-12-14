@@ -34,7 +34,7 @@ export function GuidedEmptyStateCard({
       )}
       data-testid={testId}
     >
-      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white text-primary-700 shadow-sm">
+      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-surface text-primary-700 shadow-sm">
         <Icon className="h-5 w-5" aria-hidden="true" />
       </span>
       <div className="min-w-0 flex-1">

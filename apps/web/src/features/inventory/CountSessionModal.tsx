@@ -332,7 +332,7 @@ export function CountSessionModal({
                   )}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-secondary-200 bg-white">
+              <tbody className="divide-y divide-secondary-200 bg-surface">
                 {session.lines.map(line => (
                   <tr key={line.id}>
                     <td className="px-4 py-3">

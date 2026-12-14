@@ -173,7 +173,7 @@ export function SequentialCounterFields({
           ) : null}
         </div>
 
-        <div className="rounded-xl border border-warning-200 bg-white/70 px-4 py-3">
+        <div className="rounded-xl border border-warning-200 bg-surface/70 px-4 py-3">
           <p className="text-xs font-bold uppercase tracking-[0.14em] text-secondary-500">
             {t('form.advanced.nextNumber')}
           </p>

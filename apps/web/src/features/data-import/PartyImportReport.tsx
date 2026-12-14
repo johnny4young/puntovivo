@@ -56,7 +56,7 @@ export function PartyImportReportPanel({
         {(['imported', 'skipped', 'invalid', 'failed', 'warnings'] as const).map(key => (
           <div
             key={key}
-            className="rounded-lg border border-success-200/70 bg-white p-3"
+            className="rounded-lg border border-success-200/70 bg-surface p-3"
             data-testid={`data-import-report-${key}`}
           >
             <dt className="text-xs text-secondary-500">{t(`report.metrics.${key}`)}</dt>

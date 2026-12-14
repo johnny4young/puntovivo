@@ -338,7 +338,7 @@ export function DesignSystemPage() {
               eyebrow={t('tasks.next.eyebrow')}
               title={t('tasks.next.title')}
               description={t('tasks.next.copy')}
-              className="rounded-[1.5rem] border border-primary-100 bg-white p-5 shadow-[0_20px_54px_-46px_rgba(15,23,42,0.7)]"
+              className="rounded-[1.5rem] border border-primary-100 bg-surface p-5 shadow-[0_20px_54px_-46px_rgba(15,23,42,0.7)]"
               action={
                 <PrimaryTaskButton onClick={() => setTaskDestination('business')}>
                   {t('tasks.next.action')}

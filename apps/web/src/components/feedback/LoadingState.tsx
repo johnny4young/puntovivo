@@ -41,7 +41,7 @@ export function PageLoadingState({ title, description }: PageLoadingStateProps) 
 export function FullscreenLoadingState({ title, description }: FullscreenLoadingStateProps) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-secondary-50 px-6 py-12">
-      <div className="w-full max-w-md rounded-3xl border border-secondary-200 bg-white p-8 text-center shadow-soft">
+      <div className="w-full max-w-md rounded-3xl border border-secondary-200 bg-surface p-8 text-center shadow-soft">
         <div className="mx-auto h-12 w-12 animate-spin rounded-full border-4 border-secondary-200 border-t-primary-600" />
         <h1 className="mt-6 text-xl font-semibold text-secondary-900">{title}</h1>
         <p className="mt-2 text-sm text-secondary-500">{description}</p>

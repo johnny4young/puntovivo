@@ -144,7 +144,7 @@ export function PharmacyOperationsPanel() {
       ) : null}
 
       <div
-        className="flex gap-2 overflow-x-auto rounded-2xl border border-secondary-200 bg-white p-2 shadow-sm"
+        className="flex gap-2 overflow-x-auto rounded-2xl border border-secondary-200 bg-surface p-2 shadow-sm"
         role="tablist"
         aria-label={t('pharmacy:tabs.label')}
       >

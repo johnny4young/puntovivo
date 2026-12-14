@@ -18,7 +18,7 @@ export function QueryErrorState({
 }: QueryErrorStateProps) {
   const { t } = useTranslation('common');
   return (
-    <div className="rounded-3xl border border-danger-200 bg-white p-6 shadow-soft">
+    <div className="rounded-3xl border border-danger-200 bg-surface p-6 shadow-soft">
       <div className="flex items-start gap-4">
         <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-danger-50">
           <AlertTriangle className="h-6 w-6 text-danger-600" />

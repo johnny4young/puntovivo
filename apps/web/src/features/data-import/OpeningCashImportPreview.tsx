@@ -116,7 +116,7 @@ export function OpeningCashImportPreviewPanel({
               <th className="px-4 py-3">{t('table.details')}</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-line bg-white">
+          <tbody className="divide-y divide-line bg-surface">
             {preview.rows.slice(0, 100).map(row => (
               <tr key={row.rowNumber} data-testid={`data-import-preview-row-${row.rowNumber}`}>
                 <td className="px-4 py-3 tabular-nums text-secondary-600">{row.rowNumber}</td>

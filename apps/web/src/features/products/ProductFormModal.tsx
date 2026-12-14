@@ -283,7 +283,7 @@ export function ProductFormModal({
             role="status"
             aria-live="polite"
           >
-            <span className="grid h-12 w-12 place-items-center rounded-2xl bg-white text-primary-800 shadow-sm">
+            <span className="grid h-12 w-12 place-items-center rounded-2xl bg-surface text-primary-800 shadow-sm">
               <LoaderCircle className="h-6 w-6 animate-spin" aria-hidden="true" />
             </span>
             <p className="text-sm font-semibold text-secondary-900">{tQuick('loadingAdvanced')}</p>

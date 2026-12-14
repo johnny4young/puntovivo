@@ -320,7 +320,7 @@ export function DeliveryOrderDetail({ order, onAdvanced, onCancelled }: Delivery
                   data-testid="delivery-detail-cancel-confirm-button"
                   onClick={handleCancel}
                   disabled={advanceMutation.isPending || !reason.trim()}
-                  className="rounded-md bg-danger-600 px-2 py-1 text-xs font-medium text-white hover:bg-danger-700 disabled:opacity-60"
+                  className="rounded-md bg-danger-600 px-2 py-1 text-xs font-medium text-destructive-foreground hover:bg-danger-700 disabled:opacity-60"
                 >
                   {t('detail.cancelConfirmConfirm')}
                 </button>

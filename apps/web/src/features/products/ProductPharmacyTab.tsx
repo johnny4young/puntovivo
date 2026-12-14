@@ -398,7 +398,7 @@ function InvimaCatalogAutofill({
           {invimaQuery.data?.items.map(entry => (
             <li
               key={entry.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-secondary-200 bg-white px-3 py-2 text-xs"
+              className="flex items-center justify-between gap-2 rounded-lg border border-secondary-200 bg-surface px-3 py-2 text-xs"
             >
               <span className="min-w-0 truncate">
                 <strong>{entry.productName}</strong> · {entry.cumCode} ·{' '}

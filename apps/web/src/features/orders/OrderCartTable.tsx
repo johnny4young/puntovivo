@@ -55,7 +55,7 @@ export function OrderCartTable({
               <th className="px-4 py-3" />
             </tr>
           </thead>
-          <tbody className="divide-y divide-secondary-200 bg-white">
+          <tbody className="divide-y divide-secondary-200 bg-surface">
             {items.map(item => (
               <tr key={item.key}>
                 <td className="px-4 py-3">

@@ -54,11 +54,11 @@ function PrimaryTaskLink({
         )
       }
     >
-      <span className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] bg-white/80 text-primary-800 shadow-sm">
+      <span className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] bg-surface/80 text-primary-800 shadow-sm">
         <task.icon className="h-5 w-5" aria-hidden="true" />
         {showBadge && (
           <span
-            className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger-700 px-1 text-[0.65rem] font-semibold leading-none text-white"
+            className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[0.65rem] font-semibold leading-none text-destructive-foreground"
             aria-hidden="true"
           >
             {visibleBadgeCount > 9 ? '9+' : visibleBadgeCount}
@@ -123,7 +123,7 @@ function MobileNavigationLink({
         <item.icon className="h-5 w-5 shrink-0" aria-hidden="true" />
         {showBadge && (
           <span
-            className="absolute -right-2 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger-700 px-1 text-[0.65rem] font-semibold leading-none text-white"
+            className="absolute -right-2 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[0.65rem] font-semibold leading-none text-destructive-foreground"
             aria-hidden="true"
           >
             {visibleBadgeCount > 9 ? '9+' : visibleBadgeCount}
