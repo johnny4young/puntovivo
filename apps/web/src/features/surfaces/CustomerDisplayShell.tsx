@@ -38,7 +38,7 @@ export function CustomerDisplayShell() {
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/70 bg-white/80 px-5 py-3 backdrop-blur sm:px-8">
         <div className="flex min-w-0 items-center gap-3">
           <span
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-primary-700 font-display text-sm font-bold text-white shadow-sm"
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-primary font-display text-sm font-bold text-primary-foreground shadow-sm"
             aria-hidden="true"
           >
             P

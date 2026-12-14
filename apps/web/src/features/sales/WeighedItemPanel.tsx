@@ -14,7 +14,7 @@ import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { hasScaleBridge } from '@/features/peripherals/scale';
 import { usePriceIncludesTax } from '@/features/pricing/PricingContext';
 import { quantityForAmount } from '@/features/sales/productSelection';
-import type { SaleCartItem } from '@/features/sales/saleCart';
+import type { SaleCartItem, WeightSource } from '@/features/sales/saleCart';
 import { getLineTotals } from '@/features/sales/saleCartTotals';
 import type { WeighedItemSession } from '@/features/sales/useWeighedItem';
 import { WeighedScaleKey } from '@/features/sales/WeighedScaleKey';
@@ -39,7 +39,7 @@ interface WeighedItemPanelProps {
   session: WeighedItemSession;
   /** The ticket line it fills (or the one it will add): price, tier and discount. */
   line: SaleCartItem;
-  onApply: (quantity: number) => void;
+  onApply: (quantity: number, source: WeightSource) => void;
   onClose: () => void;
   className?: string | undefined;
 }
@@ -104,7 +104,7 @@ export function WeighedItemPanel({
     setChoice(next);
     setEntry(null);
     setDraft('');
-    onApply(result.quantity);
+    onApply(result.quantity, next.kind === 'scale' ? 'scale' : 'manual');
     // The field goes away; focus stays in the panel so Escape still closes it.
     if (next.kind === 'scale') scaleKeyRef.current?.focus();
     else if (next.kind !== 'preset') entryKeys.current[next.kind]?.focus();

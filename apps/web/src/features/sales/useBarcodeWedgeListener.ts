@@ -65,8 +65,8 @@ export interface UseBarcodeWedgeListenerOptions {
   /** When false, the hook installs no listener. */
   enabled?: boolean;
   /**
-   * Hook-private clock; tests inject `() => mockNow` to bypass
-   * `performance.now()`. Defaults to `performance.now`.
+   * Hook-private clock; tests inject `() => mockNow`. Defaults to the
+   * keystroke's own timestamp, so a slow render never splits a scan.
    */
   now?: () => number;
   /**
@@ -207,7 +207,6 @@ export function useBarcodeWedgeListener(options: UseBarcodeWedgeListenerOptions)
 
   useEffect(() => {
     const buffer = createEmptyBuffer();
-    const clock = () => (optionsRef.current.now ?? performance.now.bind(performance))();
 
     function flushBuffer(originTarget: EventTarget | null) {
       const current = optionsRef.current;
@@ -256,7 +255,7 @@ export function useBarcodeWedgeListener(options: UseBarcodeWedgeListenerOptions)
       }
 
       const config = current.config;
-      const now = clock();
+      const now = current.now?.() ?? event.timeStamp;
 
       // End-of-scan signals
       if (event.key === 'Enter' && config.endOfScan === 'enter') {

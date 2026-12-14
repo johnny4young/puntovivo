@@ -1,10 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { keepPreviousData } from '@tanstack/react-query';
-import { LoaderCircle, Plus } from 'lucide-react';
+import { LayoutGrid, LoaderCircle, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { PriceTier } from '@puntovivo/shared/price-tier';
 import { MAX_SITE_QUICK_KEYS } from '@puntovivo/shared/quick-keys';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { useDiscountSuggestions } from '@/features/sales/useDiscountSuggestions';
+import type { CatalogView } from '@/features/sales/catalogView';
+import { SalesCatalog } from '@/features/sales/SalesCatalog';
 import { QuickKeyValueForm } from '@/features/sales/QuickKeyValueForm';
 import {
   clearSalesFavoriteIds,
@@ -20,7 +23,7 @@ import {
 } from '@/features/sales/siteQuickKeys';
 import { useRegisterZone } from '@/features/modules/useRegisterZone';
 import { onErrorToast } from '@/lib/mutationHelpers';
-import { formatCurrency } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
 import { trpc } from '@/lib/trpc';
 import type { ProductSearchSelection } from '@/types';
 import { usePhoneLayout } from './usePhoneLayout';
@@ -38,6 +41,10 @@ interface SalesQuickAccessProps {
   canEdit?: boolean;
   /** Mid-sale the strip stays quiet: no favourite suggestion. */
   hasCartItems?: boolean;
+  /** Register screens browse the whole catalog under the keys. */
+  catalog?:
+    | { view: CatalogView; priceTier: PriceTier; onViewChange: (view: CatalogView) => void }
+    | undefined;
   onSelectProduct: (selection: ProductSearchSelection, quantity?: number) => void;
 }
 
@@ -46,9 +53,10 @@ export function SalesQuickAccess({
   siteId,
   canEdit = false,
   hasCartItems = false,
+  catalog,
   onSelectProduct,
 }: SalesQuickAccessProps) {
-  const { t } = useTranslation('salesQuickAccess');
+  const { t } = useTranslation(['salesQuickAccess', 'sales']);
   const toast = useToast();
   const utils = trpc.useUtils();
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
@@ -108,7 +116,7 @@ export function SalesQuickAccess({
     }
   );
   const categoriesQuery = trpc.categories.tree.useQuery(undefined, {
-    enabled: enabled && !asChips && !hasCartItems,
+    enabled: enabled && !asChips && !hasCartItems && !catalog,
     staleTime: 60_000,
   });
   const [dismissedSuggestions, setDismissedSuggestions] = useState(() =>
@@ -133,7 +141,9 @@ export function SalesQuickAccess({
   );
 
   // Mid-sale the category chips are hidden, so a filter picked earlier must not linger.
-  const categoryFilter = hasCartItems ? null : activeCategoryId;
+  const categoryFilter = hasCartItems || catalog ? null : activeCategoryId;
+  const catalogOpen = !!catalog && (!hasCartItems || catalog.view.open);
+  const showsTiles = !(catalogOpen && hasCartItems);
   const visibleTiles = (showsKeys ? keyTiles : fallbackTiles).filter(
     tile => !categoryFilter || tile.categoryId === categoryFilter
   );
@@ -166,6 +176,12 @@ export function SalesQuickAccess({
     }
   };
 
+  const pickFromCatalog = (tile: QuickTile) => {
+    // The next product is usually picked here too, so the catalog stays.
+    if (catalog) catalog.onViewChange({ ...catalog.view, open: true });
+    void addTile(tile);
+  };
+
   const handleTile = (tile: QuickTile) => {
     if (tile.kind === 'open_value') setValueTile(tile);
     else void addTile(tile);
@@ -177,20 +193,66 @@ export function SalesQuickAccess({
     importing ||
     (showsFallback && (topSellingQuery.isLoading || productsQuery.isLoading));
 
+  const suggestionNotice = suggestion && (
+    <div
+      className={cn(
+        'flex items-center gap-2 rounded-xl border border-line bg-accent text-sm text-accent-foreground',
+        catalog ? 'min-w-0 flex-1 pl-3 leading-tight' : 'mt-2 flex-wrap px-3 py-1.5'
+      )}
+      data-testid="sales-quick-suggestion"
+    >
+      <p className={cn('min-w-0 flex-1', catalog && 'line-clamp-2 text-[13px]')}>
+        {t('suggestion.text', {
+          name: suggestion.name,
+          count: Math.round(suggestion.quantity),
+        })}
+      </p>
+      <button
+        type="button"
+        className="btn-outline min-h-11"
+        onClick={() => setMutation.mutate({ siteId, productId: suggestion.productId })}
+        disabled={setMutation.isPending}
+        data-testid="sales-quick-suggestion-add"
+      >
+        {t('suggestion.add')}
+      </button>
+      <button
+        type="button"
+        className="btn-ghost min-h-11"
+        onClick={() => dismissSuggestion(suggestion.productId)}
+        data-testid="sales-quick-suggestion-dismiss"
+      >
+        {t('suggestion.dismiss')}
+      </button>
+    </div>
+  );
+
   return (
     <section
       className={
-        !asChips && !hasCartItems
+        !asChips && !hasCartItems && !catalog
           ? 'sales-quick-access min-h-[15.75rem] lg:shrink-0'
           : 'sales-quick-access lg:shrink-0'
       }
       aria-labelledby="sales-quick-access-title"
       data-testid="sales-quick-access"
+      data-catalog={catalogOpen ? 'open' : undefined}
     >
-      <div className={asChips ? 'sr-only' : 'flex min-h-9 items-center justify-between gap-3'}>
-        <h3 id="sales-quick-access-title" className="sales-cap">
+      <div
+        className={
+          asChips
+            ? 'sr-only'
+            : `flex min-h-9 items-center justify-between gap-3 till:min-h-11 ${hasCartItems || !canEdit ? 'till:hidden' : ''}`
+        }
+      >
+        <h3
+          id="sales-quick-access-title"
+          className={cn('sales-cap', catalog && suggestion && 'sr-only')}
+        >
           {t('barTitle')}
         </h3>
+        {/* On register screens it takes the title's row, so it never pushes the keys down. */}
+        {catalog && suggestionNotice}
         {canEdit && !asChips && (
           <button
             type="button"
@@ -204,38 +266,9 @@ export function SalesQuickAccess({
         )}
       </div>
 
-      {suggestion && (
-        <div
-          className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-accent px-3 py-1.5 text-sm text-accent-foreground"
-          data-testid="sales-quick-suggestion"
-        >
-          <p className="min-w-0 flex-1">
-            {t('suggestion.text', {
-              name: suggestion.name,
-              count: Math.round(suggestion.quantity),
-            })}
-          </p>
-          <button
-            type="button"
-            className="btn-outline min-h-11"
-            onClick={() => setMutation.mutate({ siteId, productId: suggestion.productId })}
-            disabled={setMutation.isPending}
-            data-testid="sales-quick-suggestion-add"
-          >
-            {t('suggestion.add')}
-          </button>
-          <button
-            type="button"
-            className="btn-ghost min-h-11"
-            onClick={() => dismissSuggestion(suggestion.productId)}
-            data-testid="sales-quick-suggestion-dismiss"
-          >
-            {t('suggestion.dismiss')}
-          </button>
-        </div>
-      )}
+      {!catalog && suggestionNotice}
 
-      {!asChips && !hasCartItems && categories.length > 0 && (
+      {!asChips && !hasCartItems && !catalog && categories.length > 0 && (
         <div className="mt-2 flex gap-2 overflow-x-auto pb-1" aria-label={t('categories')}>
           <button
             type="button"
@@ -267,8 +300,8 @@ export function SalesQuickAccess({
           </button>
         </div>
       )}
-      {isLoading ? (
-        <div className="sales-quick-keys-loading mt-2" role="status">
+      {!showsTiles ? null : isLoading ? (
+        <div className="sales-quick-keys-loading mt-2 till:mt-0" role="status">
           <LoaderCircle className="h-5 w-5 motion-safe:animate-spin text-fg3" aria-hidden="true" />
           <span className="sr-only">{t('loading')}</span>
         </div>
@@ -309,7 +342,7 @@ export function SalesQuickAccess({
           )}
         </div>
       ) : visibleTiles.length > 0 ? (
-        <div className="sales-quick-keys mt-2">
+        <div className="sales-quick-keys mt-2 till:mt-0">
           {visibleTiles.map(tile => {
             const discount = discountSuggestions.get(tile.productId) ?? 0;
             const isOpenValue = tile.kind === 'open_value';
@@ -353,10 +386,22 @@ export function SalesQuickAccess({
             );
           })}
         </div>
-      ) : (
+      ) : catalogOpen ? null : (
         <div className="sales-quick-keys-loading mt-2 border border-dashed border-line">
           <p className="text-sm text-fg2">{t('noFavorites')}</p>
         </div>
+      )}
+
+      {catalog && hasCartItems && !catalogOpen && (
+        <button
+          type="button"
+          className="sales-quick-key sales-catalog-open"
+          onClick={() => catalog.onViewChange({ ...catalog.view, open: true })}
+          data-testid="sales-catalog-open"
+        >
+          <LayoutGrid className="h-5 w-5" aria-hidden="true" />
+          <span className="text-sm font-semibold">{t('sales:catalog.open')}</span>
+        </button>
       )}
 
       {valueTile && (
@@ -370,6 +415,18 @@ export function SalesQuickAccess({
             setValueTile(null);
           }}
           onCancel={() => setValueTile(null)}
+        />
+      )}
+
+      {catalog && catalogOpen && enabled && (
+        <SalesCatalog
+          siteId={siteId}
+          view={catalog.view}
+          priceTier={catalog.priceTier}
+          onViewChange={catalog.onViewChange}
+          closable={hasCartItems}
+          loadingKey={loadingKey}
+          onPick={pickFromCatalog}
         />
       )}
 

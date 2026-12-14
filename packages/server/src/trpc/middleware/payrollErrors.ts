@@ -75,8 +75,17 @@ export const payrollErrors = middleware(async ({ next }) => {
   if (result.ok) return result;
   const cause = result.error.cause;
   if (cause instanceof PayrollDomainError) {
-    const [trpcCode, errorCode, message] = domainErrors[cause.reason];
-    throwServerError({ trpcCode, errorCode, message });
+    const [trpcCode, errorCode, baseMessage] = domainErrors[cause.reason];
+    const message =
+      cause.reason === 'policy' && cause.details?.missingDate
+        ? `No reviewed Colombia payroll policy covers ${cause.details.missingDate} (or the period spans an annual SMMLV/transport boundary). Split the period at the year boundary or update the payroll policy registry.`
+        : baseMessage;
+    throwServerError({
+      trpcCode,
+      errorCode,
+      message,
+      ...(cause.details ? { details: { ...cause.details } } : {}),
+    });
   }
   if (result.error.code === 'INTERNAL_SERVER_ERROR' && !(cause instanceof ServerErrorWithCode)) {
     throwServerError({

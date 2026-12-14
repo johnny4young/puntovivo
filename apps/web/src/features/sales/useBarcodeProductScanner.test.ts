@@ -28,7 +28,10 @@ vi.mock('@/features/sales/useBarcodeWedgeListener', () => ({
 
 import { useBarcodeProductScanner } from './useBarcodeProductScanner';
 
-function renderScanner(pendingQuantity: number | 'rejected' | null = null) {
+function renderScanner(
+  pendingQuantity: number | 'rejected' | null = null,
+  onUnknownCode?: (code: string) => void
+) {
   const setCartItems = vi.fn();
   const takePendingQuantity = vi.fn(() => pendingQuantity);
   const { result } = renderHook(() =>
@@ -46,6 +49,7 @@ function renderScanner(pendingQuantity: number | 'rejected' | null = null) {
       setProductSearchQuery: vi.fn(),
       setSaleError: vi.fn(),
       takePendingQuantity,
+      onUnknownCode,
     })
   );
   return { setCartItems, takePendingQuantity, hook: result };
@@ -68,8 +72,22 @@ function lookup(
       stock: 20,
       sellByFraction: overrides.sellByFraction ?? false,
       unitAssignments: [
-        { id: 'a1', unitId: 'unit-base', unitName: 'Unidad', equivalence: 1, price: 3200, isBase: true },
-        { id: 'a2', unitId: 'unit-pack', unitName: 'Paca', equivalence: 6, price: 18000, isBase: false },
+        {
+          id: 'a1',
+          unitId: 'unit-base',
+          unitName: 'Unidad',
+          equivalence: 1,
+          price: 3200,
+          isBase: true,
+        },
+        {
+          id: 'a2',
+          unitId: 'unit-pack',
+          unitName: 'Paca',
+          equivalence: 6,
+          price: 18000,
+          isBase: false,
+        },
       ],
     },
     resolvedUnitId: overrides.resolvedUnitId ?? null,
@@ -151,7 +169,9 @@ describe('useBarcodeProductScanner', () => {
       await mocks.onScan!('2900001004851');
     });
 
-    expect(cartAfterScan(setCartItems)).toEqual([expect.objectContaining({ quantity: 0.485 })]);
+    expect(cartAfterScan(setCartItems)).toEqual([
+      expect.objectContaining({ quantity: 0.485, weightSource: 'label' }),
+    ]);
     expect(takePendingQuantity).not.toHaveBeenCalled();
   });
 
@@ -211,5 +231,19 @@ describe('useBarcodeProductScanner', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(mocks.toast.warning).not.toHaveBeenCalled();
     expect(setCartItems).not.toHaveBeenCalled();
+  });
+
+  it('hands an unknown scan to the register instead of a toast', async () => {
+    mocks.fetch.mockResolvedValue(null);
+    const onUnknownCode = vi.fn();
+    renderScanner(null, onUnknownCode);
+
+    await act(async () => {
+      await mocks.onScan!('7790000000003');
+    });
+
+    expect(onUnknownCode).toHaveBeenCalledExactlyOnceWith('7790000000003');
+    expect(mocks.playScanError).toHaveBeenCalledOnce();
+    expect(mocks.toast.warning).not.toHaveBeenCalled();
   });
 });
