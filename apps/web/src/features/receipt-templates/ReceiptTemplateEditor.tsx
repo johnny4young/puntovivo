@@ -5,6 +5,7 @@ import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { ConfirmModal } from '@/components/form-controls/Modal';
 import { useUnsavedChangesGuard } from '@/components/navigation/useUnsavedChangesGuard';
 import { ReceiptTemplatePreview } from './ReceiptTemplatePreview';
+import { templateReferencesPath } from './templateLinter';
 import { ReceiptTemplateBasics } from './ReceiptTemplateBasics';
 import { BlockForm } from './BlockForm';
 import { SortableBlockRow } from './SortableBlockRow';
@@ -64,7 +65,7 @@ export function ReceiptTemplateEditor({ initial, onClose }: ReceiptTemplateEdito
   const missingFiscalQr =
     kind === 'fiscal_dee' &&
     !layout.blocks.some(
-      block => block.type === 'qr' && block.source.includes('fiscal.qrUrl')
+      block => block.type === 'qr' && templateReferencesPath(block.source, 'fiscal', 'qrUrl')
     );
 
   return (

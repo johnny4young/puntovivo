@@ -319,6 +319,7 @@ export const receiptTemplatesRouter = router({
       },
       fiscal: {
         cufe: fiscalEnabled,
+        identifierLabel: fiscalEnabled,
         qrUrl: fiscalEnabled,
         resolution: fiscalEnabled,
         documentNumber: fiscalEnabled,

@@ -93,9 +93,9 @@ export function renderFiscalEvidenceHtml(
               ? `<div class="qr-svg" data-qr-source="${safeSource}">${svg}</div>`
               : `<div class="qr-placeholder" data-qr-source="${safeSource}">${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div>`;
             qrHtml += `<div class="fiscal-evidence-qr">${qrMarkup}</div>`;
-          }
-          if (document.verificationLegend) {
-            qrHtml += `<p class="fiscal-evidence-legend">${escapeHtml(document.verificationLegend)}</p>`;
+            if (document.verificationLegend) {
+              qrHtml += `<p class="fiscal-evidence-legend">${escapeHtml(document.verificationLegend)}</p>`;
+            }
           }
         }
       }

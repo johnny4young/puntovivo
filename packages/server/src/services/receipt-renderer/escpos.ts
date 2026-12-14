@@ -127,7 +127,9 @@ export function renderFiscalEvidenceEscPos(
       if (safeQr) {
         if (!emittedQrPayloads.has(safeQr)) {
           emittedQrPayloads.add(safeQr);
-          const qrBytes = encodeQrEscposBytes(safeQr);
+          const qrBytes = encodeQrEscposBytes(safeQr, {
+            moduleSize: paperWidthChars <= 32 ? 4 : 6,
+          });
           if (qrBytes) {
             out.push(...escposAlign('center'), ...qrBytes, ...escposLine());
           } else {
@@ -137,14 +139,14 @@ export function renderFiscalEvidenceEscPos(
               ...escposLine()
             );
           }
+          if (document.verificationLegend) {
+            out.push(
+              ...escposAlign('center'),
+              ...textLines(document.verificationLegend, paperWidthChars, characterSet)
+            );
+          }
+          out.push(...escposAlign('left'));
         }
-        if (document.verificationLegend) {
-          out.push(
-            ...escposAlign('center'),
-            ...textLines(document.verificationLegend, paperWidthChars, characterSet)
-          );
-        }
-        out.push(...escposAlign('left'));
       }
     }
   }
@@ -269,7 +271,9 @@ export function renderBlockEscPos(
       // scheme guard as the HTML branch keeps hostile resolved values
       // (`javascript:`, `data:`, …) off the printer.
       const resolved = safeResolvedScannerSource(block.source, data);
-      const qrBytes = encodeQrEscposBytes(resolved);
+      const qrBytes = encodeQrEscposBytes(resolved, {
+        moduleSize: paperWidthChars <= 32 ? 4 : 6,
+      });
       if (qrBytes) {
         return [...escposAlign('center'), ...qrBytes, ...escposLine(), ...escposAlign('left')];
       }

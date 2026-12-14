@@ -76,7 +76,7 @@ or `barcode128.source`:
   `createdAt`, `subtotal`, `discount`, `taxTotal`, `tip`, `grandTotal`,
   `changeDue`, `notes`
 - `item.*` — only meaningful inside `itemsTable` (rendered per row)
-- `fiscal.*` — `cufe`, `qrUrl`, `resolution`, `documentNumber`
+- `fiscal.*` — `cufe`, `identifierLabel`, `qrUrl`, `resolution`, `documentNumber`
 - `tender.*` — only meaningful inside `tendersTable` (rendered per row)
 
 Any other variable fails Zod validation at save time. Variables that

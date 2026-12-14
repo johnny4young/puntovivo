@@ -1631,6 +1631,7 @@ describe('Receipt Templates (Iter 2)', () => {
       expect(Object.keys(map.fiscal).sort()).toEqual([
         'cufe',
         'documentNumber',
+        'identifierLabel',
         'qrUrl',
         'resolution',
       ]);
@@ -1653,6 +1654,7 @@ describe('Receipt Templates (Iter 2)', () => {
         const caller = appRouter.createCaller(createAdminContext());
         const map = await caller.receiptTemplates.variableAvailability();
         expect(map.fiscal.cufe).toBe(false);
+        expect(map.fiscal.identifierLabel).toBe(false);
         expect(map.fiscal.qrUrl).toBe(false);
         expect(map.fiscal.resolution).toBe(false);
         expect(map.fiscal.documentNumber).toBe(false);

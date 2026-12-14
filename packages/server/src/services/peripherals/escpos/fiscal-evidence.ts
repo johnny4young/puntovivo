@@ -1,11 +1,5 @@
 /**
- * Shared fiscal evidence formatter used by both direct ESC/POS printing
- * (`byte-builder.ts`) and template-based receipt rendering (`receipt-renderer`).
- *
- * Keeps identifier labels (CUFE/CUDE/UUID/TED vs local), QR payloads, and
- * authority verification legends consistent across every receipt output.
- *
- * @module services/peripherals/escpos/fiscal-evidence
+ * Shared fiscal evidence formatter for direct ESC/POS and template receipt rendering.
  */
 import type { FiscalDocumentKind } from '../../../db/schema.js';
 import type { FiscalAdapterMaturity } from '../../fiscal/adapter.js';
@@ -58,6 +52,8 @@ export function fiscalAuthorityIdentifierLabel(
   }
 }
 
+const BLOCKED_QR_SCHEME = /^(javascript|data|vbscript|file):/i;
+
 export function buildFiscalEvidence(
   input: FiscalEvidenceInput,
   language: FiscalEvidenceLanguage = 'es'
@@ -75,7 +71,8 @@ export function buildFiscalEvidence(
       ? trimmedIdentifier
       : null;
   const trimmedQr = input.qrPayload?.trim() ?? '';
-  const qrPayload = isCertified && trimmedQr.length > 0 ? trimmedQr : null;
+  const qrPayload =
+    isCertified && trimmedQr.length > 0 && !BLOCKED_QR_SCHEME.test(trimmedQr) ? trimmedQr : null;
   const verificationLegend = qrPayload
     ? language === 'es'
       ? `Verifique en ${authority}`

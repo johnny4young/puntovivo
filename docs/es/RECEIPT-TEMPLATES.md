@@ -71,7 +71,7 @@ Solo estos espacios se interpolan en `text.value`, `qr.source` o `barcode128.sou
   `createdAt`, `subtotal`, `discount`, `taxTotal`, `tip`, `grandTotal`,
   `changeDue`, `notes`.
 - `item.*`: solo tiene sentido dentro de `itemsTable`, por fila.
-- `fiscal.*`: `cufe`, `qrUrl`, `resolution`, `documentNumber`.
+- `fiscal.*`: `cufe`, `identifierLabel`, `qrUrl`, `resolution`, `documentNumber`.
 - `tender.*`: solo tiene sentido dentro de `tendersTable`, por fila.
 
 Las demás variables fallan al guardar. Un valor que se resuelve como `undefined`

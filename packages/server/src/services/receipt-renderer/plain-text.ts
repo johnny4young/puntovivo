@@ -44,9 +44,9 @@ function renderFiscalEvidenceText(
         if (!emittedQrPayloads.has(safeQr)) {
           emittedQrPayloads.add(safeQr);
           extra.push(safeQr);
-        }
-        if (document.verificationLegend) {
-          extra.push(document.verificationLegend);
+          if (document.verificationLegend) {
+            extra.push(document.verificationLegend);
+          }
         }
       }
     }
