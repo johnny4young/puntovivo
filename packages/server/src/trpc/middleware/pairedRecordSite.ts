@@ -322,7 +322,13 @@ const BUSINESS_WIDE_PROCEDURES: readonly string[] = [
   'operations.morningRecap',
   'payments.listProposals',
   'payments.methodBreakdown',
+  'payments.peekOutbox',
+  'payments.reconciliation',
   'payments.reviewProposal',
+  'sync.listConflicts',
+  'sync.listQueue',
+  'sync.pull',
+  'sync.resolve',
 ];
 
 export function isBusinessWideProcedure(path: string): boolean {
