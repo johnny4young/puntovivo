@@ -109,6 +109,9 @@ export function createSaleWorkload({ serverUrl, fetchImpl = fetch, thinkMs = THI
         name: 'main-thread gate',
       });
       headers['x-device-id'] = device.deviceId;
+      const siteList = await call('query', 'sites.list', {});
+      const initialSiteId = siteList?.activeSiteId ?? siteList?.items?.[0]?.id;
+      if (initialSiteId) headers['x-site-id'] = initialSiteId;
       const session = await call('query', 'cashSessions.getActive', {});
       if (!session) throw new Error('the fixture cashier has no open cash session');
       headers['x-site-id'] = session.siteId;

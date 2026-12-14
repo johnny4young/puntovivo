@@ -19,6 +19,7 @@ import {
   isDefaultIncludeAll,
   projectRuntimeForManifest,
 } from './helpers.js';
+import { assertNotPairedDeviceForTenantWideAction } from '../../../middleware/tenantSite.js';
 
 export const exportProcedures = {
   /**
@@ -28,6 +29,7 @@ export const exportProcedures = {
    * hit the cap so the operator knows to narrow the range.
    */
   export: gatedAdmin.input(diagnosticsExportInput).query(async ({ ctx, input }) => {
+    assertNotPairedDeviceForTenantWideAction(ctx);
     const { fromDate, toDate, includeOutboxes } = input;
     const includeAll = isDefaultIncludeAll(includeOutboxes);
     const includeSync = includeAll || includeOutboxes!.includes('sync');

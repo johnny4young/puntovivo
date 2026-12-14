@@ -12,6 +12,7 @@ export interface SseClient {
   reply: FastifyReply;
   collections: string[];
   tenantId: string | null;
+  pairedSiteId?: string | null | undefined;
   connectedAt: Date;
 }
 
@@ -23,6 +24,10 @@ export interface SseEvent {
   data: unknown;
   id?: string;
   retry?: number;
+}
+
+export interface SseAudience {
+  siteId?: string | null | undefined;
 }
 
 export interface SseReplayResult {

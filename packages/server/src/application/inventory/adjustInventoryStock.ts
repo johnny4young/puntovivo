@@ -22,6 +22,7 @@ import {
 } from './helpers.js';
 import type { CriticalInventoryContext } from './types.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import { resolveWriteSiteIdOrRejectMultiSite } from '../../trpc/middleware/tenantSite.js';
 
 export async function adjustInventoryStock(ctx: CriticalInventoryContext, input: AdjustStockInput) {
   // Fast tenant-scoped preflight. Product policy and stock are re-read under
@@ -62,7 +63,11 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
       });
 
       const primarySiteId = getPrimarySiteId(tx, ctx.tenantId);
-      const resolvedSiteId = input.siteId ?? ctx.siteId ?? primarySiteId;
+      const resolvedSiteId = resolveWriteSiteIdOrRejectMultiSite(
+        tx as unknown as typeof ctx.db,
+        ctx.tenantId,
+        input.siteId ?? ctx.siteId
+      );
       if (!resolvedSiteId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

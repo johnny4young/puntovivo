@@ -15,6 +15,11 @@ type BalancesQueryResult = {
 
 let balancesQueryResult: BalancesQueryResult;
 const balancesQuerySpy = vi.fn();
+const bothSites = [
+  { id: 'site-primary', name: 'Main Site' },
+  { id: 'site-secondary', name: 'Warehouse' },
+];
+let destinationSites = bothSites;
 let serialQueryItems: Array<{ id: string; serialNumber: string }> = [];
 let lotQueryItems: Array<{
   id: string;
@@ -76,6 +81,7 @@ vi.mock('@/lib/trpc', () => ({
       },
     },
     transfers: {
+      destinations: { useQuery: () => ({ data: destinationSites }) },
       create: {
         useMutation: (_opts: unknown) => transferMutationState,
       },
@@ -250,20 +256,19 @@ describe('InventoryBalancesPanel', () => {
     expect(lastCall).toEqual({ siteId: secondarySite.id });
   });
 
-  it('disables the Transfer stock button until two active sites exist', () => {
+  it('disables the Transfer stock button until the business has two active sites', () => {
     setBalancesResult();
-
+    destinationSites = bothSites.slice(0, 1);
     const { rerender } = render(
       <InventoryBalancesPanel sites={[primarySite]} sitesLoading={false} />
     );
+    expect(screen.getByRole('button', { name: /Transfer stock/i })).toBeDisabled();
 
-    const singleSiteButton = screen.getByRole('button', { name: /Transfer stock/i });
-    expect(singleSiteButton).toBeDisabled();
-
-    rerender(<InventoryBalancesPanel sites={[primarySite, secondarySite]} sitesLoading={false} />);
-
-    const twoSiteButton = screen.getByRole('button', { name: /Transfer stock/i });
-    expect(twoSiteButton).not.toBeDisabled();
+    // A paired terminal lists only its own site and can still ship to another.
+    destinationSites = bothSites;
+    rerender(<InventoryBalancesPanel sites={[primarySite]} sitesLoading />);
+    rerender(<InventoryBalancesPanel sites={[primarySite]} sitesLoading={false} />);
+    expect(screen.getByRole('button', { name: /Transfer stock/i })).toBeEnabled();
   });
 
   it('opens the transfer modal and blocks submission when required fields are missing', async () => {

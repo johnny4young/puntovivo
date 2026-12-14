@@ -13,12 +13,13 @@
  * @module services/devices/devicesService
  */
 
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import { devices, users, type DeviceAuthorityRole, type DeviceKind } from '../../db/schema.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { inferAuthorityRole } from './authority.js';
+import { isHubClientDevice } from './siteConfinement.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 
 const log = createModuleLogger('devices');
@@ -35,6 +36,11 @@ export interface RegisterDeviceInput {
   metadata?: Record<string, unknown> | undefined;
   authorityRole?: DeviceAuthorityRole | undefined;
   pairedSiteId?: string | null | undefined;
+  /**
+   * Refuse to bind a hub client to a site it is not already paired to. The
+   * router sets it for callers who hold neither the admin role nor a code.
+   */
+  refuseNewSiteBinding?: boolean | undefined;
   appVersion?: string | null | undefined;
   dbSchemaVersion?: number | null | undefined;
   /**
@@ -78,8 +84,12 @@ export async function registerDevice(
 ): Promise<RegisteredDevice> {
   const nowIso = now.toISOString();
   const authorityRole = input.authorityRole ?? inferAuthorityRole(input.kind);
+  const refusesSite = (siteId: string | null | undefined) =>
+    Boolean(input.refuseNewSiteBinding && siteId);
   const result = db.transaction(
     tx => {
+      let pairedSiteId = input.pairedSiteId;
+      let hubClient = input.kind === 'hub_client';
       if (input.deviceId) {
         const existing = tx
           .select({
@@ -87,12 +97,37 @@ export async function registerDevice(
             isActive: devices.isActive,
             activeUserId: devices.activeUserId,
             identityVersion: devices.identityVersion,
+            pairedSiteId: devices.pairedSiteId,
+            confined: sql<number>`${isHubClientDevice}`,
           })
           .from(devices)
           .where(and(eq(devices.tenantId, input.tenantId), eq(devices.id, input.deviceId)))
           .get();
 
         if (existing && existing.isActive) {
+          const confined = existing.pairedSiteId !== null && Boolean(existing.confined);
+          const changesSite =
+            input.pairedSiteId !== undefined && input.pairedSiteId !== existing.pairedSiteId;
+          // Re-registering under another kind would lift the confinement.
+          if (confined && (changesSite || input.kind !== 'hub_client')) {
+            throwServerError({
+              trpcCode: 'FORBIDDEN',
+              errorCode: 'DEVICE_PAIRED_SITE_MISMATCH',
+              message: 'A paired hub client cannot change its site or its kind during registration',
+            });
+          }
+          // A site recorded under another kind starts to confine once it is a hub client.
+          const resultingSite = input.pairedSiteId ?? existing.pairedSiteId;
+          if (!confined && input.kind === 'hub_client' && refusesSite(resultingSite)) {
+            // Free the terminal, or the administrator this refusal asks for finds it taken.
+            if (existing.activeUserId === input.userId) {
+              tx.update(devices)
+                .set({ activeUserId: null, updatedAt: nowIso })
+                .where(and(eq(devices.tenantId, input.tenantId), eq(devices.id, existing.id)))
+                .run();
+            }
+            return null;
+          }
           const identityChanged = existing.activeUserId !== input.userId;
           if (identityChanged && existing.activeUserId) {
             if (!input.allowIdentityChange) {
@@ -114,8 +149,7 @@ export async function registerDevice(
               now: nowIso,
             });
           }
-          // Idempotent metadata refresh. The identity generation advances only
-          // when a different authenticated user takes over this device.
+          // Idempotent metadata refresh. An omitted site never clears the pairing.
           const updateData: Partial<typeof devices.$inferInsert> = {
             kind: input.kind,
             name: input.name,
@@ -128,7 +162,7 @@ export async function registerDevice(
             lastSeenAt: nowIso,
             updatedAt: nowIso,
           };
-          if (input.pairedSiteId !== undefined) {
+          if (input.pairedSiteId) {
             updateData.pairedSiteId = input.pairedSiteId;
           }
           tx.update(devices)
@@ -137,8 +171,14 @@ export async function registerDevice(
             .run();
           return { deviceId: existing.id, registeredAt: nowIso, created: false };
         }
+        // A revoked terminal keeps its pairing: signing in again must not lift it.
+        if (existing?.confined && existing.pairedSiteId) {
+          pairedSiteId ??= existing.pairedSiteId;
+          hubClient = true;
+        }
       }
 
+      if (hubClient && refusesSite(pairedSiteId)) return null;
       const newId = nanoid();
       tx.insert(devices)
         .values({
@@ -151,7 +191,7 @@ export async function registerDevice(
           identityVersion: 1,
           lastSeenAt: nowIso,
           authorityRole,
-          pairedSiteId: input.pairedSiteId ?? null,
+          pairedSiteId: pairedSiteId ?? null,
           appVersion: input.appVersion ?? null,
           dbSchemaVersion: input.dbSchemaVersion ?? null,
           isActive: true,
@@ -164,6 +204,14 @@ export async function registerDevice(
     },
     { behavior: 'immediate' }
   );
+  // Thrown after the commit so that freeing the terminal is not rolled back.
+  if (!result) {
+    throwServerError({
+      trpcCode: 'FORBIDDEN',
+      errorCode: 'DEVICE_SITE_AUTHORIZATION_REQUIRED',
+      message: 'Only an administrator or a valid pairing code may bind a hub client to a site',
+    });
+  }
 
   if (result.created) {
     log.info(

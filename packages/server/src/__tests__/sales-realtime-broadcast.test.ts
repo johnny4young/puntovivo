@@ -19,8 +19,14 @@ import type { CompleteSaleContext } from '../application/sales/types.js';
 function buildCtx(
   overrides: Partial<CompleteSaleContext> = {}
 ): CompleteSaleContext & { sse: { broadcast: ReturnType<typeof vi.fn> } | null } {
+  const query = {
+    from: () => query,
+    innerJoin: () => query,
+    where: () => query,
+    get: () => ({ siteId: 'register-site' }),
+  };
   return {
-    db: {} as CompleteSaleContext['db'],
+    db: { select: () => query } as unknown as CompleteSaleContext['db'],
     tenantId: 'tenant-1',
     siteId: 'site-1',
     user: { id: 'user-1', role: 'cashier' },
@@ -152,16 +158,13 @@ describe('broadcastSaleCompleted', () => {
   });
 
   it('does not put site topology on the tenant-wide channel', () => {
-    // The event used to carry siteId for a per-site filter that was never
-    // built. Every connected client of the tenant receives this payload,
-    // so an unread field is tenant data on the wire for nothing.
+    // The site routes the event on the server; it never travels to clients.
     const ctx = buildCtx({ siteId: 'site-1' });
     broadcastSaleCompleted(ctx, SALE);
-    const payload = ctx.sse!.broadcast.mock.calls.find(
-      call => call[0] === 'sales.completed'
-    )?.[1] as Record<string, unknown> | undefined;
-    expect(payload).toBeDefined();
-    expect(payload).not.toHaveProperty('siteId');
+    const call = ctx.sse!.broadcast.mock.calls.find(entry => entry[0] === 'sales.completed');
+    expect(call?.[1]).toBeDefined();
+    expect(call?.[1]).not.toHaveProperty('siteId');
+    expect(call?.[3]).toEqual({ siteId: 'register-site' });
   });
 });
 

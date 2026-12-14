@@ -17,6 +17,7 @@ import { and, eq } from 'drizzle-orm';
 import { cashierManagerOrAdminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
 import { criticalCommandCashierManagerOrAdminProcedure } from '../../middleware/criticalCommand.js';
 import { asCriticalCommandContext } from '../../middleware/commandEnvelope.js';
+import { requireRequestSiteId } from '../../middleware/tenantSite.js';
 import { cashSessions, sales } from '../../../db/schema.js';
 import { enqueueSync } from '../../../services/sync/enqueue.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
@@ -105,6 +106,7 @@ export const salesLifecycleProcedures = {
   create: criticalCommandCashierManagerOrAdminProcedure
     .input(createSaleInput)
     .mutation(async ({ ctx, input }) => {
+      requireRequestSiteId(ctx);
       // when the renderer passes a tableId (voice-ordering
       // screen), resolve + validate it against the tenant/site catalog BEFORE
       // entering the transactional sale flow so a cross-tenant or
@@ -241,6 +243,7 @@ export const salesLifecycleProcedures = {
   returnSale: criticalCommandCashierManagerOrAdminProcedure
     .input(returnSaleInput)
     .mutation(async ({ ctx, input }) => {
+      requireRequestSiteId(ctx);
       const result = await returnSaleService(buildLifecycleContext(ctx), {
         id: input.id,
         reason: input.reason,
@@ -264,6 +267,7 @@ export const salesLifecycleProcedures = {
   void: criticalCommandCashierManagerOrAdminProcedure
     .input(voidSaleInput)
     .mutation(async ({ ctx, input }) => {
+      requireRequestSiteId(ctx);
       const result = await voidSaleService(buildLifecycleContext(ctx), {
         id: input.id,
         reason: input.reason,
@@ -304,6 +308,7 @@ export const salesLifecycleProcedures = {
   completeDraft: criticalCommandCashierManagerOrAdminProcedure
     .input(completeDraftInput)
     .mutation(async ({ ctx, input }) => {
+      requireRequestSiteId(ctx);
       // orchestration delegated to
       // `application/sales/completeSale`. The fromDraft path covers:
       // ownership check, suspension check, draft-only invariant, line

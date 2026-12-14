@@ -3312,6 +3312,12 @@
     "output": "inferred"
   },
   {
+    "path": "transfers.destinations",
+    "kind": "query",
+    "input": "void",
+    "output": "inferred"
+  },
+  {
     "path": "transfers.getById",
     "kind": "query",
     "input": "object{id:string[minLength=1]}",

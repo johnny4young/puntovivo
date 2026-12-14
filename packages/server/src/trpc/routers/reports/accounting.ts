@@ -54,7 +54,11 @@ import {
   calendarDayInTimeZone,
   resolveUtcDayWindow,
 } from '../../../services/reports/day-window.js';
-import { ensureTenantSite } from '../../middleware/tenantSite.js';
+import {
+  assertNotPairedDeviceForTenantWideAction,
+  ensureTenantSite,
+  resolveReportScopedSiteId,
+} from '../../middleware/tenantSite.js';
 import {
   ACCOUNTING_EXPORT_SETTINGS_VERSION,
   ACCOUNTING_PUC_DEFAULTS_VERSION,
@@ -181,7 +185,7 @@ export const accountingReportsRouter = router({
       pucDefaultsVersion: ACCOUNTING_PUC_DEFAULTS_VERSION,
       accounts: settings.accounts,
       defaults: DEFAULT_ACCOUNTING_PUC_ACCOUNTS,
-      lastSiteId,
+      lastSiteId: ctx.pairedSiteId ?? lastSiteId,
     };
   }),
 
@@ -205,17 +209,15 @@ export const accountingReportsRouter = router({
   rememberSite: adminProcedure
     .input(accountingRememberSiteInput)
     .mutation(async ({ ctx, input }) => {
-      if (input.siteId) {
-        await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
-      }
-      const settings = await writeAccountingLastSite(ctx.db, ctx.tenantId, input.siteId);
+      assertNotPairedDeviceForTenantWideAction(ctx);
+      const scopedSiteId =
+        (await resolveReportScopedSiteId(ctx, input.siteId)) ?? input.siteId ?? null;
+      const settings = await writeAccountingLastSite(ctx.db, ctx.tenantId, scopedSiteId);
       return { lastSiteId: settings.lastSiteId };
     }),
 
   vouchers: adminProcedure.input(accountingVouchersInput).query(async ({ ctx, input }) => {
-    if (input.siteId) {
-      await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
-    }
+    const scopedSiteId = await resolveReportScopedSiteId(ctx, input.siteId);
 
     // Tenant-local calendar days → half-open UTC window, the same
     // resolution the day-close report uses. Without it a Bogota month
@@ -269,7 +271,7 @@ export const accountingReportsRouter = router({
           ),
           gte(completedAt, startIso),
           lt(completedAt, endExclusiveIso),
-          ...(input.siteId ? [eq(cashSessions.siteId, input.siteId)] : [])
+          ...(scopedSiteId ? [eq(cashSessions.siteId, scopedSiteId)] : [])
         )
       )
       .orderBy(asc(completedAt), asc(sales.saleNumber))
@@ -289,7 +291,7 @@ export const accountingReportsRouter = router({
           lt(completedAt, startIso),
           gte(voidedAt, startIso),
           lt(voidedAt, endExclusiveIso),
-          ...(input.siteId ? [eq(cashSessions.siteId, input.siteId)] : [])
+          ...(scopedSiteId ? [eq(cashSessions.siteId, scopedSiteId)] : [])
         )
       )
       .orderBy(asc(voidedAt), asc(sales.saleNumber))
@@ -326,7 +328,7 @@ export const accountingReportsRouter = router({
           eq(sales.status, 'completed'),
           gte(saleReturns.createdAt, startIso),
           lt(saleReturns.createdAt, endExclusiveIso),
-          ...(input.siteId ? [eq(cashSessions.siteId, input.siteId)] : [])
+          ...(scopedSiteId ? [eq(cashSessions.siteId, scopedSiteId)] : [])
         )
       )
       .orderBy(asc(saleReturns.createdAt), asc(sales.saleNumber))
@@ -360,7 +362,7 @@ export const accountingReportsRouter = router({
           isNull(storeCreditMovements.saleReturnId),
           gte(storeCreditMovements.createdAt, startIso),
           lt(storeCreditMovements.createdAt, endExclusiveIso),
-          ...(input.siteId ? [eq(cashSessions.siteId, input.siteId)] : [])
+          ...(scopedSiteId ? [eq(cashSessions.siteId, scopedSiteId)] : [])
         )
       )
       .orderBy(asc(storeCreditMovements.createdAt), asc(sales.saleNumber))

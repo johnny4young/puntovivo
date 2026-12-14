@@ -15,5 +15,9 @@ export type {
   AuthorityTopology,
 } from './types.js';
 export { inferAuthorityRole, assertTenantSite } from './helpers.js';
-export { createPairingCode, claimPairingCodeForDevice } from './pairing.js';
+export {
+  createPairingCode,
+  claimPairingCodeForDevice,
+  readClaimablePairingCode,
+} from './pairing.js';
 export { getAuthorityTopology } from './topology.js';

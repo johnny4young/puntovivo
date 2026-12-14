@@ -17,6 +17,7 @@ import { productStockTotalSql } from '../../services/inventory-balances/derive.j
 import {
   dailyDatedRevenueSql,
   netSaleTotalSql,
+  soldAtSiteCondition,
   windowedProductTotalsSql,
   type WindowedProductTotalsRow,
   type DailyRevenueRow,
@@ -64,7 +65,7 @@ export const dashboardRouter = router({
       topProducts,
       customerCount,
     ] = await Promise.all([
-      ctx.db.all<DailyRevenueRow>(dailyDatedRevenueSql(ctx.tenantId, windows)),
+      ctx.db.all<DailyRevenueRow>(dailyDatedRevenueSql(ctx.tenantId, windows, ctx.pairedSiteId)),
       ctx.db
         .select({ value: sql<number>`count(*)` })
         .from(products)
@@ -123,7 +124,7 @@ export const dashboardRouter = router({
         // parked draft, a cancelled ticket or a voided/refunded sale
         // is not a recent SALE, and listing them made the panel
         // disagree with the totals right beside it.
-        .where(and(...completedSaleConditions))
+        .where(and(...completedSaleConditions, soldAtSiteCondition(ctx.tenantId, ctx.pairedSiteId)))
         .orderBy(desc(completedAt))
         .limit(5)
         .all(),
@@ -133,7 +134,13 @@ export const dashboardRouter = router({
       // week its ticket was sold in, and could not represent a return booked
       // this week for a sale made before it at all.
       ctx.db.all<WindowedProductTotalsRow>(
-        windowedProductTotalsSql(ctx.tenantId, lastSevenDaysStart, endExclusiveIso, 5)
+        windowedProductTotalsSql(
+          ctx.tenantId,
+          lastSevenDaysStart,
+          endExclusiveIso,
+          5,
+          ctx.pairedSiteId
+        )
       ),
       ctx.db
         .select({ value: sql<number>`count(*)` })

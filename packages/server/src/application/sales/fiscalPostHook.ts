@@ -12,7 +12,9 @@
  * @module application/sales/fiscalPostHook
  */
 
+import { and, eq } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
+import { cashSessions, sales } from '../../db/schema.js';
 import { broadcastCompanionInvalidation } from '../../services/companion/invalidation.js';
 import { safelyEmitFiscalDocument } from '../../services/fiscal/orchestrator.js';
 import type { EmitFiscalDocumentResult } from '../../services/fiscal/orchestrator.js';
@@ -99,6 +101,21 @@ export async function emitSaleFiscalDocument(args: {
   return fiscalResult?.id ?? null;
 }
 
+/** The register that took the sale decides its site, not the caller's selection. */
+function readSaleSiteId(ctx: CompleteSaleContext, saleId: string): string | null {
+  return (
+    ctx.db
+      .select({ siteId: cashSessions.siteId })
+      .from(sales)
+      .innerJoin(
+        cashSessions,
+        and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, sales.tenantId))
+      )
+      .where(and(eq(sales.id, saleId), eq(sales.tenantId, ctx.tenantId)))
+      .get()?.siteId ?? null
+  );
+}
+
 /**
  * Broadcast the legacy manager sale payload plus a payload-free Companion
  * invalidation. New Companion clients only consume the latter.
@@ -128,7 +145,8 @@ export function broadcastSaleCompleted(
         // so it is the commit instant within milliseconds.
         completedAt: new Date().toISOString(),
       },
-      ctx.tenantId
+      ctx.tenantId,
+      { siteId: readSaleSiteId(ctx, sale.id) }
     );
   } catch (err) {
     ctx.log?.warn({ err, saleId: sale.id }, 'sale realtime broadcast failed (non-blocking)');
@@ -166,7 +184,8 @@ export function broadcastSaleRetracted(
         reason,
         retractedAt: new Date().toISOString(),
       },
-      ctx.tenantId
+      ctx.tenantId,
+      { siteId: readSaleSiteId(ctx, sale.id) }
     );
   } catch (err) {
     ctx.log?.warn({ err, saleId: sale.id }, 'sale retraction broadcast failed (non-blocking)');

@@ -2299,7 +2299,7 @@ describe('Products tRPC Router', () => {
   });
 
   it('uses specific errors for missing parents and products with operational history', async () => {
-    const caller = appRouter.createCaller(createTestContext());
+    const caller = appRouter.createCaller(createCriticalTestContext());
 
     await expect(
       caller.products.createVariantMatrix({

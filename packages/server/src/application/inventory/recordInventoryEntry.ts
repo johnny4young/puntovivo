@@ -23,9 +23,9 @@ import {
 import { roundMoney } from '../../lib/money.js';
 import {
   applyInventoryBalanceDelta,
-  getPrimarySiteId,
   getProductStockTotal,
 } from '../../services/inventory-balances.js';
+import { resolveWriteSiteIdOrRejectMultiSite } from '../../trpc/middleware/tenantSite.js';
 import { assertAggregateStockMutationAllowed } from '../../services/products/lot-tracking.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import type { RecordEntryInput } from '../../trpc/schemas/inventory.js';
@@ -97,14 +97,11 @@ async function persistInventoryEntry(
         resolvedAssignment.equivalence
       );
 
-      let primarySiteIdForEntry: string | null | undefined;
-      const resolvePrimarySiteId = () => {
-        if (primarySiteIdForEntry === undefined) {
-          primarySiteIdForEntry = getPrimarySiteId(tx, ctx.tenantId);
-        }
-        return primarySiteIdForEntry;
-      };
-      const entrySiteId = ctx.siteId ?? resolvePrimarySiteId();
+      const entrySiteId = resolveWriteSiteIdOrRejectMultiSite(
+        tx as unknown as typeof ctx.db,
+        ctx.tenantId,
+        ctx.siteId
+      );
       if (!entrySiteId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

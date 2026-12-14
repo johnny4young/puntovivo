@@ -9,8 +9,15 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import type { DatabaseInstance } from '../db/index.js';
 import { sites } from '../db/schema.js';
 import { verifyAccessToken } from '../security/authTokens.js';
+import {
+  firstHeaderValue,
+  resolveDeviceSiteConfinement,
+} from '../services/devices/siteConfinement.js';
 import type { AuthMethod } from '../security/authTokens.js';
 import type { UserRole } from '@puntovivo/shared/roles';
+
+export type SiteSelectionError =
+  'DEVICE_PAIRED_SITE_MISMATCH' | 'SITE_HEADER_REQUIRED' | 'SITE_INVALID';
 
 export interface Context {
   req: FastifyRequest;
@@ -29,6 +36,16 @@ export interface Context {
   } | null;
   tenantId: string | null;
   siteId: string | null;
+  /** Registered device id parsed from `x-device-id`, when present. */
+  requestDeviceId?: string | null | undefined;
+  /** Authoritative device id bound to the JWT refresh family via `device_sessions`, when present. */
+  boundDeviceId?: string | null | undefined;
+  /** True when the caller forged an `x-device-id` that disagrees with its bound paired device. */
+  deviceHeaderMismatch?: boolean | undefined;
+  /** Site pinned to an authenticated paired device (`devices.paired_site_id`), when present. */
+  pairedSiteId?: string | null | undefined;
+  /** Non-null when site resolution rejected or refused an implicit multi-site fallback. */
+  siteSelectionError?: SiteSelectionError | null | undefined;
 }
 
 export async function createContext({
@@ -40,7 +57,12 @@ export async function createContext({
 }): Promise<Context> {
   let user = null;
   let tenantId = null;
-  let siteId = null;
+  let siteId: string | null = null;
+  const deviceId = firstHeaderValue(req.headers['x-device-id']);
+  let boundDeviceId: string | null = null;
+  let deviceHeaderMismatch = false;
+  let pairedSiteId: string | null = null;
+  let siteSelectionError: SiteSelectionError | null = null;
 
   const payload = await verifyAccessToken(req);
   if (payload) {
@@ -59,20 +81,43 @@ export async function createContext({
     tenantId = payload.tenantId;
   }
 
-  // Resolve the active site for this request. Precedence:
-  //   1. An explicit `x-site-id` header is honored ONLY when it names a site
-  //      that belongs to this tenant AND is active. A foreign, stale, or
-  //      inactive selection leaves the request without a site: it is never
-  //      swapped for another site, so writes keyed on `ctx.siteId` fail
-  //      instead of landing somewhere the operator did not select.
-  //   2. A request that omits the header falls back to the tenant's first
-  //      active site by name, so single-site tenants still receive a
-  //      deterministic `siteId` instead of null.
-  // Anonymous (no-tenant) requests never carry a site.
+  // The paired site always wins over the header. Without one, the header must name
+  // an active site of this tenant, and its absence is tolerated only with a single site.
   if (tenantId) {
-    const requestedSiteId = getHeaderValue(req.headers['x-site-id']);
+    const requestedSiteId = firstHeaderValue(req.headers['x-site-id']);
 
-    if (requestedSiteId) {
+    const confinement = await resolveDeviceSiteConfinement(req.server.db, {
+      tenantId,
+      familyId: user?.familyId,
+      deviceId,
+    });
+    boundDeviceId = confinement.boundDeviceId;
+    deviceHeaderMismatch = confinement.deviceHeaderMismatch;
+    pairedSiteId = confinement.pairedSiteId;
+
+    if (deviceHeaderMismatch) {
+      siteId = null;
+      siteSelectionError = 'DEVICE_PAIRED_SITE_MISMATCH';
+    } else if (pairedSiteId) {
+      if (requestedSiteId && requestedSiteId !== pairedSiteId) {
+        siteId = null;
+        siteSelectionError = 'DEVICE_PAIRED_SITE_MISMATCH';
+      } else {
+        const pairedSite = await req.server.db
+          .select({ id: sites.id })
+          .from(sites)
+          .where(
+            and(eq(sites.id, pairedSiteId), eq(sites.tenantId, tenantId), eq(sites.isActive, true))
+          )
+          .get();
+        if (pairedSite) {
+          siteId = pairedSite.id;
+        } else {
+          siteId = null;
+          siteSelectionError = 'SITE_INVALID';
+        }
+      }
+    } else if (requestedSiteId) {
       const requestedSite = await req.server.db
         .select({ id: sites.id })
         .from(sites)
@@ -81,16 +126,29 @@ export async function createContext({
         )
         .get();
 
-      siteId = requestedSite?.id ?? null;
+      if (requestedSite) {
+        siteId = requestedSite.id;
+      } else {
+        siteId = null;
+        siteSelectionError = 'SITE_INVALID';
+      }
     } else {
-      const fallbackSite = await req.server.db
+      const activeSites = await req.server.db
         .select({ id: sites.id })
         .from(sites)
         .where(and(eq(sites.tenantId, tenantId), eq(sites.isActive, true)))
         .orderBy(asc(sites.name))
-        .get();
+        .limit(2)
+        .all();
 
-      siteId = fallbackSite?.id ?? null;
+      if (activeSites.length === 1) {
+        siteId = activeSites[0]!.id;
+      } else if (activeSites.length > 1) {
+        siteId = null;
+        siteSelectionError = 'SITE_HEADER_REQUIRED';
+      } else {
+        siteId = null;
+      }
     }
   }
 
@@ -101,13 +159,10 @@ export async function createContext({
     user,
     tenantId,
     siteId,
+    requestDeviceId: deviceId,
+    boundDeviceId,
+    deviceHeaderMismatch,
+    pairedSiteId,
+    siteSelectionError,
   };
-}
-
-function getHeaderValue(value: string | string[] | undefined): string | null {
-  if (Array.isArray(value)) {
-    return value[0] ?? null;
-  }
-
-  return value ?? null;
 }

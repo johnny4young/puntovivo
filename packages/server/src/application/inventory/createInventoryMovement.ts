@@ -9,9 +9,9 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import {
   applyInventoryBalanceDelta,
-  getPrimarySiteId,
   getProductStockTotal,
 } from '../../services/inventory-balances.js';
+import { resolveWriteSiteIdOrRejectMultiSite } from '../../trpc/middleware/tenantSite.js';
 import { assertAggregateStockMutationAllowed } from '../../services/products/lot-tracking.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import type { CreateMovementInput } from '../../trpc/schemas/inventory.js';
@@ -67,8 +67,11 @@ export async function createInventoryMovement(
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Product not found or inactive' });
       }
 
-      const primarySiteId = getPrimarySiteId(tx, ctx.tenantId);
-      const movementSiteId = ctx.siteId ?? primarySiteId;
+      const movementSiteId = resolveWriteSiteIdOrRejectMultiSite(
+        tx as unknown as typeof ctx.db,
+        ctx.tenantId,
+        ctx.siteId
+      );
       if (!movementSiteId) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
