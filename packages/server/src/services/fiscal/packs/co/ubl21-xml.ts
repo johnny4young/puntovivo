@@ -7,7 +7,6 @@ import {
   type FiscalAdapterIssueInput,
   type FiscalAdapterLine,
 } from '../../adapter.js';
-import { CONSUMIDOR_FINAL } from '../../cufe.js';
 import { computeNitVerificationDigit } from './nit.js';
 import {
   readCoFiscalSettings,
@@ -21,6 +20,7 @@ const DIAN_SCHEME_AGENCY_NAME = 'CO, DIAN (Dirección de Impuestos y Aduanas Nac
 const DIAN_NIT_TYPE_CODE = '31';
 const DIAN_AUTH_PROVIDER_NIT = '800197268';
 const DIAN_DEFAULT_MERCHANT_REGISTRATION = '0000000-00';
+const DIAN_CONSUMIDOR_FINAL_ID = '222222222222';
 /** DEE table 16.3: ticket of a P.O.S. register. */
 const DIAN_POS_DOCUMENT_CODE = '20';
 
@@ -145,18 +145,14 @@ function isDeeFamily(input: FiscalAdapterIssueInput): boolean {
 }
 
 function isConsumidorFinal(input: FiscalAdapterIssueInput): boolean {
-  return input.buyer.taxId.replace(/\D/g, '') === CONSUMIDOR_FINAL.taxId;
+  return input.buyer.taxId.replace(/\D/g, '') === DIAN_CONSUMIDOR_FINAL_ID;
 }
 
 function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
   const consumidorFinal = isConsumidorFinal(input);
   const deeFamily = isDeeFamily(input);
-  const taxIdTypeCode = consumidorFinal
-    ? CONSUMIDOR_FINAL.taxIdTypeCode
-    : input.buyer.taxIdTypeCode;
-  const buyerTaxId = consumidorFinal ? CONSUMIDOR_FINAL.taxId : input.buyer.taxId;
-  const buyerName = consumidorFinal ? CONSUMIDOR_FINAL.name : input.buyer.name;
-  const buyerAttrs = companyIdAttributes(taxIdTypeCode, buyerTaxId);
+  const taxIdTypeCode = consumidorFinal ? '13' : input.buyer.taxIdTypeCode;
+  const buyerAttrs = companyIdAttributes(taxIdTypeCode, input.buyer.taxId);
   // Without a customer record that states them, the id type suggests person type and regime.
   const { personType, vatResponsible } = consumidorFinal ? {} : input.buyer;
   const guessedLegal = taxIdTypeCode === DIAN_NIT_TYPE_CODE;
@@ -166,7 +162,7 @@ function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
   const buyerTaxSchemeCode = buyerRegime === '48' && !deeFamily ? '01' : 'ZZ';
   const partyIdentification =
     buyerAccountId === '2' || deeFamily
-      ? `<cac:PartyIdentification><cbc:ID ${buyerAttrs}>${escapeXml(buyerTaxId)}</cbc:ID></cac:PartyIdentification>`
+      ? `<cac:PartyIdentification><cbc:ID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:ID></cac:PartyIdentification>`
       : '';
   // An anonymous sale must not carry a personal email into the fiscal document.
   const buyerContact =
@@ -181,16 +177,16 @@ function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
     `<cbc:AdditionalAccountID>${buyerAccountId}</cbc:AdditionalAccountID>` +
     `<cac:Party>` +
     partyIdentification +
-    `<cac:PartyName><cbc:Name>${escapeXml(buyerName)}</cbc:Name></cac:PartyName>` +
+    `<cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName>` +
     `<cac:PartyTaxScheme>` +
-    `<cbc:RegistrationName>${escapeXml(buyerName)}</cbc:RegistrationName>` +
-    `<cbc:CompanyID ${buyerAttrs}>${escapeXml(buyerTaxId)}</cbc:CompanyID>` +
+    `<cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>` +
     `<cbc:TaxLevelCode listName="${buyerRegime}">R-99-PN</cbc:TaxLevelCode>` +
     `${taxScheme(buyerTaxSchemeCode)}` +
     `</cac:PartyTaxScheme>` +
     `<cac:PartyLegalEntity>` +
-    `<cbc:RegistrationName>${escapeXml(buyerName)}</cbc:RegistrationName>` +
-    `<cbc:CompanyID ${buyerAttrs}>${escapeXml(buyerTaxId)}</cbc:CompanyID>` +
+    `<cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>` +
     `</cac:PartyLegalEntity>` +
     buyerContact +
     `</cac:Party>` +
@@ -240,9 +236,6 @@ function buildDeePosExtensionsXml(
   settings: CoFiscalSettings
 ): string {
   if (input.kind !== 'DEE') return '';
-  const consumidorFinal = isConsumidorFinal(input);
-  const buyerTaxId = consumidorFinal ? CONSUMIDOR_FINAL.taxId : input.buyer.taxId;
-  const buyerName = consumidorFinal ? CONSUMIDOR_FINAL.name : input.buyer.name;
   const register = input.posRegister;
   const location = [register?.siteName, settings.addressLine].filter(Boolean).join(' - ');
   return (
@@ -252,8 +245,8 @@ function buildDeePosExtensionsXml(
       ['NombreSoftware', 'Puntovivo'],
     ]) +
     posExtension('BeneficiosComprador', 'InformacionBeneficiosComprador', [
-      ['Codigo', buyerTaxId],
-      ['NombresApellidos', buyerName],
+      ['Codigo', input.buyer.taxId],
+      ['NombresApellidos', input.buyer.name],
       ['Puntos', '0'],
     ]) +
     posExtension('PuntoVenta', 'InformacionCajaVenta', [
@@ -340,7 +333,7 @@ function taxScheme(code: string): string {
 function companyIdAttributes(taxIdTypeCode: string, taxIdDigits: string): string {
   const digits = taxIdDigits.replace(/\D/g, '');
   const dvAttr =
-    taxIdTypeCode === DIAN_NIT_TYPE_CODE && digits.length >= 5 && digits !== CONSUMIDOR_FINAL.taxId
+    taxIdTypeCode === DIAN_NIT_TYPE_CODE && digits.length >= 5
       ? ` schemeID="${computeNitVerificationDigit(digits)}"`
       : '';
   return `schemeAgencyID="${DIAN_SCHEME_AGENCY_ID}" schemeAgencyName="${escapeXml(DIAN_SCHEME_AGENCY_NAME)}"${dvAttr} schemeName="${escapeXml(taxIdTypeCode)}"`;

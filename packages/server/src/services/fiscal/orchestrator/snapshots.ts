@@ -83,27 +83,23 @@ export function resolveBuyerProfile(
   };
 }
 
-function consumidorFinalBuyer(customerId: string | null): ResolvedBuyer {
-  return {
-    customerId,
-    taxId: CONSUMIDOR_FINAL.taxId,
-    taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
-    name: CONSUMIDOR_FINAL.name,
-    email: null,
-    address: null,
-    city: null,
-    department: null,
-    country: null,
-  };
-}
-
 export async function resolveBuyer(
   tx: DatabaseInstance,
   tenantId: string,
   customerId: string | null
 ): Promise<ResolvedBuyer> {
   if (!customerId) {
-    return consumidorFinalBuyer(null);
+    return {
+      customerId: null,
+      taxId: CONSUMIDOR_FINAL.taxId,
+      taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
+      name: CONSUMIDOR_FINAL.name,
+      email: null,
+      address: null,
+      city: null,
+      department: null,
+      country: null,
+    };
   }
 
   const row = await tx
@@ -128,21 +124,22 @@ export async function resolveBuyer(
     // Customer was deleted between sale creation and emission; fall
     // back to consumidor final so the emission does not block the
     // sale lifecycle.
-    return consumidorFinalBuyer(null);
+    return {
+      customerId: null,
+      taxId: CONSUMIDOR_FINAL.taxId,
+      taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
+      name: CONSUMIDOR_FINAL.name,
+      email: null,
+      address: null,
+      city: null,
+      department: null,
+      country: null,
+    };
   }
 
-  const trimmedTaxId = row.taxId?.trim() ?? '';
   let taxIdTypeCode = abbrToDianCode(
     readCatalogCode(tx, tenantId, identificationTypes, row.identificationTypeId)
   );
-  const baseTaxId = taxIdTypeCode === '31' ? trimmedTaxId.replace(/\s*-\s*\d$/, '') : trimmedTaxId;
-  if (
-    !trimmedTaxId ||
-    baseTaxId.replace(/[.\s-]/g, '').length === 0 ||
-    baseTaxId.replace(/\D/g, '') === CONSUMIDOR_FINAL.taxId
-  ) {
-    return consumidorFinalBuyer(row.id);
-  }
 
   // Sanity: confirm the resolved code exists in the global catalog so
   // the composite FK on `fiscal_documents.(buyer_country_code,
@@ -165,10 +162,12 @@ export async function resolveBuyer(
     taxIdTypeCode = '13';
   }
 
+  // Without an ID the buyer is the generic consumidor final, whatever type the customer carries.
+  const taxId = row.taxId?.trim() ? row.taxId : null;
   return {
     customerId: row.id,
-    taxId: trimmedTaxId,
-    taxIdTypeCode,
+    taxId: taxId ?? CONSUMIDOR_FINAL.taxId,
+    taxIdTypeCode: taxId ? taxIdTypeCode : CONSUMIDOR_FINAL.taxIdTypeCode,
     name: row.name,
     email: row.email,
     address: row.address,

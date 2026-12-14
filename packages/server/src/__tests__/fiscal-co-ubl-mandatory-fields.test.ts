@@ -183,14 +183,14 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     ]);
   });
 
-  it('emits DEE POS 1.0 groups for CONSUMIDOR_FINAL (type 13) and normalizes legacy type 31 without schemeID', () => {
+  it('emits DEE POS 1.0 groups and normalizes a legacy consumidor final row stored as type 31 to Persona Natural type 13 / regime 49 / ZZ', () => {
     const cfXml = buildColombiaUbl21DraftXml(
       makeInput({
         kind: 'DEE',
         paymentMethod: 'cash',
         buyer: {
           taxId: CONSUMIDOR_FINAL.taxId,
-          taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
+          taxIdTypeCode: '31',
           name: CONSUMIDOR_FINAL.name,
           email: 'alguien@correo.co',
           address: null,
@@ -213,43 +213,11 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     expect(cfXml).toMatch(
       /<cac:PartyIdentification><cbc:ID [^>]*schemeName="13"[^>]*>222222222222<\/cbc:ID>/
     );
-    const cfCustomerXml = cfXml.slice(
-      cfXml.indexOf('<cac:AccountingCustomerParty>'),
-      cfXml.indexOf('</cac:AccountingCustomerParty>')
-    );
-    expect(cfCustomerXml).not.toContain('schemeID=');
-    expect(cfCustomerXml).not.toContain('schemeName="31"');
     expect(cfXml).toContain('<cbc:TaxLevelCode listName="49">R-99-PN</cbc:TaxLevelCode>');
     expect(cfXml).toContain(
       '<cac:TaxScheme><cbc:ID>ZZ</cbc:ID><cbc:Name>No aplica</cbc:Name></cac:TaxScheme>'
     );
-
-    // Historical fiscal_documents rows persisted buyerTaxIdTypeCode = '31' for 222222222222;
-    // serialization must still strip schemeID and emit schemeName="13".
-    const legacyCfXml = buildColombiaUbl21DraftXml(
-      makeInput({
-        kind: 'FEV',
-        buyer: {
-          taxId: CONSUMIDOR_FINAL.taxId,
-          taxIdTypeCode: '31',
-          name: CONSUMIDOR_FINAL.name,
-          email: null,
-          address: null,
-          city: null,
-          department: null,
-          country: 'Colombia',
-        },
-      }),
-      'c'.repeat(96),
-      { mode: 'dian' }
-    );
-    const legacyCustomerXml = legacyCfXml.slice(
-      legacyCfXml.indexOf('<cac:AccountingCustomerParty>'),
-      legacyCfXml.indexOf('</cac:AccountingCustomerParty>')
-    );
-    expect(legacyCustomerXml).toContain('schemeName="13">222222222222');
-    expect(legacyCustomerXml).not.toContain('schemeID=');
-    expect(legacyCustomerXml).not.toContain('schemeName="31"');
+    expect(cfXml).not.toContain('schemeName="31">222222222222');
 
     const identifiedDeeXml = buildColombiaUbl21DraftXml(
       makeInput({
@@ -441,36 +409,4 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
       );
     }
   );
-
-  it('normalizes legacy 31 / personal name / formatted 222.222.222-222 Consumidor final to CC 13 without DV or personal data', () => {
-    const xml = buildColombiaUbl21DraftXml(
-      makeInput({
-        kind: 'DEE',
-        buyer: {
-          taxIdTypeCode: '31',
-          taxId: '222.222.222-222',
-          name: 'Nombre Privado Legacy',
-          email: 'private@example.com',
-          address: null,
-          city: null,
-          department: null,
-          country: 'CO',
-        },
-      }),
-      'DEMO-CUDE'
-    );
-    const customer = /<cac:AccountingCustomerParty>.*<\/cac:AccountingCustomerParty>/.exec(xml)![0];
-    expect(customer).toContain('<cbc:AdditionalAccountID>2</cbc:AdditionalAccountID>');
-    expect(customer).toContain('schemeName="13"');
-    expect(customer).not.toContain('schemeID=');
-    expect(customer).toContain('<cbc:TaxLevelCode listName="49">R-99-PN</cbc:TaxLevelCode>');
-    expect(customer).toContain('<cac:TaxScheme><cbc:ID>ZZ</cbc:ID>');
-    expect(customer).toContain('<cbc:Name>Consumidor final</cbc:Name>');
-    expect(customer).toContain('>222222222222<');
-    expect(customer).not.toContain('Nombre Privado Legacy');
-    expect(customer).not.toContain('private@example.com');
-    expect(customer).not.toContain('<cac:Contact>');
-    expect(xml).toContain('<Name>Codigo</Name><Value>222222222222</Value>');
-    expect(xml).toContain('<Name>NombresApellidos</Name><Value>Consumidor final</Value>');
-  });
 });

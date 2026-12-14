@@ -5,7 +5,6 @@
  * @module services/fiscal/packs/mx/cfdi40-xml/receptor
  */
 
-import { CONSUMIDOR_FINAL } from '../../../cufe.js';
 import type { FiscalAdapterIssueInput } from '../../../adapter.js';
 import { RECEPTOR_GENERICO, REGIMEN_RECEPTOR_PUBLICO_GENERAL } from './constants.js';
 import { sanitizeName } from './format.js';
@@ -50,9 +49,9 @@ export function buildReceptor(
   fallbackPostalCode: string
 ): ResolvedReceptor {
   // Consumidor final: el orchestrator setea taxIdTypeCode='13'
-  // (CC en CO) + taxId='222222222222' cuando el comprador es anónimo.
+  // (CC en CO) + taxId='222222222222' cuando customerId es null.
   // Ese mismo path en MX se traduce a XAXX010101000 + UsoCFDI S01.
-  const isConsumidorFinal = input.buyer.taxId === CONSUMIDOR_FINAL.taxId;
+  const isConsumidorFinal = input.buyer.taxId === '222222222222';
   if (isConsumidorFinal) {
     return buildPublicReceptor(fallbackPostalCode);
   }

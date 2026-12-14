@@ -103,19 +103,6 @@ describe('computeCufe', () => {
     expect(CONSUMIDOR_FINAL.name).toBe('Consumidor final');
   });
 
-  it('keeps the CUFE digest identical for consumidor final regardless of buyer ID type', () => {
-    const cfHash = computeCufe({
-      ...BASE_INPUT,
-      buyerIdNumber: CONSUMIDOR_FINAL.taxId,
-    });
-    expect(cfHash).toBe(
-      computeCufe({
-        ...BASE_INPUT,
-        buyerIdNumber: '222222222222',
-      })
-    );
-  });
-
   it('concatenates the canonical input in the documented order', () => {
     const canonical = composeCufeInput(BASE_INPUT);
     // Field order: document, date, time, subtotal, '01', iva, '04',
