@@ -83,6 +83,29 @@ function usageNestedNumber(value: unknown, key: string): number {
   return typeof nested === 'number' && Number.isFinite(nested) ? nested : 0;
 }
 
+function readUsageCounters(usage: UsageShape) {
+  const inputTokens = usageNumber(usage.inputTokens);
+  const inputRecord = asRecord(usage.inputTokens);
+  const detailsRecord = asRecord(usage.inputTokenDetails);
+  const cacheReadTokens =
+    usageNestedNumber(inputRecord, 'cacheRead') ||
+    usageNestedNumber(detailsRecord, 'cacheReadTokens');
+  const cacheWriteTokens =
+    usageNestedNumber(inputRecord, 'cacheWrite') ||
+    usageNestedNumber(detailsRecord, 'cacheWriteTokens');
+  const noCacheTokens =
+    usageNestedNumber(inputRecord, 'noCache') ||
+    usageNestedNumber(detailsRecord, 'noCacheTokens') ||
+    Math.max(inputTokens - cacheReadTokens - cacheWriteTokens, 0);
+  return {
+    inputTokens,
+    outputTokens: usageNumber(usage.outputTokens),
+    cacheReadTokens,
+    cacheWriteTokens,
+    noCacheTokens,
+  };
+}
+
 function serverErrorCodeFrom(error: unknown): ServerErrorCode {
   if (error instanceof TRPCError && error.cause instanceof ServerErrorWithCode) {
     return error.cause.errorCode;
@@ -268,20 +291,8 @@ export async function runCopilotChat(
     });
 
     const usage = result.usage as UsageShape;
-    const inputTokens = usageNumber(usage.inputTokens);
-    const outputTokens = usageNumber(usage.outputTokens);
-    const inputRecord = asRecord(usage.inputTokens);
-    const detailsRecord = asRecord(usage.inputTokenDetails);
-    const cacheReadTokens =
-      usageNestedNumber(inputRecord, 'cacheRead') ||
-      usageNestedNumber(detailsRecord, 'cacheReadTokens');
-    const cacheWriteTokens =
-      usageNestedNumber(inputRecord, 'cacheWrite') ||
-      usageNestedNumber(detailsRecord, 'cacheWriteTokens');
-    const noCacheTokens =
-      usageNestedNumber(inputRecord, 'noCache') ||
-      usageNestedNumber(detailsRecord, 'noCacheTokens') ||
-      Math.max(inputTokens - cacheReadTokens - cacheWriteTokens, 0);
+    const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, noCacheTokens } =
+      readUsageCounters(usage);
     // Negative counters cannot be persisted as a known cost, and a missing
     // input/output counter must not be priced as a free half of the call.
     const hasUsableUsage =
@@ -304,17 +315,29 @@ export async function runCopilotChat(
         message: 'Co-pilot provider returned no billable usage',
       });
     }
-    const costUsd = provider.pricing.calculateCostUsd(
-      modelId,
-      toBillableTokenUsage({
-        inputTokens,
-        outputTokens,
-        inputTokenDetails: {
-          noCacheTokens,
-          cacheReadTokens,
-          cacheWriteTokens,
-        },
-      })
+    // result.usage sums every step, but each step is its own provider request
+    // and is priced on its own (Haiku 5.5 picks its tier per prompt).
+    const steps = result.steps as ReadonlyArray<{ usage: unknown }> | undefined;
+    const stepUsages =
+      steps !== undefined && steps.length > 0
+        ? steps.map(entry => readUsageCounters(entry.usage as UsageShape))
+        : [{ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, noCacheTokens }];
+    const costUsd = stepUsages.reduce(
+      (total, counters) =>
+        total +
+        provider.pricing.calculateCostUsd(
+          modelId,
+          toBillableTokenUsage({
+            inputTokens: counters.inputTokens,
+            outputTokens: counters.outputTokens,
+            inputTokenDetails: {
+              noCacheTokens: counters.noCacheTokens,
+              cacheReadTokens: counters.cacheReadTokens,
+              cacheWriteTokens: counters.cacheWriteTokens,
+            },
+          })
+        ),
+      0
     );
     if (!Number.isFinite(costUsd) || costUsd < 0) {
       throwServerError({

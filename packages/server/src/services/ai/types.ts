@@ -84,6 +84,8 @@ export interface AISettings {
   providerId: AIProviderId | null;
   /** null = use `provider.defaultModelId`. */
   modelId: string | null;
+  /** Stored model id that is no longer available and was replaced by the provider default. */
+  modelMigratedFrom?: string | null | undefined;
   /** Per-feature opt-in flags. Added 2026-05-15. */
   // explicit `| undefined` on optional features field.
   features?: AIFeatureFlags | undefined;

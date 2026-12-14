@@ -923,4 +923,59 @@ describe('settings round-trip', () => {
     expect(settings.enabled).toBe(true);
     expect(settings.monthlyBudgetUsd).toBe(25);
   });
+
+  it('rejects unknown and retired models with localized error codes and clears foreign overrides on provider switch', async () => {
+    const db = getDatabase();
+    await expect(
+      writeAISettings(db, tenantId, {
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4-5-20250929',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'AI_MODEL_RETIRED' } });
+
+    await expect(
+      writeAISettings(db, tenantId, { providerId: 'anthropic', modelId: 'claude-does-not-exist' })
+    ).rejects.toMatchObject({ cause: { errorCode: 'AI_MODEL_UNKNOWN' } });
+
+    await writeAISettings(db, tenantId, { providerId: 'anthropic', modelId: 'claude-opus-4-7' });
+    // Switching to Ollama or OpenAI without specifying modelId clears the Anthropic override.
+    const ollamaSettings = await writeAISettings(db, tenantId, { providerId: 'ollama' });
+    expect(ollamaSettings.providerId).toBe('ollama');
+    expect(ollamaSettings.modelId).toBeNull();
+
+    await writeAISettings(db, tenantId, { providerId: 'anthropic', modelId: 'claude-opus-4-7' });
+    const openaiSettings = await writeAISettings(db, tenantId, { providerId: 'openai' });
+    expect(openaiSettings.providerId).toBe('openai');
+    expect(openaiSettings.modelId).toBeNull();
+  });
+
+  const storeOverride = (providerId: string, modelId: string) =>
+    getDatabase()
+      .update(tenants)
+      .set({ settings: { ai: { enabled: true, providerId, modelId } } })
+      .where(eq(tenants.id, tenantId))
+      .run();
+
+  it.each([
+    ['anthropic', 'claude-3-5-haiku-20241022'],
+    ['anthropic', 'claude-does-not-exist'],
+    ['openai', 'gpt-does-not-exist'],
+  ])('moves a stored %s model %s to the default and keeps the notice', async (provider, model) => {
+    const db = getDatabase();
+    storeOverride(provider, model);
+    const resolved = await resolveAISettings(db, tenantId);
+    expect(resolved).toMatchObject({ modelId: null, modelMigratedFrom: model });
+
+    // An unrelated save still works and does not dismiss the notice.
+    const saved = await writeAISettings(db, tenantId, { monthlyBudgetUsd: 5 });
+    expect(saved).toMatchObject({ monthlyBudgetUsd: 5, modelId: null, modelMigratedFrom: model });
+  });
+
+  it('keeps any stored Ollama tag, because the operator pulls them', async () => {
+    storeOverride('ollama', 'qwen2.5:14b');
+    expect(await resolveAISettings(getDatabase(), tenantId)).toMatchObject({
+      modelId: 'qwen2.5:14b',
+      modelMigratedFrom: null,
+    });
+  });
 });

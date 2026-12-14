@@ -38,11 +38,7 @@ export interface TokenUsage {
 export interface ProviderPricing {
   /** Map from model id (provider-specific) to its pricing row. */
   readonly models: Readonly<Record<string, ModelPricing>>;
-  /**
-   * Compute USD cost for a single completion. Falls back to the
-   * provider's default model pricing when an unknown `modelId` is
-   * supplied so the caller never hits a divide-by-zero.
-   */
+  /** Compute USD cost; an id missing from the table is billed at its highest rates. */
   calculateCostUsd(modelId: string, usage: TokenUsage): number;
 }
 
@@ -50,6 +46,15 @@ export interface AIProvider {
   readonly id: AIProviderId;
   /** Default model id when the tenant has not picked an override. */
   readonly defaultModelId: string;
+  /**
+   * Allowlist of valid chat/language model ids for settings validation.
+   * Local providers (Ollama) leave this undefined because model tags are user-pulled.
+   */
+  readonly supportedModelIds?: readonly string[];
+  /** Model ids scheduled for retirement, mapped to their ISO retirement date. */
+  readonly retiringModels?: Readonly<Record<string, string>>;
+  /** Model ids already retired by the provider; saving one gets its own error. */
+  readonly retiredModelIds?: readonly string[];
   readonly pricing: ProviderPricing;
 
   /** Returns true when the provider's credentials are wired. */

@@ -83,6 +83,14 @@ export function CompanyAISettingsCard() {
   );
   const defaultModelId =
     selectedProviderEntry?.defaultModelId ?? data?.defaultModelId ?? data?.effectiveModelId ?? '';
+  const supportedModelIds = selectedProviderEntry?.supportedModelIds ?? [];
+  const effectiveModelId = modelOverride.trim() || defaultModelId;
+  const retiringModels = selectedProviderEntry?.retiringModels;
+  const retiringDate =
+    retiringModels && Object.hasOwn(retiringModels, effectiveModelId)
+      ? retiringModels[effectiveModelId]!
+      : null;
+  const modelMigratedFrom = data?.modelMigratedFrom ?? null;
   const budgetNumber = (() => {
     const parsed = Number(budgetInput);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
@@ -159,9 +167,15 @@ export function CompanyAISettingsCard() {
               id="ai-provider-select"
               className="flex-1 cursor-pointer appearance-none border-0 bg-transparent p-0 text-inherit outline-none"
               value={providerId}
-              onChange={event =>
-                setProviderLocal(event.target.value as 'anthropic' | 'openai' | 'ollama')
-              }
+              onChange={event => {
+                const nextProviderId = event.target.value as 'anthropic' | 'openai' | 'ollama';
+                setProviderLocal(nextProviderId);
+                const trimmed = modelOverride.trim();
+                const nextEntry = availableProviders.find(p => p.id === nextProviderId);
+                if (trimmed && !nextEntry?.supportedModelIds?.includes(trimmed)) {
+                  setModelLocal('');
+                }
+              }}
               data-testid="ai-provider-select"
             >
               {availableProviders.map(provider => (
@@ -183,6 +197,7 @@ export function CompanyAISettingsCard() {
             <input
               id="ai-model-input"
               type="text"
+              list={supportedModelIds.length > 0 ? 'ai-model-options' : undefined}
               className="w-full border-0 bg-transparent p-0 text-inherit outline-none placeholder:text-fg4"
               value={modelOverride}
               onChange={event => setModelLocal(event.target.value)}
@@ -192,7 +207,38 @@ export function CompanyAISettingsCard() {
               data-testid="ai-model-input"
             />
           </span>
+          {supportedModelIds.length > 0 && (
+            <datalist id="ai-model-options">
+              {supportedModelIds.map(id => (
+                <option key={id} value={id} />
+              ))}
+            </datalist>
+          )}
           <p className="help">{t('aiSettings:card.modelHint')}</p>
+          {retiringDate !== null && (
+            <div
+              className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900"
+              role="status"
+              data-testid="ai-model-retiring-warning"
+            >
+              {t('aiSettings:card.modelRetiringWarning', {
+                model: effectiveModelId,
+                date: retiringDate,
+              })}
+            </div>
+          )}
+          {modelMigratedFrom !== null && (
+            <div
+              className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900"
+              role="status"
+              data-testid="ai-model-migrated-notice"
+            >
+              {t('aiSettings:card.modelMigratedNotice', {
+                model: modelMigratedFrom,
+                defaultModelId: data?.defaultModelId,
+              })}
+            </div>
+          )}
         </div>
       </div>
 

@@ -13,7 +13,9 @@
     "providerComingIn": "disponible con",
     "modelLabel": "Id del modelo",
     "modelPlaceholder": "Por defecto: {{defaultModelId}}",
-    "modelHint": "Déjelo en blanco para usar el modelo por defecto del proveedor. Sobrescríbalo cuando el proveedor publique un modelo más nuevo.",
+    "modelHint": "Déjelo en blanco para usar el modelo por defecto del proveedor. Solo se aceptan modelos vigentes con tarifa conocida.",
+    "modelRetiringWarning": "El modelo {{model}} tiene retiro programado el {{date}}. Considere migrar a una versión vigente.",
+    "modelMigratedNotice": "El modelo {{model}} no está disponible. Se usa el modelo por defecto ({{defaultModelId}}). Guarde para descartar este aviso.",
     "budgetLabel": "Presupuesto mensual (USD)",
     "budgetHint": "Puntovivo bloquea nuevas llamadas externas cuando el gasto estimado conocido alcanza este límite. Use 0 para desactivar temporalmente.",
     "spentLabel": "Usado este mes",
@@ -83,5 +85,9 @@
     "testErrorTitle": "La prueba de IA falló",
     "transcribeSuccessTitle": "Transcripción exitosa",
     "transcribeErrorTitle": "La transcripción falló"
+  },
+  "server": {
+    "AI_MODEL_RETIRED": "El modelo {{model}} fue retirado por {{provider}}. Deje el campo vacío para usar {{defaultModel}} o elija un modelo compatible.",
+    "AI_MODEL_UNKNOWN": "El modelo {{model}} no es compatible con {{provider}}. Elija uno de los modelos compatibles: {{supportedModels}}."
   }
 }

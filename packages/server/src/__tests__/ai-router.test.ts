@@ -243,8 +243,8 @@ describe('ai.settings.get', () => {
     expect(result.monthlyBudgetUsd).toBe(0);
     expect(result.providerId).toBe('anthropic');
     expect(result.modelId).toBeNull();
-    expect(result.defaultModelId).toBe('claude-haiku-4-5');
-    expect(result.effectiveModelId).toBe('claude-haiku-4-5');
+    expect(result.defaultModelId).toBe('claude-haiku-5-5');
+    expect(result.effectiveModelId).toBe('claude-haiku-5-5');
     expect(result.providerConfigured).toBeTypeOf('boolean');
     expect(result.currentMonthSpendUsd).toBe(0);
     expect(result.currentMonthUnknownCostCalls).toBe(0);
@@ -671,8 +671,75 @@ describe('ai.settings.update', () => {
     const result = await caller.ai.settings.get();
     expect(result.enabled).toBe(true);
     expect(result.modelId).toBe('claude-opus-4-7');
-    expect(result.defaultModelId).toBe('claude-haiku-4-5');
+    expect(result.defaultModelId).toBe('claude-haiku-5-5');
     expect(result.effectiveModelId).toBe('claude-opus-4-7');
+  });
+
+  it('rejects unknown and retired model ids on settings save', async () => {
+    const caller = appRouter.createCaller(
+      createCtx({ tenantId, userId: adminId, role: 'admin', siteId })
+    );
+    await expect(
+      caller.ai.settings.update({ providerId: 'anthropic', modelId: 'claude-future-9000' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.ai.settings.update({
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4-5-20250929',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.ai.settings.update({ providerId: 'anthropic', modelId: 'claude-opus-4-1' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.ai.settings.update({ providerId: 'openai', modelId: 'gpt-unknown-model' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    // Embedding models are rejected as chat overrides.
+    await expect(
+      caller.ai.settings.update({ providerId: 'openai', modelId: 'text-embedding-3-small' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    // Local Ollama models remain unconstrained.
+    await expect(
+      caller.ai.settings.update({ providerId: 'ollama', modelId: 'qwen2.5:14b' })
+    ).resolves.toEqual({ ok: true });
+    // Reset back to default Anthropic.
+    await caller.ai.settings.update({ providerId: 'anthropic', modelId: null });
+  });
+
+  it('automatically migrates a stored retired Anthropic model id back to default and surfaces a notice', async () => {
+    const db = getDatabase();
+    const row = db
+      .select({ settings: tenants.settings })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .get();
+    const prev = (row?.settings ?? {}) as Record<string, unknown>;
+    await db
+      .update(tenants)
+      .set({
+        settings: {
+          ...prev,
+          ai: {
+            ...((prev.ai as Record<string, unknown>) ?? {}),
+            providerId: 'anthropic',
+            modelId: 'claude-sonnet-4-5-20250929',
+          },
+        },
+      })
+      .where(eq(tenants.id, tenantId));
+
+    const caller = appRouter.createCaller(
+      createCtx({ tenantId, userId: adminId, role: 'admin', siteId })
+    );
+    const fetched = await caller.ai.settings.get();
+    expect(fetched.modelId).toBeNull();
+    expect(fetched.effectiveModelId).toBe('claude-haiku-5-5');
+    expect(fetched.modelMigratedFrom).toBe('claude-sonnet-4-5-20250929');
+
+    // Saving model settings clears the migration notice.
+    await caller.ai.settings.update({ modelId: null });
+    const afterSave = await caller.ai.settings.get();
+    expect(afterSave.modelMigratedFrom).toBeNull();
   });
 
   it('preserves the dedicated Co-pilot response mode across generic settings patches', async () => {

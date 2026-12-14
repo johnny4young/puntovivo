@@ -77,6 +77,10 @@
     {
       "namespace": "cashHandoffs",
       "prefixes": ["CASH_HANDOFF_", "CASH_DIFFERENCE_", "SALE_CARRY_OVER_"]
+    },
+    {
+      "namespace": "aiSettings",
+      "prefixes": ["AI_MODEL_"]
     }
   ]
 }

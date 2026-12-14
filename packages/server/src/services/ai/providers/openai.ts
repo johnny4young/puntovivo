@@ -20,6 +20,7 @@
  */
 import type { LanguageModelV4, EmbeddingModelV4, TranscriptionModelV4 } from '@ai-sdk/provider';
 
+import { highestPricing, knownPricingOrHighest } from './pricing.js';
 import type { AIProvider, ModelPricing, ProviderPricing, TokenUsage } from './types.js';
 
 let loadedOpenAiSdk: typeof import('@ai-sdk/openai') | null = null;
@@ -93,41 +94,18 @@ const PRICING_TABLE: Readonly<Record<string, ModelPricing>> = {
   'text-embedding-3-large': { input: 0.13, output: 0, cacheRead: 0.13, cacheWrite: 0.13 },
 };
 
-const FALLBACK_MODEL_ID = 'gpt-4.1-mini';
+const DEFAULT_MODEL_ID = 'gpt-4.1-mini';
 
-/**
- * Returns the pricing row for `modelId` or falls back to
- * `FALLBACK_MODEL_ID`. Throws (Categoría B per ) when the
- * fallback itself is missing — programmer-assert: the registry is
- * statically defined above, so this branch only fires if someone
- * removes the fallback row without updating `FALLBACK_MODEL_ID`.
- * added the explicit guard so `noUncheckedIndexedAccess`
- * can narrow the lookup to a defined row.
- */
-function resolvePricingRow(modelId: string): {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-} {
-  const row = PRICING_TABLE[modelId] ?? PRICING_TABLE[FALLBACK_MODEL_ID];
-  if (!row) {
-    throw new Error(`openai provider: PRICING_TABLE missing fallback model ${FALLBACK_MODEL_ID}`, {
-      cause: {
-        provider: 'openai',
-        requestedModel: modelId,
-        fallbackModel: FALLBACK_MODEL_ID,
-        catalog: 'PRICING_TABLE',
-      },
-    });
-  }
-  return row;
-}
+const SUPPORTED_OPENAI_CHAT_MODEL_IDS: readonly string[] = Object.keys(PRICING_TABLE).filter(
+  id => !id.startsWith('text-embedding-')
+);
+
+const HIGHEST_PRICING = highestPricing(PRICING_TABLE);
 
 const PRICING: ProviderPricing = {
   models: PRICING_TABLE,
   calculateCostUsd(modelId: string, usage: TokenUsage): number {
-    const row = resolvePricingRow(modelId);
+    const row = knownPricingOrHighest('openai', PRICING_TABLE, HIGHEST_PRICING, modelId);
     return (
       (usage.inputTokens / 1_000_000) * row.input +
       (usage.outputTokens / 1_000_000) * row.output +
@@ -139,7 +117,8 @@ const PRICING: ProviderPricing = {
 
 export const openaiProvider: AIProvider = {
   id: 'openai',
-  defaultModelId: FALLBACK_MODEL_ID,
+  defaultModelId: DEFAULT_MODEL_ID,
+  supportedModelIds: SUPPORTED_OPENAI_CHAT_MODEL_IDS,
   // slice 2 — per-provider default for the embedding pipeline
   // resolver (services/ai/embeddings.ts::embedTexts). Matches the
   // hardcoded `DEFAULT_EMBEDDING_MODEL`  shipped, just sourced

@@ -54,25 +54,47 @@ export interface AIInvocationContext {
  * `DEFAULT_AI_SETTINGS` for any field the row hasn't set yet. Returned
  * value is type-safe even when the JSON blob contains garbage.
  */
+function asPlainObject(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {};
+}
+
 export function resolveAISettingsInTransaction(db: DatabaseInstance, tenantId: string): AISettings {
   const tenant = db
     .select({ settings: tenants.settings })
     .from(tenants)
     .where(eq(tenants.id, tenantId))
     .get();
-  const blob = (tenant?.settings ?? {}) as Record<string, unknown>;
-  const ai = (blob.ai ?? {}) as Partial<AISettings>;
+  const blob = asPlainObject(tenant?.settings);
+  const ai = asPlainObject(blob.ai) as Partial<AISettings>;
+  const providerId =
+    ai.providerId === 'anthropic' || ai.providerId === 'openai' || ai.providerId === 'ollama'
+      ? ai.providerId
+      : DEFAULT_AI_SETTINGS.providerId;
+  const provider = getProvider(providerId);
+  const rawModelId =
+    typeof ai.modelId === 'string' && ai.modelId.trim().length > 0 ? ai.modelId.trim() : null;
+  // A stored id the provider no longer lists (retired or never supported)
+  // resolves to the default; Ollama has no list, so its ids always pass.
+  const isUnavailable =
+    rawModelId !== null &&
+    provider.supportedModelIds !== undefined &&
+    !provider.supportedModelIds.includes(rawModelId);
+  const storedMigrationFrom =
+    typeof ai.modelMigratedFrom === 'string' && ai.modelMigratedFrom.trim().length > 0
+      ? ai.modelMigratedFrom.trim()
+      : null;
+
   return {
     enabled: typeof ai.enabled === 'boolean' ? ai.enabled : DEFAULT_AI_SETTINGS.enabled,
     monthlyBudgetUsd:
       typeof ai.monthlyBudgetUsd === 'number' && ai.monthlyBudgetUsd >= 0
         ? ai.monthlyBudgetUsd
         : DEFAULT_AI_SETTINGS.monthlyBudgetUsd,
-    providerId:
-      ai.providerId === 'anthropic' || ai.providerId === 'openai' || ai.providerId === 'ollama'
-        ? ai.providerId
-        : DEFAULT_AI_SETTINGS.providerId,
-    modelId: typeof ai.modelId === 'string' && ai.modelId.length > 0 ? ai.modelId : null,
+    providerId,
+    modelId: isUnavailable ? null : rawModelId,
+    modelMigratedFrom: isUnavailable ? rawModelId : storedMigrationFrom,
     features: mergeFeatureFlags(ai.features),
   };
 }
@@ -227,12 +249,75 @@ export async function writeAISettings(
   patch: WriteAISettingsPatch
 ): Promise<AISettings> {
   const current = await resolveAISettings(db, tenantId);
+  const nextProviderId = patch.providerId !== undefined ? patch.providerId : current.providerId;
+  const normalizedPatchModelId =
+    patch.modelId === undefined
+      ? undefined
+      : patch.modelId === null
+        ? null
+        : patch.modelId.trim() || null;
+  const targetProvider = getProvider(nextProviderId);
+
+  // If the admin switches providers without specifying a model override, drop
+  // any override not supported by the target provider (including Ollama).
+  let nextModelId: string | null;
+  if (normalizedPatchModelId !== undefined) {
+    nextModelId = normalizedPatchModelId;
+  } else if (
+    patch.providerId !== undefined &&
+    targetProvider.id !== getProvider(current.providerId).id &&
+    current.modelId !== null &&
+    !targetProvider.supportedModelIds?.includes(current.modelId)
+  ) {
+    nextModelId = null;
+  } else {
+    nextModelId = current.modelId;
+  }
+
+  // Validate only an override this patch sets; a stored unavailable id was
+  // already resolved to the default above.
+  if (
+    normalizedPatchModelId !== undefined &&
+    nextModelId !== null &&
+    targetProvider.supportedModelIds !== undefined &&
+    !targetProvider.supportedModelIds.includes(nextModelId)
+  ) {
+    const isRetired = targetProvider.retiredModelIds?.includes(nextModelId) ?? false;
+    if (isRetired) {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'AI_MODEL_RETIRED',
+        message: `Model "${nextModelId}" has been retired by ${targetProvider.id}. Leave blank to use ${targetProvider.defaultModelId} or pick a supported model.`,
+        details: {
+          model: nextModelId,
+          provider: targetProvider.id,
+          defaultModel: targetProvider.defaultModelId,
+        },
+      });
+    }
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'AI_MODEL_UNKNOWN',
+      message: `Unknown model "${nextModelId}" for provider ${targetProvider.id}. Supported models: ${targetProvider.supportedModelIds.join(', ')}`,
+      details: {
+        model: nextModelId,
+        provider: targetProvider.id,
+        supportedModels: targetProvider.supportedModelIds.join(', '),
+      },
+    });
+  }
+
   const next: AISettings = {
     enabled: patch.enabled ?? current.enabled,
     monthlyBudgetUsd:
       patch.monthlyBudgetUsd !== undefined ? patch.monthlyBudgetUsd : current.monthlyBudgetUsd,
-    providerId: patch.providerId !== undefined ? patch.providerId : current.providerId,
-    modelId: patch.modelId !== undefined ? patch.modelId : current.modelId,
+    providerId: nextProviderId,
+    modelId: nextModelId,
+    // Dismiss the migration notice once the admin saves model/provider settings.
+    modelMigratedFrom:
+      patch.modelId !== undefined || patch.providerId !== undefined
+        ? null
+        : (current.modelMigratedFrom ?? null),
     features: mergePatchFeatures(current.features, patch.features),
   };
 
@@ -241,7 +326,7 @@ export async function writeAISettings(
     .from(tenants)
     .where(eq(tenants.id, tenantId))
     .get();
-  const settings = (tenant?.settings ?? {}) as Record<string, unknown>;
+  const settings = asPlainObject(tenant?.settings);
   settings.ai = next;
   await db
     .update(tenants)
@@ -272,14 +357,8 @@ export async function setCopilotResponseMode(
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Tenant not found' });
     }
 
-    const settings =
-      tenant.settings && typeof tenant.settings === 'object'
-        ? (tenant.settings as Record<string, unknown>)
-        : {};
-    const rawAi =
-      settings.ai && typeof settings.ai === 'object'
-        ? (settings.ai as Record<string, unknown>)
-        : {};
+    const settings = asPlainObject(tenant.settings);
+    const rawAi = asPlainObject(settings.ai);
     const rawFeatures =
       rawAi.features && typeof rawAi.features === 'object' ? rawAi.features : undefined;
     const features = mergeFeatureFlags(rawFeatures);

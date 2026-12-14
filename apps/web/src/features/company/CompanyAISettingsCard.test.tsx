@@ -96,10 +96,17 @@ type SettingsPayload = {
   modelId: string | null;
   defaultModelId: string;
   effectiveModelId: string;
+  modelMigratedFrom?: string | null;
   providerConfigured: boolean;
   currentMonthSpendUsd: number;
   currentMonthUnknownCostCalls: number;
-  availableProviders: Array<{ id: string; defaultModelId: string; isImplemented: boolean }>;
+  availableProviders: Array<{
+    id: string;
+    defaultModelId: string;
+    supportedModelIds?: readonly string[];
+    retiringModels?: Readonly<Record<string, string>>;
+    isImplemented: boolean;
+  }>;
   transcriptionAvailable: boolean;
   // per-site monthly quota projection.
   quotas: {
@@ -119,8 +126,19 @@ const defaultSettings: SettingsPayload = {
   currentMonthSpendUsd: 0,
   currentMonthUnknownCostCalls: 0,
   availableProviders: [
-    { id: 'anthropic', defaultModelId: 'claude-haiku-4-5', isImplemented: true },
-    { id: 'openai', defaultModelId: 'gpt-4.1-mini', isImplemented: true },
+    {
+      id: 'anthropic',
+      defaultModelId: 'claude-haiku-5-5',
+      supportedModelIds: ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-4-5'],
+      retiringModels: { 'claude-opus-4-5': '2027-01-22' },
+      isImplemented: true,
+    },
+    {
+      id: 'openai',
+      defaultModelId: 'gpt-4.1-mini',
+      supportedModelIds: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o'],
+      isImplemented: true,
+    },
     { id: 'ollama', defaultModelId: 'llama3.2', isImplemented: true },
   ],
   transcriptionAvailable: true,
@@ -142,6 +160,7 @@ const defaultSettings: SettingsPayload = {
 
 let mockSettingsState: SettingsPayload = { ...defaultSettings };
 const reconcileMutate = vi.fn();
+const updateMutate = vi.fn();
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
@@ -156,7 +175,7 @@ vi.mock('@/lib/trpc', () => ({
           useQuery: () => ({ data: mockSettingsState, isLoading: false, error: null }),
         },
         update: {
-          useMutation: () => ({ mutate: vi.fn(), isPending: false }),
+          useMutation: () => ({ mutate: updateMutate, isPending: false }),
         },
       },
       completeTest: {
@@ -420,6 +439,57 @@ describe('CompanyAISettingsCard ( slice 2 — Test transcription)', () => {
     render(<CompanyAISettingsCard />);
     expect(screen.getByTestId('ai-unknown-cost-warning')).toHaveTextContent(
       '1 llamada de este mes no tiene una estimación de costo del proveedor'
+    );
+  });
+
+  it('shows the retirement warning and the replaced-model notice', async () => {
+    mockSettingsState = {
+      ...defaultSettings,
+      providerId: 'anthropic',
+      modelId: null,
+      defaultModelId: 'claude-haiku-5-5',
+      effectiveModelId: 'claude-haiku-5-5',
+      modelMigratedFrom: 'claude-does-not-exist',
+    };
+    render(<CompanyAISettingsCard />);
+    const notice =
+      'Model claude-does-not-exist is not available. The default model (claude-haiku-5-5) is in use. Save to dismiss this notice.';
+    expect(screen.getByTestId('ai-model-migrated-notice')).toHaveTextContent(notice);
+
+    // The notice names the saved provider's default, not an unsaved selection's.
+    fireEvent.change(screen.getByTestId('ai-provider-select'), { target: { value: 'openai' } });
+    expect(screen.getByTestId('ai-model-migrated-notice')).toHaveTextContent(notice);
+    fireEvent.change(screen.getByTestId('ai-provider-select'), { target: { value: 'anthropic' } });
+
+    fireEvent.change(screen.getByTestId('ai-model-input'), {
+      target: { value: 'claude-opus-4-5' },
+    });
+    expect(screen.getByTestId('ai-model-retiring-warning')).toHaveTextContent('2027-01-22');
+
+    // Prototype keys never falsely match retiringModels.
+    fireEvent.change(screen.getByTestId('ai-model-input'), {
+      target: { value: 'toString' },
+    });
+    expect(screen.queryByTestId('ai-model-retiring-warning')).not.toBeInTheDocument();
+  });
+
+  it('clears incompatible model override when switching providers before saving', () => {
+    mockSettingsState = {
+      ...defaultSettings,
+      providerId: 'anthropic',
+      modelId: 'claude-opus-4-7',
+      defaultModelId: 'claude-haiku-5-5',
+      effectiveModelId: 'claude-opus-4-7',
+    };
+    render(<CompanyAISettingsCard />);
+    fireEvent.change(screen.getByTestId('ai-provider-select'), {
+      target: { value: 'ollama' },
+    });
+    expect(screen.getByTestId('ai-model-input')).toHaveValue('');
+    updateMutate.mockClear();
+    fireEvent.click(screen.getByTestId('ai-save-button'));
+    expect(updateMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'ollama', modelId: null })
     );
   });
 });
