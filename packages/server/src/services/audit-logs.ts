@@ -202,6 +202,100 @@ function parseAuditLogResourceType(value: string): AuditLogResourceType {
   return value as AuditLogResourceType;
 }
 
+/** Read the tenant's head for an append, refusing one that cannot be trusted. */
+function openAuditChain(tx: DatabaseInstance, tenantId: string): AuditChainHead {
+  // hash chain. The head read + row insert + head upsert all
+  // run inside the caller's transaction (the documented contract of
+  // this helper), so SQLite's single writer serializes the chain and
+  // no two rows can claim the same prev hash.
+  const head = tx
+    .select({
+      headHash: auditChainHeads.headHash,
+      headMac: auditChainHeads.headMac,
+      anchorCounter: auditChainHeads.anchorCounter,
+      version: auditChainHeads.version,
+      adoptedAt: auditChainHeads.adoptedAt,
+    })
+    .from(auditChainHeads)
+    .where(eq(auditChainHeads.tenantId, tenantId))
+    .get() as AuditChainHead;
+  // Never append to an untrusted head: otherwise an offline attacker
+  // could strip the MAC, recompute history, and wait for the next
+  // legitimate action to bless the forged chain with a fresh MAC.
+  // A new tenant has no head and is anchored by its first write.
+  if (
+    head &&
+    hasAuditAnchorKey() &&
+    (head.headMac === null ||
+      !verifyAuditHeadMac(tenantId, head.headHash, head.anchorCounter, head.headMac))
+  ) {
+    throw new Error('AUDIT_CHAIN_HEAD_UNTRUSTED');
+  }
+  const currentPoint = pointFromHead(head);
+  // Detect rewind/divergence before appending. In a multi-write transaction
+  // this may see the prior pending point and deliberately keeps it pending.
+  reconcileAuditAnchor(tenantId, currentPoint, 'write');
+  return head;
+}
+
+/** Move the head to `chainHash` with one anchor reservation, however many rows it covers. */
+function advanceAuditChain(
+  tx: DatabaseInstance,
+  tenantId: string,
+  head: AuditChainHead,
+  chainHash: string,
+  updatedAt: string
+): void {
+  const currentPoint = pointFromHead(head);
+  const nextPoint = { counter: currentPoint.counter + 1, headHash: chainHash };
+  // Persist the reservation outside the DB before advancing the transactional
+  // head. Crash-before-commit and crash-after-commit remain distinguishable.
+  reserveAuditAnchor(tenantId, currentPoint, nextPoint);
+  // Anchor the new head outside the DB's trust domain when the
+  // deployment has an anchor key (null MAC otherwise — verification
+  // then reports the chain as unanchored, not broken).
+  const headMac = computeAuditHeadMac(tenantId, chainHash, nextPoint.counter);
+  if (head) {
+    const advanced = tx
+      .update(auditChainHeads)
+      .set({
+        headHash: chainHash,
+        headMac,
+        anchorCounter: nextPoint.counter,
+        version: head.version + 1,
+        updatedAt,
+      })
+      .where(
+        and(
+          eq(auditChainHeads.tenantId, tenantId),
+          eq(auditChainHeads.version, head.version),
+          eq(auditChainHeads.headHash, head.headHash)
+        )
+      )
+      .run() as { changes?: number };
+    if ((advanced.changes ?? 0) !== 1) {
+      throw new Error('AUDIT_CHAIN_HEAD_CONFLICT_RETRY_REQUIRED');
+    }
+  } else {
+    try {
+      tx.insert(auditChainHeads)
+        .values({
+          tenantId,
+          headHash: chainHash,
+          headMac,
+          anchorCounter: nextPoint.counter,
+          version: 1,
+          adoptedAt: updatedAt,
+          updatedAt,
+        })
+        .run();
+    } catch (error) {
+      throw new Error('AUDIT_CHAIN_HEAD_CONFLICT_RETRY_REQUIRED', { cause: error });
+    }
+  }
+  scheduleAuditAnchorSettlement(tx, tenantId, nextPoint);
+}
+
 /**
  * Writes one audit row. MUST be called inside the caller's transaction so
  * the row and the audited action share the same atomic boundary.
@@ -227,37 +321,7 @@ export function writeAuditLog(args: WriteAuditLogArgs): string {
     createdAt,
   };
 
-  // hash chain. The head read + row insert + head upsert all
-  // run inside the caller's transaction (the documented contract of
-  // this helper), so SQLite's single writer serializes the chain and
-  // no two rows can claim the same prev hash.
-  const head = args.tx
-    .select({
-      headHash: auditChainHeads.headHash,
-      headMac: auditChainHeads.headMac,
-      anchorCounter: auditChainHeads.anchorCounter,
-      version: auditChainHeads.version,
-      adoptedAt: auditChainHeads.adoptedAt,
-    })
-    .from(auditChainHeads)
-    .where(eq(auditChainHeads.tenantId, args.tenantId))
-    .get() as AuditChainHead;
-  // Never append to an untrusted head: otherwise an offline attacker
-  // could strip the MAC, recompute history, and wait for the next
-  // legitimate action to bless the forged chain with a fresh MAC.
-  // A new tenant has no head and is anchored by its first write.
-  if (
-    head &&
-    hasAuditAnchorKey() &&
-    (head.headMac === null ||
-      !verifyAuditHeadMac(args.tenantId, head.headHash, head.anchorCounter, head.headMac))
-  ) {
-    throw new Error('AUDIT_CHAIN_HEAD_UNTRUSTED');
-  }
-  const currentPoint = pointFromHead(head);
-  // Detect rewind/divergence before appending. In a multi-write transaction
-  // this may see the prior pending point and deliberately keeps it pending.
-  reconcileAuditAnchor(args.tenantId, currentPoint, 'write');
+  const head = openAuditChain(args.tx, args.tenantId);
   const prevHash = head?.headHash ?? AUDIT_CHAIN_GENESIS;
   const contentHash = sha256Hex(canonicalAuditPayload(row));
   const chainHash = sha256Hex(`${prevHash}\n${contentHash}`);
@@ -282,54 +346,7 @@ export function writeAuditLog(args: WriteAuditLogArgs): string {
       .values({ ...row, contentHash, prevHash, chainHash })
       .run();
   }
-  const nextPoint = { counter: currentPoint.counter + 1, headHash: chainHash };
-  // Persist the reservation outside the DB before advancing the transactional
-  // head. Crash-before-commit and crash-after-commit remain distinguishable.
-  reserveAuditAnchor(args.tenantId, currentPoint, nextPoint);
-  // Anchor the new head outside the DB's trust domain when the
-  // deployment has an anchor key (null MAC otherwise — verification
-  // then reports the chain as unanchored, not broken).
-  const headMac = computeAuditHeadMac(args.tenantId, chainHash, nextPoint.counter);
-  if (head) {
-    const advanced = args.tx
-      .update(auditChainHeads)
-      .set({
-        headHash: chainHash,
-        headMac,
-        anchorCounter: nextPoint.counter,
-        version: head.version + 1,
-        updatedAt: createdAt,
-      })
-      .where(
-        and(
-          eq(auditChainHeads.tenantId, args.tenantId),
-          eq(auditChainHeads.version, head.version),
-          eq(auditChainHeads.headHash, head.headHash)
-        )
-      )
-      .run() as { changes?: number };
-    if ((advanced.changes ?? 0) !== 1) {
-      throw new Error('AUDIT_CHAIN_HEAD_CONFLICT_RETRY_REQUIRED');
-    }
-  } else {
-    try {
-      args.tx
-        .insert(auditChainHeads)
-        .values({
-          tenantId: args.tenantId,
-          headHash: chainHash,
-          headMac,
-          anchorCounter: nextPoint.counter,
-          version: 1,
-          adoptedAt: createdAt,
-          updatedAt: createdAt,
-        })
-        .run();
-    } catch (error) {
-      throw new Error('AUDIT_CHAIN_HEAD_CONFLICT_RETRY_REQUIRED', { cause: error });
-    }
-  }
-  scheduleAuditAnchorSettlement(args.tx, args.tenantId, nextPoint);
+  advanceAuditChain(args.tx, args.tenantId, head, chainHash, createdAt);
   return id;
 }
 
@@ -1369,10 +1386,11 @@ export function verifyAuditChain(
  * merely because nobody opened the audit screen first.
  */
 export function assertAuditAnchorHeadsTrusted(db: DatabaseInstance): void {
-  const table = db.get<{ name: string }>(
-    sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'audit_chain_heads'`
+  // Also runs before migrating, when an old database may not have the anchor columns yet.
+  const anchored = db.get(
+    sql`SELECT 1 FROM pragma_table_info('audit_chain_heads') WHERE name = 'anchor_counter'`
   );
-  if (!table) return;
+  if (!anchored) return;
   const heads = db
     .select({
       tenantId: auditChainHeads.tenantId,
@@ -1402,54 +1420,44 @@ export function assertAuditAnchorHeadsTrusted(db: DatabaseInstance): void {
  * Links the audit rows a migration wrote as plain SQL into the hash chain; SQL
  * cannot hash. Origin is proven only by the temp table the migration left on this
  * connection: a later boot has none, and a row that differs from its copy stays
- * unchained so verification reports it. Run after the audit anchor is configured.
+ * unchained so verification reports it. Call inside a transaction, with the audit
+ * anchor configured.
  */
-export function chainMigrationAuditRows(db: DatabaseInstance): void {
-  db.transaction(
-    tx => {
-      const migrated = tx.get(
-        sql`SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'migration_audit_rows'`
-      );
-      if (!migrated) return;
-      const rows = tx
-        .select()
-        .from(auditLogs)
-        .where(
-          and(
-            isNull(auditLogs.chainHash),
-            sql`(
-              ${auditLogs.id}, ${auditLogs.tenantId}, ${auditLogs.actorId}, ${auditLogs.action},
-              ${auditLogs.resourceType}, ${auditLogs.resourceId}, ${auditLogs.before},
-              ${auditLogs.after}, ${auditLogs.metadata}, ${auditLogs.createdAt}
-            ) IN (
-              SELECT id, tenant_id, actor_id, action, resource_type, resource_id,
-                before, after, metadata, created_at
-              FROM temp.migration_audit_rows
-            )`
-          )
-        )
-        .orderBy(auditLogs.id)
-        .all();
-      for (const row of rows) {
-        tx.delete(auditLogs).where(eq(auditLogs.id, row.id)).run();
-        writeAuditLog({
-          tx,
-          id: row.id,
-          tenantId: row.tenantId,
-          actorId: row.actorId,
-          action: parseAuditLogAction(row.action),
-          resourceType: parseAuditLogResourceType(row.resourceType),
-          resourceId: row.resourceId,
-          before: row.before,
-          after: row.after,
-          metadata: row.metadata,
-          createdAt: row.createdAt,
-        });
-      }
-      tx.run(sql`DROP TABLE temp.migration_audit_rows`);
-    },
-    { behavior: 'immediate' }
-  );
+export function chainMigrationAuditRows(tx: DatabaseInstance): void {
+  const rows = tx
+    .select()
+    .from(auditLogs)
+    .where(
+      and(
+        isNull(auditLogs.chainHash),
+        sql`(
+          ${auditLogs.id}, ${auditLogs.tenantId}, ${auditLogs.actorId}, ${auditLogs.action},
+          ${auditLogs.resourceType}, ${auditLogs.resourceId}, ${auditLogs.before},
+          ${auditLogs.after}, ${auditLogs.metadata}, ${auditLogs.createdAt}
+        ) IN (
+          SELECT id, tenant_id, actor_id, action, resource_type, resource_id,
+            before, after, metadata, created_at
+          FROM temp.migration_audit_rows
+        )`
+      )
+    )
+    .orderBy(auditLogs.id)
+    .all();
+  for (const tenantId of new Set(rows.map(row => row.tenantId))) {
+    const tenantRows = rows.filter(row => row.tenantId === tenantId);
+    const head = openAuditChain(tx, tenantId);
+    let headHash = pointFromHead(head).headHash;
+    for (const row of tenantRows) {
+      const contentHash = sha256Hex(canonicalAuditPayload(row));
+      const chainHash = sha256Hex(`${headHash}\n${contentHash}`);
+      tx.update(auditLogs)
+        .set({ contentHash, prevHash: headHash, chainHash })
+        .where(eq(auditLogs.id, row.id))
+        .run();
+      headHash = chainHash;
+    }
+    advanceAuditChain(tx, tenantId, head, headHash, tenantRows.at(-1)!.createdAt);
+  }
 }
 
 // explicit `| undefined` so the tRPC `auditLogs.list`

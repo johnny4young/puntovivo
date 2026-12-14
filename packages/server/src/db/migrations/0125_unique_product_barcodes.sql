@@ -122,18 +122,19 @@ WHERE `id` IN (
 	INNER JOIN `unit_x_product` AS `packaging` ON `packaging`.`id` = `old`.`id`
 	WHERE `old`.`kind` = 'packaging' AND `packaging`.`barcode` IS NOT `old`.`barcode`
 );--> statement-breakpoint
--- A packaging edit is versioned through its product, as in a normal product save.
+-- A packaging edit is versioned through its product, as in a normal product save. The
+-- server boot reads this temp list to queue those products for sync.
+CREATE TEMP TABLE `migration_changed_products` AS
+SELECT DISTINCT `old`.`product_id` AS `id`
+FROM `barcodes_before_0125` AS `old`
+INNER JOIN `products` AS `product` ON `product`.`id` = `old`.`product_id`
+LEFT JOIN `unit_x_product` AS `packaging` ON `old`.`kind` = 'packaging' AND `packaging`.`id` = `old`.`id`
+WHERE CASE `old`.`kind` WHEN 'packaging' THEN `packaging`.`barcode` ELSE `product`.`barcode` END IS NOT `old`.`barcode`;--> statement-breakpoint
 UPDATE `products`
 SET `version` = `version` + 1,
 	`sync_version` = COALESCE(`sync_version`, 0) + 1,
 	`sync_status` = 'pending',
 	`updated_at` = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-WHERE `id` IN (
-	SELECT `old`.`product_id`
-	FROM `barcodes_before_0125` AS `old`
-	INNER JOIN `products` AS `product` ON `product`.`id` = `old`.`product_id`
-	LEFT JOIN `unit_x_product` AS `packaging` ON `old`.`kind` = 'packaging' AND `packaging`.`id` = `old`.`id`
-	WHERE CASE `old`.`kind` WHEN 'packaging' THEN `packaging`.`barcode` ELSE `product`.`barcode` END IS NOT `old`.`barcode`
-);--> statement-breakpoint
+WHERE `id` IN (SELECT `id` FROM `migration_changed_products`);--> statement-breakpoint
 DROP TABLE temp.`barcodes_before_0125`;--> statement-breakpoint
 CREATE UNIQUE INDEX `idx_products_tenant_active_barcode` ON `products` (`tenant_id`,`barcode`) WHERE "products"."barcode" is not null and "products"."is_active" = 1;

@@ -2,16 +2,21 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type Database from 'better-sqlite3';
+import { asc, eq, sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { closeDatabase, getDatabase, initDatabase } from '../db/index.js';
+import { syncOutbox } from '../db/schema.js';
 import { createServer } from '../index.js';
-import { configureAuditAnchorKey } from '../services/audit-anchor.js';
+import { finishBarcodeMigration } from '../services/products/barcode-migration.js';
+import type { Context } from '../trpc/context.js';
+import { appRouter } from '../trpc/router.js';
 import {
-  chainMigrationAuditRows,
-  listAuditLogs,
-  verifyAuditChain,
-  writeAuditLog,
-} from '../services/audit-logs.js';
+  configureAuditAnchor,
+  configureAuditAnchorKey,
+  type AuditAnchorStore,
+  type AuditAnchorStoredTenantEnvelope,
+} from '../services/audit-anchor.js';
+import { listAuditLogs, verifyAuditChain, writeAuditLog } from '../services/audit-logs.js';
 
 const TARGET_TAG = '0125_unique_product_barcodes';
 
@@ -184,7 +189,8 @@ function migrationAuditRows() {
 /** Runs the case against a populated database that stops right before the target migration. */
 async function withPopulatedPreviousVersion(
   encrypted: boolean,
-  run: (options: { dbPath: string; seedData: false; encryptionKey?: string }) => Promise<void>
+  run: (options: { dbPath: string; seedData: false; encryptionKey?: string }) => Promise<void>,
+  anchor?: { source: string; store: AuditAnchorStore }
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'pv-barcode-upgrade-'));
   const prefix = join(dir, 'migrations');
@@ -207,7 +213,7 @@ async function withPopulatedPreviousVersion(
     await initDatabase({ ...options, migrationsFolder: prefix });
     seedDuplicateBarcodes(client());
     // Tenant 1 already has a live audit chain; tenant 2 has none yet.
-    configureAuditAnchorKey(options.encryptionKey);
+    configureAuditAnchor(anchor ?? { source: options.encryptionKey });
     getDatabase().transaction(tx =>
       writeAuditLog({
         tx,
@@ -403,9 +409,147 @@ for (const encrypted of [false, true]) {
         client()
           .prepare('UPDATE audit_logs SET before = ? WHERE id = ?')
           .run('{"barcode":"EDITED"}', edited);
-        chainMigrationAuditRows(getDatabase());
+        finishBarcodeMigration(getDatabase());
         expect(unchainedIds()).toEqual([edited]);
         expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+      });
+    });
+
+    it('keeps the audit chain valid when a startup step fails around the migration', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        closeDatabase();
+        // An anchor the server cannot trust stops the boot before anything migrates.
+        await expect(
+          createServer({ verbose: false, ...options, auditAnchorKey: 'f'.repeat(64) })
+        ).rejects.toThrow('AUDIT_CHAIN_HEAD_UNTRUSTED');
+        await initDatabase({ ...options, runMigrations: false });
+        expect(
+          client().prepare("SELECT barcode FROM products WHERE id = 'prod-a-later'").pluck().get()
+        ).toBe('DUP-01');
+        closeDatabase();
+
+        await expect(
+          createServer({ verbose: false, ...options, pharmacyEvidenceKey: 'weak' })
+        ).rejects.toThrow();
+        const server = await createServer({ verbose: false, ...options });
+        expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
+        expect(unchainedIds()).toEqual([]);
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({ valid: true });
+        await server.close();
+      });
+    });
+
+    it('moves the external anchor once per tenant, whatever the number of rows', async () => {
+      const envelopes = new Map<string, AuditAnchorStoredTenantEnvelope>();
+      let longestPending = 0;
+      const anchor = {
+        source: 'a'.repeat(64),
+        store: {
+          read: (tenantId: string) => envelopes.get(tenantId) ?? null,
+          write: (tenantId: string, envelope: AuditAnchorStoredTenantEnvelope) => {
+            envelopes.set(tenantId, structuredClone(envelope));
+            if (Array.isArray(envelope.pending)) {
+              longestPending = Math.max(longestPending, envelope.pending.length);
+            }
+          },
+        },
+      };
+      await withPopulatedPreviousVersion(
+        encrypted,
+        async options => {
+          closeDatabase();
+          const server = await createServer({
+            verbose: false,
+            ...options,
+            auditAnchorKey: anchor.source,
+            auditAnchorStore: anchor.store,
+          });
+          for (const [tenantId, counter] of [
+            ['tenant-1', 2],
+            ['tenant-2', 1],
+          ] as const) {
+            expect(await verifyAuditChain(getDatabase(), tenantId)).toMatchObject({
+              valid: true,
+              unchainedCount: 0,
+              freshnessAnchored: true,
+            });
+            expect(envelopes.get(tenantId)).toMatchObject({ confirmed: { counter }, pending: [] });
+          }
+          expect(longestPending).toBe(1);
+          await server.close();
+        },
+        anchor
+      );
+    });
+
+    it('queues one product update per changed product for the other systems', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        closeDatabase();
+        for (let boot = 0; boot < 2; boot += 1) {
+          const server = await createServer({ verbose: false, ...options });
+          const events = getDatabase()
+            .select()
+            .from(syncOutbox)
+            .where(eq(syncOutbox.entityType, 'products'))
+            .all();
+          expect(events.map(event => event.entityId).sort()).toEqual([
+            'prod-a-later',
+            'prod-blank',
+            'prod-case',
+            'prod-nbsp',
+            'prod-own',
+            'prod-padded',
+            'prod-padded-case',
+            'prod-padded-own',
+            'prod-t2-dup',
+            'prod-trim',
+          ]);
+          const byId = new Map(events.map(event => [event.entityId, event]));
+          expect(byId.get('prod-t2-dup')).toMatchObject({
+            tenantId: 'tenant-2',
+            operation: 'update',
+            status: 'queued',
+            payload: { id: 'prod-t2-dup', barcode: null, version: 5, syncVersion: 8 },
+          });
+          // Only a packaging code of this product changed.
+          expect(byId.get('prod-case')).toMatchObject({
+            tenantId: 'tenant-1',
+            payload: {
+              id: 'prod-case',
+              version: 5,
+              unitAssignments: expect.arrayContaining([
+                expect.objectContaining({ unitId: 'unit-a', barcode: null }),
+                expect.objectContaining({ unitId: 'unit-b', barcode: 'CASE-01' }),
+              ]),
+            },
+          });
+          await server.close();
+        }
+      });
+    });
+
+    it('syncs the same fields as a normal barcode edit', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        closeDatabase();
+        const server = await createServer({ verbose: false, ...options });
+        const caller = appRouter.createCaller({
+          req: { server: server.app, headers: {} },
+          res: {},
+          db: getDatabase(),
+          user: { id: 'admin-1', email: 'admin@t1', role: 'admin', tenantId: 'tenant-1' },
+          tenantId: 'tenant-1',
+          siteId: null,
+        } as unknown as Context);
+        await caller.products.update({ id: 'prod-own', version: 5, barcode: 'OWN-02' });
+        const [migrated, edited] = getDatabase()
+          .select()
+          .from(syncOutbox)
+          .where(eq(syncOutbox.entityId, 'prod-own'))
+          .orderBy(asc(sql`rowid`))
+          .all()
+          .map(event => Object.keys(event.payload).sort());
+        expect(migrated).toEqual(edited);
+        await server.close();
       });
     });
 

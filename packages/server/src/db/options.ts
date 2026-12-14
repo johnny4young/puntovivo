@@ -12,6 +12,7 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type Database from 'better-sqlite3';
+import type { DatabaseInstance } from './types.js';
 
 export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5000;
 
@@ -86,6 +87,10 @@ export interface DatabaseOptions {
   appVersion?: string | undefined;
   /** Optional override directory for automatic pre-migration backups (defaults to `<dbDir>/pre-migration`). */
   preMigrationBackupDir?: string | undefined;
+  /** Checks that must pass before anything migrates; a throw aborts with the schema untouched. */
+  beforeMigrations?: ((db: DatabaseInstance) => void) | undefined;
+  /** Finishes migration work SQL cannot do, right after the migrations commit on this connection. */
+  afterMigrations?: ((db: DatabaseInstance) => void) | undefined;
 }
 
 /**

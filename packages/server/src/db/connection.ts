@@ -136,6 +136,8 @@ async function initializeDatabaseCandidate(
     nativeBindingPath,
     appVersion,
     preMigrationBackupDir,
+    beforeMigrations,
+    afterMigrations,
   } = options;
   const effectiveMigrationsFolder = migrationsFolder ?? getDefaultMigrationsFolder();
   const busyTimeoutMs = normalizeSqliteBusyTimeoutMs(sqliteBusyTimeoutMs);
@@ -334,6 +336,7 @@ async function initializeDatabaseCandidate(
       }
     };
     const appliedMigrationsBefore = countAppliedMigrations();
+    beforeMigrations?.(db);
 
     // Automatic encrypted pre-migration backup: when an existing on-disk
     // database has pending migrations, snapshot it with the exact same cipher
@@ -416,6 +419,7 @@ async function initializeDatabaseCandidate(
       // migrate succeeded — every runtime query after boot relies on it.
       sqlite.pragma('foreign_keys = ON');
     }
+    afterMigrations?.(db);
 
     // with enforcement re-enabled, surface any orphaned row a
     // migration may have introduced (e.g. a botched table rebuild that

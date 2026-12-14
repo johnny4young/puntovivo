@@ -61,9 +61,10 @@ import { configureWebhookSecretKey } from '../services/events/secret-box.js';
 import { configureWebPushKey } from '../services/push/key-store.js';
 import { stopOwnerPush } from '../services/push/notify.js';
 import { configureAuditAnchor } from '../services/audit-anchor.js';
-import { assertAuditAnchorHeadsTrusted, chainMigrationAuditRows } from '../services/audit-logs.js';
+import { assertAuditAnchorHeadsTrusted } from '../services/audit-logs.js';
 import { configurePharmacyEvidenceKey } from '../services/pharmacy/evidence-box.js';
 import { resolvePharmacyEvidenceKey } from '../services/pharmacy/keyring.js';
+import { finishBarcodeMigration } from '../services/products/barcode-migration.js';
 
 /** Reverse-proxy hops between a client and this server in the hosted shape. */
 export const SITE_HUB_TRUSTED_PROXY_HOPS = 1;
@@ -146,6 +147,20 @@ async function createOwnedServer(
     appVersion,
     encryptionKey: options.encryptionKey,
     sqliteBusyTimeoutMs: options.sqliteBusyTimeoutMs,
+    // Migration audit rows are only chained on this connection, so no other startup
+    // step may fail in between. The duplicate-boot refusal runs before these hooks.
+    beforeMigrations: candidate => {
+      configureAuditAnchor({
+        source: options.auditAnchorKey ?? options.encryptionKey,
+        store: options.auditAnchorStore,
+      });
+      owner.defer('audit anchor key', () => configureAuditAnchor({}));
+      assertAuditAnchorHeadsTrusted(candidate);
+    },
+    afterMigrations: candidate => {
+      assertAuditAnchorHeadsTrusted(candidate);
+      finishBarcodeMigration(candidate);
+    },
   });
   owner.defer('database connection', closeDatabase);
   setActiveRuntimeConfig(resolvedRuntime);
@@ -165,13 +180,6 @@ async function createOwnedServer(
   owner.defer('external order secret key', () => configureExternalOrderSecretKey(undefined));
   configurePharmacyEvidenceKey(resolvePharmacyEvidenceKey(db, options.pharmacyEvidenceKey));
   owner.defer('pharmacy evidence key', () => configurePharmacyEvidenceKey(undefined));
-  configureAuditAnchor({
-    source: options.auditAnchorKey ?? options.encryptionKey,
-    store: options.auditAnchorStore,
-  });
-  owner.defer('audit anchor key', () => configureAuditAnchor({}));
-  assertAuditAnchorHeadsTrusted(db);
-  chainMigrationAuditRows(db);
   const installationSetup = createInstallationSetup(db);
   owner.defer('installation setup capability', () => installationSetup.dispose());
   const localOwnerRecovery = createLocalOwnerRecovery(db);
