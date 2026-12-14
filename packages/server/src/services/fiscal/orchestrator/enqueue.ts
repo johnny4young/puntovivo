@@ -46,11 +46,13 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { CONSUMIDOR_FINAL, type FiscalEnvironment } from '../cufe.js';
 import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
+import { resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import type { EmitFiscalDocumentResult } from './types.js';
 import {
   isCountryFiscalEnabled,
   isDianEnabled,
+  issuedCufe,
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
@@ -323,13 +325,24 @@ export async function enqueueFiscalEmission(args: {
     discountAmount: documentAmounts.discountAmount,
     totalAmount: documentAmounts.total,
     lines: adapterLines,
-    originalCufe: args.originalCufe ?? originalDocument?.cufe,
+    originalCufe: args.originalCufe ?? issuedCufe(originalDocument),
     originalKind: args.originalKind ?? originalDocument?.kind,
     originalDocumentNumber: args.originalDocumentNumber ?? originalDocument?.documentNumber,
     correctionConceptCode: args.correctionConceptCode,
     correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
   };
+
+  if (adapter.countryCode === 'CO' && (kind === 'NC' || kind === 'ND')) {
+    const discrepancy = resolveDianDiscrepancyResponse(adapterTemplate);
+    if (!discrepancy.ok || !adapterTemplate.originalCufe) {
+      args.log.warn(
+        { tenantId, kind, reason: discrepancy.ok ? 'original_not_issued' : discrepancy.reason },
+        'fiscal note is not valid for DIAN; skipping enqueue before numbering'
+      );
+      return null;
+    }
+  }
 
   const fiscalDocumentId = nanoid();
   // Placeholder CUFE — random unique token that satisfies the
@@ -406,7 +419,8 @@ export async function enqueueFiscalEmission(args: {
       // rolls back: no folio burned, no fiscal_documents row created,
       // no outbox row enqueued.
       if (adapter.countryCode === 'CL') {
-        const buyerHasRut = !!buyer.taxId && buyer.taxId !== CONSUMIDOR_FINAL.taxId;
+        const { taxId } = adapterTemplate.buyer;
+        const buyerHasRut = !!taxId && taxId !== CONSUMIDOR_FINAL.taxId;
         const tipoDte = mapInternalKindToTipoDte(source, buyerHasRut);
         const allocation = allocateNextFolio(writeTx, { tenantId, tipoDte });
         adapterInput.chileAllocation = {
@@ -432,22 +446,22 @@ export async function enqueueFiscalEmission(args: {
           documentNumber,
           cufe: placeholderCufe,
           status: 'pending',
-          customerId: buyer.customerId,
-          buyerTaxId: buyer.taxId,
-          buyerTaxIdTypeCode: buyer.taxIdTypeCode,
-          buyerName: buyer.name,
-          buyerEmail: buyer.email,
-          buyerAddress: buyer.address,
-          buyerCity: buyer.city,
-          buyerDepartment: buyer.department,
-          buyerCountry: buyer.country,
+          customerId: originalDocument ? originalDocument.customerId : buyer.customerId,
+          buyerTaxId: adapterTemplate.buyer.taxId,
+          buyerTaxIdTypeCode: adapterTemplate.buyer.taxIdTypeCode,
+          buyerName: adapterTemplate.buyer.name,
+          buyerEmail: adapterTemplate.buyer.email,
+          buyerAddress: adapterTemplate.buyer.address,
+          buyerCity: adapterTemplate.buyer.city,
+          buyerDepartment: adapterTemplate.buyer.department,
+          buyerCountry: adapterTemplate.buyer.country,
           subtotal: documentAmounts.subtotal,
           taxAmount: documentAmounts.taxAmount,
           discountAmount: documentAmounts.discountAmount,
           totalAmount: documentAmounts.total,
-          currencyCode: locale.currency,
-          localeCode: locale.locale,
-          originalCufe: args.originalCufe ?? null,
+          currencyCode: adapterTemplate.currencyCode,
+          localeCode: adapterTemplate.localeCode,
+          originalCufe: adapterTemplate.originalCufe ?? null,
           reasonCode: args.reasonCode ?? null,
           providerId: adapter.providerId,
           providerResponse: null,

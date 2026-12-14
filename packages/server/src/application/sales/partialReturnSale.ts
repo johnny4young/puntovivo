@@ -52,7 +52,7 @@ import {
 } from '../../services/pharmacy/business-clock.js';
 import { recordControlledStockMovementInFneLedger } from '../pharmacy/fne.js';
 import { getOriginalSaleDocumentCufe } from './fiscal-policy.js';
-import { resolveOriginalSaleFiscalDocument } from '../../services/fiscal/orchestrator/helpers.js';
+import { resolveOriginalSaleDocumentKind } from '../../services/fiscal/orchestrator/helpers.js';
 import type { DianNcCorrectionConceptCode } from '../../services/fiscal/adapter.js';
 import { emitCompleteSaleEffects, type JournalEffectInput } from './journal-effects.js';
 import { getSaleRecord } from './sale-read.js';
@@ -899,6 +899,30 @@ export async function returnSale(
     cashAmount: previewPlan.cashAmount,
   });
 
+  // Refuse a bad concept before claiming the approval, which would stay locked.
+  const isSingleShotFullReturn =
+    previewPlan.nextReturnState === 'refunded' && existing.returnState === null;
+  if (input.correctionConceptCode === '2' && !isSingleShotFullReturn) {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'FISCAL_CORRECTION_CONCEPT_INVALID',
+      message:
+        'DIAN annulment concept code 2 is only valid when returning an entire unreturned sale in one operation',
+    });
+  }
+  const resolvedCorrectionConceptCode: DianNcCorrectionConceptCode =
+    input.correctionConceptCode ?? (isSingleShotFullReturn ? '2' : '1');
+  if (resolvedCorrectionConceptCode === '6') {
+    const originalKind = resolveOriginalSaleDocumentKind(ctx.db, ctx.tenantId, input.id);
+    if (originalKind && originalKind !== 'FEV') {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'FISCAL_CORRECTION_CONCEPT_INVALID',
+        message: 'DIAN correction concept code 6 is only valid for electronic invoices (FEV)',
+      });
+    }
+  }
+
   const lossPreventionEvaluation = evaluateShiftLossPrevention({
     db: ctx.db,
     tenantId: ctx.tenantId,
@@ -936,28 +960,6 @@ export async function returnSale(
   const now = businessClock.nowIso;
   const returnId = nanoid();
   const cleanReason = input.reason?.trim() || undefined;
-  const isSingleShotFullReturn =
-    previewPlan.nextReturnState === 'refunded' && existing.returnState === null;
-  if (input.correctionConceptCode === '2' && !isSingleShotFullReturn) {
-    throwServerError({
-      trpcCode: 'BAD_REQUEST',
-      errorCode: 'FISCAL_CORRECTION_CONCEPT_INVALID',
-      message:
-        'DIAN annulment concept code 2 is only valid when returning an entire unreturned sale in one operation',
-    });
-  }
-  const resolvedCorrectionConceptCode: DianNcCorrectionConceptCode =
-    input.correctionConceptCode ?? (isSingleShotFullReturn ? '2' : '1');
-  if (resolvedCorrectionConceptCode === '6') {
-    const originalFiscalDoc = resolveOriginalSaleFiscalDocument(ctx.db, ctx.tenantId, input.id);
-    if (originalFiscalDoc && originalFiscalDoc.kind !== 'FEV') {
-      throwServerError({
-        trpcCode: 'BAD_REQUEST',
-        errorCode: 'FISCAL_CORRECTION_CONCEPT_INVALID',
-        message: 'DIAN correction concept code 6 is only valid for electronic invoices (FEV)',
-      });
-    }
-  }
   const preparedFiscalIntent =
     (previewPlan.refundAmount > 0 || previewPlan.grossRefundAmount > 0) && originalSaleSiteId
       ? await prepareSaleFiscalIntent({

@@ -52,6 +52,7 @@ import {
   isDianEnabled,
   isPlainRecord,
   readLiveTenantSettings,
+  resolveOriginalSaleDocumentKind,
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
@@ -304,7 +305,8 @@ export async function prepareSaleFiscalIntent(
     const discrepancy = resolveDianDiscrepancyResponse({
       kind,
       originalKind:
-        existingOrigin?.kind ?? (args.correctionConceptCode === '6' ? 'FEV' : undefined),
+        resolveOriginalSaleDocumentKind(db, tenantId, saleId) ??
+        (args.correctionConceptCode === '6' ? 'FEV' : undefined),
       source,
       // Reference number is finalized on materialization; validate the concept code here
       // so invalid notes stay durably blocked instead of consuming a consecutive.
@@ -664,6 +666,16 @@ function materializeClaimedIntent(
           documentNumber,
         },
       };
+      // Intents prepared before their origin existed, or re-armed by an operator,
+      // must be refused here: past this point the consecutive is spent.
+      if (payload.countryCode === 'CO') {
+        const discrepancy = resolveDianDiscrepancyResponse(adapterInput);
+        if (!discrepancy.ok) {
+          throw new FiscalIntentBlockedError('invalid_discrepancy_response', {
+            reason: discrepancy.reason,
+          });
+        }
+      }
       if (payload.countryCode === 'CL') {
         const buyerHasRut =
           !!adapterInput.buyer.taxId && adapterInput.buyer.taxId !== CONSUMIDOR_FINAL.taxId;

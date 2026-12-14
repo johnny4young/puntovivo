@@ -46,7 +46,7 @@ export const DIAN_FEV_NC_CORRECTION_CONCEPTS = {
 
 /**
  * Official DIAN Anexo Técnico DEE POS 1.0 (Res. 000165/2023) — Adjustment Note
- * (`NC`, TypeCode `94`) correction concepts for POS equivalent documents (`DEE`).
+ * correction concepts (`NC` `94`, `ND` `93`) for POS equivalent documents (`DEE`).
  */
 export const DIAN_DEE_NC_CORRECTION_CONCEPTS = {
   '1': 'Devolución parcial de los bienes y/o no aceptación parcial del servicio',
@@ -60,7 +60,7 @@ export const DIAN_DEE_NC_CORRECTION_CONCEPTS = {
 export const DIAN_NC_CORRECTION_CONCEPTS = DIAN_FEV_NC_CORRECTION_CONCEPTS;
 
 /**
- * Official DIAN Anexo Técnico FE 1.9 — Debit Note (`ND`, TypeCode `92`/`93`)
+ * Official DIAN Anexo Técnico FE 1.9 — Debit Note (`ND`, TypeCode `92`)
  * correction concepts.
  */
 export const DIAN_ND_CORRECTION_CONCEPTS = {

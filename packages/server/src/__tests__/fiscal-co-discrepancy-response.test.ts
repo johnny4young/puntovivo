@@ -275,6 +275,82 @@ describe('DIAN NC/ND DiscrepancyResponse & coded correction concepts (#663)', ()
     );
   });
 
+  it('writes readable Spanish for the reason keys the return screens store', () => {
+    const describeReason = (correctionDescription: string) => {
+      const resolved = resolveDianDiscrepancyResponse(
+        makeNoteInput({ source: 'return', correctionConceptCode: '1', correctionDescription })
+      );
+      return resolved.ok ? resolved.value?.description : undefined;
+    };
+    expect(describeReason('wrong_item')).toBe(
+      `${DIAN_FEV_NC_CORRECTION_CONCEPTS['1']}: Cambio de producto`
+    );
+    expect(describeReason('other')).toBe(DIAN_FEV_NC_CORRECTION_CONCEPTS['1']);
+    for (const key of ['expired', 'duplicate', 'wrong_item', 'charge_error', 'other']) {
+      expect(describeReason(key)).not.toContain(key);
+    }
+  });
+
+  it.each([
+    ['NC', 'DEE', '5', 'danado'],
+    ['NC', 'FEV', '4', 'x'],
+    ['ND', 'FEV', '1', 'mora'],
+    ['ND', 'FEV', '4', 'x'],
+  ] as const)(
+    'keeps the %s on %s concept %s description at 20 characters or more',
+    (kind, originalKind, correctionConceptCode, correctionDescription) => {
+      const resolved = resolveDianDiscrepancyResponse(
+        makeNoteInput({ kind, originalKind, correctionConceptCode, correctionDescription })
+      );
+      expect(resolved.ok && resolved.value!.description.length).toBeGreaterThanOrEqual(20);
+      expect(resolved.ok && resolved.value!.description).toContain(correctionDescription);
+    }
+  );
+
+  it('uses the equivalent document table and format literals for both notes on a DEE', () => {
+    for (const [kind, profile] of [
+      ['NC', 'DIAN 2.1: Nota de ajuste crédito al documento equivalente'],
+      ['ND', 'DIAN 2.1: Nota de ajuste débito al documento equivalente'],
+    ] as const) {
+      const xml = buildColombiaUbl21DraftXml(
+        makeNoteInput({ kind, originalKind: 'DEE', correctionConceptCode: '5' }),
+        'd'.repeat(96),
+        { mode: 'dian' }
+      );
+      expect(xml).toContain(`<cbc:ProfileID>${profile}</cbc:ProfileID>`);
+      expect(xml).toContain('<cbc:CustomizationID>20</cbc:CustomizationID>');
+      expect(xml).toContain('<cbc:ResponseCode>5</cbc:ResponseCode>');
+    }
+  });
+
+  it('orders line tax and allowance as each UBL 2.1 line type requires', () => {
+    const discounted = { ...makeNoteInput().lines[0]!, discountAmount: 10 };
+    const lineOf = (kind: 'NC' | 'ND' | 'FEV') => {
+      const xml = buildColombiaUbl21DraftXml(
+        makeNoteInput({
+          kind,
+          source: kind === 'FEV' ? 'sale' : 'void',
+          correctionConceptCode: kind === 'FEV' ? undefined : '1',
+          lines: [discounted],
+        }),
+        'd'.repeat(96),
+        { mode: 'dian' }
+      );
+      return /<cac:(?:Invoice|CreditNote|DebitNote)Line>.*<\/cac:(?:Invoice|CreditNote|DebitNote)Line>/.exec(
+        xml
+      )![0];
+    };
+    for (const kind of ['NC', 'ND'] as const) {
+      const line = lineOf(kind);
+      expect(line).toContain('<cac:AllowanceCharge>');
+      expect(line.indexOf('<cac:TaxTotal>')).toBeLessThan(line.indexOf('<cac:AllowanceCharge>'));
+    }
+    const invoiceLine = lineOf('FEV');
+    expect(invoiceLine.indexOf('<cac:AllowanceCharge>')).toBeLessThan(
+      invoiceLine.indexOf('<cac:TaxTotal>')
+    );
+  });
+
   it('fails closed in both ColombiaDianAdapter and ColombiaMockAdapter before signing or transmission', async () => {
     const fetchSpy = vi.fn();
     const fakeKeyHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');

@@ -8,7 +8,12 @@
  */
 import { and, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
-import { fiscalDocuments, tenants, type FiscalDocumentKind } from '../../../db/schema.js';
+import {
+  fiscalDocuments,
+  fiscalEmissionIntents,
+  tenants,
+  type FiscalDocumentKind,
+} from '../../../db/schema.js';
 import { validityBoundaryMs } from '../numbering/day-boundary.js';
 
 /**
@@ -262,4 +267,32 @@ export function resolveOriginalSaleFiscalDocument(
       )
     )
     .get();
+}
+
+/** Origin kind, falling back to the sale's intent while its document is still pending. */
+export function resolveOriginalSaleDocumentKind(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): FiscalDocumentKind | undefined {
+  return (
+    resolveOriginalSaleFiscalDocument(tx, tenantId, saleId)?.kind ??
+    tx
+      .select({ kind: fiscalEmissionIntents.kind })
+      .from(fiscalEmissionIntents)
+      .where(
+        and(
+          eq(fiscalEmissionIntents.tenantId, tenantId),
+          eq(fiscalEmissionIntents.source, 'sale'),
+          eq(fiscalEmissionIntents.sourceId, saleId),
+          inArray(fiscalEmissionIntents.kind, SALE_ORIGIN_DOCUMENT_KINDS)
+        )
+      )
+      .get()?.kind
+  );
+}
+
+/** A `pending-` CUFE is a local placeholder and must never reach a note's XML. */
+export function issuedCufe(document: { cufe: string } | undefined): string | undefined {
+  return document && !document.cufe.startsWith('pending-') ? document.cufe : undefined;
 }
