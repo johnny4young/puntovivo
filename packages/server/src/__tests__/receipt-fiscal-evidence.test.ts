@@ -104,7 +104,11 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
       };
       const rendered = renderReceipt(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS);
       const templateEscpos = decodeAscii(rendered.escpos);
-      const plainText = renderReceiptPlainText(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS);
+      const plainText = renderReceiptPlainText(
+        layoutWithoutQr,
+        data,
+        DEFAULT_RECEIPT_RENDER_LABELS
+      );
 
       // Direct ESC/POS and template ESC/POS both carry the exact authority identifier label and legend.
       expect(directText).toContain(`${expectedLabel}:`);
