@@ -422,9 +422,7 @@ export function CompanyCoFiscalCard() {
             </SimpleFormField>
 
             <fieldset className="md:col-span-2">
-              <legend className="label">
-                {t('fiscal:settings.co.fields.taxLevelCode')}
-              </legend>
+              <legend className="label">{t('fiscal:settings.co.fields.taxLevelCode')}</legend>
               <div className="flex flex-wrap gap-x-5">
                 {CO_TAX_LEVEL_CODES.map(code => (
                   <label key={code} className="flex min-h-11 items-center gap-2 text-sm">
