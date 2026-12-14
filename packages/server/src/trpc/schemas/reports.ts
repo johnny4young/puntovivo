@@ -178,6 +178,9 @@ export type DiagnosticsExportInput = z.infer<typeof diagnosticsExportInput>;
 // margin / COGS report sourced from the sale_item_lots ledger.
 // ─────────────────────────────────────────────────────────────────
 
+export const PROFIT_MARGIN_MAX_RANGE_DAYS = 366;
+const MS_PER_DAY = 86_400_000;
+
 export const profitMarginInput = z
   .object({
     /** Inclusive lower bound on checkout/return event time (ISO 8601 with offset). */
@@ -227,6 +230,20 @@ export const profitMarginInput = z
           message: 'fromDay must not be after toDay',
           path: ['toDay'],
         });
+        return;
+      }
+      const daySpan =
+        Math.floor(
+          (Date.parse(`${value.toDay}T00:00:00.000Z`) -
+            Date.parse(`${value.fromDay}T00:00:00.000Z`)) /
+            MS_PER_DAY
+        ) + 1;
+      if (daySpan > PROFIT_MARGIN_MAX_RANGE_DAYS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Date range cannot exceed ${PROFIT_MARGIN_MAX_RANGE_DAYS} days`,
+          path: ['toDay'],
+        });
       }
       return;
     }
@@ -241,6 +258,14 @@ export const profitMarginInput = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'fromDate must be on or before toDate',
+        path: ['toDate'],
+      });
+      return;
+    }
+    if (Date.parse(value.toDate) - Date.parse(value.fromDate) > PROFIT_MARGIN_MAX_RANGE_DAYS * MS_PER_DAY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Date range cannot exceed ${PROFIT_MARGIN_MAX_RANGE_DAYS} days`,
         path: ['toDate'],
       });
     }

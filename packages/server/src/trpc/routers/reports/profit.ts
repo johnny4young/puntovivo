@@ -19,7 +19,7 @@ import { resolveReportScopedSiteId } from '../../middleware/tenantSite.js';
 import { profitMarginInput } from '../../schemas/reports.js';
 import { resolveCashCloseSettings } from '../../../services/cash-close-settings.js';
 import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
-import { computeProfitMarginReport } from '../../../services/reports/profit-margin.js';
+import { computeProfitMarginReportChunked } from '../../../services/reports/profit-margin.js';
 import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
 export const profitReportsRouter = router({
@@ -48,7 +48,7 @@ export const profitReportsRouter = router({
       const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
       const { startIso } = resolveUtcDayWindow(input.fromDay, locale.timezone);
       const { endExclusiveIso } = resolveUtcDayWindow(input.toDay, locale.timezone);
-      return computeProfitMarginReport(ctx.db, {
+      return computeProfitMarginReportChunked(ctx.db, {
         tenantId: ctx.tenantId,
         fromDate: startIso,
         toDate: endExclusiveIso,
@@ -57,7 +57,7 @@ export const profitReportsRouter = router({
         ...filterFields,
       });
     }
-    return computeProfitMarginReport(ctx.db, {
+    return computeProfitMarginReportChunked(ctx.db, {
       tenantId: ctx.tenantId,
       // Stored timestamps are UTC ISO text, so offsets must be normalized before comparing.
       fromDate: new Date(input.fromDate!).toISOString(),

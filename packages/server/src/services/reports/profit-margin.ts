@@ -20,7 +20,7 @@
  */
 
 import { normalizedQuantity, roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, asc, eq, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lt, lte, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   cashSessions,
@@ -305,6 +305,129 @@ function computeRemainingChannels(
   return { weights, feesByChannel };
 }
 
+export const PROFIT_MARGIN_SALE_BATCH_SIZE = 500;
+
+export interface MonthlyTimeSlice {
+  from: string;
+  to: string;
+  exclusive: boolean;
+}
+
+/**
+ * Partition `[fromIso, toIso]` into contiguous UTC calendar-month slices.
+ * Intermediate slices are half-open `[from, to)` so boundary timestamps belong
+ * to exactly one slice; the final slice keeps the caller's inclusivity.
+ */
+export function splitIntoMonthlySlices(
+  fromIso: string,
+  toIso: string,
+  toDateExclusive = false
+): MonthlyTimeSlice[] {
+  const fromMs = Date.parse(fromIso);
+  const toMs = Date.parse(toIso);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) {
+    return [{ from: fromIso, to: toIso, exclusive: toDateExclusive }];
+  }
+
+  const slices: MonthlyTimeSlice[] = [];
+  let cursorIso = fromIso;
+  let cursorDate = new Date(fromMs);
+
+  while (cursorDate.getTime() < toMs) {
+    const nextMonthMs = Date.UTC(cursorDate.getUTCFullYear(), cursorDate.getUTCMonth() + 1, 1);
+    if (nextMonthMs >= toMs) {
+      slices.push({ from: cursorIso, to: toIso, exclusive: toDateExclusive });
+      break;
+    }
+    const nextMonthIso = new Date(nextMonthMs).toISOString();
+    slices.push({ from: cursorIso, to: nextMonthIso, exclusive: true });
+    cursorIso = nextMonthIso;
+    cursorDate = new Date(nextMonthMs);
+  }
+
+  return slices;
+}
+
+interface ProfitMarginAccumulator {
+  perChannel: Map<
+    string,
+    ChannelMeta & { salesIds: Set<string>; revenue: number; cogs: number; fees: number }
+  >;
+  perProduct: Map<string, ProfitMarginProductRow>;
+  summarySaleIds: Set<string>;
+  totalRevenue: number;
+  totalCogsFromLots: number;
+  totalCogsFromSnapshot: number;
+  totalFees: number;
+  remainingLineCount: number;
+}
+
+function createProfitMarginAccumulator(): ProfitMarginAccumulator {
+  return {
+    perChannel: new Map(),
+    perProduct: new Map(),
+    summarySaleIds: new Set(),
+    totalRevenue: 0,
+    totalCogsFromLots: 0,
+    totalCogsFromSnapshot: 0,
+    totalFees: 0,
+    remainingLineCount: 0,
+  };
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+function buildSiteFilterCondition(tenantId: string, siteId?: string) {
+  return siteId
+    ? sql`exists (
+        select 1 from ${cashSessions} cs
+        where cs.id = ${sales.cashSessionId}
+          and cs.tenant_id = ${tenantId}
+          and cs.site_id = ${siteId}
+      )`
+    : undefined;
+}
+
+function findEligibleSaleIdsForSlice(
+  db: Pick<DatabaseInstance, 'select'>,
+  input: Pick<ProfitMarginReportInput, 'tenantId' | 'siteId'>,
+  slice: MonthlyTimeSlice
+): string[] {
+  const completedAt = sql<string>`coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt})`;
+  const upperCompletedCondition = slice.exclusive
+    ? lt(completedAt, slice.to)
+    : lte(completedAt, slice.to);
+  const datedReturnUpperSql = slice.exclusive
+    ? sql`dated_return.created_at < ${slice.to}`
+    : sql`dated_return.created_at <= ${slice.to}`;
+  const siteFilterCondition = buildSiteFilterCondition(input.tenantId, input.siteId);
+
+  const rows = db
+    .select({ id: sales.id })
+    .from(sales)
+    .where(
+      and(
+        eq(sales.tenantId, input.tenantId),
+        eq(sales.status, 'completed'),
+        upperCompletedCondition,
+        ...(siteFilterCondition ? [siteFilterCondition] : []),
+        sql`(${completedAt} >= ${slice.from} or exists (
+          select 1 from sale_returns dated_return
+          where dated_return.tenant_id = ${input.tenantId}
+            and dated_return.sale_id = ${sales.id}
+            and dated_return.created_at >= ${slice.from}
+            and ${datedReturnUpperSql}
+        ))`
+      )
+    )
+    .orderBy(asc(sales.id))
+    .all();
+
+  return rows.map(row => row.id);
+}
+
 /**
  * Read-only profit/margin report for a tenant over a date range. Runs inside a
  * deferred WAL transaction; closing minus opening positions keeps each ticket's
@@ -314,13 +437,80 @@ export function computeProfitMarginReport(
   db: DatabaseInstance,
   input: ProfitMarginReportInput
 ): ProfitMarginReport {
-  return db.transaction(tx => readProfitMarginSnapshot(tx, input), { behavior: 'deferred' });
+  return db.transaction(
+    tx => {
+      const acc = createProfitMarginAccumulator();
+      accumulateProfitMarginScope(tx, input, undefined, acc);
+      return finalizeProfitMarginReport(acc, input.limit);
+    },
+    { behavior: 'deferred' }
+  );
 }
 
-function readProfitMarginSnapshot(
+/**
+ * Chunked async variant for API requests over multi-month ranges. Processes one
+ * UTC calendar month at a time in bounded sale batches, releasing each deferred
+ * read transaction and yielding the event loop between chunks so peak memory
+ * and main-thread latency stay bounded for concurrent POS registers.
+ */
+export async function computeProfitMarginReportChunked(
+  db: DatabaseInstance,
+  input: ProfitMarginReportInput,
+  options?: {
+    batchSize?: number;
+    onChunk?: () => void | Promise<void>;
+  }
+): Promise<ProfitMarginReport> {
+  const batchSize = Math.max(1, options?.batchSize ?? PROFIT_MARGIN_SALE_BATCH_SIZE);
+  const slices = splitIntoMonthlySlices(input.fromDate, input.toDate, input.toDateExclusive);
+  const acc = createProfitMarginAccumulator();
+  const seenSaleIds = new Set<string>();
+  let chunksProcessed = 0;
+
+  for (const slice of slices) {
+    const sliceSaleIds = db.transaction(
+      tx => findEligibleSaleIdsForSlice(tx, input, slice),
+      { behavior: 'deferred' }
+    );
+    const pendingIds: string[] = [];
+    for (const saleId of sliceSaleIds) {
+      if (seenSaleIds.has(saleId)) continue;
+      seenSaleIds.add(saleId);
+      pendingIds.push(saleId);
+    }
+
+    for (let offset = 0; offset < pendingIds.length; offset += batchSize) {
+      const batchIds = pendingIds.slice(offset, offset + batchSize);
+      db.transaction(
+        tx => {
+          accumulateProfitMarginScope(tx, input, batchIds, acc);
+        },
+        { behavior: 'deferred' }
+      );
+      chunksProcessed += 1;
+      await yieldToEventLoop();
+      if (options?.onChunk) await options.onChunk();
+    }
+
+    if (pendingIds.length === 0 && slices.length > 1) {
+      chunksProcessed += 1;
+      await yieldToEventLoop();
+      if (options?.onChunk) await options.onChunk();
+    }
+  }
+
+  void chunksProcessed;
+  return finalizeProfitMarginReport(acc, input.limit);
+}
+
+function accumulateProfitMarginScope(
   db: Pick<DatabaseInstance, 'select'>,
-  input: ProfitMarginReportInput
-): ProfitMarginReport {
+  input: ProfitMarginReportInput,
+  batchSaleIds: readonly string[] | undefined,
+  acc: ProfitMarginAccumulator
+): void {
+  if (batchSaleIds && batchSaleIds.length === 0) return;
+
   const {
     tenantId,
     fromDate,
@@ -328,7 +518,6 @@ function readProfitMarginSnapshot(
     toDateExclusive = false,
     siteId,
     paymentMethod,
-    limit,
   } = input;
   const completedAt = sql<string>`coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt})`;
   const upperCompletedCondition = toDateExclusive
@@ -341,30 +530,29 @@ function readProfitMarginSnapshot(
     ? sql`dated_return.created_at < ${toDate}`
     : sql`dated_return.created_at <= ${toDate}`;
 
-  const siteFilterCondition = siteId
-    ? sql`exists (
-        select 1 from ${cashSessions} cs
-        where cs.id = ${sales.cashSessionId}
-          and cs.tenant_id = ${tenantId}
-          and cs.site_id = ${siteId}
-      )`
-    : undefined;
+  const siteFilterCondition = buildSiteFilterCondition(tenantId, siteId);
 
-  const eligibleSaleConditions = and(
-    eq(sales.tenantId, tenantId),
-    eq(sales.status, 'completed'),
-    upperCompletedCondition,
-    ...(siteFilterCondition ? [siteFilterCondition] : []),
-    // A return in this period may refer to a ticket completed years earlier.
-    // Its sale remains eligible even after becoming fully refunded.
-    sql`(${completedAt} >= ${fromDate} or exists (
-      select 1 from sale_returns dated_return
-      where dated_return.tenant_id = ${tenantId}
-        and dated_return.sale_id = ${sales.id}
-        and dated_return.created_at >= ${fromDate}
-        and ${datedReturnUpperSql}
-    ))`
-  );
+  const eligibleSaleConditions = batchSaleIds
+    ? and(
+        eq(sales.tenantId, tenantId),
+        eq(sales.status, 'completed'),
+        inArray(sales.id, [...batchSaleIds])
+      )
+    : and(
+        eq(sales.tenantId, tenantId),
+        eq(sales.status, 'completed'),
+        upperCompletedCondition,
+        ...(siteFilterCondition ? [siteFilterCondition] : []),
+        // A return in this period may refer to a ticket completed years earlier.
+        // Its sale remains eligible even after becoming fully refunded.
+        sql`(${completedAt} >= ${fromDate} or exists (
+          select 1 from sale_returns dated_return
+          where dated_return.tenant_id = ${tenantId}
+            and dated_return.sale_id = ${sales.id}
+            and dated_return.created_at >= ${fromDate}
+            and ${datedReturnUpperSql}
+        ))`
+      );
 
   const lines = db
     .select({
@@ -631,10 +819,7 @@ function readProfitMarginSnapshot(
     if (row.createdAt < fromDate) addAlloc(openingAllocBySale);
   }
 
-  const perChannel = new Map<
-    string,
-    ChannelMeta & { salesIds: Set<string>; revenue: number; cogs: number; fees: number }
-  >();
+  const { perChannel, perProduct, summarySaleIds } = acc;
   const getChannelBucket = (meta: ChannelMeta) => {
     let bucket = perChannel.get(meta.channelKey);
     if (!bucket) {
@@ -643,14 +828,6 @@ function readProfitMarginSnapshot(
     }
     return bucket;
   };
-
-  const perProduct = new Map<string, ProfitMarginProductRow>();
-  const summarySaleIds = new Set<string>();
-  let totalRevenue = 0;
-  let totalCogsFromLots = 0;
-  let totalCogsFromSnapshot = 0;
-  let totalFees = 0;
-  let remainingLineCount = 0;
 
   for (const ticket of tickets.values()) {
     const saleChannelMap = new Map<string, SaleChannelBase>(
@@ -807,7 +984,7 @@ function readProfitMarginSnapshot(
     }
 
     if (!paymentMethod) {
-      totalFees = roundMoney(totalFees + ticketAllFeesDelta);
+      acc.totalFees = roundMoney(acc.totalFees + ticketAllFeesDelta);
       for (const line of ticket.lines) {
         const position = positions.get(line.saleItemId);
         if (!position) continue;
@@ -815,14 +992,14 @@ function readProfitMarginSnapshot(
         const baseQuantity = roundQuantity(position.closing.quantity - position.opening.quantity);
         if (line.completedAt >= fromDate && position.closing.quantity > 0) {
           summarySaleIds.add(line.saleId);
-          remainingLineCount += 1;
+          acc.remainingLineCount += 1;
         }
         const hasLots = lotCostByItem.has(line.saleItemId);
         const lineCogs = roundMoney(position.closing.cogs - position.opening.cogs);
 
-        totalRevenue = roundMoney(totalRevenue + lineRevenue);
-        if (hasLots) totalCogsFromLots = roundMoney(totalCogsFromLots + lineCogs);
-        else totalCogsFromSnapshot = roundMoney(totalCogsFromSnapshot + lineCogs);
+        acc.totalRevenue = roundMoney(acc.totalRevenue + lineRevenue);
+        if (hasLots) acc.totalCogsFromLots = roundMoney(acc.totalCogsFromLots + lineCogs);
+        else acc.totalCogsFromSnapshot = roundMoney(acc.totalCogsFromSnapshot + lineCogs);
 
         const existing = perProduct.get(line.productId);
         if (existing) {
@@ -844,7 +1021,7 @@ function readProfitMarginSnapshot(
       }
     } else {
       // Filtered view: allocate this method's exact opening & closing ticket share across lines.
-      totalFees = roundMoney(totalFees + ticketMethodFeesDelta);
+      acc.totalFees = roundMoney(acc.totalFees + ticketMethodFeesDelta);
       const openingLineRev = allocateAmount(
         ticketMethodOpeningRev,
         lineSplitWeights(ticket.lines, line => positions.get(line.saleItemId)?.opening.revenue)
@@ -926,15 +1103,15 @@ function readProfitMarginSnapshot(
           position.closing.quantity > 0
         ) {
           summarySaleIds.add(line.saleId);
-          remainingLineCount += 1;
+          acc.remainingLineCount += 1;
         }
         if (lineRevenue === 0 && lineCogs === 0 && baseQuantity === 0) continue;
 
-        totalRevenue = roundMoney(totalRevenue + lineRevenue);
+        acc.totalRevenue = roundMoney(acc.totalRevenue + lineRevenue);
         if (lotCostByItem.has(line.saleItemId)) {
-          totalCogsFromLots = roundMoney(totalCogsFromLots + lineCogs);
+          acc.totalCogsFromLots = roundMoney(acc.totalCogsFromLots + lineCogs);
         } else {
-          totalCogsFromSnapshot = roundMoney(totalCogsFromSnapshot + lineCogs);
+          acc.totalCogsFromSnapshot = roundMoney(acc.totalCogsFromSnapshot + lineCogs);
         }
 
         const existing = perProduct.get(line.productId);
@@ -957,6 +1134,22 @@ function readProfitMarginSnapshot(
       }
     }
   }
+}
+
+function finalizeProfitMarginReport(
+  acc: ProfitMarginAccumulator,
+  limit: number
+): ProfitMarginReport {
+  const {
+    perChannel,
+    perProduct,
+    summarySaleIds,
+    totalRevenue,
+    totalCogsFromLots,
+    totalCogsFromSnapshot,
+    totalFees,
+    remainingLineCount,
+  } = acc;
 
   const productRows = [...perProduct.values()]
     .filter(row => row.quantity !== 0 || row.revenue !== 0 || row.cogs !== 0)
