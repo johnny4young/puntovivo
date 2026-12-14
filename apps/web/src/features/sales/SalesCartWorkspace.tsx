@@ -80,7 +80,7 @@ export function SalesCartWorkspace({
         {showUndo && (
           <button
             type="button"
-            className="btn-ghost min-h-9 gap-1.5 px-2 py-1 text-xs"
+            className="sales-cart-undo btn-ghost min-h-9 gap-1.5 px-2 py-1 text-xs"
             onClick={onUndo}
             aria-label={t('undo.button.label')}
             aria-keyshortcuts={ariaKeyshortcutsFor('sales.undo')}

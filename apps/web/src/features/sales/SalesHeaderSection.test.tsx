@@ -1,8 +1,9 @@
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/react';
 import { render } from '@/test/utils';
 import { SalesHeaderSection } from '@/features/sales/SalesHeaderSection';
+import { TillStripSlot } from '@/components/layout/tillShell';
 
 const zones = vi.hoisted(() => ({ quote: true }));
 vi.mock('@/features/modules/useRegisterZone', () => ({
@@ -10,11 +11,11 @@ vi.mock('@/features/modules/useRegisterZone', () => ({
 }));
 
 vi.mock('@/features/sales/PaceToggleButton', () => ({
-  PaceToggleButton: () => null,
+  PaceToggleButton: () => <span data-testid="pace-toggle" />,
 }));
 
 vi.mock('@/features/sales/SoundToggleButton', () => ({
-  SoundToggleButton: () => null,
+  SoundToggleButton: () => <span data-testid="sound-toggle" />,
 }));
 
 function renderHeader(overrides: Partial<ComponentProps<typeof SalesHeaderSection>> = {}) {
@@ -142,6 +143,38 @@ describe('SalesHeaderSection', () => {
     zones.quote = false;
     renderHeader({ activeWorkspace: quotationWorkspace() });
     expect(screen.queryByTestId('quotation-cart-banner')).not.toBeInTheDocument();
+  });
+
+  it('keeps the sound and pace keys in the till strip while no shift menu carries them', () => {
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const renderInTill = (shiftMenu?: ReactNode) =>
+      render(
+        <TillStripSlot.Provider value={slot}>
+          <SalesHeaderSection
+            registerName={null}
+            cashierName="Test Cashier"
+            siteName="North Site"
+            onOpenHistory={vi.fn()}
+            suspendedDraftsCount={0}
+            customerDisplayEnabled={false}
+            onOpenCustomerDisplay={vi.fn()}
+            isResumedCart={false}
+            activeWorkspace={null}
+            shiftMenu={shiftMenu}
+          />
+        </TillStripSlot.Provider>
+      );
+
+    const closed = renderInTill();
+    expect(slot).toContainElement(screen.getByTestId('sound-toggle'));
+    expect(slot).toContainElement(screen.getByTestId('pace-toggle'));
+    closed.unmount();
+
+    renderInTill(<span data-testid="shift-menu" />);
+    expect(screen.getByTestId('shift-menu')).toBeInTheDocument();
+    expect(screen.queryByTestId('sound-toggle')).not.toBeInTheDocument();
+    slot.remove();
   });
 
   it('offers the customer display action only when the module is active', () => {

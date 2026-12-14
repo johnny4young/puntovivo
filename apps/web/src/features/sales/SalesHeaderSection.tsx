@@ -149,8 +149,8 @@ export function SalesHeaderSection({
             <MonitorUp className="h-4 w-4" aria-hidden="true" />
           </button>
         ) : null}
-        {/* In the header row the shift menu carries them. */}
-        {!tillStripSlot && (
+        {/* In the header row the shift menu carries them, once a shift is open. */}
+        {(!tillStripSlot || !shiftMenu) && (
           <>
             <SoundToggleButton />
             <PaceToggleButton />

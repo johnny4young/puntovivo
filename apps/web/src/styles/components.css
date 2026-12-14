@@ -3504,7 +3504,9 @@
       border-top: 0;
     }
 
-    .sales-ticket-column:has(.sales-quick-access) .sales-ticket-scroll:has(.sales-empty-ticket) {
+    /* An empty ticket gives way to the keys, unless it still offers undo. */
+    .sales-ticket-column:has(.sales-quick-access)
+      .sales-ticket-scroll:has(.sales-empty-ticket):not(:has(.sales-cart-undo)) {
       display: none;
     }
 
