@@ -525,7 +525,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     }
 
     // Secrets, the outage declaration and the contingency range are read live, never frozen.
-    const liveTenantSettings = await readLiveTenantSettings(db, payload.adapterInput.tenantId);
+    const liveTenantSettings = await readLiveTenantSettings(db, row.tenantId);
     const outageDeclared =
       payload.countryCode === 'CO' && readCoFiscalSettings(liveTenantSettings).dianOutageDeclared;
     const submissionUnconfirmed =

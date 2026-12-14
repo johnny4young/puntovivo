@@ -265,6 +265,10 @@ boolean; failure returns an `applied` discriminant. A false result is lost
 ownership, not a provider failure, and does not consume a retry or revive a
 terminal row. These acknowledgment methods are synchronous.
 
+`defer` releases an owned row into a waiting state with its next check time and
+without consuming a retry. `claimRow` claims one known row, for a worker that
+orders its waiting rows by something other than priority and age.
+
 `tickOutbox` performs the acknowledgment, the processor's optional `persist(tx)`
 callback, and optional `onSettled(tx, outcome)` inside one `BEGIN IMMEDIATE`
 transaction. If persistence throws, all three roll back; the exception stays a

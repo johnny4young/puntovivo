@@ -8,8 +8,8 @@
  *
  * 1. Pending fiscal documents — `fiscal_documents` rows joined to
  * `sales` filtered by `cash_session_id`, with `status IN
- * ('pending', 'contingency')`. These are DEEs/NCs the country
- * adapter could not finalize at sale-time (typical: PT outage).
+ * ('pending', 'sent', 'contingency')`. These are documents the
+ * authority has not confirmed yet (typical: PT outage).
  * Reusing `fiscal_documents.status` rather than the future
  * `fiscal_outbox` () means coverage today is already correct
  * for the rows the orchestrator wrote.
