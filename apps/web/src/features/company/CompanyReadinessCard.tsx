@@ -322,8 +322,8 @@ export function CompanyReadinessCard({ onAcknowledged }: CompanyReadinessCardPro
           className={cn(
             'border-t px-5 py-5 sm:px-6',
             hasBlockers
-              ? 'border-danger-300/25 bg-danger-950/20'
-              : 'border-success-300/20 bg-success-950/15'
+              ? 'border-danger-500/30 bg-danger-500/15'
+              : 'border-success-500/30 bg-success-500/15'
           )}
           testId={hasBlockers ? 'company-readiness-next' : 'company-readiness-ready'}
           action={

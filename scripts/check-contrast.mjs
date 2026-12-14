@@ -21,7 +21,9 @@
  * static token-only check does not know.
  *
  * It also scans the web source for white text on a strong fill. The color
- * ramps turn light in dark mode, so white cannot pass AA in both themes.
+ * ramps turn light in dark mode, so white cannot pass AA in both themes. The
+ * same scan rejects ramp steps the theme does not define, because Tailwind
+ * emits no CSS for them.
  *
  * Wired into `ci:web` after the bundle-size gate.
  *
@@ -110,6 +112,17 @@ export const ENFORCED_PAIRS = [
   ['primary-50', 'secondary-700'],
   ['success-50', 'success-700'],
   ['danger-50', 'danger-700'],
+  ['surface', 'success-600'],
+  ['surface', 'warning-600'],
+  // Status text on its own tints, and on the inverted day-close panel.
+  ...['success', 'warning', 'danger'].flatMap(status => [
+    ...['50', '100', '200'].flatMap(fill =>
+      ['800', '900', '950'].map(text => [`${status}-${fill}`, `${status}-${text}`])
+    ),
+    [`${status}-100`, `${status}-700`],
+    ['secondary-950', `${status}-100`],
+    ['secondary-950', `${status}-200`],
+  ]),
 ];
 
 function floorForPair(pairLabel) {
@@ -505,7 +518,45 @@ export function findWhiteOnStrongFill(source, fileName) {
   return [...lines];
 }
 
-export function runSourceCheck({ sourceDir = DEFAULT_SOURCE_DIR } = {}) {
+/** Tailwind's built-in palettes, which exist without a theme token. */
+const BUILT_IN_PALETTES = new Set(
+  'slate gray zinc neutral stone red orange amber yellow lime green emerald teal cyan sky blue indigo violet purple fuchsia pink rose'.split(
+    ' '
+  )
+);
+const COLOR_STEP =
+  /(?<![\w-])(--(?:color-)?|(?:bg|text|border(?:-[trblxyse])?|ring(?:-offset)?|from|via|to|divide|fill|stroke|outline|shadow|accent|decoration|placeholder|caret)-)([a-z]+(?:-[a-z]+)*)-(50|[1-9]00|950)(?![\w-])/g;
+
+/** Ramp steps mapped to a utility and declared in both themes, such as `danger-200`. */
+export function definedColorSteps(themeSource) {
+  const scopes = extractScopes(themeSource);
+  const declaredIn = selector =>
+    new Set(scopes.filter(s => s.selector === selector).flatMap(s => Object.keys(s.declarations)));
+  const light = declaredIn(':root');
+  const dark = declaredIn('.dark');
+  const mapped = themeSource.matchAll(/--color-([a-z-]+-\d+)\s*:\s*var\(\s*--([\w-]+)\s*\)/g);
+  return new Set(
+    [...mapped].filter(([, , token]) => light.has(token) && dark.has(token)).map(m => m[1])
+  );
+}
+
+/** Return the color steps a source names that the theme does not define. */
+export function findUndefinedColorSteps(source, definedSteps) {
+  return [...source.matchAll(COLOR_STEP)]
+    .filter(([, prefix, family, step]) => {
+      if (definedSteps.has(`${family}-${step}`)) return false;
+      return prefix.startsWith('--') || !BUILT_IN_PALETTES.has(family);
+    })
+    .map(match => ({
+      name: match[0],
+      line: source.slice(0, match.index).split('\n').length,
+    }));
+}
+
+export function runSourceCheck({
+  sourceDir = DEFAULT_SOURCE_DIR,
+  themeFile = DEFAULT_THEME_FILE,
+} = {}) {
   const files = readdirSync(sourceDir, { recursive: true, withFileTypes: true })
     .filter(
       entry => entry.isFile() && /\.(?:tsx?|css)$/.test(entry.name) && !/\.test\./.test(entry.name)
@@ -527,7 +578,25 @@ export function runSourceCheck({ sourceDir = DEFAULT_SOURCE_DIR } = {}) {
     );
     return 1;
   }
-  console.log(`PASS: no white text on a strong fill in ${files.length} source files.`);
+  const definedSteps = definedColorSteps(readFileSync(themeFile, 'utf8'));
+  if (definedSteps.size === 0) {
+    console.error(`check-contrast: no color steps found in ${themeFile}.`);
+    return 1;
+  }
+  const undefinedSteps = files.flatMap(file =>
+    findUndefinedColorSteps(readFileSync(file, 'utf8'), definedSteps).map(
+      ({ name, line }) => `  - ${relative(REPO_ROOT, file)}:${line} ${name}`
+    )
+  );
+  if (undefinedSteps.length > 0) {
+    console.error(
+      `check-contrast: color steps missing from a theme produce no CSS; use a defined step or add it to theme.css for both themes:\n${undefinedSteps.join('\n')}`
+    );
+    return 1;
+  }
+  console.log(
+    `PASS: no white text on a strong fill and no undefined color step in ${files.length} source files.`
+  );
   return 0;
 }
 

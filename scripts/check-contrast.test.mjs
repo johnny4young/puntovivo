@@ -30,6 +30,8 @@ import {
   evaluateScope,
   resolveCustomProperty,
   resolveThemeScopes,
+  definedColorSteps,
+  findUndefinedColorSteps,
   findWhiteOnStrongFill,
   runCli,
   runSourceCheck,
@@ -566,9 +568,47 @@ test('runSourceCheck fails on a finding or an empty folder', () => {
     writeFileSync(join(directory, 'Bad.tsx'), '<b className="bg-primary-700 text-white" />');
     assert.equal(runSourceCheck({ sourceDir: directory }), 1);
     assert.match(errors.at(-1), /Bad\.tsx:1/);
+    writeFileSync(join(directory, 'Bad.tsx'), '\n<b className="text-danger-850 bg-info-50" />');
+    assert.equal(runSourceCheck({ sourceDir: directory }), 1);
+    assert.match(errors.at(-1), /Bad\.tsx:2 bg-info-50/);
+    writeFileSync(join(directory, 'Bad.tsx'), '<b className="text-danger-800" />');
+    assert.equal(runSourceCheck({ sourceDir: directory }), 0);
   } finally {
     console.log = originalLog;
     console.error = originalError;
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('definedColorSteps needs the utility mapping and both themes', () => {
+  const theme = `@theme inline {
+    --color-danger-50: var(--danger-50);
+    --color-danger-200: var(--danger-200);
+    --color-brand-accent-500: var(--brand-accent-500);
+  }
+  :root { --danger-50: red; --danger-200: red; --danger-800: red; --brand-accent-500: red; }
+  .dark { --danger-50: red; --danger-800: red; --brand-accent-500: red; }`;
+  assert.deepEqual([...definedColorSteps(theme)], ['danger-50', 'brand-accent-500']);
+});
+
+test('findUndefinedColorSteps reports classes and variables the theme lacks', () => {
+  const defined = new Set(['danger-50', 'brand-accent-500']);
+  const names = source => findUndefinedColorSteps(source, defined).map(({ name }) => name);
+  const missing = {
+    '<b className="hover:border-danger-200/60" />': ['border-danger-200'],
+    '<b className="border-t-danger-300 ring-info-100" />': ['border-t-danger-300', 'ring-info-100'],
+    '.a { color: var(--danger-800); }': ['--danger-800'],
+    '.a { color: var(--color-slate-900x); border-color: var(--slate-900); }': ['--slate-900'],
+  };
+  for (const [source, expected] of Object.entries(missing)) {
+    assert.deepEqual(names(source), expected, source);
+  }
+  const fine = [
+    '<b className="bg-danger-50/70 text-brand-accent-500 text-slate-900" />',
+    '<b className="duration-200 z-100 border-t-2 text-xs" id="step-danger-200" />',
+  ];
+  for (const source of fine) assert.deepEqual(names(source), [], source);
+  assert.deepEqual(findUndefinedColorSteps('\n\nbg-danger-900', defined), [
+    { name: 'bg-danger-900', line: 3 },
+  ]);
 });
