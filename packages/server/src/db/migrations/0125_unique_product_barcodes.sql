@@ -58,23 +58,24 @@ WHERE `id` IN (
 );--> statement-breakpoint
 UPDATE `unit_x_product` SET `barcode` = trim(`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) WHERE `barcode` IS NOT NULL AND `barcode` != trim(`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279));--> statement-breakpoint
 -- One audit row per cleared code; a blank value held no code. The row goes to an
--- admin because actor_id requires a real user of the tenant. The server boot links
--- these rows into the audit hash chain, which SQL cannot compute.
-INSERT INTO `audit_logs` (`id`, `tenant_id`, `actor_id`, `action`, `resource_type`, `resource_id`, `before`, `after`, `metadata`, `created_at`)
+-- admin because actor_id requires a real user of the tenant. The temp copy stays on
+-- this connection so the server boot can link exactly these rows into the audit hash
+-- chain, which SQL cannot compute; a row already in audit_logs proves nothing.
+CREATE TEMP TABLE `migration_audit_rows` AS
 SELECT
-	'0125_unique_product_barcodes:' || `old`.`kind` || ':' || `old`.`id`,
-	`product`.`tenant_id`,
-	`actor`.`id`,
-	'product.update',
-	'product',
-	`product`.`id`,
-	json_object('barcode', `old`.`barcode`),
-	json_object('barcode', NULL),
+	'0125_unique_product_barcodes:' || `old`.`kind` || ':' || `old`.`id` AS `id`,
+	`product`.`tenant_id` AS `tenant_id`,
+	`actor`.`id` AS `actor_id`,
+	'product.update' AS `action`,
+	'product' AS `resource_type`,
+	`product`.`id` AS `resource_id`,
+	json_object('barcode', `old`.`barcode`) AS `before`,
+	json_object('barcode', NULL) AS `after`,
 	CASE `old`.`kind`
 		WHEN 'packaging' THEN json_object('name', `product`.`name`, 'source', 'migration', 'migration', '0125_unique_product_barcodes', 'reason', 'duplicate_active_barcode', 'packagingId', `old`.`id`, 'unitId', `old`.`unit_id`)
 		ELSE json_object('name', `product`.`name`, 'source', 'migration', 'migration', '0125_unique_product_barcodes', 'reason', 'duplicate_active_barcode')
-	END,
-	strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+	END AS `metadata`,
+	strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS `created_at`
 FROM `barcodes_before_0125` AS `old`
 INNER JOIN `products` AS `product` ON `product`.`id` = `old`.`product_id`
 LEFT JOIN `unit_x_product` AS `packaging` ON `old`.`kind` = 'packaging' AND `packaging`.`id` = `old`.`id`
@@ -86,6 +87,9 @@ INNER JOIN `users` AS `actor` ON `actor`.`id` = (
 )
 WHERE CASE `old`.`kind` WHEN 'packaging' THEN `packaging`.`barcode` ELSE `product`.`barcode` END IS NULL
 	AND trim(`old`.`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) != '';--> statement-breakpoint
+INSERT INTO `audit_logs` (`id`, `tenant_id`, `actor_id`, `action`, `resource_type`, `resource_id`, `before`, `after`, `metadata`, `created_at`)
+SELECT `id`, `tenant_id`, `actor_id`, `action`, `resource_type`, `resource_id`, `before`, `after`, `metadata`, `created_at`
+FROM `migration_audit_rows`;--> statement-breakpoint
 UPDATE `unit_x_product`
 SET `updated_at` = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE `id` IN (

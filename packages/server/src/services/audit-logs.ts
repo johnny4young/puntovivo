@@ -17,7 +17,7 @@
  * @module services/audit-logs
  */
 
-import { and, desc, eq, gte, inArray, isNull, lt, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../db/index.js';
 import { createHash } from 'node:crypto';
@@ -1399,21 +1399,37 @@ export function assertAuditAnchorHeadsTrusted(db: DatabaseInstance): void {
 }
 
 /**
- * Links the audit rows a migration inserted as plain SQL into the hash chain.
- * SQL cannot hash, and an unchained row newer than the chain adoption reads as
- * tampering. Atomic and idempotent: a chained row is never picked up again.
- * Must run after the audit anchor is configured.
+ * Links the audit rows a migration wrote as plain SQL into the hash chain; SQL
+ * cannot hash. Origin is proven only by the temp table the migration left on this
+ * connection: a later boot has none, and a row that differs from its copy stays
+ * unchained so verification reports it. Run after the audit anchor is configured.
  */
-export function chainMigrationAuditRows(db: DatabaseInstance, migrationTag: string): number {
-  // Ids are `<tag>:<row>`; the range keeps this boot check on the primary key.
-  const unchained = and(
-    gte(auditLogs.id, `${migrationTag}:`),
-    lt(auditLogs.id, `${migrationTag};`),
-    isNull(auditLogs.chainHash)
-  );
-  return db.transaction(
+export function chainMigrationAuditRows(db: DatabaseInstance): void {
+  db.transaction(
     tx => {
-      const rows = tx.select().from(auditLogs).where(unchained).orderBy(auditLogs.id).all();
+      const migrated = tx.get(
+        sql`SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'migration_audit_rows'`
+      );
+      if (!migrated) return;
+      const rows = tx
+        .select()
+        .from(auditLogs)
+        .where(
+          and(
+            isNull(auditLogs.chainHash),
+            sql`(
+              ${auditLogs.id}, ${auditLogs.tenantId}, ${auditLogs.actorId}, ${auditLogs.action},
+              ${auditLogs.resourceType}, ${auditLogs.resourceId}, ${auditLogs.before},
+              ${auditLogs.after}, ${auditLogs.metadata}, ${auditLogs.createdAt}
+            ) IN (
+              SELECT id, tenant_id, actor_id, action, resource_type, resource_id,
+                before, after, metadata, created_at
+              FROM temp.migration_audit_rows
+            )`
+          )
+        )
+        .orderBy(auditLogs.id)
+        .all();
       for (const row of rows) {
         tx.delete(auditLogs).where(eq(auditLogs.id, row.id)).run();
         writeAuditLog({
@@ -1430,7 +1446,7 @@ export function chainMigrationAuditRows(db: DatabaseInstance, migrationTag: stri
           createdAt: row.createdAt,
         });
       }
-      return rows.length;
+      tx.run(sql`DROP TABLE temp.migration_audit_rows`);
     },
     { behavior: 'immediate' }
   );

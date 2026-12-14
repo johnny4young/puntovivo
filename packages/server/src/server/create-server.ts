@@ -171,7 +171,7 @@ async function createOwnedServer(
   });
   owner.defer('audit anchor key', () => configureAuditAnchor({}));
   assertAuditAnchorHeadsTrusted(db);
-  chainMigrationAuditRows(db, '0125_unique_product_barcodes');
+  chainMigrationAuditRows(db);
   const installationSetup = createInstallationSetup(db);
   owner.defer('installation setup capability', () => installationSetup.dispose());
   const localOwnerRecovery = createLocalOwnerRecovery(db);

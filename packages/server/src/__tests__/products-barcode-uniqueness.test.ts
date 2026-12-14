@@ -6,7 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { closeDatabase, getDatabase, initDatabase } from '../db/index.js';
 import { createServer } from '../index.js';
 import { configureAuditAnchorKey } from '../services/audit-anchor.js';
-import { listAuditLogs, verifyAuditChain, writeAuditLog } from '../services/audit-logs.js';
+import {
+  chainMigrationAuditRows,
+  listAuditLogs,
+  verifyAuditChain,
+  writeAuditLog,
+} from '../services/audit-logs.js';
 
 const TARGET_TAG = '0125_unique_product_barcodes';
 
@@ -151,41 +156,85 @@ function migrationAuditRows() {
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/** Runs the case against a populated database that stops right before the target migration. */
+async function withPopulatedPreviousVersion(
+  encrypted: boolean,
+  run: (options: { dbPath: string; seedData: false; encryptionKey?: string }) => Promise<void>
+) {
+  const dir = mkdtempSync(join(tmpdir(), 'pv-barcode-upgrade-'));
+  const prefix = join(dir, 'migrations');
+  const options = {
+    dbPath: join(dir, 'history.db'),
+    seedData: false as const,
+    ...(encrypted ? { encryptionKey: 'ab'.repeat(32) } : {}),
+  };
+  try {
+    cpSync(resolve('src/db/migrations'), prefix, { recursive: true });
+    const journalPath = join(prefix, 'meta/_journal.json');
+    const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
+      entries: Array<{ tag: string }>;
+    };
+    const targetIndex = journal.entries.findIndex(entry => entry.tag === TARGET_TAG);
+    expect(targetIndex).toBeGreaterThan(0);
+    journal.entries = journal.entries.slice(0, targetIndex);
+    writeFileSync(journalPath, JSON.stringify(journal));
+
+    await initDatabase({ ...options, migrationsFolder: prefix });
+    seedDuplicateBarcodes(client());
+    // Tenant 1 already has a live audit chain; tenant 2 has none yet.
+    configureAuditAnchorKey(options.encryptionKey);
+    getDatabase().transaction(tx =>
+      writeAuditLog({
+        tx,
+        tenantId: 'tenant-1',
+        actorId: 'admin-1',
+        action: 'product.create',
+        resourceType: 'product',
+        resourceId: 'prod-clean',
+      })
+    );
+    await run(options);
+  } finally {
+    configureAuditAnchorKey(undefined);
+    closeDatabase();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** A row shaped exactly like a migration row, written by someone with database access. */
+function forgeClearedRow(productId: string) {
+  client()
+    .prepare(
+      `INSERT INTO audit_logs (id, tenant_id, actor_id, action, resource_type, resource_id, before, after, metadata, created_at)
+       VALUES (?, 'tenant-1', 'admin-1', 'product.update', 'product', ?, '{"barcode":"FORGED"}', '{"barcode":null}', ?, '2999-01-01T00:00:00.000Z')`
+    )
+    .run(
+      `${TARGET_TAG}:product:${productId}`,
+      productId,
+      JSON.stringify({
+        name: 'Untouched',
+        source: 'migration',
+        migration: TARGET_TAG,
+        reason: 'duplicate_active_barcode',
+      })
+    );
+}
+
+function unchainedIds() {
+  return client()
+    .prepare('SELECT id FROM audit_logs WHERE chain_hash IS NULL ORDER BY id')
+    .pluck()
+    .all();
+}
+
+const CHAIN_BROKEN = { valid: false, reason: 'unchained-after-adoption' };
+
 for (const encrypted of [false, true]) {
   describe(`${TARGET_TAG} upgrade (encrypted=${encrypted})`, () => {
     it('boots a populated N-1 database, keeps one owner per barcode and enforces uniqueness', async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'pv-barcode-upgrade-'));
-      const prefix = join(dir, 'migrations');
-      const dbPath = join(dir, 'history.db');
-      const encryption = encrypted ? { encryptionKey: 'ab'.repeat(32) } : {};
-      try {
-        cpSync(resolve('src/db/migrations'), prefix, { recursive: true });
-        const journalPath = join(prefix, 'meta/_journal.json');
-        const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as {
-          entries: Array<{ tag: string }>;
-        };
-        const targetIndex = journal.entries.findIndex(entry => entry.tag === TARGET_TAG);
-        expect(targetIndex).toBeGreaterThan(0);
-        journal.entries = journal.entries.slice(0, targetIndex);
-        writeFileSync(journalPath, JSON.stringify(journal));
-
-        await initDatabase({ dbPath, seedData: false, migrationsFolder: prefix, ...encryption });
-        seedDuplicateBarcodes(client());
-        // Tenant 1 already has a live audit chain; tenant 2 has none yet.
-        configureAuditAnchorKey(encryption.encryptionKey);
-        getDatabase().transaction(tx =>
-          writeAuditLog({
-            tx,
-            tenantId: 'tenant-1',
-            actorId: 'admin-1',
-            action: 'product.create',
-            resourceType: 'product',
-            resourceId: 'prod-clean',
-          })
-        );
+      await withPopulatedPreviousVersion(encrypted, async options => {
         closeDatabase();
-
-        await initDatabase({ dbPath, seedData: false, ...encryption });
+        let server = await createServer({ verbose: false, ...options });
         const sqlite = client();
 
         expect(
@@ -268,38 +317,74 @@ for (const encrypted of [false, true]) {
           /UNIQUE constraint failed/i
         );
         expect(() => insert.run('prod-new-off', 'New off', 'SKU-NEW-OFF', 0)).not.toThrow();
+
+        // Migration SQL cannot hash, so the boot that migrates links these rows into the audit chain.
+        for (let boot = 0; boot < 2; boot += 1) {
+          expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
+          expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({
+            valid: true,
+            checkedCount: 6,
+            unchainedCount: 0,
+            anchored: encrypted,
+          });
+          expect(await verifyAuditChain(getDatabase(), 'tenant-2')).toMatchObject({
+            valid: true,
+            checkedCount: 1,
+            unchainedCount: 0,
+          });
+          await server.close();
+          server = await createServer({ verbose: false, ...options });
+        }
+        await server.close();
+      });
+    });
+
+    it('never chains a forged row, planted before or after the upgrade', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        forgeClearedRow('prod-clean');
         closeDatabase();
 
-        // Migration SQL cannot hash, so the server boot links these rows into the audit chain once.
-        for (let boot = 0; boot < 2; boot += 1) {
-          const server = await createServer({
-            dbPath,
-            verbose: false,
-            seedData: false,
-            ...encryption,
-          });
-          try {
-            expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
-            expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({
-              valid: true,
-              checkedCount: 6,
-              unchainedCount: 0,
-              anchored: encrypted,
-            });
-            expect(await verifyAuditChain(getDatabase(), 'tenant-2')).toMatchObject({
-              valid: true,
-              checkedCount: 1,
-              unchainedCount: 0,
-            });
-          } finally {
-            await server.close();
-          }
-        }
-      } finally {
-        configureAuditAnchorKey(undefined);
+        let server = await createServer({ verbose: false, ...options });
+        expect(unchainedIds()).toEqual([`${TARGET_TAG}:product:prod-clean`]);
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        client().prepare('DELETE FROM audit_logs WHERE chain_hash IS NULL').run();
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({ valid: true });
+
+        forgeClearedRow('prod-z-scans');
+        await server.close();
+        server = await createServer({ verbose: false, ...options });
+        expect(unchainedIds()).toEqual([`${TARGET_TAG}:product:prod-z-scans`]);
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        await server.close();
+      });
+    });
+
+    it('leaves a row unchained when it no longer matches what the migration wrote', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
         closeDatabase();
-        rmSync(dir, { recursive: true, force: true });
-      }
+        await initDatabase(options);
+        const edited = `${TARGET_TAG}:product:prod-a-later`;
+        client()
+          .prepare('UPDATE audit_logs SET before = ? WHERE id = ?')
+          .run('{"barcode":"EDITED"}', edited);
+        chainMigrationAuditRows(getDatabase());
+        expect(unchainedIds()).toEqual([edited]);
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+      });
+    });
+
+    it('fails closed when the process dies between the migration and the chaining', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        closeDatabase();
+        await initDatabase(options);
+        closeDatabase();
+
+        const server = await createServer({ verbose: false, ...options });
+        expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
+        expect(unchainedIds()).toEqual(CLEARED_ROWS.map(row => row.id));
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        await server.close();
+      });
     });
   });
 }
