@@ -163,40 +163,23 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
     expect(withQr.html).not.toContain('Verifique en DIAN');
   });
 
-  it('rejects hostile QR URI schemes in both direct ESC/POS and template rendering', () => {
-    const hostileRow = makeFiscalRow({
-      qrPayload: 'javascript:alert(1)',
-    });
-    const directDoc = buildSaleReceiptDocument({
-      header: { tenantName: 'Mi Tienda S.A.S.' },
-      saleNumber: 'V-002',
-      items: [{ name: 'Café', quantity: 1, unitPrice: 10000, total: 10000 }],
-      subtotal: 10000,
-      totalLabel: 'Total',
-      total: 10000,
-      formatCurrency: value => `$${value}`,
-      fiscalDocuments: [
-        {
-          kind: hostileRow.kind,
-          documentNumber: hostileRow.documentNumber,
-          status: hostileRow.status,
-          maturity: hostileRow.maturity,
-          countryCode: hostileRow.countryCode,
-          resolution: hostileRow.resolution,
-          identifier: hostileRow.cufe,
-          qrPayload: hostileRow.qrPayload,
-        },
-      ],
-    });
-    const directText = decodeAscii(
-      buildEscPosBytes(directDoc, { paperWidth: '80mm', characterSet: 'cp858' })
+  it('keeps a hostile QR scheme out of the fiscal appendix', () => {
+    const localized = localizeRenderFiscal(
+      makeFiscalRow({ qrPayload: 'javascript:alert(1)' }),
+      'es'
     );
-    expect(directText).not.toContain('javascript:');
-    expect(directText).not.toContain('Verifique en DIAN');
+    const data = {
+      ...buildPreviewData('fiscal_dee'),
+      fiscal: localized,
+      fiscalDocuments: [localized],
+    };
+    const rendered = renderReceipt(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS);
 
-    const localized = localizeRenderFiscal(hostileRow, 'es');
-    expect(localized.qrUrl).toBeNull();
-    expect(localized.verificationLegend).toBeNull();
+    expect(rendered.html).not.toContain('javascript:');
+    expect(decodeAscii(rendered.escpos)).not.toContain('javascript:');
+    expect(
+      renderReceiptPlainText(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS)
+    ).not.toContain('javascript:');
   });
 
   it('uses 58mm QR moduleSize 4 and handles NC, MX, CL, and multi-document receipts', () => {

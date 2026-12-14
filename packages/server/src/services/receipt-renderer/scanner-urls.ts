@@ -10,7 +10,7 @@
  * @module services/receipt-renderer/scanner-urls
  */
 import type { ReceiptBlock } from '../../trpc/schemas/receiptTemplates.js';
-import type { RenderData } from './types.js';
+import type { RenderData, RenderFiscal } from './types.js';
 import { resolvePlain } from './escape-resolve.js';
 
 /**
@@ -51,7 +51,7 @@ export const QR_MODULE_SPANS = QR_MODULE_COORDS.map(
   ([left, top]) => `<span class="qr-module" style="left:${left}px;top:${top}px"></span>`
 ).join('');
 
-export function safeScannerValue(raw: string): string {
+function safeScannerValue(raw: string): string {
   if (RESOLVED_URL_SCHEME_BLOCKLIST.test(raw.trim())) {
     return '';
   }
@@ -73,6 +73,18 @@ export function collectRenderedQrPayloads(
     if (resolved) rendered.add(resolved);
   }
   return rendered;
+}
+
+/**
+ * Certified QR the fiscal appendix must print, so a template without a QR
+ * block still carries it; null when unsafe or already printed (`emitted` is updated).
+ */
+export function claimFiscalAppendixQr(document: RenderFiscal, emitted: Set<string>): string | null {
+  if (document.maturity !== 'certified' || !document.qrUrl) return null;
+  const qr = safeScannerValue(document.qrUrl).trim();
+  if (!qr || emitted.has(qr)) return null;
+  emitted.add(qr);
+  return qr;
 }
 
 /** default pixel size for the rendered QR SVG when the

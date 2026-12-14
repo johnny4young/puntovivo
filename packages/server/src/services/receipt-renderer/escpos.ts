@@ -26,7 +26,7 @@ import {
   tenderMethodLabel,
   totalsRows,
 } from './format-helpers.js';
-import { safeResolvedScannerSource, safeScannerValue } from './scanner-urls.js';
+import { claimFiscalAppendixQr, safeResolvedScannerSource } from './scanner-urls.js';
 
 export const ESC = 0x1b;
 const GS = 0x1d;
@@ -122,31 +122,19 @@ export function renderFiscalEvidenceEscPos(
       out.push(...escposBoldOn());
       out.push(...textLines(document.nonCertifiedNotice, paperWidthChars, characterSet));
       out.push(...escposBoldOff());
-    } else if (document.maturity === 'certified' && document.qrUrl) {
-      const safeQr = safeScannerValue(document.qrUrl).trim();
-      if (safeQr) {
-        if (!emittedQrPayloads.has(safeQr)) {
-          emittedQrPayloads.add(safeQr);
-          const qrBytes = encodeQrEscposBytes(safeQr, {
-            moduleSize: paperWidthChars <= 32 ? 4 : 6,
-          });
-          if (qrBytes) {
-            out.push(...escposAlign('center'), ...qrBytes, ...escposLine());
-          } else {
-            out.push(
-              ...escposAlign('center'),
-              ...bytesFromString(`[QR: ${safeQr}]`, characterSet),
-              ...escposLine()
-            );
-          }
-          if (document.verificationLegend) {
-            out.push(
-              ...escposAlign('center'),
-              ...textLines(document.verificationLegend, paperWidthChars, characterSet)
-            );
-          }
-          out.push(...escposAlign('left'));
+    } else {
+      const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
+      if (qr) {
+        const qrBytes = encodeQrEscposBytes(qr, { moduleSize: paperWidthChars <= 32 ? 4 : 6 });
+        out.push(
+          ...escposAlign('center'),
+          ...(qrBytes ?? bytesFromString(`[QR: ${qr}]`, characterSet)),
+          ...escposLine()
+        );
+        if (document.verificationLegend) {
+          out.push(...textLines(document.verificationLegend, paperWidthChars, characterSet));
         }
+        out.push(...escposAlign('left'));
       }
     }
   }

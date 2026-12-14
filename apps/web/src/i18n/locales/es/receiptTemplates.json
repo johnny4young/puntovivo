@@ -51,7 +51,6 @@
   "editor": {
     "createTitle": "Nueva plantilla de recibo",
     "editTitle": "Editar plantilla de recibo",
-    "fiscalMissingQrWarning": "Esta plantilla fiscal no incluye un bloque QR con {{fiscal.qrUrl}}. Los documentos electrónicos certificados igualmente imprimirán el QR obligatorio en el bloque de evidencia fiscal.",
     "unsavedChanges": {
       "status": "Cambios sin guardar",
       "title": "¿Descartar los cambios?",

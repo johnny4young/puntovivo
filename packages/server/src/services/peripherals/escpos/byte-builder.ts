@@ -31,12 +31,7 @@
 
 import { encodeQrEscposBytes } from '../../qr-encoder.js';
 import type { FiscalDocumentKind, FiscalDocumentStatus } from '../../../db/schema.js';
-import {
-  buildFiscalEvidence,
-  fiscalAuthorityIdentifierLabel,
-  fiscalAuthorityLabel,
-} from './fiscal-evidence.js';
-export { buildFiscalEvidence, fiscalAuthorityIdentifierLabel, fiscalAuthorityLabel };
+import { buildFiscalEvidence } from './fiscal-evidence.js';
 
 // =============================================================================
 // Types

@@ -28,8 +28,8 @@ import {
   QR_DEFAULT_PIXEL_SIZE,
   QR_MM_TO_PX,
   QR_MODULE_SPANS,
+  claimFiscalAppendixQr,
   safeResolvedScannerSource,
-  safeScannerValue,
 } from './scanner-urls.js';
 
 function fiscalDocumentsFor(data: RenderData) {
@@ -82,21 +82,16 @@ export function renderFiscalEvidenceHtml(
         ? `<p class="fiscal-evidence-notice">${escapeHtml(document.nonCertifiedNotice)}</p>`
         : '';
       let qrHtml = '';
-      if (!document.nonCertifiedNotice && document.maturity === 'certified' && document.qrUrl) {
-        const safeQr = safeScannerValue(document.qrUrl).trim();
-        if (safeQr) {
-          const safeSource = escapeHtml(safeQr);
-          if (!emittedQrPayloads.has(safeQr)) {
-            emittedQrPayloads.add(safeQr);
-            const svg = encodeQrSvg(safeQr, { pixelSize: QR_DEFAULT_PIXEL_SIZE });
-            const qrMarkup = svg
-              ? `<div class="qr-svg" data-qr-source="${safeSource}">${svg}</div>`
-              : `<div class="qr-placeholder" data-qr-source="${safeSource}">${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div>`;
-            qrHtml += `<div class="fiscal-evidence-qr">${qrMarkup}</div>`;
-            if (document.verificationLegend) {
-              qrHtml += `<p class="fiscal-evidence-legend">${escapeHtml(document.verificationLegend)}</p>`;
-            }
-          }
+      const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
+      if (qr) {
+        const safeSource = escapeHtml(qr);
+        const svg = encodeQrSvg(qr, { pixelSize: QR_DEFAULT_PIXEL_SIZE });
+        const qrMarkup = svg
+          ? `<div class="qr-svg" data-qr-source="${safeSource}">${svg}</div>`
+          : `<div class="qr-placeholder" data-qr-source="${safeSource}">${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div>`;
+        qrHtml = `<div class="fiscal-evidence-qr">${qrMarkup}</div>`;
+        if (document.verificationLegend) {
+          qrHtml += `<p class="fiscal-evidence-legend">${escapeHtml(document.verificationLegend)}</p>`;
         }
       }
       return `<section class="block block-fiscal-evidence" data-fiscal-proof="true">${rows}${notice}${qrHtml}</section>`;

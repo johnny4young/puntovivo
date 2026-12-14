@@ -24,7 +24,7 @@ export interface ResolvedFiscalEvidence {
   nonCertifiedNotice: string | null;
 }
 
-export function fiscalAuthorityLabel(countryCode: string): string {
+function fiscalAuthorityLabel(countryCode: string): string {
   switch (countryCode.toUpperCase()) {
     case 'CO':
       return 'DIAN';
@@ -37,10 +37,7 @@ export function fiscalAuthorityLabel(countryCode: string): string {
   }
 }
 
-export function fiscalAuthorityIdentifierLabel(
-  countryCode: string,
-  kind: FiscalDocumentKind
-): string {
+function fiscalAuthorityIdentifierLabel(countryCode: string, kind: FiscalDocumentKind): string {
   switch (countryCode.toUpperCase()) {
     case 'MX':
       return 'Folio fiscal UUID';
@@ -51,8 +48,6 @@ export function fiscalAuthorityIdentifierLabel(
       return kind === 'FEV' ? 'CUFE' : 'CUDE';
   }
 }
-
-const BLOCKED_QR_SCHEME = /^(javascript|data|vbscript|file):/i;
 
 export function buildFiscalEvidence(
   input: FiscalEvidenceInput,
@@ -70,9 +65,7 @@ export function buildFiscalEvidence(
     trimmedIdentifier.length > 0 && !trimmedIdentifier.startsWith('pending-')
       ? trimmedIdentifier
       : null;
-  const trimmedQr = input.qrPayload?.trim() ?? '';
-  const qrPayload =
-    isCertified && trimmedQr.length > 0 && !BLOCKED_QR_SCHEME.test(trimmedQr) ? trimmedQr : null;
+  const qrPayload = (isCertified && input.qrPayload?.trim()) || null;
   const verificationLegend = qrPayload
     ? language === 'es'
       ? `Verifique en ${authority}`

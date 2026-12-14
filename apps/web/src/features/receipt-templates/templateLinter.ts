@@ -403,37 +403,6 @@ function describeIssue(detail: LintIssueKind, t: LinterTranslate): string {
   }
 }
 
-export function templateReferencesPath(
-  text: string,
-  namespace: string,
-  property: string
-): boolean {
-  let cursor = 0;
-  while (cursor < text.length) {
-    const open = text.indexOf('{{', cursor);
-    if (open === -1) break;
-    const close = text.indexOf('}}', open + 2);
-    if (close === -1) break;
-    const { tokens } = tokenizeInner(text.slice(open + 2, close), open + 2);
-    for (let i = 0; i + 2 < tokens.length; i++) {
-      const a = tokens[i]!;
-      const b = tokens[i + 1]!;
-      const c = tokens[i + 2]!;
-      if (
-        a.type === 'IDENT' &&
-        a.text === namespace &&
-        b.type === 'DOT' &&
-        c.type === 'IDENT' &&
-        c.text === property
-      ) {
-        return true;
-      }
-    }
-    cursor = close + 2;
-  }
-  return false;
-}
-
 export function buildTemplateLinter(t: LinterTranslate): Extension {
   return linter(view => {
     const text = view.state.doc.toString();

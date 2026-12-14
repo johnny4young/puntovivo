@@ -17,9 +17,9 @@ import {
   totalsRows,
 } from './format-helpers.js';
 import {
+  claimFiscalAppendixQr,
   collectRenderedQrPayloads,
   safeResolvedScannerSource,
-  safeScannerValue,
 } from './scanner-urls.js';
 import type { ReceiptRenderLabels, RenderData } from './types.js';
 
@@ -37,19 +37,7 @@ function renderFiscalEvidenceText(
       resolution: 'Resolution',
       identifier: document.identifierLabel ?? 'Fiscal identifier',
     };
-    const extra: string[] = [];
-    if (!document.nonCertifiedNotice && document.maturity === 'certified' && document.qrUrl) {
-      const safeQr = safeScannerValue(document.qrUrl).trim();
-      if (safeQr) {
-        if (!emittedQrPayloads.has(safeQr)) {
-          emittedQrPayloads.add(safeQr);
-          extra.push(safeQr);
-          if (document.verificationLegend) {
-            extra.push(document.verificationLegend);
-          }
-        }
-      }
-    }
+    const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
     return [
       '------------------------',
       document.documentNumber ? `${labels.document}: ${document.documentNumber}` : '',
@@ -58,7 +46,8 @@ function renderFiscalEvidenceText(
       document.resolution ? `${labels.resolution}: ${document.resolution}` : '',
       document.cufe ? `${labels.identifier}: ${document.cufe}` : '',
       document.nonCertifiedNotice ?? '',
-      ...extra,
+      qr ?? '',
+      qr ? (document.verificationLegend ?? '') : '',
     ].filter(Boolean);
   });
 }
