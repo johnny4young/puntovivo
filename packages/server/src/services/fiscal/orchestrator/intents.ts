@@ -262,6 +262,8 @@ export async function prepareSaleFiscalIntent(
       city: buyer.city,
       department: buyer.department,
       country: buyer.country,
+      personType: buyer.personType,
+      vatResponsible: buyer.vatResponsible,
     },
     subtotal: amounts.subtotal,
     ivaAmount: headerTaxTotals.ivaAmount,
@@ -746,6 +748,7 @@ function materializeClaimedIntent(
               city: originalDocument.buyerCity,
               department: originalDocument.buyerDepartment,
               country: originalDocument.buyerCountry,
+              ...originalDocument.buyerProfile,
             }
           : hydratedAdapterInput.buyer,
         currencyCode: originalDocument?.currencyCode ?? hydratedAdapterInput.currencyCode,

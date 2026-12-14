@@ -104,8 +104,14 @@ export interface FiscalAdapterLine {
   lineTotal: number;
 }
 
+/** What the customer record states; a pack falls back to the id type when it is absent. */
+export interface FiscalBuyerProfile {
+  personType?: 'natural' | 'legal' | undefined;
+  vatResponsible?: boolean | undefined;
+}
+
 /** Frozen buyer identity for the emission. */
-export interface FiscalAdapterBuyer {
+export interface FiscalAdapterBuyer extends FiscalBuyerProfile {
   taxId: string;
   taxIdTypeCode: string;
   name: string;

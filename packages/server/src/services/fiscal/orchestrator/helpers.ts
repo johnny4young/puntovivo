@@ -17,7 +17,7 @@ import {
   tenants,
   type FiscalDocumentKind,
 } from '../../../db/schema.js';
-import type { FiscalAdapterIssueInput } from '../adapter.js';
+import type { FiscalAdapterIssueInput, FiscalBuyerProfile } from '../adapter.js';
 import { colombianDay, validityBoundaryMs } from '../numbering/day-boundary.js';
 
 /**
@@ -270,6 +270,7 @@ export interface OriginalSaleFiscalDocument {
   status: string;
   issueDate: string | undefined;
   isIssuerContingency: boolean;
+  buyerProfile: FiscalBuyerProfile;
 }
 
 /** Look up the original sale's fiscal document (`DEE`/`FEV`) referenced by an `NC`/`ND`. */
@@ -314,12 +315,16 @@ export function resolveOriginalSaleFiscalDocument(
     .get();
   if (!row) return undefined;
   const { id, emittedAt, contingencyType, ...document } = row;
+  const frozen = readFrozenIssueInput(tx, tenantId, id);
   return {
     ...document,
     // The frozen input holds the date in the XML; only a synchronous document has none.
-    issueDate:
-      readFrozenIssueInput(tx, tenantId, id)?.issueDate ?? colombianDay(emittedAt) ?? undefined,
+    issueDate: frozen?.issueDate ?? colombianDay(emittedAt) ?? undefined,
     isIssuerContingency: contingencyType === '03',
+    buyerProfile: {
+      personType: frozen?.buyer?.personType,
+      vatResponsible: frozen?.buyer?.vatResponsible,
+    },
   };
 }
 

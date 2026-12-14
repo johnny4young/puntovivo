@@ -15,6 +15,7 @@ import {
   peekNumberingRange,
   readTenantNumberingEnvironment,
 } from '../../services/fiscal/numbering/select.js';
+import { resolveBuyerProfile } from '../../services/fiscal/orchestrator/snapshots.js';
 import type { ResolvedBuyer } from '../../services/fiscal/orchestrator/types.js';
 import { normalizeCoBuyerId } from '../../services/fiscal/packs/co/buyer-id.js';
 import {
@@ -144,8 +145,9 @@ export async function resolveElectronicInvoiceBuyer(
   const taxId = normalizeCoBuyerId(typeCode, buyer.identificationNumber);
   if (!taxId.ok) invalidBuyer('identificationNumber', taxId.reason);
 
+  const customer = await linkedCustomer(db, tenantId, sale.customerId, typeCode, taxId.value);
   return {
-    customerId: await linkedCustomerId(db, tenantId, sale.customerId, typeCode, taxId.value),
+    customerId: customer?.id ?? null,
     taxId: taxId.value,
     taxIdTypeCode: typeCode,
     name,
@@ -154,6 +156,7 @@ export async function resolveElectronicInvoiceBuyer(
     city: null,
     department: null,
     country: null,
+    ...(customer ? resolveBuyerProfile(db, tenantId, customer) : {}),
   };
 }
 
@@ -161,20 +164,25 @@ export async function resolveElectronicInvoiceBuyer(
  * Link the FEV to the sale's customer only when it names that customer, so a
  * third party's invoice never shows up in the customer's privacy export.
  */
-async function linkedCustomerId(
+async function linkedCustomer(
   db: DatabaseInstance,
   tenantId: string,
   customerId: string | null,
   typeCode: string,
   buyerTaxId: string
-): Promise<string | null> {
+): Promise<Pick<typeof customers.$inferSelect, 'id' | 'personTypeId' | 'regimeTypeId'> | null> {
   if (!customerId) return null;
   const customer = await db
-    .select({ taxId: customers.taxId })
+    .select({
+      id: customers.id,
+      taxId: customers.taxId,
+      personTypeId: customers.personTypeId,
+      regimeTypeId: customers.regimeTypeId,
+    })
     .from(customers)
     .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)))
     .get();
   if (!customer?.taxId) return null;
   const customerTaxId = normalizeCoBuyerId(typeCode, customer.taxId);
-  return customerTaxId.ok && customerTaxId.value === buyerTaxId ? customerId : null;
+  return customerTaxId.ok && customerTaxId.value === buyerTaxId ? customer : null;
 }

@@ -150,8 +150,11 @@ function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
   const deeFamily = isDeeFamily(input);
   const taxIdTypeCode = consumidorFinal ? '13' : input.buyer.taxIdTypeCode;
   const buyerAttrs = companyIdAttributes(taxIdTypeCode, input.buyer.taxId);
-  const buyerAccountId = taxIdTypeCode === DIAN_NIT_TYPE_CODE ? '1' : '2';
-  const buyerRegime = buyerAccountId === '1' ? '48' : '49';
+  // Without a customer record that states them, the id type suggests person type and regime.
+  const { personType, vatResponsible } = consumidorFinal ? {} : input.buyer;
+  const guessedLegal = taxIdTypeCode === DIAN_NIT_TYPE_CODE;
+  const buyerAccountId = (personType ? personType === 'legal' : guessedLegal) ? '1' : '2';
+  const buyerRegime = (vatResponsible ?? guessedLegal) ? '48' : '49';
   // DIAN rejects an equivalent document whose buyer tax scheme is not ZZ.
   const buyerTaxSchemeCode = buyerRegime === '48' && !deeFamily ? '01' : 'ZZ';
   const partyIdentification =

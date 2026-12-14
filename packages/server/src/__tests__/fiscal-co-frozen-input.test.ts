@@ -13,8 +13,10 @@ import {
   fiscalEmissionIntents,
   fiscalNumberingResolutions,
   fiscalOutbox,
+  identificationTypes,
   inventoryBalances,
   products,
+  regimeTypes,
   sites,
   tenantLocaleSettings,
   tenants,
@@ -22,6 +24,7 @@ import {
   units,
   users,
 } from '../db/schema.js';
+import { seedCustomerReferenceCatalogs } from '../services/customers/reference-catalog-defaults.js';
 import { registerDevice } from '../services/devices/devicesService.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 import { appRouter } from '../trpc/router.js';
@@ -363,5 +366,86 @@ describe('billing reference of a note', () => {
     expect((await waitForDocument(sale.id, 'NC')).xmlRef).toContain(
       reference(original, scheme, '<cbc:IssueDate>2026-01-31</cbc:IssueDate>')
     );
+  });
+});
+
+describe('person type and regime of the buyer', () => {
+  /** What DIAN reads of the buyer: person type, id type and regime. */
+  const declared = (xml: string) => {
+    const party = /<cac:AccountingCustomerParty>.*<\/cac:AccountingCustomerParty>/.exec(xml)![0];
+    return {
+      person: /<cbc:AdditionalAccountID>(\d)</.exec(party)![1],
+      idType: /schemeName="(\d+)"/.exec(party)![1],
+      regime: /<cbc:TaxLevelCode listName="(\d+)"/.exec(party)![1],
+    };
+  };
+  const invoiceFor = (customerId: string) =>
+    sell(10_000, { customerId, electronicInvoice: { buyer: INVOICE_BUYER } });
+
+  beforeAll(() => {
+    seedCustomerReferenceCatalogs(getDatabase(), {
+      tenantId,
+      countryCode: 'CO',
+      now: new Date().toISOString(),
+    });
+  });
+
+  it('declares what the customer record says, also on a later note', async () => {
+    // A natural person with a NIT: the id type alone would read as a company.
+    const customerId = await seedCustomer({
+      taxId: '900373115-3',
+      identificationTypeId: 'NIT',
+      personTypeId: 'natural',
+      regimeTypeId: '49',
+    });
+    const sale = await sell(10_000, { customerId });
+    const expected = { person: '2', idType: '31', regime: '49' };
+    expect(declared((await waitForDocument(sale.id, 'DEE')).xmlRef!)).toEqual(expected);
+    const invoice = await invoiceFor(customerId);
+    expect(declared((await waitForDocument(invoice.id, 'FEV')).xmlRef!)).toEqual(expected);
+
+    getDatabase()
+      .update(customers)
+      .set({ personTypeId: 'juridica', regimeTypeId: '48' })
+      .where(eq(customers.id, customerId))
+      .run();
+    await api().sales.void({ id: sale.id, reason: 'Prueba' });
+    expect(declared((await waitForDocument(sale.id, 'NC')).xmlRef!)).toEqual(expected);
+  });
+
+  it('reads a stored catalog id, and ignores the catalog of another tenant', async () => {
+    const db = getDatabase();
+    const ownId = (table: typeof identificationTypes | typeof regimeTypes, code: string) =>
+      db
+        .select({ id: table.id })
+        .from(table)
+        .where(and(eq(table.tenantId, tenantId), eq(table.code, code)))
+        .get()!.id;
+    const otherTenant = nanoid();
+    const foreignRegime = nanoid();
+    db.insert(tenants).values({ id: otherTenant, name: 'Otra', slug: otherTenant }).run();
+    db.insert(regimeTypes)
+      .values({ id: foreignRegime, tenantId: otherTenant, code: '48', name: 'Responsable' })
+      .run();
+    const buyer = { taxId: '1020304050', identificationTypeId: ownId(identificationTypes, 'CC') };
+
+    const own = await sell(10_000, {
+      customerId: await seedCustomer({ ...buyer, regimeTypeId: ownId(regimeTypes, '48') }),
+    });
+    expect(declared((await waitForDocument(own.id, 'DEE')).xmlRef!).regime).toBe('48');
+    const foreign = await sell(10_000, {
+      customerId: await seedCustomer({ ...buyer, regimeTypeId: foreignRegime }),
+    });
+    expect(declared((await waitForDocument(foreign.id, 'DEE')).xmlRef!).regime).toBe('49');
+  });
+
+  it('falls back to the id type when the record does not say', async () => {
+    const customerId = await seedCustomer({ taxId: '900373115-3' });
+    const invoice = await invoiceFor(customerId);
+    expect(declared((await waitForDocument(invoice.id, 'FEV')).xmlRef!)).toEqual({
+      person: '1',
+      idType: '31',
+      regime: '48',
+    });
   });
 });

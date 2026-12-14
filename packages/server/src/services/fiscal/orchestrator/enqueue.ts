@@ -316,6 +316,7 @@ export async function enqueueFiscalEmission(args: {
           city: originalDocument.buyerCity,
           department: originalDocument.buyerDepartment,
           country: originalDocument.buyerCountry,
+          ...originalDocument.buyerProfile,
         }
       : {
           taxId: buyer.taxId,
@@ -326,6 +327,8 @@ export async function enqueueFiscalEmission(args: {
           city: buyer.city,
           department: buyer.department,
           country: buyer.country,
+          personType: buyer.personType,
+          vatResponsible: buyer.vatResponsible,
         },
     subtotal: documentAmounts.subtotal,
     // bucketed from the frozen lines so an INC sale hashes its
