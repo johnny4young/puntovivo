@@ -76,25 +76,12 @@ export async function createPairingCode(
   });
 }
 
-export async function claimPairingCodeForDevice(
+/** Read a pending, unexpired code without consuming it. */
+export async function readClaimablePairingCode(
   db: DatabaseInstance,
-  args: {
-    tenantId: string;
-    code: string;
-    deviceId: string;
-    /**
-     * the authenticated user who is claiming the pairing
-     * code on behalf of the device. When supplied, a
-     * `device.pairing.claimed` audit row lands inside the same
-     * transaction as the device + pairing_code mutations. Made
-     * optional so callers that already have a tenant context but
-     * no user (currently none in-tree, future automation) do not
-     * break; the audit row is simply skipped in that case.
-     */
-    actorUserId?: string;
-  },
+  args: { tenantId: string; code: string },
   now: Date = new Date()
-): Promise<{ deviceId: string; siteId: string }> {
+) {
   const codeHash = hashPairingCode(args.tenantId, args.code);
   const row = await db
     .select({
@@ -140,6 +127,32 @@ export async function claimPairingCodeForDevice(
       message: 'Pairing code has expired',
     });
   }
+
+  // The site may have been deactivated after the code was issued.
+  await assertTenantSite(db, args.tenantId, row.siteId);
+  return row;
+}
+
+export async function claimPairingCodeForDevice(
+  db: DatabaseInstance,
+  args: {
+    tenantId: string;
+    code: string;
+    deviceId: string;
+    /**
+     * the authenticated user who is claiming the pairing
+     * code on behalf of the device. When supplied, a
+     * `device.pairing.claimed` audit row lands inside the same
+     * transaction as the device + pairing_code mutations. Made
+     * optional so callers that already have a tenant context but
+     * no user (currently none in-tree, future automation) do not
+     * break; the audit row is simply skipped in that case.
+     */
+    actorUserId?: string;
+  },
+  now: Date = new Date()
+): Promise<{ deviceId: string; siteId: string }> {
+  const row = await readClaimablePairingCode(db, args, now);
 
   const device = await db
     .select({ id: devices.id, kind: devices.kind, isActive: devices.isActive })

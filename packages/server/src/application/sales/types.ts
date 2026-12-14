@@ -214,7 +214,12 @@ export interface CompleteSaleContext {
    * up the change on the next `kds.list` refetch.
    */
   sse?: {
-    broadcast(eventName: string, data: unknown, tenantId: string): void;
+    broadcast(
+      eventName: string,
+      data: unknown,
+      tenantId: string,
+      audience?: { siteId?: string | null | undefined }
+    ): void;
   } | null;
 }
 

@@ -647,6 +647,27 @@ describe('AuthProvider — login flow', () => {
     }
   );
 
+  it.each(['DEVICE_SITE_AUTHORIZATION_REQUIRED', 'DEVICE_PAIRED_SITE_MISMATCH'])(
+    'ends the sign-in when the terminal is refused with %s',
+    async errorCode => {
+      refreshMutateMock.mockRejectedValue(
+        new TRPCClientError('You must be logged in to perform this action')
+      );
+      const failure = { data: { code: 'FORBIDDEN', errorCode } };
+      loginMutateMock.mockResolvedValue({ token: 'cashier-token' });
+      registerDeviceMutateMock.mockRejectedValue(failure);
+      const { result } = renderHook(() => useAuth(), { wrapper: wrap });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      await act(async () => {
+        await expect(
+          result.current.login({ email: 'cashier@example.test', password: 'secret' })
+        ).rejects.toBe(failure);
+      });
+      expect(result.current.isAuthenticated).toBe(false);
+      expect(result.current.error).toBe(failure);
+    }
+  );
+
   it.each(['QuotaExceededError', 'SecurityError'])(
     'rejects partial login despite %s during terminal adoption teardown',
     async name => {

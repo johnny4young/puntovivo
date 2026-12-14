@@ -777,7 +777,7 @@ describe('Inventory tRPC Router', () => {
     // made `adjustStock` balance-aware. The delta
     // (`input.newStock - product.stock`) is applied to the resolved site.
     it('adjustStock credits the primary site balance when newStock > product.stock', async () => {
-      const caller = appRouter.createCaller(createTestContext());
+      const caller = appRouter.createCaller(createTestContext(primarySiteId));
       const created = await caller.products.create(
         buildProductInput({
           name: 'Balances Adjust Credit',
@@ -801,7 +801,7 @@ describe('Inventory tRPC Router', () => {
     });
 
     it('adjustStock debits the primary site balance when newStock < product.stock', async () => {
-      const caller = appRouter.createCaller(createTestContext());
+      const caller = appRouter.createCaller(createTestContext(primarySiteId));
       const created = await caller.products.create(
         buildProductInput({
           name: 'Balances Adjust Debit',
@@ -856,7 +856,7 @@ describe('Inventory tRPC Router', () => {
     });
 
     it('adjustStock with delta 0 short-circuits and does not touch the balance row', async () => {
-      const caller = appRouter.createCaller(createTestContext());
+      const caller = appRouter.createCaller(createTestContext(primarySiteId));
       const created = await caller.products.create(
         buildProductInput({
           name: 'Balances Adjust NoOp',
@@ -883,7 +883,7 @@ describe('Inventory tRPC Router', () => {
     });
 
     it('adjustStock with a zero target debits by the full pre-stock amount', async () => {
-      const caller = appRouter.createCaller(createTestContext());
+      const caller = appRouter.createCaller(createTestContext(primarySiteId));
       const created = await caller.products.create(
         buildProductInput({
           name: 'Balances Adjust Zero',
@@ -903,6 +903,29 @@ describe('Inventory tRPC Router', () => {
 
       const refreshed = await caller.inventory.listBalancesBySite({ siteId: primarySiteId });
       expect(refreshed.items.find(item => item.productId === created.id)?.onHand).toBe(0);
+    });
+
+    it('rejects adjustStock without an explicit site when tenant has multiple active sites', async () => {
+      const caller = appRouter.createCaller(createTestContext());
+      const created = await caller.products.create(
+        buildProductInput({
+          name: 'Balances Adjust Missing Site',
+          sku: 'BAL-ADJ-NOSITE',
+          barcode: '900149',
+          stock: 5,
+        })
+      );
+
+      await expect(
+        caller.inventory.adjustStock({
+          productId: created.id,
+          newStock: 3,
+          notes: 'Missing site header on multi-site tenant',
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SITE_HEADER_REQUIRED' },
+      });
     });
 
     it('recordEntry mode initial credits the site balance by normalizedQuantity', async () => {

@@ -52,3 +52,12 @@ export function authBootstrapRecovery(error: unknown, now = Date.now()): AuthBoo
 export function isDeviceIdentityChanged(error: unknown): boolean {
   return record(record(error).data).errorCode === 'AUTH_IDENTITY_CHANGED';
 }
+
+/** Refusals that leave this terminal unable to sell until someone fixes its site. */
+export function isDeviceSiteRefused(error: unknown): boolean {
+  const { errorCode } = record(record(error).data);
+  return (
+    errorCode === 'DEVICE_SITE_AUTHORIZATION_REQUIRED' ||
+    errorCode === 'DEVICE_PAIRED_SITE_MISMATCH'
+  );
+}

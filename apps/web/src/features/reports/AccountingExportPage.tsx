@@ -364,7 +364,7 @@ export function AccountingExportPage() {
               disabled={!preferenceReady}
               data-testid="accounting-site-filter"
             >
-              <option value="">{t('accounting.filters.allSites')}</option>
+              {sites.length !== 1 && <option value="">{t('accounting.filters.allSites')}</option>}
               {sites.map(site => (
                 <option key={site.id} value={site.id}>
                   {site.name}

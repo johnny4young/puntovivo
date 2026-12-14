@@ -981,6 +981,7 @@
             "Para funciones de IA, configure proveedor y credenciales en Configurar el negocio antes de activarlas. Usar proveedores externos puede enviar datos del contexto configurado y generar costos en su cuenta del proveedor.",
             "Para Pantalla cliente, habilite el módulo y ábrala desde ventas: actúa como espejo local del carrito, no como controlador certificado de visor dedicado.",
             "Para Seguimiento en vivo (Companion), active el módulo y acceda con rol administrador, gerente o consulta; al quedar sin conexión oculta los datos para no mostrar saldos desactualizados.",
+            "Para conectar una caja a un Store Hub con varias sedes, un administrador debe iniciar sesión una vez en esa caja: así queda emparejada con la sede configurada en el equipo. Desde entonces solo consulta y opera esa sede, aunque puede enviar traslados a las demás. El Cierre del día, la cartera y los cambios de sede se hacen desde el equipo principal, y una sede no se puede desactivar mientras tenga cajas emparejadas activas.",
             "Para facturación electrónica y reportes fiscales, revise primero el estado real del adaptador de su país y configure certificados y resoluciones reales antes de emitir."
           ],
           "check": "La facturación electrónica exige proveedor, certificados y habilitación real ante la autoridad fiscal; los borradores locales no la sustituyen. Consulte Estado y Roadmap para ver qué está probado en campo y qué sigue pendiente.",

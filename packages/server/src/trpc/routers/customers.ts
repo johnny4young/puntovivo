@@ -240,6 +240,13 @@ export const customersRouter = router({
               .run();
           }
 
+          const releasedExclusivePromotionIds = releaseCustomerExclusivePromotions(tx, {
+            tenantId: ctx.tenantId,
+            customerId: input.id,
+            actorId: ctx.user!.id,
+            now,
+          });
+
           const customerAuditIds = tx
             .select({ id: auditLogs.id })
             .from(auditLogs)
@@ -282,13 +289,6 @@ export const customersRouter = router({
               )
             )
             .run();
-
-          const releasedExclusivePromotionIds = releaseCustomerExclusivePromotions(tx, {
-            tenantId: ctx.tenantId,
-            customerId: input.id,
-            actorId: ctx.user!.id,
-            now,
-          });
 
           if (preview.disposition === 'delete') {
             const versionedDelete = tx
@@ -648,6 +648,13 @@ export const customersRouter = router({
           });
         }
 
+        const releasedExclusivePromotionIds = releaseCustomerExclusivePromotions(tx, {
+          tenantId: ctx.tenantId,
+          customerId: input.id,
+          actorId: ctx.user!.id,
+          now: redactedAt,
+        });
+
         const customerAuditIds = tx
           .select({ id: auditLogs.id })
           .from(auditLogs)
@@ -675,12 +682,6 @@ export const customersRouter = router({
             )
           )
           .run();
-        const releasedExclusivePromotionIds = releaseCustomerExclusivePromotions(tx, {
-          tenantId: ctx.tenantId,
-          customerId: input.id,
-          actorId: ctx.user!.id,
-          now: redactedAt,
-        });
         tx.delete(customers)
           .where(and(eq(customers.id, input.id), eq(customers.tenantId, ctx.tenantId)))
           .run();

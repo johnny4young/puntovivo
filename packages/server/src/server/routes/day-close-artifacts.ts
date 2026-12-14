@@ -2,6 +2,10 @@
 import type { FastifyInstance } from 'fastify';
 import { MANAGER_OR_ADMIN_ROLES } from '@puntovivo/shared/roles';
 import { verifyAccessToken } from '../../security/authTokens.js';
+import {
+  firstHeaderValue,
+  resolveDeviceSiteConfinement,
+} from '../../services/devices/siteConfinement.js';
 import { getDayClosePdfArtifact } from '../../services/reports/day-close-signoff.js';
 
 const ARTIFACT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
@@ -24,6 +28,21 @@ export async function registerDayCloseArtifactRoutes(app: FastifyInstance): Prom
         return reply
           .code(403)
           .send(errorBody('AUTH_FORBIDDEN', 'Manager or administrator access is required'));
+      }
+      const { pairedSiteId } = await resolveDeviceSiteConfinement(app.db, {
+        tenantId: payload.tenantId,
+        familyId: payload.familyId,
+        deviceId: firstHeaderValue(request.headers['x-device-id']),
+      });
+      if (pairedSiteId) {
+        return reply
+          .code(403)
+          .send(
+            errorBody(
+              'DEVICE_PAIRED_SITE_MISMATCH',
+              'A site-paired terminal cannot download tenant-wide day-close artifacts'
+            )
+          );
       }
       if (!ARTIFACT_ID_PATTERN.test(request.params.artifactId)) {
         return reply
