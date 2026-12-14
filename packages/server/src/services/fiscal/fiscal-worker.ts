@@ -22,6 +22,7 @@ import {
   isNull,
   lte,
   min,
+  notInArray,
   or,
   sql,
 } from 'drizzle-orm';
@@ -46,6 +47,7 @@ import {
   tickOutbox,
   type OutboxMutation,
   type OutboxSettledOutcome,
+  type ClaimedOutboxRow,
   type NormalizedOutboxError,
   type OutboxProcessResult,
   type OutboxRetryPolicy,
@@ -161,7 +163,12 @@ async function withAdapterTimeout<T>(promise: Promise<T>, timeoutMs: number): Pr
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<T>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(`Fiscal adapter call exceeded ${timeoutMs}ms`));
+      reject(
+        new FiscalProviderError('NETWORK_TIMEOUT', {
+          message: `Fiscal adapter call exceeded ${timeoutMs}ms`,
+          providerCode: 'SUBMISSION_UNCONFIRMED',
+        })
+      );
     }, timeoutMs);
   });
   try {
@@ -225,6 +232,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   let staleSweepHandle: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
   const activity = new WorkerActivityTracker();
+  const answeredSinceBoot = new Set<string>();
 
   function recordCircuitOutage(
     tenantId: string,
@@ -245,16 +253,21 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   /** The provider answered: close the circuit and release what the outage was holding. */
   function recordCircuitRecovery(tenantId: string, providerId: string): void {
     const res = circuitBreaker.recordSuccess(tenantId, providerId, now());
-    if (!res.transitionedToClosed) return;
-    log.info(
-      {
-        tenantId,
-        providerId,
-        outageStartedAt: res.outageStartedAt,
-        outageEndedAt: res.outageEndedAt,
-      },
-      'fiscal provider outage ended (circuit closed)'
-    );
+    if (res.transitionedToClosed) {
+      log.info(
+        {
+          tenantId,
+          providerId,
+          outageStartedAt: res.outageStartedAt,
+          outageEndedAt: res.outageEndedAt,
+        },
+        'fiscal provider outage ended (circuit closed)'
+      );
+    } else if (answeredSinceBoot.has(tenantId)) {
+      return;
+    }
+    // The circuit lives in memory: an outage from before a restart ends with the first answer.
+    answeredSinceBoot.add(tenantId);
     db.transaction(tx => restoreContingencyDocuments(tx, tenantId, new Date(now()).toISOString()), {
       behavior: 'immediate',
     });
@@ -307,7 +320,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       .where(
         and(
           eq(fiscalDocuments.id, row.payload.fiscalDocumentId),
-          eq(fiscalDocuments.tenantId, row.tenantId)
+          eq(fiscalDocuments.tenantId, row.tenantId),
+          // A late answer of another attempt never undoes a final one.
+          notInArray(fiscalDocuments.status, ['accepted', 'voided'])
         )
       )
       .run();
@@ -350,8 +365,14 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   }
 
   /** Feed the breaker with a failed attempt; returns the next probe when the provider is down. */
-  function noteFailure(row: FiscalRow, failure: NormalizedFiscalError): string | null {
+  function noteFailure(
+    row: FiscalRow,
+    adapter: FiscalAdapter,
+    err: unknown,
+    failure: NormalizedFiscalError
+  ): string | null {
     const { providerId } = row.payload;
+    if (!adapter.capabilities.transmits) return null;
     // A verdict, or a number the provider already holds, proves that it is answering.
     if (
       failure.normalizedKind === 'PROVIDER_REJECTED' ||
@@ -360,7 +381,11 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       recordCircuitRecovery(row.tenantId, providerId);
       return null;
     }
-    if (!CIRCUIT_TRIPPING_ERROR_KINDS.has(failure.normalizedKind)) {
+    // An untyped error is a local defect of this document, not news about the provider.
+    if (
+      !(err instanceof FiscalProviderError) ||
+      !CIRCUIT_TRIPPING_ERROR_KINDS.has(failure.normalizedKind)
+    ) {
       circuitBreaker.releaseProbe(row.tenantId, providerId);
       return null;
     }
@@ -426,7 +451,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       };
     } catch (err) {
       const failure = normalizeFiscalError(err, adapter.providerId);
-      const nextProbeAt = noteFailure(row, failure);
+      const nextProbeAt = noteFailure(row, adapter, err, failure);
       const persist: OutboxMutation = tx => saveDocument(tx, row, { providerResponse: evidence });
       // Failing to ask says nothing about the document, which stays `sent`.
       if (!failure.recoverable) return { ok: false, error: toOutboxError(failure), persist };
@@ -438,6 +463,12 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         persist,
       };
     }
+  }
+
+  /** The stored number must be the one in the XML, also after a rejected type 03. */
+  function ordinaryNumber(row: FiscalRow) {
+    const { documentNumber, consecutive } = row.payload.adapterInput.resolution;
+    return { documentNumber, consecutive };
   }
 
   /** Store a document signed in contingency; it waits for the provider without spending retries. */
@@ -454,6 +485,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       cufe: issued.cufe,
       providerResponse: issued.providerResponse,
       xmlRef: issued.xmlRef,
+      ...ordinaryNumber(row),
       ...(typeof documentNumber === 'string' ? { documentNumber } : {}),
       ...(typeof consecutive === 'number' ? { consecutive } : {}),
       retries: row.attempts + 1,
@@ -510,6 +542,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     });
     const laterIso = (ms: number) => new Date(now() + ms).toISOString();
 
+    if (sent && !adapter.capabilities.transmits && adapter.providerId === payload.providerId) {
+      return { ok: true };
+    }
     // The authority or the buyer already holds this document: never issue it again.
     if ((sent || signedContingency) && adapter.providerId !== payload.providerId) {
       return waitUntil(
@@ -612,18 +647,14 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         };
       }
 
-      // Draft packs answer `pending` without any network, so they say nothing about the provider.
-      if (issued.status === 'pending') {
-        circuitBreaker.releaseProbe(row.tenantId, payload.providerId);
-      } else {
-        recordCircuitRecovery(row.tenantId, payload.providerId);
-      }
+      if (adapter.capabilities.transmits) recordCircuitRecovery(row.tenantId, payload.providerId);
       const persist: OutboxMutation = tx => {
         saveDocument(tx, row, {
           status: issued.status,
           cufe: issued.cufe,
           providerResponse: issued.providerResponse,
           xmlRef: issued.xmlRef,
+          ...(signedContingency ? {} : ordinaryNumber(row)),
         });
         // Lets dead-letter triage reach the document without a second query.
         tx.update(fiscalOutbox)
@@ -632,7 +663,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
           .run();
         if (issued.status === 'accepted') announceAccepted(tx, row, issued);
       };
-      if (issued.status === 'sent') {
+      if (issued.status === 'sent' && adapter.capabilities.transmits) {
         return {
           ok: 'defer',
           status: 'awaiting_confirmation',
@@ -646,16 +677,18 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       const failure = normalizeFiscalError(err, adapter.providerId);
       // Nothing was sent, so this is not a new failure of the provider.
       if (offline && failure.recoverable) return waitForProvider();
-      const nextProbeAt = offline ? null : noteFailure(row, failure);
+      const nextProbeAt = offline ? null : noteFailure(row, adapter, err, failure);
 
-      if (signedContingency && failure.recoverable) {
+      if (failure.recoverable && (signedContingency || nextProbeAt)) {
+        // Its own failures space it out, so one bad document cannot take every probe.
+        const retries = doc?.retries ?? 0;
+        const backoffAt = laterIso(nextPollDelayMs(sentPollIntervalMs, retries));
         return {
           ok: 'defer',
           status: 'contingency',
-          nextRetryAt:
-            nextProbeAt ?? laterIso(nextPollDelayMs(sentPollIntervalMs, signedContingency.retries)),
+          nextRetryAt: nextProbeAt && nextProbeAt > backoffAt ? nextProbeAt : backoffAt,
           error: toOutboxError(failure),
-          persist: tx => saveDocument(tx, row, { retries: signedContingency.retries + 1 }),
+          persist: tx => saveDocument(tx, row, { status: 'contingency', retries: retries + 1 }),
         };
       }
       // The buyer holds a signed contingency document: only the authority can reject it.
@@ -716,6 +749,8 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         desc(fiscalOutbox.priority),
         sql`${deadlineExpr} IS NULL`,
         asc(deadlineExpr),
+        // A sale without a signed document goes before asking about one already sent.
+        sql`${fiscalOutbox.status} = 'awaiting_confirmation'`,
         asc(fiscalOutbox.createdAt)
       )
       .limit(1)
@@ -759,16 +794,32 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     }
   }
 
+  const tenantQueues = new Map<string, Promise<unknown>>();
+
+  /** One document of a tenant at a time: two would read the same contingency number. */
+  function settleNext(
+    tenantId: string,
+    claim?: () => ClaimedOutboxRow<FiscalOutboxPayload, FiscalOutboxStatus> | null
+  ) {
+    const run = async () => {
+      if (stopped) return { processed: false as const };
+      return tickOutbox<FiscalOutboxPayload, FiscalOutboxStatus>(db, tenantId, {
+        kernel,
+        workerId,
+        loggerLabel: 'fiscal-outbox-worker',
+        ...(claim ? { claim } : {}),
+        process: async ({ row }) => processFiscalRow(row),
+        onSettled: (tx, outcome) => recordOutcome(tx, tenantId, outcome),
+      });
+    };
+    const result = (tenantQueues.get(tenantId) ?? Promise.resolve()).then(run, run);
+    tenantQueues.set(tenantId, result);
+    return result;
+  }
+
   async function reconcileOnceRaw(tenantId: string): Promise<TickOutcome> {
     if (stopped) return { processed: false };
-    const result = await tickOutbox<FiscalOutboxPayload, FiscalOutboxStatus>(db, tenantId, {
-      kernel,
-      workerId,
-      loggerLabel: 'fiscal-outbox-worker',
-      claim: () => claimWaitingRow(tenantId),
-      process: async ({ row }) => processFiscalRow(row),
-      onSettled: (tx, outcome) => recordOutcome(tx, tenantId, outcome),
-    });
+    const result = await settleNext(tenantId, () => claimWaitingRow(tenantId));
     return result.processed
       ? { processed: true, rowId: result.rowId, outcome: result.outcome }
       : { processed: false };
@@ -793,13 +844,24 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       return;
     }
 
+    // A type 03 document left under its contingency number.
+    const document = tx
+      .select({ documentNumber: fiscalDocuments.documentNumber })
+      .from(fiscalDocuments)
+      .where(
+        and(
+          eq(fiscalDocuments.id, payload.fiscalDocumentId),
+          eq(fiscalDocuments.tenantId, row.tenantId)
+        )
+      )
+      .get();
     const event = projectFiscalDocumentAccepted({
       tenantId: row.tenantId,
       operationEventId: null,
       payload: {
         fiscalDocumentId: payload.fiscalDocumentId,
         cufe: issued.cufe,
-        documentNumber: payload.adapterInput.resolution.documentNumber,
+        documentNumber: document?.documentNumber ?? payload.adapterInput.resolution.documentNumber,
         source: payload.adapterInput.source,
         sourceId: payload.adapterInput.sourceId,
         countryCode: payload.countryCode,
@@ -821,13 +883,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   async function tickOnceRaw(tenantId: string): Promise<TickOutcome> {
     if (stopped) return { processed: false };
     const intentProcessed = await materializeNextFiscalEmissionIntent({ db, tenantId, log });
-    const result = await tickOutbox<FiscalOutboxPayload, FiscalOutboxStatus>(db, tenantId, {
-      kernel,
-      workerId,
-      loggerLabel: 'fiscal-outbox-worker',
-      process: async ({ row }) => processFiscalRow(row),
-      onSettled: (tx, outcome) => recordOutcome(tx, tenantId, outcome),
-    });
+    const result = await settleNext(tenantId);
 
     if (result.processed) {
       return {

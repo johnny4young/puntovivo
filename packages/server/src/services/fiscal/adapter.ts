@@ -248,6 +248,8 @@ export interface FiscalAdapterCapabilities {
   supportsVoid: boolean;
   supportsDebitNote: boolean;
   supportsFetchStatus: boolean;
+  /** `issue` reaches the authority. Without it there is no outage and no verdict to wait for. */
+  transmits?: boolean;
 }
 
 /**

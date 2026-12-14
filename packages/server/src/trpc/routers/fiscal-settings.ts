@@ -512,7 +512,9 @@ export const fiscalSettingsRouter = router({
 
       // The 48 hours start when DIAN is back, and only for the documents its outage produced.
       if (outageRestoredNow) {
-        restoredDocIds.push(...restoreContingencyDocuments(tx, ctx.tenantId, nowIso));
+        restoredDocIds.push(
+          ...restoreContingencyDocuments(tx, ctx.tenantId, nowIso, { liftedByAdmin: true })
+        );
       }
 
       writeAuditLog({

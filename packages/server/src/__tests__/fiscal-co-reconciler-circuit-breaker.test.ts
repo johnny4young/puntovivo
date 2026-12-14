@@ -1,10 +1,8 @@
 /**
  * Reconciler, contingency retransmission, circuit breaker and document retries.
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
@@ -28,6 +26,8 @@ import type {
   FiscalAdapterIssueInput,
   FiscalAdapterIssueResult,
 } from '../services/fiscal/adapter.js';
+import { restoreContingencyDocuments } from '../services/fiscal/contingency-restoration.js';
+import { readCoFiscalSettings } from '../services/fiscal/packs/co/settings.js';
 import { FiscalProviderError } from '../services/fiscal/errors.js';
 import { __withExpectedTestLogs } from '../logging/logger.js';
 import { appRouter } from '../trpc/router.js';
@@ -237,7 +237,12 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       providerId: 'co-dian-direct',
       countryCode: 'CO',
       maturity: 'certified',
-      capabilities: { supportsVoid: true, supportsDebitNote: true, supportsFetchStatus: true },
+      capabilities: {
+        supportsVoid: true,
+        supportsDebitNote: true,
+        supportsFetchStatus: true,
+        transmits: true,
+      },
       validateConfig: async () => ({ ok: true, issues: [] }),
       issue:
         impl.issue ??
@@ -543,12 +548,32 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
         .where(eq(fiscalOutbox.id, requeued.requeuedAs!));
       expect(doubtfulRow).toMatchObject({ status: 'contingency', lastError });
 
+      // Refused credentials are not a verdict on the document; a rejection is.
+      for (const [errorCode, kept] of [
+        ['AUTH_FAILED', { errorCode: 'AUTH_FAILED' }],
+        ['PROVIDER_REJECTED', null],
+      ] as const) {
+        const refused = await seedQueuedDoc({
+          docStatus: 'rejected',
+          outboxStatus: 'dead_letter',
+          lastError: { errorCode },
+        });
+        const again = await caller.reports.fiscal.retryDocument({
+          fiscalDocumentId: refused.docId,
+        });
+        const [againRow] = await db
+          .select()
+          .from(fiscalOutbox)
+          .where(eq(fiscalOutbox.id, again.requeuedAs!));
+        expect(againRow?.lastError).toEqual(kept);
+      }
+
       // Truly accepted document remains a safe no-op.
       const rAcc = await caller.reports.fiscal.retryDocument({
         fiscalDocumentId: acceptedDoc.docId,
       });
       expect(rAcc.rearmed).toBe(false);
-      expect(tickSpy.mock.calls.length + reconcileSpy.mock.calls.length).toBe(3);
+      expect(tickSpy.mock.calls.length + reconcileSpy.mock.calls.length).toBe(5);
     } finally {
       tickSpy.mockRestore();
       reconcileSpy.mockRestore();
@@ -591,6 +616,7 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     contingencyDeadlineAt: '2026-12-03T10:00:00.000Z',
     contingencyDeadlineBasis: 'contingency_started',
   };
+  const HELD = { errorCode: 'PROVIDER_5XX', details: { providerCode: 'CONTINGENCY_PENDING' } };
   const seedSigned = (opts: Parameters<typeof seedQueuedDoc>[0] = {}) =>
     seedQueuedDoc({
       docStatus: 'contingency',
@@ -665,8 +691,9 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       now: () => clockMs,
     });
     const first = await seedSigned();
-    const waiting = await seedSigned({ nextRetryAt: '2099-01-01T00:00:00.000Z' });
+    const waiting = await seedSigned({ nextRetryAt: '2099-01-01T00:00:00.000Z', lastError: HELD });
     const issuerSide = await seedSigned({
+      lastError: HELD,
       nextRetryAt: '2099-01-01T00:00:00.000Z',
       providerResponse: {
         ...SIGNED_IN_OUTAGE,
@@ -843,6 +870,266 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     expect((await readBoth(seeded)).row.status).toBe('contingency');
   });
 
+  it('starts the 48 hours when DIAN came back while the app was closed', async () => {
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({}),
+    });
+    const waiting = await seedSigned({ nextRetryAt: '2099-01-01T00:00:00.000Z', lastError: HELD });
+    await seedQueuedDoc();
+    await worker.tickOnce(tenantId);
+    const { doc, row } = await readBoth(waiting);
+    expect(doc.providerResponse).toMatchObject({ contingencyDeadlineBasis: 'service_restored' });
+    expect(row.nextRetryAt).toBeNull();
+  });
+
+  it('a note outlives a long outage and leaves when DIAN is back', async () => {
+    let clockMs = Date.parse('2026-12-01T10:00:00.000Z');
+    let down = true;
+    const issue = vi.fn<FiscalAdapter['issue']>().mockImplementation(async input => {
+      if (down) throw unavailable('DIAN_HTTP_503', { contingencyCause: 'dian_outage' });
+      return {
+        cufe: `cufe-${input.resolution.consecutive}`,
+        status: 'accepted',
+        providerId: 'co-dian-direct',
+        providerResponse: null,
+        xmlRef: '<CreditNote/>',
+      };
+    });
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({ issue, transmit: vi.fn() }),
+      now: () => clockMs,
+    });
+    const note = await seedQueuedDoc();
+    for (let i = 0; i < 12; i++) {
+      await worker.tickOnce(tenantId);
+      clockMs += 31 * 60_000;
+    }
+    expect(issue).toHaveBeenCalledTimes(12);
+    const waiting = await readBoth(note);
+    expect(waiting.row).toMatchObject({ status: 'contingency', attempts: 0 });
+    // Repeated failures space it out, so it cannot take every probe of the others.
+    const lastAttempt = clockMs - 31 * 60_000;
+    expect(Date.parse(waiting.row.nextRetryAt!) - lastAttempt).toBe(30 * 60_000);
+
+    down = false;
+    await worker.tickOnce(tenantId);
+    expect((await readBoth(note)).doc.status).toBe('accepted');
+  });
+
+  it('keeps a sent document when asking for its status fails', async () => {
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () =>
+        makeStubAdapter({
+          fetchStatus: async () => {
+            throw unavailable('DIAN_STATUS_UNREACHABLE');
+          },
+        }),
+    });
+    const sent = await seedQueuedDoc({ docStatus: 'sent', outboxStatus: 'awaiting_confirmation' });
+    await worker.reconcileOnce(tenantId);
+    const after = await readBoth(sent);
+    expect(after.doc.status).toBe('sent');
+    expect(after.row).toMatchObject({ status: 'awaiting_confirmation', attempts: 0 });
+    expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').state).toBe('open');
+  });
+
+  it('a demo pack never turns its documents into accepted ones', async () => {
+    const fetchStatus = vi.fn<FiscalAdapter['fetchStatus']>(async () => 'accepted');
+    const stub = makeStubAdapter({
+      fetchStatus,
+      issue: async () => ({
+        cufe: 'demo',
+        status: 'sent',
+        providerId: 'co-dian-direct',
+        providerResponse: { transmitted: false },
+        xmlRef: null,
+      }),
+    });
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => ({
+        ...stub,
+        capabilities: { ...stub.capabilities, transmits: false },
+      }),
+    });
+    const fresh = await seedQueuedDoc();
+    const old = await seedQueuedDoc({ docStatus: 'sent', outboxStatus: 'awaiting_confirmation' });
+    await worker.tickOnce(tenantId);
+    await worker.reconcileOnce(tenantId);
+    for (const seeded of [fresh, old]) {
+      const { doc, row } = await readBoth(seeded);
+      expect([doc.status, row.status]).toEqual(['sent', 'accepted']);
+    }
+    expect(fetchStatus).not.toHaveBeenCalled();
+  });
+
+  it('a local defect of one document does not stop the others', async () => {
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () =>
+        makeStubAdapter({
+          issue: async () => {
+            throw new Error('document without lines');
+          },
+        }),
+    });
+    const broken = await seedQueuedDoc();
+    await __withExpectedTestLogs(
+      [{ level: 'warn', module: 'fiscal-outbox-worker', message: 'outbox row failed' }],
+      async () => {
+        await worker.tickOnce(tenantId);
+      }
+    );
+    expect((await readBoth(broken)).row).toMatchObject({ status: 'retrying', attempts: 1 });
+    expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').state).toBe('closed');
+  });
+
+  it('the cause of an outage always belongs to its last reason', () => {
+    const breaker = new FiscalCircuitBreaker({ now: () => 0 });
+    breaker.recordFailure('t', 'p', 'ISSUER_NETWORK_UNAVAILABLE', 0, 'issuer_outage');
+    breaker.recordFailure('t', 'p', 'SUBMISSION_UNCONFIRMED', 0);
+    expect(breaker.check('t', 'p', 1)).toMatchObject({
+      allowRequest: false,
+      reason: 'SUBMISSION_UNCONFIRMED',
+      cause: null,
+    });
+  });
+
+  it('overlapping ticks never sign two sales with the same contingency number', async () => {
+    const db = getDatabase();
+    const before = await db.select().from(tenants).where(eq(tenants.id, tenantId)).get();
+    const breaker = new FiscalCircuitBreaker();
+    breaker.recordFailure(
+      tenantId,
+      'co-dian-direct',
+      'ISSUER_NETWORK_UNAVAILABLE',
+      Date.now(),
+      'issuer_outage'
+    );
+    const issue = vi.fn<FiscalAdapter['issue']>().mockImplementation(async input => {
+      const next = (readCoFiscalSettings(input.tenantSettings).contingencyCurrentNumber ?? 0) + 1;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return {
+        cufe: `cufe-cont-${next}`,
+        status: 'contingency',
+        providerId: 'co-dian-direct',
+        providerResponse: {
+          contingencyType: '03',
+          contingencyCause: 'issuer_outage',
+          contingencyDocumentNumber: `CONT${next}`,
+          contingencyConsecutive: next,
+        },
+        xmlRef: '<Invoice/>',
+      };
+    });
+    const worker = createFiscalWorker({
+      db,
+      resolveAdapter: () => makeStubAdapter({ issue, transmit: vi.fn() }),
+      circuitBreaker: breaker,
+    });
+    const sales = [await seedQueuedDoc(), await seedQueuedDoc()];
+    const settings = { fiscal: { co: { contingencyCurrentNumber: 0 } } };
+    await db.update(tenants).set({ settings }).where(eq(tenants.id, tenantId));
+    for (const { outboxId } of sales) {
+      const { payload } = (await db
+        .select()
+        .from(fiscalOutbox)
+        .where(eq(fiscalOutbox.id, outboxId))
+        .get())!;
+      const adapterInput = { ...(payload.adapterInput as object), tenantSettings: settings };
+      await db
+        .update(fiscalOutbox)
+        .set({ payload: { ...payload, adapterInput } })
+        .where(eq(fiscalOutbox.id, outboxId));
+    }
+    try {
+      await Promise.all([worker.tickOnce(tenantId), worker.tickOnce(tenantId)]);
+      const numbers = await Promise.all(
+        sales.map(async s => (await readBoth(s)).doc.documentNumber)
+      );
+      expect(numbers.sort()).toEqual(['CONT1', 'CONT2']);
+    } finally {
+      await db.update(tenants).set({ settings: before!.settings }).where(eq(tenants.id, tenantId));
+    }
+  });
+
+  it('a late answer never undoes an accepted document', async () => {
+    let fail!: (error: Error) => void;
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () =>
+        makeStubAdapter({
+          transmit: () => new Promise((_, reject) => (fail = reject)),
+        }),
+    });
+    const seeded = await seedSigned();
+    await __withExpectedTestLogs(
+      [{ level: 'warn', module: 'fiscal-outbox-worker', message: 'outbox row failed' }],
+      async () => {
+        const pending = worker.reconcileOnce(tenantId);
+        await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
+        await getDatabase()
+          .update(fiscalDocuments)
+          .set({ status: 'accepted' })
+          .where(eq(fiscalDocuments.id, seeded.docId));
+        fail(new FiscalProviderError('AUTH_FAILED', { message: 'late' }));
+        await pending;
+      }
+    );
+    expect((await readBoth(seeded)).doc.status).toBe('accepted');
+  });
+
+  it('lifting an outage revives a signed document once, and only if nothing else is live', async () => {
+    const db = getDatabase();
+    const stranded = await seedSigned({ outboxStatus: 'dead_letter' });
+    const live = await seedSigned();
+    const retried = await seedSigned({ outboxStatus: 'dead_letter' });
+    const later = '2099-01-01T00:00:00.000Z';
+    const failing = await seedSigned({
+      nextRetryAt: later,
+      lastError: { errorCode: 'PROVIDER_5XX', details: { providerCode: 'DIAN_HTTP_500' } },
+    });
+    // The dead attempt is the newest one.
+    await db
+      .update(fiscalOutbox)
+      .set({ createdAt: '2026-01-01T00:00:00.000Z' })
+      .where(eq(fiscalOutbox.id, live.outboxId));
+    await db
+      .update(fiscalOutbox)
+      .set({ fiscalDocumentId: retried.docId })
+      .where(eq(fiscalOutbox.id, live.outboxId));
+
+    db.transaction(tx => restoreContingencyDocuments(tx, tenantId, new Date().toISOString()));
+    expect((await readBoth(stranded)).row.status).toBe('dead_letter');
+    expect((await readBoth(failing)).row.nextRetryAt).toBe(later);
+    db.transaction(tx =>
+      restoreContingencyDocuments(tx, tenantId, new Date().toISOString(), { liftedByAdmin: true })
+    );
+    expect((await readBoth(stranded)).row.status).toBe('contingency');
+    expect((await readBoth(retried)).row.status).toBe('dead_letter');
+    expect((await readBoth(failing)).row.nextRetryAt).toBeNull();
+  });
+
+  it('stores the number that went out when a rejected type 03 is issued again', async () => {
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({}),
+    });
+    const seeded = await seedQueuedDoc();
+    await getDatabase()
+      .update(fiscalDocuments)
+      .set({ documentNumber: 'CONT77', consecutive: 77 })
+      .where(eq(fiscalDocuments.id, seeded.docId));
+    await worker.tickOnce(tenantId);
+    expect((await readBoth(seeded)).doc).toMatchObject({
+      status: 'accepted',
+      documentNumber: seeded.documentNumber,
+    });
+  });
+
   it('never issues a document again under another provider', async () => {
     const issue = vi.fn<FiscalAdapter['issue']>();
     const worker = createFiscalWorker({
@@ -932,50 +1219,5 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
         'fiscal contingency deadline approaching',
       ],
     ]);
-  });
-
-  it('migration 0125 revives only the latest accepted outbox row for sent/contingency docs and keeps foreign keys intact', async () => {
-    const db = getDatabase();
-    const migrationSql = readFileSync(
-      resolve(process.cwd(), 'src/db/migrations/0125_reconcile_fiscal_outbox_pending_states.sql'),
-      'utf8'
-    );
-
-    const sentDoc = await seedQueuedDoc({ docStatus: 'sent', outboxStatus: 'accepted' });
-    const contDoc = await seedQueuedDoc({ docStatus: 'contingency', outboxStatus: 'accepted' });
-    const accDoc = await seedQueuedDoc({ docStatus: 'accepted', outboxStatus: 'accepted' });
-
-    const statements = migrationSql
-      .split('--> statement-breakpoint')
-      .map(s => s.trim())
-      .filter(Boolean);
-    for (const stmt of statements) {
-      await db.run(sql.raw(stmt));
-    }
-
-    const [obSent] = await db
-      .select()
-      .from(fiscalOutbox)
-      .where(eq(fiscalOutbox.id, sentDoc.outboxId));
-    const [obCont] = await db
-      .select()
-      .from(fiscalOutbox)
-      .where(eq(fiscalOutbox.id, contDoc.outboxId));
-    const [obAcc] = await db
-      .select()
-      .from(fiscalOutbox)
-      .where(eq(fiscalOutbox.id, accDoc.outboxId));
-    expect(obSent?.status).toBe('awaiting_confirmation');
-    expect(obSent?.attempts).toBe(0);
-    expect(obCont?.status).toBe('contingency');
-    expect(obCont?.attempts).toBe(0);
-    expect(obAcc?.status).toBe('accepted');
-
-    // Re-running migration is a safe idempotent no-op and passes PRAGMA foreign_key_check.
-    for (const stmt of statements) {
-      await db.run(sql.raw(stmt));
-    }
-    const fkViolations = await db.all(sql`PRAGMA foreign_key_check`);
-    expect(fkViolations).toEqual([]);
   });
 });

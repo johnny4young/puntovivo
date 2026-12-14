@@ -34,9 +34,15 @@
  * @module application/cash-sessions/pending-checks
  */
 
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, exists, inArray, ne, or } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
-import { fiscalDocuments, fiscalEmissionIntents, saleReturns, sales } from '../../db/schema.js';
+import {
+  fiscalDocuments,
+  fiscalEmissionIntents,
+  fiscalOutbox,
+  saleReturns,
+  sales,
+} from '../../db/schema.js';
 import type { PendingChecksResult, PendingFiscalSample, PendingPaymentSample } from './types.js';
 
 const PENDING_SAMPLE_LIMIT = 5;
@@ -97,7 +103,23 @@ export async function getPendingFiscalForSession(
         eq(fiscalDocuments.tenantId, tenantId),
         eq(sales.tenantId, tenantId),
         eq(sales.cashSessionId, sessionId),
-        inArray(fiscalDocuments.status, [...PENDING_FISCAL_STATUSES])
+        inArray(fiscalDocuments.status, [...PENDING_FISCAL_STATUSES]),
+        // Demo packs leave `sent` as their last state; only a live row still waits for a verdict.
+        or(
+          ne(fiscalDocuments.status, 'sent'),
+          exists(
+            db
+              .select({ id: fiscalOutbox.id })
+              .from(fiscalOutbox)
+              .where(
+                and(
+                  eq(fiscalOutbox.tenantId, tenantId),
+                  eq(fiscalOutbox.fiscalDocumentId, fiscalDocuments.id),
+                  ne(fiscalOutbox.status, 'accepted')
+                )
+              )
+          )
+        )
       )
     )
     .all();

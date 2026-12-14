@@ -140,6 +140,7 @@ const CAPABILITIES: FiscalAdapterCapabilities = {
   supportsVoid: false,
   supportsDebitNote: true,
   supportsFetchStatus: true,
+  transmits: true,
 };
 
 function normalizeBuyerId(taxIdTypeCode: string, taxId: string): string {
@@ -573,15 +574,25 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     }
     const zipKey = context.providerResponse?.zipKey;
     const client = this.createClient(environment, credentials);
-    const response =
-      typeof zipKey === 'string' && zipKey
-        ? await client.getStatusZip(zipKey)
-        : await client.getStatus(cufe);
+    let response: DianSoapResponse;
+    try {
+      response =
+        typeof zipKey === 'string' && zipKey
+          ? await client.getStatusZip(zipKey)
+          : await client.getStatus(cufe);
+    } catch (error) {
+      throw new FiscalProviderError('PROVIDER_5XX', {
+        message: error instanceof Error ? error.message : 'DIAN status lookup failed',
+        providerCode: 'DIAN_STATUS_UNREACHABLE',
+        details: neverReachedDian(error) ? { contingencyCause: 'issuer_outage' } : null,
+      });
+    }
     const transport = classifyTransport(response);
     if (transport.kind === 'outage') {
       throw new FiscalProviderError('PROVIDER_5XX', {
         message: `DIAN status lookup unavailable: ${transport.detail}`,
-        details: { httpStatus: response.httpStatus },
+        providerCode: transport.reasonCode,
+        details: { httpStatus: response.httpStatus, contingencyCause: 'dian_outage' },
       });
     }
     if (transport.kind === 'error') throw transport.error;
@@ -633,10 +644,19 @@ export class ColombiaDianAdapter implements FiscalAdapter {
           prev
         );
         if (settled.kind === 'settled') return settled.result;
+        if (settled.kind === 'dian_outage') {
+          throw new FiscalProviderError('PROVIDER_5XX', {
+            message: `DIAN unavailable during contingency retransmission: ${settled.detail}`,
+            providerCode: settled.reasonCode,
+            details: { contingencyCause: 'dian_outage' },
+          });
+        }
       }
+      const offline = neverReachedDian(error);
       throw new FiscalProviderError('PROVIDER_5XX', {
         message: error instanceof Error ? error.message : 'Contingency retransmission failed',
-        providerCode: 'ISSUER_NETWORK_UNAVAILABLE',
+        providerCode: offline ? 'ISSUER_NETWORK_UNAVAILABLE' : 'SUBMISSION_UNCONFIRMED',
+        details: offline ? { contingencyCause: 'issuer_outage' } : null,
       });
     }
     const transport = classifyTransport(response);
@@ -644,7 +664,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
       throw new FiscalProviderError('PROVIDER_5XX', {
         message: `DIAN unavailable during contingency retransmission: ${transport.detail}`,
         providerCode: transport.reasonCode,
-        details: { httpStatus: response.httpStatus },
+        details: { httpStatus: response.httpStatus, contingencyCause: 'dian_outage' },
       });
     }
     if (transport.kind === 'error') throw transport.error;

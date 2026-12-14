@@ -172,7 +172,7 @@ export class FiscalCircuitBreaker {
     existing.outageStartedAt = existing.outageStartedAt ?? nowIso;
     existing.outageEndedAt = null;
     existing.lastFailureReason = reason;
-    existing.cause = cause ?? existing.cause;
+    existing.cause = cause;
     existing.failureCount += 1;
     existing.probeInFlight = false;
     return {

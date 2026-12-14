@@ -285,6 +285,26 @@ describe('DIAN contingency types', () => {
     ).rejects.toMatchObject({ providerCode: 'SUBMISSION_UNCONFIRMED' });
   });
 
+  it.each([
+    [down, 'dian_outage'],
+    [offline, 'issuer_outage'],
+  ])('names who was down when a status or a retransmission fails', async (answer, cause) => {
+    const failure = { normalizedKind: 'PROVIDER_5XX', details: { contingencyCause: cause } };
+    await expect(
+      adapterAnswering(answer).adapter.fetchStatus('a'.repeat(96), { environment: '2' })
+    ).rejects.toMatchObject(failure);
+    await expect(
+      adapterAnswering(answer).adapter.transmitSignedContingencyXml({
+        signedXml: '<Invoice/>',
+        cufe: 'a'.repeat(96),
+        environment: '2',
+        kind: 'FEV',
+        issuerNit: '900373115-3',
+        consecutive: 1,
+      })
+    ).rejects.toMatchObject(failure);
+  });
+
   it('signs under a known outage without calling DIAN', async () => {
     const { adapter, fetchSpy } = adapterAnswering(confirmed);
     const signed = await adapter.issue(

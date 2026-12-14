@@ -708,8 +708,8 @@ export const fiscalReportsRouter = router({
               payloadVersion: row.payloadVersion,
               attempts: 0,
               nextRetryAt: null,
-              // An attempt that may have arrived still forbids taking another number.
-              lastError: currentDoc.status === 'contingency' ? row.lastError : null,
+              // Only a verdict proves that the authority does not hold the document.
+              lastError: row.lastError?.errorCode === 'PROVIDER_REJECTED' ? null : row.lastError,
               // The kernel claims the highest priority first; regular sales enqueue at 0.
               priority: 1,
               claimToken: null,

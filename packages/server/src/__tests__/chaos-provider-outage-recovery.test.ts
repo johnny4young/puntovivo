@@ -269,7 +269,6 @@ beforeAll(async () => {
 
 afterEach(() => {
   __clearFiscalAdapterOverridesForTest();
-  server?.fiscalWorker.resetCircuitBreaker();
 });
 
 afterAll(async () => {
@@ -304,12 +303,11 @@ describe('chaos: provider outage recovery', () => {
         for (let i = 0; i < 4; i++) {
           const result = await server.fiscalWorker.tickOnce(tenantId);
           expect(result.processed).toBe(true);
-          // Clear backoff and allow immediate probe between simulated retry attempts.
+          // Clear backoff between attempts.
           await db
             .update(fiscalOutbox)
             .set({ nextRetryAt: null })
             .where(eq(fiscalOutbox.id, outboxId));
-          server.fiscalWorker.allowProbeNow(tenantId);
         }
       }
     );
