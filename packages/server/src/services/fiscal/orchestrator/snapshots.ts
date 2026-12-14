@@ -7,19 +7,22 @@
  *
  * @module services/fiscal/orchestrator/snapshots
  */
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   cashSessions,
   customers,
   fiscalIdentificationTypes,
   identificationTypes,
+  personTypes,
   products,
+  regimeTypes,
   saleReturnItems,
   saleReturnItemTaxComponents,
   saleReturns,
   saleItems,
   saleItemTaxComponents,
+  salePayments,
   sales,
   sites,
   units,
@@ -27,11 +30,58 @@ import {
 } from '../../../db/schema.js';
 import { roundMoney } from '../../../lib/money.js';
 import { CONSUMIDOR_FINAL } from '../cufe.js';
-import type { FiscalPosRegister } from '../adapter.js';
+import type { FiscalBuyerProfile, FiscalPosRegister } from '../adapter.js';
 import type { ResolvedBuyer, ResolvedLine } from './types.js';
 import type { FiscalDocumentSource } from '../../../db/schema.js';
 import { abbrToDianCode } from './helpers.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
+
+/** The customer form stores the catalog code and older rows the id, so a lookup accepts both. */
+function readCatalogCode(
+  tx: DatabaseInstance,
+  tenantId: string,
+  table: typeof identificationTypes | typeof personTypes | typeof regimeTypes,
+  reference: string | null
+): string | null {
+  if (!reference) return null;
+  return (
+    tx
+      .select({ code: table.code })
+      .from(table)
+      .where(
+        and(eq(table.tenantId, tenantId), or(eq(table.id, reference), eq(table.code, reference)))
+      )
+      .get()?.code ?? null
+  );
+}
+
+/** Codes of the seeded catalogs. A tenant can add its own, whose meaning is unknown here. */
+const PERSON_TYPE_BY_CODE: Record<string, FiscalBuyerProfile['personType']> = {
+  natural: 'natural',
+  juridica: 'legal',
+};
+const VAT_RESPONSIBLE_BY_CODE: Record<string, boolean> = {
+  '48': true,
+  '49': false,
+  common: true,
+  responsable_iva: true,
+  simplified: false,
+  no_responsable_iva: false,
+};
+
+/** Person type and VAT regime of a customer, undefined when the record does not say. */
+export function resolveBuyerProfile(
+  tx: DatabaseInstance,
+  tenantId: string,
+  customer: Pick<typeof customers.$inferSelect, 'personTypeId' | 'regimeTypeId'>
+): FiscalBuyerProfile {
+  const personCode = readCatalogCode(tx, tenantId, personTypes, customer.personTypeId);
+  const regimeCode = readCatalogCode(tx, tenantId, regimeTypes, customer.regimeTypeId);
+  return {
+    personType: personCode ? PERSON_TYPE_BY_CODE[personCode] : undefined,
+    vatResponsible: regimeCode ? VAT_RESPONSIBLE_BY_CODE[regimeCode] : undefined,
+  };
+}
 
 export async function resolveBuyer(
   tx: DatabaseInstance,
@@ -63,6 +113,8 @@ export async function resolveBuyer(
       country: customers.country,
       taxId: customers.taxId,
       identificationTypeId: customers.identificationTypeId,
+      personTypeId: customers.personTypeId,
+      regimeTypeId: customers.regimeTypeId,
     })
     .from(customers)
     .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)))
@@ -85,15 +137,9 @@ export async function resolveBuyer(
     };
   }
 
-  let taxIdTypeCode = '13';
-  if (row.identificationTypeId) {
-    const idType = await tx
-      .select({ code: identificationTypes.code })
-      .from(identificationTypes)
-      .where(eq(identificationTypes.id, row.identificationTypeId))
-      .get();
-    taxIdTypeCode = abbrToDianCode(idType?.code ?? null);
-  }
+  let taxIdTypeCode = abbrToDianCode(
+    readCatalogCode(tx, tenantId, identificationTypes, row.identificationTypeId)
+  );
 
   // Sanity: confirm the resolved code exists in the global catalog so
   // the composite FK on `fiscal_documents.(buyer_country_code,
@@ -126,7 +172,30 @@ export async function resolveBuyer(
     city: row.city,
     department: row.state,
     country: row.country,
+    ...resolveBuyerProfile(tx, tenantId, row),
   };
+}
+
+/** Distinct tenders that settled part of a sale. */
+export function distinctPaymentMethods(
+  tenders: ReadonlyArray<{ method: string; amount: number }>
+): string[] {
+  return [...new Set(tenders.filter(tender => tender.amount > 0).map(tender => tender.method))];
+}
+
+export function resolvePaymentMethods(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): string[] {
+  return distinctPaymentMethods(
+    tx
+      .select({ method: salePayments.method, amount: salePayments.amount })
+      .from(salePayments)
+      .where(and(eq(salePayments.saleId, saleId), eq(salePayments.tenantId, tenantId)))
+      .orderBy(salePayments.createdAt, salePayments.id)
+      .all()
+  );
 }
 
 /** Drawer, cashier and site that rang the sale, or undefined for a sale without a drawer. */

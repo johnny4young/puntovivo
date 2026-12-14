@@ -58,11 +58,14 @@ import {
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
+import { findColombiaTotalsDefect, resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
 import {
-  resolveDianDiscrepancyResponse,
-  validateColombiaMonetaryTotals,
-} from '../packs/co/ubl21-xml.js';
-import { resolveBuyer, resolvePosRegister, type FiscalMonetarySnapshot } from './snapshots.js';
+  distinctPaymentMethods,
+  resolveBuyer,
+  resolvePaymentMethods,
+  resolvePosRegister,
+  type FiscalMonetarySnapshot,
+} from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -124,6 +127,8 @@ export interface PrepareSaleFiscalIntentArgs {
   siteId: string;
   customerId: string | null;
   paymentMethod: string;
+  /** Tenders of a sale being completed; stored sales read their own. */
+  payments?: ReadonlyArray<{ method: string; amount: number }> | undefined;
   amounts: FiscalMonetarySnapshot;
   lines: ResolvedLine[];
   completedAt: string;
@@ -245,6 +250,9 @@ export async function prepareSaleFiscalIntent(
     currencyCode: locale.currency,
     localeCode: locale.locale,
     paymentMethod,
+    paymentMethods: args.payments
+      ? distinctPaymentMethods(args.payments)
+      : resolvePaymentMethods(db, tenantId, saleId),
     buyer: {
       taxId: buyer.taxId,
       taxIdTypeCode: buyer.taxIdTypeCode,
@@ -254,6 +262,8 @@ export async function prepareSaleFiscalIntent(
       city: buyer.city,
       department: buyer.department,
       country: buyer.country,
+      personType: buyer.personType,
+      vatResponsible: buyer.vatResponsible,
     },
     subtotal: amounts.subtotal,
     ivaAmount: headerTaxTotals.ivaAmount,
@@ -308,13 +318,10 @@ export async function prepareSaleFiscalIntent(
     }
   }
   if (status === 'queued' && adapter.countryCode === 'CO') {
-    const monetaryCheck = validateColombiaMonetaryTotals(adapterInput);
-    if (!monetaryCheck.ok) {
+    const defect = findColombiaTotalsDefect(adapterInput);
+    if (defect) {
       status = 'blocked';
-      lastError = blockedError('monetary_total_mismatch', {
-        message: monetaryCheck.message,
-        ...monetaryCheck.details,
-      });
+      lastError = blockedError(defect.reason, { message: defect.message, ...defect.details });
     }
   }
   if (status === 'queued' && adapter.countryCode === 'CO' && (kind === 'NC' || kind === 'ND')) {
@@ -725,6 +732,8 @@ function materializeClaimedIntent(
           ? {
               originalKind: originalDocument.kind,
               originalDocumentNumber: originalDocument.documentNumber,
+              originalIssueDate: originalDocument.issueDate,
+              originalIsIssuerContingency: originalDocument.isIssuerContingency,
             }
           : {}),
         // A credit note references immutable fiscal evidence, never a customer's
@@ -739,6 +748,7 @@ function materializeClaimedIntent(
               city: originalDocument.buyerCity,
               department: originalDocument.buyerDepartment,
               country: originalDocument.buyerCountry,
+              ...originalDocument.buyerProfile,
             }
           : hydratedAdapterInput.buyer,
         currencyCode: originalDocument?.currencyCode ?? hydratedAdapterInput.currencyCode,
@@ -761,11 +771,11 @@ function materializeClaimedIntent(
             reason: discrepancy.reason,
           });
         }
-        const monetaryCheck = validateColombiaMonetaryTotals(adapterInput);
-        if (!monetaryCheck.ok) {
-          throw new FiscalIntentBlockedError('monetary_total_mismatch', {
-            message: monetaryCheck.message,
-            ...monetaryCheck.details,
+        const defect = findColombiaTotalsDefect(adapterInput);
+        if (defect) {
+          throw new FiscalIntentBlockedError(defect.reason, {
+            message: defect.message,
+            ...defect.details,
           });
         }
       }

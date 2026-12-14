@@ -35,6 +35,7 @@ import { validateNit } from './nit.js';
 import {
   readCoFiscalSettings,
   validateCoEmissionConfig,
+  validateCoIssuerProfile,
   type CoFiscalSettings,
   type DianContingencyCause,
   type DianContingencyTypeCode,
@@ -371,7 +372,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     }
     // Recoverable: the document already has its number, and the profile can still be completed.
     if (environment === '1') {
-      const profileCheck = validateCoEmissionConfig({ ...settings, environment: 'produccion' });
+      const profileCheck = validateCoIssuerProfile(settings);
       if (!profileCheck.ok) {
         throw new FiscalProviderError('UNKNOWN', {
           message: `Incomplete DIAN issuer fiscal profile for production: ${profileCheck.issues.map(i => i.code).join(', ')}`,

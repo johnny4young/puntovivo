@@ -29,6 +29,7 @@ export interface SaleFiscalDocumentSummary {
   kind: 'DEE' | 'FEV' | 'NC' | 'ND';
   cufe: string;
   documentNumber: string;
+  ordinaryDocumentNumber: string | null;
   status: FiscalDocumentStatus;
   maturity: FiscalMaturity;
   qrPayload: string | null;
@@ -121,6 +122,15 @@ export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetails
                     {showIdentifier ? doc.cufe : t('receipts:fiscal.cufePlaceholder')}
                   </dd>
                 </div>
+
+                {doc.ordinaryDocumentNumber && (
+                  <div className="flex items-start justify-between gap-2">
+                    <dt className="text-muted-foreground">
+                      {t('fiscal:contingency.ordinaryNumber')}
+                    </dt>
+                    <dd className="font-mono">{doc.ordinaryDocumentNumber}</dd>
+                  </div>
+                )}
 
                 {doc.resolution && (
                   <div className="flex items-start justify-between gap-2">

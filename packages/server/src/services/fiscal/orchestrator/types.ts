@@ -10,7 +10,7 @@
 import type { DatabaseInstance } from '../../../db/index.js';
 import type { TaxKind } from '../../../db/schema.js';
 import { type FiscalDocumentKind, type FiscalDocumentSource } from '../../../db/schema.js';
-import type { FiscalAdapter } from '../adapter.js';
+import type { FiscalAdapter, FiscalBuyerProfile } from '../adapter.js';
 import { type FiscalEnvironment } from '../cufe.js';
 import type { TaxComponentSnapshot } from '../../tax-components.js';
 
@@ -48,7 +48,7 @@ export interface EmitFiscalDocumentResult {
   status: string;
 }
 
-export interface ResolvedBuyer {
+export interface ResolvedBuyer extends FiscalBuyerProfile {
   customerId: string | null;
   taxId: string;
   taxIdTypeCode: string;

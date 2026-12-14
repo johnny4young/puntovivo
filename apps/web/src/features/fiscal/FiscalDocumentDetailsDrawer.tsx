@@ -107,6 +107,12 @@ export function FiscalDocumentDetailsDrawer({
               }
             />
             <DetailField label={t('list.columns.documentNumber')} value={item.documentNumber} />
+            {item.ordinaryDocumentNumber ? (
+              <DetailField
+                label={t('contingency.ordinaryNumber')}
+                value={item.ordinaryDocumentNumber}
+              />
+            ) : null}
             <DetailField label={t('list.columns.buyer')} value={item.buyerName} />
             <DetailField
               label={t('list.columns.total')}

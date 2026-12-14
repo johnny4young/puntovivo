@@ -55,6 +55,10 @@ import { roundMoney } from '../../../lib/money.js';
 import { describeFiscalProvider } from '../../../services/fiscal/registry.js';
 import type { FiscalAdapterMaturity } from '../../../services/fiscal/adapter.js';
 import { getDefaultFiscalWorker } from '../../../services/fiscal/fiscal-worker.js';
+import {
+  contingencyResolutionNumber,
+  ordinaryDocumentNumber,
+} from '../../../services/fiscal/ordinary-number.js';
 import { refreshBlockedIntentIssuerContract } from '../../../services/fiscal/orchestrator.js';
 
 /**
@@ -145,6 +149,7 @@ const LIST_SELECT_COLUMNS = {
   sourceId: fiscalDocuments.sourceId,
   kind: fiscalDocuments.kind,
   documentNumber: fiscalDocuments.documentNumber,
+  ordinaryDocumentNumber,
   consecutive: fiscalDocuments.consecutive,
   cufe: fiscalDocuments.cufe,
   status: fiscalDocuments.status,
@@ -159,7 +164,9 @@ const LIST_SELECT_COLUMNS = {
   providerId: fiscalDocuments.providerId,
   providerResponse: fiscalDocuments.providerResponse,
   retries: fiscalDocuments.retries,
-  resolutionNumber: fiscalNumberingResolutions.resolutionNumber,
+  resolutionNumber: sql<string>`CASE WHEN ${ordinaryDocumentNumber} IS NULL
+    THEN ${fiscalNumberingResolutions.resolutionNumber}
+    ELSE COALESCE(${contingencyResolutionNumber}, ${fiscalNumberingResolutions.resolutionNumber}) END`,
   // : presence-only flag (boolean) so the list UI knows
   // whether to surface the "Ver XML" affordance per row. The XML
   // body is fetched lazily via `reports.fiscal.getXml` to avoid

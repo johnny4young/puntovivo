@@ -311,8 +311,7 @@ export function validateCoEmissionConfig(
     if (!settings.organizationType) {
       issues.push({
         code: 'MISSING_ORGANIZATION_TYPE',
-        message:
-          'Issuer person type (AdditionalAccountID: 1 Jurídica or 2 Natural) is required for production',
+        message: 'Issuer person type (AdditionalAccountID: 1 Jurídica or 2 Natural) is required',
         field: 'fiscal.co.organizationType',
       });
     }
@@ -324,7 +323,7 @@ export function validateCoEmissionConfig(
       issues.push({
         code: 'MISSING_TAX_LEVEL_CODE',
         message:
-          'Issuer DIAN tax responsibilities (TaxLevelCode) and VAT regime (48/49) are required for production',
+          'Issuer DIAN tax responsibilities (TaxLevelCode) and VAT regime (48/49) are required',
         field: settings.taxLevelCode ? 'fiscal.co.taxRegimeCode' : 'fiscal.co.taxLevelCode',
       });
     }
@@ -345,12 +344,20 @@ export function validateCoEmissionConfig(
       issues.push({
         code: 'MISSING_ISSUER_ADDRESS',
         message:
-          'Issuer fiscal address with consistent DANE municipality/department codes and names is required for production',
+          'Issuer fiscal address with consistent DANE municipality/department codes and names is required',
         field: 'fiscal.co.municipalityCode',
       });
     }
   }
   return { ok: issues.length === 0, issues };
+}
+
+/**
+ * The whole issuer profile DIAN reads, whatever the environment. Emission in
+ * habilitación tolerates a partial one, but nobody is ready with it.
+ */
+export function validateCoIssuerProfile(settings: CoFiscalSettings): FiscalAdapterValidationResult {
+  return validateCoEmissionConfig({ ...settings, environment: 'produccion' });
 }
 
 function missingSoftwareIssue(settings: CoFiscalSettings): FiscalAdapterValidationIssue | null {

@@ -371,6 +371,7 @@ export async function runFreshSale(
           siteId: saleSiteId,
           customerId: resolvedCustomer.customerId,
           paymentMethod: resolvedPayments.dominantMethod,
+          payments: resolvedPayments.rows,
           amounts: {
             subtotal,
             taxAmount,

@@ -62,12 +62,13 @@ import {
   type NormalizedFiscalError,
   type NormalizedFiscalErrorKind,
 } from './errors.js';
-import { restoreContingencyDocuments } from './contingency-restoration.js';
+import { findOpenOutageStart, restoreContingencyDocuments } from './contingency-restoration.js';
 import {
   mergeCoFiscalSettingsIntoTenantSettings,
   readCoFiscalSettings,
   type DianContingencyCause,
 } from './packs/co/settings.js';
+import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
 import { getFiscalAdapter } from './registry.js';
 import { withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
@@ -184,6 +185,19 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function withOutageStart(
+  response: Record<string, unknown>,
+  startedAt: string
+): Record<string, unknown> {
+  const { deadlineAtIso, deadlineBasis } = computeDianContingencyDeadline(startedAt);
+  return {
+    ...response,
+    contingencyStartedAt: startedAt,
+    contingencyDeadlineAt: deadlineAtIso,
+    contingencyDeadlineBasis: deadlineBasis,
+  };
+}
+
 function nextPollDelayMs(baseMs: number, pollCount: number): number {
   return Math.min(baseMs * 2 ** Math.min(pollCount, 6), MAX_SENT_POLL_INTERVAL_MS);
 }
@@ -239,15 +253,24 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     providerId: string,
     reason: string,
     cause: DianContingencyCause | null
-  ): string {
-    const res = circuitBreaker.recordFailure(tenantId, providerId, reason, now(), cause);
+  ): { nextProbeAt: string; startedAt: string } {
+    // The circuit forgets the outage on restart; its signed documents do not.
+    const storedStart = cause && findOpenOutageStart(db, tenantId, providerId, cause);
+    const res = circuitBreaker.recordFailure(
+      tenantId,
+      providerId,
+      reason,
+      now(),
+      cause,
+      storedStart
+    );
     if (res.transitionedToOpen) {
       log.warn(
         { tenantId, providerId, outageStartedAt: res.outageStartedAt, reason },
         'fiscal provider outage started (circuit open)'
       );
     }
-    return res.nextProbeAtIso;
+    return { nextProbeAt: res.nextProbeAtIso, startedAt: res.outageStartedAt };
   }
 
   /** The provider answered: close the circuit and release what the outage was holding. */
@@ -395,7 +418,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       providerId,
       failure.providerCode ?? failure.normalizedKind,
       cause === 'dian_outage' || cause === 'issuer_outage' ? cause : null
-    );
+    ).nextProbeAt;
   }
 
   async function pollSentDocument(
@@ -627,14 +650,21 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
             ? response.contingencyReason
             : 'CONTINGENCY_PENDING';
         const cause = response?.contingencyCause;
-        const nextRetryAt = offline
-          ? (blocked?.nextProbeAtIso ?? laterIso(sentPollIntervalMs))
+        const outage = offline
+          ? null
           : recordCircuitOutage(
               row.tenantId,
               payload.providerId,
               reason,
               cause === 'dian_outage' || cause === 'issuer_outage' ? cause : null
             );
+        const nextRetryAt =
+          outage?.nextProbeAt ?? blocked?.nextProbeAtIso ?? laterIso(sentPollIntervalMs);
+        // The adapter only knows about this attempt, not when the outage began.
+        const stored =
+          outage && response?.contingencyStartedAt
+            ? { ...issued, providerResponse: withOutageStart(response, outage.startedAt) }
+            : issued;
         return {
           ok: 'defer',
           status: 'contingency',
@@ -643,7 +673,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
             'CONTINGENCY_PENDING',
             'Fiscal document signed in contingency and queued for retransmission'
           ),
-          persist: tx => persistContingency(tx, row, issued),
+          persist: tx => persistContingency(tx, row, stored),
         };
       }
 

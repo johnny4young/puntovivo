@@ -21,6 +21,8 @@ const DIAN_NIT_TYPE_CODE = '31';
 const DIAN_AUTH_PROVIDER_NIT = '800197268';
 const DIAN_DEFAULT_MERCHANT_REGISTRATION = '0000000-00';
 const DIAN_CONSUMIDOR_FINAL_ID = '222222222222';
+/** DEE table 16.3: ticket of a P.O.S. register. */
+const DIAN_POS_DOCUMENT_CODE = '20';
 
 /** DIAN caps every POS extension value at 100 characters. */
 const POS_EXTENSION_VALUE_MAX = 100;
@@ -89,7 +91,10 @@ function buildSupplierPartyXml(
   const organizationType = settings.organizationType ?? '1';
   const taxRegimeCode = settings.taxRegimeCode ?? '48';
   const taxLevelCode = settings.taxLevelCode ?? 'R-99-PN';
-  const issuerTaxSchemeCode = taxRegimeCode === '49' ? 'ZZ' : '01';
+  // The issuer group only admits 01 or 04. No setting states INC, so it counts when the
+  // document charges it; without that, an issuer outside VAT stays undetermined.
+  const schemeOutsideVat = input.incAmount > 0 ? '04' : 'ZZ';
+  const issuerTaxSchemeCode = taxRegimeCode === '49' ? schemeOutsideVat : '01';
   const merchantReg =
     settings.merchantRegistration ?? (mode === 'draft' ? DIAN_DEFAULT_MERCHANT_REGISTRATION : null);
   const useDraftAddressDefaults = mode === 'draft' && !settings.municipalityCode;
@@ -148,8 +153,11 @@ function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
   const deeFamily = isDeeFamily(input);
   const taxIdTypeCode = consumidorFinal ? '13' : input.buyer.taxIdTypeCode;
   const buyerAttrs = companyIdAttributes(taxIdTypeCode, input.buyer.taxId);
-  const buyerAccountId = taxIdTypeCode === DIAN_NIT_TYPE_CODE ? '1' : '2';
-  const buyerRegime = buyerAccountId === '1' ? '48' : '49';
+  // Without a customer record that states them, the id type suggests person type and regime.
+  const { personType, vatResponsible } = consumidorFinal ? {} : input.buyer;
+  const guessedLegal = taxIdTypeCode === DIAN_NIT_TYPE_CODE;
+  const buyerAccountId = (personType ? personType === 'legal' : guessedLegal) ? '1' : '2';
+  const buyerRegime = (vatResponsible ?? guessedLegal) ? '48' : '49';
   // DIAN rejects an equivalent document whose buyer tax scheme is not ZZ.
   const buyerTaxSchemeCode = buyerRegime === '48' && !deeFamily ? '01' : 'ZZ';
   const partyIdentification =
@@ -187,20 +195,25 @@ function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
 }
 
 function buildPaymentMeansXml(input: FiscalAdapterIssueInput): string {
-  const { paymentFormId, paymentMeansCode } = mapPaymentMethodToDianPaymentMeans(
-    input.paymentMethod
-  );
-  const dueDateXml =
-    paymentFormId === '2'
-      ? `<cbc:PaymentDueDate>${escapeXml(input.issueDate)}</cbc:PaymentDueDate>`
-      : '';
-  return (
-    `<cac:PaymentMeans>` +
-    `<cbc:ID>${paymentFormId}</cbc:ID>` +
-    `<cbc:PaymentMeansCode>${escapeXml(paymentMeansCode)}</cbc:PaymentMeansCode>` +
-    dueDateXml +
-    `</cac:PaymentMeans>`
-  );
+  // DIAN repeats the group per tender; the credit part goes first so no reader takes it as paid.
+  const groups = (input.paymentMethods?.length ? input.paymentMethods : [input.paymentMethod])
+    .map(mapPaymentMethodToDianPaymentMeans)
+    .sort((a, b) => b.paymentFormId.localeCompare(a.paymentFormId))
+    .map(({ paymentFormId, paymentMeansCode }) => {
+      // DIAN rejects credit without a due date and no credit term is recorded: payable on demand.
+      const dueDateXml =
+        paymentFormId === '2'
+          ? `<cbc:PaymentDueDate>${escapeXml(input.issueDate)}</cbc:PaymentDueDate>`
+          : '';
+      return (
+        `<cac:PaymentMeans>` +
+        `<cbc:ID>${paymentFormId}</cbc:ID>` +
+        `<cbc:PaymentMeansCode>${escapeXml(paymentMeansCode)}</cbc:PaymentMeansCode>` +
+        dueDateXml +
+        `</cac:PaymentMeans>`
+      );
+    });
+  return [...new Set(groups)].join('');
 }
 
 function posExtension(
@@ -467,7 +480,7 @@ function documentShape(
         : 'DIAN 2.1: Nota de ajuste débito al documento equivalente',
     } as const;
   }
-  const typeCode = contingencyTypeCode ?? (kind === 'FEV' ? '01' : '20');
+  const typeCode = contingencyTypeCode ?? (kind === 'FEV' ? '01' : DIAN_POS_DOCUMENT_CODE);
   return {
     root: 'Invoice',
     namespace: 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2',
@@ -640,6 +653,30 @@ export function validateColombiaMonetaryTotals(
   return { ok: true, monetary };
 }
 
+/**
+ * What must hold before an invoice or POS document takes a number. DIAN rejects
+ * a charge above its own base (FAQ07/DEAQ07) and a base above the document
+ * total (FAQ09/DEAQ09), so a tip larger than the sale satisfies neither. On
+ * notes the second rule is only a notification.
+ */
+export function findColombiaTotalsDefect(
+  input: Parameters<typeof validateColombiaMonetaryTotals>[0] &
+    Pick<FiscalAdapterIssueInput, 'kind'>
+): { reason: string; message: string; details: Record<string, unknown> } | null {
+  const check = validateColombiaMonetaryTotals(input);
+  if (!check.ok) {
+    return { reason: 'monetary_total_mismatch', message: check.message, details: check.details };
+  }
+  const { tipAmount, serviceChargeAmount, taxInclusiveAmount } = check.monetary;
+  const isNote = input.kind === 'NC' || input.kind === 'ND';
+  if (isNote || Math.max(tipAmount, serviceChargeAmount) <= taxInclusiveAmount) return null;
+  return {
+    reason: 'charge_exceeds_total',
+    message: 'DIAN rejects a tip or service charge larger than the document total',
+    details: { tipAmount, serviceChargeAmount, taxInclusiveAmount },
+  };
+}
+
 function formatMultiplierFactor(chargeAmount: number, baseAmount: number): string {
   const factor = baseAmount > 0 ? Math.min(100, roundMoney((chargeAmount / baseAmount) * 100)) : 0;
   return amount(factor);
@@ -774,6 +811,28 @@ function buildDiscrepancyResponseXml(
   );
 }
 
+/** The document a note corrects, in UBL order: number, code, issue date, document type. */
+function buildBillingReferenceXml(input: FiscalAdapterIssueInput): string {
+  if (input.kind !== 'NC' && input.kind !== 'ND') return '';
+  if (!input.originalCufe || !input.originalDocumentNumber) return '';
+  const correctsInvoice = input.originalKind === 'FEV';
+  const scheme =
+    correctsInvoice && !input.originalIsIssuerContingency ? 'CUFE-SHA384' : 'CUDE-SHA384';
+  return (
+    `<cac:BillingReference><cac:InvoiceDocumentReference>` +
+    `<cbc:ID>${escapeXml(input.originalDocumentNumber)}</cbc:ID>` +
+    `<cbc:UUID schemeName="${scheme}">${escapeXml(input.originalCufe)}</cbc:UUID>` +
+    (input.originalIssueDate
+      ? `<cbc:IssueDate>${escapeXml(input.originalIssueDate)}</cbc:IssueDate>`
+      : '') +
+    // Only the equivalent-document annex defines the type of the referenced document.
+    (correctsInvoice
+      ? ''
+      : `<cbc:DocumentTypeCode>${DIAN_POS_DOCUMENT_CODE}</cbc:DocumentTypeCode>`) +
+    `</cac:InvoiceDocumentReference></cac:BillingReference>`
+  );
+}
+
 /**
  * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 03, 04 y 08).
  * In 'draft' mode it preserves the unsigned local inspection CustomizationID;
@@ -841,12 +900,7 @@ export function buildColombiaUbl21DraftXml(
 
   const discrepancyResponseXml = buildDiscrepancyResponseXml(input, mode);
 
-  const billingReferenceXml =
-    (input.kind === 'NC' || input.kind === 'ND') &&
-    input.originalCufe &&
-    input.originalDocumentNumber
-      ? `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${escapeXml(input.originalDocumentNumber)}</cbc:ID><cbc:UUID schemeName="${input.originalKind === 'FEV' ? 'CUFE-SHA384' : 'CUDE-SHA384'}">${escapeXml(input.originalCufe)}</cbc:UUID></cac:InvoiceDocumentReference></cac:BillingReference>`
-      : '';
+  const billingReferenceXml = buildBillingReferenceXml(input);
 
   const settings = readCoFiscalSettings(input.tenantSettings);
   const issuerAttrs = companyIdAttributes(DIAN_NIT_TYPE_CODE, input.issuerNit);

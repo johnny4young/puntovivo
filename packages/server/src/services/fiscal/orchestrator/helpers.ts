@@ -6,18 +6,19 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   fiscalDocuments,
   fiscalEmissionIntents,
+  fiscalOutbox,
   saleReturns,
   sales,
   tenants,
   type FiscalDocumentKind,
 } from '../../../db/schema.js';
-import type { FiscalAdapterIssueInput } from '../adapter.js';
-import { validityBoundaryMs } from '../numbering/day-boundary.js';
+import type { FiscalAdapterIssueInput, FiscalBuyerProfile } from '../adapter.js';
+import { colombianDay, validityBoundaryMs } from '../numbering/day-boundary.js';
 
 /**
  * Wall-clock `YYYY-MM-DD` + `HH:mm:ss±HH:MM` pair for the emission
@@ -79,6 +80,12 @@ export function abbrToDianCode(abbr: string | null | undefined): string {
       return '11';
     case 'NUIP':
       return '91';
+    case 'TE':
+      return '21';
+    case 'TDE':
+      return '42';
+    case 'PEP':
+      return '47';
     default:
       return '13';
   }
@@ -267,6 +274,9 @@ export interface OriginalSaleFiscalDocument {
   localeCode: string;
   providerId: string | null;
   status: string;
+  issueDate: string | undefined;
+  isIssuerContingency: boolean;
+  buyerProfile: FiscalBuyerProfile;
 }
 
 /** Look up the original sale's fiscal document (`DEE`/`FEV`) referenced by an `NC`/`ND`. */
@@ -275,8 +285,13 @@ export function resolveOriginalSaleFiscalDocument(
   tenantId: string,
   saleId: string
 ): OriginalSaleFiscalDocument | undefined {
-  return tx
+  const row = tx
     .select({
+      id: fiscalDocuments.id,
+      emittedAt: fiscalDocuments.emittedAt,
+      contingencyType: sql<
+        string | null
+      >`json_extract(${fiscalDocuments.providerResponse}, '$.contingencyType')`,
       cufe: fiscalDocuments.cufe,
       kind: fiscalDocuments.kind,
       documentNumber: fiscalDocuments.documentNumber,
@@ -304,6 +319,37 @@ export function resolveOriginalSaleFiscalDocument(
       )
     )
     .get();
+  if (!row) return undefined;
+  const { id, emittedAt, contingencyType, ...document } = row;
+  const frozen = readFrozenIssueInput(tx, tenantId, id);
+  return {
+    ...document,
+    // The frozen input holds the date in the XML; only a synchronous document has none.
+    issueDate: frozen?.issueDate ?? colombianDay(emittedAt) ?? undefined,
+    isIssuerContingency: contingencyType === '03',
+    buyerProfile: {
+      personType: frozen?.buyer?.personType,
+      vatResponsible: frozen?.buyer?.vatResponsible,
+    },
+  };
+}
+
+/** Issue input frozen when the document took its number. */
+function readFrozenIssueInput(
+  tx: DatabaseInstance,
+  tenantId: string,
+  fiscalDocumentId: string
+): Partial<FiscalAdapterIssueInput> | undefined {
+  const row = tx
+    .select({ payload: fiscalOutbox.payload })
+    .from(fiscalOutbox)
+    .where(
+      and(eq(fiscalOutbox.tenantId, tenantId), eq(fiscalOutbox.fiscalDocumentId, fiscalDocumentId))
+    )
+    .orderBy(asc(fiscalOutbox.createdAt))
+    .get();
+  const input = isPlainRecord(row?.payload) ? row.payload.adapterInput : undefined;
+  return isPlainRecord(input) ? input : undefined;
 }
 
 /** Origin kind, falling back to the sale's intent while its document is still pending. */

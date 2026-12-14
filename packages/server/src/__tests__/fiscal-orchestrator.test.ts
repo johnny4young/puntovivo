@@ -678,6 +678,43 @@ describe('emitFiscalDocument', () => {
     expect(stored!.cufe).toBe(expectedCufe);
   });
 
+  it('stores the same instant the document code hashes when the provider is slow', async () => {
+    const db = getDatabase();
+    const saleId = await seedCompletedSale({
+      harness,
+      saleNumber: 'SLOW-0001',
+      customerId: harness.customerId,
+    });
+    let sentTime = '';
+    const slow: typeof adapter = Object.create(adapter, {
+      issue: {
+        value: async (input: Parameters<typeof adapter.issue>[0]) => {
+          sentTime = input.issueTime;
+          await new Promise(resolve => setTimeout(resolve, 1_100));
+          return adapter.issue(input);
+        },
+      },
+    });
+    const result = await emitFiscalDocument({
+      tx: db,
+      tenantId: harness.tenantId,
+      userId: harness.userId,
+      source: 'sale',
+      sourceId: saleId,
+      saleId,
+      kind: 'DEE',
+      adapter: slow,
+    });
+    const stored = db
+      .select()
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, result!.id))
+      .get()!;
+    expect(splitIssueTimestamp(new Date(stored.emittedAt), 'America/Bogota').issueTime).toBe(
+      sentTime
+    );
+  });
+
   it('classifies an INC sale as category 04 and hashes the tax into the CUDE incAmount slot', async () => {
     const db = getDatabase();
     const saleId = await seedCompletedSale({

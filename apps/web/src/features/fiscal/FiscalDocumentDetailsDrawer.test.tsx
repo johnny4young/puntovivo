@@ -26,6 +26,7 @@ function makeDoc(overrides?: Partial<FiscalDocumentListItem>): FiscalDocumentLis
     sourceId: 'sale-1',
     kind: 'FEV',
     documentNumber: 'FEV-000990',
+    ordinaryDocumentNumber: null,
     consecutive: 990,
     cufe: FULL_CUFE,
     status: 'accepted',
@@ -60,6 +61,22 @@ describe('FiscalDocumentDetailsDrawer', () => {
       /not transmitting to the tax authority/i
     );
     expect(screen.getByRole('heading', { name: 'FEV-000990' })).toBeInTheDocument();
+  });
+
+  it('keeps the number before a contingency only when it changed', () => {
+    const { rerender } = render(<FiscalDocumentDetailsDrawer item={makeDoc()} onClose={vi.fn()} />);
+    expect(screen.queryByText('Number before the contingency')).not.toBeInTheDocument();
+
+    rerender(
+      <FiscalDocumentDetailsDrawer
+        item={makeDoc({ documentNumber: 'CONT7', ordinaryDocumentNumber: 'FEV-000990' })}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('heading', { name: 'CONT7' })).toBeInTheDocument();
+    expect(screen.getByText('Number before the contingency').parentElement).toHaveTextContent(
+      'FEV-000990'
+    );
   });
 
   it('names a certified POS documento equivalente identifier CUDE', () => {

@@ -182,7 +182,13 @@ describe('fiscalSettings.getByCountry', () => {
     expect(result.settings).not.toHaveProperty('rangeFrom');
     expect(result.validation.ok).toBe(false);
     const codes = result.validation.issues.map(i => i.code).sort();
-    expect(codes).toEqual(['MISSING_NIT', 'MISSING_SOFTWARE']);
+    expect(codes).toEqual([
+      'MISSING_ISSUER_ADDRESS',
+      'MISSING_NIT',
+      'MISSING_ORGANIZATION_TYPE',
+      'MISSING_SOFTWARE',
+      'MISSING_TAX_LEVEL_CODE',
+    ]);
   });
 
   it('CL devuelve readiness rojo con MISSING_RUT/MISSING_RESOLUTION/MISSING_CERTIFICATE', async () => {
@@ -509,7 +515,41 @@ describe('fiscalSettings.updateCo', () => {
     });
     expect(result.validation.ok).toBe(false);
     const codes = result.validation.issues.map(i => i.code).sort();
-    expect(codes).toEqual(['MISSING_SOFTWARE']);
+    expect(codes).toEqual([
+      'MISSING_ISSUER_ADDRESS',
+      'MISSING_ORGANIZATION_TYPE',
+      'MISSING_SOFTWARE',
+      'MISSING_TAX_LEVEL_CODE',
+    ]);
+  });
+
+  it('habilitación exige el mismo perfil de emisor que producción', async () => {
+    const caller = appRouter.createCaller(
+      createCtx({ tenantId: tenantA, userId: adminA, role: 'admin' })
+    );
+    const readiness = async () =>
+      (await caller.fiscalSettings.getByCountry({ countryCode: 'CO' })).validation;
+    const saved = await caller.fiscalSettings.updateCo({
+      enabled: true,
+      environment: 'habilitacion',
+      nit: '900123456-8',
+      softwareId: 'sw-1',
+      softwarePin: '12301',
+      organizationType: '1',
+      taxLevelCode: 'O-47',
+      taxRegimeCode: '48',
+    });
+    expect(saved.validation.issues.map(i => i.code)).toEqual(['MISSING_ISSUER_ADDRESS']);
+    expect(await readiness()).toEqual(saved.validation);
+
+    await caller.fiscalSettings.updateCo({
+      municipalityCode: '11001',
+      municipalityName: 'Bogotá, D.C.',
+      departmentCode: '11',
+      departmentName: 'Bogotá',
+      addressLine: 'Carrera 7 # 71-21',
+    });
+    expect(await readiness()).toEqual({ ok: true, issues: [] });
   });
 
   it('NIT inválido → tira FISCAL_NIT_INVALID', async () => {

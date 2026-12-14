@@ -46,10 +46,7 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { CONSUMIDOR_FINAL, type FiscalEnvironment } from '../cufe.js';
 import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
-import {
-  resolveDianDiscrepancyResponse,
-  validateColombiaMonetaryTotals,
-} from '../packs/co/ubl21-xml.js';
+import { resolveDianDiscrepancyResponse, findColombiaTotalsDefect } from '../packs/co/ubl21-xml.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import type { EmitFiscalDocumentResult } from './types.js';
 import {
@@ -59,7 +56,12 @@ import {
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
-import { resolveBuyer, resolveFiscalDocumentSnapshot, resolvePosRegister } from './snapshots.js';
+import {
+  resolveBuyer,
+  resolveFiscalDocumentSnapshot,
+  resolvePaymentMethods,
+  resolvePosRegister,
+} from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -279,7 +281,9 @@ export async function enqueueFiscalEmission(args: {
   const adapterLines: FiscalAdapterLine[] = toAdapterLines(lines);
   const headerTaxTotals = sumTaxTotals(lines);
 
-  const { issueDate, issueTime } = splitIssueTimestamp(new Date(), locale.timezone);
+  // One reading: the stored instant must match the time the document code hashes.
+  const issuedAt = new Date();
+  const { issueDate, issueTime } = splitIssueTimestamp(issuedAt, locale.timezone);
 
   const originalDocument =
     kind === 'NC' || kind === 'ND'
@@ -302,6 +306,7 @@ export async function enqueueFiscalEmission(args: {
     currencyCode: originalDocument?.currencyCode ?? locale.currency,
     localeCode: originalDocument?.localeCode ?? locale.locale,
     paymentMethod: sale.paymentMethod,
+    paymentMethods: resolvePaymentMethods(db, tenantId, saleId),
     posRegister: kind === 'DEE' ? resolvePosRegister(db, tenantId, saleId) : undefined,
     buyer: originalDocument
       ? {
@@ -313,6 +318,7 @@ export async function enqueueFiscalEmission(args: {
           city: originalDocument.buyerCity,
           department: originalDocument.buyerDepartment,
           country: originalDocument.buyerCountry,
+          ...originalDocument.buyerProfile,
         }
       : {
           taxId: buyer.taxId,
@@ -323,6 +329,8 @@ export async function enqueueFiscalEmission(args: {
           city: buyer.city,
           department: buyer.department,
           country: buyer.country,
+          personType: buyer.personType,
+          vatResponsible: buyer.vatResponsible,
         },
     subtotal: documentAmounts.subtotal,
     // bucketed from the frozen lines so an INC sale hashes its
@@ -338,6 +346,8 @@ export async function enqueueFiscalEmission(args: {
     originalCufe: args.originalCufe ?? issuedCufe(originalDocument),
     originalKind: args.originalKind ?? originalDocument?.kind,
     originalDocumentNumber: args.originalDocumentNumber ?? originalDocument?.documentNumber,
+    originalIssueDate: originalDocument?.issueDate,
+    originalIsIssuerContingency: originalDocument?.isIssuerContingency,
     correctionConceptCode: args.correctionConceptCode,
     correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
@@ -357,10 +367,10 @@ export async function enqueueFiscalEmission(args: {
   if (adapter.countryCode === 'CO') {
     // A stale tax header keeps its own error instead of reading as a bad total.
     assertFiscalTaxHeaderParity(documentAmounts.taxAmount, headerTaxTotals);
-    const monetaryCheck = validateColombiaMonetaryTotals(adapterTemplate);
-    if (!monetaryCheck.ok) {
+    const defect = findColombiaTotalsDefect(adapterTemplate);
+    if (defect) {
       args.log.warn(
-        { tenantId, kind, reason: monetaryCheck.message },
+        { tenantId, kind, reason: defect.message },
         'fiscal totals do not reconcile; skipping enqueue before numbering'
       );
       return null;
@@ -491,7 +501,7 @@ export async function enqueueFiscalEmission(args: {
           xmlRef: null,
           retries: 0,
           emittedByUserId: userId,
-          emittedAt: now,
+          emittedAt: issuedAt.toISOString(),
           updatedAt: now,
         })
         .run();

@@ -7,6 +7,7 @@ import type { FiscalAdapterIssueInput } from '../services/fiscal/adapter.js';
 import {
   buildColombiaUbl21DraftXml,
   computeColombiaLegalMonetaryTotals,
+  findColombiaTotalsDefect,
   validateColombiaMonetaryTotals,
 } from '../services/fiscal/packs/co/ubl21-xml.js';
 import { ColombiaDianAdapter } from '../services/fiscal/packs/co/dian-adapter.js';
@@ -283,6 +284,19 @@ describe('DIAN tip & service charge header AllowanceCharge', () => {
     expect(xml).toContain('<cbc:MultiplierFactorNumeric>100.00</cbc:MultiplierFactorNumeric>');
     expect(xml).toContain(
       '<cbc:Amount currencyID="COP">50.00</cbc:Amount><cbc:BaseAmount currencyID="COP">50.00</cbc:BaseAmount>'
+    );
+  });
+
+  it('refuses a charge above the total on sale documents, and leaves it to DIAN on notes', () => {
+    const input = makeFevWithCharges({ tipAmount: 0, serviceChargeAmount: 109, totalAmount: 217 });
+    for (const kind of ['FEV', 'DEE'] as const) {
+      expect(findColombiaTotalsDefect({ ...input, kind })?.reason).toBe('charge_exceeds_total');
+    }
+    for (const kind of ['NC', 'ND'] as const) {
+      expect(findColombiaTotalsDefect({ ...input, kind })).toBeNull();
+    }
+    expect(findColombiaTotalsDefect({ ...input, totalAmount: 1 })?.reason).toBe(
+      'monetary_total_mismatch'
     );
   });
 

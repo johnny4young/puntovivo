@@ -51,6 +51,10 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
 import { roundQuantity } from '@puntovivo/shared/unit-math';
 import { colombianDay } from '../../services/fiscal/numbering/day-boundary.js';
+import {
+  contingencyResolutionNumber,
+  ordinaryDocumentNumber,
+} from '../../services/fiscal/ordinary-number.js';
 import { detectPriceOverrides } from './item-resolution.js';
 import { buildFiscalQrPayload } from '../../services/fiscal/qr-builder.js';
 import type { FiscalAdapterMaturity } from '../../services/fiscal/adapter.js';
@@ -716,6 +720,8 @@ export interface SaleFiscalDocumentRow {
   kind: FiscalDocumentKind;
   cufe: string;
   documentNumber: string;
+  /** Number before the document left under a contingency one; null when it never changed. */
+  ordinaryDocumentNumber: string | null;
   status: FiscalDocumentStatus;
   maturity: FiscalAdapterMaturity;
   /**
@@ -781,6 +787,8 @@ async function loadFiscalDocumentsForSale(
       kind: fiscalDocuments.kind,
       cufe: fiscalDocuments.cufe,
       documentNumber: fiscalDocuments.documentNumber,
+      ordinaryDocumentNumber,
+      contingencyResolutionNumber,
       status: fiscalDocuments.status,
       xmlRef: fiscalDocuments.xmlRef,
       providerResponse: fiscalDocuments.providerResponse,
@@ -833,17 +841,21 @@ async function loadFiscalDocumentsForSale(
       kind: doc.kind,
       cufe: doc.cufe,
       documentNumber: doc.documentNumber,
+      ordinaryDocumentNumber: doc.ordinaryDocumentNumber,
       status: doc.status,
       maturity,
       xmlRef: doc.xmlRef,
-      resolution: formatFiscalResolution({
-        number: doc.resolutionNumber,
-        prefix: doc.resolutionPrefix,
-        from: doc.resolutionFrom,
-        to: doc.resolutionTo,
-        validFrom: doc.resolutionValidFrom,
-        validUntil: doc.resolutionValidUntil,
-      }),
+      // A contingency number belongs to its own resolution, not to the ordinary range.
+      resolution:
+        (doc.ordinaryDocumentNumber && doc.contingencyResolutionNumber) ||
+        formatFiscalResolution({
+          number: doc.resolutionNumber,
+          prefix: doc.resolutionPrefix,
+          from: doc.resolutionFrom,
+          to: doc.resolutionTo,
+          validFrom: doc.resolutionValidFrom,
+          validUntil: doc.resolutionValidUntil,
+        }),
       emittedAt: doc.emittedAt,
       countryCode,
       qrPayload: buildFiscalQrPayload({

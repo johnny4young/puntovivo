@@ -104,8 +104,14 @@ export interface FiscalAdapterLine {
   lineTotal: number;
 }
 
+/** What the customer record states; a pack falls back to the id type when it is absent. */
+export interface FiscalBuyerProfile {
+  personType?: 'natural' | 'legal' | undefined;
+  vatResponsible?: boolean | undefined;
+}
+
 /** Frozen buyer identity for the emission. */
-export interface FiscalAdapterBuyer {
+export interface FiscalAdapterBuyer extends FiscalBuyerProfile {
   taxId: string;
   taxIdTypeCode: string;
   name: string;
@@ -158,6 +164,8 @@ export interface FiscalAdapterIssueInput {
    * this to map to their fiscal payment catalog (MX c_FormaPago, etc.).
    */
   paymentMethod?: string | undefined;
+  /** Every tender of the sale, credit included; absent on payloads frozen before it existed. */
+  paymentMethods?: string[] | undefined;
   resolution: FiscalAdapterResolution;
   buyer: FiscalAdapterBuyer;
   /** Drawer that rang the sale; the Colombian POS document must name it and its cashier. */
@@ -185,6 +193,10 @@ export interface FiscalAdapterIssueInput {
   originalKind?: FiscalDocumentKind | undefined;
   /** Number of the document a note corrects, for the note's billing reference. */
   originalDocumentNumber?: string | undefined;
+  /** Issue date (`YYYY-MM-DD`) of the document a note corrects. */
+  originalIssueDate?: string | undefined;
+  /** The corrected document left under contingency type 03, so its code is a CUDE. */
+  originalIsIssuerContingency?: boolean | undefined;
   /** Coded DIAN correction concept (`1`..`5` for NC, `1`..`4` for ND). */
   correctionConceptCode?: string | undefined;
   /** Human-readable correction description (falls back to official concept label when omitted). */

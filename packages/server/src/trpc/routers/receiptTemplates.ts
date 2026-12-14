@@ -189,6 +189,7 @@ export const receiptTemplatesRouter = router({
           kind: 'DEE',
           cufe: previewData.fiscal?.cufe ?? 'preview-local-identifier',
           documentNumber: previewData.fiscal?.documentNumber ?? 'FE-V-000123',
+          ordinaryDocumentNumber: null,
           status: previewData.fiscal?.status ?? 'accepted',
           maturity: 'mock',
           qrPayload: null,

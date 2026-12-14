@@ -42,7 +42,12 @@ import {
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
-import { resolveBuyer, resolveFiscalDocumentSnapshot, resolvePosRegister } from './snapshots.js';
+import {
+  resolveBuyer,
+  resolveFiscalDocumentSnapshot,
+  resolvePaymentMethods,
+  resolvePosRegister,
+} from './snapshots.js';
 
 /**
  * Emit a fiscal document for a sale-lifecycle event (legacy synchronous
@@ -215,7 +220,9 @@ export async function emitFiscalDocument(
 
   const consecutive = resolution.currentNumber + 1;
   const documentNumber = `${resolution.prefix}${consecutive.toString().padStart(10, '0')}`;
-  const { issueDate, issueTime } = splitIssueTimestamp(new Date(), locale.timezone);
+  // One reading: the stored instant must match the time the document code hashes.
+  const issuedAt = new Date();
+  const { issueDate, issueTime } = splitIssueTimestamp(issuedAt, locale.timezone);
 
   const originalDocument =
     kind === 'NC' || kind === 'ND'
@@ -237,6 +244,7 @@ export async function emitFiscalDocument(
     currencyCode: originalDocument?.currencyCode ?? locale.currency,
     localeCode: originalDocument?.localeCode ?? locale.locale,
     paymentMethod: sale.paymentMethod,
+    paymentMethods: resolvePaymentMethods(tx, tenantId, saleId),
     posRegister: kind === 'DEE' ? resolvePosRegister(tx, tenantId, saleId) : undefined,
     resolution: {
       id: resolution.id,
@@ -256,6 +264,7 @@ export async function emitFiscalDocument(
           city: originalDocument.buyerCity,
           department: originalDocument.buyerDepartment,
           country: originalDocument.buyerCountry,
+          ...originalDocument.buyerProfile,
         }
       : {
           taxId: buyer.taxId,
@@ -266,6 +275,8 @@ export async function emitFiscalDocument(
           city: buyer.city,
           department: buyer.department,
           country: buyer.country,
+          personType: buyer.personType,
+          vatResponsible: buyer.vatResponsible,
         },
     subtotal: documentAmounts.subtotal,
     // bucketed from the frozen lines so an INC sale hashes its
@@ -281,6 +292,8 @@ export async function emitFiscalDocument(
     originalCufe: args.originalCufe ?? issuedCufe(originalDocument),
     originalKind: args.originalKind ?? originalDocument?.kind,
     originalDocumentNumber: args.originalDocumentNumber ?? originalDocument?.documentNumber,
+    originalIssueDate: originalDocument?.issueDate,
+    originalIsIssuerContingency: originalDocument?.isIssuerContingency,
     correctionConceptCode: args.correctionConceptCode,
     correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
@@ -364,7 +377,7 @@ export async function emitFiscalDocument(
           xmlRef: issued.xmlRef,
           retries: 0,
           emittedByUserId: userId,
-          emittedAt: now,
+          emittedAt: issuedAt.toISOString(),
           updatedAt: now,
         })
         .run();
