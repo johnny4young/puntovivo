@@ -197,6 +197,8 @@
     "FISCAL_DOCUMENT_NOT_FOUND": "No se pudo encontrar el documento fiscal o su fila de reintento.",
     "DEVICE_NOT_REGISTERED": "Este equipo aún no está registrado para su organización. Cierre sesión y vuelva a iniciar para reconectar el dispositivo.",
     "DEVICE_PAIRED_SITE_MISMATCH": "Esta terminal está emparejada a otra sede y no puede operar en la sede solicitada.",
+    "DEVICE_SITE_AUTHORIZATION_REQUIRED": "Un administrador debe iniciar sesión una vez en esta terminal para vincularla a su sede.",
+    "SITE_HAS_PAIRED_DEVICES": "Esta sede aún tiene terminales emparejadas. Revóquelas antes de desactivarla o eliminarla.",
     "SITE_HEADER_REQUIRED": "Seleccione una sede activa antes de ejecutar esta operación.",
     "SITE_INVALID": "La sede seleccionada ya no está activa o no está disponible.",
     "AUTHORITY_SITE_NOT_FOUND": "Esa sede no está disponible para emparejar dispositivos.",

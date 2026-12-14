@@ -35,6 +35,7 @@ import { getSaleRecord } from '../../../application/sales/sale-read.js';
 import {
   datedRevenueSaleConditions,
   netSaleTotalSql,
+  soldAtSiteCondition,
   windowReturnedAmountSql,
 } from '../../../services/reports/net-sales.js';
 import { getRevenueEligibleSaleConditions } from './helpers.js';
@@ -63,7 +64,11 @@ export const salesQueryProcedures = {
     const endOfToday = new Date(startOfToday);
     endOfToday.setDate(endOfToday.getDate() + 1);
 
-    const completedSaleConditions = getRevenueEligibleSaleConditions(ctx.tenantId);
+    const atPairedSite = soldAtSiteCondition(ctx.tenantId, ctx.pairedSiteId);
+    const completedSaleConditions = [
+      ...getRevenueEligibleSaleConditions(ctx.tenantId),
+      atPairedSite,
+    ];
     const netSaleTotal = netSaleTotalSql(ctx.tenantId);
     // Today's revenue is a PERIOD figure, so returns book as dated events:
     // gross sold today, minus refunds recorded today whatever day their sale
@@ -75,7 +80,12 @@ export const salesQueryProcedures = {
     // 23:59:59.999 the gross-sales comparison uses. Passing the inclusive
     // bound dropped a refund recorded in that final millisecond.
     const todayToExclusive = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000).toISOString();
-    const todayRefunds = windowReturnedAmountSql(ctx.tenantId, todayFrom, todayToExclusive);
+    const todayRefunds = windowReturnedAmountSql(
+      ctx.tenantId,
+      todayFrom,
+      todayToExclusive,
+      ctx.pairedSiteId
+    );
 
     const [today, totals, pending] = await Promise.all([
       ctx.db
@@ -86,6 +96,7 @@ export const salesQueryProcedures = {
         .where(
           and(
             ...datedRevenueSaleConditions(ctx.tenantId),
+            atPairedSite,
             gte(sales.createdAt, todayFrom),
             lte(sales.createdAt, todayTo)
           )
@@ -127,6 +138,9 @@ export const salesQueryProcedures = {
     const offset = (page - 1) * perPage;
 
     const conditions = [eq(sales.tenantId, ctx.tenantId)];
+    const atPairedSite = soldAtSiteCondition(ctx.tenantId, ctx.pairedSiteId);
+    // Drafts have no drawer yet, so no site can claim them.
+    if (atPairedSite) conditions.push(or(isNull(sales.cashSessionId), atPairedSite)!);
     if (customerId) conditions.push(eq(sales.customerId, customerId));
     if (status) {
       conditions.push(eq(sales.status, status));

@@ -7,7 +7,7 @@
  * @module services/inventory-transfers/queries
  */
 import { roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
 
 import type { DatabaseInstance } from '../../db/index.js';
 import {
@@ -88,7 +88,7 @@ export async function listRecentTransfers(
   db: DatabaseInstance,
   tenantId: string,
   // explicit `| undefined`.
-  options: { limit?: number | undefined } = {}
+  options: { limit?: number | undefined; siteId?: string | null | undefined } = {}
 ): Promise<TransferHistoryEntry[]> {
   const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
 
@@ -106,7 +106,17 @@ export async function listRecentTransfers(
       discrepancyNotes: transferOrders.discrepancyNotes,
     })
     .from(transferOrders)
-    .where(eq(transferOrders.tenantId, tenantId))
+    .where(
+      and(
+        eq(transferOrders.tenantId, tenantId),
+        options.siteId
+          ? or(
+              eq(transferOrders.fromSiteId, options.siteId),
+              eq(transferOrders.toSiteId, options.siteId)
+            )
+          : undefined
+      )
+    )
     .orderBy(desc(transferOrders.createdAt))
     .limit(limit)
     .all();

@@ -1,11 +1,13 @@
-import { and, eq } from 'drizzle-orm';
 import type { FastifyPluginCallback, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 
 import type { UserRole } from '@puntovivo/shared/roles';
 
-import { devices, deviceSessions } from '../../db/schema.js';
 import { verifyAccessToken } from '../../security/authTokens.js';
+import {
+  firstHeaderValue,
+  resolveDeviceSiteConfinement,
+} from '../../services/devices/siteConfinement.js';
 import {
   isRealtimeSubscriptionStillAuthorized,
   resolveRealtimeSubscription,
@@ -25,11 +27,6 @@ export interface RealtimeIdentity {
   pairedSiteMismatch?: boolean | undefined;
 }
 
-function readSingleHeader(value: string | string[] | undefined): string | null {
-  if (Array.isArray(value)) return value[0]?.trim() || null;
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
-}
-
 export async function resolveRealtimeIdentity(
   request: FastifyRequest
 ): Promise<RealtimeIdentity | null> {
@@ -38,51 +35,16 @@ export async function resolveRealtimeIdentity(
     return null;
   }
   const db = (request.server as { db?: typeof request.server.db } | undefined)?.db;
-  let pairedSiteId: string | null = null;
-  let pairedSiteMismatch = false;
-  const deviceHeader = readSingleHeader(request.headers['x-device-id']);
-  const siteHeader = readSingleHeader(request.headers['x-site-id']);
-  if (db) {
-    if (payload.familyId) {
-      const bound = await db
-        .select({
-          deviceId: deviceSessions.deviceId,
-          pairedSiteId: devices.pairedSiteId,
-          deviceIsActive: devices.isActive,
-        })
-        .from(deviceSessions)
-        .innerJoin(devices, eq(deviceSessions.deviceId, devices.id))
-        .where(
-          and(
-            eq(deviceSessions.refreshFamilyId, payload.familyId),
-            eq(deviceSessions.tenantId, payload.tenantId),
-            eq(deviceSessions.status, 'active'),
-            eq(devices.tenantId, payload.tenantId)
-          )
-        )
-        .get();
-      if (bound && bound.deviceIsActive) {
-        pairedSiteId = bound.pairedSiteId ?? null;
-        if (pairedSiteId && deviceHeader && deviceHeader !== bound.deviceId) {
-          pairedSiteMismatch = true;
-        }
-      }
-    }
-    if (!pairedSiteId && deviceHeader) {
-      const device = await db
-        .select({ pairedSiteId: devices.pairedSiteId })
-        .from(devices)
-        .where(
-          and(
-            eq(devices.id, deviceHeader),
-            eq(devices.tenantId, payload.tenantId),
-            eq(devices.isActive, true)
-          )
-        )
-        .get();
-      pairedSiteId = device?.pairedSiteId ?? null;
-    }
-  }
+  const siteHeader = firstHeaderValue(request.headers['x-site-id']);
+  const confinement = db
+    ? await resolveDeviceSiteConfinement(db, {
+        tenantId: payload.tenantId,
+        familyId: payload.familyId,
+        deviceId: firstHeaderValue(request.headers['x-device-id']),
+      })
+    : null;
+  const pairedSiteId = confinement?.pairedSiteId ?? null;
+  let pairedSiteMismatch = confinement?.deviceHeaderMismatch ?? false;
   if (pairedSiteId && siteHeader && siteHeader !== pairedSiteId) {
     pairedSiteMismatch = true;
   }
@@ -244,7 +206,8 @@ const ssePluginCallback: FastifyPluginCallback<SsePluginOptions> = (fastify, opt
             if (
               !activeIdentity ||
               activeIdentity.tenantId !== tenantId ||
-              activeIdentity.role !== role
+              activeIdentity.role !== role ||
+              (activeIdentity.pairedSiteId ?? null) !== (pairedSiteId ?? null)
             ) {
               endConnection();
               return;

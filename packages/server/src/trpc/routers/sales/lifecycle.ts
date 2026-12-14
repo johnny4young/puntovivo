@@ -17,7 +17,7 @@ import { and, eq } from 'drizzle-orm';
 import { cashierManagerOrAdminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
 import { criticalCommandCashierManagerOrAdminProcedure } from '../../middleware/criticalCommand.js';
 import { asCriticalCommandContext } from '../../middleware/commandEnvelope.js';
-import { assertPairedDeviceSite, requireRequestSiteId } from '../../middleware/tenantSite.js';
+import { assertPairedDeviceRecordSite, requireRequestSiteId } from '../../middleware/tenantSite.js';
 import { cashSessions, sales } from '../../../db/schema.js';
 import { enqueueSync } from '../../../services/sync/enqueue.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
@@ -195,7 +195,7 @@ export const salesLifecycleProcedures = {
           and(eq(cashSessions.id, existing.cashSessionId), eq(cashSessions.tenantId, ctx.tenantId))
         )
         .get();
-      assertPairedDeviceSite(ctx, saleSession?.siteId);
+      assertPairedDeviceRecordSite(ctx, saleSession?.siteId);
     }
 
     if (existing.status === 'voided') {
@@ -296,7 +296,7 @@ export const salesLifecycleProcedures = {
               )
             )
             .get();
-          assertPairedDeviceSite(ctx, targetSession?.siteId);
+          assertPairedDeviceRecordSite(ctx, targetSession?.siteId);
         }
       }
       const result = await voidSaleService(buildLifecycleContext(ctx), {
@@ -440,7 +440,7 @@ export const salesLifecycleProcedures = {
                 )
               )
               .get();
-            assertPairedDeviceSite(ctx, saleSession?.siteId);
+            assertPairedDeviceRecordSite(ctx, saleSession?.siteId);
           }
 
           const actorRole = ctx.user?.role;

@@ -49,6 +49,17 @@ export function assertPairedDeviceSite(
 }
 
 /**
+ * Same boundary for a stored record. A record without a resolvable site is
+ * refused: it cannot be shown to belong to this terminal.
+ */
+export function assertPairedDeviceRecordSite(
+  ctx: Pick<Context, 'pairedSiteId'>,
+  recordSiteId: string | null | undefined
+): void {
+  if (ctx.pairedSiteId) assertPairedDeviceSite(ctx, recordSiteId ?? 'unresolved');
+}
+
+/**
  * Reject tenant-wide operations (such as tenant-wide day close or full
  * diagnostics export) when invoked from a site-paired terminal.
  */

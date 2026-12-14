@@ -12,7 +12,11 @@
  */
 
 import { TRPCError } from '@trpc/server';
+import { and, eq } from 'drizzle-orm';
+import { transferOrders } from '../../db/schema.js';
+import type { Context } from '../context.js';
 import { router } from '../init.js';
+import { assertPairedDeviceSite } from '../middleware/tenantSite.js';
 import { managerOrAdminProcedure } from '../middleware/roles.js';
 import { criticalCommandManagerOrAdminProcedure } from '../middleware/criticalCommand.js';
 import {
@@ -34,6 +38,21 @@ import {
 import { ServerErrorWithCode } from '../../lib/errorCodes.js';
 import { asCriticalCommandContext } from '../middleware/commandEnvelope.js';
 import { resolveTenantBusinessClock } from '../../services/pharmacy/business-clock.js';
+
+/** Origin and destination never change, so reading them before the command is safe. */
+async function assertPairedTransferEndpoint(
+  ctx: Pick<Context, 'db' | 'pairedSiteId'> & { tenantId: string },
+  transferId: string,
+  endpoint: 'fromSiteId' | 'toSiteId'
+): Promise<void> {
+  if (!ctx.pairedSiteId) return;
+  const transfer = await ctx.db
+    .select({ siteId: transferOrders[endpoint] })
+    .from(transferOrders)
+    .where(and(eq(transferOrders.id, transferId), eq(transferOrders.tenantId, ctx.tenantId)))
+    .get();
+  if (transfer) assertPairedDeviceSite(ctx, transfer.siteId);
+}
 
 export const transfersRouter = router({
   create: criticalCommandManagerOrAdminProcedure
@@ -62,6 +81,7 @@ export const transfersRouter = router({
   list: managerOrAdminProcedure.input(listTransfersInput).query(async ({ ctx, input }) => {
     const items = await listRecentTransfers(ctx.db, ctx.tenantId, {
       limit: input?.limit,
+      siteId: ctx.pairedSiteId,
     });
     return { items };
   }),
@@ -77,12 +97,14 @@ export const transfersRouter = router({
         }),
       });
     }
+    if (detail.toSiteId !== ctx.pairedSiteId) assertPairedDeviceSite(ctx, detail.fromSiteId);
     return detail;
   }),
 
   receive: criticalCommandManagerOrAdminProcedure
     .input(receiveTransferInput)
     .mutation(async ({ ctx, input }) => {
+      await assertPairedTransferEndpoint(ctx, input.transferId, 'toSiteId');
       const critical = asCriticalCommandContext(ctx);
       const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
       return receiveInventoryTransfer(ctx.db, {
@@ -104,6 +126,7 @@ export const transfersRouter = router({
   void: criticalCommandManagerOrAdminProcedure
     .input(voidTransferInput)
     .mutation(async ({ ctx, input }) => {
+      await assertPairedTransferEndpoint(ctx, input.transferId, 'fromSiteId');
       const critical = asCriticalCommandContext(ctx);
       const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
       return voidInventoryTransfer(ctx.db, {

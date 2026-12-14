@@ -106,6 +106,29 @@ export function netSaleItemRevenueSql(tenantId: string): SQL<number> {
   ))`;
 }
 
+/** Keep only sales rung up at one site; a return follows the sale it reverses. */
+export function saleSiteFilterSql(
+  saleAlias: 's' | 's2',
+  tenantId: string,
+  siteId: string | null | undefined
+): SQL {
+  if (!siteId) return sql``;
+  return sql`and ${sql.raw(saleAlias)}.cash_session_id in (
+    select cs.id from cash_sessions cs where cs.tenant_id = ${tenantId} and cs.site_id = ${siteId}
+  )`;
+}
+
+/** The same filter for a query built on the `sales` table itself. */
+export function soldAtSiteCondition(
+  tenantId: string,
+  siteId: string | null | undefined
+): SQL | undefined {
+  if (!siteId) return undefined;
+  return sql`${sales.cashSessionId} in (
+    select cs.id from cash_sessions cs where cs.tenant_id = ${tenantId} and cs.site_id = ${siteId}
+  )`;
+}
+
 /**
  * Refunds BOOKED inside [fromIso, toExclusiveIso), whatever period their sale
  * belongs to. Subtract this from a window's gross sales instead of
@@ -120,7 +143,8 @@ export function netSaleItemRevenueSql(tenantId: string): SQL<number> {
 export function windowReturnedAmountSql(
   tenantId: string,
   fromIso: string,
-  toExclusiveIso: string
+  toExclusiveIso: string,
+  siteId?: string | null
 ): SQL<number> {
   return sql<number>`coalesce((
     select sum(sr.refund_amount)
@@ -130,6 +154,7 @@ export function windowReturnedAmountSql(
       and s.status = 'completed'
       and sr.created_at >= ${fromIso}
       and sr.created_at < ${toExclusiveIso}
+      ${saleSiteFilterSql('s', tenantId, siteId)}
   ), 0)`;
 }
 
@@ -176,7 +201,11 @@ export interface DailyRevenueRow {
  * honest picture and something the previous per-sale correlation could not
  * represent at all. Windows must be nonempty, chronological and contiguous.
  */
-export function dailyDatedRevenueSql(tenantId: string, windows: readonly RevenueDayWindow[]): SQL {
+export function dailyDatedRevenueSql(
+  tenantId: string,
+  windows: readonly RevenueDayWindow[],
+  siteId?: string | null
+): SQL {
   const first = windows[0];
   const last = windows.at(-1);
   if (!first || !last) throw new RangeError('Daily revenue requires at least one calendar day');
@@ -204,6 +233,7 @@ export function dailyDatedRevenueSql(tenantId: string, windows: readonly Revenue
         and s.status = 'completed'
         and coalesce(s.checkout_completed_at, s.created_at) >= ${first.startIso}
         and coalesce(s.checkout_completed_at, s.created_at) < ${last.endExclusiveIso}
+        ${saleSiteFilterSql('s', tenantId, siteId)}
       union all
       select
         sr.created_at as event_at,
@@ -215,6 +245,7 @@ export function dailyDatedRevenueSql(tenantId: string, windows: readonly Revenue
         and s2.status = 'completed'
         and sr.created_at >= ${first.startIso}
         and sr.created_at < ${last.endExclusiveIso}
+        ${saleSiteFilterSql('s2', tenantId, siteId)}
     ) e
     group by date
     order by date asc
@@ -255,7 +286,8 @@ export function windowedProductTotalsSql(
   tenantId: string,
   fromIso: string,
   toExclusiveIso: string,
-  limit: number
+  limit: number,
+  siteId?: string | null
 ): SQL {
   return sql`
     select
@@ -273,6 +305,7 @@ export function windowedProductTotalsSql(
       where s.status = 'completed'
         and coalesce(s.checkout_completed_at, s.created_at) >= ${fromIso}
         and coalesce(s.checkout_completed_at, s.created_at) < ${toExclusiveIso}
+        ${saleSiteFilterSql('s', tenantId, siteId)}
       union all
       select
         sri.product_id as product_id,
@@ -285,6 +318,7 @@ export function windowedProductTotalsSql(
         and s2.status = 'completed'
         and sr.created_at >= ${fromIso}
         and sr.created_at < ${toExclusiveIso}
+        ${saleSiteFilterSql('s2', tenantId, siteId)}
     ) e
     join products p on p.id = e.product_id and p.tenant_id = ${tenantId}
     group by p.id, p.name

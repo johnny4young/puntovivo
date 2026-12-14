@@ -1207,13 +1207,12 @@ describe('Store Hub main-process auth custody', () => {
     }
   });
 
-  it('pins x-device-id and x-site-id from the trusted main process and overwrites renderer-spoofed headers', async () => {
+  it('pins x-device-id and leaves the site to the server, which owns the pairing', async () => {
     const captured: { headers: Headers | null } = { headers: null };
     const auth = createHubAuthSession({
       hubUrl: 'https://hub.example.test',
       credentialPersistence: 'memory',
       getDeviceId: async () => 'device-paired-a',
-      getPairedSiteId: () => 'site-a',
       fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
         captured.headers = new Headers(init?.headers);
         return new Response(JSON.stringify({ ok: true }), {
@@ -1234,7 +1233,7 @@ describe('Store Hub main-process auth custody', () => {
 
     assert.equal(response.status, 200);
     assert.equal(captured.headers?.get('x-device-id'), 'device-paired-a');
-    assert.equal(captured.headers?.get('x-site-id'), 'site-a');
+    assert.equal(captured.headers?.get('x-site-id'), 'site-b');
   });
 });
 

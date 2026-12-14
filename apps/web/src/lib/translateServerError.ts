@@ -504,6 +504,8 @@ export const KNOWN_SERVER_ERROR_CODES = [
   // ---  device registry + command envelope ---
   'DEVICE_NOT_REGISTERED',
   'DEVICE_PAIRED_SITE_MISMATCH',
+  'DEVICE_SITE_AUTHORIZATION_REQUIRED',
+  'SITE_HAS_PAIRED_DEVICES',
   'SITE_HEADER_REQUIRED',
   'SITE_INVALID',
   // ---  Authority Node pairing + health ---

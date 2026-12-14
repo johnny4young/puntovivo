@@ -137,8 +137,6 @@ interface AuthSessionBaseOptions {
   hubUrl: string;
   /** Registered terminal id forwarded on device-scoped identity handoffs. */
   getDeviceId?: () => Promise<string | null>;
-  /** Paired site id pinned by the trusted main process for multi-site isolation. */
-  getPairedSiteId?: () => Promise<string | null> | string | null;
   allowInsecureLoopback?: boolean;
   platform?: NodeJS.Platform;
   fetchImpl?: typeof fetch;
@@ -586,15 +584,6 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
     if (pinnedDeviceId) {
       headers.set('x-device-id', pinnedDeviceId);
     }
-    let pinnedSiteId: string | null;
-    try {
-      pinnedSiteId = (await options.getPairedSiteId?.())?.trim() || null;
-    } catch {
-      pinnedSiteId = null;
-    }
-    if (pinnedSiteId) {
-      headers.set('x-site-id', pinnedSiteId);
-    }
     const response = await fetchImpl(target, {
       method: input.method,
       headers,
@@ -659,12 +648,6 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
         if (pinnedDeviceId) headers.set('x-device-id', pinnedDeviceId);
       } catch {
         // Best-effort device header pinning on realtime streams.
-      }
-      try {
-        const pinnedSiteId = (await options.getPairedSiteId?.())?.trim() || null;
-        if (pinnedSiteId) headers.set('x-site-id', pinnedSiteId);
-      } catch {
-        // Best-effort site header pinning on realtime streams.
       }
       if (input.lastEventId) headers.set('last-event-id', input.lastEventId);
       const response = await fetchImpl(url, { method: 'GET', headers, signal: controller.signal });

@@ -217,7 +217,8 @@ export function createKitchenWorker({
             broadcaster.broadcast(
               'kds.order.updated',
               { eventId: event.id, orderId: event.orderId, siteId: event.siteId },
-              claimed.tenantId
+              claimed.tenantId,
+              { siteId: event.siteId }
             );
           } catch {
             errorCode = 'KDS_NOTIFICATION_UNAVAILABLE';

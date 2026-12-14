@@ -25,6 +25,7 @@ import { router } from '../init.js';
 import { roundMoney } from '../../lib/money.js';
 import { tenantProcedure } from '../middleware/tenant.js';
 import {
+  assertPairedDeviceRecordSite,
   assertPairedDeviceSite,
   ensureTenantSite,
   requireRequestSiteId,
@@ -476,7 +477,7 @@ export const cashSessionsRouter = router({
           ctx.tenantId,
           input.sessionId
         );
-        assertPairedDeviceSite(ctx, targetSession?.siteId);
+        if (targetSession) assertPairedDeviceRecordSite(ctx, targetSession.siteId);
       }
       // The role middleware rejects a missing user before this resolver; the
       // non-null assertion documents that runtime refinement for TypeScript.
@@ -655,7 +656,7 @@ export const cashSessionsRouter = router({
           ctx.tenantId,
           input.sessionId
         );
-        assertPairedDeviceSite(ctx, targetSession?.siteId);
+        if (targetSession) assertPairedDeviceRecordSite(ctx, targetSession.siteId);
       }
       return explainCashDifference(buildCashSessionContext(ctx), input);
     }),

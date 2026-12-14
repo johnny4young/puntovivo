@@ -1,5 +1,5 @@
 /**
- * Multi-site isolation regression suite (#694 / H-122):
+ * Multi-site isolation regression suite:
  *  1. Paired device (`devices.paired_site_id`) rejects mismatched `x-site-id` with FORBIDDEN.
  *  2. Missing `x-site-id` in a multi-site tenant does NOT silently fall back to site #1
  *     and rejects site-scoped operations with BAD_REQUEST (`SITE_HEADER_REQUIRED`), while
@@ -19,15 +19,18 @@ import {
   companies,
   devices,
   deviceSessions,
+  sales,
   sites,
   tenants,
+  transferOrders,
   users,
 } from '../db/schema.js';
+import { SseManager } from '../realtime/sse/manager.js';
 import { signAccessToken } from '../security/authTokens.js';
 import { createContext, type Context } from '../trpc/context.js';
 import { appRouter } from '../trpc/router.js';
 
-describe('Multi-site device pairing & x-site-id enforcement (#694)', () => {
+describe('Multi-site device pairing & x-site-id enforcement', () => {
   let server: PuntovivoServer;
   let tenantId: string;
   let userId: string;
@@ -45,6 +48,7 @@ describe('Multi-site device pairing & x-site-id enforcement (#694)', () => {
     forUserId?: string;
     forEmail?: string;
     forSessionVersion?: number;
+    forRole?: 'admin' | 'manager' | 'cashier';
     forFamilyId?: string;
     siteIdHeader?: string;
     deviceIdHeader?: string;
@@ -56,7 +60,7 @@ describe('Multi-site device pairing & x-site-id enforcement (#694)', () => {
       {
         id: uId,
         email: opts.forEmail ?? 'admin@localhost',
-        role: 'admin',
+        role: opts.forRole ?? 'admin',
         tenantId: tId,
         sessionVersion: opts.forSessionVersion ?? userSessionVersion,
       },
@@ -454,5 +458,235 @@ describe('Multi-site device pairing & x-site-id enforcement (#694)', () => {
       .reports.cash.reconciliation({});
     expect(fullCashReport.bySite.map(row => row.siteId).sort()).toEqual([siteAId, siteBId].sort());
     expect(fullCashReport.summary.openSessionCount).toBe(2);
+  });
+
+  async function seedCashier() {
+    const id = nanoid();
+    const email = `cashier-${id}@local.test`;
+    await getDatabase().insert(users).values({
+      id,
+      tenantId,
+      email,
+      name: 'Cajero',
+      passwordHash: 'unused',
+      role: 'cashier',
+      isActive: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    return appRouter.createCaller(
+      await makeContext({
+        forUserId: id,
+        forEmail: email,
+        forSessionVersion: 1,
+        forRole: 'cashier',
+        siteIdHeader: siteAId,
+      })
+    );
+  }
+
+  it('binds a cashier terminal to a site only with a valid pairing code', async () => {
+    const db = getDatabase();
+    const cashier = await seedCashier();
+    const deviceCount = () => db.select().from(devices).all().length;
+    const before = deviceCount();
+
+    await expect(
+      cashier.auth.registerDevice({ kind: 'hub_client', name: 'Caja nueva', siteId: siteAId })
+    ).rejects.toMatchObject({ cause: { errorCode: 'DEVICE_SITE_AUTHORIZATION_REQUIRED' } });
+    await expect(
+      cashier.auth.registerDevice({
+        kind: 'hub_client',
+        name: 'Caja nueva',
+        siteId: siteAId,
+        pairingCode: 'AAAA-AAAA',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'AUTHORITY_PAIRING_CODE_INVALID' } });
+
+    const admin = appRouter.createCaller(await makeContext({ siteIdHeader: siteAId }));
+    const { code } = await admin.authority.createPairingCode({
+      siteId: siteBId,
+      expiresInMinutes: 10,
+    });
+    await expect(
+      cashier.auth.registerDevice({
+        kind: 'hub_client',
+        name: 'Caja nueva',
+        siteId: siteAId,
+        pairingCode: code,
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' } });
+    expect(deviceCount()).toBe(before);
+
+    const registered = await cashier.auth.registerDevice({
+      kind: 'hub_client',
+      name: 'Caja nueva',
+      siteId: siteBId,
+      pairingCode: code,
+    });
+    const again = await cashier.auth.registerDevice({
+      kind: 'hub_client',
+      name: 'Caja nueva',
+      deviceId: registered.deviceId,
+      siteId: siteBId,
+    });
+    expect(again.deviceId).toBe(registered.deviceId);
+    await expect(
+      cashier.auth.registerDevice({
+        kind: 'web',
+        name: 'Caja nueva',
+        deviceId: registered.deviceId,
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' } });
+    const stored = db.select().from(devices).where(eq(devices.id, registered.deviceId)).get();
+    expect(stored).toMatchObject({ kind: 'hub_client', pairedSiteId: siteBId });
+  });
+
+  it('leaves the hub machine unconfined even though it records a site', async () => {
+    const cashier = await seedCashier();
+    const hub = await cashier.auth.registerDevice({
+      kind: 'desktop',
+      name: 'Hub',
+      siteId: siteAId,
+    });
+    const ctx = await makeContext({ deviceIdHeader: hub.deviceId, siteIdHeader: siteBId });
+    expect(ctx).toMatchObject({ pairedSiteId: null, siteId: siteBId });
+    const caller = appRouter.createCaller(ctx);
+    await expect(caller.reports.dayClose.preview({ date: '2026-06-01' })).resolves.toBeDefined();
+    expect((await caller.sites.list()).items).toHaveLength(2);
+  });
+
+  it('confines transfers and site changes to the paired site', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const order = (fromSiteId: string, toSiteId: string) => ({
+      id: nanoid(),
+      tenantId,
+      fromSiteId,
+      toSiteId,
+      status: 'in_transit' as const,
+      createdBy: userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const siteC = nanoid();
+    const company = db.select().from(companies).where(eq(companies.tenantId, tenantId)).get()!;
+    db.insert(sites)
+      .values({
+        id: siteC,
+        tenantId,
+        companyId: company.id,
+        name: 'Sucursal Sur',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    const outbound = order(siteAId, siteBId);
+    const inbound = order(siteBId, siteAId);
+    const foreign = order(siteBId, siteC);
+    db.insert(transferOrders).values([outbound, inbound, foreign]).run();
+
+    const ctx = await makeContext({ deviceIdHeader: pairedDeviceAId, siteIdHeader: siteAId });
+    // Registering moves custody of the terminal to the caller, as sign-in does.
+    db.update(devices).set({ activeUserId: userId }).where(eq(devices.id, pairedDeviceAId)).run();
+    const caller = () => {
+      (ctx.req.headers as Record<string, string>)['x-puntovivo-envelope'] = JSON.stringify({
+        operationId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        clientCreatedAt: new Date().toISOString(),
+      });
+      return appRouter.createCaller(ctx);
+    };
+    const refused = { cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' } };
+    const listed = await caller().transfers.list({});
+    expect(listed.items.map(item => item.id).sort()).toEqual([outbound.id, inbound.id].sort());
+    await expect(caller().transfers.getById({ id: inbound.id })).resolves.toBeDefined();
+    await expect(caller().transfers.getById({ id: foreign.id })).rejects.toMatchObject(refused);
+    await expect(caller().transfers.receive({ transferId: outbound.id })).rejects.toMatchObject(
+      refused
+    );
+    await expect(
+      caller().transfers.void({ transferId: inbound.id, reason: 'Error de sede' })
+    ).rejects.toMatchObject(refused);
+    await expect(caller().sites.update({ id: siteBId, name: 'Otra sede' })).rejects.toMatchObject(
+      refused
+    );
+    await expect(caller().sites.delete({ id: siteC })).rejects.toMatchObject(refused);
+    expect(
+      db.select().from(transferOrders).where(eq(transferOrders.status, 'in_transit')).all()
+    ).toHaveLength(3);
+  });
+
+  it('reports only its own sales to a paired terminal', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const [sessionA, sessionB] = [siteAId, siteBId].map(
+      siteId => db.select().from(cashSessions).where(eq(cashSessions.siteId, siteId)).get()!.id
+    );
+    const sale = (cashSessionId: string | undefined, total: number) => ({
+      id: nanoid(),
+      tenantId,
+      saleNumber: `ISO-${nanoid(6)}`,
+      subtotal: total,
+      total,
+      status: 'completed' as const,
+      paymentStatus: 'paid' as const,
+      paymentMethod: 'cash' as const,
+      cashSessionId: cashSessionId!,
+      createdBy: userId,
+      checkoutCompletedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const own = sale(sessionA, 1_000);
+    const other = sale(sessionB, 5_000);
+    db.insert(sales).values([own, other]).run();
+
+    const paired = appRouter.createCaller(
+      await makeContext({ deviceIdHeader: pairedDeviceAId, siteIdHeader: siteAId })
+    );
+    const owner = appRouter.createCaller(await makeContext({ siteIdHeader: siteAId }));
+    expect((await paired.dashboard.summary()).stats.todayRevenue.value).toBe(1_000);
+    expect((await owner.dashboard.summary()).stats.todayRevenue.value).toBe(6_000);
+    expect((await paired.sales.summary()).todaySalesTotal).toBe(1_000);
+    expect((await owner.sales.summary()).todaySalesTotal).toBe(6_000);
+    const listed = await paired.sales.list({ page: 1, perPage: 50 });
+    expect(listed.items.map(item => item.id)).toEqual([own.id]);
+    expect(listed.totalItems).toBe(1);
+  });
+
+  it('sends a sale event only to unconfined streams and to its own site', () => {
+    const manager = new SseManager();
+    const received = new Map<string, string>();
+    const connect = (id: string, pairedSiteId: string | null) => {
+      received.set(id, '');
+      manager.addClient({
+        id,
+        reply: {
+          raw: {
+            write: (chunk: string) => {
+              received.set(id, received.get(id)! + chunk);
+              return true;
+            },
+            on: () => undefined,
+            once: () => undefined,
+          },
+        } as never,
+        collections: ['sales'],
+        tenantId,
+        pairedSiteId,
+        connectedAt: new Date(),
+      });
+    };
+    connect('owner', null);
+    connect('site-a', siteAId);
+    connect('site-b', siteBId);
+    manager.broadcast('sales.completed', { saleId: 'sale-a' }, tenantId, { siteId: siteAId });
+
+    expect(received.get('owner')).toContain('sale-a');
+    expect(received.get('site-a')).toContain('sale-a');
+    expect(received.get('site-b')).not.toContain('sale-a');
+    expect(received.get('owner')).not.toContain(siteAId);
   });
 });

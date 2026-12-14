@@ -26,6 +26,10 @@ export interface SseEvent {
   retry?: number;
 }
 
+export interface SseAudience {
+  siteId?: string | null | undefined;
+}
+
 export interface SseReplayResult {
   replayed: number;
   gap: boolean;

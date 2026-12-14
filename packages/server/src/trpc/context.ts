@@ -7,8 +7,12 @@
 import { and, asc, eq } from 'drizzle-orm';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import type { DatabaseInstance } from '../db/index.js';
-import { devices, deviceSessions, sites } from '../db/schema.js';
+import { sites } from '../db/schema.js';
 import { verifyAccessToken } from '../security/authTokens.js';
+import {
+  firstHeaderValue,
+  resolveDeviceSiteConfinement,
+} from '../services/devices/siteConfinement.js';
 import type { AuthMethod } from '../security/authTokens.js';
 import type { UserRole } from '@puntovivo/shared/roles';
 
@@ -54,7 +58,7 @@ export async function createContext({
   let user = null;
   let tenantId = null;
   let siteId: string | null = null;
-  const deviceId = getHeaderValue(req.headers['x-device-id'])?.trim() || null;
+  const deviceId = firstHeaderValue(req.headers['x-device-id']);
   let boundDeviceId: string | null = null;
   let deviceHeaderMismatch = false;
   let pairedSiteId: string | null = null;
@@ -78,7 +82,7 @@ export async function createContext({
   }
 
   // Resolve the active site for this request. Precedence:
-  //   1. Session-bound device (`device_sessions` -> `devices.paired_site_id`)
+  //   1. Session-bound hub client (`device_sessions` -> `devices.paired_site_id`)
   //      is authoritative even if `x-device-id` is omitted or forged; fall back
   //      to `x-device-id` when the session has no device binding yet.
   //   2. A paired device's `paired_site_id` pins the request to that site and
@@ -89,46 +93,16 @@ export async function createContext({
   //      single-site tenants. Multi-site tenants receive `siteId = null` and
   //      `SITE_HEADER_REQUIRED` so writes never land silently in site #1.
   if (tenantId) {
-    const requestedSiteId = getHeaderValue(req.headers['x-site-id'])?.trim() || null;
+    const requestedSiteId = firstHeaderValue(req.headers['x-site-id']);
 
-    if (user?.familyId) {
-      const sessionBinding = await req.server.db
-        .select({
-          deviceId: deviceSessions.deviceId,
-          pairedSiteId: devices.pairedSiteId,
-          deviceIsActive: devices.isActive,
-        })
-        .from(deviceSessions)
-        .innerJoin(devices, eq(deviceSessions.deviceId, devices.id))
-        .where(
-          and(
-            eq(deviceSessions.refreshFamilyId, user.familyId),
-            eq(deviceSessions.tenantId, tenantId),
-            eq(deviceSessions.status, 'active'),
-            eq(devices.tenantId, tenantId)
-          )
-        )
-        .get();
-
-      if (sessionBinding && sessionBinding.deviceIsActive) {
-        boundDeviceId = sessionBinding.deviceId;
-        pairedSiteId = sessionBinding.pairedSiteId ?? null;
-        if (pairedSiteId && deviceId && deviceId !== boundDeviceId) {
-          deviceHeaderMismatch = true;
-        }
-      }
-    }
-
-    if (!pairedSiteId && deviceId) {
-      const device = await req.server.db
-        .select({ pairedSiteId: devices.pairedSiteId })
-        .from(devices)
-        .where(
-          and(eq(devices.id, deviceId), eq(devices.tenantId, tenantId), eq(devices.isActive, true))
-        )
-        .get();
-      pairedSiteId = device?.pairedSiteId ?? null;
-    }
+    const confinement = await resolveDeviceSiteConfinement(req.server.db, {
+      tenantId,
+      familyId: user?.familyId,
+      deviceId,
+    });
+    boundDeviceId = confinement.boundDeviceId;
+    deviceHeaderMismatch = confinement.deviceHeaderMismatch;
+    pairedSiteId = confinement.pairedSiteId;
 
     if (deviceHeaderMismatch) {
       siteId = null;
@@ -200,12 +174,4 @@ export async function createContext({
     pairedSiteId,
     siteSelectionError,
   };
-}
-
-function getHeaderValue(value: string | string[] | undefined): string | null {
-  if (Array.isArray(value)) {
-    return value[0] ?? null;
-  }
-
-  return value ?? null;
 }

@@ -1,20 +1,17 @@
 /** authenticated binary delivery for immutable day-close PDFs. */
-import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { MANAGER_OR_ADMIN_ROLES } from '@puntovivo/shared/roles';
-import { devices, deviceSessions } from '../../db/schema.js';
 import { verifyAccessToken } from '../../security/authTokens.js';
+import {
+  firstHeaderValue,
+  resolveDeviceSiteConfinement,
+} from '../../services/devices/siteConfinement.js';
 import { getDayClosePdfArtifact } from '../../services/reports/day-close-signoff.js';
 
 const ARTIFACT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 function errorBody(errorCode: string, message: string) {
   return { error: { errorCode, message } };
-}
-
-function readSingleHeader(value: string | string[] | undefined): string | null {
-  if (Array.isArray(value)) return value[0]?.trim() || null;
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
 export async function registerDayCloseArtifactRoutes(app: FastifyInstance): Promise<void> {
@@ -32,40 +29,11 @@ export async function registerDayCloseArtifactRoutes(app: FastifyInstance): Prom
           .code(403)
           .send(errorBody('AUTH_FORBIDDEN', 'Manager or administrator access is required'));
       }
-      let pairedSiteId: string | null = null;
-      if (payload.familyId) {
-        const bound = await app.db
-          .select({ pairedSiteId: devices.pairedSiteId })
-          .from(deviceSessions)
-          .innerJoin(devices, eq(deviceSessions.deviceId, devices.id))
-          .where(
-            and(
-              eq(deviceSessions.refreshFamilyId, payload.familyId),
-              eq(deviceSessions.tenantId, payload.tenantId),
-              eq(deviceSessions.status, 'active'),
-              eq(devices.isActive, true)
-            )
-          )
-          .get();
-        pairedSiteId = bound?.pairedSiteId ?? null;
-      }
-      if (!pairedSiteId) {
-        const deviceId = readSingleHeader(request.headers['x-device-id']);
-        if (deviceId) {
-          const device = await app.db
-            .select({ pairedSiteId: devices.pairedSiteId })
-            .from(devices)
-            .where(
-              and(
-                eq(devices.id, deviceId),
-                eq(devices.tenantId, payload.tenantId),
-                eq(devices.isActive, true)
-              )
-            )
-            .get();
-          pairedSiteId = device?.pairedSiteId ?? null;
-        }
-      }
+      const { pairedSiteId } = await resolveDeviceSiteConfinement(app.db, {
+        tenantId: payload.tenantId,
+        familyId: payload.familyId,
+        deviceId: firstHeaderValue(request.headers['x-device-id']),
+      });
       if (pairedSiteId) {
         return reply
           .code(403)

@@ -30,7 +30,7 @@ import { and, asc, count, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { router } from '../../init.js';
 import { adminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
-import { assertPairedDeviceSite } from '../../middleware/tenantSite.js';
+import { assertPairedDeviceRecordSite } from '../../middleware/tenantSite.js';
 import {
   fiscalDocumentItems,
   fiscalDocumentItemTaxComponents,
@@ -317,7 +317,7 @@ export const fiscalReportsRouter = router({
           message: 'Fiscal document XML not available',
         });
       }
-      assertPairedDeviceSite(ctx, row.siteId);
+      assertPairedDeviceRecordSite(ctx, row.siteId);
 
       // `localeCode` is `es-CO`, `es-MX`, `es-CL`, etc. Extract the
       // 2-letter country tag (mirrors the helper used in
@@ -392,7 +392,7 @@ export const fiscalReportsRouter = router({
       });
     }
     const { siteId: headerSiteId, ...headerPublic } = header;
-    assertPairedDeviceSite(ctx, headerSiteId);
+    assertPairedDeviceRecordSite(ctx, headerSiteId);
 
     const lines = await ctx.db
       .select({
@@ -526,7 +526,7 @@ export const fiscalReportsRouter = router({
           )
         )
         .get();
-      assertPairedDeviceSite(ctx, docSite?.siteId);
+      assertPairedDeviceRecordSite(ctx, docSite?.siteId);
     }
 
     const worker = getDefaultFiscalWorker();
@@ -685,7 +685,7 @@ export const fiscalReportsRouter = router({
             message: 'Fiscal emission intent not found',
           });
         }
-        assertPairedDeviceSite(ctx, row.siteId);
+        assertPairedDeviceRecordSite(ctx, row.siteId);
         if (row.status === 'materialized' || row.status === 'materializing') {
           return { rearmed: false as const, status: row.status };
         }

@@ -18,7 +18,7 @@ import { nanoid } from 'nanoid';
 import { router } from '../init.js';
 import { tenantProcedure } from '../middleware/tenant.js';
 import { adminProcedure } from '../middleware/roles.js';
-import { ensureTenantSite } from '../middleware/tenantSite.js';
+import { assertPairedDeviceSite, ensureTenantSite } from '../middleware/tenantSite.js';
 import {
   companies,
   devices,
@@ -27,6 +27,9 @@ import {
   sequentials,
   sites,
 } from '../../db/schema.js';
+import type { DatabaseInstance } from '../../db/index.js';
+import { throwServerError } from '../../lib/errorCodes.js';
+import { isHubClientDevice } from '../../services/devices/siteConfinement.js';
 import { enqueueSync } from '../../services/sync/enqueue.js';
 import {
   createSiteInput,
@@ -36,6 +39,33 @@ import {
   replaceSiteLocationAssignmentsInput,
   updateSiteInput,
 } from '../schemas/sites.js';
+
+/** Only hub clients can be revoked, so only they may hold a site open. */
+async function assertNoPairedHubClients(
+  db: DatabaseInstance,
+  tenantId: string,
+  siteId: string
+): Promise<void> {
+  const paired = await db
+    .select({ id: devices.id })
+    .from(devices)
+    .where(
+      and(
+        eq(devices.tenantId, tenantId),
+        eq(devices.pairedSiteId, siteId),
+        eq(devices.isActive, true),
+        isHubClientDevice
+      )
+    )
+    .get();
+  if (paired) {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'SITE_HAS_PAIRED_DEVICES',
+      message: 'Site has active paired devices. Revoke them before deactivating or deleting it.',
+    });
+  }
+}
 
 export const sitesRouter = router({
   list: tenantProcedure.input(listSitesInput).query(async ({ ctx, input }) => {
@@ -130,6 +160,7 @@ export const sitesRouter = router({
 
   update: adminProcedure.input(updateSiteInput).mutation(async ({ ctx, input }) => {
     const { id, ...updates } = input;
+    assertPairedDeviceSite(ctx, id);
 
     const existing = await ctx.db
       .select()
@@ -154,24 +185,7 @@ export const sitesRouter = router({
     }
 
     if (updates.isActive === false && existing.isActive) {
-      const pairedDeviceCount = await ctx.db
-        .select({ count: sql<number>`count(*)` })
-        .from(devices)
-        .where(
-          and(
-            eq(devices.tenantId, ctx.tenantId),
-            eq(devices.pairedSiteId, id),
-            eq(devices.isActive, true)
-          )
-        )
-        .get();
-      if ((pairedDeviceCount?.count ?? 0) > 0) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message:
-            'Site has active paired devices. Revoke or reassign them before deactivating the site.',
-        });
-      }
+      await assertNoPairedHubClients(ctx.db, ctx.tenantId, id);
     }
 
     const now = new Date().toISOString();
@@ -327,6 +341,7 @@ export const sitesRouter = router({
     }),
 
   delete: adminProcedure.input(deleteSiteInput).mutation(async ({ ctx, input }) => {
+    assertPairedDeviceSite(ctx, input.id);
     const existing = await ctx.db
       .select()
       .from(sites)
@@ -363,25 +378,7 @@ export const sitesRouter = router({
       });
     }
 
-    const pairedDeviceCount = await ctx.db
-      .select({ count: sql<number>`count(*)` })
-      .from(devices)
-      .where(
-        and(
-          eq(devices.tenantId, ctx.tenantId),
-          eq(devices.pairedSiteId, input.id),
-          eq(devices.isActive, true)
-        )
-      )
-      .get();
-
-    if ((pairedDeviceCount?.count ?? 0) > 0) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message:
-          'Site has active paired devices. Revoke or reassign them before deleting the site.',
-      });
-    }
+    await assertNoPairedHubClients(ctx.db, ctx.tenantId, input.id);
 
     await ctx.db.delete(sites).where(and(eq(sites.id, input.id), eq(sites.tenantId, ctx.tenantId)));
 

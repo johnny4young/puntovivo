@@ -3,6 +3,7 @@ import {
   SSE_CLIENT_QUEUE_LIMIT_BYTES,
   SSE_REPLAY_GAP_EVENT,
   SSE_REPLAY_LIMIT,
+  type SseAudience,
   type SseClient,
   type SseEvent,
   type SseReplayResult,
@@ -16,12 +17,6 @@ interface BufferedSseEvent {
   collection: string;
   siteId?: string | null | undefined;
   message: string;
-}
-
-function extractEventSiteId(data: unknown): string | null {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-  const candidate = (data as Record<string, unknown>).siteId;
-  return typeof candidate === 'string' && candidate.length > 0 ? candidate : null;
 }
 
 interface SseClientState {
@@ -97,8 +92,10 @@ export class SseManager {
    * @param eventName - Event name (e.g., 'products.create', 'sales.update')
    * @param data - Event data to send
    * @param tenantId - Tenant ID that owns the event and its replay history
+   * @param audience - Site the event belongs to; confined terminals of other sites skip it.
+   *   Kept out of `data` so the payload never discloses site topology.
    */
-  broadcast(eventName: string, data: unknown, tenantId: string): void {
+  broadcast(eventName: string, data: unknown, tenantId: string, audience: SseAudience = {}): void {
     // String.prototype.split always returns a non-empty array (even an
     // empty input yields ['']), so the first element is guaranteed to
     // be a string. The `?? eventName` is a no-op defensive fallback that
@@ -112,7 +109,7 @@ export class SseManager {
       id: String(eventId),
     };
     const message = formatSseMessage(event);
-    const eventSiteId = extractEventSiteId(data);
+    const eventSiteId = audience.siteId ?? null;
     this.appendReplayEvent(tenantId, {
       id: event.id ?? String(eventId),
       collection,

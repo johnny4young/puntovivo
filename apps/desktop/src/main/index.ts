@@ -203,7 +203,6 @@ const hubAuthSession = (() => {
     hubUrl: authorityRuntime.hubUrl,
     getStatePath: () => join(app.getPath('userData'), HUB_AUTH_STATE_FILE),
     getDeviceId: () => readDeviceIdFromDir(app.getPath('userData')),
-    getPairedSiteId: () => authorityRuntime.siteId,
     safeStorage,
     allowInsecureLoopback: isDev,
   });
@@ -217,7 +216,6 @@ const localAuthSession =
         hubUrl: EMBEDDED_AUTH_ORIGIN,
         credentialPersistence: 'memory',
         getDeviceId: () => readDeviceIdFromDir(app.getPath('userData')),
-        getPairedSiteId: () => authorityRuntime.siteId,
         fetchImpl: createEmbeddedAuthFetch(getServerHost),
       })
     : undefined;
