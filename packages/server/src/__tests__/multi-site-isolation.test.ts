@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
@@ -20,7 +20,9 @@ import {
   devices,
   deviceSessions,
   fiscalNumberingResolutions,
+  initialInventory,
   inventoryBalances,
+  inventoryMovements,
   managerApprovalRequests,
   paymentOutbox,
   products,
@@ -31,16 +33,31 @@ import {
   sites,
   tenants,
   transferOrders,
+  units,
   users,
 } from '../db/schema.js';
 import { SseManager } from '../realtime/sse/manager.js';
 import { signAccessToken } from '../security/authTokens.js';
 import { createContext, type Context } from '../trpc/context.js';
 import {
+  isBusinessWideProcedure,
   PAIRED_SITE_PROCEDURES,
+  SITE_OPTIONAL_BY_DESIGN,
   withPairedSiteFilter,
 } from '../trpc/middleware/pairedRecordSite.js';
 import { appRouter } from '../trpc/router.js';
+
+interface InputSchema {
+  shape?: Record<string, { safeParse: (value: unknown) => { success: boolean } }>;
+  unwrap?: () => InputSchema;
+}
+
+/** The `siteId` of an input, also when the whole input is optional. */
+function siteIdField(input: InputSchema | undefined) {
+  let schema = input;
+  while (schema && !schema.shape && schema.unwrap) schema = schema.unwrap();
+  return schema?.shape?.siteId;
+}
 
 describe('Multi-site device pairing & x-site-id enforcement', () => {
   let server: PuntovivoServer;
@@ -576,6 +593,60 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     });
   });
 
+  it('adjusts the stock a paired terminal is shown, not the business total', async () => {
+    const db = getDatabase();
+    const productId = nanoid();
+    db.insert(products)
+      .values({
+        id: productId,
+        tenantId,
+        name: 'Panela dos sedes',
+        sku: `ISO-${nanoid(6)}`,
+        initialCost: 100,
+        tracksStock: true,
+        isActive: true,
+      })
+      .run();
+    const onHand = (siteId: string) =>
+      db
+        .select()
+        .from(inventoryBalances)
+        .where(
+          and(eq(inventoryBalances.siteId, siteId), eq(inventoryBalances.productId, productId))
+        )
+        .get()?.onHand;
+    db.insert(inventoryBalances)
+      .values([
+        { id: nanoid(), tenantId, siteId: siteAId, productId, onHand: 40 },
+        { id: nanoid(), tenantId, siteId: siteBId, productId, onHand: 2 },
+      ])
+      .run();
+    db.update(devices).set({ activeUserId: userId }).where(eq(devices.id, pairedDeviceAId)).run();
+    const adjust = async (deviceIdHeader: string, newStock: number) => {
+      const ctx = await makeContext({ deviceIdHeader, siteIdHeader: siteAId });
+      (ctx.req.headers as Record<string, string>)['x-puntovivo-envelope'] = JSON.stringify({
+        operationId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        clientCreatedAt: new Date().toISOString(),
+      });
+      const caller = appRouter.createCaller(ctx);
+      const shown = (await caller.inventory.productStock({ productId })).stock;
+      await caller.inventory.adjustStock({ productId, newStock, notes: 'Conteo' });
+      return shown;
+    };
+    expect(await adjust(pairedDeviceAId, 41)).toBe(40);
+    expect([onHand(siteAId), onHand(siteBId)]).toEqual([41, 2]);
+    const movement = db
+      .select()
+      .from(inventoryMovements)
+      .where(eq(inventoryMovements.productId, productId))
+      .get();
+    expect(movement).toMatchObject({ quantity: 1, previousStock: 42, newStock: 43 });
+    // Elsewhere the figure is the business total.
+    expect(await adjust(unpairedDeviceId, 44)).toBe(43);
+    expect([onHand(siteAId), onHand(siteBId)]).toEqual([42, 2]);
+  });
+
   it('shows a paired terminal the day and the stock of its own site', async () => {
     const db = getDatabase();
     const productId = nanoid();
@@ -604,9 +675,9 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
 
     const query = { page: 1, perPage: 50, search: 'Arroz dos sedes' };
     const row = { stock: 2, isLowStock: true, inventoryValue: 200 };
-    const own = await paired.inventory.listStock(query);
-    expect(own.items).toMatchObject([row]);
-    expect(own.summary).toEqual({ totalUnits: 2, totalValue: 200, lowStockCount: 1 });
+    const ownStock = await paired.inventory.listStock(query);
+    expect(ownStock.items).toMatchObject([row]);
+    expect(ownStock.summary).toEqual({ totalUnits: 2, totalValue: 200, lowStockCount: 1 });
     expect((await owner.inventory.listStock(query)).items).toMatchObject([
       { stock: 42, isLowStock: false, inventoryValue: 4_200 },
     ]);
@@ -617,6 +688,40 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
       .where(eq(products.id, productId))
       .run();
     expect((await paired.inventory.listStock(query)).items[0]?.inventoryValue).toBe(400);
+    // With another site oversold its share would exceed the whole pool.
+    const balanceB = and(
+      eq(inventoryBalances.siteId, siteBId),
+      eq(inventoryBalances.productId, productId)
+    );
+    db.update(inventoryBalances).set({ onHand: -1 }).where(balanceB).run();
+    expect((await paired.inventory.listStock(query)).items[0]?.inventoryValue).toBe(200);
+    db.update(inventoryBalances).set({ onHand: 40 }).where(balanceB).run();
+    const unitId = nanoid();
+    db.insert(units)
+      .values({ id: unitId, tenantId, name: 'Unidad', abbreviation: `U${nanoid(4)}` })
+      .run();
+    const entry = (siteId: string) => ({
+      id: nanoid(),
+      tenantId,
+      productId,
+      unitId,
+      siteId,
+      mode: 'initial' as const,
+      quantity: 1,
+      normalizedQuantity: 1,
+      previousStock: 0,
+      newStock: 1,
+      createdBy: userId,
+    });
+    const own = entry(siteAId);
+    db.insert(initialInventory)
+      .values([own, entry(siteBId)])
+      .run();
+    const entries = { page: 1, perPage: 50, productId };
+    expect((await paired.inventory.listEntries(entries)).items.map(item => item.id)).toEqual([
+      own.id,
+    ]);
+    expect((await owner.inventory.listEntries(entries)).totalItems).toBe(2);
     const lowStock = (await paired.dashboard.summary()).lowStockItems;
     expect(lowStock.find(item => item.productId === productId)).toMatchObject({ stock: 2 });
 
@@ -913,18 +1018,16 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
   it('declares only procedures that exist and accept the input it reads', () => {
     const procedures = (
       appRouter as unknown as {
-        _def: { procedures: Record<string, { _def: { inputs: Array<{ shape?: object }> } }> };
+        _def: { procedures: Record<string, { _def: { inputs: InputSchema[] } }> };
       }
     )._def.procedures;
     for (const path of PAIRED_SITE_PROCEDURES) {
       expect(procedures[path], path).toBeDefined();
       const filled = withPairedSiteFilter(path, undefined, siteAId);
       if (filled) {
-        const accepted = procedures[path]!._def.inputs.some(input => {
-          const schema = input as unknown as { safeParse: (value: unknown) => { data?: unknown } };
-          const parsed = schema.safeParse(filled).data as { siteId?: string } | undefined;
-          return parsed?.siteId === siteAId;
-        });
+        const accepted = procedures[path]!._def.inputs.some(
+          input => siteIdField(input)?.safeParse(filled.siteId).success
+        );
         expect(accepted, `${path} drops siteId`).toBe(true);
       }
     }
@@ -961,6 +1064,25 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
         wholeRouters.test(path) ||
         single.has(path);
       return takesRecord && !decided ? [path] : [];
+    });
+    expect(undecided).toEqual([]);
+  });
+
+  it('forces a decision for every read that may omit its site', () => {
+    const { procedures } = (
+      appRouter as unknown as {
+        _def: {
+          procedures: Record<string, { _def: { type: string; inputs: InputSchema[] } }>;
+        };
+      }
+    )._def;
+    const undecided = Object.entries(procedures).flatMap(([path, { _def }]) => {
+      const mayOmit = _def.inputs.some(input => siteIdField(input)?.safeParse(undefined).success);
+      const decided =
+        withPairedSiteFilter(path, undefined, siteAId) !== null ||
+        isBusinessWideProcedure(path) ||
+        SITE_OPTIONAL_BY_DESIGN.includes(path);
+      return _def.type === 'query' && mayOmit && !decided ? [path] : [];
     });
     expect(undecided).toEqual([]);
   });

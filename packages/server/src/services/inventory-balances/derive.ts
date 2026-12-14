@@ -82,8 +82,9 @@ export function productInventoryValueAt(siteId: string | null | undefined): SQL<
   const serialSite = siteId ? sql` and product_serials.current_site_id = ${siteId}` : sql``;
   const lotSite = siteId ? sql` and inventory_lots.site_id = ${siteId}` : sql``;
   // The aggregate pool has one value per business: a site owns its share of the units.
+  // An oversold site breaks that share, so the product cost takes over.
   const pool = siteId
-    ? sql`case when ${productStockTotalSql} = 0 then null else products.inventory_value_cents / 100.0 * ${stock} / ${productStockTotalSql} end`
+    ? sql`case when ${productStockTotalSql} <= 0 or ${stock} not between 0 and ${productStockTotalSql} then null else products.inventory_value_cents / 100.0 * ${stock} / ${productStockTotalSql} end`
     : sql`products.inventory_value_cents / 100.0`;
   return sql<number>`case
   when products.tracks_serials = 1 then coalesce((select sum(cast(round(product_serials.unit_cost * 100) as integer)) / 100.0 from product_serials where product_serials.tenant_id = products.tenant_id and product_serials.product_id = products.id and product_serials.status in ('in_stock', 'returned')${serialSite}), 0)

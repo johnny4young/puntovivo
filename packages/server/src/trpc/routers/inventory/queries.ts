@@ -43,7 +43,6 @@ import {
 import {
   productInventoryValueAt,
   productStockSql,
-  productStockTotalSql,
 } from '../../../services/inventory-balances/derive.js';
 import {
   getMovementInput,
@@ -312,6 +311,7 @@ export const inventoryQueryProcedures = {
     const offset = (page - 1) * perPage;
 
     const conditions = [eq(initialInventory.tenantId, ctx.tenantId)];
+    if (ctx.pairedSiteId) conditions.push(eq(initialInventory.siteId, ctx.pairedSiteId));
     if (productId) conditions.push(eq(initialInventory.productId, productId));
     if (mode) conditions.push(eq(initialInventory.mode, mode));
 
@@ -612,7 +612,7 @@ export const inventoryQueryProcedures = {
       .select({
         id: products.id,
         name: products.name,
-        stock: productStockTotalSql,
+        stock: productStockSql(ctx.pairedSiteId),
         minStock: products.minStock,
       })
       .from(products)

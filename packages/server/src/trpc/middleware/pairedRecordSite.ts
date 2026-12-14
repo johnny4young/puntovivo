@@ -301,6 +301,11 @@ const GUARD_BY_PATH = new Map(
 
 /** Reads whose omitted `siteId` means "every site"; a paired terminal means its own. */
 const OPTIONAL_SITE_FILTERS: ReadonlySet<string> = new Set([
+  'employeeShifts.attendance.costs',
+  'employeeShifts.attendance.export',
+  'employeeShifts.attendance.list',
+  'employeeShifts.attendance.planActual.list',
+  'employeeShifts.schedule.list',
   'fiscalNumbering.list',
   'fiscalNumbering.usage',
   'inventory.listCountSessions',
@@ -308,12 +313,20 @@ const OPTIONAL_SITE_FILTERS: ReadonlySet<string> = new Set([
   'inventoryLots.activeSuggestions',
   'inventoryLots.expiring',
   'inventoryTransformations.list',
+  'inventoryTransformations.listRecipes',
   'kds.list',
   'managerApprovals.queue',
   'payments.pendingTransfers',
   'payments.transferReconciliation',
+  'pharmacy.listAuthorizations',
+  'pharmacy.listFneAuthorizations',
+  'pharmacy.listFractionations',
   'registerIncidents.listOpen',
+  'sales.listDrafts',
   'sequentials.list',
+  'workforce.assignments',
+  'workforce.contracts.list',
+  'workforce.timeOff.list',
 ]);
 
 /** Figures of the whole business with no site to narrow them to. */
@@ -336,6 +349,24 @@ const TERMINAL_PROCEDURES: ReadonlySet<string> = new Set([
   'sync.push',
   'sync.status',
 ]);
+
+/** Reads whose omitted `siteId` is safe: they use the session site, or the shared catalog and supplier debts. */
+export const SITE_OPTIONAL_BY_DESIGN: readonly string[] = [
+  'cashSessions.getActive',
+  'cashSessions.myPace',
+  'cashSessions.myShiftSummary',
+  'pharmacy.genericAlternatives',
+  'pharmacy.getEnvironmentalReport',
+  'pharmacy.getFneMonthlyReport',
+  'pharmacy.listEnvironmentalLogs',
+  'products.getById',
+  'products.list',
+  'products.lookupByBarcode',
+  'products.search',
+  'providerPayables.availablePurchases',
+  'reports.accounting.vouchers',
+  'reports.profit.margin',
+];
 
 export function isBusinessWideProcedure(path: string): boolean {
   if (TERMINAL_PROCEDURES.has(path)) return false;
