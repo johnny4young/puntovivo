@@ -313,10 +313,16 @@ describe('sales.create — Colombian sale document', () => {
     const doc = await waitForDocument(sale.id, 'DEE');
     expect(doc).toMatchObject({
       totalAmount: ABOVE_FIVE_UVT,
+      buyerTaxIdTypeCode: '13',
       buyerTaxId: '222222222222',
       buyerName: 'Consumidor final',
       buyerEmail: null,
     });
+    const customerXml =
+      /<cac:AccountingCustomerParty>.*<\/cac:AccountingCustomerParty>/.exec(doc.xmlRef ?? '')?.[0] ??
+      '';
+    expect(customerXml).toContain('schemeName="13"');
+    expect(customerXml).not.toContain('schemeID=');
   });
 
   it('issues an electronic invoice naming the buyer when the buyer asked for one', async () => {

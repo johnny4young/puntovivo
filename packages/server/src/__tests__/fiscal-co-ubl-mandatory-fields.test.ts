@@ -441,4 +441,36 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
       );
     }
   );
+
+  it('normalizes legacy 31 / personal name / formatted 222.222.222-222 Consumidor final to CC 13 without DV or personal data', () => {
+    const xml = buildColombiaUbl21DraftXml(
+      makeInput({
+        kind: 'DEE',
+        buyer: {
+          taxIdTypeCode: '31',
+          taxId: '222.222.222-222',
+          name: 'Nombre Privado Legacy',
+          email: 'private@example.com',
+          address: null,
+          city: null,
+          department: null,
+          country: 'CO',
+        },
+      }),
+      'DEMO-CUDE'
+    );
+    const customer = /<cac:AccountingCustomerParty>.*<\/cac:AccountingCustomerParty>/.exec(xml)![0];
+    expect(customer).toContain('<cbc:AdditionalAccountID>2</cbc:AdditionalAccountID>');
+    expect(customer).toContain('schemeName="13"');
+    expect(customer).not.toContain('schemeID=');
+    expect(customer).toContain('<cbc:TaxLevelCode listName="49">R-99-PN</cbc:TaxLevelCode>');
+    expect(customer).toContain('<cac:TaxScheme><cbc:ID>ZZ</cbc:ID>');
+    expect(customer).toContain('<cbc:Name>Consumidor final</cbc:Name>');
+    expect(customer).toContain('>222222222222<');
+    expect(customer).not.toContain('Nombre Privado Legacy');
+    expect(customer).not.toContain('private@example.com');
+    expect(customer).not.toContain('<cac:Contact>');
+    expect(xml).toContain('<Name>Codigo</Name><Value>222222222222</Value>');
+    expect(xml).toContain('<Name>NombresApellidos</Name><Value>Consumidor final</Value>');
+  });
 });

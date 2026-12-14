@@ -11,7 +11,7 @@
  * software PIN; buyer + line snapshots
  * land on the fiscal_documents / fiscal_document_items rows.
  * - Consumidor final (customerId null) → buyer defaults to DIAN constants
- * (222222222222, '31', 'Consumidor final') without touching customers.
+ * (222222222222, '13', 'Consumidor final') without touching customers.
  * - Buyer snapshot immutability: mutating `customers.name` post-emission
  * leaves `fiscal_documents.buyer_name` unchanged.
  * - Line snapshot immutability: mutating `products.name` post-emission
@@ -906,6 +906,60 @@ describe('emitFiscalDocument', () => {
     expect(stored?.buyerTaxIdTypeCode).toBe('13');
     expect(stored?.buyerName).toBe(CONSUMIDOR_FINAL.name);
     expect(stored?.buyerEmail).toBeNull();
+    const customerXml =
+      /<cac:AccountingCustomerParty>.*<\/cac:AccountingCustomerParty>/.exec(
+        stored?.xmlRef ?? ''
+      )?.[0] ?? '';
+    expect(customerXml).toContain('schemeName="13"');
+    expect(customerXml).not.toContain('schemeID=');
+
+    // Punctuation-only taxId and legacy NIT-formatted 222222222222-7 also fall back to Consumidor final CC 13.
+    const nitRow = await db
+      .select({ id: identificationTypes.id })
+      .from(identificationTypes)
+      .where(and(eq(identificationTypes.tenantId, harness.tenantId), eq(identificationTypes.code, 'NIT')))
+      .get();
+    for (const [suffix, taxId, idTypeId] of [
+      ['punct', '---', null],
+      ['nit-cf', '222222222222-7', nitRow?.id ?? null],
+    ] as const) {
+      const custId = `cust-cf-${suffix}`;
+      await db.insert(customers).values({
+        id: custId,
+        tenantId: harness.tenantId,
+        name: `Legacy ${suffix}`,
+        email: `${suffix}@example.com`,
+        taxId,
+        identificationTypeId: idTypeId,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const edgeSaleId = await seedCompletedSale({
+        harness,
+        saleNumber: `SALE-CF-${suffix}`,
+        customerId: custId,
+      });
+      const edgeDoc = await emitFiscalDocument({
+        tx: db,
+        tenantId: harness.tenantId,
+        userId: harness.userId,
+        source: 'sale',
+        sourceId: edgeSaleId,
+        saleId: edgeSaleId,
+        kind: 'DEE',
+        adapter,
+      });
+      const edgeStored = await db
+        .select()
+        .from(fiscalDocuments)
+        .where(eq(fiscalDocuments.id, edgeDoc!.id))
+        .get();
+      expect(edgeStored?.buyerTaxId).toBe(CONSUMIDOR_FINAL.taxId);
+      expect(edgeStored?.buyerTaxIdTypeCode).toBe('13');
+      expect(edgeStored?.buyerName).toBe(CONSUMIDOR_FINAL.name);
+      expect(edgeStored?.buyerEmail).toBeNull();
+    }
   });
 
   it('copies the historical buyer type 31 onto a credit note without rewriting the original document', async () => {

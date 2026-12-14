@@ -131,14 +131,19 @@ export async function resolveBuyer(
     return consumidorFinalBuyer(null);
   }
 
-  const trimmedTaxId = row.taxId?.trim();
-  if (!trimmedTaxId || trimmedTaxId.replace(/\D/g, '') === CONSUMIDOR_FINAL.taxId) {
-    return consumidorFinalBuyer(row.id);
-  }
-
+  const trimmedTaxId = row.taxId?.trim() ?? '';
   let taxIdTypeCode = abbrToDianCode(
     readCatalogCode(tx, tenantId, identificationTypes, row.identificationTypeId)
   );
+  const baseTaxId =
+    taxIdTypeCode === '31' ? trimmedTaxId.replace(/\s*-\s*\d$/, '') : trimmedTaxId;
+  if (
+    !trimmedTaxId ||
+    baseTaxId.replace(/[.\s-]/g, '').length === 0 ||
+    baseTaxId.replace(/\D/g, '') === CONSUMIDOR_FINAL.taxId
+  ) {
+    return consumidorFinalBuyer(row.id);
+  }
 
   // Sanity: confirm the resolved code exists in the global catalog so
   // the composite FK on `fiscal_documents.(buyer_country_code,
