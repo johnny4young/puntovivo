@@ -33,7 +33,7 @@ export function FiscalContingencyIndicator() {
 
   return (
     <span
-      className="inline-flex self-end items-center gap-1.5 rounded-full bg-state-warning-soft px-3 py-1 text-xs font-semibold text-state-warning"
+      className="inline-flex self-end items-center gap-1.5 rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-700"
       title={t('fiscalContingency.title')}
       aria-label={t('fiscalContingency.badge', { count })}
     >

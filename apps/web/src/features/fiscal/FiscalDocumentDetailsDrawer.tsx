@@ -20,9 +20,9 @@ import {
   FiscalStatusBadge,
   type FiscalDocumentStatus,
 } from '@/components/fiscal/FiscalStatusBadge';
-import { CONTINGENCY_TYPE_LABELS } from './contingencyLabels';
 import { FiscalMaturityBadge } from '@/components/fiscal/FiscalMaturityBadge';
 import type { FiscalDocumentListItem } from '@/types';
+import { CONTINGENCY_TYPE_LABELS } from './contingencyLabels';
 import { fiscalIdentifierLabelKey } from './identifierLabel';
 
 /**
@@ -154,7 +154,7 @@ export function FiscalDocumentDetailsDrawer({
                   <DetailField
                     label={t('contingency.deadlineAt')}
                     value={
-                      <span className={item.contingency.isExpired ? 'text-state-danger' : ''}>
+                      <span className={item.contingency.isExpired ? 'text-danger-700' : ''}>
                         {formatDateTime(item.contingency.deadlineAt)}
                         {item.contingency.isExpired ? ` (${t('contingency.deadlineExpired')})` : ''}
                       </span>
