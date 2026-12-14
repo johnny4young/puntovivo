@@ -11,7 +11,7 @@ import { nanoid } from 'nanoid';
 
 import { createProductForImport, type ProductImportCache } from '../products/index.js';
 import { recordInventoryEntryForImport } from '../inventory/index.js';
-import { products, units, vatRates } from '../../db/schema.js';
+import { products, unitXProduct, units, vatRates } from '../../db/schema.js';
 import { resolveTenantCurrency } from '../../lib/currency.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
@@ -356,10 +356,18 @@ async function loadExistingKeys(
       ? await ctx.db
           .select({ barcode: products.barcode })
           .from(products)
+          .where(and(eq(products.tenantId, ctx.tenantId), inArray(products.barcode, barcodeKeys)))
+          .all()
+      : [];
+  const existingPackagingBarcodeRows =
+    barcodeKeys.length > 0
+      ? await ctx.db
+          .select({ barcode: unitXProduct.barcode })
+          .from(unitXProduct)
           .where(
             and(
-              eq(products.tenantId, ctx.tenantId),
-              inArray(sql<string>`trim(${products.barcode})`, barcodeKeys)
+              eq(unitXProduct.tenantId, ctx.tenantId),
+              inArray(unitXProduct.barcode, barcodeKeys)
             )
           )
           .all()
@@ -368,7 +376,7 @@ async function loadExistingKeys(
   return {
     skus: new Set(existingSkuRows.map(row => normalizeKey(row.sku))),
     barcodes: new Set(
-      existingBarcodeRows
+      [...existingBarcodeRows, ...existingPackagingBarcodeRows]
         .map(row => (row.barcode ? normalizeBarcode(row.barcode) : null))
         .filter((value): value is string => Boolean(value))
     ),
@@ -434,8 +442,14 @@ export async function previewLaunchProductImport(
 function isConflictError(error: unknown): boolean {
   return (
     (error instanceof TRPCError && error.code === 'CONFLICT') ||
-    (error instanceof Error && /UNIQUE constraint failed.*products/i.test(error.message))
+    (error instanceof Error &&
+      /UNIQUE constraint failed.*(products|unit_x_product)/i.test(error.message))
   );
+}
+
+function conflictField(error: unknown): 'sku' | 'barcode' {
+  const message = error instanceof Error ? error.message : '';
+  return /barcode/i.test(message) ? 'barcode' : 'sku';
 }
 
 export async function commitLaunchProductImport(
@@ -579,7 +593,7 @@ export async function commitLaunchProductImport(
       if (isConflictError(error)) {
         skippedRows.push({
           rowNumber: row.rowNumber,
-          issues: [{ code: 'concurrent_duplicate', field: 'sku' }],
+          issues: [{ code: 'concurrent_duplicate', field: conflictField(error) }],
         });
         continue;
       }

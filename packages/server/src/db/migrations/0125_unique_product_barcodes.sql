@@ -39,6 +39,21 @@ WHERE `barcode` IS NOT NULL
 		)
 		WHERE `rn` = 1
 	);--> statement-breakpoint
+UPDATE `unit_x_product`
+SET `barcode` = NULL
+WHERE `barcode` IS NOT NULL
+	AND EXISTS (
+		SELECT 1
+		FROM `products` AS `own`
+		INNER JOIN `products` AS `owner`
+			ON `owner`.`tenant_id` = `own`.`tenant_id`
+			AND `owner`.`barcode` = `unit_x_product`.`barcode`
+		WHERE `own`.`id` = `unit_x_product`.`product_id`
+			AND (
+				`owner`.`id` != `unit_x_product`.`product_id`
+				OR COALESCE(`unit_x_product`.`is_base`, 0) = 0
+			)
+	);--> statement-breakpoint
 PRAGMA foreign_keys=OFF;--> statement-breakpoint
 CREATE TABLE `__new_unit_x_product` (
 	`id` text PRIMARY KEY NOT NULL,

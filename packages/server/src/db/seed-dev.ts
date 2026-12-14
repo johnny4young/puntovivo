@@ -1938,6 +1938,7 @@ function buildProductDefinitions(target: number): DevProductDefinition[] {
       ...base,
       name: `${base.name} v${suffix}`,
       sku: buildSku(base.categorySlug, i),
+      barcode: null,
       initialStock: stock,
       providerIndex: i % 5,
     });

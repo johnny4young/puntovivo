@@ -96,6 +96,10 @@ describe('0125_unique_product_barcodes migration', () => {
       // Duplicate packaging barcode inside tenant-1: base unit wins over non-base.
       insertUxp.run('uxp-nonbase', 'prod-c', 'unit-b', 12, 0, 'PACK-DUP', now, now);
       insertUxp.run('uxp-base', 'prod-b', 'unit-a', 1, 1, '  PACK-DUP ', now, now);
+      // Cross-table collision: non-base packaging or another product's packaging duplicating prod-b's DUP-01 must clear,
+      // while prod-b's own base unit sharing its own barcode would be preserved.
+      insertUxp.run('uxp-cross-other', 'prod-c', 'unit-a', 1, 1, 'DUP-01', now, now);
+      insertUxp.run('uxp-cross-nonbase', 'prod-b', 'unit-b', 12, 0, 'DUP-01', now, now);
       // Second tenant shares the exact same packaging barcode.
       insertUxp.run('uxp-t2', 'prod-t2', 'unit-t2', 12, 0, 'PACK-DUP', now, now);
 
@@ -121,6 +125,8 @@ describe('0125_unique_product_barcodes migration', () => {
         .all() as Array<{ id: string; tenant_id: string | null; barcode: string | null }>;
       expect(uxpRows).toEqual([
         { id: 'uxp-base', tenant_id: 'tenant-1', barcode: 'PACK-DUP' },
+        { id: 'uxp-cross-nonbase', tenant_id: 'tenant-1', barcode: null },
+        { id: 'uxp-cross-other', tenant_id: 'tenant-1', barcode: null },
         { id: 'uxp-nonbase', tenant_id: 'tenant-1', barcode: null },
         { id: 'uxp-t2', tenant_id: 'tenant-2', barcode: 'PACK-DUP' },
       ]);

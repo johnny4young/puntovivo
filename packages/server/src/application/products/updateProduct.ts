@@ -375,6 +375,10 @@ export async function updateProduct(ctx: ProductMutationContext, input: UpdatePr
         });
       }
 
+      if (current.version !== input.version) {
+        assertVersionedWriteApplied('product', 0, input.version);
+      }
+
       const nextBarcode =
         updates.barcode !== undefined
           ? normalizeBarcode(updates.barcode)
