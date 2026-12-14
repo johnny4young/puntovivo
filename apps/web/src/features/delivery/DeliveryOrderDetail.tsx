@@ -281,7 +281,7 @@ export function DeliveryOrderDetail({ order, onAdvanced, onCancelled }: Delivery
             advanceMutation.isPending ||
             (nextStatus === 'dispatched' && !courierName.trim())
           }
-          className="inline-flex items-center justify-center gap-2 rounded-md bg-primary-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-800 disabled:cursor-not-allowed disabled:bg-secondary-300 disabled:text-secondary-600"
+          className="inline-flex items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary-800 disabled:cursor-not-allowed disabled:bg-secondary-300 disabled:text-secondary-600"
         >
           {t(`detail.advance.${order.status}`)}
         </button>

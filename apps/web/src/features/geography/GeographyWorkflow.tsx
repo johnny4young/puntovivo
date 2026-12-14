@@ -61,7 +61,7 @@ export function GeographyLevelNav({
             aria-controls={`geography-panel-${key}`}
             className={`flex min-h-[4.5rem] items-center gap-3 rounded-[1.1rem] border px-3.5 py-3 text-left transition-colors ${
               selected
-                ? 'border-primary-700 bg-primary-950 text-white shadow-sm'
+                ? 'border-primary-700 bg-primary-950 text-primary-foreground shadow-sm'
                 : 'border-transparent text-secondary-700 hover:border-line hover:bg-surface-2'
             }`}
             onClick={() => onChange(key)}
@@ -69,7 +69,7 @@ export function GeographyLevelNav({
             <span
               className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg border text-xs font-bold ${
                 selected
-                  ? 'border-white/20 bg-white/10 text-white'
+                  ? 'border-primary-foreground/20 bg-primary-foreground/10 text-primary-foreground'
                   : 'border-secondary-200 bg-white text-secondary-700'
               }`}
               aria-hidden="true"
@@ -83,7 +83,7 @@ export function GeographyLevelNav({
               </span>
               <span
                 className={`mt-1 block text-xs leading-4 ${
-                  selected ? 'text-white/70' : 'text-secondary-500'
+                  selected ? 'text-primary-foreground/70' : 'text-secondary-500'
                 }`}
               >
                 {t(`workflow.${key}`)}

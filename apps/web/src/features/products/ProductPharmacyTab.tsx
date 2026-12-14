@@ -406,7 +406,7 @@ function InvimaCatalogAutofill({
               </span>
               <button
                 type="button"
-                className="shrink-0 rounded-md bg-primary-700 px-2.5 py-1 font-medium text-white hover:bg-primary-800"
+                className="shrink-0 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primary-800"
                 onClick={() => {
                   form.setValue('pharmacy.activeIngredient', entry.activeIngredient, {
                     shouldDirty: true,
