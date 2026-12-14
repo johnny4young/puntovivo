@@ -50,8 +50,11 @@ function canManageProducts(role: UserRole | undefined): boolean {
   return role === 'admin' || role === 'manager';
 }
 
+const MARGIN_STALE_MS = 5 * 60_000;
+
+/** Last 30 days, rounded up so reopening the column within the stale time hits the cache. */
 function createMarginWindow() {
-  const to = new Date();
+  const to = new Date(Math.ceil(Date.now() / MARGIN_STALE_MS) * MARGIN_STALE_MS);
   const from = new Date(to.getTime() - 30 * 24 * 60 * 60 * 1000);
   return { fromDate: from.toISOString(), toDate: to.toISOString(), limit: 500 };
 }
@@ -92,7 +95,7 @@ export function ProductsPage() {
   const [marginWindow, setMarginWindow] = useState(createMarginWindow);
   const marginQuery = trpc.reports.profit.margin.useQuery(marginWindow, {
     enabled: isAdmin && showMarginColumn,
-    staleTime: 5 * 60_000,
+    staleTime: MARGIN_STALE_MS,
   });
   const marginByProduct = useMemo(() => {
     if (!isAdmin || !showMarginColumn || !marginQuery.data) return null;
@@ -531,13 +534,9 @@ export function ProductsPage() {
               {isAdmin && (
                 <button
                   type="button"
-                  aria-pressed={showMarginColumn}
                   onClick={() => {
-                    setShowMarginColumn(current => {
-                      const next = !current;
-                      if (next) setMarginWindow(createMarginWindow());
-                      return next;
-                    });
+                    if (!showMarginColumn) setMarginWindow(createMarginWindow());
+                    setShowMarginColumn(!showMarginColumn);
                   }}
                   data-testid="toggle-product-margin-column"
                   className={cn(
@@ -568,10 +567,7 @@ export function ProductsPage() {
                   <button
                     type="button"
                     className="btn-outline text-xs"
-                    onClick={() => {
-                      setMarginWindow(createMarginWindow());
-                      void marginQuery.refetch();
-                    }}
+                    onClick={() => void marginQuery.refetch()}
                   >
                     {t('errors:boundary.retry')}
                   </button>
