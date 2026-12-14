@@ -16,7 +16,8 @@
     "whatsapp": "WhatsApp",
     "receipt": "Ver recibo",
     "dismiss": "Sin recibo",
-    "actions": "Recibo"
+    "actions": "Recibo",
+    "paid": "Cobrado"
   },
   "checkout": {
     "kicker": "Caja",
@@ -71,7 +72,14 @@
     "shortcuts": {
       "quantity": "cantidad"
     },
-    "discountSuggested": "Sugerido -{{pct}}%"
+    "discountSuggested": "Sugerido -{{pct}}%",
+    "noStock": "Sin existencias",
+    "shortStock": "Solo hay {{count}}",
+    "weightSource": {
+      "label": "Etiqueta",
+      "scale": "Báscula",
+      "manual": "A mano"
+    }
   },
   "serials": {
     "title": "Series de {{name}}",
@@ -512,7 +520,13 @@
     "void": {
       "title": "Anular venta",
       "message": "Al anular esta venta se restaurará el stock de todos los artículos y se eliminará de los totales de ventas completadas. Esta acción no se puede deshacer.",
-      "confirmText": "Anular venta"
+      "confirmText": "Anular venta",
+      "cashOriginalShift": "Salida de efectivo en el turno original abierto ({{register}}).",
+      "cashActiveShift": "Turno original cerrado. La salida de efectivo se registrará en su turno abierto ({{register}}).",
+      "cashActiveShiftNeutral": "La salida de efectivo se registrará en su turno abierto ({{register}}).",
+      "cashShiftRequired": "Turno original cerrado. Abra un turno de caja para registrar la salida de efectivo.",
+      "cashShiftError": "No se pudo verificar su turno de caja. Reintente antes de anular.",
+      "cashCheckingShift": "Verificando turno de caja..."
     }
   },
   "quickSearch": {
@@ -677,6 +691,12 @@
         "unavailable": "No se pudo abrir la cámara. Busque el producto por nombre.",
         "busy": "Otra aplicación está usando la cámara. Ciérrela e intente de nuevo."
       }
+    },
+    "unknown": {
+      "title": "Este código no está en el catálogo",
+      "search": "Buscar por nombre",
+      "create": "Crear producto",
+      "dismiss": "Descartar"
     }
   },
   "printer": {
@@ -993,5 +1013,17 @@
       "inFavor": "saldo a favor",
       "pay": "Abonar"
     }
+  },
+  "catalog": {
+    "open": "Catálogo",
+    "close": "Ver el tiquete",
+    "loadError": "No se pudieron cargar los productos.",
+    "empty": "No hay productos en esta categoría.",
+    "soldOut": "Agotado",
+    "pages": "Páginas del catálogo",
+    "previous": "Anterior",
+    "next": "Siguiente",
+    "position_one": "{{page}} de {{pages}} · {{count}} producto",
+    "position_other": "{{page}} de {{pages}} · {{count}} productos"
   }
 }

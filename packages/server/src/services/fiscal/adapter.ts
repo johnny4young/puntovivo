@@ -31,6 +31,52 @@ import type {
 import type { FiscalEnvironment } from './cufe.js';
 import type { TaxKind } from '../../db/schema.js';
 
+/**
+ * Official DIAN Anexo Técnico FE 1.9 (Res. 000165/2023) — Credit Note (`NC`,
+ * TypeCode `91`) correction concepts for electronic invoices (`FEV`).
+ */
+export const DIAN_FEV_NC_CORRECTION_CONCEPTS = {
+  '1': 'Devolución parcial de los bienes y/o no aceptación parcial del servicio',
+  '2': 'Anulación de factura electrónica',
+  '3': 'Rebaja o descuento parcial o total',
+  '4': 'Ajuste de precio',
+  '5': 'Descuento comercial por pronto pago',
+  '6': 'Descuento comercial por volumen de ventas',
+} as const;
+
+/**
+ * Official DIAN Anexo Técnico DEE POS 1.0 (Res. 000165/2023) — Adjustment Note
+ * correction concepts (`NC` `94`, `ND` `93`) for POS equivalent documents (`DEE`).
+ */
+export const DIAN_DEE_NC_CORRECTION_CONCEPTS = {
+  '1': 'Devolución parcial de los bienes y/o no aceptación parcial del servicio',
+  '2': 'Anulación del documento equivalente electrónico',
+  '3': 'Rebaja o descuento parcial o total',
+  '4': 'Ajuste de precio',
+  '5': 'Otros',
+} as const;
+
+/** Backwards-compatible alias for electronic-invoice Credit Note concepts. */
+export const DIAN_NC_CORRECTION_CONCEPTS = DIAN_FEV_NC_CORRECTION_CONCEPTS;
+
+/**
+ * Official DIAN Anexo Técnico FE 1.9 — Debit Note (`ND`, TypeCode `92`)
+ * correction concepts.
+ */
+export const DIAN_ND_CORRECTION_CONCEPTS = {
+  '1': 'Intereses',
+  '2': 'Gastos por cobrar',
+  '3': 'Cambio del valor',
+  '4': 'Otros',
+} as const;
+
+export type DianFevNcCorrectionConceptCode = keyof typeof DIAN_FEV_NC_CORRECTION_CONCEPTS;
+export type DianDeeNcCorrectionConceptCode = keyof typeof DIAN_DEE_NC_CORRECTION_CONCEPTS;
+export type DianNcCorrectionConceptCode =
+  DianFevNcCorrectionConceptCode | DianDeeNcCorrectionConceptCode;
+export type DianNdCorrectionConceptCode = keyof typeof DIAN_ND_CORRECTION_CONCEPTS;
+export type DianCorrectionConceptCode = DianNcCorrectionConceptCode | DianNdCorrectionConceptCode;
+
 export interface FiscalAdapterTaxComponent {
   componentKey: string;
   taxKind: TaxKind;
@@ -80,6 +126,13 @@ export interface FiscalAdapterResolution {
   documentNumber: string;
 }
 
+/** Drawer that rang a sale. */
+export interface FiscalPosRegister {
+  registerName: string;
+  cashierName: string | null;
+  siteName: string | null;
+}
+
 /** Full input shape for `issue()`. */
 export interface FiscalAdapterIssueInput {
   tenantId: string;
@@ -106,12 +159,20 @@ export interface FiscalAdapterIssueInput {
   paymentMethod?: string | undefined;
   resolution: FiscalAdapterResolution;
   buyer: FiscalAdapterBuyer;
+  /** Drawer that rang the sale; the Colombian POS document must name it and its cashier. */
+  posRegister?: FiscalPosRegister | undefined;
+  /** An earlier attempt may have arrived, so this one must not take another number. */
+  submissionUnconfirmed?: boolean | undefined;
   /** Header totals — already computed by the orchestrator. */
   subtotal: number;
   ivaAmount: number;
   incAmount: number;
   icaAmount: number;
   discountAmount: number;
+  /** Optional header-level tip charge (`cac:AllowanceCharge` with `ChargeIndicator=true`). */
+  tipAmount?: number | undefined;
+  /** Optional header-level service charge (`cac:AllowanceCharge` with `ChargeIndicator=true`). */
+  serviceChargeAmount?: number | undefined;
   totalAmount: number;
   lines: FiscalAdapterLine[];
   /** Set when `source` is 'void' or 'return'. */
@@ -120,6 +181,11 @@ export interface FiscalAdapterIssueInput {
   originalKind?: FiscalDocumentKind | undefined;
   /** Number of the document a note corrects, for the note's billing reference. */
   originalDocumentNumber?: string | undefined;
+  /** Coded DIAN correction concept (`1`..`5` for NC, `1`..`4` for ND). */
+  correctionConceptCode?: string | undefined;
+  /** Human-readable correction description (falls back to official concept label when omitted). */
+  correctionDescription?: string | undefined;
+  /** Legacy free-text reason / country-specific reference reason (used by Chile DTE10). */
   reasonCode?: string | undefined;
   /**
    * Raw `tenants.settings` blob so country packs (MX, CL, ...) can
@@ -210,6 +276,9 @@ export type FiscalValidationIssueCode =
   | 'MISSING_RANGE'
   | 'MISSING_SOFTWARE'
   | 'MISSING_CERTIFICATE'
+  | 'MISSING_ORGANIZATION_TYPE'
+  | 'MISSING_TAX_LEVEL_CODE'
+  | 'MISSING_ISSUER_ADDRESS'
   | 'INVALID_ENVIRONMENT';
 
 export interface FiscalAdapterValidationIssue {

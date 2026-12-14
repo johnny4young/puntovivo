@@ -2,11 +2,12 @@ import { lazy, Suspense, useState, type KeyboardEvent, type RefObject } from 're
 import { useTranslation } from 'react-i18next';
 import { Check, ScanBarcode, Search, UserPlus, UserRound, X } from 'lucide-react';
 import { ariaKeyshortcutsFor, shortcutDisplayFor } from '@/lib/shortcuts';
-import { cn, formatNumber } from '@/lib/utils';
+import { cn, formatCurrency, formatNumber } from '@/lib/utils';
 import { filterByQuery } from '@/lib/textMatch';
 import { parseCommandBarMode, parseQuantityPrefix } from './commandBarGrammar';
 import type { RegisterBarAction } from './registerBarActions';
 import type { CommandBarCustomer } from './useCommandBarCustomers';
+import type { CommandBarProduct } from './useCommandBarProducts';
 import type { AttachedCustomer } from './useSalesCommandBar';
 import { isCameraScanSupported } from './cameraScan';
 import { usePhoneLayout } from './usePhoneLayout';
@@ -34,10 +35,14 @@ interface SalesQuickSearchBarProps {
   /** Matches for the text after `@`, looked up by the page. */
   customers?: readonly CommandBarCustomer[];
   isLoadingCustomers?: boolean;
+  /** Catalog matches for plain text; without them Enter opens the full search. */
+  products?: readonly CommandBarProduct[];
   /** Receives a code read by the phone camera, the same way a scanner read arrives. */
   onCameraCode?: ((code: string) => void) | undefined;
   /** Tries the submitted text as an exact code first; false falls back to the search. */
   onSubmitCode?: ((query: string) => Promise<boolean>) | undefined;
+  /** Escape with nothing of the bar's own left to cancel. */
+  onEscape?: (() => void) | undefined;
 }
 
 interface BarOption {
@@ -45,6 +50,8 @@ interface BarOption {
   label: string;
   detail?: string | null;
   hint?: string | null;
+  price?: string;
+  tag?: string | null;
   icon?: 'customer' | 'attached' | 'create' | 'walkIn';
   run: () => void;
 }
@@ -70,8 +77,10 @@ export function SalesQuickSearchBar({
   onCreateCustomer,
   customers = [],
   isLoadingCustomers = false,
+  products = [],
   onCameraCode,
   onSubmitCode,
+  onEscape,
 }: SalesQuickSearchBarProps) {
   const { t } = useTranslation('sales');
   const isPhone = usePhoneLayout();
@@ -81,7 +90,8 @@ export function SalesQuickSearchBar({
   const [rawActiveIndex, setActiveIndex] = useState(0);
   const [walkInArmed, setWalkInArmed] = useState(false);
   const mode = parseCommandBarMode(query);
-  const listOpen = mode.kind !== 'search' && !disabled;
+  const showsProducts = mode.kind === 'search' && mode.query !== '' && products.length > 0;
+  const listOpen = (mode.kind !== 'search' || showsProducts) && !disabled;
 
   const finish = (run: () => void) => {
     onQueryChange('');
@@ -128,6 +138,20 @@ export function SalesQuickSearchBar({
           ]
         : []),
     ];
+  } else if (showsProducts && !disabled) {
+    options = products.map(product => ({
+      id: `product-${product.id}`,
+      label: product.name,
+      detail:
+        product.stock !== null && product.stock > 0
+          ? `${product.sku} · ${t('cart.stock')} ${formatNumber(product.stock)}`
+          : product.sku,
+      tag: product.stock !== null && product.stock <= 0 ? t('cart.noStock') : null,
+      price: product.perUnit
+        ? `${formatCurrency(product.price)} / ${product.perUnit}`
+        : formatCurrency(product.price),
+      run: () => finish(product.pick),
+    }));
   }
   let emptyKey = 'commandBar.customer.none';
   if (mode.kind === 'action') emptyKey = 'commandBar.noActions';
@@ -169,6 +193,7 @@ export function SalesQuickSearchBar({
       else onPendingQuantityChange?.(null);
       return;
     }
+    if (event.key === 'Escape') onEscape?.();
     if (event.key === 'Backspace' && query === '' && pendingQuantity !== null) {
       event.preventDefault();
       onPendingQuantityChange?.(null);
@@ -181,18 +206,20 @@ export function SalesQuickSearchBar({
       onSubmit={event => {
         event.preventDefault();
         if (disabled) return;
-        if (listOpen) {
+        if (listOpen && !showsProducts) {
           if (activeOption?.id === 'walk-in' && !walkInArmed) return;
           activeOption?.run();
           return;
         }
         const submitted = mode.query;
+        // A typed code still wins over the highlighted match.
+        const search = () => (activeOption ? activeOption.run() : onSubmit(submitted));
         if (!onSubmitCode || !submitted.trim()) {
-          onSubmit(submitted);
+          search();
           return;
         }
         void onSubmitCode(submitted).then(added => {
-          if (!added) onSubmit(submitted);
+          if (!added) search();
         });
       }}
     >
@@ -312,8 +339,14 @@ export function SalesQuickSearchBar({
       )}
       {listOpen && (
         <div className="sales-command-menu" data-testid="sales-command-menu">
-          <p className="sales-cap px-3 pb-1 pt-2">
-            {t(mode.kind === 'action' ? 'commandBar.actionsTitle' : 'commandBar.customer.title')}
+          <p className={showsProducts ? 'sr-only' : 'sales-cap px-3 pb-1 pt-2'}>
+            {t(
+              showsProducts
+                ? 'quickSearch.label'
+                : mode.kind === 'action'
+                  ? 'commandBar.actionsTitle'
+                  : 'commandBar.customer.title'
+            )}
           </p>
           {options.length > 0 ? (
             <ul id={LISTBOX_ID} role="listbox" aria-label={t('quickSearch.label')}>
@@ -329,7 +362,9 @@ export function SalesQuickSearchBar({
                     className={cn('sales-command-option', index === activeIndex && 'is-active')}
                     // Keep focus in the bar so a scan right after still lands there.
                     onMouseDown={event => event.preventDefault()}
-                    onMouseEnter={() => {
+                    // A list that opens under a resting pointer must not change the choice.
+                    onMouseMove={event => {
+                      if (event.movementX === 0 && event.movementY === 0) return;
                       setWalkInArmed(true);
                       setActiveIndex(index);
                     }}
@@ -341,6 +376,14 @@ export function SalesQuickSearchBar({
                     </span>
                     {option.detail && (
                       <span className="truncate font-mono text-xs text-fg3">{option.detail}</span>
+                    )}
+                    {option.tag && (
+                      <span className="sales-tag bg-danger-50 text-danger-700">{option.tag}</span>
+                    )}
+                    {option.price && (
+                      <span className="font-numeric text-base font-bold text-fg1">
+                        {option.price}
+                      </span>
                     )}
                     {option.hint && (
                       <kbd className="pv-kbd" aria-hidden="true">

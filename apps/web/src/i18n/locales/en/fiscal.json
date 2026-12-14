@@ -86,8 +86,8 @@
     "deadlineExpired": "Expired",
     "type03": "Type 03 (Issuer)",
     "type04": "Type 04 (DIAN)",
+    "type08": "Type 08 (DIAN)",
     "legacy08": "Legacy 08",
-    "unclassified": "Unclassified",
     "causeIssuer": "Issuer connectivity outage",
     "causeDian": "DIAN service outage",
     "causeUnknown": "Unclassified"
@@ -169,17 +169,52 @@
         "nitDvSuggest": "Verification digit for {{nit}}: {{dv}}. Add it as {{nit}}-{{dv}}.",
         "nitDvMatch": "Verification digit is correct.",
         "nitDvMismatch": "Wrong verification digit — the correct one is {{dv}}. The DIAN would reject this.",
-        "dianOutageDeclared": "Declare DIAN service outage (Type 04)",
-        "dianOutageHelp": "Routes electronic invoices to DIAN contingency type 04 until you turn it off.",
-        "dianOutageActiveBadge": "Type 04 outage active",
+        "dianOutageDeclared": "Declare DIAN service outage",
+        "dianOutageHelp": "Invoices go out as type 04 and POS documents as type 08 until you turn it off.",
+        "dianOutageActiveBadge": "DIAN outage active",
         "contingencyResolution": "Type 03 resolution number",
         "contingencyPrefix": "Type 03 prefix",
         "contingencyRangeFrom": "Type 03 from",
-        "contingencyRangeTo": "Type 03 to"
+        "contingencyRangeTo": "Type 03 to",
+        "organizationType": "Person type",
+        "orgJuridica": "Legal entity (1)",
+        "orgNatural": "Individual (2)",
+        "taxLevelCode": "Tax responsibilities",
+        "taxRegimeCode": "VAT regime",
+        "regime48": "VAT liable (48)",
+        "regime49": "Non-VAT liable (49)",
+        "municipalityCode": "DANE municipality code (5 digits)",
+        "municipalityName": "Municipality",
+        "departmentCode": "DANE department code (2 digits)",
+        "departmentName": "Department",
+        "addressLine": "Fiscal address",
+        "postalZone": "Postal code",
+        "merchantRegistration": "Commercial registration",
+        "fiscalEmail": "Fiscal email"
+      },
+      "taxLevels": {
+        "O-13": "Large taxpayer (O-13)",
+        "O-15": "Self-withholder (O-15)",
+        "O-23": "VAT withholding agent (O-23)",
+        "O-47": "Simple tax regime (O-47)",
+        "R-99-PN": "Not applicable or other (R-99-PN)"
+      },
+      "placeholders": {
+        "merchantRegistration": "e.g. 0123456-78",
+        "municipalityCode": "e.g. 11001",
+        "municipalityName": "e.g. Bogotá, D.C.",
+        "departmentCode": "e.g. 11",
+        "departmentName": "e.g. Bogotá",
+        "addressLine": "e.g. Cra 7 # 71-21",
+        "postalZone": "e.g. 110221",
+        "fiscalEmail": "e.g. billing@company.co"
       },
       "issueCodes": {
         "MISSING_NIT": "Issuer NIT is missing or its verification digit is invalid",
-        "MISSING_SOFTWARE": "DIAN software ID or PIN is missing"
+        "MISSING_SOFTWARE": "DIAN software ID or PIN is missing",
+        "MISSING_ORGANIZATION_TYPE": "Issuer person type is required for production",
+        "MISSING_TAX_LEVEL_CODE": "DIAN tax responsibilities are required for production",
+        "MISSING_ISSUER_ADDRESS": "Fiscal address with DANE municipality and department codes is required for production"
       },
       "actions": {
         "save": "Save",

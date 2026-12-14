@@ -22,7 +22,7 @@ const DETAIL_TONE_CLASSES: Record<SetupStepTone, string> = {
   critical: 'border-danger-200 bg-danger-50/70 text-danger-800',
   warning: 'border-warning-200 bg-warning-50/70 text-warning-800',
   neutral: 'border-secondary-200 bg-secondary-50/80 text-secondary-700',
-  muted: 'border-secondary-200 bg-white text-secondary-500',
+  muted: 'border-secondary-200 bg-surface text-secondary-500',
 };
 
 /**

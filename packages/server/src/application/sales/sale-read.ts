@@ -19,6 +19,7 @@ import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { isPriceTier } from '@puntovivo/shared/price-tier';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  cashSessions,
   customers,
   fiscalDocuments,
   fiscalNumberingResolutions,
@@ -60,6 +61,8 @@ import { readCoFiscalSettings } from '../../services/fiscal/packs/co/settings.js
 import { readMxFiscalSettings } from '../../services/fiscal/packs/mx/settings.js';
 import { resolveTenantLocale } from '../../services/tenant-locale.js';
 import { listSaleItemSerialNumbers } from '../../services/product-serials.js';
+import { getPersistedSaleCashContribution } from '../../services/cash-session.js';
+import { getPersistedCashContribution } from './policies.js';
 import { accumulateSaleDeposits } from '../../services/payments/transfer-reconciliation.js';
 import type { DepositAccumulation } from './transfer-adjustment.js';
 
@@ -660,11 +663,29 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
   });
 
   const fiscalDocumentsList = await loadFiscalDocumentsForSale(db, tenantId, saleId);
+  const cashSession = sale.cashSessionId
+    ? await db
+        .select({
+          status: cashSessions.status,
+          registerName: cashSessions.registerName,
+        })
+        .from(cashSessions)
+        .where(and(eq(cashSessions.id, sale.cashSessionId), eq(cashSessions.tenantId, tenantId)))
+        .get()
+    : null;
+  const cashContributionAmount = await getPersistedSaleCashContribution(db, {
+    tenantId,
+    saleId,
+    fallbackAmount: getPersistedCashContribution(sale),
+  });
 
   const latestReturn = returns.at(-1) ?? null;
   const returnedAmount = returnHeaders.reduce((sum, row) => roundMoney(sum + row.refundAmount), 0);
   return {
     ...sale,
+    cashSessionStatus: cashSession?.status ?? null,
+    cashSessionRegisterName: cashSession?.registerName ?? null,
+    cashContributionAmount,
     priceTier: salePriceTier,
     // Compatibility aliases keep older receipt/history consumers readable;
     // the normalized `returns` array is authoritative for new code.

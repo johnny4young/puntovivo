@@ -8,6 +8,7 @@ import {
   FiscalStatusBadge,
   type FiscalDocumentStatus,
 } from '@/components/fiscal/FiscalStatusBadge';
+import { CONTINGENCY_TYPE_LABELS } from './contingencyLabels';
 import { FiscalMaturityBadge } from '@/components/fiscal/FiscalMaturityBadge';
 import { TablePagination } from '@/components/tables/TablePagination';
 import type { FiscalDocumentListItem } from '@/types';
@@ -220,15 +221,7 @@ export function FiscalDocumentListPage() {
                             className="inline-flex items-center rounded-full bg-state-warning-soft px-2 py-0.5 text-[11px] font-medium text-state-warning"
                             data-testid={`fiscal-contingency-type-${row.id}`}
                           >
-                            {t(
-                              row.contingency.typeCode === '04'
-                                ? 'contingency.type04'
-                                : row.contingency.typeCode === '03'
-                                  ? 'contingency.type03'
-                                  : row.contingency.typeCode === 'legacy_08'
-                                    ? 'contingency.legacy08'
-                                    : 'contingency.unclassified'
-                            )}
+                            {t(CONTINGENCY_TYPE_LABELS[row.contingency.typeCode])}
                           </span>
                         ) : null}
                       </div>

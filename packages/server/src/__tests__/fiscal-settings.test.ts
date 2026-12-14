@@ -442,6 +442,14 @@ describe('fiscalSettings.updateCo', () => {
       environment: 'produccion',
       softwareId: 'sw-1',
       softwarePin: '12301',
+      organizationType: '1',
+      taxLevelCode: 'O-47',
+      taxRegimeCode: '48',
+      municipalityCode: '11001',
+      municipalityName: 'Bogotá, D.C.',
+      departmentCode: '11',
+      departmentName: 'Bogotá',
+      addressLine: 'Carrera 7 # 71-21',
     });
     expect(result.ok).toBe(true);
     expect(result.settings).toMatchObject({
@@ -578,6 +586,17 @@ describe('fiscalSettings.updateCo', () => {
     expect(co).not.toHaveProperty('rangeFrom');
     expect(co).not.toHaveProperty('rangeTo');
     expect(co).toMatchObject({ nit: '900123456-8', softwareId: 'sw-1' });
+  });
+
+  it('guarda responsabilidades normalizadas y rechaza un municipio de otro departamento', async () => {
+    const caller = appRouter.createCaller(
+      createCtx({ tenantId: tenantA, userId: adminA, role: 'admin' })
+    );
+    const saved = await caller.fiscalSettings.updateCo({ taxLevelCode: 'O-13; O-15;O-13' });
+    expect(saved.settings.taxLevelCode).toBe('O-13;O-15');
+    await expect(
+      caller.fiscalSettings.updateCo({ municipalityCode: '05001', departmentCode: '11' })
+    ).rejects.toMatchObject({ cause: { errorCode: 'FISCAL_DANE_CODE_MISMATCH' } });
   });
 
   it('no toca otras ramas fiscales (preserva fiscal.mx)', async () => {

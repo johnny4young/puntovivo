@@ -4,6 +4,7 @@ import {
   colombiaPrePayrollInputSchema,
   type ColombiaPrePayrollInput,
 } from './calculator.js';
+import { resolveColombiaPayrollPolicy } from './policy.js';
 
 function input(overrides: Partial<ColombiaPrePayrollInput> = {}): ColombiaPrePayrollInput {
   return {
@@ -286,6 +287,35 @@ describe('Colombia reviewed pre-payroll calculator', () => {
       },
     });
     expect(result).toMatchObject({ status: 'blocked', blockers: ['deductions_exceed_earnings'] });
+  });
+
+  it('blocks provisional 2027 runs until annual parameters are confirmed, then calculates with the confirmed override', () => {
+    const base = input();
+    const provisional = calculateColombiaPrePayroll({ ...base, policyDate: '2027-02-01' });
+    expect(provisional).toMatchObject({
+      status: 'blocked',
+      blockers: ['annual_parameters_unconfirmed'],
+    });
+
+    const confirmedPolicy = resolveColombiaPayrollPolicy('2027-02-01', {
+      '2027': {
+        year: 2027,
+        minimumMonthlyWage: 1_900_000,
+        transportAssistance: 270_000,
+        note: 'Decreto SMMLV 2027 confirmado',
+        updatedAt: '2026-12-30T12:00:00.000Z',
+        updatedByUserId: 'admin-1',
+      },
+    });
+    expect(confirmedPolicy).not.toBeNull();
+    const confirmed = calculateColombiaPrePayroll(
+      { ...base, policyDate: '2027-02-01' },
+      { policy: confirmedPolicy! }
+    );
+    expect(confirmed).toMatchObject({
+      status: 'complete',
+      grossAmount: 2_270_000,
+    });
   });
 
   it('rejects a reviewed decision without a frozen evidence reference', () => {

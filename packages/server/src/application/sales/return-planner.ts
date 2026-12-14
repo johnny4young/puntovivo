@@ -1277,9 +1277,9 @@ export function buildReturnPlan(
     lines,
     allocations,
     currencyCode: sale.currencyCode,
-    // Tip and service charge are non-taxed header additions. Including them
-    // in the tax-exclusive subtotal keeps fiscal header and synthetic charge
-    // lines reconcilable without misrepresenting a product price.
+    // Tip and service charge are non-taxed header additions preserved in
+    // dedicated columns (`tipAmount`, `serviceChargeAmount`) and serialized
+    // as header-level `cac:AllowanceCharge` (`ChargeIndicator=true`) in UBL.
     subtotal: sumMoney([...lines.map(line => line.subtotal), tipAmount, serviceChargeAmount]),
     tipAmount,
     serviceChargeAmount,

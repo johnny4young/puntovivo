@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, WalletCards } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useTillStripSlot } from '@/components/layout/tillShell';
 import { CashierPaceStrip } from '@/features/sales/CashierPaceStrip';
+import { PaceToggleButton } from '@/features/sales/PaceToggleButton';
+import { SoundToggleButton } from '@/features/sales/SoundToggleButton';
 import { ariaKeyshortcutsFor } from '@/lib/shortcuts';
 import { formatDateTime } from '@/lib/utils';
 import type { CashSession, UserRole } from '@/types';
@@ -31,6 +34,7 @@ export function SalesShiftMenu({
 }: SalesShiftMenuProps) {
   const { t } = useTranslation('sales');
   const [open, setOpen] = useState(false);
+  const isTill = useTillStripSlot() !== null;
   const containerRef = useRef<HTMLDivElement>(null);
   const hasSupervisedClose = userRole === 'admin' || userRole === 'manager';
   const isHubGated = hubReachable === false;
@@ -96,6 +100,12 @@ export function SalesShiftMenu({
               )}
             </p>
           </div>
+          {isTill && (
+            <div className="mt-2.5 flex gap-1.5">
+              <SoundToggleButton />
+              <PaceToggleButton />
+            </div>
+          )}
           <div className="mt-2.5 flex flex-col gap-1.5">
             <button
               type="button"

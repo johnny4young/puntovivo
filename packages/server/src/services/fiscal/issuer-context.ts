@@ -68,6 +68,25 @@ const FISCAL_LIVE_OPERATIONAL_FIELDS: ReadonlyArray<readonly [country: string, f
   ['co', 'contingencyCurrentNumber'],
 ];
 
+/**
+ * CO issuer profile groups, outside the document hash, read live when a frozen
+ * payload predates them. A group is taken whole so two addresses never mix.
+ */
+const LIVE_CO_ISSUER_PROFILE_GROUPS: ReadonlyArray<readonly string[]> = [
+  ['organizationType'],
+  ['taxLevelCode', 'taxRegimeCode'],
+  [
+    'municipalityCode',
+    'municipalityName',
+    'departmentCode',
+    'departmentName',
+    'addressLine',
+    'postalZone',
+  ],
+  ['merchantRegistration'],
+  ['fiscalEmail'],
+];
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -114,8 +133,8 @@ export function withoutFiscalSecrets(settings: Record<string, unknown>): Record<
 }
 
 /**
- * Re-attach the live fiscal secrets to a frozen settings snapshot at
- * emission time. Only branches the snapshot already carries are touched.
+ * Re-attach to a frozen settings snapshot what emission reads live: the fiscal
+ * secrets, plus any CO issuer profile group the snapshot never had.
  */
 export function withLiveFiscalSecrets(
   frozen: Record<string, unknown> | undefined,
@@ -135,6 +154,21 @@ export function withLiveFiscalSecrets(
       ...(nextFiscal ?? frozenFiscal),
       [country]: { ...frozenBranch, [field]: liveValue },
     };
+  }
+  const frozenCo = asRecord((nextFiscal ?? frozenFiscal).co);
+  const liveCo = asRecord(liveFiscal.co);
+  if (frozenCo && liveCo) {
+    let coPatched: Record<string, unknown> | null = null;
+    for (const group of LIVE_CO_ISSUER_PROFILE_GROUPS) {
+      if (group.some(field => (frozenCo[field] ?? null) !== null)) continue;
+      for (const field of group) {
+        if (liveCo[field] === undefined) continue;
+        coPatched = { ...(coPatched ?? frozenCo), [field]: liveCo[field] };
+      }
+    }
+    if (coPatched) {
+      nextFiscal = { ...(nextFiscal ?? frozenFiscal), co: coPatched };
+    }
   }
   return nextFiscal ? { ...frozen, fiscal: nextFiscal } : frozen;
 }

@@ -96,19 +96,30 @@ describe('validateCoEmissionConfig', () => {
     };
     expect(Object.keys(readCoFiscalSettings(stored)).sort()).toEqual(
       [
+        'addressLine',
         'contingencyCurrentNumber',
         'contingencyPrefix',
         'contingencyRangeFrom',
         'contingencyRangeTo',
         'contingencyResolutionNumber',
+        'departmentCode',
+        'departmentName',
         'dianOutageDeclared',
         'dianOutageRestoredAt',
         'dianOutageStartedAt',
         'enabled',
         'environment',
+        'fiscalEmail',
+        'merchantRegistration',
+        'municipalityCode',
+        'municipalityName',
         'nit',
+        'organizationType',
+        'postalZone',
         'softwareId',
         'softwarePin',
+        'taxLevelCode',
+        'taxRegimeCode',
       ].sort()
     );
     const next = mergeCoFiscalSettingsIntoTenantSettings(stored, { softwareId: 'sw-1' });

@@ -86,8 +86,8 @@
     "deadlineExpired": "Vencido",
     "type03": "Tipo 03 (Emisor)",
     "type04": "Tipo 04 (DIAN)",
+    "type08": "Tipo 08 (DIAN)",
     "legacy08": "Histórico 08",
-    "unclassified": "Sin clasificar",
     "causeIssuer": "Falla de conectividad del emisor",
     "causeDian": "Indisponibilidad de la DIAN",
     "causeUnknown": "Sin clasificar"
@@ -169,17 +169,52 @@
         "nitDvSuggest": "Dígito de verificación de {{nit}}: {{dv}}. Escríbalo como {{nit}}-{{dv}}.",
         "nitDvMatch": "El dígito de verificación es correcto.",
         "nitDvMismatch": "Dígito de verificación incorrecto — el correcto es {{dv}}. La DIAN lo rechazaría.",
-        "dianOutageDeclared": "Declarar indisponibilidad de la DIAN (Tipo 04)",
-        "dianOutageHelp": "Emite facturas en contingencia tipo 04 hasta que desactive esta opción.",
-        "dianOutageActiveBadge": "Contingencia tipo 04 activa",
+        "dianOutageDeclared": "Declarar indisponibilidad de la DIAN",
+        "dianOutageHelp": "Las facturas salen como tipo 04 y los documentos POS como tipo 08 hasta que desactive esta opción.",
+        "dianOutageActiveBadge": "Contingencia DIAN activa",
         "contingencyResolution": "Resolución tipo 03",
         "contingencyPrefix": "Prefijo tipo 03",
         "contingencyRangeFrom": "Tipo 03 desde",
-        "contingencyRangeTo": "Tipo 03 hasta"
+        "contingencyRangeTo": "Tipo 03 hasta",
+        "organizationType": "Tipo de persona",
+        "orgJuridica": "Persona jurídica (1)",
+        "orgNatural": "Persona natural (2)",
+        "taxLevelCode": "Responsabilidades fiscales",
+        "taxRegimeCode": "Régimen IVA",
+        "regime48": "Responsable de IVA (48)",
+        "regime49": "No responsable de IVA (49)",
+        "municipalityCode": "Código municipio DANE (5 dígitos)",
+        "municipalityName": "Municipio",
+        "departmentCode": "Código departamento DANE (2 dígitos)",
+        "departmentName": "Departamento",
+        "addressLine": "Dirección fiscal",
+        "postalZone": "Código postal",
+        "merchantRegistration": "Matrícula mercantil",
+        "fiscalEmail": "Correo electrónico fiscal"
+      },
+      "taxLevels": {
+        "O-13": "Gran contribuyente (O-13)",
+        "O-15": "Autorretenedor (O-15)",
+        "O-23": "Agente de retención IVA (O-23)",
+        "O-47": "Régimen simple de tributación (O-47)",
+        "R-99-PN": "No aplica u otros (R-99-PN)"
+      },
+      "placeholders": {
+        "merchantRegistration": "ej. 0123456-78",
+        "municipalityCode": "ej. 11001",
+        "municipalityName": "ej. Bogotá, D.C.",
+        "departmentCode": "ej. 11",
+        "departmentName": "ej. Bogotá",
+        "addressLine": "ej. Cra 7 # 71-21",
+        "postalZone": "ej. 110221",
+        "fiscalEmail": "ej. facturacion@empresa.co"
       },
       "issueCodes": {
         "MISSING_NIT": "Falta el NIT del emisor o su dígito de verificación no es válido",
-        "MISSING_SOFTWARE": "Falta el identificador o el PIN del software DIAN"
+        "MISSING_SOFTWARE": "Falta el identificador o el PIN del software DIAN",
+        "MISSING_ORGANIZATION_TYPE": "El tipo de persona del emisor es obligatorio en producción",
+        "MISSING_TAX_LEVEL_CODE": "Las responsabilidades fiscales DIAN son obligatorias en producción",
+        "MISSING_ISSUER_ADDRESS": "La dirección fiscal con códigos DANE de municipio y departamento es obligatoria en producción"
       },
       "actions": {
         "save": "Guardar",

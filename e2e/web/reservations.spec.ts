@@ -157,7 +157,7 @@ test('future booking selects its day and conflicting booking shows the real loca
 });
 async function addTraditionalItem(page: Page, sku: string) {
   await page.locator('#sales-product-search-input').fill(sku);
-  await page.locator('#sales-product-search-input').press('Enter');
+  await page.keyboard.press('F5');
   await page
     .locator('tr', { has: page.getByText(sku) })
     .first()

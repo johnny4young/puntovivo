@@ -1,9 +1,16 @@
 import { createHash } from 'node:crypto';
 import { roundMoney } from '../../../../lib/money.js';
-import type { FiscalAdapterIssueInput, FiscalAdapterLine } from '../../adapter.js';
+import {
+  DIAN_DEE_NC_CORRECTION_CONCEPTS,
+  DIAN_FEV_NC_CORRECTION_CONCEPTS,
+  DIAN_ND_CORRECTION_CONCEPTS,
+  type FiscalAdapterIssueInput,
+  type FiscalAdapterLine,
+} from '../../adapter.js';
 import { computeNitVerificationDigit } from './nit.js';
 import {
   readCoFiscalSettings,
+  type CoFiscalSettings,
   type DianContingencyCause,
   type DianContingencyTypeCode,
 } from './settings.js';
@@ -12,28 +19,282 @@ const DIAN_SCHEME_AGENCY_ID = '195';
 const DIAN_SCHEME_AGENCY_NAME = 'CO, DIAN (Dirección de Impuestos y Aduanas Nacionales)';
 const DIAN_NIT_TYPE_CODE = '31';
 const DIAN_AUTH_PROVIDER_NIT = '800197268';
+const DIAN_DEFAULT_MERCHANT_REGISTRATION = '0000000-00';
+const DIAN_CONSUMIDOR_FINAL_ID = '222222222222';
+
+/** DIAN caps every POS extension value at 100 characters. */
+const POS_EXTENSION_VALUE_MAX = 100;
+
+/** Map Puntovivo payment methods to DIAN Table 13.3.4.2 PaymentMeansCode and PaymentMeans ID (1=Contado, 2=Crédito). */
+export function mapPaymentMethodToDianPaymentMeans(paymentMethod: string | null | undefined): {
+  paymentFormId: '1' | '2';
+  paymentMeansCode: string;
+} {
+  const normalized = (paymentMethod ?? 'cash').trim().toLowerCase();
+  if (normalized === 'credit') {
+    return { paymentFormId: '2', paymentMeansCode: 'ZZZ' };
+  }
+  if (normalized === 'cash') {
+    return { paymentFormId: '1', paymentMeansCode: '10' };
+  }
+  if (normalized === 'debit' || normalized === 'debit_card') {
+    return { paymentFormId: '1', paymentMeansCode: '49' };
+  }
+  if (normalized === 'card' || normalized === 'credit_card') {
+    return { paymentFormId: '1', paymentMeansCode: '48' };
+  }
+  if (normalized === 'transfer' || normalized === 'bank_transfer') {
+    return { paymentFormId: '1', paymentMeansCode: '47' };
+  }
+  if (normalized === 'nequi' || normalized === 'daviplata' || normalized === 'pse') {
+    return { paymentFormId: '1', paymentMeansCode: '42' };
+  }
+  return { paymentFormId: '1', paymentMeansCode: 'ZZZ' };
+}
+
+function buildDianAddressInner(args: {
+  municipalityCode?: string | null | undefined;
+  cityName?: string | null | undefined;
+  postalZone?: string | null | undefined;
+  departmentName?: string | null | undefined;
+  departmentCode?: string | null | undefined;
+  addressLine?: string | null | undefined;
+  countryCode?: string | null | undefined;
+}): string {
+  const countryCode = (args.countryCode ?? 'CO').trim().toUpperCase() || 'CO';
+  return (
+    (args.municipalityCode ? `<cbc:ID>${escapeXml(args.municipalityCode)}</cbc:ID>` : '') +
+    (args.cityName ? `<cbc:CityName>${escapeXml(args.cityName)}</cbc:CityName>` : '') +
+    (args.postalZone ? `<cbc:PostalZone>${escapeXml(args.postalZone)}</cbc:PostalZone>` : '') +
+    (args.departmentName
+      ? `<cbc:CountrySubentity>${escapeXml(args.departmentName)}</cbc:CountrySubentity>`
+      : '') +
+    (args.departmentCode
+      ? `<cbc:CountrySubentityCode>${escapeXml(args.departmentCode)}</cbc:CountrySubentityCode>`
+      : '') +
+    (args.addressLine
+      ? `<cac:AddressLine><cbc:Line>${escapeXml(args.addressLine)}</cbc:Line></cac:AddressLine>`
+      : '') +
+    `<cac:Country><cbc:IdentificationCode>${escapeXml(countryCode)}</cbc:IdentificationCode><cbc:Name languageID="es">${countryCode === 'CO' ? 'Colombia' : escapeXml(countryCode)}</cbc:Name></cac:Country>`
+  );
+}
+
+function buildSupplierPartyXml(
+  input: FiscalAdapterIssueInput,
+  settings: CoFiscalSettings,
+  issuerAttrs: string,
+  mode: 'draft' | 'dian'
+): string {
+  const issuerName = input.issuerName ?? input.issuerNit;
+  const organizationType = settings.organizationType ?? '1';
+  const taxRegimeCode = settings.taxRegimeCode ?? '48';
+  const taxLevelCode = settings.taxLevelCode ?? 'R-99-PN';
+  const issuerTaxSchemeCode = taxRegimeCode === '49' ? 'ZZ' : '01';
+  const merchantReg =
+    settings.merchantRegistration ?? (mode === 'draft' ? DIAN_DEFAULT_MERCHANT_REGISTRATION : null);
+  const useDraftAddressDefaults = mode === 'draft' && !settings.municipalityCode;
+  const addressInner = buildDianAddressInner({
+    municipalityCode: settings.municipalityCode ?? (useDraftAddressDefaults ? '11001' : null),
+    cityName: settings.municipalityName ?? (useDraftAddressDefaults ? 'Bogotá, D.C.' : null),
+    postalZone: settings.postalZone,
+    departmentName: settings.departmentName ?? (useDraftAddressDefaults ? 'Bogotá' : null),
+    departmentCode: settings.departmentCode ?? (useDraftAddressDefaults ? '11' : null),
+    addressLine:
+      settings.addressLine ?? (mode === 'draft' ? 'Dirección fiscal no registrada' : null),
+    countryCode: 'CO',
+  });
+  const contactXml = settings.fiscalEmail
+    ? `<cac:Contact><cbc:ElectronicMail>${escapeXml(settings.fiscalEmail)}</cbc:ElectronicMail></cac:Contact>`
+    : '';
+  const merchantRegNameXml = merchantReg ? `<cbc:Name>${escapeXml(merchantReg)}</cbc:Name>` : '';
+
+  return (
+    `<cac:AccountingSupplierParty>` +
+    `<cbc:AdditionalAccountID>${escapeXml(organizationType)}</cbc:AdditionalAccountID>` +
+    `<cac:Party>` +
+    `<cac:PartyName><cbc:Name>${escapeXml(issuerName)}</cbc:Name></cac:PartyName>` +
+    `<cac:PhysicalLocation><cac:Address>${addressInner}</cac:Address></cac:PhysicalLocation>` +
+    `<cac:PartyTaxScheme>` +
+    `<cbc:RegistrationName>${escapeXml(issuerName)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>` +
+    `<cbc:TaxLevelCode listName="${escapeXml(taxRegimeCode)}">${escapeXml(taxLevelCode)}</cbc:TaxLevelCode>` +
+    `<cac:RegistrationAddress>${addressInner}</cac:RegistrationAddress>` +
+    `${taxScheme(issuerTaxSchemeCode)}` +
+    `</cac:PartyTaxScheme>` +
+    `<cac:PartyLegalEntity>` +
+    `<cbc:RegistrationName>${escapeXml(issuerName)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>` +
+    `<cac:CorporateRegistrationScheme>` +
+    (input.resolution.prefix ? `<cbc:ID>${escapeXml(input.resolution.prefix)}</cbc:ID>` : '') +
+    merchantRegNameXml +
+    `</cac:CorporateRegistrationScheme>` +
+    `</cac:PartyLegalEntity>` +
+    contactXml +
+    `</cac:Party>` +
+    `</cac:AccountingSupplierParty>`
+  );
+}
+
+function isDeeFamily(input: FiscalAdapterIssueInput): boolean {
+  return input.kind === 'DEE' || input.originalKind === 'DEE';
+}
+
+function isConsumidorFinal(input: FiscalAdapterIssueInput): boolean {
+  return input.buyer.taxId.replace(/\D/g, '') === DIAN_CONSUMIDOR_FINAL_ID;
+}
+
+function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
+  const consumidorFinal = isConsumidorFinal(input);
+  const deeFamily = isDeeFamily(input);
+  const taxIdTypeCode = consumidorFinal ? '13' : input.buyer.taxIdTypeCode;
+  const buyerAttrs = companyIdAttributes(taxIdTypeCode, input.buyer.taxId);
+  const buyerAccountId = taxIdTypeCode === DIAN_NIT_TYPE_CODE ? '1' : '2';
+  const buyerRegime = buyerAccountId === '1' ? '48' : '49';
+  // DIAN rejects an equivalent document whose buyer tax scheme is not ZZ.
+  const buyerTaxSchemeCode = buyerRegime === '48' && !deeFamily ? '01' : 'ZZ';
+  const partyIdentification =
+    buyerAccountId === '2' || deeFamily
+      ? `<cac:PartyIdentification><cbc:ID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:ID></cac:PartyIdentification>`
+      : '';
+  // An anonymous sale must not carry a personal email into the fiscal document.
+  const buyerContact =
+    input.buyer.email && !consumidorFinal
+      ? `<cac:Contact><cbc:ElectronicMail>${escapeXml(input.buyer.email)}</cbc:ElectronicMail></cac:Contact>`
+      : '';
+
+  // The optional address groups stay out: customers have no DANE codes, and
+  // DIAN rejects a registration address without them.
+  return (
+    `<cac:AccountingCustomerParty>` +
+    `<cbc:AdditionalAccountID>${buyerAccountId}</cbc:AdditionalAccountID>` +
+    `<cac:Party>` +
+    partyIdentification +
+    `<cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName>` +
+    `<cac:PartyTaxScheme>` +
+    `<cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>` +
+    `<cbc:TaxLevelCode listName="${buyerRegime}">R-99-PN</cbc:TaxLevelCode>` +
+    `${taxScheme(buyerTaxSchemeCode)}` +
+    `</cac:PartyTaxScheme>` +
+    `<cac:PartyLegalEntity>` +
+    `<cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName>` +
+    `<cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>` +
+    `</cac:PartyLegalEntity>` +
+    buyerContact +
+    `</cac:Party>` +
+    `</cac:AccountingCustomerParty>`
+  );
+}
+
+function buildPaymentMeansXml(input: FiscalAdapterIssueInput): string {
+  const { paymentFormId, paymentMeansCode } = mapPaymentMethodToDianPaymentMeans(
+    input.paymentMethod
+  );
+  const dueDateXml =
+    paymentFormId === '2'
+      ? `<cbc:PaymentDueDate>${escapeXml(input.issueDate)}</cbc:PaymentDueDate>`
+      : '';
+  return (
+    `<cac:PaymentMeans>` +
+    `<cbc:ID>${paymentFormId}</cbc:ID>` +
+    `<cbc:PaymentMeansCode>${escapeXml(paymentMeansCode)}</cbc:PaymentMeansCode>` +
+    dueDateXml +
+    `</cac:PaymentMeans>`
+  );
+}
+
+function posExtension(
+  wrapper: string,
+  group: string,
+  pairs: ReadonlyArray<readonly [name: string, value: string]>
+): string {
+  const content = pairs
+    .map(
+      ([name, value]) =>
+        `<Name>${name}</Name><Value>${escapeXml(value.slice(0, POS_EXTENSION_VALUE_MAX))}</Value>`
+    )
+    .join('');
+  return `<ext:UBLExtension><ext:ExtensionContent><${wrapper}><${group}>${content}</${group}></${wrapper}></ext:ExtensionContent></ext:UBLExtension>`;
+}
+
+/** The three POS extensions: literal Name/Value pairs, each group in its own UBLExtension. */
+function buildDeePosExtensionsXml(
+  input: FiscalAdapterIssueInput,
+  settings: CoFiscalSettings
+): string {
+  if (input.kind !== 'DEE') return '';
+  const register = input.posRegister;
+  const location = [register?.siteName, settings.addressLine].filter(Boolean).join(' - ');
+  return (
+    posExtension('FabricanteSoftware', 'InformacionDelFabricanteDelSoftware', [
+      ['NombreApellido', 'Puntovivo'],
+      ['RazonSocial', 'Puntovivo POS'],
+      ['NombreSoftware', 'Puntovivo'],
+    ]) +
+    posExtension('BeneficiosComprador', 'InformacionBeneficiosComprador', [
+      ['Codigo', input.buyer.taxId],
+      ['NombresApellidos', input.buyer.name],
+      ['Puntos', '0'],
+    ]) +
+    posExtension('PuntoVenta', 'InformacionCajaVenta', [
+      ['PlacaCaja', register?.registerName || input.resolution.prefix || 'POS'],
+      ['UbicaciónCaja', location || 'Caja Principal'],
+      ['Cajero', register?.cashierName || 'POS'],
+      ['TipoCaja', 'POS'],
+      ['CódigoVenta', input.resolution.documentNumber],
+      ['SubTotal', amount(input.subtotal)],
+    ])
+  );
+}
 
 export interface DianContingencyMetadata {
-  /** Official DIAN Anexo Técnico FE 1.9 contingency type: `03` (issuer) or `04` (DIAN). */
   typeCode: DianContingencyTypeCode;
   cause: DianContingencyCause;
   reason?: string | undefined;
-  startedAtIso?: string | undefined;
-  serviceRestoredAtIso?: string | undefined;
-  deadlineAtIso?: string | undefined;
-  /** Override UUID schemeName when type 03 contingency hashes CUDE (no technicalKey). */
-  uuidSchemeName?: 'CUFE-SHA384' | 'CUDE-SHA384' | undefined;
 }
 
 export interface ColombiaUbl21BuildOptions {
   /** 'draft' preserves local inspection identifiers; 'dian' emits DIAN 1.9 / DEE POS 1.0 profile IDs. */
   mode?: 'draft' | 'dian';
-  /** Optional DIAN contingency metadata (type 03 issuer outage or type 04 DIAN outage). */
   contingency?: DianContingencyMetadata | undefined;
 }
 
+// Strip XML 1.0 illegal control characters and unpaired UTF-16 surrogates
+// before XML entity escaping so arbitrary cashier notes cannot break signing.
+function stripIllegalXmlChars(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i]! + input[i + 1]!;
+        i++;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      (code >= 0x20 && code <= 0x7e) ||
+      (code >= 0x80 && code <= 0xd7ff) ||
+      (code >= 0xe000 && code <= 0xfffd)
+    ) {
+      out += input[i]!;
+    }
+  }
+  return out;
+}
+
+function truncateCodePoints(input: string, maxCodePoints: number): string {
+  const points = Array.from(input);
+  return points.length <= maxCodePoints ? input : points.slice(0, maxCodePoints).join('');
+}
+
 function escapeXml(value: unknown): string {
-  return String(value ?? '')
+  return stripIllegalXmlChars(String(value ?? ''))
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -48,6 +309,7 @@ function amount(value: number): string {
 function taxName(code: string): string {
   if (code === '04') return 'INC';
   if (code === '03') return 'ICA';
+  if (code === 'ZZ') return 'No aplica';
   return 'IVA';
 }
 
@@ -179,13 +441,14 @@ function documentShape(
       namespace: 'urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2',
       line: 'CreditNoteLine',
       quantity: 'CreditedQuantity',
-      typeElement: 'CreditNoteTypeCode',
+      typeElement: 'CreditNoteTypeCode' as const,
       // 91 = nota crédito de la factura; 94 = nota de ajuste crédito al documento equivalente.
       typeCode: correctsInvoice ? '91' : '94',
+      monetaryTotal: 'LegalMonetaryTotal' as const,
       customizationId: '20',
       profileId: correctsInvoice
         ? 'DIAN 2.1: Nota Crédito de Factura Electrónica de Venta'
-        : 'DIAN 2.1: Nota de Ajuste al Documento Equivalente Electrónico',
+        : 'DIAN 2.1: Nota de ajuste crédito al documento equivalente',
     } as const;
   }
   if (kind === 'ND') {
@@ -194,23 +457,25 @@ function documentShape(
       namespace: 'urn:oasis:names:specification:ubl:schema:xsd:DebitNote-2',
       line: 'DebitNoteLine',
       quantity: 'DebitedQuantity',
-      typeElement: 'DebitNoteTypeCode',
-      // 92 = nota débito de la factura; 93 = nota de ajuste débito al documento equivalente.
+      // UBL 2.1 DebitNoteType has no DebitNoteTypeCode element in XSD.
+      typeElement: null,
       typeCode: correctsInvoice ? '92' : '93',
-      customizationId: '30',
+      monetaryTotal: 'RequestedMonetaryTotal' as const,
+      customizationId: correctsInvoice ? '30' : '20',
       profileId: correctsInvoice
         ? 'DIAN 2.1: Nota Débito de Factura Electrónica de Venta'
-        : 'DIAN 2.1: Nota de Ajuste Débito al Documento Equivalente Electrónico',
+        : 'DIAN 2.1: Nota de ajuste débito al documento equivalente',
     } as const;
   }
-  const typeCode = kind === 'FEV' ? (contingencyTypeCode ?? '01') : '20';
+  const typeCode = contingencyTypeCode ?? (kind === 'FEV' ? '01' : '20');
   return {
     root: 'Invoice',
     namespace: 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2',
     line: 'InvoiceLine',
     quantity: 'InvoicedQuantity',
-    typeElement: 'InvoiceTypeCode',
+    typeElement: 'InvoiceTypeCode' as const,
     typeCode,
+    monetaryTotal: 'LegalMonetaryTotal' as const,
     customizationId: kind === 'FEV' ? '10' : '20',
     profileId:
       kind === 'FEV'
@@ -252,13 +517,265 @@ function buildDianExtensions(input: FiscalAdapterIssueInput, documentCode: strin
     `<sts:QRCode>${escapeXml(qrUrl)}</sts:QRCode>` +
     `</sts:DianExtensions>` +
     `</ext:ExtensionContent></ext:UBLExtension>` +
+    buildDeePosExtensionsXml(input, settings) +
     `<ext:UBLExtension><ext:ExtensionContent/></ext:UBLExtension>` +
     `</ext:UBLExtensions>`
   );
 }
 
+export interface ColombiaLegalMonetaryTotals {
+  lineExtensionAmount: number;
+  taxExclusiveAmount: number;
+  taxInclusiveAmount: number;
+  allowanceTotalAmount: number;
+  chargeTotalAmount: number;
+  tipAmount: number;
+  serviceChargeAmount: number;
+  payableAmount: number;
+}
+
 /**
- * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 03 & 04).
+ * Compute DIAN UBL 2.1 `LegalMonetaryTotal` values obeying:
+ * `PayableAmount = TaxInclusiveAmount - AllowanceTotalAmount + ChargeTotalAmount`.
+ * `input.discountAmount` is strictly the header-level discount; line discounts are
+ * already reflected inside `input.subtotal` and each line's `LineExtensionAmount`.
+ */
+export function computeColombiaLegalMonetaryTotals(
+  input: Pick<
+    FiscalAdapterIssueInput,
+    | 'subtotal'
+    | 'ivaAmount'
+    | 'incAmount'
+    | 'icaAmount'
+    | 'discountAmount'
+    | 'tipAmount'
+    | 'serviceChargeAmount'
+    | 'lines'
+  >
+): ColombiaLegalMonetaryTotals {
+  const allowanceTotalAmount = Math.max(0, roundMoney(input.discountAmount));
+  const tipAmount = Math.max(0, roundMoney(input.tipAmount ?? 0));
+  const serviceChargeAmount = Math.max(0, roundMoney(input.serviceChargeAmount ?? 0));
+  const chargeTotalAmount = roundMoney(tipAmount + serviceChargeAmount);
+  const lineExtensionAmount = roundMoney(input.subtotal);
+  const taxExclusiveAmount = lineExtensionAmount;
+  const totalTax = roundMoney(input.ivaAmount + input.incAmount + input.icaAmount);
+  const taxInclusiveAmount = roundMoney(lineExtensionAmount + totalTax);
+  const payableAmount = roundMoney(taxInclusiveAmount - allowanceTotalAmount + chargeTotalAmount);
+
+  return {
+    lineExtensionAmount,
+    taxExclusiveAmount,
+    taxInclusiveAmount,
+    allowanceTotalAmount,
+    chargeTotalAmount,
+    tipAmount,
+    serviceChargeAmount,
+    payableAmount,
+  };
+}
+
+export type ColombiaMonetaryValidationResult =
+  | { ok: true; monetary: ColombiaLegalMonetaryTotals }
+  | { ok: false; message: string; details: Record<string, unknown> };
+
+/**
+ * Validate finiteness, non-negativity, line-extension parity, and
+ * `PayableAmount === totalAmount` before numbering allocation or signing.
+ */
+export function validateColombiaMonetaryTotals(
+  input: Pick<
+    FiscalAdapterIssueInput,
+    | 'subtotal'
+    | 'ivaAmount'
+    | 'incAmount'
+    | 'icaAmount'
+    | 'discountAmount'
+    | 'tipAmount'
+    | 'serviceChargeAmount'
+    | 'totalAmount'
+    | 'lines'
+  >
+): ColombiaMonetaryValidationResult {
+  const checkedFields: Array<[string, number]> = [
+    ['subtotal', input.subtotal],
+    ['ivaAmount', input.ivaAmount],
+    ['incAmount', input.incAmount],
+    ['icaAmount', input.icaAmount],
+    ['discountAmount', input.discountAmount],
+    ['tipAmount', input.tipAmount ?? 0],
+    ['serviceChargeAmount', input.serviceChargeAmount ?? 0],
+    ['totalAmount', input.totalAmount],
+  ];
+  for (const [field, value] of checkedFields) {
+    if (!Number.isFinite(value) || value < 0) {
+      return {
+        ok: false,
+        message: `DIAN monetary field ${field} must be a finite non-negative number (received ${String(value)})`,
+        details: { field, value },
+      };
+    }
+  }
+  const monetary = computeColombiaLegalMonetaryTotals(input);
+  if (input.lines.length > 0) {
+    const sumLineExtensions = roundMoney(
+      input.lines.reduce((sum, line) => sum + roundMoney(line.lineTotal - line.taxAmount), 0)
+    );
+    if (sumLineExtensions !== monetary.lineExtensionAmount) {
+      return {
+        ok: false,
+        message: `DIAN LineExtensionAmount (${monetary.lineExtensionAmount}) does not equal the sum of product lines (${sumLineExtensions})`,
+        details: { ...monetary, sumLineExtensions },
+      };
+    }
+  }
+  const expectedTotal = roundMoney(input.totalAmount);
+  if (monetary.payableAmount !== expectedTotal) {
+    return {
+      ok: false,
+      message: `DIAN LegalMonetaryTotal PayableAmount (${monetary.payableAmount}) does not equal document totalAmount (${expectedTotal})`,
+      details: { ...monetary, totalAmount: expectedTotal },
+    };
+  }
+  return { ok: true, monetary };
+}
+
+function formatMultiplierFactor(chargeAmount: number, baseAmount: number): string {
+  const factor = baseAmount > 0 ? Math.min(100, roundMoney((chargeAmount / baseAmount) * 100)) : 0;
+  return amount(factor);
+}
+
+export interface ResolvedDianDiscrepancyResponse {
+  referenceId: string;
+  responseCode: string;
+  description: string;
+}
+
+/** The return screens store these keys; a legal document needs readable Spanish. */
+const RETURN_REASON_LABELS: Record<string, string> = {
+  expired: 'Vencido o en mal estado',
+  duplicate: 'Compra duplicada',
+  wrong_item: 'Cambio de producto',
+  charge_error: 'Error de cobro',
+  other: '',
+};
+
+/**
+ * Resolve and validate the DIAN `<cac:DiscrepancyResponse>` payload. Notes on a
+ * FEV use the FE 1.9 tables (`NC` `1`..`6`, `ND` `1`..`4`); both notes on a DEE
+ * use the DEE 1.0 table (`1`..`5`).
+ * Returns `{ ok: true, value: null }` for non-note documents (FEV/DEE) and
+ * `{ ok: false, reason }` when a note lacks a valid concept or reference number.
+ */
+export function resolveDianDiscrepancyResponse(
+  input: Pick<
+    FiscalAdapterIssueInput,
+    | 'kind'
+    | 'originalKind'
+    | 'source'
+    | 'originalDocumentNumber'
+    | 'correctionConceptCode'
+    | 'correctionDescription'
+    | 'reasonCode'
+  >
+): { ok: true; value: ResolvedDianDiscrepancyResponse | null } | { ok: false; reason: string } {
+  if (input.kind !== 'NC' && input.kind !== 'ND') {
+    return { ok: true, value: null };
+  }
+
+  const referenceId = stripIllegalXmlChars(input.originalDocumentNumber ?? '').trim();
+  if (!referenceId) {
+    return {
+      ok: false,
+      reason: 'DIAN note is missing the referenced document number for DiscrepancyResponse',
+    };
+  }
+
+  // Both adjustment notes of an equivalent document share one concept table.
+  const catalog: Record<string, string> =
+    input.originalKind !== 'FEV'
+      ? DIAN_DEE_NC_CORRECTION_CONCEPTS
+      : input.kind === 'NC'
+        ? DIAN_FEV_NC_CORRECTION_CONCEPTS
+        : DIAN_ND_CORRECTION_CONCEPTS;
+
+  const explicitCode =
+    input.correctionConceptCode !== undefined ? input.correctionConceptCode.trim() : undefined;
+  const inferredCode =
+    explicitCode !== undefined
+      ? explicitCode
+      : input.kind === 'NC'
+        ? input.source === 'void'
+          ? '2'
+          : input.source === 'return'
+            ? '1'
+            : undefined
+        : undefined;
+
+  if (!inferredCode || !Object.hasOwn(catalog, inferredCode)) {
+    const allowed = Object.keys(catalog).join(', ');
+    return {
+      ok: false,
+      reason: `DIAN ${input.kind} requires a valid correction concept code (${allowed}); received ${JSON.stringify(explicitCode ?? null)}`,
+    };
+  }
+
+  const officialLabel = catalog[inferredCode]!;
+  const reason = stripIllegalXmlChars(input.correctionDescription ?? input.reasonCode ?? '').trim();
+  const rawDescription = Object.hasOwn(RETURN_REASON_LABELS, reason)
+    ? RETURN_REASON_LABELS[reason]!
+    : reason;
+  // DIAN CBF04/DBF04 expect Description >= 20 chars aligned with the official concept.
+  let composedDescription = rawDescription || officialLabel;
+  if (rawDescription && Array.from(rawDescription).length < 20) {
+    composedDescription = `${officialLabel}: ${rawDescription}`;
+  }
+  if (Array.from(composedDescription).length < 20) {
+    composedDescription = `${composedDescription} sobre documento ${referenceId}`;
+  }
+  const description = truncateCodePoints(composedDescription, 500);
+
+  return {
+    ok: true,
+    value: {
+      referenceId,
+      responseCode: inferredCode,
+      description,
+    },
+  };
+}
+
+function buildDiscrepancyResponseXml(
+  input: FiscalAdapterIssueInput,
+  mode: 'draft' | 'dian'
+): string {
+  if (input.kind !== 'NC' && input.kind !== 'ND') return '';
+  if (!input.originalCufe || !input.originalDocumentNumber) {
+    if (mode === 'dian') {
+      throw new Error('DIAN note requires originalCufe and originalDocumentNumber');
+    }
+    return '';
+  }
+  const resolved = resolveDianDiscrepancyResponse(input);
+  if (!resolved.ok) {
+    if (mode === 'dian') {
+      throw new Error(resolved.reason);
+    }
+    return '';
+  }
+  if (!resolved.value) return '';
+  const { referenceId, responseCode, description } = resolved.value;
+  return (
+    `<cac:DiscrepancyResponse>` +
+    `<cbc:ReferenceID>${escapeXml(referenceId)}</cbc:ReferenceID>` +
+    `<cbc:ResponseCode>${escapeXml(responseCode)}</cbc:ResponseCode>` +
+    `<cbc:Description>${escapeXml(description)}</cbc:Description>` +
+    `</cac:DiscrepancyResponse>`
+  );
+}
+
+/**
+ * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 03, 04 y 08).
  * In 'draft' mode it preserves the unsigned local inspection CustomizationID;
  * in 'dian' mode it emits the official DIAN profile IDs ready for XAdES-EPES signing.
  */
@@ -270,46 +787,59 @@ export function buildColombiaUbl21DraftXml(
   const mode = options.mode ?? 'draft';
   const contingencyTypeCode = options.contingency?.typeCode ?? null;
   const shape = documentShape(input.kind, input.originalKind, contingencyTypeCode);
+  // DIAN assigns no technical key to a contingency range, so type 03 hashes the PIN.
   const scheme =
-    options.contingency?.uuidSchemeName ?? (input.kind === 'FEV' ? 'CUFE-SHA384' : 'CUDE-SHA384');
+    input.kind === 'FEV' && contingencyTypeCode !== '03' ? 'CUFE-SHA384' : 'CUDE-SHA384';
   const uuid = `<cbc:UUID schemeID="${escapeXml(input.environment)}" schemeName="${scheme}">${escapeXml(documentCode)}</cbc:UUID>`;
   const currency = escapeXml(input.currencyCode);
 
-  const lineDiscountSum = roundMoney(
-    input.lines.reduce((sum, line) => sum + Math.max(0, line.discountAmount), 0)
-  );
-  // Only discounts above per-line discounts belong to header AllowanceTotalAmount,
-  // preserving PayableAmount = TaxInclusiveAmount - AllowanceTotalAmount + ChargeTotalAmount.
-  const headerAllowance = Math.max(0, roundMoney(input.discountAmount - lineDiscountSum));
-  const taxInclusiveAmount = roundMoney(input.totalAmount + headerAllowance);
-  const payableAmount = roundMoney(taxInclusiveAmount - headerAllowance);
+  const monetary = computeColombiaLegalMonetaryTotals(input);
 
-  const headerAllowanceXml =
-    headerAllowance > 0
-      ? `<cac:AllowanceCharge><cbc:ID>1</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>00</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Descuento comercial</cbc:AllowanceChargeReason><cbc:Amount currencyID="${currency}">${amount(headerAllowance)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(taxInclusiveAmount)}</cbc:BaseAmount></cac:AllowanceCharge>`
+  const headerAllowanceCharges: string[] = [];
+  if (monetary.allowanceTotalAmount > 0) {
+    const discountBase = Math.max(monetary.taxInclusiveAmount, monetary.allowanceTotalAmount);
+    headerAllowanceCharges.push(
+      `<cac:AllowanceCharge><cbc:ID>${headerAllowanceCharges.length + 1}</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>00</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Descuento comercial</cbc:AllowanceChargeReason><cbc:MultiplierFactorNumeric>${formatMultiplierFactor(monetary.allowanceTotalAmount, discountBase)}</cbc:MultiplierFactorNumeric><cbc:Amount currencyID="${currency}">${amount(monetary.allowanceTotalAmount)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(discountBase)}</cbc:BaseAmount></cac:AllowanceCharge>`
+    );
+  }
+  if (monetary.tipAmount > 0) {
+    // Clamp BaseAmount >= Amount so DIAN FAQ06/FAQ07 stay valid when a tip exceeds or applies to a zero-base ticket.
+    const tipBase = Math.max(monetary.taxInclusiveAmount, monetary.tipAmount);
+    headerAllowanceCharges.push(
+      `<cac:AllowanceCharge><cbc:ID>${headerAllowanceCharges.length + 1}</cbc:ID><cbc:ChargeIndicator>true</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>03</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Propina voluntaria</cbc:AllowanceChargeReason><cbc:MultiplierFactorNumeric>${formatMultiplierFactor(monetary.tipAmount, tipBase)}</cbc:MultiplierFactorNumeric><cbc:Amount currencyID="${currency}">${amount(monetary.tipAmount)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(tipBase)}</cbc:BaseAmount></cac:AllowanceCharge>`
+    );
+  }
+  if (monetary.serviceChargeAmount > 0) {
+    const discountedBase = Math.max(
+      0,
+      roundMoney(monetary.taxInclusiveAmount - monetary.allowanceTotalAmount)
+    );
+    const serviceBase = Math.max(discountedBase, monetary.serviceChargeAmount);
+    headerAllowanceCharges.push(
+      `<cac:AllowanceCharge><cbc:ID>${headerAllowanceCharges.length + 1}</cbc:ID><cbc:ChargeIndicator>true</cbc:ChargeIndicator><cbc:AllowanceChargeReasonCode>03</cbc:AllowanceChargeReasonCode><cbc:AllowanceChargeReason>Cargo por servicio</cbc:AllowanceChargeReason><cbc:MultiplierFactorNumeric>${formatMultiplierFactor(monetary.serviceChargeAmount, serviceBase)}</cbc:MultiplierFactorNumeric><cbc:Amount currencyID="${currency}">${amount(monetary.serviceChargeAmount)}</cbc:Amount><cbc:BaseAmount currencyID="${currency}">${amount(serviceBase)}</cbc:BaseAmount></cac:AllowanceCharge>`
+    );
+  }
+  const headerAllowanceXml = headerAllowanceCharges.join('');
+  const chargeTotalXml =
+    monetary.chargeTotalAmount > 0
+      ? `<cbc:ChargeTotalAmount currencyID="${currency}">${amount(monetary.chargeTotalAmount)}</cbc:ChargeTotalAmount>`
       : '';
 
-  // Keep the signed XML note factual: only include restoration/48h deadline text
-  // once `serviceRestoredAtIso` is actually recorded (avoid freezing provisional clocks).
   const contingencyNoteXml = options.contingency
     ? `<cbc:Note>${escapeXml(
         `CONTINGENCIA_TIPO_${options.contingency.typeCode}` +
           ` (${options.contingency.cause === 'dian_outage' ? 'DIAN' : 'EMISOR'})` +
-          (options.contingency.reason ? ` · ${options.contingency.reason}` : '') +
-          (options.contingency.serviceRestoredAtIso
-            ? ` · Restablecimiento: ${options.contingency.serviceRestoredAtIso}` +
-              (options.contingency.deadlineAtIso
-                ? ` · Plazo 48h: ${options.contingency.deadlineAtIso}`
-                : '')
-            : '')
+          (options.contingency.reason ? ` · ${options.contingency.reason}` : '')
       )}</cbc:Note>`
     : '';
 
-  // DIAN Anexo Técnico FE 1.9: InvoiceTypeCode 03 references the contingency invoice.
+  // DIAN rejects types 03 and 08 without a reference to the document handed to the buyer.
   const additionalDocRefXml =
-    options.contingency?.typeCode === '03' && input.kind === 'FEV'
-      ? `<cac:AdditionalDocumentReference><cbc:ID>${escapeXml(input.resolution.documentNumber)}</cbc:ID><cbc:IssueDate>${escapeXml(input.issueDate)}</cbc:IssueDate><cbc:DocumentTypeCode>03</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>`
+    contingencyTypeCode === '03' || contingencyTypeCode === '08'
+      ? `<cac:AdditionalDocumentReference><cbc:ID>${escapeXml(input.resolution.documentNumber)}</cbc:ID><cbc:IssueDate>${escapeXml(input.issueDate)}</cbc:IssueDate><cbc:DocumentTypeCode>${contingencyTypeCode}</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>`
       : '';
+
+  const discrepancyResponseXml = buildDiscrepancyResponseXml(input, mode);
 
   const billingReferenceXml =
     (input.kind === 'NC' || input.kind === 'ND') &&
@@ -318,15 +848,26 @@ export function buildColombiaUbl21DraftXml(
       ? `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${escapeXml(input.originalDocumentNumber)}</cbc:ID><cbc:UUID schemeName="${input.originalKind === 'FEV' ? 'CUFE-SHA384' : 'CUDE-SHA384'}">${escapeXml(input.originalCufe)}</cbc:UUID></cac:InvoiceDocumentReference></cac:BillingReference>`
       : '';
 
+  const settings = readCoFiscalSettings(input.tenantSettings);
   const issuerAttrs = companyIdAttributes(DIAN_NIT_TYPE_CODE, input.issuerNit);
-  const buyerAttrs = companyIdAttributes(input.buyer.taxIdTypeCode, input.buyer.taxId);
+  const supplierPartyXml = buildSupplierPartyXml(input, settings, issuerAttrs, mode);
+  const customerPartyXml = buildCustomerPartyXml(input);
+  const paymentMeansXml = buildPaymentMeansXml(input);
 
   const lines = input.lines
     .map(line => {
       const lineExtension = roundMoney(line.lineTotal - line.taxAmount);
       const baseUnitPrice =
         line.quantity > 0 ? roundMoney((lineExtension + line.discountAmount) / line.quantity) : 0;
-      return `<cac:${shape.line}><cbc:ID>${line.lineNumber}</cbc:ID><cbc:${shape.quantity} unitCode="${escapeXml(line.unitMeasureCode)}">${escapeXml(line.quantity)}</cbc:${shape.quantity}><cbc:LineExtensionAmount currencyID="${currency}">${amount(lineExtension)}</cbc:LineExtensionAmount>${line.discountAmount > 0 ? `<cac:AllowanceCharge><cbc:ID>1</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:Amount currencyID="${currency}">${amount(line.discountAmount)}</cbc:Amount></cac:AllowanceCharge>` : ''}<cac:TaxTotal><cbc:TaxAmount currencyID="${currency}">${amount(line.taxAmount)}</cbc:TaxAmount>${lineTaxSubtotals(input.currencyCode, line)}</cac:TaxTotal><cac:Item><cbc:Description>${escapeXml(line.productName)}</cbc:Description>${line.productSku ? `<cac:SellersItemIdentification><cbc:ID>${escapeXml(line.productSku)}</cbc:ID></cac:SellersItemIdentification>` : ''}</cac:Item><cac:Price><cbc:PriceAmount currencyID="${currency}">${amount(baseUnitPrice)}</cbc:PriceAmount><cbc:BaseQuantity unitCode="${escapeXml(line.unitMeasureCode)}">1</cbc:BaseQuantity></cac:Price></cac:${shape.line}>`;
+      const allowance =
+        line.discountAmount > 0
+          ? `<cac:AllowanceCharge><cbc:ID>1</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:Amount currencyID="${currency}">${amount(line.discountAmount)}</cbc:Amount></cac:AllowanceCharge>`
+          : '';
+      const taxTotal = `<cac:TaxTotal><cbc:TaxAmount currencyID="${currency}">${amount(line.taxAmount)}</cbc:TaxAmount>${lineTaxSubtotals(input.currencyCode, line)}</cac:TaxTotal>`;
+      // The UBL schema orders these two differently on invoice and note lines.
+      const allowanceAndTax =
+        shape.line === 'InvoiceLine' ? allowance + taxTotal : taxTotal + allowance;
+      return `<cac:${shape.line}><cbc:ID>${line.lineNumber}</cbc:ID><cbc:${shape.quantity} unitCode="${escapeXml(line.unitMeasureCode)}">${escapeXml(line.quantity)}</cbc:${shape.quantity}><cbc:LineExtensionAmount currencyID="${currency}">${amount(lineExtension)}</cbc:LineExtensionAmount>${allowanceAndTax}<cac:Item><cbc:Description>${escapeXml(line.productName)}</cbc:Description>${line.productSku ? `<cac:SellersItemIdentification><cbc:ID>${escapeXml(line.productSku)}</cbc:ID></cac:SellersItemIdentification>` : ''}</cac:Item><cac:Price><cbc:PriceAmount currencyID="${currency}">${amount(baseUnitPrice)}</cbc:PriceAmount><cbc:BaseQuantity unitCode="${escapeXml(line.unitMeasureCode)}">1</cbc:BaseQuantity></cac:Price></cac:${shape.line}>`;
     })
     .join('');
 
@@ -356,17 +897,22 @@ export function buildColombiaUbl21DraftXml(
     uuid +
     `<cbc:IssueDate>${escapeXml(input.issueDate)}</cbc:IssueDate>` +
     `<cbc:IssueTime>${escapeXml(input.issueTime)}</cbc:IssueTime>` +
-    `<cbc:${shape.typeElement}>${shape.typeCode}</cbc:${shape.typeElement}>` +
+    (shape.typeElement
+      ? `<cbc:${shape.typeElement}>${shape.typeCode}</cbc:${shape.typeElement}>`
+      : '') +
     contingencyNoteXml +
     `<cbc:DocumentCurrencyCode>${currency}</cbc:DocumentCurrencyCode>` +
     `<cbc:LineCountNumeric>${input.lines.length}</cbc:LineCountNumeric>` +
+    discrepancyResponseXml +
     billingReferenceXml +
     additionalDocRefXml +
-    `<cac:AccountingSupplierParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.issuerName ?? input.issuerNit)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.issuerName ?? input.issuerNit)}</cbc:RegistrationName><cbc:CompanyID ${issuerAttrs}>${escapeXml(input.issuerNit)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingSupplierParty>` +
-    `<cac:AccountingCustomerParty><cac:Party><cac:PartyName><cbc:Name>${escapeXml(input.buyer.name)}</cbc:Name></cac:PartyName><cac:PartyTaxScheme><cbc:RegistrationName>${escapeXml(input.buyer.name)}</cbc:RegistrationName><cbc:CompanyID ${buyerAttrs}>${escapeXml(input.buyer.taxId)}</cbc:CompanyID>${taxScheme('01')}</cac:PartyTaxScheme></cac:Party></cac:AccountingCustomerParty>` +
-    headerAllowanceXml +
+    supplierPartyXml +
+    customerPartyXml +
+    (input.kind === 'ND'
+      ? headerAllowanceXml + paymentMeansXml
+      : paymentMeansXml + headerAllowanceXml) +
     headerTaxTotals +
-    `<cac:LegalMonetaryTotal><cbc:LineExtensionAmount currencyID="${currency}">${amount(input.subtotal)}</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="${currency}">${amount(input.subtotal)}</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount currencyID="${currency}">${amount(taxInclusiveAmount)}</cbc:TaxInclusiveAmount><cbc:AllowanceTotalAmount currencyID="${currency}">${amount(headerAllowance)}</cbc:AllowanceTotalAmount><cbc:PayableAmount currencyID="${currency}">${amount(payableAmount)}</cbc:PayableAmount></cac:LegalMonetaryTotal>` +
+    `<cac:${shape.monetaryTotal}><cbc:LineExtensionAmount currencyID="${currency}">${amount(monetary.lineExtensionAmount)}</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="${currency}">${amount(monetary.taxExclusiveAmount)}</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount currencyID="${currency}">${amount(monetary.taxInclusiveAmount)}</cbc:TaxInclusiveAmount><cbc:AllowanceTotalAmount currencyID="${currency}">${amount(monetary.allowanceTotalAmount)}</cbc:AllowanceTotalAmount>${chargeTotalXml}<cbc:PayableAmount currencyID="${currency}">${amount(monetary.payableAmount)}</cbc:PayableAmount></cac:${shape.monetaryTotal}>` +
     lines +
     `</${shape.root}>`
   );

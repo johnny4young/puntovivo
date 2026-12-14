@@ -6,9 +6,17 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
-import { tenants } from '../../../db/schema.js';
+import {
+  fiscalDocuments,
+  fiscalEmissionIntents,
+  saleReturns,
+  sales,
+  tenants,
+  type FiscalDocumentKind,
+} from '../../../db/schema.js';
+import type { FiscalAdapterIssueInput } from '../adapter.js';
 import { validityBoundaryMs } from '../numbering/day-boundary.js';
 
 /**
@@ -204,4 +212,124 @@ export function checkResolutionUsable(
     };
   }
   return { ok: true };
+}
+
+/**
+ * Fill the header charges of a payload frozen before they existed. Old sales
+ * and voids omitted them; old returns already carry them as lines, so those
+ * payloads are complete and must not count the charge twice.
+ */
+export function hydrateLegacyHeaderCharges<
+  T extends Pick<
+    FiscalAdapterIssueInput,
+    'source' | 'sourceId' | 'tipAmount' | 'serviceChargeAmount' | 'lines'
+  >,
+>(db: DatabaseInstance, tenantId: string, adapterInput: T): T {
+  if (adapterInput.tipAmount !== undefined || adapterInput.serviceChargeAmount !== undefined) {
+    return adapterInput;
+  }
+  const chargesAreLines =
+    adapterInput.source === 'return' &&
+    adapterInput.lines.some(line =>
+      line.taxComponents?.some(component => component.componentKey.startsWith('return-adjustment:'))
+    );
+  if (chargesAreLines) return { ...adapterInput, tipAmount: 0, serviceChargeAmount: 0 };
+
+  const source = adapterInput.source === 'return' ? saleReturns : sales;
+  const charges = db
+    .select({ tipAmount: source.tipAmount, serviceChargeAmount: source.serviceChargeAmount })
+    .from(source)
+    .where(and(eq(source.id, adapterInput.sourceId), eq(source.tenantId, tenantId)))
+    .get();
+  return {
+    ...adapterInput,
+    tipAmount: charges?.tipAmount ?? 0,
+    serviceChargeAmount: charges?.serviceChargeAmount ?? 0,
+  };
+}
+
+const SALE_ORIGIN_DOCUMENT_KINDS: FiscalDocumentKind[] = ['DEE', 'FEV'];
+
+export interface OriginalSaleFiscalDocument {
+  cufe: string;
+  kind: FiscalDocumentKind;
+  documentNumber: string;
+  customerId: string | null;
+  buyerTaxId: string;
+  buyerTaxIdTypeCode: string;
+  buyerName: string;
+  buyerEmail: string | null;
+  buyerAddress: string | null;
+  buyerCity: string | null;
+  buyerDepartment: string | null;
+  buyerCountry: string | null;
+  currencyCode: string;
+  localeCode: string;
+  providerId: string | null;
+  status: string;
+}
+
+/** Look up the original sale's fiscal document (`DEE`/`FEV`) referenced by an `NC`/`ND`. */
+export function resolveOriginalSaleFiscalDocument(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): OriginalSaleFiscalDocument | undefined {
+  return tx
+    .select({
+      cufe: fiscalDocuments.cufe,
+      kind: fiscalDocuments.kind,
+      documentNumber: fiscalDocuments.documentNumber,
+      customerId: fiscalDocuments.customerId,
+      buyerTaxId: fiscalDocuments.buyerTaxId,
+      buyerTaxIdTypeCode: fiscalDocuments.buyerTaxIdTypeCode,
+      buyerName: fiscalDocuments.buyerName,
+      buyerEmail: fiscalDocuments.buyerEmail,
+      buyerAddress: fiscalDocuments.buyerAddress,
+      buyerCity: fiscalDocuments.buyerCity,
+      buyerDepartment: fiscalDocuments.buyerDepartment,
+      buyerCountry: fiscalDocuments.buyerCountry,
+      currencyCode: fiscalDocuments.currencyCode,
+      localeCode: fiscalDocuments.localeCode,
+      providerId: fiscalDocuments.providerId,
+      status: fiscalDocuments.status,
+    })
+    .from(fiscalDocuments)
+    .where(
+      and(
+        eq(fiscalDocuments.tenantId, tenantId),
+        eq(fiscalDocuments.source, 'sale'),
+        eq(fiscalDocuments.sourceId, saleId),
+        inArray(fiscalDocuments.kind, SALE_ORIGIN_DOCUMENT_KINDS)
+      )
+    )
+    .get();
+}
+
+/** Origin kind, falling back to the sale's intent while its document is still pending. */
+export function resolveOriginalSaleDocumentKind(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): FiscalDocumentKind | undefined {
+  return (
+    resolveOriginalSaleFiscalDocument(tx, tenantId, saleId)?.kind ??
+    tx
+      .select({ kind: fiscalEmissionIntents.kind })
+      .from(fiscalEmissionIntents)
+      .where(
+        and(
+          eq(fiscalEmissionIntents.tenantId, tenantId),
+          eq(fiscalEmissionIntents.source, 'sale'),
+          eq(fiscalEmissionIntents.sourceId, saleId),
+          inArray(fiscalEmissionIntents.kind, SALE_ORIGIN_DOCUMENT_KINDS)
+        )
+      )
+      .get()?.kind
+  );
+}
+
+/** A `pending-` CUFE is a local placeholder and must never reach a note's XML. */
+export function issuedCufe(document: { cufe: string } | undefined): string | undefined {
+  return document && !document.cufe.startsWith('pending-') ? document.cufe : undefined;
 }

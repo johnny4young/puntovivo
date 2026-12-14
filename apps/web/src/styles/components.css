@@ -552,7 +552,7 @@
    * lives here because it has to react to the strip.
    * ======================================================================== */
 
-  @media (min-width: 1280px) {
+  @media (min-width: 1280px) and (min-height: 900px) {
     .sales-pos-shell {
       height: calc(100dvh - 9.25rem);
     }
@@ -1490,6 +1490,67 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .sales-catalog {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-height: 0;
+  }
+
+  .sales-catalog-tabs {
+    display: flex;
+    flex: 1;
+    gap: 0.375rem;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .sales-catalog-tab {
+    flex: none;
+    min-height: 2.75rem;
+    padding: 0 0.875rem;
+    border-radius: 0.75rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--fg2);
+  }
+
+  .sales-catalog-tab:hover {
+    background: var(--surface-3);
+  }
+
+  .sales-catalog-tab[aria-pressed='true'] {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  /* Every page has the same three rows, so a product keeps its place. */
+  .sales-catalog-grid {
+    display: grid;
+    flex: 1;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: repeat(3, minmax(4.25rem, 1fr));
+    gap: 0.5rem;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .sales-catalog-pager {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .sales-catalog-open {
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 6rem;
+  }
+
   .sales-quick-choose {
     min-height: 2.25rem;
     padding: 0 0.25rem;
@@ -1733,6 +1794,7 @@
   .sales-total-figure {
     @apply font-numeric;
     margin-top: 0.25rem;
+    font-size: min(8.5rem, var(--total-fit, 8.5rem));
     font-variation-settings: 'wdth' 76;
     font-weight: 800;
     line-height: 1;
@@ -1969,6 +2031,14 @@
   .sale-pay-money-field input::-webkit-outer-spin-button {
     margin: 0;
     appearance: none;
+  }
+
+  .sale-pay-received-echo {
+    @apply font-numeric;
+    flex: none;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--fg3);
   }
 
   .sale-pay-keypad {
@@ -2497,6 +2567,38 @@
     padding: 0.75rem 1rem;
     border-radius: 1rem;
     background: var(--rail);
+    color: var(--rail-foreground);
+  }
+
+  .sales-scan-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border: 1.5px solid var(--danger-200);
+    border-radius: 1rem;
+    background: var(--danger-50);
+    color: var(--danger-800);
+  }
+
+  .sale-done-cap {
+    font-size: 0.875rem;
+    color: var(--rail-muted);
+  }
+
+  .sale-done-figure {
+    @apply font-numeric;
+    font-size: 3.5rem;
+    font-weight: 800;
+    line-height: 1.05;
+  }
+
+  .sale-done-strip[data-dock] .sale-done-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sale-done-strip[data-dock] .sale-pay-change-ways {
     color: var(--rail-foreground);
   }
 
@@ -3245,7 +3347,7 @@
   }
 
   /* `pos:` — the shell is bounded, so the dock pins by layout instead. */
-  @media (min-width: 1280px) and (min-height: 900px) {
+  @media (min-width: 1024px) and (min-height: 600px) {
     .sales-workbench-grid {
       grid-template-rows: minmax(0, 1fr);
     }
@@ -3274,6 +3376,335 @@
       flex: 1;
       min-height: 0;
       overflow-y: auto;
+    }
+  }
+
+  /* `till:` — real register screens. The workspace is one column as tall as the
+   * window: banners take their height from the register, and past its floor the
+   * column scrolls, so no key is ever out of reach. */
+  @variant till {
+    .operator-workspace:has(.sales-pos-shell) {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    .operator-workspace > .operator-canvas:has(.sales-pos-shell) {
+      display: grid;
+      flex: 1 0 auto;
+      grid-template-rows: minmax(0, 1fr);
+      height: 0;
+      min-height: 35rem;
+    }
+
+    .sales-pos-shell {
+      gap: 0.5rem;
+      height: 100%;
+    }
+
+    .sales-workbench-grid {
+      gap: 0.625rem;
+    }
+
+    .sales-ticket-column {
+      gap: 0.5rem;
+    }
+
+    /* The strip shares the header row, which is already the frame. */
+    .operator-header-deck .sales-register-strip {
+      gap: 0.5rem;
+      min-height: 0;
+      padding: 0;
+      border: 0;
+      background: none;
+    }
+
+    .sales-register-strip .font-display {
+      font-size: 1rem;
+    }
+
+    .sales-command-input {
+      min-height: 3rem;
+      /* The shell clips its overflow, focus ring included. */
+      margin: 0.25rem 0.25rem 0;
+    }
+
+    .sales-command-input input {
+      height: 2.625rem;
+    }
+
+    /* The line itself confirms the read; the slot only keeps the announcement. */
+    .sales-banner-slot:has(.sales-last-read) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .sale-done-strip {
+      padding: 0.625rem 0.875rem;
+    }
+
+    .sales-ticket-head {
+      min-height: 2rem;
+      padding: 0 0.75rem;
+    }
+
+    .sales-ticket-head span.sales-head-action-label {
+      display: none;
+    }
+
+    .sales-ticket-line {
+      scroll-margin-top: 2rem;
+      padding: 0.125rem 0.75rem;
+    }
+
+    .sales-ticket-row {
+      min-height: 2.75rem;
+    }
+
+    .sales-ticket-name {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 0.625rem;
+    }
+
+    .sales-ticket-name > button {
+      width: auto;
+      max-width: 100%;
+    }
+
+    .sales-ticket-meta {
+      margin-top: 0;
+    }
+
+    .sales-ticket-line[data-selected='false'] .sales-ticket-ref {
+      display: none;
+    }
+
+    .sales-ticket-total {
+      font-size: 1.1875rem;
+    }
+
+    .sales-ticket-line[data-read] .sales-ticket-row {
+      min-height: 3.5rem;
+    }
+
+    .sales-ticket-line[data-read] .sales-ticket-total {
+      font-size: 1.75rem;
+    }
+
+    .sales-ticket-details {
+      margin-top: 0;
+      padding-top: 0.125rem;
+      border-top: 0;
+    }
+
+    /* An empty ticket gives way to the keys, unless it still offers undo. */
+    .sales-ticket-column:has(.sales-quick-access)
+      .sales-ticket-scroll:has(.sales-empty-ticket):not(:has(.sales-cart-undo)) {
+      display: none;
+    }
+
+    .sales-quick-access {
+      display: flex;
+      gap: 0.5rem;
+    }
+
+    .sales-quick-access > * {
+      margin-top: 0;
+    }
+
+    .sales-quick-access > .sales-quick-keys {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .sales-quick-access[data-catalog] {
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .sales-quick-access[data-catalog] > .sales-quick-keys {
+      flex: none;
+      grid-auto-flow: row;
+      grid-auto-rows: 4.75rem;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      overflow: visible;
+    }
+
+    .sales-quick-access[data-catalog] > .sales-catalog {
+      flex: 1;
+    }
+
+    /* The loaders hold the room of what they bring, so nothing jumps under a tap. */
+    .sales-quick-access[data-catalog] > .sales-quick-keys-loading {
+      min-height: 10rem;
+    }
+
+    .sales-catalog > .sales-quick-keys-loading {
+      flex: 1;
+    }
+
+    /* Narrow tiles break the name in two lines; both must show above the price. */
+    @media (max-width: 1279.98px) {
+      .sales-catalog-grid {
+        grid-template-rows: repeat(3, minmax(4.75rem, 1fr));
+      }
+    }
+
+    /* While browsing mid-sale the ticket keeps only its newest line in view. */
+    .sales-ticket-column:has(.sales-ticket-line):has([data-catalog]) .sales-ticket-scroll {
+      max-height: 8.5rem;
+    }
+
+    @media (min-width: 1280px) {
+      .sales-quick-access[data-catalog] > .sales-quick-keys {
+        grid-template-columns: repeat(8, minmax(0, 1fr));
+      }
+
+      .sales-quick-access[data-catalog] > .sales-quick-keys-loading {
+        min-height: 4.75rem;
+      }
+
+      .sales-quick-access[data-catalog] > .sales-quick-keys .sales-quick-key {
+        padding-inline: 0.5rem;
+      }
+
+      /* Eight keys in a row leave the name the full width. */
+      .sales-quick-access[data-catalog] > .sales-quick-keys .sales-quick-key-swatch {
+        position: absolute;
+        right: 0.5rem;
+        bottom: 0.625rem;
+      }
+    }
+
+    .sales-settlement-dock {
+      gap: 0.5rem;
+      padding: 0.75rem;
+      overflow-y: auto;
+    }
+
+    .sales-total-card {
+      margin-top: 0.5rem;
+      padding: 0.625rem 0.875rem;
+    }
+
+    .sales-total-figure {
+      font-size: min(4.5rem, var(--total-fit, 4.5rem));
+    }
+
+    .sales-total-breakdown {
+      margin-top: 0.25rem;
+    }
+
+    .sales-dock-bottom {
+      gap: 0.5rem;
+    }
+
+    .sales-charge-key {
+      min-height: 3.5rem;
+    }
+
+    .sales-park-row svg {
+      display: none;
+    }
+
+    .sales-shortcut-strip {
+      min-height: 1.75rem;
+      padding: 0 0.25rem;
+      border: 0;
+      background: none;
+    }
+
+    /* Charge drawer: total, methods, received, change and confirm fit 720px. */
+    .drawer-shell:has(.sale-pay-summary) .modal-header,
+    .drawer-shell:has(.sale-pay-summary) .drawer-pinned-content,
+    .drawer-shell:has(.sale-pay-summary) .modal-footer {
+      padding-block: 0.5rem;
+    }
+
+    .drawer-shell:has(.sale-pay-summary) .modal-body {
+      padding-block: 0.75rem;
+    }
+
+    .sale-pay-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      column-gap: 1rem;
+    }
+
+    .sale-pay-summary > :not(.sale-pay-total-label, .sale-pay-total-figure) {
+      flex-basis: 100%;
+    }
+
+    .sale-pay-summary .sale-pay-total-figure {
+      margin: 0;
+      font-size: 2.5rem;
+    }
+
+    .sale-pay-tip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.25rem 0.75rem;
+      margin-bottom: 0.25rem;
+      padding-bottom: 0.5rem;
+    }
+
+    .sale-pay-tip > * {
+      margin-top: 0;
+    }
+
+    .sale-pay-footer > .sale-pay-change {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      padding: 0.5rem 1rem;
+      border-radius: 1rem;
+    }
+
+    .sale-pay-change-title {
+      padding-bottom: 0;
+    }
+
+    .sale-pay-change-figure {
+      font-size: 2.5rem;
+    }
+
+    .sale-pay-footer > .sale-pay-change .sale-pay-change-ways > span {
+      display: none;
+    }
+
+    .sale-pay-back,
+    .sale-pay-confirm {
+      min-height: 3.5rem;
+    }
+
+    /* Without a touch screen the amount is typed in its field. */
+    @media not all and (any-pointer: coarse) {
+      .sale-pay-keypad {
+        display: none;
+      }
+    }
+
+    @media (pointer: fine) {
+      .sales-ticket-row {
+        min-height: 2.5rem;
+      }
+
+      .sales-stepper,
+      .sales-ticket-remove > button {
+        width: 2.25rem;
+        height: 2.25rem;
+        min-height: 2.25rem;
+      }
     }
   }
 

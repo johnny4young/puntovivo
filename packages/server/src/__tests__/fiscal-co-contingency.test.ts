@@ -29,8 +29,11 @@ import {
   ColombiaDianAdapter,
   computeDianContingencyDeadline,
 } from '../services/fiscal/packs/co/dian-adapter.js';
-import { buildColombiaUbl21DraftXml } from '../services/fiscal/packs/co/ubl21-xml.js';
-import { computeCufe } from '../services/fiscal/cufe.js';
+import {
+  mergeCoFiscalSettingsIntoTenantSettings,
+  readCoFiscalSettings,
+} from '../services/fiscal/packs/co/settings.js';
+import { computeCude } from '../services/fiscal/cude.js';
 import type {
   FiscalAdapter,
   FiscalAdapterIssueInput,
@@ -186,31 +189,131 @@ function makeFevInput(overrides: Partial<FiscalAdapterIssueInput> = {}): FiscalA
   };
 }
 
-describe('DIAN contingency type 03 vs 04 (#665)', () => {
-  it('classifies local network/DNS failure as type 03 (issuer_outage) and never emits 08', async () => {
-    const dnsFailure: typeof fetch = async () => {
-      throw new TypeError('getaddrinfo ENOTFOUND vpfe-hab.dian.gov.co');
+const CONTINGENCY_RANGE = {
+  contingencyResolutionNumber: '18764000009999',
+  contingencyPrefix: 'CONT',
+  contingencyRangeFrom: 1,
+  contingencyRangeTo: 500,
+  contingencyCurrentNumber: 41,
+};
+
+function makeInputWithCo(
+  co: Record<string, unknown>,
+  overrides: Partial<FiscalAdapterIssueInput> = {}
+): FiscalAdapterIssueInput {
+  return makeFevInput({
+    tenantSettings: {
+      fiscal: {
+        co: { nit: '900373115-3', softwareId: 'sw-co-665', softwarePin: '12345', ...co },
+      },
+    },
+    ...overrides,
+  });
+}
+
+const soap = (body: string) =>
+  new Response(
+    `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>${body}</s:Body></s:Envelope>`,
+    { status: 200, headers: { 'Content-Type': 'application/soap+xml; charset=utf-8' } }
+  );
+const alreadyReceived = () =>
+  soap(
+    '<SendBillSyncResponse><SendBillSyncResult><b:ErrorMessage><c:string>Regla: 90, Rechazo: Documento procesado anteriormente.</c:string></b:ErrorMessage><b:IsValid>false</b:IsValid><b:StatusCode>99</b:StatusCode></SendBillSyncResult></SendBillSyncResponse>'
+  );
+const confirmed = () =>
+  soap(
+    '<GetStatusResponse><GetStatusResult><b:IsValid>true</b:IsValid><b:StatusCode>00</b:StatusCode></GetStatusResult></GetStatusResponse>'
+  );
+const down = () => new Response('Service Unavailable', { status: 503 });
+const offline = () => {
+  throw new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } });
+};
+
+function adapterAnswering(...steps: Array<() => Response>) {
+  const fetchSpy = vi.fn(async () => (steps.length > 1 ? steps.shift()! : steps[0]!)());
+  const adapter = new ColombiaDianAdapter({
+    credentials: testCert,
+    fetchImpl: fetchSpy as unknown as typeof fetch,
+    now: () => new Date('2026-11-26T14:30:00Z'),
+  });
+  return { adapter, fetchSpy };
+}
+
+describe('DIAN contingency types', () => {
+  it('signs a POS document as type 08 and never signs a note during a DIAN outage', async () => {
+    const dee = await adapterAnswering(down).adapter.issue(makeFevInput({ kind: 'DEE' }));
+    expect(dee.providerResponse).toMatchObject({ contingencyType: '08' });
+    expect(dee.xmlRef).toContain('<cbc:InvoiceTypeCode>08</cbc:InvoiceTypeCode>');
+    expect(dee.xmlRef).toContain('<cbc:DocumentTypeCode>08</cbc:DocumentTypeCode>');
+
+    const note = {
+      kind: 'NC' as const,
+      source: 'return' as const,
+      originalCufe: 'b'.repeat(96),
+      originalKind: 'FEV' as const,
+      originalDocumentNumber: 'SETP990000007',
+      correctionConceptCode: '1',
     };
-    const adapter = new ColombiaDianAdapter({
-      credentials: testCert,
-      fetchImpl: dnsFailure,
-      now: () => new Date('2026-11-26T14:30:00Z'),
+    for (const co of [{}, { dianOutageDeclared: true }]) {
+      await expect(
+        adapterAnswering(down).adapter.issue(makeInputWithCo(co, note))
+      ).rejects.toMatchObject({ normalizedKind: 'PROVIDER_5XX' });
+    }
+  });
+
+  it('keeps the ordinary number of an invoice when the issuer has no contingency range', async () => {
+    for (const co of [{}, { ...CONTINGENCY_RANGE, contingencyCurrentNumber: 500 }]) {
+      await expect(
+        adapterAnswering(offline).adapter.issue(makeInputWithCo(co))
+      ).rejects.toMatchObject({
+        normalizedKind: 'PROVIDER_5XX',
+        providerCode: 'ISSUER_NETWORK_UNAVAILABLE',
+      });
+    }
+  });
+
+  it('does not take a contingency number while DIAN may hold the first submission', async () => {
+    const timeout = () => {
+      throw new DOMException('The operation timed out.', 'TimeoutError');
+    };
+    await expect(
+      adapterAnswering(timeout).adapter.issue(makeInputWithCo(CONTINGENCY_RANGE))
+    ).rejects.toMatchObject({ providerCode: 'SUBMISSION_UNCONFIRMED' });
+    await expect(
+      adapterAnswering(offline).adapter.issue(
+        makeInputWithCo(CONTINGENCY_RANGE, { submissionUnconfirmed: true })
+      )
+    ).rejects.toMatchObject({ providerCode: 'SUBMISSION_UNCONFIRMED' });
+  });
+
+  it('confirms a number DIAN already holds instead of rejecting the document', async () => {
+    const first = await adapterAnswering(alreadyReceived, confirmed).adapter.issue(makeFevInput());
+    expect(first.status).toBe('accepted');
+
+    const signed = {
+      signedXml: '<Invoice/>',
+      cufe: 'c'.repeat(96),
+      environment: '2' as const,
+      kind: 'FEV' as const,
+      issuerNit: '900373115-3',
+      consecutive: 42,
+      previousProviderResponse: { contingencyType: '04' },
+    };
+    const retried = await adapterAnswering(
+      alreadyReceived,
+      confirmed
+    ).adapter.transmitSignedContingencyXml(signed);
+    expect(retried).toMatchObject({
+      status: 'accepted',
+      providerResponse: { contingencyType: '04' },
     });
 
-    const result = await adapter.issue(makeFevInput());
-    expect(result.status).toBe('contingency');
-    expect(result.providerResponse).toMatchObject({
-      contingencyType: '03',
-      contingencyCause: 'issuer_outage',
-      contingencyReason: 'ISSUER_NETWORK_UNAVAILABLE',
-      contingencyStartedAt: '2026-11-26T14:30:00.000Z',
-      serviceRestoredAt: null,
-      contingencyDeadlineAt: '2026-11-28T14:30:00.000Z',
-      contingencyDeadlineBasis: 'contingency_started',
-    });
-    expect(result.xmlRef).toContain('<cbc:InvoiceTypeCode>03</cbc:InvoiceTypeCode>');
-    expect(result.xmlRef).toContain('CONTINGENCIA_TIPO_03 (EMISOR)');
-    expect(result.xmlRef).not.toContain('CONTINGENCIA_TIPO_08');
+    await expect(
+      adapterAnswering(alreadyReceived, down).adapter.transmitSignedContingencyXml(signed)
+    ).rejects.toMatchObject({ providerCode: 'DIAN_STATUS_UNCONFIRMED' });
+    await expect(
+      adapterAnswering(offline).adapter.transmitSignedContingencyXml(signed)
+    ).rejects.toMatchObject({ normalizedKind: 'PROVIDER_5XX' });
   });
 
   it('classifies DIAN 503 service unavailable as type 04 (dian_outage) and never emits 08', async () => {
@@ -269,60 +372,45 @@ describe('DIAN contingency type 03 vs 04 (#665)', () => {
     expect(result.xmlRef).toContain('<cbc:InvoiceTypeCode>04</cbc:InvoiceTypeCode>');
   });
 
-  it('uses dedicated contingency type 03 numbering range when configured and recomputes CUFE', async () => {
-    const netErr: typeof fetch = async () => {
-      throw new TypeError('connect ENETUNREACH');
-    };
-    const adapter = new ColombiaDianAdapter({
-      credentials: testCert,
-      fetchImpl: netErr,
-      now: () => new Date('2026-11-26T14:30:00Z'),
-    });
+  it('numbers type 03 from its own range and hashes it with the software PIN', async () => {
+    const input = makeInputWithCo(CONTINGENCY_RANGE);
+    const result = await adapterAnswering(offline).adapter.issue(input);
 
-    const input = makeFevInput({
-      tenantSettings: {
-        fiscal: {
-          co: {
-            nit: '900373115-3',
-            softwareId: 'sw-co-665',
-            softwarePin: '12345',
-            contingencyResolutionNumber: '18764000009999',
-            contingencyPrefix: 'CONT',
-            contingencyRangeFrom: 1,
-            contingencyRangeTo: 500,
-            contingencyCurrentNumber: 41,
-          },
-        },
-      },
-    });
-    const result = await adapter.issue(input);
-
-    const expectedCufe = computeCufe({
-      documentNumber: 'CONT42',
-      issueDate: input.issueDate,
-      issueTime: input.issueTime,
-      subtotal: input.subtotal,
-      ivaAmount: input.ivaAmount,
-      incAmount: input.incAmount,
-      icaAmount: input.icaAmount,
-      totalAmount: input.totalAmount,
-      issuerNit: '900373115',
-      buyerIdNumber: '800123456',
-      environment: '2',
-      technicalKey: input.resolution.technicalKey!,
-    });
-
-    expect(result.cufe).toBe(expectedCufe);
+    expect(result.cufe).toBe(
+      computeCude({
+        documentNumber: 'CONT42',
+        issueDate: input.issueDate,
+        issueTime: input.issueTime,
+        subtotal: input.subtotal,
+        ivaAmount: input.ivaAmount,
+        incAmount: input.incAmount,
+        icaAmount: input.icaAmount,
+        totalAmount: input.totalAmount,
+        issuerNit: '900373115',
+        buyerIdNumber: '800123456',
+        environment: '2',
+        softwarePin: '12345',
+      })
+    );
     expect(result.providerResponse).toMatchObject({
       contingencyType: '03',
+      contingencyCause: 'issuer_outage',
+      contingencyReason: 'ISSUER_NETWORK_UNAVAILABLE',
       contingencyDocumentNumber: 'CONT42',
+      contingencyConsecutive: 42,
       contingencyResolutionNumber: '18764000009999',
+      contingencyDeadlineAt: '2026-11-28T14:30:00.000Z',
     });
-    expect(result.xmlRef).toContain('<cbc:ID>CONT42</cbc:ID>');
-    expect(result.xmlRef).toContain(
-      '<sts:InvoiceAuthorization>18764000009999</sts:InvoiceAuthorization>'
-    );
-    expect(result.xmlRef).toContain('<sts:Prefix>CONT</sts:Prefix>');
+    for (const fragment of [
+      '<cbc:InvoiceTypeCode>03</cbc:InvoiceTypeCode>',
+      'schemeName="CUDE-SHA384"',
+      'CONTINGENCIA_TIPO_03 (EMISOR)',
+      '<cac:AdditionalDocumentReference><cbc:ID>CONT42</cbc:ID>',
+      '<sts:InvoiceAuthorization>18764000009999</sts:InvoiceAuthorization>',
+      '<sts:Prefix>CONT</sts:Prefix>',
+    ]) {
+      expect(result.xmlRef).toContain(fragment);
+    }
   });
 
   it('computes 48-hour deadline from serviceRestoredAt when available, otherwise startedAt', () => {
@@ -340,79 +428,33 @@ describe('DIAN contingency type 03 vs 04 (#665)', () => {
       deadlineAtIso: '2026-11-28T18:00:00.000Z',
       deadlineBasis: 'service_restored',
     });
-
-    const xml = buildColombiaUbl21DraftXml(makeFevInput(), 'a'.repeat(96), {
-      mode: 'dian',
-      contingency: {
-        typeCode: '04',
-        cause: 'dian_outage',
-        reason: 'DIAN_HTTP_503',
-        startedAtIso: '2026-11-26T10:00:00.000Z',
-        serviceRestoredAtIso: '2026-11-26T18:00:00.000Z',
-        deadlineAtIso: restored.deadlineAtIso ?? undefined,
-      },
-    });
-    expect(xml).toContain('<cbc:InvoiceTypeCode>04</cbc:InvoiceTypeCode>');
-    expect(xml).toContain('Restablecimiento: 2026-11-26T18:00:00.000Z');
-    expect(xml).toContain('Plazo 48h: 2026-11-28T18:00:00.000Z');
   });
 
-  it('normalizes contingency summary safely for 03, 04, legacy 08, unclassified, non-CO and settled docs', () => {
-    const pastIso = '2020-01-01T00:00:00.000Z';
-    const pastDeadline = '2020-01-03T00:00:00.000Z';
+  it('summarizes signed contingencies only, and expires them once DIAN is back', () => {
+    const past = '2020-01-01T00:00:00.000Z';
+    const dian04 = { contingencyType: '04', contingencyCause: 'dian_outage' };
 
-    // Non-CO document without DIAN contingency metadata returns null.
-    expect(parseContingencySummary('contingency', pastIso, {}, 'es-MX')).toBeNull();
+    // A document that only waits for a retry has no legal deadline.
+    expect(parseContingencySummary('contingency', past, null)).toBeNull();
+    expect(parseContingencySummary('contingency', past, { contingencyType: '08' })).toMatchObject({
+      typeCode: 'legacy_08',
+      isExpired: false,
+    });
+    expect(
+      parseContingencySummary('contingency', past, { ...dian04, contingencyType: '08' })?.typeCode
+    ).toBe('08');
 
-    // Legacy 08 historical row surfaces as legacy_08 without inventing 03.
-    const legacy = parseContingencySummary(
-      'contingency',
-      pastIso,
-      { contingencyType: '08', reason: 'LEGACY' },
-      'es-CO'
-    );
-    expect(legacy?.typeCode).toBe('legacy_08');
-    expect(legacy?.isExpired).toBe(false);
-
-    // Unclassified CO contingency row stays unclassified.
-    const unclassified = parseContingencySummary('contingency', pastIso, {}, 'es-CO');
-    expect(unclassified?.typeCode).toBe('unclassified');
-    expect(unclassified?.isExpired).toBe(false);
-
-    // Open type 04 with service_restored past deadline IS expired.
-    const expired04 = parseContingencySummary(
-      'contingency',
-      pastIso,
-      {
-        contingencyType: '04',
-        contingencyCause: 'dian_outage',
-        serviceRestoredAt: pastIso,
-        contingencyDeadlineAt: pastDeadline,
-        contingencyDeadlineBasis: 'service_restored',
-      },
-      'es-CO'
-    );
-    expect(expired04?.typeCode).toBe('04');
-    expect(expired04?.isExpired).toBe(true);
-
-    // Settled (accepted) document with past deadline is NEVER flagged as expired.
-    const settled04 = parseContingencySummary(
-      'accepted',
-      pastIso,
-      {
-        contingencyType: '04',
-        contingencyCause: 'dian_outage',
-        serviceRestoredAt: pastIso,
-        contingencyDeadlineAt: pastDeadline,
-        contingencyDeadlineBasis: 'service_restored',
-      },
-      'es-CO'
-    );
-    expect(settled04?.isExpired).toBe(false);
+    expect(parseContingencySummary('contingency', past, dian04)?.isExpired).toBe(false);
+    const restored = { ...dian04, serviceRestoredAt: past };
+    expect(parseContingencySummary('contingency', past, restored)).toMatchObject({
+      deadlineAt: '2020-01-03T00:00:00.000Z',
+      isExpired: true,
+    });
+    expect(parseContingencySummary('accepted', past, restored)?.isExpired).toBe(false);
   });
 });
 
-describe('DIAN contingency worker retransmission & settings restoration (#665)', () => {
+describe('DIAN contingency worker retransmission and settings restoration', () => {
   let server: PuntovivoServer;
   let tenantId: string;
   let userId: string;
@@ -498,7 +540,7 @@ describe('DIAN contingency worker retransmission & settings restoration (#665)',
     await server.close();
   });
 
-  it('validates contingency range, resets cursor on range change, and scopes outage restoration to open type 04 docs only', async () => {
+  it('validates the contingency range and frees the held documents when DIAN is back', async () => {
     const db = getDatabase();
     const fresh = makeFreshContextFactory({
       db,
@@ -519,6 +561,9 @@ describe('DIAN contingency worker retransmission & settings restoration (#665)',
         contingencyRangeTo: 50,
       })
     ).rejects.toThrow();
+    await expect(caller.fiscalSettings.updateCo({ contingencyPrefix: null })).rejects.toThrow(
+      /needs a resolution/
+    );
 
     // Seed one open type 04 doc and one open type 03 doc.
     const doc04Id = `doc04-${nanoid(6)}`;
@@ -589,7 +634,8 @@ describe('DIAN contingency worker retransmission & settings restoration (#665)',
     const co = (updatedTenant?.settings as Record<string, Record<string, Record<string, unknown>>>)
       ?.fiscal?.co;
     expect(co?.dianOutageDeclared).toBe(false);
-    expect(co?.contingencyCurrentNumber).toBeNull();
+    // The same authorization keeps counting, so no number is issued twice.
+    expect(co?.contingencyCurrentNumber).toBe(10);
 
     const [doc04] = await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, doc04Id));
     const [doc03] = await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, doc03Id));
@@ -603,7 +649,12 @@ describe('DIAN contingency worker retransmission & settings restoration (#665)',
     const [ob03] = await db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outbox03Id));
     expect(ob04?.status).toBe('queued');
     expect(ob04?.attempts).toBe(0);
-    expect(ob03?.status).toBe('dead_letter');
+    // The declared outage held it too; its deadline does not depend on DIAN.
+    expect(ob03?.status).toBe('queued');
+
+    await caller.fiscalSettings.updateCo({ contingencyPrefix: 'CONTB' });
+    const reset = await db.select().from(tenants).where(eq(tenants.id, tenantId)).get();
+    expect(readCoFiscalSettings(reset!.settings).contingencyCurrentNumber).toBeNull();
 
     // Clean up test 1 outbox rows so test 2 claims only its own row.
     await db.delete(fiscalOutbox).where(eq(fiscalOutbox.tenantId, tenantId));
@@ -706,6 +757,11 @@ describe('DIAN contingency worker retransmission & settings restoration (#665)',
       providerId: 'co-dian-direct',
       status: 'queued',
       attempts: 0,
+      lastError: {
+        errorCode: 'NETWORK_TIMEOUT',
+        providerMessage: 'Fiscal adapter call exceeded 10000ms',
+        recoverable: true,
+      },
       payload: {
         countryCode: 'CO',
         providerId: 'co-dian-direct',
@@ -741,7 +797,40 @@ describe('DIAN contingency worker retransmission & settings restoration (#665)',
     ).toBe(200);
     expect(issueSpy).toHaveBeenCalledTimes(1);
 
-    // 2. Make outbox due immediately and tick again: must call transmitSignedContingencyXml, NOT issue.
+    // The earlier attempt timed out, so the adapter must know DIAN may hold it.
+    expect(issueSpy.mock.calls[0]![0].submissionUnconfirmed).toBe(true);
+
+    const declareOutage = async (declared: boolean) => {
+      const tenant = await db.select().from(tenants).where(eq(tenants.id, tenantId)).get();
+      await db
+        .update(tenants)
+        .set({
+          settings: mergeCoFiscalSettingsIntoTenantSettings(
+            tenant!.settings as Record<string, unknown>,
+            { dianOutageDeclared: declared }
+          ),
+        })
+        .where(eq(tenants.id, tenantId));
+    };
+    // 2. A declared outage holds the signed document: it is neither sent nor signed again.
+    await declareOutage(true);
+    await db
+      .update(fiscalOutbox)
+      .set({ nextRetryAt: new Date(Date.now() - 1000).toISOString() })
+      .where(eq(fiscalOutbox.id, outboxId));
+    await __withExpectedTestLogs(
+      [{ level: 'warn', module: 'fiscal-outbox-worker', message: 'outbox row failed' }],
+      async () => {
+        await worker!.tickOnce(tenantId);
+      }
+    );
+    expect(issueSpy).toHaveBeenCalledTimes(1);
+    expect(transmitSpy).not.toHaveBeenCalled();
+    const held = await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, docId)).get();
+    expect(held).toMatchObject({ documentNumber: 'CONT200', xmlRef: signedContingencyXml });
+    await declareOutage(false);
+
+    // 3. Once it is over, the retry sends the signed XML instead of issuing again.
     await db
       .update(fiscalOutbox)
       .set({ nextRetryAt: new Date(Date.now() - 1000).toISOString() })

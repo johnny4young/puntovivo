@@ -143,6 +143,7 @@ async function createOwnedServer(
     seedData,
     verbose,
     migrationsFolder,
+    appVersion,
     encryptionKey: options.encryptionKey,
     sqliteBusyTimeoutMs: options.sqliteBusyTimeoutMs,
   });

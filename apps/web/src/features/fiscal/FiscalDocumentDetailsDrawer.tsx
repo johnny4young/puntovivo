@@ -20,6 +20,7 @@ import {
   FiscalStatusBadge,
   type FiscalDocumentStatus,
 } from '@/components/fiscal/FiscalStatusBadge';
+import { CONTINGENCY_TYPE_LABELS } from './contingencyLabels';
 import { FiscalMaturityBadge } from '@/components/fiscal/FiscalMaturityBadge';
 import type { FiscalDocumentListItem } from '@/types';
 import { fiscalIdentifierLabelKey } from './identifierLabel';
@@ -125,15 +126,7 @@ export function FiscalDocumentDetailsDrawer({
               <>
                 <DetailField
                   label={t('contingency.typeLabel')}
-                  value={t(
-                    item.contingency.typeCode === '04'
-                      ? 'contingency.type04'
-                      : item.contingency.typeCode === '03'
-                        ? 'contingency.type03'
-                        : item.contingency.typeCode === 'legacy_08'
-                          ? 'contingency.legacy08'
-                          : 'contingency.unclassified'
-                  )}
+                  value={t(CONTINGENCY_TYPE_LABELS[item.contingency.typeCode])}
                 />
                 <DetailField
                   label={t('contingency.causeLabel')}

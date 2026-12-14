@@ -21,6 +21,7 @@ import {
   managerApprovalRequests,
   operationEffects,
   products,
+  saleItems,
   salePayments,
   saleReturns,
   sales,
@@ -114,7 +115,7 @@ async function seedProduct(args: { name: string; sku: string; stock: number; pri
   return productId;
 }
 
-async function seedCompletedCashSale(productId: string, amount = 11.9) {
+async function seedCompletedCashSale(productId: string, amount = 11.9, quantity = 1) {
   const result = await completeSale(buildContext(), {
     mode: 'fresh',
     customerId: null,
@@ -122,7 +123,7 @@ async function seedCompletedCashSale(productId: string, amount = 11.9) {
       {
         productId,
         unitId: baseUnitId,
-        quantity: 1,
+        quantity,
         unitPrice: amount,
         discount: 0,
       },
@@ -130,7 +131,7 @@ async function seedCompletedCashSale(productId: string, amount = 11.9) {
     paymentMethod: 'cash',
     paymentStatus: 'paid',
     status: 'completed',
-    amountReceived: amount,
+    amountReceived: amount * quantity,
     discountAmount: 0,
   });
   return (result.sale as { id: string }).id;
@@ -443,6 +444,36 @@ describe('returnSale ( approval boundary)', () => {
       approvalRequestId,
       approvedBy: approvalApproverId,
     });
+  });
+
+  it('keeps the grant usable when the correction concept is refused', async () => {
+    const productId = await seedProduct({
+      name: 'Return grant concept',
+      sku: `RT-GRANT-CONCEPT-${nanoid()}`,
+      stock: 5,
+    });
+    const saleId = await seedCompletedCashSale(productId, 11.9, 2);
+    const approvalRequestId = await seedApprovedRefundGrant(saleId);
+    const line = getDatabase()
+      .select({ id: saleItems.id })
+      .from(saleItems)
+      .where(eq(saleItems.saleId, saleId))
+      .get()!;
+    const cashier = buildContext({ user: { id: userId, role: 'cashier' } });
+    const partial = {
+      id: saleId,
+      approvalRequestId,
+      items: [{ saleItemId: line.id, quantity: 1 }],
+    };
+
+    await expect(
+      returnSale(cashier, { ...partial, correctionConceptCode: '2' })
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({ errorCode: 'FISCAL_CORRECTION_CONCEPT_INVALID' }),
+    });
+    await expect(
+      returnSale(cashier, { ...partial, correctionConceptCode: '1' })
+    ).resolves.toBeTruthy();
   });
 
   it('forces a normally direct manager through an exact grant after the shift cap', async () => {

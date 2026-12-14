@@ -38,9 +38,11 @@ import {
   checkResolutionUsable,
   isCountryFiscalEnabled,
   isDianEnabled,
+  issuedCufe,
+  resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
-import { resolveBuyer, resolveFiscalDocumentSnapshot } from './snapshots.js';
+import { resolveBuyer, resolveFiscalDocumentSnapshot, resolvePosRegister } from './snapshots.js';
 
 /**
  * Emit a fiscal document for a sale-lifecycle event (legacy synchronous
@@ -125,6 +127,8 @@ export async function emitFiscalDocument(
       subtotal: sales.subtotal,
       taxAmount: sales.taxAmount,
       discountAmount: sales.discountAmount,
+      tipAmount: sales.tipAmount,
+      serviceChargeAmount: sales.serviceChargeAmount,
       total: sales.total,
       roundingAdjustment: sales.roundingAdjustment,
     })
@@ -171,6 +175,8 @@ export async function emitFiscalDocument(
       subtotal: sale.subtotal,
       taxAmount: sale.taxAmount,
       discountAmount: sale.discountAmount,
+      tipAmount: sale.tipAmount,
+      serviceChargeAmount: sale.serviceChargeAmount,
       // The document carries the 2-decimal gross; payable rounding is settlement only.
       total: roundMoney(sale.total - sale.roundingAdjustment),
     },
@@ -211,6 +217,11 @@ export async function emitFiscalDocument(
   const documentNumber = `${resolution.prefix}${consecutive.toString().padStart(10, '0')}`;
   const { issueDate, issueTime } = splitIssueTimestamp(new Date(), locale.timezone);
 
+  const originalDocument =
+    kind === 'NC' || kind === 'ND'
+      ? resolveOriginalSaleFiscalDocument(tx, tenantId, saleId)
+      : undefined;
+
   const adapterInput: FiscalAdapterIssueInput = {
     tenantId,
     source,
@@ -223,9 +234,10 @@ export async function emitFiscalDocument(
     issuerNit: resolveFiscalIssuerTaxId(adapter.countryCode, tenantSettings, tenantId),
     issuerName: issuerName ?? undefined,
     tenantSettings,
-    currencyCode: locale.currency,
-    localeCode: locale.locale,
+    currencyCode: originalDocument?.currencyCode ?? locale.currency,
+    localeCode: originalDocument?.localeCode ?? locale.locale,
     paymentMethod: sale.paymentMethod,
+    posRegister: kind === 'DEE' ? resolvePosRegister(tx, tenantId, saleId) : undefined,
     resolution: {
       id: resolution.id,
       resolutionNumber: resolution.resolutionNumber,
@@ -234,16 +246,27 @@ export async function emitFiscalDocument(
       consecutive,
       documentNumber,
     },
-    buyer: {
-      taxId: buyer.taxId,
-      taxIdTypeCode: buyer.taxIdTypeCode,
-      name: buyer.name,
-      email: buyer.email,
-      address: buyer.address,
-      city: buyer.city,
-      department: buyer.department,
-      country: buyer.country,
-    },
+    buyer: originalDocument
+      ? {
+          taxId: originalDocument.buyerTaxId,
+          taxIdTypeCode: originalDocument.buyerTaxIdTypeCode,
+          name: originalDocument.buyerName,
+          email: originalDocument.buyerEmail,
+          address: originalDocument.buyerAddress,
+          city: originalDocument.buyerCity,
+          department: originalDocument.buyerDepartment,
+          country: originalDocument.buyerCountry,
+        }
+      : {
+          taxId: buyer.taxId,
+          taxIdTypeCode: buyer.taxIdTypeCode,
+          name: buyer.name,
+          email: buyer.email,
+          address: buyer.address,
+          city: buyer.city,
+          department: buyer.department,
+          country: buyer.country,
+        },
     subtotal: documentAmounts.subtotal,
     // bucketed from the frozen lines so an INC sale hashes its
     // consumption tax into the CUFE's '04' slot instead of the IVA one.
@@ -251,9 +274,15 @@ export async function emitFiscalDocument(
     incAmount: headerTaxTotals.incAmount,
     icaAmount: 0,
     discountAmount: documentAmounts.discountAmount,
+    tipAmount: documentAmounts.tipAmount ?? 0,
+    serviceChargeAmount: documentAmounts.serviceChargeAmount ?? 0,
     totalAmount: documentAmounts.total,
     lines: adapterLines,
-    originalCufe: args.originalCufe,
+    originalCufe: args.originalCufe ?? issuedCufe(originalDocument),
+    originalKind: args.originalKind ?? originalDocument?.kind,
+    originalDocumentNumber: args.originalDocumentNumber ?? originalDocument?.documentNumber,
+    correctionConceptCode: args.correctionConceptCode,
+    correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
   };
 
@@ -313,22 +342,22 @@ export async function emitFiscalDocument(
           documentNumber,
           cufe: issued.cufe,
           status: issued.status,
-          customerId: buyer.customerId,
-          buyerTaxId: buyer.taxId,
-          buyerTaxIdTypeCode: buyer.taxIdTypeCode,
-          buyerName: buyer.name,
-          buyerEmail: buyer.email,
-          buyerAddress: buyer.address,
-          buyerCity: buyer.city,
-          buyerDepartment: buyer.department,
-          buyerCountry: buyer.country,
+          customerId: originalDocument ? originalDocument.customerId : buyer.customerId,
+          buyerTaxId: adapterInput.buyer.taxId,
+          buyerTaxIdTypeCode: adapterInput.buyer.taxIdTypeCode,
+          buyerName: adapterInput.buyer.name,
+          buyerEmail: adapterInput.buyer.email,
+          buyerAddress: adapterInput.buyer.address,
+          buyerCity: adapterInput.buyer.city,
+          buyerDepartment: adapterInput.buyer.department,
+          buyerCountry: adapterInput.buyer.country,
           subtotal: documentAmounts.subtotal,
           taxAmount: documentAmounts.taxAmount,
           discountAmount: documentAmounts.discountAmount,
           totalAmount: documentAmounts.total,
-          currencyCode: locale.currency,
-          localeCode: locale.locale,
-          originalCufe: args.originalCufe ?? null,
+          currencyCode: adapterInput.currencyCode,
+          localeCode: adapterInput.localeCode,
+          originalCufe: adapterInput.originalCufe ?? null,
           reasonCode: args.reasonCode ?? null,
           providerId: issued.providerId,
           providerResponse: issued.providerResponse,

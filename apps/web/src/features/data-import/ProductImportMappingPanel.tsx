@@ -93,7 +93,7 @@ export function ProductImportMappingPanel({
               ))}
             </select>
           </div>
-          <span className="inline-flex w-fit rounded-full border border-primary-200 bg-white px-3 py-1.5 text-xs font-semibold text-primary-800">
+          <span className="inline-flex w-fit rounded-full border border-primary-200 bg-surface px-3 py-1.5 text-xs font-semibold text-primary-800">
             {knownFormat ? t('profiles.detected') : t('profiles.reviewRequired')}
           </span>
         </div>
@@ -144,7 +144,7 @@ export function ProductImportMappingPanel({
             {recognized.map(field => (
               <li
                 key={field}
-                className="rounded-full border border-line bg-white px-3 py-1 text-xs text-secondary-700"
+                className="rounded-full border border-line bg-surface px-3 py-1 text-xs text-secondary-700"
               >
                 {t('steps.map.pair', { column: mapping[field], field: t(`fields.${field}`) })}
               </li>

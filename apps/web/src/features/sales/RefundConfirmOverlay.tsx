@@ -262,7 +262,7 @@ function RefundConfirmOverlayContent({
                       active ? 'border-primary-500 bg-primary-500' : 'border-line-strong/60'
                     )}
                   >
-                    {active && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                    {active && <span className="h-1.5 w-1.5 rounded-full bg-primary-foreground" />}
                   </span>
                   {t(`sales:refund.reasons.${option}`)}
                 </button>

@@ -109,7 +109,7 @@ export function PurchaseDetailsContent({
                 <th className="px-4 py-3">{t('details.total')}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-secondary-200 bg-white">
+            <tbody className="divide-y divide-secondary-200 bg-surface">
               {purchase.items?.map(item => (
                 <tr key={item.id}>
                   <td className="px-4 py-3">

@@ -488,6 +488,15 @@
         "message": "Restoring a backup will replace the current local database and reload the app. Continue?",
         "confirm": "Restore Backup"
       },
+      "preMigration": {
+        "title": "Pre-migration backups",
+        "description": "Created before schema upgrades (keeps last 3).",
+        "restoreAction": "Restore",
+        "versionBadge": "v{{version}}",
+        "confirmTitle": "Restore pre-migration backup",
+        "confirmMessage": "Replaces the database with {{filename}}, discarding later changes, and reloads. Continue?",
+        "confirmCta": "Restore backup"
+      },
       "toast": {
         "desktopOnly": "Backup is available only in the desktop app",
         "desktopOnlyDetail": "Database backups are available only in the desktop app.",

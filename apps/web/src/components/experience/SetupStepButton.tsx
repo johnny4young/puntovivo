@@ -21,7 +21,7 @@ const STEP_TONE_CLASSES: Record<SetupStepTone, string> = {
   critical: 'border-danger-200 bg-danger-50/70 text-danger-800',
   warning: 'border-warning-200 bg-warning-50/70 text-warning-800',
   neutral: 'border-secondary-200 bg-secondary-50/80 text-secondary-700',
-  muted: 'border-secondary-200 bg-white text-secondary-500',
+  muted: 'border-secondary-200 bg-surface text-secondary-500',
 };
 
 /** A numbered, keyboard-operable step with status conveyed by text and color. */
@@ -44,7 +44,7 @@ export function SetupStepButton({
         'group flex min-h-28 flex-col items-start rounded-2xl border px-3.5 py-3 text-left transition-[border-color,background-color,box-shadow,transform] hover:-translate-y-0.5',
         active
           ? 'border-primary-300 bg-primary-50/80 shadow-[0_12px_28px_-22px_rgba(2,96,144,0.8)]'
-          : 'border-transparent bg-surface-2/65 hover:border-line hover:bg-white',
+          : 'border-transparent bg-surface-2/65 hover:border-line hover:bg-surface',
         className
       )}
       aria-current={active ? 'step' : undefined}

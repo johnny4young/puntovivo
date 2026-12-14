@@ -26,6 +26,7 @@ import {
   type FiscalEmissionIntentRow,
 } from '../../../db/schema.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
+import { writeAuditLog } from '../../audit-logs.js';
 import type { PuntovivoLogger } from '../../../logging/logger.js';
 import { resolveTenantLocale } from '../../tenant-locale.js';
 import {
@@ -48,13 +49,20 @@ import {
   toDocumentTaxComponentValues,
 } from './tax-lines.js';
 import {
+  hydrateLegacyHeaderCharges,
   isCountryFiscalEnabled,
   isDianEnabled,
   isPlainRecord,
   readLiveTenantSettings,
+  resolveOriginalSaleDocumentKind,
+  resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
-import { resolveBuyer, type FiscalMonetarySnapshot } from './snapshots.js';
+import {
+  resolveDianDiscrepancyResponse,
+  validateColombiaMonetaryTotals,
+} from '../packs/co/ubl21-xml.js';
+import { resolveBuyer, resolvePosRegister, type FiscalMonetarySnapshot } from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -126,6 +134,8 @@ export interface PrepareSaleFiscalIntentArgs {
   /** Buyer the customer asked the document to name, frozen instead of the customer row. */
   buyer?: ResolvedBuyer | undefined;
   originalCufe?: string | undefined;
+  correctionConceptCode?: string | undefined;
+  correctionDescription?: string | undefined;
   reasonCode?: string | undefined;
   environment?: FiscalEnvironment | undefined;
 }
@@ -250,6 +260,8 @@ export async function prepareSaleFiscalIntent(
     incAmount: headerTaxTotals.incAmount,
     icaAmount: 0,
     discountAmount: amounts.discountAmount,
+    tipAmount: amounts.tipAmount ?? 0,
+    serviceChargeAmount: amounts.serviceChargeAmount ?? 0,
     totalAmount: amounts.total,
     // Safe here only because `unnamedLine` is resolved above and blocks the
     // intent: toAdapterLines refuses a null name by throwing, and a missing
@@ -260,6 +272,8 @@ export async function prepareSaleFiscalIntent(
       args.originalCufe && !args.originalCufe.startsWith('pending-')
         ? args.originalCufe
         : undefined,
+    correctionConceptCode: args.correctionConceptCode,
+    correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
   };
 
@@ -291,6 +305,36 @@ export async function prepareSaleFiscalIntent(
         headerTaxAmount: amounts.taxAmount,
         ...headerTaxTotals,
       });
+    }
+  }
+  if (status === 'queued' && adapter.countryCode === 'CO') {
+    const monetaryCheck = validateColombiaMonetaryTotals(adapterInput);
+    if (!monetaryCheck.ok) {
+      status = 'blocked';
+      lastError = blockedError('monetary_total_mismatch', {
+        message: monetaryCheck.message,
+        ...monetaryCheck.details,
+      });
+    }
+  }
+  if (status === 'queued' && adapter.countryCode === 'CO' && (kind === 'NC' || kind === 'ND')) {
+    const existingOrigin = resolveOriginalSaleFiscalDocument(db, tenantId, saleId);
+    const discrepancy = resolveDianDiscrepancyResponse({
+      kind,
+      originalKind:
+        resolveOriginalSaleDocumentKind(db, tenantId, saleId) ??
+        (args.correctionConceptCode === '6' ? 'FEV' : undefined),
+      source,
+      // Reference number is finalized on materialization; validate the concept code here
+      // so invalid notes stay durably blocked instead of consuming a consecutive.
+      originalDocumentNumber: existingOrigin?.documentNumber ?? 'PENDING',
+      correctionConceptCode: args.correctionConceptCode,
+      correctionDescription: args.correctionDescription,
+      reasonCode: args.reasonCode,
+    });
+    if (!discrepancy.ok) {
+      status = 'blocked';
+      lastError = blockedError('invalid_discrepancy_response', { reason: discrepancy.reason });
     }
   }
   if (status === 'queued') {
@@ -421,6 +465,68 @@ export function refreshBlockedIntentIssuerContract(
       environment: resolveFiscalHashEnvironment(countryCode, liveSettings),
     },
   };
+}
+
+/**
+ * Re-arm every intent of one country that was waiting only for its issuer
+ * configuration, so completing the settings resumes emission by itself.
+ */
+export function rearmConfigurationBlockedIntents(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    actorId: string;
+    countryCode: string;
+    liveSettings: Record<string, unknown>;
+  }
+): number {
+  const nowIso = new Date().toISOString();
+  const ownedAndBlocked = and(
+    eq(fiscalEmissionIntents.tenantId, args.tenantId),
+    eq(fiscalEmissionIntents.status, 'blocked')
+  );
+  const blocked = tx
+    .select({
+      id: fiscalEmissionIntents.id,
+      attempts: fiscalEmissionIntents.attempts,
+      payload: fiscalEmissionIntents.payload,
+      lastError: fiscalEmissionIntents.lastError,
+    })
+    .from(fiscalEmissionIntents)
+    .where(ownedAndBlocked)
+    .all();
+  let rearmed = 0;
+  for (const row of blocked) {
+    const payload = refreshBlockedIntentIssuerContract(
+      row.payload,
+      row.lastError,
+      args.liveSettings
+    );
+    if (payload?.countryCode !== args.countryCode) continue;
+    tx.update(fiscalEmissionIntents)
+      .set({
+        payload: payload as unknown as Record<string, unknown>,
+        status: 'queued',
+        nextRetryAt: null,
+        claimToken: null,
+        lockedAt: null,
+        updatedAt: nowIso,
+      })
+      .where(and(eq(fiscalEmissionIntents.id, row.id), ownedAndBlocked))
+      .run();
+    writeAuditLog({
+      tx,
+      tenantId: args.tenantId,
+      actorId: args.actorId,
+      action: 'fiscal.intent.rearmed',
+      resourceType: 'fiscal_emission_intent',
+      resourceId: row.id,
+      before: { status: 'blocked', attempts: row.attempts },
+      after: { status: 'queued', attempts: row.attempts, issuerContractRefreshed: true },
+    });
+    rearmed += 1;
+  }
+  return rearmed;
 }
 
 function isIntentPayloadV1(value: unknown): value is FiscalEmissionIntentPayloadV1 {
@@ -569,39 +675,11 @@ function materializeClaimedIntent(
       const consecutive = resolution.currentNumber + 1;
       const documentNumber = `${resolution.prefix}${consecutive.toString().padStart(10, '0')}`;
       const originalDocument =
-        row.kind === 'NC'
-          ? tx
-              .select({
-                cufe: fiscalDocuments.cufe,
-                customerId: fiscalDocuments.customerId,
-                buyerTaxId: fiscalDocuments.buyerTaxId,
-                buyerTaxIdTypeCode: fiscalDocuments.buyerTaxIdTypeCode,
-                buyerName: fiscalDocuments.buyerName,
-                buyerEmail: fiscalDocuments.buyerEmail,
-                buyerAddress: fiscalDocuments.buyerAddress,
-                buyerCity: fiscalDocuments.buyerCity,
-                buyerDepartment: fiscalDocuments.buyerDepartment,
-                buyerCountry: fiscalDocuments.buyerCountry,
-                currencyCode: fiscalDocuments.currencyCode,
-                localeCode: fiscalDocuments.localeCode,
-                providerId: fiscalDocuments.providerId,
-                status: fiscalDocuments.status,
-                kind: fiscalDocuments.kind,
-                documentNumber: fiscalDocuments.documentNumber,
-              })
-              .from(fiscalDocuments)
-              .where(
-                and(
-                  eq(fiscalDocuments.tenantId, row.tenantId),
-                  eq(fiscalDocuments.source, 'sale'),
-                  eq(fiscalDocuments.sourceId, row.saleId),
-                  inArray(fiscalDocuments.kind, SALE_DOCUMENT_KINDS)
-                )
-              )
-              .get()
+        row.kind === 'NC' || row.kind === 'ND'
+          ? resolveOriginalSaleFiscalDocument(tx, row.tenantId, row.saleId)
           : undefined;
       let originalCufe = payload.adapterInput.originalCufe;
-      if (row.kind === 'NC') {
+      if (row.kind === 'NC' || row.kind === 'ND') {
         if (!originalDocument || originalDocument.cufe.startsWith('pending-')) {
           throw new FiscalIntentDependencyPendingError('original_dee_not_accepted');
         }
@@ -633,8 +711,15 @@ function materializeClaimedIntent(
         }
         originalCufe = originalDocument.cufe;
       }
+      const hydratedAdapterInput = hydrateLegacyHeaderCharges(
+        tx,
+        row.tenantId,
+        payload.adapterInput
+      );
       const adapterInput: FiscalAdapterIssueInput = {
-        ...payload.adapterInput,
+        ...hydratedAdapterInput,
+        posRegister:
+          row.kind === 'DEE' ? resolvePosRegister(tx, row.tenantId, row.saleId) : undefined,
         originalCufe,
         ...(originalDocument
           ? {
@@ -655,9 +740,9 @@ function materializeClaimedIntent(
               department: originalDocument.buyerDepartment,
               country: originalDocument.buyerCountry,
             }
-          : payload.adapterInput.buyer,
-        currencyCode: originalDocument?.currencyCode ?? payload.adapterInput.currencyCode,
-        localeCode: originalDocument?.localeCode ?? payload.adapterInput.localeCode,
+          : hydratedAdapterInput.buyer,
+        currencyCode: originalDocument?.currencyCode ?? hydratedAdapterInput.currencyCode,
+        localeCode: originalDocument?.localeCode ?? hydratedAdapterInput.localeCode,
         resolution: {
           id: resolution.id,
           resolutionNumber: resolution.resolutionNumber,
@@ -667,6 +752,23 @@ function materializeClaimedIntent(
           documentNumber,
         },
       };
+      // Intents prepared before their origin existed, or re-armed by an operator,
+      // must be refused here: past this point the consecutive is spent.
+      if (payload.countryCode === 'CO') {
+        const discrepancy = resolveDianDiscrepancyResponse(adapterInput);
+        if (!discrepancy.ok) {
+          throw new FiscalIntentBlockedError('invalid_discrepancy_response', {
+            reason: discrepancy.reason,
+          });
+        }
+        const monetaryCheck = validateColombiaMonetaryTotals(adapterInput);
+        if (!monetaryCheck.ok) {
+          throw new FiscalIntentBlockedError('monetary_total_mismatch', {
+            message: monetaryCheck.message,
+            ...monetaryCheck.details,
+          });
+        }
+      }
       if (payload.countryCode === 'CL') {
         const buyerHasRut =
           !!adapterInput.buyer.taxId && adapterInput.buyer.taxId !== CONSUMIDOR_FINAL.taxId;

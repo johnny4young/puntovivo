@@ -236,12 +236,12 @@ describe('Colombia UBL 2.1 structural invariants', () => {
     expect(xml).toContain('schemeID="5" schemeName="31">800123456</cbc:CompanyID>');
   });
 
-  it('does not double-subtract line-level discounts in LegalMonetaryTotal', () => {
-    const input = buildSampleInput({
+  it('does not double-subtract line-level discounts in LegalMonetaryTotal and preserves header discounts alongside line discounts', () => {
+    const lineOnlyInput = buildSampleInput({
       subtotal: 90,
       ivaAmount: 17.1,
       incAmount: 0,
-      discountAmount: 10,
+      discountAmount: 0,
       totalAmount: 107.1,
       lines: [
         {
@@ -259,7 +259,7 @@ describe('Colombia UBL 2.1 structural invariants', () => {
         },
       ],
     });
-    const xml = buildColombiaUbl21DraftXml(input, 'b'.repeat(96), { mode: 'dian' });
+    const xml = buildColombiaUbl21DraftXml(lineOnlyInput, 'b'.repeat(96), { mode: 'dian' });
     expect(xml).toContain(
       '<cbc:TaxInclusiveAmount currencyID="COP">107.10</cbc:TaxInclusiveAmount>'
     );
@@ -267,6 +267,23 @@ describe('Colombia UBL 2.1 structural invariants', () => {
       '<cbc:AllowanceTotalAmount currencyID="COP">0.00</cbc:AllowanceTotalAmount>'
     );
     expect(xml).toContain('<cbc:PayableAmount currencyID="COP">107.10</cbc:PayableAmount>');
+
+    // Simultaneous line discount (10) + header discount (5) + tip (10):
+    // PayableAmount = 107.10 - 5.00 + 10.00 = 112.10.
+    const combinedInput = buildSampleInput({
+      ...lineOnlyInput,
+      discountAmount: 5,
+      tipAmount: 10,
+      totalAmount: 112.1,
+    });
+    const combinedXml = buildColombiaUbl21DraftXml(combinedInput, 'b'.repeat(96), { mode: 'dian' });
+    expect(combinedXml).toContain(
+      '<cbc:AllowanceTotalAmount currencyID="COP">5.00</cbc:AllowanceTotalAmount>'
+    );
+    expect(combinedXml).toContain(
+      '<cbc:ChargeTotalAmount currencyID="COP">10.00</cbc:ChargeTotalAmount>'
+    );
+    expect(combinedXml).toContain('<cbc:PayableAmount currencyID="COP">112.10</cbc:PayableAmount>');
   });
 });
 
@@ -787,7 +804,7 @@ describe('ColombiaDianAdapter transport classification and DIAN content rules', 
     expect(calls[1]!.body).toContain('IWcfDianCustomerServices/GetStatus');
   });
 
-  it('goes to contingency type 03 when issuer network fails and DIAN cannot confirm a timed-out submission', async () => {
+  it('keeps a timed-out submission for retry when DIAN cannot confirm it', async () => {
     const { impl } = scriptedFetch([
       () => {
         throw new DOMException('The operation timed out.', 'TimeoutError');
@@ -796,16 +813,10 @@ describe('ColombiaDianAdapter transport classification and DIAN content rules', 
         throw new TypeError('fetch failed');
       },
     ]);
-    const result = await adapterWith(impl, endpoint).issue(buildSampleInput());
-
-    expect(result.status).toBe('contingency');
-    expect(result.providerResponse).toMatchObject({
-      contingencyType: '03',
-      contingencyCause: 'issuer_outage',
-      contingencyReason: 'ISSUER_NETWORK_UNAVAILABLE',
+    await expect(adapterWith(impl, endpoint).issue(buildSampleInput())).rejects.toMatchObject({
+      normalizedKind: 'PROVIDER_5XX',
+      providerCode: 'SUBMISSION_UNCONFIRMED',
     });
-    expect(result.xmlRef).toContain('<cbc:InvoiceTypeCode>03</cbc:InvoiceTypeCode>');
-    expect(result.xmlRef).toContain('CONTINGENCIA_TIPO_03');
   });
 
   it('polls the environment the document was issued in and refuses to guess it', async () => {

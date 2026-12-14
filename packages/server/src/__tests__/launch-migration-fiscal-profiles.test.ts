@@ -348,6 +348,17 @@ describe(' fiscal profile migration', () => {
       contingencyRangeFrom: null,
       contingencyRangeTo: null,
       contingencyCurrentNumber: null,
+      organizationType: null,
+      taxLevelCode: null,
+      taxRegimeCode: null,
+      municipalityCode: null,
+      municipalityName: null,
+      departmentCode: null,
+      departmentName: null,
+      addressLine: null,
+      postalZone: null,
+      merchantRegistration: null,
+      fiscalEmail: null,
     });
 
     const audit = await db

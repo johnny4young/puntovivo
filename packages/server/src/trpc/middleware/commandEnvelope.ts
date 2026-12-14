@@ -107,6 +107,7 @@ export const TRANSACTIONAL_COMPLETION_REQUIRED_KINDS = new Set([
   'workforce.payroll.runs.recalculate',
   'workforce.payroll.runs.review',
   'workforce.payroll.runs.approve',
+  'workforce.payroll.policy.setAnnualOverride',
   'externalOrders.accept',
   'externalOrders.reject',
   'externalOrders.resolveCancellation',

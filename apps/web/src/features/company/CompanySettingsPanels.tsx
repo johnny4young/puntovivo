@@ -308,7 +308,11 @@ export function CompanySettingsPanels({
               {tenantCountryCode === 'CO' && (
                 <Suspense
                   fallback={
-                    <CardSkeleton heightClass="h-64" label={t('fiscal:settings.co.title')} />
+                    <CardSkeleton
+                      heightClass="h-56"
+                      tone="raised"
+                      label={t('fiscal:settings.co.title')}
+                    />
                   }
                 >
                   <CompanyCoFiscalCard />

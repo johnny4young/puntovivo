@@ -14,6 +14,7 @@ interface SalesCartWorkspaceProps {
   onUnitChange?: ComponentProps<typeof SaleCartTable>['onUnitChange'];
   priceTier?: ComponentProps<typeof SaleCartTable>['priceTier'];
   selectedItemKey: string | null;
+  lastRead?: ComponentProps<typeof SaleCartTable>['lastRead'];
   saleError: string | null;
   onQuantityChange: (itemKey: string, quantity: number) => void;
   onDiscountChange: (itemKey: string, discount: number) => void;
@@ -49,6 +50,7 @@ export function SalesCartWorkspace({
   onUnitChange,
   priceTier,
   selectedItemKey,
+  lastRead,
   saleError,
   onQuantityChange,
   onDiscountChange,
@@ -78,7 +80,7 @@ export function SalesCartWorkspace({
         {showUndo && (
           <button
             type="button"
-            className="btn-ghost min-h-9 gap-1.5 px-2 py-1 text-xs"
+            className="sales-cart-undo btn-ghost min-h-9 gap-1.5 px-2 py-1 text-xs"
             onClick={onUndo}
             aria-label={t('undo.button.label')}
             aria-keyshortcuts={ariaKeyshortcutsFor('sales.undo')}
@@ -115,7 +117,7 @@ export function SalesCartWorkspace({
       {quickAccessFirst && quickAccess}
 
       <section
-        className="pos:min-h-0 pos:flex-1 pos:overflow-y-auto"
+        className="sales-ticket-scroll pos:min-h-0 pos:flex-1 pos:overflow-y-auto"
         aria-labelledby="sales-ticket-title"
       >
         <h2 id="sales-ticket-title" className="sr-only">
@@ -126,6 +128,7 @@ export function SalesCartWorkspace({
           discountSuggestionSiteId={discountSuggestionSiteId}
           pharmacyLines={pharmacyLines}
           selectedItemKey={selectedItemKey}
+          lastRead={lastRead}
           onQuantityChange={onQuantityChange}
           onDiscountChange={onDiscountChange}
           onRemove={onRemove}
