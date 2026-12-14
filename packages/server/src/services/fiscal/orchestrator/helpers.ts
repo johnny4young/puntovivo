@@ -80,6 +80,12 @@ export function abbrToDianCode(abbr: string | null | undefined): string {
       return '11';
     case 'NUIP':
       return '91';
+    case 'TE':
+      return '21';
+    case 'TDE':
+      return '42';
+    case 'PEP':
+      return '47';
     default:
       return '13';
   }

@@ -220,7 +220,9 @@ export async function emitFiscalDocument(
 
   const consecutive = resolution.currentNumber + 1;
   const documentNumber = `${resolution.prefix}${consecutive.toString().padStart(10, '0')}`;
-  const { issueDate, issueTime } = splitIssueTimestamp(new Date(), locale.timezone);
+  // One reading: the stored instant must match the time the document code hashes.
+  const issuedAt = new Date();
+  const { issueDate, issueTime } = splitIssueTimestamp(issuedAt, locale.timezone);
 
   const originalDocument =
     kind === 'NC' || kind === 'ND'
@@ -375,7 +377,7 @@ export async function emitFiscalDocument(
           xmlRef: issued.xmlRef,
           retries: 0,
           emittedByUserId: userId,
-          emittedAt: now,
+          emittedAt: issuedAt.toISOString(),
           updatedAt: now,
         })
         .run();

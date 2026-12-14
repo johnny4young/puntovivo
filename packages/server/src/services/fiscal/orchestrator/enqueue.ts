@@ -281,7 +281,9 @@ export async function enqueueFiscalEmission(args: {
   const adapterLines: FiscalAdapterLine[] = toAdapterLines(lines);
   const headerTaxTotals = sumTaxTotals(lines);
 
-  const { issueDate, issueTime } = splitIssueTimestamp(new Date(), locale.timezone);
+  // One reading: the stored instant must match the time the document code hashes.
+  const issuedAt = new Date();
+  const { issueDate, issueTime } = splitIssueTimestamp(issuedAt, locale.timezone);
 
   const originalDocument =
     kind === 'NC' || kind === 'ND'
@@ -499,7 +501,7 @@ export async function enqueueFiscalEmission(args: {
           xmlRef: null,
           retries: 0,
           emittedByUserId: userId,
-          emittedAt: now,
+          emittedAt: issuedAt.toISOString(),
           updatedAt: now,
         })
         .run();

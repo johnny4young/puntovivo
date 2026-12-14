@@ -445,6 +445,16 @@ describe('person type and regime of the buyer', () => {
     expect(declared((await waitForDocument(foreign.id, 'DEE')).xmlRef!).regime).toBe('49');
   });
 
+  it.each([
+    ['TE', '21'],
+    ['TDE', '42'],
+    ['PEP', '47'],
+  ])('declares the foreign id type %s as %s', async (code, idType) => {
+    const customerId = await seedCustomer({ taxId: '987654321', identificationTypeId: code });
+    const sale = await sell(10_000, { customerId });
+    expect(declared((await waitForDocument(sale.id, 'DEE')).xmlRef!).idType).toBe(idType);
+  });
+
   it('falls back to the id type when the record does not say', async () => {
     const customerId = await seedCustomer({ taxId: '900373115-3' });
     const invoice = await invoiceFor(customerId);
