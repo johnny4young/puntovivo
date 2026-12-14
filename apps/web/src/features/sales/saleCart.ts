@@ -21,6 +21,8 @@ export type SaleUnitOption = Pick<
   | 'isBase'
 >;
 
+export type WeightSource = 'label' | 'scale' | 'manual';
+
 // explicit `| undefined` on optional fields.
 export interface SaleCartItem {
   key: string;
@@ -76,6 +78,8 @@ export interface SaleCartItem {
   isBaseUnit?: boolean | undefined;
   /** True once the operator hand-edited the unit price; tier switches never clobber it. */
   priceEdited?: boolean | undefined;
+  /** Where a weighed quantity came from; absent once two sources mix on the line. */
+  weightSource?: WeightSource | undefined;
 }
 
 export interface SaleCartSummary {
@@ -418,6 +422,8 @@ export function mergeCartItem(items: SaleCartItem[], selection: ProductSearchSel
             quantity: roundQuantity(item.quantity + getSaleQuantityStep(item), 6),
           }),
           availableStock: nextItem.availableStock,
+          // A counted unit on top of a weighed line mixes the sources.
+          weightSource: undefined,
         }
       : item
   );
@@ -445,7 +451,7 @@ export function getBarcodeCartItemKey(
 export function mergeBarcodeCartItem(
   items: SaleCartItem[],
   selection: ProductSearchSelection,
-  overrides: { quantity: number | null; price: number | null }
+  overrides: { quantity: number | null; price: number | null; weightSource?: WeightSource }
 ): SaleCartItem[] {
   if (overrides.quantity === null && overrides.price === null) {
     return mergeCartItem(items, selection);
@@ -456,6 +462,7 @@ export function mergeBarcodeCartItem(
   const nextItem: SaleCartItem = {
     ...built,
     key: itemKey,
+    ...(overrides.weightSource ? { weightSource: overrides.weightSource } : {}),
     ...(overrides.price === null
       ? {}
       : {
@@ -485,6 +492,8 @@ export function mergeBarcodeCartItem(
             quantity: roundQuantity(item.quantity + increment, 12),
           }),
           availableStock: nextItem.availableStock,
+          weightSource:
+            item.weightSource === overrides.weightSource ? item.weightSource : undefined,
         }
       : item
   );

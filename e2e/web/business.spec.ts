@@ -95,7 +95,7 @@ function formatCop(amount: number) {
 async function createCompletedCashSale(page: Page, product: { name: string; sku: string }) {
   await page.goto('/sales');
   await page.locator('#sales-product-search-input').fill(product.sku);
-  await page.locator('#sales-product-search-input').press('Enter');
+  await page.keyboard.press('F5');
 
   const productRow = page.locator('tr', { has: page.getByText(product.sku) }).first();
   await expect(productRow).toBeVisible();
@@ -120,7 +120,7 @@ async function createCompletedCashSale(page: Page, product: { name: string; sku:
 async function createCompletedCardSale(page: Page, product: { name: string; sku: string }) {
   await page.goto('/sales');
   await page.locator('#sales-product-search-input').fill(product.sku);
-  await page.locator('#sales-product-search-input').press('Enter');
+  await page.keyboard.press('F5');
 
   const productRow = page.locator('tr', { has: page.getByText(product.sku) }).first();
   await expect(productRow).toBeVisible();
@@ -493,7 +493,7 @@ test.describe('web business flows', () => {
     await login(page, { ...scenario.manager, defaultPath: '/dashboard' });
     await page.goto('/sales');
     await page.locator('#sales-product-search-input').fill(scenario.product.sku);
-    await page.locator('#sales-product-search-input').press('Enter');
+    await page.keyboard.press('F5');
     await page.locator('tr', { hasText: scenario.product.sku }).first().click();
     await page.getByRole('button', { name: 'Add to cart' }).click();
     const cartLine = page.getByTestId(`sale-cart-item-${scenario.product.sku}`);
@@ -1793,7 +1793,7 @@ test.describe('web business flows', () => {
     });
     await page.goto('/sales');
     await page.locator('#sales-product-search-input').fill(scenario.product.sku);
-    await page.locator('#sales-product-search-input').press('Enter');
+    await page.keyboard.press('F5');
 
     const productRow = page.locator('tr', { hasText: scenario.product.sku }).first();
     await expect(productRow).toBeVisible();
@@ -2044,7 +2044,7 @@ test.describe('web business flows', () => {
 
     // --- Cart A: add one unit, then suspend with a label ------------------
     await page.locator('#sales-product-search-input').fill(scenario.product.sku);
-    await page.locator('#sales-product-search-input').press('Enter');
+    await page.keyboard.press('F5');
     const firstProductRow = page
       .locator('tr', { has: page.getByText(scenario.product.sku) })
       .first();

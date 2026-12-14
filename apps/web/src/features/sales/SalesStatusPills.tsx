@@ -71,7 +71,7 @@ export function SalesStatusPills({
               onClick: onConfigurePrinter,
               title: t('preflight.items.receipt_hardware_missing.recovery'),
             }
-          : {})}
+          : { title: deviceLabel })}
         className={`sales-pill ${devicesReady ? 'bg-success-50 text-success-700' : 'bg-surface-3 text-fg2'}${configurePrinter ? ' hover:bg-surface-2' : ''}`}
         data-testid="sales-devices-pill"
       >
@@ -79,7 +79,7 @@ export function SalesStatusPills({
           className={`h-2 w-2 shrink-0 rounded-full ${devicesReady ? 'bg-success-500' : 'bg-fg3'}`}
           aria-hidden="true"
         />
-        {deviceLabel}
+        <span className="till:sr-only">{deviceLabel}</span>
       </DeviceTag>
     </>
   );

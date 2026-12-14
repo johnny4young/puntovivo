@@ -20,6 +20,8 @@ import { visiblePrimaryTasksForRole } from './taskRegistry';
 
 interface SidebarProps {
   collapsed: boolean;
+  /** The register needs the width: navigation opens as a drawer at any size. */
+  drawerOnly?: boolean;
   mobileOpen: boolean;
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
@@ -30,13 +32,19 @@ interface SidebarProps {
 // links in the accessibility tree and lets the mobile drawer be a real dialog.
 const DESKTOP_SIDEBAR_QUERY = '(min-width: 1280px)';
 
-export function Sidebar({ collapsed, mobileOpen, onToggleCollapse, onCloseMobile }: SidebarProps) {
+export function Sidebar({
+  collapsed,
+  drawerOnly = false,
+  mobileOpen,
+  onToggleCollapse,
+  onCloseMobile,
+}: SidebarProps) {
   const { user } = useAuth();
   const { t } = useTranslation(['nav', 'workspaces']);
   const { modules, isPlaceholder } = useModulesSnapshot();
   const location = useLocation();
   const prefetchSales = usePrefetchSales();
-  const isDesktopSidebar = useMediaQuery(DESKTOP_SIDEBAR_QUERY, true);
+  const isDesktopSidebar = useMediaQuery(DESKTOP_SIDEBAR_QUERY, true) && !drawerOnly;
   const mobileDialogRef = useRef<HTMLElement>(null);
 
   // dashboard badge for high-severity AI anomalies. Keep the query

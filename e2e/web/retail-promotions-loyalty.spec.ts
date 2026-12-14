@@ -149,7 +149,7 @@ async function addProductToCart(page: Page, product: { name: string; sku: string
   await page.goto('/sales');
   const search = page.locator('#sales-product-search-input');
   await search.fill(product.sku);
-  await search.press('Enter');
+  await page.keyboard.press('F5');
 
   const productRow = page.locator('tr', { has: page.getByText(product.sku) }).first();
   await expect(productRow).toBeVisible();

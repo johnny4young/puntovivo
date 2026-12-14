@@ -342,4 +342,22 @@ describe('SalesCheckoutPanel dock', () => {
     expect(screen.getByTestId('checkout-primary-action')).toBeDisabled();
     expect(screen.getByTestId('checkout-credit')).toBeDisabled();
   });
+
+  it('shows the float the closed register opens with', () => {
+    renderDock({
+      cashSession: null,
+      canOpenCashSession: true,
+      lineCount: 0,
+      selectedRegisterAssignment: {
+        id: 'reg-1',
+        label: 'Register A',
+        registerName: 'Register A',
+        openingFloat: 100_000,
+        denominations: [],
+        isOccupied: false,
+      } as unknown as ComponentProps<typeof SalesCheckoutPanel>['selectedRegisterAssignment'],
+    });
+    expect(screen.getByTestId('checkout-opening-float')).toHaveTextContent(formatCurrency(100_000));
+    expect(screen.getByTestId('checkout-primary-action')).toHaveTextContent('Open cash session');
+  });
 });

@@ -309,4 +309,22 @@ describe('deriveScannerConfig', () => {
       ])
     ).toEqual(DEFAULT_WEDGE_CONFIG);
   });
+
+  it('times the burst by the keystrokes, so a slow render does not drop the first digit', () => {
+    const onScan = vi.fn();
+    const options = buildOptions({ onScan });
+    delete options.now;
+    renderHook(() => useBarcodeWedgeListener(options));
+    // Handling the first key took 80 ms; the scanner still sent every key 5 ms apart.
+    let handledAt = 500;
+    vi.spyOn(performance, 'now').mockImplementation(() => (handledAt += 80));
+
+    [...'7702049000031', 'Enter'].forEach((key, index) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true });
+      Object.defineProperty(event, 'timeStamp', { value: 1_000 + index * 5 });
+      document.dispatchEvent(event);
+    });
+
+    expect(onScan).toHaveBeenCalledExactlyOnceWith('7702049000031');
+  });
 });

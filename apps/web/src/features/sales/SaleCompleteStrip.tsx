@@ -1,6 +1,7 @@
 import { CheckCircle2, FileText, MessageCircle, Printer, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatCurrency } from '@/lib/utils';
+import { ChangeWays } from './ChangeWays';
 
 export interface CompletedSaleSummary {
   id: string;
@@ -20,6 +21,8 @@ interface SaleCompleteStripProps {
   onShare: () => void;
   onOpenReceipt: () => void;
   onDismiss: () => void;
+  /** Set in the dock: the change takes the place of the total, with the bills to hand over. */
+  dockCurrency?: string | undefined;
 }
 
 /** The finished sale and its receipt choices; nothing here blocks the next scan. */
@@ -30,12 +33,15 @@ export function SaleCompleteStrip({
   onShare,
   onOpenReceipt,
   onDismiss,
+  dockCurrency,
 }: SaleCompleteStripProps) {
   const { t } = useTranslation('sales');
+  const hasChange = sale.change > 0;
 
   return (
     <section
       className="sale-done-strip"
+      data-dock={dockCurrency ? true : undefined}
       aria-label={t('toast.success')}
       data-testid="sale-complete-strip"
     >
@@ -45,7 +51,7 @@ export function SaleCompleteStrip({
           <b>{t('saleComplete.ready', { saleNumber: sale.saleNumber })}</b>
           <span className="sale-done-meta tabular-nums">
             {formatCurrency(sale.total)}
-            {sale.change > 0 && (
+            {hasChange && !dockCurrency && (
               <span data-testid="sale-complete-change">
                 {' · '}
                 {t('payment.change')} {formatCurrency(sale.change)}
@@ -54,6 +60,20 @@ export function SaleCompleteStrip({
           </span>
         </p>
       </div>
+      {dockCurrency && (
+        <div>
+          <p className="sale-done-cap">
+            {t(hasChange ? 'payment.changeDue' : 'saleComplete.paid')}
+          </p>
+          <p
+            className="sale-done-figure"
+            data-testid={hasChange ? 'sale-complete-change' : undefined}
+          >
+            {formatCurrency(hasChange ? sale.change : sale.total)}
+          </p>
+          <ChangeWays change={sale.change} currencyCode={dockCurrency} />
+        </div>
+      )}
       <div className="sale-done-actions" role="group" aria-label={t('saleComplete.actions')}>
         <button
           type="button"

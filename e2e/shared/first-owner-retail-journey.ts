@@ -168,7 +168,7 @@ export async function runFirstOwnerRetailJourney({
   await expect(cash).toBeHidden();
   const search = page.locator('#sales-product-search-input');
   await search.fill('OWNER-NOTEBOOK');
-  await search.press('Enter');
+  await page.keyboard.press('F5');
   const products = page.getByRole('dialog', { name: /^(Add product|Agregar producto)$/i });
   await products.getByTestId('product-search-row-OWNER-NOTEBOOK').click();
   await products.getByRole('button', { name: /^(Add to cart|Agregar al carrito)$/i }).click();

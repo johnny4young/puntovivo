@@ -16,7 +16,8 @@
     "whatsapp": "WhatsApp",
     "receipt": "Ver recibo",
     "dismiss": "Sin recibo",
-    "actions": "Recibo"
+    "actions": "Recibo",
+    "paid": "Cobrado"
   },
   "checkout": {
     "kicker": "Caja",
@@ -71,7 +72,14 @@
     "shortcuts": {
       "quantity": "cantidad"
     },
-    "discountSuggested": "Sugerido -{{pct}}%"
+    "discountSuggested": "Sugerido -{{pct}}%",
+    "noStock": "Sin existencias",
+    "shortStock": "Solo hay {{count}}",
+    "weightSource": {
+      "label": "Etiqueta",
+      "scale": "Báscula",
+      "manual": "A mano"
+    }
   },
   "serials": {
     "title": "Series de {{name}}",
@@ -683,6 +691,12 @@
         "unavailable": "No se pudo abrir la cámara. Busque el producto por nombre.",
         "busy": "Otra aplicación está usando la cámara. Ciérrela e intente de nuevo."
       }
+    },
+    "unknown": {
+      "title": "Este código no está en el catálogo",
+      "search": "Buscar por nombre",
+      "create": "Crear producto",
+      "dismiss": "Descartar"
     }
   },
   "printer": {
@@ -999,5 +1013,17 @@
       "inFavor": "saldo a favor",
       "pay": "Abonar"
     }
+  },
+  "catalog": {
+    "open": "Catálogo",
+    "close": "Ver el tiquete",
+    "loadError": "No se pudieron cargar los productos.",
+    "empty": "No hay productos en esta categoría.",
+    "soldOut": "Agotado",
+    "pages": "Páginas del catálogo",
+    "previous": "Anterior",
+    "next": "Siguiente",
+    "position_one": "{{page}} de {{pages}} · {{count}} producto",
+    "position_other": "{{page}} de {{pages}} · {{count}} productos"
   }
 }
