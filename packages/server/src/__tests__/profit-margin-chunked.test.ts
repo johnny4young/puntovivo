@@ -55,6 +55,22 @@ describe('splitIntoMonthlySlices', () => {
       { from: '2025-01-01T00:00:00.000Z', to: '2025-02-01T00:00:00.000Z', exclusive: false },
     ]);
   });
+
+  // Past year 9999 ISO strings gain a '+' sign and stop sorting as text.
+  it.each([
+    ['year 10000', '9999-12-01T05:00:00.000Z', '+010000-01-01T05:00:00.000Z', 2],
+    ['inverted', '9999-12-01T05:00:00.000Z', '2026-01-01T00:00:00.000Z', 1],
+    ['empty', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1],
+  ])(
+    'terminates on a range that is %s',
+    (_name, from, to, count) => {
+      const slices = splitIntoMonthlySlices(from, to, true);
+      expect(slices).toHaveLength(count);
+      expect(slices[0]!.from).toBe(from);
+      expect(slices.at(-1)!.to).toBe(to);
+    },
+    5_000
+  );
 });
 
 describe('computeProfitMarginReportChunked', () => {
@@ -256,8 +272,8 @@ describe('computeProfitMarginReportChunked', () => {
     }
   });
 
-  it('keeps sales recorded while the report runs out of a range that ends later', async () => {
-    const caller = appRouter.createCaller({
+  const adminCaller = () =>
+    appRouter.createCaller({
       req: { server: {}, headers: {} },
       res: {},
       db,
@@ -265,6 +281,21 @@ describe('computeProfitMarginReportChunked', () => {
       tenantId: admin.tenantId,
       siteId: null,
     } as unknown as Context);
+
+  it.each([
+    { fromDay: '9999-12-01', toDay: '9999-12-30' },
+    { fromDate: '9999-12-31T23:00:00-05:00', toDate: '9999-12-31T23:30:00-05:00' },
+  ])(
+    'returns an empty report for the future range %o',
+    async input => {
+      const report = await adminCaller().reports.profit.margin(input);
+      expect(report.summary).toMatchObject({ salesCount: 0, revenue: 0 });
+    },
+    5_000
+  );
+
+  it('keeps sales recorded while the report runs out of a range that ends later', async () => {
+    const caller = adminCaller();
     const day = 86_400_000;
     const input = {
       fromDate: new Date(Date.now() - 300 * day).toISOString(),

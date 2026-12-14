@@ -326,16 +326,17 @@ export function splitIntoMonthlySlices(
   toDateExclusive = false
 ): EventWindow[] {
   const slices: EventWindow[] = [];
+  const toMs = Date.parse(toIso);
   let from = fromIso;
   for (;;) {
     const start = new Date(from);
-    const nextMonth = new Date(
-      Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1)
-    ).toISOString();
-    if (nextMonth >= toIso) {
+    const nextMonthMs = Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1);
+    // Compared as instants: ISO text stops sorting by date after year 9999.
+    if (!(nextMonthMs < toMs)) {
       slices.push({ from, to: toIso, exclusive: toDateExclusive });
       return slices;
     }
+    const nextMonth = new Date(nextMonthMs).toISOString();
     slices.push({ from, to: nextMonth, exclusive: true });
     from = nextMonth;
   }
