@@ -202,6 +202,7 @@ export const SERVER_ERROR_CODES_A = {
    * `{ tenantId, sessionId, operation: 'open' | 'close' }`.
    */
   CASH_SESSION_LOAD_FAILED: 'CASH_SESSION_LOAD_FAILED',
+  CASH_SESSION_INSUFFICIENT_BALANCE: 'CASH_SESSION_INSUFFICIENT_BALANCE',
   /**
    * a manager requested a comprehensive day-close preview for a
    * tenant-local calendar day that has not started yet.
@@ -611,6 +612,7 @@ export const SERVER_ERROR_CODES_A = {
   SALE_VOID_REFUNDED_FORBIDDEN: 'SALE_VOID_REFUNDED_FORBIDDEN',
   /** Void: only completed sales can be voided. */
   SALE_VOID_NOT_COMPLETED: 'SALE_VOID_NOT_COMPLETED',
+  SALE_VOID_SITE_MISMATCH: 'SALE_VOID_SITE_MISMATCH',
   /** Void/return: the sale has zero line items. */
   SALE_WITHOUT_ITEMS: 'SALE_WITHOUT_ITEMS',
   /** Return: voided sales cannot be refunded. */

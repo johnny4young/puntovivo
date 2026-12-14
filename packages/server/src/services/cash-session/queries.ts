@@ -13,6 +13,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import { cashSessions } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import { roundMoney } from '../../lib/money.js';
 
 export function getActiveCashSessionForCashier(
   db: DatabaseInstance,
@@ -101,4 +102,42 @@ export async function requireActiveCashSession(
   }
 
   return activeSession;
+}
+
+export interface RefundCashSessionCandidate {
+  id: string;
+  status: string;
+  siteId: string;
+}
+
+/**
+ * Resolve which open cash session receives a cash refund (return or void).
+ * Uses the original sale's session while still open; once closed, requires the
+ * actor's active session at `siteId` so drawer cash outflows stay accounted for.
+ */
+export async function resolveRefundCashSession(args: {
+  db: DatabaseInstance;
+  tenantId: string;
+  siteId: string | null;
+  userId: string;
+  originalSession: RefundCashSessionCandidate | null;
+  cashAmount: number;
+}): Promise<RefundCashSessionCandidate | null> {
+  if (roundMoney(args.cashAmount) <= 0) {
+    return null;
+  }
+  if (args.originalSession && args.originalSession.status === 'open') {
+    return args.originalSession;
+  }
+  const activeSession = await requireActiveCashSession(
+    args.db,
+    args.tenantId,
+    args.siteId,
+    args.userId
+  );
+  return {
+    id: activeSession.id,
+    status: activeSession.status,
+    siteId: activeSession.siteId,
+  };
 }

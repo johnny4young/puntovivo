@@ -54,6 +54,8 @@
     "CASH_SESSION_COUNT_MISMATCH": "El conteo de cierre debe coincidir con el total contado por denominaciones.",
     "CASH_SESSION_COUNT_INVALID": "El conteo de cierre debe ser cero o mayor.",
     "CASH_SESSION_NOT_FOUND": "Esa sesión de caja no existe.",
+    "CASH_SESSION_INSUFFICIENT_BALANCE": "La caja abierta no tiene saldo suficiente para registrar esta salida de efectivo.",
+    "SALE_VOID_SITE_MISMATCH": "La anulación en efectivo de un turno cerrado debe hacerse en la sede original de la venta.",
     "CASH_SESSION_NOT_CLOSED": "El resumen del cierre de día solo está disponible cuando la sesión ya está cerrada.",
     "DAY_CLOSE_FUTURE_DATE": "Elija el día comercial de hoy o uno anterior para este reporte.",
     "DAY_CLOSE_ALREADY_SIGNED": "Este día comercial ya fue firmado. Actualice para cargar su evidencia inmutable.",

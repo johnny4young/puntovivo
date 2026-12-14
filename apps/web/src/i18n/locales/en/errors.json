@@ -54,6 +54,8 @@
     "CASH_SESSION_COUNT_MISMATCH": "The closing count must match the denomination count total.",
     "CASH_SESSION_COUNT_INVALID": "The closing count must be zero or greater.",
     "CASH_SESSION_NOT_FOUND": "That cash session does not exist.",
+    "CASH_SESSION_INSUFFICIENT_BALANCE": "The open cash drawer does not have enough balance for this cash refund.",
+    "SALE_VOID_SITE_MISMATCH": "Cash voids for closed shifts must be processed at the original sale site.",
     "CASH_SESSION_NOT_CLOSED": "The day-close summary is only available after the session is closed.",
     "DAY_CLOSE_FUTURE_DATE": "Choose today or an earlier business day for this report.",
     "DAY_CLOSE_ALREADY_SIGNED": "This business day was already signed. Refresh to load its immutable evidence.",
