@@ -7,17 +7,31 @@
 import { and, eq } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  cashSessionHandoffs,
   cashSessions,
+  employeeSchedulePlans,
+  employeeShifts,
+  fiscalNumberingResolutions,
+  hardwareOutbox,
   inventoryCountSessions,
+  inventoryLots,
   inventoryMovements,
+  inventoryTransformationRecipes,
   inventoryTransformations,
+  kdsOrders,
   orders,
+  paymentOutbox,
+  pharmacyFneAuthorizations,
+  pharmacyProfessionalAuthorizations,
+  priceSuggestions,
+  promotions,
   purchases,
   registerIncidents,
   restaurantChecks,
   restaurantServices,
   restaurantTables,
   sales,
+  scheduledShifts,
   sequentials,
   sitePeripherals,
 } from '../../db/schema.js';
@@ -29,13 +43,26 @@ type RecordSiteLookup = (
 ) => string | null | undefined;
 
 const SITE_OWNED_TABLES = {
+  cashSessionHandoffs,
+  cashSessions,
+  employeeSchedulePlans,
+  employeeShifts,
+  fiscalNumberingResolutions,
   inventoryCountSessions,
+  inventoryLots,
   inventoryMovements,
+  inventoryTransformationRecipes,
   inventoryTransformations,
+  kdsOrders,
   orders,
+  pharmacyFneAuthorizations,
+  pharmacyProfessionalAuthorizations,
+  priceSuggestions,
+  promotions,
   purchases,
   registerIncidents,
   restaurantTables,
+  scheduledShifts,
   sequentials,
   sitePeripherals,
 } as const;
@@ -75,54 +102,195 @@ const siteOfSale: RecordSiteLookup = (db, tenantId, saleId) => {
   return row?.drawerSiteId ?? row?.serviceSiteId;
 };
 
-const RECORD_SITE_GUARDS: Readonly<
-  Record<string, readonly [inputKey: string, lookup: RecordSiteLookup]>
-> = {
-  'sales.getById': ['id', siteOfSale],
-  'sales.previewReturn': ['id', siteOfSale],
-  'sales.update': ['id', siteOfSale],
-  'sales.returnSale': ['id', siteOfSale],
-  'sales.void': ['id', siteOfSale],
-  'sales.completeDraft': ['saleId', siteOfSale],
-  'sales.getForReprint': ['saleId', siteOfSale],
-  'sales.suspend': ['saleId', siteOfSale],
-  'sales.resume': ['saleId', siteOfSale],
-  'sales.discardDraft': ['saleId', siteOfSale],
-  'sales.carryOver': ['saleId', siteOfSale],
-  'sales.changeTable': ['saleId', siteOfSale],
-  'sales.splitDraft': ['sourceSaleId', siteOfSale],
-  'peripherals.renderReceiptHtml': ['saleId', siteOfSale],
-  'peripherals.renderReceiptShare': ['saleId', siteOfSale],
-  'peripherals.buildReceiptBytes': ['saleId', siteOfSale],
-  'peripherals.printReceipt': ['saleId', siteOfSale],
-  'peripherals.update': ['id', siteOf('sitePeripherals')],
-  'peripherals.setActive': ['id', siteOf('sitePeripherals')],
-  'peripherals.test': ['id', siteOf('sitePeripherals')],
-  'peripherals.remove': ['id', siteOf('sitePeripherals')],
-  'purchases.getById': ['id', siteOf('purchases')],
-  'purchases.getDocument': ['purchaseId', siteOf('purchases')],
-  'purchases.setDocument': ['purchaseId', siteOf('purchases')],
-  'purchases.attachDocument': ['purchaseId', siteOf('purchases')],
-  'purchases.createFromOrder': ['orderId', siteOf('orders')],
-  'purchases.returnPurchase': ['id', siteOf('purchases')],
-  'purchases.void': ['id', siteOf('purchases')],
-  'orders.getById': ['id', siteOf('orders')],
-  'orders.void': ['id', siteOf('orders')],
-  'orders.submitDraft': ['id', siteOf('orders')],
-  'inventory.getMovement': ['id', siteOf('inventoryMovements')],
-  'inventory.getCountSession': ['id', siteOf('inventoryCountSessions')],
-  'inventory.saveCountSession': ['id', siteOf('inventoryCountSessions')],
-  'inventory.submitCountSession': ['id', siteOf('inventoryCountSessions')],
-  'inventory.approveCountSession': ['id', siteOf('inventoryCountSessions')],
-  'inventory.rejectCountSession': ['id', siteOf('inventoryCountSessions')],
-  'inventoryTransformations.getById': ['id', siteOf('inventoryTransformations')],
-  'inventoryTransformations.void': ['id', siteOf('inventoryTransformations')],
-  'restaurantTables.getById': ['id', siteOf('restaurantTables')],
-  'restaurantTables.update': ['id', siteOf('restaurantTables')],
-  'restaurantTables.archive': ['id', siteOf('restaurantTables')],
-  'registerIncidents.resolve': ['id', siteOf('registerIncidents')],
-  'sequentials.delete': ['id', siteOf('sequentials')],
+/** Register charges and QR presentations keep their site in the payload. */
+const siteOfPayment: RecordSiteLookup = (db, tenantId, outboxId) => {
+  const siteId = db
+    .select({ payload: paymentOutbox.payload })
+    .from(paymentOutbox)
+    .where(and(eq(paymentOutbox.id, outboxId), eq(paymentOutbox.tenantId, tenantId)))
+    .get()?.payload.siteId;
+  return typeof siteId === 'string' ? siteId : undefined;
 };
+
+const siteOfHardwareJob: RecordSiteLookup = (db, tenantId, jobId) =>
+  db
+    .select({ siteId: sitePeripherals.siteId })
+    .from(hardwareOutbox)
+    .innerJoin(
+      sitePeripherals,
+      and(
+        eq(sitePeripherals.id, hardwareOutbox.peripheralId),
+        eq(sitePeripherals.tenantId, tenantId)
+      )
+    )
+    .where(and(eq(hardwareOutbox.id, jobId), eq(hardwareOutbox.tenantId, tenantId)))
+    .get()?.siteId;
+
+const RECORD_SITE_GUARDS: ReadonlyArray<
+  readonly [lookup: RecordSiteLookup, inputKey: string, paths: readonly string[]]
+> = [
+  [
+    siteOfSale,
+    'id',
+    ['sales.getById', 'sales.previewReturn', 'sales.update', 'sales.returnSale', 'sales.void'],
+  ],
+  [
+    siteOfSale,
+    'saleId',
+    [
+      'sales.completeDraft',
+      'sales.getForReprint',
+      'sales.suspend',
+      'sales.resume',
+      'sales.discardDraft',
+      'sales.carryOver',
+      'sales.changeTable',
+      'sales.quotePromotions',
+      'lossPrevention.evaluateCheckout',
+      'lossPrevention.evaluateShiftAction',
+      'peripherals.renderReceiptHtml',
+      'peripherals.renderReceiptShare',
+      'peripherals.buildReceiptBytes',
+      'peripherals.printReceipt',
+    ],
+  ],
+  [siteOfSale, 'sourceSaleId', ['sales.splitDraft']],
+  [siteOfPayment, 'chargeId', ['payments.walletChargeStatus', 'payments.cancelWalletCharge']],
+  [siteOfPayment, 'presentationId', ['payments.presentation', 'payments.closePresentation']],
+  [siteOfPayment, 'outboxId', ['payments.retryOutbox', 'payments.markSettled']],
+  [siteOfHardwareJob, 'id', ['peripherals.retryHardwareOutbox']],
+  [
+    siteOf('cashSessions'),
+    'sessionId',
+    [
+      'cashSessions.dayCloseSummary',
+      'cashSessions.movements',
+      'cashSessions.pendingChecks',
+      'cashSessions.explainDifference',
+    ],
+  ],
+  [siteOf('cashSessionHandoffs'), 'handoffId', ['cashSessions.receiveHandoff']],
+  [
+    siteOf('sitePeripherals'),
+    'id',
+    ['peripherals.update', 'peripherals.setActive', 'peripherals.test', 'peripherals.remove'],
+  ],
+  [siteOf('purchases'), 'id', ['purchases.getById', 'purchases.returnPurchase', 'purchases.void']],
+  [
+    siteOf('purchases'),
+    'purchaseId',
+    [
+      'purchases.getDocument',
+      'purchases.setDocument',
+      'purchases.attachDocument',
+      'providerPayables.createInvoice',
+    ],
+  ],
+  [siteOf('orders'), 'id', ['orders.getById', 'orders.void', 'orders.submitDraft']],
+  [siteOf('orders'), 'orderId', ['purchases.createFromOrder']],
+  [siteOf('inventoryMovements'), 'id', ['inventory.getMovement']],
+  [
+    siteOf('inventoryCountSessions'),
+    'id',
+    [
+      'inventory.getCountSession',
+      'inventory.saveCountSession',
+      'inventory.submitCountSession',
+      'inventory.approveCountSession',
+      'inventory.rejectCountSession',
+    ],
+  ],
+  [
+    siteOf('inventoryTransformations'),
+    'id',
+    ['inventoryTransformations.getById', 'inventoryTransformations.void'],
+  ],
+  [siteOf('inventoryTransformationRecipes'), 'id', ['inventoryTransformations.getRecipe']],
+  [
+    siteOf('inventoryLots'),
+    'lotId',
+    [
+      'inventoryLots.suggestDiscount',
+      'pharmacy.transitionLot',
+      'pharmacy.destroyLot',
+      'pharmacy.createRecall',
+    ],
+  ],
+  [siteOf('inventoryLots'), 'sourceLotId', ['pharmacy.fractionateLot']],
+  [
+    siteOf('priceSuggestions'),
+    'suggestionId',
+    ['inventoryLots.dismissSuggestion', 'promotions.activateExpirySuggestion'],
+  ],
+  [siteOf('promotions'), 'id', ['promotions.update', 'promotions.transition']],
+  [siteOf('pharmacyProfessionalAuthorizations'), 'id', ['pharmacy.revokeAuthorization']],
+  [siteOf('pharmacyFneAuthorizations'), 'id', ['pharmacy.revokeFneAuthorization']],
+  [siteOf('kdsOrders'), 'id', ['kds.markReady', 'kds.recall', 'kds.resend']],
+  [siteOf('kdsOrders'), 'orderId', ['kds.transitionLine']],
+  [
+    siteOf('restaurantTables'),
+    'id',
+    ['restaurantTables.getById', 'restaurantTables.update', 'restaurantTables.archive'],
+  ],
+  [
+    siteOf('restaurantTables'),
+    'tableId',
+    [
+      'restaurantServices.openCheck',
+      'restaurantServices.addRound',
+      'restaurantServices.getPrecheck',
+      'restaurantServices.printPrecheck',
+      'restaurantServices.splitEqual',
+      'restaurantServices.splitSharedLine',
+      'restaurantServices.regroupChecks',
+      'restaurantServices.setBillRequested',
+      'restaurantServices.setPendingRound',
+      'restaurantServices.getTableState',
+      'sales.create',
+    ],
+  ],
+  [
+    siteOf('scheduledShifts'),
+    'id',
+    ['employeeShifts.schedule.update', 'employeeShifts.schedule.cancel'],
+  ],
+  [
+    siteOf('scheduledShifts'),
+    'scheduledShiftId',
+    [
+      'employeeShifts.attendance.planActual.candidates',
+      'employeeShifts.attendance.planActual.record',
+    ],
+  ],
+  [
+    siteOf('employeeShifts'),
+    'employeeShiftId',
+    ['employeeShifts.attendance.corrections.list', 'employeeShifts.attendance.corrections.create'],
+  ],
+  [
+    siteOf('employeeSchedulePlans'),
+    'id',
+    [
+      'workforce.schedulePlans.get',
+      'workforce.schedulePlans.regenerate',
+      'workforce.schedulePlans.discard',
+      'workforce.schedulePlans.publish',
+    ],
+  ],
+  [
+    siteOf('fiscalNumberingResolutions'),
+    'id',
+    ['fiscalNumbering.activate', 'fiscalNumbering.retire', 'fiscalNumbering.remove'],
+  ],
+  [siteOf('registerIncidents'), 'id', ['registerIncidents.resolve']],
+  [siteOf('sequentials'), 'id', ['sequentials.delete']],
+];
+
+const GUARD_BY_PATH = new Map(
+  RECORD_SITE_GUARDS.flatMap(([lookup, inputKey, paths]) =>
+    paths.map(path => [path, { lookup, inputKey }] as const)
+  )
+);
 
 /** Reads whose omitted `siteId` means "every site"; a paired terminal means its own. */
 const OPTIONAL_SITE_FILTERS: ReadonlySet<string> = new Set([
@@ -143,7 +311,7 @@ const OPTIONAL_SITE_FILTERS: ReadonlySet<string> = new Set([
 
 /** Every procedure this module confines, so a test can check each one still exists. */
 export const PAIRED_SITE_PROCEDURES: readonly string[] = [
-  ...Object.keys(RECORD_SITE_GUARDS),
+  ...GUARD_BY_PATH.keys(),
   ...OPTIONAL_SITE_FILTERS,
 ];
 
@@ -154,10 +322,10 @@ export function resolveInputRecordSite(
   path: string,
   input: Record<string, unknown>
 ): string | null | undefined {
-  const guard = RECORD_SITE_GUARDS[path];
-  if (!guard) return undefined;
-  const recordId = input[guard[0]];
-  return typeof recordId === 'string' ? guard[1](db, tenantId, recordId) : undefined;
+  const guard = GUARD_BY_PATH.get(path);
+  const recordId = guard && input[guard.inputKey];
+  // Some schemas trim ids, so a padded one must not slip past the lookup.
+  return typeof recordId === 'string' ? guard?.lookup(db, tenantId, recordId.trim()) : undefined;
 }
 
 /** Input with the paired site filled in, or null when the procedure needs no filter. */

@@ -19,6 +19,8 @@ import {
   companies,
   devices,
   deviceSessions,
+  fiscalNumberingResolutions,
+  paymentOutbox,
   providers,
   purchases,
   sales,
@@ -733,6 +735,85 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
         expect(accepted, `${path} drops siteId`).toBe(true);
       }
     }
+  });
+
+  it('forces a decision for every procedure that takes a record id without a site', () => {
+    // Shared by every site of the business, or checked in the router itself.
+    const wholeRouters =
+      /^(auth|companies|countries|identificationTypes|personTypes|regimeTypes|clientTypes|commercialActivities|departments|cities|logos|providers|units|vatRates|categories|products|customers|locations|sites|sync|quotations|receiptTemplates|auditLogs|users|ai|fiscalSettings|modules|registerZones|events|authority|paymentSettings|whatsNew|operations|managerApprovals|transfers|reports\.fiscal|workforce\.(shiftSwaps|availability|payroll))\./;
+    const single = new Set([
+      'externalOrders.receive',
+      'payments.reviewProposal',
+      'pharmacy.affectedSales',
+      'pharmacy.approveEvidence',
+      'pharmacy.closeRecall',
+      'pharmacy.getRecall',
+      'pharmacy.removeCustomerAllergy',
+      'pharmacy.revokeEvidence',
+    ]);
+    const { procedures } = (
+      appRouter as unknown as {
+        _def: { procedures: Record<string, { _def: { inputs: Array<{ shape?: object }> } }> };
+      }
+    )._def;
+    const undecided = Object.entries(procedures).flatMap(([path, procedure]) => {
+      const keys = procedure._def.inputs.flatMap(input => Object.keys(input?.shape ?? {}));
+      const takesRecord = keys.some(
+        key =>
+          /^id$|Id$/.test(key) &&
+          !/^(customer|product|category|unit|user|provider|employee|toCashier)Id$/.test(key)
+      );
+      const decided =
+        keys.includes('siteId') ||
+        PAIRED_SITE_PROCEDURES.includes(path) ||
+        wholeRouters.test(path) ||
+        single.has(path);
+      return takesRecord && !decided ? [path] : [];
+    });
+    expect(undecided).toEqual([]);
+  });
+
+  it('refuses charges, numbering ranges and nested sites of another site', async () => {
+    const db = getDatabase();
+    const ctx = await makeContext({ deviceIdHeader: pairedDeviceAId, siteIdHeader: siteAId });
+    const paired = appRouter.createCaller(ctx);
+    const refused = { cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' } };
+    const chargeId = nanoid();
+    db.insert(paymentOutbox)
+      .values({
+        id: chargeId,
+        tenantId,
+        railId: 'nequi',
+        amount: 1_000,
+        reference: `ISO-${chargeId}`,
+        payload: { siteId: siteBId },
+      })
+      .run();
+    await expect(paired.payments.cancelWalletCharge({ chargeId })).rejects.toMatchObject(refused);
+
+    const rangeId = nanoid();
+    db.insert(fiscalNumberingResolutions)
+      .values({
+        id: rangeId,
+        tenantId,
+        siteId: siteBId,
+        kind: 'DEE',
+        resolutionNumber: '18760000001',
+        prefix: 'ISO',
+        fromNumber: 1,
+        toNumber: 100,
+        currentNumber: 0,
+        validFrom: '2026-01-01',
+        validUntil: '2027-01-01',
+      })
+      .run();
+    // The schema trims the id, so the guard has to do it too.
+    await expect(paired.fiscalNumbering.retire({ id: ` ${rangeId} ` })).rejects.toMatchObject(
+      refused
+    );
+    await expect(
+      paired.workforce.contracts.create({ terms: { siteId: siteBId } } as never)
+    ).rejects.toMatchObject(refused);
   });
 
   it('keeps the pairing of a revoked terminal until an administrator signs in on it', async () => {

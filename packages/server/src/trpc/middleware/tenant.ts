@@ -78,6 +78,11 @@ const confineToPairedSite = middleware(async ({ ctx, path, getRawInput, next }) 
       : {};
   const requestedSiteId = path === 'transfers.create' ? record.fromSiteId : record.siteId;
   if (typeof requestedSiteId === 'string') assertPairedDeviceSite(ctx, requestedSiteId);
+  // Contracts, payroll profiles and schedules name the site one level down.
+  for (const nested of Object.values(record)) {
+    const siteId = (nested as { siteId?: unknown } | null | undefined)?.siteId;
+    if (typeof siteId === 'string') assertPairedDeviceSite(ctx, siteId);
+  }
   assertPairedDeviceSite(ctx, resolveInputRecordSite(ctx.db, ctx.tenantId, path, record));
 
   const filtered = withPairedSiteFilter(path, rawInput, ctx.pairedSiteId);
