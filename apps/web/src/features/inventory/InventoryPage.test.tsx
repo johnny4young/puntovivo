@@ -13,6 +13,7 @@ const {
   pharmacyContextUseQuery,
   serialCatalogState,
   criticalMutationUse,
+  productStockFetch,
 } = vi.hoisted(() => ({
   authState: {
     value: {
@@ -28,6 +29,7 @@ const {
   pharmacyContextUseQuery: vi.fn(),
   serialCatalogState: { hasTrackedProducts: false },
   criticalMutationUse: vi.fn(),
+  productStockFetch: vi.fn(),
 }));
 
 const emptyQuery = {
@@ -71,6 +73,7 @@ vi.mock('@/lib/trpc', () => ({
         listStock: { invalidate: vi.fn() },
         listEntries: { invalidate: vi.fn() },
         listBalancesBySite: { invalidate: vi.fn() },
+        productStock: { fetch: productStockFetch },
       },
       products: { list: { invalidate: vi.fn() }, search: { invalidate: vi.fn() } },
       inventoryLots: {
@@ -149,10 +152,18 @@ vi.mock('@/features/inventory/SerialWarrantyLookup', () => ({
   SerialWarrantyLookup: () => <div>Serial warranty lookup</div>,
 }));
 vi.mock('@/components/dialogs/ProductSearchDialog', () => ({
-  ProductSearchDialog: () => null,
+  ProductSearchDialog: ({ onSelect }: { onSelect: (selection: unknown) => void }) => (
+    <button
+      type="button"
+      onClick={() => onSelect({ product: { id: 'rice', name: 'Rice', sku: 'R', stock: 42 } })}
+    >
+      Pick product
+    </button>
+  ),
 }));
 vi.mock('@/features/inventory/InventoryAdjustmentModal', () => ({
-  InventoryAdjustmentModal: () => null,
+  InventoryAdjustmentModal: ({ product }: { product: { stock: number } | null }) =>
+    product ? <output aria-label="Adjusted from">{product.stock}</output> : null,
 }));
 vi.mock('@/features/inventory/InventoryStockDetailsDrawer', () => ({
   InventoryStockDetailsDrawer: () => null,
@@ -186,6 +197,14 @@ describe('InventoryPage', () => {
       error: null,
     });
     criticalMutationUse.mockClear();
+  });
+
+  it('adjusts from the stock this terminal sees, not the catalog total', async () => {
+    productStockFetch.mockResolvedValue({ stock: 40 });
+    render(<InventoryPage />, { initialEntries: ['/inventory?view=stock'] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pick product' }));
+    expect(await screen.findByLabelText('Adjusted from')).toHaveTextContent(/^40$/);
+    expect(productStockFetch).toHaveBeenCalledWith({ productId: 'rice' }, { staleTime: 0 });
   });
 
   it.each([

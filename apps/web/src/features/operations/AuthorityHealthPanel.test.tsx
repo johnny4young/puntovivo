@@ -14,6 +14,7 @@ const { toastSuccess, toastError } = vi.hoisted(() => ({
 const invalidateAuthorityStatus = vi.fn();
 const createPairingMutate = vi.fn();
 const revokeMutate = vi.fn();
+const siteItems = [{ id: 'site-1', name: 'Main' }];
 
 const statusData = {
   runtime: {
@@ -92,7 +93,7 @@ vi.mock('@/lib/trpc', () => ({
     sites: {
       list: {
         useQuery: () => ({
-          data: { items: [{ id: 'site-1', name: 'Main' }] },
+          data: { items: siteItems },
         }),
       },
     },
@@ -169,6 +170,20 @@ describe('AuthorityHealthPanel', () => {
     expect(screen.getByText('Caja 2')).toBeInTheDocument();
     expect(screen.getByText(/Hub client/i)).toBeInTheDocument();
     expect(screen.getByText(/Stale/i)).toBeInTheDocument();
+  });
+
+  it('flags a connected terminal without a site only when there are several sites', () => {
+    const till = statusData.devices[1]!;
+    const paired = { pairedSiteId: till.pairedSiteId, pairedSiteName: till.pairedSiteName };
+    Object.assign(till, { pairedSiteId: null, pairedSiteName: null });
+    const { unmount } = render(<AuthorityHealthPanel />);
+    expect(screen.queryByText('Not paired')).not.toBeInTheDocument();
+    unmount();
+    siteItems.push({ id: 'site-2', name: 'North' });
+    render(<AuthorityHealthPanel />);
+    expect(screen.getAllByText('Not paired')).toHaveLength(1);
+    siteItems.pop();
+    Object.assign(till, paired);
   });
 
   it('creates a pairing code and surfaces the one-time value', async () => {

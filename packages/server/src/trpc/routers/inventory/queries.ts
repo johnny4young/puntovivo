@@ -41,8 +41,8 @@ import {
   listCountableProductsBySite,
 } from '../../../services/inventory-balances.js';
 import {
-  productInventoryValueSql,
-  productStockTotalSql,
+  productInventoryValueAt,
+  productStockSql,
 } from '../../../services/inventory-balances/derive.js';
 import {
   getMovementInput,
@@ -311,6 +311,7 @@ export const inventoryQueryProcedures = {
     const offset = (page - 1) * perPage;
 
     const conditions = [eq(initialInventory.tenantId, ctx.tenantId)];
+    if (ctx.pairedSiteId) conditions.push(eq(initialInventory.siteId, ctx.pairedSiteId));
     if (productId) conditions.push(eq(initialInventory.productId, productId));
     if (mode) conditions.push(eq(initialInventory.mode, mode));
 
@@ -447,9 +448,10 @@ export const inventoryQueryProcedures = {
   listStock: managerOrAdminProcedure.input(listStockInput).query(async ({ ctx, input }) => {
     const { page, perPage, search, categoryId, lowStockOnly } = input;
     const offset = (page - 1) * perPage;
+    const stock = productStockSql(ctx.pairedSiteId);
     // Legacy fractional valuations must use the same per-product money amount
     // in the displayed rows and the all-pages total, including negative stock.
-    const inventoryValue = sql<number>`round(${productInventoryValueSql}, 2)`;
+    const inventoryValue = sql<number>`round(${productInventoryValueAt(ctx.pairedSiteId)}, 2)`;
 
     // the stock screen lists inventory-bearing products only;
     // a service owns no balance and would read as permanently low.
@@ -471,7 +473,7 @@ export const inventoryQueryProcedures = {
       conditions.push(eq(products.categoryId, categoryId));
     }
     if (lowStockOnly) {
-      conditions.push(sql`${productStockTotalSql} <= ${products.minStock}`);
+      conditions.push(sql`${stock} <= ${products.minStock}`);
     }
 
     const where = and(...conditions);
@@ -485,13 +487,13 @@ export const inventoryQueryProcedures = {
           sku: products.sku,
           categoryId: products.categoryId,
           categoryName: categories.name,
-          stock: productStockTotalSql,
+          stock,
           minStock: products.minStock,
           tracksLots: products.tracksLots,
           tracksSerials: products.tracksSerials,
           initialCost: products.initialCost,
           price: products.price,
-          isLowStock: sql<boolean>`${productStockTotalSql} <= ${products.minStock}`,
+          isLowStock: sql<boolean>`${stock} <= ${products.minStock}`,
           inventoryValue,
           updatedAt: products.updatedAt,
         })
@@ -509,9 +511,9 @@ export const inventoryQueryProcedures = {
         .get(),
       ctx.db
         .select({
-          totalUnits: sql<number>`coalesce(sum(${productStockTotalSql}), 0)`,
+          totalUnits: sql<number>`coalesce(sum(${stock}), 0)`,
           totalValue: sql<number>`coalesce(sum(${inventoryValue}), 0)`,
-          lowStockCount: sql<number>`coalesce(sum(case when ${productStockTotalSql} <= ${products.minStock} then 1 else 0 end), 0)`,
+          lowStockCount: sql<number>`coalesce(sum(case when ${stock} <= ${products.minStock} then 1 else 0 end), 0)`,
         })
         .from(products)
         .where(where)
@@ -610,7 +612,7 @@ export const inventoryQueryProcedures = {
       .select({
         id: products.id,
         name: products.name,
-        stock: productStockTotalSql,
+        stock: productStockSql(ctx.pairedSiteId),
         minStock: products.minStock,
       })
       .from(products)

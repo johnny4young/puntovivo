@@ -8,7 +8,9 @@
  *
  * @module services/ai/anomalyDetection/detectAnomalies
  */
+import { and, eq, gte, isNull, lte, or } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
+import { cashSessions } from '../../../db/schema.js';
 import { persistAnomalyAuditLogs } from './audit.js';
 import { detectNoSaleSessionsOutliers } from './detectors/noSaleSessions.js';
 import { detectRefundAmountOutliers } from './detectors/refundAmount.js';
@@ -21,6 +23,26 @@ import type {
   AnomalyKind,
   AnomalySeverity,
 } from './types.js';
+
+function cashiersOfSite(
+  db: DatabaseInstance,
+  input: AnomalyDetectionInput,
+  siteId: string
+): ReadonlySet<string> {
+  const rows = db
+    .selectDistinct({ cashierId: cashSessions.cashierId })
+    .from(cashSessions)
+    .where(
+      and(
+        eq(cashSessions.tenantId, input.tenantId),
+        eq(cashSessions.siteId, siteId),
+        lte(cashSessions.openedAt, input.to.toISOString()),
+        or(isNull(cashSessions.closedAt), gte(cashSessions.closedAt, input.from.toISOString()))
+      )
+    )
+    .all();
+  return new Set(rows.map(row => row.cashierId));
+}
 
 /**
  * Run all four detectors and aggregate their output. Detector queries
@@ -55,7 +77,9 @@ export async function detectAnomalies(
   // Filter snoozed alerts. We compare against `null` evidenceRef in
   // the snooze key so a kind+cashier-level snooze suppresses every
   // alert of that kind for that cashier regardless of evidenceRef.
+  const siteCashiers = input.siteId ? cashiersOfSite(db, input, input.siteId) : null;
   const alerts = allAlerts.filter(alert => {
+    if (siteCashiers && !(alert.cashierId && siteCashiers.has(alert.cashierId))) return false;
     if (snoozeKeys.has(snoozeKey(alert.kind, alert.cashierId, alert.evidenceRef))) return false;
     if (snoozeKeys.has(snoozeKey(alert.kind, alert.cashierId, null))) return false;
     return true;

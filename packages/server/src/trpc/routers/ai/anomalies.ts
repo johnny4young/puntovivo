@@ -86,6 +86,7 @@ export const anomaliesRouter = router({
         tenantId: ctx.tenantId,
         from,
         to,
+        siteId: ctx.pairedSiteId,
       });
 
       return { ...result, enabled: true, computedAt };

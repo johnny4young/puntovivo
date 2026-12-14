@@ -128,6 +128,15 @@ function mapSession(payload: AuthMePayload): { user: User; tenant: Tenant | null
   };
 }
 
+/** The hub lists only its own site to a paired till, so several mean nothing confines this one. */
+async function seesSeveralSites(): Promise<boolean> {
+  try {
+    return (await vanillaClient.sites.list.query()).items.length > 1;
+  } catch {
+    return true;
+  }
+}
+
 export function AuthProvider({ children }: AuthProviderProps) {
   const [user, setUser] = useState<User | null>(null);
   const [tenant, setTenant] = useState<Tenant | null>(null);
@@ -428,6 +437,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     async (credentials: LoginCredentials) => {
       const generation = ++bootGeneration.current;
       const isCurrent = () => generation === bootGeneration.current;
+      let deviceRefused = false;
       setIsLoading(true);
       setError(null);
 
@@ -460,31 +470,25 @@ export function AuthProvider({ children }: AuthProviderProps) {
         }
 
         if (!isCurrent()) return;
+        const isElectron =
+          typeof window !== 'undefined' &&
+          Boolean((window as unknown as { electron?: unknown }).electron);
+        const runtimeConfig = getRuntimeConfigSync();
+        const runtimeMode = runtimeConfig.authorityMode;
+        const isHubTill = isElectron && runtimeMode === 'hub_client';
         // register the device with the active tenant before
         // any critical mutation runs. The server-issued id is cached
         // synchronously so `getTrpcHeaders()` ships `x-device-id` on
-        // every subsequent request. Failures here only block critical
-        // mutations (catalog reads + non-critical writes still work),
+        // every subsequent request. Failures here usually only block
+        // critical mutations (catalog reads + non-critical writes still work),
         // so we log the warning and keep the login succeeding.
         try {
           const existing = await readDeviceId();
           if (!isCurrent()) return;
-          const isElectron =
-            typeof window !== 'undefined' &&
-            Boolean((window as unknown as { electron?: unknown }).electron);
           // discriminate hub_client terminals so the
           // Operations Center Authority tab () can render
           // which devices are hub clients vs full local installs.
-          // Reading the runtime config is cheap (cached at module
-          // init) and a no-op for the pure-web build (returns
-          // device_local).
-          const runtimeConfig = getRuntimeConfigSync();
-          const runtimeMode = runtimeConfig.authorityMode;
-          const kind: 'desktop' | 'web' | 'hub_client' = isElectron
-            ? runtimeMode === 'hub_client'
-              ? 'hub_client'
-              : 'desktop'
-            : 'web';
+          const kind = isElectron ? (isHubTill ? 'hub_client' : 'desktop') : 'web';
           const friendlyName =
             kind === 'hub_client'
               ? `puntovivo-hub-client-${navigator.platform || 'unknown'}`
@@ -500,6 +504,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
             name: friendlyName,
             deviceId: existing ?? undefined,
             siteId: runtimeConfig.siteId ?? undefined,
+            ...(credentials.pairingCode ? { pairingCode: credentials.pairingCode } : {}),
             appVersion,
             metadata: {
               authorityMode: runtimeMode,
@@ -510,7 +515,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
           if (!isCurrent()) return;
           await storeDeviceId(result.deviceId);
         } catch (deviceErr) {
-          if (isDeviceIdentityChanged(deviceErr) || isDeviceSiteRefused(deviceErr)) {
+          // With a code, entering unpaired would hide that the pairing failed.
+          if (
+            credentials.pairingCode ||
+            isDeviceIdentityChanged(deviceErr) ||
+            isDeviceSiteRefused(deviceErr) ||
+            (isHubTill && (await seesSeveralSites()))
+          ) {
+            deviceRefused = true;
             throw deviceErr;
           }
           console.warn('Device registration failed during login:', deviceErr);
@@ -568,7 +580,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         navigate(getCompanionLoginDestination(session.user.role, location.state) ?? postLoginRoute);
       } catch (err) {
         if (!isCurrent()) return;
-        if (isDeviceIdentityChanged(err) || isDeviceSiteRefused(err)) {
+        if (deviceRefused || isDeviceIdentityChanged(err) || isDeviceSiteRefused(err)) {
           // A new password login does not authorize silently taking over an
           // active terminal. Keep the prior owner's recoverable workspace.
           clearLocalSession({ preserveWorkspaces: true });

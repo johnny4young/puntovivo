@@ -897,6 +897,16 @@ describe('pharmacy daily-operation invariants', () => {
         }),
       ],
     });
+    for (const [pairedSiteId, total] of [
+      [siteId, 1],
+      ['another-site', 0],
+    ] as const) {
+      await expect(
+        appRouter
+          .createCaller({ ...fresh({}), siteId: pairedSiteId, pairedSiteId })
+          .pharmacy.affectedSales({ id: recall.id, page: 1, perPage: 1 })
+      ).resolves.toMatchObject({ total });
+    }
     await expect(
       appRouter
         .createCaller(fresh({ role: 'cashier' }))

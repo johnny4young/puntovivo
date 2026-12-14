@@ -166,6 +166,9 @@ export function OfflineSyncQueueList({ now }: OfflineSyncQueueListProps = {}) {
     );
   }
 
+  // A paired terminal of a business with several sites does not manage the shared queue.
+  if (queueQuery.error?.data?.errorCode === 'DEVICE_PAIRED_SITE_MISMATCH') return null;
+
   if (queueQuery.error) {
     return (
       <section

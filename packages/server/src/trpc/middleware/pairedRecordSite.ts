@@ -19,6 +19,7 @@ import {
   inventoryTransformationRecipes,
   inventoryTransformations,
   kdsOrders,
+  managerApprovalRequests,
   orders,
   paymentOutbox,
   pharmacyFneAuthorizations,
@@ -54,6 +55,7 @@ const SITE_OWNED_TABLES = {
   inventoryTransformationRecipes,
   inventoryTransformations,
   kdsOrders,
+  managerApprovalRequests,
   orders,
   pharmacyFneAuthorizations,
   pharmacyProfessionalAuthorizations,
@@ -284,6 +286,11 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
   ],
   [siteOf('registerIncidents'), 'id', ['registerIncidents.resolve']],
   [siteOf('sequentials'), 'id', ['sequentials.delete']],
+  [
+    siteOf('managerApprovalRequests'),
+    'requestId',
+    ['managerApprovals.decideWithPin', 'managerApprovals.cancel'],
+  ],
 ];
 
 const GUARD_BY_PATH = new Map(
@@ -294,6 +301,11 @@ const GUARD_BY_PATH = new Map(
 
 /** Reads whose omitted `siteId` means "every site"; a paired terminal means its own. */
 const OPTIONAL_SITE_FILTERS: ReadonlySet<string> = new Set([
+  'employeeShifts.attendance.costs',
+  'employeeShifts.attendance.export',
+  'employeeShifts.attendance.list',
+  'employeeShifts.attendance.planActual.list',
+  'employeeShifts.schedule.list',
   'fiscalNumbering.list',
   'fiscalNumbering.usage',
   'inventory.listCountSessions',
@@ -301,18 +313,75 @@ const OPTIONAL_SITE_FILTERS: ReadonlySet<string> = new Set([
   'inventoryLots.activeSuggestions',
   'inventoryLots.expiring',
   'inventoryTransformations.list',
+  'inventoryTransformations.listRecipes',
   'kds.list',
   'managerApprovals.queue',
   'payments.pendingTransfers',
   'payments.transferReconciliation',
+  'pharmacy.listAuthorizations',
+  'pharmacy.listFneAuthorizations',
+  'pharmacy.listFractionations',
   'registerIncidents.listOpen',
+  'sales.listDrafts',
   'sequentials.list',
+  'workforce.assignments',
+  'workforce.contracts.list',
+  'workforce.timeOff.list',
 ]);
+
+/** Figures of the whole business with no site to narrow them to. */
+const BUSINESS_WIDE_PROCEDURES: readonly string[] = [
+  'companion.snapshot',
+  'operations.morningRecap',
+  'payments.listProposals',
+  'payments.methodBreakdown',
+  'payments.peekOutbox',
+  'payments.reconciliation',
+  'payments.reviewProposal',
+];
+
+const BUSINESS_WIDE_ROUTERS = ['events.', 'sync.', 'workforce.payroll.'];
+
+/** What a till still needs from those routers; none returns the records of a site. */
+const TERMINAL_PROCEDURES: ReadonlySet<string> = new Set([
+  'events.getContract',
+  'sync.getContract',
+  'sync.push',
+  'sync.status',
+]);
+
+/** Reads whose omitted `siteId` is safe: they use the session site, or the shared catalog and supplier debts. */
+export const SITE_OPTIONAL_BY_DESIGN: readonly string[] = [
+  'cashSessions.getActive',
+  'cashSessions.myPace',
+  'cashSessions.myShiftSummary',
+  'pharmacy.genericAlternatives',
+  'pharmacy.getEnvironmentalReport',
+  'pharmacy.getFneMonthlyReport',
+  'pharmacy.listEnvironmentalLogs',
+  'products.getById',
+  'products.list',
+  'products.lookupByBarcode',
+  'products.search',
+  'providerPayables.availablePurchases',
+  'reports.accounting.vouchers',
+  'reports.profit.margin',
+];
+
+export function isBusinessWideProcedure(path: string): boolean {
+  if (TERMINAL_PROCEDURES.has(path)) return false;
+  return (
+    BUSINESS_WIDE_PROCEDURES.includes(path) ||
+    BUSINESS_WIDE_ROUTERS.some(prefix => path.startsWith(prefix))
+  );
+}
 
 /** Every procedure this module confines, so a test can check each one still exists. */
 export const PAIRED_SITE_PROCEDURES: readonly string[] = [
   ...GUARD_BY_PATH.keys(),
   ...OPTIONAL_SITE_FILTERS,
+  ...BUSINESS_WIDE_PROCEDURES,
+  ...TERMINAL_PROCEDURES,
 ];
 
 /** Site that owns the record the input names, or undefined when nothing has to be compared. */

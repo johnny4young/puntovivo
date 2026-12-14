@@ -22,6 +22,8 @@ const {
   switchStaffMutateMock,
   logoutMutateMock,
   registerDeviceMutateMock,
+  runtimeConfigMock,
+  sitesListMock,
   healthCheckMock,
   queryClientClearMock,
   hubModeMock,
@@ -45,6 +47,8 @@ const {
   switchStaffMutateMock: vi.fn(),
   logoutMutateMock: vi.fn(),
   registerDeviceMutateMock: vi.fn(),
+  runtimeConfigMock: vi.fn(),
+  sitesListMock: vi.fn(),
   healthCheckMock: vi.fn(),
   queryClientClearMock: vi.fn(),
   hubModeMock: vi.fn(),
@@ -80,6 +84,7 @@ vi.mock('@/lib/trpc', () => ({
   vanillaClient: {
     setupReadiness: { get: { query: async () => ({ blockerCount: 0, acknowledgedAt: null }) } },
     health: { check: { query: () => healthCheckMock() } },
+    sites: { list: { query: () => sitesListMock() } },
     auth: {
       refresh: { mutate: () => refreshMutateMock() },
       me: { query: () => meQueryMock() },
@@ -90,6 +95,16 @@ vi.mock('@/lib/trpc', () => ({
     },
   },
 }));
+
+vi.mock('@/lib/runtimeConfigClient', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/runtimeConfigClient')>(
+    '@/lib/runtimeConfigClient'
+  );
+  return {
+    ...actual,
+    getRuntimeConfigSync: () => runtimeConfigMock() ?? actual.getRuntimeConfigSync(),
+  };
+});
 
 vi.mock('./hubAuthTransport', async () => ({
   ...(await vi.importActual<typeof import('./hubAuthTransport')>('./hubAuthTransport')),
@@ -667,6 +682,62 @@ describe('AuthProvider — login flow', () => {
       expect(result.current.error).toBe(failure);
     }
   );
+
+  it.each([
+    ['ends', 'several sites', true, async () => ({ items: [{}, {}] })],
+    ['ends', 'an unknown number of sites', true, async () => Promise.reject(new Error('offline'))],
+    ['keeps', 'one site', false, async () => ({ items: [{}] })],
+  ])(
+    '%s the sign-in of an unregistered hub till that sees %s',
+    async (_outcome, _sites, refused, listSites) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.stubGlobal('electron', {});
+      runtimeConfigMock.mockReturnValue({ authorityMode: 'hub_client', siteId: null });
+      sitesListMock.mockImplementation(listSites);
+      refreshMutateMock.mockRejectedValue(
+        new TRPCClientError('You must be logged in to perform this action')
+      );
+      const failure = { data: { code: 'TOO_MANY_REQUESTS' } };
+      loginMutateMock.mockResolvedValue({ token: 'cashier-token' });
+      registerDeviceMutateMock.mockRejectedValue(failure);
+      meQueryMock.mockResolvedValue(sessionPayload);
+      try {
+        const { result } = renderHook(() => useAuth(), { wrapper: wrap });
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        await act(async () => {
+          const login = result.current.login({ email: 'cashier@example.test', password: 'secret' });
+          if (refused) await expect(login).rejects.toBe(failure);
+          else await login;
+        });
+        expect(result.current.isAuthenticated).toBe(!refused);
+      } finally {
+        vi.unstubAllGlobals();
+        runtimeConfigMock.mockReset();
+      }
+    }
+  );
+
+  it('ends the sign-in when the terminal cannot use its pairing code', async () => {
+    refreshMutateMock.mockRejectedValue(
+      new TRPCClientError('You must be logged in to perform this action')
+    );
+    const failure = { data: { code: 'TOO_MANY_REQUESTS' } };
+    loginMutateMock.mockResolvedValue({ token: 'cashier-token' });
+    registerDeviceMutateMock.mockRejectedValue(failure);
+    const { result } = renderHook(() => useAuth(), { wrapper: wrap });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    const credentials = { email: 'cashier@example.test', password: 'secret' };
+    await act(async () => {
+      await expect(result.current.login({ ...credentials, pairingCode: 'ABCD-1234' })).rejects.toBe(
+        failure
+      );
+    });
+    expect(loginMutateMock).toHaveBeenCalledWith(credentials);
+    expect(registerDeviceMutateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ pairingCode: 'ABCD-1234' })
+    );
+    expect(result.current.isAuthenticated).toBe(false);
+  });
 
   it.each(['QuotaExceededError', 'SecurityError'])(
     'rejects partial login despite %s during terminal adoption teardown',

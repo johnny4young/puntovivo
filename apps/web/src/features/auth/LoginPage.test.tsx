@@ -75,6 +75,34 @@ it.each([
   }
 );
 
+describe('LoginPage terminal pairing', () => {
+  it('asks for the pairing code only after the terminal is refused, and sends it', async () => {
+    await i18n.changeLanguage('es');
+    const refusal = { data: { errorCode: 'DEVICE_SITE_AUTHORIZATION_REQUIRED' } };
+    authMock.error = null;
+    authMock.login.mockReset().mockRejectedValueOnce(refusal).mockResolvedValue(undefined);
+    render(<LoginPage />);
+    const label = i18n.t('auth:login.pairingCodeLabel');
+    expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    const credentials = { email: 'caja@example.test', password: 'secreta' };
+    fireEvent.change(screen.getByLabelText(i18n.t('auth:login.emailLabel')), {
+      target: { value: credentials.email },
+    });
+    fireEvent.change(screen.getByLabelText(i18n.t('auth:login.passwordLabel')), {
+      target: { value: credentials.password },
+    });
+    const submit = screen.getByRole('button', { name: i18n.t('auth:login.enterWorkspace') });
+    fireEvent.click(submit);
+    const code = await screen.findByLabelText(label);
+    expect(authMock.login).toHaveBeenLastCalledWith(credentials);
+    fireEvent.change(code, { target: { value: ' abcd-1234 ' } });
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(authMock.login).toHaveBeenLastCalledWith({ ...credentials, pairingCode: 'abcd-1234' })
+    );
+  });
+});
+
 describe('LoginPage safe bootstrap ordering', () => {
   it('waits for the shared health response before requesting setup status', async () => {
     let release!: () => void;

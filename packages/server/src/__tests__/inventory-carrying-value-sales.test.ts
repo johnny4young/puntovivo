@@ -1,5 +1,5 @@
 import { __withExpectedTestLogs } from '../logging/logger.js';
-import { productInventoryValueSql } from '../services/inventory-balances/derive.js';
+import { productInventoryValueAt } from '../services/inventory-balances/derive.js';
 import * as productMutationHelpers from '../services/products/mutation-helpers.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
@@ -1188,7 +1188,7 @@ describe('fractional carrying value across sale lifecycle', () => {
       expect(serials.map(serial => serial.unitCost).sort()).toEqual([0.33, 0.33, 0.34]);
       const inventoryValue = () =>
         db
-          .select({ value: productInventoryValueSql })
+          .select({ value: productInventoryValueAt(null) })
           .from(products)
           .where(and(eq(products.tenantId, tenantId), eq(products.id, target.id)))
           .get()!.value;
@@ -1530,7 +1530,7 @@ describe('fractional carrying value across sale lifecycle', () => {
       });
       expect(
         db
-          .select({ value: productInventoryValueSql })
+          .select({ value: productInventoryValueAt(null) })
           .from(products)
           .where(eq(products.id, target.id))
           .get()
@@ -1562,7 +1562,7 @@ describe('fractional carrying value across sale lifecycle', () => {
       });
       expect(
         db
-          .select({ value: productInventoryValueSql })
+          .select({ value: productInventoryValueAt(null) })
           .from(products)
           .where(eq(products.id, other.id))
           .get()
@@ -1585,7 +1585,7 @@ describe('fractional carrying value across sale lifecycle', () => {
     ).toMatchObject({ onHand: 2 });
     expect(
       db
-        .select({ value: productInventoryValueSql })
+        .select({ value: productInventoryValueAt(null) })
         .from(products)
         .where(eq(products.id, empty.id))
         .get()

@@ -211,7 +211,13 @@ export const pharmacyRouter = router({
   affectedSales: managerOrAdminProcedure
     .input(listPharmacyRecallAffectedSalesInput)
     .query(({ ctx, input }) =>
-      listRecallAffectedSales(ctx.db, ctx.tenantId, input, ctx.user!.role === 'admin')
+      listRecallAffectedSales(
+        ctx.db,
+        ctx.tenantId,
+        input,
+        ctx.user!.role === 'admin',
+        ctx.pairedSiteId
+      )
     ),
   createRecall: criticalCommandManagerOrAdminProcedure
     .input(createPharmacyRecallInput)

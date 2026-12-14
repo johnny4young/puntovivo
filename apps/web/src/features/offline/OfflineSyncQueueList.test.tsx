@@ -183,6 +183,15 @@ describe('OfflineSyncQueueList', () => {
     expect(refetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('hides the queue on a terminal that only sees its own site', () => {
+    mockError = Object.assign(new Error('refused'), {
+      data: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' },
+    });
+    const { container } = render(<OfflineSyncQueueList />);
+    expect(screen.queryByTestId('offline-sync-queue-error')).not.toBeInTheDocument();
+    expect(container.querySelector('section')).toBeNull();
+  });
+
   it('fires triggerSync when the operator taps the populated-list retry CTA', async () => {
     const user = userEvent.setup();
     mockRows = [makeRow()];

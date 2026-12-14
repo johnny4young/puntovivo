@@ -16,7 +16,13 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
-import { devices, users, type DeviceAuthorityRole, type DeviceKind } from '../../db/schema.js';
+import {
+  devices,
+  sites,
+  users,
+  type DeviceAuthorityRole,
+  type DeviceKind,
+} from '../../db/schema.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { inferAuthorityRole } from './authority.js';
 import { isHubClientDevice } from './siteConfinement.js';
@@ -36,11 +42,10 @@ export interface RegisterDeviceInput {
   metadata?: Record<string, unknown> | undefined;
   authorityRole?: DeviceAuthorityRole | undefined;
   pairedSiteId?: string | null | undefined;
-  /**
-   * Refuse to bind a hub client to a site it is not already paired to. The
-   * router sets it for callers who hold neither the admin role nor a code.
-   */
+  /** For callers who are neither admin nor hold a code: no new site binding, nor a new siteless till among several sites. */
   refuseNewSiteBinding?: boolean | undefined;
+  /** Runs inside the registration transaction, for what must not outlive its failure. */
+  onRegistered?: ((tx: DatabaseInstance, deviceId: string) => void) | undefined;
   appVersion?: string | null | undefined;
   dbSchemaVersion?: number | null | undefined;
   /**
@@ -86,6 +91,14 @@ export async function registerDevice(
   const authorityRole = input.authorityRole ?? inferAuthorityRole(input.kind);
   const refusesSite = (siteId: string | null | undefined) =>
     Boolean(input.refuseNewSiteBinding && siteId);
+  const refusesNoSite = (tx: Pick<DatabaseInstance, 'select'>) =>
+    Boolean(input.refuseNewSiteBinding) &&
+    tx
+      .select({ id: sites.id })
+      .from(sites)
+      .where(and(eq(sites.tenantId, input.tenantId), eq(sites.isActive, true)))
+      .limit(2)
+      .all().length > 1;
   const result = db.transaction(
     tx => {
       let pairedSiteId = input.pairedSiteId;
@@ -118,7 +131,11 @@ export async function registerDevice(
           }
           // A site recorded under another kind starts to confine once it is a hub client.
           const resultingSite = input.pairedSiteId ?? existing.pairedSiteId;
-          if (!confined && input.kind === 'hub_client' && refusesSite(resultingSite)) {
+          // A hub client registered without a site before this rule keeps working.
+          const refused =
+            refusesSite(resultingSite) ||
+            (!resultingSite && !existing.confined && refusesNoSite(tx));
+          if (!confined && input.kind === 'hub_client' && refused) {
             // Free the terminal, or the administrator this refusal asks for finds it taken.
             if (existing.activeUserId === input.userId) {
               tx.update(devices)
@@ -169,6 +186,7 @@ export async function registerDevice(
             .set(updateData)
             .where(and(eq(devices.tenantId, input.tenantId), eq(devices.id, input.deviceId)))
             .run();
+          input.onRegistered?.(tx as unknown as DatabaseInstance, existing.id);
           return { deviceId: existing.id, registeredAt: nowIso, created: false };
         }
         // A revoked terminal keeps its pairing: signing in again must not lift it.
@@ -178,7 +196,7 @@ export async function registerDevice(
         }
       }
 
-      if (hubClient && refusesSite(pairedSiteId)) return null;
+      if (hubClient && (refusesSite(pairedSiteId) || refusesNoSite(tx))) return null;
       const newId = nanoid();
       tx.insert(devices)
         .values({
@@ -200,6 +218,7 @@ export async function registerDevice(
           updatedAt: nowIso,
         })
         .run();
+      input.onRegistered?.(tx as unknown as DatabaseInstance, newId);
       return { deviceId: newId, registeredAt: nowIso, created: true };
     },
     { behavior: 'immediate' }
