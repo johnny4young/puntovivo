@@ -20,7 +20,8 @@
  */
 
 import { normalizedQuantity, roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, asc, eq, gte, inArray, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, lt, lte, sql } from 'drizzle-orm';
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   cashSessions,
@@ -305,9 +306,9 @@ function computeRemainingChannels(
   return { weights, feesByChannel };
 }
 
-export const PROFIT_MARGIN_SALE_BATCH_SIZE = 500;
+const SALE_BATCH_SIZE = 500;
 
-export interface MonthlyTimeSlice {
+interface EventWindow {
   from: string;
   to: string;
   exclusive: boolean;
@@ -315,37 +316,29 @@ export interface MonthlyTimeSlice {
 
 /**
  * Partition `[fromIso, toIso]` into contiguous UTC calendar-month slices.
- * Intermediate slices are half-open `[from, to)` so boundary timestamps belong
- * to exactly one slice; the final slice keeps the caller's inclusivity.
+ * Intermediate slices are half-open so a boundary timestamp belongs to exactly
+ * one; the final slice keeps the caller's inclusivity. Slices only decide when
+ * a sale is read: its positions always cover the whole report range.
  */
 export function splitIntoMonthlySlices(
   fromIso: string,
   toIso: string,
   toDateExclusive = false
-): MonthlyTimeSlice[] {
-  const fromMs = Date.parse(fromIso);
-  const toMs = Date.parse(toIso);
-  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) {
-    return [{ from: fromIso, to: toIso, exclusive: toDateExclusive }];
-  }
-
-  const slices: MonthlyTimeSlice[] = [];
-  let cursorIso = fromIso;
-  let cursorDate = new Date(fromMs);
-
-  while (cursorDate.getTime() < toMs) {
-    const nextMonthMs = Date.UTC(cursorDate.getUTCFullYear(), cursorDate.getUTCMonth() + 1, 1);
-    if (nextMonthMs >= toMs) {
-      slices.push({ from: cursorIso, to: toIso, exclusive: toDateExclusive });
-      break;
+): EventWindow[] {
+  const slices: EventWindow[] = [];
+  let from = fromIso;
+  for (;;) {
+    const start = new Date(from);
+    const nextMonth = new Date(
+      Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1)
+    ).toISOString();
+    if (nextMonth >= toIso) {
+      slices.push({ from, to: toIso, exclusive: toDateExclusive });
+      return slices;
     }
-    const nextMonthIso = new Date(nextMonthMs).toISOString();
-    slices.push({ from: cursorIso, to: nextMonthIso, exclusive: true });
-    cursorIso = nextMonthIso;
-    cursorDate = new Date(nextMonthMs);
+    slices.push({ from, to: nextMonth, exclusive: true });
+    from = nextMonth;
   }
-
-  return slices;
 }
 
 interface ProfitMarginAccumulator {
@@ -379,68 +372,57 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve));
 }
 
-function buildSiteFilterCondition(tenantId: string, siteId?: string) {
-  return siteId
-    ? sql`exists (
-        select 1 from ${cashSessions} cs
-        where cs.id = ${sales.cashSessionId}
-          and cs.tenant_id = ${tenantId}
-          and cs.site_id = ${siteId}
-      )`
-    : undefined;
-}
-
-function findEligibleSaleIdsForSlice(
+/** Sales completed in the window, plus older ones with a return dated in it. */
+function findEligibleSaleIds(
   db: Pick<DatabaseInstance, 'select'>,
-  input: Pick<ProfitMarginReportInput, 'tenantId' | 'siteId'>,
-  slice: MonthlyTimeSlice
+  { tenantId, siteId }: Pick<ProfitMarginReportInput, 'tenantId' | 'siteId'>,
+  window: EventWindow
 ): string[] {
+  const before = window.exclusive ? lt : lte;
   const completedAt = sql<string>`coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt})`;
-  const upperCompletedCondition = slice.exclusive
-    ? lt(completedAt, slice.to)
-    : lte(completedAt, slice.to);
-  const datedReturnUpperCondition = slice.exclusive
-    ? lt(saleReturns.createdAt, slice.to)
-    : lte(saleReturns.createdAt, slice.to);
-  const siteFilterCondition = buildSiteFilterCondition(input.tenantId, input.siteId);
+  const eligibleSale = and(
+    eq(sales.tenantId, tenantId),
+    eq(sales.status, 'completed'),
+    before(completedAt, window.to),
+    siteId
+      ? sql`exists (
+          select 1 from ${cashSessions} cs
+          where cs.id = ${sales.cashSessionId}
+            and cs.tenant_id = ${tenantId}
+            and cs.site_id = ${siteId}
+        )`
+      : undefined
+  );
 
-  // Split into two slice-bounded range scans so SQLite uses the date indexes
-  // instead of walking store history from the beginning on every monthly slice.
-  const directRows = db
+  // Two range scans instead of one OR, so each can use its date index.
+  const completed = db
     .select({ id: sales.id })
     .from(sales)
-    .where(
-      and(
-        eq(sales.tenantId, input.tenantId),
-        eq(sales.status, 'completed'),
-        gte(completedAt, slice.from),
-        upperCompletedCondition,
-        ...(siteFilterCondition ? [siteFilterCondition] : [])
-      )
-    )
+    .where(and(eligibleSale, gte(completedAt, window.from)))
     .all();
-
-  const returnRows = db
+  // A return in this period may refer to a ticket completed years earlier.
+  // Its sale remains eligible even after becoming fully refunded.
+  const returned = db
     .select({ id: sales.id })
     .from(saleReturns)
     .innerJoin(sales, eq(saleReturns.saleId, sales.id))
     .where(
       and(
-        eq(saleReturns.tenantId, input.tenantId),
-        gte(saleReturns.createdAt, slice.from),
-        datedReturnUpperCondition,
-        eq(sales.tenantId, input.tenantId),
-        eq(sales.status, 'completed'),
-        upperCompletedCondition,
-        ...(siteFilterCondition ? [siteFilterCondition] : [])
+        eligibleSale,
+        eq(saleReturns.tenantId, tenantId),
+        gte(saleReturns.createdAt, window.from),
+        before(saleReturns.createdAt, window.to)
       )
     )
     .all();
 
-  const merged = new Set<string>();
-  for (const row of directRows) merged.add(row.id);
-  for (const row of returnRows) merged.add(row.id);
-  return [...merged].sort();
+  return [...new Set([...completed, ...returned].map(row => row.id))].sort();
+}
+
+function* saleBatches(saleIds: readonly string[]): Generator<string[]> {
+  for (let offset = 0; offset < saleIds.length; offset += SALE_BATCH_SIZE) {
+    yield saleIds.slice(offset, offset + SALE_BATCH_SIZE);
+  }
 }
 
 /**
@@ -455,7 +437,14 @@ export function computeProfitMarginReport(
   return db.transaction(
     tx => {
       const acc = createProfitMarginAccumulator();
-      accumulateProfitMarginScope(tx, input, undefined, acc);
+      const window = {
+        from: input.fromDate,
+        to: input.toDate,
+        exclusive: input.toDateExclusive ?? false,
+      };
+      for (const batch of saleBatches(findEligibleSaleIds(tx, input, window))) {
+        accumulateSales(tx, input, batch, acc);
+      }
       return finalizeProfitMarginReport(acc, input.limit);
     },
     { behavior: 'deferred' }
@@ -463,99 +452,54 @@ export function computeProfitMarginReport(
 }
 
 /**
- * Chunked async variant for API requests over multi-month ranges. Processes one
- * UTC calendar month at a time in bounded sale batches, releasing each deferred
- * read transaction and yielding the event loop between chunks so peak memory
- * and main-thread latency stay bounded for concurrent POS registers.
+ * Same report for long ranges: yields the event loop between bounded read
+ * transactions so registers keep selling while it runs. Each sale is read once,
+ * in a single transaction; callers cap `toDate` at the present so events
+ * recorded meanwhile stay out.
  */
 export async function computeProfitMarginReportChunked(
   db: DatabaseInstance,
-  input: ProfitMarginReportInput,
-  options?: {
-    batchSize?: number;
-    onChunk?: () => void | Promise<void>;
-  }
+  input: ProfitMarginReportInput
 ): Promise<ProfitMarginReport> {
-  const batchSize = Math.max(1, options?.batchSize ?? PROFIT_MARGIN_SALE_BATCH_SIZE);
-  const slices = splitIntoMonthlySlices(input.fromDate, input.toDate, input.toDateExclusive);
   const acc = createProfitMarginAccumulator();
   const seenSaleIds = new Set<string>();
 
-  for (const slice of slices) {
-    const sliceSaleIds = db.transaction(tx => findEligibleSaleIdsForSlice(tx, input, slice), {
-      behavior: 'deferred',
-    });
-    const pendingIds: string[] = [];
-    for (const saleId of sliceSaleIds) {
-      if (seenSaleIds.has(saleId)) continue;
-      seenSaleIds.add(saleId);
-      pendingIds.push(saleId);
-    }
-
-    for (let offset = 0; offset < pendingIds.length; offset += batchSize) {
-      const batchIds = pendingIds.slice(offset, offset + batchSize);
-      db.transaction(
-        tx => {
-          accumulateProfitMarginScope(tx, input, batchIds, acc);
-        },
-        { behavior: 'deferred' }
-      );
+  for (const slice of splitIntoMonthlySlices(input.fromDate, input.toDate, input.toDateExclusive)) {
+    const saleIds = db
+      .transaction(tx => findEligibleSaleIds(tx, input, slice), { behavior: 'deferred' })
+      .filter(id => !seenSaleIds.has(id));
+    await yieldToEventLoop();
+    for (const batch of saleBatches(saleIds)) {
+      for (const id of batch) seenSaleIds.add(id);
+      db.transaction(tx => accumulateSales(tx, input, batch, acc), { behavior: 'deferred' });
       await yieldToEventLoop();
-      if (options?.onChunk) await options.onChunk();
-    }
-
-    if (pendingIds.length === 0 && slices.length > 1) {
-      await yieldToEventLoop();
-      if (options?.onChunk) await options.onChunk();
     }
   }
 
   return finalizeProfitMarginReport(acc, input.limit);
 }
 
-function accumulateProfitMarginScope(
+function accumulateSales(
   db: Pick<DatabaseInstance, 'select'>,
   input: ProfitMarginReportInput,
-  batchSaleIds: readonly string[] | undefined,
+  saleIds: string[],
   acc: ProfitMarginAccumulator
 ): void {
-  if (batchSaleIds && batchSaleIds.length === 0) return;
-
-  const { tenantId, fromDate, toDate, toDateExclusive = false, siteId, paymentMethod } = input;
+  const { tenantId, fromDate, toDate, toDateExclusive = false, paymentMethod } = input;
   const completedAt = sql<string>`coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt})`;
-  const upperCompletedCondition = toDateExclusive
-    ? lt(completedAt, toDate)
-    : lte(completedAt, toDate);
   const upperReturnCondition = toDateExclusive
     ? lt(saleReturns.createdAt, toDate)
     : lte(saleReturns.createdAt, toDate);
-  const datedReturnUpperSql = toDateExclusive
-    ? sql`dated_return.created_at < ${toDate}`
-    : sql`dated_return.created_at <= ${toDate}`;
-
-  const siteFilterCondition = buildSiteFilterCondition(tenantId, siteId);
-
-  const eligibleSaleConditions = batchSaleIds
-    ? and(
-        eq(sales.tenantId, tenantId),
-        eq(sales.status, 'completed'),
-        inArray(sales.id, [...batchSaleIds])
-      )
-    : and(
-        eq(sales.tenantId, tenantId),
-        eq(sales.status, 'completed'),
-        upperCompletedCondition,
-        ...(siteFilterCondition ? [siteFilterCondition] : []),
-        // A return in this period may refer to a ticket completed years earlier.
-        // Its sale remains eligible even after becoming fully refunded.
-        sql`(${completedAt} >= ${fromDate} or exists (
-          select 1 from sale_returns dated_return
-          where dated_return.tenant_id = ${tenantId}
-            and dated_return.sale_id = ${sales.id}
-            and dated_return.created_at >= ${fromDate}
-            and ${datedReturnUpperSql}
-        ))`
-      );
+  // CROSS JOIN fixes the join order so every read starts from the batch ids, and
+  // the unary plus keeps the tenant-wide indexes out of it. SQLite would
+  // otherwise walk the tenant's whole history once per batch.
+  const batch = sql`(select value as id from json_each(${JSON.stringify(saleIds)})) as batch_sale`;
+  const batchSale = and(
+    sql`${sales.id} = batch_sale.id`,
+    eq(sales.tenantId, tenantId),
+    eq(sales.status, 'completed')
+  );
+  const inTenant = (column: SQLiteColumn) => sql`+${column} = ${tenantId}`;
 
   const lines = db
     .select({
@@ -576,10 +520,11 @@ function accumulateProfitMarginScope(
       costAtSale: saleItems.costAtSale,
       cogsCostCents: saleItems.cogsCostCents,
     })
-    .from(saleItems)
-    .innerJoin(sales, and(eq(saleItems.saleId, sales.id), eq(sales.tenantId, tenantId)))
+    .from(batch)
+    .crossJoin(sales)
+    .crossJoin(saleItems)
     .innerJoin(products, and(eq(saleItems.productId, products.id), eq(products.tenantId, tenantId)))
-    .where(eligibleSaleConditions)
+    .where(and(batchSale, eq(saleItems.saleId, sales.id)))
     .orderBy(asc(sales.id), asc(saleItems.id))
     .all();
 
@@ -588,11 +533,17 @@ function accumulateProfitMarginScope(
       saleItemId: saleItemLots.saleItemId,
       lotCost: sql<number>`coalesce(sum(coalesce(sale_item_lots.total_cost_cents / 100.0, sale_item_lots.quantity * sale_item_lots.unit_cost)), 0)`,
     })
-    .from(saleItemLots)
-    .innerJoin(saleItems, eq(saleItemLots.saleItemId, saleItems.id))
-    .innerJoin(sales, and(eq(saleItems.saleId, sales.id), eq(sales.tenantId, tenantId)))
+    .from(batch)
+    .crossJoin(sales)
+    .crossJoin(saleItems)
+    .crossJoin(saleItemLots)
     .where(
-      and(eq(saleItemLots.tenantId, tenantId), eq(sales.tenantId, tenantId), eligibleSaleConditions)
+      and(
+        batchSale,
+        eq(saleItems.saleId, sales.id),
+        eq(saleItemLots.saleItemId, saleItems.id),
+        inTenant(saleItemLots.tenantId)
+      )
     )
     .groupBy(saleItemLots.saleItemId)
     .all();
@@ -612,11 +563,10 @@ function accumulateProfitMarginScope(
       taxAmount: saleReturnItems.taxAmount,
       costAmount: saleReturnItems.costAmount,
     })
-    .from(saleReturnItems)
-    .innerJoin(
-      saleReturns,
-      and(eq(saleReturnItems.saleReturnId, saleReturns.id), eq(saleReturns.tenantId, tenantId))
-    )
+    .from(batch)
+    .crossJoin(sales)
+    .crossJoin(saleReturns)
+    .crossJoin(saleReturnItems)
     .innerJoin(
       saleItems,
       and(
@@ -625,9 +575,15 @@ function accumulateProfitMarginScope(
         eq(saleItems.productId, saleReturnItems.productId)
       )
     )
-    .innerJoin(sales, and(eq(saleReturns.saleId, sales.id), eq(sales.tenantId, tenantId)))
     .where(
-      and(eq(saleReturnItems.tenantId, tenantId), upperReturnCondition, eligibleSaleConditions)
+      and(
+        batchSale,
+        eq(saleReturns.saleId, sales.id),
+        inTenant(saleReturns.tenantId),
+        upperReturnCondition,
+        eq(saleReturnItems.saleReturnId, saleReturns.id),
+        eq(saleReturnItems.tenantId, tenantId)
+      )
     )
     .all();
 
@@ -642,9 +598,10 @@ function accumulateProfitMarginScope(
       destinationSnapshot: salePayments.destinationSnapshot,
       feeAmount: salePayments.feeAmount,
     })
-    .from(salePayments)
-    .innerJoin(sales, and(eq(salePayments.saleId, sales.id), eq(sales.tenantId, tenantId)))
-    .where(and(eq(salePayments.tenantId, tenantId), eligibleSaleConditions))
+    .from(batch)
+    .crossJoin(sales)
+    .crossJoin(salePayments)
+    .where(and(batchSale, eq(salePayments.saleId, sales.id), inTenant(salePayments.tenantId)))
     .all();
 
   const returnAllocations = db
@@ -655,20 +612,18 @@ function accumulateProfitMarginScope(
       originalMethod: saleReturnPaymentAllocations.originalMethod,
       amount: saleReturnPaymentAllocations.amount,
     })
-    .from(saleReturnPaymentAllocations)
-    .innerJoin(
-      saleReturns,
-      and(
-        eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id),
-        eq(saleReturns.tenantId, tenantId)
-      )
-    )
-    .innerJoin(sales, and(eq(saleReturns.saleId, sales.id), eq(sales.tenantId, tenantId)))
+    .from(batch)
+    .crossJoin(sales)
+    .crossJoin(saleReturns)
+    .crossJoin(saleReturnPaymentAllocations)
     .where(
       and(
-        eq(saleReturnPaymentAllocations.tenantId, tenantId),
+        batchSale,
+        eq(saleReturns.saleId, sales.id),
+        inTenant(saleReturns.tenantId),
         upperReturnCondition,
-        eligibleSaleConditions
+        eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id),
+        eq(saleReturnPaymentAllocations.tenantId, tenantId)
       )
     )
     .all();

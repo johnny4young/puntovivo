@@ -19,7 +19,10 @@ import { resolveReportScopedSiteId } from '../../middleware/tenantSite.js';
 import { profitMarginInput } from '../../schemas/reports.js';
 import { resolveCashCloseSettings } from '../../../services/cash-close-settings.js';
 import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
-import { computeProfitMarginReportChunked } from '../../../services/reports/profit-margin.js';
+import {
+  computeProfitMarginReportChunked,
+  type ProfitMarginReportInput,
+} from '../../../services/reports/profit-margin.js';
 import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
 export const profitReportsRouter = router({
@@ -44,35 +47,27 @@ export const profitReportsRouter = router({
       ...(scopedSiteId ? { siteId: scopedSiteId } : {}),
       ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
     };
-    // Clamp live/future upper bounds to request start so mid-query writes across
-    // monthly chunk yields cannot half-enter later slices.
-    const requestStartIso = new Date().toISOString();
+    let window: Pick<ProfitMarginReportInput, 'fromDate' | 'toDate' | 'toDateExclusive'>;
     if (input.fromDay && input.toDay) {
       const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
-      const { startIso } = resolveUtcDayWindow(input.fromDay, locale.timezone);
-      const { endExclusiveIso } = resolveUtcDayWindow(input.toDay, locale.timezone);
-      const clampedTo =
-        startIso <= requestStartIso && endExclusiveIso > requestStartIso
-          ? requestStartIso
-          : endExclusiveIso;
-      return computeProfitMarginReportChunked(ctx.db, {
-        tenantId: ctx.tenantId,
-        fromDate: startIso,
-        toDate: clampedTo,
-        toDateExclusive: clampedTo === endExclusiveIso,
-        limit: input.limit,
-        ...filterFields,
-      });
+      window = {
+        fromDate: resolveUtcDayWindow(input.fromDay, locale.timezone).startIso,
+        toDate: resolveUtcDayWindow(input.toDay, locale.timezone).endExclusiveIso,
+        toDateExclusive: true,
+      };
+    } else {
+      // Stored timestamps are UTC ISO text, so offsets must be normalized before comparing.
+      window = {
+        fromDate: new Date(input.fromDate!).toISOString(),
+        toDate: new Date(input.toDate!).toISOString(),
+      };
     }
-    const fromIso = new Date(input.fromDate!).toISOString();
-    const rawToIso = new Date(input.toDate!).toISOString();
-    const toIso =
-      fromIso <= requestStartIso && rawToIso > requestStartIso ? requestStartIso : rawToIso;
+    // The report yields between reads; anything recorded after this instant stays out.
+    const now = new Date().toISOString();
+    if (window.toDate > now) window = { fromDate: window.fromDate, toDate: now };
     return computeProfitMarginReportChunked(ctx.db, {
       tenantId: ctx.tenantId,
-      // Stored timestamps are UTC ISO text, so offsets must be normalized before comparing.
-      fromDate: fromIso,
-      toDate: toIso,
+      ...window,
       limit: input.limit,
       ...filterFields,
     });
