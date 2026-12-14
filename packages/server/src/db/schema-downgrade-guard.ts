@@ -41,6 +41,8 @@ export interface SchemaDowngradeGuardOptions {
   dbPath?: string | undefined;
   /** Optional custom pre-migration backup directory. */
   preMigrationBackupDir?: string | undefined;
+  /** Key the running database opened with; a copy it cannot open is never recommended. */
+  encryptionKey?: string | undefined;
 }
 
 /** Raised when the DB schema is newer than the running build. */
@@ -57,7 +59,7 @@ export class SchemaNewerThanAppError extends Error {
   ) {
     const backupGuidance = latestPreMigrationBackupPath
       ? `Restore the latest automatic pre-migration backup at: ${latestPreMigrationBackupPath}`
-      : 'No automatic pre-migration backup was found in the pre-migration backup folder; update the app to the latest version or restore a manual backup.';
+      : 'No automatic pre-migration backup was found that this installation can open; update the app to the latest version or restore a manual backup.';
     super(
       `database schema is NEWER than this build: ${applied} migrations applied, ` +
         `but this app only knows ${bundled}. A newer version of Puntovivo already ` +
@@ -102,7 +104,8 @@ export function assertSchemaNotNewerThanApp(
     const latestBackup = findLatestCompatiblePreMigrationBackup(
       options?.dbPath,
       bundled,
-      options?.preMigrationBackupDir
+      options?.preMigrationBackupDir,
+      options?.encryptionKey
     );
     throw new SchemaNewerThanAppError(applied, bundled, latestBackup?.path ?? null);
   }

@@ -29,7 +29,8 @@ import {
 import { lstat, readdir } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
+import { applySqlCipherKey } from './options.js';
 
 export const PRE_MIGRATION_DIR_NAME = 'pre-migration';
 export const DEFAULT_MAX_PRE_MIGRATION_BACKUPS = 3;
@@ -230,18 +231,44 @@ export function findLatestPreMigrationBackup(
 }
 
 /**
- * Find the newest pre-migration backup compatible with `bundledMigrations`.
+ * Whether a copy opens with `encryptionKey` (or in cleartext when omitted).
+ * False never proves the copy is useless: the key may be wrong or retired, so
+ * callers may hide or skip the file but must not delete it.
+ */
+export function canOpenPreMigrationBackup(
+  backupPath: string,
+  encryptionKey: string | undefined
+): boolean {
+  let probe: Database.Database | undefined;
+  try {
+    probe = new Database(backupPath, { readonly: true, fileMustExist: true });
+    if (encryptionKey !== undefined) applySqlCipherKey(probe, encryptionKey);
+    probe.prepare('SELECT COUNT(*) FROM sqlite_master').get();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    probe?.close();
+  }
+}
+
+/**
+ * Find the newest pre-migration backup compatible with `bundledMigrations`
+ * that opens with `encryptionKey`.
  * Prefers entries whose recorded `appliedMigrations <= bundledMigrations`.
  */
 export function findLatestCompatiblePreMigrationBackup(
   dbPath: string | undefined,
   bundledMigrations: number,
-  customDir?: string
+  customDir?: string,
+  encryptionKey?: string
 ): PreMigrationBackupEntry | null {
   const backups = listPreMigrationBackups(dbPath, customDir);
   return (
     backups.find(
-      entry => entry.appliedMigrations === null || entry.appliedMigrations <= bundledMigrations
+      entry =>
+        (entry.appliedMigrations === null || entry.appliedMigrations <= bundledMigrations) &&
+        canOpenPreMigrationBackup(entry.path, encryptionKey)
     ) ?? null
   );
 }
@@ -285,7 +312,19 @@ export function hasPendingMigrations(sqlite: Database.Database, migrationsFolder
   return journal.entries.some(entry => entry.when > maxCreatedAt);
 }
 
-function assertSufficientDiskSpace(dbPath: string, backupDir: string): void {
+/**
+ * Needs room for the new copy now and for the migration afterwards. Copies
+ * retention removes in between count toward the second part only.
+ */
+function requiredPreMigrationFreeBytes(dbSizeBytes: number, reclaimableBytes: number): number {
+  return Math.max(dbSizeBytes, dbSizeBytes * 2 - reclaimableBytes, MIN_FREE_SPACE_FLOOR_BYTES);
+}
+
+function assertSufficientDiskSpace(
+  dbPath: string,
+  backupDir: string,
+  reclaimableBytes: number
+): void {
   let dbSizeBytes: number;
   try {
     dbSizeBytes = statSync(dbPath).size;
@@ -301,7 +340,7 @@ function assertSufficientDiskSpace(dbPath: string, backupDir: string): void {
       { cause: err }
     );
   }
-  const requiredBytes = Math.max(dbSizeBytes * 2, MIN_FREE_SPACE_FLOOR_BYTES);
+  const requiredBytes = requiredPreMigrationFreeBytes(dbSizeBytes, reclaimableBytes);
   try {
     const fsStats = statfsSync(backupDir);
     const availableBytes = fsStats.bavail * fsStats.bsize;
@@ -324,6 +363,8 @@ export interface CreatePreMigrationBackupArgs {
   dbPath: string;
   appVersion?: string | undefined;
   backupDir?: string | undefined;
+  /** Key `sqlite` was opened with; copies it cannot open neither count nor get pruned. */
+  encryptionKey?: string | undefined;
   maxRetained?: number | undefined;
   now?: Date | undefined;
 }
@@ -331,7 +372,8 @@ export interface CreatePreMigrationBackupArgs {
 /**
  * Create an automatic pre-migration backup using SQLite `VACUUM INTO` (preserving
  * SQLCipher encryption when the connection is keyed), flush it durably, atomically
- * promote it, and prune older snapshots beyond `maxRetained` (never pruning the new file).
+ * promote it, and prune older snapshots beyond `maxRetained` (never pruning the new file
+ * nor a copy that does not open with the current key).
  */
 export function createPreMigrationBackup(args: CreatePreMigrationBackupArgs): string {
   const { sqlite, dbPath } = args;
@@ -352,7 +394,14 @@ export function createPreMigrationBackup(args: CreatePreMigrationBackupArgs): st
 
   // Sweep orphaned `.tmp` files from interrupted runs before measuring free disk space.
   sweepOrphanedTempFiles(backupDir);
-  assertSufficientDiskSpace(dbPath, backupDir);
+  const prunable = listPreMigrationBackupsInDir(backupDir)
+    .filter(entry => canOpenPreMigrationBackup(entry.path, args.encryptionKey))
+    .slice(maxRetained - 1);
+  assertSufficientDiskSpace(
+    dbPath,
+    backupDir,
+    prunable.reduce((total, entry) => total + entry.sizeBytes, 0)
+  );
 
   const appliedCount = readAppliedMigrationCount(sqlite);
   const versionTag = sanitizeVersion(args.appVersion);
@@ -402,10 +451,8 @@ export function createPreMigrationBackup(args: CreatePreMigrationBackupArgs): st
     );
   }
 
-  // Prune older pre-migration backups beyond retention count, always protecting `finalPath`.
-  const allBackups = listPreMigrationBackupsInDir(backupDir);
-  const others = allBackups.filter(entry => entry.path !== finalPath);
-  for (const stale of others.slice(Math.max(0, maxRetained - 1))) {
+  // Chosen before the copy existed, so `finalPath` can never be among them.
+  for (const stale of prunable) {
     try {
       rmSync(stale.path, { force: true });
     } catch {

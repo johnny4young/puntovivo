@@ -11,6 +11,7 @@
 
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type Database from 'better-sqlite3';
 
 export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5000;
 
@@ -100,6 +101,14 @@ export function assertEncryptionKeyShape(key: string): void {
       'encryptionKey must be a 64-character hex string (32 raw bytes); reject the key source before boot'
     );
   }
+}
+
+/** Key a connection as SQLCipher v4. Must run before any statement that reads a page. */
+export function applySqlCipherKey(sqlite: Database.Database, encryptionKey: string): void {
+  assertEncryptionKeyShape(encryptionKey);
+  sqlite.pragma("cipher = 'sqlcipher'");
+  sqlite.pragma('legacy = 4');
+  sqlite.pragma(`key = "x'${encryptionKey}'"`);
 }
 
 /**

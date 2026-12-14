@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeDeviceIdToDir } from '../../device-id-store.js';
 import {
+  canOpenPreMigrationBackup,
   listPreMigrationBackupsAsync,
   SchemaNewerThanAppError,
   type PreMigrationBackupEntry,
@@ -479,15 +480,19 @@ export interface PreMigrationBackupSummary {
   filename: string;
   sizeBytes: number;
   createdAt: string;
+  /** Version whose upgrade the copy precedes, not the version that wrote its data. */
   appVersion: string | null;
+  /** False when the copy does not open with this install's key, e.g. after a key rotation. */
+  restorable: boolean;
 }
 
 export async function handleListPreMigrationBackups(
-  deps: Pick<BackupIpcDeps, 'dbPath'>
+  deps: Pick<BackupIpcDeps, 'dbPath' | 'resolveDatabaseEncryptionKey'>
 ): Promise<{ success: boolean; backups: PreMigrationBackupSummary[]; error?: string }> {
   desktopSession.requireOneOfRoles(['admin']);
   try {
     const entries = await listPreMigrationBackupsAsync(deps.dbPath);
+    const encryptionKey = await deps.resolveDatabaseEncryptionKey();
     return {
       success: true,
       backups: entries.map(entry => ({
@@ -495,6 +500,7 @@ export async function handleListPreMigrationBackups(
         sizeBytes: entry.sizeBytes,
         createdAt: entry.createdAt,
         appVersion: entry.appVersion,
+        restorable: canOpenPreMigrationBackup(entry.path, encryptionKey),
       })),
     };
   } catch (error) {

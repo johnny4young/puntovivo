@@ -23,6 +23,7 @@ import {
   recoverMaterializedCheckoutTimingMigration,
 } from './migration-tracking.js';
 import {
+  applySqlCipherKey,
   assertEncryptionKeyShape,
   type DatabaseOptions,
   getDefaultMigrationsFolder,
@@ -186,9 +187,7 @@ async function initializeDatabaseCandidate(
   // unkeyed for local development; its production entry policy rejects a
   // missing `PUNTOVIVO_DB_KEY` before this lower-level connection is opened.
   if (encryptionKey !== undefined && dbPath !== ':memory:') {
-    sqlite.pragma("cipher = 'sqlcipher'");
-    sqlite.pragma('legacy = 4');
-    sqlite.pragma(`key = "x'${encryptionKey}'"`);
+    applySqlCipherKey(sqlite, encryptionKey);
   }
 
   // Enable WAL mode for better concurrent access (skip for in-memory)
@@ -278,6 +277,7 @@ async function initializeDatabaseCandidate(
     assertSchemaNotNewerThanApp(sqlite, effectiveMigrationsFolder, {
       dbPath,
       preMigrationBackupDir,
+      encryptionKey,
     });
 
     // Recover one known development-era tracking gap conservatively: some
@@ -349,6 +349,7 @@ async function initializeDatabaseCandidate(
         dbPath,
         appVersion,
         backupDir: preMigrationBackupDir,
+        encryptionKey,
       });
       dbLog.info({ dbPath, backupPath }, 'created automatic pre-migration database backup');
     }
