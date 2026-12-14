@@ -99,8 +99,21 @@ describe('computeCufe', () => {
 
   it('exposes CONSUMIDOR_FINAL DIAN constants', () => {
     expect(CONSUMIDOR_FINAL.taxId).toBe('222222222222');
-    expect(CONSUMIDOR_FINAL.taxIdTypeCode).toBe('31');
+    expect(CONSUMIDOR_FINAL.taxIdTypeCode).toBe('13');
     expect(CONSUMIDOR_FINAL.name).toBe('Consumidor final');
+  });
+
+  it('keeps the CUFE digest identical for consumidor final regardless of buyer ID type', () => {
+    const cfHash = computeCufe({
+      ...BASE_INPUT,
+      buyerIdNumber: CONSUMIDOR_FINAL.taxId,
+    });
+    expect(cfHash).toBe(
+      computeCufe({
+        ...BASE_INPUT,
+        buyerIdNumber: '222222222222',
+      })
+    );
   });
 
   it('concatenates the canonical input in the documented order', () => {

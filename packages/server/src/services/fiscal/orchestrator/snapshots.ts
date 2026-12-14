@@ -83,23 +83,27 @@ export function resolveBuyerProfile(
   };
 }
 
+function consumidorFinalBuyer(customerId: string | null): ResolvedBuyer {
+  return {
+    customerId,
+    taxId: CONSUMIDOR_FINAL.taxId,
+    taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
+    name: CONSUMIDOR_FINAL.name,
+    email: null,
+    address: null,
+    city: null,
+    department: null,
+    country: null,
+  };
+}
+
 export async function resolveBuyer(
   tx: DatabaseInstance,
   tenantId: string,
   customerId: string | null
 ): Promise<ResolvedBuyer> {
   if (!customerId) {
-    return {
-      customerId: null,
-      taxId: CONSUMIDOR_FINAL.taxId,
-      taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
-      name: CONSUMIDOR_FINAL.name,
-      email: null,
-      address: null,
-      city: null,
-      department: null,
-      country: null,
-    };
+    return consumidorFinalBuyer(null);
   }
 
   const row = await tx
@@ -124,17 +128,12 @@ export async function resolveBuyer(
     // Customer was deleted between sale creation and emission; fall
     // back to consumidor final so the emission does not block the
     // sale lifecycle.
-    return {
-      customerId: null,
-      taxId: CONSUMIDOR_FINAL.taxId,
-      taxIdTypeCode: CONSUMIDOR_FINAL.taxIdTypeCode,
-      name: CONSUMIDOR_FINAL.name,
-      email: null,
-      address: null,
-      city: null,
-      department: null,
-      country: null,
-    };
+    return consumidorFinalBuyer(null);
+  }
+
+  const trimmedTaxId = row.taxId?.trim();
+  if (!trimmedTaxId || trimmedTaxId.replace(/\D/g, '') === CONSUMIDOR_FINAL.taxId) {
+    return consumidorFinalBuyer(row.id);
   }
 
   let taxIdTypeCode = abbrToDianCode(
@@ -164,7 +163,7 @@ export async function resolveBuyer(
 
   return {
     customerId: row.id,
-    taxId: row.taxId ?? CONSUMIDOR_FINAL.taxId,
+    taxId: trimmedTaxId,
     taxIdTypeCode,
     name: row.name,
     email: row.email,

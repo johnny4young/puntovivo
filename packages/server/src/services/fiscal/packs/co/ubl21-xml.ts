@@ -7,6 +7,7 @@ import {
   type FiscalAdapterIssueInput,
   type FiscalAdapterLine,
 } from '../../adapter.js';
+import { CONSUMIDOR_FINAL } from '../../cufe.js';
 import { computeNitVerificationDigit } from './nit.js';
 import {
   readCoFiscalSettings,
@@ -20,7 +21,6 @@ const DIAN_SCHEME_AGENCY_NAME = 'CO, DIAN (Dirección de Impuestos y Aduanas Nac
 const DIAN_NIT_TYPE_CODE = '31';
 const DIAN_AUTH_PROVIDER_NIT = '800197268';
 const DIAN_DEFAULT_MERCHANT_REGISTRATION = '0000000-00';
-const DIAN_CONSUMIDOR_FINAL_ID = '222222222222';
 /** DEE table 16.3: ticket of a P.O.S. register. */
 const DIAN_POS_DOCUMENT_CODE = '20';
 
@@ -145,13 +145,13 @@ function isDeeFamily(input: FiscalAdapterIssueInput): boolean {
 }
 
 function isConsumidorFinal(input: FiscalAdapterIssueInput): boolean {
-  return input.buyer.taxId.replace(/\D/g, '') === DIAN_CONSUMIDOR_FINAL_ID;
+  return input.buyer.taxId.replace(/\D/g, '') === CONSUMIDOR_FINAL.taxId;
 }
 
 function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
   const consumidorFinal = isConsumidorFinal(input);
   const deeFamily = isDeeFamily(input);
-  const taxIdTypeCode = consumidorFinal ? '13' : input.buyer.taxIdTypeCode;
+  const taxIdTypeCode = consumidorFinal ? CONSUMIDOR_FINAL.taxIdTypeCode : input.buyer.taxIdTypeCode;
   const buyerAttrs = companyIdAttributes(taxIdTypeCode, input.buyer.taxId);
   // Without a customer record that states them, the id type suggests person type and regime.
   const { personType, vatResponsible } = consumidorFinal ? {} : input.buyer;
@@ -333,7 +333,9 @@ function taxScheme(code: string): string {
 function companyIdAttributes(taxIdTypeCode: string, taxIdDigits: string): string {
   const digits = taxIdDigits.replace(/\D/g, '');
   const dvAttr =
-    taxIdTypeCode === DIAN_NIT_TYPE_CODE && digits.length >= 5
+    taxIdTypeCode === DIAN_NIT_TYPE_CODE &&
+    digits.length >= 5 &&
+    digits !== CONSUMIDOR_FINAL.taxId
       ? ` schemeID="${computeNitVerificationDigit(digits)}"`
       : '';
   return `schemeAgencyID="${DIAN_SCHEME_AGENCY_ID}" schemeAgencyName="${escapeXml(DIAN_SCHEME_AGENCY_NAME)}"${dvAttr} schemeName="${escapeXml(taxIdTypeCode)}"`;

@@ -183,7 +183,7 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     ]);
   });
 
-  it('emits DEE POS 1.0 groups and normalizes real CONSUMIDOR_FINAL (taxIdTypeCode=31) to Persona Natural type 13 / regime 49 / ZZ', () => {
+  it('emits DEE POS 1.0 groups for CONSUMIDOR_FINAL (type 13) and normalizes legacy type 31 without schemeID', () => {
     const cfXml = buildColombiaUbl21DraftXml(
       makeInput({
         kind: 'DEE',
@@ -213,11 +213,43 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     expect(cfXml).toMatch(
       /<cac:PartyIdentification><cbc:ID [^>]*schemeName="13"[^>]*>222222222222<\/cbc:ID>/
     );
+    const cfCustomerXml = cfXml.slice(
+      cfXml.indexOf('<cac:AccountingCustomerParty>'),
+      cfXml.indexOf('</cac:AccountingCustomerParty>')
+    );
+    expect(cfCustomerXml).not.toContain('schemeID=');
+    expect(cfCustomerXml).not.toContain('schemeName="31"');
     expect(cfXml).toContain('<cbc:TaxLevelCode listName="49">R-99-PN</cbc:TaxLevelCode>');
     expect(cfXml).toContain(
       '<cac:TaxScheme><cbc:ID>ZZ</cbc:ID><cbc:Name>No aplica</cbc:Name></cac:TaxScheme>'
     );
-    expect(cfXml).not.toContain('schemeName="31">222222222222');
+
+    // Historical fiscal_documents rows persisted buyerTaxIdTypeCode = '31' for 222222222222;
+    // serialization must still strip schemeID and emit schemeName="13".
+    const legacyCfXml = buildColombiaUbl21DraftXml(
+      makeInput({
+        kind: 'FEV',
+        buyer: {
+          taxId: CONSUMIDOR_FINAL.taxId,
+          taxIdTypeCode: '31',
+          name: CONSUMIDOR_FINAL.name,
+          email: null,
+          address: null,
+          city: null,
+          department: null,
+          country: 'Colombia',
+        },
+      }),
+      'c'.repeat(96),
+      { mode: 'dian' }
+    );
+    const legacyCustomerXml = legacyCfXml.slice(
+      legacyCfXml.indexOf('<cac:AccountingCustomerParty>'),
+      legacyCfXml.indexOf('</cac:AccountingCustomerParty>')
+    );
+    expect(legacyCustomerXml).toContain('schemeName="13">222222222222');
+    expect(legacyCustomerXml).not.toContain('schemeID=');
+    expect(legacyCustomerXml).not.toContain('schemeName="31"');
 
     const identifiedDeeXml = buildColombiaUbl21DraftXml(
       makeInput({

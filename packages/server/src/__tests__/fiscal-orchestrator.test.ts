@@ -35,6 +35,7 @@ import {
   fiscalDocuments,
   fiscalNumberingResolutions,
   fiscalOutbox,
+  identificationTypes,
   products,
   saleItems,
   sales,
@@ -846,9 +847,132 @@ describe('emitFiscalDocument', () => {
       .get();
     expect(stored?.customerId).toBeNull();
     expect(stored?.buyerTaxId).toBe(CONSUMIDOR_FINAL.taxId);
-    expect(stored?.buyerTaxIdTypeCode).toBe(CONSUMIDOR_FINAL.taxIdTypeCode);
+    expect(stored?.buyerTaxIdTypeCode).toBe('13');
     expect(stored?.buyerName).toBe(CONSUMIDOR_FINAL.name);
     expect(stored?.buyerEmail).toBeNull();
+  });
+
+  it('uses CONSUMIDOR_FINAL (type 13) when a customer exists without a taxId', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const idTypeId = 'id-type-nit-no-taxid';
+    await db.insert(identificationTypes).values({
+      id: idTypeId,
+      tenantId: harness.tenantId,
+      name: 'NIT',
+      code: 'NIT',
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const noTaxIdCustomerId = 'customer-without-taxid';
+    await db.insert(customers).values({
+      id: noTaxIdCustomerId,
+      tenantId: harness.tenantId,
+      name: 'Cliente Sin Documento',
+      email: 'sin-doc@example.com',
+      taxId: '   ',
+      identificationTypeId: idTypeId,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const saleId = await seedCompletedSale({
+      harness,
+      saleNumber: 'SALE-NO-TAXID-0001',
+      customerId: noTaxIdCustomerId,
+    });
+
+    const result = await emitFiscalDocument({
+      tx: db,
+      tenantId: harness.tenantId,
+      userId: harness.userId,
+      source: 'sale',
+      sourceId: saleId,
+      saleId,
+      kind: 'DEE',
+      adapter,
+    });
+
+    expect(result).not.toBeNull();
+    const stored = await db
+      .select()
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, result!.id))
+      .get();
+    expect(stored?.customerId).toBe(noTaxIdCustomerId);
+    expect(stored?.buyerTaxId).toBe(CONSUMIDOR_FINAL.taxId);
+    expect(stored?.buyerTaxIdTypeCode).toBe('13');
+    expect(stored?.buyerName).toBe(CONSUMIDOR_FINAL.name);
+    expect(stored?.buyerEmail).toBeNull();
+  });
+
+  it('copies the historical buyer type 31 onto a credit note without rewriting the original document', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const ncResId = 'res-nc-legacy-cf';
+    await db.insert(fiscalNumberingResolutions).values({
+      id: ncResId,
+      tenantId: harness.tenantId,
+      siteId: harness.siteId,
+      kind: 'NC',
+      resolutionNumber: '18764000000099',
+      prefix: 'NC',
+      fromNumber: 1,
+      toNumber: 9999,
+      currentNumber: 0,
+      validFrom: new Date(Date.parse(now) - 86_400_000).toISOString(),
+      validUntil: new Date(Date.parse(now) + 365 * 86_400_000).toISOString(),
+      technicalKey: null,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const saleId = await seedCompletedSale({
+      harness,
+      saleNumber: 'SALE-LEGACY-CF-0001',
+      customerId: null,
+    });
+    const original = await emitFiscalDocument({
+      tx: db,
+      tenantId: harness.tenantId,
+      userId: harness.userId,
+      source: 'sale',
+      sourceId: saleId,
+      saleId,
+      kind: 'DEE',
+      adapter,
+    });
+    expect(original).not.toBeNull();
+
+    // Simulate a pre-fix historical row storing buyerTaxIdTypeCode = '31'.
+    await db
+      .update(fiscalDocuments)
+      .set({ buyerTaxIdTypeCode: '31' })
+      .where(eq(fiscalDocuments.id, original!.id));
+
+    const nc = await emitFiscalDocument({
+      tx: db,
+      tenantId: harness.tenantId,
+      userId: harness.userId,
+      source: 'void',
+      sourceId: saleId,
+      saleId,
+      kind: 'NC',
+      adapter,
+    });
+    expect(nc).not.toBeNull();
+
+    const [origRow, ncRow] = await Promise.all([
+      db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, original!.id)).get(),
+      db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, nc!.id)).get(),
+    ]);
+    expect(origRow?.buyerTaxIdTypeCode).toBe('31');
+    expect(ncRow?.buyerTaxId).toBe(CONSUMIDOR_FINAL.taxId);
+    expect(ncRow?.buyerTaxIdTypeCode).toBe('31');
+    expect(ncRow?.buyerName).toBe(CONSUMIDOR_FINAL.name);
   });
 
   it('uses the numbering resolution that belongs to the sale site', async () => {
