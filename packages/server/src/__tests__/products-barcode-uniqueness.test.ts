@@ -4,6 +4,9 @@ import { join, resolve } from 'node:path';
 import type Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { closeDatabase, getDatabase, initDatabase } from '../db/index.js';
+import { createServer } from '../index.js';
+import { configureAuditAnchorKey } from '../services/audit-anchor.js';
+import { listAuditLogs, verifyAuditChain, writeAuditLog } from '../services/audit-logs.js';
 
 const TARGET_TAG = '0125_unique_product_barcodes';
 
@@ -18,6 +21,11 @@ function seedDuplicateBarcodes(sqlite: Database.Database) {
       ('unit-a', 'tenant-1', 'Unidad', 'UND', 'count', 'EA', 1),
       ('unit-b', 'tenant-1', 'Caja', 'CJ', 'count', 'XBX', 1),
       ('unit-t2', 'tenant-2', 'Caja', 'CJ', 'count', 'XBX', 1);
+    INSERT INTO users (id, tenant_id, email, name, password_hash, role, is_active, created_at) VALUES
+      ('cashier-1', 'tenant-1', 'cashier@t1', 'Cashier', 'x', 'cashier', 1, '2026-01-01T00:00:00.000Z'),
+      ('former-admin-1', 'tenant-1', 'former@t1', 'Former', 'x', 'admin', 0, '2026-01-01T00:00:00.000Z'),
+      ('admin-1', 'tenant-1', 'admin@t1', 'Admin', 'x', 'admin', 1, '2026-01-02T00:00:00.000Z'),
+      ('admin-2', 'tenant-2', 'admin@t2', 'Admin', 'x', 'admin', 1, '2026-01-01T00:00:00.000Z');
   `);
   const insertProduct = sqlite.prepare(
     'INSERT INTO products (id, tenant_id, name, sku, barcode, is_active) VALUES (?, ?, ?, ?, ?, ?)'
@@ -31,6 +39,13 @@ function seedDuplicateBarcodes(sqlite: Database.Database) {
   insertProduct.run('prod-retired', 'tenant-1', 'Retired', 'SKU-R', 'LIVE-PACK', 0);
   insertProduct.run('prod-blank', 'tenant-1', 'Blank', 'SKU-BL', '   ', 1);
   insertProduct.run('prod-t2', 'tenant-2', 'Tenant 2', 'SKU-T2', 'DUP-01', 1);
+  insertProduct.run('prod-t2-dup', 'tenant-2', 'Tenant 2 duplicate', 'SKU-T2D', 'DUP-01', 1);
+  insertProduct.run('prod-trim', 'tenant-1', 'Trimmed only', 'SKU-TR', ' SOLO-01 ', 1);
+  insertProduct.run('prod-clean', 'tenant-1', 'Untouched', 'SKU-C', 'CLEAN-01', 1);
+  sqlite.exec(`
+    UPDATE products SET version = 4, sync_version = 7, sync_status = 'synced', updated_at = '2026-01-01T00:00:00.000Z';
+    UPDATE products SET sync_version = NULL WHERE id = 'prod-nbsp';
+  `);
 
   const insertPackaging = sqlite.prepare(
     'INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base, barcode) VALUES (?, ?, ?, ?, 100, ?, ?)'
@@ -44,6 +59,96 @@ function seedDuplicateBarcodes(sqlite: Database.Database) {
   // A packaging code shadowed by an active product barcode never scanned, so it is cleared.
   insertPackaging.run('uxp-shadowed', 'prod-a-later', 'unit-a', 1, 1, 'DUP-01');
   insertPackaging.run('uxp-t2', 'prod-t2', 'unit-t2', 12, 0, 'PACK-DUP');
+  sqlite.exec("UPDATE unit_x_product SET updated_at = '2026-01-01T00:00:00.000Z'");
+}
+
+const BUMPED = { version: 5, sync_version: 8, sync_status: 'pending', updated: 1 };
+const UNTOUCHED = { version: 4, sync_version: 7, sync_status: 'synced', updated: 0 };
+
+function clearedRow(
+  kind: 'product' | 'packaging',
+  id: string,
+  row: {
+    tenantId?: string;
+    actorId?: string;
+    productId: string;
+    name: string;
+    barcode: string;
+    unitId?: string;
+  }
+) {
+  return {
+    id: `${TARGET_TAG}:${kind}:${id}`,
+    tenantId: row.tenantId ?? 'tenant-1',
+    actorId: row.actorId ?? 'admin-1',
+    action: 'product.update',
+    resourceType: 'product',
+    resourceId: row.productId,
+    before: { barcode: row.barcode },
+    after: { barcode: null },
+    metadata: {
+      name: row.name,
+      source: 'migration',
+      migration: TARGET_TAG,
+      reason: 'duplicate_active_barcode',
+      ...(kind === 'packaging' ? { packagingId: id, unitId: row.unitId } : {}),
+    },
+  };
+}
+
+const CLEARED_ROWS = [
+  clearedRow('packaging', 'uxp-case', {
+    productId: 'prod-a-later',
+    name: 'Later duplicate',
+    barcode: 'PACK-DUP',
+    unitId: 'unit-b',
+  }),
+  clearedRow('packaging', 'uxp-shadowed', {
+    productId: 'prod-a-later',
+    name: 'Later duplicate',
+    barcode: 'DUP-01',
+    unitId: 'unit-a',
+  }),
+  clearedRow('product', 'prod-a-later', {
+    productId: 'prod-a-later',
+    name: 'Later duplicate',
+    barcode: 'DUP-01',
+  }),
+  clearedRow('product', 'prod-nbsp', {
+    productId: 'prod-nbsp',
+    name: 'Unicode padded',
+    barcode: 'DUP-01\u00a0\t',
+  }),
+  clearedRow('product', 'prod-padded', {
+    productId: 'prod-padded',
+    name: 'Padded duplicate',
+    barcode: '  DUP-01  ',
+  }),
+  clearedRow('product', 'prod-t2-dup', {
+    tenantId: 'tenant-2',
+    actorId: 'admin-2',
+    productId: 'prod-t2-dup',
+    name: 'Tenant 2 duplicate',
+    barcode: 'DUP-01',
+  }),
+];
+
+function migrationAuditRows() {
+  return ['tenant-1', 'tenant-2']
+    .flatMap(tenantId =>
+      listAuditLogs(getDatabase(), tenantId, { action: 'product.update' }).map(entry => ({
+        id: entry.id,
+        tenantId,
+        actorId: entry.actorId,
+        action: entry.action,
+        resourceType: entry.resourceType,
+        resourceId: entry.resourceId,
+        before: entry.before,
+        after: entry.after,
+        metadata: entry.metadata,
+      }))
+    )
+    .sort((a, b) => a.id.localeCompare(b.id));
 }
 
 for (const encrypted of [false, true]) {
@@ -66,6 +171,18 @@ for (const encrypted of [false, true]) {
 
         await initDatabase({ dbPath, seedData: false, migrationsFolder: prefix, ...encryption });
         seedDuplicateBarcodes(client());
+        // Tenant 1 already has a live audit chain; tenant 2 has none yet.
+        configureAuditAnchorKey(encryption.encryptionKey);
+        getDatabase().transaction(tx =>
+          writeAuditLog({
+            tx,
+            tenantId: 'tenant-1',
+            actorId: 'admin-1',
+            action: 'product.create',
+            resourceType: 'product',
+            resourceId: 'prod-clean',
+          })
+        );
         closeDatabase();
 
         await initDatabase({ dbPath, seedData: false, ...encryption });
@@ -89,6 +206,9 @@ for (const encrypted of [false, true]) {
           'prod-retired': 'LIVE-PACK',
           'prod-blank': null,
           'prod-t2': 'DUP-01',
+          'prod-t2-dup': null,
+          'prod-trim': 'SOLO-01',
+          'prod-clean': 'CLEAN-01',
         });
         expect(
           Object.fromEntries(
@@ -108,6 +228,39 @@ for (const encrypted of [false, true]) {
           'uxp-t2': 'PACK-DUP',
         });
 
+        expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
+        expect(
+          Object.fromEntries(
+            (
+              sqlite
+                .prepare(
+                  "SELECT id, version, sync_version, sync_status, updated_at > '2026-01-01T00:00:00.000Z' AS updated FROM products"
+                )
+                .all() as Array<{ id: string }>
+            ).map(({ id, ...state }) => [id, state])
+          )
+        ).toEqual({
+          'prod-z-scans': UNTOUCHED,
+          'prod-a-later': BUMPED,
+          'prod-padded': BUMPED,
+          'prod-nbsp': { ...BUMPED, sync_version: 1 },
+          'prod-deleted': UNTOUCHED,
+          'prod-retired': UNTOUCHED,
+          'prod-blank': BUMPED,
+          'prod-t2': UNTOUCHED,
+          'prod-t2-dup': BUMPED,
+          'prod-trim': BUMPED,
+          'prod-clean': UNTOUCHED,
+        });
+        expect(
+          sqlite
+            .prepare(
+              "SELECT id FROM unit_x_product WHERE updated_at > '2026-01-01T00:00:00.000Z' ORDER BY id"
+            )
+            .pluck()
+            .all()
+        ).toEqual(['uxp-case', 'uxp-shadowed']);
+
         const insert = sqlite.prepare(
           "INSERT INTO products (id, tenant_id, name, sku, barcode, is_active) VALUES (?, 'tenant-1', ?, ?, 'DUP-01', ?)"
         );
@@ -115,7 +268,35 @@ for (const encrypted of [false, true]) {
           /UNIQUE constraint failed/i
         );
         expect(() => insert.run('prod-new-off', 'New off', 'SKU-NEW-OFF', 0)).not.toThrow();
+        closeDatabase();
+
+        // Migration SQL cannot hash, so the server boot links these rows into the audit chain once.
+        for (let boot = 0; boot < 2; boot += 1) {
+          const server = await createServer({
+            dbPath,
+            verbose: false,
+            seedData: false,
+            ...encryption,
+          });
+          try {
+            expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
+            expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({
+              valid: true,
+              checkedCount: 6,
+              unchainedCount: 0,
+              anchored: encrypted,
+            });
+            expect(await verifyAuditChain(getDatabase(), 'tenant-2')).toMatchObject({
+              valid: true,
+              checkedCount: 1,
+              unchainedCount: 0,
+            });
+          } finally {
+            await server.close();
+          }
+        }
       } finally {
+        configureAuditAnchorKey(undefined);
         closeDatabase();
         rmSync(dir, { recursive: true, force: true });
       }

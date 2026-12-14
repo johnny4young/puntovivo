@@ -17,7 +17,7 @@
  * @module services/audit-logs
  */
 
-import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, lte, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../db/index.js';
 import { createHash } from 'node:crypto';
@@ -1396,6 +1396,44 @@ export function assertAuditAnchorHeadsTrusted(db: DatabaseInstance): void {
       'settle'
     );
   }
+}
+
+/**
+ * Links the audit rows a migration inserted as plain SQL into the hash chain.
+ * SQL cannot hash, and an unchained row newer than the chain adoption reads as
+ * tampering. Atomic and idempotent: a chained row is never picked up again.
+ * Must run after the audit anchor is configured.
+ */
+export function chainMigrationAuditRows(db: DatabaseInstance, migrationTag: string): number {
+  // Ids are `<tag>:<row>`; the range keeps this boot check on the primary key.
+  const unchained = and(
+    gte(auditLogs.id, `${migrationTag}:`),
+    lt(auditLogs.id, `${migrationTag};`),
+    isNull(auditLogs.chainHash)
+  );
+  return db.transaction(
+    tx => {
+      const rows = tx.select().from(auditLogs).where(unchained).orderBy(auditLogs.id).all();
+      for (const row of rows) {
+        tx.delete(auditLogs).where(eq(auditLogs.id, row.id)).run();
+        writeAuditLog({
+          tx,
+          id: row.id,
+          tenantId: row.tenantId,
+          actorId: row.actorId,
+          action: parseAuditLogAction(row.action),
+          resourceType: parseAuditLogResourceType(row.resourceType),
+          resourceId: row.resourceId,
+          before: row.before,
+          after: row.after,
+          metadata: row.metadata,
+          createdAt: row.createdAt,
+        });
+      }
+      return rows.length;
+    },
+    { behavior: 'immediate' }
+  );
 }
 
 // explicit `| undefined` so the tRPC `auditLogs.list`

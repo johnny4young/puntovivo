@@ -61,7 +61,7 @@ import { configureWebhookSecretKey } from '../services/events/secret-box.js';
 import { configureWebPushKey } from '../services/push/key-store.js';
 import { stopOwnerPush } from '../services/push/notify.js';
 import { configureAuditAnchor } from '../services/audit-anchor.js';
-import { assertAuditAnchorHeadsTrusted } from '../services/audit-logs.js';
+import { assertAuditAnchorHeadsTrusted, chainMigrationAuditRows } from '../services/audit-logs.js';
 import { configurePharmacyEvidenceKey } from '../services/pharmacy/evidence-box.js';
 import { resolvePharmacyEvidenceKey } from '../services/pharmacy/keyring.js';
 
@@ -171,6 +171,7 @@ async function createOwnedServer(
   });
   owner.defer('audit anchor key', () => configureAuditAnchor({}));
   assertAuditAnchorHeadsTrusted(db);
+  chainMigrationAuditRows(db, '0125_unique_product_barcodes');
   const installationSetup = createInstallationSetup(db);
   owner.defer('installation setup capability', () => installationSetup.dispose());
   const localOwnerRecovery = createLocalOwnerRecovery(db);
