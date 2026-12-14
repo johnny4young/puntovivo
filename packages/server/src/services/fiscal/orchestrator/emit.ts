@@ -127,6 +127,8 @@ export async function emitFiscalDocument(
       subtotal: sales.subtotal,
       taxAmount: sales.taxAmount,
       discountAmount: sales.discountAmount,
+      tipAmount: sales.tipAmount,
+      serviceChargeAmount: sales.serviceChargeAmount,
       total: sales.total,
       roundingAdjustment: sales.roundingAdjustment,
     })
@@ -173,6 +175,8 @@ export async function emitFiscalDocument(
       subtotal: sale.subtotal,
       taxAmount: sale.taxAmount,
       discountAmount: sale.discountAmount,
+      tipAmount: sale.tipAmount,
+      serviceChargeAmount: sale.serviceChargeAmount,
       // The document carries the 2-decimal gross; payable rounding is settlement only.
       total: roundMoney(sale.total - sale.roundingAdjustment),
     },
@@ -269,6 +273,8 @@ export async function emitFiscalDocument(
     incAmount: headerTaxTotals.incAmount,
     icaAmount: 0,
     discountAmount: documentAmounts.discountAmount,
+    tipAmount: documentAmounts.tipAmount ?? 0,
+    serviceChargeAmount: documentAmounts.serviceChargeAmount ?? 0,
     totalAmount: documentAmounts.total,
     lines: adapterLines,
     originalCufe: args.originalCufe ?? issuedCufe(originalDocument),

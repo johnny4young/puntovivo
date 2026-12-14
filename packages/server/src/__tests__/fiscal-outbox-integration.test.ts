@@ -65,6 +65,7 @@ import type {
   FiscalAdapterVoidInput,
 } from '../services/fiscal/adapter.js';
 import { enqueueFiscalEmission } from '../services/fiscal/orchestrator/enqueue.js';
+import { hydrateLegacyHeaderCharges } from '../services/fiscal/orchestrator/helpers.js';
 import { computeCude } from '../services/fiscal/cude.js';
 import { computeCufe } from '../services/fiscal/cufe.js';
 import { registerDevice } from '../services/devices/devicesService.js';
@@ -1576,6 +1577,99 @@ describe('durable credit notes with the real Colombia mock', () => {
     } finally {
       server.fiscalWorker.start();
     }
+  });
+
+  it('never spends a consecutive on totals that do not reconcile', async () => {
+    const db = getDatabase();
+    const deeNumber = () =>
+      db
+        .select({ currentNumber: fiscalNumberingResolutions.currentNumber })
+        .from(fiscalNumberingResolutions)
+        .where(eq(fiscalNumberingResolutions.id, resolutionId))
+        .get()!.currentNumber;
+    await server.fiscalWorker.stop();
+    db.update(fiscalNumberingResolutions)
+      .set({ status: 'retired', isActive: false })
+      .where(eq(fiscalNumberingResolutions.id, resolutionId))
+      .run();
+    try {
+      const { saleId } = await seedProductAndSale({
+        sku: `TOTALS-${nanoid()}`,
+        productName: 'Mismatched totals product',
+      });
+      const intent = db
+        .select()
+        .from(fiscalEmissionIntents)
+        .where(eq(fiscalEmissionIntents.sourceId, saleId))
+        .get()!;
+      db.update(fiscalNumberingResolutions)
+        .set({ status: 'active', isActive: true })
+        .where(eq(fiscalNumberingResolutions.id, resolutionId))
+        .run();
+      const before = deeNumber();
+
+      const payload = intent.payload as { adapterInput: FiscalAdapterIssueInput };
+      db.update(fiscalEmissionIntents)
+        .set({
+          status: 'queued',
+          payload: { ...payload, adapterInput: { ...payload.adapterInput, totalAmount: 120 } },
+        })
+        .where(eq(fiscalEmissionIntents.id, intent.id))
+        .run();
+      const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+      expect(
+        await materializeFiscalEmissionIntent({ db, tenantId, intentId: intent.id, log })
+      ).toBeNull();
+      expect(
+        db.select().from(fiscalEmissionIntents).where(eq(fiscalEmissionIntents.id, intent.id)).get()
+      ).toMatchObject({ status: 'blocked', lastError: { reason: 'monetary_total_mismatch' } });
+
+      db.update(sales).set({ total: 120 }).where(eq(sales.id, saleId)).run();
+      expect(
+        await enqueueFiscalEmission({
+          db,
+          tenantId,
+          userId,
+          source: 'sale',
+          sourceId: saleId,
+          saleId,
+          kind: 'DEE',
+          log,
+        })
+      ).toBeNull();
+      expect(deeNumber()).toBe(before);
+    } finally {
+      db.update(fiscalNumberingResolutions)
+        .set({ status: 'active', isActive: true })
+        .where(eq(fiscalNumberingResolutions.id, resolutionId))
+        .run();
+      server.fiscalWorker.start();
+    }
+  });
+
+  it('reads the charges of a sale frozen before its payload carried them', async () => {
+    const db = getDatabase();
+    const { saleId } = await seedProductAndSale({
+      sku: `LEGACY-TIP-${nanoid()}`,
+      productName: 'Legacy tip product',
+    });
+    db.update(sales)
+      .set({ tipAmount: 10, serviceChargeAmount: 5 })
+      .where(eq(sales.id, saleId))
+      .run();
+    const legacy: Parameters<typeof hydrateLegacyHeaderCharges>[2] = {
+      source: 'sale',
+      sourceId: saleId,
+      lines: [],
+    };
+    expect(hydrateLegacyHeaderCharges(db, tenantId, legacy)).toMatchObject({
+      tipAmount: 10,
+      serviceChargeAmount: 5,
+    });
+    expect(hydrateLegacyHeaderCharges(db, 'another-tenant', legacy)).toMatchObject({
+      tipAmount: 0,
+      serviceChargeAmount: 0,
+    });
   });
 
   it('enqueues a direct note only when it is valid, and stores what it sends', async () => {

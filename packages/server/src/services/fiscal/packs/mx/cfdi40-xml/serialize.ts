@@ -53,6 +53,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { XMLBuilder } from 'fast-xml-parser';
+import { roundMoney } from '../../../../../lib/money.js';
 import type { FiscalAdapterIssueInput } from '../../../adapter.js';
 import { findRegimenFiscal } from '../catalogs/index.js';
 import { formatDecimal, mapPaymentMethodToFormaPago } from '../mappings.js';
@@ -176,9 +177,38 @@ export function serializeCfdi40(
 
   // -----------------------------------------------------------
   // Conceptos: cada line del input se vuelve un cfdi:Concepto
-  // con sus impuestos por concepto.
+  // con sus impuestos por concepto. CFDI 4.0 no tiene nodo de
+  // recargo a nivel cabecera como UBL ChargeTotalAmount, así que
+  // propina y cargo por servicio se incluyen como conceptos no
+  // objeto de impuesto (ObjetoImp='01') para mantener SubTotal -
+  // Descuento + Impuestos = Total.
   // -----------------------------------------------------------
   const conceptos = input.lines.map(line => buildConcepto(line));
+  const mxTipAmount = Math.max(0, roundMoney(input.tipAmount ?? 0));
+  const mxServiceChargeAmount = Math.max(0, roundMoney(input.serviceChargeAmount ?? 0));
+  if (mxTipAmount > 0) {
+    conceptos.push({
+      '@_ClaveProdServ': '01010101',
+      '@_Cantidad': '1',
+      '@_ClaveUnidad': 'ACT',
+      '@_Descripcion': 'Propina',
+      '@_ValorUnitario': formatDecimal(mxTipAmount, 2),
+      '@_Importe': formatDecimal(mxTipAmount, 2),
+      '@_ObjetoImp': '01',
+    });
+  }
+  if (mxServiceChargeAmount > 0) {
+    conceptos.push({
+      '@_ClaveProdServ': '01010101',
+      '@_Cantidad': '1',
+      '@_ClaveUnidad': 'ACT',
+      '@_Descripcion': 'Cargo por servicio',
+      '@_ValorUnitario': formatDecimal(mxServiceChargeAmount, 2),
+      '@_Importe': formatDecimal(mxServiceChargeAmount, 2),
+      '@_ObjetoImp': '01',
+    });
+  }
+  const cfdiSubtotal = roundMoney(input.subtotal + mxTipAmount + mxServiceChargeAmount);
 
   // -----------------------------------------------------------
   // Impuestos agregados al nivel comprobante. Sumamos los
@@ -207,7 +237,7 @@ export function serializeCfdi40(
     '@_Fecha': formatFechaCfdi(input.issueDate, input.issueTime),
     '@_FormaPago': formaPago.code,
     '@_NoCertificado': '',
-    '@_SubTotal': formatDecimal(input.subtotal, 2),
+    '@_SubTotal': formatDecimal(cfdiSubtotal, 2),
     '@_Moneda': 'MXN',
     '@_Total': formatDecimal(input.totalAmount, 2),
     '@_TipoDeComprobante': tipoComprobante,

@@ -11,9 +11,12 @@ import type { DatabaseInstance } from '../../../db/index.js';
 import {
   fiscalDocuments,
   fiscalEmissionIntents,
+  saleReturns,
+  sales,
   tenants,
   type FiscalDocumentKind,
 } from '../../../db/schema.js';
+import type { FiscalAdapterIssueInput } from '../adapter.js';
 import { validityBoundaryMs } from '../numbering/day-boundary.js';
 
 /**
@@ -209,6 +212,40 @@ export function checkResolutionUsable(
     };
   }
   return { ok: true };
+}
+
+/**
+ * Fill the header charges of a payload frozen before they existed. Old sales
+ * and voids omitted them; old returns already carry them as lines, so those
+ * payloads are complete and must not count the charge twice.
+ */
+export function hydrateLegacyHeaderCharges<
+  T extends Pick<
+    FiscalAdapterIssueInput,
+    'source' | 'sourceId' | 'tipAmount' | 'serviceChargeAmount' | 'lines'
+  >,
+>(db: DatabaseInstance, tenantId: string, adapterInput: T): T {
+  if (adapterInput.tipAmount !== undefined || adapterInput.serviceChargeAmount !== undefined) {
+    return adapterInput;
+  }
+  const chargesAreLines =
+    adapterInput.source === 'return' &&
+    adapterInput.lines.some(line =>
+      line.taxComponents?.some(component => component.componentKey.startsWith('return-adjustment:'))
+    );
+  if (chargesAreLines) return { ...adapterInput, tipAmount: 0, serviceChargeAmount: 0 };
+
+  const source = adapterInput.source === 'return' ? saleReturns : sales;
+  const charges = db
+    .select({ tipAmount: source.tipAmount, serviceChargeAmount: source.serviceChargeAmount })
+    .from(source)
+    .where(and(eq(source.id, adapterInput.sourceId), eq(source.tenantId, tenantId)))
+    .get();
+  return {
+    ...adapterInput,
+    tipAmount: charges?.tipAmount ?? 0,
+    serviceChargeAmount: charges?.serviceChargeAmount ?? 0,
+  };
 }
 
 const SALE_ORIGIN_DOCUMENT_KINDS: FiscalDocumentKind[] = ['DEE', 'FEV'];
