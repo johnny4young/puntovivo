@@ -13,6 +13,8 @@ vi.mock('@/features/sales/useDiscountSuggestions', () => ({
   useDiscountSuggestions: () => mockDiscountSuggestions,
 }));
 const phone = vi.hoisted(() => ({ layout: false }));
+const till = vi.hoisted(() => ({ screen: false }));
+vi.mock('@/components/layout/tillShell', () => ({ useTillScreen: () => till.screen }));
 vi.mock('@/features/sales/usePhoneLayout', () => ({ usePhoneLayout: () => phone.layout }));
 
 function createCartItem(overrides?: Partial<SaleCartItem>): SaleCartItem {
@@ -43,6 +45,7 @@ describe('SaleCartTable', () => {
   beforeEach(() => {
     mockDiscountSuggestions = new Map();
     phone.layout = false;
+    till.screen = false;
   });
 
   it('lays each line out as a table row under one header', () => {
@@ -741,5 +744,60 @@ describe('SaleCartTable pharmacy lines', () => {
       expect(screen.getByTestId('cart-service-SRV-CUT')).toHaveTextContent('Service');
       expect(screen.queryByTestId('cart-list-price-SRV-CUT')).not.toBeInTheDocument();
     });
+  });
+
+  const quantityInputRefFor = () => () => {};
+  const discountInputRefFor = () => () => {};
+
+  it('tags a line the site cannot cover and where a weight came from', () => {
+    render(
+      <SaleCartTable
+        items={[
+          createCartItem({ quantity: 2, availableStock: 0, weightSource: 'label' }),
+          createCartItem({ key: 'p2:u', productId: 'p2', productSku: 'SKU-002', quantity: 2 }),
+        ]}
+        selectedItemKey={null}
+        onQuantityChange={vi.fn()}
+        onDiscountChange={vi.fn()}
+        onRemove={vi.fn()}
+        onSelectItem={vi.fn()}
+        quantityInputRefFor={quantityInputRefFor}
+        discountInputRefFor={discountInputRefFor}
+      />
+    );
+    expect(screen.getByTestId('cart-short-stock-SKU-001')).toHaveTextContent('Out of stock');
+    expect(screen.queryByTestId('cart-short-stock-SKU-002')).not.toBeInTheDocument();
+    expect(screen.getByTestId('cart-weight-source-SKU-001')).toHaveTextContent('Label');
+  });
+
+  it('puts the newest line first on register screens and keeps its number', () => {
+    till.screen = true;
+    const props = {
+      selectedItemKey: null,
+      onQuantityChange: vi.fn(),
+      onDiscountChange: vi.fn(),
+      onRemove: vi.fn(),
+      onSelectItem: vi.fn(),
+      quantityInputRefFor,
+      discountInputRefFor,
+    };
+    const { container } = render(
+      <SaleCartTable
+        {...props}
+        items={[
+          createCartItem(),
+          createCartItem({
+            key: 'p2:u',
+            productId: 'p2',
+            productName: 'Oil',
+            productSku: 'SKU-002',
+          }),
+        ]}
+      />
+    );
+    const skus = [...container.querySelectorAll('[data-testid^="sale-cart-item-"]')].map(line =>
+      line.getAttribute('data-testid')
+    );
+    expect(skus).toEqual(['sale-cart-item-SKU-002', 'sale-cart-item-SKU-001']);
   });
 });

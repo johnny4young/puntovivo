@@ -9,7 +9,7 @@
     "PAYROLL_NOT_FOUND": "El registro de pre-nómina no está disponible. Recargue y verifique su selección.",
     "PAYROLL_COUNTRY_UNSUPPORTED": "La pre-nómina no está disponible para el país configurado. Colombia es la única política revisada incluida actualmente.",
     "PAYROLL_CURRENCY_MISMATCH": "Use la moneda del negocio para este periodo de pre-nómina.",
-    "PAYROLL_POLICY_UNAVAILABLE": "Ninguna política revisada cubre todo el periodo. Divida las fechas donde cambia la política o espere una actualización.",
+    "PAYROLL_POLICY_UNAVAILABLE": "Ninguna política revisada cubre todas las fechas del periodo o el periodo cruza un cambio anual de SMMLV. Divida el periodo en el cambio de año o espere una actualización.",
     "PAYROLL_PERIOD_OVERLAP": "Otro periodo de pre-nómina ya cubre estas fechas. Revise los periodos existentes.",
     "PAYROLL_PROFILE_OVERLAP": "Otro perfil de nómina ya cubre parte de este periodo efectivo. Revise los perfiles del empleado.",
     "PAYROLL_REGULAR_RUN_EXISTS": "Este periodo ya tiene una corrida regular de pre-nómina. Abra esa corrida.",

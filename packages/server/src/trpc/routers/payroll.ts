@@ -1,5 +1,6 @@
 /** Administrator-only transport for private Colombia pre-payroll administration. */
 import { createPayrollPeriod, closePayrollPeriod } from '../../application/payroll/periods.js';
+import { denyPayroll } from '../../application/payroll/errors.js';
 import {
   createPayrollProfile,
   endPayrollProfile,
@@ -23,6 +24,15 @@ import {
   listPayrollRuns,
 } from '../../services/payroll/reads.js';
 import { getPayrollRunPreparation } from '../../services/payroll/preparation.js';
+import {
+  readTenantPayrollAnnualOverrides,
+  setTenantPayrollAnnualOverride,
+} from '../../services/payroll/annual-overrides.js';
+import {
+  getColombiaPayrollPolicyHorizon,
+  listColombiaPayrollPolicies,
+} from '../../services/payroll/policy.js';
+import { resolveTenantBusinessClock } from '../../services/pharmacy/business-clock.js';
 import { router } from '../init.js';
 import { asCriticalCommandContext, commandEnvelope } from '../middleware/commandEnvelope.js';
 import { payrollErrors } from '../middleware/payrollErrors.js';
@@ -45,6 +55,7 @@ import {
   listPayrollRunsInput,
   recalculatePayrollRunInput,
   replacePayrollProfileInput,
+  setPayrollAnnualOverrideInput,
   voidPayrollProfileInput,
 } from '../schemas/payroll.js';
 
@@ -53,6 +64,39 @@ const read = adminProcedure.use(payrollErrors);
 const command = read.use(commandEnvelope).use(payrollErrors);
 
 export const payrollRouter = router({
+  policy: router({
+    status: read.query(async ({ ctx }) => {
+      const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
+      const overrides = readTenantPayrollAnnualOverrides(ctx.db, ctx.tenantId);
+      const horizon = getColombiaPayrollPolicyHorizon(clock.businessDate);
+      return {
+        businessDate: clock.businessDate,
+        horizon,
+        policies: clock.countryCode === 'CO' ? listColombiaPayrollPolicies() : [],
+        overrides,
+      };
+    }),
+    setAnnualOverride: command
+      .input(setPayrollAnnualOverrideInput)
+      .mutation(async ({ ctx, input }) => {
+        const commandCtx = asCriticalCommandContext(ctx);
+        const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
+        if (clock.countryCode !== 'CO') {
+          denyPayroll('country');
+        }
+        return setTenantPayrollAnnualOverride(ctx.db, {
+          tenantId: ctx.tenantId,
+          actorId: ctx.user!.id,
+          operationId: commandCtx.envelope.operationId,
+          completeInTransaction: commandCtx.completeInTransaction,
+          year: input.year,
+          minimumMonthlyWage: input.minimumMonthlyWage,
+          transportAssistance: input.transportAssistance,
+          note: input.note,
+          nowIso: clock.nowIso,
+        });
+      }),
+  }),
   profiles: router({
     list: read.input(listPayrollProfilesInput).query(async ({ ctx, input }) => {
       if (input.siteId) await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);

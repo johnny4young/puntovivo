@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import Database from 'better-sqlite3';
 import {
   getDatabaseRestoreTransactionPaths,
+  preserveDatabaseCopy,
   recoverInterruptedDatabaseRestore,
   runRecoverableDatabaseRestore,
   type DatabaseRestoreTransactionLogger,
@@ -155,5 +156,42 @@ describe('database restore transaction', () => {
     assert.equal(existsSync(paths.journal), false);
     assert.equal(existsSync(paths.previousDatabase), false);
     assert.equal(existsSync(paths.previousAuditAnchor), false);
+  });
+});
+
+describe('database safety copy', () => {
+  let directory: string;
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'puntovivo-safety-copy-'));
+  });
+
+  afterEach(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it('includes committed WAL frames in the copy', async () => {
+    const dbPath = join(directory, 'local.db');
+    const writer = new Database(dbPath);
+    try {
+      writer.pragma('journal_mode = WAL');
+      writer.pragma('wal_autocheckpoint = 0');
+      writer.exec('CREATE TABLE restore_marker (value TEXT NOT NULL)');
+      writer.prepare('INSERT INTO restore_marker (value) VALUES (?)').run('after-upgrade');
+      const destination = join(directory, 'local.db.safety.db');
+      await preserveDatabaseCopy({ dbPath, encryptionKey: undefined, destination });
+      assert.equal(readMarker(destination), 'after-upgrade');
+    } finally {
+      writer.close();
+    }
+  });
+
+  it('throws when the copy cannot be written, leaving no partial file', async () => {
+    const dbPath = join(directory, 'local.db');
+    createDatabase(dbPath, 'live');
+    const destination = join(directory, 'missing-dir', 'local.db.safety.db');
+    await assert.rejects(preserveDatabaseCopy({ dbPath, encryptionKey: undefined, destination }));
+    assert.equal(existsSync(destination), false);
+    assert.equal(readMarker(dbPath), 'live');
   });
 });

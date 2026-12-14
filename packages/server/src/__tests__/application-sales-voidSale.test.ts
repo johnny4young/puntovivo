@@ -410,45 +410,252 @@ describe('voidSale ( approval boundary)', () => {
 });
 
 describe('voidSale (closed session)', () => {
-  it('reverses stock but does NOT touch cash when the original session is closed', async () => {
+  it('records the cash refund in the active open shift when the original session is closed', async () => {
     const db = getDatabase();
-    const productId = await seedProduct({ name: 'Void closed', sku: 'VD-CLOSED', stock: 10 });
+    const productId = await seedProduct({
+      name: 'Void closed active',
+      sku: 'VD-CLOSED-ACT',
+      stock: 10,
+    });
     const saleId = await seedCompletedCashSale(productId);
 
-    // Close the cash session manually (mimics what cashSessions.close does
-    // for over/short locking — by the time we reach voidSale, the session
-    // is no longer 'open').
+    // Close the original session and open a fresh active shift for the operator.
     await db
       .update(cashSessions)
       .set({ status: 'closed' })
       .where(eq(cashSessions.id, cashSessionId))
       .run();
 
-    await voidSale(buildContext(), { id: saleId });
+    const activeSessionId = nanoid();
+    const now = new Date().toISOString();
 
-    const after = await db
-      .select({ status: sales.status })
-      .from(sales)
-      .where(eq(sales.id, saleId))
-      .get();
-    expect(after?.status).toBe('voided');
+    try {
+      await db.insert(cashSessions).values({
+        id: activeSessionId,
+        tenantId,
+        siteId,
+        cashierId: userId,
+        registerName: 'Caja Actual',
+        status: 'open',
+        openingFloat: 100,
+        expectedBalance: 100,
+        openingCountDenominations: [],
+        openedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
 
-    const stock = getProductStockTotal(db, tenantId, productId);
-    expect(stock).toBe(10);
+      await voidSale(buildContext(), { id: saleId });
 
-    const refundMovement = await db
-      .select()
-      .from(cashMovements)
-      .where(and(eq(cashMovements.referenceId, saleId), eq(cashMovements.type, 'refund')))
-      .all();
-    expect(refundMovement.length).toBe(0);
+      const after = await db
+        .select({ status: sales.status })
+        .from(sales)
+        .where(eq(sales.id, saleId))
+        .get();
+      expect(after?.status).toBe('voided');
 
-    // Re-open the session for subsequent tests.
+      const stock = getProductStockTotal(db, tenantId, productId);
+      expect(stock).toBe(10);
+
+      const refundMovements = await db
+        .select()
+        .from(cashMovements)
+        .where(and(eq(cashMovements.referenceId, saleId), eq(cashMovements.type, 'refund')))
+        .all();
+      expect(refundMovements).toHaveLength(1);
+      expect(refundMovements[0]?.sessionId).toBe(activeSessionId);
+      expect(refundMovements[0]?.amount).toBe(11.9);
+
+      const activeAfter = await db
+        .select({ expectedBalance: cashSessions.expectedBalance })
+        .from(cashSessions)
+        .where(eq(cashSessions.id, activeSessionId))
+        .get();
+      expect(activeAfter?.expectedBalance).toBe(88.1);
+
+      const audit = await db
+        .select({ metadata: auditLogs.metadata })
+        .from(auditLogs)
+        .where(and(eq(auditLogs.resourceId, saleId), eq(auditLogs.action, 'sale.void')))
+        .get();
+      expect(audit?.metadata).toMatchObject({ reversedCashSessionId: activeSessionId });
+    } finally {
+      await db
+        .update(cashSessions)
+        .set({ status: 'closed' })
+        .where(eq(cashSessions.id, activeSessionId))
+        .run();
+      await db
+        .update(cashSessions)
+        .set({ status: 'open' })
+        .where(eq(cashSessions.id, cashSessionId))
+        .run();
+    }
+  });
+
+  it('rejects voiding a cash sale from a closed shift when no active cash session is open', async () => {
+    const db = getDatabase();
+    const productId = await seedProduct({
+      name: 'Void closed none',
+      sku: 'VD-CLOSED-NONE',
+      stock: 10,
+    });
+    const saleId = await seedCompletedCashSale(productId);
+
     await db
       .update(cashSessions)
-      .set({ status: 'open' })
+      .set({ status: 'closed' })
       .where(eq(cashSessions.id, cashSessionId))
       .run();
+
+    try {
+      await expect(voidSale(buildContext(), { id: saleId })).rejects.toMatchObject({
+        cause: { errorCode: 'CASH_SESSION_REQUIRED' },
+      });
+
+      const after = await db
+        .select({ status: sales.status })
+        .from(sales)
+        .where(eq(sales.id, saleId))
+        .get();
+      expect(after?.status).toBe('completed');
+      expect(getProductStockTotal(db, tenantId, productId)).toBe(9);
+    } finally {
+      await db
+        .update(cashSessions)
+        .set({ status: 'open' })
+        .where(eq(cashSessions.id, cashSessionId))
+        .run();
+    }
+  });
+
+  it('allows voiding a non-cash sale from a closed shift without an active cash session', async () => {
+    const db = getDatabase();
+    const productId = await seedProduct({
+      name: 'Void closed card',
+      sku: 'VD-CLOSED-CARD',
+      stock: 10,
+    });
+    const cardSale = await completeSale(buildContext(), {
+      mode: 'fresh',
+      customerId: null,
+      items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 11.9, discount: 0 }],
+      paymentMethod: 'card',
+      paymentStatus: 'paid',
+      status: 'completed',
+      discountAmount: 0,
+    });
+    const saleId = cardSale.sale.id;
+
+    await db
+      .update(cashSessions)
+      .set({ status: 'closed' })
+      .where(eq(cashSessions.id, cashSessionId))
+      .run();
+
+    try {
+      await voidSale(buildContext(), { id: saleId });
+
+      const after = await db
+        .select({ status: sales.status })
+        .from(sales)
+        .where(eq(sales.id, saleId))
+        .get();
+      expect(after?.status).toBe('voided');
+      expect(getProductStockTotal(db, tenantId, productId)).toBe(10);
+
+      const refundMovements = await db
+        .select()
+        .from(cashMovements)
+        .where(and(eq(cashMovements.referenceId, saleId), eq(cashMovements.type, 'refund')))
+        .all();
+      expect(refundMovements).toHaveLength(0);
+    } finally {
+      await db
+        .update(cashSessions)
+        .set({ status: 'open' })
+        .where(eq(cashSessions.id, cashSessionId))
+        .run();
+    }
+  });
+
+  it('rejects voiding a closed-shift cash sale when the active drawer lacks sufficient balance', async () => {
+    const db = getDatabase();
+    const productId = await seedProduct({ name: 'Void low cash', sku: 'VD-LOW-CASH', stock: 10 });
+    const saleId = await seedCompletedCashSale(productId);
+
+    await db
+      .update(cashSessions)
+      .set({ status: 'closed' })
+      .where(eq(cashSessions.id, cashSessionId))
+      .run();
+
+    const lowBalanceSessionId = nanoid();
+    const now = new Date().toISOString();
+    try {
+      await db.insert(cashSessions).values({
+        id: lowBalanceSessionId,
+        tenantId,
+        siteId,
+        cashierId: userId,
+        registerName: 'Caja Sin Fondo',
+        status: 'open',
+        openingFloat: 5,
+        expectedBalance: 5,
+        openingCountDenominations: [],
+        openedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await expect(voidSale(buildContext(), { id: saleId })).rejects.toMatchObject({
+        cause: { errorCode: 'CASH_SESSION_INSUFFICIENT_BALANCE' },
+      });
+      expect(
+        await db.select({ status: sales.status }).from(sales).where(eq(sales.id, saleId)).get()
+      ).toEqual({ status: 'completed' });
+      expect(getProductStockTotal(db, tenantId, productId)).toBe(9);
+    } finally {
+      await db
+        .update(cashSessions)
+        .set({ status: 'closed' })
+        .where(eq(cashSessions.id, lowBalanceSessionId))
+        .run();
+      await db
+        .update(cashSessions)
+        .set({ status: 'open' })
+        .where(eq(cashSessions.id, cashSessionId))
+        .run();
+    }
+  });
+
+  it('rejects voiding a closed-shift cash sale from a different site', async () => {
+    const db = getDatabase();
+    const productId = await seedProduct({ name: 'Void cross site', sku: 'VD-XSITE', stock: 10 });
+    const saleId = await seedCompletedCashSale(productId);
+
+    await db
+      .update(cashSessions)
+      .set({ status: 'closed' })
+      .where(eq(cashSessions.id, cashSessionId))
+      .run();
+
+    try {
+      await expect(
+        voidSale(buildContext({ siteId: 'other-site-id' }), { id: saleId })
+      ).rejects.toMatchObject({
+        cause: { errorCode: 'SALE_VOID_SITE_MISMATCH' },
+      });
+      expect(
+        await db.select({ status: sales.status }).from(sales).where(eq(sales.id, saleId)).get()
+      ).toEqual({ status: 'completed' });
+    } finally {
+      await db
+        .update(cashSessions)
+        .set({ status: 'open' })
+        .where(eq(cashSessions.id, cashSessionId))
+        .run();
+    }
   });
 });
 
@@ -532,26 +739,15 @@ describe('voidSale (state guards)', () => {
 });
 
 describe('voidSale (independent of caller cash session)', () => {
-  it('voids without requiring the caller to have an active session', async () => {
-    const db = getDatabase();
+  it('voids against the original open session without requiring the caller to hold their own session', async () => {
     const productId = await seedProduct({ name: 'Void no-active', sku: 'VD-NOACT', stock: 5 });
     const saleId = await seedCompletedCashSale(productId);
 
-    // Close the caller's only cash session — voidSale must still
-    // succeed because it does not call requireActiveCashSession.
-    await db
-      .update(cashSessions)
-      .set({ status: 'closed' })
-      .where(eq(cashSessions.id, cashSessionId))
-      .run();
-
-    await expect(voidSale(buildContext(), { id: saleId })).resolves.toBeTruthy();
-
-    await db
-      .update(cashSessions)
-      .set({ status: 'open' })
-      .where(eq(cashSessions.id, cashSessionId))
-      .run();
+    // A different admin (with no open cash session of their own) can still void
+    // the sale because the original cash session is open.
+    await expect(
+      voidSale(buildContext({ user: { id: approvalApproverId, role: 'admin' } }), { id: saleId })
+    ).resolves.toBeTruthy();
   });
 });
 

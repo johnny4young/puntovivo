@@ -52,8 +52,11 @@ import {
   isDianEnabled,
   isPlainRecord,
   readLiveTenantSettings,
+  resolveOriginalSaleDocumentKind,
+  resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
+import { resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
 import { resolveBuyer, type FiscalMonetarySnapshot } from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
@@ -126,6 +129,8 @@ export interface PrepareSaleFiscalIntentArgs {
   /** Buyer the customer asked the document to name, frozen instead of the customer row. */
   buyer?: ResolvedBuyer | undefined;
   originalCufe?: string | undefined;
+  correctionConceptCode?: string | undefined;
+  correctionDescription?: string | undefined;
   reasonCode?: string | undefined;
   environment?: FiscalEnvironment | undefined;
 }
@@ -260,6 +265,8 @@ export async function prepareSaleFiscalIntent(
       args.originalCufe && !args.originalCufe.startsWith('pending-')
         ? args.originalCufe
         : undefined,
+    correctionConceptCode: args.correctionConceptCode,
+    correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,
   };
 
@@ -291,6 +298,26 @@ export async function prepareSaleFiscalIntent(
         headerTaxAmount: amounts.taxAmount,
         ...headerTaxTotals,
       });
+    }
+  }
+  if (status === 'queued' && adapter.countryCode === 'CO' && (kind === 'NC' || kind === 'ND')) {
+    const existingOrigin = resolveOriginalSaleFiscalDocument(db, tenantId, saleId);
+    const discrepancy = resolveDianDiscrepancyResponse({
+      kind,
+      originalKind:
+        resolveOriginalSaleDocumentKind(db, tenantId, saleId) ??
+        (args.correctionConceptCode === '6' ? 'FEV' : undefined),
+      source,
+      // Reference number is finalized on materialization; validate the concept code here
+      // so invalid notes stay durably blocked instead of consuming a consecutive.
+      originalDocumentNumber: existingOrigin?.documentNumber ?? 'PENDING',
+      correctionConceptCode: args.correctionConceptCode,
+      correctionDescription: args.correctionDescription,
+      reasonCode: args.reasonCode,
+    });
+    if (!discrepancy.ok) {
+      status = 'blocked';
+      lastError = blockedError('invalid_discrepancy_response', { reason: discrepancy.reason });
     }
   }
   if (status === 'queued') {
@@ -569,39 +596,11 @@ function materializeClaimedIntent(
       const consecutive = resolution.currentNumber + 1;
       const documentNumber = `${resolution.prefix}${consecutive.toString().padStart(10, '0')}`;
       const originalDocument =
-        row.kind === 'NC'
-          ? tx
-              .select({
-                cufe: fiscalDocuments.cufe,
-                customerId: fiscalDocuments.customerId,
-                buyerTaxId: fiscalDocuments.buyerTaxId,
-                buyerTaxIdTypeCode: fiscalDocuments.buyerTaxIdTypeCode,
-                buyerName: fiscalDocuments.buyerName,
-                buyerEmail: fiscalDocuments.buyerEmail,
-                buyerAddress: fiscalDocuments.buyerAddress,
-                buyerCity: fiscalDocuments.buyerCity,
-                buyerDepartment: fiscalDocuments.buyerDepartment,
-                buyerCountry: fiscalDocuments.buyerCountry,
-                currencyCode: fiscalDocuments.currencyCode,
-                localeCode: fiscalDocuments.localeCode,
-                providerId: fiscalDocuments.providerId,
-                status: fiscalDocuments.status,
-                kind: fiscalDocuments.kind,
-                documentNumber: fiscalDocuments.documentNumber,
-              })
-              .from(fiscalDocuments)
-              .where(
-                and(
-                  eq(fiscalDocuments.tenantId, row.tenantId),
-                  eq(fiscalDocuments.source, 'sale'),
-                  eq(fiscalDocuments.sourceId, row.saleId),
-                  inArray(fiscalDocuments.kind, SALE_DOCUMENT_KINDS)
-                )
-              )
-              .get()
+        row.kind === 'NC' || row.kind === 'ND'
+          ? resolveOriginalSaleFiscalDocument(tx, row.tenantId, row.saleId)
           : undefined;
       let originalCufe = payload.adapterInput.originalCufe;
-      if (row.kind === 'NC') {
+      if (row.kind === 'NC' || row.kind === 'ND') {
         if (!originalDocument || originalDocument.cufe.startsWith('pending-')) {
           throw new FiscalIntentDependencyPendingError('original_dee_not_accepted');
         }
@@ -667,6 +666,16 @@ function materializeClaimedIntent(
           documentNumber,
         },
       };
+      // Intents prepared before their origin existed, or re-armed by an operator,
+      // must be refused here: past this point the consecutive is spent.
+      if (payload.countryCode === 'CO') {
+        const discrepancy = resolveDianDiscrepancyResponse(adapterInput);
+        if (!discrepancy.ok) {
+          throw new FiscalIntentBlockedError('invalid_discrepancy_response', {
+            reason: discrepancy.reason,
+          });
+        }
+      }
       if (payload.countryCode === 'CL') {
         const buyerHasRut =
           !!adapterInput.buyer.taxId && adapterInput.buyer.taxId !== CONSUMIDOR_FINAL.taxId;

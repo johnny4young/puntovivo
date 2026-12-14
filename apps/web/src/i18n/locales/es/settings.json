@@ -488,6 +488,15 @@
         "message": "Restaurar un respaldo reemplazará la base de datos local actual y recargará la app. ¿Continuar?",
         "confirm": "Restaurar respaldo"
       },
+      "preMigration": {
+        "title": "Respaldos previos a migración",
+        "description": "Creados antes de actualizar el esquema (conserva 3).",
+        "restoreAction": "Restaurar",
+        "versionBadge": "v{{version}}",
+        "confirmTitle": "Restaurar respaldo previo a migración",
+        "confirmMessage": "Reemplaza la base con {{filename}}, descarta cambios posteriores y recarga la app. ¿Continuar?",
+        "confirmCta": "Restaurar respaldo"
+      },
       "toast": {
         "desktopOnly": "El respaldo solo está disponible en la app de escritorio",
         "desktopOnlyDetail": "Los respaldos de base de datos solo están disponibles en la app de escritorio.",

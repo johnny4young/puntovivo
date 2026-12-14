@@ -9,15 +9,21 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  auditLogs,
   customerLedgerEntries,
   customers,
   deliveryOrders,
   fiscalDocuments,
   pharmacyDispensations,
   pharmacyPrescriptionEvidence,
+  promotions,
   quotations,
   sales,
+  syncConflicts,
+  syncOutbox,
 } from '../../db/schema.js';
+import { redactAuditLogPayloads, writeAuditLog } from '../audit-logs.js';
+import { enqueueSyncInTransaction } from '../sync/enqueue.js';
 
 export const ANONYMIZED_CUSTOMER_NAME = '—';
 /** Name and address are NOT NULL in `delivery_orders`, so both keep the placeholder. */
@@ -113,6 +119,7 @@ export function getCustomerPrivacyDispositionPreview(
     (total, count) => total + count,
     0
   );
+  const exclusivePromotionsCount = countExclusiveCustomerPromotions(db, tenantId, customerId);
   const disposition: CustomerPrivacyDisposition = totalLinkedRecords === 0 ? 'delete' : 'anonymize';
 
   return {
@@ -120,6 +127,7 @@ export function getCustomerPrivacyDispositionPreview(
     disposition,
     linkedRecordCounts,
     totalLinkedRecords,
+    exclusivePromotionsCount,
     retentionReason: disposition === 'anonymize' ? ('linked_records' as const) : null,
   };
 }
@@ -127,6 +135,192 @@ export function getCustomerPrivacyDispositionPreview(
 export type CustomerPrivacyDispositionPreview = NonNullable<
   ReturnType<typeof getCustomerPrivacyDispositionPreview>
 >;
+
+/** Counts promotions scoped exclusively to this customer (`promotions.customer_id`). */
+export function countExclusiveCustomerPromotions(
+  db: DatabaseInstance,
+  tenantId: string,
+  customerId: string
+): number {
+  return (
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(promotions)
+      .where(and(eq(promotions.tenantId, tenantId), eq(promotions.customerId, customerId)))
+      .get()?.count ?? 0
+  );
+}
+
+const UNSYNCED_OUTBOX_STATUSES = ['queued', 'retrying', 'submitting', 'dead_letter'] as const;
+
+/**
+ * Archives, scrubs, and unlinks customer-exclusive promotions before deleting
+ * or anonymizing the customer. Archiving prevents a null `customerId` from
+ * turning an exclusive rule into an active tenant-wide discount while keeping
+ * the row intact for any historical `sale_item_promotions` references.
+ */
+export function releaseCustomerExclusivePromotions(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    customerId: string;
+    actorId: string;
+    now: string;
+  }
+): string[] {
+  const rows = tx
+    .select({ id: promotions.id, status: promotions.status, version: promotions.version })
+    .from(promotions)
+    .where(and(eq(promotions.tenantId, args.tenantId), eq(promotions.customerId, args.customerId)))
+    .all();
+
+  if (rows.length === 0) {
+    return [];
+  }
+
+  // Earlier promotion snapshots carry the customer's id and often their name.
+  const priorPromotionAuditIds = tx
+    .select({ id: auditLogs.id })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.tenantId, args.tenantId),
+        eq(auditLogs.resourceType, 'promotion'),
+        inArray(
+          auditLogs.resourceId,
+          rows.map(row => row.id)
+        )
+      )
+    )
+    .all()
+    .map(row => row.id);
+
+  const releasedIds: string[] = [];
+  for (const row of rows) {
+    tx.update(promotions)
+      .set({
+        name: ANONYMIZED_CUSTOMER_NAME,
+        status: 'archived',
+        customerId: null,
+        version: row.version + 1,
+        updatedBy: args.actorId,
+        updatedAt: args.now,
+      })
+      .where(
+        and(
+          eq(promotions.tenantId, args.tenantId),
+          eq(promotions.id, row.id),
+          eq(promotions.customerId, args.customerId)
+        )
+      )
+      .run();
+
+    const unsyncedRows = tx
+      .select({ operation: syncOutbox.operation })
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, args.tenantId),
+          eq(syncOutbox.entityType, 'promotions'),
+          eq(syncOutbox.entityId, row.id),
+          inArray(syncOutbox.status, [...UNSYNCED_OUTBOX_STATUSES])
+        )
+      )
+      .all();
+
+    const hadUnsyncedCreate = unsyncedRows.some(entry => entry.operation === 'create');
+    const hasSyncedRow = Boolean(
+      tx
+        .select({ id: syncOutbox.id })
+        .from(syncOutbox)
+        .where(
+          and(
+            eq(syncOutbox.tenantId, args.tenantId),
+            eq(syncOutbox.entityType, 'promotions'),
+            eq(syncOutbox.entityId, row.id),
+            eq(syncOutbox.status, 'synced')
+          )
+        )
+        .get()
+    );
+
+    // Synced rows also hold the customer link in their payload, so the whole history goes.
+    tx.delete(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, args.tenantId),
+          eq(syncOutbox.entityType, 'promotions'),
+          eq(syncOutbox.entityId, row.id)
+        )
+      )
+      .run();
+
+    const updated = tx
+      .select()
+      .from(promotions)
+      .where(and(eq(promotions.tenantId, args.tenantId), eq(promotions.id, row.id)))
+      .get();
+
+    // Clear pending manual conflicts carrying pre-disposal customerId/status so push is not blocked.
+    tx.update(syncConflicts)
+      .set({
+        status: 'resolved',
+        resolution: 'local_wins',
+        localData: updated ? { ...updated } : null,
+        remoteData: null,
+        resolvedAt: args.now,
+      })
+      .where(
+        and(
+          eq(syncConflicts.tenantId, args.tenantId),
+          eq(syncConflicts.entityType, 'promotions'),
+          eq(syncConflicts.entityId, row.id),
+          eq(syncConflicts.status, 'pending')
+        )
+      )
+      .run();
+
+    writeAuditLog({
+      tx,
+      tenantId: args.tenantId,
+      actorId: args.actorId,
+      action: row.status === 'archived' ? 'promotion.update' : 'promotion.status_changed',
+      resourceType: 'promotion',
+      resourceId: row.id,
+      before: { status: row.status, version: row.version },
+      after: { status: 'archived', version: row.version + 1 },
+      metadata: { reason: 'customer_privacy_disposition', customerUnlinked: true },
+    });
+
+    if (updated) {
+      enqueueSyncInTransaction(
+        {
+          db: tx,
+          tenantId: args.tenantId,
+          envelope: null,
+          deviceId: null,
+        },
+        {
+          entityType: 'promotions',
+          entityId: updated.id,
+          operation: hadUnsyncedCreate && !hasSyncedRow ? 'create' : 'update',
+          data: { ...updated },
+        }
+      );
+    }
+
+    releasedIds.push(row.id);
+  }
+
+  redactAuditLogPayloads({
+    tx,
+    tenantId: args.tenantId,
+    ids: priorPromotionAuditIds,
+    redactedAt: args.now,
+  });
+
+  return releasedIds;
+}
 
 /** Counts the customer's deliveries that are not delivered or cancelled yet. */
 export function countActiveCustomerDeliveryOrders(

@@ -97,6 +97,69 @@ describe('CompanyBackupCard', () => {
     expect(screen.getByText(/backup saved to \/tmp\/puntovivo-backup\.db/i)).toBeInTheDocument();
   });
 
+  it('lists automatic pre-migration backups and confirms before restoring one', async () => {
+    const user = userEvent.setup();
+    const listPreMigrationBackups = vi.fn().mockResolvedValue({
+      success: true,
+      backups: [
+        {
+          filename: 'puntovivo-pre-migration-m1-v1.22.0-2026-06-01T12-00-00-000Z-a1b2c3d4.db',
+          sizeBytes: 2_097_152,
+          createdAt: '2026-06-01T12:00:00.000Z',
+          appVersion: '1.22.0',
+        },
+      ],
+    });
+    const restorePreMigrationBackup = vi.fn().mockResolvedValue({
+      success: true,
+      cancelled: false,
+      path: '/tmp/pre-migration/puntovivo-pre-migration-m1-v1.22.0-2026-06-01T12-00-00-000Z-a1b2c3d4.db',
+    });
+
+    window.electron = {
+      getAppVersion: vi.fn(),
+      getServerUrl: vi.fn(),
+      getAutoUpdateStatus: vi.fn(),
+      checkForAppUpdates: vi.fn(),
+      restartToApplyAppUpdate: vi.fn(),
+      getTraySettings: vi.fn(),
+      updateTraySettings: vi.fn(),
+      getThemePreference: vi.fn(),
+      updateThemePreference: vi.fn(),
+      getReceiptPrintSettings: vi.fn(),
+      updateReceiptPrintSettings: vi.fn(),
+      printReceipt: vi.fn(),
+      restoreDatabaseBackup: vi.fn(),
+      createDatabaseBackup: vi.fn(),
+      listPreMigrationBackups,
+      restorePreMigrationBackup,
+    };
+
+    renderWithToast(<CompanyBackupCard />);
+
+    const section = await screen.findByTestId('pre-migration-backups-section');
+    expect(
+      within(section).getByText(
+        'puntovivo-pre-migration-m1-v1.22.0-2026-06-01T12-00-00-000Z-a1b2c3d4.db'
+      )
+    ).toBeInTheDocument();
+    expect(within(section).getByText('v1.22.0')).toBeInTheDocument();
+
+    await user.click(
+      screen.getByTestId(
+        'restore-premigration-puntovivo-pre-migration-m1-v1.22.0-2026-06-01T12-00-00-000Z-a1b2c3d4.db'
+      )
+    );
+    expect(restorePreMigrationBackup).not.toHaveBeenCalled();
+
+    const confirmButtons = screen.getAllByRole('button', { name: /restore backup/i });
+    await user.click(confirmButtons[confirmButtons.length - 1]!);
+
+    expect(restorePreMigrationBackup).toHaveBeenCalledWith(
+      'puntovivo-pre-migration-m1-v1.22.0-2026-06-01T12-00-00-000Z-a1b2c3d4.db'
+    );
+  });
+
   it('passes a valid passphrase through and rejects a short one inline', async () => {
     const user = userEvent.setup();
     const createDatabaseBackup = vi.fn().mockResolvedValue({

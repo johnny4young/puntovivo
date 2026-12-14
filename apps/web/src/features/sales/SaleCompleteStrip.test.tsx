@@ -47,4 +47,10 @@ describe('SaleCompleteStrip', () => {
     renderStrip({ sale: { ...sale, change: 0 } });
     expect(screen.queryByTestId('sale-complete-change')).not.toBeInTheDocument();
   });
+
+  it('leads with the change and the bills to hand over in the dock', () => {
+    renderStrip({ dockCurrency: 'COP' });
+    expect(screen.getByTestId('sale-complete-change')).toHaveTextContent(/8[,.]300/);
+    expect(screen.getByTestId('payment-change-breakdown')).toBeInTheDocument();
+  });
 });

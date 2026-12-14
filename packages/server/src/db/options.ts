@@ -81,6 +81,10 @@ export interface DatabaseOptions {
    * packaging layouts only.
    */
   nativeBindingPath?: string | undefined;
+  /** Running app version included in automatic pre-migration backup filenames. */
+  appVersion?: string | undefined;
+  /** Optional override directory for automatic pre-migration backups (defaults to `<dbDir>/pre-migration`). */
+  preMigrationBackupDir?: string | undefined;
 }
 
 /**

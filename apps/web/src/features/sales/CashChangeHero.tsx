@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { formatCurrency } from '@/lib/utils';
-import { changeBreakdown } from './cashDenominations';
+import { ChangeWays } from './ChangeWays';
 
 interface CashChangeHeroProps {
   change: number;
@@ -13,7 +13,6 @@ interface CashChangeHeroProps {
 export function CashChangeHero({ change, outstanding, currencyCode }: CashChangeHeroProps) {
   const { t } = useTranslation('sales');
   const short = outstanding > 0;
-  const breakdown = short ? null : changeBreakdown(change, currencyCode);
 
   return (
     <section
@@ -28,23 +27,7 @@ export function CashChangeHero({ change, outstanding, currencyCode }: CashChange
       <p className="sale-pay-change-figure" data-testid="payment-settlement-amount">
         {formatCurrency(short ? outstanding : change)}
       </p>
-      {breakdown && (
-        <div className="sale-pay-change-ways" data-testid="payment-change-breakdown">
-          <span>{t('payment.changeWay')}</span>
-          <ul className="sale-pay-change-list">
-            {breakdown.bills.map(({ value, count }) => (
-              <li key={value} className="sale-pay-change-chip">
-                {t('payment.changeBill', { quantity: count, amount: formatCurrency(value) })}
-              </li>
-            ))}
-            {breakdown.coins > 0 && (
-              <li className="sale-pay-change-chip">
-                {t('payment.changeCoins', { amount: formatCurrency(breakdown.coins) })}
-              </li>
-            )}
-          </ul>
-        </div>
-      )}
+      {!short && <ChangeWays change={change} currencyCode={currencyCode} />}
     </section>
   );
 }
