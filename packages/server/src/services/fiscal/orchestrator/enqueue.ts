@@ -59,7 +59,12 @@ import {
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
-import { resolveBuyer, resolveFiscalDocumentSnapshot, resolvePosRegister } from './snapshots.js';
+import {
+  resolveBuyer,
+  resolveFiscalDocumentSnapshot,
+  resolvePaymentMethods,
+  resolvePosRegister,
+} from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -302,6 +307,7 @@ export async function enqueueFiscalEmission(args: {
     currencyCode: originalDocument?.currencyCode ?? locale.currency,
     localeCode: originalDocument?.localeCode ?? locale.locale,
     paymentMethod: sale.paymentMethod,
+    paymentMethods: resolvePaymentMethods(db, tenantId, saleId),
     posRegister: kind === 'DEE' ? resolvePosRegister(db, tenantId, saleId) : undefined,
     buyer: originalDocument
       ? {

@@ -521,6 +521,7 @@ export async function runCompleteDraft(
     siteId: activeCashSession.siteId,
     customerId: finalCustomerId,
     paymentMethod: resolvedPayments.dominantMethod,
+    payments: resolvedPayments.rows,
     amounts: {
       subtotal: draftSubtotal,
       taxAmount: draftTaxAmount,

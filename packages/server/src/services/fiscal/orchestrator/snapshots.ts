@@ -20,6 +20,7 @@ import {
   saleReturns,
   saleItems,
   saleItemTaxComponents,
+  salePayments,
   sales,
   sites,
   units,
@@ -127,6 +128,28 @@ export async function resolveBuyer(
     department: row.state,
     country: row.country,
   };
+}
+
+/** Distinct tenders that settled part of a sale. */
+export function distinctPaymentMethods(
+  tenders: ReadonlyArray<{ method: string; amount: number }>
+): string[] {
+  return [...new Set(tenders.filter(tender => tender.amount > 0).map(tender => tender.method))];
+}
+
+export function resolvePaymentMethods(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): string[] {
+  return distinctPaymentMethods(
+    tx
+      .select({ method: salePayments.method, amount: salePayments.amount })
+      .from(salePayments)
+      .where(and(eq(salePayments.saleId, saleId), eq(salePayments.tenantId, tenantId)))
+      .orderBy(salePayments.createdAt, salePayments.id)
+      .all()
+  );
 }
 
 /** Drawer, cashier and site that rang the sale, or undefined for a sale without a drawer. */

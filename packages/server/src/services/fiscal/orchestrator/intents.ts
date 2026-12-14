@@ -62,7 +62,13 @@ import {
   resolveDianDiscrepancyResponse,
   validateColombiaMonetaryTotals,
 } from '../packs/co/ubl21-xml.js';
-import { resolveBuyer, resolvePosRegister, type FiscalMonetarySnapshot } from './snapshots.js';
+import {
+  distinctPaymentMethods,
+  resolveBuyer,
+  resolvePaymentMethods,
+  resolvePosRegister,
+  type FiscalMonetarySnapshot,
+} from './snapshots.js';
 import {
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -124,6 +130,8 @@ export interface PrepareSaleFiscalIntentArgs {
   siteId: string;
   customerId: string | null;
   paymentMethod: string;
+  /** Tenders of a sale being completed; stored sales read their own. */
+  payments?: ReadonlyArray<{ method: string; amount: number }> | undefined;
   amounts: FiscalMonetarySnapshot;
   lines: ResolvedLine[];
   completedAt: string;
@@ -245,6 +253,9 @@ export async function prepareSaleFiscalIntent(
     currencyCode: locale.currency,
     localeCode: locale.locale,
     paymentMethod,
+    paymentMethods: args.payments
+      ? distinctPaymentMethods(args.payments)
+      : resolvePaymentMethods(db, tenantId, saleId),
     buyer: {
       taxId: buyer.taxId,
       taxIdTypeCode: buyer.taxIdTypeCode,

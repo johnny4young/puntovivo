@@ -187,20 +187,25 @@ function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
 }
 
 function buildPaymentMeansXml(input: FiscalAdapterIssueInput): string {
-  const { paymentFormId, paymentMeansCode } = mapPaymentMethodToDianPaymentMeans(
-    input.paymentMethod
-  );
-  const dueDateXml =
-    paymentFormId === '2'
-      ? `<cbc:PaymentDueDate>${escapeXml(input.issueDate)}</cbc:PaymentDueDate>`
-      : '';
-  return (
-    `<cac:PaymentMeans>` +
-    `<cbc:ID>${paymentFormId}</cbc:ID>` +
-    `<cbc:PaymentMeansCode>${escapeXml(paymentMeansCode)}</cbc:PaymentMeansCode>` +
-    dueDateXml +
-    `</cac:PaymentMeans>`
-  );
+  // DIAN repeats the group per tender; the credit part goes first so no reader takes it as paid.
+  const groups = (input.paymentMethods?.length ? input.paymentMethods : [input.paymentMethod])
+    .map(mapPaymentMethodToDianPaymentMeans)
+    .sort((a, b) => b.paymentFormId.localeCompare(a.paymentFormId))
+    .map(({ paymentFormId, paymentMeansCode }) => {
+      // DIAN rejects credit without a due date and no credit term is recorded: payable on demand.
+      const dueDateXml =
+        paymentFormId === '2'
+          ? `<cbc:PaymentDueDate>${escapeXml(input.issueDate)}</cbc:PaymentDueDate>`
+          : '';
+      return (
+        `<cac:PaymentMeans>` +
+        `<cbc:ID>${paymentFormId}</cbc:ID>` +
+        `<cbc:PaymentMeansCode>${escapeXml(paymentMeansCode)}</cbc:PaymentMeansCode>` +
+        dueDateXml +
+        `</cac:PaymentMeans>`
+      );
+    });
+  return [...new Set(groups)].join('');
 }
 
 function posExtension(

@@ -158,6 +158,8 @@ export interface FiscalAdapterIssueInput {
    * this to map to their fiscal payment catalog (MX c_FormaPago, etc.).
    */
   paymentMethod?: string | undefined;
+  /** Every tender of the sale, credit included; absent on payloads frozen before it existed. */
+  paymentMethods?: string[] | undefined;
   resolution: FiscalAdapterResolution;
   buyer: FiscalAdapterBuyer;
   /** Drawer that rang the sale; the Colombian POS document must name it and its cashier. */
