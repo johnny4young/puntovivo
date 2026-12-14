@@ -37,6 +37,7 @@
     "preMigrationDowngradeMessage": "This database was upgraded by a newer version of Puntovivo, so this build cannot open it directly.\n\nA compatible automatic pre-migration backup from {{date}} was found:\n{{path}}\n\nWARNING: Restoring rolls back all sales, cash sessions, and changes recorded after {{date}}. A safety copy of the current database is saved beside it before replacing.",
     "preMigrationDowngradeRestoreCta": "Restore pre-migration backup",
     "preMigrationDowngradeQuitCta": "Quit",
+    "preMigrationDowngradeAuthUnavailable": "This database was upgraded by a newer version of Puntovivo, so this build cannot open it.\n\nRestoring the automatic backup from {{date}} requires the operating system sign-in (Touch ID or Windows Hello), which this computer does not offer. Open the newer version of Puntovivo instead.",
     "preMigrationDowngradeRestoreFailed": "The automatic pre-migration backup could not be restored: {{reason}}"
   },
   "print": {

@@ -59,6 +59,7 @@ import { registerDataBridgeIpc } from './ipc/register.js';
 import { registerSessionIpc } from './ipc/session-ipc.js';
 import { createInstallationClaimHandler } from './session/installation-claim.js';
 import { createOsAuthProvider } from './session/os-auth-prompt.js';
+import { authorizeDowngradeRestore } from './downgrade-restore-auth.js';
 import { createOwnerRecoveryHandlers } from './session/owner-recovery.js';
 import { registerWindowIpc } from './ipc/window.js';
 import { createHubAuthSession, HUB_AUTH_STATE_FILE } from './session/hub-auth-session.js';
@@ -755,6 +756,22 @@ app.whenReady().then(async () => {
         migrationsPath: encryptionSetup.migrationsPath,
         resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,
       });
+      if (compatibleBackup && !(await osAuthProvider.isSupported())) {
+        await dialog.showMessageBox({
+          type: 'warning',
+          title: t('backup.preMigrationDowngradeTitle'),
+          message: t('backup.preMigrationDowngradeTitle'),
+          detail: t('backup.preMigrationDowngradeAuthUnavailable', {
+            date: new Date(compatibleBackup.createdAt).toLocaleString(),
+          }),
+          buttons: [t('backup.preMigrationDowngradeQuitCta')],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        isQuitting = true;
+        app.quit();
+        return;
+      }
       if (compatibleBackup) {
         const choice = await dialog.showMessageBox({
           type: 'warning',
@@ -772,14 +789,14 @@ app.whenReady().then(async () => {
           cancelId: 0,
         });
         if (choice.response === 1) {
-          const osAuth = createOsAuthProvider({ platform: process.platform, systemPreferences });
-          if (await osAuth.isSupported()) {
-            const verified = await osAuth.verify(t('backup.preMigrationDowngradeTitle'));
-            if (!verified.verified) {
-              isQuitting = true;
-              app.quit();
-              return;
-            }
+          const authorization = await authorizeDowngradeRestore(
+            osAuthProvider,
+            t('backup.preMigrationDowngradeTitle')
+          );
+          if (authorization !== 'verified') {
+            isQuitting = true;
+            app.quit();
+            return;
           }
           try {
             await restorePreMigrationBackupOffline({

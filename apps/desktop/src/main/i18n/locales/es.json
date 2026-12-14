@@ -37,6 +37,7 @@
     "preMigrationDowngradeMessage": "Esta base de datos fue actualizada por una versión más reciente de Puntovivo y esta versión no puede abrirla directamente.\n\nSe encontró un respaldo automático compatible del {{date}}:\n{{path}}\n\nADVERTENCIA: Restaurar revertirá todas las ventas, turnos de caja y cambios registrados después del {{date}}. Antes de reemplazarla se conservará una copia de seguridad de la base actual.",
     "preMigrationDowngradeRestoreCta": "Restaurar respaldo previo",
     "preMigrationDowngradeQuitCta": "Salir",
+    "preMigrationDowngradeAuthUnavailable": "Esta base de datos fue actualizada por una versión más reciente de Puntovivo y esta versión no puede abrirla.\n\nRestaurar el respaldo automático del {{date}} requiere la verificación del sistema operativo (Touch ID o Windows Hello), que este equipo no ofrece. Abra la versión más reciente de Puntovivo.",
     "preMigrationDowngradeRestoreFailed": "No se pudo restaurar el respaldo automático previo a la migración: {{reason}}"
   },
   "print": {
