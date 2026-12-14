@@ -519,4 +519,25 @@ describe('ReceiptTemplateEditor ( pass 1)', () => {
       'Arrastre la sección para reordenar'
     );
   });
+
+  it('warns without blocking save when a fiscal_dee template omits the QR block', async () => {
+    await i18next.changeLanguage('en');
+    renderEditor({
+      initial: {
+        id: 'tpl-fiscal-no-qr',
+        name: 'Fiscal sin QR',
+        kind: 'fiscal_dee',
+        layout: {
+          paperWidth: '80mm',
+          blocks: [{ type: 'text', value: '{{fiscal.identifierLabel}} {{fiscal.cufe}}' }],
+        },
+        isDefault: false,
+        isActive: true,
+      },
+    });
+    expect(screen.getByTestId('fiscal-missing-qr-warning')).toHaveTextContent(
+      /does not include a QR block/i
+    );
+    expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled();
+  });
 });

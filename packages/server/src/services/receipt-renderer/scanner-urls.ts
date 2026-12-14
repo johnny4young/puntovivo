@@ -9,6 +9,7 @@
  *
  * @module services/receipt-renderer/scanner-urls
  */
+import type { ReceiptBlock } from '../../trpc/schemas/receiptTemplates.js';
 import type { RenderData } from './types.js';
 import { resolvePlain } from './escape-resolve.js';
 
@@ -50,12 +51,28 @@ export const QR_MODULE_SPANS = QR_MODULE_COORDS.map(
   ([left, top]) => `<span class="qr-module" style="left:${left}px;top:${top}px"></span>`
 ).join('');
 
-export function safeResolvedScannerSource(template: string, data: RenderData): string {
-  const resolved = resolvePlain(template, data);
-  if (RESOLVED_URL_SCHEME_BLOCKLIST.test(resolved.trim())) {
+export function safeScannerValue(raw: string): string {
+  if (RESOLVED_URL_SCHEME_BLOCKLIST.test(raw.trim())) {
     return '';
   }
-  return resolved;
+  return raw;
+}
+
+export function safeResolvedScannerSource(template: string, data: RenderData): string {
+  return safeScannerValue(resolvePlain(template, data));
+}
+
+export function collectRenderedQrPayloads(
+  blocks: readonly ReceiptBlock[],
+  data: RenderData
+): Set<string> {
+  const rendered = new Set<string>();
+  for (const block of blocks) {
+    if (block.type !== 'qr') continue;
+    const resolved = safeResolvedScannerSource(block.source, data).trim();
+    if (resolved) rendered.add(resolved);
+  }
+  return rendered;
 }
 
 /** default pixel size for the rendered QR SVG when the

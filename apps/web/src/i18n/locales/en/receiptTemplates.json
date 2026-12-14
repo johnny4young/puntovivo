@@ -51,6 +51,7 @@
   "editor": {
     "createTitle": "New receipt template",
     "editTitle": "Edit receipt template",
+    "fiscalMissingQrWarning": "This fiscal template does not include a QR block with {{fiscal.qrUrl}}. Certified electronic documents will still print the mandatory QR inside the fiscal evidence section.",
     "unsavedChanges": {
       "status": "Unsaved changes",
       "title": "Discard your changes?",

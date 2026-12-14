@@ -26,7 +26,7 @@ import {
   tenderMethodLabel,
   totalsRows,
 } from './format-helpers.js';
-import { safeResolvedScannerSource } from './scanner-urls.js';
+import { safeResolvedScannerSource, safeScannerValue } from './scanner-urls.js';
 
 export const ESC = 0x1b;
 const GS = 0x1d;
@@ -91,11 +91,13 @@ function escposLine(): number[] {
 export function renderFiscalEvidenceEscPos(
   data: RenderData,
   characterSet?: EscPosCharset,
-  paperWidthChars = 48
+  paperWidthChars = 48,
+  renderedQrPayloads: ReadonlySet<string> = new Set()
 ): number[] {
   const documents = data.fiscalDocuments ?? (data.fiscal ? [data.fiscal] : []);
   if (documents.length === 0) return [];
 
+  const emittedQrPayloads = new Set(renderedQrPayloads);
   const out: number[] = [...escposAlign('left')];
   for (const document of documents) {
     const evidenceLabels = document.evidenceLabels ?? {
@@ -103,7 +105,7 @@ export function renderFiscalEvidenceEscPos(
       status: 'Status',
       maturity: 'Maturity',
       resolution: 'Resolution',
-      identifier: 'Fiscal identifier',
+      identifier: document.identifierLabel ?? 'Fiscal identifier',
     };
     out.push(...bytesFromString('-'.repeat(24), characterSet), ...escposLine());
     for (const [label, value] of [
@@ -120,6 +122,30 @@ export function renderFiscalEvidenceEscPos(
       out.push(...escposBoldOn());
       out.push(...textLines(document.nonCertifiedNotice, paperWidthChars, characterSet));
       out.push(...escposBoldOff());
+    } else if (document.maturity === 'certified' && document.qrUrl) {
+      const safeQr = safeScannerValue(document.qrUrl).trim();
+      if (safeQr) {
+        if (!emittedQrPayloads.has(safeQr)) {
+          emittedQrPayloads.add(safeQr);
+          const qrBytes = encodeQrEscposBytes(safeQr);
+          if (qrBytes) {
+            out.push(...escposAlign('center'), ...qrBytes, ...escposLine());
+          } else {
+            out.push(
+              ...escposAlign('center'),
+              ...bytesFromString(`[QR: ${safeQr}]`, characterSet),
+              ...escposLine()
+            );
+          }
+        }
+        if (document.verificationLegend) {
+          out.push(
+            ...escposAlign('center'),
+            ...textLines(document.verificationLegend, paperWidthChars, characterSet)
+          );
+        }
+        out.push(...escposAlign('left'));
+      }
     }
   }
   return out;

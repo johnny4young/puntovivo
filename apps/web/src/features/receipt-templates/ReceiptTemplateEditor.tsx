@@ -61,6 +61,12 @@ export function ReceiptTemplateEditor({ initial, onClose }: ReceiptTemplateEdito
     cancelText: t('editor.unsavedChanges.keepEditingAction'),
   };
 
+  const missingFiscalQr =
+    kind === 'fiscal_dee' &&
+    !layout.blocks.some(
+      block => block.type === 'qr' && block.source.includes('fiscal.qrUrl')
+    );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -287,6 +293,16 @@ export function ReceiptTemplateEditor({ initial, onClose }: ReceiptTemplateEdito
           <ReceiptTemplatePreview layout={layout} kind={kind} />
         </div>
       </div>
+
+      {missingFiscalQr ? (
+        <div
+          role="status"
+          data-testid="fiscal-missing-qr-warning"
+          className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900"
+        >
+          {t('editor.fiscalMissingQrWarning')}
+        </div>
+      ) : null}
 
       <div className="flex justify-end gap-2">
         <button

@@ -29,6 +29,7 @@ import {
   QR_MM_TO_PX,
   QR_MODULE_SPANS,
   safeResolvedScannerSource,
+  safeScannerValue,
 } from './scanner-urls.js';
 
 function fiscalDocumentsFor(data: RenderData) {
@@ -41,10 +42,14 @@ function fiscalDocumentsFor(data: RenderData) {
  * document must still state that it was not transmitted and every related
  * document must retain its status, local identifier, and resolution evidence.
  */
-export function renderFiscalEvidenceHtml(data: RenderData): string {
+export function renderFiscalEvidenceHtml(
+  data: RenderData,
+  renderedQrPayloads: ReadonlySet<string> = new Set()
+): string {
   const documents = fiscalDocumentsFor(data);
   if (documents.length === 0) return '';
 
+  const emittedQrPayloads = new Set(renderedQrPayloads);
   return documents
     .map(document => {
       const evidenceLabels = document.evidenceLabels ?? {
@@ -52,7 +57,7 @@ export function renderFiscalEvidenceHtml(data: RenderData): string {
         status: 'Status',
         maturity: 'Maturity',
         resolution: 'Resolution',
-        identifier: 'Fiscal identifier',
+        identifier: document.identifierLabel ?? 'Fiscal identifier',
       };
       const rows = [
         document.documentNumber
@@ -76,7 +81,25 @@ export function renderFiscalEvidenceHtml(data: RenderData): string {
       const notice = document.nonCertifiedNotice
         ? `<p class="fiscal-evidence-notice">${escapeHtml(document.nonCertifiedNotice)}</p>`
         : '';
-      return `<section class="block block-fiscal-evidence" data-fiscal-proof="true">${rows}${notice}</section>`;
+      let qrHtml = '';
+      if (!document.nonCertifiedNotice && document.maturity === 'certified' && document.qrUrl) {
+        const safeQr = safeScannerValue(document.qrUrl).trim();
+        if (safeQr) {
+          const safeSource = escapeHtml(safeQr);
+          if (!emittedQrPayloads.has(safeQr)) {
+            emittedQrPayloads.add(safeQr);
+            const svg = encodeQrSvg(safeQr, { pixelSize: QR_DEFAULT_PIXEL_SIZE });
+            const qrMarkup = svg
+              ? `<div class="qr-svg" data-qr-source="${safeSource}">${svg}</div>`
+              : `<div class="qr-placeholder" data-qr-source="${safeSource}">${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div>`;
+            qrHtml += `<div class="fiscal-evidence-qr">${qrMarkup}</div>`;
+          }
+          if (document.verificationLegend) {
+            qrHtml += `<p class="fiscal-evidence-legend">${escapeHtml(document.verificationLegend)}</p>`;
+          }
+        }
+      }
+      return `<section class="block block-fiscal-evidence" data-fiscal-proof="true">${rows}${notice}${qrHtml}</section>`;
     })
     .join('');
 }
@@ -419,6 +442,8 @@ export function buildHtmlDocument(
   .fiscal-evidence-identifier{display:grid;gap:2px;margin-top:5px;}
   .fiscal-evidence-identifier code{font-family:${mono};font-size:9px;overflow-wrap:anywhere;}
   .fiscal-evidence-notice{margin:7px 0 0;padding:6px;border:1px solid ${PRINT_TOKENS.ink};font-weight:700;}
+  .fiscal-evidence-qr{margin-top:8px;text-align:center;}
+  .fiscal-evidence-legend{margin:4px 0 0;text-align:center;font-weight:700;}
   .block-wordmark{padding-bottom:8px;border-bottom:1px solid ${PRINT_TOKENS.ink};margin-bottom:8px;}
   .wordmark{font-family:${brand};font-weight:400;font-size:${wordmarkSize};letter-spacing:0;text-transform:lowercase;line-height:1;display:inline-block;}
   .wordmark b{font-weight:700;}

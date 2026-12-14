@@ -186,7 +186,7 @@ describe('receipt template default layouts', () => {
     expect(values.some(v => v.includes('{{sale.saleNumber}}'))).toBe(true);
   });
 
-  it('fiscal_dee preset includes a QR block referencing the fiscal qrUrl variable', () => {
+  it('fiscal_dee preset includes a QR block referencing the fiscal qrUrl variable and dynamic identifierLabel', () => {
     const t = i18next.getFixedT('en', 'receiptTemplates');
     const layout = getDefaultLayout('fiscal_dee', t);
     const qr = layout.blocks.find(b => b.type === 'qr');
@@ -194,5 +194,8 @@ describe('receipt template default layouts', () => {
     if (qr && qr.type === 'qr') {
       expect(qr.source).toContain('{{fiscal.qrUrl}}');
     }
+    const textValues = layout.blocks.filter(b => b.type === 'text').map(b => b.value);
+    expect(textValues).toContain('{{fiscal.identifierLabel}} {{fiscal.cufe}}');
+    expect(textValues.some(v => v.includes('CUDE '))).toBe(false);
   });
 });
