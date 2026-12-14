@@ -262,7 +262,10 @@ export const profitMarginInput = z
       });
       return;
     }
-    if (Date.parse(value.toDate) - Date.parse(value.fromDate) > PROFIT_MARGIN_MAX_RANGE_DAYS * MS_PER_DAY) {
+    if (
+      Date.parse(value.toDate) - Date.parse(value.fromDate) >
+      PROFIT_MARGIN_MAX_RANGE_DAYS * MS_PER_DAY
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: `Date range cannot exceed ${PROFIT_MARGIN_MAX_RANGE_DAYS} days`,

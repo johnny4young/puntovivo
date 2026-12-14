@@ -482,10 +482,9 @@ export async function computeProfitMarginReportChunked(
   const seenSaleIds = new Set<string>();
 
   for (const slice of slices) {
-    const sliceSaleIds = db.transaction(
-      tx => findEligibleSaleIdsForSlice(tx, input, slice),
-      { behavior: 'deferred' }
-    );
+    const sliceSaleIds = db.transaction(tx => findEligibleSaleIdsForSlice(tx, input, slice), {
+      behavior: 'deferred',
+    });
     const pendingIds: string[] = [];
     for (const saleId of sliceSaleIds) {
       if (seenSaleIds.has(saleId)) continue;
@@ -522,14 +521,7 @@ function accumulateProfitMarginScope(
 ): void {
   if (batchSaleIds && batchSaleIds.length === 0) return;
 
-  const {
-    tenantId,
-    fromDate,
-    toDate,
-    toDateExclusive = false,
-    siteId,
-    paymentMethod,
-  } = input;
+  const { tenantId, fromDate, toDate, toDateExclusive = false, siteId, paymentMethod } = input;
   const completedAt = sql<string>`coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt})`;
   const upperCompletedCondition = toDateExclusive
     ? lt(completedAt, toDate)

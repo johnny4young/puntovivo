@@ -19,10 +19,7 @@ import {
   computeProfitMarginReportChunked,
   splitIntoMonthlySlices,
 } from '../services/reports/profit-margin.js';
-import {
-  PROFIT_MARGIN_MAX_RANGE_DAYS,
-  profitMarginInput,
-} from '../trpc/schemas/reports.js';
+import { PROFIT_MARGIN_MAX_RANGE_DAYS, profitMarginInput } from '../trpc/schemas/reports.js';
 import { seedCommittedSaleSession } from './utils/cashSessionFixture.js';
 
 describe('profitMarginInput range bounds', () => {
