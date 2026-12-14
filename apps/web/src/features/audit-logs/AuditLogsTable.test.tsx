@@ -916,6 +916,7 @@ describe('AuditLogsTable', () => {
     async (lang, actor, text) => {
       await i18next.changeLanguage(lang);
       const migrated = build({
+        id: '0125_unique_product_barcodes:product:prod-1',
         action: 'product.update',
         resourceType: 'product',
         before: { barcode: '7702004003508' },
@@ -932,7 +933,7 @@ describe('AuditLogsTable', () => {
 
       rerender(
         <AuditLogsTable
-          items={[{ ...migrated, metadata: { name: 'Coffee' } }]}
+          items={[{ ...migrated, id: 'log-1', metadata: { name: 'Coffee' } }]}
           isLoading={false}
           error={null}
           onRetry={() => {}}
@@ -940,6 +941,37 @@ describe('AuditLogsTable', () => {
       );
       expect(screen.getByText('Administrator')).toBeInTheDocument();
       expect(screen.queryByText(text)).not.toBeInTheDocument();
+    }
+  );
+
+  it.each([
+    ['en', 'System', 'A system update removed a duplicate barcode'],
+    ['es', 'Sistema', 'Una actualización del sistema quitó un código de barras duplicado'],
+  ])(
+    'keeps the system as actor after retention redacts the row (%s)',
+    async (lang, actor, text) => {
+      await i18next.changeLanguage(lang);
+      render(
+        <AuditLogsTable
+          items={[
+            build({
+              id: '0125_unique_product_barcodes:packaging:uxp-1',
+              action: 'product.update',
+              resourceType: 'product',
+              before: null,
+              after: null,
+              metadata: null,
+            }),
+          ]}
+          isLoading={false}
+          error={null}
+          onRetry={() => {}}
+        />
+      );
+      expect(screen.getByText(actor)).toBeInTheDocument();
+      expect(screen.getByText(text)).toBeInTheDocument();
+      expect(screen.queryByText('Administrator')).not.toBeInTheDocument();
+      expect(screen.queryByText('admin@localhost')).not.toBeInTheDocument();
     }
   );
 });

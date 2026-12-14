@@ -366,6 +366,7 @@
   },
   "summary": {
     "migrationBarcodeCleared": "Una actualización del sistema quitó el código de barras duplicado {{barcode}}",
+    "migrationBarcodeClearedRedacted": "Una actualización del sistema quitó un código de barras duplicado",
     "voidReason": "Motivo: {{reason}}",
     "transferCreate_one": "{{quantity}} unidad · {{from}} → {{to}} · {{status}}",
     "transferCreate_other": "{{quantity}} unidades · {{from}} → {{to}} · {{status}}",

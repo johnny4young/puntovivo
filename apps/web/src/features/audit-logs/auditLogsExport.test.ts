@@ -58,6 +58,7 @@ describe('getAuditLogsExportColumns', () => {
   it('exports the system as the actor of a migration row', () => {
     const actor = getAuditLogsExportColumns(i18n.t.bind(i18n)).find(c => c.key === 'actorName')!;
     const migrated = buildEntry({
+      id: '0125_unique_product_barcodes:product:prod-1',
       action: 'product.update',
       before: { barcode: '7702004003508' },
       metadata: { source: 'migration' },

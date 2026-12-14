@@ -366,6 +366,7 @@
   },
   "summary": {
     "migrationBarcodeCleared": "A system update removed the duplicate barcode {{barcode}}",
+    "migrationBarcodeClearedRedacted": "A system update removed a duplicate barcode",
     "voidReason": "Reason: {{reason}}",
     "transferCreate_one": "{{quantity}} unit · {{from}} → {{to}} · {{status}}",
     "transferCreate_other": "{{quantity}} units · {{from}} → {{to}} · {{status}}",
