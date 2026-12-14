@@ -179,6 +179,24 @@ export interface ElectronAPI {
     needsKey?: boolean;
     token?: string;
   }>;
+  /** Lists automatic pre-migration safety backups stored on this device. */
+  listPreMigrationBackups?: () => Promise<{
+    success: boolean;
+    backups: Array<{
+      filename: string;
+      sizeBytes: number;
+      createdAt: string;
+      appVersion: string | null;
+    }>;
+    error?: string;
+  }>;
+  /** Restores an enumerated automatic pre-migration safety backup by filename. */
+  restorePreMigrationBackup?: (filename: string) => Promise<{
+    success: boolean;
+    cancelled: boolean;
+    path?: string;
+    error?: string;
+  }>;
   /** complete a cross-device restore with the source key. */
   provideRestoreKey?: (
     token: string,

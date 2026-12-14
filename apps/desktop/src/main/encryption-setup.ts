@@ -6,7 +6,9 @@
  */
 
 import type { App, SafeStorage } from 'electron';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { listPreMigrationBackupsAsync } from '@puntovivo/server/desktop-main';
 import { join } from 'node:path';
 import type { PuntovivoLogger } from '@puntovivo/server';
 import type { AuditAnchorStore } from '@puntovivo/server/audit-anchor';
@@ -16,7 +18,6 @@ import {
   type BackupProtectionStatus,
   type SafeStorageBackend,
 } from './backup-protection.ts';
-import { statSync } from 'node:fs';
 import {
   AUDIT_ANCHOR_KEY_FILE,
   DB_KEY_FILE,
@@ -249,6 +250,16 @@ export function createEncryptionSetup({
       platform,
     });
     cachedEncryptionKey = newKey;
+    for (const stale of await listPreMigrationBackupsAsync(dbPath)) {
+      try {
+        await rm(stale.path, { force: true });
+      } catch (err) {
+        log.warn(
+          { err, path: stale.path },
+          'failed to remove pre-migration backup encrypted under retired key'
+        );
+      }
+    }
   }
 
   function getKeyRotationStatus(): DbKeyRotationStatus {
