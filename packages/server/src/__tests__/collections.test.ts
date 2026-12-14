@@ -1734,8 +1734,46 @@ describe('Collections tRPC Routers', () => {
           position: 0,
           source: 'manual',
         });
+        const soldLine = { id: `reassigned-line-${suffix}`, nameSnapshot: `vip ALVARO  ${suffix}` };
+        await db.insert(syncOutbox).values({
+          id: `reassigned-line-copy-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'sale_item_promotions',
+          entityId: soldLine.id,
+          operation: 'create',
+          payload: soldLine,
+          status: 'synced',
+        });
+        await db.insert(syncConflicts).values({
+          id: `reassigned-line-conflict-${suffix}`,
+          tenantId: testTenantId,
+          entityType: 'sale_item_promotions',
+          entityId: soldLine.id,
+          localData: soldLine,
+          remoteData: soldLine,
+          status: 'pending',
+        });
 
         await caller.customers.delete({ id: former.id });
+
+        const lineCopies = db
+          .select()
+          .from(syncOutbox)
+          .where(eq(syncOutbox.entityId, soldLine.id))
+          .all();
+        expect(lineCopies).toHaveLength(2);
+        expect(lineCopies).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ operation: 'create', status: 'synced' }),
+            expect.objectContaining({ operation: 'update', status: 'queued' }),
+          ])
+        );
+        const lineConflict = db
+          .select()
+          .from(syncConflicts)
+          .where(eq(syncConflicts.entityId, soldLine.id))
+          .get();
+        expect(JSON.stringify([lineCopies, lineConflict])).not.toContain('ALVARO');
 
         expect(
           db

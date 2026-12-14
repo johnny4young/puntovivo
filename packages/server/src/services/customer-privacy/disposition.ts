@@ -199,8 +199,24 @@ function createCustomerNameEraser(
       )
     )
     .all();
+  const sold = tx
+    .selectDistinct({ name: sales.customerNameSnapshot })
+    .from(sales)
+    .where(and(eq(sales.tenantId, args.tenantId), eq(sales.customerId, args.customerId)))
+    .all();
+  const delivered = tx
+    .selectDistinct({ name: deliveryOrders.customerName })
+    .from(deliveryOrders)
+    .where(
+      and(
+        eq(deliveryOrders.tenantId, args.tenantId),
+        eq(deliveryOrders.customerId, args.customerId)
+      )
+    )
+    .all();
   const names = [
     profile?.name,
+    ...[...sold, ...delivered].map(row => row.name),
     ...audits.map(row => (row.metadata as PromotionSnapshot)?.customerName),
     ...synced.map(row => row.payload?.name),
   ].filter((name): name is string => typeof name === 'string' && normalizeLabel(name) !== '');
@@ -239,9 +255,43 @@ function scrubSoldPromotionLabels(
     )
     .all();
   for (const line of lines.filter(row => names.carriesName(row.name))) {
+    const thisLine = and(
+      eq(saleItemPromotions.tenantId, tenantId),
+      eq(saleItemPromotions.id, line.id)
+    );
     tx.update(saleItemPromotions)
       .set({ nameSnapshot: names.erase(line.name) })
-      .where(and(eq(saleItemPromotions.tenantId, tenantId), eq(saleItemPromotions.id, line.id)))
+      .where(thisLine)
+      .run();
+    const data = { ...tx.select().from(saleItemPromotions).where(thisLine).get()! };
+
+    const copies = and(
+      eq(syncOutbox.tenantId, tenantId),
+      eq(syncOutbox.entityType, 'sale_item_promotions'),
+      eq(syncOutbox.entityId, line.id)
+    );
+    const unsent = tx
+      .select({ id: syncOutbox.id })
+      .from(syncOutbox)
+      .where(and(copies, inArray(syncOutbox.status, [...UNSYNCED_OUTBOX_STATUSES])))
+      .get();
+    tx.update(syncOutbox).set({ payload: data }).where(copies).run();
+    // A row still waiting leaves with the clean label; a sent one needs a correction.
+    if (!unsent) {
+      enqueueSyncInTransaction(
+        { db: tx, tenantId, envelope: null, deviceId: null },
+        { entityType: 'sale_item_promotions', entityId: line.id, operation: 'update', data }
+      );
+    }
+    tx.update(syncConflicts)
+      .set({ localData: data, remoteData: null })
+      .where(
+        and(
+          eq(syncConflicts.tenantId, tenantId),
+          eq(syncConflicts.entityType, 'sale_item_promotions'),
+          eq(syncConflicts.entityId, line.id)
+        )
+      )
       .run();
   }
 }
