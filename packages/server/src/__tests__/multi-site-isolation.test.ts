@@ -808,9 +808,9 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
       })
       .run();
     // The schema trims the id, so the guard has to do it too.
-    await expect(paired.fiscalNumbering.retire({ id: ` ${rangeId} ` })).rejects.toMatchObject(
-      refused
-    );
+    await expect(
+      paired.fiscalNumbering.retire({ id: ` ${rangeId} `, reason: 'Wrong site' })
+    ).rejects.toMatchObject(refused);
     await expect(
       paired.workforce.contracts.create({ terms: { siteId: siteBId } } as never)
     ).rejects.toMatchObject(refused);
