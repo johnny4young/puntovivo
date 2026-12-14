@@ -287,6 +287,8 @@ export async function emitFiscalDocument(
     originalCufe: args.originalCufe ?? issuedCufe(originalDocument),
     originalKind: args.originalKind ?? originalDocument?.kind,
     originalDocumentNumber: args.originalDocumentNumber ?? originalDocument?.documentNumber,
+    originalIssueDate: originalDocument?.issueDate,
+    originalIsIssuerContingency: originalDocument?.isIssuerContingency,
     correctionConceptCode: args.correctionConceptCode,
     correctionDescription: args.correctionDescription,
     reasonCode: args.reasonCode,

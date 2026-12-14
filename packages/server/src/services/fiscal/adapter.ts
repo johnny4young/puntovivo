@@ -187,6 +187,10 @@ export interface FiscalAdapterIssueInput {
   originalKind?: FiscalDocumentKind | undefined;
   /** Number of the document a note corrects, for the note's billing reference. */
   originalDocumentNumber?: string | undefined;
+  /** Issue date (`YYYY-MM-DD`) of the document a note corrects. */
+  originalIssueDate?: string | undefined;
+  /** The corrected document left under contingency type 03, so its code is a CUDE. */
+  originalIsIssuerContingency?: boolean | undefined;
   /** Coded DIAN correction concept (`1`..`5` for NC, `1`..`4` for ND). */
   correctionConceptCode?: string | undefined;
   /** Human-readable correction description (falls back to official concept label when omitted). */

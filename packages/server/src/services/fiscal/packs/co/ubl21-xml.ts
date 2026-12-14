@@ -21,6 +21,8 @@ const DIAN_NIT_TYPE_CODE = '31';
 const DIAN_AUTH_PROVIDER_NIT = '800197268';
 const DIAN_DEFAULT_MERCHANT_REGISTRATION = '0000000-00';
 const DIAN_CONSUMIDOR_FINAL_ID = '222222222222';
+/** DEE table 16.3: ticket of a P.O.S. register. */
+const DIAN_POS_DOCUMENT_CODE = '20';
 
 /** DIAN caps every POS extension value at 100 characters. */
 const POS_EXTENSION_VALUE_MAX = 100;
@@ -472,7 +474,7 @@ function documentShape(
         : 'DIAN 2.1: Nota de ajuste débito al documento equivalente',
     } as const;
   }
-  const typeCode = contingencyTypeCode ?? (kind === 'FEV' ? '01' : '20');
+  const typeCode = contingencyTypeCode ?? (kind === 'FEV' ? '01' : DIAN_POS_DOCUMENT_CODE);
   return {
     root: 'Invoice',
     namespace: 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2',
@@ -803,6 +805,28 @@ function buildDiscrepancyResponseXml(
   );
 }
 
+/** The document a note corrects, in UBL order: number, code, issue date, document type. */
+function buildBillingReferenceXml(input: FiscalAdapterIssueInput): string {
+  if (input.kind !== 'NC' && input.kind !== 'ND') return '';
+  if (!input.originalCufe || !input.originalDocumentNumber) return '';
+  const correctsInvoice = input.originalKind === 'FEV';
+  const scheme =
+    correctsInvoice && !input.originalIsIssuerContingency ? 'CUFE-SHA384' : 'CUDE-SHA384';
+  return (
+    `<cac:BillingReference><cac:InvoiceDocumentReference>` +
+    `<cbc:ID>${escapeXml(input.originalDocumentNumber)}</cbc:ID>` +
+    `<cbc:UUID schemeName="${scheme}">${escapeXml(input.originalCufe)}</cbc:UUID>` +
+    (input.originalIssueDate
+      ? `<cbc:IssueDate>${escapeXml(input.originalIssueDate)}</cbc:IssueDate>`
+      : '') +
+    // Only the equivalent-document annex defines the type of the referenced document.
+    (correctsInvoice
+      ? ''
+      : `<cbc:DocumentTypeCode>${DIAN_POS_DOCUMENT_CODE}</cbc:DocumentTypeCode>`) +
+    `</cac:InvoiceDocumentReference></cac:BillingReference>`
+  );
+}
+
 /**
  * Colombia UBL 2.1 XML serializer (FE 1.9 / DEE POS 1.0 / NC / ND / Contingencia 03, 04 y 08).
  * In 'draft' mode it preserves the unsigned local inspection CustomizationID;
@@ -870,12 +894,7 @@ export function buildColombiaUbl21DraftXml(
 
   const discrepancyResponseXml = buildDiscrepancyResponseXml(input, mode);
 
-  const billingReferenceXml =
-    (input.kind === 'NC' || input.kind === 'ND') &&
-    input.originalCufe &&
-    input.originalDocumentNumber
-      ? `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${escapeXml(input.originalDocumentNumber)}</cbc:ID><cbc:UUID schemeName="${input.originalKind === 'FEV' ? 'CUFE-SHA384' : 'CUDE-SHA384'}">${escapeXml(input.originalCufe)}</cbc:UUID></cac:InvoiceDocumentReference></cac:BillingReference>`
-      : '';
+  const billingReferenceXml = buildBillingReferenceXml(input);
 
   const settings = readCoFiscalSettings(input.tenantSettings);
   const issuerAttrs = companyIdAttributes(DIAN_NIT_TYPE_CODE, input.issuerNit);

@@ -12,6 +12,7 @@ import {
   fiscalDocuments,
   fiscalEmissionIntents,
   fiscalNumberingResolutions,
+  fiscalOutbox,
   inventoryBalances,
   products,
   sites,
@@ -116,6 +117,12 @@ async function seedProduct(price: number): Promise<string> {
   });
   return productId;
 }
+
+const INVOICE_BUYER = {
+  name: 'Ferretería La 14 SAS',
+  identificationTypeCode: '31',
+  identificationNumber: '900.373.115',
+};
 
 type SaleInput = Parameters<ReturnType<typeof appRouter.createCaller>['sales']['create']>[0];
 
@@ -301,6 +308,60 @@ describe('a tip larger than the sale', () => {
     const allowed = await sell(10_000, { tipAmount: 10_000 });
     expect((await waitForDocument(allowed.id, 'DEE')).xmlRef).toContain(
       '<cbc:BaseAmount currencyID="COP">10000.00</cbc:BaseAmount>'
+    );
+  });
+});
+
+describe('billing reference of a note', () => {
+  const sellOn = async (kind: 'DEE' | 'FEV', originalDate: string) => {
+    const sale = await sell(
+      10_000,
+      kind === 'FEV' ? { electronicInvoice: { buyer: INVOICE_BUYER } } : {}
+    );
+    const original = await waitForDocument(sale.id, kind);
+    const db = getDatabase();
+    const ofOriginal = eq(fiscalOutbox.fiscalDocumentId, original.id);
+    const { payload } = db.select().from(fiscalOutbox).where(ofOriginal).get()!;
+    const adapterInput = { ...(payload.adapterInput as object), issueDate: originalDate };
+    db.update(fiscalOutbox)
+      .set({ payload: { ...payload, adapterInput } })
+      .where(ofOriginal)
+      .run();
+    return { sale, original };
+  };
+  const reference = (
+    original: { documentNumber: string; cufe: string },
+    scheme: string,
+    tail: string
+  ) =>
+    `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${original.documentNumber}</cbc:ID>` +
+    `<cbc:UUID schemeName="${scheme}">${original.cufe}</cbc:UUID>${tail}</cac:InvoiceDocumentReference></cac:BillingReference>`;
+
+  it('names the date and type of the POS document it corrects', async () => {
+    const { sale, original } = await sellOn('DEE', '2026-01-31');
+    await api().sales.void({ id: sale.id, reason: 'Prueba' });
+    expect((await waitForDocument(sale.id, 'NC')).xmlRef).toContain(
+      reference(
+        original,
+        'CUDE-SHA384',
+        '<cbc:IssueDate>2026-01-31</cbc:IssueDate><cbc:DocumentTypeCode>20</cbc:DocumentTypeCode>'
+      )
+    );
+  });
+
+  it.each([
+    ['ordinary', null, 'CUFE-SHA384'],
+    ['type 03', { contingencyType: '03' }, 'CUDE-SHA384'],
+  ])('names only the date of an %s invoice', async (_label, providerResponse, scheme) => {
+    const { sale, original } = await sellOn('FEV', '2026-01-31');
+    getDatabase()
+      .update(fiscalDocuments)
+      .set({ providerResponse })
+      .where(eq(fiscalDocuments.id, original.id))
+      .run();
+    await api().sales.void({ id: sale.id, reason: 'Prueba' });
+    expect((await waitForDocument(sale.id, 'NC')).xmlRef).toContain(
+      reference(original, scheme, '<cbc:IssueDate>2026-01-31</cbc:IssueDate>')
     );
   });
 });

@@ -730,6 +730,8 @@ function materializeClaimedIntent(
           ? {
               originalKind: originalDocument.kind,
               originalDocumentNumber: originalDocument.documentNumber,
+              originalIssueDate: originalDocument.issueDate,
+              originalIsIssuerContingency: originalDocument.isIssuerContingency,
             }
           : {}),
         // A credit note references immutable fiscal evidence, never a customer's
