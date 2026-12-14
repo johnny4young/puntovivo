@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "df20eeea-c02c-4187-b6fe-c735fb758a75",
+  "id": "9371a8a6-19a9-4e44-b991-7b57dbf32bab",
   "internal": {
     "indexes": {}
   },
-  "prevId": "03518bd2-6f95-42d3-98ef-c94d402120ae",
+  "prevId": "df20eeea-c02c-4187-b6fe-c735fb758a75",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -25360,8 +25360,9 @@
             "tenant_id",
             "barcode"
           ],
-          "isUnique": false,
-          "name": "idx_products_tenant_barcode"
+          "isUnique": true,
+          "name": "idx_products_tenant_barcode",
+          "where": "\"products\".\"barcode\" is not null"
         },
         "idx_products_tenant_sku": {
           "columns": [
@@ -39045,6 +39046,10 @@
     },
     "unit_x_product": {
       "checkConstraints": {
+        "chk_unit_x_product_barcode_tenant": {
+          "name": "chk_unit_x_product_barcode_tenant",
+          "value": "\"unit_x_product\".\"barcode\" is null or \"unit_x_product\".\"tenant_id\" is not null"
+        },
         "chk_unit_x_product_price2_2dec": {
           "name": "chk_unit_x_product_price2_2dec",
           "value": "round(\"unit_x_product\".\"price2\", 2) = \"unit_x_product\".\"price2\""
@@ -39140,6 +39145,13 @@
           "primaryKey": false,
           "type": "text"
         },
+        "tenant_id": {
+          "autoincrement": false,
+          "name": "tenant_id",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "unit_id": {
           "autoincrement": false,
           "name": "unit_id",
@@ -39170,6 +39182,19 @@
           "onUpdate": "no action",
           "tableFrom": "unit_x_product",
           "tableTo": "products"
+        },
+        "unit_x_product_tenant_id_tenants_id_fk": {
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "unit_x_product_tenant_id_tenants_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "unit_x_product",
+          "tableTo": "tenants"
         },
         "unit_x_product_unit_id_units_id_fk": {
           "columnsFrom": [
@@ -39208,6 +39233,15 @@
           ],
           "isUnique": true,
           "name": "idx_unit_x_product_scope"
+        },
+        "idx_unit_x_product_tenant_barcode": {
+          "columns": [
+            "tenant_id",
+            "barcode"
+          ],
+          "isUnique": true,
+          "name": "idx_unit_x_product_tenant_barcode",
+          "where": "\"unit_x_product\".\"barcode\" is not null"
         },
         "idx_unit_x_product_unit": {
           "columns": [

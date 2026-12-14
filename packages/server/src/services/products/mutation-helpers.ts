@@ -10,12 +10,13 @@
  * @module services/products/mutation-helpers
  */
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, ne } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 
 import {
   categories,
   locations,
+  products,
   productXProvider,
   providers,
   unitXProduct,
@@ -238,8 +239,90 @@ export async function getDefaultUnitAssignments(
   ];
 }
 
+/** Normalize a product or packaging barcode: trim whitespace and collapse blank strings to null. */
+export function normalizeBarcode(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Reject duplicate product or packaging barcodes within the same tenant before
+ * SQLite's partial unique indexes fail with a raw constraint error, and also
+ * block cross-table shadowing between products.barcode and unit_x_product.barcode.
+ */
+export function assertUniqueProductBarcodes(
+  db: DatabaseInstance,
+  tenantId: string,
+  params: {
+    excludeProductId?: string;
+    productBarcode: string | null;
+    unitAssignments: ReadonlyArray<{ barcode?: string | null | undefined }>;
+  }
+): void {
+  const normalizedProductBarcode = normalizeBarcode(params.productBarcode);
+  const packagingBarcodes = [
+    ...new Set(
+      params.unitAssignments
+        .map(assignment => normalizeBarcode(assignment.barcode))
+        .filter((code): code is string => code !== null)
+    ),
+  ];
+  const allBarcodes = [
+    ...new Set([
+      ...(normalizedProductBarcode ? [normalizedProductBarcode] : []),
+      ...packagingBarcodes,
+    ]),
+  ];
+  if (allBarcodes.length === 0) return;
+
+  const productConditions = [
+    eq(products.tenantId, tenantId),
+    inArray(products.barcode, allBarcodes),
+  ];
+  if (params.excludeProductId) {
+    productConditions.push(ne(products.id, params.excludeProductId));
+  }
+  const productConflict = db
+    .select({ id: products.id, barcode: products.barcode })
+    .from(products)
+    .where(and(...productConditions))
+    .get();
+  if (productConflict) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message:
+        productConflict.barcode === normalizedProductBarcode
+          ? 'A product with this barcode already exists'
+          : 'A packaging barcode is already assigned to another product',
+    });
+  }
+
+  const unitConditions = [
+    eq(unitXProduct.tenantId, tenantId),
+    inArray(unitXProduct.barcode, allBarcodes),
+  ];
+  if (params.excludeProductId) {
+    unitConditions.push(ne(unitXProduct.productId, params.excludeProductId));
+  }
+  const packagingConflict = db
+    .select({ productId: unitXProduct.productId, barcode: unitXProduct.barcode })
+    .from(unitXProduct)
+    .where(and(...unitConditions))
+    .get();
+  if (packagingConflict) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message:
+        packagingConflict.barcode === normalizedProductBarcode
+          ? 'A product barcode cannot duplicate an existing packaging barcode'
+          : 'A packaging barcode is already assigned to another product',
+    });
+  }
+}
+
 export function replaceUnitAssignments(
   db: DatabaseInstance,
+  tenantId: string,
   productId: string,
   unitAssignmentsInput:
     | NonNullable<CreateProductInput['unitAssignments']>
@@ -255,6 +338,7 @@ export function replaceUnitAssignments(
     db.insert(unitXProduct)
       .values({
         id: nanoid(),
+        tenantId,
         productId,
         unitId: assignment.unitId,
         equivalence: assignment.equivalence,
@@ -262,12 +346,8 @@ export function replaceUnitAssignments(
         price2: assignment.price2,
         price3: assignment.price3,
         isBase: assignment.isBase,
-        // Auditoría 2026-07 — per-packaging barcode; '' collapses to null so
-        // the column stays two-state (a code, or none).
-        barcode:
-          'barcode' in assignment && assignment.barcode && assignment.barcode.trim().length > 0
-            ? assignment.barcode.trim()
-            : null,
+        // Per-packaging barcode; blank strings collapse to null so the partial unique index ignores unset codes.
+        barcode: 'barcode' in assignment ? normalizeBarcode(assignment.barcode) : null,
         createdAt: now,
         updatedAt: now,
       })

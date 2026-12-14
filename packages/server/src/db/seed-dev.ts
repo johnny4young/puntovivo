@@ -2077,6 +2077,7 @@ async function insertProductRow(
     .insert(unitXProduct)
     .values({
       id: nanoid(),
+      tenantId,
       productId: id,
       unitId: baseUnitId,
       equivalence: 1,

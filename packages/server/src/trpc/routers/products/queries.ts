@@ -603,6 +603,7 @@ export const productQueryProcedures = {
           eq(products.barcode, lookupCode)
         )
       )
+      .orderBy(products.id)
       .get();
 
     // Auditoría 2026-07 — packaging-level fallback. When no product carries

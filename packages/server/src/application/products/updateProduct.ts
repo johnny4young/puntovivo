@@ -33,8 +33,10 @@ import {
   assertUpdateTrackingValuePolicy,
 } from '../../services/products/lot-tracking.js';
 import {
+  assertUniqueProductBarcodes,
   getExistingProviderAssignments,
   getExistingUnitAssignments,
+  normalizeBarcode,
   normalizeProviderState,
   replaceProviderAssignments,
   replaceUnitAssignments,
@@ -344,7 +346,7 @@ export async function updateProduct(ctx: ProductMutationContext, input: UpdatePr
       : 0;
   }
   if (updates.isActive !== undefined) updateData.isActive = updates.isActive;
-  if (updates.barcode !== undefined) updateData.barcode = updates.barcode;
+  if (updates.barcode !== undefined) updateData.barcode = normalizeBarcode(updates.barcode);
   if (updates.imageUrl !== undefined) updateData.imageUrl = updates.imageUrl;
 
   // Catalog metadata, unit/provider/tax children and the backward-compatible
@@ -372,6 +374,16 @@ export async function updateProduct(ctx: ProductMutationContext, input: UpdatePr
           message: 'The catalog cost basis changed while this edit was being prepared',
         });
       }
+
+      const nextBarcode =
+        updates.barcode !== undefined
+          ? normalizeBarcode(updates.barcode)
+          : normalizeBarcode(current.barcode);
+      assertUniqueProductBarcodes(tx, ctx.tenantId, {
+        excludeProductId: id,
+        productBarcode: nextBarcode,
+        unitAssignments: resolvedUnitAssignments,
+      });
 
       const currentTotal = getProductStockTotal(tx, ctx.tenantId, id);
       const currentPharmacyProfile = tx
@@ -588,7 +600,7 @@ export async function updateProduct(ctx: ProductMutationContext, input: UpdatePr
         );
       }
 
-      replaceUnitAssignments(tx, id, resolvedUnitAssignments, now);
+      replaceUnitAssignments(tx, ctx.tenantId, id, resolvedUnitAssignments, now);
       replaceProductTaxComponents(tx, ctx.tenantId, id, resolvedTaxComponents, now);
       if (updates.pharmacy !== undefined && pharmacyProfileChanged) {
         replacePharmacyProductProfile(tx, {

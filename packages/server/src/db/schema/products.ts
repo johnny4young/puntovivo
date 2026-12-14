@@ -169,8 +169,11 @@ export const products = sqliteTable(
     index('idx_products_tenant').on(table.tenantId),
     index('idx_products_sku').on(table.sku),
     // Exact POS lookups always carry tenant ownership. Keeping tenant first
-    // lets SQLite resolve a barcode without scanning another tenant's rows.
-    index('idx_products_tenant_barcode').on(table.tenantId, table.barcode),
+    // lets SQLite resolve a barcode without scanning another tenant's rows,
+    // and the partial unique constraint prevents silent scanner ambiguity.
+    uniqueIndex('idx_products_tenant_barcode')
+      .on(table.tenantId, table.barcode)
+      .where(sql`${table.barcode} is not null`),
     index('idx_products_category').on(table.categoryId),
     index('idx_products_provider').on(table.providerId),
     index('idx_products_vat_rate').on(table.vatRateId),
@@ -233,6 +236,7 @@ export const unitXProduct = sqliteTable(
   'unit_x_product',
   {
     id: text('id').primaryKey(),
+    tenantId: text('tenant_id').references(() => tenants.id),
     productId: text('product_id')
       .notNull()
       .references(() => products.id, { onDelete: 'cascade' }),
@@ -263,7 +267,14 @@ export const unitXProduct = sqliteTable(
     // Cover the packaging lookup's owning-product projection from the index;
     // the subsequent product PK read applies the tenant boundary.
     index('idx_unit_x_product_barcode_product').on(table.barcode, table.productId),
+    uniqueIndex('idx_unit_x_product_tenant_barcode')
+      .on(table.tenantId, table.barcode)
+      .where(sql`${table.barcode} is not null`),
     uniqueIndex('idx_unit_x_product_scope').on(table.productId, table.unitId),
+    check(
+      'chk_unit_x_product_barcode_tenant',
+      sql`${table.barcode} is null or ${table.tenantId} is not null`
+    ),
     ...moneyPositiveChecks('unit_x_product_price', table.price),
     ...moneyPositiveChecks('unit_x_product_price2', table.price2),
     ...moneyPositiveChecks('unit_x_product_price3', table.price3),
