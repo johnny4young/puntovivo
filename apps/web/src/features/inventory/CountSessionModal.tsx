@@ -308,7 +308,7 @@ export function CountSessionModal({
           </div>
 
           {session.status === 'counting' && (
-            <div className="rounded-xl border border-info-200 bg-info-50 p-4 text-sm text-info-900">
+            <div className="rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">
               <p className="font-medium">{t('inventoryControls:count.blindActive')}</p>
               <p className="mt-1">{t('inventoryControls:count.blindActiveHelp')}</p>
             </div>

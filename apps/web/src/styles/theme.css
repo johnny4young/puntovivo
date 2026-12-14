@@ -61,15 +61,38 @@
   --color-scrim: var(--scrim);
 
   --color-success-50: var(--success-50);
+  --color-success-100: var(--success-100);
+  --color-success-200: var(--success-200);
+  --color-success-300: var(--success-300);
+  --color-success-400: var(--success-400);
   --color-success-500: var(--success-500);
+  --color-success-600: var(--success-600);
   --color-success-700: var(--success-700);
+  --color-success-800: var(--success-800);
+  --color-success-900: var(--success-900);
+  --color-success-950: var(--success-950);
   --color-warning-50: var(--warning-50);
+  --color-warning-100: var(--warning-100);
+  --color-warning-200: var(--warning-200);
+  --color-warning-300: var(--warning-300);
+  --color-warning-400: var(--warning-400);
   --color-warning-500: var(--warning-500);
+  --color-warning-600: var(--warning-600);
   --color-warning-700: var(--warning-700);
+  --color-warning-800: var(--warning-800);
+  --color-warning-900: var(--warning-900);
+  --color-warning-950: var(--warning-950);
   --color-danger-50: var(--danger-50);
+  --color-danger-100: var(--danger-100);
+  --color-danger-200: var(--danger-200);
+  --color-danger-300: var(--danger-300);
+  --color-danger-400: var(--danger-400);
   --color-danger-500: var(--danger-500);
   --color-danger-600: var(--danger-600);
   --color-danger-700: var(--danger-700);
+  --color-danger-800: var(--danger-800);
+  --color-danger-900: var(--danger-900);
+  --color-danger-950: var(--danger-950);
 
   --color-brand-accent: var(--brand-accent-500);
   --color-brand-accent-50: var(--brand-accent-50);
@@ -308,15 +331,38 @@
   --scrim: oklch(0.2 0.035 242);
 
   --success-50: oklch(0.939 0.028 162);
+  --success-100: oklch(0.9 0.048 162);
+  --success-200: oklch(0.84 0.075 161);
+  --success-300: oklch(0.76 0.1 160);
+  --success-400: oklch(0.66 0.12 159);
   --success-500: oklch(0.563 0.12 159);
+  --success-600: oklch(0.505 0.11 158);
   --success-700: oklch(0.471 0.102 158);
+  --success-800: oklch(0.405 0.086 158);
+  --success-900: oklch(0.34 0.068 159);
+  --success-950: oklch(0.26 0.048 160);
   --warning-50: oklch(0.953 0.065 95);
+  --warning-100: oklch(0.925 0.09 94);
+  --warning-200: oklch(0.88 0.12 92);
+  --warning-300: oklch(0.85 0.145 89);
+  --warning-400: oklch(0.83 0.158 87);
   --warning-500: oklch(0.811 0.166 85);
+  --warning-600: oklch(0.52 0.107 85);
   --warning-700: oklch(0.447 0.092 86);
+  --warning-800: oklch(0.39 0.08 85);
+  --warning-900: oklch(0.335 0.066 84);
+  --warning-950: oklch(0.26 0.048 84);
   --danger-50: oklch(0.932 0.028 26);
+  --danger-100: oklch(0.895 0.048 26);
+  --danger-200: oklch(0.835 0.08 27);
+  --danger-300: oklch(0.755 0.12 28);
+  --danger-400: oklch(0.665 0.165 29);
   --danger-500: oklch(0.583 0.195 29);
   --danger-600: oklch(0.53 0.18 29);
   --danger-700: oklch(0.48 0.169 29);
+  --danger-800: oklch(0.42 0.145 29);
+  --danger-900: oklch(0.36 0.118 28);
+  --danger-950: oklch(0.28 0.085 27);
 
   /* global keyboard-focus ring. Box-shadow form so it
    * follows the element border-radius and never clips inside
@@ -440,15 +486,38 @@
   --secondary-950: oklch(0.985 0.005 239);
 
   --success-50: oklch(0.314 0.055 165);
+  --success-100: oklch(0.36 0.066 164);
+  --success-200: oklch(0.43 0.08 163);
+  --success-300: oklch(0.52 0.1 161);
+  --success-400: oklch(0.64 0.128 160);
   --success-500: oklch(0.763 0.154 159);
+  --success-600: oklch(0.786 0.147 160);
   --success-700: oklch(0.809 0.139 161);
+  --success-800: oklch(0.85 0.115 161);
+  --success-900: oklch(0.895 0.085 162);
+  --success-950: oklch(0.94 0.052 163);
   --warning-50: oklch(0.32 0.061 94);
+  --warning-100: oklch(0.37 0.072 93);
+  --warning-200: oklch(0.44 0.086 92);
+  --warning-300: oklch(0.54 0.106 91);
+  --warning-400: oklch(0.69 0.135 90);
   --warning-500: oklch(0.845 0.163 89);
+  --warning-600: oklch(0.86 0.153 90);
   --warning-700: oklch(0.875 0.142 91);
+  --warning-800: oklch(0.9 0.12 92);
+  --warning-900: oklch(0.93 0.09 94);
+  --warning-950: oklch(0.96 0.056 95);
   --danger-50: oklch(0.287 0.072 22);
+  --danger-100: oklch(0.335 0.09 23);
+  --danger-200: oklch(0.41 0.112 24);
+  --danger-300: oklch(0.51 0.14 26);
+  --danger-400: oklch(0.61 0.165 27);
   --danger-500: oklch(0.709 0.183 28);
   --danger-600: oklch(0.74 0.16 27);
   --danger-700: oklch(0.77 0.136 26);
+  --danger-800: oklch(0.82 0.104 25);
+  --danger-900: oklch(0.87 0.074 24);
+  --danger-950: oklch(0.93 0.042 23);
 
   --brand-accent-50: oklch(0.295 0.066 43);
   --brand-accent-500: oklch(0.728 0.174 41);

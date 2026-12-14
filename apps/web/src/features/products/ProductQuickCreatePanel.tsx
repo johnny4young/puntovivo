@@ -70,7 +70,7 @@ export function ProductQuickCreatePanel({
         <div className="grid gap-4 p-4 sm:grid-cols-[1fr_auto] sm:items-start">
           <div>
             <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-primary-100 bg-surface px-3 py-1 text-[0.66rem] font-bold uppercase tracking-[0.18em] text-primary-800 shadow-sm">
-              <Sparkles className="h-3.5 w-3.5 text-accent-500" aria-hidden="true" />
+              <Sparkles className="h-3.5 w-3.5 text-brand-accent-500" aria-hidden="true" />
               {t('eyebrow')}
             </div>
             <h3 className="font-display text-[1.5rem] leading-[1.05] text-secondary-950 sm:text-[1.7rem]">

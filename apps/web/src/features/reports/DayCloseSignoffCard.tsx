@@ -52,7 +52,7 @@ export function DayCloseSignoffCard({
             </p>
             <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
               <div>
-                <dt className="font-semibold uppercase tracking-[0.12em] text-success-800/70">
+                <dt className="font-semibold uppercase tracking-[0.12em] text-success-800">
                   {t('dayClose.signoff.signedByLabel')}
                 </dt>
                 <dd className="mt-1 text-success-950">
@@ -63,7 +63,7 @@ export function DayCloseSignoffCard({
                 </dd>
               </div>
               <div>
-                <dt className="font-semibold uppercase tracking-[0.12em] text-success-800/70">
+                <dt className="font-semibold uppercase tracking-[0.12em] text-success-800">
                   {t('dayClose.signoff.hashLabel')}
                 </dt>
                 <dd
