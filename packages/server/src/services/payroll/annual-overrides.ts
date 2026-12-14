@@ -62,6 +62,9 @@ export function setTenantPayrollAnnualOverride(
     transportAssistance: number;
     note: string;
     nowIso?: string;
+    operationId?: string | null;
+    /** Commits the critical command's result in the same transaction as the override. */
+    completeInTransaction?: (tx: DatabaseInstance, result: unknown) => void;
   }
 ): PayrollAnnualParameterOverride {
   const now = args.nowIso ?? new Date().toISOString();
@@ -148,6 +151,7 @@ export function setTenantPayrollAnnualOverride(
         tx,
         tenantId: args.tenantId,
         actorId: args.actorId,
+        operationId: args.operationId ?? null,
         action: 'payroll_policy.annual_override.updated',
         resourceType: 'tenant',
         resourceId: args.tenantId,
@@ -168,6 +172,7 @@ export function setTenantPayrollAnnualOverride(
         metadata: { year: entry.year, note: entry.note },
         createdAt: now,
       });
+      args.completeInTransaction?.(tx, entry);
     },
     { behavior: 'immediate' }
   );

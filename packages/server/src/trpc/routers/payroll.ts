@@ -76,9 +76,10 @@ export const payrollRouter = router({
         overrides,
       };
     }),
-    setAnnualOverride: read
+    setAnnualOverride: command
       .input(setPayrollAnnualOverrideInput)
       .mutation(async ({ ctx, input }) => {
+        const commandCtx = asCriticalCommandContext(ctx);
         const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
         if (clock.countryCode !== 'CO') {
           denyPayroll('country');
@@ -86,6 +87,8 @@ export const payrollRouter = router({
         return setTenantPayrollAnnualOverride(ctx.db, {
           tenantId: ctx.tenantId,
           actorId: ctx.user!.id,
+          operationId: commandCtx.envelope.operationId,
+          completeInTransaction: commandCtx.completeInTransaction,
           year: input.year,
           minimumMonthlyWage: input.minimumMonthlyWage,
           transportAssistance: input.transportAssistance,

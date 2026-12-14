@@ -47,6 +47,7 @@ export type CriticalCommandPath =
   | 'workforce.payroll.runs.recalculate'
   | 'workforce.payroll.runs.review'
   | 'workforce.payroll.runs.approve'
+  | 'workforce.payroll.policy.setAnnualOverride'
   | 'externalOrders.createConnector'
   | 'externalOrders.updateConnector'
   | 'externalOrders.accept'

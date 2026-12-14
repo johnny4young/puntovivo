@@ -220,7 +220,7 @@ describe('payroll tRPC router', () => {
         })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
-      caller.workforce.payroll.policy.setAnnualOverride({
+      appRouter.createCaller(context()).workforce.payroll.policy.setAnnualOverride({
         year: 2028,
         minimumMonthlyWage: 1_900_000,
         transportAssistance: 270_000,
@@ -230,7 +230,13 @@ describe('payroll tRPC router', () => {
 
     const initialStatus = await caller.workforce.payroll.policy.status();
     expect(initialStatus.horizon.lastEffectiveUntil).toBe('2028-01-01');
-    const saved = await caller.workforce.payroll.policy.setAnnualOverride({
+    const overrideEnvelope: CommandEnvelope = {
+      operationId: randomUUID(),
+      idempotencyKey: randomUUID(),
+      clientCreatedAt: new Date().toISOString(),
+    };
+    const overrideCaller = appRouter.createCaller(context({ envelope: overrideEnvelope }));
+    const saved = await overrideCaller.workforce.payroll.policy.setAnnualOverride({
       year: 2027,
       minimumMonthlyWage: 1_900_000,
       transportAssistance: 270_000,
@@ -252,6 +258,23 @@ describe('payroll tRPC router', () => {
       year: 2027,
       note: 'Decreto SMMLV 2027 oficial',
     });
+    // Annual parameters move every 2027 run, so they travel as a replay-safe critical command.
+    expect(overrideAudit?.operationId).toBe(overrideEnvelope.operationId);
+    await expect(
+      overrideCaller.workforce.payroll.policy.setAnnualOverride({
+        year: 2027,
+        minimumMonthlyWage: 1_900_000,
+        transportAssistance: 270_000,
+        note: 'Decreto SMMLV 2027 oficial',
+      })
+    ).resolves.toMatchObject({ year: 2027 });
+    expect(
+      getDatabase()
+        .select()
+        .from(auditLogs)
+        .all()
+        .filter(row => row.action === 'payroll_policy.annual_override.updated')
+    ).toHaveLength(1);
   });
 
   it('paginates private profile reads and never crosses the tenant boundary', async () => {

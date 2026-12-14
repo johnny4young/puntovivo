@@ -56,16 +56,6 @@ vi.mock('@/lib/trpc', () => ({
               error: null,
             }),
           },
-          setAnnualOverride: {
-            useMutation: (opts?: { onSuccess?: () => Promise<void> }) => ({
-              mutateAsync: async (input: unknown) => {
-                const res = await mocks.setOverride(input);
-                await opts?.onSuccess?.();
-                return res;
-              },
-              isPending: false,
-            }),
-          },
         },
         periods: {
           list: {
@@ -83,13 +73,19 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 vi.mock('@/lib/useCriticalMutation', () => ({
-  useCriticalMutation: (path: string) => ({
+  useCriticalMutation: (path: string, opts?: { onSuccess?: () => Promise<void> }) => ({
     mutateAsync:
       path === 'workforce.payroll.periods.create'
         ? mocks.create
         : path === 'workforce.payroll.periods.close'
           ? mocks.close
-          : vi.fn(),
+          : path === 'workforce.payroll.policy.setAnnualOverride'
+            ? async (input: unknown) => {
+                const res = await mocks.setOverride(input);
+                await opts?.onSuccess?.();
+                return res;
+              }
+            : vi.fn(),
     isPending: false,
   }),
 }));

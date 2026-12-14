@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
+import { useCriticalMutation } from '@/lib/useCriticalMutation';
 
 const INTEGER_PATTERN = /^\d+$/;
 
@@ -21,7 +22,7 @@ export function PayrollAnnualPolicyCard() {
     gcTime: 0,
     staleTime: 0,
   });
-  const saveOverride = trpc.workforce.payroll.policy.setAnnualOverride.useMutation({
+  const saveOverride = useCriticalMutation('workforce.payroll.policy.setAnnualOverride', {
     onSuccess: async () => {
       await utils.workforce.payroll.invalidate();
       void utils.auditLogs.invalidate();
