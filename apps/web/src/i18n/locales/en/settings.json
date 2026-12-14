@@ -567,7 +567,7 @@
         "button": "Rotate encryption key",
         "rotating": "Rotating key…",
         "confirmTitle": "Rotate the database encryption key?",
-        "confirmMessage": "Puntovivo will briefly stop, re-encrypt the local database under a brand-new key sealed in this computer, and start again. Backups made before the rotation still open with the key that protected them, so store the current recovery key before rotating if you keep external bundles.",
+        "confirmMessage": "Puntovivo will briefly stop, re-encrypt the local database under a brand-new key sealed in this computer, and start again. Backups made before the rotation still open with the key that protected them, so store the current recovery key before rotating if you keep external bundles. Pre-migration backups are deleted.",
         "confirmCta": "Rotate key",
         "success": "Encryption key rotated",
         "successDescription": "The local database is now protected by a new key sealed in this computer.",

@@ -567,7 +567,7 @@
         "button": "Rotar clave de cifrado",
         "rotating": "Rotando clave…",
         "confirmTitle": "¿Rotar la clave de cifrado de la base de datos?",
-        "confirmMessage": "Puntovivo se detendrá un momento, recifrará la base de datos local con una clave nueva sellada en este equipo y volverá a iniciar. Los respaldos creados antes de la rotación siguen abriéndose con la clave que los protegía; guarde la clave de recuperación actual antes de rotar si conserva paquetes externos.",
+        "confirmMessage": "Puntovivo se detendrá un momento, recifrará la base de datos local con una clave nueva sellada en este equipo y volverá a iniciar. Los respaldos creados antes de la rotación siguen abriéndose con la clave que los protegía; guarde la clave de recuperación actual antes de rotar si conserva paquetes externos. Los respaldos previos a migración se eliminan.",
         "confirmCta": "Rotar clave",
         "success": "Clave de cifrado rotada",
         "successDescription": "La base de datos local ahora está protegida por una clave nueva sellada en este equipo.",
