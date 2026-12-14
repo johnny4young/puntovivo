@@ -303,6 +303,7 @@
     "PRODUCT_VARIANT_PARENT_HAS_HISTORY": "Los productos usados en ventas, compras, pedidos o transferencias no pueden convertirse en padres de matriz. Cree un producto nuevo para esta matriz de variantes.",
     "PRODUCT_VARIANT_MATRIX_EXISTS": "Este producto ya pertenece a una matriz de variantes.",
     "PRODUCT_VARIANT_SKU_CONFLICT": "Uno o más SKU generados ya existen. Cambie el SKU del padre o los nombres de las opciones e inténtelo de nuevo.",
+    "PRODUCT_BARCODE_CONFLICT": "Otro producto activo ya usa el código de barras {{barcode}}.",
     "PRODUCT_VARIANT_PARENT_NOT_SELLABLE": "El padre de una matriz solo organiza el catálogo y no se puede activar ni abastecer directamente.",
     "PRODUCT_BUNDLE_TRACKS_STOCK": "Un combo se vende a través de sus componentes. Márquelo como ítem de servicio antes de agregar componentes.",
     "PRODUCT_BUNDLE_COMPONENT_CUSTODY": "Un producto usado en un combo no puede llevar lotes ni seriales. Quítelo del combo primero.",

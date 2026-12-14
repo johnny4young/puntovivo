@@ -27,6 +27,7 @@ import {
 import type { DatabaseInstance } from '../../db/index.js';
 import { assertGs1CheckDigit } from './barcode-check-digit.js';
 import { roundMoney } from '../../lib/money.js';
+import { throwServerError } from '../../lib/errorCodes.js';
 import type { CreateProductInput, UpdateProductInput } from '../../trpc/schemas/products.js';
 
 /**
@@ -289,12 +290,11 @@ export function assertUniqueProductBarcodes(
         .get();
   const conflict = productConflict ?? packagingConflict;
   if (conflict) {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message:
-        conflict.barcode === productBarcode
-          ? 'Another active product already uses this barcode'
-          : 'A packaging barcode is already assigned to another active product',
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PRODUCT_BARCODE_CONFLICT',
+      message: 'Another active product already uses this barcode',
+      details: { barcode: conflict.barcode },
     });
   }
 }

@@ -742,7 +742,10 @@ describe('products.lookupByBarcode', () => {
 
     const original = await create('Original', 'UNIQ-EAN');
     await create('Empaque', undefined, 'UNIQ-PACK');
-    await expect(create('Duplicado', 'UNIQ-EAN')).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(create('Duplicado', 'UNIQ-EAN')).rejects.toMatchObject({
+      code: 'CONFLICT',
+      cause: { errorCode: 'PRODUCT_BARCODE_CONFLICT', details: { barcode: 'UNIQ-EAN' } },
+    });
     await expect(create('Cruce', 'UNIQ-PACK')).rejects.toMatchObject({ code: 'CONFLICT' });
     await expect(create('Cruce empaque', undefined, 'UNIQ-EAN')).rejects.toMatchObject({
       code: 'CONFLICT',

@@ -26,6 +26,7 @@ function seedDuplicateBarcodes(sqlite: Database.Database) {
   insertProduct.run('prod-z-scans', 'tenant-1', 'Scans today', 'SKU-Z', 'DUP-01', 1);
   insertProduct.run('prod-a-later', 'tenant-1', 'Later duplicate', 'SKU-A', 'DUP-01', 1);
   insertProduct.run('prod-padded', 'tenant-1', 'Padded duplicate', 'SKU-P', '  DUP-01  ', 1);
+  insertProduct.run('prod-nbsp', 'tenant-1', 'Unicode padded', 'SKU-N', 'DUP-01\u00a0\t', 1);
   insertProduct.run('prod-deleted', 'tenant-1', 'Deleted', 'SKU-D', 'DUP-01', 0);
   insertProduct.run('prod-retired', 'tenant-1', 'Retired', 'SKU-R', 'LIVE-PACK', 0);
   insertProduct.run('prod-blank', 'tenant-1', 'Blank', 'SKU-BL', '   ', 1);
@@ -83,6 +84,7 @@ for (const encrypted of [false, true]) {
           'prod-z-scans': 'DUP-01',
           'prod-a-later': null,
           'prod-padded': null,
+          'prod-nbsp': null,
           'prod-deleted': 'DUP-01',
           'prod-retired': 'LIVE-PACK',
           'prod-blank': null,

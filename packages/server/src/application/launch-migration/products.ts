@@ -356,7 +356,13 @@ async function loadExistingKeys(
       ? await ctx.db
           .select({ barcode: products.barcode })
           .from(products)
-          .where(and(eq(products.tenantId, ctx.tenantId), inArray(products.barcode, barcodeKeys)))
+          .where(
+            and(
+              eq(products.tenantId, ctx.tenantId),
+              eq(products.isActive, true),
+              inArray(products.barcode, barcodeKeys)
+            )
+          )
           .all()
       : [];
   const existingPackagingBarcodeRows =
@@ -366,7 +372,11 @@ async function loadExistingKeys(
           .from(unitXProduct)
           .innerJoin(products, eq(unitXProduct.productId, products.id))
           .where(
-            and(eq(products.tenantId, ctx.tenantId), inArray(unitXProduct.barcode, barcodeKeys))
+            and(
+              eq(products.tenantId, ctx.tenantId),
+              eq(products.isActive, true),
+              inArray(unitXProduct.barcode, barcodeKeys)
+            )
           )
           .all()
       : [];
