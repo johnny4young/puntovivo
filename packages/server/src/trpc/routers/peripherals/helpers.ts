@@ -72,6 +72,7 @@ export function toSaleReceiptFiscalDocuments(
   return documents.map(document => ({
     documentNumber: document.documentNumber,
     kind: document.kind,
+    contingencyType: document.contingencyType,
     status: document.status,
     maturity: document.maturity,
     identifier: document.cufe,

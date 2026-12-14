@@ -354,7 +354,9 @@ apps/web/src/lib/translateServerError.ts                         # KNOWN_SERVER_
   actual. La evidencia fiscal se agrega como sección de prueba no eliminable:
   los documentos mock/borrador muestran identificador local, resolución,
   madurez y aviso de no transmisión. URLs y QR de autoridad no están disponibles
-  hasta que el pack del proveedor esté certificado.
+  hasta que el pack del proveedor esté certificado. Un documento certificado
+  imprime allí el QR de la autoridad si el diseño no lo trae, y siempre la
+  leyenda de verificación.
 - El logo ordinario congela la URL o cadena `data:image`. Una imagen inline es
   autocontenida; la URL remota puede cambiar o desaparecer fuera de Puntovivo
   y no conserva una copia de sus bytes.

@@ -51,7 +51,7 @@ export const QR_MODULE_SPANS = QR_MODULE_COORDS.map(
   ([left, top]) => `<span class="qr-module" style="left:${left}px;top:${top}px"></span>`
 ).join('');
 
-function safeScannerValue(raw: string): string {
+export function safeScannerValue(raw: string): string {
   if (RESOLVED_URL_SCHEME_BLOCKLIST.test(raw.trim())) {
     return '';
   }
@@ -77,11 +77,11 @@ export function collectRenderedQrPayloads(
 
 /**
  * Certified QR the fiscal appendix must print, so a template without a QR
- * block still carries it; null when unsafe or already printed (`emitted` is updated).
+ * block still carries it; null when already printed (`emitted` is updated).
+ * `buildFiscalEvidence` already dropped unsafe payloads.
  */
 export function claimFiscalAppendixQr(document: RenderFiscal, emitted: Set<string>): string | null {
-  if (document.maturity !== 'certified' || !document.qrUrl) return null;
-  const qr = safeScannerValue(document.qrUrl).trim();
+  const qr = document.maturity === 'certified' ? document.qrUrl : null;
   if (!qr || emitted.has(qr)) return null;
   emitted.add(qr);
   return qr;
@@ -93,6 +93,8 @@ export function claimFiscalAppendixQr(document: RenderFiscal, emitted: Set<strin
  * from the placeholder to the real SVG.
  */
 export const QR_DEFAULT_PIXEL_SIZE = 78;
+/** Side of the mandatory fiscal QR, quiet zone included; DIAN asks for at least 20 mm of code. */
+export const FISCAL_QR_SIZE_MM = 25;
 /** mm-to-pixel scale used to size the inline SVG when the
  * block declares `sizeMm`. Matches the design-system ratio (1 mm ≈
  * 3.78 px on screen at 96 dpi); the printer firmware re-rasters from

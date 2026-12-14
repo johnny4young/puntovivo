@@ -164,6 +164,7 @@ export function localizeRenderFiscal(
     {
       countryCode: document.countryCode,
       kind: document.kind,
+      contingencyType: document.contingencyType,
       maturity: document.maturity,
       identifier: document.cufe,
       qrPayload: document.qrPayload,

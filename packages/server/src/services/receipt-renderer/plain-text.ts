@@ -47,7 +47,7 @@ function renderFiscalEvidenceText(
       document.cufe ? `${labels.identifier}: ${document.cufe}` : '',
       document.nonCertifiedNotice ?? '',
       qr ?? '',
-      qr ? (document.verificationLegend ?? '') : '',
+      document.verificationLegend ?? '',
     ].filter(Boolean);
   });
 }

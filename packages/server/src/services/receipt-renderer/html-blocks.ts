@@ -25,6 +25,7 @@ import {
   totalsRows,
 } from './format-helpers.js';
 import {
+  FISCAL_QR_SIZE_MM,
   QR_DEFAULT_PIXEL_SIZE,
   QR_MM_TO_PX,
   QR_MODULE_SPANS,
@@ -81,20 +82,14 @@ export function renderFiscalEvidenceHtml(
       const notice = document.nonCertifiedNotice
         ? `<p class="fiscal-evidence-notice">${escapeHtml(document.nonCertifiedNotice)}</p>`
         : '';
-      let qrHtml = '';
       const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
-      if (qr) {
-        const safeSource = escapeHtml(qr);
-        const svg = encodeQrSvg(qr, { pixelSize: QR_DEFAULT_PIXEL_SIZE });
-        const qrMarkup = svg
-          ? `<div class="qr-svg" data-qr-source="${safeSource}">${svg}</div>`
-          : `<div class="qr-placeholder" data-qr-source="${safeSource}">${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div>`;
-        qrHtml = `<div class="fiscal-evidence-qr">${qrMarkup}</div>`;
-        if (document.verificationLegend) {
-          qrHtml += `<p class="fiscal-evidence-legend">${escapeHtml(document.verificationLegend)}</p>`;
-        }
-      }
-      return `<section class="block block-fiscal-evidence" data-fiscal-proof="true">${rows}${notice}${qrHtml}</section>`;
+      const qrHtml = qr
+        ? `<div class="fiscal-evidence-qr">${renderQrCodeHtml(qr, FISCAL_QR_SIZE_MM)}</div>`
+        : '';
+      const legend = document.verificationLegend
+        ? `<p class="fiscal-evidence-legend">${escapeHtml(document.verificationLegend)}</p>`
+        : '';
+      return `<section class="block block-fiscal-evidence" data-fiscal-proof="true">${rows}${notice}${qrHtml}${legend}</section>`;
     })
     .join('');
 }
@@ -210,29 +205,27 @@ function renderTendersTableHtml(
   return `<div class="block block-tenders"><table><thead><tr><th>${escapeHtml(labels.tendersTable.method)}</th><th>${escapeHtml(labels.tendersTable.reference)}</th><th class="tender-amount">${escapeHtml(labels.tendersTable.amount)}</th></tr></thead><tbody>${rows}${received}${change}</tbody></table></div>`;
 }
 
-function renderQrBlockHtml(block: Extract<ReceiptBlock, { type: 'qr' }>, data: RenderData): string {
-  // emit a real inline SVG QR when the resolved source is
-  // present; fall back to the  CSS placeholder when the source
-  // is empty (no fiscal data yet) or the encoder rejects the payload
-  // (too long for the chosen EC level). The placeholder keeps the
-  // editor preview footprint stable so designers see a consistent
-  // silhouette regardless of which path lands.
-  const resolved = safeResolvedScannerSource(block.source, data);
-  const safeSource = escapeHtml(resolved);
-  const sizeStyle = block.sizeMm
-    ? ` style="width: ${block.sizeMm}mm; height: ${block.sizeMm}mm;"`
-    : '';
+/**
+ * Real inline SVG QR, or the CSS silhouette when the source is empty (no fiscal
+ * data yet) or the encoder rejects the payload. Both keep the same footprint.
+ */
+function renderQrCodeHtml(source: string, sizeMm?: number): string {
+  const safeSource = escapeHtml(source);
+  const sizeStyle = sizeMm ? ` style="width: ${sizeMm}mm; height: ${sizeMm}mm;"` : '';
   if (!safeSource) {
-    return `<div class="block block-qr"><div class="qr-placeholder qr-placeholder-empty" data-qr-source=""${sizeStyle}></div></div>`;
+    return `<div class="qr-placeholder qr-placeholder-empty" data-qr-source=""${sizeStyle}></div>`;
   }
-  const pixelSize = block.sizeMm ? Math.round(block.sizeMm * QR_MM_TO_PX) : QR_DEFAULT_PIXEL_SIZE;
-  const svg = encodeQrSvg(resolved, { pixelSize });
+  const pixelSize = sizeMm ? Math.round(sizeMm * QR_MM_TO_PX) : QR_DEFAULT_PIXEL_SIZE;
+  const svg = encodeQrSvg(source, { pixelSize });
   if (!svg) {
-    // Encoder rejected (payload too large or invalid); keep the
-    // receipt printable with the  silhouette.
-    return `<div class="block block-qr"><div class="qr-placeholder" data-qr-source="${safeSource}"${sizeStyle}>${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div></div>`;
+    return `<div class="qr-placeholder" data-qr-source="${safeSource}"${sizeStyle}>${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div>`;
   }
-  return `<div class="block block-qr"><div class="qr-svg" data-qr-source="${safeSource}"${sizeStyle}>${svg}</div></div>`;
+  return `<div class="qr-svg" data-qr-source="${safeSource}"${sizeStyle}>${svg}</div>`;
+}
+
+function renderQrBlockHtml(block: Extract<ReceiptBlock, { type: 'qr' }>, data: RenderData): string {
+  const source = safeResolvedScannerSource(block.source, data);
+  return `<div class="block block-qr">${renderQrCodeHtml(source, block.sizeMm)}</div>`;
 }
 
 function renderSeparatorBlockHtml(block: Extract<ReceiptBlock, { type: 'separator' }>): string {

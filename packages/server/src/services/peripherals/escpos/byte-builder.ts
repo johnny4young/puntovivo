@@ -362,6 +362,7 @@ export interface SaleReceiptInput {
     | Array<{
         documentNumber: string;
         kind: FiscalDocumentKind;
+        contingencyType: string | null;
         status: FiscalDocumentStatus;
         maturity: 'mock' | 'draft' | 'certified';
         identifier: string;

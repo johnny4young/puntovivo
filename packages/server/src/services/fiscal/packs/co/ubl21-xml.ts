@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { dianIdentifierName } from '@puntovivo/shared/dian-identifier';
 import { roundMoney } from '../../../../lib/money.js';
 import {
   DIAN_DEE_NC_CORRECTION_CONCEPTS,
@@ -816,12 +817,14 @@ function buildBillingReferenceXml(input: FiscalAdapterIssueInput): string {
   if (input.kind !== 'NC' && input.kind !== 'ND') return '';
   if (!input.originalCufe || !input.originalDocumentNumber) return '';
   const correctsInvoice = input.originalKind === 'FEV';
-  const scheme =
-    correctsInvoice && !input.originalIsIssuerContingency ? 'CUFE-SHA384' : 'CUDE-SHA384';
+  const identifier = dianIdentifierName(
+    input.originalKind,
+    input.originalIsIssuerContingency ? '03' : null
+  );
   return (
     `<cac:BillingReference><cac:InvoiceDocumentReference>` +
     `<cbc:ID>${escapeXml(input.originalDocumentNumber)}</cbc:ID>` +
-    `<cbc:UUID schemeName="${scheme}">${escapeXml(input.originalCufe)}</cbc:UUID>` +
+    `<cbc:UUID schemeName="${identifier}-SHA384">${escapeXml(input.originalCufe)}</cbc:UUID>` +
     (input.originalIssueDate
       ? `<cbc:IssueDate>${escapeXml(input.originalIssueDate)}</cbc:IssueDate>`
       : '') +
@@ -847,8 +850,7 @@ export function buildColombiaUbl21DraftXml(
   const contingencyTypeCode = options.contingency?.typeCode ?? null;
   const shape = documentShape(input.kind, input.originalKind, contingencyTypeCode);
   // DIAN assigns no technical key to a contingency range, so type 03 hashes the PIN.
-  const scheme =
-    input.kind === 'FEV' && contingencyTypeCode !== '03' ? 'CUFE-SHA384' : 'CUDE-SHA384';
+  const scheme = `${dianIdentifierName(input.kind, contingencyTypeCode)}-SHA384`;
   const uuid = `<cbc:UUID schemeID="${escapeXml(input.environment)}" schemeName="${scheme}">${escapeXml(documentCode)}</cbc:UUID>`;
   const currency = escapeXml(input.currencyCode);
 

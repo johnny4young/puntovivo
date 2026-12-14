@@ -70,6 +70,11 @@
       "import": "./dist/units.js",
       "default": "./dist/units.js"
     },
+    "./dian-identifier": {
+      "types": "./src/dian-identifier.ts",
+      "import": "./dist/dian-identifier.js",
+      "default": "./dist/dian-identifier.js"
+    },
     "./quick-keys": {
       "types": "./src/quick-keys.ts",
       "import": "./dist/quick-keys.js",

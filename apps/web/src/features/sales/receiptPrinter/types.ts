@@ -17,6 +17,7 @@ export interface ReceiptFiscalDocument {
   kind: 'DEE' | 'FEV' | 'NC' | 'ND';
   cufe: string;
   documentNumber: string;
+  contingencyType: string | null;
   status: FiscalDocumentStatus;
   maturity: FiscalMaturity;
   /**

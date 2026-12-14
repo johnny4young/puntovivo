@@ -517,6 +517,7 @@ describe('receiptPrinter', () => {
           kind: 'DEE',
           cufe: realCufe,
           documentNumber: 'OB0000000001',
+          contingencyType: null,
           status: 'accepted',
           maturity: 'certified',
           qrPayload: `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${realCufe}`,
@@ -547,6 +548,7 @@ describe('receiptPrinter', () => {
           kind: 'DEE',
           cufe: realCufe,
           documentNumber: 'SM0000000001',
+          contingencyType: null,
           status: 'sent',
           maturity: 'certified',
           qrPayload: `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${realCufe}`,
@@ -576,6 +578,7 @@ describe('receiptPrinter', () => {
           kind: 'DEE',
           cufe: 'pending-deadbeef0123456789abcdef0123456789abcdef',
           documentNumber: 'OB0000000002',
+          contingencyType: null,
           status: 'contingency',
           maturity: 'mock',
           qrPayload: null,
@@ -607,6 +610,7 @@ describe('receiptPrinter', () => {
           kind: 'DEE',
           cufe: 'pending-rejected-pinky',
           documentNumber: 'OB0000000003',
+          contingencyType: null,
           status: 'rejected',
           maturity: 'mock',
           qrPayload: null,
@@ -621,6 +625,31 @@ describe('receiptPrinter', () => {
     expect(html).not.toContain('class="receipt-fiscal-qr"');
   });
 
+  it('labels a certified type 03 contingency invoice CUDE', async () => {
+    const html = await buildSaleReceiptHtml({
+      ...sale,
+      fiscalDocuments: [
+        {
+          id: 'fd_03',
+          source: 'sale',
+          kind: 'FEV',
+          cufe: 'a1b2c3d4'.repeat(12),
+          documentNumber: 'CONT7',
+          contingencyType: '03',
+          status: 'accepted',
+          maturity: 'certified',
+          qrPayload: null,
+          xmlRef: null,
+          resolution: null,
+          emittedAt: sale.createdAt,
+          countryCode: 'CO',
+        },
+      ],
+    });
+    expect(html).toContain('CUDE');
+    expect(html).not.toContain('CUFE');
+  });
+
   it('uses country-aware fiscal labels for a Mexican CFDI', async () => {
     const uuid = '00000000-1111-2222-3333-444444444444';
     const html = await buildSaleReceiptHtml({
@@ -632,6 +661,7 @@ describe('receiptPrinter', () => {
           kind: 'FEV',
           cufe: uuid,
           documentNumber: 'A-100',
+          contingencyType: null,
           status: 'accepted',
           maturity: 'certified',
           qrPayload:
@@ -660,6 +690,7 @@ describe('receiptPrinter', () => {
           kind: 'DEE',
           cufe: localIdentifier,
           documentNumber: 'OB0000000010',
+          contingencyType: null,
           status: 'accepted',
           maturity: 'mock',
           // Defense in depth: even a stale caller cannot turn demo evidence

@@ -1,15 +1,22 @@
+import { dianIdentifierName } from '@puntovivo/shared/dian-identifier';
+
 /**
  * i18n key (in the `receipts` namespace) naming a certified fiscal
- * document's authority identifier. DIAN only calls the sales invoice's
- * code a CUFE; the POS documento equivalente and every note carry a CUDE.
+ * document's authority identifier.
  */
-export function fiscalIdentifierLabelKey(countryCode: string, kind: string): string {
+export function fiscalIdentifierLabelKey(
+  countryCode: string,
+  kind: string,
+  contingencyType: string | null
+): string {
   switch (countryCode.toUpperCase()) {
     case 'MX':
       return 'receipts:fiscal.uuidLabel';
     case 'CL':
       return 'receipts:fiscal.tedLabel';
     default:
-      return kind === 'FEV' ? 'receipts:fiscal.cufeLabel' : 'receipts:fiscal.cudeLabel';
+      return dianIdentifierName(kind, contingencyType) === 'CUFE'
+        ? 'receipts:fiscal.cufeLabel'
+        : 'receipts:fiscal.cudeLabel';
   }
 }

@@ -1,14 +1,17 @@
 /**
  * Shared fiscal evidence formatter for direct ESC/POS and template receipt rendering.
  */
+import { dianIdentifierName } from '@puntovivo/shared/dian-identifier';
 import type { FiscalDocumentKind } from '../../../db/schema.js';
 import type { FiscalAdapterMaturity } from '../../fiscal/adapter.js';
+import { safeScannerValue } from '../../receipt-renderer/scanner-urls.js';
 
 export type FiscalEvidenceLanguage = 'es' | 'en';
 
 export interface FiscalEvidenceInput {
   countryCode: string;
   kind: FiscalDocumentKind;
+  contingencyType: string | null;
   maturity: FiscalAdapterMaturity;
   identifier: string;
   qrPayload?: string | null | undefined;
@@ -37,15 +40,18 @@ function fiscalAuthorityLabel(countryCode: string): string {
   }
 }
 
-function fiscalAuthorityIdentifierLabel(countryCode: string, kind: FiscalDocumentKind): string {
+function fiscalAuthorityIdentifierLabel({
+  countryCode,
+  kind,
+  contingencyType,
+}: FiscalEvidenceInput): string {
   switch (countryCode.toUpperCase()) {
     case 'MX':
       return 'Folio fiscal UUID';
     case 'CL':
       return 'TED';
     default:
-      // DIAN: only the sales invoice carries a CUFE; equivalent docs and notes use CUDE.
-      return kind === 'FEV' ? 'CUFE' : 'CUDE';
+      return dianIdentifierName(kind, contingencyType);
   }
 }
 
@@ -56,7 +62,7 @@ export function buildFiscalEvidence(
   const isCertified = input.maturity === 'certified';
   const authority = fiscalAuthorityLabel(input.countryCode);
   const identifierLabel = isCertified
-    ? fiscalAuthorityIdentifierLabel(input.countryCode, input.kind)
+    ? fiscalAuthorityIdentifierLabel(input)
     : language === 'es'
       ? 'Identificador fiscal local'
       : 'Local fiscal identifier';
@@ -65,7 +71,7 @@ export function buildFiscalEvidence(
     trimmedIdentifier.length > 0 && !trimmedIdentifier.startsWith('pending-')
       ? trimmedIdentifier
       : null;
-  const qrPayload = (isCertified && input.qrPayload?.trim()) || null;
+  const qrPayload = (isCertified && safeScannerValue(input.qrPayload ?? '').trim()) || null;
   const verificationLegend = qrPayload
     ? language === 'es'
       ? `Verifique en ${authority}`

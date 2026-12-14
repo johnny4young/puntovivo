@@ -11,6 +11,7 @@ import {
   renderReceiptPlainText,
 } from '../services/receipt-renderer/index.js';
 import { DEFAULT_RECEIPT_RENDER_LABELS } from '../services/receipt-renderer/labels.js';
+import { toSaleReceiptFiscalDocuments } from '../trpc/routers/peripherals/helpers.js';
 import type { ReceiptLayout } from '../trpc/schemas/receiptTemplates.js';
 
 function makeFiscalRow(overrides: Partial<SaleFiscalDocumentRow> = {}): SaleFiscalDocumentRow {
@@ -21,6 +22,7 @@ function makeFiscalRow(overrides: Partial<SaleFiscalDocumentRow> = {}): SaleFisc
     cufe: 'a'.repeat(96),
     documentNumber: 'FEV0000000001',
     ordinaryDocumentNumber: null,
+    contingencyType: null,
     status: 'accepted',
     maturity: 'certified',
     qrPayload: 'https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=aaaa',
@@ -34,6 +36,21 @@ function makeFiscalRow(overrides: Partial<SaleFiscalDocumentRow> = {}): SaleFisc
 
 function decodeAscii(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('latin1');
+}
+
+/** Bytes of the receipt printed without a template, decoded as text. */
+function directReceiptText(row: SaleFiscalDocumentRow): string {
+  const directDoc = buildSaleReceiptDocument({
+    header: { tenantName: 'Mi Tienda S.A.S.' },
+    saleNumber: 'V-001',
+    items: [{ name: 'Café', quantity: 1, unitPrice: 10000, total: 10000 }],
+    subtotal: 10000,
+    totalLabel: 'Total',
+    total: 10000,
+    formatCurrency: value => `$${value}`,
+    fiscalDocuments: toSaleReceiptFiscalDocuments([row]),
+  });
+  return decodeAscii(buildEscPosBytes(directDoc, { paperWidth: '80mm', characterSet: 'cp858' }));
 }
 
 describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
@@ -64,38 +81,20 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
     ],
   };
 
-  it('matches direct ESC/POS identifier labels (CUFE for FEV, CUDE for DEE) and QR payload on certified docs', () => {
-    for (const [kind, expectedLabel] of [
-      ['FEV', 'CUFE'],
-      ['DEE', 'CUDE'],
+  it('matches direct ESC/POS identifier labels (CUFE for FEV, CUDE for DEE and contingency 03) and QR payload on certified docs', () => {
+    for (const [kind, contingencyType, expectedLabel] of [
+      ['FEV', null, 'CUFE'],
+      ['FEV', '04', 'CUFE'],
+      ['FEV', '03', 'CUDE'],
+      ['DEE', null, 'CUDE'],
     ] as const) {
-      const row = makeFiscalRow({ kind, documentNumber: `${kind}0000000001` });
-
-      const directDoc = buildSaleReceiptDocument({
-        header: { tenantName: 'Mi Tienda S.A.S.' },
-        saleNumber: 'V-001',
-        items: [{ name: 'Café', quantity: 1, unitPrice: 10000, total: 10000 }],
-        subtotal: 10000,
-        totalLabel: 'Total',
-        total: 10000,
-        formatCurrency: value => `$${value}`,
-        fiscalDocuments: [
-          {
-            kind: row.kind,
-            documentNumber: row.documentNumber,
-            status: row.status,
-            maturity: row.maturity,
-            countryCode: row.countryCode,
-            resolution: row.resolution,
-            identifier: row.cufe,
-            qrPayload: row.qrPayload,
-          },
-        ],
+      const row = makeFiscalRow({
+        kind,
+        contingencyType,
+        documentNumber: `${kind}0000000001`,
       });
-      const directText = decodeAscii(
-        buildEscPosBytes(directDoc, { paperWidth: '80mm', characterSet: 'cp858' })
-      );
 
+      const directText = directReceiptText(row);
       const localized = localizeRenderFiscal(row, 'es');
       const data = {
         ...buildPreviewData('fiscal_dee'),
@@ -151,23 +150,40 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
     // Same deduplication invariant in ESC/POS bytes and plain text.
     expect(decodeAscii(withoutQr.escpos).split(row.qrPayload!).length - 1).toBe(1);
     expect(decodeAscii(withQr.escpos).split(row.qrPayload!).length - 1).toBe(1);
-    expect(
-      renderReceiptPlainText(layoutWithQr, data, DEFAULT_RECEIPT_RENDER_LABELS).split(
-        row.qrPayload!
-      ).length - 1
-    ).toBe(1);
-    // When the template omitted the QR, the appendix prints both QR and verification legend.
-    expect(withoutQr.html).toContain('Verifique en DIAN');
-    // When the template already emitted the QR, the appendix skips the detached legend.
-    expect(withQr.html).not.toContain('class="fiscal-evidence-legend"');
-    expect(withQr.html).not.toContain('Verifique en DIAN');
+    const plainWithQr = renderReceiptPlainText(layoutWithQr, data, DEFAULT_RECEIPT_RENDER_LABELS);
+    expect(plainWithQr.split(row.qrPayload!).length - 1).toBe(1);
+
+    // The legend is mandatory evidence: it prints once, whoever printed the QR.
+    for (const output of [
+      withoutQr.html,
+      withQr.html,
+      decodeAscii(withoutQr.escpos),
+      decodeAscii(withQr.escpos),
+      plainWithQr,
+    ]) {
+      expect(output.split('Verifique en DIAN').length - 1).toBe(1);
+    }
   });
 
-  it('keeps a hostile QR scheme out of the fiscal appendix', () => {
-    const localized = localizeRenderFiscal(
-      makeFiscalRow({ qrPayload: 'javascript:alert(1)' }),
-      'es'
-    );
+  it('gives the appendix QR the same 25 mm as the template block, above the 20 mm DIAN asks for', () => {
+    const localized = localizeRenderFiscal(makeFiscalRow(), 'es');
+    const data = {
+      ...buildPreviewData('fiscal_dee'),
+      fiscal: localized,
+      fiscalDocuments: [localized],
+    };
+
+    const { html } = renderReceipt(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS);
+    expect(html).toMatch(/class="fiscal-evidence-qr"><div [^>]*style="width: 25mm; height: 25mm;"/);
+  });
+
+  it('keeps a hostile QR scheme and its legend out of the direct receipt and the appendix', () => {
+    const row = makeFiscalRow({ qrPayload: 'javascript:alert(1)' });
+    const direct = directReceiptText(row);
+    expect(direct).not.toContain('javascript:');
+    expect(direct).not.toContain('Verifique en DIAN');
+
+    const localized = localizeRenderFiscal(row, 'es');
     const data = {
       ...buildPreviewData('fiscal_dee'),
       fiscal: localized,
@@ -176,6 +192,7 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
     const rendered = renderReceipt(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS);
 
     expect(rendered.html).not.toContain('javascript:');
+    expect(rendered.html).not.toContain('Verifique en DIAN');
     expect(decodeAscii(rendered.escpos)).not.toContain('javascript:');
     expect(
       renderReceiptPlainText(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS)

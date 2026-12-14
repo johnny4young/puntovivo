@@ -124,18 +124,15 @@ export function renderFiscalEvidenceEscPos(
       out.push(...escposBoldOff());
     } else {
       const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
+      out.push(...escposAlign('center'));
       if (qr) {
         const qrBytes = encodeQrEscposBytes(qr, { moduleSize: paperWidthChars <= 32 ? 4 : 6 });
-        out.push(
-          ...escposAlign('center'),
-          ...(qrBytes ?? bytesFromString(`[QR: ${qr}]`, characterSet)),
-          ...escposLine()
-        );
-        if (document.verificationLegend) {
-          out.push(...textLines(document.verificationLegend, paperWidthChars, characterSet));
-        }
-        out.push(...escposAlign('left'));
+        out.push(...(qrBytes ?? bytesFromString(`[QR: ${qr}]`, characterSet)), ...escposLine());
       }
+      if (document.verificationLegend) {
+        out.push(...textLines(document.verificationLegend, paperWidthChars, characterSet));
+      }
+      out.push(...escposAlign('left'));
     }
   }
   return out;

@@ -176,12 +176,16 @@ describe('Dev seed (`seedDevData`)', () => {
 
   it('uses an operator-facing name for the electronic equivalent document preset', async () => {
     const fiscalTemplate = await db
-      .select({ name: receiptTemplates.name })
+      .select({ name: receiptTemplates.name, layout: receiptTemplates.layout })
       .from(receiptTemplates)
       .where(and(eq(receiptTemplates.tenantId, tenantId), eq(receiptTemplates.kind, 'fiscal_dee')))
       .get();
 
     expect(fiscalTemplate?.name).toBe('Documento equivalente electrónico — 80mm');
+    // Invoices share the preset, so the label comes from the document, never from the layout.
+    expect(JSON.stringify(fiscalTemplate?.layout)).toContain(
+      '{{fiscal.identifierLabel}} {{fiscal.cufe}}'
+    );
   });
 
   it('maintains the derived stock = Σ(inventory_balances.on_hand) invariant', async () => {

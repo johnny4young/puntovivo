@@ -6,7 +6,7 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   fiscalDocuments,
@@ -19,6 +19,7 @@ import {
 } from '../../../db/schema.js';
 import type { FiscalAdapterIssueInput, FiscalBuyerProfile } from '../adapter.js';
 import { colombianDay, validityBoundaryMs } from '../numbering/day-boundary.js';
+import { contingencyType } from '../ordinary-number.js';
 
 /**
  * Wall-clock `YYYY-MM-DD` + `HH:mm:ss±HH:MM` pair for the emission
@@ -289,9 +290,7 @@ export function resolveOriginalSaleFiscalDocument(
     .select({
       id: fiscalDocuments.id,
       emittedAt: fiscalDocuments.emittedAt,
-      contingencyType: sql<
-        string | null
-      >`json_extract(${fiscalDocuments.providerResponse}, '$.contingencyType')`,
+      contingencyType,
       cufe: fiscalDocuments.cufe,
       kind: fiscalDocuments.kind,
       documentNumber: fiscalDocuments.documentNumber,
@@ -320,13 +319,13 @@ export function resolveOriginalSaleFiscalDocument(
     )
     .get();
   if (!row) return undefined;
-  const { id, emittedAt, contingencyType, ...document } = row;
+  const { id, emittedAt, contingencyType: originalContingencyType, ...document } = row;
   const frozen = readFrozenIssueInput(tx, tenantId, id);
   return {
     ...document,
     // The frozen input holds the date in the XML; only a synchronous document has none.
     issueDate: frozen?.issueDate ?? colombianDay(emittedAt) ?? undefined,
-    isIssuerContingency: contingencyType === '03',
+    isIssuerContingency: originalContingencyType === '03',
     buyerProfile: {
       personType: frozen?.buyer?.personType,
       vatResponsible: frozen?.buyer?.vatResponsible,

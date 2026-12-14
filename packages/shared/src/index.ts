@@ -48,6 +48,7 @@ export {
   roundQuantity,
 } from './unit-math.js';
 export { UNIT_DIMENSIONS, type UnitDimension } from './units.js';
+export { dianIdentifierName } from './dian-identifier.js';
 export {
   MAX_SITE_QUICK_KEYS,
   SITE_QUICK_KEY_COLOURS,

@@ -505,7 +505,7 @@ describe('a sale that left under a contingency number', () => {
       ordinaryDocumentNumber: before.documentNumber,
     };
     const detail = (await api().sales.getById({ id: sale.id })).fiscalDocuments;
-    expect(detail).toMatchObject([{ ...shown, resolution: '18760009999' }]);
+    expect(detail).toMatchObject([{ ...shown, resolution: '18760009999', contingencyType: '03' }]);
     const listed = (await api().reports.fiscal.list({ kind: 'FEV' })).items;
     expect(listed.find(item => item.id === before.id)).toMatchObject({
       ...shown,
@@ -526,7 +526,7 @@ describe('a sale that left under a contingency number', () => {
     const sale = await sell(10_000);
     await waitForDocument(sale.id, 'DEE');
     const [document] = (await api().sales.getById({ id: sale.id })).fiscalDocuments;
-    expect(document).toMatchObject({ ordinaryDocumentNumber: null });
+    expect(document).toMatchObject({ ordinaryDocumentNumber: null, contingencyType: null });
     expect(document!.resolution).toContain('POS');
   });
 });
