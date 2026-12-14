@@ -16,6 +16,8 @@ export interface InventoryContext {
   db: DatabaseInstance;
   tenantId: string;
   siteId: string | null;
+  /** Site of a paired terminal, whose stock figures are those of that site. */
+  pairedSiteId?: string | null | undefined;
   user: { id: string; role: string };
   envelope?: { operationId: string; idempotencyKey?: string } | null;
   deviceId?: string | null;

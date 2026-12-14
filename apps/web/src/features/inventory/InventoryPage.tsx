@@ -110,13 +110,14 @@ function mapStockItemToAdjustmentProduct(product: InventoryStockItem): Inventory
 }
 
 function mapSearchSelectionToAdjustmentProduct(
-  selection: ProductSearchSelection
+  selection: ProductSearchSelection,
+  stock: number
 ): InventoryAdjustmentProduct {
   return {
     id: selection.product.id,
     name: selection.product.name,
     sku: selection.product.sku,
-    stock: selection.product.stock,
+    stock,
     minStock: selection.product.minStock,
     tracksLots: selection.product.tracksLots,
     tracksSerials: selection.product.tracksSerials,
@@ -339,6 +340,19 @@ export function InventoryPage() {
     setSelectedProduct(product);
     setAdjustmentModalKey(current => current + 1);
     setIsAdjustmentModalOpen(true);
+  };
+
+  // The catalog shows the business total; an adjustment starts from the stock this terminal sees.
+  const openAdjustmentFromSearch = async (selection: ProductSearchSelection) => {
+    try {
+      const { stock } = await utils.inventory.productStock.fetch(
+        { productId: selection.product.id },
+        { staleTime: 0 }
+      );
+      openAdjustmentModal(mapSearchSelectionToAdjustmentProduct(selection, stock));
+    } catch (stockError) {
+      onErrorToast(toast, t, { titleKey: 'inventory:toast.adjustError' })(stockError);
+    }
   };
 
   const openEntryModal = (selection: ProductSearchSelection) => {
@@ -614,7 +628,7 @@ export function InventoryPage() {
             return;
           }
 
-          openAdjustmentModal(mapSearchSelectionToAdjustmentProduct(selection));
+          void openAdjustmentFromSearch(selection);
         }}
       />
 

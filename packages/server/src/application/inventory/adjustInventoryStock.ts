@@ -1,8 +1,13 @@
-/** Set tenant stock to an absolute value with audit + journal effects. */
+/**
+ * Set stock to an absolute value with audit + journal effects. The value is the
+ * business total, or the stock of its own site on a paired terminal, which is
+ * what each of them is shown.
+ */
 import { inventoryMovementValueSnapshot } from '../../services/product-valuation.js';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
+import { roundQuantity } from '@puntovivo/shared/unit-math';
 
 import { inventoryBalances, inventoryMovements, products, sites } from '../../db/schema.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
@@ -32,6 +37,7 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
   const now = new Date().toISOString();
   const movementId = nanoid();
   let previousStock = 0;
+  let newStock = 0;
   let delta = 0;
   let quantity = 0;
   let resolvedAdjustmentSiteId: string | null = null;
@@ -53,7 +59,22 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
       }
 
       previousStock = getProductStockTotal(tx, ctx.tenantId, input.productId);
-      delta = input.newStock - previousStock;
+      const onHandAt = (siteId: string) =>
+        tx
+          .select({ onHand: inventoryBalances.onHand })
+          .from(inventoryBalances)
+          .where(
+            and(
+              eq(inventoryBalances.tenantId, ctx.tenantId),
+              eq(inventoryBalances.siteId, siteId),
+              eq(inventoryBalances.productId, input.productId)
+            )
+          )
+          // No balance row means the site holds nothing, the primary included.
+          .get()?.onHand ?? 0;
+      const shownStock = ctx.pairedSiteId ? onHandAt(ctx.pairedSiteId) : previousStock;
+      delta = roundQuantity(input.newStock - shownStock);
+      newStock = roundQuantity(previousStock + delta);
       quantity = Math.abs(delta);
       assertAggregateStockMutationAllowed({
         tracksLots: product.tracksLots,
@@ -95,19 +116,7 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
         });
       }
 
-      const targetBalance = tx
-        .select({ onHand: inventoryBalances.onHand })
-        .from(inventoryBalances)
-        .where(
-          and(
-            eq(inventoryBalances.tenantId, ctx.tenantId),
-            eq(inventoryBalances.siteId, resolvedSiteId),
-            eq(inventoryBalances.productId, input.productId)
-          )
-        )
-        .get();
-      // No balance row means the site holds nothing, the primary included.
-      const targetOnHand = targetBalance?.onHand ?? 0;
+      const targetOnHand = onHandAt(resolvedSiteId);
       if (delta < 0 && targetOnHand < Math.abs(delta)) {
         throwServerError({
           trpcCode: 'BAD_REQUEST',
@@ -143,7 +152,7 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
           type: 'adjustment',
           quantity,
           previousStock,
-          newStock: input.newStock,
+          newStock,
           reference: 'manual-adjustment',
           notes: input.notes,
           createdBy: ctx.user.id,
@@ -164,7 +173,7 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
           resourceType: 'product',
           resourceId: input.productId,
           before: { stock: previousStock },
-          after: { stock: input.newStock },
+          after: { stock: newStock },
           metadata: {
             delta,
             ...(resolvedSiteId ? { siteId: resolvedSiteId } : {}),
@@ -184,7 +193,7 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
             ...movementValue,
             id: movementId,
             productId: input.productId,
-            newStock: input.newStock,
+            newStock,
           },
         }
       );
@@ -203,7 +212,7 @@ export async function adjustInventoryStock(ctx: CriticalInventoryContext, input:
       siteId: resolvedAdjustmentSiteId,
       locationId: null,
       quantityBefore: previousStock,
-      quantityAfter: input.newStock,
+      quantityAfter: newStock,
       delta,
       reasonCode: input.notes ?? null,
     });
