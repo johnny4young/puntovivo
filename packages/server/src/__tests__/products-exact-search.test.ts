@@ -16,13 +16,13 @@ function fixture() {
       category_id TEXT, provider_id TEXT, is_active INTEGER DEFAULT 1,
       tracks_stock INTEGER DEFAULT 1, catalog_type TEXT DEFAULT 'single'
     );
-    CREATE TABLE unit_x_product (product_id TEXT, tenant_id TEXT, barcode TEXT);
+    CREATE TABLE unit_x_product (product_id TEXT, barcode TEXT);
     CREATE TABLE pharmacy_product_profiles (
       product_id TEXT PRIMARY KEY, tenant_id TEXT, sanitary_registration_normalized TEXT
     );
     CREATE INDEX sku_scope ON products(tenant_id, sku);
     CREATE INDEX barcode_scope ON products(tenant_id, barcode);
-    CREATE INDEX packaging_code ON unit_x_product(tenant_id, barcode);
+    CREATE INDEX packaging_code ON unit_x_product(barcode);
     CREATE INDEX registration_scope ON pharmacy_product_profiles(tenant_id, sanitary_registration_normalized);
   `);
   return { sqlite, db: drizzle(sqlite, { schema }) };
@@ -81,7 +81,7 @@ describe('prepared exact product search', () => {
     product('e-registration', 'tenant-a', 'OTHER-E');
     sqlite.exec("UPDATE products SET barcode='MATCH' WHERE id IN ('a-sku','c-barcode')");
     sqlite.exec(
-      "INSERT INTO unit_x_product VALUES ('a-sku','tenant-a','MATCH'),('d-packaging','tenant-a','MATCH'),('d-packaging','tenant-a','MATCH')"
+      "INSERT INTO unit_x_product VALUES ('a-sku','MATCH'),('d-packaging','MATCH'),('d-packaging','MATCH')"
     );
     medicine('a-sku');
     medicine('e-registration');
@@ -104,9 +104,7 @@ describe('prepared exact product search', () => {
   it('rebinds tenants and values on the same prepared shape without leaking codes or packaging', async () => {
     product('a', 'tenant-a', 'MATCH');
     product('b', 'tenant-b', 'MATCH');
-    sqlite.exec(
-      "INSERT INTO unit_x_product VALUES ('a','tenant-a','PACK'),('b','tenant-b','PACK')"
-    );
+    sqlite.exec("INSERT INTO unit_x_product VALUES ('a','PACK'),('b','PACK')");
     medicine('a', 'tenant-a', 'REG');
     medicine('b', 'tenant-b', 'REG');
     for (const q of ['MATCH', 'PACK', 'REG']) {
@@ -160,7 +158,7 @@ describe('prepared exact product search', () => {
     sqlite.exec(
       "UPDATE products SET catalog_type='variant_parent',barcode='MATCH' WHERE id='parent'"
     );
-    sqlite.exec("INSERT INTO unit_x_product VALUES ('parent','tenant-a','MATCH')");
+    sqlite.exec("INSERT INTO unit_x_product VALUES ('parent','MATCH')");
     expect(await search('tenant-a', { pharmacyOnly: true })).toEqual([]);
     expect(await search('tenant-a', { pharmacyOnly: true }, 20, 'ＲＥＧ１２３')).toEqual([
       { productId: 'valid', kind: 'sanitary-registration' },

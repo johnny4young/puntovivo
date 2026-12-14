@@ -485,7 +485,6 @@ describe('products.lookupByBarcode', () => {
     await assignBaseUnit(productId, kilogramUnitId);
     await getDatabase().insert(unitXProduct).values({
       id: nanoid(),
-      tenantId,
       productId,
       unitId: baseUnitId,
       equivalence: 2,
@@ -664,7 +663,6 @@ describe('products.lookupByBarcode', () => {
       },
       {
         id: nanoid(),
-        tenantId,
         productId,
         unitId: caseUnitId,
         equivalence: 24,
@@ -691,137 +689,83 @@ describe('products.lookupByBarcode', () => {
     expect(base!.product.id).toBe(productId);
     expect(base!.resolvedUnitId).toBeNull();
   });
-  it('enforces tenant-scoped uniqueness on product and packaging barcodes while allowing nulls and other tenants', async () => {
+  it('breaks a legacy duplicate packaging code by product id', async () => {
     const db = getDatabase();
-    const first = await insertProduct({ tenantId, barcode: 'UNIQ-PROD', name: 'Producto Único A' });
-    const second = await insertProduct({
-      tenantId,
-      barcode: 'UNIQ-PROD-B',
-      name: 'Producto Único B',
-    });
-
-    // Duplicate products.barcode inside the same tenant is rejected by SQLite.
-    await expect(
-      insertProduct({ tenantId, barcode: 'UNIQ-PROD', name: 'Producto Duplicado' })
-    ).rejects.toThrow(/UNIQUE constraint failed/i);
-
-    // Another tenant may reuse the exact same manufacturer barcode.
-    const otherTenantId = `tenant-barcode-other-${nanoid(6)}`;
-    await db.insert(tenants).values({
-      id: otherTenantId,
-      name: 'Other Barcode Tenant',
-      slug: otherTenantId,
-      isActive: true,
-      createdAt: now(),
-      updatedAt: now(),
-    });
-    await expect(
-      insertProduct({ tenantId: otherTenantId, barcode: 'UNIQ-PROD', name: 'Otro Tenant' })
-    ).resolves.toBeTruthy();
-
-    // Multiple NULL barcodes in the same tenant remain allowed.
-    await expect(
-      insertProduct({ tenantId, barcode: null, name: 'Sin Código A' })
-    ).resolves.toBeTruthy();
-    await expect(
-      insertProduct({ tenantId, barcode: null, name: 'Sin Código B' })
-    ).resolves.toBeTruthy();
-
-    // Duplicate unit_x_product.barcode inside the same tenant is rejected by SQLite.
-    await db.insert(unitXProduct).values({
-      id: nanoid(),
-      tenantId,
-      productId: first,
-      unitId: baseUnitId,
-      equivalence: 12,
-      price: 2400,
-      isBase: false,
-      barcode: 'UNIQ-PACK',
-      createdAt: now(),
-      updatedAt: now(),
-    });
-    await expect(
-      db.insert(unitXProduct).values({
+    const first = await insertProduct({ tenantId, barcode: 'DUP-A', name: 'Duplicado A' });
+    const second = await insertProduct({ tenantId, barcode: 'DUP-B', name: 'Duplicado B' });
+    // Insert the higher id first so the rowid order disagrees with the tie-break.
+    const [lowest, highest] = [first, second].sort();
+    for (const productId of [highest!, lowest!]) {
+      await db.insert(unitXProduct).values({
         id: nanoid(),
-        tenantId,
-        productId: second,
+        productId,
         unitId: baseUnitId,
         equivalence: 12,
         price: 2400,
         isBase: false,
-        barcode: 'UNIQ-PACK',
+        barcode: 'DUP-PACK',
         createdAt: now(),
         updatedAt: now(),
-      })
-    ).rejects.toThrow(/UNIQUE constraint failed/i);
+      });
+    }
 
-    // The API write path surfaces a clear CONFLICT error instead of a raw SQLite error.
-    const adminCaller = appRouter.createCaller(makeContext('admin'));
-    await expect(
-      adminCaller.products.create({
-        name: 'API Duplicado Base',
-        sku: `SKU-DUP-BASE-${nanoid(6)}`,
+    const caller = appRouter.createCaller(makeContext('cashier'));
+    const hit = await caller.products.lookupByBarcode({ barcode: 'DUP-PACK' });
+
+    expect(hit!.product.id).toBe(lowest);
+  });
+
+  it('keeps each barcode on one active product and frees it when the product is deleted', async () => {
+    const admin = appRouter.createCaller(makeContext('admin'));
+    const create = async (name: string, barcode?: string, packagingBarcode?: string) => {
+      const created = await admin.products.create({
+        name,
+        sku: `SKU-UNIQ-${nanoid(6)}`,
         price: 100,
         cost: 50,
-        barcode: 'UNIQ-PROD',
-      })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
+        barcode,
+        unitAssignments: packagingBarcode
+          ? [
+              {
+                unitId: baseUnitId,
+                equivalence: 1,
+                price: 100,
+                isBase: true,
+                barcode: packagingBarcode,
+              },
+            ]
+          : undefined,
+      });
+      createdProductIds.add(created.id);
+      return created;
+    };
 
-    await expect(
-      adminCaller.products.create({
-        name: 'API Duplicado Empaque',
-        sku: `SKU-DUP-PACK-${nanoid(6)}`,
-        price: 100,
-        cost: 50,
-        barcode: 'UNIQ-PACK',
-      })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
-
-    const caseUnitId = nanoid();
-    await db.insert(units).values({
-      id: caseUnitId,
-      tenantId,
-      name: 'Caja Uniq',
-      abbreviation: `CU-${caseUnitId.slice(0, 4)}`,
-      dimension: 'count',
-      standardCode: 'XBX',
-      referenceFactor: 1,
-      isActive: true,
-      createdAt: now(),
-      updatedAt: now(),
+    const original = await create('Original', 'UNIQ-EAN');
+    await create('Empaque', undefined, 'UNIQ-PACK');
+    await expect(create('Duplicado', 'UNIQ-EAN')).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(create('Cruce', 'UNIQ-PACK')).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(create('Cruce empaque', undefined, 'UNIQ-EAN')).rejects.toMatchObject({
+      code: 'CONFLICT',
     });
 
+    const otherTenantId = `tenant-uniq-${nanoid(6)}`;
+    await getDatabase()
+      .insert(tenants)
+      .values({ id: otherTenantId, name: 'Otro', slug: otherTenantId, isActive: true });
     await expect(
-      adminCaller.products.create({
-        name: 'API Empaque Choca Con Base',
-        sku: `SKU-DUP-XTABLE-${nanoid(6)}`,
-        price: 100,
-        cost: 50,
-        unitAssignments: [
-          { unitId: baseUnitId, equivalence: 1, price: 100, isBase: true },
-          {
-            unitId: caseUnitId,
-            equivalence: 6,
-            price: 550,
-            isBase: false,
-            barcode: 'UNIQ-PROD',
-          },
-        ],
-      })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
+      insertProduct({ tenantId: otherTenantId, barcode: 'UNIQ-EAN', name: 'Otro tenant' })
+    ).resolves.toBeTruthy();
 
-    await assignBaseUnit(second, baseUnitId);
-    await expect(
-      adminCaller.products.update({
-        id: second,
-        version: 0,
-        barcode: 'UNIQ-PROD',
-      })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
-
+    await admin.products.delete({ id: original.id });
+    const replacement = await create('Reemplazo', 'UNIQ-EAN');
     const hit = await appRouter
       .createCaller(makeContext('cashier'))
-      .products.lookupByBarcode({ barcode: 'UNIQ-PACK' });
-    expect(hit!.product.id).toBe(first);
+      .products.lookupByBarcode({ barcode: 'UNIQ-EAN' });
+    expect(hit!.product.id).toBe(replacement.id);
+
+    const deleted = await admin.products.getById({ id: original.id });
+    await expect(
+      admin.products.update({ id: original.id, version: deleted.version, isActive: true })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 });

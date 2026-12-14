@@ -216,10 +216,12 @@ async function persistProduct(
   const normalizedBarcode = normalizeBarcode(input.barcode);
   ctx.db.transaction(
     tx => {
-      assertUniqueProductBarcodes(tx, ctx.tenantId, {
-        productBarcode: normalizedBarcode,
-        unitAssignments: resolvedUnitAssignments,
-      });
+      if (input.isActive) {
+        assertUniqueProductBarcodes(tx, ctx.tenantId, {
+          productBarcode: normalizedBarcode,
+          unitAssignments: resolvedUnitAssignments,
+        });
+      }
       tx.insert(products)
         .values({
           id,
@@ -282,9 +284,7 @@ async function persistProduct(
         });
       }
 
-      replaceUnitAssignments(tx, ctx.tenantId, id, resolvedUnitAssignments, now, {
-        skipDelete: true,
-      });
+      replaceUnitAssignments(tx, id, resolvedUnitAssignments, now, { skipDelete: true });
       replaceProductTaxComponents(tx, ctx.tenantId, id, resolvedTaxComponents, now, {
         skipDelete: true,
       });

@@ -22,23 +22,26 @@ function seedDuplicateBarcodes(sqlite: Database.Database) {
   const insertProduct = sqlite.prepare(
     'INSERT INTO products (id, tenant_id, name, sku, barcode, is_active) VALUES (?, ?, ?, ?, ?, ?)'
   );
-  // Same code in tenant-1: the active product with the lowest id keeps it.
-  insertProduct.run('prod-a', 'tenant-1', 'Inactive', 'SKU-A', 'DUP-01', 0);
-  insertProduct.run('prod-c', 'tenant-1', 'Active High', 'SKU-C', '  DUP-01  ', 1);
-  insertProduct.run('prod-b', 'tenant-1', 'Active Low', 'SKU-B', 'DUP-01', 1);
-  insertProduct.run('prod-blank-1', 'tenant-1', 'Blank 1', 'SKU-BL1', '   ', 1);
-  insertProduct.run('prod-blank-2', 'tenant-1', 'Blank 2', 'SKU-BL2', '', 1);
+  // Insertion order is rowid order, which is the order today's scan returns.
+  insertProduct.run('prod-z-scans', 'tenant-1', 'Scans today', 'SKU-Z', 'DUP-01', 1);
+  insertProduct.run('prod-a-later', 'tenant-1', 'Later duplicate', 'SKU-A', 'DUP-01', 1);
+  insertProduct.run('prod-padded', 'tenant-1', 'Padded duplicate', 'SKU-P', '  DUP-01  ', 1);
+  insertProduct.run('prod-deleted', 'tenant-1', 'Deleted', 'SKU-D', 'DUP-01', 0);
+  insertProduct.run('prod-retired', 'tenant-1', 'Retired', 'SKU-R', 'LIVE-PACK', 0);
+  insertProduct.run('prod-blank', 'tenant-1', 'Blank', 'SKU-BL', '   ', 1);
   insertProduct.run('prod-t2', 'tenant-2', 'Tenant 2', 'SKU-T2', 'DUP-01', 1);
 
   const insertPackaging = sqlite.prepare(
     'INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base, barcode) VALUES (?, ?, ?, ?, 100, ?, ?)'
   );
-  // Same packaging code in tenant-1: the base presentation keeps it.
-  insertPackaging.run('uxp-nonbase', 'prod-c', 'unit-b', 12, 0, 'PACK-DUP');
-  insertPackaging.run('uxp-base', 'prod-b', 'unit-a', 1, 1, '  PACK-DUP ');
-  // A packaging code equal to another product's barcode, or to its own on a non-base unit, is cleared.
-  insertPackaging.run('uxp-cross-other', 'prod-c', 'unit-a', 1, 1, 'DUP-01');
-  insertPackaging.run('uxp-cross-nonbase', 'prod-b', 'unit-b', 12, 0, 'DUP-01');
+  // Packaging codes: the active base presentation wins, as the lookup tie-break does today.
+  insertPackaging.run('uxp-case', 'prod-a-later', 'unit-b', 12, 0, 'PACK-DUP');
+  insertPackaging.run('uxp-base', 'prod-padded', 'unit-a', 1, 1, 'PACK-DUP');
+  // An inactive product's code never blocks an active packaging code that scans today.
+  insertPackaging.run('uxp-deleted', 'prod-deleted', 'unit-b', 12, 0, 'LIVE-PACK');
+  insertPackaging.run('uxp-live', 'prod-z-scans', 'unit-b', 12, 0, 'LIVE-PACK');
+  // A packaging code shadowed by an active product barcode never scanned, so it is cleared.
+  insertPackaging.run('uxp-shadowed', 'prod-a-later', 'unit-a', 1, 1, 'DUP-01');
   insertPackaging.run('uxp-t2', 'prod-t2', 'unit-t2', 12, 0, 'PACK-DUP');
 }
 
@@ -66,50 +69,50 @@ for (const encrypted of [false, true]) {
 
         await initDatabase({ dbPath, seedData: false, ...encryption });
         const sqlite = client();
-        expect(sqlite.pragma('foreign_key_check')).toEqual([]);
 
-        const productRows = sqlite
-          .prepare('SELECT id, barcode FROM products ORDER BY id')
-          .all() as Array<{ id: string; barcode: string | null }>;
-        expect(Object.fromEntries(productRows.map(row => [row.id, row.barcode]))).toEqual({
-          'prod-a': null,
-          'prod-b': 'DUP-01',
-          'prod-blank-1': null,
-          'prod-blank-2': null,
-          'prod-c': null,
+        expect(
+          Object.fromEntries(
+            (
+              sqlite.prepare('SELECT id, barcode FROM products').all() as Array<{
+                id: string;
+                barcode: string | null;
+              }>
+            ).map(row => [row.id, row.barcode])
+          )
+        ).toEqual({
+          'prod-z-scans': 'DUP-01',
+          'prod-a-later': null,
+          'prod-padded': null,
+          'prod-deleted': 'DUP-01',
+          'prod-retired': 'LIVE-PACK',
+          'prod-blank': null,
           'prod-t2': 'DUP-01',
         });
         expect(
-          sqlite.prepare('SELECT id, tenant_id, barcode FROM unit_x_product ORDER BY id').all()
-        ).toEqual([
-          { id: 'uxp-base', tenant_id: 'tenant-1', barcode: 'PACK-DUP' },
-          { id: 'uxp-cross-nonbase', tenant_id: 'tenant-1', barcode: null },
-          { id: 'uxp-cross-other', tenant_id: 'tenant-1', barcode: null },
-          { id: 'uxp-nonbase', tenant_id: 'tenant-1', barcode: null },
-          { id: 'uxp-t2', tenant_id: 'tenant-2', barcode: 'PACK-DUP' },
-        ]);
+          Object.fromEntries(
+            (
+              sqlite.prepare('SELECT id, barcode FROM unit_x_product').all() as Array<{
+                id: string;
+                barcode: string | null;
+              }>
+            ).map(row => [row.id, row.barcode])
+          )
+        ).toEqual({
+          'uxp-case': null,
+          'uxp-base': 'PACK-DUP',
+          'uxp-deleted': 'LIVE-PACK',
+          'uxp-live': 'LIVE-PACK',
+          'uxp-shadowed': null,
+          'uxp-t2': 'PACK-DUP',
+        });
 
-        expect(() =>
-          sqlite
-            .prepare(
-              "INSERT INTO products (id, tenant_id, name, sku, barcode) VALUES ('prod-dup', 'tenant-1', 'Dup', 'SKU-DUP', 'DUP-01')"
-            )
-            .run()
-        ).toThrow(/UNIQUE constraint failed/i);
-        expect(() =>
-          sqlite
-            .prepare(
-              "INSERT INTO unit_x_product (id, tenant_id, product_id, unit_id, is_base, barcode) VALUES ('uxp-dup', 'tenant-1', 'prod-a', 'unit-a', 1, 'PACK-DUP')"
-            )
-            .run()
-        ).toThrow(/UNIQUE constraint failed/i);
-        expect(() =>
-          sqlite
-            .prepare(
-              "INSERT INTO unit_x_product (id, product_id, unit_id, is_base, barcode) VALUES ('uxp-no-tenant', 'prod-a', 'unit-b', 0, 'ORPHAN-CODE')"
-            )
-            .run()
-        ).toThrow(/CHECK constraint failed/i);
+        const insert = sqlite.prepare(
+          "INSERT INTO products (id, tenant_id, name, sku, barcode, is_active) VALUES (?, 'tenant-1', ?, ?, 'DUP-01', ?)"
+        );
+        expect(() => insert.run('prod-new', 'New', 'SKU-NEW', 1)).toThrow(
+          /UNIQUE constraint failed/i
+        );
+        expect(() => insert.run('prod-new-off', 'New off', 'SKU-NEW-OFF', 0)).not.toThrow();
       } finally {
         closeDatabase();
         rmSync(dir, { recursive: true, force: true });

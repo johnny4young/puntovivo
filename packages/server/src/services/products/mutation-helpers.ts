@@ -246,9 +246,9 @@ export function normalizeBarcode(raw: string | null | undefined): string | null 
 }
 
 /**
- * Reject duplicate product or packaging barcodes within the same tenant before
- * SQLite's partial unique indexes fail with a raw constraint error, and also
- * block cross-table shadowing between products.barcode and unit_x_product.barcode.
+ * Reject a code another active product already scans as, either as its barcode
+ * or as a packaging barcode. Inactive products never reach the scanner, so they
+ * neither block nor get blocked; reactivation runs this check again.
  */
 export function assertUniqueProductBarcodes(
   db: DatabaseInstance,
@@ -259,70 +259,48 @@ export function assertUniqueProductBarcodes(
     unitAssignments: ReadonlyArray<{ barcode?: string | null | undefined }>;
   }
 ): void {
-  const normalizedProductBarcode = normalizeBarcode(params.productBarcode);
-  const packagingBarcodes = [
+  const productBarcode = normalizeBarcode(params.productBarcode);
+  const codes = [
     ...new Set(
-      params.unitAssignments
-        .map(assignment => normalizeBarcode(assignment.barcode))
-        .filter((code): code is string => code !== null)
+      [productBarcode, ...params.unitAssignments.map(a => normalizeBarcode(a.barcode))].filter(
+        (code): code is string => code !== null
+      )
     ),
   ];
-  const allBarcodes = [
-    ...new Set([
-      ...(normalizedProductBarcode ? [normalizedProductBarcode] : []),
-      ...packagingBarcodes,
-    ]),
-  ];
-  if (allBarcodes.length === 0) return;
+  if (codes.length === 0) return;
 
-  const productConditions = [
+  const otherActiveProduct = and(
     eq(products.tenantId, tenantId),
-    inArray(products.barcode, allBarcodes),
-  ];
-  if (params.excludeProductId) {
-    productConditions.push(ne(products.id, params.excludeProductId));
-  }
+    eq(products.isActive, true),
+    params.excludeProductId ? ne(products.id, params.excludeProductId) : undefined
+  );
   const productConflict = db
-    .select({ id: products.id, barcode: products.barcode })
+    .select({ barcode: products.barcode })
     .from(products)
-    .where(and(...productConditions))
+    .where(and(otherActiveProduct, inArray(products.barcode, codes)))
     .get();
-  if (productConflict) {
+  const packagingConflict = productConflict
+    ? undefined
+    : db
+        .select({ barcode: unitXProduct.barcode })
+        .from(unitXProduct)
+        .innerJoin(products, eq(unitXProduct.productId, products.id))
+        .where(and(otherActiveProduct, inArray(unitXProduct.barcode, codes)))
+        .get();
+  const conflict = productConflict ?? packagingConflict;
+  if (conflict) {
     throw new TRPCError({
       code: 'CONFLICT',
       message:
-        productConflict.barcode === normalizedProductBarcode
-          ? 'A product with this barcode already exists'
-          : 'A packaging barcode is already assigned to another product',
-    });
-  }
-
-  const unitConditions = [
-    eq(unitXProduct.tenantId, tenantId),
-    inArray(unitXProduct.barcode, allBarcodes),
-  ];
-  if (params.excludeProductId) {
-    unitConditions.push(ne(unitXProduct.productId, params.excludeProductId));
-  }
-  const packagingConflict = db
-    .select({ productId: unitXProduct.productId, barcode: unitXProduct.barcode })
-    .from(unitXProduct)
-    .where(and(...unitConditions))
-    .get();
-  if (packagingConflict) {
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message:
-        packagingConflict.barcode === normalizedProductBarcode
-          ? 'A product barcode cannot duplicate an existing packaging barcode'
-          : 'A packaging barcode is already assigned to another product',
+        conflict.barcode === productBarcode
+          ? 'Another active product already uses this barcode'
+          : 'A packaging barcode is already assigned to another active product',
     });
   }
 }
 
 export function replaceUnitAssignments(
   db: DatabaseInstance,
-  tenantId: string,
   productId: string,
   unitAssignmentsInput:
     | NonNullable<CreateProductInput['unitAssignments']>
@@ -338,7 +316,6 @@ export function replaceUnitAssignments(
     db.insert(unitXProduct)
       .values({
         id: nanoid(),
-        tenantId,
         productId,
         unitId: assignment.unitId,
         equivalence: assignment.equivalence,

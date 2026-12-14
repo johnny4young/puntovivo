@@ -379,15 +379,14 @@ export async function updateProduct(ctx: ProductMutationContext, input: UpdatePr
         assertVersionedWriteApplied('product', 0, input.version);
       }
 
-      const nextBarcode =
-        updates.barcode !== undefined
-          ? normalizeBarcode(updates.barcode)
-          : normalizeBarcode(current.barcode);
-      assertUniqueProductBarcodes(tx, ctx.tenantId, {
-        excludeProductId: id,
-        productBarcode: nextBarcode,
-        unitAssignments: resolvedUnitAssignments,
-      });
+      if (updates.isActive ?? current.isActive) {
+        assertUniqueProductBarcodes(tx, ctx.tenantId, {
+          excludeProductId: id,
+          productBarcode:
+            updates.barcode !== undefined ? updates.barcode : (current.barcode ?? null),
+          unitAssignments: resolvedUnitAssignments,
+        });
+      }
 
       const currentTotal = getProductStockTotal(tx, ctx.tenantId, id);
       const currentPharmacyProfile = tx
@@ -604,7 +603,7 @@ export async function updateProduct(ctx: ProductMutationContext, input: UpdatePr
         );
       }
 
-      replaceUnitAssignments(tx, ctx.tenantId, id, resolvedUnitAssignments, now);
+      replaceUnitAssignments(tx, id, resolvedUnitAssignments, now);
       replaceProductTaxComponents(tx, ctx.tenantId, id, resolvedTaxComponents, now);
       if (updates.pharmacy !== undefined && pharmacyProfileChanged) {
         replacePharmacyProductProfile(tx, {

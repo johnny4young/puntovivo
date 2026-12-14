@@ -394,7 +394,6 @@ export async function createProductVariantMatrix(
         tx.insert(unitXProduct)
           .values({
             id: nanoid(),
-            tenantId: ctx.tenantId,
             productId: variant.id,
             unitId: assignment.unitId,
             equivalence: assignment.equivalence,

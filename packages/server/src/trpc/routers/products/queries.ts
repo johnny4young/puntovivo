@@ -618,13 +618,15 @@ export const productQueryProcedures = {
         .innerJoin(products, eq(unitXProduct.productId, products.id))
         .where(
           and(
-            eq(unitXProduct.tenantId, ctx.tenantId),
             eq(products.tenantId, ctx.tenantId),
             eq(products.isActive, true),
             ne(products.catalogType, 'variant_parent'),
             eq(unitXProduct.barcode, lookupCode)
           )
         )
+        // Deterministic tie-break when legacy data holds duplicate codes: the
+        // base presentation wins, then the lowest unit id, then product id.
+        .orderBy(desc(unitXProduct.isBase), unitXProduct.unitId, unitXProduct.productId)
         .get();
 
       if (packaging) {

@@ -75,7 +75,7 @@ function exactStatement(db: DatabaseInstance, filters: ExactProductSearchFilters
       'unit-barcode',
       2,
       'unit_x_product INNER JOIN products ON unit_x_product.product_id = products.id',
-      'unit_x_product.tenant_id = @tenantId AND unit_x_product.barcode = @query'
+      'unit_x_product.barcode = @query'
     ),
     lane(
       'sanitary-registration',

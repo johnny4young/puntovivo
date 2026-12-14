@@ -364,8 +364,9 @@ async function loadExistingKeys(
       ? await ctx.db
           .select({ barcode: unitXProduct.barcode })
           .from(unitXProduct)
+          .innerJoin(products, eq(unitXProduct.productId, products.id))
           .where(
-            and(eq(unitXProduct.tenantId, ctx.tenantId), inArray(unitXProduct.barcode, barcodeKeys))
+            and(eq(products.tenantId, ctx.tenantId), inArray(unitXProduct.barcode, barcodeKeys))
           )
           .all()
       : [];
@@ -439,8 +440,7 @@ export async function previewLaunchProductImport(
 function isConflictError(error: unknown): boolean {
   return (
     (error instanceof TRPCError && error.code === 'CONFLICT') ||
-    (error instanceof Error &&
-      /UNIQUE constraint failed.*(products|unit_x_product)/i.test(error.message))
+    (error instanceof Error && /UNIQUE constraint failed.*products/i.test(error.message))
   );
 }
 
