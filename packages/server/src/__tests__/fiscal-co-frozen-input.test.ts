@@ -16,6 +16,7 @@ import {
   identificationTypes,
   inventoryBalances,
   products,
+  receiptTemplates,
   regimeTypes,
   sites,
   tenantLocaleSettings,
@@ -447,5 +448,70 @@ describe('person type and regime of the buyer', () => {
       idType: '31',
       regime: '48',
     });
+  });
+});
+
+describe('a sale that left under a contingency number', () => {
+  it('shows the number that went out everywhere, and keeps the first one for audit', async () => {
+    const layout = {
+      paperWidth: '80mm' as const,
+      blocks: [{ type: 'text' as const, value: '{{sale.saleNumber}}' }],
+    };
+    getDatabase()
+      .insert(receiptTemplates)
+      .values({
+        id: nanoid(),
+        tenantId,
+        kind: 'fiscal_dee',
+        name: 'Fiscal',
+        paperWidth: layout.paperWidth,
+        layout,
+        isDefault: true,
+        isActive: true,
+        createdBy: userId,
+      })
+      .run();
+    const sale = await sell(10_000, { electronicInvoice: { buyer: INVOICE_BUYER } });
+    const before = await waitForDocument(sale.id, 'FEV');
+    await server.fiscalWorker.stop();
+    getDatabase()
+      .update(fiscalDocuments)
+      .set({
+        documentNumber: 'CONT7',
+        consecutive: 7,
+        providerResponse: { contingencyType: '03', contingencyResolutionNumber: '18760009999' },
+      })
+      .where(eq(fiscalDocuments.id, before.id))
+      .run();
+    server.fiscalWorker.start();
+
+    const shown = {
+      documentNumber: 'CONT7',
+      ordinaryDocumentNumber: before.documentNumber,
+    };
+    const detail = (await api().sales.getById({ id: sale.id })).fiscalDocuments;
+    expect(detail).toMatchObject([{ ...shown, resolution: '18760009999' }]);
+    const listed = (await api().reports.fiscal.list({ kind: 'FEV' })).items;
+    expect(listed.find(item => item.id === before.id)).toMatchObject({
+      ...shown,
+      resolutionNumber: '18760009999',
+    });
+    const { header } = await api().reports.fiscal.getByCufe({ cufe: before.cufe });
+    expect(header).toMatchObject({ ...shown, resolutionNumber: '18760009999' });
+
+    const reprint = await api().peripherals.renderReceiptShare({ saleId: sale.id, siteId });
+    for (const printed of [reprint.html, reprint.text]) {
+      expect(printed).toContain('CONT7');
+      expect(printed).toContain('18760009999');
+      expect(printed).not.toContain(before.documentNumber);
+    }
+  });
+
+  it('reports no earlier number for a document that kept its own', async () => {
+    const sale = await sell(10_000);
+    await waitForDocument(sale.id, 'DEE');
+    const [document] = (await api().sales.getById({ id: sale.id })).fiscalDocuments;
+    expect(document).toMatchObject({ ordinaryDocumentNumber: null });
+    expect(document!.resolution).toContain('POS');
   });
 });

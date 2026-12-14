@@ -78,6 +78,7 @@
   },
   "contingency": {
     "description": "Contingency means the document is waiting for acceptance or needs a later retry.",
+    "ordinaryNumber": "Number before the contingency",
     "typeLabel": "Contingency type",
     "causeLabel": "Cause",
     "startedAt": "Contingency started",

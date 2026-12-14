@@ -40,6 +40,7 @@ describe('SaleDetailsFiscalBlock', () => {
             kind: 'FEV',
             cufe: '00000000-1111-2222-3333-444444444444',
             documentNumber: 'A-100',
+            ordinaryDocumentNumber: null,
             status: 'accepted',
             maturity: 'certified',
             qrPayload:
@@ -61,6 +62,39 @@ describe('SaleDetailsFiscalBlock', () => {
     expect(screen.queryByText(/Verify on DIAN/i)).not.toBeInTheDocument();
   });
 
+  it('shows the number before a contingency next to the one that went out', () => {
+    const invoice = {
+      id: 'fd_03',
+      source: 'sale' as const,
+      kind: 'FEV' as const,
+      cufe: 'cude-contingency',
+      documentNumber: 'CONT7',
+      ordinaryDocumentNumber: null,
+      status: 'accepted' as const,
+      maturity: 'certified' as const,
+      qrPayload: null,
+      xmlRef: null,
+      resolution: '18760009999',
+      emittedAt: new Date().toISOString(),
+      countryCode: 'CO',
+    };
+    const { rerender } = render(
+      <SaleDetailsFiscalBlock isAdmin={false} fiscalDocuments={[invoice]} />
+    );
+    expect(screen.queryByText('Number before the contingency')).not.toBeInTheDocument();
+
+    rerender(
+      <SaleDetailsFiscalBlock
+        isAdmin={false}
+        fiscalDocuments={[{ ...invoice, ordinaryDocumentNumber: 'FE0000000042' }]}
+      />
+    );
+    expect(screen.getByText('CONT7')).toBeInTheDocument();
+    expect(screen.getByText('Number before the contingency').parentElement).toHaveTextContent(
+      'FE0000000042'
+    );
+  });
+
   it('opens the existing XML modal when an admin selects View XML', () => {
     render(
       <SaleDetailsFiscalBlock
@@ -72,6 +106,7 @@ describe('SaleDetailsFiscalBlock', () => {
             kind: 'FEV',
             cufe: '00000000-1111-2222-3333-444444444444',
             documentNumber: 'A-101',
+            ordinaryDocumentNumber: null,
             status: 'pending',
             maturity: 'draft',
             qrPayload: null,
@@ -106,6 +141,7 @@ describe('SaleDetailsFiscalBlock', () => {
             kind: 'DEE',
             cufe: localIdentifier,
             documentNumber: 'OB0000000010',
+            ordinaryDocumentNumber: null,
             status: 'accepted',
             maturity: 'mock',
             qrPayload: `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${localIdentifier}`,

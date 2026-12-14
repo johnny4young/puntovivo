@@ -78,6 +78,7 @@
   },
   "contingency": {
     "description": "Contingencia significa que el documento espera aceptación o requiere un reintento posterior.",
+    "ordinaryNumber": "Número antes de la contingencia",
     "typeLabel": "Tipo de contingencia",
     "causeLabel": "Causa",
     "startedAt": "Inicio de contingencia",
