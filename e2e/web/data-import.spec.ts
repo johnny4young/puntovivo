@@ -3,6 +3,7 @@ import path from 'node:path';
 import { mkdir, readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 
+import { attendanceDate } from '../shared/attendance-date.js';
 import { openInventoryView } from '../shared/inventory-views.js';
 import {
   attachClientIssueTracker,
@@ -755,8 +756,10 @@ test.describe('launch data import', () => {
     const tracker = attachClientIssueTracker(page);
     const suffix = `${testInfo.parallelIndex}-${Date.now()}`;
     const scenario = seedFiscalProfileScenario(`fiscal-profile-${suffix}`);
-    const validFrom = new Date().toISOString().slice(0, 10);
-    const validUntil = new Date(Date.now() + 300 * 86_400_000).toISOString().slice(0, 10);
+    // A range starts with the Colombian day, which is behind UTC every evening.
+    const now = new Date();
+    const validFrom = attendanceDate(now, 'America/Bogota');
+    const validUntil = attendanceDate(now, 'America/Bogota', 300);
     const fiscalCsv = [
       'Country code,Tax ID,Regime or activity code,Issue location,Numbering resolution,Resolution date,Numbering prefix,Range from,Range to,Valid from,Valid until,Fiscal environment',
       `CO,900123456-8,,,18764000001234,${validFrom},SETT,1,5000,${validFrom},${validUntil},habilitacion`,
