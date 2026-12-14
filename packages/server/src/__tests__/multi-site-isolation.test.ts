@@ -640,7 +640,15 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     await expect(paired.sync.listQueue({})).rejects.toMatchObject(refused);
     await expect(paired.sync.pull({})).rejects.toMatchObject(refused);
     await expect(paired.sync.listConflicts({})).rejects.toMatchObject(refused);
+    await expect(paired.sync.peekOutbox({})).rejects.toMatchObject(refused);
+    await expect(paired.sync.removeFromQueue({ id: 'any' })).rejects.toMatchObject(refused);
+    await expect(paired.sync.retry({ id: 'any' })).rejects.toMatchObject(refused);
+    await expect(
+      paired.sync.resolve({ id: 'any', resolution: 'remote_wins' })
+    ).rejects.toMatchObject(refused);
+    await expect(paired.events.listDeliveries({})).rejects.toMatchObject(refused);
     await expect(paired.sync.status()).resolves.toBeDefined();
+    await expect(paired.sync.push({})).resolves.toBeDefined();
     const owner = appRouter.createCaller(await makeContext({ siteIdHeader: siteAId }));
     await expect(owner.operations.morningRecap()).resolves.toBeDefined();
     await expect(owner.workforce.payroll.policy.status()).resolves.toBeDefined();

@@ -325,14 +325,24 @@ const BUSINESS_WIDE_PROCEDURES: readonly string[] = [
   'payments.peekOutbox',
   'payments.reconciliation',
   'payments.reviewProposal',
-  'sync.listConflicts',
-  'sync.listQueue',
-  'sync.pull',
-  'sync.resolve',
 ];
 
+const BUSINESS_WIDE_ROUTERS = ['events.', 'sync.', 'workforce.payroll.'];
+
+/** What a till still needs from those routers; none returns the records of a site. */
+const TERMINAL_PROCEDURES: ReadonlySet<string> = new Set([
+  'events.getContract',
+  'sync.getContract',
+  'sync.push',
+  'sync.status',
+]);
+
 export function isBusinessWideProcedure(path: string): boolean {
-  return path.startsWith('workforce.payroll.') || BUSINESS_WIDE_PROCEDURES.includes(path);
+  if (TERMINAL_PROCEDURES.has(path)) return false;
+  return (
+    BUSINESS_WIDE_PROCEDURES.includes(path) ||
+    BUSINESS_WIDE_ROUTERS.some(prefix => path.startsWith(prefix))
+  );
 }
 
 /** Every procedure this module confines, so a test can check each one still exists. */
@@ -340,6 +350,7 @@ export const PAIRED_SITE_PROCEDURES: readonly string[] = [
   ...GUARD_BY_PATH.keys(),
   ...OPTIONAL_SITE_FILTERS,
   ...BUSINESS_WIDE_PROCEDURES,
+  ...TERMINAL_PROCEDURES,
 ];
 
 /** Site that owns the record the input names, or undefined when nothing has to be compared. */
