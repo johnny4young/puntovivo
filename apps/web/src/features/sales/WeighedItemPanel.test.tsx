@@ -81,7 +81,7 @@ describe('WeighedItemPanel', () => {
     expect(screen.getByTestId('weighed-item-readout')).toBeEmptyDOMElement();
 
     await user.click(screen.getByTestId('weighed-item-preset-0.5'));
-    expect(onApply).toHaveBeenCalledWith(0.5);
+    expect(onApply).toHaveBeenCalledWith(0.5, 'manual');
     expect(screen.getByTestId('weighed-item-preset-0.5')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('weighed-item-preset-0.25')).toHaveAttribute('aria-pressed', 'false');
   });
@@ -100,7 +100,7 @@ describe('WeighedItemPanel', () => {
     expect(screen.getByTestId('weighed-item-readout')).toHaveTextContent('0.208 kg = $4,992');
 
     await user.click(screen.getByTestId('weighed-item-submit'));
-    expect(onApply).toHaveBeenCalledWith(0.208);
+    expect(onApply).toHaveBeenCalledWith(0.208, 'manual');
     expect(screen.getByTestId('weighed-item-value')).toHaveFocus();
     expect(screen.getByTestId('weighed-item-value')).toHaveTextContent('By value $5,000');
     expect(screen.queryByTestId('weighed-item-value-input')).not.toBeInTheDocument();
@@ -113,7 +113,7 @@ describe('WeighedItemPanel', () => {
     await user.type(screen.getByRole('spinbutton', { name: 'Amount' }), '6000');
     expect(screen.getByTestId('weighed-item-readout')).toHaveTextContent('0.500 kg = $6,000');
     await user.click(screen.getByTestId('weighed-item-submit'));
-    expect(onApply).toHaveBeenCalledWith(0.5);
+    expect(onApply).toHaveBeenCalledWith(0.5, 'manual');
   });
 
   it('takes a typed weight and refuses one under the minimum', async () => {
@@ -128,7 +128,7 @@ describe('WeighedItemPanel', () => {
 
     await user.clear(input);
     await user.type(input, '0.75{Enter}');
-    expect(onApply).toHaveBeenCalledWith(0.75);
+    expect(onApply).toHaveBeenCalledWith(0.75, 'manual');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
@@ -176,7 +176,7 @@ describe('WeighedItemPanel', () => {
     expect(screen.getByTestId('weighed-item-preset-0.5')).toBeDisabled();
     finish({ status: 'ok', kilograms: 0.385 });
 
-    await waitFor(() => expect(onApply).toHaveBeenCalledWith(0.385));
+    await waitFor(() => expect(onApply).toHaveBeenCalledWith(0.385, 'scale'));
     expect(scale).toHaveAttribute('aria-pressed', 'true');
     expect(scale).toHaveFocus();
     expect(screen.getByTestId('weighed-item-preset-0.5')).toBeEnabled();
@@ -195,7 +195,7 @@ describe('WeighedItemPanel', () => {
 
     await user.click(screen.getByTestId('weighed-item-weight'));
     await user.type(screen.getByTestId('weighed-item-weight-input'), '0.4{Enter}');
-    expect(onApply).toHaveBeenCalledWith(0.4);
+    expect(onApply).toHaveBeenCalledWith(0.4, 'manual');
   });
 
   it('clears the last scale error and holds the typed entry while reading again', async () => {

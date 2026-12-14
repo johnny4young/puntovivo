@@ -1,3 +1,7 @@
+export interface PayrollDomainErrorDetails {
+  missingDate?: string;
+}
+
 /** Internal payroll failures; tRPC maps these to stable safe codes and generic copy. */
 export class PayrollDomainError extends Error {
   constructor(
@@ -14,14 +18,18 @@ export class PayrollDomainError extends Error {
       | 'version'
       | 'state'
       | 'blocked'
-      | 'adjustment'
+      | 'adjustment',
+    readonly details?: PayrollDomainErrorDetails
   ) {
-    super(`Payroll ${reason}`);
+    super(details?.missingDate ? `Payroll ${reason}: ${details.missingDate}` : `Payroll ${reason}`);
     this.name = 'PayrollDomainError';
   }
 }
 
 /** Raise one typed private-domain failure without exposing row values. */
-export function denyPayroll(reason: PayrollDomainError['reason']): never {
-  throw new PayrollDomainError(reason);
+export function denyPayroll(
+  reason: PayrollDomainError['reason'],
+  details?: PayrollDomainErrorDetails
+): never {
+  throw new PayrollDomainError(reason, details);
 }

@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Select, type SelectOption } from '@/components/form-controls/Select';
+import { cn } from '@/lib/utils';
 import type { RegisterAssignment } from '@/types';
 
 // explicit `| undefined` on optional fields.
@@ -62,7 +63,11 @@ export function SalesRegisterAssignmentField({
         disabled={disabled || assignments.length === 0}
         className="select-trigger"
       />
-      <p className="text-sm leading-5 text-secondary-500">{helperMessage}</p>
+      <p
+        className={cn('text-sm leading-5 text-secondary-500', selectedAssignment && 'till:hidden')}
+      >
+        {helperMessage}
+      </p>
     </div>
   );
 }

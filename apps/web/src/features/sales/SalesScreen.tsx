@@ -41,6 +41,12 @@ import { useRegisterZone } from '@/features/modules/useRegisterZone';
 import { SaleCompleteStrip, type CompletedSaleSummary } from './SaleCompleteStrip';
 import { usePrintSaleReceipt } from './useReceiptAutoPrint';
 import { usePhoneLayout } from './usePhoneLayout';
+import { useTillScreen } from '@/components/layout/tillShell';
+import { SalesPriceTierKeys } from './SalesPriceTierKeys';
+import { UnknownCodeNotice } from './UnknownCodeNotice';
+import { useQuickCreateStore } from './useQuickCreateStore';
+import { useCommandBarProducts } from './useCommandBarProducts';
+import { CLOSED_CATALOG } from './catalogView';
 import { hasAccount, useCustomerAccount } from './useCustomerAccount';
 import { CustomerAccountBar } from './CustomerAccountBar';
 import { PharmacyTicketNotices } from './PharmacyTicketNotices';
@@ -106,6 +112,9 @@ type CashModalsProps = ComponentProps<typeof CashSessionModals>;
  * lazy boundary.
  */
 export interface SalesScreenProps {
+  /** The last scan that matched nothing, until the next read. */
+  unknownCode: string | null;
+  onDismissUnknownCode: () => void;
   // Header + product search
   productSearchQuery: string;
   setProductSearchQuery: Dispatch<SetStateAction<string>>;
@@ -278,6 +287,8 @@ export function SalesScreen({
   productInputRef,
   onCameraCode,
   onTypedCode,
+  unknownCode,
+  onDismissUnknownCode,
   setIsHistoryDrawerOpen,
   setIsSuspendedPanelOpen,
   suspendedDraftsCount,
@@ -405,6 +416,22 @@ export function SalesScreen({
 }: SalesScreenProps) {
   const { t } = useTranslation(['sales', 'errors', 'common']);
   const isPhone = usePhoneLayout();
+  const isTill = useTillScreen();
+  const [catalogView, setCatalogView] = useState(CLOSED_CATALOG);
+  const hasItems = cartItems.length > 0;
+  const [hadItems, setHadItems] = useState(hasItems);
+  if (hadItems !== hasItems) {
+    setHadItems(hasItems);
+    // The next sale starts on its ticket, not on the last sale's catalog.
+    if (!hasItems) setCatalogView(CLOSED_CATALOG);
+  }
+  const barProducts = useCommandBarProducts(
+    commandBar.searchText,
+    currentSite?.id ?? '',
+    isTill && !itemsLocked,
+    activePriceTier,
+    handleProductSelect
+  );
   const showsQuickKeys = useRegisterZone('quick-keys');
   const takesTips = useRegisterZone('tip-split');
   const sellsInUnits = useRegisterZone('units-cut');
@@ -459,6 +486,10 @@ export function SalesScreen({
   const [isReturnSheetOpen, setIsReturnSheetOpen] = useState(false);
   const openReturnSheet = useCallback(() => setIsReturnSheetOpen(true), []);
   const closeReturnSheet = useCallback(() => setIsReturnSheetOpen(false), []);
+  const closeUnknownCode = () => {
+    onDismissUnknownCode();
+    productInputRef.current?.focus();
+  };
   const printSale = (saleId: string) => {
     void completedSalePrint.print(saleId).finally(() => {
       productInputRef.current?.focus();
@@ -532,6 +563,22 @@ export function SalesScreen({
   // Only expose the P1/P2/P3 tier bar when tiers are actually in use on this ticket.
   const hasTierPricing = hasCartTierPricing(activePriceTier, cartItems);
 
+  const completedStrip = showCompletedSale ? (
+    <SaleCompleteStrip
+      sale={completedSale}
+      onPrint={() => printSale(completedSale.id)}
+      isPrinting={completedSalePrint.isPrinting}
+      onShare={() => openSaleDetails(completedSale.id, true)}
+      onOpenReceipt={() => openSaleDetails(completedSale.id)}
+      onDismiss={() => {
+        onDismissCompletedSale();
+        // The button disappears with the strip; the cashier goes back to scanning.
+        productInputRef.current?.focus();
+      }}
+      dockCurrency={isTill ? currencyCode : undefined}
+    />
+  ) : undefined;
+
   return (
     <>
       {/* At `pos:` the shell is bounded and only the ticket scrolls; below it the
@@ -571,7 +618,7 @@ export function SalesScreen({
               onNewSale={handleNewSale}
             />
           }
-          priceTier={hasTierPricing ? activePriceTier : undefined}
+          priceTier={hasTierPricing && !isTill ? activePriceTier : undefined}
           onPriceTierChange={itemsLocked || !hasTierPricing ? undefined : handlePriceTierChange}
           status={
             <SalesStatusPills
@@ -603,6 +650,7 @@ export function SalesScreen({
             discountSuggestionSiteId={currentSite?.id ?? null}
             pharmacyLines={pharmacyTicket.lines}
             selectedItemKey={activeSelectedCartItemKey}
+            lastRead={lastRead}
             saleError={saleError}
             onQuantityChange={handleQuantityChange}
             onDiscountChange={handleDiscountChange}
@@ -615,8 +663,8 @@ export function SalesScreen({
             quantityInputRefFor={quantityInputRefFor}
             discountInputRefFor={discountInputRefFor}
             canUndo={canUndoActiveCart}
-            // The banner carries undo while it shows a read; phones have no banner.
-            onUndo={lastRead && !isPhone ? undefined : handleUndoCart}
+            // The banner carries undo while it shows a read; phones and tills show no banner.
+            onUndo={lastRead && !isPhone && !isTill ? undefined : handleUndoCart}
             itemsLocked={itemsLocked}
             searchBar={
               <SalesQuickSearchBar
@@ -633,28 +681,38 @@ export function SalesScreen({
                 onCreateCustomer={commandBar.createCustomer}
                 customers={commandBar.customers}
                 isLoadingCustomers={commandBar.isLoadingCustomers}
+                products={barProducts}
                 onCameraCode={onCameraCode}
                 onSubmitCode={onTypedCode}
+                onEscape={unknownCode === null ? undefined : onDismissUnknownCode}
               />
             }
             banner={
-              showCompletedSale ? (
-                <SaleCompleteStrip
-                  sale={completedSale}
-                  onPrint={() => printSale(completedSale.id)}
-                  isPrinting={completedSalePrint.isPrinting}
-                  onShare={() => openSaleDetails(completedSale.id, true)}
-                  onOpenReceipt={() => openSaleDetails(completedSale.id)}
-                  onDismiss={() => {
-                    onDismissCompletedSale();
-                    // The button disappears with the strip; the cashier goes back to scanning.
-                    productInputRef.current?.focus();
+              unknownCode !== null ? (
+                <UnknownCodeNotice
+                  code={unknownCode}
+                  onSearch={() => {
+                    onDismissUnknownCode();
+                    handleOpenProductSearch('');
                   }}
+                  onCreate={
+                    canAccessRole(userRole, managerOrAdminRoles)
+                      ? () => {
+                          onDismissUnknownCode();
+                          useQuickCreateStore
+                            .getState()
+                            .requestCreateProduct({ defaultName: null, barcode: unknownCode });
+                        }
+                      : undefined
+                  }
+                  onDismiss={closeUnknownCode}
                 />
+              ) : completedStrip && !isTill ? (
+                completedStrip
               ) : isPhone ? undefined : (
                 <LastReadBanner
                   read={lastRead}
-                  canUndo={canUndoActiveCart}
+                  canUndo={canUndoActiveCart && !isTill}
                   onUndo={handleUndoCart}
                 />
               )
@@ -709,6 +767,15 @@ export function SalesScreen({
                     siteId={currentSite.id}
                     canEdit={canAccessRole(userRole, managerOrAdminRoles)}
                     hasCartItems={cartItems.length > 0}
+                    catalog={
+                      isTill
+                        ? {
+                            view: catalogView,
+                            priceTier: activePriceTier,
+                            onViewChange: setCatalogView,
+                          }
+                        : undefined
+                    }
                     onSelectProduct={handleProductSelect}
                   />
                 </Suspense>
@@ -762,6 +829,12 @@ export function SalesScreen({
             showsDeliveryKey={saleDelivery.shown}
             onDelivery={hubReachable === false ? undefined : saleDelivery.onKey}
             deliveryActive={saleDelivery.active}
+            priceTier={
+              isTill && hasTierPricing && !itemsLocked ? (
+                <SalesPriceTierKeys tier={activePriceTier} onChange={handlePriceTierChange} />
+              ) : undefined
+            }
+            completedSale={isTill ? completedStrip : undefined}
           />
         </section>
 

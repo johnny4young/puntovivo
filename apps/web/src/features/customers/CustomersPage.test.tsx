@@ -63,7 +63,16 @@ vi.mock('@/features/customers/CustomerLoyaltyPanel', () => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ customers: { list: { invalidate: vi.fn() } } }),
+    useUtils: () => ({
+      customers: {
+        list: { invalidate: vi.fn() },
+        search: { invalidate: vi.fn() },
+        getById: { invalidate: vi.fn() },
+      },
+      promotions: {
+        list: { invalidate: vi.fn() },
+      },
+    }),
     customers: {
       list: {
         useQuery: (input: unknown) => {
@@ -121,6 +130,7 @@ vi.mock('@/lib/trpc', () => ({
               pharmacyDispensations: 0,
             },
             totalLinkedRecords: 0,
+            exclusivePromotionsCount: 0,
             retentionReason: null,
           },
           isLoading: false,

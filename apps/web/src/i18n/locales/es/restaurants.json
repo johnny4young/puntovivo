@@ -72,7 +72,6 @@
   },
   "tableLabel": {
     "label": "Mesa",
-    "placeholder": "p. ej. Mesa 5",
     "required": "Escriba una mesa para guardar la orden."
   },
   "service": {
@@ -176,8 +175,6 @@
     },
     "dropdown": {
       "selectPlaceholder": "Elija una mesa",
-      "customOption": "— Etiqueta personalizada —",
-      "emptyHint": "No hay mesas en el catálogo. Pida al administrador que cree una.",
       "emptyOperationalHint": "Cree al menos una mesa activa antes de abrir un servicio en salón. Pida ayuda a un administrador, o créelas ahora si tiene acceso.",
       "moduleDisabledHint": "El servicio en salón está desactivado. Pida a un administrador que lo habilite antes de tomar órdenes por mesa.",
       "createTables": "Crear mesas"

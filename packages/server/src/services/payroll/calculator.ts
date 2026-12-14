@@ -1,7 +1,11 @@
 /** Fail-closed Colombia pre-payroll arithmetic over explicitly reviewed evidence. */
 import { z } from 'zod';
 import { roundMoney, tryRoundMoneyToSafeCents } from '../../lib/money.js';
-import { resolveColombiaPayrollPolicy } from './policy.js';
+import {
+  PROVISIONAL_ANNUAL_DECREE_LIMITATION,
+  resolveColombiaPayrollPolicy,
+  type ColombiaPayrollPolicy,
+} from './policy.js';
 
 const MAX_MONEY = 1_000_000_000_000;
 const moneySchema = z
@@ -28,6 +32,7 @@ const AUTOMATIC_CONCEPT_IDENTITIES = new Set([
 
 export const colombiaPrePayrollBlockerCodes = [
   'policy_unavailable',
+  'annual_parameters_unconfirmed',
   'policy_acknowledgement_required',
   'unsupported_currency',
   'employee_classification_review_required',
@@ -345,14 +350,18 @@ function automaticConcept(
  * monthly PILA aggregation model is implemented and externally validated.
  */
 export function calculateColombiaPrePayroll(
-  raw: ColombiaPrePayrollInput
+  raw: ColombiaPrePayrollInput,
+  options?: { policy?: ColombiaPayrollPolicy }
 ): ColombiaPrePayrollResult {
   const input = colombiaPrePayrollInputSchema.parse(raw);
-  const policy = resolveColombiaPayrollPolicy(input.policyDate);
+  const policy = options?.policy ?? resolveColombiaPayrollPolicy(input.policyDate);
   if (!policy) return blocked(null, ['policy_unavailable']);
 
   const blockers: ColombiaPrePayrollBlockerCode[] = [];
   const { contract, settlement } = input;
+  if (policy.limitations.includes(PROVISIONAL_ANNUAL_DECREE_LIMITATION)) {
+    blockers.push('annual_parameters_unconfirmed');
+  }
   if (!input.policyAcknowledged) blockers.push('policy_acknowledgement_required');
   if (input.currencyCode !== 'COP') blockers.push('unsupported_currency');
   if (settlement.employeeClassification === 'review_required')

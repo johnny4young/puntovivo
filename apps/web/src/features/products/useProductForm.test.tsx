@@ -168,4 +168,14 @@ describe('useProductForm submit contract', () => {
     expect(onInvalid).toHaveBeenCalledWith();
     expect(onSubmit).not.toHaveBeenCalled();
   });
+
+  it('starts a new product with the scanned barcode and leaves an existing one alone', () => {
+    const start = (mode: 'create' | 'edit') =>
+      renderHook(() =>
+        useProductForm({ mode, product: null, defaultBarcode: '7790000000003', onSubmit: vi.fn() })
+      ).result.current.form.getValues('barcode');
+
+    expect(start('create')).toBe('7790000000003');
+    expect(start('edit')).toBe('');
+  });
 });

@@ -120,6 +120,9 @@ export function SalesPage() {
   // How each open ticket pays, chosen before the charge drawer opens.
   const [ticketTenders, setTicketTenders] = useState<Record<string, InitialTender>>({});
   const [completedSale, setCompletedSale] = useState<CompletedSaleSummary | null>(null);
+  const [unknownRead, setUnknownRead] = useState<{ ticketId: string | null; code: string } | null>(
+    null
+  );
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isCashSessionModalOpen, setIsCashSessionModalOpen] = useState(false);
   const [isCashSessionCloseModalOpen, setIsCashSessionCloseModalOpen] = useState(false);
@@ -166,6 +169,21 @@ export function SalesPage() {
   } = useSalesCart({ ownerKey, setProductSearchQuery, setSaleError });
   const lastRead = useLastRead(cartItems, activeWorkspace?.id ?? null);
   const activeTicketId = activeWorkspace?.id ?? null;
+  // A read that worked, or another ticket, answers the failed one.
+  const [noticedItems, setNoticedItems] = useState(activeWorkspace?.items);
+  if (noticedItems !== activeWorkspace?.items) {
+    setNoticedItems(activeWorkspace?.items);
+    setUnknownRead(null);
+  }
+  const unknownCode = unknownRead?.ticketId === activeTicketId ? (unknownRead?.code ?? null) : null;
+  const handleUnknownCode = useCallback(
+    (code: string) => {
+      setUnknownRead({ ticketId: activeTicketId, code });
+      // The notice shows the code, and leftovers in the bar would join the next read.
+      setProductSearchQuery('');
+    },
+    [activeTicketId]
+  );
   const chosenTender = (activeTicketId && ticketTenders[activeTicketId]) || 'cash';
   // A ticket left on credit falls back to cash once the store-credit zone is off.
   const ticketTender = chosenTender === 'credit' && !sellsOnCredit ? 'cash' : chosenTender;
@@ -629,6 +647,7 @@ export function SalesPage() {
     setProductSearchQuery,
     setSaleError,
     takePendingQuantity: commandBar.takePendingQuantity,
+    onUnknownCode: handleUnknownCode,
   });
 
   return (
@@ -651,6 +670,8 @@ export function SalesPage() {
         productInputRef={productInputRef}
         onCameraCode={code => void handleBarcodeScan(code)}
         onTypedCode={handleTypedCode}
+        unknownCode={unknownCode}
+        onDismissUnknownCode={() => setUnknownRead(null)}
         setIsHistoryDrawerOpen={setIsHistoryDrawerOpen}
         setIsSuspendedPanelOpen={setIsSuspendedPanelOpen}
         suspendedDraftsCount={suspendedDraftsCount}

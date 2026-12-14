@@ -55,7 +55,7 @@ function ReservationsSite({ siteId }: { siteId: string }) {
         </div>
         <button
           type="button"
-          className="rounded bg-primary-700 px-4 py-2 text-white"
+          className="rounded bg-primary px-4 py-2 text-primary-foreground"
           onClick={() => setEditor('new')}
         >
           {t('reservations.create')}

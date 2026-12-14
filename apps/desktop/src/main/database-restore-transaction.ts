@@ -12,6 +12,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { dirname } from 'node:path';
 import type { AuditAnchorPoint } from '@puntovivo/server/audit-anchor';
 import { applySqlCipherKey } from './backup/backup-bundle/encryption.ts';
@@ -110,6 +111,30 @@ function checkpointDatabase(dbPath: string, encryptionKey: string | undefined): 
   } finally {
     database.close();
   }
+}
+
+/**
+ * Copies the live database to `destination` before a destructive restore.
+ * Checkpoints first so committed WAL frames are in the copy, and throws instead
+ * of letting the restore continue without it.
+ */
+export async function preserveDatabaseCopy(args: {
+  dbPath: string;
+  encryptionKey: string | undefined;
+  destination: string;
+}): Promise<string> {
+  checkpointDatabase(args.dbPath, args.encryptionKey);
+  try {
+    await copyFile(args.dbPath, args.destination, constants.COPYFILE_EXCL);
+    await chmod(args.destination, 0o600).catch(() => undefined);
+    await syncFile(args.destination);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+      await rm(args.destination, { force: true });
+    }
+    throw err;
+  }
+  return args.destination;
 }
 
 function parseJournal(raw: string): RestoreTransactionJournal {

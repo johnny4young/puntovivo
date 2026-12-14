@@ -1225,12 +1225,14 @@ describe('Versioned Drizzle migrations', () => {
       sale: { subtotal: 80, taxAmount: 8, discountAmount: 3, total: 100 },
     });
     expect(fiscalSnapshot.amounts).toEqual({
-      subtotal: 95,
+      subtotal: 80,
       taxAmount: 8,
       discountAmount: 3,
+      tipAmount: 10,
+      serviceChargeAmount: 5,
       total: 100,
     });
-    expect(fiscalSnapshot.lines.map(line => line.lineTotal)).toEqual([88, 10, 5]);
+    expect(fiscalSnapshot.lines.map(line => line.lineTotal)).toEqual([88]);
     expect(
       liveDb.$client
         .prepare(

@@ -249,7 +249,7 @@ export function SalePaymentModal({
           />
         </Suspense>
       )}
-      <p className="sales-cap">
+      <p className="sales-cap sale-pay-total-label">
         <span id="sale-payment-total-label">{t('payment.saleTotal')}</span>
         {itemCount > 0 && ` · ${t('sell.total.items', { count: itemCount })}`}
       </p>
@@ -300,7 +300,7 @@ export function SalePaymentModal({
       testId="sale-payment-drawer"
       pinnedContent={paymentSummary}
       footer={
-        <div className="w-full space-y-3">
+        <div className="sale-pay-footer w-full space-y-3">
           {!splitMode && !isCredit && (isCash || isPartialPayment) && (
             <CashChangeHero change={change} outstanding={outstanding} currencyCode={currencyCode} />
           )}
@@ -337,7 +337,7 @@ export function SalePaymentModal({
         </div>
       }
     >
-      <form id="sale-payment-form" className="space-y-4" onSubmit={handleSubmit}>
+      <form id="sale-payment-form" className="space-y-4 till:space-y-3" onSubmit={handleSubmit}>
         {isPartialPayment && (
           <div
             className="rounded-xl border border-warning-300 bg-warning-50 p-4 text-warning-900"
@@ -610,7 +610,7 @@ export function SalePaymentModal({
           </label>
           <textarea
             id="sale-payment-notes"
-            className="input mt-1 min-h-[96px]"
+            className="input mt-1 min-h-[96px] till:min-h-11"
             placeholder={t('payment.notesHint')}
             {...form.register('notes')}
           />

@@ -16,7 +16,8 @@
     "whatsapp": "WhatsApp",
     "receipt": "View receipt",
     "dismiss": "No receipt",
-    "actions": "Receipt"
+    "actions": "Receipt",
+    "paid": "Charged"
   },
   "checkout": {
     "kicker": "Checkout",
@@ -71,7 +72,14 @@
     "shortcuts": {
       "quantity": "quantity"
     },
-    "discountSuggested": "Suggested -{{pct}}%"
+    "discountSuggested": "Suggested -{{pct}}%",
+    "noStock": "Out of stock",
+    "shortStock": "Only {{count}} left",
+    "weightSource": {
+      "label": "Label",
+      "scale": "Scale",
+      "manual": "By hand"
+    }
   },
   "serials": {
     "title": "Serials for {{name}}",
@@ -512,7 +520,13 @@
     "void": {
       "title": "Void Sale",
       "message": "Voiding this sale will restore stock for all sale items and remove it from completed sales totals. This action cannot be undone.",
-      "confirmText": "Void Sale"
+      "confirmText": "Void Sale",
+      "cashOriginalShift": "Cash refund will post to the original open shift ({{register}}).",
+      "cashActiveShift": "Original shift is closed. Cash refund will post to your open shift ({{register}}).",
+      "cashActiveShiftNeutral": "Cash refund will post to your open shift ({{register}}).",
+      "cashShiftRequired": "Original shift is closed. Open a cash shift to record the cash refund.",
+      "cashShiftError": "Could not verify your cash shift. Retry before voiding.",
+      "cashCheckingShift": "Checking active cash shift..."
     }
   },
   "quickSearch": {
@@ -677,6 +691,12 @@
         "unavailable": "The camera could not open. Search for the product by name.",
         "busy": "Another app is using the camera. Close it and try again."
       }
+    },
+    "unknown": {
+      "title": "This code is not in the catalog",
+      "search": "Search by name",
+      "create": "Create product",
+      "dismiss": "Dismiss"
     }
   },
   "printer": {
@@ -993,5 +1013,17 @@
       "inFavor": "credit in favor",
       "pay": "Take payment"
     }
+  },
+  "catalog": {
+    "open": "Catalog",
+    "close": "Show ticket",
+    "loadError": "The products could not be loaded.",
+    "empty": "No products in this category.",
+    "soldOut": "Sold out",
+    "pages": "Catalog pages",
+    "previous": "Previous",
+    "next": "Next",
+    "position_one": "{{page}} of {{pages}} · {{count}} product",
+    "position_other": "{{page}} of {{pages}} · {{count}} products"
   }
 }

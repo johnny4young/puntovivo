@@ -245,6 +245,8 @@ test.describe('web smoke', () => {
 
   test('admin can navigate every sidebar module without client errors', async ({ page }) => {
     const tracker = attachClientIssueTracker(page);
+    // Shorter screens put the register's navigation behind its menu key.
+    await page.setViewportSize({ width: 1280, height: 900 });
     await loginAs(page, 'admin');
 
     for (const route of adminRoutes) {
@@ -534,6 +536,8 @@ test.describe('web smoke', () => {
   test('cashier route gating matches role rules', async ({ page }) => {
     const tracker = attachClientIssueTracker(page);
 
+    // Shorter screens put the register's navigation behind its menu key.
+    await page.setViewportSize({ width: 1280, height: 900 });
     await loginAs(page, 'cashier');
     await expect(page).toHaveURL(/\/sales$/);
     await expect(page.getByTestId('sidebar-primary-task-sell')).toContainText('Make a sale');

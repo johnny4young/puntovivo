@@ -33,7 +33,7 @@ import { writeAuditLog } from '../../services/audit-logs.js';
 import {
   assertCashSessionStillOpen,
   insertCashMovement,
-  requireActiveCashSession,
+  resolveRefundCashSession,
 } from '../../services/cash-session.js';
 import {
   insertFiscalIntentInTransaction,
@@ -52,6 +52,8 @@ import {
 } from '../../services/pharmacy/business-clock.js';
 import { recordControlledStockMovementInFneLedger } from '../pharmacy/fne.js';
 import { getOriginalSaleDocumentCufe } from './fiscal-policy.js';
+import { resolveOriginalSaleDocumentKind } from '../../services/fiscal/orchestrator/helpers.js';
+import type { DianNcCorrectionConceptCode } from '../../services/fiscal/adapter.js';
 import { emitCompleteSaleEffects, type JournalEffectInput } from './journal-effects.js';
 import { getSaleRecord } from './sale-read.js';
 import { updateOperationSummary } from '../../services/operation-journal/journal.js';
@@ -125,6 +127,7 @@ async function safeUpdateSaleReturnedSummary(
 export interface ReturnSaleInput {
   id: string;
   reason?: string | null | undefined;
+  correctionConceptCode?: DianNcCorrectionConceptCode | undefined;
   approvalRequestId?: string | undefined;
   items?: ReturnLineInput[] | undefined;
   destination?: ReturnDestination | undefined;
@@ -136,7 +139,7 @@ export interface ReturnSaleInput {
 
 /** The pre-commit fiscal payload is built from the same immutable return plan. */
 function buildReturnFiscalLines(plan: ReturnPlan): ResolvedLine[] {
-  const lines: ResolvedLine[] = plan.lines.map((line, index) => ({
+  return plan.lines.map((line, index) => ({
     lineNumber: index + 1,
     productId: line.productId,
     productName: line.productNameSnapshot,
@@ -151,38 +154,6 @@ function buildReturnFiscalLines(plan: ReturnPlan): ResolvedLine[] {
     lineTotal: line.total,
     unitStandardCode: line.unitStandardCode,
   }));
-  for (const [kind, amount] of [
-    ['tip', plan.tipAmount],
-    ['service_charge', plan.serviceChargeAmount],
-  ] as const) {
-    if (amount <= 0) continue;
-    lines.push({
-      lineNumber: lines.length + 1,
-      productId: null,
-      productName: kind === 'tip' ? 'Propina' : 'Cargo por servicio',
-      productSku: null,
-      quantity: 1,
-      unitPrice: amount,
-      discountAmount: 0,
-      taxRate: 0,
-      taxKind: 'iva',
-      taxAmount: 0,
-      taxComponents: [
-        {
-          componentKey: `return-adjustment:${kind}`,
-          vatRateId: null,
-          taxKind: 'iva',
-          taxRate: 0,
-          taxableAmount: amount,
-          taxAmount: 0,
-          position: 0,
-        },
-      ],
-      lineTotal: amount,
-      unitStandardCode: 'EA',
-    });
-  }
-  return lines;
 }
 
 export async function previewSaleReturn(
@@ -887,16 +858,38 @@ export async function returnSale(
       message: 'The original inventory site is unavailable; stock was not changed',
     });
   }
-  const fallbackCashSession =
-    previewPlan.cashAmount > 0 && (!originalSaleSession || originalSaleSession.status !== 'open')
-      ? await requireActiveCashSession(ctx.db, ctx.tenantId, ctx.siteId, ctx.user.id)
-      : null;
-  const refundCashSession =
-    previewPlan.cashAmount > 0
-      ? originalSaleSession?.status === 'open'
-        ? originalSaleSession
-        : fallbackCashSession
-      : null;
+  const refundCashSession = await resolveRefundCashSession({
+    db: ctx.db,
+    tenantId: ctx.tenantId,
+    siteId: ctx.siteId,
+    userId: ctx.user.id,
+    originalSession: originalSaleSession ?? null,
+    cashAmount: previewPlan.cashAmount,
+  });
+
+  // Refuse a bad concept before claiming the approval, which would stay locked.
+  const isSingleShotFullReturn =
+    previewPlan.nextReturnState === 'refunded' && existing.returnState === null;
+  if (input.correctionConceptCode === '2' && !isSingleShotFullReturn) {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'FISCAL_CORRECTION_CONCEPT_INVALID',
+      message:
+        'DIAN annulment concept code 2 is only valid when returning an entire unreturned sale in one operation',
+    });
+  }
+  const resolvedCorrectionConceptCode: DianNcCorrectionConceptCode =
+    input.correctionConceptCode ?? (isSingleShotFullReturn ? '2' : '1');
+  if (resolvedCorrectionConceptCode === '6') {
+    const originalKind = resolveOriginalSaleDocumentKind(ctx.db, ctx.tenantId, input.id);
+    if (originalKind && originalKind !== 'FEV') {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'FISCAL_CORRECTION_CONCEPT_INVALID',
+        message: 'DIAN correction concept code 6 is only valid for electronic invoices (FEV)',
+      });
+    }
+  }
 
   const lossPreventionEvaluation = evaluateShiftLossPrevention({
     db: ctx.db,
@@ -934,6 +927,7 @@ export async function returnSale(
   const businessClock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
   const now = businessClock.nowIso;
   const returnId = nanoid();
+  const cleanReason = input.reason?.trim() || undefined;
   const preparedFiscalIntent =
     (previewPlan.refundAmount > 0 || previewPlan.grossRefundAmount > 0) && originalSaleSiteId
       ? await prepareSaleFiscalIntent({
@@ -945,10 +939,12 @@ export async function returnSale(
           customerId: existing.customerId,
           paymentMethod: existing.paymentMethod,
           amounts: {
-            subtotal: previewPlan.subtotal,
+            subtotal: roundMoney(previewPlan.lines.reduce((sum, line) => sum + line.subtotal, 0)),
             taxAmount: previewPlan.taxAmount,
             discountAmount: previewPlan.discountAmount,
-            // The note mirrors its lines; payable rounding is settlement only.
+            tipAmount: previewPlan.tipAmount,
+            serviceChargeAmount: previewPlan.serviceChargeAmount,
+            // The note mirrors its lines plus header charges; payable rounding is settlement only.
             total: roundMoney(previewPlan.refundAmount - previewPlan.roundingAdjustment),
           },
           lines: buildReturnFiscalLines(previewPlan),
@@ -958,7 +954,9 @@ export async function returnSale(
           sourceId: returnId,
           kind: 'NC',
           originalCufe: await getOriginalSaleDocumentCufe(ctx.db, ctx.tenantId, input.id),
-          reasonCode: input.reason ?? undefined,
+          correctionConceptCode: resolvedCorrectionConceptCode,
+          correctionDescription: cleanReason,
+          reasonCode: cleanReason,
         })
       : null;
   let committedPlan = previewPlan;

@@ -3,21 +3,11 @@ import { cancelExternalSale } from '../external-orders/sale-binding.js';
  * `voidSale` use-case service.
  *
  * Voids a completed sale (direct for admins; manager/cashier with an exact
- * admin grant, decoupled from the caller's register): validates state, restores stock to the site that
- * originally sold it, flips `status` to `voided`, conditionally emits
- * a refund cash movement against the ORIGINAL session if it is still
- * open (closed sessions have over/short locked, so we never touch
- * them), writes a `sale.void` audit row, and post-commit emits a
- * DIAN credit note (NC).
- *
- * Distinction vs `returnSale`:
- * - Void does NOT require the caller to have an active cash session.
- * Authorization is either direct admin authority or an exact admin grant;
- * reversal goes against the ORIGINAL session when applicable.
- * - Stock always restores; cash movement reversal is conditional.
- *
- * Behavior parity with the previous inline router code is the explicit
- * acceptance criterion (acceptance contract ).
+ * admin grant): validates state, restores stock to the site that originally
+ * sold it, flips `status` to `voided`, records a `refund` cash movement when
+ * cash was collected (against the original session while open, or the actor's
+ * active open session at the sale's site once closed), writes a `sale.void`
+ * audit row, and post-commit emits a DIAN credit note (NC).
  *
  * @module application/sales/voidSale
  */
@@ -46,8 +36,10 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { floorPayable, roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import {
+  assertCashSessionStillOpen,
   getPersistedSaleCashContribution,
   insertCashMovement,
+  resolveRefundCashSession,
 } from '../../services/cash-session.js';
 import {
   insertFiscalIntentInTransaction,
@@ -113,6 +105,7 @@ export interface VoidSaleInput {
   id: string;
   // explicit `| undefined` on Zod-optional field.
   reason?: string | null | undefined;
+  correctionConceptCode?: '2' | undefined;
   approvalRequestId?: string | undefined;
 }
 
@@ -197,9 +190,6 @@ export async function voidSale(
   const productIds = [...new Set(saleLineItems.map(item => item.productId))];
   const productStockState = getProductStockTotals(ctx.db, ctx.tenantId, productIds);
 
-  // Resolve the target session for the cash reversal: only reverse if
-  // the ORIGINAL session is still open; once closed, its over/short is
-  // finalized.
   const voidTargetSession = existing.cashSessionId
     ? await ctx.db
         .select({
@@ -213,12 +203,36 @@ export async function voidSale(
         )
         .get()
     : null;
-  const voidReversibleSessionId =
-    voidTargetSession && voidTargetSession.status === 'open' ? voidTargetSession.id : null;
+  const refundCashAmount = await getPersistedSaleCashContribution(ctx.db, {
+    tenantId: ctx.tenantId,
+    saleId: input.id,
+    fallbackAmount: getPersistedCashContribution(existing),
+  });
   // credit the site that originally sold the stock.
   // The reversal happens regardless of whether the cash session is still
   // open — voided stock always goes back on the shelf.
   const originalSaleSiteId = voidTargetSession?.siteId ?? null;
+  if (
+    roundMoney(refundCashAmount) > 0 &&
+    (!voidTargetSession || voidTargetSession.status !== 'open') &&
+    originalSaleSiteId &&
+    ctx.siteId &&
+    originalSaleSiteId !== ctx.siteId
+  ) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'SALE_VOID_SITE_MISMATCH',
+      message: 'Cash voids for closed shifts must be processed at the original sale site',
+    });
+  }
+  const refundCashSession = await resolveRefundCashSession({
+    db: ctx.db,
+    tenantId: ctx.tenantId,
+    siteId: ctx.siteId || null,
+    userId: ctx.user.id,
+    originalSession: voidTargetSession ?? null,
+    cashAmount: refundCashAmount,
+  });
   const fiscalSnapshot = originalSaleSiteId
     ? await resolveFiscalDocumentSnapshot(ctx.db, {
         tenantId: ctx.tenantId,
@@ -229,11 +243,14 @@ export async function voidSale(
           subtotal: existing.subtotal,
           taxAmount: existing.taxAmount,
           discountAmount: existing.discountAmount,
+          tipAmount: existing.tipAmount,
+          serviceChargeAmount: existing.serviceChargeAmount,
           // The void document mirrors the 2-decimal gross the sale was invoiced at.
           total: roundMoney(existing.total - existing.roundingAdjustment),
         },
       })
     : null;
+  const cleanReason = input.reason?.trim() || undefined;
   const preparedFiscalIntent =
     originalSaleSiteId && fiscalSnapshot
       ? await prepareSaleFiscalIntent({
@@ -252,7 +269,9 @@ export async function voidSale(
           sourceId: input.id,
           kind: 'NC',
           originalCufe: await getOriginalSaleDocumentCufe(ctx.db, ctx.tenantId, input.id),
-          reasonCode: input.reason ?? undefined,
+          correctionConceptCode: '2',
+          correctionDescription: cleanReason,
+          reasonCode: cleanReason,
         })
       : null;
 
@@ -271,11 +290,6 @@ export async function voidSale(
   const customerLedgerEntryIds: string[] = [];
   let storeCreditMovementIds: string[] = [];
   const syncOutboxIds: string[] = [];
-  const refundCashAmount = await getPersistedSaleCashContribution(ctx.db, {
-    tenantId: ctx.tenantId,
-    saleId: input.id,
-    fallbackAmount: getPersistedCashContribution(existing),
-  });
 
   const lossPreventionEvaluation = evaluateShiftLossPrevention({
     db: ctx.db,
@@ -314,6 +328,36 @@ export async function voidSale(
     ctx.db.transaction(
       tx => {
         assertTenantBusinessClockCurrent(tx, ctx.tenantId, businessClock);
+        if (roundMoney(refundCashAmount) > 0) {
+          if (!refundCashSession) {
+            throwServerError({
+              trpcCode: 'BAD_REQUEST',
+              errorCode: 'CASH_SESSION_REQUIRED',
+              message: 'An open cash session is required for a cash refund',
+            });
+          }
+          assertCashSessionStillOpen(tx, ctx.tenantId, refundCashSession.id);
+          const targetDrawer = tx
+            .select({ expectedBalance: cashSessions.expectedBalance })
+            .from(cashSessions)
+            .where(
+              and(
+                eq(cashSessions.id, refundCashSession.id),
+                eq(cashSessions.tenantId, ctx.tenantId)
+              )
+            )
+            .get();
+          if (
+            targetDrawer &&
+            roundMoney(targetDrawer.expectedBalance - roundMoney(refundCashAmount)) < 0
+          ) {
+            throwServerError({
+              trpcCode: 'BAD_REQUEST',
+              errorCode: 'CASH_SESSION_INSUFFICIENT_BALANCE',
+              message: 'Active cash session does not have enough cash balance for this refund',
+            });
+          }
+        }
         const voided = tx
           .update(sales)
           .set({
@@ -651,11 +695,11 @@ export async function voidSale(
           }
         }
 
-        if (voidReversibleSessionId) {
+        if (refundCashSession && roundMoney(refundCashAmount) > 0) {
           cashMovementId = insertCashMovement({
             tx,
             tenantId: ctx.tenantId,
-            sessionId: voidReversibleSessionId,
+            sessionId: refundCashSession.id,
             type: 'refund',
             amount: refundCashAmount,
             referenceId: input.id,
@@ -687,7 +731,7 @@ export async function voidSale(
           metadata: {
             ...(input.reason ? { reason: input.reason } : {}),
             lossPreventionCashSessionId: lossPreventionEvaluation.cashSessionId,
-            ...(voidReversibleSessionId ? { reversedCashSessionId: voidReversibleSessionId } : {}),
+            ...(refundCashSession ? { reversedCashSessionId: refundCashSession.id } : {}),
             ...(approvalClaim
               ? { approvalRequestId: approvalClaim.requestId, approvedBy: approvalClaim.approverId }
               : {}),
@@ -764,7 +808,7 @@ export async function voidSale(
       effectData: {
         saleNumber: existing.saleNumber,
         status: 'voided',
-        reversedCashSessionId: voidReversibleSessionId,
+        reversedCashSessionId: refundCashSession?.id ?? null,
       },
     });
     for (const movementId of inventoryMovementIds) {
@@ -780,7 +824,7 @@ export async function voidSale(
         resourceType: 'cash_movements',
         resourceId: cashMovementId,
         effectData: {
-          sessionId: voidReversibleSessionId,
+          sessionId: refundCashSession?.id ?? null,
           amount: refundCashAmount,
         },
       });

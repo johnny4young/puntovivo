@@ -32,7 +32,12 @@ import {
   type DianSoapResponse,
 } from './dian-soap-client.js';
 import { readCoFiscalSettings, validateCoEmissionConfig } from './settings.js';
-import { buildColombiaUbl21DraftXml, colombiaTaxSchemeTotals } from './ubl21-xml.js';
+import {
+  buildColombiaUbl21DraftXml,
+  colombiaTaxSchemeTotals,
+  resolveDianDiscrepancyResponse,
+  validateColombiaMonetaryTotals,
+} from './ubl21-xml.js';
 import { inspectX509Certificate, signDianUblXml } from './xades-signer.js';
 
 function certificateMatchesKey(credentials: DianSoapCredentials): boolean {
@@ -191,6 +196,18 @@ function assertTaxSchemesMatchHashedTotals(input: FiscalAdapterIssueInput): void
   }
 }
 
+/** The XML LegalMonetaryTotal PayableAmount must equal the CUFE/CUDE ValTot (`input.totalAmount`). */
+function assertLegalMonetaryTotalsMatchTotalAmount(input: FiscalAdapterIssueInput): void {
+  const result = validateColombiaMonetaryTotals(input);
+  if (!result.ok) {
+    throw new FiscalProviderError('MALFORMED_REQUEST', {
+      message: result.message,
+      providerCode: 'MONETARY_TOTAL_MISMATCH',
+      details: result.details,
+    });
+  }
+}
+
 export class ColombiaDianAdapter implements FiscalAdapter {
   readonly providerId = COLOMBIA_DIAN_DIRECT_PROVIDER_ID;
   readonly countryCode = 'CO';
@@ -298,6 +315,15 @@ export class ColombiaDianAdapter implements FiscalAdapter {
         providerCode: 'MISSING_BILLING_REFERENCE',
       });
     }
+    if (input.kind === 'NC' || input.kind === 'ND') {
+      const discrepancy = resolveDianDiscrepancyResponse(input);
+      if (!discrepancy.ok) {
+        throw new FiscalProviderError('MALFORMED_REQUEST', {
+          message: discrepancy.reason,
+          providerCode: 'INVALID_DISCREPANCY_RESPONSE',
+        });
+      }
+    }
 
     let cufe: string;
     if (input.kind === 'FEV') {
@@ -320,6 +346,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     };
 
     assertTaxSchemesMatchHashedTotals(normalizedInput);
+    assertLegalMonetaryTotalsMatchTotalAmount(normalizedInput);
     const unsignedXml = buildColombiaUbl21DraftXml(normalizedInput, cufe, { mode: 'dian' });
     const signed = signDianUblXml({
       xml: unsignedXml,

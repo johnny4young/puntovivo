@@ -18,6 +18,8 @@ import { getLineTotals } from '@/features/sales/saleCartTotals';
 import { useDiscountSuggestions } from '@/features/sales/useDiscountSuggestions';
 import { SaleSerialSelector } from '@/features/sales/SaleSerialSelector';
 import { usePhoneLayout } from '@/features/sales/usePhoneLayout';
+import { useTillScreen } from '@/components/layout/tillShell';
+import type { LastRead } from '@/features/sales/useLastRead';
 import { Button } from '@/components/ui';
 import { PharmacyClassTag, PharmacyLotTag, PharmacyStatusTag } from '@/features/sales/PharmacyTags';
 import type { PharmacyLineHint } from '@/features/sales/pharmacyRegister';
@@ -29,6 +31,8 @@ interface SaleCartTableProps {
   /** Medicine lines by product id: lot, class and prescription state. */
   pharmacyLines?: ReadonlyMap<string, PharmacyLineHint> | undefined;
   selectedItemKey: string | null;
+  /** The line a scan just touched; till screens keep it on top. */
+  lastRead?: LastRead | null | undefined;
   onQuantityChange: (itemKey: string, quantity: number) => void;
   onDiscountChange: (itemKey: string, discount: number) => void;
   onRemove: (itemKey: string) => void;
@@ -51,6 +55,7 @@ export function SaleCartTable({
   discountSuggestionSiteId = null,
   pharmacyLines,
   selectedItemKey,
+  lastRead,
   onQuantityChange,
   onDiscountChange,
   onRemove,
@@ -83,6 +88,15 @@ export function SaleCartTable({
     shownSelectionRef.current = selectedItemKey;
     selectedLineRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [selectedItemKey]);
+
+  const isTill = useTillScreen();
+  const readKey = isTill ? (lastRead?.key ?? null) : null;
+  const readQuantity = lastRead?.quantity;
+  const readLineRef = useRef<HTMLLIElement | null>(null);
+  // Scanning the same product again moves nothing, so the ticket goes back to its top itself.
+  useEffect(() => {
+    if (readKey) readLineRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [readKey, readQuantity]);
 
   // Borradores de edición por celda (`q:<key>` / `d:<key>`). Un input
   // controlado directo pisa la edición en curso: al vaciar el campo para
@@ -129,6 +143,23 @@ export function SaleCartTable({
       </div>
     );
   }
+  // Till screens show a few lines, so the newest one leads; the number keeps the order of entry.
+  const lines = items.map((item, index) => ({ item, index }));
+  if (isTill) {
+    lines.reverse();
+    const readAt = lines.findIndex(({ item }) => item.key === readKey);
+    if (readAt > 0) lines.unshift(...lines.splice(readAt, 1));
+  }
+  // Every line of a product draws on the same stock.
+  const baseUnitsOnTicket = new Map<string, number>();
+  for (const item of items) {
+    baseUnitsOnTicket.set(
+      item.productId,
+      roundQuantity(
+        (baseUnitsOnTicket.get(item.productId) ?? 0) + item.quantity * item.unitEquivalence
+      )
+    );
+  }
   return (
     <div>
       <div className="sales-ticket-head" data-testid="sales-ticket-head">
@@ -154,9 +185,10 @@ export function SaleCartTable({
         <span />
       </div>
       <ul aria-label={t('cart.items')}>
-        {items.map((item, index) => {
+        {lines.map(({ item, index }) => {
           const lineTotals = getLineTotals(item, priceIncludesTax);
           const isSelected = selectedItemKey === item.key;
+          const isRead = item.key === readKey;
           const isOpen = isSelected && openKey === item.key;
           const minimumQuantity = getSaleMinimumQuantity(item);
           const quantityStep = getSaleQuantityStep(item);
@@ -174,6 +206,12 @@ export function SaleCartTable({
             .flatMap(otherItem => otherItem.serialIds ?? []);
           const suggestedDiscount = discountSuggestions.get(item.productId) ?? 0;
           const pharmacy = pharmacyLines?.get(item.productId);
+          // Resumed and quoted tickets already hold their own stock rules.
+          const isShort =
+            !itemsLocked &&
+            item.tracksStock !== false &&
+            Number.isFinite(item.availableStock) &&
+            (baseUnitsOnTicket.get(item.productId) ?? 0) > item.availableStock;
           // A presentation is any line not sold in the base unit, even at equivalence 1.
           const isPresentation = item.isBaseUnit === false || item.unitEquivalence !== 1;
           const presentationLabel = t('cart.unitPresentation', {
@@ -208,7 +246,11 @@ export function SaleCartTable({
               data-testid={`sale-cart-item-${item.productSku}`}
               data-selected={isSelected}
               data-open={isOpen}
-              ref={isSelected ? selectedLineRef : undefined}
+              data-read={isRead || undefined}
+              ref={node => {
+                if (isSelected) selectedLineRef.current = node;
+                if (isRead) readLineRef.current = node;
+              }}
               className="sales-ticket-line"
             >
               <div className="sales-ticket-row">
@@ -228,16 +270,38 @@ export function SaleCartTable({
                     aria-label={t('cart.selectItem', { name: lineName })}
                     aria-expanded={isPhone ? isOpen : undefined}
                   >
-                    <span className="line-clamp-2 text-base font-semibold leading-tight text-fg1">
+                    <span
+                      className={cn(
+                        'line-clamp-2 leading-tight text-fg1',
+                        isRead
+                          ? 'font-display text-[1.375rem] font-bold'
+                          : 'text-base font-semibold'
+                      )}
+                    >
                       {item.productName}
                     </span>
                   </button>
                   <span className="sales-ticket-meta">
-                    <span className="font-mono">{item.productSku}</span>
+                    <span className="sales-ticket-ref font-mono">{item.productSku}</span>
                     {item.tracksStock !== false && Number.isFinite(item.availableStock) && (
-                      <span>
+                      <span className="sales-ticket-ref">
                         · {t('cart.stock')} {item.availableStock}
                       </span>
+                    )}
+                    {isShort && (
+                      <span
+                        className="sales-tag bg-danger-50 text-danger-700"
+                        data-testid={`cart-short-stock-${item.productSku}`}
+                      >
+                        {item.availableStock > 0
+                          ? t('cart.shortStock', { count: item.availableStock })
+                          : t('cart.noStock')}
+                      </span>
+                    )}
+                    {item.weightSource && (
+                      <SalesTag tone="neutral" testId={`cart-weight-source-${item.productSku}`}>
+                        {t(`cart.weightSource.${item.weightSource}`)}
+                      </SalesTag>
                     )}
                     {showsUnitPicker && (
                       <select

@@ -39,17 +39,16 @@ import {
   type ColombiaPrePayrollResult,
 } from '../../services/payroll/calculator.js';
 import {
-  freezeColombiaPayrollPolicy,
-  resolveColombiaPayrollPolicy,
+  resolveColombiaPayrollPolicySegments,
   type ColombiaPayrollPolicy,
 } from '../../services/payroll/policy.js';
+import { readTenantPayrollAnnualOverrides } from '../../services/payroll/annual-overrides.js';
 import {
   getAdjustmentPayrollRunPreparation,
   prepareRegularPayrollRunAuthority,
   type RegularPayrollEmployeeAuthority,
 } from '../../services/payroll/preparation.js';
 import { resolveTenantBusinessClock } from '../../services/pharmacy/business-clock.js';
-import { addCalendarDays } from '../../services/reports/day-window.js';
 import {
   advancePayrollRunInput,
   createPayrollRunInput,
@@ -181,11 +180,55 @@ function requirePeriod(
   return period;
 }
 
-function requireSinglePolicy(fromDate: string, untilDate: string): ColombiaPayrollPolicy {
-  const first = freezeColombiaPayrollPolicy(fromDate);
-  const last = resolveColombiaPayrollPolicy(addCalendarDays(untilDate, -1));
-  if (!first || !last || first.policyVersion !== last.policyVersion) denyPayroll('policy');
-  return first;
+function requirePeriodPolicy(
+  tx: DatabaseInstance,
+  tenantId: string,
+  fromDate: string,
+  untilDate: string
+): ColombiaPayrollPolicy {
+  const overrides = readTenantPayrollAnnualOverrides(tx, tenantId);
+  const resolved = resolveColombiaPayrollPolicySegments(fromDate, untilDate, overrides);
+  if (!resolved.ok) {
+    denyPayroll('policy', { missingDate: resolved.missingDate });
+  }
+  return resolved.primaryPolicy;
+}
+
+function requireAdjustmentOriginalPolicy(
+  tx: DatabaseInstance,
+  tenantId: string,
+  run: PayrollRun
+): ColombiaPayrollPolicy {
+  if (run.originalRunId === null) denyPayroll('adjustment');
+  const original = tx
+    .select({
+      id: payrollRuns.id,
+      approvedRevision: payrollRuns.approvedRevision,
+    })
+    .from(payrollRuns)
+    .where(
+      and(
+        eq(payrollRuns.tenantId, tenantId),
+        eq(payrollRuns.id, run.originalRunId),
+        eq(payrollRuns.status, 'approved')
+      )
+    )
+    .get();
+  if (!original || original.approvedRevision === null) denyPayroll('adjustment');
+  const revision = tx
+    .select({ policySnapshot: payrollRunRevisions.policySnapshot })
+    .from(payrollRunRevisions)
+    .where(
+      and(
+        eq(payrollRunRevisions.tenantId, tenantId),
+        eq(payrollRunRevisions.runId, original.id),
+        eq(payrollRunRevisions.revision, original.approvedRevision),
+        eq(payrollRunRevisions.status, 'complete')
+      )
+    )
+    .get();
+  if (!revision) denyPayroll('adjustment');
+  return structuredClone(revision.policySnapshot) as ColombiaPayrollPolicy;
 }
 
 function requireRun(
@@ -427,9 +470,20 @@ function prepareEmployee(
 ): PreparedEmployee {
   const reviewRef = (field: string) =>
     `payroll_review:${ctx.envelope.operationId}:${employee.userId}:${field}`;
-  const policySource = payrollPreparedSource('policy', policy.policyVersion, null, {
-    ...policy,
-  });
+  const policySources =
+    policy.policySegments && policy.policySegments.length > 1
+      ? policy.policySegments.map(segment =>
+          payrollPreparedSource('policy', segment.policyVersion, null, {
+            ...policy,
+            policyVersion: segment.policyVersion,
+            effectiveFrom: segment.fromDate,
+            effectiveUntil: segment.untilDate,
+            weeklyRegularSeconds: segment.weeklyRegularSeconds,
+            restDayPremiumRate: segment.restDayPremiumRate,
+          })
+        )
+      : [payrollPreparedSource('policy', policy.policyVersion, null, { ...policy })];
+  const policyIds = policySources.map(source => source.sourceId);
   let profile: typeof payrollEmployeeProfiles.$inferSelect;
   let profileEvidence: PayrollEmployeeProfileSnapshot;
   let contract: EmploymentContractRow;
@@ -477,43 +531,46 @@ function prepareEmployee(
     transportAssistance: [reviewRef('transport_assistance')],
     benefits: [reviewRef('benefits')],
   };
-  let calculation = calculateColombiaPrePayroll({
-    policyDate: period.fromDate,
-    policyAcknowledged: input.policyAcknowledged,
-    currencyCode: period.currencyCode,
-    contract: {
-      id: contract.id,
-      version: contractEvidence.version,
-      payBasis: contractEvidence.terms.pay.basis,
-      payAmount: contractEvidence.terms.pay.amount,
-      integralSalary: profileEvidence.integralSalary,
-      arlRiskClass: profileEvidence.arlRiskClass,
+  let calculation = calculateColombiaPrePayroll(
+    {
+      policyDate: period.fromDate,
+      policyAcknowledged: input.policyAcknowledged,
+      currencyCode: period.currencyCode,
+      contract: {
+        id: contract.id,
+        version: contractEvidence.version,
+        payBasis: contractEvidence.terms.pay.basis,
+        payAmount: contractEvidence.terms.pay.amount,
+        integralSalary: profileEvidence.integralSalary,
+        arlRiskClass: profileEvidence.arlRiskClass,
+      },
+      settlement: {
+        payrollDays: employee.payrollDays,
+        ordinaryWorkedSeconds: employee.ordinaryWorkedSeconds,
+        employeeClassification: employee.employeeClassification,
+        holidayCalendarReviewed: employee.holidayCalendarReviewed,
+        employeeRestDayReviewed: employee.employeeRestDayReviewed,
+        contributionExemption: employee.contributionExemption,
+        contributionBaseAmount: employee.contributionBaseAmount,
+        transportAssistance: employee.transportAssistance,
+        transportAssistanceEligible: profileEvidence.transportAssistanceEligible,
+        withholding:
+          employee.withholding.status === 'complete'
+            ? {
+                ...employee.withholding,
+                sourceRefs: [reviewRef('withholding')],
+              }
+            : employee.withholding,
+        benefitsReviewed: employee.benefitsReviewed,
+        reviewSourceRefs: reviewRefs,
+      },
+      manualConcepts: employee.manualConcepts.map(concept => ({
+        ...concept,
+        sourceRefs: [reviewRef(`manual:${concept.category}:${concept.code}`)],
+      })),
     },
-    settlement: {
-      payrollDays: employee.payrollDays,
-      ordinaryWorkedSeconds: employee.ordinaryWorkedSeconds,
-      employeeClassification: employee.employeeClassification,
-      holidayCalendarReviewed: employee.holidayCalendarReviewed,
-      employeeRestDayReviewed: employee.employeeRestDayReviewed,
-      contributionExemption: employee.contributionExemption,
-      contributionBaseAmount: employee.contributionBaseAmount,
-      transportAssistance: employee.transportAssistance,
-      transportAssistanceEligible: profileEvidence.transportAssistanceEligible,
-      withholding:
-        employee.withholding.status === 'complete'
-          ? {
-              ...employee.withholding,
-              sourceRefs: [reviewRef('withholding')],
-            }
-          : employee.withholding,
-      benefitsReviewed: employee.benefitsReviewed,
-      reviewSourceRefs: reviewRefs,
-    },
-    manualConcepts: employee.manualConcepts.map(concept => ({
-      ...concept,
-      sourceRefs: [reviewRef(`manual:${concept.category}:${concept.code}`)],
-    })),
-  });
+    { policy }
+  );
 
   const additionalBlockers = new Set(attendance.blockers);
   if (
@@ -562,12 +619,12 @@ function prepareEmployee(
       attendanceIds: attendance.attendanceIds,
       attendanceCorrectionVersions: attendance.correctionVersions,
       reconciliationIds: attendance.reconciliationIds,
-      policyIds: [policy.policyVersion],
+      policyIds,
       settlementReview: settlementSnapshot(ctx, input, employee),
       adjustmentSource,
       sourceCutoff,
     },
-    sources: [...authoritySources, ...attendance.sources, policySource],
+    sources: [...authoritySources, ...attendance.sources, ...policySources],
     calculation: finalCalculation,
   };
 }
@@ -674,7 +731,10 @@ export async function recalculatePayrollRun(
       const before = requireRun(tx, ctx.tenantId, input.runId, input.expectedVersion);
       if (before.status !== 'draft') denyPayroll('state');
       const period = requirePeriod(tx, ctx.tenantId, before.periodId);
-      const policy = requireSinglePolicy(period.fromDate, period.untilDate);
+      const policy =
+        before.kind === 'adjustment'
+          ? requireAdjustmentOriginalPolicy(tx, ctx.tenantId, before)
+          : requirePeriodPolicy(tx, ctx.tenantId, period.fromDate, period.untilDate);
       const regularAuthority =
         before.kind === 'regular'
           ? prepareRegularPayrollRunAuthority(tx, ctx.tenantId, before, period, timeZone)
@@ -844,7 +904,7 @@ async function advancePayrollRun(
     ctx,
     tx => {
       const before = requireRun(tx, ctx.tenantId, input.runId, input.expectedVersion);
-      requirePeriod(tx, ctx.tenantId, before.periodId);
+      const period = requirePeriod(tx, ctx.tenantId, before.periodId);
       if (
         before.currentRevision !== input.expectedRevision ||
         (transition === 'reviewed' && before.status !== 'draft') ||
@@ -853,7 +913,11 @@ async function advancePayrollRun(
       )
         denyPayroll('state');
       const revision = tx
-        .select({ id: payrollRunRevisions.id, status: payrollRunRevisions.status })
+        .select({
+          id: payrollRunRevisions.id,
+          status: payrollRunRevisions.status,
+          policySnapshot: payrollRunRevisions.policySnapshot,
+        })
         .from(payrollRunRevisions)
         .where(
           and(
@@ -864,6 +928,17 @@ async function advancePayrollRun(
         )
         .get();
       if (!revision || revision.status !== 'complete') denyPayroll('blocked');
+      if (before.kind === 'regular' && transition === 'reviewed') {
+        const currentPolicy = requirePeriodPolicy(
+          tx,
+          ctx.tenantId,
+          period.fromDate,
+          period.untilDate
+        );
+        if (hashCanonicalInput(revision.policySnapshot) !== hashCanonicalInput(currentPolicy)) {
+          denyPayroll('authority_changed');
+        }
+      }
       const incomplete = tx
         .select({ id: payrollEmployeeResults.id })
         .from(payrollEmployeeResults)

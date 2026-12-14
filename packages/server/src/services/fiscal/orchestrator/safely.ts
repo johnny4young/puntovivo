@@ -59,6 +59,10 @@ export async function safelyEmitFiscalDocument(args: {
   kind: FiscalDocumentKind;
   // explicit `| undefined` per the optional-args pattern.
   originalCufe?: string | undefined;
+  originalKind?: FiscalDocumentKind | undefined;
+  originalDocumentNumber?: string | undefined;
+  correctionConceptCode?: string | undefined;
+  correctionDescription?: string | undefined;
   reasonCode?: string | undefined;
 }): Promise<EmitFiscalDocumentResult | null> {
   try {
@@ -72,6 +76,10 @@ export async function safelyEmitFiscalDocument(args: {
       saleId: args.saleId,
       kind: args.kind,
       originalCufe: args.originalCufe,
+      originalKind: args.originalKind,
+      originalDocumentNumber: args.originalDocumentNumber,
+      correctionConceptCode: args.correctionConceptCode,
+      correctionDescription: args.correctionDescription,
       reasonCode: args.reasonCode,
     });
     if (result) {
