@@ -217,17 +217,25 @@ describe('ProductsPage semantic-search module gate', () => {
     });
   });
 
-  it('only enables the realized-margin query for admins', () => {
+  it('only enables the realized-margin query for admins when toggled on demand', () => {
     useIsModuleActiveMock.mockReturnValue(false);
-    render(<ProductsPage />);
+    const { unmount } = render(<ProductsPage />);
+    expect(screen.queryByTestId('toggle-product-margin-column')).not.toBeInTheDocument();
     expect(marginUseQueryMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ limit: 500 }),
       expect.objectContaining({ enabled: false })
     );
+    unmount();
 
     marginUseQueryMock.mockClear();
     useAuthMock.mockReturnValue({ user: { id: 'u-admin', role: 'admin' } });
     render(<ProductsPage />);
+    expect(marginUseQueryMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 500 }),
+      expect.objectContaining({ enabled: false, staleTime: 5 * 60_000 })
+    );
+
+    fireEvent.click(screen.getByTestId('toggle-product-margin-column'));
     expect(marginUseQueryMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ limit: 500 }),
       expect.objectContaining({ enabled: true, staleTime: 5 * 60_000 })
