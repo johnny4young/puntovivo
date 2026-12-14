@@ -243,6 +243,8 @@ export async function voidSale(
           subtotal: existing.subtotal,
           taxAmount: existing.taxAmount,
           discountAmount: existing.discountAmount,
+          tipAmount: existing.tipAmount,
+          serviceChargeAmount: existing.serviceChargeAmount,
           // The void document mirrors the 2-decimal gross the sale was invoiced at.
           total: roundMoney(existing.total - existing.roundingAdjustment),
         },

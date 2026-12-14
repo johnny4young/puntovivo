@@ -46,7 +46,10 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { CONSUMIDOR_FINAL, type FiscalEnvironment } from '../cufe.js';
 import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
-import { resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
+import {
+  resolveDianDiscrepancyResponse,
+  validateColombiaMonetaryTotals,
+} from '../packs/co/ubl21-xml.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import type { EmitFiscalDocumentResult } from './types.js';
 import {
@@ -169,6 +172,8 @@ export async function enqueueFiscalEmission(args: {
       subtotal: sales.subtotal,
       taxAmount: sales.taxAmount,
       discountAmount: sales.discountAmount,
+      tipAmount: sales.tipAmount,
+      serviceChargeAmount: sales.serviceChargeAmount,
       total: sales.total,
       roundingAdjustment: sales.roundingAdjustment,
     })
@@ -203,6 +208,8 @@ export async function enqueueFiscalEmission(args: {
       subtotal: sale.subtotal,
       taxAmount: sale.taxAmount,
       discountAmount: sale.discountAmount,
+      tipAmount: sale.tipAmount,
+      serviceChargeAmount: sale.serviceChargeAmount,
       // The document carries the 2-decimal gross; payable rounding is settlement only.
       total: roundMoney(sale.total - sale.roundingAdjustment),
     },
@@ -323,6 +330,8 @@ export async function enqueueFiscalEmission(args: {
     incAmount: headerTaxTotals.incAmount,
     icaAmount: 0,
     discountAmount: documentAmounts.discountAmount,
+    tipAmount: documentAmounts.tipAmount ?? 0,
+    serviceChargeAmount: documentAmounts.serviceChargeAmount ?? 0,
     totalAmount: documentAmounts.total,
     lines: adapterLines,
     originalCufe: args.originalCufe ?? issuedCufe(originalDocument),
@@ -339,6 +348,19 @@ export async function enqueueFiscalEmission(args: {
       args.log.warn(
         { tenantId, kind, reason: discrepancy.ok ? 'original_not_issued' : discrepancy.reason },
         'fiscal note is not valid for DIAN; skipping enqueue before numbering'
+      );
+      return null;
+    }
+  }
+
+  if (adapter.countryCode === 'CO') {
+    // A stale tax header keeps its own error instead of reading as a bad total.
+    assertFiscalTaxHeaderParity(documentAmounts.taxAmount, headerTaxTotals);
+    const monetaryCheck = validateColombiaMonetaryTotals(adapterTemplate);
+    if (!monetaryCheck.ok) {
+      args.log.warn(
+        { tenantId, kind, reason: monetaryCheck.message },
+        'fiscal totals do not reconcile; skipping enqueue before numbering'
       );
       return null;
     }

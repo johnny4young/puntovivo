@@ -375,6 +375,8 @@ export async function runFreshSale(
             subtotal,
             taxAmount,
             discountAmount: headerDiscount,
+            tipAmount,
+            serviceChargeAmount,
             // Fiscal documents keep the 2-decimal gross; payable rounding
             // is a settlement detail recorded on the sale row.
             total: grossTotal,
