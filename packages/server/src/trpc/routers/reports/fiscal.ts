@@ -71,7 +71,54 @@ import {
   FISCAL_XML_MIME_UTF8,
   type ServerExportEnvelope,
 } from '../../../services/exports/envelope.js';
+import { computeDianContingencyDeadline } from '../../../services/fiscal/packs/co/dian-adapter.js';
 import { writeAuditLog } from '../../../services/audit-logs.js';
+
+export interface FiscalContingencySummary {
+  /** `legacy_08` marks rows labelled before causes were recorded. */
+  typeCode: '03' | '04' | '08' | 'legacy_08';
+  cause: 'issuer_outage' | 'dian_outage' | 'unknown';
+  startedAt: string;
+  serviceRestoredAt: string | null;
+  deadlineAt: string | null;
+  isExpired: boolean;
+}
+
+/** Contingency data of a signed document; null when it is only waiting for a retry. */
+export function parseContingencySummary(
+  status: string,
+  emittedAt: string,
+  providerResponse: unknown
+): FiscalContingencySummary | null {
+  const signed = (providerResponse ?? {}) as Record<string, unknown>;
+  const readText = (value: unknown) => (typeof value === 'string' && value ? value : null);
+  const rawType = signed.contingencyType;
+  if (rawType !== '03' && rawType !== '04' && rawType !== '08') return null;
+
+  const cause =
+    signed.contingencyCause === 'issuer_outage' || signed.contingencyCause === 'dian_outage'
+      ? signed.contingencyCause
+      : 'unknown';
+  const startedAt = readText(signed.contingencyStartedAt) ?? emittedAt;
+  const serviceRestoredAt = readText(signed.serviceRestoredAt);
+  const { deadlineAtIso: deadlineAt } = computeDianContingencyDeadline(
+    startedAt,
+    serviceRestoredAt
+  );
+  return {
+    typeCode: rawType === '08' && cause === 'unknown' ? 'legacy_08' : rawType,
+    cause,
+    startedAt,
+    serviceRestoredAt,
+    deadlineAt,
+    // The legal clock only runs once the service is back.
+    isExpired:
+      status === 'contingency' &&
+      serviceRestoredAt !== null &&
+      deadlineAt !== null &&
+      Date.parse(deadlineAt) < Date.now(),
+  };
+}
 
 const UNRESOLVED_FISCAL_INTENT_STATUSES = [
   'queued',
@@ -87,42 +134,6 @@ function safeFiscalIntentReason(lastError: unknown): string | null {
   if (typeof value.reason === 'string') return value.reason.slice(0, 120);
   if (typeof value.code === 'string') return value.code.slice(0, 120);
   return null;
-}
-
-const CONTINGENCY_DEADLINE_ALERT_MS = 12 * 60 * 60 * 1000;
-
-export type FiscalContingencyDeadlineStatus = 'ok' | 'approaching' | 'expired';
-
-function extractContingencyDeadline(
-  status: string,
-  providerResponse: unknown
-): {
-  contingencyDeadlineAt: string | null;
-  contingencyDeadlineStatus: FiscalContingencyDeadlineStatus | null;
-} {
-  if (
-    !providerResponse ||
-    typeof providerResponse !== 'object' ||
-    Array.isArray(providerResponse)
-  ) {
-    return { contingencyDeadlineAt: null, contingencyDeadlineStatus: null };
-  }
-  const raw = (providerResponse as Record<string, unknown>).contingencyDeadlineAt;
-  const deadlineAt = typeof raw === 'string' && Number.isFinite(Date.parse(raw)) ? raw : null;
-  if (!deadlineAt) {
-    return { contingencyDeadlineAt: null, contingencyDeadlineStatus: null };
-  }
-  if (status !== 'contingency') {
-    return { contingencyDeadlineAt: deadlineAt, contingencyDeadlineStatus: null };
-  }
-  const remainingMs = Date.parse(deadlineAt) - Date.now();
-  const contingencyDeadlineStatus: FiscalContingencyDeadlineStatus =
-    remainingMs <= 0
-      ? 'expired'
-      : remainingMs <= CONTINGENCY_DEADLINE_ALERT_MS
-        ? 'approaching'
-        : 'ok';
-  return { contingencyDeadlineAt: deadlineAt, contingencyDeadlineStatus };
 }
 
 /** Shape returned by `reports.fiscal.list` — one row per fiscal document. */
@@ -144,6 +155,7 @@ const LIST_SELECT_COLUMNS = {
   currencyCode: fiscalDocuments.currencyCode,
   emittedAt: fiscalDocuments.emittedAt,
   providerId: fiscalDocuments.providerId,
+  providerResponse: fiscalDocuments.providerResponse,
   retries: fiscalDocuments.retries,
   resolutionNumber: fiscalNumberingResolutions.resolutionNumber,
   // : presence-only flag (boolean) so the list UI knows
@@ -251,7 +263,7 @@ export const fiscalReportsRouter = router({
     const items = rows.map(({ providerResponse, ...row }) => ({
       ...row,
       maturity: maturityForProvider(row.providerId),
-      ...extractContingencyDeadline(row.status, providerResponse),
+      contingency: parseContingencySummary(row.status, row.emittedAt, providerResponse),
     }));
     const totalRow = await ctx.db
       .select({ total: count() })
@@ -437,8 +449,17 @@ export const fiscalReportsRouter = router({
       componentsByLine.set(component.fiscalDocumentItemId, group);
     }
 
+    const { providerResponse: headerProviderResponse, ...headerRest } = header;
     return {
-      header: { ...header, maturity: maturityForProvider(header.providerId) },
+      header: {
+        ...headerRest,
+        maturity: maturityForProvider(headerRest.providerId),
+        contingency: parseContingencySummary(
+          headerRest.status,
+          headerRest.emittedAt,
+          headerProviderResponse
+        ),
+      },
       lines: lines.map(line => ({
         ...line,
         taxComponents: componentsByLine.get(line.id) ?? [
@@ -547,62 +568,6 @@ export const fiscalReportsRouter = router({
       return { rearmed: true as const, outboxRowId: row.id };
     }
 
-    // Legacy stranded rows where the outbox was previously marked `accepted`
-    // even though the fiscal document remained in `sent` or `contingency`.
-    if (row.status === 'accepted' && (doc.status === 'sent' || doc.status === 'contingency')) {
-      const targetOutboxStatus = doc.status === 'sent' ? 'awaiting_confirmation' : 'contingency';
-      const rearmedLegacy = ctx.db.transaction(
-        tx => {
-          const activeExists = tx
-            .select({ id: fiscalOutbox.id })
-            .from(fiscalOutbox)
-            .where(
-              and(
-                eq(fiscalOutbox.tenantId, ctx.tenantId),
-                eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId),
-                inArray(fiscalOutbox.status, [
-                  'queued',
-                  'submitting',
-                  'awaiting_confirmation',
-                  'retrying',
-                  'contingency',
-                ])
-              )
-            )
-            .get();
-          if (activeExists) return false;
-          const updated = tx
-            .update(fiscalOutbox)
-            .set({
-              status: targetOutboxStatus,
-              nextRetryAt: null,
-              claimToken: null,
-              lockedAt: null,
-              priority: 1,
-              updatedAt: new Date().toISOString(),
-            })
-            .where(
-              and(
-                eq(fiscalOutbox.id, row.id),
-                eq(fiscalOutbox.tenantId, ctx.tenantId),
-                eq(fiscalOutbox.status, 'accepted')
-              )
-            )
-            .run();
-          return updated.changes === 1;
-        },
-        { behavior: 'immediate' }
-      );
-      if (!rearmedLegacy) return { rearmed: false as const };
-      if (worker) {
-        worker.allowProbeNow(ctx.tenantId);
-        worker.tickOnce(ctx.tenantId).catch(() => {
-          /* swallow */
-        });
-      }
-      return { rearmed: true as const, outboxRowId: row.id };
-    }
-
     if (row.status === 'dead_letter' || row.status === 'rejected') {
       const newOutboxId = nanoid();
       const requeued = ctx.db.transaction(
@@ -651,8 +616,7 @@ export const fiscalReportsRouter = router({
             )
             .get();
           if (!currentDoc || currentDoc.status === 'accepted') return false;
-          // Preserve `sent` / `contingency` document status so retrying a dead-lettered
-          // status-poll never downgrades `sent` to `pending` and double-emits the invoice.
+          // A sent or signed document keeps its status, so a retry never issues it twice.
           const nextOutboxStatus =
             currentDoc.status === 'sent'
               ? 'awaiting_confirmation'
@@ -673,7 +637,8 @@ export const fiscalReportsRouter = router({
               payloadVersion: row.payloadVersion,
               attempts: 0,
               nextRetryAt: null,
-              lastError: null,
+              // An attempt that may have arrived still forbids taking another number.
+              lastError: currentDoc.status === 'contingency' ? row.lastError : null,
               // The kernel claims the highest priority first; regular sales enqueue at 0.
               priority: 1,
               claimToken: null,

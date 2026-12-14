@@ -1,5 +1,5 @@
 /**
- * Reconciler, contingency retransmission, circuit breaker, retryDocument & cash-close tests (#662).
+ * Reconciler, contingency retransmission, circuit breaker and document retries.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -20,7 +20,6 @@ import {
 import {
   createFiscalWorker,
   getDefaultFiscalWorker,
-  type FiscalOutageEvent,
   type FiscalOutboxPayload,
 } from '../services/fiscal/fiscal-worker.js';
 import { FiscalCircuitBreaker } from '../services/fiscal/circuit-breaker.js';
@@ -29,6 +28,8 @@ import type {
   FiscalAdapterIssueInput,
   FiscalAdapterIssueResult,
 } from '../services/fiscal/adapter.js';
+import { FiscalProviderError } from '../services/fiscal/errors.js';
+import { __withExpectedTestLogs } from '../logging/logger.js';
 import { appRouter } from '../trpc/router.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 
@@ -92,7 +93,7 @@ function makeIssueInput(
   };
 }
 
-describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDocument (#662)', () => {
+describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDocument', () => {
   let server: PuntovivoServer;
   let tenantId: string;
   let userId: string;
@@ -132,7 +133,7 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
         set: { countryCode: 'CO', updatedAt: nowIso },
       });
 
-    resolutionId = `res-662-${nanoid(6)}`;
+    resolutionId = `res-rec-${nanoid(6)}`;
     await db.insert(fiscalNumberingResolutions).values({
       id: resolutionId,
       tenantId,
@@ -167,11 +168,13 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     providerResponse?: Record<string, unknown> | null;
     nextRetryAt?: string | null;
     cufe?: string;
+    xmlRef?: string;
+    lastError?: Record<string, unknown>;
   }) {
     const db = getDatabase();
     const consecutive = ++consecutiveSeq;
-    const docId = `doc-662-${nanoid(6)}`;
-    const outboxId = `ob-662-${nanoid(6)}`;
+    const docId = `doc-rec-${nanoid(6)}`;
+    const outboxId = `ob-rec-${nanoid(6)}`;
     const cufe = opts?.cufe ?? `cufe-${docId}`;
     const adapterInput = makeIssueInput(tenantId, resolutionId, consecutive);
     const payload: FiscalOutboxPayload = {
@@ -203,6 +206,7 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       localeCode: 'es-CO',
       providerId: 'co-dian-direct',
       providerResponse: opts?.providerResponse ?? null,
+      xmlRef: opts?.xmlRef ?? null,
       emittedByUserId: userId,
       emittedAt: '2026-12-01T10:00:00.000Z',
     });
@@ -216,6 +220,7 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       status: opts?.outboxStatus ?? 'queued',
       attempts: 0,
       nextRetryAt: opts?.nextRetryAt ?? null,
+      lastError: opts?.lastError ?? null,
       payload: payload as unknown as Record<string, unknown>,
     });
 
@@ -225,8 +230,10 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
   function makeStubAdapter(impl: {
     issue?: FiscalAdapter['issue'];
     fetchStatus?: FiscalAdapter['fetchStatus'];
+    transmit?: NonNullable<FiscalAdapter['transmitSignedContingencyXml']>;
   }): FiscalAdapter {
     return {
+      ...(impl.transmit ? { transmitSignedContingencyXml: impl.transmit } : {}),
       providerId: 'co-dian-direct',
       countryCode: 'CO',
       maturity: 'certified',
@@ -251,7 +258,6 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
   it('keeps contingency non-terminal and reconciler retransmits when adapter recovers', async () => {
     const db = getDatabase();
     let clockMs = Date.parse('2026-12-01T10:00:00.000Z');
-    const outageEvents: FiscalOutageEvent[] = [];
 
     const issueSpy = vi.fn<FiscalAdapter['issue']>();
     issueSpy
@@ -279,7 +285,6 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       resolveAdapter: () => makeStubAdapter({ issue: issueSpy }),
       circuitCooldownMs: 30_000,
       now: () => clockMs,
-      onOutageEvent: e => outageEvents.push(e),
     });
 
     const { docId, outboxId } = await seedQueuedDoc();
@@ -294,7 +299,6 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     expect(ob1?.status).toBe('contingency');
     expect(ob1?.nextRetryAt).toBe('2026-12-01T10:00:30.000Z');
     expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').state).toBe('open');
-    expect(outageEvents.map(e => e.kind)).toEqual(['outage_started']);
 
     // 2. Advance past cooldown -> reconciler retransmits and settles to accepted, closing circuit.
     clockMs += 31_000;
@@ -306,7 +310,6 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     expect(doc2?.status).toBe('accepted');
     expect(ob2?.status).toBe('accepted');
     expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').state).toBe('closed');
-    expect(outageEvents.map(e => e.kind)).toEqual(['outage_started', 'outage_ended']);
   });
 
   it('defers sent documents to awaiting_confirmation and reconciles via fetchStatus to accepted or rejected', async () => {
@@ -349,7 +352,7 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     // Advance past first poll interval -> poll d1 returns 'sent' (stays awaiting_confirmation).
     clockMs += 11_000;
     const poll1 = await worker.reconcileOnce(tenantId);
-    expect(poll1.outcome).toBe('deferred');
+    expect(poll1.outcome).toBe('retrying');
     expect(fetchStatusSpy).toHaveBeenCalledTimes(1);
 
     // Advance further -> poll d1 returns 'accepted', poll d2 returns 'rejected'.
@@ -410,7 +413,8 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     const [doc2] = await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, d2.docId));
     const [ob2] = await db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, d2.outboxId));
     expect(doc2?.status).toBe('contingency');
-    expect((doc2?.providerResponse as Record<string, unknown>)?.circuitShortCircuited).toBe(true);
+    // It was never signed, so no legal deadline may show on it.
+    expect(doc2?.providerResponse).toBeNull();
     expect(ob2?.status).toBe('contingency');
     expect(d1.docId).not.toBe(d2.docId);
   });
@@ -456,7 +460,7 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     expect(retransmittedOrder).toEqual([urgent.documentNumber, later.documentNumber]);
   });
 
-  it('retryDocument rearms sent and contingency documents including legacy accepted outbox rows', async () => {
+  it('retryDocument rearms sent and contingency documents', async () => {
     const db = getDatabase();
     const fresh = makeFreshContextFactory({
       db,
@@ -465,21 +469,11 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       userId,
       email: userEmail,
       siteId,
-      deviceId: 'dev-662',
+      deviceId: 'dev-rec',
       defaultRole: 'admin',
     });
     const caller = appRouter.createCaller(fresh());
 
-    const legacySent = await seedQueuedDoc({
-      docStatus: 'sent',
-      outboxStatus: 'accepted',
-      nextRetryAt: null,
-    });
-    const legacyCont = await seedQueuedDoc({
-      docStatus: 'contingency',
-      outboxStatus: 'accepted',
-      nextRetryAt: null,
-    });
     const deferredSent = await seedQueuedDoc({
       docStatus: 'sent',
       outboxStatus: 'awaiting_confirmation',
@@ -498,28 +492,6 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       .spyOn(getDefaultFiscalWorker()!, 'reconcileOnce')
       .mockResolvedValue({ processed: false });
     try {
-      // Legacy stranded sent row transitions accepted -> awaiting_confirmation.
-      const rSent = await caller.reports.fiscal.retryDocument({
-        fiscalDocumentId: legacySent.docId,
-      });
-      expect(rSent.rearmed).toBe(true);
-      const [obSent] = await db
-        .select()
-        .from(fiscalOutbox)
-        .where(eq(fiscalOutbox.id, legacySent.outboxId));
-      expect(obSent?.status).toBe('awaiting_confirmation');
-
-      // Legacy stranded contingency row transitions accepted -> contingency.
-      const rCont = await caller.reports.fiscal.retryDocument({
-        fiscalDocumentId: legacyCont.docId,
-      });
-      expect(rCont.rearmed).toBe(true);
-      const [obCont] = await db
-        .select()
-        .from(fiscalOutbox)
-        .where(eq(fiscalOutbox.id, legacyCont.outboxId));
-      expect(obCont?.status).toBe('contingency');
-
       // Deferred awaiting_confirmation clears nextRetryAt and wakes reconciler.
       const rDef = await caller.reports.fiscal.retryDocument({
         fiscalDocumentId: deferredSent.docId,
@@ -552,12 +524,31 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       expect(dlDocAfter?.status).toBe('sent');
       expect(dlObNew?.status).toBe('awaiting_confirmation');
 
+      // An unsigned document that may have arrived keeps that evidence in its new attempt.
+      const lastError = {
+        errorCode: 'PROVIDER_5XX',
+        details: { providerCode: 'SUBMISSION_UNCONFIRMED' },
+      };
+      const doubtful = await seedQueuedDoc({
+        docStatus: 'contingency',
+        outboxStatus: 'dead_letter',
+        lastError,
+      });
+      const requeued = await caller.reports.fiscal.retryDocument({
+        fiscalDocumentId: doubtful.docId,
+      });
+      const [doubtfulRow] = await db
+        .select()
+        .from(fiscalOutbox)
+        .where(eq(fiscalOutbox.id, requeued.requeuedAs!));
+      expect(doubtfulRow).toMatchObject({ status: 'contingency', lastError });
+
       // Truly accepted document remains a safe no-op.
       const rAcc = await caller.reports.fiscal.retryDocument({
         fiscalDocumentId: acceptedDoc.docId,
       });
       expect(rAcc.rearmed).toBe(false);
-      expect(tickSpy.mock.calls.length + reconcileSpy.mock.calls.length).toBe(4);
+      expect(tickSpy.mock.calls.length + reconcileSpy.mock.calls.length).toBe(3);
     } finally {
       tickSpy.mockRestore();
       reconcileSpy.mockRestore();
@@ -591,73 +582,356 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').state).toBe('closed');
   });
 
-  it('preserves original contingencyStartedAt and contingencyDeadlineAt across repeated contingency failures', async () => {
+  const SIGNED_IN_OUTAGE = {
+    transmitted: false,
+    contingencyType: '04',
+    contingencyCause: 'dian_outage',
+    contingencyReason: 'DIAN_HTTP_503',
+    contingencyStartedAt: '2026-12-01T10:00:00.000Z',
+    contingencyDeadlineAt: '2026-12-03T10:00:00.000Z',
+    contingencyDeadlineBasis: 'contingency_started',
+  };
+  const seedSigned = (opts: Parameters<typeof seedQueuedDoc>[0] = {}) =>
+    seedQueuedDoc({
+      docStatus: 'contingency',
+      outboxStatus: 'contingency',
+      providerResponse: SIGNED_IN_OUTAGE,
+      xmlRef: '<Invoice>signed</Invoice>',
+      ...opts,
+    });
+  async function readBoth(seeded: { docId: string; outboxId: string }) {
     const db = getDatabase();
+    const doc = await db
+      .select()
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, seeded.docId))
+      .get();
+    const row = await db
+      .select()
+      .from(fiscalOutbox)
+      .where(eq(fiscalOutbox.id, seeded.outboxId))
+      .get();
+    return { doc: doc!, row: row! };
+  }
+  const unavailable = (providerCode = 'DIAN_HTTP_503', details = {}) =>
+    new FiscalProviderError('PROVIDER_5XX', { message: 'down', providerCode, details });
+
+  it('keeps sending the same signed XML, however long the outage lasts', async () => {
     let clockMs = Date.parse('2026-12-01T10:00:00.000Z');
-
-    const issueSpy = vi.fn<FiscalAdapter['issue']>().mockImplementation(async () => ({
-      cufe: 'cufe-cont-preserve',
-      status: 'contingency',
-      providerId: 'co-dian-direct',
-      providerResponse: {
-        transmitted: false,
-        contingencyReason: 'DIAN_HTTP_503',
-        contingencyStartedAt: new Date(clockMs).toISOString(),
-        contingencyDeadlineAt: new Date(clockMs + 48 * 60 * 60 * 1000).toISOString(),
-      },
-      xmlRef: '<Invoice>contingency</Invoice>',
-    }));
-
+    const issue = vi.fn<FiscalAdapter['issue']>();
+    const transmit = vi.fn(async () => {
+      throw unavailable();
+    });
     const worker = createFiscalWorker({
-      db,
-      resolveAdapter: () => makeStubAdapter({ issue: issueSpy }),
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({ issue, transmit }),
       circuitCooldownMs: 30_000,
       now: () => clockMs,
     });
-    const { docId } = await seedQueuedDoc();
+    const seeded = await seedSigned();
 
-    // First failure at 10:00 sets original deadline 2026-12-03T10:00:00.000Z.
-    await worker.tickOnce(tenantId);
-    // Advance 2 hours and retry — second failure MUST NOT slide the deadline to 12:00.
-    clockMs += 2 * 60 * 60 * 1000;
-    await worker.reconcileOnce(tenantId);
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await worker.reconcileOnce(tenantId);
+      clockMs += 60 * 60_000;
+    }
 
-    const [doc] = await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, docId));
-    const resp = doc?.providerResponse as Record<string, unknown>;
-    expect(resp?.contingencyStartedAt).toBe('2026-12-01T10:00:00.000Z');
-    expect(resp?.contingencyDeadlineAt).toBe('2026-12-03T10:00:00.000Z');
+    expect(issue).not.toHaveBeenCalled();
+    expect(transmit).toHaveBeenCalledTimes(12);
+    expect(transmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signedXml: '<Invoice>signed</Invoice>', cufe: seeded.cufe })
+    );
+    const { doc, row } = await readBoth(seeded);
+    expect(doc).toMatchObject({ status: 'contingency', retries: 12 });
+    expect(doc.providerResponse).toEqual(SIGNED_IN_OUTAGE);
+    expect(row).toMatchObject({ status: 'contingency', attempts: 0 });
   });
 
-  it('checks fetchStatus before re-issuing an already-transmitted contingency document to avoid duplicate rejection', async () => {
-    const db = getDatabase();
-    const issueSpy = vi.fn<FiscalAdapter['issue']>();
-    const fetchStatusSpy = vi.fn<FiscalAdapter['fetchStatus']>().mockResolvedValueOnce('accepted');
-
+  it('starts the 48 hours and releases the waiting documents when DIAN answers again', async () => {
+    let clockMs = Date.parse('2026-12-04T10:00:00.000Z');
+    const transmit = vi
+      .fn<NonNullable<FiscalAdapter['transmitSignedContingencyXml']>>()
+      .mockRejectedValueOnce(unavailable())
+      .mockImplementation(async input => ({
+        cufe: input.cufe,
+        status: 'accepted',
+        providerId: 'co-dian-direct',
+        providerResponse: { ...input.previousProviderResponse, transmitted: true },
+        xmlRef: input.signedXml,
+      }));
     const worker = createFiscalWorker({
-      db,
-      resolveAdapter: () => makeStubAdapter({ issue: issueSpy, fetchStatus: fetchStatusSpy }),
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({ transmit }),
+      circuitCooldownMs: 30_000,
+      now: () => clockMs,
     });
-
-    const { docId, outboxId } = await seedQueuedDoc({
-      docStatus: 'contingency',
-      outboxStatus: 'contingency',
-      cufe: 'real-cufe-already-processed-by-dian',
+    const first = await seedSigned();
+    const waiting = await seedSigned({ nextRetryAt: '2099-01-01T00:00:00.000Z' });
+    const issuerSide = await seedSigned({
+      nextRetryAt: '2099-01-01T00:00:00.000Z',
       providerResponse: {
-        transmitted: true,
-        contingencyDeadlineAt: '2026-12-03T10:00:00.000Z',
+        ...SIGNED_IN_OUTAGE,
+        contingencyType: '03',
+        contingencyCause: 'issuer_outage',
       },
-      nextRetryAt: null,
     });
 
-    const r = await worker.reconcileOnce(tenantId);
-    expect(r.outcome).toBe('completed');
-    expect(fetchStatusSpy).toHaveBeenCalledTimes(1);
-    expect(issueSpy).not.toHaveBeenCalled();
+    await worker.reconcileOnce(tenantId);
+    expect((await readBoth(waiting)).doc.providerResponse).toEqual(SIGNED_IN_OUTAGE);
+    clockMs += 31_000;
+    await worker.reconcileOnce(tenantId);
 
-    const [doc] = await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, docId));
-    const [ob] = await db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outboxId));
-    expect(doc?.status).toBe('accepted');
-    expect(ob?.status).toBe('accepted');
+    expect((await readBoth(first)).doc.status).toBe('accepted');
+    const held = await readBoth(waiting);
+    expect(held.row.nextRetryAt).toBeNull();
+    expect(held.doc.providerResponse).toMatchObject({
+      serviceRestoredAt: '2026-12-04T10:00:31.000Z',
+      contingencyDeadlineAt: '2026-12-06T10:00:31.000Z',
+      contingencyDeadlineBasis: 'service_restored',
+    });
+    const other = await readBoth(issuerSide);
+    expect(other.row.nextRetryAt).toBeNull();
+    expect(other.doc.providerResponse).not.toHaveProperty('serviceRestoredAt');
+  });
+
+  it('signs the next sale in contingency when the outage is already proved', async () => {
+    const clockMs = Date.parse('2026-12-01T12:00:00.000Z');
+    const issue = vi.fn<FiscalAdapter['issue']>().mockImplementation(async input => ({
+      cufe: `cufe-${input.resolution.consecutive}`,
+      status: 'contingency',
+      providerId: 'co-dian-direct',
+      providerResponse: SIGNED_IN_OUTAGE,
+      xmlRef: '<Invoice>signed</Invoice>',
+    }));
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({ issue, transmit: vi.fn() }),
+      circuitCooldownMs: 60_000,
+      now: () => clockMs,
+    });
+    await seedQueuedDoc();
+    const second = await seedQueuedDoc();
+    await worker.tickOnce(tenantId);
+    await worker.tickOnce(tenantId);
+
+    expect(issue.mock.calls.map(([input]) => input.knownOutage)).toEqual([
+      undefined,
+      {
+        cause: 'dian_outage',
+        reasonCode: 'DIAN_HTTP_503',
+        startedAtIso: '2026-12-01T12:00:00.000Z',
+      },
+    ]);
+    const { doc, row } = await readBoth(second);
+    expect(doc).toMatchObject({ status: 'contingency', xmlRef: '<Invoice>signed</Invoice>' });
+    expect(row).toMatchObject({
+      status: 'contingency',
+      attempts: 0,
+      nextRetryAt: '2026-12-01T12:01:00.000Z',
+    });
+    expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').failureCount).toBe(1);
+  });
+
+  it('waits unsigned after a timeout, and knows which document may have arrived', async () => {
+    let clockMs = Date.parse('2026-12-01T12:00:00.000Z');
+    const issue = vi
+      .fn<FiscalAdapter['issue']>()
+      .mockRejectedValueOnce(unavailable('SUBMISSION_UNCONFIRMED'))
+      .mockImplementation(async input => ({
+        cufe: `cufe-${input.resolution.consecutive}`,
+        status: 'accepted',
+        providerId: 'co-dian-direct',
+        providerResponse: null,
+        xmlRef: '<Invoice/>',
+      }));
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({ issue, transmit: vi.fn() }),
+      circuitCooldownMs: 30_000,
+      now: () => clockMs,
+    });
+    const timedOut = await seedQueuedDoc();
+    const neverSent = await seedQueuedDoc();
+    await worker.tickOnce(tenantId);
+    await worker.tickOnce(tenantId);
+    expect(issue).toHaveBeenCalledTimes(1);
+    expect((await readBoth(neverSent)).row).toMatchObject({ status: 'contingency', attempts: 0 });
+
+    const makeDue = () =>
+      getDatabase()
+        .update(fiscalOutbox)
+        .set({ nextRetryAt: null })
+        .where(eq(fiscalOutbox.id, timedOut.outboxId));
+    // Waiting for the open circuit must not erase that the first attempt timed out.
+    await makeDue();
+    await worker.tickOnce(tenantId);
+    expect(issue).toHaveBeenCalledTimes(1);
+    clockMs += 31_000;
+    await makeDue();
+    await worker.tickOnce(tenantId);
+    await worker.tickOnce(tenantId);
+    const unconfirmed = new Map(
+      issue.mock.calls.map(([i]) => [i.resolution.documentNumber, i.submissionUnconfirmed])
+    );
+    expect(unconfirmed.get(timedOut.documentNumber)).toBe(true);
+    expect(unconfirmed.get(neverSent.documentNumber)).toBe(false);
+  });
+
+  it.each([
+    ['AUTH_FAILED', 'contingency'],
+    ['PROVIDER_REJECTED', 'rejected'],
+  ] as const)('after %s a signed document ends as %s', async (kind, status) => {
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () =>
+        makeStubAdapter({
+          transmit: async () => {
+            throw new FiscalProviderError(kind, { message: 'no' });
+          },
+        }),
+    });
+    const seeded = await seedSigned();
+    await __withExpectedTestLogs(
+      [{ level: 'warn', module: 'fiscal-outbox-worker', message: 'outbox row failed' }],
+      async () => {
+        expect((await worker.reconcileOnce(tenantId)).outcome).toBe('dead_letter');
+      }
+    );
+    expect((await readBoth(seeded)).doc.status).toBe(status);
+  });
+
+  it('does not take a contingency number for a document that may have arrived', async () => {
+    const now = () => Date.parse('2026-12-01T12:00:00.000Z');
+    const breaker = new FiscalCircuitBreaker({ now });
+    breaker.recordFailure(
+      tenantId,
+      'co-dian-direct',
+      'ISSUER_NETWORK_UNAVAILABLE',
+      now(),
+      'issuer_outage'
+    );
+    const issue = vi.fn<FiscalAdapter['issue']>();
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => makeStubAdapter({ issue, transmit: vi.fn() }),
+      circuitBreaker: breaker,
+      now,
+    });
+    const doubtful = await seedQueuedDoc({
+      lastError: {
+        errorCode: 'PROVIDER_5XX',
+        details: { providerCode: 'SUBMISSION_UNCONFIRMED' },
+      },
+    });
+    await worker.tickOnce(tenantId);
+    expect(issue).not.toHaveBeenCalled();
+    expect((await readBoth(doubtful)).row.status).toBe('contingency');
+  });
+
+  it('a number DIAN already holds does not count as an outage', async () => {
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () =>
+        makeStubAdapter({
+          transmit: async () => {
+            throw unavailable('DIAN_STATUS_UNCONFIRMED');
+          },
+        }),
+    });
+    const seeded = await seedSigned();
+    await worker.reconcileOnce(tenantId);
+    expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').state).toBe('closed');
+    expect((await readBoth(seeded)).row.status).toBe('contingency');
+  });
+
+  it('never issues a document again under another provider', async () => {
+    const issue = vi.fn<FiscalAdapter['issue']>();
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => ({ ...makeStubAdapter({ issue }), providerId: 'mock-co' }),
+    });
+    const signed = await seedSigned();
+    const sent = await seedQueuedDoc({ docStatus: 'sent', outboxStatus: 'awaiting_confirmation' });
+    await worker.reconcileOnce(tenantId);
+    await worker.reconcileOnce(tenantId);
+    expect(issue).not.toHaveBeenCalled();
+    expect((await readBoth(signed)).doc.status).toBe('contingency');
+    expect((await readBoth(sent)).doc.status).toBe('sent');
+  });
+
+  it('a declared outage makes a note wait without spending its attempts', async () => {
+    const db = getDatabase();
+    const before = await db.select().from(tenants).where(eq(tenants.id, tenantId)).get();
+    await db
+      .update(tenants)
+      .set({ settings: { fiscal: { co: { dianOutageDeclared: true } } } })
+      .where(eq(tenants.id, tenantId));
+    try {
+      const worker = createFiscalWorker({
+        db,
+        resolveAdapter: () =>
+          makeStubAdapter({
+            issue: async () => {
+              throw unavailable('DIAN_OUTAGE_DECLARED', { contingencyCause: 'dian_outage' });
+            },
+            transmit: vi.fn(),
+          }),
+      });
+      const note = await seedQueuedDoc();
+      await worker.tickOnce(tenantId);
+      const { doc, row } = await readBoth(note);
+      expect(doc.status).toBe('contingency');
+      expect(row).toMatchObject({ status: 'contingency', attempts: 0 });
+      expect(worker.getCircuitSnapshot(tenantId, 'co-dian-direct').state).toBe('closed');
+    } finally {
+      await db.update(tenants).set({ settings: before!.settings }).where(eq(tenants.id, tenantId));
+    }
+  });
+
+  it('treats an attempt cut by a crash as possibly sent, and warns once per deadline', async () => {
+    const issue = vi.fn<FiscalAdapter['issue']>().mockImplementation(async input => ({
+      cufe: `cufe-${input.resolution.consecutive}`,
+      status: 'accepted',
+      providerId: 'co-dian-direct',
+      providerResponse: null,
+      xmlRef: '<Invoice/>',
+    }));
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const crashed = await seedQueuedDoc();
+    await getDatabase()
+      .update(fiscalOutbox)
+      .set({ status: 'submitting', claimToken: 'dead', lockedAt: '2026-01-01T00:00:00.000Z' })
+      .where(eq(fiscalOutbox.id, crashed.outboxId));
+    const urgent = await seedSigned({
+      nextRetryAt: '2099-01-01T00:00:00.000Z',
+      providerResponse: {
+        ...SIGNED_IN_OUTAGE,
+        serviceRestoredAt: '2026-12-01T10:00:00.000Z',
+        contingencyDeadlineAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+    });
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      tenantIdsProvider: async () => [tenantId],
+      resolveAdapter: () => makeStubAdapter({ issue }),
+      intervalMs: 10,
+      log: log as never,
+    });
+    worker.start();
+    const ticked = vi.fn();
+    await vi.waitFor(() => {
+      ticked();
+      expect(issue).toHaveBeenCalledTimes(1);
+      expect(ticked.mock.calls.length).toBeGreaterThan(3);
+    });
+    await worker.stop();
+
+    expect(issue.mock.calls[0]![0].submissionUnconfirmed).toBe(true);
+    expect(log.warn.mock.calls.filter(([, text]) => /deadline/.test(String(text)))).toEqual([
+      [
+        expect.objectContaining({ fiscalDocumentId: urgent.docId }),
+        'fiscal contingency deadline approaching',
+      ],
+    ]);
   });
 
   it('migration 0125 revives only the latest accepted outbox row for sent/contingency docs and keeps foreign keys intact', async () => {

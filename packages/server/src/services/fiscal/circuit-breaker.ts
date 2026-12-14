@@ -1,16 +1,11 @@
 /**
- * Per-tenant fiscal provider circuit breaker.
- *
- * Prevents cascading 20–60s timeouts across queued documents when DIAN (or
- * another fiscal authority) is unreachable. After a confirmed transport/5xx
- * outage for a `(tenantId, providerId)` pair, the breaker opens for a bounded
- * cooldown window: subsequent queued documents short-circuit straight into
- * contingency without waiting on their own network timeout, while recording
- * exact `outage_started` and `outage_ended` timestamps for auditability and
- * contingency deadline tracking.
+ * Per-tenant circuit breaker for the fiscal provider: after an outage, the
+ * following documents do not wait for their own network timeout.
  *
  * @module services/fiscal/circuit-breaker
  */
+
+import type { DianContingencyCause } from './packs/co/settings.js';
 
 export type FiscalCircuitState = 'closed' | 'open' | 'half_open';
 
@@ -37,6 +32,8 @@ export type FiscalCircuitCheckResult =
       outageStartedAt: string;
       nextProbeAtIso: string;
       reason: string;
+      /** Null when the failure never proved which side was down. */
+      cause: DianContingencyCause | null;
     };
 
 export interface FiscalCircuitFailureResult {
@@ -58,6 +55,7 @@ interface CircuitEntry {
   outageStartedAt: string | null;
   outageEndedAt: string | null;
   lastFailureReason: string | null;
+  cause: DianContingencyCause | null;
   failureCount: number;
   probeInFlight: boolean;
 }
@@ -103,6 +101,7 @@ export class FiscalCircuitBreaker {
           outageStartedAt,
           nextProbeAtIso,
           reason,
+          cause: entry.cause,
         };
       }
       entry.state = 'half_open';
@@ -123,6 +122,7 @@ export class FiscalCircuitBreaker {
         outageStartedAt,
         nextProbeAtIso: new Date(nowMs + Math.min(this.cooldownMs, 5_000)).toISOString(),
         reason,
+        cause: entry.cause,
       };
     }
 
@@ -139,7 +139,8 @@ export class FiscalCircuitBreaker {
     tenantId: string,
     providerId: string,
     reason: string,
-    nowMs = this.now()
+    nowMs = this.now(),
+    cause: DianContingencyCause | null = null
   ): FiscalCircuitFailureResult {
     const k = this.key(tenantId, providerId);
     const existing = this.entries.get(k);
@@ -153,6 +154,7 @@ export class FiscalCircuitBreaker {
         outageStartedAt: nowIso,
         outageEndedAt: null,
         lastFailureReason: reason,
+        cause,
         failureCount: 1,
         probeInFlight: false,
       };
@@ -170,6 +172,7 @@ export class FiscalCircuitBreaker {
     existing.outageStartedAt = existing.outageStartedAt ?? nowIso;
     existing.outageEndedAt = null;
     existing.lastFailureReason = reason;
+    existing.cause = cause ?? existing.cause;
     existing.failureCount += 1;
     existing.probeInFlight = false;
     return {

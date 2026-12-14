@@ -139,6 +139,17 @@ export interface OutboxKernel<TStatus extends string, TPayload> {
     db: DatabaseInstance,
     args: { tenantId: string; workerId: string; nowIso?: string }
   ) => Promise<ClaimedOutboxRow<TPayload, TStatus> | null>;
+  /** Claim one known row if it is still due in `fromStatus`; null when another worker won. */
+  claimRow: (
+    db: DatabaseInstance,
+    args: {
+      tenantId: string;
+      workerId: string;
+      rowId: string;
+      fromStatus: TStatus;
+      nowIso?: string | undefined;
+    }
+  ) => ClaimedOutboxRow<TPayload, TStatus> | null;
   /** Fence intermediate local effects without releasing the lease. */
   mutateIfOwned: (db: DatabaseInstance, claim: OutboxClaim, mutate: OutboxMutation) => boolean;
   complete: (db: DatabaseInstance, args: OutboxClaim) => boolean;
@@ -198,6 +209,36 @@ export function createOutboxKernel<TStatus extends string, TPayload>(
     };
   }
 
+  const claimRow: OutboxKernel<TStatus, TPayload>['claimRow'] = (db, args) => {
+    const nowIso = args.nowIso ?? new Date().toISOString();
+    const claimToken = `${args.workerId}:${nanoid(8)}`;
+    // The conditional UPDATE is the atomic guard: a row another worker took no longer matches.
+    const updated = updateOf(db, table)
+      .set({
+        status: opts.processingStatus,
+        claimToken,
+        lockedAt: nowIso,
+        nextRetryAt: null,
+        updatedAt: nowIso,
+      })
+      .where(
+        and(
+          eq(table.id, args.rowId),
+          eq(table.tenantId, args.tenantId),
+          eq(table.status, args.fromStatus as unknown as string),
+          isNull(table.claimToken),
+          or(isNull(table.nextRetryAt), lte(table.nextRetryAt, nowIso))
+        )
+      )
+      .run() as { changes: number };
+    if (updated.changes === 0) return null;
+    const claimed = selectAll(db).from(table).where(eq(table.id, args.rowId)).get() as Record<
+      string,
+      unknown
+    >;
+    return { ...rowToProjection(claimed), claimToken };
+  };
+
   return {
     async enqueue(db, args) {
       const id = nanoid();
@@ -224,13 +265,6 @@ export function createOutboxKernel<TStatus extends string, TPayload>(
 
     async claimNext(db, args) {
       const nowIso = args.nowIso ?? new Date().toISOString();
-      // Single-row claim via two-step pattern: SELECT eligible
-      // candidate, then UPDATE to processingStatus WHERE
-      // claim_token IS NULL and the status still matches the
-      // candidate we read. The conditional UPDATE is the atomic
-      // guard — if another worker grabbed or completed the row
-      // between our SELECT and UPDATE, `changes` comes back 0 and
-      // we return null.
       let candidate = (await selectAll(db)
         .from(table)
         .where(
@@ -264,45 +298,15 @@ export function createOutboxKernel<TStatus extends string, TPayload>(
 
       if (!candidate) return null;
 
-      const claimToken = `${args.workerId}:${nanoid(8)}`;
-      const candidateStatus = candidate.status as string;
-      const updateResult = (await updateOf(db, table)
-        .set({
-          status: opts.processingStatus,
-          claimToken,
-          lockedAt: nowIso,
-          nextRetryAt: null,
-          updatedAt: nowIso,
-        })
-        .where(
-          and(
-            eq(table.id, candidate.id as string),
-            eq(table.tenantId, args.tenantId),
-            eq(table.status, candidateStatus),
-            isNull(table.claimToken),
-            or(isNull(table.nextRetryAt), lte(table.nextRetryAt, nowIso))
-          )
-        )
-        .run()) as { changes?: number };
-
-      if (!updateResult || (updateResult.changes ?? 0) === 0) {
-        // Lost the race — another worker claimed the row first.
-        return null;
-      }
-
-      // Re-project with the new claim_token / locked_at populated.
-      return {
-        ...rowToProjection({
-          ...candidate,
-          status: opts.processingStatus,
-          claimToken,
-          lockedAt: nowIso,
-          nextRetryAt: null,
-          updatedAt: nowIso,
-        }),
-        claimToken,
-      };
+      return claimRow(db, {
+        ...args,
+        nowIso,
+        rowId: candidate.id as string,
+        fromStatus: candidate.status as TStatus,
+      });
     },
+
+    claimRow,
 
     mutateIfOwned(db, claim, mutate) {
       // The immediate write lock covers both the ownership check and all local

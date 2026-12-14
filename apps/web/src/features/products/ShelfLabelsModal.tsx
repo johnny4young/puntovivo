@@ -228,7 +228,7 @@ export function ShelfLabelsModal({ isOpen, products, onClose }: ShelfLabelsModal
                 <article
                   key={item.id}
                   data-testid="shelf-label-card"
-                  className="flex flex-col justify-between rounded-lg border border-dashed border-line bg-white p-3 text-secondary-900"
+                  className="flex flex-col justify-between rounded-lg border border-dashed border-line bg-white p-3 text-slate-900"
                 >
                   <p className="line-clamp-2 text-xs font-semibold leading-tight">{item.name}</p>
                   <p className="my-1.5 text-lg font-extrabold tracking-tight">
@@ -239,7 +239,7 @@ export function ShelfLabelsModal({ isOpen, products, onClose }: ShelfLabelsModal
                     // Safe: SVG is generated locally from validated barcode digits/ASCII with XML escaping.
                     dangerouslySetInnerHTML={{ __html: rendered.svg }}
                   />
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-secondary-500">
+                  <div className="mt-1 flex items-center justify-between text-[10px] text-slate-600">
                     <span>{rendered.symbology.toUpperCase()}</span>
                     <span>
                       {item.sku} · ×{item.copies ?? 1}

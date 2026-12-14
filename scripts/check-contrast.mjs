@@ -20,17 +20,24 @@
  * are supported: translucent contrast needs a compositing backdrop that this
  * static token-only check does not know.
  *
+ * It also scans the web source for white text on a strong fill. The color
+ * ramps turn light in dark mode, so white cannot pass AA in both themes. The
+ * same scan rejects ramp steps the theme does not define, because Tailwind
+ * emits no CSS for them.
+ *
  * Wired into `ci:web` after the bundle-size gate.
  *
  * @module scripts/check-contrast
  */
 
-import { readFileSync } from 'node:fs';
-import { resolve, dirname, join } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_THEME_FILE = join(REPO_ROOT, 'apps', 'web', 'src', 'styles', 'theme.css');
+const DEFAULT_SOURCE_DIR = join(REPO_ROOT, 'apps', 'web', 'src');
 
 /**
  * WCAG 2.x body-text floor. The default applies to every pair unless
@@ -51,8 +58,19 @@ export const ENFORCED_PAIRS = [
   ['muted', 'muted-foreground'],
   ['accent', 'accent-foreground'],
   ['primary', 'primary-foreground'],
+  // Hover and selected fills that keep the primary foreground.
+  ['primary-800', 'primary-foreground'],
+  ['primary-900', 'primary-foreground'],
+  ['primary-950', 'primary-foreground'],
   ['secondary', 'secondary-foreground'],
   ['destructive', 'destructive-foreground'],
+  // Strong fills that flip with the theme and keep a paired foreground.
+  ['danger-600', 'destructive-foreground'],
+  ['danger-700', 'destructive-foreground'],
+  ['success-700', 'surface'],
+  ['secondary-950', 'secondary-50'],
+  ['secondary-950', 'secondary-300'],
+  ['secondary-900', 'secondary-50'],
   // slice B: `text-muted-foreground` is the canonical "dim
   // body" text token in this codebase. It renders against three
   // surface colors in practice — the page `--background`, the
@@ -94,6 +112,17 @@ export const ENFORCED_PAIRS = [
   ['primary-50', 'secondary-700'],
   ['success-50', 'success-700'],
   ['danger-50', 'danger-700'],
+  ['surface', 'success-600'],
+  ['surface', 'warning-600'],
+  // Status text on its own tints, and on the inverted day-close panel.
+  ...['success', 'warning', 'danger'].flatMap(status => [
+    ...['50', '100', '200'].flatMap(fill =>
+      ['800', '900', '950'].map(text => [`${status}-${fill}`, `${status}-${text}`])
+    ),
+    [`${status}-100`, `${status}-700`],
+    ['secondary-950', `${status}-100`],
+    ['secondary-950', `${status}-200`],
+  ]),
 ];
 
 function floorForPair(pairLabel) {
@@ -391,8 +420,189 @@ export async function runCli({ themeFile = DEFAULT_THEME_FILE } = {}) {
   return 0;
 }
 
+const STRONG_FILL =
+  /^(?:bg|from|via|to)-(?:primary|secondary|destructive|(?:primary|secondary|danger|success|warning)-(?:[5-8]00|9[05]0))$/;
+const WHITE_TEXT = /^text-white$/;
+
+/** Keep only the classes this check compares, without variants or opacity. */
+function relevantClasses(text) {
+  return text
+    .split(/\s+/)
+    .map(token => token.split(':').at(-1).replace(/^!|!$/g, '').split('/')[0])
+    .filter(token => STRONG_FILL.test(token) || WHITE_TEXT.test(token))
+    .join(' ');
+}
+
+const combine = groups =>
+  groups.reduce(
+    (left, right) => [...new Set(left.flatMap(a => right.map(b => `${a} ${b}`.trim())))],
+    ['']
+  );
+
+/**
+ * List the class sets an expression can render. Ternary branches stay apart,
+ * so a selected style is never paired with the unselected one.
+ */
+function classAlternatives(node) {
+  if (ts.isStringLiteralLike(node)) return [relevantClasses(node.text)];
+  if (ts.isTemplateExpression(node)) {
+    return combine([
+      [relevantClasses(node.head.text)],
+      ...node.templateSpans.flatMap(span => [
+        classAlternatives(span.expression),
+        [relevantClasses(span.literal.text)],
+      ]),
+    ]);
+  }
+  if (ts.isConditionalExpression(node)) {
+    return [...classAlternatives(node.whenTrue), ...classAlternatives(node.whenFalse)];
+  }
+  if (ts.isBinaryExpression(node)) {
+    if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      return combine([classAlternatives(node.left), classAlternatives(node.right)]);
+    }
+    return ['', ...classAlternatives(node.left), ...classAlternatives(node.right)];
+  }
+  if (ts.isCallExpression(node)) return combine(node.arguments.map(classAlternatives));
+  if (ts.isArrayLiteralExpression(node)) return combine(node.elements.map(classAlternatives));
+  if (ts.isObjectLiteralExpression(node)) {
+    return combine(
+      node.properties.map(property =>
+        property.name && ts.isStringLiteralLike(property.name)
+          ? ['', ...classAlternatives(property.name)]
+          : ['']
+      )
+    );
+  }
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
+    return classAlternatives(node.expression);
+  }
+  return [''];
+}
+
+const isUnsafe = classes => {
+  const tokens = classes.split(' ');
+  return tokens.some(t => STRONG_FILL.test(t)) && tokens.some(t => WHITE_TEXT.test(t));
+};
+
+/** Return the 1-based lines that put white text on a strong fill. */
+export function findWhiteOnStrongFill(source, fileName) {
+  if (fileName.endsWith('.css')) {
+    // Blank the comments but keep their line breaks so reported lines stay exact.
+    const css = source.replace(/\/\*[\s\S]*?\*\//g, text => text.replace(/[^\n]/g, ' '));
+    return [...css.matchAll(/@apply\s+([^;}]+)/g)]
+      .filter(match => isUnsafe(relevantClasses(match[1])))
+      .map(match => css.slice(0, match.index).split('\n').length);
+  }
+  const file = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  );
+  const lines = new Set();
+  const visit = node => {
+    const isClassCarrier =
+      ts.isStringLiteralLike(node) ||
+      ts.isTemplateExpression(node) ||
+      ts.isCallExpression(node) ||
+      ts.isBinaryExpression(node);
+    if (isClassCarrier && classAlternatives(node).some(isUnsafe)) {
+      lines.add(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return [...lines];
+}
+
+/** Tailwind's built-in palettes, which exist without a theme token. */
+const BUILT_IN_PALETTES = new Set(
+  'slate gray zinc neutral stone red orange amber yellow lime green emerald teal cyan sky blue indigo violet purple fuchsia pink rose'.split(
+    ' '
+  )
+);
+const COLOR_STEP =
+  /(?<![\w-])(--(?:color-)?|(?:bg|text|border(?:-[trblxyse])?|ring(?:-offset)?|from|via|to|divide|fill|stroke|outline|shadow|accent|decoration|placeholder|caret)-)([a-z]+(?:-[a-z]+)*)-(50|[1-9]00|950)(?![\w-])/g;
+
+/** Ramp steps mapped to a utility and declared in both themes, such as `danger-200`. */
+export function definedColorSteps(themeSource) {
+  const scopes = extractScopes(themeSource);
+  const declaredIn = selector =>
+    new Set(scopes.filter(s => s.selector === selector).flatMap(s => Object.keys(s.declarations)));
+  const light = declaredIn(':root');
+  const dark = declaredIn('.dark');
+  const mapped = themeSource.matchAll(/--color-([a-z-]+-\d+)\s*:\s*var\(\s*--([\w-]+)\s*\)/g);
+  return new Set(
+    [...mapped].filter(([, , token]) => light.has(token) && dark.has(token)).map(m => m[1])
+  );
+}
+
+/** Return the color steps a source names that the theme does not define. */
+export function findUndefinedColorSteps(source, definedSteps) {
+  return [...source.matchAll(COLOR_STEP)]
+    .filter(([, prefix, family, step]) => {
+      if (definedSteps.has(`${family}-${step}`)) return false;
+      return prefix.startsWith('--') || !BUILT_IN_PALETTES.has(family);
+    })
+    .map(match => ({
+      name: match[0],
+      line: source.slice(0, match.index).split('\n').length,
+    }));
+}
+
+export function runSourceCheck({
+  sourceDir = DEFAULT_SOURCE_DIR,
+  themeFile = DEFAULT_THEME_FILE,
+} = {}) {
+  const files = readdirSync(sourceDir, { recursive: true, withFileTypes: true })
+    .filter(
+      entry => entry.isFile() && /\.(?:tsx?|css)$/.test(entry.name) && !/\.test\./.test(entry.name)
+    )
+    .map(entry => join(entry.parentPath, entry.name))
+    .sort();
+  if (files.length === 0) {
+    console.error(`check-contrast: no web source files found in ${sourceDir}.`);
+    return 1;
+  }
+  const findings = files.flatMap(file =>
+    findWhiteOnStrongFill(readFileSync(file, 'utf8'), file).map(
+      line => `  - ${relative(REPO_ROOT, file)}:${line}`
+    )
+  );
+  if (findings.length > 0) {
+    console.error(
+      `check-contrast: white text on a strong fill fails AA in at least one theme; use the paired foreground (text-primary-foreground, text-destructive-foreground, text-secondary-50 or text-surface):\n${findings.join('\n')}`
+    );
+    return 1;
+  }
+  const definedSteps = definedColorSteps(readFileSync(themeFile, 'utf8'));
+  if (definedSteps.size === 0) {
+    console.error(`check-contrast: no color steps found in ${themeFile}.`);
+    return 1;
+  }
+  const undefinedSteps = files.flatMap(file =>
+    findUndefinedColorSteps(readFileSync(file, 'utf8'), definedSteps).map(
+      ({ name, line }) => `  - ${relative(REPO_ROOT, file)}:${line} ${name}`
+    )
+  );
+  if (undefinedSteps.length > 0) {
+    console.error(
+      `check-contrast: color steps missing from a theme produce no CSS; use a defined step or add it to theme.css for both themes:\n${undefinedSteps.join('\n')}`
+    );
+    return 1;
+  }
+  console.log(
+    `PASS: no white text on a strong fill and no undefined color step in ${files.length} source files.`
+  );
+  return 0;
+}
+
 const isDirectInvocation =
   process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectInvocation) {
-  runCli().then(code => process.exit(code));
+  const themeCode = await runCli();
+  process.exit(Math.max(themeCode, runSourceCheck()));
 }

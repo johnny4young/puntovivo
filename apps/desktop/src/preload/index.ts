@@ -7,6 +7,7 @@ import type {
 } from '../main/backup/cloud-vault.js';
 import type { BackupRestoreDrillReport } from '../main/backup/restore-drill.js';
 import type { BackupScheduleFrequency, BackupScheduleStatus } from '../main/backup/scheduler.js';
+import type { PreMigrationBackupSummary } from '../main/ipc/backup.js';
 import type { WorkerRestartStats } from '../main/server-host/crash-log.js';
 import type { EmbeddedServerState } from '../main/server-lifecycle.js';
 import type { ScaleSaveResult, ScaleSettingsState } from '../main/ipc/scale-handlers.js';
@@ -155,6 +156,17 @@ export interface ElectronAPI {
      */
     needsKey?: boolean;
     token?: string;
+  }>;
+  listPreMigrationBackups: () => Promise<{
+    success: boolean;
+    backups: PreMigrationBackupSummary[];
+    error?: string;
+  }>;
+  restorePreMigrationBackup: (filename: string) => Promise<{
+    success: boolean;
+    cancelled: boolean;
+    path?: string;
+    error?: string;
   }>;
   /**
    * complete a cross-device restore with the SOURCE
@@ -445,6 +457,9 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.invoke('create-database-backup', passphrase),
   cancelDatabaseBackup: () => invokeSessionProtected('cancel-database-backup'),
   restoreDatabaseBackup: () => ipcRenderer.invoke('restore-database-backup'),
+  listPreMigrationBackups: () => ipcRenderer.invoke('list-pre-migration-backups'),
+  restorePreMigrationBackup: filename =>
+    ipcRenderer.invoke('restore-pre-migration-backup', filename),
   provideRestoreKey: (token, keyHex) => ipcRenderer.invoke('provide-restore-key', token, keyHex),
   cancelRestoreStaging: token => ipcRenderer.invoke('cancel-restore-staging', token),
   getBackupEncryptionKey: () => ipcRenderer.invoke('get-backup-encryption-key'),

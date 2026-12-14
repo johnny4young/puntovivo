@@ -22,7 +22,7 @@ export function CustomerDisplayHome() {
 
   return (
     <div className="mx-auto flex min-h-[calc(100vh-9rem)] w-full max-w-7xl flex-col gap-6">
-      <header className="flex flex-col gap-4 rounded-3xl border border-white/70 bg-white/85 p-5 shadow-soft backdrop-blur sm:flex-row sm:items-center sm:justify-between">
+      <header className="flex flex-col gap-4 rounded-3xl border border-white/70 dark:border-line bg-surface/85 p-5 shadow-soft backdrop-blur sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary-700">
             {t('eyebrow')}
@@ -99,7 +99,7 @@ export function CustomerDisplayHome() {
         />
       ) : (
         <div className="grid flex-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,28rem)]">
-          <section className="overflow-hidden rounded-3xl border border-white/70 bg-white/90 shadow-soft">
+          <section className="overflow-hidden rounded-3xl border border-white/70 dark:border-line bg-surface/90 shadow-soft">
             <div className="flex items-center justify-between border-b border-line px-6 py-4">
               <h2 className="font-display text-xl font-semibold text-secondary-950">
                 {t('cart.title')}
@@ -137,7 +137,7 @@ export function CustomerDisplayHome() {
           </section>
 
           <aside
-            className="flex h-fit flex-col gap-5 rounded-3xl bg-secondary-950 p-7 text-white shadow-soft"
+            className="flex h-fit flex-col gap-5 rounded-3xl bg-secondary-950 p-7 text-secondary-50 shadow-soft"
             aria-label={t('summary.ariaLabel')}
           >
             <div>
@@ -146,7 +146,7 @@ export function CustomerDisplayHome() {
                 {projection.summary.itemCount}
               </p>
             </div>
-            <dl className="space-y-4 border-t border-white/15 pt-5">
+            <dl className="space-y-4 border-t border-secondary-50/15 pt-5">
               <SummaryRow
                 label={t('summary.subtotal')}
                 value={formatCurrency(
@@ -164,7 +164,7 @@ export function CustomerDisplayHome() {
                 )}
               />
             </dl>
-            <div className="border-t border-white/15 pt-5">
+            <div className="border-t border-secondary-50/15 pt-5">
               <p className="text-sm text-secondary-300">{t('summary.total')}</p>
               <p
                 className="mt-1 break-words font-display text-5xl font-semibold"
@@ -178,7 +178,7 @@ export function CustomerDisplayHome() {
               </p>
             </div>
             {projection.transfer ? (
-              <div className="flex flex-col items-center gap-3 border-t border-white/15 pt-5 text-center">
+              <div className="flex flex-col items-center gap-3 border-t border-secondary-50/15 pt-5 text-center">
                 <p className="font-display text-xl font-semibold">{t('transfer.title')}</p>
                 <TransferQrCode
                   payload={projection.transfer.qrPayload}
@@ -238,7 +238,7 @@ function DisplayState({
 }) {
   return (
     <section
-      className="grid flex-1 place-items-center rounded-3xl border border-white/70 bg-white/85 p-8 text-center shadow-soft backdrop-blur"
+      className="grid flex-1 place-items-center rounded-3xl border border-white/70 dark:border-line bg-surface/85 p-8 text-center shadow-soft backdrop-blur"
       data-testid={testId}
       role="status"
       aria-live="polite"

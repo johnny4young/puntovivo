@@ -9,7 +9,7 @@ import {
   User,
   UserRoundCog,
 } from 'lucide-react';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { Select } from '@/components/form-controls/Select';
@@ -25,7 +25,7 @@ import { TimeClockControl } from '@/features/staff/TimeClockControl';
 import { useCommandPalette } from '@/components/feedback/CommandPaletteProvider';
 import { Button } from '@/components/ui';
 import { LanguageSelector } from '@/components/form-controls/LanguageSelector';
-import { isOnline } from '@/lib/utils';
+import { cn, isOnline } from '@/lib/utils';
 import { ariaKeyshortcutsFor, formatKeysForDisplay, getShortcutById } from '@/lib/shortcuts';
 import { useHeaderTitle } from './useHeaderTitle';
 
@@ -55,9 +55,12 @@ const ManagerApprovalQueue = lazy(() =>
 interface HeaderProps {
   onOpenSidebar: () => void;
   onOpenFirstSaleGuide?: () => void;
+  /** Till shell: one row, with this slot for the register strip in place of the page title. */
+  stripSlotRef?: Ref<HTMLDivElement> | undefined;
 }
 
-export function Header({ onOpenSidebar, onOpenFirstSaleGuide }: HeaderProps) {
+export function Header({ onOpenSidebar, onOpenFirstSaleGuide, stripSlotRef }: HeaderProps) {
+  const isTill = !!stripSlotRef;
   const { user, logout } = useAuth();
   const { currentSite, currentTenant, isLoadingSites, sites, switchSite } = useTenant();
   const { t } = useTranslation(['common', 'nav', 'auth', 'setup']);
@@ -120,66 +123,98 @@ export function Header({ onOpenSidebar, onOpenFirstSaleGuide }: HeaderProps) {
   }));
 
   return (
-    <header className="sticky top-0 z-30 px-4 pt-4 sm:px-6 xl:px-[22px]">
-      <div className="operator-header-deck grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2 md:flex xl:gap-3 rounded-[16px] border border-line/80 px-3.5 py-2.5 backdrop-blur-xl">
+    <header
+      className={cn(
+        'sticky top-0 z-30',
+        isTill ? 'shrink-0 px-3 pt-2' : 'px-4 pt-4 sm:px-6 xl:px-[22px]'
+      )}
+    >
+      <div
+        className={cn(
+          'operator-header-deck grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2 rounded-[16px] border border-line/80 backdrop-blur-xl md:flex',
+          isTill ? 'px-2 py-1' : 'px-3.5 py-2.5 xl:gap-3'
+        )}
+      >
         <Button
           variant="outline"
           size="icon"
-          className="mobile-shell-toggle shrink-0 rounded-full xl:hidden"
+          className={cn('mobile-shell-toggle shrink-0 rounded-full', !isTill && 'xl:hidden')}
           onClick={onOpenSidebar}
           aria-label={t('auth:login.openNavigation')}
         >
           <Menu className="h-5.5 w-5.5 shrink-0 text-current" strokeWidth={2.35} />
         </Button>
 
-        <div
-          data-testid="header-page-heading"
-          className="flex min-w-0 flex-col gap-0.5 border-r border-line/70 pr-3 md:flex-1 xl:w-64 xl:flex-none 2xl:w-72"
-        >
-          {/*  slice B: bumped the header page-kicker from
-              text-primary-600 (oklch L=0.61, axe 3.65:1) to
-              text-primary-800 (oklch L=0.45) so the brand-blue
-              uppercase kicker clears WCAG AA 4.5:1 against
-              --background. */}
-          <p className="truncate text-[9.5px] font-semibold uppercase tracking-[0.24em] text-primary-800">
-            {t(kickerKey)}
-          </p>
-          <h2 className="truncate font-display text-[16px] leading-none tracking-[-0.02em] text-secondary-950 sm:text-[18px] lg:text-[22px] lg:tracking-[-0.03em]">
-            {t(titleKey)}
-          </h2>
-          <p
-            // slice B: bumped tenant-badge from
-            // text-secondary-500 to text-fg2 so the 9.5px uppercase
-            // tag clears WCAG AA 4.5:1 against --background.
-            className="hidden truncate text-[9.5px] font-semibold uppercase tracking-[0.2em] text-fg2 lg:block"
-            data-testid="header-tenant-badge"
-            title={currentTenant?.name}
+        {stripSlotRef ? (
+          <div ref={stripSlotRef} className="min-w-0 flex-1" data-testid="header-till-strip" />
+        ) : (
+          <div
+            data-testid="header-page-heading"
+            className="flex min-w-0 flex-col gap-0.5 border-r border-line/70 pr-3 md:flex-1 xl:w-64 xl:flex-none 2xl:w-72"
           >
-            {currentTenant?.name ?? ''}
-          </p>
-        </div>
+            {/*  slice B: bumped the header page-kicker from
+                text-primary-600 (oklch L=0.61, axe 3.65:1) to
+                text-primary-800 (oklch L=0.45) so the brand-blue
+                uppercase kicker clears WCAG AA 4.5:1 against
+                --background. */}
+            <p className="truncate text-[9.5px] font-semibold uppercase tracking-[0.24em] text-primary-800">
+              {t(kickerKey)}
+            </p>
+            <h2 className="truncate font-display text-[16px] leading-none tracking-[-0.02em] text-secondary-950 sm:text-[18px] lg:text-[22px] lg:tracking-[-0.03em]">
+              {t(titleKey)}
+            </h2>
+            <p
+              // slice B: bumped tenant-badge from
+              // text-secondary-500 to text-fg2 so the 9.5px uppercase
+              // tag clears WCAG AA 4.5:1 against --background.
+              className="hidden truncate text-[9.5px] font-semibold uppercase tracking-[0.2em] text-fg2 lg:block"
+              data-testid="header-tenant-badge"
+              title={currentTenant?.name}
+            >
+              {currentTenant?.name ?? ''}
+            </p>
+          </div>
+        )}
 
-        <div className="relative w-10 min-w-10 xl:w-auto xl:flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 xl:left-4 h-3.5 w-3.5 -translate-y-1/2 text-secondary-500" />
+        <div className={cn('relative w-10 min-w-10', !isTill && 'xl:w-auto xl:flex-1')}>
+          <Search
+            className={cn(
+              'pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-secondary-500',
+              !isTill && 'xl:left-4'
+            )}
+          />
           <button
             type="button"
             onClick={openPalette}
             aria-label={t('common:quickSearchAria', { label: quickSearchLabel })}
             aria-keyshortcuts={ariaKeyshortcutsFor('palette.open')}
-            className="pv-command-trigger flex h-10 w-full items-center border border-line-strong/55 bg-surface-2/70 px-0 xl:px-3.5 xl:pl-10 text-left text-[13px] text-secondary-500 outline-none transition hover:border-primary-200 hover:bg-surface-2 focus:border-primary-300 focus:bg-surface-2 focus:ring-4 focus:ring-primary-100/60"
+            className={cn(
+              'pv-command-trigger flex h-10 w-full items-center border border-line-strong/55 bg-surface-2/70 px-0 text-left text-[13px] text-secondary-500 outline-none transition hover:border-primary-200 hover:bg-surface-2 focus:border-primary-300 focus:bg-surface-2 focus:ring-4 focus:ring-primary-100/60',
+              !isTill && 'xl:px-3.5 xl:pl-10'
+            )}
           >
-            <span className="hidden min-w-0 flex-1 truncate xl:block">
+            <span className={cn('hidden min-w-0 flex-1 truncate', !isTill && 'xl:block')}>
               {t('common:quickSearch')}
             </span>
             {paletteShortcutLabel && (
-              <span className="ml-3 hidden shrink-0 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-secondary-600 2xl:inline">
+              <span
+                className={cn(
+                  'ml-3 hidden shrink-0 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-secondary-600',
+                  !isTill && '2xl:inline'
+                )}
+              >
                 {paletteShortcutLabel}
               </span>
             )}
           </button>
         </div>
 
-        <div className="col-span-4 row-start-2 flex min-w-0 items-center gap-2 md:w-44 md:flex-none xl:w-48">
+        <div
+          className={cn(
+            'col-span-4 row-start-2 flex min-w-0 items-center gap-2 md:flex-none',
+            isTill ? 'md:w-32 xl:w-40' : 'md:w-44 xl:w-48'
+          )}
+        >
           <div className="min-w-0 flex-1">
             <Select
               // Names the trigger button so automation can pin the active site
@@ -207,11 +242,12 @@ export function Header({ onOpenSidebar, onOpenFirstSaleGuide }: HeaderProps) {
         <div className="col-start-4 row-start-1 flex shrink-0 items-center gap-2">
           <SyncConflictsPill />
           <div
-            className={
-              online
-                ? 'pv-signal-chip hidden items-center gap-1.5 bg-success-50 px-3 py-2 text-success-700 2xl:inline-flex'
-                : 'pv-signal-chip hidden items-center gap-1.5 bg-warning-50 px-3 py-2 text-warning-700 2xl:inline-flex'
-            }
+            className={cn(
+              'pv-signal-chip hidden items-center gap-1.5 px-3 py-2',
+              // The register strip carries its own connection pill.
+              !isTill && '2xl:inline-flex',
+              online ? 'bg-success-50 text-success-700' : 'bg-warning-50 text-warning-700'
+            )}
           >
             <span
               className={

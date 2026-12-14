@@ -17,7 +17,9 @@ import { hashCanonicalInput } from '../idempotency/keyHasher.js';
 import { zonedWallTimeToIso } from '../labor/timezone.js';
 import { resolveTenantBusinessClock } from '../pharmacy/business-clock.js';
 import { loadPayrollAttendanceForUsers, type PayrollPreparedAttendance } from './attendance.js';
+import { readTenantPayrollAnnualOverrides } from './annual-overrides.js';
 import { parsePayrollContractEvidence } from './contract-evidence.js';
+import { resolveColombiaPayrollPolicySegments } from './policy.js';
 
 export const payrollPreparationBlockers = [
   'missing_profile',
@@ -286,6 +288,12 @@ export function prepareRegularPayrollRunAuthority(
       configurationBlockers: [...blockers].sort(),
     } satisfies PayrollPreparationEmployee;
   });
+  const policyOverrides = readTenantPayrollAnnualOverrides(db, tenantId);
+  const resolvedPolicy = resolveColombiaPayrollPolicySegments(
+    period.fromDate,
+    period.untilDate,
+    policyOverrides
+  );
   return {
     preparation: {
       runId: run.id,
@@ -295,6 +303,7 @@ export function prepareRegularPayrollRunAuthority(
         runId: run.id,
         runVersion: run.version,
         kind: run.kind,
+        policyDigest: resolvedPolicy.ok ? hashCanonicalInput(resolvedPolicy.primaryPolicy) : null,
         employees: tokenEmployees,
       }),
       employees,
@@ -334,7 +343,7 @@ export function getAdjustmentPayrollRunPreparation(
     .get();
   if (!original || original.approvedRevision === null) denyPayroll('adjustment');
   const revision = db
-    .select({ id: payrollRunRevisions.id })
+    .select({ id: payrollRunRevisions.id, policySnapshot: payrollRunRevisions.policySnapshot })
     .from(payrollRunRevisions)
     .where(
       and(
@@ -432,6 +441,7 @@ export function getAdjustmentPayrollRunPreparation(
       kind: run.kind,
       originalRunId: original.id,
       originalRevision: original.approvedRevision,
+      policyDigest: hashCanonicalInput(revision.policySnapshot),
       employees: results.map(result => ({
         id: result.id,
         userId: result.userId,

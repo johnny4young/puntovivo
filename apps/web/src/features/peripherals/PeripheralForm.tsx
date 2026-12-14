@@ -500,7 +500,7 @@ export function PeripheralForm({
                 <label
                   key={prefix}
                   htmlFor={`peripheral-gs1-prefix-${prefix}`}
-                  className="flex items-center justify-between gap-3 rounded border border-line bg-white px-3 py-2 text-sm"
+                  className="flex items-center justify-between gap-3 rounded border border-line bg-surface px-3 py-2 text-sm"
                 >
                   <span>{t('fields.gs1.prefix', { prefix })}</span>
                   <select

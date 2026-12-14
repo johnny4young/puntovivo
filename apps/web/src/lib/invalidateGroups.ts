@@ -169,6 +169,7 @@ export const CASH_SESSION_CLOSE_INVALIDATIONS: ReadonlyArray<InvalidationPicker>
   u => u.cashSessions.myPace,
   u => u.cashSessions.report,
   u => u.cashSessions.registerAssignments,
+  u => u.sales.getById,
   // Closing removes the clock-out guard but deliberately leaves attendance open.
   u => u.employeeShifts.current,
   u => u.employeeShifts.attendance.list,

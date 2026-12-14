@@ -525,6 +525,8 @@ export async function runCompleteDraft(
       subtotal: draftSubtotal,
       taxAmount: draftTaxAmount,
       discountAmount: existing.discountAmount ?? 0,
+      tipAmount,
+      serviceChargeAmount,
       total: grossTotal,
     },
     lines: fiscalLines,

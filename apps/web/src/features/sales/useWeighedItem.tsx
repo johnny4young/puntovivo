@@ -81,9 +81,9 @@ export function useWeighedItem({
           key={active.id}
           session={active}
           line={previewLine}
-          onApply={quantity => {
+          onApply={(quantity, source) => {
             setCartItems(items =>
-              applyWeighedQuantity(items, active.selection, active.applied, quantity)
+              applyWeighedQuantity(items, active.selection, active.applied, quantity, source)
             );
             setSession({ ...active, applied: quantity });
             onApplied?.(key);

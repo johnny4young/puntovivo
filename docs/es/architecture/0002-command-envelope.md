@@ -235,6 +235,7 @@ errores rodea sobre y resolver, cubriendo reservas/recuperación sin filtrar alm
 - `workforce.payroll.runs.recalculate`
 - `workforce.payroll.runs.review`
 - `workforce.payroll.runs.approve`
+- `workforce.payroll.policy.setAnnualOverride`
 
 Solo administradores; conservan evidencia en su libro privado con proyecciones
 genéricas mínimas de auditoría/bandeja/resultado. Calcular, revisar y aprobar

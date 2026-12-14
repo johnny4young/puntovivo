@@ -141,14 +141,20 @@ describe('ColombiaMockAdapter.issue', () => {
 
   it('keys credit and debit notes by the software PIN (CUDE)', async () => {
     const adapter = new ColombiaMockAdapter();
-    const adjustmentCodes = {
+    const expectedMarkers = {
       NC: '<cbc:CreditNoteTypeCode>94</cbc:CreditNoteTypeCode>',
-      ND: '<cbc:DebitNoteTypeCode>93</cbc:DebitNoteTypeCode>',
+      ND: '<cac:RequestedMonetaryTotal>',
     };
     for (const kind of ['NC', 'ND'] as const) {
-      const input = buildIssueInput({ kind, tenantSettings: CO_SETTINGS });
+      const input = buildIssueInput({
+        kind,
+        originalCufe: 'b'.repeat(96),
+        originalDocumentNumber: 'POS-0001',
+        correctionConceptCode: kind === 'NC' ? '2' : '3',
+        tenantSettings: CO_SETTINGS,
+      });
       const result = await adapter.issue(input);
-      expect(result.xmlRef).toContain(adjustmentCodes[kind]);
+      expect(result.xmlRef).toContain(expectedMarkers[kind]);
       expect(result.cufe).toBe(
         computeCude({ ...hashFields(input, '900373115'), softwarePin: '12301' })
       );
@@ -325,7 +331,7 @@ describe('ColombiaMockAdapter.issue', () => {
   it('produces distinct CUFEs when any field changes', async () => {
     const adapter = new ColombiaMockAdapter();
     const base = await adapter.issue(buildIssueInput());
-    const mutated = await adapter.issue(buildIssueInput({ totalAmount: 119.01 }));
+    const mutated = await adapter.issue(buildIssueInput({ tipAmount: 0.01, totalAmount: 119.01 }));
     expect(mutated.cufe).not.toBe(base.cufe);
   });
 

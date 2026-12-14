@@ -904,22 +904,15 @@ describe('normalized partial returns', () => {
       sale: { subtotal: 30, taxAmount: 0, discountAmount: 3, total: 30 },
     });
     expect(firstFiscal.amounts).toEqual({
-      subtotal: 11,
+      subtotal: 10,
       taxAmount: 0,
       discountAmount: 1,
+      tipAmount: 0.67,
+      serviceChargeAmount: 0.33,
       total: 10,
     });
-    expect(firstFiscal.lines).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ productId, quantity: 1, lineTotal: 10 }),
-        expect.objectContaining({ productId: null, productName: 'Propina', lineTotal: 0.67 }),
-        expect.objectContaining({
-          productId: null,
-          productName: 'Cargo por servicio',
-          lineTotal: 0.33,
-        }),
-      ])
-    );
+    expect(firstFiscal.lines).toHaveLength(1);
+    expect(firstFiscal.lines[0]).toMatchObject({ productId, quantity: 1, lineTotal: 10 });
 
     await returnSale(context(), { id: saleId, reason: 'Remaining guest items' });
     const headers = await getDatabase()

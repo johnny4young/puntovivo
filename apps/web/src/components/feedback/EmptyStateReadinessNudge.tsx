@@ -49,7 +49,7 @@ export function EmptyStateReadinessNudge({ scope }: EmptyStateReadinessNudgeProp
               ? '/company'
               : '#/company'
           }
-          className="inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-xl px-3 text-sm font-semibold text-primary-800 transition-colors hover:bg-white hover:text-primary-950 sm:w-auto"
+          className="inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-xl px-3 text-sm font-semibold text-primary-800 transition-colors hover:bg-surface hover:text-primary-950 sm:w-auto"
           data-testid={`empty-state-readiness-${scope}-cta`}
         >
           <span>{t(`emptyState.${scope}.cta`)}</span>

@@ -132,8 +132,16 @@
       "desc": "First-time setup, payment-method profitability, processing commissions, users, and encrypted backups.",
       "links": [
         { "label": "Launch your first business", "route": "/docs/empezar", "hash": "start" },
-        { "label": "Profitability & commissions v1.21.0", "route": "/docs/rentabilidad", "hash": "payment-profitability" },
-        { "label": "Recover an admin password", "route": "/docs/administracion", "hash": "admin-recovery" }
+        {
+          "label": "Profitability & commissions v1.21.0",
+          "route": "/docs/rentabilidad",
+          "hash": "payment-profitability"
+        },
+        {
+          "label": "Recover an admin password",
+          "route": "/docs/administracion",
+          "hash": "admin-recovery"
+        }
       ]
     },
     {
@@ -142,7 +150,11 @@
       "desc": "Inventory control, supplier purchasing, inter-site transfers, and daily close sign-off.",
       "links": [
         { "label": "Receive & transfer stock", "route": "/docs/operacion", "hash": "inventory" },
-        { "label": "Suppliers, orders & payables", "route": "/docs/operacion", "hash": "purchasing" },
+        {
+          "label": "Suppliers, orders & payables",
+          "route": "/docs/operacion",
+          "hash": "purchasing"
+        },
         { "label": "Review & sign Day close", "route": "/docs/rentabilidad", "hash": "day-close" }
       ]
     },
@@ -219,7 +231,11 @@
           },
           "related": [
             { "route": "/docs/empezar", "hash": "setup", "label": "Complete guided setup" },
-            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover an admin password" }
+            {
+              "route": "/docs/administracion",
+              "hash": "admin-recovery",
+              "label": "Recover an admin password"
+            }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -238,7 +254,11 @@
           "check": "The operational-readiness badge is an internal configuration helper: it does not certify legal compliance, electronic invoicing, or physical hardware compatibility.",
           "related": [
             { "route": "/docs/empezar", "hash": "profiles", "label": "Choose a business type" },
-            { "route": "/docs/empezar", "hash": "products", "label": "Create products, prices, and taxes" }
+            {
+              "route": "/docs/empezar",
+              "hash": "products",
+              "label": "Create products, prices, and taxes"
+            }
           ],
           "source": "apps/web/src/features/company/companyGuidedSetup.ts"
         },
@@ -256,8 +276,16 @@
           ],
           "check": "Profiles leave AI and event settings untouched. Customer display stays off across all profiles until explicitly enabled. Role permissions continue to apply everywhere.",
           "related": [
-            { "route": "/docs/verticales", "hash": "", "label": "Explore all 7 vertical playbooks" },
-            { "route": "/docs/empezar", "hash": "products", "label": "Create products, prices, and taxes" }
+            {
+              "route": "/docs/verticales",
+              "hash": "",
+              "label": "Explore all 7 vertical playbooks"
+            },
+            {
+              "route": "/docs/empezar",
+              "hash": "products",
+              "label": "Create products, prices, and taxes"
+            }
           ],
           "source": "packages/server/src/services/modules/presets.ts"
         },
@@ -282,7 +310,11 @@
             "caption": "Catalog view with prices, per-site stock balances, and quick access to editing or bulk import."
           },
           "related": [
-            { "route": "/docs/operacion", "hash": "inventory", "label": "Receive and control inventory" },
+            {
+              "route": "/docs/operacion",
+              "hash": "inventory",
+              "label": "Receive and control inventory"
+            },
             { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close cash" }
           ],
           "source": "docs/INVENTORY-MODEL.md"
@@ -312,9 +344,21 @@
           ],
           "check": "A register occupied by another user cannot be opened simultaneously by a second cashier. Investigate cash differences through refunds and cash movements; never ring up a fake sale to balance the drawer.",
           "related": [
-            { "route": "/docs/operacion", "hash": "cash-handoff", "label": "Hand over and receive a register between shifts" },
-            { "route": "/docs/operacion", "hash": "sales", "label": "Charge and resume parked sales" },
-            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Review and sign Day close" }
+            {
+              "route": "/docs/operacion",
+              "hash": "cash-handoff",
+              "label": "Hand over and receive a register between shifts"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "sales",
+              "label": "Charge and resume parked sales"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "day-close",
+              "label": "Review and sign Day close"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/sales.json"
         },
@@ -332,8 +376,16 @@
           ],
           "check": "Handing over closes the outgoing session and logs an auditable shift handoff; if the blind count is over or short, a manager can record the discrepancy reason in Today before signing Day close.",
           "related": [
-            { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close a cash session" },
-            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Review and sign Day close" }
+            {
+              "route": "/docs/operacion",
+              "hash": "cash",
+              "label": "Open, move, and close a cash session"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "day-close",
+              "label": "Review and sign Day close"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/sales.json"
         },
@@ -343,7 +395,8 @@
           "where": "Sell · cashier, manager, or admin",
           "intro": "Confirm active site and open register before starting. Checkout is tuned for barcode scanners and keyboard shortcuts (F1 charges, F2 exact cash, Alt+P searches).",
           "steps": [
-            "Scan or search products and verify quantity, unit, and price. For lot-tracked or serialized items, pick the exact lot or serial number.",
+            "Scan or search products and verify quantity, unit, and price. On register screens (for example 1280 × 720 or 1024 × 768) the last item read stays on top in large type, and typing part of a name lists matches with stock and price: choose with the arrow keys and add with Enter, or open the full catalog with F5. For lot-tracked or serialized items, pick the exact lot or serial number.",
+            "If a barcode is unknown, a notice stays on the register until the next read: search by name or, as a manager or admin, create the product with that barcode. A line tagged Out of stock or Only N left cannot be charged for that quantity: correct the quantity or remove it.",
             "Attach a customer when needed for invoicing, credit, price tiers, or prescription records. Under the cart, the customer account bar displays balance owed and credit limit with an instant Take payment button at the register (cash received enters the open cash session) and an On credit / On account button beside Charge sale; request manager approval when an action requires elevation.",
             "If a customer steps away mid-checkout, use Suspend to park the cart and keep serving the line, then resume the exact ticket from parked sales. For anything outside a normal sale (price check, out of stock, unbarcoded item, shelf-price mismatch, cash movement, reprint, or calling a manager), open the Incident sheet with F9, the Incident button, or by typing / in the scan field and choosing Incident.",
             "At checkout choose Cash, Card, Transfer (picking a configured destination such as Nequi or Bancolombia), or split across multiple tenders. When a destination has a static QR configured, Puntovivo shows it on screen and on the customer display; in a split payment, each transfer row can carry its own receipt reference. Single-tender cash sales store amount tendered and change on the receipt.",
@@ -358,10 +411,26 @@
             "caption": "Counter POS built for fast scanning, parked carts, and single or split-tender checkout."
           },
           "related": [
-            { "route": "/docs/operacion", "hash": "phone-pos-quick-keys", "label": "Sell from a phone and configure quick keys" },
-            { "route": "/docs/operacion", "hash": "promotions-combos", "label": "Promotions, combos, and shelf labels" },
-            { "route": "/docs/operacion", "hash": "returns", "label": "Return, exchange, or void a sale" },
-            { "route": "/docs/administracion", "hash": "printing", "label": "Configure receipts and printers" }
+            {
+              "route": "/docs/operacion",
+              "hash": "phone-pos-quick-keys",
+              "label": "Sell from a phone and configure quick keys"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "promotions-combos",
+              "label": "Promotions, combos, and shelf labels"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "returns",
+              "label": "Return, exchange, or void a sale"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "printing",
+              "label": "Configure receipts and printers"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         },
@@ -373,14 +442,22 @@
           "steps": [
             "On a phone, open Sell in a secure browser (HTTPS or localhost): you get a search bar with a camera scan button, quick-key chips, a compact ticket, and a pinned Charge sale / Suspend / On credit bar at the bottom.",
             "Tap the camera button to scan retail barcodes directly with your phone camera (works in modern Android and iPhone browsers, with a Flashlight toggle on devices that support it and clear permission prompts). The desktop app never asks for camera access.",
-            "For unbarcoded goods (bakery, produce, bags, top-ups), tap the one-touch quick-key strip below the ticket (also available right on POS Touch).",
+            "For unbarcoded goods (bakery, produce, bags, top-ups), tap the one-touch quick-key strip below the ticket (also available right on POS Touch). On register screens the catalog sits under the keys, by category and in fixed pages; during a sale open it with Catalog and go back with Show ticket.",
             "As a manager or admin, open the site quick-key editor to configure up to 8 shared keys for the entire site: choose the product, its label, a color, and whether it sells By amount (enter a currency amount and checkout computes the exact catalog quantity).",
             "Once saved, every register at that site shares the same strip (other registers pick up the change on their next refresh); after a sale, tap WhatsApp on the completion strip to open the receipt card with Open WhatsApp and Image for manual sending."
           ],
           "check": "Camera scanning requires a secure browser context and explicit camera permission; on desktop counters use a USB or Bluetooth scanner. Sale-by-amount quick keys always follow catalog price and fractional step rules.",
           "related": [
-            { "route": "/docs/operacion", "hash": "sales", "label": "Charge, split tenders, and resume parked sales" },
-            { "route": "/docs/operacion", "hash": "promotions-combos", "label": "Promotions, combos, and shelf labels" }
+            {
+              "route": "/docs/operacion",
+              "hash": "sales",
+              "label": "Charge, split tenders, and resume parked sales"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "promotions-combos",
+              "label": "Promotions, combos, and shelf labels"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/sales.json"
         },
@@ -398,7 +475,11 @@
           ],
           "check": "Combos cannot nest inside another combo or contain lot-tracked or serialized components; if any component lacks stock, the sale is rejected before partial inventory is deducted.",
           "related": [
-            { "route": "/docs/empezar", "hash": "products", "label": "Create products, prices, and units" },
+            {
+              "route": "/docs/empezar",
+              "hash": "products",
+              "label": "Create products, prices, and units"
+            },
             { "route": "/docs/operacion", "hash": "sales", "label": "Charge at checkout" }
           ],
           "source": "packages/server/src/services/product-bundles.ts"
@@ -418,7 +499,11 @@
           "check": "Returning or voiding a sale made on credit first lowers what the customer owes (never below zero); any part already paid comes back as store credit, not cash. Returning an expired or blocked lot never makes it sellable again. If a connection error occurs during a refund, check the saved sale status before retrying to avoid double refunds.",
           "related": [
             { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close cash" },
-            { "route": "/docs/operacion", "hash": "inventory", "label": "Receive and control inventory" }
+            {
+              "route": "/docs/operacion",
+              "hash": "inventory",
+              "label": "Receive and control inventory"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         },
@@ -436,8 +521,16 @@
           ],
           "check": "Never switch tracking modes to bypass lots, serials, or in-transit stock. Blocked or quarantined lots remain unsellable until explicitly resolved.",
           "related": [
-            { "route": "/docs/operacion", "hash": "purchasing", "label": "Purchase orders, quotes, and payables" },
-            { "route": "/docs/empezar", "hash": "products", "label": "Create products, prices, and taxes" }
+            {
+              "route": "/docs/operacion",
+              "hash": "purchasing",
+              "label": "Purchase orders, quotes, and payables"
+            },
+            {
+              "route": "/docs/empezar",
+              "hash": "products",
+              "label": "Create products, prices, and taxes"
+            }
           ],
           "source": "docs/INVENTORY-MODEL.md"
         },
@@ -455,8 +548,16 @@
           ],
           "check": "Verify received quantities and costs carefully because received cost feeds future profitability. To return goods already received, use the supplier return linked to the original purchase.",
           "related": [
-            { "route": "/docs/operacion", "hash": "inventory", "label": "Receive and control inventory" },
-            { "route": "/docs/rentabilidad", "hash": "profitability-report", "label": "Analyze product profitability" }
+            {
+              "route": "/docs/operacion",
+              "hash": "inventory",
+              "label": "Receive and control inventory"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "profitability-report",
+              "label": "Analyze product profitability"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         }
@@ -493,7 +594,11 @@
             "caption": "Day close readiness checks covering registers, payment reconciliation, and immutable manager sign-off."
           },
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "View profitability by payment method on Day close" },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "payment-profitability",
+              "label": "View profitability by payment method on Day close"
+            },
             { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close cash" }
           ],
           "source": "apps/web/src/i18n/locales/es/reports.json"
@@ -519,8 +624,16 @@
             "caption": "Day close in v1.21.0: net revenue, COGS, gross profit, processing fees, net profit, and margin per tender and transfer sub-channel."
           },
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "profitability-report", "label": "Inspect any date range under Profitability" },
-            { "route": "/docs/rentabilidad", "hash": "commissions-managers", "label": "Configure commissions and manager access" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "profitability-report",
+              "label": "Inspect any date range under Profitability"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "commissions-managers",
+              "label": "Configure commissions and manager access"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/reports.json"
         },
@@ -545,8 +658,16 @@
             "caption": "Profitability report: quick date presets, one-click payment-method filtering into products, and independent CSV exports."
           },
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "commissions-managers", "label": "Configure card commissions and manager access" },
-            { "route": "/docs/administracion", "hash": "updates", "label": "How to update to v1.21.0" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "commissions-managers",
+              "label": "Configure card commissions and manager access"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "updates",
+              "label": "How to update to v1.21.0"
+            }
           ],
           "source": "apps/web/src/i18n/locales/es/reports.json"
         },
@@ -589,8 +710,16 @@
             "caption": "Manage business → General → Cash close: payment-method commission rates and optional manager visibility."
           },
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "Check profitability by payment method" },
-            { "route": "/docs/rentabilidad", "hash": "owner-companion", "label": "Follow the day and decide approvals on your phone (Companion)" },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "payment-profitability",
+              "label": "Check profitability by payment method"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "owner-companion",
+              "label": "Follow the day and decide approvals on your phone (Companion)"
+            },
             { "route": "/docs/administracion", "hash": "users", "label": "Manage users and roles" }
           ],
           "source": "apps/web/src/i18n/locales/es/settings.json"
@@ -609,8 +738,16 @@
           ],
           "check": "If the phone goes offline, Companion hides the figures so stale numbers are never mistaken for live balances; if the server cannot be reached, it flags the last figures as not live. Puntovivo never retries a failed alert, and the phone's push service drops it once it expires. Signing out or revoking sessions stops alerts immediately.",
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "day-close", "label": "Review and sign Day close" },
-            { "route": "/docs/operacion", "hash": "cash-handoff", "label": "Hand over and receive a register between shifts" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "day-close",
+              "label": "Review and sign Day close"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "cash-handoff",
+              "label": "Hand over and receive a register between shifts"
+            }
           ],
           "source": "docs/PROJECT-STATUS.md"
         }
@@ -646,9 +783,21 @@
             "caption": "Manage staff roles and per-site access without sharing the owner account."
           },
           "related": [
-            { "route": "/docs/administracion", "hash": "password-policy", "label": "Configure password policy" },
-            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover a forgotten admin password" },
-            { "route": "/docs/administracion", "hash": "backup", "label": "Back up and restore your business" }
+            {
+              "route": "/docs/administracion",
+              "hash": "password-policy",
+              "label": "Configure password policy"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "admin-recovery",
+              "label": "Recover a forgotten admin password"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "backup",
+              "label": "Back up and restore your business"
+            }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -667,7 +816,11 @@
           "check": "Tightening the policy does not lock out existing passwords immediately unless an expiration period has elapsed. Before enforcing periodic expiration, make sure your administrator account recovery is backed up.",
           "related": [
             { "route": "/docs/administracion", "hash": "users", "label": "Create users and roles" },
-            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover an admin password" }
+            {
+              "route": "/docs/administracion",
+              "hash": "admin-recovery",
+              "label": "Recover an admin password"
+            }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -688,7 +841,11 @@
           "check": "Never delete the database or wipe app data to recover a password: doing so destroys sales, inventory, and customers. Single-user local recovery turns off as soon as you create your first staff account and is unavailable over HTTP or from a remote Store Hub client.",
           "related": [
             { "route": "/docs/administracion", "hash": "users", "label": "Create users and roles" },
-            { "route": "/docs/administracion", "hash": "backup", "label": "Back up and restore your business" }
+            {
+              "route": "/docs/administracion",
+              "hash": "backup",
+              "label": "Back up and restore your business"
+            }
           ],
           "source": "docs/LOGIN_GUIDE.md"
         },
@@ -706,8 +863,16 @@
           ],
           "check": "Direct USB and serial ESC/POS are marked not implemented. Server job acceptance does not prove physical paper feed, auto-cut, or RJ11 drawer kick—always confirm a physical test ticket before a shift. When upgrading from v1.15.1, re-select your system printer on each desktop workstation.",
           "related": [
-            { "route": "/docs/operacion", "hash": "sales", "label": "Charge and reprint from sale details" },
-            { "route": "/docs/faq", "hash": "faq-printing", "label": "Troubleshoot printing issues" }
+            {
+              "route": "/docs/operacion",
+              "hash": "sales",
+              "label": "Charge and reprint from sale details"
+            },
+            {
+              "route": "/docs/faq",
+              "hash": "faq-printing",
+              "label": "Troubleshoot printing issues"
+            }
           ],
           "source": "docs/HARDWARE-POS.md"
         },
@@ -725,8 +890,16 @@
           ],
           "check": "Restoring replaces the current installation's data: confirm business name, timestamp, and key before proceeding. If integrity checks fail, do not force a restore—preserve the original machine. On web, native backup/restore controls are desktop-only.",
           "related": [
-            { "route": "/docs/administracion", "hash": "admin-recovery", "label": "Recover a forgotten admin password" },
-            { "route": "/docs/administracion", "hash": "updates", "label": "Update Puntovivo safely" }
+            {
+              "route": "/docs/administracion",
+              "hash": "admin-recovery",
+              "label": "Recover a forgotten admin password"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "updates",
+              "label": "Update Puntovivo safely"
+            }
           ],
           "source": "docs/OPERATIONS-RUNBOOKS.md"
         },
@@ -744,8 +917,16 @@
           ],
           "check": "Never wipe your user data folder when upgrading. Updates verify cryptographic signatures and refuse silent installs without verifiable signatures.",
           "related": [
-            { "route": "/docs/rentabilidad", "hash": "payment-profitability", "label": "What is new for profitability in v1.21.0" },
-            { "route": "/docs/administracion", "hash": "backup", "label": "Create a backup before upgrading" }
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "payment-profitability",
+              "label": "What is new for profitability in v1.21.0"
+            },
+            {
+              "route": "/docs/administracion",
+              "hash": "backup",
+              "label": "Create a backup before upgrading"
+            }
           ],
           "source": "docs/OPERATIONS-RUNBOOKS.md"
         },
@@ -759,11 +940,17 @@
             "Click Register range and enter site, document type, resolution number and date, prefix, From/To numbers, validity dates, and environment (Enablement or Production) exactly as granted in your DIAN resolution, plus the technical key for electronic invoices.",
             "Monitor the consumption bar (remaining count) and expiration alerts (days until expiry) so you renew ranges before running out at checkout.",
             "If an active resolution is missing when attempting electronic invoicing, checkout displays a clear reminder explaining what emission will do with a direct link to this screen for managers and administrators.",
+            "Before switching to Production, fill in the issuer details in the Colombia — DIAN card exactly as they appear in your RUT: person type, tax responsibilities, regime, address with DANE municipality and department codes, merchant registration, and billing email. If any is missing, sales continue and their documents wait; once you save the complete details, emission resumes on its own.",
+            "If DIAN stops responding, turn on “Declare DIAN service outage” in the Colombia — DIAN card and turn it off when the service is back: documents signed during the outage are sent on their own and have a 48-hour deadline, shown in Fiscal documents. If it is your business that loses its connection, an invoice only goes out as type 03 when you registered a contingency resolution there; without one, it waits and is sent with its normal number. Credit and debit notes always wait.",
             "Electronic emission for Colombia currently runs in test mode and sends nothing to DIAN; a direct engine (UBL 2.1, XAdES-EPES, SOAP 1.2) is in development, and certificate setup is not available in the app yet."
           ],
           "check": "Recording a numbering range in Puntovivo never creates or requests DIAN authorization on your behalf: you still need an active resolution, valid digital certificate, and official DIAN enablement. Local drafts never replace accepted tax invoices.",
           "related": [
-            { "route": "/docs/administracion", "hash": "optional", "label": "Optional tools and honest product limits" },
+            {
+              "route": "/docs/administracion",
+              "hash": "optional",
+              "label": "Optional tools and honest product limits"
+            },
             { "route": "/docs/empezar", "hash": "setup", "label": "Complete guided setup" }
           ],
           "source": "docs/PROJECT-STATUS.md"

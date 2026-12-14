@@ -26,6 +26,7 @@ export {
   materializeFiscalEmissionIntent,
   materializeNextFiscalEmissionIntent,
   prepareSaleFiscalIntent,
+  rearmConfigurationBlockedIntents,
   refreshBlockedIntentIssuerContract,
   sweepStaleFiscalIntentClaims,
 } from './orchestrator/intents.js';

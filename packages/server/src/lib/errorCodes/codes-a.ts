@@ -202,6 +202,7 @@ export const SERVER_ERROR_CODES_A = {
    * `{ tenantId, sessionId, operation: 'open' | 'close' }`.
    */
   CASH_SESSION_LOAD_FAILED: 'CASH_SESSION_LOAD_FAILED',
+  CASH_SESSION_INSUFFICIENT_BALANCE: 'CASH_SESSION_INSUFFICIENT_BALANCE',
   /**
    * a manager requested a comprehensive day-close preview for a
    * tenant-local calendar day that has not started yet.
@@ -611,6 +612,7 @@ export const SERVER_ERROR_CODES_A = {
   SALE_VOID_REFUNDED_FORBIDDEN: 'SALE_VOID_REFUNDED_FORBIDDEN',
   /** Void: only completed sales can be voided. */
   SALE_VOID_NOT_COMPLETED: 'SALE_VOID_NOT_COMPLETED',
+  SALE_VOID_SITE_MISMATCH: 'SALE_VOID_SITE_MISMATCH',
   /** Void/return: the sale has zero line items. */
   SALE_WITHOUT_ITEMS: 'SALE_WITHOUT_ITEMS',
   /** Return: voided sales cannot be refunded. */
@@ -830,6 +832,8 @@ export const SERVER_ERROR_CODES_A = {
    * FISCAL_GIRO_INVALID en una iteración futura (deferred).
    */
   FISCAL_REGIMEN_INVALID: 'FISCAL_REGIMEN_INVALID',
+  /** The DANE municipality code does not belong to the selected department. */
+  FISCAL_DANE_CODE_MISMATCH: 'FISCAL_DANE_CODE_MISMATCH',
 
   // ---  pack Chile fundación ---
   /**
@@ -850,6 +854,8 @@ export const SERVER_ERROR_CODES_A = {
   FISCAL_NIT_INVALID: 'FISCAL_NIT_INVALID',
   /** A numbering range breaks a registration rule; `details` carries `{ field, reason }`. */
   FISCAL_NUMBERING_RANGE_INVALID: 'FISCAL_NUMBERING_RANGE_INVALID',
+  /** The Colombian contingency range is half filled in or inverted. */
+  FISCAL_CONTINGENCY_RANGE_INVALID: 'FISCAL_CONTINGENCY_RANGE_INVALID',
   /** A numbering range would share consecutives with another range of the same kind, environment and prefix. */
   FISCAL_NUMBERING_RANGE_OVERLAP: 'FISCAL_NUMBERING_RANGE_OVERLAP',
   /** The requested change is not allowed in the range's current state (issued numbers, terminal status). */
@@ -880,4 +886,6 @@ export const SERVER_ERROR_CODES_A = {
   FISCAL_NUMBERING_RESOLUTION_UNUSABLE: 'FISCAL_NUMBERING_RESOLUTION_UNUSABLE',
   /** Frozen IVA + INC line buckets do not reconstruct the sale header tax total. */
   FISCAL_TAX_TOTAL_MISMATCH: 'FISCAL_TAX_TOTAL_MISMATCH',
+  /** DIAN NC/ND correction concept code does not match the operation or original document kind. */
+  FISCAL_CORRECTION_CONCEPT_INVALID: 'FISCAL_CORRECTION_CONCEPT_INVALID',
 } as const;

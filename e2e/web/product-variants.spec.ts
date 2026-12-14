@@ -98,7 +98,7 @@ test('admin creates a Size x Color matrix and sells only child products', async 
   await page.getByTestId('sidebar-primary-task-sell').click();
   await expect(page).toHaveURL(/\/sales(?:$|\?)/);
   await page.locator('#sales-product-search-input').fill(productSku);
-  await page.locator('#sales-product-search-input').press('Enter');
+  await page.keyboard.press('F5');
   const productSearch = page.getByRole('dialog');
   await expect(productSearch.locator('tbody tr')).toHaveCount(4);
   await expect(productSearch.getByText(productSku, { exact: true })).toHaveCount(0);

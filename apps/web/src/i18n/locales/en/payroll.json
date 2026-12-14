@@ -21,6 +21,25 @@
   "fields": {
     "reason": "Private review reason"
   },
+  "policy": {
+    "provisionalTitle": "Provisional {{year}} parameters (decree pending)",
+    "confirmedTitle": "Admin-confirmed {{year}} parameters",
+    "valuesSummary": "SMMLV: ${{wage}} · Transport assistance: ${{transport}} · Coverage through {{until}}",
+    "loadError": "Annual payroll parameters could not be loaded.",
+    "saveError": "Annual payroll parameters could not be saved.",
+    "invalidWage": "Enter a positive integer SMMLV.",
+    "invalidTransport": "Enter a non-negative integer transport assistance.",
+    "invalidNote": "Enter at least 5 characters citing the decree or reason.",
+    "actions": {
+      "confirm": "Confirm SMMLV & transport",
+      "edit": "Edit parameters"
+    },
+    "fields": {
+      "minimumMonthlyWage": "SMMLV (COP)",
+      "transportAssistance": "Transport assistance (COP)",
+      "note": "Decree or reference"
+    }
+  },
   "validation": {
     "required": "This field is required.",
     "date": "Enter a valid calendar date.",
@@ -103,7 +122,7 @@
   },
   "periods": {
     "title": "Pre-payroll periods",
-    "description": "Periods are half-open date windows and cannot overlap or cross a reviewed policy transition.",
+    "description": "Periods are half-open date windows, cannot overlap, and record mid-year policy tranches.",
     "empty": "No pre-payroll periods match this filter.",
     "loadError": "Pre-payroll periods could not be loaded.",
     "saveError": "The pre-payroll period could not be created.",
@@ -112,7 +131,7 @@
     "range": "{{from}} through {{until}} (exclusive end)",
     "payDate": "Pay date {{date}}",
     "version": "Version {{version}}",
-    "policyNotice": "Only Colombia and COP are currently reviewed. A period is rejected if one policy version does not cover every day.",
+    "policyNotice": "Applies to Colombia and COP. Mid-year transitions (e.g. July 1, 2027) are recorded as policy tranches; split periods at annual SMMLV boundaries.",
     "closeTitle": "Close pre-payroll period?",
     "closeNotice": "Closing requires an approved regular run and no unfinished adjustment. The period cannot be reopened.",
     "filters": {
@@ -163,6 +182,7 @@
     "blockers": "Approval blockers: {{blockers}}",
     "blockerLabels": {
       "policy_unavailable": "No reviewed policy covers the calculation date",
+      "annual_parameters_unconfirmed": "Annual SMMLV and transport assistance must be confirmed for this year",
       "policy_acknowledgement_required": "The effective policy has not been acknowledged",
       "unsupported_currency": "The currency is not supported by this policy",
       "employee_classification_review_required": "Employee classification requires review",

@@ -128,7 +128,7 @@ function CountCreateModal({
       }
     >
       <div className="space-y-4">
-        <div className="rounded-xl border border-info-200 bg-info-50 p-4 text-sm text-info-900">
+        <div className="rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">
           <p className="font-medium">{t('count.blindTitle')}</p>
           <p className="mt-1">{t('count.blindDescription', { site: siteName })}</p>
         </div>
@@ -231,7 +231,7 @@ function ReplenishmentTable({
             <th className="px-4 py-3 text-right">{t('replenishment.suggested')}</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-secondary-200 bg-white">
+        <tbody className="divide-y divide-secondary-200 bg-surface">
           {items.map(item => (
             <tr key={item.productId}>
               <td className="px-4 py-3">
@@ -429,7 +429,7 @@ function SiteInventoryControlPanel({ currentSite }: { currentSite: InventorySite
                   <th className="px-4 py-3 text-right">{t('inventoryControls:count.actions')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-secondary-200 bg-white">
+              <tbody className="divide-y divide-secondary-200 bg-surface">
                 {sessions.map(session => (
                   <tr key={session.id}>
                     <td className="px-4 py-3">{formatDateTime(session.createdAt)}</td>

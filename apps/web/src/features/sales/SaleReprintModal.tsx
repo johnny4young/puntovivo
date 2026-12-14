@@ -61,7 +61,7 @@ export function SaleReprintModal({
         <label className="block text-sm">
           <span className="font-medium text-secondary-800">{t('reprint.reasonLabel')}</span>
           <select
-            className="mt-1 block w-full rounded-md border border-secondary-300 bg-white px-2 py-1 text-sm"
+            className="mt-1 block w-full rounded-md border border-secondary-300 bg-surface px-2 py-1 text-sm"
             value={reason}
             onChange={event => {
               const next = event.target.value as ReprintReason | '';
@@ -84,7 +84,7 @@ export function SaleReprintModal({
           <label className="block text-sm">
             <span className="font-medium text-secondary-800">{t('reprint.reasonDetailLabel')}</span>
             <textarea
-              className="mt-1 block w-full rounded-md border border-secondary-300 bg-white px-2 py-1 text-sm"
+              className="mt-1 block w-full rounded-md border border-secondary-300 bg-surface px-2 py-1 text-sm"
               rows={2}
               maxLength={240}
               value={reasonDetail}

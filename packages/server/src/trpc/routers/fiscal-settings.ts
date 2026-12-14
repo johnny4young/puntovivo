@@ -36,6 +36,8 @@ import { tenants } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getFiscalAdapter } from '../../services/fiscal/registry.js';
+import { restoreContingencyDocuments } from '../../services/fiscal/contingency-restoration.js';
+import { rearmConfigurationBlockedIntents } from '../../services/fiscal/orchestrator.js';
 import { findRegimenFiscal } from '../../services/fiscal/packs/mx/catalogs/index.js';
 import { validateRfc } from '../../services/fiscal/packs/mx/rfc.js';
 import { validateNit } from '../../services/fiscal/packs/co/nit.js';
@@ -55,12 +57,14 @@ import {
 } from '../../services/fiscal/packs/cl/settings.js';
 import { peekActiveCaf } from '../../services/fiscal/packs/cl/caf-allocator.js';
 import {
+  normalizeDianTaxLevelCode,
   mergeCoFiscalSettingsIntoTenantSettings,
   readCoFiscalSettings,
   toCoFiscalSettingsView,
   validateCoEmissionConfig,
   type CoFiscalSettingsPatch,
 } from '../../services/fiscal/packs/co/settings.js';
+import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
 import {
   getActiveCafInput,
   getFiscalSettingsInput,
@@ -85,6 +89,13 @@ async function readTenantSettings(
     .get();
   return (row?.settings ?? {}) as Record<string, unknown>;
 }
+
+const CONTINGENCY_RANGE_FIELDS = [
+  'contingencyResolutionNumber',
+  'contingencyPrefix',
+  'contingencyRangeFrom',
+  'contingencyRangeTo',
+] as const;
 
 export const fiscalSettingsRouter = router({
   /**
@@ -369,29 +380,141 @@ export const fiscalSettingsRouter = router({
       }
     }
 
+    if (
+      input.taxLevelCode !== undefined &&
+      input.taxLevelCode !== null &&
+      !normalizeDianTaxLevelCode(input.taxLevelCode)
+    ) {
+      throwServerError({
+        trpcCode: 'BAD_REQUEST',
+        errorCode: 'FISCAL_REGIMEN_INVALID',
+        message: `El código de responsabilidad fiscal DIAN ${input.taxLevelCode} no es válido (use O-13, O-15, O-23, O-47 o R-99-PN).`,
+        details: { field: 'fiscal.co.taxLevelCode' },
+      });
+    }
+
     // Persistencia: lee el blob actual, aplica el patch en la rama
     // fiscal.co + el flag legacy, y reescribe el blob completo
     // (preserva fiscal.mx, fiscal.cl, ai, modules, etc.).
-    const tenantSettings = await readTenantSettings(ctx.db, ctx.tenantId);
-    const partial: CoFiscalSettingsPatch = {};
-    if (input.enabled !== undefined) partial.enabled = input.enabled;
-    if (input.nit !== undefined) {
-      partial.nit = input.nit === null ? null : input.nit.trim();
-    }
-    if (input.environment !== undefined) partial.environment = input.environment;
-    if (input.softwareId !== undefined) partial.softwareId = input.softwareId;
-    if (input.softwarePin !== undefined) partial.softwarePin = input.softwarePin;
+    const nowIso = new Date().toISOString();
+    let nextCo = readCoFiscalSettings(null);
+    const restoredDocIds: string[] = [];
+    let validation = validateCoEmissionConfig(nextCo);
 
-    const beforeCo = toCoFiscalSettingsView(readCoFiscalSettings(tenantSettings));
-    const nextSettings = mergeCoFiscalSettingsIntoTenantSettings(tenantSettings, partial);
-    const nextCo = readCoFiscalSettings(nextSettings);
-    const afterCo = toCoFiscalSettingsView(nextCo);
+    const rearmed = ctx.db.transaction(tx => {
+      const tenantRow = tx
+        .select({ settings: tenants.settings })
+        .from(tenants)
+        .where(eq(tenants.id, ctx.tenantId))
+        .get();
+      const tenantSettings = (tenantRow?.settings ?? {}) as Record<string, unknown>;
+      const currentCo = readCoFiscalSettings(tenantSettings);
 
-    ctx.db.transaction(tx => {
+      const partial: CoFiscalSettingsPatch = {};
+      if (input.enabled !== undefined) partial.enabled = input.enabled;
+      if (input.nit !== undefined) {
+        partial.nit = input.nit === null ? null : input.nit.trim();
+      }
+      if (input.environment !== undefined) partial.environment = input.environment;
+      if (input.softwareId !== undefined) partial.softwareId = input.softwareId;
+      if (input.softwarePin !== undefined) partial.softwarePin = input.softwarePin;
+      if (input.organizationType !== undefined) partial.organizationType = input.organizationType;
+      if (input.taxLevelCode !== undefined) {
+        partial.taxLevelCode = input.taxLevelCode && normalizeDianTaxLevelCode(input.taxLevelCode);
+      }
+      if (input.taxRegimeCode !== undefined) partial.taxRegimeCode = input.taxRegimeCode;
+      if (input.municipalityCode !== undefined) partial.municipalityCode = input.municipalityCode;
+      if (input.municipalityName !== undefined) partial.municipalityName = input.municipalityName;
+      if (input.departmentCode !== undefined) partial.departmentCode = input.departmentCode;
+      if (input.departmentName !== undefined) partial.departmentName = input.departmentName;
+      if (input.addressLine !== undefined) partial.addressLine = input.addressLine;
+      if (input.postalZone !== undefined) partial.postalZone = input.postalZone;
+      if (input.merchantRegistration !== undefined) {
+        partial.merchantRegistration = input.merchantRegistration;
+      }
+      if (input.fiscalEmail !== undefined) partial.fiscalEmail = input.fiscalEmail;
+      if (input.contingencyResolutionNumber !== undefined) {
+        partial.contingencyResolutionNumber = input.contingencyResolutionNumber;
+      }
+      if (input.contingencyPrefix !== undefined) {
+        partial.contingencyPrefix = input.contingencyPrefix;
+      }
+      if (input.contingencyRangeFrom !== undefined) {
+        partial.contingencyRangeFrom = input.contingencyRangeFrom;
+      }
+      if (input.contingencyRangeTo !== undefined) {
+        partial.contingencyRangeTo = input.contingencyRangeTo;
+      }
+
+      const range = {
+        contingencyResolutionNumber: currentCo.contingencyResolutionNumber,
+        contingencyPrefix: currentCo.contingencyPrefix,
+        contingencyRangeFrom: currentCo.contingencyRangeFrom,
+        contingencyRangeTo: currentCo.contingencyRangeTo,
+        ...partial,
+      };
+      const { contingencyRangeFrom: from, contingencyRangeTo: to } = range;
+      const missing = CONTINGENCY_RANGE_FIELDS.filter(field => range[field] === null);
+      if (
+        (missing.length > 0 && missing.length < CONTINGENCY_RANGE_FIELDS.length) ||
+        (from !== null && to !== null && from > to)
+      ) {
+        throwServerError({
+          trpcCode: 'BAD_REQUEST',
+          errorCode: 'FISCAL_CONTINGENCY_RANGE_INVALID',
+          message: 'Contingency range needs a resolution, a prefix and a valid start and end',
+          details: { field: `fiscal.co.${missing[0] ?? 'contingencyRangeTo'}`, from, to },
+        });
+      }
+
+      // A longer range keeps counting; only another authorization starts over.
+      if (
+        range.contingencyResolutionNumber !== currentCo.contingencyResolutionNumber ||
+        range.contingencyPrefix !== currentCo.contingencyPrefix
+      ) {
+        partial.contingencyCurrentNumber = null;
+      }
+
+      const outageRestoredNow =
+        input.dianOutageDeclared === false && currentCo.dianOutageDeclared === true;
+      if (input.dianOutageDeclared !== undefined) {
+        partial.dianOutageDeclared = input.dianOutageDeclared;
+        if (input.dianOutageDeclared && !currentCo.dianOutageDeclared) {
+          partial.dianOutageStartedAt = nowIso;
+          partial.dianOutageRestoredAt = null;
+        } else if (outageRestoredNow) {
+          partial.dianOutageRestoredAt = nowIso;
+        }
+      }
+
+      const beforeCo = toCoFiscalSettingsView(currentCo);
+      const nextSettings = mergeCoFiscalSettingsIntoTenantSettings(tenantSettings, partial);
+      nextCo = readCoFiscalSettings(nextSettings);
+      if (
+        nextCo.municipalityCode &&
+        nextCo.departmentCode &&
+        !nextCo.municipalityCode.startsWith(nextCo.departmentCode)
+      ) {
+        throwServerError({
+          trpcCode: 'BAD_REQUEST',
+          errorCode: 'FISCAL_DANE_CODE_MISMATCH',
+          message: `El código DANE de municipio (${nextCo.municipalityCode}) no coincide con el departamento (${nextCo.departmentCode}).`,
+          details: { field: 'fiscal.co.municipalityCode' },
+        });
+      }
+      validation = validateCoEmissionConfig(nextCo);
+      const afterCo = toCoFiscalSettingsView(nextCo);
+
       tx.update(tenants)
-        .set({ settings: nextSettings, updatedAt: new Date().toISOString() })
+        .set({ settings: nextSettings, updatedAt: nowIso })
         .where(eq(tenants.id, ctx.tenantId))
         .run();
+
+      // The 48 hours start when DIAN is back, and only for the documents its outage produced.
+      if (outageRestoredNow) {
+        restoredDocIds.push(...restoreContingencyDocuments(tx, ctx.tenantId, nowIso));
+      }
+
       writeAuditLog({
         tx,
         tenantId: ctx.tenantId,
@@ -401,13 +524,35 @@ export const fiscalSettingsRouter = router({
         resourceId: ctx.tenantId,
         before: { countryCode: 'CO', ...beforeCo },
         after: { countryCode: 'CO', ...afterCo },
+        ...(restoredDocIds.length > 0
+          ? {
+              metadata: {
+                restoredContingencyCount: restoredDocIds.length,
+                restoredContingencyDocumentIds: restoredDocIds.slice(0, 50),
+              },
+            }
+          : {}),
+      });
+      if (!nextCo.enabled || !validation.ok) return 0;
+      return rearmConfigurationBlockedIntents(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.user!.id,
+        countryCode: 'CO',
+        liveSettings: nextSettings,
       });
     });
+    if (rearmed > 0 || restoredDocIds.length > 0) {
+      const worker = getDefaultFiscalWorker();
+      worker?.allowProbeNow(ctx.tenantId);
+      worker?.tickOnce(ctx.tenantId).catch(() => {
+        /* worker owns diagnostics and the queued intents stay recoverable */
+      });
+    }
 
     return {
       ok: true as const,
       settings: toCoFiscalSettingsView(nextCo),
-      validation: validateCoEmissionConfig(nextCo),
+      validation,
     };
   }),
 

@@ -9,8 +9,10 @@ import {
   type FiscalDocumentStatus,
 } from '@/components/fiscal/FiscalStatusBadge';
 import { FiscalMaturityBadge } from '@/components/fiscal/FiscalMaturityBadge';
+import { Badge } from '@/components/ui';
 import { TablePagination } from '@/components/tables/TablePagination';
 import type { FiscalDocumentListItem } from '@/types';
+import { CONTINGENCY_TYPE_LABELS } from './contingencyLabels';
 import { FiscalDocumentXmlModal } from './FiscalDocumentXmlModal';
 import { FiscalDocumentDetailsDrawer } from './FiscalDocumentDetailsDrawer';
 import { FiscalReadinessStrip } from './FiscalReadinessStrip';
@@ -180,7 +182,7 @@ export function FiscalDocumentListPage() {
         {listQuery.isLoading ? (
           <p className="text-sm text-secondary-500">{t('list.loading')}</p>
         ) : listQuery.error ? (
-          <p className="text-sm text-state-danger">{t('list.error')}</p>
+          <p className="text-sm text-danger-700">{t('list.error')}</p>
         ) : items.length === 0 ? (
           <p className="text-sm text-secondary-500">{t('list.empty')}</p>
         ) : (
@@ -215,7 +217,26 @@ export function FiscalDocumentListPage() {
                         <FiscalStatusBadge status={row.status} />
                         {/* never let a mock/draft doc read as production. */}
                         <FiscalMaturityBadge maturity={row.maturity} />
+                        {row.contingency ? (
+                          <Badge
+                            variant="warning"
+                            data-testid={`fiscal-contingency-type-${row.id}`}
+                          >
+                            {t(CONTINGENCY_TYPE_LABELS[row.contingency.typeCode])}
+                          </Badge>
+                        ) : null}
                       </div>
+                      {row.contingency?.deadlineAt ? (
+                        <div
+                          className={`mt-1 text-xs ${row.contingency.isExpired ? 'font-medium text-danger-700' : 'text-secondary-500'}`}
+                        >
+                          {t('contingency.deadlineAt')}:{' '}
+                          {formatDateTime(row.contingency.deadlineAt)}
+                          {row.contingency.isExpired
+                            ? ` (${t('contingency.deadlineExpired')})`
+                            : ''}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="py-2 pr-4 font-mono text-xs text-secondary-700">
                       {row.documentNumber}

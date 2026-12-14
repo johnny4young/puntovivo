@@ -311,4 +311,67 @@ describe('SalesQuickSearchBar', () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  describe('catalog matches', () => {
+    const match = (id: string, overrides = {}) => ({
+      id,
+      name: `Rice ${id}`,
+      sku: `SKU-${id}`,
+      price: 3200,
+      perUnit: null,
+      stock: 5,
+      pick: vi.fn(),
+      ...overrides,
+    });
+
+    it('adds the highlighted match with Enter and moves with the arrows', async () => {
+      const products = [match('a'), match('b', { stock: 0 })];
+      const onSubmit = vi.fn();
+      render(<Harness products={products} onSubmit={onSubmit} />);
+      type('ri');
+
+      const options = screen.getAllByRole('option');
+      expect(options[0]).toHaveAttribute('aria-selected', 'true');
+      expect(options[0]).toHaveTextContent(/SKU-a · Stock 5/);
+      expect(options[1]).toHaveTextContent('Out of stock');
+
+      fireEvent.keyDown(input(), { key: 'ArrowDown' });
+      fireEvent.submit(input().closest('form')!);
+      expect(products[1]!.pick).toHaveBeenCalledOnce();
+      expect(products[0]!.pick).not.toHaveBeenCalled();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(input()).toHaveValue('');
+    });
+
+    it('lets a typed code win over the highlighted match', async () => {
+      const products = [match('a')];
+      const onSubmitCode = vi.fn().mockResolvedValue(true);
+      render(<Harness products={products} onSubmitCode={onSubmitCode} />);
+      type('7702010001017');
+      fireEvent.submit(input().closest('form')!);
+
+      await waitFor(() => expect(onSubmitCode).toHaveBeenCalledWith('7702010001017'));
+      expect(products[0]!.pick).not.toHaveBeenCalled();
+    });
+
+    it('keeps the choice when the list opens under a resting pointer', () => {
+      const products = [match('a'), match('b')];
+      render(<Harness products={products} />);
+      type('ri');
+
+      const [first, second] = screen.getAllByRole('option');
+      fireEvent.mouseEnter(second!);
+      fireEvent.mouseMove(second!, { movementX: 0, movementY: 0 });
+      expect(first).toHaveAttribute('aria-selected', 'true');
+    });
+
+    it('opens the full search while nothing matches yet', () => {
+      const onSubmit = vi.fn();
+      render(<Harness products={[]} onSubmit={onSubmit} />);
+      type('rice');
+      expect(screen.queryByRole('option')).not.toBeInTheDocument();
+      fireEvent.submit(input().closest('form')!);
+      expect(onSubmit).toHaveBeenCalledWith('rice');
+    });
+  });
 });

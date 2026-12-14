@@ -221,6 +221,23 @@ describe('CompanyCoFiscalCard', () => {
     });
   });
 
+  it('sends every selected tax responsibility and the issuer address', () => {
+    render(<CompanyCoFiscalCard />);
+    fireEvent.click(screen.getByTestId('fiscal-co-configure'));
+    fireEvent.click(screen.getByRole('checkbox', { name: /O-13/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /O-15/ }));
+    fireEvent.change(document.querySelector('input[name="municipalityCode"]')!, {
+      target: { value: '11001' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save/i }));
+
+    expect(updateMutate.mock.calls.at(-1)?.[1]).toMatchObject({
+      taxLevelCode: 'O-13;O-15',
+      municipalityCode: '11001',
+      addressLine: null,
+    });
+  });
+
   it('never echoes a stored PIN and keeps it when the field is left blank', () => {
     mockSettingsResponse = {
       ...UNCONFIGURED_CO,

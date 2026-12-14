@@ -494,7 +494,7 @@ El candidato validado actual incluye:
   evidencia de desarrollo, no un documento firmado por un proveedor. El paquete
   de Colombia incluye además agrupación estructural UBL 2.1 (`TaxSubtotal` por
   `01` IVA / `04` INC e identidad `LegalMonetaryTotal`), firmador local
-  `XAdES-EPES` y transporte `WS-Security` SOAP 1.2 con Contingencia tipo 08
+  `XAdES-EPES` y transporte `WS-Security` SOAP 1.2 con Contingencia tipos 03, 04 y 08
   (`ColombiaDianAdapter`, madurez `draft` hasta completar certificación en vivo
   en `vpfe-hab`). Ningún paquete está certificado todavía para transmisión en
   producción;

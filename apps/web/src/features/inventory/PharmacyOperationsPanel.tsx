@@ -101,7 +101,7 @@ export function PharmacyOperationsPanel() {
 
   return (
     <div className="space-y-5">
-      <section className="overflow-hidden rounded-3xl border border-primary-200 bg-gradient-to-br from-primary-950 via-primary-900 to-primary-800 text-white shadow-soft">
+      <section className="overflow-hidden rounded-3xl border border-primary-200 bg-gradient-to-br from-primary-950 via-primary-900 to-primary-800 text-primary-foreground shadow-soft">
         <div className="flex flex-col gap-5 p-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-4">
             <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-white/10">
@@ -144,7 +144,7 @@ export function PharmacyOperationsPanel() {
       ) : null}
 
       <div
-        className="flex gap-2 overflow-x-auto rounded-2xl border border-secondary-200 bg-white p-2 shadow-sm"
+        className="flex gap-2 overflow-x-auto rounded-2xl border border-secondary-200 bg-surface p-2 shadow-sm"
         role="tablist"
         aria-label={t('pharmacy:tabs.label')}
       >
@@ -162,7 +162,7 @@ export function PharmacyOperationsPanel() {
               className={cn(
                 'inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-4 text-sm font-medium transition',
                 selected
-                  ? 'bg-primary-700 text-white shadow-sm'
+                  ? 'bg-primary text-primary-foreground shadow-sm'
                   : 'text-secondary-600 hover:bg-secondary-50 hover:text-secondary-900'
               )}
               onClick={() => setActiveView(view.id)}

@@ -136,7 +136,12 @@ export function CustomersPage() {
   });
   const disposePersonalDataMutation = trpc.customers.disposePersonalData.useMutation({
     onSuccess: async result => {
-      await utils.customers.list.invalidate();
+      await Promise.all([
+        utils.customers.list.invalidate(),
+        utils.customers.search.invalidate(),
+        utils.customers.getById.invalidate({ id: result.id }),
+        utils.promotions.list.invalidate(),
+      ]);
       setCustomerToDispose(null);
       setPrivacyConfirmation('');
       if (detailsCustomer?.id === result.id) {

@@ -217,8 +217,8 @@ function FirstSaleGuideContent({
                     className={cn(
                       'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full',
                       step.completed
-                        ? 'bg-success-600 text-white'
-                        : 'bg-white text-secondary-500 ring-1 ring-line-strong'
+                        ? 'bg-success-700 text-surface'
+                        : 'bg-surface text-secondary-500 ring-1 ring-line-strong'
                     )}
                   >
                     {step.completed ? (

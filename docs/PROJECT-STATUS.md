@@ -439,7 +439,7 @@ The current validated candidate includes:
   provider document. The Colombia pack also includes DIAN UBL 2.1 structural
   grouping (`TaxSubtotal` by `01` IVA / `04` INC and `LegalMonetaryTotal`
   identity), an offline `XAdES-EPES` signer, and a `WS-Security` SOAP 1.2
-  transport with Contingencia tipo 08 (`ColombiaDianAdapter`, `draft` maturity
+  transport with Contingencia tipos 03, 04 y 08 (`ColombiaDianAdapter`, `draft` maturity
   pending live `vpfe-hab` certification). No pack is certified for production
   transmission yet;
 - Electron 45 (running the embedded Fastify + tRPC + SQLCipher server on a

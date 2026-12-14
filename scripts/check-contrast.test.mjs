@@ -9,6 +9,7 @@
  * - WCAG luminance + contrast formulas.
  * - Scope walker (`:root`, `.dark`).
  * - Default 4.5:1 floor for shared button token pairs.
+ * - Source scan for white text on strong primary fills.
  *
  * @module scripts/check-contrast.test
  */
@@ -29,7 +30,11 @@ import {
   evaluateScope,
   resolveCustomProperty,
   resolveThemeScopes,
+  definedColorSteps,
+  findUndefinedColorSteps,
+  findWhiteOnStrongFill,
   runCli,
+  runSourceCheck,
 } from './check-contrast.mjs';
 
 async function runWithTheme(source, errors = []) {
@@ -496,4 +501,114 @@ test('contrast gate explains why an enforced theme pair cannot be measured', asy
     errors.join('\n'),
     /:root: destructive \/ destructive-foreground: unmeasurable color \(--destructive-foreground: oklch\(0\.993 0\.003 229 \/ 0\.5\)\)/
   );
+});
+
+test('findWhiteOnStrongFill reports white text on every strong fill', () => {
+  const unsafe = [
+    '<button className="rounded bg-primary-700 px-3 text-white" />',
+    '<b className="bg-primary-600 text-white" />',
+    '<b className="bg-primary-950 text-white/70" />',
+    '<b className="bg-primary text-white hover:bg-primary-700" />',
+    '<b className="bg-primary text-white" />',
+    '<b className="bg-primary-500 text-white" />',
+    '<aside className="rounded-3xl bg-secondary-950 p-7 text-white" />',
+    '<b className="bg-secondary text-white" />',
+    '<button className="bg-danger-600 text-white hover:bg-danger-700" />',
+    '<b className="bg-danger-700 text-white" />',
+    '<b className="bg-destructive text-white" />',
+    '<b className="bg-success-600 text-white" />',
+    '<b className="bg-warning-500 text-white" />',
+    '<b className="bg-gradient-to-br from-primary-950 to-primary-800 text-white" />',
+    "<b className={cn('text-white', on ? 'bg-primary-700' : 'bg-muted')} />",
+    "<b className={cn('text-white', on && 'bg-primary-700')} />",
+    "<b className={cn('text-white', { 'bg-primary-700': on })} />",
+    "<b className={`text-white ${on ? 'bg-primary-700' : ''}`} />",
+    "const tone = { active: 'bg-primary-700 text-white' };",
+  ];
+  for (const source of unsafe) {
+    assert.deepEqual(findWhiteOnStrongFill(`\n${source}`, 'sample.tsx'), [2], source);
+  }
+});
+
+test('findWhiteOnStrongFill allows paired foregrounds and separate branches', () => {
+  const safe = [
+    '<b className="bg-primary text-primary-foreground hover:bg-primary-800" />',
+    '<b className="bg-destructive text-destructive-foreground" />',
+    '<b className="bg-danger-600 text-destructive-foreground hover:bg-danger-700" />',
+    '<b className="bg-secondary-950 text-secondary-50" />',
+    '<b className="bg-danger-50 text-danger-700" />',
+    '<b className="bg-rail text-white" />',
+    '<b className="checked:bg-primary-600" />',
+    '<b className="border-primary-700 text-white" />',
+    "<b className={on ? 'bg-primary-800 text-primary-foreground' : 'bg-rail text-white'} />",
+    "<b className={cn('p-2', on ? 'bg-primary-800' : 'bg-rail text-white')} />",
+  ];
+  for (const source of safe) {
+    assert.deepEqual(findWhiteOnStrongFill(source, 'sample.tsx'), [], source);
+  }
+});
+
+test('findWhiteOnStrongFill reads @apply rules and ignores CSS comments', () => {
+  const css =
+    '/* @apply bg-primary-700 text-white;\n */\n.a {\n  @apply bg-primary-700 text-white;\n}';
+  assert.deepEqual(findWhiteOnStrongFill(css, 'sample.css'), [4]);
+  assert.deepEqual(findWhiteOnStrongFill('.a { @apply bg-primary-700; }', 'sample.css'), []);
+});
+
+test('runSourceCheck fails on a finding or an empty folder', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'puntovivo-contrast-source-'));
+  const errors = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  console.log = () => {};
+  console.error = message => errors.push(String(message));
+  try {
+    assert.equal(runSourceCheck({ sourceDir: directory }), 1);
+    assert.match(errors.at(-1), /no web source files found/);
+    writeFileSync(join(directory, 'Bad.tsx'), '<b className="bg-primary-700 text-white" />');
+    assert.equal(runSourceCheck({ sourceDir: directory }), 1);
+    assert.match(errors.at(-1), /Bad\.tsx:1/);
+    writeFileSync(join(directory, 'Bad.tsx'), '\n<b className="text-danger-850 bg-info-50" />');
+    assert.equal(runSourceCheck({ sourceDir: directory }), 1);
+    assert.match(errors.at(-1), /Bad\.tsx:2 bg-info-50/);
+    writeFileSync(join(directory, 'Bad.tsx'), '<b className="text-danger-800" />');
+    assert.equal(runSourceCheck({ sourceDir: directory }), 0);
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('definedColorSteps needs the utility mapping and both themes', () => {
+  const theme = `@theme inline {
+    --color-danger-50: var(--danger-50);
+    --color-danger-200: var(--danger-200);
+    --color-brand-accent-500: var(--brand-accent-500);
+  }
+  :root { --danger-50: red; --danger-200: red; --danger-800: red; --brand-accent-500: red; }
+  .dark { --danger-50: red; --danger-800: red; --brand-accent-500: red; }`;
+  assert.deepEqual([...definedColorSteps(theme)], ['danger-50', 'brand-accent-500']);
+});
+
+test('findUndefinedColorSteps reports classes and variables the theme lacks', () => {
+  const defined = new Set(['danger-50', 'brand-accent-500']);
+  const names = source => findUndefinedColorSteps(source, defined).map(({ name }) => name);
+  const missing = {
+    '<b className="hover:border-danger-200/60" />': ['border-danger-200'],
+    '<b className="border-t-danger-300 ring-info-100" />': ['border-t-danger-300', 'ring-info-100'],
+    '.a { color: var(--danger-800); }': ['--danger-800'],
+    '.a { color: var(--color-slate-900x); border-color: var(--slate-900); }': ['--slate-900'],
+  };
+  for (const [source, expected] of Object.entries(missing)) {
+    assert.deepEqual(names(source), expected, source);
+  }
+  const fine = [
+    '<b className="bg-danger-50/70 text-brand-accent-500 text-slate-900" />',
+    '<b className="duration-200 z-100 border-t-2 text-xs" id="step-danger-200" />',
+  ];
+  for (const source of fine) assert.deepEqual(names(source), [], source);
+  assert.deepEqual(findUndefinedColorSteps('\n\nbg-danger-900', defined), [
+    { name: 'bg-danger-900', line: 3 },
+  ]);
 });

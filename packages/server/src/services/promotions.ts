@@ -406,7 +406,13 @@ function assertTenantTargets(
         db
           .select({ id: customers.id })
           .from(customers)
-          .where(and(eq(customers.id, input.customerId), eq(customers.tenantId, tenantId)))
+          .where(
+            and(
+              eq(customers.id, input.customerId),
+              eq(customers.tenantId, tenantId),
+              eq(customers.privacyStatus, 'active')
+            )
+          )
           .get()
       ));
   if (!targetExists) {

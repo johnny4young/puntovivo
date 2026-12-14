@@ -63,6 +63,8 @@ export interface OutboxWorkerOptions<TPayload, TStatus extends string> {
    * as a recoverable failure with the exception message.
    */
   process: OutboxProcessor<TPayload, TStatus>;
+  /** Pick the row to process; defaults to the kernel's next queued or retrying row. */
+  claim?: () => ClaimedOutboxRow<TPayload, TStatus> | null;
   /** Optional synchronous metadata effects in the same winning transaction. */
   onSettled?: (tx: DatabaseInstance, outcome: OutboxSettledOutcome) => undefined;
   /**
@@ -90,10 +92,9 @@ export async function tickOutbox<TPayload, TStatus extends string>(
 > {
   const log = createModuleLogger(opts.loggerLabel ?? 'outbox-worker');
 
-  const claimed = await opts.kernel.claimNext(db, {
-    tenantId,
-    workerId: opts.workerId,
-  });
+  const claimed = opts.claim
+    ? opts.claim()
+    : await opts.kernel.claimNext(db, { tenantId, workerId: opts.workerId });
   if (!claimed) {
     return { processed: false, reason: 'idle' };
   }

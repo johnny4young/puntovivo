@@ -21,6 +21,25 @@
   "fields": {
     "reason": "Motivo privado de la revisión"
   },
+  "policy": {
+    "provisionalTitle": "Parámetros {{year}} provisionales (pendiente de decreto)",
+    "confirmedTitle": "Parámetros {{year}} confirmados por administración",
+    "valuesSummary": "SMMLV: ${{wage}} · Auxilio de transporte: ${{transport}} · Vigencia cubierta hasta {{until}}",
+    "loadError": "No se pudieron cargar los parámetros anuales.",
+    "saveError": "No se pudieron guardar los parámetros anuales.",
+    "invalidWage": "Ingrese un SMMLV entero mayor a cero.",
+    "invalidTransport": "Ingrese un auxilio de transporte entero mayor o igual a cero.",
+    "invalidNote": "Ingrese al menos 5 caracteres con el decreto o motivo.",
+    "actions": {
+      "confirm": "Confirmar SMMLV y auxilio",
+      "edit": "Editar parámetros"
+    },
+    "fields": {
+      "minimumMonthlyWage": "SMMLV (COP)",
+      "transportAssistance": "Auxilio de transporte (COP)",
+      "note": "Decreto o referencia"
+    }
+  },
   "validation": {
     "required": "Este campo es obligatorio.",
     "date": "Ingrese una fecha calendario válida.",
@@ -103,7 +122,7 @@
   },
   "periods": {
     "title": "Periodos de pre-nómina",
-    "description": "Los periodos son intervalos semiabiertos y no pueden cruzarse ni atravesar un cambio de política revisada.",
+    "description": "Los periodos son intervalos semiabiertos, no pueden cruzarse y registran tramos de política dentro del mismo año.",
     "empty": "Ningún periodo de pre-nómina coincide con este filtro.",
     "loadError": "No se pudieron cargar los periodos de pre-nómina.",
     "saveError": "No se pudo crear el periodo de pre-nómina.",
@@ -112,7 +131,7 @@
     "range": "Desde {{from}} hasta {{until}} (fin exclusivo)",
     "payDate": "Fecha de pago {{date}}",
     "version": "Versión {{version}}",
-    "policyNotice": "Actualmente solo están revisados Colombia y COP. El periodo se rechaza si una sola versión de política no cubre todos los días.",
+    "policyNotice": "Aplica para Colombia y COP. Los cambios dentro del año (p. ej. 1 de julio de 2027) quedan registrados por tramos; divida periodos al cambiar de año con distinto SMMLV.",
     "closeTitle": "¿Cerrar el periodo de pre-nómina?",
     "closeNotice": "El cierre exige una corrida regular aprobada y ningún ajuste pendiente. El periodo no se puede reabrir.",
     "filters": {
@@ -163,6 +182,7 @@
     "blockers": "Bloqueos para aprobación: {{blockers}}",
     "blockerLabels": {
       "policy_unavailable": "Ninguna política revisada cubre la fecha de cálculo",
+      "annual_parameters_unconfirmed": "Debe confirmar el SMMLV y el auxilio de transporte anuales para este año",
       "policy_acknowledgement_required": "No se ha reconocido la política efectiva",
       "unsupported_currency": "La moneda no está soportada por esta política",
       "employee_classification_review_required": "La clasificación del empleado requiere revisión",

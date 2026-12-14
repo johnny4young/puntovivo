@@ -28,6 +28,42 @@ import { useToast } from '@/components/feedback/ToastProvider';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { trpc } from '@/lib/trpc';
 import { nitHint } from './coNit';
+
+const CO_TAX_LEVEL_CODES = ['O-13', 'O-15', 'O-23', 'O-47', 'R-99-PN'] as const;
+
+interface CoIssuerTextField {
+  name:
+    | 'merchantRegistration'
+    | 'municipalityCode'
+    | 'municipalityName'
+    | 'departmentCode'
+    | 'departmentName'
+    | 'addressLine'
+    | 'postalZone'
+    | 'fiscalEmail';
+  id: string;
+  /** Same limit as the server schema, so the form never sends what it rejects. */
+  maxLength: number;
+  type?: 'email';
+  pattern?: string;
+}
+
+const CO_ISSUER_TEXT_FIELDS: readonly CoIssuerTextField[] = [
+  { name: 'merchantRegistration', id: 'fiscal-co-merchant-reg', maxLength: 40 },
+  { name: 'departmentCode', id: 'fiscal-co-department-code', maxLength: 2, pattern: '[0-9]{2}' },
+  { name: 'departmentName', id: 'fiscal-co-department-name', maxLength: 100 },
+  {
+    name: 'municipalityCode',
+    id: 'fiscal-co-municipality-code',
+    maxLength: 5,
+    pattern: '[0-9]{5}',
+  },
+  { name: 'municipalityName', id: 'fiscal-co-municipality-name', maxLength: 100 },
+  { name: 'addressLine', id: 'fiscal-co-address-line', maxLength: 200 },
+  { name: 'postalZone', id: 'fiscal-co-postal-zone', maxLength: 12 },
+  { name: 'fiscalEmail', id: 'fiscal-co-fiscal-email', maxLength: 150, type: 'email' },
+];
+
 function getFormString(formData: FormData, key: string): string {
   const value = formData.get(key);
   return typeof value === 'string' ? value : '';
@@ -105,7 +141,16 @@ export function CompanyCoFiscalCard() {
     (coSettings.enabled ||
       coSettings.nit ||
       coSettings.softwareId ||
-      coSettings.softwarePinConfigured)
+      coSettings.softwarePinConfigured ||
+      coSettings.organizationType ||
+      coSettings.taxLevelCode ||
+      coSettings.taxRegimeCode ||
+      coSettings.municipalityCode ||
+      coSettings.departmentCode ||
+      coSettings.addressLine ||
+      coSettings.postalZone ||
+      coSettings.merchantRegistration ||
+      coSettings.fiscalEmail)
   );
   const [revealed, setRevealed] = useState(false);
   const showForm = isConfigured || revealed;
@@ -117,8 +162,25 @@ export function CompanyCoFiscalCard() {
         coSettings.environment,
         coSettings.softwareId ?? '',
         coSettings.softwarePinConfigured,
+        coSettings.dianOutageDeclared,
+        coSettings.contingencyResolutionNumber ?? '',
+        coSettings.contingencyPrefix ?? '',
+        coSettings.contingencyRangeFrom ?? '',
+        coSettings.contingencyRangeTo ?? '',
+        coSettings.organizationType ?? '',
+        coSettings.taxLevelCode ?? '',
+        coSettings.taxRegimeCode ?? '',
+        coSettings.municipalityCode ?? '',
+        coSettings.municipalityName ?? '',
+        coSettings.departmentCode ?? '',
+        coSettings.departmentName ?? '',
+        coSettings.addressLine ?? '',
+        coSettings.postalZone ?? '',
+        coSettings.merchantRegistration ?? '',
+        coSettings.fiscalEmail ?? '',
       ].join('|')
     : 'empty';
+  const storedTaxLevels = new Set((coSettings?.taxLevelCode ?? '').split(';'));
   const updateMutation = trpc.fiscalSettings.updateCo.useMutation({
     onSuccess: async () => {
       toast.success({
@@ -130,6 +192,7 @@ export function CompanyCoFiscalCard() {
         }),
         utils.setupReadiness.get.invalidate(),
         utils.setupReadiness.checkout.invalidate(),
+        utils.reports.fiscal.list.invalidate(),
       ]);
     },
     onError: onErrorToast(toast, t, {
@@ -154,6 +217,23 @@ export function CompanyCoFiscalCard() {
     const nextEnvironment = getFormString(formData, 'environment');
     const nextSoftwareId = getFormString(formData, 'softwareId').trim();
     const nextSoftwarePin = getFormString(formData, 'softwarePin').trim();
+    const nextContingencyResolution = getFormString(formData, 'contingencyResolutionNumber').trim();
+    const nextContingencyPrefix = getFormString(formData, 'contingencyPrefix').trim();
+    const rawFrom = getFormString(formData, 'contingencyRangeFrom').trim();
+    const rawTo = getFormString(formData, 'contingencyRangeTo').trim();
+    const parsedFrom = rawFrom.length > 0 ? Number.parseInt(rawFrom, 10) : null;
+    const parsedTo = rawTo.length > 0 ? Number.parseInt(rawTo, 10) : null;
+    const nextOrgType = getFormString(formData, 'organizationType').trim();
+    const nextTaxLevel = formData.getAll('taxLevelCode').join(';');
+    const nextTaxRegime = getFormString(formData, 'taxRegimeCode').trim();
+    const nextMunicipalityCode = getFormString(formData, 'municipalityCode').trim();
+    const nextMunicipalityName = getFormString(formData, 'municipalityName').trim();
+    const nextDepartmentCode = getFormString(formData, 'departmentCode').trim();
+    const nextDepartmentName = getFormString(formData, 'departmentName').trim();
+    const nextAddressLine = getFormString(formData, 'addressLine').trim();
+    const nextPostalZone = getFormString(formData, 'postalZone').trim();
+    const nextMerchantReg = getFormString(formData, 'merchantRegistration').trim();
+    const nextFiscalEmail = getFormString(formData, 'fiscalEmail').trim();
     await updateMutation.mutateAsync({
       enabled: formData.get('enabled') === 'on',
       nit: nextNit.length > 0 ? nextNit : null,
@@ -161,6 +241,25 @@ export function CompanyCoFiscalCard() {
       softwareId: nextSoftwareId.length > 0 ? nextSoftwareId : null,
       // Blank keeps the stored PIN: the form never receives it back.
       ...(nextSoftwarePin.length > 0 ? { softwarePin: nextSoftwarePin } : {}),
+      dianOutageDeclared: formData.get('dianOutageDeclared') === 'on',
+      contingencyResolutionNumber:
+        nextContingencyResolution.length > 0 ? nextContingencyResolution : null,
+      contingencyPrefix: nextContingencyPrefix.length > 0 ? nextContingencyPrefix : null,
+      contingencyRangeFrom:
+        parsedFrom !== null && Number.isInteger(parsedFrom) && parsedFrom >= 1 ? parsedFrom : null,
+      contingencyRangeTo:
+        parsedTo !== null && Number.isInteger(parsedTo) && parsedTo >= 1 ? parsedTo : null,
+      organizationType: nextOrgType === '1' || nextOrgType === '2' ? nextOrgType : null,
+      taxLevelCode: nextTaxLevel.length > 0 ? nextTaxLevel : null,
+      taxRegimeCode: nextTaxRegime === '48' || nextTaxRegime === '49' ? nextTaxRegime : null,
+      municipalityCode: nextMunicipalityCode.length > 0 ? nextMunicipalityCode : null,
+      municipalityName: nextMunicipalityName.length > 0 ? nextMunicipalityName : null,
+      departmentCode: nextDepartmentCode.length > 0 ? nextDepartmentCode : null,
+      departmentName: nextDepartmentName.length > 0 ? nextDepartmentName : null,
+      addressLine: nextAddressLine.length > 0 ? nextAddressLine : null,
+      postalZone: nextPostalZone.length > 0 ? nextPostalZone : null,
+      merchantRegistration: nextMerchantReg.length > 0 ? nextMerchantReg : null,
+      fiscalEmail: nextFiscalEmail.length > 0 ? nextFiscalEmail : null,
     });
   };
 
@@ -183,21 +282,28 @@ export function CompanyCoFiscalCard() {
 
       {validation && (
         <div className="space-y-3" aria-live="polite" data-testid="fiscal-co-readiness">
-          <Badge variant={isReady ? 'success' : 'danger'}>
-            {isReady ? (
-              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={isReady ? 'success' : 'danger'}>
+              {isReady ? (
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {isReady
+                ? t('fiscal:settings.readiness.ready')
+                : t('fiscal:settings.readiness.notReady')}
+            </Badge>
+            {/* honest demo/draft label: DIAN config can be ready,
+                but electronic invoicing does not transmit yet (optional). */}
+            {settingsQuery.data?.maturity && (
+              <FiscalMaturityBadge maturity={settingsQuery.data.maturity} />
             )}
-            {isReady
-              ? t('fiscal:settings.readiness.ready')
-              : t('fiscal:settings.readiness.notReady')}
-          </Badge>
-          {/* honest demo/draft label: DIAN config can be ready,
-              but electronic invoicing does not transmit yet (optional). */}
-          {settingsQuery.data?.maturity && (
-            <FiscalMaturityBadge maturity={settingsQuery.data.maturity} className="ml-2" />
-          )}
+            {coSettings?.dianOutageDeclared && (
+              <Badge variant="warning" data-testid="fiscal-co-dian-outage-badge">
+                {t('fiscal:settings.co.fields.dianOutageActiveBadge')}
+              </Badge>
+            )}
+          </div>
           {!isReady && issueLabels.length > 0 && (
             <div className="surface-panel-muted">
               {issueLabels.map(issue => (
@@ -309,7 +415,151 @@ export function CompanyCoFiscalCard() {
                 maxLength={100}
               />
             </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.contingencyResolution')}
+              htmlFor="fiscal-co-contingency-resolution"
+            >
+              <input
+                id="fiscal-co-contingency-resolution"
+                name="contingencyResolutionNumber"
+                type="text"
+                defaultValue={coSettings?.contingencyResolutionNumber ?? ''}
+                className="pv-input"
+                maxLength={60}
+              />
+            </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.contingencyPrefix')}
+              htmlFor="fiscal-co-contingency-prefix"
+            >
+              <input
+                id="fiscal-co-contingency-prefix"
+                name="contingencyPrefix"
+                type="text"
+                defaultValue={coSettings?.contingencyPrefix ?? ''}
+                className="pv-input"
+                maxLength={10}
+              />
+            </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.contingencyRangeFrom')}
+              htmlFor="fiscal-co-contingency-from"
+            >
+              <input
+                id="fiscal-co-contingency-from"
+                name="contingencyRangeFrom"
+                type="number"
+                min={1}
+                defaultValue={coSettings?.contingencyRangeFrom ?? ''}
+                className="pv-input"
+              />
+            </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.contingencyRangeTo')}
+              htmlFor="fiscal-co-contingency-to"
+            >
+              <input
+                id="fiscal-co-contingency-to"
+                name="contingencyRangeTo"
+                type="number"
+                min={1}
+                defaultValue={coSettings?.contingencyRangeTo ?? ''}
+                className="pv-input"
+              />
+            </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.organizationType')}
+              htmlFor="fiscal-co-org-type"
+            >
+              <select
+                id="fiscal-co-org-type"
+                name="organizationType"
+                defaultValue={coSettings?.organizationType ?? ''}
+                className="pv-input"
+              >
+                <option value="">—</option>
+                <option value="1">{t('fiscal:settings.co.fields.orgJuridica')}</option>
+                <option value="2">{t('fiscal:settings.co.fields.orgNatural')}</option>
+              </select>
+            </SimpleFormField>
+
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.taxRegimeCode')}
+              htmlFor="fiscal-co-tax-regime"
+            >
+              <select
+                id="fiscal-co-tax-regime"
+                name="taxRegimeCode"
+                defaultValue={coSettings?.taxRegimeCode ?? ''}
+                className="pv-input"
+              >
+                <option value="">—</option>
+                <option value="48">{t('fiscal:settings.co.fields.regime48')}</option>
+                <option value="49">{t('fiscal:settings.co.fields.regime49')}</option>
+              </select>
+            </SimpleFormField>
+
+            <fieldset className="md:col-span-2">
+              <legend className="label">{t('fiscal:settings.co.fields.taxLevelCode')}</legend>
+              <div className="flex flex-wrap gap-x-5">
+                {CO_TAX_LEVEL_CODES.map(code => (
+                  <label key={code} className="flex min-h-11 items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      name="taxLevelCode"
+                      value={code}
+                      defaultChecked={storedTaxLevels.has(code)}
+                    />
+                    {t(`fiscal:settings.co.taxLevels.${code}`)}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
+            {CO_ISSUER_TEXT_FIELDS.map(field => (
+              <SimpleFormField
+                key={field.name}
+                label={t(`fiscal:settings.co.fields.${field.name}`)}
+                htmlFor={field.id}
+              >
+                <input
+                  id={field.id}
+                  name={field.name}
+                  type={field.type ?? 'text'}
+                  inputMode={field.pattern ? 'numeric' : undefined}
+                  pattern={field.pattern}
+                  defaultValue={coSettings?.[field.name] ?? ''}
+                  placeholder={t(`fiscal:settings.co.placeholders.${field.name}`)}
+                  className="pv-input"
+                  maxLength={field.maxLength}
+                />
+              </SimpleFormField>
+            ))}
           </div>
+
+          <label className="flex items-center gap-3 rounded-lg border border-line bg-surface-subtle p-3 text-sm font-medium text-secondary-800">
+            <input
+              name="dianOutageDeclared"
+              type="checkbox"
+              defaultChecked={coSettings?.dianOutageDeclared ?? false}
+              className="h-4 w-4 shrink-0 rounded border-line-strong text-primary-600 focus-visible:ring-2 focus-visible:ring-primary-400"
+              aria-describedby="fiscal-co-dian-outage-help"
+            />
+            <span className="flex flex-col gap-0.5">
+              <span>{t('fiscal:settings.co.fields.dianOutageDeclared')}</span>
+              <span
+                id="fiscal-co-dian-outage-help"
+                className="text-xs font-normal text-secondary-500"
+              >
+                {t('fiscal:settings.co.fields.dianOutageHelp')}
+              </span>
+            </span>
+          </label>
 
           <div className="flex justify-end">
             <Button type="submit" disabled={updateMutation.isPending} variant="primary">

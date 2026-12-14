@@ -35,7 +35,7 @@ const BALANCE_TONES = {
 } as const;
 
 const TILE_CLASS = 'rounded-[16px] border border-secondary-800/70 bg-secondary-900/60 p-4';
-const TILE_LABEL_CLASS = 'text-[10px] font-semibold uppercase tracking-[0.22em] text-secondary-400';
+const TILE_LABEL_CLASS = 'text-[10px] font-semibold uppercase tracking-[0.22em] text-secondary-300';
 
 export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModalProps) {
   const { t } = useTranslation('sales');
@@ -99,7 +99,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                   <ShoppingBag className="mr-1.5 inline h-3 w-3" aria-hidden="true" />
                   {t('cashSession.dayClose.salesTitle')}
                 </p>
-                <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-white">
+                <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-secondary-50">
                   {formatCurrency(summary.day.revenue)}
                 </p>
                 <p className="mt-0.5 text-[11.5px] text-secondary-300">
@@ -133,7 +133,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                     <TrendingUp className="mr-1.5 inline h-3 w-3" aria-hidden="true" />
                     {t('cashSession.dayClose.marginTitle')}
                   </p>
-                  <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-white">
+                  <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-secondary-50">
                     {formatCurrency(summary.margin.grossProfit)}
                   </p>
                   <p className="mt-0.5 text-[11.5px] text-secondary-300">
@@ -150,7 +150,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                   {t('cashSession.dayClose.streakTitle')}
                 </p>
                 {summary.streakDays > 0 ? (
-                  <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-white">
+                  <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-secondary-50">
                     <span aria-hidden="true">🔥 </span>
                     {t('cashSession.dayClose.streakDays', { count: summary.streakDays })}
                   </p>
@@ -180,11 +180,11 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
 
             <section className={TILE_CLASS} data-testid="day-close-top-products">
               <p className={TILE_LABEL_CLASS}>{t('cashSession.dayClose.topProductsTitle')}</p>
-              <p className="mt-1 text-xs text-secondary-400">
+              <p className="mt-1 text-xs text-secondary-300">
                 {t('cashSession.dayClose.topProductsBasis')}
               </p>
               {summary.topProducts.length === 0 ? (
-                <p className="mt-2 text-[12.5px] text-secondary-400">
+                <p className="mt-2 text-[12.5px] text-secondary-300">
                   {t('cashSession.dayClose.noSales')}
                 </p>
               ) : (
@@ -195,10 +195,12 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                       className="flex items-center justify-between gap-3 rounded-[10px] border border-secondary-800/70 bg-secondary-950/40 px-3 py-2"
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
-                        <span className="font-mono text-[11px] text-secondary-500">
+                        <span className="font-mono text-[11px] text-secondary-300">
                           {index + 1}
                         </span>
-                        <span className="truncate text-[13px] text-white">{product.name}</span>
+                        <span className="truncate text-[13px] text-secondary-50">
+                          {product.name}
+                        </span>
                       </span>
                       <span className="flex shrink-0 items-baseline gap-3 font-mono text-[12px] tabular-nums">
                         <span className="text-secondary-200">

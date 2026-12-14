@@ -31,7 +31,14 @@
     "passphraseUnsupported": "Este equipo no cifra su base de datos, así que el respaldo no puede protegerse con una frase.",
     "passphraseTooShort": "La frase del respaldo debe tener al menos 10 caracteres.",
     "createInProgress": "Ya hay otra creación de respaldo en curso.",
-    "diskSpaceLow": "No hay espacio libre suficiente para esta copia. Libere espacio o elija otra unidad."
+    "diskSpaceLow": "No hay espacio libre suficiente para esta copia. Libere espacio o elija otra unidad.",
+    "preMigrationNotFound": "Ese respaldo automático previo a la migración ya no está disponible en este equipo.",
+    "preMigrationDowngradeTitle": "La base de datos requiere una versión más reciente",
+    "preMigrationDowngradeMessage": "Esta base de datos fue actualizada por una versión más reciente de Puntovivo y esta versión no puede abrirla directamente.\n\nSe encontró un respaldo automático compatible del {{date}}:\n{{path}}\n\nADVERTENCIA: Restaurar revertirá todas las ventas, turnos de caja y cambios registrados después del {{date}}. Antes de reemplazarla se conservará una copia de seguridad de la base actual.",
+    "preMigrationDowngradeRestoreCta": "Restaurar respaldo previo",
+    "preMigrationDowngradeQuitCta": "Salir",
+    "preMigrationDowngradeAuthUnavailable": "Esta base de datos fue actualizada por una versión más reciente de Puntovivo y esta versión no puede abrirla.\n\nRestaurar el respaldo automático del {{date}} requiere la verificación del sistema operativo (Touch ID o Windows Hello), que este equipo no ofrece. Abra la versión más reciente de Puntovivo.",
+    "preMigrationDowngradeRestoreFailed": "No se pudo restaurar el respaldo automático previo a la migración: {{reason}}"
   },
   "print": {
     "receiptFailed": "No se pudo imprimir el recibo",
@@ -65,7 +72,9 @@
     "fatalCorruption": "La base de datos de este equipo está dañada y Puntovivo se cerró para no empeorarla. Restaure la última copia de seguridad. Código de soporte: {{code}}",
     "fatalKey": "Puntovivo no pudo abrir la base de datos con la llave de este equipo y se cerró. Contacte a soporte antes de volver a abrirlo. Código de soporte: {{code}}",
     "fatalRestartLoop": "El servidor interno de Puntovivo se detuvo varias veces en pocos minutos y la aplicación se cerró. Ábrala de nuevo; si vuelve a pasar, contacte a soporte. Código de soporte: {{code}}",
-    "fatalRestartFailed": "El servidor interno de Puntovivo no volvió a iniciar después de la última operación y la aplicación se cerró. Ábrala de nuevo; si no abre, contacte a soporte. Código de soporte: {{code}}"
+    "fatalRestartFailed": "El servidor interno de Puntovivo no volvió a iniciar después de la última operación y la aplicación se cerró. Ábrala de nuevo; si no abre, contacte a soporte. Código de soporte: {{code}}",
+    "fatalSchemaDowngrade": "Esta base de datos fue migrada por una versión más reciente de Puntovivo. Instale la versión más reciente o restaure un respaldo previo a la migración. Código de soporte: {{code}}",
+    "fatalPreMigrationBackup": "Puntovivo no pudo crear un respaldo de seguridad antes de actualizar la base de datos, por lo que la migración se canceló sin modificar sus datos. Libere espacio en disco e intente de nuevo. Código de soporte: {{code}}"
   },
   "recovery": {
     "osAuthPromptDarwin": "restablecer su contraseña de administrador en Puntovivo",

@@ -1,7 +1,10 @@
+import { useState } from 'react';
+import { waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { render, screen } from '@/test/utils';
 import { SalesQuickAccess } from './SalesQuickAccess';
+import { CLOSED_CATALOG } from './catalogView';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 import type { Product } from '@/types';
@@ -59,6 +62,7 @@ const state = vi.hoisted(() => ({
   }>,
   catalogPageSizes: [] as number[],
   catalogEnabled: [] as boolean[],
+  catalogInputs: [] as unknown[],
 }));
 const mutations = vi.hoisted(() => ({
   importLocal: vi.fn(),
@@ -145,6 +149,7 @@ vi.mock('@/lib/trpc', () => ({
       list: {
         useQuery: (input: { perPage: number }, options: { enabled?: boolean }) => {
           state.catalogPageSizes.push(input.perPage);
+          state.catalogInputs.push(input);
           state.catalogEnabled.push(options.enabled !== false);
           return {
             data: options.enabled === false ? undefined : { items: products },
@@ -492,5 +497,46 @@ describe('SalesQuickAccess', () => {
       title: 'The product could not be added. Try again.',
     });
     expect(screen.getByRole('button', { name: 'Add House Coffee to cart' })).toBeEnabled();
+  });
+
+  describe('catalog on register screens', () => {
+    function CatalogHarness({ hasCartItems = false }: { hasCartItems?: boolean }) {
+      const [view, setView] = useState(CLOSED_CATALOG);
+      return (
+        <SalesQuickAccess
+          {...baseProps}
+          hasCartItems={hasCartItems}
+          catalog={{ view, priceTier: 1, onViewChange: setView }}
+        />
+      );
+    }
+
+    it('browses the site catalog under the keys while the ticket is empty', async () => {
+      const user = userEvent.setup();
+      render(<CatalogHarness />);
+
+      await user.click(screen.getByRole('button', { name: 'Food' }));
+      expect(state.catalogInputs.at(-1)).toMatchObject({
+        categoryId: 'cat-food',
+        siteId: 'site-1',
+        page: 1,
+      });
+      expect(screen.queryByTestId('sales-catalog-close')).not.toBeInTheDocument();
+
+      const tile = screen.getByTestId(`sales-catalog-product-${products[0]!.sku}`);
+      await user.click(tile);
+      await waitFor(() => expect(baseProps.onSelectProduct).toHaveBeenCalled());
+    });
+
+    it('opens and puts away the catalog during a sale', async () => {
+      const user = userEvent.setup();
+      render(<CatalogHarness hasCartItems />);
+      expect(screen.queryByTestId('sales-catalog')).not.toBeInTheDocument();
+
+      await user.click(screen.getByTestId('sales-catalog-open'));
+      expect(screen.getByTestId('sales-catalog')).toBeInTheDocument();
+      await user.click(screen.getByTestId('sales-catalog-close'));
+      expect(screen.queryByTestId('sales-catalog')).not.toBeInTheDocument();
+    });
   });
 });
