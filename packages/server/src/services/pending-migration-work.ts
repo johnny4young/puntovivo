@@ -1,26 +1,46 @@
 import { eq, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../db/index.js';
-import { pendingAuditChainRows, pendingProductSync, products, unitXProduct } from '../db/schema.js';
+import { nowIso } from '../db/schema/base.js';
+import {
+  appSettings,
+  pendingAuditChainRows,
+  pendingProductSync,
+  products,
+  unitXProduct,
+} from '../db/schema.js';
 import { createModuleLogger } from '../logging/logger.js';
 import { chainMigrationAuditRows } from './audit-logs.js';
 import { enqueueSyncInTransaction } from './sync/enqueue.js';
 import { getProductTaxComponents } from './tax-components.js';
 
 const log = createModuleLogger('db');
+const FINISHED_KEY = 'migration:0125_unique_product_barcodes:finished_at';
 
 /**
- * Finishes what a migration recorded but SQL cannot do: chain its audit rows and
- * queue the products it changed for sync, all or nothing, whoever ran the
- * migration. A failure leaves the work pending for the next boot instead of
- * stopping this one. Call with the audit anchor configured.
+ * Finishes what the barcode migration recorded but SQL cannot do: chain its audit
+ * rows and queue its products for sync, all or nothing and only once, whoever ran
+ * the migration. A failure leaves the work for the next boot instead of stopping
+ * this one. Call with the audit anchor configured.
  */
 export function finishPendingMigrationWork(db: DatabaseInstance): void {
   try {
     db.transaction(
       tx => {
-        const audit = tx.select().from(pendingAuditChainRows).limit(1).get();
-        const sync = tx.select().from(pendingProductSync).limit(1).get();
-        if (!audit && !sync) return;
+        const pending =
+          tx.select().from(pendingAuditChainRows).limit(1).get() ??
+          tx.select().from(pendingProductSync).limit(1).get();
+        const finished = tx
+          .select()
+          .from(appSettings)
+          .where(eq(appSettings.key, FINISHED_KEY))
+          .get();
+        if (finished) {
+          // The migration runs once, so pending work after the finish was not written by it.
+          if (pending) log.warn('pending migration work after the finish was ignored');
+          return;
+        }
+        tx.insert(appSettings).values({ key: FINISHED_KEY, value: nowIso() }).run();
+        if (!pending) return;
         chainMigrationAuditRows(tx);
         const changed = tx
           .select()

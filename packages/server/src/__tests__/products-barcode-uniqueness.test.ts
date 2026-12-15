@@ -232,23 +232,53 @@ async function withPopulatedPreviousVersion(
 }
 
 /** A row shaped exactly like a migration row, written by someone with database access. */
-function forgeClearedRow(productId: string) {
-  client()
-    .prepare(
-      `INSERT INTO audit_logs (id, tenant_id, actor_id, action, resource_type, resource_id, before, after, metadata, created_at)
-       VALUES (?, 'tenant-1', 'admin-1', 'product.update', 'product', ?, '{"barcode":"FORGED"}', '{"barcode":null}', ?, '2999-01-01T00:00:00.000Z')`
-    )
-    .run(
-      `${TARGET_TAG}:product:${productId}`,
-      productId,
-      JSON.stringify({
-        name: 'Untouched',
-        source: 'migration',
-        migration: TARGET_TAG,
-        reason: 'duplicate_active_barcode',
-      })
-    );
+type ForgedRow = Record<string, string | null>;
+
+/** Plants a row shaped like a migration row; with pending, also its pending copy. */
+function forgeClearedRow(productId: string, pending = false, overrides: ForgedRow = {}) {
+  const row: ForgedRow = {
+    id: `${TARGET_TAG}:product:${productId}`,
+    tenant_id: 'tenant-1',
+    actor_id: 'admin-1',
+    action: 'product.update',
+    resource_type: 'product',
+    resource_id: productId,
+    before: '{"barcode":"FORGED"}',
+    after: '{"barcode":null}',
+    metadata: JSON.stringify({
+      name: 'Untouched',
+      source: 'migration',
+      migration: TARGET_TAG,
+      reason: 'duplicate_active_barcode',
+    }),
+    created_at: '2999-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+  const insert = (table: string, columns: string[]) =>
+    client()
+      .prepare(
+        `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
+      )
+      .run(...columns.map(column => row[column] ?? null));
+  insert('audit_logs', Object.keys(row));
+  if (pending) {
+    insert('pending_audit_chain_rows', PENDING_COLUMNS);
+  }
+  return row.id;
 }
+
+const PENDING_COLUMNS = [
+  'id',
+  'tenant_id',
+  'actor_id',
+  'action',
+  'resource_type',
+  'resource_id',
+  'before',
+  'after',
+  'metadata',
+  'created_at',
+];
 
 function unchainedIds() {
   return client()
@@ -405,11 +435,36 @@ for (const encrypted of [false, true]) {
         client().prepare('DELETE FROM audit_logs WHERE chain_hash IS NULL').run();
         expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({ valid: true });
 
-        forgeClearedRow('prod-z-scans');
+        // A pending copy added after the finish is never accepted.
+        forgeClearedRow('prod-z-scans', true);
         await server.close();
         server = await createServer({ verbose: false, ...options });
         expect(unchainedIds()).toEqual([`${TARGET_TAG}:product:prod-z-scans`]);
         expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        await server.close();
+      });
+    });
+
+    it('chains only pending rows with the exact shape the migration writes', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        closeDatabase();
+        await initDatabase(options);
+        const metadata = (reason: string) =>
+          JSON.stringify({ source: 'migration', migration: TARGET_TAG, reason });
+        const forged = [
+          forgeClearedRow('prod-clean', true, { id: 'other_migration:product:prod-clean' }),
+          forgeClearedRow('f-action', true, { action: 'product.delete' }),
+          forgeClearedRow('f-type', true, { resource_type: 'customer' }),
+          forgeClearedRow('f-reason', true, { metadata: metadata('other') }),
+          forgeClearedRow('f-operation', true, { operation_id: 'op-1' }),
+          forgeClearedRow('f-redacted', true, { redacted_at: '2999-01-01T00:00:00.000Z' }),
+          forgeClearedRow('f-content', true, { content_hash: 'x' }),
+          forgeClearedRow('f-prev', true, { prev_hash: 'x' }),
+        ];
+        closeDatabase();
+        const server = await createServer({ verbose: false, ...options });
+        expect(unchainedIds()).toEqual([...forged].sort());
+        expect(pendingCounts()).toEqual({ audit: 0, products: 0 });
         await server.close();
       });
     });

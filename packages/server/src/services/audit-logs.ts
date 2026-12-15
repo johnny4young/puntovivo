@@ -1415,11 +1415,14 @@ export function assertAuditAnchorHeadsTrusted(db: DatabaseInstance): void {
   }
 }
 
+/** The only migration whose audit rows may be chained from pending copies. */
+const BARCODE_MIGRATION = '0125_unique_product_barcodes';
+
 /**
- * Links the audit rows a migration wrote in SQL into the hash chain; SQL cannot
- * hash. Only an unchained row matching its pending copy on every column is linked,
- * so a forged or edited row stays unchained and verification reports it. Call inside
- * a transaction, with the audit anchor configured.
+ * Links the audit rows the barcode migration wrote in SQL into the hash chain; SQL
+ * cannot hash. Only an untouched row with the exact migration shape that matches its
+ * pending copy on every column is linked; anything else stays unchained and reported.
+ * Call inside a transaction, with the audit anchor configured.
  */
 export function chainMigrationAuditRows(tx: DatabaseInstance): void {
   const rows = tx
@@ -1428,6 +1431,16 @@ export function chainMigrationAuditRows(tx: DatabaseInstance): void {
     .where(
       and(
         isNull(auditLogs.chainHash),
+        isNull(auditLogs.contentHash),
+        isNull(auditLogs.prevHash),
+        isNull(auditLogs.operationId),
+        isNull(auditLogs.redactedAt),
+        eq(auditLogs.action, 'product.update'),
+        eq(auditLogs.resourceType, 'product'),
+        sql`substr(${auditLogs.id}, 1, ${BARCODE_MIGRATION.length + 1}) = ${`${BARCODE_MIGRATION}:`}`,
+        sql`json_extract(${auditLogs.metadata}, '$.source') = 'migration'`,
+        sql`json_extract(${auditLogs.metadata}, '$.migration') = ${BARCODE_MIGRATION}`,
+        sql`json_extract(${auditLogs.metadata}, '$.reason') = 'duplicate_active_barcode'`,
         sql`(
           ${auditLogs.id}, ${auditLogs.tenantId}, ${auditLogs.actorId}, ${auditLogs.action},
           ${auditLogs.resourceType}, ${auditLogs.resourceId}, ${auditLogs.before},
