@@ -1,34 +1,43 @@
 import { eq, sql } from 'drizzle-orm';
-import type { DatabaseInstance } from '../../db/index.js';
-import { products, unitXProduct } from '../../db/schema.js';
-import { chainMigrationAuditRows } from '../audit-logs.js';
-import { enqueueSyncInTransaction } from '../sync/enqueue.js';
-import { getProductTaxComponents } from '../tax-components.js';
+import type { DatabaseInstance } from '../db/index.js';
+import { pendingAuditChainRows, pendingProductSync, products, unitXProduct } from '../db/schema.js';
+import { createModuleLogger } from '../logging/logger.js';
+import { chainMigrationAuditRows } from './audit-logs.js';
+import { enqueueSyncInTransaction } from './sync/enqueue.js';
+import { getProductTaxComponents } from './tax-components.js';
+
+const log = createModuleLogger('db');
 
 /**
- * What the unique-barcode migration cannot do in SQL: chain its audit rows and
- * queue every product it changed for sync. Both lists are temp tables on the
- * connection that migrated, so this is a no-op on any other boot.
+ * Finishes what a migration recorded but SQL cannot do: chain its audit rows and
+ * queue the products it changed for sync, all or nothing, whoever ran the
+ * migration. A failure leaves the work pending for the next boot instead of
+ * stopping this one. Call with the audit anchor configured.
  */
-export function finishBarcodeMigration(db: DatabaseInstance): void {
-  db.transaction(
-    tx => {
-      const migrated = tx.get(
-        sql`SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'migration_changed_products'`
-      );
-      if (!migrated) return;
-      chainMigrationAuditRows(tx);
-      const changed = tx
-        .select()
-        .from(products)
-        .where(sql`${products.id} IN (SELECT id FROM temp.migration_changed_products)`)
-        .all();
-      for (const product of changed) enqueueProductUpdate(tx, product);
-      tx.run(sql`DROP TABLE temp.migration_audit_rows`);
-      tx.run(sql`DROP TABLE temp.migration_changed_products`);
-    },
-    { behavior: 'immediate' }
-  );
+export function finishPendingMigrationWork(db: DatabaseInstance): void {
+  try {
+    db.transaction(
+      tx => {
+        const audit = tx.select().from(pendingAuditChainRows).limit(1).get();
+        const sync = tx.select().from(pendingProductSync).limit(1).get();
+        if (!audit && !sync) return;
+        chainMigrationAuditRows(tx);
+        const changed = tx
+          .select()
+          .from(products)
+          .where(
+            sql`(${products.id}, ${products.tenantId}) IN (SELECT product_id, tenant_id FROM pending_product_sync)`
+          )
+          .all();
+        for (const product of changed) enqueueProductUpdate(tx, product);
+        tx.delete(pendingAuditChainRows).run();
+        tx.delete(pendingProductSync).run();
+      },
+      { behavior: 'immediate' }
+    );
+  } catch (err) {
+    log.error({ err }, 'pending migration work failed; the next boot retries it');
+  }
 }
 
 /** Same fields a normal barcode edit sends. */

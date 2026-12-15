@@ -1,3 +1,24 @@
+CREATE TABLE `pending_audit_chain_rows` (
+	`id` text PRIMARY KEY NOT NULL,
+	`tenant_id` text NOT NULL,
+	`actor_id` text NOT NULL,
+	`action` text NOT NULL,
+	`resource_type` text NOT NULL,
+	`resource_id` text NOT NULL,
+	`before` text,
+	`after` text,
+	`metadata` text,
+	`created_at` text NOT NULL,
+	FOREIGN KEY (`tenant_id`) REFERENCES `tenants`(`id`) ON UPDATE no action ON DELETE no action
+);
+--> statement-breakpoint
+CREATE TABLE `pending_product_sync` (
+	`product_id` text PRIMARY KEY NOT NULL,
+	`tenant_id` text NOT NULL,
+	FOREIGN KEY (`product_id`) REFERENCES `products`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`tenant_id`) REFERENCES `tenants`(`id`) ON UPDATE no action ON DELETE no action
+);
+--> statement-breakpoint
 -- Remember every stored code first, so the audit rows and version bumps at the end
 -- cover exactly the rows this migration changes.
 CREATE TEMP TABLE `barcodes_before_0125` AS
@@ -82,10 +103,9 @@ WHERE `id` IN (
 );--> statement-breakpoint
 UPDATE `unit_x_product` SET `barcode` = trim(`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) WHERE `barcode` IS NOT NULL AND `barcode` != trim(`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279));--> statement-breakpoint
 -- One audit row per cleared code; a blank value held no code. The row goes to an
--- admin because actor_id requires a real user of the tenant. The temp copy stays on
--- this connection so the server boot can link exactly these rows into the audit hash
--- chain, which SQL cannot compute; a row already in audit_logs proves nothing.
-CREATE TEMP TABLE `migration_audit_rows` AS
+-- admin because actor_id requires a real user of the tenant. SQL cannot compute the
+-- audit hash chain, so the next server boot links exactly the rows recorded here.
+INSERT INTO `pending_audit_chain_rows` (`id`, `tenant_id`, `actor_id`, `action`, `resource_type`, `resource_id`, `before`, `after`, `metadata`, `created_at`)
 SELECT
 	'0125_unique_product_barcodes:' || `old`.`kind` || ':' || `old`.`id` AS `id`,
 	`product`.`tenant_id` AS `tenant_id`,
@@ -113,7 +133,8 @@ WHERE CASE `old`.`kind` WHEN 'packaging' THEN `packaging`.`barcode` ELSE `produc
 	AND trim(`old`.`barcode`, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) != '';--> statement-breakpoint
 INSERT INTO `audit_logs` (`id`, `tenant_id`, `actor_id`, `action`, `resource_type`, `resource_id`, `before`, `after`, `metadata`, `created_at`)
 SELECT `id`, `tenant_id`, `actor_id`, `action`, `resource_type`, `resource_id`, `before`, `after`, `metadata`, `created_at`
-FROM `migration_audit_rows`;--> statement-breakpoint
+FROM `pending_audit_chain_rows`
+WHERE `id` >= '0125_unique_product_barcodes:' AND `id` < '0125_unique_product_barcodes;';--> statement-breakpoint
 UPDATE `unit_x_product`
 SET `updated_at` = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE `id` IN (
@@ -123,9 +144,9 @@ WHERE `id` IN (
 	WHERE `old`.`kind` = 'packaging' AND `packaging`.`barcode` IS NOT `old`.`barcode`
 );--> statement-breakpoint
 -- A packaging edit is versioned through its product, as in a normal product save. The
--- server boot reads this temp list to queue those products for sync.
-CREATE TEMP TABLE `migration_changed_products` AS
-SELECT DISTINCT `old`.`product_id` AS `id`
+-- next server boot queues these products for sync.
+INSERT OR IGNORE INTO `pending_product_sync` (`product_id`, `tenant_id`)
+SELECT DISTINCT `product`.`id`, `product`.`tenant_id`
 FROM `barcodes_before_0125` AS `old`
 INNER JOIN `products` AS `product` ON `product`.`id` = `old`.`product_id`
 LEFT JOIN `unit_x_product` AS `packaging` ON `old`.`kind` = 'packaging' AND `packaging`.`id` = `old`.`id`
@@ -135,6 +156,12 @@ SET `version` = `version` + 1,
 	`sync_version` = COALESCE(`sync_version`, 0) + 1,
 	`sync_status` = 'pending',
 	`updated_at` = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-WHERE `id` IN (SELECT `id` FROM `migration_changed_products`);--> statement-breakpoint
+WHERE `id` IN (
+	SELECT `old`.`product_id`
+	FROM `barcodes_before_0125` AS `old`
+	INNER JOIN `products` AS `product` ON `product`.`id` = `old`.`product_id`
+	LEFT JOIN `unit_x_product` AS `packaging` ON `old`.`kind` = 'packaging' AND `packaging`.`id` = `old`.`id`
+	WHERE CASE `old`.`kind` WHEN 'packaging' THEN `packaging`.`barcode` ELSE `product`.`barcode` END IS NOT `old`.`barcode`
+);--> statement-breakpoint
 DROP TABLE temp.`barcodes_before_0125`;--> statement-breakpoint
 CREATE UNIQUE INDEX `idx_products_tenant_active_barcode` ON `products` (`tenant_id`,`barcode`) WHERE "products"."barcode" is not null and "products"."is_active" = 1;

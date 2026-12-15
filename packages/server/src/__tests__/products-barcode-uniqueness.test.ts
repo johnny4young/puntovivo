@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest';
 import { closeDatabase, getDatabase, initDatabase } from '../db/index.js';
 import { syncOutbox } from '../db/schema.js';
 import { createServer } from '../index.js';
-import { finishBarcodeMigration } from '../services/products/barcode-migration.js';
 import type { Context } from '../trpc/context.js';
 import { appRouter } from '../trpc/router.js';
 import {
@@ -258,6 +257,20 @@ function unchainedIds() {
     .all();
 }
 
+function pendingCounts() {
+  const count = (table: string) =>
+    client().prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get() as number;
+  return { audit: count('pending_audit_chain_rows'), products: count('pending_product_sync') };
+}
+
+function productSyncEvents() {
+  return getDatabase()
+    .select({ id: syncOutbox.entityId })
+    .from(syncOutbox)
+    .where(eq(syncOutbox.entityType, 'products'))
+    .all();
+}
+
 const CHAIN_BROKEN = { valid: false, reason: 'unchained-after-adoption' };
 
 for (const encrypted of [false, true]) {
@@ -409,32 +422,64 @@ for (const encrypted of [false, true]) {
         client()
           .prepare('UPDATE audit_logs SET before = ? WHERE id = ?')
           .run('{"barcode":"EDITED"}', edited);
-        finishBarcodeMigration(getDatabase());
+        closeDatabase();
+        const server = await createServer({ verbose: false, ...options });
         expect(unchainedIds()).toEqual([edited]);
+        expect(pendingCounts()).toEqual({ audit: 0, products: 0 });
         expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        await server.close();
       });
     });
 
-    it('keeps the audit chain valid when a startup step fails around the migration', async () => {
+    it('finishes the pending work on a later boot after startup failures', async () => {
       await withPopulatedPreviousVersion(encrypted, async options => {
         closeDatabase();
-        // An anchor the server cannot trust stops the boot before anything migrates.
         await expect(
           createServer({ verbose: false, ...options, auditAnchorKey: 'f'.repeat(64) })
         ).rejects.toThrow('AUDIT_CHAIN_HEAD_UNTRUSTED');
-        await initDatabase({ ...options, runMigrations: false });
-        expect(
-          client().prepare("SELECT barcode FROM products WHERE id = 'prod-a-later'").pluck().get()
-        ).toBe('DUP-01');
-        closeDatabase();
-
         await expect(
           createServer({ verbose: false, ...options, pharmacyEvidenceKey: 'weak' })
         ).rejects.toThrow();
-        const server = await createServer({ verbose: false, ...options });
-        expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
+
+        // The finisher itself fails: the boot goes on and nothing is half done.
+        await initDatabase({ ...options, runMigrations: false });
+        client().exec(
+          "CREATE TRIGGER fail_sync BEFORE INSERT ON sync_outbox BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+        );
+        closeDatabase();
+        let server = await createServer({ verbose: false, ...options });
+        expect(pendingCounts()).toEqual({ audit: 9, products: 10 });
+        expect(unchainedIds()).toEqual(CLEARED_ROWS.map(row => row.id));
+        expect(productSyncEvents()).toEqual([]);
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        client().exec('DROP TRIGGER fail_sync');
+        await server.close();
+
+        server = await createServer({ verbose: false, ...options });
+        expect(pendingCounts()).toEqual({ audit: 0, products: 0 });
         expect(unchainedIds()).toEqual([]);
+        expect(productSyncEvents()).toHaveLength(10);
+        expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
         expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({ valid: true });
+        await server.close();
+      });
+    });
+
+    it('finishes on the next server boot when another runner applied the migration', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        closeDatabase();
+        // The path seed:dev takes: initDatabase migrates and the process ends.
+        await initDatabase(options);
+        expect(pendingCounts()).toEqual({ audit: 9, products: 10 });
+        closeDatabase();
+
+        const server = await createServer({ verbose: false, ...options });
+        expect(pendingCounts()).toEqual({ audit: 0, products: 0 });
+        expect(unchainedIds()).toEqual([]);
+        expect(productSyncEvents()).toHaveLength(10);
+        for (const tenantId of ['tenant-1', 'tenant-2']) {
+          expect(await verifyAuditChain(getDatabase(), tenantId)).toMatchObject({ valid: true });
+        }
         await server.close();
       });
     });
@@ -549,20 +594,6 @@ for (const encrypted of [false, true]) {
           .all()
           .map(event => Object.keys(event.payload).sort());
         expect(migrated).toEqual(edited);
-        await server.close();
-      });
-    });
-
-    it('fails closed when the process dies between the migration and the chaining', async () => {
-      await withPopulatedPreviousVersion(encrypted, async options => {
-        closeDatabase();
-        await initDatabase(options);
-        closeDatabase();
-
-        const server = await createServer({ verbose: false, ...options });
-        expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
-        expect(unchainedIds()).toEqual(CLEARED_ROWS.map(row => row.id));
-        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
         await server.close();
       });
     });

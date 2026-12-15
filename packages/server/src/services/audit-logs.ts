@@ -1386,11 +1386,10 @@ export function verifyAuditChain(
  * merely because nobody opened the audit screen first.
  */
 export function assertAuditAnchorHeadsTrusted(db: DatabaseInstance): void {
-  // Also runs before migrating, when an old database may not have the anchor columns yet.
-  const anchored = db.get(
-    sql`SELECT 1 FROM pragma_table_info('audit_chain_heads') WHERE name = 'anchor_counter'`
+  const table = db.get<{ name: string }>(
+    sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'audit_chain_heads'`
   );
-  if (!anchored) return;
+  if (!table) return;
   const heads = db
     .select({
       tenantId: auditChainHeads.tenantId,
@@ -1417,11 +1416,10 @@ export function assertAuditAnchorHeadsTrusted(db: DatabaseInstance): void {
 }
 
 /**
- * Links the audit rows a migration wrote as plain SQL into the hash chain; SQL
- * cannot hash. Origin is proven only by the temp table the migration left on this
- * connection: a later boot has none, and a row that differs from its copy stays
- * unchained so verification reports it. Call inside a transaction, with the audit
- * anchor configured.
+ * Links the audit rows a migration wrote in SQL into the hash chain; SQL cannot
+ * hash. Only an unchained row matching its pending copy on every column is linked,
+ * so a forged or edited row stays unchained and verification reports it. Call inside
+ * a transaction, with the audit anchor configured.
  */
 export function chainMigrationAuditRows(tx: DatabaseInstance): void {
   const rows = tx
@@ -1437,7 +1435,7 @@ export function chainMigrationAuditRows(tx: DatabaseInstance): void {
         ) IN (
           SELECT id, tenant_id, actor_id, action, resource_type, resource_id,
             before, after, metadata, created_at
-          FROM temp.migration_audit_rows
+          FROM pending_audit_chain_rows
         )`
       )
     )
