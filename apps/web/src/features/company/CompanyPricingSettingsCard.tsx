@@ -106,7 +106,9 @@ export function CompanyPricingSettingsCard() {
         >
           {t('settings:company.pricing.save')}
         </button>
-        <p className="text-[11.5px] text-fg4">{t('settings:company.pricing.sessionNote')}</p>
+        <p className="text-[11.5px] text-secondary-500">
+          {t('settings:company.pricing.sessionNote')}
+        </p>
       </div>
     </section>
   );

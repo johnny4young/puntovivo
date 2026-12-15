@@ -245,7 +245,9 @@ export function CompanyCashCloseSettingsCard() {
             ))}
           </div>
         </div>
-        <p className="mt-3 text-[11.5px] text-fg4">{t('settings:company.cashClose.sessionNote')}</p>
+        <p className="mt-3 text-[11.5px] text-secondary-500">
+          {t('settings:company.cashClose.sessionNote')}
+        </p>
       </div>
     </section>
   );

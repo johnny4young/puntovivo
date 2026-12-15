@@ -8,12 +8,14 @@ import {
   inventoryBalances,
   loyaltyAccounts,
   loyaltyMovements,
+  products,
   salePayments,
   saleReturnPaymentAllocations,
   saleReturns,
   sales,
   storeCreditAccounts,
   storeCreditMovements,
+  unitXProduct,
 } from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
 import { verifyAuditChain } from '../../services/audit-logs.js';
@@ -21,6 +23,7 @@ import { getCashMovementSignedAmount } from '../../services/cash-session.js';
 import { getProductStockTotals } from '../../services/inventory-balances.js';
 import { computeComprehensiveDayCloseReport } from '../../services/reports/comprehensive-day-close.js';
 import { resolveUtcDayWindow } from '../../services/reports/day-window.js';
+import { listNegativeCustomerBalances } from '../../services/reports/negative-balances.js';
 import { resolveTenantLocale } from '../../services/tenant-locale.js';
 
 export interface TenantDbConsistencyOptions {
@@ -43,6 +46,8 @@ export interface TenantDbConsistencyReport {
   auditChainValid: boolean;
   auditChainCheckedCount: number;
   dayCloseReconciled: boolean;
+  activeBarcodesChecked: number;
+  negativeReceivablesCount: number;
 }
 
 const MONEY_EPSILON = 0.011;
@@ -53,9 +58,9 @@ function moneyClose(actual: number, expected: number): boolean {
 }
 
 /**
- * Audits 8 relational, financial, inventory, ledger, and cryptographic
- * invariants directly against SQLite for a tenant. Throws with a detailed
- * failure list if any invariant drifts.
+ * Audits 10 relational, financial, inventory, ledger, barcode, receivables,
+ * and cryptographic invariants directly against SQLite for a tenant. Throws
+ * with a detailed failure list if any invariant drifts.
  */
 export async function assertTenantDbConsistency(
   db: DatabaseInstance,
@@ -409,6 +414,112 @@ export async function assertTenantDbConsistency(
     dayCloseReconciled = true;
   }
 
+  // 9. Active barcode uniqueness across products and packaging presentations.
+  const activeProductRows = db
+    .select({ id: products.id, barcode: products.barcode })
+    .from(products)
+    .where(and(eq(products.tenantId, tenantId), eq(products.isActive, true)))
+    .all();
+  const activeProductIds = new Set(activeProductRows.map(row => row.id));
+  const barcodeOwners = new Map<string, { kind: 'product' | 'packaging'; productId: string }>();
+  let activeBarcodesChecked = 0;
+
+  for (const prod of activeProductRows) {
+    if (prod.barcode === null) continue;
+    const trimmed = prod.barcode.trim();
+    if (!trimmed || trimmed !== prod.barcode) {
+      failures.push(
+        `active product ${prod.id} has blank or untrimmed barcode=${JSON.stringify(prod.barcode)}`
+      );
+      continue;
+    }
+    activeBarcodesChecked += 1;
+    const existing = barcodeOwners.get(trimmed);
+    if (existing) {
+      failures.push(
+        `duplicate active barcode ${trimmed} on product ${prod.id} (already held by ${existing.kind} ${existing.productId})`
+      );
+    } else {
+      barcodeOwners.set(trimmed, { kind: 'product', productId: prod.id });
+    }
+  }
+
+  if (activeProductIds.size > 0) {
+    const packagingRows = db
+      .select({
+        id: unitXProduct.id,
+        productId: unitXProduct.productId,
+        barcode: unitXProduct.barcode,
+        isBase: unitXProduct.isBase,
+      })
+      .from(unitXProduct)
+      .where(inArray(unitXProduct.productId, [...activeProductIds]))
+      .all();
+    const seenPackagingBarcodes = new Map<string, string>();
+    for (const pkg of packagingRows) {
+      if (pkg.barcode === null) continue;
+      const trimmed = pkg.barcode.trim();
+      if (!trimmed || trimmed !== pkg.barcode) {
+        failures.push(
+          `active packaging ${pkg.id} (product ${pkg.productId}) has blank or untrimmed barcode=${JSON.stringify(pkg.barcode)}`
+        );
+        continue;
+      }
+      activeBarcodesChecked += 1;
+      const existingPkg = seenPackagingBarcodes.get(trimmed);
+      if (existingPkg) {
+        failures.push(
+          `duplicate active packaging barcode ${trimmed} on ${pkg.id} (already held by packaging ${existingPkg})`
+        );
+      } else {
+        seenPackagingBarcodes.set(trimmed, pkg.id);
+      }
+      const productOwner = barcodeOwners.get(trimmed);
+      if (productOwner && (productOwner.productId !== pkg.productId || !pkg.isBase)) {
+        failures.push(
+          `packaging ${pkg.id} (product ${pkg.productId}, isBase=${String(pkg.isBase)}) collides with active product ${productOwner.productId} barcode ${trimmed}`
+        );
+      }
+    }
+  }
+
+  // 10. Negative customer receivable balances report parity against raw ledger.
+  const rawNegativeRows = db
+    .select({
+      customerId: customerLedgerEntries.customerId,
+      balance: sql<number>`ROUND(SUM(${customerLedgerEntries.amount}), 2)`,
+    })
+    .from(customerLedgerEntries)
+    .where(eq(customerLedgerEntries.tenantId, tenantId))
+    .groupBy(customerLedgerEntries.customerId)
+    .having(sql`ROUND(SUM(${customerLedgerEntries.amount}), 2) < 0`)
+    .all();
+  const negativeReport = listNegativeCustomerBalances(db, tenantId, 'all');
+  if (negativeReport.summary.customerCount !== rawNegativeRows.length) {
+    failures.push(
+      `negativeBalances summary.customerCount=${negativeReport.summary.customerCount} !== raw SQL ${rawNegativeRows.length}`
+    );
+  }
+  const rawNegativeTotal = roundMoney(
+    rawNegativeRows.reduce((acc, row) => roundMoney(acc + row.balance), 0)
+  );
+  if (!moneyClose(negativeReport.summary.totalBalance, rawNegativeTotal)) {
+    failures.push(
+      `negativeBalances summary.totalBalance=${negativeReport.summary.totalBalance} !== raw SQL ${rawNegativeTotal}`
+    );
+  }
+  const reportedByCustomer = new Map(
+    negativeReport.rows.map(row => [row.customerId, row.balance] as const)
+  );
+  for (const raw of rawNegativeRows) {
+    const reported = reportedByCustomer.get(raw.customerId);
+    if (reported === undefined || !moneyClose(reported, raw.balance)) {
+      failures.push(
+        `negativeBalances customer ${raw.customerId} reported=${String(reported)} !== raw SQL ${raw.balance}`
+      );
+    }
+  }
+
   if (failures.length > 0) {
     throw new Error(
       `Tenant DB consistency audit failed (${failures.length} violation(s)):\n- ${failures.join('\n- ')}`
@@ -427,5 +538,7 @@ export async function assertTenantDbConsistency(
     auditChainValid: auditChain.valid,
     auditChainCheckedCount: auditChain.checkedCount,
     dayCloseReconciled,
+    activeBarcodesChecked,
+    negativeReceivablesCount: negativeReport.summary.customerCount,
   };
 }

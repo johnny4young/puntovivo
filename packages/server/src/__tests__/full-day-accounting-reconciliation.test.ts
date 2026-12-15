@@ -1029,4 +1029,117 @@ describe('full-day operational and accounting reconciliation', () => {
     expect(report.auditChainValid).toBe(true);
     expect(report.dayCloseReconciled).toBe(true);
   });
+
+  it('reconciles closed-shift cash void, credit-return receivable cap, profitability margin, and active barcode uniqueness', async () => {
+    const ws = await seedTenantWorkspace('extended');
+    const siteId = ws.siteIds[0]!;
+    const businessDate = localBusinessDate();
+
+    const prod = await makeCaller(ws.tenantId, ws.admin, siteId).products.create({
+      name: 'Aceite 1L',
+      sku: 'ACE-01',
+      barcode: '7701234567897',
+      price: 20_000,
+      cost: 11_000,
+      stock: 10,
+    });
+    const buyer = await makeCaller(ws.tenantId, ws.admin, siteId).customers.create({
+      name: 'Cliente Credito QA',
+      email: 'credito-qa@example.com',
+      creditLimit: 200_000,
+    });
+
+    // Shift 1: complete a cash sale (20,000) and a credit sale (40,000), accept a 30,000 abono, then close shift 1.
+    const shift1 = await makeCaller(ws.tenantId, ws.manager, siteId).cashSessions.open({
+      openingFloat: 50_000,
+      denominations: denominationsFor(50_000),
+      registerName: 'Turno 1',
+    });
+    const cashSale = await makeCaller(ws.tenantId, ws.manager, siteId).sales.create({
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      amountReceived: 20_000,
+      items: [
+        { productId: prod.id, unitId: ws.unitId, quantity: 1, unitPrice: 20_000, discount: 0 },
+      ],
+    });
+    const creditSale = await makeCaller(ws.tenantId, ws.manager, siteId).sales.create({
+      customerId: buyer.id,
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      items: [
+        { productId: prod.id, unitId: ws.unitId, quantity: 2, unitPrice: 20_000, discount: 0 },
+      ],
+    });
+    await makeCaller(ws.tenantId, ws.manager, siteId).customerLedger.addTillPayment({
+      customerId: buyer.id,
+      amount: 30_000,
+      note: 'Abono turno 1',
+    });
+
+    const shift1Expected = db
+      .select({ expectedBalance: cashSessions.expectedBalance })
+      .from(cashSessions)
+      .where(eq(cashSessions.id, shift1.id))
+      .get()!.expectedBalance;
+    expect(shift1Expected).toBe(100_000);
+    await makeCaller(ws.tenantId, ws.manager, siteId).cashSessions.close({
+      actualCount: shift1Expected,
+      denominations: denominationsFor(shift1Expected),
+    });
+
+    // Shift 2: void Shift 1's cash sale from Shift 2's active drawer + return 1 unit of the credit sale.
+    const shift2 = await makeCaller(ws.tenantId, ws.admin, siteId).cashSessions.open({
+      openingFloat: 80_000,
+      denominations: denominationsFor(80_000),
+      registerName: 'Turno 2',
+    });
+    await makeCaller(ws.tenantId, ws.admin, siteId).sales.void({
+      id: cashSale.id,
+      reason: 'Anulacion en turno siguiente',
+    });
+    const creditDetail = await makeCaller(ws.tenantId, ws.admin, siteId).sales.getById({
+      id: creditSale.id,
+    });
+    await makeCaller(ws.tenantId, ws.admin, siteId).sales.returnSale({
+      id: creditSale.id,
+      reason: 'Devolucion parcial credito',
+      destination: 'original',
+      items: [{ saleItemId: creditDetail.items[0]!.id, quantity: 1 }],
+    });
+
+    const shift2Expected = db
+      .select({ expectedBalance: cashSessions.expectedBalance })
+      .from(cashSessions)
+      .where(eq(cashSessions.id, shift2.id))
+      .get()!.expectedBalance;
+    // Opening 80,000 - 20,000 void cash refund = 60,000; the capped credit return settles the 10,000 receivable and puts the 10,000 excess on store credit.
+    expect(shift2Expected).toBe(60_000);
+    await makeCaller(ws.tenantId, ws.admin, siteId).cashSessions.close({
+      actualCount: shift2Expected,
+      denominations: denominationsFor(shift2Expected),
+    });
+
+    // Realized margin must reflect 1 net remaining unit sold (20,000 rev - 11,000 cogs = 9,000 profit).
+    const profit = await makeCaller(ws.tenantId, ws.admin, siteId).reports.profit.margin({
+      fromDay: businessDate,
+      toDay: businessDate,
+      siteId,
+    });
+    expect(profit.summary.revenue).toBe(20_000);
+    expect(profit.summary.cogs).toBe(11_000);
+    expect(profit.summary.grossProfit).toBe(9_000);
+
+    // All 10 SQLite invariants must reconcile (including store credit, active barcode uniqueness, and negative balances parity).
+    const consistency = await assertTenantDbConsistency(db, ws.tenantId, {
+      businessDate,
+      expectedStockByProductId: { [prod.id]: 9 },
+      expectedCustomerBalanceById: { [buyer.id]: 0 },
+    });
+    expect(consistency.auditChainValid).toBe(true);
+    expect(consistency.dayCloseReconciled).toBe(true);
+    expect(consistency.storeCreditAccountsChecked).toBeGreaterThanOrEqual(1);
+    expect(consistency.activeBarcodesChecked).toBeGreaterThanOrEqual(1);
+    expect(consistency.negativeReceivablesCount).toBe(0);
+  });
 });

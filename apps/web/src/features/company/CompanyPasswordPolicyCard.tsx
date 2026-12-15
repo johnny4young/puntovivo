@@ -386,7 +386,9 @@ export function CompanyPasswordPolicyCard() {
           </span>
         </div>
 
-        <p className="text-[11.5px] text-fg4">{t('settings:company.passwordPolicy.applyNote')}</p>
+        <p className="text-[11.5px] text-secondary-500">
+          {t('settings:company.passwordPolicy.applyNote')}
+        </p>
       </div>
     </section>
   );
