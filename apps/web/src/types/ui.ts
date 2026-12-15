@@ -49,6 +49,7 @@ export type QuotationTransitionStatus = Extract<
 // action so the picker shows the new entry.
 export type AuditLogAction =
   | 'installation.owner_created'
+  | 'data_migration.finished'
   | 'employment_contract.changed'
   | 'payroll_profile.changed'
   | 'payroll_period.changed'

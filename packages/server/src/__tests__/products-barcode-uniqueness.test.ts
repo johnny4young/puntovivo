@@ -446,6 +446,33 @@ for (const encrypted of [false, true]) {
       });
     });
 
+    it('keeps the finish provable when the migration cleared nothing', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        client().exec(
+          'UPDATE products SET barcode = NULL; UPDATE unit_x_product SET barcode = NULL;'
+        );
+        closeDatabase();
+        let server = await createServer({ verbose: false, ...options });
+        expect(
+          client()
+            .prepare(
+              "SELECT id FROM audit_logs WHERE action = 'data_migration.finished' AND chain_hash IS NOT NULL ORDER BY id"
+            )
+            .pluck()
+            .all()
+        ).toEqual([`${TARGET_TAG}:finished:tenant-1`, `${TARGET_TAG}:finished:tenant-2`]);
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({ valid: true });
+
+        client().prepare("DELETE FROM app_settings WHERE key LIKE 'migration:0125%'").run();
+        const forged = forgeClearedRow('prod-clean', true);
+        await server.close();
+        server = await createServer({ verbose: false, ...options });
+        expect(unchainedIds()).toEqual([forged]);
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        await server.close();
+      });
+    });
+
     it('chains only pending rows with the exact shape the migration writes', async () => {
       await withPopulatedPreviousVersion(encrypted, async options => {
         closeDatabase();

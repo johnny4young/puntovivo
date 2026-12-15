@@ -258,6 +258,7 @@ export type { UnitDimension };
  */
 export const auditLogActionEnum = [
   'installation.owner_created',
+  'data_migration.finished',
   'employment_contract.changed',
   'payroll_profile.changed',
   'payroll_period.changed',

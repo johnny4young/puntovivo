@@ -240,6 +240,7 @@
     "shift_swap.changed": "Shift exchange decision recorded",
     "attendance_reconciliation.changed": "Attendance reconciliation recorded",
     "installation.owner_created": "Installation owner created",
+    "data_migration.finished": "Data update finished",
     "restaurant_modifier.save": "Restaurant add-on saved",
     "restaurant_modifier.bom_updated": "Add-on ingredients updated",
     "restaurant_modifier_group.save": "Restaurant option group saved",
@@ -367,6 +368,7 @@
   "summary": {
     "migrationBarcodeCleared": "A system update removed the duplicate barcode {{barcode}}",
     "migrationBarcodeClearedRedacted": "A system update removed a duplicate barcode",
+    "migrationFinished": "A system update finished checking for duplicate barcodes",
     "voidReason": "Reason: {{reason}}",
     "transferCreate_one": "{{quantity}} unit · {{from}} → {{to}} · {{status}}",
     "transferCreate_other": "{{quantity}} units · {{from}} → {{to}} · {{status}}",

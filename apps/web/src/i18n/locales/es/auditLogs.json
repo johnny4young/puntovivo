@@ -240,6 +240,7 @@
     "shift_swap.changed": "Decisión de intercambio de turnos registrada",
     "attendance_reconciliation.changed": "Conciliación de asistencia registrada",
     "installation.owner_created": "Propietario de la instalación creado",
+    "data_migration.finished": "Actualización de datos finalizada",
     "restaurant_modifier.save": "Adicional de restaurante guardado",
     "restaurant_modifier.bom_updated": "Insumos de adicional actualizados",
     "restaurant_modifier_group.save": "Grupo de opciones de restaurante guardado",
@@ -367,6 +368,7 @@
   "summary": {
     "migrationBarcodeCleared": "Una actualización del sistema quitó el código de barras duplicado {{barcode}}",
     "migrationBarcodeClearedRedacted": "Una actualización del sistema quitó un código de barras duplicado",
+    "migrationFinished": "Una actualización del sistema terminó de revisar los códigos de barras duplicados",
     "voidReason": "Motivo: {{reason}}",
     "transferCreate_one": "{{quantity}} unidad · {{from}} → {{to}} · {{status}}",
     "transferCreate_other": "{{quantity}} unidades · {{from}} → {{to}} · {{status}}",

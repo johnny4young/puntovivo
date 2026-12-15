@@ -9,12 +9,17 @@ import {
   unitXProduct,
 } from '../db/schema.js';
 import { createModuleLogger } from '../logging/logger.js';
-import { chainMigrationAuditRows, hasChainedMigrationAuditRows } from './audit-logs.js';
+import {
+  chainMigrationAuditRows,
+  hasChainedMigrationAuditRows,
+  writeAuditLog,
+} from './audit-logs.js';
 import { enqueueSyncInTransaction } from './sync/enqueue.js';
 import { getProductTaxComponents } from './tax-components.js';
 
 const log = createModuleLogger('db');
-const FINISHED_KEY = 'migration:0125_unique_product_barcodes:finished_at';
+const MIGRATION = '0125_unique_product_barcodes';
+const FINISHED_KEY = `migration:${MIGRATION}:finished_at`;
 
 /**
  * Finishes what the barcode migration recorded but SQL cannot do: chain its audit
@@ -40,7 +45,10 @@ export function finishPendingMigrationWork(db: DatabaseInstance): void {
           return;
         }
         tx.insert(appSettings).values({ key: FINISHED_KEY, value: nowIso() }).run();
-        if (!pending) return;
+        if (!pending) {
+          recordFinish(tx);
+          return;
+        }
         chainMigrationAuditRows(tx);
         const changed = tx
           .select()
@@ -52,11 +60,41 @@ export function finishPendingMigrationWork(db: DatabaseInstance): void {
         for (const product of changed) enqueueProductUpdate(tx, product);
         tx.delete(pendingAuditChainRows).run();
         tx.delete(pendingProductSync).run();
+        if (!hasChainedMigrationAuditRows(tx)) recordFinish(tx);
       },
       { behavior: 'immediate' }
     );
   } catch (err) {
     log.error({ err }, 'pending migration work failed; the next boot retries it');
+  }
+}
+
+/**
+ * A chained row per tenant proves the finish when the migration cleared nothing, so
+ * deleting the settings record cannot reopen it without breaking a chain.
+ */
+function recordFinish(tx: DatabaseInstance): void {
+  const actors = tx.all<{ tenantId: string; actorId: string }>(sql`
+    SELECT tenant.id AS tenantId, (
+      SELECT id FROM users WHERE tenant_id = tenant.id
+      ORDER BY (role = 'admin') DESC, is_active DESC, created_at ASC, id ASC
+      LIMIT 1
+    ) AS actorId
+    FROM tenants AS tenant
+    ORDER BY tenant.id
+  `);
+  for (const { tenantId, actorId } of actors) {
+    if (!actorId) continue;
+    writeAuditLog({
+      tx,
+      id: `${MIGRATION}:finished:${tenantId}`,
+      tenantId,
+      actorId,
+      action: 'data_migration.finished',
+      resourceType: 'tenant',
+      resourceId: tenantId,
+      metadata: { source: 'migration', migration: MIGRATION },
+    });
   }
 }
 

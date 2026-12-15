@@ -26,6 +26,10 @@ export function AuditLogSummary({ entry }: { entry: AuditLogEntry }) {
     'shiftSwaps',
   ]);
 
+  if (entry.action === 'data_migration.finished') {
+    return <span className="text-sm text-secondary-700">{t('summary.migrationFinished')}</span>;
+  }
+
   if (isBarcodeMigrationEntry(entry)) {
     const barcode = entry.before?.barcode;
     return (

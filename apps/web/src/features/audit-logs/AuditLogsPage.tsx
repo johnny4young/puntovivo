@@ -12,6 +12,7 @@ import { SensitiveAuditReview, type AuditReviewCategory } from './SensitiveAudit
 // adding an entry here only needs the matching i18n key.
 const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'installation.owner_created',
+  'data_migration.finished',
   'cash_session.open',
   'cash_session.close',
   'cash_session.movement',
