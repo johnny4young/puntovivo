@@ -71,9 +71,15 @@ never reaches the release.
   pass. `main` requires no status checks, so nothing blocks the merge for you.
 - Locally, from the Release PR head: `pnpm run ci:release` and
   `pnpm run test:e2e:web:prerelease`.
-- When the cycle changed sign-in, the user menu, the header, Spanish chrome copy
-  or desktop packaging, dispatch `.github/workflows/build-desktop.yml` for the
-  exact commit before merging (see step 5).
+- When the cycle changed first-run setup, recovery codes, sign-in, the user
+  menu, the header, Spanish chrome copy, or desktop packaging, run the real
+  packaged desktop smoke before merging: locally with
+  `pnpm --filter @puntovivo/desktop run package:desktop` followed by
+  `node scripts/run-desktop-smoke.mjs --against-packaged apps/desktop/out-builder --renderer`,
+  or by dispatching `.github/workflows/build-desktop.yml` with
+  `validate_only=false` for the exact commit (see step 5). Do not rely on
+  `validate_only=true`: that mode skips packaging and never runs
+  `scripts/lib/packaged-first-use-journey.mjs`.
 - Which [release-candidate additions](./TESTING.md#release-candidate-additions)
   a routine release must complete: ask the author.
 
