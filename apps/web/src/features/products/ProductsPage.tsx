@@ -3,7 +3,7 @@ import { keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import i18next from '@/i18n';
-import { AlertTriangle, FileUp, Plus, Search, Sparkles } from 'lucide-react';
+import { AlertTriangle, FileUp, Plus, Search, Sparkles, TrendingUp } from 'lucide-react';
 import { isProductTemplateVerticalId } from '@puntovivo/shared/vertical-presets';
 import { ConfirmModal, Modal } from '@/components/form-controls/Modal';
 import { QueryErrorState } from '@/components/feedback/QueryErrorState';
@@ -50,8 +50,11 @@ function canManageProducts(role: UserRole | undefined): boolean {
   return role === 'admin' || role === 'manager';
 }
 
+const MARGIN_STALE_MS = 5 * 60_000;
+
+/** Last 30 days, rounded up so reopening the column within the stale time hits the cache. */
 function createMarginWindow() {
-  const to = new Date();
+  const to = new Date(Math.ceil(Date.now() / MARGIN_STALE_MS) * MARGIN_STALE_MS);
   const from = new Date(to.getTime() - 30 * 24 * 60 * 60 * 1000);
   return { fromDate: from.toISOString(), toDate: to.toISOString(), limit: 500 };
 }
@@ -86,20 +89,18 @@ export function ProductsPage() {
     : null;
   const pharmacyMode = tenant?.settings.businessType === 'pharmacy';
 
-  // realized 30-day gross margin per product for the owner-mode
-  // traffic light. Admin-only here; managers are refused by the server unless
-  // the tenant opts in, so `enabled` keeps other roles from issuing the query.
-  const [marginWindow] = useState(createMarginWindow);
+  // Realized 30-day gross margin per product is loaded on demand so opening
+  // Products does not trigger a full 30-day margin scan on the server thread.
+  const [showMarginColumn, setShowMarginColumn] = useState(false);
+  const [marginWindow, setMarginWindow] = useState(createMarginWindow);
   const marginQuery = trpc.reports.profit.margin.useQuery(marginWindow, {
-    enabled: isAdmin,
-    staleTime: 5 * 60_000,
+    enabled: isAdmin && showMarginColumn,
+    staleTime: MARGIN_STALE_MS,
   });
   const marginByProduct = useMemo(() => {
-    if (!isAdmin) return null;
-    return new Map(
-      (marginQuery.data?.products ?? []).map(row => [row.productId, row.grossMarginPct])
-    );
-  }, [isAdmin, marginQuery.data]);
+    if (!isAdmin || !showMarginColumn || !marginQuery.data) return null;
+    return new Map(marginQuery.data.products.map(row => [row.productId, row.grossMarginPct]));
+  }, [isAdmin, showMarginColumn, marginQuery.data]);
 
   // the semantic-search toggle/state machine + module gate lives in
   // its own hook; the page keeps the literal `products.list` query (fed by the
@@ -523,18 +524,54 @@ export function ProductsPage() {
                 onDone={() => setSelectedIds(new Set())}
               />
             )}
-            <TableExportActions
-              data={products}
-              columns={productExportColumns}
-              filename="products"
-              title={t('page.title')}
-            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <TableExportActions
+                data={products}
+                columns={productExportColumns}
+                filename="products"
+                title={t('page.title')}
+              />
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!showMarginColumn) setMarginWindow(createMarginWindow());
+                    setShowMarginColumn(!showMarginColumn);
+                  }}
+                  data-testid="toggle-product-margin-column"
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors',
+                    showMarginColumn
+                      ? 'border-primary-200 bg-primary-50 text-primary-700'
+                      : 'border-line bg-card text-secondary-700 hover:bg-secondary-50'
+                  )}
+                >
+                  <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {showMarginColumn
+                      ? marginQuery.isFetching
+                        ? t('table.marginLoading')
+                        : t('table.hideMargin')
+                      : t('table.showMargin')}
+                  </span>
+                </button>
+              )}
+            </div>
 
-            {isAdmin && marginQuery.error && (
+            {isAdmin && showMarginColumn && marginQuery.error && (
               <StatusStrip
                 tone="warning"
                 icon={AlertTriangle}
                 title={translateServerError(marginQuery.error, t, t('table.marginUnavailable'))}
+                action={
+                  <button
+                    type="button"
+                    className="btn-outline text-xs"
+                    onClick={() => void marginQuery.refetch()}
+                  >
+                    {t('errors:boundary.retry')}
+                  </button>
+                }
                 role="alert"
               />
             )}

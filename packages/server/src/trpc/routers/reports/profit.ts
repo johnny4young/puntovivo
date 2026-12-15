@@ -19,7 +19,10 @@ import { resolveReportScopedSiteId } from '../../middleware/tenantSite.js';
 import { profitMarginInput } from '../../schemas/reports.js';
 import { resolveCashCloseSettings } from '../../../services/cash-close-settings.js';
 import { resolveUtcDayWindow } from '../../../services/reports/day-window.js';
-import { computeProfitMarginReport } from '../../../services/reports/profit-margin.js';
+import {
+  computeProfitMarginReportChunked,
+  type ProfitMarginReportInput,
+} from '../../../services/reports/profit-margin.js';
 import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
 export const profitReportsRouter = router({
@@ -44,24 +47,29 @@ export const profitReportsRouter = router({
       ...(scopedSiteId ? { siteId: scopedSiteId } : {}),
       ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
     };
+    let window: Pick<ProfitMarginReportInput, 'fromDate' | 'toDate' | 'toDateExclusive'>;
     if (input.fromDay && input.toDay) {
       const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
-      const { startIso } = resolveUtcDayWindow(input.fromDay, locale.timezone);
-      const { endExclusiveIso } = resolveUtcDayWindow(input.toDay, locale.timezone);
-      return computeProfitMarginReport(ctx.db, {
-        tenantId: ctx.tenantId,
-        fromDate: startIso,
-        toDate: endExclusiveIso,
+      window = {
+        fromDate: resolveUtcDayWindow(input.fromDay, locale.timezone).startIso,
+        toDate: resolveUtcDayWindow(input.toDay, locale.timezone).endExclusiveIso,
         toDateExclusive: true,
-        limit: input.limit,
-        ...filterFields,
-      });
-    }
-    return computeProfitMarginReport(ctx.db, {
-      tenantId: ctx.tenantId,
+      };
+    } else {
       // Stored timestamps are UTC ISO text, so offsets must be normalized before comparing.
-      fromDate: new Date(input.fromDate!).toISOString(),
-      toDate: new Date(input.toDate!).toISOString(),
+      window = {
+        fromDate: new Date(input.fromDate!).toISOString(),
+        toDate: new Date(input.toDate!).toISOString(),
+      };
+    }
+    // The report yields between reads, so it reports the state at this instant:
+    // later sales and returns stay out, and later voids do not remove a sale.
+    const now = new Date().toISOString();
+    if (window.toDate > now) window = { fromDate: window.fromDate, toDate: now };
+    return computeProfitMarginReportChunked(ctx.db, {
+      tenantId: ctx.tenantId,
+      ...window,
+      asOf: now,
       limit: input.limit,
       ...filterFields,
     });

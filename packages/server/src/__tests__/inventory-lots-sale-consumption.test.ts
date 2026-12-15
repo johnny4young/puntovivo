@@ -31,6 +31,7 @@ import { appRouter } from '../trpc/router.js';
 import { completeSale } from '../application/sales/completeSale.js';
 import { returnSale } from '../application/sales/returnSale.js';
 import { voidSale } from '../application/sales/voidSale.js';
+import { computeProfitMarginReportChunked } from '../services/reports/profit-margin.js';
 import { receiveInventoryLot } from '../services/inventory-lots/index.js';
 import {
   applyInventoryBalanceDelta,
@@ -768,6 +769,57 @@ describe('lot consumption on the sale path', () => {
         )
         .get()
     ).toEqual({ onHand: 6 });
+  });
+
+  it('keeps lot cost for a sale voided while a chunked profit report runs', async () => {
+    const db = getDatabase();
+    const productId = await seedLotProduct({
+      name: 'Void during report',
+      sku: `LOT-VOID-REPORT-${nanoid(5)}`,
+      stock: 4,
+    });
+    receiveInventoryLot(db, {
+      tenantId,
+      siteId,
+      productId,
+      lotNumber: `L-VOID-REPORT-${nanoid(5)}`,
+      expiresAt: isoInDays(30),
+      quantity: 4,
+      unitCost: 10,
+      now: new Date().toISOString(),
+    });
+    const sale = await completeSale(buildContext(), {
+      mode: 'fresh',
+      customerId: null,
+      items: [{ productId, unitId: baseUnitId, quantity: 2, unitPrice: 100, discount: 0 }],
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      status: 'completed',
+      amountReceived: 200,
+      discountAmount: 0,
+    });
+    const asOf = new Date().toISOString();
+    const report = () =>
+      computeProfitMarginReportChunked(db, {
+        tenantId,
+        fromDate: isoInDays(-1),
+        toDate: asOf,
+        asOf,
+        limit: 500,
+      });
+    const before = await report();
+    expect(before.products.find(row => row.productId === productId)).toMatchObject({
+      revenue: 200,
+      cogs: 20,
+    });
+    expect(before.summary.cogsFromLots).toBeGreaterThanOrEqual(20);
+
+    // A void logged after the report's instant, read before that sale's batch,
+    // must not move its cost from the consumed lots to the catalog cost of 40.
+    await new Promise(resolve => setTimeout(resolve, 2));
+    await voidSale(buildContext(), { id: (sale.sale as { id: string }).id, reason: 'mid-report' });
+
+    expect(await report()).toEqual(before);
   });
 
   it('restores a depleted lot back to active on void', async () => {

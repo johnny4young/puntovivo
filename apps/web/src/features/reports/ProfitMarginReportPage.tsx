@@ -4,6 +4,10 @@ import { keepPreviousData } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 import {
+  exceedsProfitMarginRange,
+  PROFIT_MARGIN_MAX_RANGE_DAYS,
+} from '@puntovivo/shared/profit-report-range';
+import {
   AlertTriangle,
   Banknote,
   BadgePercent,
@@ -89,7 +93,10 @@ export function ProfitMarginReportPage() {
     [fromDate, toDate, selectedSiteId, selectedMethod]
   );
 
+  const rangeTooLarge = exceedsProfitMarginRange(fromDate, toDate);
+
   const marginQuery = trpc.reports.profit.margin.useQuery(input, {
+    enabled: !rangeTooLarge,
     staleTime: 30_000,
     placeholderData: keepPreviousData,
   });
@@ -97,7 +104,7 @@ export function ProfitMarginReportPage() {
   // While new filters load, the tables still show the previous answer; the
   // exports are named after the new range, so they wait for fresh data.
   const stale = marginQuery.isPlaceholderData;
-  const data: ProfitMarginReport | undefined = marginQuery.data;
+  const data: ProfitMarginReport | undefined = rangeTooLarge ? undefined : marginQuery.data;
   const summary = data?.summary;
   const products = data?.products ?? [];
   const byPaymentMethod = data?.byPaymentMethod ?? [];
@@ -283,9 +290,20 @@ export function ProfitMarginReportPage() {
         )}
       </div>
 
-      {marginQuery.isLoading && <p className="text-sm text-secondary-500">{t('margin.loading')}</p>}
+      {rangeTooLarge && (
+        <StatusStrip
+          tone="warning"
+          icon={AlertTriangle}
+          title={t('margin.rangeTooLarge', { maxDays: PROFIT_MARGIN_MAX_RANGE_DAYS })}
+          role="alert"
+        />
+      )}
 
-      {marginQuery.error && (
+      {!rangeTooLarge && marginQuery.isLoading && (
+        <p className="text-sm text-secondary-500">{t('margin.loading')}</p>
+      )}
+
+      {!rangeTooLarge && marginQuery.error && (
         <StatusStrip
           tone="danger"
           icon={AlertTriangle}

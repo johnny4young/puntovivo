@@ -8,6 +8,10 @@
  * @module trpc/schemas/reports
  */
 
+import {
+  exceedsProfitMarginRange,
+  PROFIT_MARGIN_MAX_RANGE_DAYS,
+} from '@puntovivo/shared/profit-report-range';
 import { z } from 'zod';
 import {
   cashDifferenceReasonEnum,
@@ -227,6 +231,14 @@ export const profitMarginInput = z
           message: 'fromDay must not be after toDay',
           path: ['toDay'],
         });
+        return;
+      }
+      if (exceedsProfitMarginRange(value.fromDay, value.toDay)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Date range cannot exceed ${PROFIT_MARGIN_MAX_RANGE_DAYS} days`,
+          path: ['toDay'],
+        });
       }
       return;
     }
@@ -241,6 +253,17 @@ export const profitMarginInput = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'fromDate must be on or before toDate',
+        path: ['toDate'],
+      });
+      return;
+    }
+    if (
+      Date.parse(value.toDate) - Date.parse(value.fromDate) >
+      PROFIT_MARGIN_MAX_RANGE_DAYS * 86_400_000
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Date range cannot exceed ${PROFIT_MARGIN_MAX_RANGE_DAYS} days`,
         path: ['toDate'],
       });
     }

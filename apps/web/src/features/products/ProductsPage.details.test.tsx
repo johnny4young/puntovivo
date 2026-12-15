@@ -23,7 +23,7 @@ import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router';
 
 const render = (ui: ReactElement) => renderWithoutRouter(ui, { wrapper: MemoryRouter });
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import i18next from '@/i18n';
 import { StrictMode, useEffect } from 'react';
 import {
@@ -50,6 +50,7 @@ const {
   toastErrorMock,
   toastSuccessMock,
   confirmPropsRef,
+  profitMarginUseQueryMock,
 } = vi.hoisted(() => ({
   useAuthMock: vi.fn(),
   useIsModuleActiveMock: vi.fn(),
@@ -83,6 +84,7 @@ const {
       onClose: () => void;
     },
   },
+  profitMarginUseQueryMock: vi.fn(),
 }));
 
 vi.mock('@/features/auth/AuthProvider', () => ({ useAuth: useAuthMock }));
@@ -219,7 +221,14 @@ vi.mock('@/lib/trpc', async () => ({
     },
     // - the margin column query; null data keeps the column hidden.
     reports: {
-      profit: { margin: { useQuery: () => ({ data: null, isLoading: false }) } },
+      profit: {
+        margin: {
+          useQuery: (...args: unknown[]) => {
+            profitMarginUseQueryMock(...args);
+            return { data: null, isLoading: false, isFetching: false };
+          },
+        },
+      },
     },
     categories: { tree: { useQuery: () => ({ data: { items: [] } }) } },
     providers: { list: { useQuery: () => ({ data: { items: [] } }) } },
@@ -900,5 +909,39 @@ describe('ProductsPage default column set', () => {
 
     expect(productsListInvalidateMock).toHaveBeenCalledTimes(1);
     expect(productDetailInvalidateMock).toHaveBeenCalledWith({ id: product.id });
+  });
+
+  it('loads the 30-day profit margin query only on demand when the admin toggles the column', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-10T15:01:00.000Z') });
+    onTestFinished(() => void vi.useRealTimers());
+    profitMarginUseQueryMock.mockClear();
+    useAuthMock.mockReturnValue({ user: { id: 'synthetic-admin', role: 'admin' } });
+    render(<ProductsPage />);
+
+    // Initial mount must keep the margin query disabled.
+    expect(profitMarginUseQueryMock).toHaveBeenCalled();
+    const initialOptions = profitMarginUseQueryMock.mock.calls.at(-1)?.[1] as {
+      enabled?: boolean;
+    };
+    expect(initialOptions?.enabled).toBe(false);
+
+    const toggle = screen.getByTestId('toggle-product-margin-column');
+    expect(toggle).toHaveTextContent(i18next.t('products:table.showMargin'));
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveTextContent(i18next.t('products:table.hideMargin'));
+    const [openedWindow, enabledOptions] = profitMarginUseQueryMock.mock.calls.at(-1) as [
+      unknown,
+      { enabled?: boolean },
+    ];
+    expect(enabledOptions.enabled).toBe(true);
+    // While margin data has not arrived yet, rows must not show the "no sales" tooltip.
+    expect(screen.queryByTitle(i18next.t('products:table.marginNoSales'))).not.toBeInTheDocument();
+
+    // Reopening the column shortly after reuses the cached window instead of scanning again.
+    vi.setSystemTime(Date.now() + 60_000);
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(profitMarginUseQueryMock).toHaveBeenLastCalledWith(openedWindow, expect.anything());
   });
 });

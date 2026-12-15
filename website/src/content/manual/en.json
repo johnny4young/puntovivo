@@ -641,13 +641,14 @@
           "id": "profitability-report",
           "title": "Analyze profitability by period, payment method, and product",
           "where": "Billing and control → Profitability · admin",
-          "intro": "To audit any date range or compare branches, open the Profitability report with quick date presets, one-click tender filtering, and CSV export.",
+          "intro": "To audit a range of up to 366 days or compare branches, open the Profitability report with quick date presets, one-click tender filtering, and CSV export.",
           "steps": [
             "Open Billing and control → Profitability. Pick custom From and To dates or click the quick presets: Today, This week, This month, or Last month.",
             "If you operate multiple locations, filter by a specific Site or keep All sites for a consolidated view.",
             "Review the top KPI cards (net product revenue, COGS split by lots vs frozen product cost, gross profit, fees, and margin) alongside the By payment method table.",
             "Click any row in By payment method (for example, Cash, Card, or a transfer account): both the summary totals above and the By product table below immediately filter to products sold via that method.",
-            "Click Export CSV on By payment method or By product to download spreadsheet-ready files for bookkeeping or margin analysis."
+            "Click Export CSV on By payment method or By product to download spreadsheet-ready files for bookkeeping or margin analysis.",
+            "To see each product's margin next to the catalog, open Products and click Show margin (30d): the column loads only when you ask for it."
           ],
           "check": "COGS always reflects the lots consumed or the product cost frozen at sale time—never today's catalog cost. Taxes, tips, and service charges are excluded so margins reflect actual merchandise profit.",
           "screenshot": {

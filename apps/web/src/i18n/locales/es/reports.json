@@ -20,6 +20,7 @@
     },
     "loading": "Cargando el reporte…",
     "error": "No se pudo cargar el reporte de rentabilidad.",
+    "rangeTooLarge": "Seleccione un rango de hasta {{maxDays}} días para calcular la rentabilidad.",
     "summary": {
       "revenue": "Ingresos netos por productos",
       "cogs": "Costo de lo vendido",

@@ -9,7 +9,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createServer } from '../index.js';
 import { getDatabase, type DatabaseInstance } from '../db/index.js';
 import * as schema from '../db/schema.js';
-import { computeProfitMarginReport } from '../services/reports/profit-margin.js';
+import {
+  computeProfitMarginReport,
+  computeProfitMarginReportChunked,
+} from '../services/reports/profit-margin.js';
 import { seedCommittedSaleSession } from './utils/cashSessionFixture.js';
 
 let directory: string;
@@ -21,13 +24,12 @@ let userId: string;
 let siteId: string;
 let cashSessionId: string;
 const at = '2026-08-20T12:00:00.000Z';
-const report = () =>
-  computeProfitMarginReport(db, {
-    tenantId,
-    fromDate: '2026-08-20T00:00:00.000Z',
-    toDate: '2026-08-20T23:59:59.999Z',
-    limit: 50,
-  });
+const reportInput = () => ({
+  tenantId,
+  fromDate: '2026-08-20T00:00:00.000Z',
+  toDate: '2026-08-20T23:59:59.999Z',
+  limit: 50,
+});
 
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), 'puntovivo-profit-snapshot-'));
@@ -144,12 +146,15 @@ function seedLotSale(knownCost: boolean) {
   return { saleId, productId };
 }
 
-describe('profit report WAL read snapshot', () => {
+describe.each([
+  ['single transaction', async () => computeProfitMarginReport(db, reportInput())],
+  ['chunked', () => computeProfitMarginReportChunked(db, reportInput())],
+])('profit report WAL read snapshot: %s', (_name, report) => {
   it.each([false, true])(
     'does not mix pre-void lines with post-void lot eligibility (known cost: %s)',
-    knownCost => {
+    async knownCost => {
       const { saleId, productId } = seedLotSale(knownCost);
-      const before = report();
+      const before = await report();
       expect(before.products.find(row => row.productId === productId)).toMatchObject({
         revenue: 120,
         cogs: 48,
@@ -159,7 +164,7 @@ describe('profit report WAL read snapshot', () => {
       let committed = false;
       vi.spyOn(reader, 'prepare').mockImplementation(query => {
         const statement = prepare(query);
-        if (query.includes('from "sale_items"') && query.includes('order by') && !committed) {
+        if (query.includes('join "sale_items"') && query.includes('order by') && !committed) {
           const all = statement.all.bind(statement);
           vi.spyOn(statement, 'all').mockImplementation((...args) => {
             // Read actual native rows first, then deterministically place a
@@ -183,30 +188,30 @@ describe('profit report WAL read snapshot', () => {
       try {
         // Without the read transaction, legacy COGS becomes 50 instead of 48;
         // known costs retain 48 but move incorrectly from lots to snapshots.
-        expect(report()).toEqual(before);
+        expect(await report()).toEqual(before);
         expect(committed).toBe(true);
         expect(reader.inTransaction).toBe(false);
       } finally {
         vi.restoreAllMocks();
       }
       // The next independent report observes the committed void, not a cache.
-      expect(report().products.some(row => row.productId === productId)).toBe(false);
+      expect((await report()).products.some(row => row.productId === productId)).toBe(false);
       expect(writer.prepare('SELECT status FROM sales WHERE id=?').get(saleId)).toEqual({
         status: 'voided',
       });
     }
   );
 
-  it('releases the read snapshot when a later SELECT throws', () => {
+  it('releases the read snapshot when a later SELECT throws', async () => {
     const { productId } = seedLotSale(false);
     const prepare = reader.prepare.bind(reader);
     const failure = new Error('Injected report read failure');
     vi.spyOn(reader, 'prepare').mockImplementation(query => {
-      if (query.includes('from "sale_item_lots"')) throw failure;
+      if (query.includes('join "sale_item_lots"')) throw failure;
       return prepare(query);
     });
     try {
-      expect(() => report()).toThrow(failure);
+      await expect(report()).rejects.toThrow(failure);
       expect(reader.inTransaction).toBe(false);
     } finally {
       vi.restoreAllMocks();
@@ -214,7 +219,7 @@ describe('profit report WAL read snapshot', () => {
     writer.transaction(() => {
       writer.prepare('UPDATE products SET name=? WHERE id=?').run('After read rollback', productId);
     })();
-    expect(report().products.find(row => row.productId === productId)?.name).toBe(
+    expect((await report()).products.find(row => row.productId === productId)?.name).toBe(
       'After read rollback'
     );
     expect(reader.inTransaction).toBe(false);
