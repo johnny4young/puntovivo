@@ -90,7 +90,7 @@ export function CompanyPricingSettingsCard() {
             />
             <span>
               <span className="block font-medium text-secondary-900">{option.label}</span>
-              <span className="mt-0.5 block text-xs leading-5 text-fg4">{option.help}</span>
+              <span className="mt-0.5 block text-xs leading-5 text-fg3">{option.help}</span>
             </span>
           </label>
         ))}
@@ -106,9 +106,7 @@ export function CompanyPricingSettingsCard() {
         >
           {t('settings:company.pricing.save')}
         </button>
-        <p className="text-[11.5px] text-secondary-500">
-          {t('settings:company.pricing.sessionNote')}
-        </p>
+        <p className="text-[11.5px] text-fg3">{t('settings:company.pricing.sessionNote')}</p>
       </div>
     </section>
   );

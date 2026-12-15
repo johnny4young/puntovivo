@@ -182,6 +182,14 @@ const a11yRoutes: readonly A11yRoute[] = [
         .first(),
   },
   {
+    label: 'Company — General (admin)',
+    path: '/company?tab=general',
+    role: 'admin',
+    // The lazy discount card mounts last, so axe also covers pricing and cash close.
+    settled: page =>
+      page.getByText(/Radar preview updates on save|El radar se actualiza al guardar/i),
+  },
+  {
     label: 'Company — Fiscal (admin)',
     path: '/company?tab=fiscal',
     role: 'admin',

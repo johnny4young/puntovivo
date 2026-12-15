@@ -1108,6 +1108,17 @@ describe('full-day operational and accounting reconciliation', () => {
       items: [{ saleItemId: creditDetail.items[0]!.id, quantity: 1 }],
     });
 
+    // An admin adjustment leaves one customer at -15,000 for the negative-balance parity check.
+    const prepaidBuyer = await makeCaller(ws.tenantId, ws.admin, siteId).customers.create({
+      name: 'Cliente Saldo a Favor QA',
+      email: 'saldo-favor-qa@example.com',
+    });
+    await makeCaller(ws.tenantId, ws.admin, siteId).customerLedger.addAdjustment({
+      customerId: prepaidBuyer.id,
+      amount: -15_000,
+      note: 'Saldo a favor QA',
+    });
+
     const shift2Expected = db
       .select({ expectedBalance: cashSessions.expectedBalance })
       .from(cashSessions)
@@ -1134,12 +1145,12 @@ describe('full-day operational and accounting reconciliation', () => {
     const consistency = await assertTenantDbConsistency(db, ws.tenantId, {
       businessDate,
       expectedStockByProductId: { [prod.id]: 9 },
-      expectedCustomerBalanceById: { [buyer.id]: 0 },
+      expectedCustomerBalanceById: { [buyer.id]: 0, [prepaidBuyer.id]: -15_000 },
     });
     expect(consistency.auditChainValid).toBe(true);
     expect(consistency.dayCloseReconciled).toBe(true);
     expect(consistency.storeCreditAccountsChecked).toBeGreaterThanOrEqual(1);
     expect(consistency.activeBarcodesChecked).toBeGreaterThanOrEqual(1);
-    expect(consistency.negativeReceivablesCount).toBe(0);
+    expect(consistency.negativeReceivablesCount).toBe(1);
   });
 });
