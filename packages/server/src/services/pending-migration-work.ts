@@ -9,7 +9,7 @@ import {
   unitXProduct,
 } from '../db/schema.js';
 import { createModuleLogger } from '../logging/logger.js';
-import { chainMigrationAuditRows } from './audit-logs.js';
+import { chainMigrationAuditRows, hasChainedMigrationAuditRows } from './audit-logs.js';
 import { enqueueSyncInTransaction } from './sync/enqueue.js';
 import { getProductTaxComponents } from './tax-components.js';
 
@@ -34,8 +34,8 @@ export function finishPendingMigrationWork(db: DatabaseInstance): void {
           .from(appSettings)
           .where(eq(appSettings.key, FINISHED_KEY))
           .get();
-        if (finished) {
-          // The migration runs once, so pending work after the finish was not written by it.
+        // The migration runs once, so pending work after its finish was not written by it.
+        if (finished || hasChainedMigrationAuditRows(tx)) {
           if (pending) log.warn('pending migration work after the finish was ignored');
           return;
         }

@@ -1419,6 +1419,21 @@ export function assertAuditAnchorHeadsTrusted(db: DatabaseInstance): void {
 const BARCODE_MIGRATION = '0125_unique_product_barcodes';
 
 /**
+ * Whether any barcode migration row is already chained. Once true the migration
+ * was finished, and deleting such a row to reopen it breaks the chain visibly.
+ */
+export function hasChainedMigrationAuditRows(tx: DatabaseInstance): boolean {
+  return Boolean(
+    tx.get(
+      sql`SELECT 1 FROM audit_logs
+        WHERE chain_hash IS NOT NULL
+          AND substr(id, 1, ${BARCODE_MIGRATION.length + 1}) = ${`${BARCODE_MIGRATION}:`}
+        LIMIT 1`
+    )
+  );
+}
+
+/**
  * Links the audit rows the barcode migration wrote in SQL into the hash chain; SQL
  * cannot hash. Only an untouched row with the exact migration shape that matches its
  * pending copy on every column is linked; anything else stays unchained and reported.
@@ -1441,6 +1456,14 @@ export function chainMigrationAuditRows(tx: DatabaseInstance): void {
         sql`json_extract(${auditLogs.metadata}, '$.source') = 'migration'`,
         sql`json_extract(${auditLogs.metadata}, '$.migration') = ${BARCODE_MIGRATION}`,
         sql`json_extract(${auditLogs.metadata}, '$.reason') = 'duplicate_active_barcode'`,
+        sql`${auditLogs.id} IN (
+          ${`${BARCODE_MIGRATION}:product:`} || ${auditLogs.resourceId},
+          ${`${BARCODE_MIGRATION}:packaging:`} || json_extract(${auditLogs.metadata}, '$.packagingId')
+        )`,
+        sql`${auditLogs.after} = '{"barcode":null}'`,
+        sql`json_valid(${auditLogs.before})
+          AND json_type(${auditLogs.before}, '$.barcode') = 'text'
+          AND (SELECT count(*) FROM json_each(${auditLogs.before})) = 1`,
         sql`(
           ${auditLogs.id}, ${auditLogs.tenantId}, ${auditLogs.actorId}, ${auditLogs.action},
           ${auditLogs.resourceType}, ${auditLogs.resourceId}, ${auditLogs.before},

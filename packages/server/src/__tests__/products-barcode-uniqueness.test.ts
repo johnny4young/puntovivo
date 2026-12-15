@@ -435,8 +435,9 @@ for (const encrypted of [false, true]) {
         client().prepare('DELETE FROM audit_logs WHERE chain_hash IS NULL').run();
         expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({ valid: true });
 
-        // A pending copy added after the finish is never accepted.
+        // A pending copy added after the finish is never accepted, even without its record.
         forgeClearedRow('prod-z-scans', true);
+        client().prepare("DELETE FROM app_settings WHERE key LIKE 'migration:0125%'").run();
         await server.close();
         server = await createServer({ verbose: false, ...options });
         expect(unchainedIds()).toEqual([`${TARGET_TAG}:product:prod-z-scans`]);
@@ -460,6 +461,11 @@ for (const encrypted of [false, true]) {
           forgeClearedRow('f-redacted', true, { redacted_at: '2999-01-01T00:00:00.000Z' }),
           forgeClearedRow('f-content', true, { content_hash: 'x' }),
           forgeClearedRow('f-prev', true, { prev_hash: 'x' }),
+          forgeClearedRow('f-after', true, { after: '{"barcode":"X"}' }),
+          forgeClearedRow('f-before-keys', true, { before: '{"barcode":"X","price":1}' }),
+          forgeClearedRow('f-before-type', true, { before: '{"barcode":1}' }),
+          forgeClearedRow('f-suffix', true, { resource_id: 'prod-clean' }),
+          forgeClearedRow('f-packaging', true, { id: `${TARGET_TAG}:packaging:f-packaging` }),
         ];
         closeDatabase();
         const server = await createServer({ verbose: false, ...options });
