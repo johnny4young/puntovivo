@@ -549,6 +549,33 @@ for (const encrypted of [false, true]) {
       });
     });
 
+    it('writes a real finish entry over a planted one that looks chained', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        const planted = forgeClearedRow('planted', false, {
+          id: `${TARGET_TAG}:finished:tenant-1`,
+          action: 'data_migration.finished',
+          resource_type: 'tenant',
+          resource_id: 'tenant-1',
+          created_at: '2026-06-01T00:00:00.000Z',
+          chain_hash: 'f'.repeat(64),
+        });
+        closeDatabase();
+        const server = await createServer({ verbose: false, ...options });
+        const proofs = client()
+          .prepare(
+            "SELECT tenant_id AS tenantId, metadata FROM audit_logs WHERE action = 'data_migration.finished' AND id != ? ORDER BY tenant_id"
+          )
+          .all(planted) as Array<{ tenantId: string; metadata: string }>;
+        expect(proofs.map(row => [row.tenantId, JSON.parse(row.metadata).tamperedIds])).toEqual([
+          ['tenant-1', [planted]],
+          ['tenant-2', undefined],
+        ]);
+        expect(unchainedIds()).toEqual(CLEARED_ROWS.map(row => row.id).sort());
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({ valid: false });
+        await server.close();
+      });
+    });
+
     it('chains only pending rows with the exact shape the migration writes', async () => {
       await withPopulatedPreviousVersion(encrypted, async options => {
         closeDatabase();

@@ -43,7 +43,12 @@ export function finishPendingMigrationWork(db: DatabaseInstance): void {
           .get();
         // The migration runs once, so pending work after its finish was not written by it.
         if (finished || hasChainedMigrationAuditRows(tx)) {
-          ensureFinishProofs(tx);
+          // A chained row without the record means the record was deleted or a row planted.
+          if (!finished) {
+            log.error('migration finish record is missing');
+            tx.insert(appSettings).values({ key: FINISHED_KEY, value: nowIso() }).run();
+          }
+          writeFinishProofs(tx, { missingOnly: Boolean(finished) });
           if (pending) log.warn('pending migration work after the finish was ignored');
           return;
         }
@@ -70,7 +75,8 @@ export function finishPendingMigrationWork(db: DatabaseInstance): void {
           tx.delete(pendingAuditChainRows).run();
           tx.delete(pendingProductSync).run();
         }
-        ensureFinishProofs(tx);
+        // No proof can exist before the first finish, so one that looks chained is planted.
+        writeFinishProofs(tx, { missingOnly: false });
       },
       { behavior: 'immediate' }
     );
@@ -115,23 +121,23 @@ export function recordMigrationFinishProof(
   });
 }
 
-function ensureFinishProofs(tx: DatabaseInstance): void {
-  const missing = tx.all<{ tenantId: string; actorId: string }>(sql`
+function writeFinishProofs(tx: DatabaseInstance, { missingOnly }: { missingOnly: boolean }): void {
+  const tenants = tx.all<{ tenantId: string; actorId: string }>(sql`
     SELECT tenant.id AS tenantId, (
       SELECT id FROM users WHERE tenant_id = tenant.id
       ORDER BY (role = 'admin') DESC, is_active DESC, created_at ASC, id ASC
       LIMIT 1
     ) AS actorId
     FROM tenants AS tenant
-    WHERE actorId IS NOT NULL AND NOT EXISTS (
+    WHERE actorId IS NOT NULL AND (${missingOnly ? 0 : 1} = 1 OR NOT EXISTS (
       SELECT 1 FROM audit_logs
       WHERE tenant_id = tenant.id AND action = 'data_migration.finished'
         AND chain_hash IS NOT NULL
         AND substr(id, 1, ${FINISH_ID_PREFIX.length}) = ${FINISH_ID_PREFIX}
-    )
+    ))
     ORDER BY tenant.id
   `);
-  for (const { tenantId, actorId } of missing) recordMigrationFinishProof(tx, tenantId, actorId);
+  for (const { tenantId, actorId } of tenants) recordMigrationFinishProof(tx, tenantId, actorId);
 }
 
 /** Same fields a normal barcode edit sends. */
