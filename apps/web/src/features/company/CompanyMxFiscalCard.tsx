@@ -257,7 +257,7 @@ export function CompanyMxFiscalCard() {
             <div className="surface-panel-muted">
               {issueLabels.map(issue => (
                 <div key={issue.code} className="pv-check">
-                  <span className="ic block">
+                  <span className="ic blocker">
                     <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   </span>
                   <div className="grow">

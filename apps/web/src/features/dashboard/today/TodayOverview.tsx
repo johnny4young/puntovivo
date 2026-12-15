@@ -172,16 +172,23 @@ export function TodayOverview({ formatCurrency }: TodayOverviewProps) {
             </p>
           </div>
           <p className="pb-2 text-sm text-fg2" data-testid="today-sales-context">
-            {change !== null && (
-              <b className={change >= 0 ? 'text-success-700' : 'text-danger-700'}>
-                {change >= 0 ? '▲' : '▼'} {Math.abs(change)} %{' '}
-              </b>
+            {change !== null ? (
+              <>
+                <b className={change >= 0 ? 'text-success-700' : 'text-danger-700'}>
+                  {change >= 0 ? '▲' : '▼'} {Math.abs(change)} %{' '}
+                </b>
+                {t('today.salesContext', {
+                  weekday: formatters.weekday(today.dayStartIso),
+                  count: today.sales.orders,
+                  ticket: formatCurrency(today.sales.averageTicket),
+                })}
+              </>
+            ) : (
+              t('today.salesContextNoBaseline', {
+                count: today.sales.orders,
+                ticket: formatCurrency(today.sales.averageTicket),
+              })
             )}
-            {t('today.salesContext', {
-              weekday: formatters.weekday(today.dayStartIso),
-              count: today.sales.orders,
-              ticket: formatCurrency(today.sales.averageTicket),
-            })}
           </p>
           <Button
             variant="outline"

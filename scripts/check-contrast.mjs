@@ -110,6 +110,7 @@ export const ENFORCED_PAIRS = [
   ['warning-500', 'rail'],
   ['primary-50', 'secondary-950'],
   ['primary-50', 'secondary-700'],
+  ['primary-50', 'primary-700'],
   ['success-50', 'success-700'],
   ['danger-50', 'danger-700'],
   ['surface', 'success-600'],
@@ -553,6 +554,37 @@ export function findUndefinedColorSteps(source, definedSteps) {
     }));
 }
 
+const INVERTED_DARK_UTILITY =
+  /\bdark:(?:text-(?:primary|secondary|success|warning|danger)-(?:50|100|200|300)|bg-(?:primary|secondary|success|warning|danger)-(?:700|800|900|950))\b/g;
+
+/**
+ * Puntovivo's semantic ramps are inverted in `.dark` (50 is darkest, 950 is
+ * lightest), so dark-mode overrides that pick low-step text or high-step
+ * backgrounds invert contrast instead of preserving it.
+ */
+export function findInvertedDarkPaletteOverrides(source, fileName = '') {
+  const cleaned = fileName.endsWith('.css') ? source.replace(/\/\*[\s\S]*?\*\//g, '') : source;
+  const matches = [...cleaned.matchAll(INVERTED_DARK_UTILITY)].map(match => ({
+    name: match[0],
+    line: cleaned.slice(0, match.index).split('\n').length,
+  }));
+  if (fileName.endsWith('.css')) {
+    const darkBlock = /\.dark\s+[^{]+\{[^}]*\}/g;
+    for (const block of cleaned.matchAll(darkBlock)) {
+      const lowStepInk =
+        /(?:^|[;\s{])(?:color\s*:\s*var\(\s*--(?:primary|secondary|success|warning|danger)-(?:50|100|200|300)\s*\)|text-(?:primary|secondary|success|warning|danger)-(?:50|100|200|300)\b)/g;
+      for (const ink of block[0].matchAll(lowStepInk)) {
+        const offset = block.index + ink.index;
+        matches.push({
+          name: ink[0].trim(),
+          line: cleaned.slice(0, offset).split('\n').length,
+        });
+      }
+    }
+  }
+  return matches;
+}
+
 export function runSourceCheck({
   sourceDir = DEFAULT_SOURCE_DIR,
   themeFile = DEFAULT_THEME_FILE,
@@ -575,6 +607,17 @@ export function runSourceCheck({
   if (findings.length > 0) {
     console.error(
       `check-contrast: white text on a strong fill fails AA in at least one theme; use the paired foreground (text-primary-foreground, text-destructive-foreground, text-secondary-50 or text-surface):\n${findings.join('\n')}`
+    );
+    return 1;
+  }
+  const invertedDark = files.flatMap(file =>
+    findInvertedDarkPaletteOverrides(readFileSync(file, 'utf8'), file).map(
+      ({ name, line }) => `  - ${relative(REPO_ROOT, file)}:${line} ${name}`
+    )
+  );
+  if (invertedDark.length > 0) {
+    console.error(
+      `check-contrast: semantic ramps are inverted in .dark (50 is darkest, 950 is lightest); avoid low-step dark text or high-step dark backgrounds:\n${invertedDark.join('\n')}`
     );
     return 1;
   }

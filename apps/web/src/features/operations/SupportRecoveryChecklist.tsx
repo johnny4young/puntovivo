@@ -63,7 +63,7 @@ function RecoveryStep({
       className="pv-check !grid grid-cols-[1.625rem_minmax(0,1fr)] sm:grid-cols-[1.625rem_minmax(0,1fr)_auto]"
       data-testid={`support-recovery-${id}`}
     >
-      <span className={`ic ${tone}`} aria-hidden="true">
+      <span className={`ic ${tone === 'block' ? 'blocker' : tone}`} aria-hidden="true">
         <Icon className="h-3.5 w-3.5" />
       </span>
       <div className="min-w-0 flex-1">

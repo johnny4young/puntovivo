@@ -155,7 +155,7 @@ function ResponseModePanel({
               'glyph-tile h-11 w-11 shrink-0',
               modeResolved && verified
                 ? 'glyph-tile-primary'
-                : 'bg-secondary-100 text-secondary-700 dark:bg-secondary-800 dark:text-secondary-200'
+                : 'bg-secondary-100 text-secondary-700'
             )}
           >
             {modeResolved && verified ? (

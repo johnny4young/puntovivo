@@ -244,6 +244,18 @@ test('the built shell preloads the exact display faces its stylesheet uses', () 
     assert.match(href ?? '', /^\.\/assets\/[^/]+\.woff2$/, file);
     assert.ok(css.includes(href.slice('./assets/'.length)), `${href} must be the CSS face`);
   }
+  // Tailwind v4 `@custom-variant till` must emit both breakpoints inside `@media`,
+  // never as a dangling selector outside `@media`.
+  assert.match(
+    css,
+    /@media[^{]*1024px[^{]*1279\.98px/,
+    'the narrow till breakpoint must compile inside @media'
+  );
+  assert.doesNotMatch(
+    css,
+    /\.till\\:[a-z0-9-]+\s*\(min-width:/,
+    'till:* utilities must not emit a broken non-@media selector'
+  );
 });
 
 test('cold account maintenance, Hub HTTP and detailed readiness stay reachable but outside startup', () => {

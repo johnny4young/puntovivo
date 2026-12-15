@@ -222,7 +222,7 @@
   }
 
   .dark .glyph-tile-primary {
-    @apply bg-primary-400/15 text-primary-200;
+    @apply bg-primary-400/15 text-primary-700;
   }
 
   .dark .glyph-tile-success {
@@ -4024,7 +4024,7 @@
 
   .dark .pv-gt-primary {
     background: color-mix(in oklch, var(--primary-400) 16%, transparent);
-    color: var(--primary-200);
+    color: var(--primary-700);
   }
   .dark .pv-gt-success {
     background: color-mix(in oklch, var(--success-500) 16%, transparent);
@@ -4074,6 +4074,8 @@
     height: 28px;
   }
   .pv-kpi .lbl {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.18em;
@@ -4745,7 +4747,7 @@
     background: var(--success-50);
     color: var(--success-700);
   }
-  .pv-check .ic.block {
+  .pv-check .ic.blocker {
     background: var(--danger-50);
     color: var(--danger-700);
   }

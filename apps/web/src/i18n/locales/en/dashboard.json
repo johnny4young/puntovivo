@@ -95,6 +95,8 @@
     "sold": "Sold today",
     "salesContext_one": "over last {{weekday}} · {{count}} sale · ticket {{ticket}}",
     "salesContext_other": "over last {{weekday}} · {{count}} sales · ticket {{ticket}}",
+    "salesContextNoBaseline_one": "{{count}} sale · ticket {{ticket}}",
+    "salesContextNoBaseline_other": "{{count}} sales · ticket {{ticket}}",
     "expand": "Expand the day",
     "collapse": "Collapse the day",
     "band": {
