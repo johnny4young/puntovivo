@@ -379,7 +379,10 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve));
 }
 
-/** Completed sales, or voided ones whose void is logged after `asOf`. */
+/**
+ * Completed sales, or voided ones whose void is logged after `asOf`. A void
+ * keeps lines, payments and lot provenance, so such a sale reads as it stood.
+ */
 function saleInForce(asOf: string | undefined) {
   if (!asOf) return eq(sales.status, 'completed');
   return and(
