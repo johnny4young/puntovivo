@@ -87,6 +87,22 @@ describe('TodayOverview', () => {
     expect(screen.getByTestId('today-status-pill')).toHaveTextContent('DIAN needs a fix');
   });
 
+  it('omits the comparison preposition when last week had no baseline sales', () => {
+    todayData.current = todayFixture({
+      sales: {
+        total: 0,
+        orders: 0,
+        averageTicket: 0,
+        comparisonDate: '2026-12-07',
+        comparisonTotal: 0,
+      },
+    });
+    render(<TodayOverview formatCurrency={formatCurrency} />);
+    const context = screen.getByTestId('today-sales-context');
+    expect(context).not.toHaveTextContent(/over last/i);
+    expect(context).toHaveTextContent('0 sales · ticket $ 0');
+  });
+
   it('does not claim DIAN is up to date while electronic invoicing is off', () => {
     todayData.current = todayFixture({ fiscalEnabled: false, pending: [] });
     render(<TodayOverview formatCurrency={formatCurrency} />);

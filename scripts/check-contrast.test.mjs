@@ -31,6 +31,7 @@ import {
   resolveCustomProperty,
   resolveThemeScopes,
   definedColorSteps,
+  findInvertedDarkPaletteOverrides,
   findUndefinedColorSteps,
   findWhiteOnStrongFill,
   runCli,
@@ -611,4 +612,28 @@ test('findUndefinedColorSteps reports classes and variables the theme lacks', ()
   assert.deepEqual(findUndefinedColorSteps('\n\nbg-danger-900', defined), [
     { name: 'bg-danger-900', line: 3 },
   ]);
+});
+
+test('findInvertedDarkPaletteOverrides catches low-step dark ink and inverted dark overrides', () => {
+  assert.deepEqual(
+    findInvertedDarkPaletteOverrides(
+      '<div className="bg-secondary-100 text-secondary-700 dark:bg-secondary-800 dark:text-secondary-200" />',
+      'Sample.tsx'
+    ).map(({ name }) => name),
+    ['dark:bg-secondary-800', 'dark:text-secondary-200']
+  );
+  assert.deepEqual(
+    findInvertedDarkPaletteOverrides(
+      '.dark .pv-gt-primary { color: var(--primary-200); }\n.dark .glyph-tile-primary { @apply bg-primary-400/15 text-primary-200; }',
+      'components.css'
+    ).map(({ line }) => line),
+    [1, 2]
+  );
+  assert.deepEqual(
+    findInvertedDarkPaletteOverrides(
+      '.dark .pv-gt-primary { color: var(--primary-700); }\n.dark .glyph-tile-primary { @apply bg-primary-400/15 text-primary-700; }',
+      'components.css'
+    ),
+    []
+  );
 });

@@ -348,16 +348,19 @@ export function SalesCheckoutPanel({
         )}
 
         {!cashSession && (
-          <section className="sales-mini-card text-sm text-fg2" data-testid="checkout-register">
+          <section
+            className="sales-mini-card !py-2 text-xs text-fg2"
+            data-testid="checkout-register"
+          >
             <h3 className="sales-cap">{t('cashSession.title')}</h3>
-            <div className="mt-2 space-y-2">
+            <div className="mt-1 space-y-1">
               <SalesRegisterAssignmentField
                 assignments={registerAssignments}
                 selectedAssignment={selectedRegisterAssignment}
                 disabled={!currentSite || isCashSessionLoading}
                 onChange={onRegisterAssignmentChange}
               />
-              <p className="till:hidden">{t('cashSession.chargeBlocked')}</p>
+              <p className="leading-4 till:hidden">{t('cashSession.chargeBlocked')}</p>
               {selectedRegisterAssignment && !receivesSelected && (
                 <p
                   className="hidden items-baseline justify-between gap-3 till:flex"

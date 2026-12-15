@@ -31,7 +31,7 @@ interface SupportRecoveryChecklistProps {
 interface RecoveryStepProps {
   id: 'updates' | 'devices' | 'telemetry' | 'evidence';
   icon: LucideIcon;
-  tone: 'done' | 'block' | 'opt';
+  tone: 'done' | 'blocker' | 'opt';
   title: string;
   description: string;
   status: string;
@@ -69,7 +69,7 @@ function RecoveryStep({
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="t">{title}</span>
-          <Badge variant={tone === 'done' ? 'success' : tone === 'block' ? 'danger' : 'neutral'}>
+          <Badge variant={tone === 'done' ? 'success' : tone === 'blocker' ? 'danger' : 'neutral'}>
             {status}
           </Badge>
         </div>
@@ -109,7 +109,7 @@ function updatePresentation(state: SupportUpdateRecoveryState): {
   if (state === 'attention')
     return {
       icon: AlertTriangle,
-      tone: 'block',
+      tone: 'blocker',
     };
   if (state === 'checking')
     return {
@@ -153,7 +153,7 @@ export function SupportRecoveryChecklist({
     {
       id: 'devices',
       icon: staleDeviceCount > 0 ? AlertTriangle : RadioTower,
-      tone: staleDeviceCount > 0 ? 'block' : 'done',
+      tone: staleDeviceCount > 0 ? 'blocker' : 'done',
       title: t('support.recovery.steps.devices.title'),
       description: t('support.recovery.steps.devices.description'),
       status:

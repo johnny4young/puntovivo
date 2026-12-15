@@ -51,7 +51,7 @@ export function SalesRegisterAssignmentField({
         : t('cashSession.assignmentHint');
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1">
       <Select
         label={t('cashSession.assignmentLabel')}
         options={options}
@@ -64,7 +64,7 @@ export function SalesRegisterAssignmentField({
         className="select-trigger"
       />
       <p
-        className={cn('text-sm leading-5 text-secondary-500', selectedAssignment && 'till:hidden')}
+        className={cn('text-xs leading-4 text-secondary-500', selectedAssignment && 'till:hidden')}
       >
         {helperMessage}
       </p>

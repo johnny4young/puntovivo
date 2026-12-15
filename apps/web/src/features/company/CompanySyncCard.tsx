@@ -180,7 +180,7 @@ export function CompanySyncCard() {
         </div>
       )}
 
-      <div className="pv-kpis grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="pv-kpis grid-cols-2 sm:grid-cols-3 2xl:grid-cols-5">
         <SyncKpi
           icon={Clock}
           label={t('company.sync.pendingChanges')}
