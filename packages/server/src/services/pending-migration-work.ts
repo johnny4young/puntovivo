@@ -20,6 +20,7 @@ import { getProductTaxComponents } from './tax-components.js';
 const log = createModuleLogger('db');
 const MIGRATION = '0125_unique_product_barcodes';
 const FINISHED_KEY = `migration:${MIGRATION}:finished_at`;
+const FINISH_ID_PREFIX = `${MIGRATION}:finished:`;
 
 /**
  * Finishes what the barcode migration recorded but SQL cannot do: chain its audit
@@ -41,26 +42,34 @@ export function finishPendingMigrationWork(db: DatabaseInstance): void {
           .get();
         // The migration runs once, so pending work after its finish was not written by it.
         if (finished || hasChainedMigrationAuditRows(tx)) {
+          ensureFinishProofs(tx);
           if (pending) log.warn('pending migration work after the finish was ignored');
           return;
         }
         tx.insert(appSettings).values({ key: FINISHED_KEY, value: nowIso() }).run();
-        if (!pending) {
-          recordFinish(tx);
-          return;
+        // Before the finish no proof can exist yet, so one already there was planted.
+        const planted = new Set(
+          tx
+            .all<{ tenantId: string }>(
+              sql`SELECT DISTINCT tenant_id AS tenantId FROM audit_logs
+                WHERE substr(id, 1, ${FINISH_ID_PREFIX.length}) = ${FINISH_ID_PREFIX}`
+            )
+            .map(row => row.tenantId)
+        );
+        if (pending) {
+          chainMigrationAuditRows(tx, planted);
+          const changed = tx
+            .select()
+            .from(products)
+            .where(
+              sql`(${products.id}, ${products.tenantId}) IN (SELECT product_id, tenant_id FROM pending_product_sync)`
+            )
+            .all();
+          for (const product of changed) enqueueProductUpdate(tx, product);
+          tx.delete(pendingAuditChainRows).run();
+          tx.delete(pendingProductSync).run();
         }
-        chainMigrationAuditRows(tx);
-        const changed = tx
-          .select()
-          .from(products)
-          .where(
-            sql`(${products.id}, ${products.tenantId}) IN (SELECT product_id, tenant_id FROM pending_product_sync)`
-          )
-          .all();
-        for (const product of changed) enqueueProductUpdate(tx, product);
-        tx.delete(pendingAuditChainRows).run();
-        tx.delete(pendingProductSync).run();
-        if (!hasChainedMigrationAuditRows(tx)) recordFinish(tx);
+        ensureFinishProofs(tx);
       },
       { behavior: 'immediate' }
     );
@@ -70,32 +79,48 @@ export function finishPendingMigrationWork(db: DatabaseInstance): void {
 }
 
 /**
- * A chained row per tenant proves the finish when the migration cleared nothing, so
- * deleting the settings record cannot reopen it without breaking a chain.
+ * Writes the chained finish entry for one tenant. A tenant without one would let a
+ * deleted settings record reopen the pending work, so setup and every boot call this.
  */
-function recordFinish(tx: DatabaseInstance): void {
-  const actors = tx.all<{ tenantId: string; actorId: string }>(sql`
+export function recordMigrationFinishProof(
+  tx: DatabaseInstance,
+  tenantId: string,
+  actorId: string
+): void {
+  const id = `${FINISH_ID_PREFIX}${tenantId}`;
+  writeAuditLog({
+    tx,
+    id,
+    tenantId,
+    actorId,
+    action: 'data_migration.finished',
+    resourceType: 'tenant',
+    resourceId: tenantId,
+    metadata: { source: 'migration', migration: MIGRATION },
+  });
+  // The write skips an existing id, so a planted row would otherwise pass as the proof.
+  const proof = tx.get<{ ok: number }>(
+    sql`SELECT 1 AS ok FROM audit_logs WHERE id = ${id} AND tenant_id = ${tenantId}
+      AND action = 'data_migration.finished' AND chain_hash IS NOT NULL`
+  );
+  if (!proof) log.error({ tenantId }, 'migration finish entry was tampered with');
+}
+
+function ensureFinishProofs(tx: DatabaseInstance): void {
+  const missing = tx.all<{ tenantId: string; actorId: string }>(sql`
     SELECT tenant.id AS tenantId, (
       SELECT id FROM users WHERE tenant_id = tenant.id
       ORDER BY (role = 'admin') DESC, is_active DESC, created_at ASC, id ASC
       LIMIT 1
     ) AS actorId
     FROM tenants AS tenant
+    WHERE actorId IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM audit_logs WHERE id = ${FINISH_ID_PREFIX} || tenant.id
+        AND tenant_id = tenant.id AND action = 'data_migration.finished' AND chain_hash IS NOT NULL
+    )
     ORDER BY tenant.id
   `);
-  for (const { tenantId, actorId } of actors) {
-    if (!actorId) continue;
-    writeAuditLog({
-      tx,
-      id: `${MIGRATION}:finished:${tenantId}`,
-      tenantId,
-      actorId,
-      action: 'data_migration.finished',
-      resourceType: 'tenant',
-      resourceId: tenantId,
-      metadata: { source: 'migration', migration: MIGRATION },
-    });
-  }
+  for (const { tenantId, actorId } of missing) recordMigrationFinishProof(tx, tenantId, actorId);
 }
 
 /** Same fields a normal barcode edit sends. */

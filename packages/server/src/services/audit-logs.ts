@@ -1439,7 +1439,10 @@ export function hasChainedMigrationAuditRows(tx: DatabaseInstance): boolean {
  * pending copy on every column is linked; anything else stays unchained and reported.
  * Call inside a transaction, with the audit anchor configured.
  */
-export function chainMigrationAuditRows(tx: DatabaseInstance): void {
+export function chainMigrationAuditRows(
+  tx: DatabaseInstance,
+  excludedTenants: ReadonlySet<string> = new Set()
+): void {
   const rows = tx
     .select()
     .from(auditLogs)
@@ -1478,6 +1481,7 @@ export function chainMigrationAuditRows(tx: DatabaseInstance): void {
     .orderBy(auditLogs.id)
     .all();
   for (const tenantId of new Set(rows.map(row => row.tenantId))) {
+    if (excludedTenants.has(tenantId)) continue;
     const tenantRows = rows.filter(row => row.tenantId === tenantId);
     const head = openAuditChain(tx, tenantId);
     let headHash = pointFromHead(head).headHash;

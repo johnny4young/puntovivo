@@ -408,13 +408,13 @@ for (const encrypted of [false, true]) {
           expect(migrationAuditRows()).toEqual(CLEARED_ROWS);
           expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject({
             valid: true,
-            checkedCount: 9,
+            checkedCount: 10,
             unchainedCount: 0,
             anchored: encrypted,
           });
           expect(await verifyAuditChain(getDatabase(), 'tenant-2')).toMatchObject({
             valid: true,
-            checkedCount: 1,
+            checkedCount: 2,
             unchainedCount: 0,
           });
           await server.close();
@@ -469,6 +469,65 @@ for (const encrypted of [false, true]) {
         server = await createServer({ verbose: false, ...options });
         expect(unchainedIds()).toEqual([forged]);
         expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        await server.close();
+      });
+    });
+
+    it('keeps the finish provable for an installation set up after it', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'pv-barcode-fresh-'));
+      const options = {
+        dbPath: join(dir, 'fresh.db'),
+        seedData: false as const,
+        verbose: false,
+        ...(encrypted ? { encryptionKey: 'ab'.repeat(32) } : {}),
+      };
+      try {
+        let server = await createServer(options);
+        await server.app.installationSetup.complete({
+          ownerName: 'New Owner',
+          email: 'owner@example.com',
+          password: 'StrongOwnerPassword42!',
+          businessName: 'Everyday Retail',
+          siteName: 'Main Store',
+          countryCode: 'CO',
+          presetId: 'retail',
+          token: server.getSetupToken()!,
+        });
+        const owner = client()
+          .prepare("SELECT id, tenant_id AS tenantId FROM users WHERE role = 'admin'")
+          .get() as { id: string; tenantId: string };
+        client().prepare("DELETE FROM app_settings WHERE key LIKE 'migration:0125%'").run();
+        const forged = forgeClearedRow('prod-x', true, {
+          tenant_id: owner.tenantId,
+          actor_id: owner.id,
+        });
+        await server.close();
+
+        server = await createServer(options);
+        expect(unchainedIds()).toEqual([forged]);
+        expect(await verifyAuditChain(getDatabase(), owner.tenantId)).toMatchObject(CHAIN_BROKEN);
+        await server.close();
+      } finally {
+        closeDatabase();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('chains nothing for a tenant whose finish entry was planted', async () => {
+      await withPopulatedPreviousVersion(encrypted, async options => {
+        forgeClearedRow('planted', false, {
+          id: `${TARGET_TAG}:finished:tenant-1`,
+          action: 'data_migration.finished',
+          resource_type: 'tenant',
+          resource_id: 'tenant-1',
+        });
+        closeDatabase();
+        const server = await createServer({ verbose: false, ...options });
+        const cleared = CLEARED_ROWS.filter(row => row.tenantId === 'tenant-1').map(row => row.id);
+        expect(unchainedIds()).toEqual([...cleared, `${TARGET_TAG}:finished:tenant-1`].sort());
+        expect(await verifyAuditChain(getDatabase(), 'tenant-1')).toMatchObject(CHAIN_BROKEN);
+        expect(await verifyAuditChain(getDatabase(), 'tenant-2')).toMatchObject({ valid: true });
+        expect(pendingCounts()).toEqual({ audit: 0, products: 0 });
         await server.close();
       });
     });
@@ -572,7 +631,7 @@ for (const encrypted of [false, true]) {
       });
     });
 
-    it('moves the external anchor once per tenant, whatever the number of rows', async () => {
+    it('moves the external anchor a fixed number of times per tenant, whatever the number of rows', async () => {
       const envelopes = new Map<string, AuditAnchorStoredTenantEnvelope>();
       let longestPending = 0;
       const anchor = {
@@ -598,8 +657,8 @@ for (const encrypted of [false, true]) {
             auditAnchorStore: anchor.store,
           });
           for (const [tenantId, counter] of [
-            ['tenant-1', 2],
-            ['tenant-2', 1],
+            ['tenant-1', 3],
+            ['tenant-2', 2],
           ] as const) {
             expect(await verifyAuditChain(getDatabase(), tenantId)).toMatchObject({
               valid: true,
@@ -608,7 +667,7 @@ for (const encrypted of [false, true]) {
             });
             expect(envelopes.get(tenantId)).toMatchObject({ confirmed: { counter }, pending: [] });
           }
-          expect(longestPending).toBe(1);
+          expect(longestPending).toBe(2);
           await server.close();
         },
         anchor
