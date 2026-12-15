@@ -23,6 +23,10 @@ describe('SupportRecoveryChecklist', () => {
     );
     expect(screen.getByTestId('support-recovery-telemetry')).toHaveTextContent('Off by choice');
     expect(screen.getByTestId('support-recovery-evidence')).toHaveTextContent('Ready');
+    // A `.block` class would pick up Tailwind's display:block and break the badge centering.
+    expect(screen.getByTestId('support-recovery-devices').querySelector('.ic')).toHaveClass(
+      'blocker'
+    );
 
     fireEvent.click(screen.getByTestId('support-recovery-action-updates'));
     fireEvent.click(screen.getByTestId('support-recovery-action-devices'));
