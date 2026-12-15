@@ -1,4 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
+import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../db/index.js';
 import { nowIso } from '../db/schema/base.js';
 import {
@@ -81,29 +82,37 @@ export function finishPendingMigrationWork(db: DatabaseInstance): void {
 /**
  * Writes the chained finish entry for one tenant. A tenant without one would let a
  * deleted settings record reopen the pending work, so setup and every boot call this.
+ * A fresh id means a planted row cannot block it; any such row is named in the entry.
  */
 export function recordMigrationFinishProof(
   tx: DatabaseInstance,
   tenantId: string,
   actorId: string
 ): void {
-  const id = `${FINISH_ID_PREFIX}${tenantId}`;
+  const tampered = tx
+    .all<{ id: string }>(
+      sql`SELECT id FROM audit_logs
+        WHERE tenant_id = ${tenantId}
+          AND substr(id, 1, ${FINISH_ID_PREFIX.length}) = ${FINISH_ID_PREFIX}
+        ORDER BY id`
+    )
+    .map(row => row.id);
+  if (tampered.length > 0)
+    log.error({ tenantId, tampered }, 'migration finish entry was tampered with');
   writeAuditLog({
     tx,
-    id,
+    id: `${FINISH_ID_PREFIX}${tenantId}:${nanoid()}`,
     tenantId,
     actorId,
     action: 'data_migration.finished',
     resourceType: 'tenant',
     resourceId: tenantId,
-    metadata: { source: 'migration', migration: MIGRATION },
+    metadata: {
+      source: 'migration',
+      migration: MIGRATION,
+      ...(tampered.length > 0 ? { tamperedIds: tampered } : {}),
+    },
   });
-  // The write skips an existing id, so a planted row would otherwise pass as the proof.
-  const proof = tx.get<{ ok: number }>(
-    sql`SELECT 1 AS ok FROM audit_logs WHERE id = ${id} AND tenant_id = ${tenantId}
-      AND action = 'data_migration.finished' AND chain_hash IS NOT NULL`
-  );
-  if (!proof) log.error({ tenantId }, 'migration finish entry was tampered with');
 }
 
 function ensureFinishProofs(tx: DatabaseInstance): void {
@@ -115,8 +124,10 @@ function ensureFinishProofs(tx: DatabaseInstance): void {
     ) AS actorId
     FROM tenants AS tenant
     WHERE actorId IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM audit_logs WHERE id = ${FINISH_ID_PREFIX} || tenant.id
-        AND tenant_id = tenant.id AND action = 'data_migration.finished' AND chain_hash IS NOT NULL
+      SELECT 1 FROM audit_logs
+      WHERE tenant_id = tenant.id AND action = 'data_migration.finished'
+        AND chain_hash IS NOT NULL
+        AND substr(id, 1, ${FINISH_ID_PREFIX.length}) = ${FINISH_ID_PREFIX}
     )
     ORDER BY tenant.id
   `);
