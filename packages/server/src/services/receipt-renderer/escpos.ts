@@ -9,7 +9,7 @@
  */
 import type { ReceiptBlock, ReceiptLayout } from '../../trpc/schemas/receiptTemplates.js';
 import { encodeCode128EscposBytes } from '../barcode128-encoder.js';
-import { encodeQrEscposBytes } from '../qr-encoder.js';
+import { encodeQrEscposBytes, escposQrModuleSize } from '../qr-encoder.js';
 import {
   encodeForCharset,
   wrapToColumns,
@@ -26,7 +26,7 @@ import {
   tenderMethodLabel,
   totalsRows,
 } from './format-helpers.js';
-import { safeResolvedScannerSource } from './scanner-urls.js';
+import { claimFiscalAppendixQr, safeResolvedScannerSource } from './scanner-urls.js';
 
 export const ESC = 0x1b;
 const GS = 0x1d;
@@ -91,11 +91,13 @@ function escposLine(): number[] {
 export function renderFiscalEvidenceEscPos(
   data: RenderData,
   characterSet?: EscPosCharset,
-  paperWidthChars = 48
+  paperWidthChars = 48,
+  renderedQrPayloads: ReadonlySet<string> = new Set()
 ): number[] {
   const documents = data.fiscalDocuments ?? (data.fiscal ? [data.fiscal] : []);
   if (documents.length === 0) return [];
 
+  const emittedQrPayloads = new Set(renderedQrPayloads);
   const out: number[] = [...escposAlign('left')];
   for (const document of documents) {
     const evidenceLabels = document.evidenceLabels ?? {
@@ -103,7 +105,7 @@ export function renderFiscalEvidenceEscPos(
       status: 'Status',
       maturity: 'Maturity',
       resolution: 'Resolution',
-      identifier: 'Fiscal identifier',
+      identifier: document.identifierLabel ?? 'Fiscal identifier',
     };
     out.push(...bytesFromString('-'.repeat(24), characterSet), ...escposLine());
     for (const [label, value] of [
@@ -120,6 +122,19 @@ export function renderFiscalEvidenceEscPos(
       out.push(...escposBoldOn());
       out.push(...textLines(document.nonCertifiedNotice, paperWidthChars, characterSet));
       out.push(...escposBoldOff());
+    } else {
+      const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
+      out.push(...escposAlign('center'));
+      if (qr) {
+        const qrBytes = encodeQrEscposBytes(qr, {
+          moduleSize: escposQrModuleSize(qr, paperWidthChars <= 32 ? '58mm' : '80mm'),
+        });
+        out.push(...(qrBytes ?? bytesFromString(`[QR: ${qr}]`, characterSet)), ...escposLine());
+      }
+      if (document.verificationLegend) {
+        out.push(...textLines(document.verificationLegend, paperWidthChars, characterSet));
+      }
+      out.push(...escposAlign('left'));
     }
   }
   return out;
@@ -243,7 +258,9 @@ export function renderBlockEscPos(
       // scheme guard as the HTML branch keeps hostile resolved values
       // (`javascript:`, `data:`, …) off the printer.
       const resolved = safeResolvedScannerSource(block.source, data);
-      const qrBytes = encodeQrEscposBytes(resolved);
+      const qrBytes = encodeQrEscposBytes(resolved, {
+        moduleSize: escposQrModuleSize(resolved, paperWidthChars <= 32 ? '58mm' : '80mm'),
+      });
       if (qrBytes) {
         return [...escposAlign('center'), ...qrBytes, ...escposLine(), ...escposAlign('left')];
       }

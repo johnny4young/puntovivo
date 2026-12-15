@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { encodeQrEscposBytes, encodeQrSvg } from '../services/qr-encoder.js';
+import { encodeQrEscposBytes, encodeQrSvg, escposQrModuleSize } from '../services/qr-encoder.js';
 
 describe('qr-encoder', () => {
   describe('encodeQrSvg', () => {
@@ -109,6 +109,14 @@ describe('qr-encoder', () => {
       expect(arr[storeIdx + 8]).toBe(0x61); // 'a'
       expect(arr[storeIdx + 9]).toBe(0x3f); // 'é' → '?'
       expect(arr[storeIdx + 10]).toBe(0x62); // 'b'
+    });
+
+    it('shrinks the modules only when a longer payload would not fit the roll', () => {
+      expect(escposQrModuleSize('a'.repeat(198), '58mm')).toBe(5);
+      expect(escposQrModuleSize('a'.repeat(198), '80mm')).toBe(6);
+      // 400 bytes take 77 modules: 5 dots each would need 385 of the 384 printable dots.
+      expect(escposQrModuleSize('a'.repeat(400), '58mm')).toBe(4);
+      expect(escposQrModuleSize('a'.repeat(400), '80mm')).toBe(6);
     });
 
     it('clamps moduleSize outside [1..16] to the allowed range', () => {

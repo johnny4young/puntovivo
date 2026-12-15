@@ -30,6 +30,7 @@ export interface SaleFiscalDocumentSummary {
   cufe: string;
   documentNumber: string;
   ordinaryDocumentNumber: string | null;
+  contingencyType: string | null;
   status: FiscalDocumentStatus;
   maturity: FiscalMaturity;
   qrPayload: string | null;
@@ -83,7 +84,7 @@ export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetails
           const showIdentifier =
             hasFinalIdentifier && (!isCertified || CUFE_ELIGIBLE_STATUSES.has(doc.status));
           const identifierLabel = isCertified
-            ? t(fiscalIdentifierLabelKey(doc.countryCode, doc.kind))
+            ? t(fiscalIdentifierLabelKey(doc.countryCode, doc.kind, doc.contingencyType))
             : t('receipts:fiscal.localIdentifierLabel');
 
           return (

@@ -15,6 +15,7 @@ import type { EscPosCharset } from '../peripherals/escpos/byte-builder.js';
 import type { ReceiptRenderLabels, RenderData, RenderResult } from './types.js';
 import { DEFAULT_RECEIPT_RENDER_LABELS } from './labels.js';
 import { buildHtmlDocument, renderBlockHtml, renderFiscalEvidenceHtml } from './html-blocks.js';
+import { collectRenderedQrPayloads } from './scanner-urls.js';
 import {
   ESC,
   LF,
@@ -31,9 +32,10 @@ export function renderReceipt(
   labels: ReceiptRenderLabels = DEFAULT_RECEIPT_RENDER_LABELS,
   options: { characterSet?: EscPosCharset } = {}
 ): RenderResult {
+  const renderedQrPayloads = collectRenderedQrPayloads(layout.blocks, data);
   const htmlBody = [
     layout.blocks.map(block => renderBlockHtml(block, data, labels)).join('\n'),
-    renderFiscalEvidenceHtml(data),
+    renderFiscalEvidenceHtml(data, renderedQrPayloads),
   ].join('\n');
   const html = buildHtmlDocument(
     layout,
@@ -52,7 +54,9 @@ export function renderReceipt(
   for (const block of layout.blocks) {
     escposBytes.push(...renderBlockEscPos(block, data, widthChars, labels, options.characterSet));
   }
-  escposBytes.push(...renderFiscalEvidenceEscPos(data, options.characterSet, widthChars));
+  escposBytes.push(
+    ...renderFiscalEvidenceEscPos(data, options.characterSet, widthChars, renderedQrPayloads)
+  );
   // Feed a few lines and cut
   escposBytes.push(LF, LF, LF, ...escposCut());
   return {
@@ -69,7 +73,9 @@ export function renderReceipt(
 export function buildPreviewData(kind: ReceiptTemplateKind): RenderData {
   const fiscal = {
     cufe: 'a1b2c3d4e5f6'.repeat(8),
+    identifierLabel: 'Local fiscal identifier',
     qrUrl: null,
+    verificationLegend: null,
     resolution: 'DIAN 18764000001 — 2024',
     documentNumber: 'FE-V-000123',
     status: 'accepted' as const,

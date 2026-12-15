@@ -284,6 +284,7 @@ describe('buildSaleReceiptDocument', () => {
         {
           documentNumber: 'A112-28607',
           kind: 'DEE',
+          contingencyType: null,
           status: 'accepted',
           maturity: 'mock',
           identifier: 'local-cufe-demo',
@@ -323,6 +324,7 @@ describe('buildSaleReceiptDocument', () => {
         {
           documentNumber: 'POS-7',
           kind: 'DEE',
+          contingencyType: null,
           status: 'accepted',
           maturity: 'certified',
           identifier: 'certified-cude',
@@ -351,6 +353,7 @@ describe('buildSaleReceiptDocument', () => {
         {
           documentNumber: 'FEV-42',
           kind: 'FEV',
+          contingencyType: null,
           status: 'accepted',
           maturity: 'certified',
           identifier: 'certified-cufe',

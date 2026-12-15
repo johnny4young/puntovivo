@@ -122,7 +122,13 @@ export function FiscalDocumentDetailsDrawer({
             <DetailField
               label={
                 item.maturity === 'certified'
-                  ? t(fiscalIdentifierLabelKey(countryCode, item.kind))
+                  ? t(
+                      fiscalIdentifierLabelKey(
+                        countryCode,
+                        item.kind,
+                        item.contingency?.typeCode ?? null
+                      )
+                    )
                   : t('list.columns.localIdentifier')
               }
               value={<span className="break-all font-mono text-xs">{item.cufe}</span>}

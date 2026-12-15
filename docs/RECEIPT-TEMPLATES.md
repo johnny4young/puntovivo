@@ -76,7 +76,7 @@ or `barcode128.source`:
   `createdAt`, `subtotal`, `discount`, `taxTotal`, `tip`, `grandTotal`,
   `changeDue`, `notes`
 - `item.*` — only meaningful inside `itemsTable` (rendered per row)
-- `fiscal.*` — `cufe`, `qrUrl`, `resolution`, `documentNumber`
+- `fiscal.*` — `cufe`, `identifierLabel`, `qrUrl`, `resolution`, `documentNumber`
 - `tender.*` — only meaningful inside `tendersTable` (rendered per row)
 
 Any other variable fails Zod validation at save time. Variables that
@@ -395,7 +395,9 @@ apps/web/src/lib/translateServerError.ts                         # KNOWN_SERVER_
   Fiscal evidence is appended as a non-removable proof section: mock/draft
   documents show local identifier, resolution, maturity, and an explicit
   non-transmission notice; authority URLs and QR codes remain unavailable
-  until the provider pack is certified.
+  until the provider pack is certified. A certified document prints the
+  authority QR there when the layout has none, and always the verification
+  legend.
 - The ordinary logo snapshot preserves the configured URL or `data:image`
   source string. An inline data image therefore remains self-contained; a
   remote URL can still change or disappear outside Puntovivo and is not a

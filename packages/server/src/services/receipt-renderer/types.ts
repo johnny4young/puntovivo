@@ -100,7 +100,11 @@ export interface RenderSale {
 
 export interface RenderFiscal {
   cufe?: string | null;
+  /** Resolved identifier label (`CUFE`, `CUDE`, `Folio fiscal UUID`, `TED`, or local fallback). */
+  identifierLabel?: string | null;
   qrUrl?: string | null;
+  /** Authority verification legend printed alongside the certified QR code. */
+  verificationLegend?: string | null;
   resolution?: string | null;
   documentNumber?: string | null;
   /**

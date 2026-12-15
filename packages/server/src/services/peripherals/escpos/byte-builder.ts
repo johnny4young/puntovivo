@@ -29,8 +29,9 @@
  * @module services/peripherals/escpos/byte-builder
  */
 
-import { encodeQrEscposBytes } from '../../qr-encoder.js';
+import { encodeQrEscposBytes, escposQrModuleSize } from '../../qr-encoder.js';
 import type { FiscalDocumentKind, FiscalDocumentStatus } from '../../../db/schema.js';
+import { buildFiscalEvidence } from './fiscal-evidence.js';
 
 // =============================================================================
 // Types
@@ -292,7 +293,7 @@ export function buildEscPosBytes(doc: ReceiptDocument, opts: BuildEscPosBytesOpt
     if (line.qrData) {
       const qrBytes = encodeQrEscposBytes(line.qrData, {
         errorCorrectionLevel: 'M',
-        moduleSize: opts.paperWidth === '58mm' ? 4 : 6,
+        moduleSize: escposQrModuleSize(line.qrData, opts.paperWidth),
       });
       if (qrBytes) {
         chunks.push(new Uint8Array(qrBytes));
@@ -361,6 +362,7 @@ export interface SaleReceiptInput {
     | Array<{
         documentNumber: string;
         kind: FiscalDocumentKind;
+        contingencyType: string | null;
         status: FiscalDocumentStatus;
         maturity: 'mock' | 'draft' | 'certified';
         identifier: string;
@@ -454,21 +456,15 @@ export function buildSaleReceiptDocument(
   }
 
   for (const fiscal of input.fiscalDocuments ?? []) {
-    const isCertified = fiscal.maturity === 'certified';
-    const authority = fiscalAuthorityLabel(fiscal.countryCode);
-    const identifierLabel = isCertified
-      ? fiscalAuthorityIdentifierLabel(fiscal.countryCode, fiscal.kind)
-      : 'Identificador fiscal local';
-    const hasFinalIdentifier =
-      fiscal.identifier.trim().length > 0 && !fiscal.identifier.startsWith('pending-');
+    const evidence = buildFiscalEvidence(fiscal, 'es');
 
     lines.push({ text: '' });
     lines.push({ text: 'COMPROBANTE FISCAL', align: 'center', bold: true });
     lines.push({ text: `Documento: ${fiscal.documentNumber}` });
     lines.push({
-      text: `${isCertified ? 'Estado fiscal' : 'Estado local'}: ${fiscalStatusLabel(fiscal.status)}`,
+      text: `${evidence.isCertified ? 'Estado fiscal' : 'Estado local'}: ${fiscalStatusLabel(fiscal.status)}`,
     });
-    if (!isCertified) {
+    if (!evidence.isCertified) {
       lines.push({
         text: `Modo fiscal: ${fiscal.maturity === 'mock' ? 'Demo' : 'Borrador'}`,
         bold: true,
@@ -477,18 +473,20 @@ export function buildSaleReceiptDocument(
     if (fiscal.resolution) {
       lines.push({ text: `Resolución: ${fiscal.resolution}` });
     }
-    if (hasFinalIdentifier) {
-      lines.push({ text: `${identifierLabel}: ${fiscal.identifier}` });
+    if (evidence.identifierValue) {
+      lines.push({ text: `${evidence.identifierLabel}: ${evidence.identifierValue}` });
     }
-    if (!isCertified) {
+    if (!evidence.isCertified) {
       lines.push({
-        text: `NO TRANSMITIDO A ${authority}. NO VERIFICABLE.`,
+        text: `NO TRANSMITIDO A ${evidence.authority}. NO VERIFICABLE.`,
         align: 'center',
         bold: true,
       });
-    } else if (fiscal.qrPayload) {
-      lines.push({ text: '', align: 'center', qrData: fiscal.qrPayload });
-      lines.push({ text: `Verifique en ${authority}`, align: 'center' });
+    } else if (evidence.qrPayload) {
+      lines.push({ text: '', align: 'center', qrData: evidence.qrPayload });
+      if (evidence.verificationLegend) {
+        lines.push({ text: evidence.verificationLegend, align: 'center' });
+      }
     }
   }
 
@@ -504,31 +502,6 @@ export function buildSaleReceiptDocument(
     cut: true,
     kickDrawer: options.kickDrawer === true,
   };
-}
-
-function fiscalAuthorityLabel(countryCode: string): string {
-  switch (countryCode.toUpperCase()) {
-    case 'CO':
-      return 'DIAN';
-    case 'MX':
-      return 'SAT';
-    case 'CL':
-      return 'SII';
-    default:
-      return countryCode.toUpperCase();
-  }
-}
-
-function fiscalAuthorityIdentifierLabel(countryCode: string, kind: FiscalDocumentKind): string {
-  switch (countryCode.toUpperCase()) {
-    case 'MX':
-      return 'Folio fiscal UUID';
-    case 'CL':
-      return 'TED';
-    default:
-      // DIAN: only the sales invoice carries a CUFE.
-      return kind === 'FEV' ? 'CUFE' : 'CUDE';
-  }
 }
 
 function fiscalStatusLabel(status: FiscalDocumentStatus): string {

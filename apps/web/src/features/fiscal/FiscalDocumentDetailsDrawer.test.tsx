@@ -79,10 +79,25 @@ describe('FiscalDocumentDetailsDrawer', () => {
     );
   });
 
-  it('names a certified POS documento equivalente identifier CUDE', () => {
+  it.each([
+    ['POS documento equivalente', { kind: 'DEE' as const }],
+    [
+      'type 03 contingency invoice',
+      {
+        contingency: {
+          typeCode: '03' as const,
+          cause: 'issuer_outage' as const,
+          startedAt: '2026-06-01T10:00:00.000Z',
+          serviceRestoredAt: null,
+          deadlineAt: null,
+          isExpired: false,
+        },
+      },
+    ],
+  ])('names the identifier of a certified %s CUDE', (_label, overrides) => {
     render(
       <FiscalDocumentDetailsDrawer
-        item={makeDoc({ maturity: 'certified', kind: 'DEE' })}
+        item={makeDoc({ maturity: 'certified', ...overrides })}
         onClose={vi.fn()}
       />
     );

@@ -80,7 +80,7 @@ export async function buildFiscalSection(docs: ReceiptFiscalDocument[]): Promise
     const showIdentifier =
       hasFinalIdentifier && (!isCertified || CUFE_ELIGIBLE_STATUSES.has(doc.status));
     const identifierLabel = isCertified
-      ? t(fiscalIdentifierLabelKey(doc.countryCode, doc.kind))
+      ? t(fiscalIdentifierLabelKey(doc.countryCode, doc.kind, doc.contingencyType))
       : t('receipts:fiscal.localIdentifierLabel');
     const identifierText = showIdentifier ? doc.cufe : `(${statusLabel})`;
     const maturityLabel = isCertified ? null : t(`fiscal:maturity.${doc.maturity}`);

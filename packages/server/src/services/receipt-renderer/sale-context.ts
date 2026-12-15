@@ -29,6 +29,7 @@ import type { getSaleRecord, SaleFiscalDocumentRow } from '../../application/sal
 import { receiptLayoutSchema } from '../../trpc/schemas/receiptTemplates.js';
 import type { FiscalAdapterMaturity } from '../fiscal/adapter.js';
 import type { EscPosCharset } from '../peripherals/escpos/byte-builder.js';
+import { buildFiscalEvidence } from '../peripherals/escpos/fiscal-evidence.js';
 import { listReceiptTemplates, type ReceiptTemplateRecord } from '../receipt-templates/index.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import type { ReceiptRenderLabels, RenderData, RenderFiscal } from './types.js';
@@ -146,17 +147,6 @@ function supportedLanguage(language: string): 'en' | 'es' {
   return language === 'es' ? 'es' : 'en';
 }
 
-function fiscalAuthority(countryCode: string): string {
-  if (countryCode === 'CO') return 'DIAN';
-  if (countryCode === 'MX') return 'SAT';
-  if (countryCode === 'CL') return 'SII';
-  return countryCode;
-}
-
-function isPlaceholderIdentifier(value: string): boolean {
-  return value.startsWith('pending-');
-}
-
 function languageFromLocale(locale: string): 'en' | 'es' {
   return supportedLanguage(locale.split(/[-_]/, 1)[0]?.toLowerCase() ?? 'en');
 }
@@ -170,23 +160,20 @@ export function localizeRenderFiscal(
   language: string
 ): RenderFiscal {
   const lang = supportedLanguage(language);
-  const authority = fiscalAuthority(document.countryCode);
+  const evidence = buildFiscalEvidence(
+    {
+      countryCode: document.countryCode,
+      kind: document.kind,
+      contingencyType: document.contingencyType,
+      maturity: document.maturity,
+      identifier: document.cufe,
+      qrPayload: document.qrPayload,
+    },
+    lang
+  );
   const maturityLabels: Record<'en' | 'es', Record<FiscalAdapterMaturity, string>> = {
     en: { mock: 'Demo only', draft: 'Unsigned draft', certified: 'Certified' },
     es: { mock: 'Solo demostración', draft: 'Borrador sin firma', certified: 'Certificado' },
-  };
-  const notices: Record<
-    'en' | 'es',
-    Record<Exclude<FiscalAdapterMaturity, 'certified'>, string>
-  > = {
-    en: {
-      mock: `Demo only — this document was not transmitted to ${authority} and cannot be verified there.`,
-      draft: `Unsigned draft — this document was not transmitted to ${authority} and cannot be verified there.`,
-    },
-    es: {
-      mock: `Solo demostración — este documento no se transmitió a ${authority} y no puede verificarse allí.`,
-      draft: `Borrador sin firma — este documento no se transmitió a ${authority} y no puede verificarse allí.`,
-    },
   };
   const evidenceLabels =
     lang === 'es'
@@ -195,26 +182,28 @@ export function localizeRenderFiscal(
           status: 'Estado',
           maturity: 'Modo fiscal',
           resolution: 'Resolución',
-          identifier: 'Identificador fiscal local',
+          identifier: evidence.identifierLabel,
         }
       : {
           document: 'Document',
           status: 'Status',
           maturity: 'Fiscal mode',
           resolution: 'Resolution',
-          identifier: 'Local fiscal identifier',
+          identifier: evidence.identifierLabel,
         };
 
   return {
-    cufe: isPlaceholderIdentifier(document.cufe) ? null : document.cufe,
-    qrUrl: document.maturity === 'certified' ? document.qrPayload : null,
+    cufe: evidence.identifierValue,
+    identifierLabel: evidence.identifierLabel,
+    qrUrl: evidence.qrPayload,
+    verificationLegend: evidence.verificationLegend,
     resolution: document.resolution,
     documentNumber: document.documentNumber,
     status: document.status,
     statusLabel: STATUS_LABELS[lang][document.status],
     maturity: document.maturity,
     maturityLabel: maturityLabels[lang][document.maturity],
-    nonCertifiedNotice: document.maturity === 'certified' ? null : notices[lang][document.maturity],
+    nonCertifiedNotice: evidence.nonCertifiedNotice,
     countryCode: document.countryCode,
     evidenceLabels,
   };

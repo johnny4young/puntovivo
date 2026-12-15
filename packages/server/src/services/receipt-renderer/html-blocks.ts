@@ -25,9 +25,12 @@ import {
   totalsRows,
 } from './format-helpers.js';
 import {
+  FISCAL_QR_SIZE_MM,
   QR_DEFAULT_PIXEL_SIZE,
   QR_MM_TO_PX,
   QR_MODULE_SPANS,
+  claimFiscalAppendixQr,
+  qrBlockSizeMm,
   safeResolvedScannerSource,
 } from './scanner-urls.js';
 
@@ -41,10 +44,14 @@ function fiscalDocumentsFor(data: RenderData) {
  * document must still state that it was not transmitted and every related
  * document must retain its status, local identifier, and resolution evidence.
  */
-export function renderFiscalEvidenceHtml(data: RenderData): string {
+export function renderFiscalEvidenceHtml(
+  data: RenderData,
+  renderedQrPayloads: ReadonlySet<string> = new Set()
+): string {
   const documents = fiscalDocumentsFor(data);
   if (documents.length === 0) return '';
 
+  const emittedQrPayloads = new Set(renderedQrPayloads);
   return documents
     .map(document => {
       const evidenceLabels = document.evidenceLabels ?? {
@@ -52,7 +59,7 @@ export function renderFiscalEvidenceHtml(data: RenderData): string {
         status: 'Status',
         maturity: 'Maturity',
         resolution: 'Resolution',
-        identifier: 'Fiscal identifier',
+        identifier: document.identifierLabel ?? 'Fiscal identifier',
       };
       const rows = [
         document.documentNumber
@@ -76,7 +83,14 @@ export function renderFiscalEvidenceHtml(data: RenderData): string {
       const notice = document.nonCertifiedNotice
         ? `<p class="fiscal-evidence-notice">${escapeHtml(document.nonCertifiedNotice)}</p>`
         : '';
-      return `<section class="block block-fiscal-evidence" data-fiscal-proof="true">${rows}${notice}</section>`;
+      const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
+      const qrHtml = qr
+        ? `<div class="fiscal-evidence-qr">${renderQrCodeHtml(qr, FISCAL_QR_SIZE_MM)}</div>`
+        : '';
+      const legend = document.verificationLegend
+        ? `<p class="fiscal-evidence-legend">${escapeHtml(document.verificationLegend)}</p>`
+        : '';
+      return `<section class="block block-fiscal-evidence" data-fiscal-proof="true">${rows}${notice}${qrHtml}${legend}</section>`;
     })
     .join('');
 }
@@ -192,29 +206,27 @@ function renderTendersTableHtml(
   return `<div class="block block-tenders"><table><thead><tr><th>${escapeHtml(labels.tendersTable.method)}</th><th>${escapeHtml(labels.tendersTable.reference)}</th><th class="tender-amount">${escapeHtml(labels.tendersTable.amount)}</th></tr></thead><tbody>${rows}${received}${change}</tbody></table></div>`;
 }
 
-function renderQrBlockHtml(block: Extract<ReceiptBlock, { type: 'qr' }>, data: RenderData): string {
-  // emit a real inline SVG QR when the resolved source is
-  // present; fall back to the  CSS placeholder when the source
-  // is empty (no fiscal data yet) or the encoder rejects the payload
-  // (too long for the chosen EC level). The placeholder keeps the
-  // editor preview footprint stable so designers see a consistent
-  // silhouette regardless of which path lands.
-  const resolved = safeResolvedScannerSource(block.source, data);
-  const safeSource = escapeHtml(resolved);
-  const sizeStyle = block.sizeMm
-    ? ` style="width: ${block.sizeMm}mm; height: ${block.sizeMm}mm;"`
-    : '';
+/**
+ * Real inline SVG QR, or the CSS silhouette when the source is empty (no fiscal
+ * data yet) or the encoder rejects the payload. Both keep the same footprint.
+ */
+function renderQrCodeHtml(source: string, sizeMm?: number): string {
+  const safeSource = escapeHtml(source);
+  const sizeStyle = sizeMm ? ` style="width: ${sizeMm}mm; height: ${sizeMm}mm;"` : '';
   if (!safeSource) {
-    return `<div class="block block-qr"><div class="qr-placeholder qr-placeholder-empty" data-qr-source=""${sizeStyle}></div></div>`;
+    return `<div class="qr-placeholder qr-placeholder-empty" data-qr-source=""${sizeStyle}></div>`;
   }
-  const pixelSize = block.sizeMm ? Math.round(block.sizeMm * QR_MM_TO_PX) : QR_DEFAULT_PIXEL_SIZE;
-  const svg = encodeQrSvg(resolved, { pixelSize });
+  const pixelSize = sizeMm ? Math.round(sizeMm * QR_MM_TO_PX) : QR_DEFAULT_PIXEL_SIZE;
+  const svg = encodeQrSvg(source, { pixelSize });
   if (!svg) {
-    // Encoder rejected (payload too large or invalid); keep the
-    // receipt printable with the  silhouette.
-    return `<div class="block block-qr"><div class="qr-placeholder" data-qr-source="${safeSource}"${sizeStyle}>${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div></div>`;
+    return `<div class="qr-placeholder" data-qr-source="${safeSource}"${sizeStyle}>${QR_MODULE_SPANS}<span class="qr-finder qr-finder-tl"></span><span class="qr-finder qr-finder-tr"></span><span class="qr-finder qr-finder-bl"></span></div>`;
   }
-  return `<div class="block block-qr"><div class="qr-svg" data-qr-source="${safeSource}"${sizeStyle}>${svg}</div></div>`;
+  return `<div class="qr-svg" data-qr-source="${safeSource}"${sizeStyle}>${svg}</div>`;
+}
+
+function renderQrBlockHtml(block: Extract<ReceiptBlock, { type: 'qr' }>, data: RenderData): string {
+  const source = safeResolvedScannerSource(block.source, data);
+  return `<div class="block block-qr">${renderQrCodeHtml(source, qrBlockSizeMm(source, block.sizeMm, data))}</div>`;
 }
 
 function renderSeparatorBlockHtml(block: Extract<ReceiptBlock, { type: 'separator' }>): string {
@@ -419,6 +431,8 @@ export function buildHtmlDocument(
   .fiscal-evidence-identifier{display:grid;gap:2px;margin-top:5px;}
   .fiscal-evidence-identifier code{font-family:${mono};font-size:9px;overflow-wrap:anywhere;}
   .fiscal-evidence-notice{margin:7px 0 0;padding:6px;border:1px solid ${PRINT_TOKENS.ink};font-weight:700;}
+  .fiscal-evidence-qr{margin-top:8px;text-align:center;}
+  .fiscal-evidence-legend{margin:4px 0 0;text-align:center;font-weight:700;}
   .block-wordmark{padding-bottom:8px;border-bottom:1px solid ${PRINT_TOKENS.ink};margin-bottom:8px;}
   .wordmark{font-family:${brand};font-weight:400;font-size:${wordmarkSize};letter-spacing:0;text-transform:lowercase;line-height:1;display:inline-block;}
   .wordmark b{font-weight:700;}

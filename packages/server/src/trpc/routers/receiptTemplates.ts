@@ -190,6 +190,7 @@ export const receiptTemplatesRouter = router({
           cufe: previewData.fiscal?.cufe ?? 'preview-local-identifier',
           documentNumber: previewData.fiscal?.documentNumber ?? 'FE-V-000123',
           ordinaryDocumentNumber: null,
+          contingencyType: null,
           status: previewData.fiscal?.status ?? 'accepted',
           maturity: 'mock',
           qrPayload: null,
@@ -319,6 +320,7 @@ export const receiptTemplatesRouter = router({
       },
       fiscal: {
         cufe: fiscalEnabled,
+        identifierLabel: fiscalEnabled,
         qrUrl: fiscalEnabled,
         resolution: fiscalEnabled,
         documentNumber: fiscalEnabled,

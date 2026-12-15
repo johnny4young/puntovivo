@@ -16,19 +16,28 @@ import {
   tenderMethodLabel,
   totalsRows,
 } from './format-helpers.js';
-import { safeResolvedScannerSource } from './scanner-urls.js';
+import {
+  claimFiscalAppendixQr,
+  collectRenderedQrPayloads,
+  safeResolvedScannerSource,
+} from './scanner-urls.js';
 import type { ReceiptRenderLabels, RenderData } from './types.js';
 
-function renderFiscalEvidenceText(data: RenderData): string[] {
+function renderFiscalEvidenceText(
+  data: RenderData,
+  renderedQrPayloads: ReadonlySet<string>
+): string[] {
   const documents = data.fiscalDocuments ?? (data.fiscal ? [data.fiscal] : []);
+  const emittedQrPayloads = new Set(renderedQrPayloads);
   return documents.flatMap(document => {
     const labels = document.evidenceLabels ?? {
       document: 'Document',
       status: 'Status',
       maturity: 'Maturity',
       resolution: 'Resolution',
-      identifier: 'Fiscal identifier',
+      identifier: document.identifierLabel ?? 'Fiscal identifier',
     };
+    const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
     return [
       '------------------------',
       document.documentNumber ? `${labels.document}: ${document.documentNumber}` : '',
@@ -37,6 +46,8 @@ function renderFiscalEvidenceText(data: RenderData): string[] {
       document.resolution ? `${labels.resolution}: ${document.resolution}` : '',
       document.cufe ? `${labels.identifier}: ${document.cufe}` : '',
       document.nonCertifiedNotice ?? '',
+      qr ?? '',
+      document.verificationLegend ?? '',
     ].filter(Boolean);
   });
 }
@@ -131,9 +142,10 @@ export function renderReceiptPlainText(
   data: RenderData,
   labels: ReceiptRenderLabels
 ): string {
+  const renderedQrPayloads = collectRenderedQrPayloads(layout.blocks, data);
   return [
     ...layout.blocks.flatMap(block => renderBlockText(block, data, labels)),
-    ...renderFiscalEvidenceText(data),
+    ...renderFiscalEvidenceText(data, renderedQrPayloads),
   ]
     .map(line => line.trim())
     .filter(Boolean)

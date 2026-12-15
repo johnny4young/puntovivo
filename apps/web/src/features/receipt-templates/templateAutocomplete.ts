@@ -67,7 +67,7 @@ export const NAMESPACE_PROPERTIES: Record<TemplateNamespace, readonly string[]> 
     'notes',
   ],
   item: ['name', 'sku', 'qty', 'unitPrice', 'taxPercent', 'discount', 'total'],
-  fiscal: ['cufe', 'qrUrl', 'resolution', 'documentNumber'],
+  fiscal: ['cufe', 'identifierLabel', 'qrUrl', 'resolution', 'documentNumber'],
   tender: ['method', 'amount', 'reference'],
 };
 

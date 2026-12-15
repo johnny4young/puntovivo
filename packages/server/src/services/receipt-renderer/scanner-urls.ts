@@ -9,7 +9,8 @@
  *
  * @module services/receipt-renderer/scanner-urls
  */
-import type { RenderData } from './types.js';
+import type { ReceiptBlock } from '../../trpc/schemas/receiptTemplates.js';
+import type { RenderData, RenderFiscal } from './types.js';
 import { resolvePlain } from './escape-resolve.js';
 
 /**
@@ -50,12 +51,40 @@ export const QR_MODULE_SPANS = QR_MODULE_COORDS.map(
   ([left, top]) => `<span class="qr-module" style="left:${left}px;top:${top}px"></span>`
 ).join('');
 
-export function safeResolvedScannerSource(template: string, data: RenderData): string {
-  const resolved = resolvePlain(template, data);
-  if (RESOLVED_URL_SCHEME_BLOCKLIST.test(resolved.trim())) {
+export function safeScannerValue(raw: string): string {
+  if (RESOLVED_URL_SCHEME_BLOCKLIST.test(raw.trim())) {
     return '';
   }
-  return resolved;
+  return raw;
+}
+
+export function safeResolvedScannerSource(template: string, data: RenderData): string {
+  return safeScannerValue(resolvePlain(template, data));
+}
+
+export function collectRenderedQrPayloads(
+  blocks: readonly ReceiptBlock[],
+  data: RenderData
+): Set<string> {
+  const rendered = new Set<string>();
+  for (const block of blocks) {
+    if (block.type !== 'qr') continue;
+    const resolved = safeResolvedScannerSource(block.source, data).trim();
+    if (resolved) rendered.add(resolved);
+  }
+  return rendered;
+}
+
+/**
+ * Certified QR the fiscal appendix must print, so a template without a QR
+ * block still carries it; null when already printed (`emitted` is updated).
+ * `buildFiscalEvidence` already dropped unsafe payloads.
+ */
+export function claimFiscalAppendixQr(document: RenderFiscal, emitted: Set<string>): string | null {
+  const qr = document.maturity === 'certified' ? document.qrUrl : null;
+  if (!qr || emitted.has(qr)) return null;
+  emitted.add(qr);
+  return qr;
 }
 
 /** default pixel size for the rendered QR SVG when the
@@ -64,6 +93,29 @@ export function safeResolvedScannerSource(template: string, data: RenderData): s
  * from the placeholder to the real SVG.
  */
 export const QR_DEFAULT_PIXEL_SIZE = 78;
+/**
+ * Side of the mandatory fiscal QR, quiet zone included. One size for every
+ * country: it leaves more than the 27.5 mm of code SAT asks for (DIAN asks for
+ * 20 mm) and still fits a 58 mm roll.
+ */
+export const FISCAL_QR_SIZE_MM = 33;
+/**
+ * Side a template QR block prints at. A block carrying a certified document's
+ * payload never goes below the fiscal size, so it can stand in for the appendix
+ * QR; every other block keeps the size the template sets.
+ */
+export function qrBlockSizeMm(
+  source: string,
+  sizeMm: number | undefined,
+  data: RenderData
+): number | undefined {
+  const documents = data.fiscalDocuments ?? (data.fiscal ? [data.fiscal] : []);
+  const payload = source.trim();
+  const fiscal = documents.some(
+    document => document.maturity === 'certified' && payload && document.qrUrl === payload
+  );
+  return fiscal ? Math.max(sizeMm ?? 0, FISCAL_QR_SIZE_MM) : sizeMm;
+}
 /** mm-to-pixel scale used to size the inline SVG when the
  * block declares `sizeMm`. Matches the design-system ratio (1 mm ≈
  * 3.78 px on screen at 96 dpi); the printer firmware re-rasters from

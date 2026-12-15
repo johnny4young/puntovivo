@@ -41,6 +41,7 @@ describe('SaleDetailsFiscalBlock', () => {
             cufe: '00000000-1111-2222-3333-444444444444',
             documentNumber: 'A-100',
             ordinaryDocumentNumber: null,
+            contingencyType: null,
             status: 'accepted',
             maturity: 'certified',
             qrPayload:
@@ -70,6 +71,7 @@ describe('SaleDetailsFiscalBlock', () => {
       cufe: 'cude-contingency',
       documentNumber: 'CONT7',
       ordinaryDocumentNumber: null,
+      contingencyType: null,
       status: 'accepted' as const,
       maturity: 'certified' as const,
       qrPayload: null,
@@ -86,10 +88,13 @@ describe('SaleDetailsFiscalBlock', () => {
     rerender(
       <SaleDetailsFiscalBlock
         isAdmin={false}
-        fiscalDocuments={[{ ...invoice, ordinaryDocumentNumber: 'FE0000000042' }]}
+        fiscalDocuments={[
+          { ...invoice, ordinaryDocumentNumber: 'FE0000000042', contingencyType: '03' },
+        ]}
       />
     );
     expect(screen.getByText('CONT7')).toBeInTheDocument();
+    expect(screen.getByText('CUDE')).toBeInTheDocument();
     expect(screen.getByText('Number before the contingency').parentElement).toHaveTextContent(
       'FE0000000042'
     );
@@ -107,6 +112,7 @@ describe('SaleDetailsFiscalBlock', () => {
             cufe: '00000000-1111-2222-3333-444444444444',
             documentNumber: 'A-101',
             ordinaryDocumentNumber: null,
+            contingencyType: null,
             status: 'pending',
             maturity: 'draft',
             qrPayload: null,
@@ -142,6 +148,7 @@ describe('SaleDetailsFiscalBlock', () => {
             cufe: localIdentifier,
             documentNumber: 'OB0000000010',
             ordinaryDocumentNumber: null,
+            contingencyType: null,
             status: 'accepted',
             maturity: 'mock',
             qrPayload: `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${localIdentifier}`,

@@ -53,6 +53,7 @@ import { roundQuantity } from '@puntovivo/shared/unit-math';
 import { colombianDay } from '../../services/fiscal/numbering/day-boundary.js';
 import {
   contingencyResolutionNumber,
+  contingencyType,
   ordinaryDocumentNumber,
 } from '../../services/fiscal/ordinary-number.js';
 import { detectPriceOverrides } from './item-resolution.js';
@@ -722,6 +723,8 @@ export interface SaleFiscalDocumentRow {
   documentNumber: string;
   /** Number before the document left under a contingency one; null when it never changed. */
   ordinaryDocumentNumber: string | null;
+  /** DIAN contingency type it was signed under; it decides whether the code is a CUFE or a CUDE. */
+  contingencyType: string | null;
   status: FiscalDocumentStatus;
   maturity: FiscalAdapterMaturity;
   /**
@@ -788,6 +791,7 @@ async function loadFiscalDocumentsForSale(
       cufe: fiscalDocuments.cufe,
       documentNumber: fiscalDocuments.documentNumber,
       ordinaryDocumentNumber,
+      contingencyType,
       contingencyResolutionNumber,
       status: fiscalDocuments.status,
       xmlRef: fiscalDocuments.xmlRef,
@@ -842,6 +846,7 @@ async function loadFiscalDocumentsForSale(
       cufe: doc.cufe,
       documentNumber: doc.documentNumber,
       ordinaryDocumentNumber: doc.ordinaryDocumentNumber,
+      contingencyType: doc.contingencyType,
       status: doc.status,
       maturity,
       xmlRef: doc.xmlRef,

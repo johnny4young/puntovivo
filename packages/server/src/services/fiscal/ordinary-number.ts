@@ -17,6 +17,11 @@ export const ordinaryDocumentNumber = sql<string | null>`NULLIF((
   LIMIT 1
 ), ${fiscalDocuments.documentNumber})`;
 
+/** DIAN contingency type (`03`, `04` or `08`) the document was signed under; null for an ordinary one. */
+export const contingencyType = sql<
+  string | null
+>`json_extract(${fiscalDocuments.providerResponse}, '$.contingencyType')`;
+
 /** Resolution that authorized the contingency number; only a type 03 document has one. */
 export const contingencyResolutionNumber = sql<
   string | null
