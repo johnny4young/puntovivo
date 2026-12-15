@@ -20,6 +20,7 @@ import {
   sales,
   sequentials,
   sites,
+  storeCreditAccounts,
   syncOutbox,
   tenants,
   units,
@@ -32,6 +33,8 @@ import { verifyAuditChain } from '../services/audit-logs.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 import { computeComprehensiveDayCloseReport } from '../services/reports/comprehensive-day-close.js';
 import { computeDayCloseSummary } from '../services/reports/day-close.js';
+import { calendarDayInTimeZone } from '../services/reports/day-window.js';
+import { resolveTenantLocale } from '../services/tenant-locale.js';
 import { closeCashSession } from '../application/cash-sessions/closeCashSession.js';
 import {
   PRESET_SCOPED_MODULES,
@@ -868,7 +871,7 @@ describe('pre-release QA audit regressions', () => {
       creditLimit: 200_000,
     });
 
-    await appRouter.createCaller(adminFresh()).cashSessions.open({
+    const session = await appRouter.createCaller(adminFresh()).cashSessions.open({
       openingFloat: 50_000,
       denominations: [{ value: 50_000, count: 1 }],
       registerName: 'Credit Cap Register',
@@ -887,7 +890,7 @@ describe('pre-release QA audit regressions', () => {
       note: 'Partial abono before full return',
     });
 
-    // Returning both units (40,000 COP) must cap receivable credit at 10,000 COP and refund 30,000 COP in cash.
+    // Returning both units (40,000 COP) caps the receivable credit at 10,000 COP; the 30,000 COP paid excess goes to store credit.
     const saleDetail = await appRouter
       .createCaller(adminFresh())
       .sales.getById({ id: creditSale.id });
@@ -917,9 +920,33 @@ describe('pre-release QA audit regressions', () => {
       .reports.receivables.negativeBalances({ limit: 500 });
     expect(negReport.rows.some(row => row.customerId === buyer.id)).toBe(false);
 
+    const storeCredit = db
+      .select({ balance: storeCreditAccounts.balance })
+      .from(storeCreditAccounts)
+      .where(
+        and(
+          eq(storeCreditAccounts.tenantId, tenantId),
+          eq(storeCreditAccounts.customerId, buyer.id)
+        )
+      )
+      .get();
+    expect(storeCredit?.balance).toBe(30_000);
+
+    // The abono stays in the drawer: no cash leaves for the paid excess.
+    const expectedBalance = db
+      .select({ expectedBalance: cashSessions.expectedBalance })
+      .from(cashSessions)
+      .where(eq(cashSessions.id, session.id))
+      .get()?.expectedBalance;
+    expect(expectedBalance).toBe(80_000);
+
     await appRouter.createCaller(adminFresh()).cashSessions.close({
-      actualCount: 50_000,
-      denominations: [{ value: 50_000, count: 1 }],
+      actualCount: 80_000,
+      denominations: [
+        { value: 50_000, count: 1 },
+        { value: 20_000, count: 1 },
+        { value: 10_000, count: 1 },
+      ],
     });
   });
 
@@ -1011,7 +1038,9 @@ describe('pre-release QA audit regressions', () => {
       reason: 'Margin void check',
     });
 
-    const today = new Date().toISOString().slice(0, 10);
+    // The report reads days in the tenant timezone, not UTC.
+    const { timezone } = await resolveTenantLocale(db, tenantId);
+    const today = calendarDayInTimeZone(new Date(), timezone);
     const report = await appRouter.createCaller(adminFresh()).reports.profit.margin({
       fromDay: today,
       toDay: today,
