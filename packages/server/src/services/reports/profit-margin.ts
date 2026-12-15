@@ -20,10 +20,11 @@
  */
 
 import { normalizedQuantity, roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, asc, eq, gte, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  auditLogs,
   cashSessions,
   paymentMethodEnum,
   products,
@@ -55,6 +56,11 @@ export interface ProfitMarginReportInput {
   paymentMethod?: PaymentMethod;
   /** Max product rows returned, ordered by gross profit descending. */
   limit: number;
+  /**
+   * Report sales as they stood at this instant: a sale voided later still
+   * counts. Without it, only sales completed when each batch is read count.
+   */
+  asOf?: string;
 }
 
 /** One product's aggregated performance over the range. */
@@ -373,17 +379,36 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve));
 }
 
+/** Completed sales, or voided ones whose void is logged after `asOf`. */
+function saleInForce(asOf: string | undefined) {
+  if (!asOf) return eq(sales.status, 'completed');
+  return and(
+    inArray(sales.status, ['completed', 'voided']),
+    or(
+      eq(sales.status, 'completed'),
+      sql`exists (
+        select 1 from ${auditLogs} void_log
+        where void_log.tenant_id = ${sales.tenantId}
+          and void_log.action = 'sale.void'
+          and void_log.resource_type = 'sale'
+          and void_log.resource_id = ${sales.id}
+          and void_log.created_at > ${asOf}
+      )`
+    )
+  );
+}
+
 /** Sales completed in the window, plus older ones with a return dated in it. */
 function findEligibleSaleIds(
   db: Pick<DatabaseInstance, 'select'>,
-  { tenantId, siteId }: Pick<ProfitMarginReportInput, 'tenantId' | 'siteId'>,
+  { tenantId, siteId, asOf }: Pick<ProfitMarginReportInput, 'tenantId' | 'siteId' | 'asOf'>,
   window: EventWindow
 ): string[] {
   const before = window.exclusive ? lt : lte;
   const completedAt = sql<string>`coalesce(${sales.checkoutCompletedAt}, ${sales.createdAt})`;
   const eligibleSale = and(
     eq(sales.tenantId, tenantId),
-    eq(sales.status, 'completed'),
+    saleInForce(asOf),
     before(completedAt, window.to),
     siteId
       ? sql`exists (
@@ -455,8 +480,8 @@ export function computeProfitMarginReport(
 /**
  * Same report for long ranges: yields the event loop between bounded read
  * transactions so registers keep selling while it runs. Each sale is read once,
- * in a single transaction; callers cap `toDate` at the present so events
- * recorded meanwhile stay out.
+ * in a single transaction; callers cap `toDate` and set `asOf` at the present
+ * so the report reflects one instant.
  */
 export async function computeProfitMarginReportChunked(
   db: DatabaseInstance,
@@ -498,7 +523,7 @@ function accumulateSales(
   const batchSale = and(
     sql`${sales.id} = batch_sale.id`,
     eq(sales.tenantId, tenantId),
-    eq(sales.status, 'completed')
+    saleInForce(input.asOf)
   );
   const inTenant = (column: SQLiteColumn) => sql`+${column} = ${tenantId}`;
 

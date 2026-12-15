@@ -62,12 +62,14 @@ export const profitReportsRouter = router({
         toDate: new Date(input.toDate!).toISOString(),
       };
     }
-    // The report yields between reads; anything recorded after this instant stays out.
+    // The report yields between reads, so it reports the state at this instant:
+    // later sales and returns stay out, and later voids do not remove a sale.
     const now = new Date().toISOString();
     if (window.toDate > now) window = { fromDate: window.fromDate, toDate: now };
     return computeProfitMarginReportChunked(ctx.db, {
       tenantId: ctx.tenantId,
       ...window,
+      asOf: now,
       limit: input.limit,
       ...filterFields,
     });

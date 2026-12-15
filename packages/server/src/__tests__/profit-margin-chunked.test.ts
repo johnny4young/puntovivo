@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase, type DatabaseInstance } from '../db/index.js';
 import {
+  auditLogs,
   products,
   saleItems,
   salePayments,
@@ -129,48 +130,51 @@ describe('computeProfitMarginReportChunked', () => {
         createdAt: at,
       })
       .run();
-    if (!returnedAt) return;
-    const saleReturnId = nanoid();
-    const { id: saleItemId, productId } = lines[0]!;
-    db.insert(saleReturns)
-      .values({
-        ...common,
-        id: saleReturnId,
-        saleId,
-        reason: 'test',
-        subtotal: 33.37,
-        refundAmount: 33.37,
-        createdAt: returnedAt,
-      })
-      .run();
-    db.insert(saleReturnItems)
-      .values({
-        id: nanoid(),
-        tenantId: admin.tenantId,
-        saleReturnId,
-        saleItemId,
-        productId,
-        productNameSnapshot: 'Returned',
-        quantity: 1,
-        unitEquivalence: 1,
-        baseQuantity: 1,
-        unitPrice: 33.37,
-        total: 33.37,
-        costAmount: 11.11,
-      })
-      .run();
-    db.insert(saleReturnPaymentAllocations)
-      .values({
-        id: nanoid(),
-        tenantId: admin.tenantId,
-        saleReturnId,
-        salePaymentId: paymentId,
-        originalMethod: method,
-        destination: method === 'cash' ? 'cash' : 'external',
-        amount: 33.37,
-        createdAt: returnedAt,
-      })
-      .run();
+    const addReturn = (returnedAt: string) => {
+      const saleReturnId = nanoid();
+      const { id: saleItemId, productId } = lines[0]!;
+      db.insert(saleReturns)
+        .values({
+          ...common,
+          id: saleReturnId,
+          saleId,
+          reason: 'test',
+          subtotal: 33.37,
+          refundAmount: 33.37,
+          createdAt: returnedAt,
+        })
+        .run();
+      db.insert(saleReturnItems)
+        .values({
+          id: nanoid(),
+          tenantId: admin.tenantId,
+          saleReturnId,
+          saleItemId,
+          productId,
+          productNameSnapshot: 'Returned',
+          quantity: 1,
+          unitEquivalence: 1,
+          baseQuantity: 1,
+          unitPrice: 33.37,
+          total: 33.37,
+          costAmount: 11.11,
+        })
+        .run();
+      db.insert(saleReturnPaymentAllocations)
+        .values({
+          id: nanoid(),
+          tenantId: admin.tenantId,
+          saleReturnId,
+          salePaymentId: paymentId,
+          originalMethod: method,
+          destination: method === 'cash' ? 'cash' : 'external',
+          amount: 33.37,
+          createdAt: returnedAt,
+        })
+        .run();
+    };
+    if (returnedAt) addReturn(returnedAt);
+    return { saleId, addReturn };
   }
 
   beforeAll(async () => {
@@ -252,7 +256,11 @@ describe('computeProfitMarginReportChunked', () => {
       return prepare(source);
     }) as typeof sqlite.prepare;
     try {
-      await computeProfitMarginReportChunked(db, { tenantId: admin.tenantId, ...range });
+      await computeProfitMarginReportChunked(db, {
+        tenantId: admin.tenantId,
+        ...range,
+        asOf: range.toDate,
+      });
     } finally {
       sqlite.prepare = prepare;
     }
@@ -294,6 +302,29 @@ describe('computeProfitMarginReportChunked', () => {
     5_000
   );
 
+  /** Runs `write` inside the report, just before its first sale lookup. */
+  async function reportWithWrite(input: { fromDate: string; toDate: string }, write: () => void) {
+    const sqlite = (db as unknown as { $client: Database.Database }).$client;
+    const prepare = sqlite.prepare.bind(sqlite);
+    sqlite.prepare = ((source: string) => {
+      if (source.includes('coalesce(')) {
+        sqlite.prepare = prepare;
+        write();
+      }
+      return prepare(source);
+    }) as typeof sqlite.prepare;
+    try {
+      return await adminCaller().reports.profit.margin(input);
+    } finally {
+      sqlite.prepare = prepare;
+      // Let the next report start after the write's timestamp.
+      await new Promise(resolve => setTimeout(resolve, WRITE_LEAD_MS * 2));
+    }
+  }
+  // Strictly after the instant the report fixed, which may share this millisecond.
+  const WRITE_LEAD_MS = 5;
+  const afterReportStart = () => new Date(Date.now() + WRITE_LEAD_MS).toISOString();
+
   it('keeps sales recorded while the report runs out of a range that ends later', async () => {
     const caller = adminCaller();
     const day = 86_400_000;
@@ -303,14 +334,45 @@ describe('computeProfitMarginReportChunked', () => {
     };
     const before = await caller.reports.profit.margin(input);
 
-    const running = caller.reports.profit.margin(input);
-    await nextTurn();
-    await new Promise(resolve => setTimeout(resolve, 2));
-    seedSale(new Date().toISOString());
+    const during = await reportWithWrite(input, () => seedSale(afterReportStart()));
 
-    expect((await running).summary).toEqual(before.summary);
+    expect(during.summary).toEqual(before.summary);
     expect((await caller.reports.profit.margin(input)).summary.salesCount).toBe(
       before.summary.salesCount + 1
     );
+  });
+
+  it('still counts a sale voided or returned while the report runs', async () => {
+    const caller = adminCaller();
+    const day = 86_400_000;
+    const { saleId } = seedSale(new Date(Date.now() - 2 * day).toISOString());
+    const { addReturn } = seedSale(new Date(Date.now() - 3 * day).toISOString(), 1);
+    const input = {
+      fromDate: new Date(Date.now() - 300 * day).toISOString(),
+      toDate: new Date(Date.now() + day).toISOString(),
+    };
+    const before = await caller.reports.profit.margin(input);
+
+    const during = await reportWithWrite(input, () => {
+      const voidedAt = afterReportStart();
+      db.update(sales).set({ status: 'voided' }).where(eq(sales.id, saleId)).run();
+      db.insert(auditLogs)
+        .values({
+          id: nanoid(),
+          tenantId: admin.tenantId,
+          actorId: admin.id,
+          action: 'sale.void',
+          resourceType: 'sale',
+          resourceId: saleId,
+          createdAt: voidedAt,
+        })
+        .run();
+      addReturn(voidedAt);
+    });
+
+    expect(during.summary).toEqual(before.summary);
+    const after = await caller.reports.profit.margin(input);
+    expect(after.summary.salesCount).toBe(before.summary.salesCount - 1);
+    expect(after.summary.revenue).toBeLessThan(before.summary.revenue);
   });
 });
