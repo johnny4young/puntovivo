@@ -9,7 +9,9 @@ import {
   companies,
   customerLedgerEntries,
   customers,
+  deliveryOrders,
   orders,
+  products,
   providerPayableInvoicePurchases,
   providerPayableInvoices,
   providers,
@@ -18,16 +20,21 @@ import {
   sales,
   sequentials,
   sites,
+  storeCreditAccounts,
   syncOutbox,
   tenants,
   units,
+  userPasswordMetadata,
   users,
 } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
+import { verifyAuditChain } from '../services/audit-logs.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 import { computeComprehensiveDayCloseReport } from '../services/reports/comprehensive-day-close.js';
 import { computeDayCloseSummary } from '../services/reports/day-close.js';
+import { calendarDayInTimeZone } from '../services/reports/day-window.js';
+import { resolveTenantLocale } from '../services/tenant-locale.js';
 import { closeCashSession } from '../application/cash-sessions/closeCashSession.js';
 import {
   PRESET_SCOPED_MODULES,
@@ -780,5 +787,395 @@ describe('pre-release QA audit regressions', () => {
         expect(typeof patch[moduleId]).toBe('boolean');
       }
     }
+  });
+
+  it('keeps closed cash sessions immutable when voiding a closed-shift cash sale against a new active drawer', async () => {
+    const product = await appRouter.createCaller(adminFresh()).products.create({
+      name: `Closed Void Item ${nanoid(4)}`,
+      sku: `CV-${nanoid(5)}`,
+      price: 15_000,
+      cost: 8_000,
+      stock: 10,
+      categoryId,
+    });
+
+    const shift1 = await appRouter.createCaller(adminFresh()).cashSessions.open({
+      openingFloat: 50_000,
+      denominations: [{ value: 50_000, count: 1 }],
+      registerName: 'Closed Void Shift 1',
+    });
+    const cashSale = await appRouter.createCaller(adminFresh()).sales.create({
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      amountReceived: 15_000,
+      items: [{ productId: product.id, unitId, quantity: 1, unitPrice: 15_000, discount: 0 }],
+    });
+    await appRouter.createCaller(adminFresh()).cashSessions.close({
+      actualCount: 65_000,
+      denominations: [
+        { value: 50_000, count: 1 },
+        { value: 10_000, count: 1 },
+        { value: 5_000, count: 1 },
+      ],
+    });
+
+    // Without an open drawer, voiding a closed-shift cash sale must fail closed.
+    await expect(
+      appRouter.createCaller(adminFresh()).sales.void({
+        id: cashSale.id,
+        reason: 'Void while closed',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    // Open a new active shift at the same site with enough cash to refund the void.
+    const shift2 = await appRouter.createCaller(adminFresh()).cashSessions.open({
+      openingFloat: 40_000,
+      denominations: [{ value: 20_000, count: 2 }],
+      registerName: 'Closed Void Shift 2',
+    });
+    await appRouter.createCaller(adminFresh()).sales.void({
+      id: cashSale.id,
+      reason: 'Void refunded from next shift',
+    });
+
+    const shift1Row = db.select().from(cashSessions).where(eq(cashSessions.id, shift1.id)).get()!;
+    const shift2Row = db.select().from(cashSessions).where(eq(cashSessions.id, shift2.id)).get()!;
+    expect(shift1Row.expectedBalance).toBe(65_000);
+    expect(shift1Row.overShort).toBe(0);
+    expect(shift2Row.expectedBalance).toBe(25_000);
+
+    await appRouter.createCaller(adminFresh()).cashSessions.close({
+      actualCount: 25_000,
+      denominations: [
+        { value: 20_000, count: 1 },
+        { value: 5_000, count: 1 },
+      ],
+    });
+
+    const chain = await verifyAuditChain(db, tenantId);
+    expect(chain.valid).toBe(true);
+  });
+
+  it('caps credit-sale return receivable reduction after an abono and reconciles negative-balance reporting', async () => {
+    const product = await appRouter.createCaller(adminFresh()).products.create({
+      name: `Credit Cap Item ${nanoid(4)}`,
+      sku: `CC-${nanoid(5)}`,
+      price: 20_000,
+      cost: 10_000,
+      stock: 10,
+      categoryId,
+    });
+    const buyer = await appRouter.createCaller(adminFresh()).customers.create({
+      name: `Credit Cap Buyer ${nanoid(4)}`,
+      email: `cc-buyer-${nanoid(4)}@test.local`,
+      creditLimit: 200_000,
+    });
+
+    const session = await appRouter.createCaller(adminFresh()).cashSessions.open({
+      openingFloat: 50_000,
+      denominations: [{ value: 50_000, count: 1 }],
+      registerName: 'Credit Cap Register',
+    });
+    const creditSale = await appRouter.createCaller(adminFresh()).sales.create({
+      customerId: buyer.id,
+      paymentMethod: 'credit',
+      paymentStatus: 'pending',
+      items: [{ productId: product.id, unitId, quantity: 2, unitPrice: 20_000, discount: 0 }],
+    });
+
+    // Customer pays 30,000 COP toward the 40,000 COP debt, leaving 10,000 COP owed.
+    await appRouter.createCaller(adminFresh()).customerLedger.addTillPayment({
+      customerId: buyer.id,
+      amount: 30_000,
+      note: 'Partial abono before full return',
+    });
+
+    // Returning both units (40,000 COP) caps the receivable credit at 10,000 COP; the 30,000 COP paid excess goes to store credit.
+    const saleDetail = await appRouter
+      .createCaller(adminFresh())
+      .sales.getById({ id: creditSale.id });
+    const saleItemId = saleDetail.items[0]!.id;
+    await appRouter.createCaller(adminFresh()).sales.returnSale({
+      id: creditSale.id,
+      reason: 'Customer returned full credit order',
+      destination: 'original',
+      items: [{ saleItemId, quantity: 2 }],
+    });
+
+    const ledgerBalance =
+      db
+        .select({ total: sql<number>`coalesce(sum(${customerLedgerEntries.amount}), 0)` })
+        .from(customerLedgerEntries)
+        .where(
+          and(
+            eq(customerLedgerEntries.tenantId, tenantId),
+            eq(customerLedgerEntries.customerId, buyer.id)
+          )
+        )
+        .get()?.total ?? 0;
+    expect(ledgerBalance).toBe(0);
+
+    const negReport = await appRouter
+      .createCaller(adminFresh())
+      .reports.receivables.negativeBalances({ limit: 500 });
+    expect(negReport.rows.some(row => row.customerId === buyer.id)).toBe(false);
+
+    const storeCredit = db
+      .select({ balance: storeCreditAccounts.balance })
+      .from(storeCreditAccounts)
+      .where(
+        and(
+          eq(storeCreditAccounts.tenantId, tenantId),
+          eq(storeCreditAccounts.customerId, buyer.id)
+        )
+      )
+      .get();
+    expect(storeCredit?.balance).toBe(30_000);
+
+    // The abono stays in the drawer: no cash leaves for the paid excess.
+    const expectedBalance = db
+      .select({ expectedBalance: cashSessions.expectedBalance })
+      .from(cashSessions)
+      .where(eq(cashSessions.id, session.id))
+      .get()?.expectedBalance;
+    expect(expectedBalance).toBe(80_000);
+
+    await appRouter.createCaller(adminFresh()).cashSessions.close({
+      actualCount: 80_000,
+      denominations: [
+        { value: 50_000, count: 1 },
+        { value: 20_000, count: 1 },
+        { value: 10_000, count: 1 },
+      ],
+    });
+  });
+
+  it('enforces tenant-scoped unique active barcodes and allows reuse after deactivation', async () => {
+    const validEan13 = '7701234567897';
+    const first = await appRouter.createCaller(adminFresh()).products.create({
+      name: `Barcode Owner ${nanoid(4)}`,
+      sku: `BC-1-${nanoid(4)}`,
+      barcode: validEan13,
+      price: 12_000,
+      cost: 6_000,
+      stock: 5,
+      categoryId,
+    });
+
+    await expect(
+      appRouter.createCaller(adminFresh()).products.create({
+        name: `Barcode Collision ${nanoid(4)}`,
+        sku: `BC-2-${nanoid(4)}`,
+        barcode: validEan13,
+        price: 14_000,
+        cost: 7_000,
+        stock: 5,
+        categoryId,
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      cause: { errorCode: 'PRODUCT_BARCODE_CONFLICT' },
+    });
+
+    await appRouter.createCaller(adminFresh()).products.update({
+      id: first.id,
+      version: first.version,
+      isActive: false,
+    });
+
+    const reused = await appRouter.createCaller(adminFresh()).products.create({
+      name: `Barcode Reused ${nanoid(4)}`,
+      sku: `BC-3-${nanoid(4)}`,
+      barcode: validEan13,
+      price: 13_000,
+      cost: 6_500,
+      stock: 5,
+      categoryId,
+    });
+    expect(reused.barcode).toBe(validEan13);
+
+    const stored = db.select().from(products).where(eq(products.id, reused.id)).get();
+    expect(stored?.isActive).toBe(true);
+  });
+
+  it('bounds profitability margin reports to 366 days and excludes voided sales from realized margin', async () => {
+    // Range exceeding 366 days must be rejected cleanly.
+    await expect(
+      appRouter.createCaller(adminFresh()).reports.profit.margin({
+        fromDay: '2025-01-01',
+        toDay: '2026-06-01',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const product = await appRouter.createCaller(adminFresh()).products.create({
+      name: `Margin Item ${nanoid(4)}`,
+      sku: `MG-${nanoid(5)}`,
+      price: 30_000,
+      cost: 12_000,
+      stock: 10,
+      categoryId,
+    });
+    await appRouter.createCaller(adminFresh()).cashSessions.open({
+      openingFloat: 100_000,
+      denominations: [{ value: 100_000, count: 1 }],
+      registerName: 'Margin Register',
+    });
+
+    await appRouter.createCaller(adminFresh()).sales.create({
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      amountReceived: 60_000,
+      items: [{ productId: product.id, unitId, quantity: 2, unitPrice: 30_000, discount: 0 }],
+    });
+    const voided = await appRouter.createCaller(adminFresh()).sales.create({
+      paymentMethod: 'card',
+      paymentStatus: 'paid',
+      amountReceived: 30_000,
+      items: [{ productId: product.id, unitId, quantity: 1, unitPrice: 30_000, discount: 0 }],
+    });
+    await appRouter.createCaller(adminFresh()).sales.void({
+      id: voided.id,
+      reason: 'Margin void check',
+    });
+
+    // The report reads days in the tenant timezone, not UTC.
+    const { timezone } = await resolveTenantLocale(db, tenantId);
+    const today = calendarDayInTimeZone(new Date(), timezone);
+    const report = await appRouter.createCaller(adminFresh()).reports.profit.margin({
+      fromDay: today,
+      toDay: today,
+      siteId: siteAId,
+    });
+    const productRow = report.products.find(row => row.productId === product.id);
+    expect(productRow).toBeDefined();
+    expect(productRow?.revenue).toBe(60_000);
+    expect(productRow?.cogs).toBe(24_000);
+    expect(productRow?.grossProfit).toBe(36_000);
+
+    await appRouter.createCaller(adminFresh()).cashSessions.close({
+      actualCount: 160_000,
+      denominations: [
+        { value: 100_000, count: 1 },
+        { value: 50_000, count: 1 },
+        { value: 10_000, count: 1 },
+      ],
+    });
+  });
+
+  it('scrubs customer delivery PII on privacy disposal while keeping audit chain valid', async () => {
+    const buyer = await appRouter.createCaller(adminFresh()).customers.create({
+      name: `Domicilio PII ${nanoid(4)}`,
+      email: `dom-pii-${nanoid(4)}@test.local`,
+      phone: '3005559988',
+      address: 'Calle 99 # 12-34 Apto 501',
+    });
+
+    // Link a delivery order with customer PII so disposal must anonymize rather than hard-delete.
+    const deliveryId = nanoid();
+    db.insert(deliveryOrders)
+      .values({
+        id: deliveryId,
+        tenantId,
+        siteId: siteAId,
+        customerId: buyer.id,
+        customerName: buyer.name,
+        customerPhone: '3005559988',
+        address: 'Calle 99 # 12-34 Apto 501',
+        addressNotes: 'Porteria norte',
+        status: 'delivered',
+        source: 'manual',
+        totalAmount: 25_000,
+      })
+      .run();
+
+    const preview = await appRouter
+      .createCaller(adminFresh())
+      .customers.previewPersonalDataDisposition({ id: buyer.id });
+    expect(preview.customer.privacyStatus).toBe('active');
+
+    await appRouter.createCaller(adminFresh()).customers.disposePersonalData({
+      id: buyer.id,
+      version: preview.customer.version,
+      confirmation: preview.customer.name,
+    });
+
+    const scrubbedDelivery = db
+      .select()
+      .from(deliveryOrders)
+      .where(eq(deliveryOrders.id, deliveryId))
+      .get()!;
+    expect(scrubbedDelivery.customerName).not.toContain('Domicilio PII');
+    expect(scrubbedDelivery.customerPhone).toBeNull();
+    expect(scrubbedDelivery.address).not.toContain('Calle 99');
+
+    const chain = await verifyAuditChain(db, tenantId);
+    expect(chain.valid).toBe(true);
+  });
+
+  it('enforces configurable password policy on user creation and flags admin-assigned password rotation', async () => {
+    try {
+      await appRouter.createCaller(adminFresh()).passwordPolicy.update({
+        minLength: 10,
+        requireUppercase: true,
+        requireLowercase: true,
+        requireNumber: true,
+        requireSpecialChar: true,
+        requireChangeAfterAdminSet: true,
+      });
+
+      await expect(
+        appRouter.createCaller(adminFresh()).users.create({
+          name: 'Weak Policy User',
+          email: `weak-${nanoid(4)}@test.local`,
+          password: 'short',
+          role: 'cashier',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      const created = await appRouter.createCaller(adminFresh()).users.create({
+        name: 'Strong Policy User',
+        email: `strong-${nanoid(4)}@test.local`,
+        password: 'StrongPolicy2026!',
+        role: 'cashier',
+      });
+      const metadata = db
+        .select()
+        .from(userPasswordMetadata)
+        .where(eq(userPasswordMetadata.userId, created.id))
+        .get()!;
+      expect(metadata.mustChangePassword).toBe(true);
+    } finally {
+      await appRouter.createCaller(adminFresh()).passwordPolicy.update({
+        minLength: 4,
+        requireUppercase: false,
+        requireLowercase: false,
+        requireNumber: false,
+        requireSpecialChar: false,
+        requireChangeAfterAdminSet: false,
+      });
+    }
+  });
+
+  it('confines paired-terminal contexts to their own site on receivables and profitability reports', async () => {
+    const pairedCtx = {
+      ...adminFresh(),
+      siteId: siteAId,
+      pairedSiteId: siteAId,
+    };
+
+    // Tenant-wide receivables report must reject paired terminals on multi-site tenants.
+    await expect(
+      appRouter.createCaller(pairedCtx).reports.receivables.negativeBalances({ limit: 100 })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Requesting Site B profitability from a Site A paired terminal must be rejected.
+    const today = new Date().toISOString().slice(0, 10);
+    await expect(
+      appRouter.createCaller(pairedCtx).reports.profit.margin({
+        fromDay: today,
+        toDay: today,
+        siteId: siteBId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

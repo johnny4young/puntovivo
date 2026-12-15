@@ -196,7 +196,7 @@ export function CompanyDiscountSettingsCard() {
             {t('settings:company.discount.save')}
           </button>
         </div>
-        <p className="mt-2 text-[11.5px] text-fg4">{t('settings:company.discount.sessionNote')}</p>
+        <p className="mt-2 text-[11.5px] text-fg3">{t('settings:company.discount.sessionNote')}</p>
       </div>
     </section>
   );
