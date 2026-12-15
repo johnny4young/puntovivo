@@ -96,7 +96,7 @@ describe('receipt template default layouts', () => {
     expect(createEmptyBlock('qr', t)).toEqual({
       type: 'qr',
       source: '{{fiscal.qrUrl}}',
-      sizeMm: 25,
+      sizeMm: 33,
     });
     expect(createEmptyBlock('separator', t)).toEqual({ type: 'separator' });
     expect(createEmptyBlock('barcode128', t)).toEqual({
@@ -193,6 +193,8 @@ describe('receipt template default layouts', () => {
     expect(qr).toBeDefined();
     if (qr && qr.type === 'qr') {
       expect(qr.source).toContain('{{fiscal.qrUrl}}');
+      // DIAN asks for 20 mm of code and SAT for 27.5 mm; 33 mm leaves both with the quiet zone.
+      expect(qr.sizeMm).toBe(33);
     }
     const textValues = layout.blocks.filter(b => b.type === 'text').map(b => b.value);
     expect(textValues).toContain('{{fiscal.identifierLabel}} {{fiscal.cufe}}');

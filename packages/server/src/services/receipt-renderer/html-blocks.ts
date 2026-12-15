@@ -30,6 +30,7 @@ import {
   QR_MM_TO_PX,
   QR_MODULE_SPANS,
   claimFiscalAppendixQr,
+  qrBlockSizeMm,
   safeResolvedScannerSource,
 } from './scanner-urls.js';
 
@@ -225,7 +226,7 @@ function renderQrCodeHtml(source: string, sizeMm?: number): string {
 
 function renderQrBlockHtml(block: Extract<ReceiptBlock, { type: 'qr' }>, data: RenderData): string {
   const source = safeResolvedScannerSource(block.source, data);
-  return `<div class="block block-qr">${renderQrCodeHtml(source, block.sizeMm)}</div>`;
+  return `<div class="block block-qr">${renderQrCodeHtml(source, qrBlockSizeMm(source, block.sizeMm, data))}</div>`;
 }
 
 function renderSeparatorBlockHtml(block: Extract<ReceiptBlock, { type: 'separator' }>): string {

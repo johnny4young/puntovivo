@@ -99,6 +99,23 @@ export const QR_DEFAULT_PIXEL_SIZE = 78;
  * 20 mm) and still fits a 58 mm roll.
  */
 export const FISCAL_QR_SIZE_MM = 33;
+/**
+ * Side a template QR block prints at. A block carrying a certified document's
+ * payload never goes below the fiscal size, so it can stand in for the appendix
+ * QR; every other block keeps the size the template sets.
+ */
+export function qrBlockSizeMm(
+  source: string,
+  sizeMm: number | undefined,
+  data: RenderData
+): number | undefined {
+  const documents = data.fiscalDocuments ?? (data.fiscal ? [data.fiscal] : []);
+  const payload = source.trim();
+  const fiscal = documents.some(
+    document => document.maturity === 'certified' && payload && document.qrUrl === payload
+  );
+  return fiscal ? Math.max(sizeMm ?? 0, FISCAL_QR_SIZE_MM) : sizeMm;
+}
 /** mm-to-pixel scale used to size the inline SVG when the
  * block declares `sizeMm`. Matches the design-system ratio (1 mm ≈
  * 3.78 px on screen at 96 dpi); the printer firmware re-rasters from

@@ -192,7 +192,7 @@ export function buildDefaultLayouts(
         },
         { type: 'totalsBlock', show: ['subtotal', 'taxTotal', 'grandTotal'] },
         { type: 'separator' },
-        { type: 'qr', source: '{{fiscal.qrUrl}}', sizeMm: 25 },
+        { type: 'qr', source: '{{fiscal.qrUrl}}', sizeMm: 33 },
         {
           type: 'text',
           value: '{{fiscal.identifierLabel}} {{fiscal.cufe}}',
@@ -222,7 +222,7 @@ export function createEmptyBlock(kind: ReceiptBlockKind, t: Translate): EditorRe
     case 'tendersTable':
       return { type: 'tendersTable', showChange: true };
     case 'qr':
-      return { type: 'qr', source: '{{fiscal.qrUrl}}', sizeMm: 25 };
+      return { type: 'qr', source: '{{fiscal.qrUrl}}', sizeMm: 33 };
     case 'separator':
       return { type: 'separator' };
     case 'barcode128':

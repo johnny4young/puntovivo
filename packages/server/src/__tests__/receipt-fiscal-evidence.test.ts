@@ -231,6 +231,36 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
     }
   });
 
+  it('raises a template QR block carrying a certified payload to the fiscal size', () => {
+    const blockSize = (
+      row: SaleFiscalDocumentRow,
+      source: string,
+      sizeMm?: number,
+      maturity = row.maturity
+    ) => {
+      // Overriding the maturity keeps the payload, which the builder drops for drafts.
+      const localized = { ...localizeRenderFiscal(row, 'es'), maturity };
+      const data = {
+        ...buildPreviewData('fiscal_dee'),
+        fiscal: localized,
+        fiscalDocuments: [localized],
+      };
+      const layout: ReceiptLayout = {
+        paperWidth: '58mm',
+        blocks: [{ type: 'qr', source, ...(sizeMm ? { sizeMm } : {}) }],
+      };
+      const { html } = renderReceipt(layout, data, DEFAULT_RECEIPT_RENDER_LABELS);
+      return html.match(/block-qr"><div [^>]*style="width: ([\d.]+)mm;/)?.[1];
+    };
+    const certified = makeFiscalRow();
+
+    expect(blockSize(certified, '{{fiscal.qrUrl}}', 10)).toBe('33');
+    expect(blockSize(certified, '{{fiscal.qrUrl}}')).toBe('33');
+    expect(blockSize(certified, '{{fiscal.qrUrl}}', 40)).toBe('40');
+    expect(blockSize(certified, 'https://example.com/menu', 10)).toBe('10');
+    expect(blockSize(certified, '{{fiscal.qrUrl}}', 10, 'draft')).toBe('10');
+  });
+
   it('keeps a hostile QR scheme and its legend out of the direct receipt and the appendix', () => {
     const row = makeFiscalRow({ qrPayload: 'javascript:alert(1)' });
     const direct = decodeAscii(directReceiptBytes(row));

@@ -186,6 +186,9 @@ describe('Dev seed (`seedDevData`)', () => {
     expect(JSON.stringify(fiscalTemplate?.layout)).toContain(
       '{{fiscal.identifierLabel}} {{fiscal.cufe}}'
     );
+    expect(JSON.stringify(fiscalTemplate?.layout)).toContain(
+      '{"type":"qr","source":"{{fiscal.qrUrl}}","sizeMm":33}'
+    );
   });
 
   it('maintains the derived stock = Σ(inventory_balances.on_hand) invariant', async () => {

@@ -2654,7 +2654,7 @@ function buildDefaultReceiptLayouts(): Record<
           { type: 'itemsTable', columns: ['name', 'qty', 'unitPrice', 'taxPercent', 'total'] },
           { type: 'totalsBlock', show: ['subtotal', 'taxTotal', 'grandTotal'] },
           { type: 'separator' },
-          { type: 'qr', source: '{{fiscal.qrUrl}}', sizeMm: 25 },
+          { type: 'qr', source: '{{fiscal.qrUrl}}', sizeMm: 33 },
           {
             type: 'text',
             value: '{{fiscal.identifierLabel}} {{fiscal.cufe}}',
