@@ -323,6 +323,35 @@ export const auditLogs = sqliteTable(
 );
 
 /**
+ * Copies of audit rows a migration wrote in SQL, for the next boot to chain; only a
+ * stored row matching its copy on every column is chained. Empty once finished.
+ */
+export const pendingAuditChainRows = sqliteTable('pending_audit_chain_rows', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id')
+    .notNull()
+    .references(() => tenants.id),
+  actorId: text('actor_id').notNull(),
+  action: text('action').notNull(),
+  resourceType: text('resource_type').notNull(),
+  resourceId: text('resource_id').notNull(),
+  before: text('before'),
+  after: text('after'),
+  metadata: text('metadata'),
+  createdAt: text('created_at').notNull(),
+});
+
+/** Products a migration changed in SQL that the server boot still has to queue for sync. */
+export const pendingProductSync = sqliteTable('pending_product_sync', {
+  productId: text('product_id')
+    .primaryKey()
+    .references(() => products.id, { onDelete: 'cascade' }),
+  tenantId: text('tenant_id')
+    .notNull()
+    .references(() => tenants.id),
+});
+
+/**
  * One chain head per tenant. writeAuditLog reads and
  * advances it inside the caller's transaction, so SQLite's single
  * writer serializes the chain without an explicit sequence column.

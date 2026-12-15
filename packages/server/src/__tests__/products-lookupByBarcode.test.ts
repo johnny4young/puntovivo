@@ -19,6 +19,7 @@ import {
   products,
   sitePeripherals,
   sites,
+  syncOutbox,
   tenants,
   unitXProduct,
   units,
@@ -713,5 +714,86 @@ describe('products.lookupByBarcode', () => {
     const hit = await caller.products.lookupByBarcode({ barcode: 'DUP-PACK' });
 
     expect(hit!.product.id).toBe(lowest);
+  });
+
+  it('keeps each barcode on one active product and frees it when the product is deleted', async () => {
+    const admin = appRouter.createCaller(makeContext('admin'));
+    const create = async (name: string, barcode?: string, packagingBarcode?: string) => {
+      const created = await admin.products.create({
+        name,
+        sku: `SKU-UNIQ-${nanoid(6)}`,
+        price: 100,
+        cost: 50,
+        barcode,
+        unitAssignments: packagingBarcode
+          ? [
+              {
+                unitId: baseUnitId,
+                equivalence: 1,
+                price: 100,
+                isBase: true,
+                barcode: packagingBarcode,
+              },
+            ]
+          : undefined,
+      });
+      createdProductIds.add(created.id);
+      return created;
+    };
+
+    const original = await create('Original', 'UNIQ-EAN');
+    await create('Empaque', undefined, 'UNIQ-PACK');
+    await expect(create('Duplicado', 'UNIQ-EAN')).rejects.toMatchObject({
+      code: 'CONFLICT',
+      cause: { errorCode: 'PRODUCT_BARCODE_CONFLICT', details: { barcode: 'UNIQ-EAN' } },
+    });
+    await expect(create('Cruce', 'UNIQ-PACK')).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(create('Cruce empaque', undefined, 'UNIQ-EAN')).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+
+    const otherTenantId = `tenant-uniq-${nanoid(6)}`;
+    await getDatabase()
+      .insert(tenants)
+      .values({ id: otherTenantId, name: 'Otro', slug: otherTenantId, isActive: true });
+    await expect(
+      insertProduct({ tenantId: otherTenantId, barcode: 'UNIQ-EAN', name: 'Otro tenant' })
+    ).resolves.toBeTruthy();
+
+    await admin.products.delete({ id: original.id });
+    const replacement = await create('Reemplazo', 'UNIQ-EAN');
+    const hit = await appRouter
+      .createCaller(makeContext('cashier'))
+      .products.lookupByBarcode({ barcode: 'UNIQ-EAN' });
+    expect(hit!.product.id).toBe(replacement.id);
+
+    const deleted = await admin.products.getById({ id: original.id });
+    await expect(
+      admin.products.update({ id: original.id, version: deleted.version, isActive: true })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('syncs the barcode it stored when the typed code is padded or blank', async () => {
+    const admin = appRouter.createCaller(makeContext('admin'));
+    for (const [typed, stored] of [
+      ['  SYNC-EAN ', 'SYNC-EAN'],
+      ['   ', null],
+    ] as const) {
+      const { id } = await admin.products.create({
+        name: 'Sincronizado',
+        sku: `SKU-SYNC-${nanoid(6)}`,
+        price: 100,
+        cost: 50,
+        barcode: typed,
+      });
+      createdProductIds.add(id);
+      const event = await getDatabase()
+        .select({ payload: syncOutbox.payload })
+        .from(syncOutbox)
+        .where(and(eq(syncOutbox.entityType, 'products'), eq(syncOutbox.entityId, id)))
+        .get();
+      expect((await admin.products.getById({ id })).barcode).toBe(stored);
+      expect(event?.payload).toMatchObject({ barcode: stored });
+    }
   });
 });

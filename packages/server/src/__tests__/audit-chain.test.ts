@@ -65,14 +65,20 @@ afterAll(async () => {
 });
 
 describe('audit hash chain', () => {
-  it('links rows from genesis and verifies', async () => {
+  it('links rows from the chain head and verifies', async () => {
+    const db = getDatabase();
+    // The boot already chained the migration finish entry for the seeded tenant.
+    const start = await db
+      .select()
+      .from(auditChainHeads)
+      .where(eq(auditChainHeads.tenantId, tenantId))
+      .get();
     const firstId = writeOne({ n: 1 });
     const secondId = writeOne({ n: 2 });
 
-    const db = getDatabase();
     const first = await db.select().from(auditLogs).where(eq(auditLogs.id, firstId)).get();
     const second = await db.select().from(auditLogs).where(eq(auditLogs.id, secondId)).get();
-    expect(first?.prevHash).toBe(AUDIT_CHAIN_GENESIS);
+    expect(first?.prevHash).toBe(start?.headHash ?? AUDIT_CHAIN_GENESIS);
     expect(second?.prevHash).toBe(first?.chainHash);
 
     const head = await db

@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "df20eeea-c02c-4187-b6fe-c735fb758a75",
+  "id": "3208f5a3-65c7-4be9-b063-613e2063e2b5",
   "internal": {
     "indexes": {}
   },
-  "prevId": "03518bd2-6f95-42d3-98ef-c94d402120ae",
+  "prevId": "df20eeea-c02c-4187-b6fe-c735fb758a75",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -20779,6 +20779,151 @@
       "name": "payroll_runs",
       "uniqueConstraints": {}
     },
+    "pending_audit_chain_rows": {
+      "checkConstraints": {},
+      "columns": {
+        "action": {
+          "autoincrement": false,
+          "name": "action",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "actor_id": {
+          "autoincrement": false,
+          "name": "actor_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "after": {
+          "autoincrement": false,
+          "name": "after",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "before": {
+          "autoincrement": false,
+          "name": "before",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "created_at": {
+          "autoincrement": false,
+          "name": "created_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "id": {
+          "autoincrement": false,
+          "name": "id",
+          "notNull": true,
+          "primaryKey": true,
+          "type": "text"
+        },
+        "metadata": {
+          "autoincrement": false,
+          "name": "metadata",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "resource_id": {
+          "autoincrement": false,
+          "name": "resource_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "resource_type": {
+          "autoincrement": false,
+          "name": "resource_type",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "tenant_id": {
+          "autoincrement": false,
+          "name": "tenant_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "pending_audit_chain_rows_tenant_id_tenants_id_fk": {
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "pending_audit_chain_rows_tenant_id_tenants_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "pending_audit_chain_rows",
+          "tableTo": "tenants"
+        }
+      },
+      "indexes": {},
+      "name": "pending_audit_chain_rows",
+      "uniqueConstraints": {}
+    },
+    "pending_product_sync": {
+      "checkConstraints": {},
+      "columns": {
+        "product_id": {
+          "autoincrement": false,
+          "name": "product_id",
+          "notNull": true,
+          "primaryKey": true,
+          "type": "text"
+        },
+        "tenant_id": {
+          "autoincrement": false,
+          "name": "tenant_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "pending_product_sync_product_id_products_id_fk": {
+          "columnsFrom": [
+            "product_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "pending_product_sync_product_id_products_id_fk",
+          "onDelete": "cascade",
+          "onUpdate": "no action",
+          "tableFrom": "pending_product_sync",
+          "tableTo": "products"
+        },
+        "pending_product_sync_tenant_id_tenants_id_fk": {
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "pending_product_sync_tenant_id_tenants_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "pending_product_sync",
+          "tableTo": "tenants"
+        }
+      },
+      "indexes": {},
+      "name": "pending_product_sync",
+      "uniqueConstraints": {}
+    },
     "person_types": {
       "checkConstraints": {},
       "columns": {
@@ -25354,6 +25499,15 @@
           ],
           "isUnique": false,
           "name": "idx_products_tenant"
+        },
+        "idx_products_tenant_active_barcode": {
+          "columns": [
+            "tenant_id",
+            "barcode"
+          ],
+          "isUnique": true,
+          "name": "idx_products_tenant_active_barcode",
+          "where": "\"products\".\"barcode\" is not null and \"products\".\"is_active\" = 1"
         },
         "idx_products_tenant_barcode": {
           "columns": [

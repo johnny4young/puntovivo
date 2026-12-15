@@ -10,12 +10,13 @@
  * @module services/products/mutation-helpers
  */
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, ne } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 
 import {
   categories,
   locations,
+  products,
   productXProvider,
   providers,
   unitXProduct,
@@ -26,6 +27,7 @@ import {
 import type { DatabaseInstance } from '../../db/index.js';
 import { assertGs1CheckDigit } from './barcode-check-digit.js';
 import { roundMoney } from '../../lib/money.js';
+import { throwServerError } from '../../lib/errorCodes.js';
 import type { CreateProductInput, UpdateProductInput } from '../../trpc/schemas/products.js';
 
 /**
@@ -238,6 +240,65 @@ export async function getDefaultUnitAssignments(
   ];
 }
 
+/** Normalize a product or packaging barcode: trim whitespace and collapse blank strings to null. */
+export function normalizeBarcode(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Reject a code another active product already scans as, either as its barcode
+ * or as a packaging barcode. Inactive products never reach the scanner, so they
+ * neither block nor get blocked; reactivation runs this check again.
+ */
+export function assertUniqueProductBarcodes(
+  db: DatabaseInstance,
+  tenantId: string,
+  params: {
+    excludeProductId?: string;
+    productBarcode: string | null;
+    unitAssignments: ReadonlyArray<{ barcode?: string | null | undefined }>;
+  }
+): void {
+  const productBarcode = normalizeBarcode(params.productBarcode);
+  const codes = [
+    ...new Set(
+      [productBarcode, ...params.unitAssignments.map(a => normalizeBarcode(a.barcode))].filter(
+        (code): code is string => code !== null
+      )
+    ),
+  ];
+  if (codes.length === 0) return;
+
+  const otherActiveProduct = and(
+    eq(products.tenantId, tenantId),
+    eq(products.isActive, true),
+    params.excludeProductId ? ne(products.id, params.excludeProductId) : undefined
+  );
+  const productConflict = db
+    .select({ barcode: products.barcode })
+    .from(products)
+    .where(and(otherActiveProduct, inArray(products.barcode, codes)))
+    .get();
+  const packagingConflict = productConflict
+    ? undefined
+    : db
+        .select({ barcode: unitXProduct.barcode })
+        .from(unitXProduct)
+        .innerJoin(products, eq(unitXProduct.productId, products.id))
+        .where(and(otherActiveProduct, inArray(unitXProduct.barcode, codes)))
+        .get();
+  const conflict = productConflict ?? packagingConflict;
+  if (conflict) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PRODUCT_BARCODE_CONFLICT',
+      message: 'Another active product already uses this barcode',
+      details: { barcode: conflict.barcode },
+    });
+  }
+}
+
 export function replaceUnitAssignments(
   db: DatabaseInstance,
   productId: string,
@@ -262,12 +323,8 @@ export function replaceUnitAssignments(
         price2: assignment.price2,
         price3: assignment.price3,
         isBase: assignment.isBase,
-        // Auditoría 2026-07 — per-packaging barcode; '' collapses to null so
-        // the column stays two-state (a code, or none).
-        barcode:
-          'barcode' in assignment && assignment.barcode && assignment.barcode.trim().length > 0
-            ? assignment.barcode.trim()
-            : null,
+        // Per-packaging barcode; blank strings collapse to null so the partial unique index ignores unset codes.
+        barcode: 'barcode' in assignment ? normalizeBarcode(assignment.barcode) : null,
         createdAt: now,
         updatedAt: now,
       })

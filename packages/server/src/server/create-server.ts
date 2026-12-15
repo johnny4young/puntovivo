@@ -64,6 +64,7 @@ import { configureAuditAnchor } from '../services/audit-anchor.js';
 import { assertAuditAnchorHeadsTrusted } from '../services/audit-logs.js';
 import { configurePharmacyEvidenceKey } from '../services/pharmacy/evidence-box.js';
 import { resolvePharmacyEvidenceKey } from '../services/pharmacy/keyring.js';
+import { finishPendingMigrationWork } from '../services/pending-migration-work.js';
 
 /** Reverse-proxy hops between a client and this server in the hosted shape. */
 export const SITE_HUB_TRUSTED_PROXY_HOPS = 1;
@@ -171,6 +172,7 @@ async function createOwnedServer(
   });
   owner.defer('audit anchor key', () => configureAuditAnchor({}));
   assertAuditAnchorHeadsTrusted(db);
+  finishPendingMigrationWork(db);
   const installationSetup = createInstallationSetup(db);
   owner.defer('installation setup capability', () => installationSetup.dispose());
   const localOwnerRecovery = createLocalOwnerRecovery(db);

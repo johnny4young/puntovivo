@@ -212,6 +212,30 @@ describe(' launch migration', () => {
       syncStatus: 'pending',
       syncVersion: 1,
     });
+    const deactivatedId = nanoid();
+    await db.insert(products).values({
+      id: deactivatedId,
+      tenantId,
+      name: 'Deactivated holder',
+      sku: 'DEACTIVATED-123A',
+      barcode: '7700000124012',
+      price: 1,
+      cost: 1,
+      initialCost: 1,
+      currencyCode: 'COP',
+      minStock: 0,
+      isActive: false,
+      syncStatus: 'pending',
+      syncVersion: 1,
+    });
+    const tenantUnit = await db.select().from(units).where(eq(units.tenantId, tenantId)).get();
+    await db.insert(unitXProduct).values({
+      id: nanoid(),
+      productId: deactivatedId,
+      unitId: tenantUnit!.id,
+      isBase: true,
+      barcode: '7700000124029',
+    });
 
     const preview = await appRouter
       .createCaller(createTestContext())
@@ -235,10 +259,12 @@ describe(' launch migration', () => {
           row(5, { name: 'Exists', sku: ' existing-123a ' }),
           row(6, { name: 'Existing barcode', sku: 'BARCODE-CLASH', barcode: '7700000123008' }),
           row(7, { name: 'Cross tenant safe', sku: 'FOREIGN-SAFE-123A' }),
+          row(8, { name: 'Reused barcode', sku: 'REUSED-123A', barcode: '7700000124012' }),
+          row(9, { name: 'Reused packaging', sku: 'REUSED-124A', barcode: '7700000124029' }),
         ],
       });
 
-    expect(preview.summary).toEqual({ total: 6, ready: 2, duplicates: 3, invalid: 1 });
+    expect(preview.summary).toEqual({ total: 8, ready: 4, duplicates: 3, invalid: 1 });
     expect(preview.rows[0]).toMatchObject({
       rowNumber: 2,
       status: 'ready',
@@ -257,6 +283,8 @@ describe(' launch migration', () => {
       field: 'barcode',
     });
     expect(preview.rows[5]?.status).toBe('ready');
+    expect(preview.rows[6]?.status).toBe('ready');
+    expect(preview.rows[7]?.status).toBe('ready');
   });
 
   it('validates lot-tracking booleans and rejects opening stock without lot evidence', async () => {

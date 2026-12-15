@@ -303,6 +303,7 @@
     "PRODUCT_VARIANT_PARENT_HAS_HISTORY": "Products already used in sales, purchases, orders, or transfers cannot become matrix parents. Create a new product for this variant matrix.",
     "PRODUCT_VARIANT_MATRIX_EXISTS": "This product already belongs to a variant matrix.",
     "PRODUCT_VARIANT_SKU_CONFLICT": "One or more generated variant SKUs already exist. Change the parent SKU or option names and try again.",
+    "PRODUCT_BARCODE_CONFLICT": "Another active product already uses barcode {{barcode}}.",
     "PRODUCT_VARIANT_PARENT_NOT_SELLABLE": "A variant matrix parent is catalog-only and cannot be activated or stocked directly.",
     "PRODUCT_BUNDLE_TRACKS_STOCK": "A combo sells through its components. Mark it as a service item before adding components.",
     "PRODUCT_BUNDLE_COMPONENT_CUSTODY": "A product used in a combo cannot track lots or serials. Remove it from the combo first.",

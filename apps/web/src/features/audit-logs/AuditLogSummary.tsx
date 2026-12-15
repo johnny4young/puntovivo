@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { formatCurrency } from '@/lib/utils';
 import type { AuditLogEntry } from '@/types';
+import { isBarcodeMigrationEntry } from './auditLogActor';
 
 // use i18next's `TFunction` directly so the multi-namespace
 // projection from `useTranslation([...])` flows in without per-call casts.
@@ -24,6 +25,21 @@ export function AuditLogSummary({ entry }: { entry: AuditLogEntry }) {
     'schedulePlans',
     'shiftSwaps',
   ]);
+
+  if (entry.action === 'data_migration.finished') {
+    return <span className="text-sm text-secondary-700">{t('summary.migrationFinished')}</span>;
+  }
+
+  if (isBarcodeMigrationEntry(entry)) {
+    const barcode = entry.before?.barcode;
+    return (
+      <span className="text-sm text-secondary-700">
+        {typeof barcode === 'string'
+          ? t('summary.migrationBarcodeCleared', { barcode })
+          : t('summary.migrationBarcodeClearedRedacted')}
+      </span>
+    );
+  }
 
   if (entry.action === 'shift_swap.changed') {
     const status = entry.after?.status,

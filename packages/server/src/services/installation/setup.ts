@@ -24,6 +24,7 @@ import {
 } from '../../security/accountRecovery.js';
 import { hashPasswordSecurely } from '../../security/passwords.js';
 import type { CompleteInstallationInput } from '../../trpc/schemas/installation.js';
+import { recordMigrationFinishProof } from '../pending-migration-work.js';
 import { writeAuditLog } from '../audit-logs.js';
 import { recordPasswordChangedAt } from '../password-policy.js';
 import { RING1_RETAIL_PROFILE } from '../modules/manifest.js';
@@ -410,6 +411,7 @@ export function createInstallationSetup(db: DatabaseInstance): InstallationSetup
               resourceId: tenantId,
               after: { siteId, businessType: input.presetId, countryCode: country.code },
             });
+            recordMigrationFinishProof(tx, tenantId, ownerId);
           },
           { behavior: 'immediate' }
         );

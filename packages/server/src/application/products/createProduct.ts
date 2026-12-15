@@ -19,7 +19,9 @@ import {
   assertCreateStockTrackingPolicy,
 } from '../../services/products/lot-tracking.js';
 import {
+  assertUniqueProductBarcodes,
   getDefaultUnitAssignments,
+  normalizeBarcode,
   normalizeProviderState,
   replaceProviderAssignments,
   replaceUnitAssignments,
@@ -211,8 +213,15 @@ async function persistProduct(
     input.initialCost > 0 || input.stock <= 0
       ? roundMoney(input.initialCost)
       : normalizedPricing.cost;
+  const normalizedBarcode = normalizeBarcode(input.barcode);
   ctx.db.transaction(
     tx => {
+      if (input.isActive) {
+        assertUniqueProductBarcodes(tx, ctx.tenantId, {
+          productBarcode: normalizedBarcode,
+          unitAssignments: resolvedUnitAssignments,
+        });
+      }
       tx.insert(products)
         .values({
           id,
@@ -250,7 +259,7 @@ async function persistProduct(
             ? roundMoney(input.returnableDepositAmount)
             : 0,
           isActive: input.isActive,
-          barcode: input.barcode ?? null,
+          barcode: normalizedBarcode,
           imageUrl: input.imageUrl ?? null,
           syncStatus: 'pending',
           syncVersion: 1,
@@ -421,6 +430,7 @@ async function persistProduct(
           data: {
             id,
             ...syncableProductInput,
+            barcode: normalizedBarcode,
             ...normalizedPricing,
             taxRate: taxSummary.taxRate,
             taxKind: taxSummary.taxKind,

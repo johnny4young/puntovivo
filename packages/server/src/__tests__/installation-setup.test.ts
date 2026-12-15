@@ -217,12 +217,10 @@ describe('first-use ownership over real tRPC and SQLite', () => {
       { documentType: 'quotation', prefix: 'COT-', currentValue: 0 },
     ]);
     const audit = server.db.select().from(schema.auditLogs).all();
-    expect(audit).toHaveLength(1);
-    expect(audit[0]).toMatchObject({
-      action: 'installation.owner_created',
-      tenantId: tenant.id,
-      actorId: owner.id,
-    });
+    expect(audit.map(row => [row.action, row.tenantId, row.actorId]).sort()).toEqual([
+      ['data_migration.finished', tenant.id, owner.id],
+      ['installation.owner_created', tenant.id, owner.id],
+    ]);
     expect(JSON.stringify(audit)).not.toMatch(
       new RegExp(`${token}|${claim.password}|${claim.email}`)
     );
@@ -426,7 +424,7 @@ describe('first-use ownership over real tRPC and SQLite', () => {
       expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
       expect(server.db.select().from(schema.users).all()).toHaveLength(1);
       expect(server.db.select().from(schema.tenants).all()).toHaveLength(1);
-      expect(server.db.select().from(schema.auditLogs).all()).toHaveLength(1);
+      expect(server.db.select().from(schema.auditLogs).all()).toHaveLength(2);
       expect(peer.getToken()).toBeNull();
       expect(server.getSetupToken()).toBeNull();
     } finally {

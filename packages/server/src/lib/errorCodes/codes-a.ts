@@ -300,6 +300,8 @@ export const SERVER_ERROR_CODES_A = {
   PRODUCT_VARIANT_MATRIX_EXISTS: 'PRODUCT_VARIANT_MATRIX_EXISTS',
   /** : generated child SKUs collide with tenant catalog rows. */
   PRODUCT_VARIANT_SKU_CONFLICT: 'PRODUCT_VARIANT_SKU_CONFLICT',
+  /** Another active product already scans as this product or packaging barcode. */
+  PRODUCT_BARCODE_CONFLICT: 'PRODUCT_BARCODE_CONFLICT',
   /** : a matrix parent is catalog metadata, never a sellable stock item. */
   PRODUCT_VARIANT_PARENT_NOT_SELLABLE: 'PRODUCT_VARIANT_PARENT_NOT_SELLABLE',
   /** A combo sells only through its components, so it cannot track its own stock. */

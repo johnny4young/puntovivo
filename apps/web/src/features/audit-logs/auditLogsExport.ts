@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import type { ExportColumn } from '@/services/export/exportService';
 import { formatDateTime } from '@/lib/utils';
 import type { AuditLogEntry } from '@/types';
+import { resolveAuditActorLabel } from './auditLogActor';
 
 /**
  * CSV / Excel / PDF export columns for the audit
@@ -24,7 +25,7 @@ export function getAuditLogsExportColumns(t: TranslateFn): ExportColumn<AuditLog
     {
       key: 'actorName',
       header: t('auditLogs:history.columns.actor'),
-      formatter: (_, row) => row.actorName ?? row.actorEmail ?? row.actorId,
+      formatter: (_, row) => resolveAuditActorLabel(row, t),
     },
     {
       key: 'action',

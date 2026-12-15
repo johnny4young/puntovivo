@@ -171,6 +171,11 @@ export const products = sqliteTable(
     // Exact POS lookups always carry tenant ownership. Keeping tenant first
     // lets SQLite resolve a barcode without scanning another tenant's rows.
     index('idx_products_tenant_barcode').on(table.tenantId, table.barcode),
+    // Only sellable rows reach the scanner, so a deactivated product keeps its
+    // code without blocking a replacement that reuses it.
+    uniqueIndex('idx_products_tenant_active_barcode')
+      .on(table.tenantId, table.barcode)
+      .where(sql`${table.barcode} is not null and ${table.isActive} = 1`),
     index('idx_products_category').on(table.categoryId),
     index('idx_products_provider').on(table.providerId),
     index('idx_products_vat_rate').on(table.vatRateId),
