@@ -342,10 +342,11 @@ jobs:
     needs: verify-candidate
     if: ${{ inputs.mac }}
     name: Build macOS ${{ matrix.name }} (${{ needs.verify-candidate.outputs.short_sha }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-26' && vars.USE_LOCAL_MACOS_RUNNER == 'true' && 'tart-macos-26' || matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - os: macos-15
