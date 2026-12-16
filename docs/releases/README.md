@@ -38,9 +38,14 @@ Before merging a Release Please PR:
 4. run `pnpm run ci:release` and `pnpm run test:e2e:web:prerelease` (which also
    runs in the `web` job of `.github/workflows/ci.yml` so broken selectors fail
    on PRs before a tag is cut);
-5. when a cycle changes login, user-menu, header, or Spanish chrome copy, run
-   `.github/workflows/build-desktop.yml` in `validate-only` mode before tagging
-   so packaged desktop smokes are verified first;
+5. when a cycle changes first-run setup, recovery codes, sign-in, user-menu,
+   header, or Spanish chrome copy, run the **real packaged desktop smoke**
+   before tagging: locally with
+   `pnpm --filter @puntovivo/desktop run package:desktop` followed by
+   `node scripts/run-desktop-smoke.mjs --against-packaged apps/desktop/out-builder --renderer`,
+   or by dispatching `.github/workflows/build-desktop.yml` with
+   `validate_only=false` (`validate_only=true` skips packaging and never runs
+   `scripts/lib/packaged-first-use-journey.mjs`);
 6. wait for the `Curated release notes` status on the PR to pass.
 
 Avoid editing `CHANGELOG.md` by hand in a `docs(release)` PR while a Release

@@ -35,9 +35,14 @@ Antes de fusionar una PR de Release Please:
 4. Ejecuta `pnpm run ci:release` y `pnpm run test:e2e:web:prerelease` (este
    último también corre en el trabajo `web` de `.github/workflows/ci.yml` para
    atrapar selectores rotos antes de etiquetar).
-5. Si el ciclo cambió textos del menú de usuario, acceso, cabecera o copias en
-   español, ejecuta `.github/workflows/build-desktop.yml` en modo
-   `validate-only` antes de etiquetar para comprobar los smokes empaquetados.
+5. Si el ciclo cambió la configuración inicial de instalación, los códigos de
+   recuperación, el acceso, el menú de usuario, la cabecera o copias en español
+   del marco, valida el **smoke empaquetado real** antes de etiquetar: en local
+   con `pnpm --filter @puntovivo/desktop run package:desktop` seguido de
+   `node scripts/run-desktop-smoke.mjs --against-packaged apps/desktop/out-builder --renderer`,
+   o ejecutando `.github/workflows/build-desktop.yml` con `validate_only=false`
+   (`validate_only=true` omite el empaquetado y nunca ejecuta
+   `scripts/lib/packaged-first-use-journey.mjs`).
 6. Espera que pase el estado `Curated release notes` de la PR.
 
 Evita editar `CHANGELOG.md` a mano en una PR `docs(release)` mientras siga

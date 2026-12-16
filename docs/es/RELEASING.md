@@ -73,10 +73,15 @@ nota agregada después de fusionar nunca llega al release.
   que pase. `main` no exige checks de estado, así que nada te bloquea la fusión.
 - En local, desde la cabeza de la PR de release: `pnpm run ci:release` y
   `pnpm run test:e2e:web:prerelease`.
-- Si el ciclo cambió el acceso, el menú de usuario, la cabecera, textos en
-  español del marco o el empaquetado de escritorio, ejecuta
-  `.github/workflows/build-desktop.yml` para el commit exacto antes de fusionar
-  (ver el paso 5).
+- Si el ciclo cambió la configuración inicial, los códigos de recuperación, el
+  acceso, el menú de usuario, la cabecera, textos en español del marco o el
+  empaquetado de escritorio, valida el smoke empaquetado real antes de fusionar:
+  en local con `pnpm --filter @puntovivo/desktop run package:desktop` seguido de
+  `node scripts/run-desktop-smoke.mjs --against-packaged apps/desktop/out-builder --renderer`,
+  o ejecutando `.github/workflows/build-desktop.yml` con `validate_only=false`
+  para el commit exacto (ver el paso 5). No dependas de `validate_only=true`:
+  ese modo omite el empaquetado y nunca ejecuta
+  `scripts/lib/packaged-first-use-journey.mjs`.
 - Cuáles [verificaciones de candidato](./TESTING.md#requisitos-adicionales-del-candidato-a-versión)
   debe completar un release de rutina: pregúntale al autor.
 

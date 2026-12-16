@@ -19,6 +19,8 @@ import { performance } from 'node:perf_hooks';
 
 const CONTINUE = /^(Continue|Continuar)$/;
 const CREATE_WORKSPACE = /^(Create my workspace|Crear mi espacio de trabajo)$/;
+const RECOVERY_CODES_TEST_ID = 'setup-recovery-codes';
+const RECOVERY_CONFIRM_TEST_ID = 'setup-recovery-confirm';
 const OPEN_USER_MENU = /^(?:Open user menu for|Abra el menú de usuario de) /i;
 const SIGN_OUT = /^(Sign out|Cerrar sesión)$/;
 const ENTER_WORKSPACE = /enter workspace|entrar al espacio de trabajo/i;
@@ -74,6 +76,8 @@ export async function claimInstallation(page, credentials, { timeoutMs }) {
     throw new Error('packaged renderer asked for a setup token instead of using the native claim');
   }
   await page.getByRole('button', { name: CREATE_WORKSPACE }).click();
+  await page.getByTestId(RECOVERY_CODES_TEST_ID).waitFor({ state: 'visible', timeout: timeoutMs });
+  await page.getByTestId(RECOVERY_CONFIRM_TEST_ID).click();
   await waitForWorkspace(page, timeoutMs);
 }
 

@@ -10,8 +10,13 @@
  * that the smoke script really uses it.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 import {
   CREDENTIAL_BANNER,
@@ -81,6 +86,14 @@ function recordedPage({ tokenFieldCount = 0 } = {}) {
     actions,
     locator,
     getByRole: (role, { name }) => clicker(`${role} ${name.source}`),
+    getByTestId: id => ({
+      waitFor: async () => {
+        actions.push(['wait', `[data-testid="${id}"]`]);
+      },
+      click: async () => {
+        actions.push(['click', `[data-testid="${id}"]`]);
+      },
+    }),
     waitForFunction: async () => {
       actions.push(['workspace']);
     },
@@ -139,11 +152,24 @@ test('claims the installation through both setup steps with the chosen owner', a
     actions,
     ([kind, target]) => kind === 'click' && /Create my workspace/.test(target)
   );
+  const recoveryCodes = indexOf(
+    actions,
+    ([kind, target]) => kind === 'wait' && target === '[data-testid="setup-recovery-codes"]'
+  );
+  const recoveryConfirm = indexOf(
+    actions,
+    ([kind, target]) => kind === 'click' && target === '[data-testid="setup-recovery-confirm"]'
+  );
+  const workspace = indexOf(actions, ([kind]) => kind === 'workspace');
 
   assert.ok(business < country && country < next, 'business step completes before continuing');
   assert.ok(
     next < email && email < confirm && confirm < create,
     'owner step completes before submitting'
+  );
+  assert.ok(
+    create < recoveryCodes && recoveryCodes < recoveryConfirm && recoveryConfirm < workspace,
+    'recovery codes step is acknowledged before entering the workspace'
   );
   assert.deepEqual(actions.at(-1), ['workspace'], 'the claim must land in the workspace');
   assert.ok(
@@ -264,4 +290,31 @@ test('fails loudly when an ordinary request never finishes', async () => {
     settleRenderer(page, requests, { quietMs: 100, timeoutMs: 300 }),
     /\(1 request\(s\) outstanding\)/
   );
+});
+
+test('mirrors every setup confirmation gate used by InstallationSetupPage and Electron setup E2E', () => {
+  const setupPage = readFileSync(
+    path.join(repoRoot, 'apps/web/src/features/auth/InstallationSetupPage.tsx'),
+    'utf8'
+  );
+  const electronSetup = readFileSync(
+    path.join(repoRoot, 'e2e/electron/installation-setup.spec.ts'),
+    'utf8'
+  );
+  const journey = readFileSync(
+    path.join(repoRoot, 'scripts/lib/packaged-first-use-journey.mjs'),
+    'utf8'
+  );
+
+  // Any setup confirmation step rendered by InstallationSetupPage and exercised
+  // by the Electron setup spec must also be driven by the packaged desktop smoke.
+  for (const testId of ['setup-recovery-codes', 'setup-recovery-confirm']) {
+    if (setupPage.includes(testId) && electronSetup.includes(testId)) {
+      assert.match(
+        journey,
+        new RegExp(`['"]${testId}['"]`),
+        `packaged-first-use-journey.mjs must handle ${testId} from InstallationSetupPage`
+      );
+    }
+  }
 });
