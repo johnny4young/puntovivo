@@ -121,6 +121,7 @@ overrides:
   'ws@>=8.0.0 <8.23.0': '8.23.1'
   'minimatch@<11.0.10': '11.0.10'
   'tar@<8.0.2': '8.0.4'
+  'semver@>=7.0.0 <7.8.6': '7.8.6'
 # Same-day releases stay exact and explicitly reviewed instead of relaxing the
 # age policy globally. xmldom
 # 0.9.12 is the published fix for the EntityReference serialization advisory

@@ -118,6 +118,16 @@
       "pins": {
         "tar@<8.0.2": "8.0.4"
       }
+    },
+    {
+      "category": "security-floor",
+      "reviewedOn": "2026-12-15",
+      "reviewBy": "2027-01-14",
+      "reason": "Patch semver GHSA-rfgr-cjwv-66j6, ReDoS in range parsing on 7.x prior to 7.8.6, runtime-reachable through electron-updater in desktop and tooling owners on ^7.x. Both 5.7.3 and 6.3.2 in the lockfile are already patched.",
+      "removalCriteria": "Remove this selector once every 7.x owner (including electron-updater) resolves semver 7.8.6 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
+      "pins": {
+        "semver@>=7.0.0 <7.8.6": "7.8.6"
+      }
     }
   ]
 }
