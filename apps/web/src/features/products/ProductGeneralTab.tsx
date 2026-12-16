@@ -160,7 +160,7 @@ export function ProductGeneralTab({
               <ScanLine aria-hidden="true" />
               <input
                 id="product-barcode"
-                className="w-full border-0 bg-transparent p-0 text-inherit outline-none placeholder:text-fg4"
+                className="w-full border-0 bg-transparent p-0 text-inherit outline-none"
                 placeholder={t('form.fields.barcodePlaceholder')}
                 aria-invalid={errors.barcode ? true : undefined}
                 {...form.register('barcode', {

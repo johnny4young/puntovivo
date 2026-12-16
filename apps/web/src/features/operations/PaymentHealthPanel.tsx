@@ -385,7 +385,7 @@ export function PaymentHealthPanel({
             <span className="pv-input">
               <input
                 type="text"
-                className="w-full border-0 bg-transparent p-0 text-secondary-900 placeholder:text-secondary-400 focus:outline-none focus:ring-0"
+                className="w-full border-0 bg-transparent p-0 text-secondary-900 focus:outline-none focus:ring-0"
                 placeholder={t('payments.outbox.actions.markSettledProviderTxPlaceholder')}
                 value={providerTxInput}
                 onChange={event => setProviderTxInput(event.target.value)}

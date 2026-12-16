@@ -198,7 +198,7 @@ export function CompanyAISettingsCard() {
               id="ai-model-input"
               type="text"
               list={supportedModelIds.length > 0 ? 'ai-model-options' : undefined}
-              className="w-full border-0 bg-transparent p-0 text-inherit outline-none placeholder:text-fg4"
+              className="w-full border-0 bg-transparent p-0 text-inherit outline-none"
               value={modelOverride}
               onChange={event => setModelLocal(event.target.value)}
               placeholder={t('aiSettings:card.modelPlaceholder', {

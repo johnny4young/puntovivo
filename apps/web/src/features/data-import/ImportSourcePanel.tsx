@@ -194,7 +194,7 @@ export function ImportSourcePanel({
             onChange={event => setPasteText(event.target.value)}
             onPaste={handleClipboardPaste}
             placeholder={t('paste.placeholder')}
-            className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-secondary-900 placeholder:text-secondary-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200 disabled:cursor-not-allowed disabled:opacity-60"
+            className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-secondary-900 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200 disabled:cursor-not-allowed disabled:opacity-60"
           />
           <div className="flex justify-end">
             <Button

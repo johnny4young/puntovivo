@@ -259,6 +259,7 @@
   --operator-control-radius: 0.75rem;
   --operator-panel-radius: 1.125rem;
   --operator-key-edge: rgb(12 35 51 / 0.18);
+  --field-highlight: rgb(255 255 255 / 0.7);
 
   /* semantic type tokens. Heads only ever consume these
    * (no inline font-size). Bumping a single heading rhythm is a
@@ -558,6 +559,7 @@
   --operator-critical-surface: oklch(0.287 0.072 22);
   --operator-critical-ink: oklch(0.77 0.136 26);
   --operator-key-edge: rgb(0 0 0 / 0.34);
+  --field-highlight: rgb(255 255 255 / 0.05);
 
   /* dark-mode shadow rule. Box shadows on a deep ink base are
    * effectively invisible, so the design system replaces elevation
