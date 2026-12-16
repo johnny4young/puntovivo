@@ -113,6 +113,8 @@ export const ENFORCED_PAIRS = [
   ['primary-50', 'primary-700'],
   ['success-50', 'success-700'],
   ['danger-50', 'danger-700'],
+  ['surface', 'fg3'],
+  ['surface-2', 'fg3'],
   ['surface', 'success-600'],
   ['surface', 'warning-600'],
   // Status text on its own tints, and on the inverted day-close panel.

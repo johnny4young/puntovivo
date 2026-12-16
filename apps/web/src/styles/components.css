@@ -730,10 +730,6 @@
     color: var(--fg1);
   }
 
-  .sales-command-input input::placeholder {
-    color: var(--fg3);
-  }
-
   .sales-command-hints {
     display: none;
     align-items: center;
@@ -2182,10 +2178,6 @@
     background: transparent;
     font-size: 0.8125rem;
     color: var(--fg2);
-  }
-
-  .sale-pay-tender-ref::placeholder {
-    color: var(--fg3);
   }
 
   .sale-pay-tender-method:focus-visible,
