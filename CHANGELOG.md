@@ -4,6 +4,14 @@ All notable product changes to Puntovivo are documented here.
 
 ---
 
+## [1.22.1](https://github.com/johnny4young/puntovivo/compare/v1.22.0...v1.22.1) (2026-12-16)
+
+
+### Correcciones
+
+* **deps:** raise semver security floor to 7.8.6 ([1e73ce4](https://github.com/johnny4young/puntovivo/commit/1e73ce42f8d6a1878484ab7d50c727d95f5b4269))
+* **release:** confirm recovery codes in packaged desktop smoke ([50462f0](https://github.com/johnny4young/puntovivo/commit/50462f0880e207b4518448a2864af9234528226f))
+
 ## [1.22.0](https://github.com/johnny4young/puntovivo/compare/v1.21.0...v1.22.0) (2026-12-15)
 
 
