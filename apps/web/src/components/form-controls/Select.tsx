@@ -213,7 +213,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
             <span
               className={cn(
                 'min-w-0 flex-1 truncate',
-                !selectedOption && 'text-secondary-400',
+                !selectedOption && 'text-fg3',
                 triggerLabelClassName
               )}
               title={selectedOption?.label ?? resolvedPlaceholder}

@@ -24,4 +24,11 @@ describe('Select trigger name', () => {
     render(<Select options={options} value="main" />);
     expect(screen.getByRole('button', { name: 'Main branch' })).not.toHaveAttribute('aria-label');
   });
+
+  it('uses the AA placeholder ink token when nothing is selected', () => {
+    render(<Select aria-label="Site" options={options} placeholder="Pick one" />);
+    const placeholder = screen.getByText('Pick one');
+    expect(placeholder).toHaveClass('text-fg3');
+    expect(placeholder).not.toHaveClass('text-secondary-400');
+  });
 });

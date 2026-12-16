@@ -637,3 +637,55 @@ test('findInvertedDarkPaletteOverrides catches low-step dark ink and inverted da
     []
   );
 });
+
+test('contrast gate enforces fg3 placeholder ink on field surfaces in both themes', async () => {
+  const source = readFileSync(REAL_THEME_URL, 'utf8');
+  const lightRegressed = source.replace(
+    '--fg3: oklch(0.507 0.03 240);',
+    '--fg3: oklch(0.644 0.027 239);'
+  );
+  assert.notEqual(lightRegressed, source, 'light --fg3 must exist in the real theme');
+  assert.equal(await runWithTheme(lightRegressed), 1);
+
+  const darkRegressed = source.replace(
+    '--fg3: oklch(0.713 0.033 238);',
+    '--fg3: oklch(0.55 0.045 240);'
+  );
+  assert.notEqual(darkRegressed, source, 'dark --fg3 must exist in the real theme');
+  assert.equal(await runWithTheme(darkRegressed), 1);
+});
+
+test('field surfaces use AA placeholders and a dimmed dark field highlight token', () => {
+  const baseCss = readFileSync(new URL('../apps/web/src/styles/base.css', import.meta.url), 'utf8');
+  const componentsCss = readFileSync(
+    new URL('../apps/web/src/styles/components.css', import.meta.url),
+    'utf8'
+  );
+  const themeCss = readFileSync(REAL_THEME_URL, 'utf8');
+
+  assert.match(baseCss, /::placeholder\s*\{[^}]*color:\s*var\(--fg3\);[^}]*opacity:\s*1;/);
+  assert.deepEqual(
+    [...componentsCss.matchAll(/[^\n]*::placeholder\s*\{\s*color:\s*var\(--fg3\);\s*\}/g)].map(m =>
+      m[0].trim()
+    ),
+    [],
+    'per-field ::placeholder color rules should defer to base.css'
+  );
+  assert.match(componentsCss, /\.pv-input\s+\.ph\s*\{[^}]*color:\s*var\(--fg3\);/);
+
+  const [light, dark] = resolveThemeScopes(extractScopes(themeCss));
+  assert.ok(light.declarations['field-highlight'], 'light theme must declare --field-highlight');
+  assert.ok(dark.declarations['field-highlight'], 'dark theme must declare --field-highlight');
+  const darkAlpha = Number(
+    dark.declarations['field-highlight'].match(/\/\s*([\d.]+)\s*\)/)?.[1] ?? NaN
+  );
+  assert.ok(
+    Number.isFinite(darkAlpha) && darkAlpha <= 0.15,
+    `dark --field-highlight alpha must stay subtle (<= 0.15), got ${dark.declarations['field-highlight']}`
+  );
+  assert.equal(
+    /inset 0 1px 0 rgb\(255 255 255 \/ 0\.7\)/.test(componentsCss),
+    false,
+    'fields must use var(--field-highlight) instead of hardcoded 70% white'
+  );
+});

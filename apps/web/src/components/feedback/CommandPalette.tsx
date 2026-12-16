@@ -344,7 +344,7 @@ function CommandPaletteBody({ onClose }: { onClose: () => void }) {
               : undefined
           }
           data-testid="command-palette-search"
-          className="w-full bg-transparent text-[14px] text-secondary-900 outline-none placeholder:text-secondary-500"
+          className="w-full bg-transparent text-[14px] text-secondary-900 outline-none"
         />
       </div>
       {orderedActions.length === 0 ? (

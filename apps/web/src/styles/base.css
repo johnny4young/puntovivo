@@ -15,6 +15,12 @@
     background: var(--background);
   }
 
+  /* Placeholders keep AA contrast on every field surface in both themes. */
+  ::placeholder {
+    color: var(--fg3);
+    opacity: 1;
+  }
+
   ::selection {
     background: color-mix(in oklch, var(--primary) 28%, white);
     color: var(--foreground);

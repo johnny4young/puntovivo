@@ -151,7 +151,7 @@ export function ProductQuickCreatePanel({
                 id="product-sku"
                 autoComplete="off"
                 aria-required="true"
-                className="w-full min-w-0 border-0 bg-transparent p-0 font-mono text-sm uppercase tracking-[0.06em] text-inherit outline-none placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-fg4"
+                className="w-full min-w-0 border-0 bg-transparent p-0 font-mono text-sm uppercase tracking-[0.06em] text-inherit outline-none placeholder:font-sans placeholder:normal-case placeholder:tracking-normal"
                 placeholder={t('fields.codePlaceholder')}
                 {...skuField}
                 onChange={event => {
