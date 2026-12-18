@@ -195,7 +195,7 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
         const expectedRssHref = `${prefix}/rss.xml`;
         assert.ok(
           html.includes(
-            `<link rel="alternate" type="application/rss+xml" title="Puntovivo Releases" href="${expectedRssHref}">`
+            `<link rel="alternate" type="application/rss+xml" title="${locale.footer.rssTitle}" href="${expectedRssHref}">`
           ),
           `${lang} landing must include the RSS alternate link under ${base}`
         );
@@ -207,7 +207,11 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
           `${lang} footer must include a subtle RSS link under ${base}`
         );
         assert.ok(html.includes('data-waitlist-form'), `${lang} landing must render WaitlistForm`);
-        assert.ok(html.includes(`action="${WAITLIST_ENDPOINT}"`));
+        const waitlistForm = html.match(/<form\b[^>]*data-waitlist-form[^>]*>/)?.[0] ?? '';
+        // Without the script a native submit must not post the email to the endpoint.
+        assert.doesNotMatch(waitlistForm, /\saction=/);
+        assert.ok(waitlistForm.includes(`data-endpoint="${WAITLIST_ENDPOINT}"`));
+        assert.match(html, /<button\b[^>]*class="[^"]*pv-waitlist-submit[^"]*"[^>]*\sdisabled/);
         assert.ok(html.includes(`data-lang="${lang}"`));
         assert.ok(html.includes('name="crossPromo"'));
         assert.ok(html.includes('aria-live="polite"'));

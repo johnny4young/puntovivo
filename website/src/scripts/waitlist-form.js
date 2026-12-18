@@ -13,31 +13,12 @@ import {
 let turnstileScriptPromise = null;
 
 function loadTurnstileScript() {
-  if (typeof window === 'undefined') return Promise.reject(new Error('no window'));
   if (window.turnstile && typeof window.turnstile.render === 'function') {
     return Promise.resolve(window.turnstile);
   }
   if (turnstileScriptPromise) return turnstileScriptPromise;
 
   turnstileScriptPromise = new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${TURNSTILE_SCRIPT_URL}"]`);
-    if (existing) {
-      existing.addEventListener(
-        'load',
-        () => resolve(window.turnstile),
-        { once: true }
-      );
-      existing.addEventListener(
-        'error',
-        () => {
-          turnstileScriptPromise = null;
-          reject(new Error('turnstile load failed'));
-        },
-        { once: true }
-      );
-      return;
-    }
-
     const script = document.createElement('script');
     script.src = TURNSTILE_SCRIPT_URL;
     script.async = true;
@@ -57,6 +38,8 @@ function loadTurnstileScript() {
     script.addEventListener(
       'error',
       () => {
+        // Drop the dead tag so a retry injects a fresh one instead of waiting on it.
+        script.remove();
         turnstileScriptPromise = null;
         reject(new Error('turnstile load failed'));
       },
@@ -68,11 +51,14 @@ function loadTurnstileScript() {
   return turnstileScriptPromise;
 }
 
+const TOKEN_WAIT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 15_000;
+
 for (const form of document.querySelectorAll('[data-waitlist-form]')) {
   const siteKey = (form.getAttribute('data-turnstile-site-key') || '').trim();
   const lang = form.getAttribute('data-lang') === 'en' ? 'en' : 'es';
   const rssHref = form.getAttribute('data-rss-href') || '/rss.xml';
-  const endpoint = form.getAttribute('action') || WAITLIST_ENDPOINT;
+  const endpoint = form.getAttribute('data-endpoint') || WAITLIST_ENDPOINT;
 
   const emailInput = form.querySelector('input[name="email"]');
   const crossPromoInput = form.querySelector('input[name="crossPromo"]');
@@ -89,13 +75,16 @@ for (const form of document.querySelectorAll('[data-waitlist-form]')) {
     success: form.getAttribute('data-msg-success') || '',
     alreadySubscribed: form.getAttribute('data-msg-already-subscribed') || '',
     error: form.getAttribute('data-msg-error') || '',
-    unconfiguredPrefix: form.getAttribute('data-msg-unconfigured-prefix') || '',
+    unconfigured: form.getAttribute('data-msg-unconfigured') || '',
     rssLabel: form.getAttribute('data-msg-rss-label') || 'RSS',
   };
 
   let widgetId = null;
   let turnstileToken = '';
+  let turnstileFailed = false;
   let turnstileMountPromise = null;
+  let tokenWaiters = [];
+  let inFlight = false;
   let emailTouched = false;
 
   function setStatus(state, text) {
@@ -107,13 +96,12 @@ for (const form of document.querySelectorAll('[data-waitlist-form]')) {
 
   function showUnconfiguredNote() {
     if (!statusEl) return;
-    statusEl.replaceChildren();
-    statusEl.dataset.state = 'info';
-    statusEl.append(document.createTextNode(msg.unconfiguredPrefix));
+    const [before, after = ''] = msg.unconfigured.split('{{rss}}');
     const link = document.createElement('a');
     link.href = rssHref;
     link.textContent = msg.rssLabel;
-    statusEl.append(link, document.createTextNode('.'));
+    statusEl.replaceChildren(before, link, after);
+    statusEl.dataset.state = 'info';
   }
 
   function setSubmitting(busy) {
@@ -122,10 +110,28 @@ for (const form of document.querySelectorAll('[data-waitlist-form]')) {
     if (submitLabel) submitLabel.textContent = busy ? msg.submitting : msg.submit;
   }
 
+  function settleTokenWaiters() {
+    for (const resolve of tokenWaiters) resolve(turnstileToken);
+    tokenWaiters = [];
+  }
+
+  // The widget issues its token asynchronously after render, so a submit that
+  // races the first challenge waits briefly instead of reporting it missing.
+  function waitForToken() {
+    if (turnstileToken || turnstileFailed || widgetId === null) {
+      return Promise.resolve(turnstileToken);
+    }
+    return new Promise(resolve => {
+      tokenWaiters.push(resolve);
+      setTimeout(() => resolve(turnstileToken), TOKEN_WAIT_MS);
+    });
+  }
+
   function mountTurnstile() {
     if (!siteKey || !turnstileHost) return Promise.resolve(null);
     if (turnstileMountPromise) return turnstileMountPromise;
 
+    turnstileFailed = false;
     turnstileHost.hidden = false;
     turnstileMountPromise = loadTurnstileScript()
       .then(turnstile => {
@@ -137,7 +143,12 @@ for (const form of document.querySelectorAll('[data-waitlist-form]')) {
           language: lang,
           callback(token) {
             turnstileToken = token || '';
-            if (statusEl?.dataset.state === 'error' && statusEl.textContent === msg.missingCaptcha) {
+            turnstileFailed = false;
+            settleTokenWaiters();
+            if (
+              statusEl?.dataset.state === 'error' &&
+              statusEl.textContent === msg.missingCaptcha
+            ) {
               setStatus('idle', '');
             }
           },
@@ -146,11 +157,16 @@ for (const form of document.querySelectorAll('[data-waitlist-form]')) {
           },
           'error-callback'() {
             turnstileToken = '';
+            turnstileFailed = true;
+            settleTokenWaiters();
           },
         });
         return widgetId;
       })
       .catch(() => {
+        // A blocked or failed script leaves nothing to complete: hide the empty slot.
+        turnstileFailed = true;
+        turnstileHost.hidden = true;
         turnstileMountPromise = null;
         return null;
       });
@@ -196,6 +212,7 @@ for (const form of document.querySelectorAll('[data-waitlist-form]')) {
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (inFlight) return;
 
     if (!siteKey) {
       showUnconfiguredNote();
@@ -211,52 +228,50 @@ for (const form of document.querySelectorAll('[data-waitlist-form]')) {
     }
     emailInput?.setAttribute('aria-invalid', 'false');
 
-    await mountTurnstile();
-    const token =
-      turnstileToken ||
-      (widgetId !== null && typeof window.turnstile?.getResponse === 'function'
-        ? String(window.turnstile.getResponse(widgetId) || '').trim()
-        : '');
-
-    if (!token) {
-      setStatus('error', msg.missingCaptcha);
-      return;
-    }
-
-    const payload = buildWaitlistPayload({
-      email,
-      lang,
-      crossPromo: Boolean(crossPromoInput?.checked),
-      turnstileToken: token,
-    });
-
+    inFlight = true;
     setSubmitting(true);
     setStatus('idle', '');
     try {
+      await mountTurnstile();
+      const token = await waitForToken();
+      if (!token) {
+        setStatus('error', turnstileFailed ? msg.error : msg.missingCaptcha);
+        return;
+      }
+
+      const payload = buildWaitlistPayload({
+        email,
+        lang,
+        crossPromo: Boolean(crossPromoInput?.checked),
+        turnstileToken: token,
+      });
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
 
+      // Tokens are single-use, so every answer from the endpoint needs a fresh one.
+      resetTurnstile();
       if (response.ok) {
         form.reset();
         emailTouched = false;
-        emailInput?.setAttribute('aria-invalid', 'false');
-        resetTurnstile();
         setStatus('success', msg.success);
       } else if (response.status === 409) {
-        resetTurnstile();
         setStatus('info', msg.alreadySubscribed);
       } else {
-        resetTurnstile();
         setStatus('error', msg.error);
       }
     } catch {
       resetTurnstile();
       setStatus('error', msg.error);
     } finally {
+      inFlight = false;
       setSubmitting(false);
     }
   });
+
+  // Submit stays disabled in the static HTML so no native post runs without this handler.
+  if (submitButton) submitButton.disabled = false;
 }

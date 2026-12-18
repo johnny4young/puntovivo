@@ -9,7 +9,7 @@ import { SITE_ORIGIN } from './routeMeta.js';
 import { REPO_URL } from './release.js';
 
 export const RSS_FEED_URL = `${SITE_ORIGIN}/rss.xml`;
-export const RSS_CHANNEL_TITLE = 'Puntovivo Releases';
+export const RSS_CHANNEL_TITLE = 'Versiones de Puntovivo';
 export const RSS_CHANNEL_LINK = `${SITE_ORIGIN}/releases/`;
 export const RSS_CHANNEL_DESCRIPTION =
   'Notas de versión y cambios recientes de Puntovivo, POS local-first y open source para el comercio en Colombia y LatAm.';
@@ -22,12 +22,16 @@ const RELEASE_HEADING_RE =
 
 /** Escape XML special characters for safe element text and attribute values. */
 export function escapeXml(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;');
+  return (
+    String(value ?? '')
+      // XML 1.0 forbids C0 controls other than tab/LF/CR, plus U+FFFE/U+FFFF.
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;')
+  );
 }
 
 /** Convert an ISO calendar date (YYYY-MM-DD) to an RFC 822 UTC date string. */
@@ -51,17 +55,39 @@ export function toRfc822Date(isoDate) {
   return date.toUTCString();
 }
 
-/** Strip noisy markdown link syntax from release bullets for plain-text RSS descriptions. */
+/** Strip commit links, markdown links and bold markers from release notes. */
 export function cleanChangelogBody(rawBody) {
   return String(rawBody ?? '')
     .replace(/\r\n/g, '\n')
     .replace(/\s*\(\[[0-9a-f]{7,40}\]\(https?:\/\/[^)]+\)\)/gi, '')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/^###\s+(.+)$/gm, '$1:')
-    .replace(/^\*\s+/gm, '• ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/** Render cleaned release notes as minimal HTML (headings, bullet lists, paragraphs). */
+export function changelogBodyToHtml(rawBody) {
+  const blocks = [];
+  let items = [];
+  const closeList = () => {
+    if (items.length) blocks.push(`<ul>${items.join('')}</ul>`);
+    items = [];
+  };
+  for (const raw of cleanChangelogBody(rawBody).split('\n')) {
+    const line = raw.trim();
+    const heading = /^#{3,6}\s+(.+)$/.exec(line);
+    const bullet = /^[*-]\s+(.+)$/.exec(line);
+    if (bullet) {
+      items.push(`<li>${escapeXml(bullet[1])}</li>`);
+      continue;
+    }
+    closeList();
+    if (heading) blocks.push(`<h3>${escapeXml(heading[1])}</h3>`);
+    else if (line) blocks.push(`<p>${escapeXml(line)}</p>`);
+  }
+  closeList();
+  return blocks.join('');
 }
 
 /**
@@ -76,14 +102,14 @@ export function parseChangelog(markdown, { maxItems = DEFAULT_MAX_ITEMS } = {}) 
 
   const flush = () => {
     if (!current) return;
-    const summary = cleanChangelogBody(current.lines.join('\n'));
+    const summary = changelogBodyToHtml(current.lines.join('\n'));
     entries.push({
       version: current.version,
       date: current.date,
       pubDate: toRfc822Date(current.date),
       link: `${REPO_URL}/releases/tag/v${current.version}`,
       compareUrl: current.compareUrl || null,
-      description: summary || `Puntovivo v${current.version}`,
+      description: summary || `<p>Puntovivo v${current.version}</p>`,
     });
     current = null;
   };
@@ -92,6 +118,9 @@ export function parseChangelog(markdown, { maxItems = DEFAULT_MAX_ITEMS } = {}) 
     if (line.startsWith('## ')) {
       flush();
       const match = RELEASE_HEADING_RE.exec(line.trim());
+      if (!match && /\d+\.\d+\.\d+/.test(line)) {
+        throw new Error(`rss: unrecognized release heading "${line.trim()}"`);
+      }
       if (match) {
         const version = match[1] || match[3];
         const compareUrl = match[2] || null;
@@ -149,12 +178,12 @@ export function buildRssXml(markdown, options = {}) {
   ].join('\n');
 }
 
-/** Read the repository root CHANGELOG.md from either website/ or repo root cwd. */
+/**
+ * Read the repository root CHANGELOG.md from either the repo root or website/ cwd.
+ * Astro bundles this module for prerendering, so import.meta.url does not point at src/.
+ */
 export function readChangelog(cwd = process.cwd()) {
-  const candidates = [
-    path.resolve(cwd, '../CHANGELOG.md'),
-    path.resolve(cwd, 'CHANGELOG.md'),
-  ];
+  const candidates = [path.resolve(cwd, 'CHANGELOG.md'), path.resolve(cwd, '../CHANGELOG.md')];
   const found = candidates.find(candidate => existsSync(candidate));
   if (!found) {
     throw new Error(`rss: CHANGELOG.md not found (checked ${candidates.join(', ')})`);

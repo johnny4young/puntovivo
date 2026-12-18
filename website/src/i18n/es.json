@@ -548,7 +548,7 @@
         "Sincronización entre sedes",
         "Sin servidor propio que administrar"
       ],
-      "cta": "Avísame cuando salga"
+      "cta": "Avíseme cuando salga"
     }
   },
   "faq": {
@@ -595,7 +595,7 @@
     "desc": "Deje su correo para enterarse cuando abran los pilotos en Colombia, la nube gestionada multi-sede y el POS electrónico DIAN.",
     "emailLabel": "Correo electrónico",
     "emailPlaceholder": "nombre@negocio.co",
-    "crossPromo": "También avísame cuando lance nuevas apps",
+    "crossPromo": "Avíseme también cuando salgan nuevas apps",
     "submit": "Unirme a la lista",
     "submitting": "Enviando…",
     "invalidEmail": "Ingrese un correo electrónico válido (ejemplo: nombre@negocio.co).",
@@ -603,7 +603,7 @@
     "success": "Listo. Quedó registrado en la lista de espera.",
     "alreadySubscribed": "Ese correo ya está en la lista de espera.",
     "error": "No se pudo registrar ahora. Intente de nuevo más tarde.",
-    "unconfiguredPrefix": "La lista de espera aún no está activa en este entorno. Siga los lanzamientos por ",
+    "unconfigured": "La lista de espera aún no está activa en este entorno. Siga los lanzamientos por {{rss}}.",
     "rssLabel": "RSS"
   },
   "cta": {
@@ -612,6 +612,7 @@
     "demo": "Solicite una demo"
   },
   "footer": {
+    "rssTitle": "Versiones de Puntovivo",
     "tagline": "POS, inventario y compras para el comercio de LatAm. Open source, local-first, bilingüe.",
     "productTitle": "Producto",
     "productLinks": [

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -51,19 +52,49 @@ test('RSS parser handles both linked and plain release-please headings and escap
     xml.includes(`<atom:link rel="self" href="${RSS_FEED_URL}" type="application/rss+xml" />`),
     'RSS feed must declare its atom:link self URL'
   );
-  assert.ok(xml.includes('&lt;Invoice&gt; &amp; &quot;totals&quot; &apos;safe&apos;'));
-  assert.doesNotMatch(xml, /<Invoice>/);
+  // Descriptions are HTML that readers decode once, so text is escaped twice.
+  assert.ok(xml.includes('&lt;h3&gt;Correcciones&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;fiscal:'));
+  assert.ok(xml.includes('&amp;lt;Invoice&amp;gt; &amp;amp; &amp;quot;totals&amp;quot;'));
+  assert.doesNotMatch(xml, /<Invoice>|[^;]&lt;Invoice&gt;/);
   assert.doesNotMatch(xml, /1e73ce4/);
 });
 
 test('RSS parser fails closed on empty or unparseable changelogs and rejects invalid dates', () => {
-  for (const empty of ['', '   \n\n', '# Changelog\n\nNo releases yet.\n', '## [2026-04-22]\n* note\n']) {
+  for (const empty of [
+    '',
+    '   \n\n',
+    '# Changelog\n\nNo releases yet.\n',
+    '## [2026-04-22]\n* note\n',
+  ]) {
     assert.throws(() => parseChangelog(empty), /0 release entries/);
     assert.throws(() => buildRssXml(empty), /0 release entries/);
   }
   assert.throws(() => toRfc822Date('2026-02-31'), /non-existent calendar date/);
   assert.throws(() => toRfc822Date('not-a-date'), /invalid ISO date/);
   assert.equal(escapeXml(`a&b<c>d"e'f`), 'a&amp;b&lt;c&gt;d&quot;e&apos;f');
+  assert.equal(escapeXml('a\u0000b\u001Fc\u000Bd\te\nf\uFFFE'), 'abcd\te\nf');
+});
+
+test('RSS parser rejects a version heading it cannot parse instead of dropping it', () => {
+  const renamed =
+    '## [puntovivo-v2.0.0](https://x.test) (2026-12-20)\n* a\n\n## 1.22.0 (2026-12-15)\n* b\n';
+  assert.throws(() => parseChangelog(renamed), /unrecognized release heading/);
+  const undated = '## 1.22.0 (2026-12-15)\n* b\n\n## [2026-04-22]\n* legacy note\n';
+  assert.equal(parseChangelog(undated).length, 1);
+});
+
+test('readChangelog prefers the working directory over its parent', () => {
+  const parent = mkdtempSync(path.join(os.tmpdir(), 'puntovivo-rss-'));
+  try {
+    const repo = path.join(parent, 'repo');
+    mkdirSync(path.join(repo, 'website'), { recursive: true });
+    writeFileSync(path.join(parent, 'CHANGELOG.md'), 'outside');
+    writeFileSync(path.join(repo, 'CHANGELOG.md'), 'inside');
+    assert.equal(readChangelog(repo), 'inside');
+    assert.equal(readChangelog(path.join(repo, 'website')), 'inside');
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 });
 
 test('RSS generator parses the repository CHANGELOG.md into valid RSS 2.0 XML', () => {
@@ -75,6 +106,9 @@ test('RSS generator parses the repository CHANGELOG.md into valid RSS 2.0 XML', 
   }
   const xml = buildRssXml(markdown);
   assert.ok(xml.includes(`<title>Puntovivo v${items[0].version}</title>`));
+  // The feed is Spanish, so its channel title is the es page's alternate-link title.
+  const es = JSON.parse(readFileSync(path.join(website, 'src/i18n/es.json'), 'utf8'));
+  assert.ok(xml.includes(`<title>${es.footer.rssTitle}</title>`));
   assert.ok(xml.includes(`<pubDate>${items[0].pubDate}</pubDate>`));
 });
 
@@ -114,4 +148,18 @@ test('WaitlistForm source uses zero left accent bars', () => {
   const source = readFileSync(path.join(website, 'src/components/WaitlistForm.astro'), 'utf8');
   assert.doesNotMatch(source, /border-left\b|border-inline-start\b/i);
   assert.doesNotMatch(source, /box-shadow\s*:\s*inset/i);
+});
+
+test('WaitlistForm placeholder stays readable and the inactive notice is one message', () => {
+  const source = readFileSync(path.join(website, 'src/components/WaitlistForm.astro'), 'utf8');
+  assert.match(source, /\.pv-waitlist-input::placeholder\s*\{\s*color:\s*var\(--fg3\)/);
+  for (const lang of ['es', 'en']) {
+    const locale = JSON.parse(readFileSync(path.join(website, `src/i18n/${lang}.json`), 'utf8'));
+    assert.equal(
+      locale.waitlist.unconfigured.split('{{rss}}').length,
+      2,
+      `${lang} needs one {{rss}}`
+    );
+    assert.equal(locale.waitlist.unconfiguredPrefix, undefined);
+  }
 });

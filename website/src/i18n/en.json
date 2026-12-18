@@ -603,7 +603,7 @@
     "success": "You're on the waitlist. We'll be in touch.",
     "alreadySubscribed": "That email is already on the waitlist.",
     "error": "Could not join right now. Please try again later.",
-    "unconfiguredPrefix": "The waitlist is not active in this environment yet. Follow releases via ",
+    "unconfigured": "The waitlist is not active in this environment yet. Follow releases via {{rss}}.",
     "rssLabel": "RSS"
   },
   "cta": {
@@ -612,6 +612,7 @@
     "demo": "Book a demo"
   },
   "footer": {
+    "rssTitle": "Puntovivo releases",
     "tagline": "POS, inventory and purchasing for LatAm retail. Open source, local-first, bilingual.",
     "productTitle": "Product",
     "productLinks": [

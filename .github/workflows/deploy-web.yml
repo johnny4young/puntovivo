@@ -94,7 +94,13 @@ jobs:
         env:
           SITE_BASE_PATH: /
           PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
-        run: pnpm run build
+        # Without the key the waitlist the pricing CTA points at would ship inactive.
+        run: |
+          if [ -z "$PUBLIC_TURNSTILE_SITE_KEY" ]; then
+            echo "::error::Repository variable PUBLIC_TURNSTILE_SITE_KEY is empty"
+            exit 1
+          fi
+          pnpm run build
 
       - name: Deploy to Cloudflare Pages
         env:

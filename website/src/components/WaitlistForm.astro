@@ -30,11 +30,10 @@ const rssHref = assetHref(base, '/rss.xml');
 
   <form
     class="pv-waitlist-form"
-    method="post"
-    action={WAITLIST_ENDPOINT}
     novalidate
     aria-labelledby={headingId}
     data-waitlist-form
+    data-endpoint={WAITLIST_ENDPOINT}
     data-lang={lang}
     data-rss-href={rssHref}
     data-turnstile-site-key={turnstileSiteKey}
@@ -45,7 +44,7 @@ const rssHref = assetHref(base, '/rss.xml');
     data-msg-success={t('waitlist.success')}
     data-msg-already-subscribed={t('waitlist.alreadySubscribed')}
     data-msg-error={t('waitlist.error')}
-    data-msg-unconfigured-prefix={t('waitlist.unconfiguredPrefix')}
+    data-msg-unconfigured={t('waitlist.unconfigured')}
     data-msg-rss-label={t('waitlist.rssLabel')}
   >
     <div class="pv-waitlist-field">
@@ -65,7 +64,7 @@ const rssHref = assetHref(base, '/rss.xml');
           aria-invalid="false"
           placeholder={t('waitlist.emailPlaceholder')}
         />
-        <button class="pv-btn pv-btn-primary pv-waitlist-submit" type="submit">
+        <button class="pv-btn pv-btn-primary pv-waitlist-submit" type="submit" disabled>
           <span data-waitlist-submit-label>{t('waitlist.submit')}</span>
         </button>
       </div>
@@ -166,7 +165,7 @@ const rssHref = assetHref(base, '/rss.xml');
   }
 
   .pv-waitlist-input::placeholder {
-    color: var(--fg4);
+    color: var(--fg3);
   }
 
   .pv-waitlist-input:focus-visible {
