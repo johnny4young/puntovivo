@@ -596,6 +596,7 @@
     "emailLabel": "Correo electrónico",
     "emailPlaceholder": "nombre@negocio.co",
     "crossPromo": "Avíseme también cuando salgan nuevas apps",
+    "consent": "Al enviar, autoriza usar su correo solo para avisarle del piloto en Colombia y, si marca la casilla, de nuevas apps.",
     "submit": "Unirme a la lista",
     "submitting": "Enviando…",
     "invalidEmail": "Ingrese un correo electrónico válido (ejemplo: nombre@negocio.co).",

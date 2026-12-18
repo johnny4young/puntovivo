@@ -596,6 +596,7 @@
     "emailLabel": "Email",
     "emailPlaceholder": "owner@store.co",
     "crossPromo": "Also notify me when new apps launch",
+    "consent": "By submitting, you authorize us to use your email only to notify you about the Colombia pilot and, if you check the box, about new apps.",
     "submit": "Join waitlist",
     "submitting": "Joining…",
     "invalidEmail": "Enter a valid email address (for example: owner@store.co).",

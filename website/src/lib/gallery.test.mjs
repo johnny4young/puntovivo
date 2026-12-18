@@ -217,6 +217,12 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
         assert.ok(html.includes('aria-live="polite"'));
         assert.ok(html.includes(locale.waitlist.submit));
         assert.ok(html.includes(locale.waitlist.crossPromo));
+        assert.match(locale.waitlist.consent ?? '', /\S/, `${lang} needs waitlist.consent copy`);
+        assert.match(
+          html,
+          new RegExp(`<p class="pv-waitlist-consent"[^>]*>${locale.waitlist.consent}</p>`),
+          `${lang} waitlist must render its consent line`
+        );
         assert.doesNotMatch(
           html,
           /<script\b[^>]*challenges\.cloudflare\.com/i,

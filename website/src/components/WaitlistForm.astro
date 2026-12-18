@@ -18,6 +18,7 @@ const turnstileSiteKey = getTurnstileSiteKey({
 const headingId = `${idPrefix}-title`;
 const emailId = `${idPrefix}-email`;
 const crossPromoId = `${idPrefix}-cross-promo`;
+const consentId = `${idPrefix}-consent`;
 const rssHref = assetHref(base, '/rss.xml');
 ---
 
@@ -32,6 +33,7 @@ const rssHref = assetHref(base, '/rss.xml');
     class="pv-waitlist-form"
     novalidate
     aria-labelledby={headingId}
+    aria-describedby={consentId}
     data-waitlist-form
     data-endpoint={WAITLIST_ENDPOINT}
     data-lang={lang}
@@ -74,6 +76,8 @@ const rssHref = assetHref(base, '/rss.xml');
       <input type="checkbox" id={crossPromoId} name="crossPromo" value="true" />
       <label for={crossPromoId}>{t('waitlist.crossPromo')}</label>
     </div>
+
+    <p class="pv-waitlist-consent" id={consentId}>{t('waitlist.consent')}</p>
 
     <div class="pv-waitlist-turnstile" data-waitlist-turnstile hidden></div>
 
@@ -162,6 +166,13 @@ const rssHref = assetHref(base, '/rss.xml');
     transition:
       border-color 180ms ease,
       box-shadow 180ms ease;
+  }
+
+  .pv-waitlist-consent {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--fg3);
   }
 
   .pv-waitlist-input::placeholder {
