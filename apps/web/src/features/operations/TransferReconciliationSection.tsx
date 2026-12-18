@@ -18,7 +18,7 @@
  *
  * @module features/operations/TransferReconciliationSection
  */
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -55,9 +55,14 @@ import {
 /** A hook-safe tender used while no row is selected. */
 const NO_TENDER: ManualDepositTender = { saleId: '', salePaymentId: '', expectedAmount: 0 };
 
+const ResolveTransferDialog = lazy(() =>
+  import('./ResolveTransferDialog').then(module => ({ default: module.ResolveTransferDialog }))
+);
+
 export function TransferReconciliationSection(): React.ReactElement {
   const { t } = useTranslation('operations');
   const [selectedTarget, setSelectedTarget] = useState<TransferReconciliationRow | null>(null);
+  const [resolveTarget, setResolveTarget] = useState<TransferReconciliationRow | null>(null);
 
   const transferQuery = trpc.payments.transferReconciliation.useQuery(
     // Counters cover today; the rows keep every pending tender, whatever its day.
@@ -265,9 +270,28 @@ export function TransferReconciliationSection(): React.ReactElement {
                           </td>
                           <td className="muted">{formatDateTime(row.createdAt)}</td>
                           <td>
-                            <div className="flex items-center justify-end gap-2">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              {row.confirmationStatus === 'needs_reconciliation' && (
+                                <Button
+                                  type="button"
+                                  size="compact"
+                                  disabled={blocked}
+                                  title={disabledReason}
+                                  aria-description={disabledReason}
+                                  onClick={() => {
+                                    if (blocked) return;
+                                    setResolveTarget(row);
+                                  }}
+                                  data-testid={`transfer-resolve-${row.salePaymentId}`}
+                                  variant="outline"
+                                >
+                                  <Scale aria-hidden="true" />
+                                  {t('payments.transfers.actions.resolve')}
+                                </Button>
+                              )}
                               <Button
                                 type="button"
+                                size="compact"
                                 disabled={blocked}
                                 title={disabledReason}
                                 aria-description={disabledReason}
@@ -310,6 +334,15 @@ export function TransferReconciliationSection(): React.ReactElement {
         tender={depositTender}
         deposit={deposit}
       />
+      {resolveTarget !== null && (
+        <Suspense fallback={null}>
+          <ResolveTransferDialog
+            key={resolveTarget.salePaymentId}
+            row={resolveTarget}
+            onClose={() => setResolveTarget(null)}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

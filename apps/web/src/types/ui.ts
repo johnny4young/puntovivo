@@ -164,6 +164,7 @@ export type AuditLogAction =
   | 'sale_payment.transfer_manual_confirmed'
   | 'sale_payment.transfer_rejected'
   | 'sale_payment.transfer_needs_reconciliation'
+  | 'sale_payment.transfer_reconciliation_resolved'
   | 'sale_payment.transfer_cancelled'
   | 'payment.provider_response'
   // static QR presentation lifecycle: shown, linked to a sale, closed by an

@@ -217,6 +217,43 @@ export const registerManualDepositInput = z
  * client never sums deposits on its own. Purely additive: no input contract
  * changes.
  */
+export const transferReconciliationResolutionEnum = z.enum([
+  'accept_shortfall',
+  'surplus_refunded',
+  'surplus_kept',
+  'reject',
+  'void_deposit',
+]);
+export type TransferReconciliationResolution = z.infer<typeof transferReconciliationResolutionEnum>;
+
+/** Manager/admin decision to resolve a transfer tender parked in `needs_reconciliation`. */
+export const resolveTransferReconciliationInput = z
+  .object({
+    siteId: z.string().trim().min(1).max(64),
+    saleId: z.string().trim().min(1).max(64),
+    salePaymentId: z.string().trim().min(1).max(64),
+    resolution: transferReconciliationResolutionEnum,
+    note: z.string().trim().min(3).max(500),
+    idempotencyKey: z.string().trim().min(1).max(128),
+    /** Required when `resolution === 'void_deposit'`: identifies the deposit movement to void. */
+    voidDepositKey: z.string().trim().min(1).max(128).optional(),
+  })
+  .strict()
+  .refine(data => data.resolution !== 'void_deposit' || Boolean(data.voidDepositKey), {
+    message: 'voidDepositKey is required when voiding a mistyped deposit',
+    path: ['voidDepositKey'],
+  });
+
+export const pendingTransferDepositOutput = z
+  .object({
+    auditLogId: z.string().min(1),
+    idempotencyKey: z.string().nullable(),
+    verifiedAmount: z.number().positive(),
+    reference: z.string().nullable(),
+    recordedAt: z.string(),
+  })
+  .strict();
+
 export const pendingTransferRowOutput = z
   .object({
     salePaymentId: z.string().min(1),
@@ -238,6 +275,8 @@ export const pendingTransferRowOutput = z
     appliedAmount: z.number().nonnegative(),
     /** Received money above the tender: reported, never applied to the sale. */
     surplusAmount: z.number().nonnegative(),
+    /** Active (non-voided) applied deposits recorded for this tender. */
+    deposits: z.array(pendingTransferDepositOutput).optional(),
   })
   .strict();
 export type PendingTransferRowOutput = z.infer<typeof pendingTransferRowOutput>;

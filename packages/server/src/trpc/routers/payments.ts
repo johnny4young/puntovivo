@@ -56,6 +56,7 @@ import {
   listPendingTransfers,
   presentationReconciliationCounters,
   registerManualDeposit,
+  resolveTransferReconciliation,
   transferDepositMetrics,
   transferReconciliationCounters,
 } from '../../services/payments/transfer-reconciliation.js';
@@ -83,6 +84,7 @@ import {
   pendingTransfersInput,
   presentationInput,
   registerManualDepositInput,
+  resolveTransferReconciliationInput,
   startPresentationInput,
   transferReconciliationInput,
 } from '../schemas/payments.js';
@@ -259,6 +261,23 @@ export const paymentsRouter = router({
         valueDate: input.valueDate ?? null,
         note: input.note ?? null,
         idempotencyKey: input.idempotencyKey,
+      });
+    }),
+
+  resolveTransferReconciliation: managerOrAdminProcedure
+    .input(resolveTransferReconciliationInput)
+    .mutation(async ({ ctx, input }) => {
+      await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+      return resolveTransferReconciliation(ctx.db, {
+        tenantId: ctx.tenantId,
+        siteId: input.siteId,
+        actorId: ctx.user!.id,
+        saleId: input.saleId,
+        salePaymentId: input.salePaymentId,
+        resolution: input.resolution,
+        note: input.note,
+        idempotencyKey: input.idempotencyKey,
+        voidDepositKey: input.voidDepositKey,
       });
     }),
 

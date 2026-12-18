@@ -667,8 +667,42 @@
       },
       "actions": {
         "deposit": "Record deposit",
+        "resolve": "Resolve",
         "noPermission": "Only a manager or administrator can record a deposit",
         "noSite": "This tender has no destination site, so it cannot be reconciled from here"
+      },
+      "resolveDialog": {
+        "title": "Resolve transfer reconciliation",
+        "summaryHeading": "Tender summary",
+        "sale": "Sale",
+        "expected": "Expected",
+        "applied": "Applied",
+        "surplus": "Surplus",
+        "shortfall": "Shortfall",
+        "resolutionLabel": "Resolution",
+        "options": {
+          "surplus_refunded": "Surplus refunded to customer",
+          "surplus_refundedHint": "Confirms the tender and records that the excess was returned.",
+          "surplus_kept": "Surplus kept as credit or tip",
+          "surplus_keptHint": "Confirms the tender and closes the excess without changing the sale.",
+          "accept_shortfall": "Accept partial amount",
+          "accept_shortfallHint": "Confirms the tender with the verified deposit and leaves the difference audited.",
+          "void_deposit": "Void mistyped deposit",
+          "void_depositHint": "Marks a deposit entry as voided and recalculates the tender state.",
+          "reject": "Reject transfer",
+          "rejectHint": "Marks the tender rejected when no valid bank credit supports the sale."
+        },
+        "depositLabel": "Deposit to void",
+        "depositOption": "{{amount}} · {{date}}",
+        "depositOptionWithRef": "{{amount}} · Ref {{reference}} · {{date}}",
+        "noteLabel": "Audit note",
+        "notePlaceholder": "State the bank check, refund receipt, or reason for this decision",
+        "noteRequired": "Enter at least 3 characters explaining the resolution.",
+        "cancel": "Cancel",
+        "confirm": "Confirm resolution",
+        "saving": "Resolving...",
+        "success": "Transfer reconciliation resolved",
+        "error": "Could not resolve the transfer reconciliation"
       },
       "emptyTitle": "No transfers to reconcile",
       "emptyState": "No transfer tender is waiting for a bank match right now."
@@ -910,6 +944,8 @@
     "TRANSFER_DESTINATION_DUPLICATE": "This site already has that destination.",
     "TRANSFER_DESTINATION_LIMIT_REACHED": "This site already has {{max}} transfer destinations. Remove one to add another.",
     "TRANSFER_DESTINATION_NOT_FOUND": "That transfer destination no longer exists. Reload and try again.",
-    "TRANSFER_DESTINATION_ORDER_INVALID": "The transfer destinations changed while you were sorting them. Reload and try again."
+    "TRANSFER_DESTINATION_ORDER_INVALID": "The transfer destinations changed while you were sorting them. Reload and try again.",
+    "TRANSFER_RECONCILIATION_INVALID_STATE": "This transfer tender is no longer awaiting reconciliation or cannot apply that resolution.",
+    "TRANSFER_RESOLUTION_IDEMPOTENCY_CONFLICT": "That reconciliation key was already used with a different resolution."
   }
 }

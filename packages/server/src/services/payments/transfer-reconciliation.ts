@@ -26,14 +26,21 @@ import {
   type DepositAccumulation,
   type DepositAccumulationStatus,
 } from '../../application/sales/transfer-adjustment.js';
-import { isTransferConfirmed } from '../../application/sales/transfer-confirmation.js';
+import {
+  canTransition,
+  isTransferConfirmed,
+} from '../../application/sales/transfer-confirmation.js';
+import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
+import type { TransferReconciliationResolution } from '../../trpc/schemas/payments.js';
 import { writeAuditLog } from '../audit-logs.js';
 
 const PENDING_STATUSES = ['pending', 'customer_reported', 'needs_reconciliation'] as const;
 
 /** The immutable audit action that records one deposit movement. */
 const DEPOSIT_AUDIT_ACTION = 'sale_payment.transfer_manual_confirmed';
+/** The immutable audit action that records a manager/admin reconciliation resolution. */
+const RESOLUTION_AUDIT_ACTION = 'sale_payment.transfer_reconciliation_resolved';
 
 /**
  * Why a recorded deposit was never applied to its tender.
@@ -51,6 +58,14 @@ function notAppliedReasonFor(
   if (status === 'rejected') return 'tender_rejected';
   if (status === 'cancelled') return 'tender_cancelled';
   return null;
+}
+
+export interface PendingTransferDeposit {
+  auditLogId: string;
+  idempotencyKey: string | null;
+  verifiedAmount: number;
+  reference: string | null;
+  recordedAt: string;
 }
 
 export interface PendingTransferRow {
@@ -74,10 +89,13 @@ export interface PendingTransferRow {
   appliedAmount: number;
   /** Received money above `amount`: reported, never applied to the sale. */
   surplusAmount: number;
+  /** Active (non-voided) applied deposits recorded for this tender. */
+  deposits?: PendingTransferDeposit[];
 }
 
 /** One recorded deposit movement, as the immutable audit chain preserves it. */
 interface RecordedDeposit {
+  auditLogId: string;
   salePaymentId: string;
   /** The movement's own amount (never the tender's running total). */
   verifiedAmount: number;
@@ -87,6 +105,7 @@ interface RecordedDeposit {
   surplusAmount: number;
   status: DepositAccumulationStatus;
   idempotencyKey: string | null;
+  reference: string | null;
   /**
    * Set when the movement was recorded against a dead tender and therefore
    * never applied. Any recorded reason counts as not applied, so a value a
@@ -97,6 +116,24 @@ interface RecordedDeposit {
   recordedAt?: string;
 }
 
+interface RecordedResolution {
+  saleId: string;
+  salePaymentId: string;
+  resolution: TransferReconciliationResolution;
+  newStatus: TransferConfirmationStatus;
+  appliedAmount: number;
+  remainingAmount: number;
+  surplusAmount: number;
+  idempotencyKey: string | null;
+  voidedDepositKey: string | null;
+  voidedAuditLogId: string | null;
+}
+
+interface ResolutionEffects {
+  voidedDepositKeys: Set<string>;
+  surplusResolvedTenders: Set<string>;
+}
+
 /**
  * Read one deposit payload without trusting it.
  *
@@ -105,7 +142,10 @@ interface RecordedDeposit {
  * `verifiedAmount` is skipped instead of counted, so corrupt evidence can never
  * move money.
  */
-function readDepositPayload(after: Record<string, unknown> | null): RecordedDeposit | null {
+function readDepositPayload(
+  after: Record<string, unknown> | null,
+  auditLogId = ''
+): RecordedDeposit | null {
   const salePaymentId = after?.['salePaymentId'];
   const verified = after?.['verifiedAmount'];
   if (typeof salePaymentId !== 'string' || salePaymentId.length === 0) return null;
@@ -124,9 +164,11 @@ function readDepositPayload(after: Record<string, unknown> | null): RecordedDepo
       ? roundMoney(surplus)
       : 0;
   const idempotencyKey = after?.['idempotencyKey'];
+  const reference = after?.['reference'];
   const notAppliedReason = after?.['notAppliedReason'];
 
   return {
+    auditLogId,
     salePaymentId,
     verifiedAmount,
     appliedAmount,
@@ -136,27 +178,78 @@ function readDepositPayload(after: Record<string, unknown> | null): RecordedDepo
     status: after?.['status'] === 'manual_confirmed' ? 'manual_confirmed' : 'needs_reconciliation',
     idempotencyKey:
       typeof idempotencyKey === 'string' && idempotencyKey.length > 0 ? idempotencyKey : null,
+    reference:
+      typeof reference === 'string' && reference.trim().length > 0 ? reference.trim() : null,
     notAppliedReason:
       typeof notAppliedReason === 'string' && notAppliedReason.length > 0 ? notAppliedReason : null,
   };
 }
 
-/**
- * The deposit chain of the given sales, always tenant-scoped.
- *
- * This is the only source of the accumulated amount: `sale_payments` holds the
- * tender's current state and has no running-total column (and gets none — the
- * design keeps the evidence in the immutable chain). Called inside the writer
- * transaction on the write path, so the aggregate a deposit is applied to can
- * never be stale.
- */
+function readResolutionPayload(
+  after: Record<string, unknown> | null,
+  saleId: string
+): RecordedResolution | null {
+  const salePaymentId = after?.['salePaymentId'];
+  const resolution = after?.['resolution'];
+  const newStatus = after?.['newStatus'];
+  if (typeof salePaymentId !== 'string' || salePaymentId.length === 0) return null;
+  if (
+    resolution !== 'accept_shortfall' &&
+    resolution !== 'surplus_refunded' &&
+    resolution !== 'surplus_kept' &&
+    resolution !== 'reject' &&
+    resolution !== 'void_deposit'
+  ) {
+    return null;
+  }
+  if (
+    newStatus !== 'pending' &&
+    newStatus !== 'manual_confirmed' &&
+    newStatus !== 'provider_confirmed' &&
+    newStatus !== 'rejected' &&
+    newStatus !== 'needs_reconciliation'
+  ) {
+    return null;
+  }
+  const applied = after?.['appliedAmount'];
+  const remaining = after?.['remainingAmount'];
+  const surplus = after?.['surplusAmount'];
+  const idempotencyKey = after?.['idempotencyKey'];
+  const voidedDepositKey = after?.['voidedDepositKey'];
+  const voidedAuditLogId = after?.['voidedAuditLogId'];
+  return {
+    saleId,
+    salePaymentId,
+    resolution,
+    newStatus,
+    appliedAmount:
+      typeof applied === 'number' && Number.isFinite(applied) && applied >= 0
+        ? roundMoney(applied)
+        : 0,
+    remainingAmount:
+      typeof remaining === 'number' && Number.isFinite(remaining) && remaining >= 0
+        ? roundMoney(remaining)
+        : 0,
+    surplusAmount:
+      typeof surplus === 'number' && Number.isFinite(surplus) && surplus >= 0
+        ? roundMoney(surplus)
+        : 0,
+    idempotencyKey:
+      typeof idempotencyKey === 'string' && idempotencyKey.length > 0 ? idempotencyKey : null,
+    voidedDepositKey:
+      typeof voidedDepositKey === 'string' && voidedDepositKey.length > 0 ? voidedDepositKey : null,
+    voidedAuditLogId:
+      typeof voidedAuditLogId === 'string' && voidedAuditLogId.length > 0 ? voidedAuditLogId : null,
+  };
+}
+
 function readRecordedDeposits(
   db: DatabaseInstance,
   args: { tenantId: string; saleIds: readonly string[] }
 ): RecordedDeposit[] {
   if (args.saleIds.length === 0) return [];
   const rows = db
-    .select({ after: auditLogs.after, createdAt: auditLogs.createdAt })
+    .select({ id: auditLogs.id, after: auditLogs.after, createdAt: auditLogs.createdAt })
     .from(auditLogs)
     .where(
       and(
@@ -166,14 +259,78 @@ function readRecordedDeposits(
         inArray(auditLogs.resourceId, [...args.saleIds])
       )
     )
+    .orderBy(auditLogs.createdAt)
     .all();
 
   const deposits: RecordedDeposit[] = [];
   for (const row of rows) {
-    const deposit = readDepositPayload(row.after);
+    const deposit = readDepositPayload(row.after, row.id);
     if (deposit) deposits.push({ ...deposit, recordedAt: row.createdAt });
   }
   return deposits;
+}
+
+function readResolutionEffects(
+  db: DatabaseInstance,
+  args: { tenantId: string; saleIds: readonly string[] }
+): ResolutionEffects {
+  const voidedDepositKeys = new Set<string>();
+  const surplusResolvedTenders = new Set<string>();
+  if (args.saleIds.length === 0) return { voidedDepositKeys, surplusResolvedTenders };
+
+  const rows = db
+    .select({ resourceId: auditLogs.resourceId, after: auditLogs.after })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.tenantId, args.tenantId),
+        eq(auditLogs.action, RESOLUTION_AUDIT_ACTION),
+        eq(auditLogs.resourceType, 'sale'),
+        inArray(auditLogs.resourceId, [...args.saleIds])
+      )
+    )
+    .all();
+
+  for (const row of rows) {
+    if (!row.resourceId) continue;
+    const parsed = readResolutionPayload(row.after, row.resourceId);
+    if (!parsed) continue;
+    if (parsed.resolution === 'void_deposit') {
+      if (parsed.voidedDepositKey) voidedDepositKeys.add(parsed.voidedDepositKey);
+      if (parsed.voidedAuditLogId) voidedDepositKeys.add(parsed.voidedAuditLogId);
+    } else if (parsed.resolution === 'surplus_refunded' || parsed.resolution === 'surplus_kept') {
+      surplusResolvedTenders.add(parsed.salePaymentId);
+    }
+  }
+  return { voidedDepositKeys, surplusResolvedTenders };
+}
+
+function findRecordedResolutionByKey(
+  db: DatabaseInstance,
+  args: { tenantId: string; idempotencyKey: string }
+): RecordedResolution | null {
+  const row = db
+    .select({ resourceId: auditLogs.resourceId, after: auditLogs.after })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.tenantId, args.tenantId),
+        eq(auditLogs.action, RESOLUTION_AUDIT_ACTION),
+        sql`json_extract(${auditLogs.after}, '$.idempotencyKey') = ${args.idempotencyKey}`
+      )
+    )
+    .orderBy(auditLogs.createdAt)
+    .get();
+  if (!row?.resourceId) return null;
+  const parsed = readResolutionPayload(row.after, row.resourceId);
+  if (!parsed || parsed.idempotencyKey !== args.idempotencyKey) return null;
+  return parsed;
+}
+
+function isDepositVoided(deposit: RecordedDeposit, voidedKeys: ReadonlySet<string>): boolean {
+  if (deposit.auditLogId && voidedKeys.has(deposit.auditLogId)) return true;
+  if (deposit.idempotencyKey && voidedKeys.has(deposit.idempotencyKey)) return true;
+  return false;
 }
 
 /**
@@ -226,13 +383,39 @@ function findRecordedDepositByKey(
  * tender whose only movement was not applied carries no applied amount
  * anywhere.
  */
-function appliedDepositsByTender(deposits: readonly RecordedDeposit[]): Map<string, number[]> {
+function appliedDepositsByTender(
+  deposits: readonly RecordedDeposit[],
+  voidedKeys: ReadonlySet<string> = new Set()
+): Map<string, number[]> {
   const byTender = new Map<string, number[]>();
   for (const deposit of deposits) {
     if (deposit.notAppliedReason !== null) continue;
+    if (isDepositVoided(deposit, voidedKeys)) continue;
     const recorded = byTender.get(deposit.salePaymentId);
     if (recorded) recorded.push(deposit.verifiedAmount);
     else byTender.set(deposit.salePaymentId, [deposit.verifiedAmount]);
+  }
+  return byTender;
+}
+
+function activeDepositsByTender(
+  deposits: readonly RecordedDeposit[],
+  voidedKeys: ReadonlySet<string>
+): Map<string, PendingTransferDeposit[]> {
+  const byTender = new Map<string, PendingTransferDeposit[]>();
+  for (const deposit of deposits) {
+    if (deposit.notAppliedReason !== null) continue;
+    if (isDepositVoided(deposit, voidedKeys)) continue;
+    const item: PendingTransferDeposit = {
+      auditLogId: deposit.auditLogId,
+      idempotencyKey: deposit.idempotencyKey,
+      verifiedAmount: deposit.verifiedAmount,
+      reference: deposit.reference,
+      recordedAt: deposit.recordedAt ?? '',
+    };
+    const list = byTender.get(deposit.salePaymentId);
+    if (list) list.push(item);
+    else byTender.set(deposit.salePaymentId, [item]);
   }
   return byTender;
 }
@@ -261,8 +444,13 @@ export function accumulateSaleDeposits(
   const accumulationByTender = new Map<string, DepositAccumulation>();
   if (args.tenders.length === 0) return accumulationByTender;
 
+  const resolutionEffects = readResolutionEffects(db, {
+    tenantId: args.tenantId,
+    saleIds: [args.saleId],
+  });
   const amountsByTender = appliedDepositsByTender(
-    readRecordedDeposits(db, { tenantId: args.tenantId, saleIds: [args.saleId] })
+    readRecordedDeposits(db, { tenantId: args.tenantId, saleIds: [args.saleId] }),
+    resolutionEffects.voidedDepositKeys
   );
 
   for (const tender of args.tenders) {
@@ -357,11 +545,22 @@ export function listPendingTransfers(
   // The movements behind each tender, in one tenant-scoped read instead of one
   // query per row. Both the write path and this projection go through
   // `summarizeDeposits`, so the surface never invents its own client-side sum.
+  const uniqueSaleIds = [...new Set(rows.map(row => row.saleId))];
+  const recordedDeposits = readRecordedDeposits(db, {
+    tenantId: args.tenantId,
+    saleIds: uniqueSaleIds,
+  });
+  const resolutionEffects = readResolutionEffects(db, {
+    tenantId: args.tenantId,
+    saleIds: uniqueSaleIds,
+  });
   const depositsByTender = appliedDepositsByTender(
-    readRecordedDeposits(db, {
-      tenantId: args.tenantId,
-      saleIds: [...new Set(rows.map(row => row.saleId))],
-    })
+    recordedDeposits,
+    resolutionEffects.voidedDepositKeys
+  );
+  const depositDetailsByTender = activeDepositsByTender(
+    recordedDeposits,
+    resolutionEffects.voidedDepositKeys
   );
 
   // Batch-read linked static QR presentations in one indexed query so the
@@ -415,6 +614,7 @@ export function listPendingTransfers(
       presentationId,
       appliedAmount: settled ? roundMoney(row.amount) : accumulation.appliedAmount,
       surplusAmount: settled ? 0 : accumulation.surplusAmount,
+      deposits: depositDetailsByTender.get(row.salePaymentId) ?? [],
     };
   });
 }
@@ -645,7 +845,14 @@ export function registerManualDeposit(
       // must not make the tender look paid while the customer still owes the
       // rest. Movements that were never applied stay out of the sum, so a tender
       // reopened for review does not count money it never absorbed.
-      const appliedAmounts = appliedDepositsByTender(recorded).get(args.salePaymentId) ?? [];
+      const resolutionEffects = readResolutionEffects(tx, {
+        tenantId: args.tenantId,
+        saleIds: [args.saleId],
+      });
+      const appliedAmounts =
+        appliedDepositsByTender(recorded, resolutionEffects.voidedDepositKeys).get(
+          args.salePaymentId
+        ) ?? [];
       const accumulation = summarizeDeposits(target.amount, [...appliedAmounts, verifiedAmount]);
       const status = accumulation.status;
 
@@ -887,17 +1094,34 @@ export function transferDepositMetrics(
     return { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
   }
 
+  const uniqueMetricSaleIds = [...new Set(tenders.map(tender => tender.saleId))];
   const deposits = readRecordedDeposits(db, {
     tenantId,
-    saleIds: [...new Set(tenders.map(tender => tender.saleId))],
+    saleIds: uniqueMetricSaleIds,
   });
-  const appliedByTender = appliedDepositsByTender(deposits);
+  const resolutionEffects = readResolutionEffects(db, {
+    tenantId,
+    saleIds: uniqueMetricSaleIds,
+  });
+  const appliedByTender = appliedDepositsByTender(deposits, resolutionEffects.voidedDepositKeys);
   const touchedInWindow = new Set(
-    deposits.filter(deposit => inWindow(deposit.recordedAt)).map(deposit => deposit.salePaymentId)
+    deposits
+      .filter(
+        deposit =>
+          inWindow(deposit.recordedAt) &&
+          !isDepositVoided(deposit, resolutionEffects.voidedDepositKeys)
+      )
+      .map(deposit => deposit.salePaymentId)
   );
   const deadMoneyByTender = new Map<string, number>();
   for (const deposit of deposits) {
-    if (deposit.notAppliedReason === null || !inWindow(deposit.recordedAt)) continue;
+    if (
+      deposit.notAppliedReason === null ||
+      !inWindow(deposit.recordedAt) ||
+      isDepositVoided(deposit, resolutionEffects.voidedDepositKeys)
+    ) {
+      continue;
+    }
     deadMoneyByTender.set(
       deposit.salePaymentId,
       roundMoney((deadMoneyByTender.get(deposit.salePaymentId) ?? 0) + deposit.verifiedAmount)
@@ -931,7 +1155,10 @@ export function transferDepositMetrics(
     ) {
       partialOrMultipleDeposits += 1;
     }
-    if (accumulation.surplusAmount > 0) {
+    const surplusResolved =
+      resolutionEffects.surplusResolvedTenders.has(tender.id) ||
+      tender.confirmationStatus === 'manual_confirmed';
+    if (!surplusResolved && accumulation.surplusAmount > 0) {
       excessTenders += 1;
       unappliedAmount = roundMoney(unappliedAmount + accumulation.surplusAmount);
     }
@@ -942,4 +1169,309 @@ export function transferDepositMetrics(
     excessTenders,
     unappliedAmount: roundMoney(unappliedAmount),
   };
+}
+
+export interface ResolveTransferReconciliationResult {
+  salePaymentId: string;
+  resolution: TransferReconciliationResolution;
+  status: TransferConfirmationStatus;
+  appliedAmount: number;
+  remainingAmount: number;
+  surplusAmount: number;
+  replayed: boolean;
+}
+
+/**
+ * Resolves a transfer tender parked in `needs_reconciliation` with a full
+ * immutable audit trail. Never mutates `sales.total` or prior `audit_logs` rows:
+ * `void_deposit` appends a compensating resolution row referencing the original
+ * deposit's idempotency key or audit log id.
+ */
+export function resolveTransferReconciliation(
+  db: DatabaseInstance,
+  args: {
+    tenantId: string;
+    siteId: string;
+    actorId: string;
+    saleId: string;
+    salePaymentId: string;
+    resolution: TransferReconciliationResolution;
+    note: string;
+    idempotencyKey: string;
+    voidDepositKey?: string | undefined;
+  }
+): ResolveTransferReconciliationResult {
+  const now = new Date().toISOString();
+  const note = args.note.trim();
+
+  return db.transaction(
+    tx => {
+      const replay = findRecordedResolutionByKey(tx, {
+        tenantId: args.tenantId,
+        idempotencyKey: args.idempotencyKey,
+      });
+      if (replay) {
+        const sameDecision =
+          replay.saleId === args.saleId &&
+          replay.salePaymentId === args.salePaymentId &&
+          replay.resolution === args.resolution &&
+          (args.resolution !== 'void_deposit' ||
+            replay.voidedDepositKey === (args.voidDepositKey ?? null) ||
+            replay.voidedAuditLogId === (args.voidDepositKey ?? null));
+        if (!sameDecision) {
+          throwServerError({
+            trpcCode: 'CONFLICT',
+            errorCode: 'TRANSFER_RESOLUTION_IDEMPOTENCY_CONFLICT',
+            message: 'This idempotency key already recorded a different transfer resolution',
+          });
+        }
+        return {
+          salePaymentId: replay.salePaymentId,
+          resolution: replay.resolution,
+          status: replay.newStatus,
+          appliedAmount: replay.appliedAmount,
+          remainingAmount: replay.remainingAmount,
+          surplusAmount: replay.surplusAmount,
+          replayed: true,
+        };
+      }
+
+      const sale = tx
+        .select({ total: sales.total, cashSessionId: sales.cashSessionId, status: sales.status })
+        .from(sales)
+        .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
+        .get();
+      if (!sale) throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
+      if (sale.status === 'voided' || sale.status === 'cancelled') {
+        throwServerError({
+          trpcCode: 'CONFLICT',
+          errorCode: 'TRANSFER_RECONCILIATION_INVALID_STATE',
+          message: 'Cannot resolve a transfer on a voided or cancelled sale',
+        });
+      }
+
+      const saleSiteId = sale.cashSessionId
+        ? (tx
+            .select({ siteId: cashSessions.siteId })
+            .from(cashSessions)
+            .where(
+              and(eq(cashSessions.id, sale.cashSessionId), eq(cashSessions.tenantId, args.tenantId))
+            )
+            .get()?.siteId ?? null)
+        : null;
+      if (saleSiteId !== null && saleSiteId !== args.siteId) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'The sale belongs to another site' });
+      }
+
+      const target = tx
+        .select({
+          id: salePayments.id,
+          method: salePayments.method,
+          amount: salePayments.amount,
+          reference: salePayments.reference,
+          confirmationStatus: salePayments.confirmationStatus,
+          transferDestinationId: salePayments.transferDestinationId,
+        })
+        .from(salePayments)
+        .where(
+          and(
+            eq(salePayments.id, args.salePaymentId),
+            eq(salePayments.saleId, args.saleId),
+            eq(salePayments.tenantId, args.tenantId)
+          )
+        )
+        .get();
+      if (!target) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Transfer tender not found' });
+      }
+      if (target.method !== 'transfer') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only transfer tenders can be resolved',
+        });
+      }
+      if (saleSiteId === null && target.transferDestinationId) {
+        const destinationSiteId =
+          tx
+            .select({ siteId: siteTransferDestinations.siteId })
+            .from(siteTransferDestinations)
+            .where(
+              and(
+                eq(siteTransferDestinations.id, target.transferDestinationId),
+                eq(siteTransferDestinations.tenantId, args.tenantId)
+              )
+            )
+            .get()?.siteId ?? null;
+        if (destinationSiteId !== null && destinationSiteId !== args.siteId) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'The sale belongs to another site' });
+        }
+      }
+
+      if (target.confirmationStatus !== 'needs_reconciliation') {
+        throwServerError({
+          trpcCode: 'CONFLICT',
+          errorCode: 'TRANSFER_RECONCILIATION_INVALID_STATE',
+          message: `Transfer tender in status '${String(target.confirmationStatus)}' cannot be resolved`,
+          details: { status: target.confirmationStatus },
+        });
+      }
+
+      const recorded = readRecordedDeposits(tx, {
+        tenantId: args.tenantId,
+        saleIds: [args.saleId],
+      }).filter(entry => entry.salePaymentId === args.salePaymentId);
+      const effects = readResolutionEffects(tx, {
+        tenantId: args.tenantId,
+        saleIds: [args.saleId],
+      });
+      const activeDeposits = recorded.filter(
+        entry =>
+          entry.notAppliedReason === null && !isDepositVoided(entry, effects.voidedDepositKeys)
+      );
+      const currentAccumulation = summarizeDeposits(
+        target.amount,
+        activeDeposits.map(entry => entry.verifiedAmount)
+      );
+
+      let nextStatus: TransferConfirmationStatus;
+      let nextApplied = currentAccumulation.appliedAmount;
+      let nextRemaining = currentAccumulation.remainingAmount;
+      let nextSurplus = currentAccumulation.surplusAmount;
+      let voidedDeposit: RecordedDeposit | null = null;
+      let shortfallAcceptedAmount = 0;
+      let surplusResolvedAmount = 0;
+
+      if (args.resolution === 'accept_shortfall') {
+        if (currentAccumulation.remainingAmount <= 0) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'accept_shortfall requires a positive remaining shortfall',
+          });
+        }
+        nextStatus = 'manual_confirmed';
+        shortfallAcceptedAmount = currentAccumulation.remainingAmount;
+        nextRemaining = 0;
+      } else if (args.resolution === 'surplus_refunded' || args.resolution === 'surplus_kept') {
+        if (currentAccumulation.surplusAmount <= 0) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `${args.resolution} requires a positive surplus amount`,
+          });
+        }
+        nextStatus = 'manual_confirmed';
+        surplusResolvedAmount = currentAccumulation.surplusAmount;
+        nextSurplus = 0;
+      } else if (args.resolution === 'reject') {
+        nextStatus = 'rejected';
+        nextApplied = 0;
+        nextRemaining = roundMoney(target.amount);
+        nextSurplus = 0;
+      } else {
+        const key = args.voidDepositKey?.trim() ?? '';
+        voidedDeposit =
+          activeDeposits.find(entry => entry.idempotencyKey === key || entry.auditLogId === key) ??
+          null;
+        if (!voidedDeposit) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'The specified deposit was not found or was already voided',
+          });
+        }
+        const remainingDeposits = activeDeposits.filter(
+          entry => entry.auditLogId !== voidedDeposit!.auditLogId
+        );
+        if (remainingDeposits.length === 0) {
+          nextStatus = 'pending';
+          nextApplied = 0;
+          nextRemaining = roundMoney(target.amount);
+          nextSurplus = 0;
+        } else {
+          const recalculated = summarizeDeposits(
+            target.amount,
+            remainingDeposits.map(entry => entry.verifiedAmount)
+          );
+          nextStatus = recalculated.status;
+          nextApplied = recalculated.appliedAmount;
+          nextRemaining = recalculated.remainingAmount;
+          nextSurplus = recalculated.surplusAmount;
+        }
+      }
+
+      if (nextStatus !== target.confirmationStatus) {
+        const check = canTransition(target.confirmationStatus, nextStatus);
+        if (!check.allowed) {
+          throwServerError({
+            trpcCode: 'CONFLICT',
+            errorCode: 'TRANSFER_RECONCILIATION_INVALID_STATE',
+            message: `Transition from ${String(target.confirmationStatus)} to ${nextStatus} is not permitted`,
+          });
+        }
+
+        tx.update(salePayments)
+          .set({
+            confirmationStatus: nextStatus,
+            ...(nextStatus === 'manual_confirmed'
+              ? {
+                  confirmationSource: 'operator' as const,
+                  confirmedBy: args.actorId,
+                  confirmedAt: now,
+                }
+              : {
+                  confirmationSource: null,
+                  confirmedBy: null,
+                  confirmedAt: null,
+                }),
+          })
+          .where(
+            and(eq(salePayments.id, args.salePaymentId), eq(salePayments.tenantId, args.tenantId))
+          )
+          .run();
+      }
+
+      writeAuditLog({
+        tx,
+        tenantId: args.tenantId,
+        actorId: args.actorId,
+        action: RESOLUTION_AUDIT_ACTION,
+        resourceType: 'sale',
+        resourceId: args.saleId,
+        before: {
+          salePaymentId: args.salePaymentId,
+          confirmationStatus: target.confirmationStatus,
+          expectedAmount: roundMoney(target.amount),
+          appliedAmount: currentAccumulation.appliedAmount,
+          remainingAmount: currentAccumulation.remainingAmount,
+          surplusAmount: currentAccumulation.surplusAmount,
+        },
+        after: {
+          salePaymentId: args.salePaymentId,
+          resolution: args.resolution,
+          note,
+          idempotencyKey: args.idempotencyKey,
+          previousStatus: target.confirmationStatus,
+          newStatus: nextStatus,
+          expectedAmount: roundMoney(target.amount),
+          appliedAmount: nextApplied,
+          remainingAmount: nextRemaining,
+          surplusAmount: nextSurplus,
+          shortfallAcceptedAmount,
+          surplusResolvedAmount,
+          voidedDepositKey: voidedDeposit?.idempotencyKey ?? null,
+          voidedAuditLogId: voidedDeposit?.auditLogId ?? null,
+          voidedAmount: voidedDeposit?.verifiedAmount ?? 0,
+        },
+      });
+
+      return {
+        salePaymentId: args.salePaymentId,
+        resolution: args.resolution,
+        status: nextStatus,
+        appliedAmount: nextApplied,
+        remainingAmount: nextRemaining,
+        surplusAmount: nextSurplus,
+        replayed: false,
+      };
+    },
+    { behavior: 'immediate' }
+  );
 }
