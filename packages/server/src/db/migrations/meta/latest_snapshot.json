@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "3208f5a3-65c7-4be9-b063-613e2063e2b5",
+  "id": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
   "internal": {
     "indexes": {}
   },
-  "prevId": "df20eeea-c02c-4187-b6fe-c735fb758a75",
+  "prevId": "3208f5a3-65c7-4be9-b063-613e2063e2b5",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -2759,6 +2759,13 @@
           "primaryKey": false,
           "type": "text"
         },
+        "due_date": {
+          "autoincrement": false,
+          "name": "due_date",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "id": {
           "autoincrement": false,
           "name": "id",
@@ -2949,6 +2956,13 @@
           "notNull": false,
           "primaryKey": false,
           "type": "text"
+        },
+        "default_credit_term_days": {
+          "autoincrement": false,
+          "name": "default_credit_term_days",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "integer"
         },
         "email": {
           "autoincrement": false,

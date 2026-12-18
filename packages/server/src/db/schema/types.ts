@@ -480,6 +480,8 @@ export const customerLedgerEntries = sqliteTable(
     occurredAt: text('occurred_at').notNull().default(sqliteNow),
     kind: text('kind', { enum: customerLedgerKindEnum }).notNull(),
     amount: real('amount').notNull(),
+    // Nullable YYYY-MM-DD business due date; historical rows without one stay current.
+    dueDate: text('due_date'),
     referenceSaleId: text('reference_sale_id').references(() => sales.id),
     note: text('note'),
     createdBy: text('created_by').references(() => users.id),

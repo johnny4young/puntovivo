@@ -1,0 +1,145 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@/test/utils';
+import userEvent from '@testing-library/user-event';
+import i18n from '@/i18n';
+import { formatCurrency } from '@/lib/utils';
+import { OverdueReceivablesCard, type ReceivablesSummary } from './OverdueReceivablesCard';
+
+const mutateAsyncMock = vi.fn();
+const invalidateTodayMock = vi.fn(async () => undefined);
+const invalidateDashboardMock = vi.fn(async () => undefined);
+const toastSuccessMock = vi.fn();
+
+vi.mock('@/lib/trpc', () => ({
+  trpc: {
+    useUtils: () => ({
+      operations: { today: { invalidate: invalidateTodayMock } },
+      dashboard: { summary: { invalidate: invalidateDashboardMock } },
+    }),
+  },
+}));
+
+vi.mock('@/lib/useCriticalMutation', () => ({
+  useCriticalMutation: (_path: string, options?: { onSuccess?: () => Promise<void> | void }) => ({
+    isPending: false,
+    mutateAsync: async (input: Record<string, unknown>) => {
+      mutateAsyncMock(input);
+      await options?.onSuccess?.();
+    },
+  }),
+}));
+
+vi.mock('@/components/feedback/ToastProvider', () => ({
+  useToast: () => ({
+    success: toastSuccessMock,
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  }),
+}));
+
+function sampleSummary(overrides: Partial<ReceivablesSummary> = {}): ReceivablesSummary {
+  return {
+    totalReceivable: 6_420_000,
+    activeCustomerCount: 14,
+    overdueAmount: 2_180_000,
+    overdueCustomerCount: 4,
+    topOverdueCustomers: [
+      {
+        customerId: 'cust-1',
+        customerName: 'Ferretería El Prado',
+        totalBalance: 1_200_000,
+        overdueAmount: 940_000,
+        oldestOverdueDays: 18,
+        phone: '3105551001',
+      },
+      {
+        customerId: 'cust-2',
+        customerName: 'Taller San José',
+        totalBalance: 620_000,
+        overdueAmount: 620_000,
+        oldestOverdueDays: 11,
+        phone: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+beforeAll(async () => {
+  await i18n.changeLanguage('en');
+});
+
+beforeEach(() => {
+  mutateAsyncMock.mockReset();
+  invalidateTodayMock.mockClear();
+  invalidateDashboardMock.mockClear();
+  toastSuccessMock.mockClear();
+});
+
+describe('OverdueReceivablesCard', () => {
+  it('renders nothing when totalReceivable is zero', () => {
+    render(
+      <OverdueReceivablesCard
+        summary={sampleSummary({ totalReceivable: 0, overdueAmount: 0, topOverdueCustomers: [] })}
+        formatCurrency={formatCurrency}
+      />
+    );
+    expect(screen.queryByTestId('today-receivables')).not.toBeInTheDocument();
+  });
+
+  it('renders KPIs, top overdue table, WhatsApp editable reminder, and payment modal', async () => {
+    const user = userEvent.setup();
+    render(<OverdueReceivablesCard summary={sampleSummary()} formatCurrency={formatCurrency} />);
+
+    expect(screen.getByTestId('today-receivables')).toBeInTheDocument();
+    expect(screen.getByTestId('receivables-kpis')).toHaveTextContent('Ferretería El Prado');
+    expect(screen.getByTestId('receivables-priority-table')).toHaveTextContent('Taller San José');
+    expect(screen.getByTestId('receivables-view-all')).toHaveAttribute('href', '/customers');
+
+    // Open WhatsApp dialog for customer WITH phone
+    await user.click(screen.getByTestId('receivables-whatsapp-cust-1'));
+    expect(screen.getByTestId('receivables-whatsapp-modal')).toBeInTheDocument();
+    const openLink = screen.getByTestId('receivables-whatsapp-open');
+    expect(openLink.getAttribute('href')).toMatch(/^https:\/\/wa\.me\/573105551001\?text=/);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Open WhatsApp dialog for customer WITHOUT phone -> Open WhatsApp disabled
+    await user.click(screen.getByTestId('receivables-whatsapp-cust-2'));
+    expect(screen.queryByTestId('receivables-whatsapp-open')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open WhatsApp' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Open Record payment modal and submit a partial payment
+    await user.click(screen.getByTestId('receivables-pay-cust-1'));
+    const amountInput = await screen.findByLabelText(/amount|monto/i);
+    await user.clear(amountInput);
+    await user.type(amountInput, '300000');
+    await user.click(
+      screen.getByRole('button', { name: /record payment|registrar abono|confirm/i })
+    );
+
+    await waitFor(() => {
+      expect(mutateAsyncMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customerId: 'cust-1',
+          amount: 300_000,
+        })
+      );
+    });
+    expect(invalidateTodayMock).toHaveBeenCalledTimes(1);
+    expect(invalidateDashboardMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the compact Owner Companion variant with top overdue actions', () => {
+    render(
+      <OverdueReceivablesCard summary={sampleSummary()} formatCurrency={formatCurrency} compact />
+    );
+
+    expect(screen.getByTestId('companion-receivables')).toBeInTheDocument();
+    expect(screen.getByTestId('companion-receivables-kpis')).toBeInTheDocument();
+    expect(screen.getByTestId('companion-receivables-list')).toHaveTextContent(
+      'Ferretería El Prado'
+    );
+  });
+});

@@ -18,11 +18,57 @@
  * boundary.
  */
 
+import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
-import { customerLedgerEntries } from '../../db/schema.js';
+import {
+  countryCatalog,
+  customerLedgerEntries,
+  customers,
+  tenantLocaleSettings,
+} from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
 import type { DatabaseInstance } from '../../db/index.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import { addCalendarDays } from '../../services/reports/day-window.js';
+
+const DEFAULT_TIMEZONE = 'America/Bogota';
+const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function resolveBusinessDateSync(db: DatabaseInstance, tenantId: string, now: Date): string {
+  const localeRow = db
+    .select({
+      countryCode: tenantLocaleSettings.countryCode,
+      timezoneOverride: tenantLocaleSettings.timezoneOverride,
+    })
+    .from(tenantLocaleSettings)
+    .where(eq(tenantLocaleSettings.tenantId, tenantId))
+    .get();
+  let timezone = localeRow?.timezoneOverride ?? null;
+  if (!timezone && localeRow?.countryCode) {
+    const country = db
+      .select({ defaultTimezone: countryCatalog.defaultTimezone })
+      .from(countryCatalog)
+      .where(eq(countryCatalog.code, localeRow.countryCode))
+      .get();
+    timezone = country?.defaultTimezone ?? null;
+  }
+  const safeTz = timezone ?? DEFAULT_TIMEZONE;
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: safeTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now);
+    const y = parts.find(p => p.type === 'year')?.value;
+    const m = parts.find(p => p.type === 'month')?.value;
+    const d = parts.find(p => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback to UTC date if legacy override is not recognized by Intl.
+  }
+  return now.toISOString().slice(0, 10);
+}
 
 export interface RecordCreditSaleLedgerInput {
   db: DatabaseInstance;
@@ -41,9 +87,18 @@ export interface RecordCreditSaleLedgerInput {
   /** Optional note — usually populated with the receipt number so
    * the ledger row is auditable end-to-end. */
   note?: string | null;
+  /** Optional explicit YYYY-MM-DD due date; overrides customer default term. */
+  dueDate?: string | null;
+  /** Optional explicit credit term in days; overrides customer default term. */
+  creditTermDays?: number | null;
+  /** Optional reference clock for deterministic due-date computation in tests. */
+  now?: Date;
 }
 
-export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): { id: string } {
+export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): {
+  id: string;
+  dueDate: string | null;
+} {
   if (typeof input.createdBy !== 'string' || input.createdBy.trim() === '') {
     throw new Error('recordCreditSaleLedger requires a non-empty createdBy actor');
   }
@@ -60,6 +115,30 @@ export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): { id
       },
     });
   }
+
+  let resolvedDueDate: string | null =
+    input.dueDate && ISO_DAY_PATTERN.test(input.dueDate) ? input.dueDate : null;
+
+  if (!resolvedDueDate) {
+    let termDays = input.creditTermDays;
+    if (termDays === undefined) {
+      const customerRow = input.db
+        .select({ defaultCreditTermDays: customers.defaultCreditTermDays })
+        .from(customers)
+        .where(and(eq(customers.id, input.customerId), eq(customers.tenantId, input.tenantId)))
+        .get();
+      termDays = customerRow?.defaultCreditTermDays ?? null;
+    }
+    if (typeof termDays === 'number' && Number.isInteger(termDays) && termDays >= 0) {
+      const businessDate = resolveBusinessDateSync(
+        input.db,
+        input.tenantId,
+        input.now ?? new Date()
+      );
+      resolvedDueDate = addCalendarDays(businessDate, termDays);
+    }
+  }
+
   const id = nanoid();
   input.db
     .insert(customerLedgerEntries)
@@ -75,10 +154,11 @@ export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): { id
       // limit compares against, so sub-cent drift here would decide
       // CREDIT_LIMIT_EXCEEDED on a later sale.
       amount: roundMoney(Math.abs(input.creditAmount)),
+      dueDate: resolvedDueDate,
       referenceSaleId: input.saleId ?? null,
       note: input.note ?? null,
       createdBy: input.createdBy,
     })
     .run();
-  return { id };
+  return { id, dueDate: resolvedDueDate };
 }

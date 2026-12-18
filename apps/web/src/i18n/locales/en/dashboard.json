@@ -194,5 +194,43 @@
       "waitingFor": "waits for {{to}}",
       "waitingAnyone": "to receive"
     }
+  },
+  "receivables": {
+    "title": "Receivables",
+    "viewAll": "View customers",
+    "totalReceivable": "Total receivable",
+    "activeCustomers_one": "{{count}} active customer",
+    "activeCustomers_other": "{{count}} active customers",
+    "overdue": "Overdue balance",
+    "overdueAccounts_one": "{{count}} overdue account",
+    "overdueAccounts_other": "{{count}} overdue accounts",
+    "allCurrent": "All balances current",
+    "largestOverdue": "Largest overdue balance",
+    "noneOverdue": "No overdue accounts",
+    "daysOverdue_one": "{{count}} day",
+    "daysOverdue_other": "{{count}} days",
+    "priorityTitle": "Collection priority today",
+    "columns": {
+      "customer": "Customer",
+      "overdue": "Overdue",
+      "aging": "Aging",
+      "actions": "Actions"
+    },
+    "actions": {
+      "recordPayment": "Record payment",
+      "whatsapp": "WhatsApp",
+      "noPhone": "Customer has no phone number on file"
+    },
+    "paymentRecorded": "Payment recorded for {{name}}",
+    "paymentError": "Could not record the payment",
+    "whatsappDialog": {
+      "title": "Payment reminder via WhatsApp",
+      "messageLabel": "Editable message",
+      "defaultMessage": "Hello {{name}}, this is a friendly reminder of your overdue balance of {{amount}} ({{days}}). Please let us know if you need our payment details.",
+      "copy": "Copy message",
+      "copied": "Reminder copied",
+      "openWhatsApp": "Open WhatsApp",
+      "cancel": "Cancel"
+    }
   }
 }

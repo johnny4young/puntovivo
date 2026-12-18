@@ -26,6 +26,10 @@ import { listOpenRegisterIncidents, type RegisterIncidentRow } from '../register
 import { roundMoney } from '../../lib/money.js';
 import { computeNeedsAttention, type OperationsAttentionArea } from './attention.js';
 import { isDianEnabled } from '../fiscal/orchestrator/helpers.js';
+import {
+  summarizeOverdueReceivables,
+  type ReceivablesSummary,
+} from '../customers/receivables-aging.js';
 
 export type PendingSeverity = 'blocks' | 'beforeClose' | 'whenPossible';
 const SEVERITY_ORDER: Record<PendingSeverity, number> = {
@@ -139,6 +143,7 @@ export interface OperationsToday {
   pending: TodayPendingItem[];
   /** Whether the business issues electronic invoices at all. */
   fiscalEnabled: boolean;
+  receivablesSummary: ReceivablesSummary;
 }
 
 function hourWindows(date: string, timezone: string) {
@@ -419,6 +424,11 @@ export async function computeOperationsToday(
     awaitingHandoffs,
     pending: await pending,
     fiscalEnabled: await isDianEnabled(db, tenantId),
+    receivablesSummary: summarizeOverdueReceivables(db, {
+      tenantId,
+      businessDate,
+      topLimit: 5,
+    }),
   };
 }
 

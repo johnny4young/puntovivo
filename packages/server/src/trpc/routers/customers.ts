@@ -533,6 +533,9 @@ export const customersRouter = router({
       updateData.creditLimitCurrencyCode =
         nextLimit > 0 ? resolveTenantCurrency(ctx.db, ctx.tenantId) : null;
     }
+    if (updates.defaultCreditTermDays !== undefined) {
+      updateData.defaultCreditTermDays = updates.defaultCreditTermDays;
+    }
     if (updates.priceTier !== undefined) updateData.priceTier = updates.priceTier;
     if (updates.isActive !== undefined) updateData.isActive = updates.isActive;
 

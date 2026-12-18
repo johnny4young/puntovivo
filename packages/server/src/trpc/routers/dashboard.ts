@@ -24,6 +24,7 @@ import {
 } from '../../services/reports/net-sales.js';
 import { resolveTenantBusinessClock } from '../../services/pharmacy/business-clock.js';
 import { addCalendarDays, resolveUtcDayWindow } from '../../services/reports/day-window.js';
+import { summarizeOverdueReceivables } from '../../services/customers/receivables-aging.js';
 
 function getRevenueEligibleSaleConditions(tenantId: string) {
   return [
@@ -158,6 +159,15 @@ export const dashboardRouter = router({
     const todaySalesStats = revenueSeries.at(-1);
     const revenueThirtyDayTotal = revenueSeries.reduce((total, point) => total + point.revenue, 0);
 
+    const canReadReceivables = ctx.user?.role === 'admin' || ctx.user?.role === 'manager';
+    const receivablesSummary = canReadReceivables
+      ? summarizeOverdueReceivables(ctx.db, {
+          tenantId: ctx.tenantId,
+          businessDate: today,
+          topLimit: 5,
+        })
+      : null;
+
     return {
       generatedAt: now.toISOString(),
       stats: {
@@ -198,6 +208,7 @@ export const dashboardRouter = router({
         revenue: product.totalRevenue,
       })),
       lowStockItems,
+      receivablesSummary,
     };
   }),
 });

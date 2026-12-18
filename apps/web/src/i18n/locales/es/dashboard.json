@@ -194,5 +194,43 @@
       "waitingFor": "espera a {{to}}",
       "waitingAnyone": "por recibir"
     }
+  },
+  "receivables": {
+    "title": "Cartera por cobrar",
+    "viewAll": "Ver cartera",
+    "totalReceivable": "Total por cobrar",
+    "activeCustomers_one": "{{count}} cliente activo",
+    "activeCustomers_other": "{{count}} clientes activos",
+    "overdue": "Cartera vencida",
+    "overdueAccounts_one": "{{count}} cuenta vencida",
+    "overdueAccounts_other": "{{count}} cuentas vencidas",
+    "allCurrent": "Toda la cartera al día",
+    "largestOverdue": "Mayor saldo vencido",
+    "noneOverdue": "Sin cuentas vencidas",
+    "daysOverdue_one": "{{count}} día",
+    "daysOverdue_other": "{{count}} días",
+    "priorityTitle": "Prioridad de cobro hoy",
+    "columns": {
+      "customer": "Cliente",
+      "overdue": "Vencido",
+      "aging": "Antigüedad",
+      "actions": "Acciones"
+    },
+    "actions": {
+      "recordPayment": "Abonar",
+      "whatsapp": "WhatsApp",
+      "noPhone": "Este cliente no tiene teléfono registrado"
+    },
+    "paymentRecorded": "Abono registrado para {{name}}",
+    "paymentError": "No se pudo registrar el abono",
+    "whatsappDialog": {
+      "title": "Recordatorio de pago por WhatsApp",
+      "messageLabel": "Mensaje editable",
+      "defaultMessage": "Hola {{name}}, le recordamos amablemente su saldo vencido de {{amount}} ({{days}}). Si necesita los datos de transferencia de la tienda, con gusto se los compartimos.",
+      "copy": "Copiar mensaje",
+      "copied": "Recordatorio copiado",
+      "openWhatsApp": "Abrir WhatsApp",
+      "cancel": "Cancelar"
+    }
   }
 }

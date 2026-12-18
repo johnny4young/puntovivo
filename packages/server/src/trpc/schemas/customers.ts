@@ -48,6 +48,7 @@ export const disposeCustomerPersonalDataInput = z
 // to gate the "Cargar a cuenta" payment method against the running
 // ledger balance.
 const creditLimitSchema = z.number().nonnegative('creditLimit must be zero or greater').finite();
+const defaultCreditTermDaysSchema = z.number().int().min(0).max(3650).nullable();
 
 export const createCustomerInput = z.object({
   name: z.string().min(1, 'Name is required').max(255),
@@ -67,6 +68,7 @@ export const createCustomerInput = z.object({
   commercialActivityId: z.string().optional(),
   notes: z.string().optional(),
   creditLimit: creditLimitSchema.optional(),
+  defaultCreditTermDays: defaultCreditTermDaysSchema.optional(),
   // which catalog price (1 retail / 2 / 3) this customer buys at.
   // Optional (not defaulted) so programmatic callers typed against the
   // parsed output do not have to carry it; createCustomer falls back to 1.
@@ -95,6 +97,7 @@ export const updateCustomerInput = z.object({
   commercialActivityId: z.string().nullable().optional(),
   notes: z.string().nullable().optional(),
   creditLimit: creditLimitSchema.optional(),
+  defaultCreditTermDays: defaultCreditTermDaysSchema.optional(),
   priceTier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   isActive: z.boolean().optional(),
 });

@@ -620,7 +620,7 @@
   {
     "path": "customers.create",
     "kind": "mutation",
-    "input": "object{address?:string,city?:string,clientTypeId?:string,commercialActivityId?:string,country?:string,creditLimit?:number[min=0],email?:string[minLength=3],identificationTypeId?:string,isActive?:boolean=true,name:string[minLength=1,maxLength=255],notes?:string,personTypeId?:string,phone?:string,postalCode?:string,priceTier?:literal(1)|literal(2)|literal(3),regimeTypeId?:string,state?:string,taxId?:string}",
+    "input": "object{address?:string,city?:string,clientTypeId?:string,commercialActivityId?:string,country?:string,creditLimit?:number[min=0],defaultCreditTermDays?:integer[min=0,max=3650]|null,email?:string[minLength=3],identificationTypeId?:string,isActive?:boolean=true,name:string[minLength=1,maxLength=255],notes?:string,personTypeId?:string,phone?:string,postalCode?:string,priceTier?:literal(1)|literal(2)|literal(3),regimeTypeId?:string,state?:string,taxId?:string}",
     "output": "inferred"
   },
   {
@@ -668,7 +668,7 @@
   {
     "path": "customers.update",
     "kind": "mutation",
-    "input": "object{address?:string|null,city?:string|null,clientTypeId?:string|null,commercialActivityId?:string|null,country?:string|null,creditLimit?:number[min=0],email?:string[minLength=3]|null,id:string[minLength=1],identificationTypeId?:string|null,isActive?:boolean,name?:string[minLength=1,maxLength=255],notes?:string|null,personTypeId?:string|null,phone?:string|null,postalCode?:string|null,priceTier?:literal(1)|literal(2)|literal(3),regimeTypeId?:string|null,state?:string|null,taxId?:string|null,version:integer[min=0,max=9007199254740991]}",
+    "input": "object{address?:string|null,city?:string|null,clientTypeId?:string|null,commercialActivityId?:string|null,country?:string|null,creditLimit?:number[min=0],defaultCreditTermDays?:integer[min=0,max=3650]|null,email?:string[minLength=3]|null,id:string[minLength=1],identificationTypeId?:string|null,isActive?:boolean,name?:string[minLength=1,maxLength=255],notes?:string|null,personTypeId?:string|null,phone?:string|null,postalCode?:string|null,priceTier?:literal(1)|literal(2)|literal(3),regimeTypeId?:string|null,state?:string|null,taxId?:string|null,version:integer[min=0,max=9007199254740991]}",
     "output": "inferred"
   },
   {

@@ -215,6 +215,8 @@ export const customers = sqliteTable(
     creditLimitCurrencyCode: text('credit_limit_currency_code').references(
       () => currencyCatalog.code
     ),
+    // Default credit payment term in calendar days (null = no automatic due date).
+    defaultCreditTermDays: integer('default_credit_term_days'),
     // which of the product's three catalog prices this customer
     // buys at (1 = retail default, 2/3 = contractor / wholesale). Drives
     // the cart's suggested unit price AND the reference price the
