@@ -16,11 +16,7 @@ export const RSS_CHANNEL_DESCRIPTION =
 
 const DEFAULT_MAX_ITEMS = 30;
 
-// Matches release-please headings:
-//   ## [1.22.1](https://github.com/...) (2026-12-16)
-//   ## 1.22.1 (2026-12-16)
-// and keep-a-changelog headings:
-//   ## [0.13.0] - 2026-04-11
+// Matches release-please ([v]X.Y.Z (YYYY-MM-DD)) and keep-a-changelog ([X.Y.Z] - YYYY-MM-DD).
 const RELEASE_HEADING_RE =
   /^##\s+(?:\[v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\](?:\(([^)]+)\))?|v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?))\s*(?:\((\d{4}-\d{2}-\d{2})\)|-\s*(\d{4}-\d{2}-\d{2}))\s*$/;
 
