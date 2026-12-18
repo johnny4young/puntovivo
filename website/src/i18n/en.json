@@ -589,12 +589,31 @@
       }
     ]
   },
+  "waitlist": {
+    "kicker": "Waitlist · Colombia",
+    "title": "Colombia pilots, managed multi-site cloud & DIAN electronic POS.",
+    "desc": "Leave your email to hear when Colombia pilots, managed multi-site cloud, and DIAN electronic POS open up.",
+    "emailLabel": "Email",
+    "emailPlaceholder": "owner@store.co",
+    "crossPromo": "Also notify me when new apps launch",
+    "consent": "By submitting, you authorize us to use your email only to notify you about the Colombia pilot and, if you check the box, about new apps.",
+    "submit": "Join waitlist",
+    "submitting": "Joining…",
+    "invalidEmail": "Enter a valid email address (for example: owner@store.co).",
+    "missingCaptcha": "Please complete the security check before submitting.",
+    "success": "You're on the waitlist. We'll be in touch.",
+    "alreadySubscribed": "That email is already on the waitlist.",
+    "error": "Could not join right now. Please try again later.",
+    "unconfigured": "The waitlist is not active in this environment yet. Follow releases via {{rss}}.",
+    "rssLabel": "RSS"
+  },
   "cta": {
     "title": "A register that respects your store's rhythm.",
     "desc": "Try it today: download the desktop app or build it from source. It's open source, in active development, and there's a demo ready for you to see it running.",
     "demo": "Book a demo"
   },
   "footer": {
+    "rssTitle": "Puntovivo releases",
     "tagline": "POS, inventory and purchasing for LatAm retail. Open source, local-first, bilingual.",
     "productTitle": "Product",
     "productLinks": [
@@ -618,6 +637,7 @@
       "Keyboard shortcuts",
       "Migration guide",
       "Releases",
+      "RSS",
       "GitHub",
       "Sponsor"
     ],
