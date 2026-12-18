@@ -11,6 +11,7 @@
  */
 
 import { z } from 'zod';
+import { CO_UVT_MAX_COP, CO_UVT_MIN_COP } from '../../services/fiscal/packs/co/uvt.js';
 
 /** Códigos de país soportados por el registry fiscal (). */
 export const fiscalCountryCodeEnum = z.enum(['CO', 'MX', 'CL']);
@@ -135,8 +136,15 @@ export const getActiveCafInput = z.object({
   tipoDte: z.string().min(2).max(3),
 });
 
+export const setCoUvtOverrideInput = z.object({
+  year: z.number().int().min(2025).max(2099),
+  valueCop: z.number().int().min(CO_UVT_MIN_COP).max(CO_UVT_MAX_COP),
+  resolutionNote: z.string().trim().min(5).max(300),
+});
+
 export type GetFiscalSettingsInput = z.infer<typeof getFiscalSettingsInput>;
 export type UpdateMxFiscalSettingsInput = z.infer<typeof updateMxFiscalSettingsInput>;
 export type UpdateClFiscalSettingsInput = z.infer<typeof updateClFiscalSettingsInput>;
 export type UpdateCoFiscalSettingsInput = z.infer<typeof updateCoFiscalSettingsInput>;
 export type GetActiveCafInput = z.infer<typeof getActiveCafInput>;
+export type SetCoUvtOverrideInput = z.infer<typeof setCoUvtOverrideInput>;

@@ -389,5 +389,45 @@
       "title_other": "{{count}} DIAN numbering ranges need attention",
       "action": "View ranges"
     }
+  },
+  "uvt": {
+    "kicker": "Annual schedules",
+    "title": "Tax Value Unit (UVT)",
+    "table": {
+      "caption": "Parameterized annual UVT schedule for Colombia",
+      "year": "Year",
+      "value": "UVT value",
+      "variation": "Change",
+      "reference": "DIAN resolution",
+      "status": "Status",
+      "actions": "Actions"
+    },
+    "status": {
+      "official": "Official",
+      "provisional_pending_resolution": "Provisional (draft)",
+      "tenant_confirmed": "Confirmed"
+    },
+    "actions": {
+      "confirm": "Confirm value",
+      "update": "Update value",
+      "save": "Save schedule",
+      "saving": "Saving..."
+    },
+    "form": {
+      "heading": "Confirm final UVT for {{year}}",
+      "valueLabel": "Final value (COP)",
+      "valuePlaceholder": "e.g. 55673",
+      "resolutionLabel": "DIAN resolution",
+      "resolutionPlaceholder": "e.g. Res. DIAN 000250 of 19 Dec 2026"
+    },
+    "validation": {
+      "integerRequired": "Enter a whole peso integer without separators or decimals.",
+      "outOfRange": "Value must be between {{min}} and {{max}}.",
+      "resolutionRequired": "Enter the DIAN resolution number and date (at least 5 characters)."
+    },
+    "toast": {
+      "saved": "Annual UVT schedule confirmed",
+      "saveError": "Could not save the annual UVT schedule"
+    }
   }
 }

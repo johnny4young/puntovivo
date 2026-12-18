@@ -232,6 +232,7 @@
     "payroll_profile.changed": "Payroll profile changed",
     "payroll_period.changed": "Pre-payroll period changed",
     "payroll_policy.annual_override.updated": "Annual payroll parameters updated",
+    "fiscal_co.uvt_override.updated": "Annual UVT schedule confirmed",
     "payroll_run.changed": "Pre-payroll run changed",
     "payroll_provider_job.changed": "Pre-payroll provider job changed",
     "time_off.changed": "Time-off decision recorded",

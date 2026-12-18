@@ -263,6 +263,7 @@ export const auditLogActionEnum = [
   'payroll_profile.changed',
   'payroll_period.changed',
   'payroll_policy.annual_override.updated',
+  'fiscal_co.uvt_override.updated',
   'payroll_run.changed',
   'payroll_provider_job.changed',
   'time_off.changed',

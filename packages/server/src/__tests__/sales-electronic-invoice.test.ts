@@ -28,6 +28,7 @@ import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 import { appRouter } from '../trpc/router.js';
 import { ServerErrorWithCode } from '../lib/errorCodes.js';
 import { computeNitVerificationDigit } from '../services/fiscal/packs/co/nit.js';
+import { resolveColombiaUvt } from '../services/fiscal/packs/co/uvt.js';
 
 let server: PuntovivoServer;
 let tenantId: string;
@@ -38,7 +39,7 @@ let fevResolutionId: string;
 // Each critical command needs its own envelope, so every call gets a fresh api().
 let api: () => ReturnType<typeof appRouter.createCaller>;
 
-const UVT_2026 = 52_374;
+const UVT_2026 = resolveColombiaUvt(2026).valueCop;
 const ABOVE_FIVE_UVT = 300_000;
 
 const NIT_BUYER = {
