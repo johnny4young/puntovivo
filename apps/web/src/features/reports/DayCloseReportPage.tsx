@@ -283,6 +283,7 @@ export function DayCloseReportPage() {
               report={report}
               frozen={signoff !== null}
               cashDifference={formatReportMoney(report.cash.overShort, report.currencyCode)}
+              formatAmount={amount => formatReportMoney(amount, report.currencyCode)}
             />
           </section>
 
