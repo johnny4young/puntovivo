@@ -589,6 +589,23 @@
       }
     ]
   },
+  "waitlist": {
+    "kicker": "Lista de espera · Colombia",
+    "title": "Pilotos en Colombia, nube multi-sede y POS electrónico DIAN.",
+    "desc": "Deje su correo para enterarse cuando abran los pilotos en Colombia, la nube gestionada multi-sede y el POS electrónico DIAN.",
+    "emailLabel": "Correo electrónico",
+    "emailPlaceholder": "nombre@negocio.co",
+    "crossPromo": "También avísame cuando lance nuevas apps",
+    "submit": "Unirme a la lista",
+    "submitting": "Enviando…",
+    "invalidEmail": "Ingrese un correo electrónico válido (ejemplo: nombre@negocio.co).",
+    "missingCaptcha": "Complete la verificación de seguridad antes de enviar.",
+    "success": "Listo. Quedó registrado en la lista de espera.",
+    "alreadySubscribed": "Ese correo ya está en la lista de espera.",
+    "error": "No se pudo registrar ahora. Intente de nuevo más tarde.",
+    "unconfiguredPrefix": "La lista de espera aún no está activa en este entorno. Siga los lanzamientos por ",
+    "rssLabel": "RSS"
+  },
   "cta": {
     "title": "Una caja que respeta el ritmo de su sede.",
     "desc": "Pruébela hoy: descargue la app de escritorio o compílela desde el código. Es open source, está en desarrollo activo y hay una demo lista para que la vea funcionando.",
@@ -618,6 +635,7 @@
       "Atajos de teclado",
       "Guía de migración",
       "Versiones",
+      "RSS",
       "GitHub",
       "Apoyar"
     ],

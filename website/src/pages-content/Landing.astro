@@ -6,6 +6,7 @@ import DownloadButton from '../components/DownloadButton.astro';
 import AISection from '../components/AISection.astro';
 import Capturas from '../components/Capturas.astro';
 import AIFaq from '../components/AIFaq.astro';
+import WaitlistForm from '../components/WaitlistForm.astro';
 import { useTranslations } from '../i18n/index.js';
 import { localizedHref } from '../lib/paths.js';
 import '../styles/landing.css';
@@ -622,11 +623,16 @@ const MOCK_KEY_STYLE =
           ))
         }
       </ul>
-      <a class="pv-btn pv-btn-outline cta" href={localizedHref(base, lang, '/contacto')}>
+      <a class="pv-btn pv-btn-outline cta" href="#waitlist">
         {t('pricing.cloud.cta')}
       </a>
     </div>
   </div>
+</section>
+
+{/* ---------- Waitlist (Colombia pilot, managed cloud & DIAN) ---------- */}
+<section class="pv-shell pv-section" id="waitlist">
+  <WaitlistForm lang={lang} />
 </section>
 
 {/* ---------- FAQ ---------- */}

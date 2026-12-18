@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ROUTES } from './routeMeta.js';
+import { WAITLIST_ENDPOINT } from './waitlist.js';
 
 const website = fileURLToPath(new URL('../../', import.meta.url));
 const shots = ['dashboard', 'pos', 'catalogo', 'cierre-dia', 'fiscal', 'equipo'];
@@ -59,6 +60,20 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
       );
 
       const prefix = base.replace(/\/$/, '');
+      const rssPath = path.join(output, 'rss.xml');
+      assert.ok(existsSync(rssPath), `rss.xml must be emitted under ${base}`);
+      const rssXml = readFileSync(rssPath, 'utf8');
+      assert.ok(rssXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+      assert.ok(
+        rssXml.includes('<atom:link rel="self" href="https://puntovivo.app/rss.xml"'),
+        'rss.xml must declare canonical atom:link self URL'
+      );
+      assert.match(
+        rssXml,
+        /<pubDate>[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} 00:00:00 GMT<\/pubDate>/
+      );
+      assert.match(rssXml, /<item>[\s\S]*?<title>Puntovivo v\d+\.\d+\.\d+<\/title>/);
+
       const astroAssets = readdirSync(path.join(output, '_astro'));
       const baseCss = astroAssets.find(name => /^Base\.[^.]+\.css$/.test(name));
       assert.ok(baseCss, 'expected shared Base.*.css bundle');
@@ -177,6 +192,32 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
           path.join(output, lang === 'es' ? 'index.html' : 'en/index.html'),
           'utf8'
         );
+        const expectedRssHref = `${prefix}/rss.xml`;
+        assert.ok(
+          html.includes(
+            `<link rel="alternate" type="application/rss+xml" title="Puntovivo Releases" href="${expectedRssHref}">`
+          ),
+          `${lang} landing must include the RSS alternate link under ${base}`
+        );
+        assert.match(
+          html,
+          new RegExp(
+            `<footer\\b[\\s\\S]*href="${expectedRssHref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>\\s*RSS\\s*<\\/a>[\\s\\S]*<\\/footer>`
+          ),
+          `${lang} footer must include a subtle RSS link under ${base}`
+        );
+        assert.ok(html.includes('data-waitlist-form'), `${lang} landing must render WaitlistForm`);
+        assert.ok(html.includes(`action="${WAITLIST_ENDPOINT}"`));
+        assert.ok(html.includes(`data-lang="${lang}"`));
+        assert.ok(html.includes('name="crossPromo"'));
+        assert.ok(html.includes('aria-live="polite"'));
+        assert.ok(html.includes(locale.waitlist.submit));
+        assert.ok(html.includes(locale.waitlist.crossPromo));
+        assert.doesNotMatch(
+          html,
+          /<script\b[^>]*challenges\.cloudflare\.com/i,
+          `${lang} landing must not eagerly load Turnstile on initial page load`
+        );
         const gallery = html.match(/<section\b[^>]*id="capturas"[^>]*>([\s\S]*?)<\/section>/)?.[1];
         assert.ok(gallery, `${lang} must render the gallery in the landing page`);
         assert.ok(gallery.includes(locale.shots.title));
@@ -202,8 +243,53 @@ for (const base of ['/', '/puntovivo', '/puntovivo/']) {
           assert.ok(statSync(path.join(output, 'capturas', `${file}.webp`)).size > 0);
         }
       }
+
+      const waitlistCss = astroAssets
+        .filter(name => name.endsWith('.css'))
+        .map(name => readFileSync(path.join(output, '_astro', name), 'utf8'))
+        .filter(css => css.includes('.pv-waitlist'))
+        .join('\n');
+      assert.ok(waitlistCss.length > 0, `expected emitted WaitlistForm CSS under ${base}`);
+      assert.doesNotMatch(waitlistCss, /pv-waitlist[^}]*border-(?:left|inline-start)/i);
     } finally {
       rmSync(output, { recursive: true, force: true });
     }
   });
 }
+
+test('built waitlist passes PUBLIC_TURNSTILE_SITE_KEY without eager Turnstile script tags', () => {
+  const output = mkdtempSync(path.join(os.tmpdir(), 'puntovivo-waitlist-key-'));
+  const testSiteKey = '0x4AAAAtestSiteKey';
+  try {
+    execFileSync(
+      process.execPath,
+      [path.join(website, 'node_modules/astro/bin/astro.mjs'), 'build', '--outDir', output],
+      {
+        cwd: website,
+        env: {
+          ...process.env,
+          SITE_BASE_PATH: '/',
+          PUBLIC_TURNSTILE_SITE_KEY: testSiteKey,
+          ASTRO_TELEMETRY_DISABLED: '1',
+        },
+        timeout: 120_000,
+        stdio: 'pipe',
+      }
+    );
+
+    for (const relHtml of ['index.html', 'en/index.html']) {
+      const html = readFileSync(path.join(output, relHtml), 'utf8');
+      assert.ok(
+        html.includes(`data-turnstile-site-key="${testSiteKey}"`),
+        `${relHtml} must embed the build-time Turnstile site key`
+      );
+      assert.doesNotMatch(
+        html,
+        /<script\b[^>]*challenges\.cloudflare\.com/i,
+        `${relHtml} must keep Turnstile lazy-loaded even when site key is configured`
+      );
+    }
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+});

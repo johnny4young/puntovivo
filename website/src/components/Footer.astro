@@ -6,7 +6,7 @@
 // src/scripts/release.js swaps in "vX.Y.Z · AGPLv3" when the GitHub lookup
 // succeeds, so the static HTML never claims a stale or unavailable version.
 import { useTranslations } from '../i18n/index.js';
-import { localizedHref, sectionHref } from '../lib/paths.js';
+import { assetHref, localizedHref, sectionHref } from '../lib/paths.js';
 import { REPO_URL } from '../lib/release.js';
 import PMark from './PMark.astro';
 
@@ -21,13 +21,25 @@ const resourcesLinks = t('footer.resourcesLinks');
 const productHash = ['#features', '#caja', '#capturas', '#modules', '#alerts'];
 const companyTo = ['/sobre', '/roadmap', '/estado', '/seguridad', '/contacto'];
 const SPONSOR_URL = 'https://github.com/sponsors/johnny4young';
-const resourcesTo = ['/docs', '/atajos', '/migracion', '/releases', REPO_URL, SPONSOR_URL];
+const resourcesTo = [
+  '/docs',
+  '/atajos',
+  '/migracion',
+  '/releases',
+  '/rss.xml',
+  REPO_URL,
+  SPONSOR_URL,
+];
 
-/** Resource/company entries mix internal routes with external URLs. */
+/** Resource/company entries mix internal routes with root assets and external URLs. */
 function targetFor(target) {
-  return target.startsWith('http')
-    ? { href: target, external: true }
-    : { href: localizedHref(base, lang, target), external: false };
+  if (target.startsWith('http')) {
+    return { href: target, external: true };
+  }
+  if (target === '/rss.xml') {
+    return { href: assetHref(base, target), external: false };
+  }
+  return { href: localizedHref(base, lang, target), external: false };
 }
 ---
 

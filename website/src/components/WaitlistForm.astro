@@ -1,0 +1,279 @@
+---
+// Compact waitlist signup for Colombia pilots, managed multi-site cloud and
+// DIAN electronic POS. Connects to updates.johnny4young.dev/api/subscribe and
+// lazy-loads Cloudflare Turnstile on first interaction only when configured.
+import { useTranslations } from '../i18n/index.js';
+import { assetHref } from '../lib/paths.js';
+import { WAITLIST_ENDPOINT, getTurnstileSiteKey } from '../lib/waitlist.js';
+
+const { lang, idPrefix = 'pv-waitlist' } = Astro.props;
+const t = useTranslations(lang);
+const base = import.meta.env.BASE_URL;
+
+// Referenced explicitly by name so Vite exposes PUBLIC_TURNSTILE_SITE_KEY at build time.
+const turnstileSiteKey = getTurnstileSiteKey({
+  PUBLIC_TURNSTILE_SITE_KEY: import.meta.env.PUBLIC_TURNSTILE_SITE_KEY ?? '',
+});
+
+const headingId = `${idPrefix}-title`;
+const emailId = `${idPrefix}-email`;
+const crossPromoId = `${idPrefix}-cross-promo`;
+const rssHref = assetHref(base, '/rss.xml');
+---
+
+<div class="pv-card pv-waitlist">
+  <div class="pv-waitlist-copy">
+    <span class="pv-kicker">{t('waitlist.kicker')}</span>
+    <h2 class="pv-display" id={headingId}>{t('waitlist.title')}</h2>
+    <p class="pv-waitlist-desc">{t('waitlist.desc')}</p>
+  </div>
+
+  <form
+    class="pv-waitlist-form"
+    method="post"
+    action={WAITLIST_ENDPOINT}
+    novalidate
+    aria-labelledby={headingId}
+    data-waitlist-form
+    data-lang={lang}
+    data-rss-href={rssHref}
+    data-turnstile-site-key={turnstileSiteKey}
+    data-label-submit={t('waitlist.submit')}
+    data-label-submitting={t('waitlist.submitting')}
+    data-msg-invalid-email={t('waitlist.invalidEmail')}
+    data-msg-missing-captcha={t('waitlist.missingCaptcha')}
+    data-msg-success={t('waitlist.success')}
+    data-msg-already-subscribed={t('waitlist.alreadySubscribed')}
+    data-msg-error={t('waitlist.error')}
+    data-msg-unconfigured-prefix={t('waitlist.unconfiguredPrefix')}
+    data-msg-rss-label={t('waitlist.rssLabel')}
+  >
+    <div class="pv-waitlist-field">
+      <label class="pv-waitlist-label" for={emailId}>{t('waitlist.emailLabel')}</label>
+      <div class="pv-waitlist-row">
+        <input
+          class="pv-waitlist-input"
+          type="email"
+          id={emailId}
+          name="email"
+          required
+          autocomplete="email"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="send"
+          aria-invalid="false"
+          placeholder={t('waitlist.emailPlaceholder')}
+        />
+        <button class="pv-btn pv-btn-primary pv-waitlist-submit" type="submit">
+          <span data-waitlist-submit-label>{t('waitlist.submit')}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="pv-waitlist-check">
+      <input type="checkbox" id={crossPromoId} name="crossPromo" value="true" />
+      <label for={crossPromoId}>{t('waitlist.crossPromo')}</label>
+    </div>
+
+    <div class="pv-waitlist-turnstile" data-waitlist-turnstile hidden></div>
+
+    <p
+      class="pv-waitlist-status"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      data-waitlist-status
+      data-state="idle"
+    ></p>
+  </form>
+</div>
+
+<script>
+  import '../scripts/waitlist-form.js';
+</script>
+
+<style>
+  .pv-waitlist {
+    padding: 36px 40px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    gap: 32px;
+    align-items: center;
+  }
+
+  .pv-waitlist-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .pv-waitlist-copy h2 {
+    margin: 0;
+    font-size: clamp(24px, 2.8vw, 34px);
+    line-height: 1.1;
+    color: var(--secondary-950);
+  }
+
+  .pv-waitlist-desc {
+    margin: 0;
+    color: var(--fg2);
+    font-size: 14.5px;
+    line-height: 1.55;
+    max-width: 38em;
+  }
+
+  .pv-waitlist-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .pv-waitlist-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .pv-waitlist-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--secondary-500);
+  }
+
+  .pv-waitlist-row {
+    display: flex;
+    gap: 10px;
+    align-items: stretch;
+  }
+
+  .pv-waitlist-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 48px;
+    padding: 0 14px;
+    border-radius: 14px;
+    border: 1px solid color-mix(in oklch, var(--line-strong) 75%, transparent);
+    background: color-mix(in oklch, var(--surface) 96%, var(--surface-lift));
+    color: var(--fg1);
+    font: inherit;
+    font-size: max(1rem, 1em);
+    transition:
+      border-color 180ms ease,
+      box-shadow 180ms ease;
+  }
+
+  .pv-waitlist-input::placeholder {
+    color: var(--fg4);
+  }
+
+  .pv-waitlist-input:focus-visible {
+    outline: 2.5px solid var(--ring);
+    outline-offset: 2px;
+    border-color: var(--primary);
+  }
+
+  .pv-waitlist-input:is(:user-invalid, [aria-invalid='true']) {
+    border-color: var(--danger-500);
+    background: color-mix(in oklch, var(--danger-50) 55%, var(--surface));
+  }
+
+  .pv-waitlist-submit {
+    min-height: 48px;
+    flex-shrink: 0;
+  }
+
+  .pv-waitlist-submit:disabled {
+    opacity: 0.72;
+    cursor: wait;
+    transform: none;
+  }
+
+  .pv-waitlist-check {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .pv-waitlist-check input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    flex-shrink: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+
+  .pv-waitlist-check label {
+    font-size: 13.5px;
+    color: var(--fg2);
+    line-height: 1.45;
+    cursor: pointer;
+    padding: 4px 0;
+  }
+
+  .pv-waitlist-turnstile {
+    min-height: 65px;
+  }
+
+  .pv-waitlist-status {
+    margin: 0;
+    font-size: 13.5px;
+    line-height: 1.5;
+    min-height: 1.5em;
+    color: var(--fg2);
+  }
+
+  .pv-waitlist-status:empty {
+    display: none;
+  }
+
+  .pv-waitlist-status[data-state='success'],
+  .pv-waitlist-status[data-state='info'],
+  .pv-waitlist-status[data-state='error'] {
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+  }
+
+  .pv-waitlist-status[data-state='success'] {
+    background: color-mix(in oklch, var(--success-50) 75%, var(--surface));
+    border-color: color-mix(in oklch, var(--success-500) 36%, transparent);
+    color: var(--success-700);
+  }
+
+  .pv-waitlist-status[data-state='info'] {
+    background: color-mix(in oklch, var(--primary-50) 75%, var(--surface));
+    border-color: color-mix(in oklch, var(--primary) 28%, transparent);
+    color: var(--primary-700);
+  }
+
+  .pv-waitlist-status[data-state='error'] {
+    background: color-mix(in oklch, var(--danger-50) 75%, var(--surface));
+    border-color: color-mix(in oklch, var(--danger-500) 36%, transparent);
+    color: var(--danger-700);
+  }
+
+  .pv-waitlist-status a {
+    color: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  @media (max-width: 880px) {
+    .pv-waitlist {
+      grid-template-columns: 1fr;
+      padding: 28px 24px;
+      gap: 22px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .pv-waitlist-row {
+      flex-direction: column;
+    }
+  }
+</style>

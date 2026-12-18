@@ -19,6 +19,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'CHANGELOG.md'
       - 'website/**'
       - '.github/workflows/deploy-web.yml'
   release:
@@ -92,6 +93,7 @@ jobs:
         # live at the domain root.
         env:
           SITE_BASE_PATH: /
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
         run: pnpm run build
 
       - name: Deploy to Cloudflare Pages
