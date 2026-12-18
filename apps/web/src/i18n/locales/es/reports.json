@@ -66,6 +66,43 @@
         "grossProfit": "Ganancia bruta",
         "margin": "Margen"
       }
+    },
+    "shrinkage": {
+      "title": "Mermas, bajas y vencimientos del período",
+      "periodRange": "{{from}} – {{to}}",
+      "emptyLine": "No se registraron mermas, daños ni bajas por vencimiento valoradas en este período.",
+      "exportCsv": "Exportar CSV",
+      "filename": "rentabilidad-mermas",
+      "viewMovements": "Ver movimientos",
+      "unvaluedNotice_one": "{{count}} movimiento histórico no tiene costo congelado y se excluye del total monetario.",
+      "unvaluedNotice_other": "{{count}} movimientos históricos no tienen costo congelado y se excluyen del total monetario.",
+      "bridge": {
+        "commercialGross": "Utilidad bruta en ventas",
+        "shrinkageCost": "Mermas y bajas al costo",
+        "movementsCount_one": "{{count}} movimiento",
+        "movementsCount_other": "{{count}} movimientos",
+        "netMerchandise": "Resultado neto de mercancía"
+      },
+      "reasons": {
+        "expiry": "Vencimiento de lote",
+        "damage": "Rotura / daño en tienda",
+        "shrinkage": "Merma operativa"
+      },
+      "columns": {
+        "reason": "Motivo",
+        "movements": "Movimientos",
+        "quantity": "Unidades base",
+        "cost": "Costo valorado",
+        "product": "Producto",
+        "section": "Sección",
+        "label": "Concepto"
+      },
+      "topProductsTitle": "Principales productos afectados",
+      "csvSections": {
+        "bridge": "Reconciliación",
+        "byReason": "Por motivo",
+        "topProducts": "Principales productos afectados"
+      }
     }
   },
   "dayClose": {

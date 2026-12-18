@@ -301,6 +301,17 @@ beforeEach(() => {
       },
     ],
     byPaymentChannel: [],
+    inventoryShrinkage: {
+      totalCost: 0,
+      totalMovements: 0,
+      unvaluedMovementCount: 0,
+      commercialGrossProfit: 290_000,
+      commercialGrossMarginPct: 33.33,
+      netMerchandiseProfit: 290_000,
+      netMerchandiseMarginPct: 33.33,
+      byReason: [],
+      topProducts: [],
+    },
   };
   mockProfitPending = false;
   mockProfitError = null;

@@ -26,6 +26,7 @@ import { Button, KpiTile, StatusStrip } from '@/components/ui';
 import { EmptyState } from '@/components/feedback/EmptyState';
 import { exportToCSV } from '@/services/export/exportService';
 import { PaymentMethodProfitTable } from './PaymentMethodProfitTable';
+import { ProfitMarginShrinkageSection } from './ProfitMarginShrinkageSection';
 
 type ProfitMarginReport = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
 type PaymentMethodFilter = ProfitMarginReport['byPaymentMethod'][number]['method'];
@@ -109,6 +110,7 @@ export function ProfitMarginReportPage() {
   const products = data?.products ?? [];
   const byPaymentMethod = data?.byPaymentMethod ?? [];
   const byPaymentChannel = data?.byPaymentChannel ?? [];
+  const inventoryShrinkage = data?.inventoryShrinkage;
 
   const applyPreset = (preset: 'today' | 'thisWeek' | 'thisMonth' | 'lastMonth') => {
     const range = presetRange(preset, today);
@@ -454,6 +456,15 @@ export function ProfitMarginReportPage() {
               </div>
             )}
           </section>
+
+          {inventoryShrinkage && (
+            <ProfitMarginShrinkageSection
+              shrinkage={inventoryShrinkage}
+              fromDate={fromDate}
+              toDate={toDate}
+              stale={stale}
+            />
+          )}
         </>
       )}
     </div>
