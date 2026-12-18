@@ -238,4 +238,147 @@ describe('AccountingExportPage date range', () => {
     expect(screen.getByTestId('accounting-export-journal')).toBeDisabled();
     expect(screen.getByTestId('accounting-export-generic')).toBeDisabled();
   });
+
+  it('shows the invoice CSV exclusion warning with count and value when voids or refunds are present', () => {
+    accountingUseQueryMock.mockReturnValue({
+      data: {
+        vouchers: [
+          {
+            kind: 'sale',
+            eventId: 'sale-1',
+            saleNumber: 'VTA-000101',
+            createdAt: '2026-07-15T10:00:00.000Z',
+            localDate: '2026-07-15',
+            siteNameSnapshot: 'Main site',
+            customerNameSnapshot: 'Cliente Demo',
+            customerTaxIdSnapshot: '900123456',
+            currencyCode: 'COP',
+            subtotal: 100_000,
+            discountAmount: 0,
+            taxAmount: 0,
+            tipAmount: 0,
+            serviceChargeAmount: 0,
+            total: 100_000,
+            ivaAmount: 0,
+            incAmount: 0,
+            lines: [],
+            payments: [{ method: 'cash', destination: 'cash', amount: 100_000 }],
+            fiscalDocumentNumber: null,
+            fiscalCufe: null,
+            fiscalStatus: null,
+            refundAmount: 0,
+            taxReconciled: true,
+            paymentReconciled: true,
+          },
+          {
+            kind: 'void',
+            eventId: 'void-1',
+            saleNumber: 'VTA-000102',
+            createdAt: '2026-07-15T12:00:00.000Z',
+            localDate: '2026-07-15',
+            siteNameSnapshot: 'Main site',
+            customerNameSnapshot: 'Cliente Demo',
+            customerTaxIdSnapshot: '900123456',
+            currencyCode: 'COP',
+            subtotal: 30_000,
+            discountAmount: 0,
+            taxAmount: 0,
+            tipAmount: 0,
+            serviceChargeAmount: 0,
+            total: 30_000,
+            ivaAmount: 0,
+            incAmount: 0,
+            lines: [],
+            payments: [{ method: 'cash', destination: 'cash', amount: 30_000 }],
+            fiscalDocumentNumber: null,
+            fiscalCufe: null,
+            fiscalStatus: null,
+            refundAmount: 0,
+            taxReconciled: true,
+            paymentReconciled: true,
+          },
+          {
+            kind: 'refund',
+            eventId: 'refund-1',
+            saleNumber: 'VTA-000103',
+            createdAt: '2026-07-15T14:00:00.000Z',
+            localDate: '2026-07-15',
+            siteNameSnapshot: 'Main site',
+            customerNameSnapshot: 'Cliente Demo',
+            customerTaxIdSnapshot: '900123456',
+            currencyCode: 'COP',
+            subtotal: 15_000,
+            discountAmount: 0,
+            taxAmount: 0,
+            tipAmount: 0,
+            serviceChargeAmount: 0,
+            total: 15_000,
+            ivaAmount: 0,
+            incAmount: 0,
+            lines: [],
+            payments: [{ method: 'cash', destination: 'cash', amount: 15_000 }],
+            fiscalDocumentNumber: null,
+            fiscalCufe: null,
+            fiscalStatus: null,
+            refundAmount: 15_000,
+            taxReconciled: true,
+            paymentReconciled: true,
+          },
+        ],
+        truncated: false,
+      },
+      error: null,
+      isLoading: false,
+    });
+
+    render(<AccountingExportPage />);
+
+    const notice = screen.getByTestId('accounting-siigo-exclusions');
+    expect(notice).toBeInTheDocument();
+    expect(notice).toHaveTextContent(/2 (events|eventos)/i);
+    expect(notice).toHaveTextContent(/45[.,]000/);
+  });
+
+  it('omits the invoice CSV exclusion warning when the period has only sales', () => {
+    accountingUseQueryMock.mockReturnValue({
+      data: {
+        vouchers: [
+          {
+            kind: 'sale',
+            eventId: 'sale-only-1',
+            saleNumber: 'VTA-000201',
+            createdAt: '2026-07-15T10:00:00.000Z',
+            localDate: '2026-07-15',
+            siteNameSnapshot: 'Main site',
+            customerNameSnapshot: 'Cliente Demo',
+            customerTaxIdSnapshot: '900123456',
+            currencyCode: 'COP',
+            subtotal: 50_000,
+            discountAmount: 0,
+            taxAmount: 0,
+            tipAmount: 0,
+            serviceChargeAmount: 0,
+            total: 50_000,
+            ivaAmount: 0,
+            incAmount: 0,
+            lines: [],
+            payments: [{ method: 'cash', destination: 'cash', amount: 50_000 }],
+            fiscalDocumentNumber: null,
+            fiscalCufe: null,
+            fiscalStatus: null,
+            refundAmount: 0,
+            taxReconciled: true,
+            paymentReconciled: true,
+          },
+        ],
+        truncated: false,
+      },
+      error: null,
+      isLoading: false,
+    });
+
+    render(<AccountingExportPage />);
+
+    expect(screen.queryByTestId('accounting-siigo-exclusions')).not.toBeInTheDocument();
+  });
 });

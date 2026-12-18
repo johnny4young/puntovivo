@@ -294,8 +294,10 @@
     },
     "siigo": {
       "title": "Siigo (sales invoices)",
-      "description": "CSV with the documented Siigo Nube sales-invoice columns, one row per product line and up to 500 rows per file. Large periods download as one ZIP. Fill company-specific codes before uploading; a real Siigo account has not validated the import yet.",
+      "description": "CSV with sales invoices only in the documented Siigo Nube columns (one row per product line and up to 500 rows per file; refunds and voids are not included). Large periods download as one ZIP. Fill company-specific codes before uploading; a real Siigo account has not validated the import yet.",
       "cta": "Download Siigo CSV",
+      "exclusions_one": "1 event (refund or void) for {{amount}} is not included in this file; export it with the journal entries CSV.",
+      "exclusions_other": "{{count}} events (refunds and voids) totaling {{amount}} are not included in this file; export them with the journal entries CSV.",
       "multiFile": "One ZIP was downloaded with {{count}} capped CSV files.",
       "exportError": "The Siigo archive could not be created. No partial download was produced."
     },

@@ -10,6 +10,7 @@ import {
   buildJournalEntries as buildJournalEntriesWithAccounts,
   buildSiigoInvoiceRows,
   chunkSiigoRows,
+  countInvoiceExportExclusions,
   findSiigoConsecutiveCollisions,
   siigoConsecutive,
   summarizeAccountingVouchers,
@@ -706,5 +707,56 @@ describe('generic voucher rows', () => {
     expect(genericSale[0]?.saleRoundingAdjustment).toBe(6);
     const genericRefund = buildGenericVoucherRows([roundedRefund]);
     expect(genericRefund[0]?.saleRoundingAdjustment).toBe(-6);
+  });
+});
+
+describe('countInvoiceExportExclusions', () => {
+  it('returns zeroes when the period has only sales', () => {
+    const result = countInvoiceExportExclusions([
+      makeVoucher({ eventId: 's-1', total: 127 }),
+      makeVoucher({ eventId: 's-2', total: 200 }),
+    ]);
+
+    expect(result).toEqual({
+      count: 0,
+      refundCount: 0,
+      voidCount: 0,
+      signedAmount: 0,
+    });
+  });
+
+  it('counts and sums partial refunds, voids, and void_store_credit events consistently with period totals', () => {
+    const sale = makeVoucher({ eventId: 's-1', total: 250 });
+    const partialRefund = makeVoucher({
+      kind: 'refund',
+      eventId: 'r-1',
+      total: 250,
+      refundAmount: 45.5,
+    });
+    const voided = makeVoucher({
+      kind: 'void',
+      eventId: 'v-1',
+      total: 120.25,
+    });
+    const voidStoreCredit = makeVoucher({
+      kind: 'void_store_credit',
+      eventId: 'vsc-1',
+      total: 0,
+      payments: [{ method: 'cash', destination: 'store_credit', amount: 50 }],
+    });
+
+    const mixed = [sale, partialRefund, voided, voidStoreCredit];
+    const exclusions = countInvoiceExportExclusions(mixed);
+
+    expect(exclusions).toEqual({
+      count: 3,
+      refundCount: 1,
+      voidCount: 2,
+      signedAmount: -165.75,
+    });
+
+    const salesOnlyTotal = summarizeAccountingVouchers([sale]).total;
+    const periodNetTotal = summarizeAccountingVouchers(mixed).total;
+    expect(salesOnlyTotal + exclusions.signedAmount).toBeCloseTo(periodNetTotal, 2);
   });
 });
