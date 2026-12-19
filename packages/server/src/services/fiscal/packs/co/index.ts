@@ -27,20 +27,3 @@ export {
   signDianUblXml,
   verifyDianXadesSignature,
 } from './xades-signer.js';
-export {
-  assertColombiaUvtHorizon,
-  CO_UVT_MAX_COP,
-  CO_UVT_MIN_COP,
-  CO_UVT_OVERRIDE_ALLOWED_YEARS,
-  CO_UVT_SCHEDULE,
-  listColombiaUvtSchedule,
-  mergeCoUvtAnnualOverrideIntoTenantSettings,
-  readCoUvtAnnualOverrides,
-  resolveColombiaUvt,
-  setTenantCoUvtAnnualOverride,
-  type CoUvtAnnualOverride,
-  type CoUvtBuiltInStatus,
-  type CoUvtResolvedStatus,
-  type CoUvtScheduleEntry,
-  type ResolvedCoUvtEntry,
-} from './uvt.js';

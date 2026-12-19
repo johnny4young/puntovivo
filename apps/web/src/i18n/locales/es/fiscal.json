@@ -389,45 +389,5 @@
       "title_other": "{{count}} rangos de numeración DIAN necesitan atención",
       "action": "Ver rangos"
     }
-  },
-  "uvt": {
-    "kicker": "Vigencias anuales",
-    "title": "Unidad de Valor Tributario (UVT)",
-    "table": {
-      "caption": "Tabla parametrizada de UVT por vigencia anual en Colombia",
-      "year": "Vigencia",
-      "value": "Valor UVT",
-      "variation": "Variación",
-      "reference": "Resolución DIAN",
-      "status": "Estado",
-      "actions": "Acciones"
-    },
-    "status": {
-      "official": "Oficial",
-      "provisional_pending_resolution": "Provisional (proyecto)",
-      "tenant_confirmed": "Confirmada"
-    },
-    "actions": {
-      "confirm": "Confirmar valor",
-      "update": "Actualizar valor",
-      "save": "Guardar vigencia",
-      "saving": "Guardando..."
-    },
-    "form": {
-      "heading": "Confirmar UVT definitiva para {{year}}",
-      "valueLabel": "Valor definitivo (COP)",
-      "valuePlaceholder": "ej. 55673",
-      "resolutionLabel": "Resolución DIAN",
-      "resolutionPlaceholder": "ej. Res. DIAN 000250 del 19 dic 2026"
-    },
-    "validation": {
-      "integerRequired": "Ingrese un valor entero en pesos sin puntos ni decimales.",
-      "outOfRange": "El valor debe estar entre {{min}} y {{max}}.",
-      "resolutionRequired": "Indique el número y fecha de la resolución DIAN (mínimo 5 caracteres)."
-    },
-    "toast": {
-      "saved": "Vigencia anual de UVT confirmada",
-      "saveError": "No se pudo guardar la vigencia anual de UVT"
-    }
   }
 }

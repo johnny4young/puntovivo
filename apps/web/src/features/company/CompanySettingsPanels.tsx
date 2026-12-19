@@ -51,9 +51,6 @@ const CompanyBackupCard = lazy(() =>
 const CompanyCoFiscalCard = lazy(() =>
   import('./CompanyCoFiscalCard').then(module => ({ default: module.CompanyCoFiscalCard }))
 );
-const CompanyCoUvtCard = lazy(() =>
-  import('./CompanyCoUvtCard').then(module => ({ default: module.CompanyCoUvtCard }))
-);
 
 // checkout policy controls are needed only on the Controls tab.
 // Keep the editor and critical-mutation rail out of the initial Company chunk.
@@ -322,19 +319,6 @@ export function CompanySettingsPanels({
                 </Suspense>
               )}
               {tenantCountryCode === 'CO' && <CompanyCoNumberingCard />}
-              {tenantCountryCode === 'CO' && (
-                <Suspense
-                  fallback={
-                    <CardSkeleton
-                      heightClass="h-40"
-                      tone="raised"
-                      label={t('fiscal:uvt.title')}
-                    />
-                  }
-                >
-                  <CompanyCoUvtCard />
-                </Suspense>
-              )}
               {tenantCountryCode !== null && !['MX', 'CL', 'CO'].includes(tenantCountryCode) && (
                 <div className="card space-y-2 p-6">
                   {/* explicit unsupported-country state. */}

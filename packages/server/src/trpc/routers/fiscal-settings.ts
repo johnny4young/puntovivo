@@ -65,17 +65,10 @@ import {
   validateCoIssuerProfile,
   type CoFiscalSettingsPatch,
 } from '../../services/fiscal/packs/co/settings.js';
-import {
-  listColombiaUvtSchedule,
-  readCoUvtAnnualOverrides,
-  setTenantCoUvtAnnualOverride,
-} from '../../services/fiscal/packs/co/uvt.js';
-import { resolveTenantBusinessClock } from '../../services/pharmacy/business-clock.js';
 import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
 import {
   getActiveCafInput,
   getFiscalSettingsInput,
-  setCoUvtOverrideInput,
   updateClFiscalSettingsInput,
   updateCoFiscalSettingsInput,
   updateMxFiscalSettingsInput,
@@ -578,47 +571,5 @@ export const fiscalSettingsRouter = router({
     }
     const caf = peekActiveCaf(ctx.db, ctx.tenantId, input.tipoDte);
     return { caf };
-  }),
-
-  /**
-   * Parameterized Colombia UVT annual schedule merged with any audited
-   * per-tenant confirmations for provisional years. Returns empty schedule for
-   * non-CO tenants so the client keeps a stable response shape.
-   */
-  getCoUvtSchedule: adminProcedure.query(async ({ ctx }) => {
-    const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
-    if (clock.countryCode !== 'CO') {
-      return {
-        countryCode: clock.countryCode,
-        businessDate: clock.businessDate,
-        schedule: [],
-      };
-    }
-    const tenantSettings = await readTenantSettings(ctx.db, ctx.tenantId);
-    const overrides = readCoUvtAnnualOverrides(tenantSettings);
-    return {
-      countryCode: clock.countryCode,
-      businessDate: clock.businessDate,
-      schedule: listColombiaUvtSchedule(overrides),
-    };
-  }),
-
-  /**
-   * Confirms or updates a provisional annual UVT value for Colombia once the
-   * DIAN publishes the final resolution, writing an audit trail entry.
-   */
-  setCoUvtOverride: adminProcedure.input(setCoUvtOverrideInput).mutation(({ ctx, input }) => {
-    const result = setTenantCoUvtAnnualOverride(ctx.db, {
-      tenantId: ctx.tenantId,
-      actorId: ctx.user!.id,
-      year: input.year,
-      valueCop: input.valueCop,
-      resolutionNote: input.resolutionNote,
-    });
-    return {
-      ok: true as const,
-      override: result.override,
-      schedule: result.schedule,
-    };
   }),
 });

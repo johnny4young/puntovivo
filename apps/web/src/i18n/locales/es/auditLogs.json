@@ -232,7 +232,6 @@
     "payroll_profile.changed": "Perfil de nómina modificado",
     "payroll_period.changed": "Periodo de pre-nómina modificado",
     "payroll_policy.annual_override.updated": "Parámetros anuales de nómina actualizados",
-    "fiscal_co.uvt_override.updated": "Vigencia anual de UVT confirmada",
     "payroll_run.changed": "Corrida de pre-nómina modificada",
     "payroll_provider_job.changed": "Tarea del proveedor de pre-nómina modificada",
     "time_off.changed": "Decisión de ausencia registrada",

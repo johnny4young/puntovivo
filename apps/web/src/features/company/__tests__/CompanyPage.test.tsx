@@ -92,9 +92,6 @@ vi.mock('../CompanyCoNumberingCard', () => ({
 vi.mock('../CompanyCoFiscalCard', () => ({
   CompanyCoFiscalCard: () => <div data-testid="card-fiscal-co">Fiscal CO</div>,
 }));
-vi.mock('../CompanyCoUvtCard', () => ({
-  CompanyCoUvtCard: () => <div data-testid="card-uvt-co" />,
-}));
 vi.mock('../CompanyBackupCard', () => ({
   CompanyBackupCard: ({ focusRestore = false }: { focusRestore?: boolean }) => (
     <div data-focus-restore={String(focusRestore)} data-testid="card-backup">
