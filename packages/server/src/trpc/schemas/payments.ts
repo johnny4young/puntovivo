@@ -236,7 +236,6 @@ export const resolveTransferReconciliationInput = z
 export const pendingTransferDepositOutput = z
   .object({
     auditLogId: z.string().min(1),
-    idempotencyKey: z.string().nullable(),
     verifiedAmount: z.number().positive(),
     reference: z.string().nullable(),
     recordedAt: z.string(),
@@ -275,7 +274,7 @@ export const pendingTransferRowOutput = z
     appliedAmount: z.number().nonnegative(),
     /** Received money above the tender: reported, never applied to the sale. */
     surplusAmount: z.number().nonnegative(),
-    /** Active (non-voided) applied deposits recorded for this tender. */
+    /** Active (non-voided) applied deposits; only returned to managers and admins. */
     deposits: z.array(pendingTransferDepositOutput).optional(),
   })
   .strict();

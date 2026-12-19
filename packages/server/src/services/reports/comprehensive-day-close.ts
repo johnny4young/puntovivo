@@ -22,7 +22,7 @@ import {
 import { roundMoney, sumMoneySql } from '../../lib/money.js';
 import { PAYMENT_SUM_EPSILON } from '../../application/sales/policies.js';
 import { summarizeDeposits } from '../../application/sales/transfer-adjustment.js';
-import { readVoidedDepositIds } from '../payments/transfer-reconciliation.js';
+import { readResolutionEffects } from '../payments/transfer-reconciliation.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { detectAnomalies, type AnomalyKind } from '../ai/index.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
@@ -250,6 +250,8 @@ function isRecordedAfter(candidate: ParsedMovement, reference: ParsedMovement): 
 export function summarizeDepositEvidence(input: {
   dayMovements: readonly DepositMovementRow[];
   tenderHistory: readonly DepositMovementRow[];
+  /** Tenders whose surplus a manager refunded or kept: no longer unapplied. */
+  surplusResolvedTenderIds?: ReadonlySet<string>;
 }): DepositEvidenceSummary {
   const notApplied = zeroNotAppliedDeposits();
   const deadTenderIds = new Set<string>();
@@ -291,6 +293,7 @@ export function summarizeDepositEvidence(input: {
 
   for (const movement of ofDay) {
     if (movement.notAppliedReason === null) {
+      if (input.surplusResolvedTenderIds?.has(movement.salePaymentId)) continue;
       // A movement the tender history does not cover is the first one this read
       // saw for that tender, so its own figure is already the delta.
       const delta = surplusDeltaById.get(movement.id) ?? movement.surplusAmount;
@@ -906,17 +909,18 @@ export async function computeComprehensiveDayCloseReport(
         .all()
     );
   }
-  const voidedDepositIds = readVoidedDepositIds(db, {
+  const resolutionEffects = readResolutionEffects(db, {
     tenantId: input.tenantId,
     saleIds: historySaleIds,
     before: endExclusiveIso,
   });
-  const isLiveDeposit = (row: { id: string }) => !voidedDepositIds.has(row.id);
+  const isLiveDeposit = (row: { id: string }) => !resolutionEffects.voidedDepositIds.has(row.id);
   const transferConfirmations = summarizeTransferConfirmations(
     tenderRows,
     summarizeDepositEvidence({
       dayMovements: dayDepositRows.filter(isLiveDeposit),
       tenderHistory: tenderHistoryRows.filter(isLiveDeposit),
+      surplusResolvedTenderIds: resolutionEffects.surplusResolvedTenderIds,
     })
   );
 

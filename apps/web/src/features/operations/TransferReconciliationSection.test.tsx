@@ -399,7 +399,6 @@ describe('TransferReconciliationSection — tenders', () => {
         deposits: [
           {
             auditLogId: 'aud-1',
-            idempotencyKey: 'dep-surplus-01',
             verifiedAmount: 115_000,
             reference: 'NEQ-88',
             recordedAt: '2026-11-20T14:10:00.000Z',
@@ -460,7 +459,7 @@ describe('TransferReconciliationSection — tenders', () => {
     expect(screen.queryByTestId('transfer-resolution-accept_shortfall')).not.toBeInTheDocument();
   });
 
-  it('lets a manager void a mistyped deposit with its deposit key', async () => {
+  it('lets a manager void a mistyped deposit by its audit row', async () => {
     const user = userEvent.setup();
     mockTransferRows = [
       transferRow({
@@ -472,7 +471,6 @@ describe('TransferReconciliationSection — tenders', () => {
         deposits: [
           {
             auditLogId: 'aud-99',
-            idempotencyKey: 'dep-typo-01',
             verifiedAmount: 150_000,
             reference: 'TYPO-1',
             recordedAt: '2026-11-20T14:15:00.000Z',
@@ -489,7 +487,7 @@ describe('TransferReconciliationSection — tenders', () => {
 
     expect(screen.queryByTestId('transfer-resolution-reject')).not.toBeInTheDocument();
     await user.click(screen.getByTestId('transfer-resolution-void_deposit'));
-    expect(screen.getByTestId('transfer-resolve-deposit-select')).toHaveValue('dep-typo-01');
+    expect(screen.getByTestId('transfer-resolve-deposit-select')).toHaveValue('aud-99');
 
     await user.type(screen.getByTestId('transfer-resolve-note'), 'Extra zero mistyped');
     await user.click(screen.getByTestId('transfer-resolve-submit'));
@@ -499,7 +497,7 @@ describe('TransferReconciliationSection — tenders', () => {
         expect.objectContaining({
           salePaymentId: 'pay-void',
           resolution: 'void_deposit',
-          voidDepositKey: 'dep-typo-01',
+          voidDepositKey: 'aud-99',
           note: 'Extra zero mistyped',
         })
       );

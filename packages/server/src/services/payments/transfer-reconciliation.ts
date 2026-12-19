@@ -68,7 +68,6 @@ function notAppliedReasonFor(
 
 export interface PendingTransferDeposit {
   auditLogId: string;
-  idempotencyKey: string | null;
   verifiedAmount: number;
   reference: string | null;
   recordedAt: string;
@@ -266,16 +265,26 @@ function readRecordedDeposits(
 /** Keeps `IN (...)` reads well below SQLite's bind-variable ceiling. */
 const SALE_ID_CHUNK_SIZE = 500;
 
+export interface ResolutionEffects {
+  /** Deposit movements a `void_deposit` compensated, by audit row id. */
+  voidedDepositIds: Set<string>;
+  /** Tenders whose surplus a manager refunded or kept. */
+  surplusResolvedTenderIds: Set<string>;
+}
+
 /**
- * The deposit movements a `void_deposit` resolution compensated, by audit row id.
- * The original rows stay untouched; every sum of deposits, including the day
- * close, skips the ids listed here. `before` bounds the read for a past window.
+ * What recorded resolutions change in the deposit chain. The original rows stay
+ * untouched; every sum of deposits, including the day close, reads this.
+ * `before` bounds the read for a past window.
  */
-export function readVoidedDepositIds(
+export function readResolutionEffects(
   db: DatabaseInstance,
   args: { tenantId: string; saleIds: readonly string[]; before?: string }
-): Set<string> {
-  const voided = new Set<string>();
+): ResolutionEffects {
+  const effects: ResolutionEffects = {
+    voidedDepositIds: new Set(),
+    surplusResolvedTenderIds: new Set(),
+  };
   for (let offset = 0; offset < args.saleIds.length; offset += SALE_ID_CHUNK_SIZE) {
     const rows = db
       .select({ resourceId: auditLogs.resourceId, after: auditLogs.after })
@@ -295,11 +304,16 @@ export function readVoidedDepositIds(
       if (!row.resourceId) continue;
       const parsed = readResolutionPayload(row.after, row.resourceId);
       if (parsed?.resolution === 'void_deposit' && parsed.voidedAuditLogId) {
-        voided.add(parsed.voidedAuditLogId);
+        effects.voidedDepositIds.add(parsed.voidedAuditLogId);
+      } else if (
+        parsed?.resolution === 'surplus_refunded' ||
+        parsed?.resolution === 'surplus_kept'
+      ) {
+        effects.surplusResolvedTenderIds.add(parsed.salePaymentId);
       }
     }
   }
-  return voided;
+  return effects;
 }
 
 function findRecordedResolutionByKey(
@@ -402,7 +416,6 @@ function activeDepositsByTender(
     if (!isActiveDeposit(deposit, voidedIds)) continue;
     const item: PendingTransferDeposit = {
       auditLogId: deposit.auditLogId,
-      idempotencyKey: deposit.idempotencyKey,
       verifiedAmount: deposit.verifiedAmount,
       reference: deposit.reference,
       recordedAt: deposit.recordedAt ?? '',
@@ -441,7 +454,7 @@ export function accumulateSaleDeposits(
   const saleScope = { tenantId: args.tenantId, saleIds: [args.saleId] };
   const amountsByTender = appliedDepositsByTender(
     readRecordedDeposits(db, saleScope),
-    readVoidedDepositIds(db, saleScope)
+    readResolutionEffects(db, saleScope).voidedDepositIds
   );
 
   for (const tender of args.tenders) {
@@ -480,6 +493,8 @@ export function listPendingTransfers(
     from?: string | undefined;
     to?: string | undefined;
     limit?: number | undefined;
+    /** Bank references and movement ids are for the roles that reconcile. */
+    includeDeposits?: boolean;
   }
 ): PendingTransferRow[] {
   const conditions = [
@@ -538,7 +553,7 @@ export function listPendingTransfers(
   // `summarizeDeposits`, so the surface never invents its own client-side sum.
   const saleScope = { tenantId: args.tenantId, saleIds: [...new Set(rows.map(row => row.saleId))] };
   const recordedDeposits = readRecordedDeposits(db, saleScope);
-  const voidedIds = readVoidedDepositIds(db, saleScope);
+  const voidedIds = readResolutionEffects(db, saleScope).voidedDepositIds;
   const depositsByTender = appliedDepositsByTender(recordedDeposits, voidedIds);
   const depositDetailsByTender = activeDepositsByTender(recordedDeposits, voidedIds);
 
@@ -593,7 +608,9 @@ export function listPendingTransfers(
       presentationId,
       appliedAmount: settled ? roundMoney(row.amount) : accumulation.appliedAmount,
       surplusAmount: settled ? 0 : accumulation.surplusAmount,
-      deposits: depositDetailsByTender.get(row.salePaymentId) ?? [],
+      ...(args.includeDeposits
+        ? { deposits: depositDetailsByTender.get(row.salePaymentId) ?? [] }
+        : {}),
     };
   });
 }
@@ -831,10 +848,10 @@ export function registerManualDeposit(
       // must not make the tender look paid while the customer still owes the
       // rest. Movements that were never applied stay out of the sum, so a tender
       // reopened for review does not count money it never absorbed.
-      const voidedIds = readVoidedDepositIds(tx, {
+      const voidedIds = readResolutionEffects(tx, {
         tenantId: args.tenantId,
         saleIds: [args.saleId],
-      });
+      }).voidedDepositIds;
       const appliedAmounts =
         appliedDepositsByTender(recorded, voidedIds).get(args.salePaymentId) ?? [];
       const accumulation = summarizeDeposits(target.amount, [...appliedAmounts, verifiedAmount]);
@@ -1080,7 +1097,10 @@ export function transferDepositMetrics(
 
   const saleScope = { tenantId, saleIds: [...new Set(tenders.map(tender => tender.saleId))] };
   const deposits = readRecordedDeposits(db, saleScope);
-  const voidedIds = readVoidedDepositIds(db, saleScope);
+  const { voidedDepositIds: voidedIds, surplusResolvedTenderIds } = readResolutionEffects(
+    db,
+    saleScope
+  );
   const appliedByTender = appliedDepositsByTender(deposits, voidedIds);
   const touchedInWindow = new Set(
     deposits
@@ -1123,9 +1143,7 @@ export function transferDepositMetrics(
     ) {
       partialOrMultipleDeposits += 1;
     }
-    // Deposits never close a tender with surplus, so a confirmed tender that
-    // still carries one had it resolved by a manager.
-    if (tender.confirmationStatus !== 'manual_confirmed' && accumulation.surplusAmount > 0) {
+    if (!surplusResolvedTenderIds.has(tender.id) && accumulation.surplusAmount > 0) {
       excessTenders += 1;
       unappliedAmount = roundMoney(unappliedAmount + accumulation.surplusAmount);
     }
@@ -1232,10 +1250,10 @@ export function resolveTransferReconciliation(
         tenantId: args.tenantId,
         saleIds: [args.saleId],
       }).filter(entry => entry.salePaymentId === args.salePaymentId);
-      const voidedIds = readVoidedDepositIds(tx, {
+      const voidedIds = readResolutionEffects(tx, {
         tenantId: args.tenantId,
         saleIds: [args.saleId],
-      });
+      }).voidedDepositIds;
       const activeDeposits = recorded.filter(entry => isActiveDeposit(entry, voidedIds));
       const currentAccumulation = summarizeDeposits(
         target.amount,

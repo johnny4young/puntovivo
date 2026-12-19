@@ -213,6 +213,7 @@ export const paymentsRouter = router({
         from: input.from,
         to: input.to,
         limit: input.limit,
+        includeDeposits: ctx.user!.role === 'manager' || ctx.user!.role === 'admin',
       });
     }),
 
@@ -242,6 +243,7 @@ export const paymentsRouter = router({
           from: input.from,
           to: input.to,
           limit: input.limit,
+          includeDeposits: true,
         }),
       };
     }),

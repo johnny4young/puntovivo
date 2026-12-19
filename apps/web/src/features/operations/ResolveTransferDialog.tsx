@@ -52,10 +52,7 @@ export function ResolveTransferDialog({
   const [resolution, setResolution] = useState<TransferResolution>(() =>
     row ? (availableResolutions(row)[0] ?? 'reject') : 'reject'
   );
-  const [voidDepositKey, setVoidDepositKey] = useState(() => {
-    const first = row?.deposits?.[0];
-    return first ? (first.idempotencyKey ?? first.auditLogId) : '';
-  });
+  const [voidDepositKey, setVoidDepositKey] = useState(() => row?.deposits?.[0]?.auditLogId ?? '');
   const [note, setNote] = useState('');
   const [attemptKey] = useState(() => makeAttemptKey());
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -222,7 +219,6 @@ export function ResolveTransferDialog({
               data-testid="transfer-resolve-deposit-select"
             >
               {deposits.map(dep => {
-                const key = dep.idempotencyKey ?? dep.auditLogId;
                 const formattedAmount = formatCurrency(dep.verifiedAmount);
                 const formattedDate = formatDateTime(dep.recordedAt);
                 const label = dep.reference
@@ -236,7 +232,7 @@ export function ResolveTransferDialog({
                       date: formattedDate,
                     });
                 return (
-                  <option key={dep.auditLogId} value={key}>
+                  <option key={dep.auditLogId} value={dep.auditLogId}>
                     {label}
                   </option>
                 );

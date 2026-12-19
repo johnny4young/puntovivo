@@ -505,6 +505,40 @@ describe('payments.resolveTransferReconciliation', () => {
     });
   });
 
+  it('shows deposit details to managers only, without idempotency keys', async () => {
+    const db = getDatabase();
+    const { saleId, paymentId } = seedTransferSale('privacy', 100_000);
+    registerManualDeposit(db, {
+      tenantId,
+      siteId: siteA,
+      actorId: managerId,
+      saleId,
+      salePaymentId: paymentId,
+      verifiedAmount: 60_000,
+      reference: 'BANK-REF-1',
+      valueDate: null,
+      note: null,
+      idempotencyKey: 'dep-privacy-1',
+    });
+
+    const asCashier = await caller({
+      userId: cashierId,
+      role: 'cashier',
+    }).payments.pendingTransfers({ siteId: siteA });
+    const cashierRow = asCashier.find(row => row.salePaymentId === paymentId);
+    expect(cashierRow).toBeDefined();
+    expect(cashierRow).not.toHaveProperty('deposits');
+
+    const asManager = await caller({
+      userId: managerId,
+      role: 'manager',
+    }).payments.pendingTransfers({ siteId: siteA });
+    const deposits = asManager.find(row => row.salePaymentId === paymentId)?.deposits ?? [];
+    expect(deposits).toHaveLength(1);
+    expect(deposits[0]).toMatchObject({ verifiedAmount: 60_000, reference: 'BANK-REF-1' });
+    expect(deposits[0]).not.toHaveProperty('idempotencyKey');
+  });
+
   it('enforces role guards, tenant isolation, site isolation, idempotency replay, and invalid-state conflict', async () => {
     const db = getDatabase();
     const { saleId, paymentId } = seedTransferSale('guards', 50_000);
