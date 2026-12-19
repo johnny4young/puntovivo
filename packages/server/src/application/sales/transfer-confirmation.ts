@@ -75,7 +75,7 @@ const ALLOWED_TRANSITIONS: Readonly<
     'cancelled',
   ],
   customer_reported: ['manual_confirmed', 'provider_confirmed', 'rejected', 'needs_reconciliation'],
-  needs_reconciliation: ['manual_confirmed', 'provider_confirmed', 'rejected'],
+  needs_reconciliation: ['manual_confirmed', 'provider_confirmed', 'rejected', 'pending'],
   // Late authentic verdicts reopen into reconciliation for human review.
   rejected: ['needs_reconciliation'],
   cancelled: ['needs_reconciliation'],

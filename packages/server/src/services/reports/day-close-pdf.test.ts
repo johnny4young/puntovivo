@@ -162,6 +162,7 @@ describe('day-close PDF renderer', () => {
         legacy: 0,
         superseded: 0,
         unapplied: 15_000,
+        shortfallAccepted: 0,
         notApplied: {
           count: 1,
           amount: 55_000,

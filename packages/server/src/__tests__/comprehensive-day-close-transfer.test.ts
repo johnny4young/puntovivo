@@ -2224,6 +2224,236 @@ describe('comprehensive day close — transfer confirmations', () => {
     ]);
   });
 
+  it('drops a voided deposit from confirmed and unapplied money', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('voided-deposit');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-voided-deposit',
+      tenantId: tenant.tenantId,
+      saleNumber: 'TFR-VOID-1',
+      total: 100,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values({
+      id: 'pay-voided-deposit',
+      tenantId: tenant.tenantId,
+      saleId: 'sale-voided-deposit',
+      method: 'transfer',
+      amount: 100,
+      confirmationStatus: 'pending',
+      destinationSnapshot: BANK,
+      transferDestinationId: BANK.id,
+      createdAt: at,
+    });
+    const depositId = db.transaction(tx =>
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-voided-deposit',
+        after: {
+          salePaymentId: 'pay-voided-deposit',
+          verifiedAmount: 120,
+          appliedAmount: 100,
+          surplusAmount: 20,
+          status: 'needs_reconciliation',
+        },
+        createdAt: '2026-07-14T14:05:00.000Z',
+      })
+    );
+    db.transaction(tx => {
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_reconciliation_resolved',
+        resourceType: 'sale',
+        resourceId: 'sale-voided-deposit',
+        after: {
+          salePaymentId: 'pay-voided-deposit',
+          resolution: 'void_deposit',
+          newStatus: 'pending',
+          voidedAuditLogId: depositId,
+        },
+        createdAt: '2026-07-14T14:10:00.000Z',
+      });
+    });
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.transferConfirmations?.confirmed).toBe(0);
+    expect(report.transferConfirmations?.pending).toBe(100);
+    expect(report.transferConfirmations?.unapplied).toBe(0);
+  });
+
+  it('counts only the received part of a tender whose shortfall was accepted', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('accepted-shortfall');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-accepted-shortfall',
+      tenantId: tenant.tenantId,
+      saleNumber: 'TFR-SHORT-1',
+      total: 100,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values({
+      id: 'pay-accepted-shortfall',
+      tenantId: tenant.tenantId,
+      saleId: 'sale-accepted-shortfall',
+      method: 'transfer',
+      amount: 100,
+      confirmationStatus: 'manual_confirmed',
+      destinationSnapshot: BANK,
+      transferDestinationId: BANK.id,
+      createdAt: at,
+    });
+    db.transaction(tx => {
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-accepted-shortfall',
+        after: {
+          salePaymentId: 'pay-accepted-shortfall',
+          verifiedAmount: 60,
+          appliedAmount: 60,
+          surplusAmount: 0,
+          status: 'needs_reconciliation',
+        },
+        createdAt: '2026-07-14T14:05:00.000Z',
+      });
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_reconciliation_resolved',
+        resourceType: 'sale',
+        resourceId: 'sale-accepted-shortfall',
+        after: {
+          salePaymentId: 'pay-accepted-shortfall',
+          resolution: 'accept_shortfall',
+          newStatus: 'manual_confirmed',
+          appliedAmount: 60,
+          shortfallAcceptedAmount: 40,
+        },
+        createdAt: '2026-07-14T14:10:00.000Z',
+      });
+    });
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.transferConfirmations).toMatchObject({
+      reported: 100,
+      confirmed: 60,
+      shortfallAccepted: 40,
+      pending: 0,
+    });
+    expect(report.transferConfirmations?.destinations).toEqual([
+      expect.objectContaining({ destinationId: BANK.id, confirmed: 60, pending: 0 }),
+    ]);
+    expect(comprehensiveDayCloseReportOutput.parse(report).transferConfirmations).toMatchObject({
+      shortfallAccepted: 40,
+    });
+  });
+
+  it('leaves a surplus a manager resolved out of unapplied money', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('resolved-surplus');
+    const at = '2026-07-14T14:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-resolved-surplus',
+      tenantId: tenant.tenantId,
+      saleNumber: 'TFR-SURPLUS-1',
+      total: 100,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values({
+      id: 'pay-resolved-surplus',
+      tenantId: tenant.tenantId,
+      saleId: 'sale-resolved-surplus',
+      method: 'transfer',
+      amount: 100,
+      confirmationStatus: 'manual_confirmed',
+      destinationSnapshot: BANK,
+      transferDestinationId: BANK.id,
+      createdAt: at,
+    });
+    db.transaction(tx => {
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-resolved-surplus',
+        after: {
+          salePaymentId: 'pay-resolved-surplus',
+          verifiedAmount: 115,
+          appliedAmount: 100,
+          surplusAmount: 15,
+          status: 'needs_reconciliation',
+        },
+        createdAt: '2026-07-14T14:05:00.000Z',
+      });
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_reconciliation_resolved',
+        resourceType: 'sale',
+        resourceId: 'sale-resolved-surplus',
+        after: {
+          salePaymentId: 'pay-resolved-surplus',
+          resolution: 'surplus_refunded',
+          newStatus: 'manual_confirmed',
+        },
+        createdAt: '2026-07-14T14:10:00.000Z',
+      });
+    });
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.transferConfirmations?.confirmed).toBe(100);
+    expect(report.transferConfirmations?.unapplied).toBe(0);
+    expect(report.readiness.warnings).not.toContain('transfer_deposits_not_applied');
+  });
+
   it('emits non-blocking readiness warnings for pending, rejected, and unapplied transfer deposits', async () => {
     const db = getDatabase();
     const tenant = await seedTenant('readiness-warnings');

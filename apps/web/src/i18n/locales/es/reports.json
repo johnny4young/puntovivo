@@ -211,6 +211,7 @@
       "saleTotal": "Ventas con transferencia",
       "reported": "Transferencias reportadas",
       "confirmed": "Transferencias confirmadas",
+      "shortfallAccepted": "Faltante asumido",
       "pending": "Pendiente de confirmación",
       "rejected": "Transferencias rechazadas",
       "legacy": "Transferencias sin estado de confirmación",
