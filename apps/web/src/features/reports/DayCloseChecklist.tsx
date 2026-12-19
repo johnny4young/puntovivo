@@ -8,48 +8,28 @@ import type { AppRouter } from '@puntovivo/server';
 
 type DayCloseReport = inferRouterOutputs<AppRouter>['reports']['dayClose']['preview'];
 
-type CheckCode =
-  | 'open_sessions'
-  | 'unexplained_differences'
-  | 'unresolved_drafts'
-  | 'cash_discrepancies'
-  | 'fiscal_pending'
-  | 'fiscal_rejected'
-  | 'high_anomalies';
-type TransferWarningCode =
-  | 'transfers_pending'
-  | 'transfers_rejected'
-  | 'transfer_deposits_not_applied';
-type CheckState = 'blocker' | 'warning' | 'done';
-
-const TRANSFER_WARNING_CODES: readonly TransferWarningCode[] = [
+const CHECK_CODES = [
+  'open_sessions',
+  'unexplained_differences',
+  'unresolved_drafts',
+  'cash_discrepancies',
+  'fiscal_pending',
+  'fiscal_rejected',
+  'high_anomalies',
+] as const;
+// Transfer checks are listed only when they fire, so a day without transfers keeps its usual list.
+const TRANSFER_CODES = [
   'transfers_pending',
   'transfers_rejected',
   'transfer_deposits_not_applied',
-];
-
-function transferWarningCounts(
-  report: DayCloseReport,
-  code: TransferWarningCode
-): { count: number; amount: number } {
-  const transfers = report.transferConfirmations;
-  if (!transfers) return { count: 0, amount: 0 };
-  if (code === 'transfers_pending') {
-    const count =
-      (transfers.byStatus.pending ?? 0) + (transfers.byStatus.needs_reconciliation ?? 0);
-    return { count, amount: transfers.pending };
-  }
-  if (code === 'transfers_rejected') {
-    return { count: transfers.byStatus.rejected ?? 0, amount: transfers.rejected };
-  }
-  return {
-    count: transfers.notApplied?.count ?? 0,
-    amount: transfers.notApplied?.amount ?? 0,
-  };
-}
+] as const;
+type CheckCode = (typeof CHECK_CODES)[number] | (typeof TRANSFER_CODES)[number];
+type CheckState = 'blocker' | 'warning' | 'done';
+type TransferStatus = keyof NonNullable<DayCloseReport['transferConfirmations']>['byStatus'];
 
 // Differences and parked sales are resolved row by row in Hoy's guided close for that day.
 const guidedClose = (report: DayCloseReport) => `/dashboard?close=${report.date}`;
+const payments = () => '/operations?tab=payments';
 const CHECK_LINKS: Record<CheckCode, (report: DayCloseReport) => string> = {
   open_sessions: () => '/operations?tab=cash',
   unexplained_differences: guidedClose,
@@ -58,15 +38,26 @@ const CHECK_LINKS: Record<CheckCode, (report: DayCloseReport) => string> = {
   fiscal_pending: () => '/fiscal-documents',
   fiscal_rejected: () => '/fiscal-documents',
   high_anomalies: () => '/dashboard',
+  transfers_pending: payments,
+  transfers_rejected: payments,
+  transfer_deposits_not_applied: payments,
 };
-// Fiscal documents are admin only, so managers see the count without a dead link.
-const ADMIN_ONLY_CHECKS: ReadonlySet<CheckCode> = new Set(['fiscal_pending', 'fiscal_rejected']);
+// Fiscal documents and the payments tab are admin only, so managers see the count without a dead link.
+const ADMIN_ONLY_CHECKS: ReadonlySet<CheckCode> = new Set([
+  'fiscal_pending',
+  'fiscal_rejected',
+  ...TRANSFER_CODES,
+]);
 
 const STATE_STYLE: Record<CheckState, { icon: typeof XCircle; tone: string }> = {
   blocker: { icon: XCircle, tone: 'text-danger-700' },
   warning: { icon: AlertTriangle, tone: 'text-warning-700' },
   done: { icon: CheckCircle2, tone: 'text-success-700' },
 };
+
+// The same status groups the server sums into the pending and rejected amounts.
+const transferCount = (report: DayCloseReport, statuses: readonly TransferStatus[]) =>
+  statuses.reduce((sum, status) => sum + (report.transferConfirmations?.byStatus[status] ?? 0), 0);
 
 // The guided-close checks carry no total in the report; their detail names the next step.
 const CHECK_COUNTS: Partial<Record<CheckCode, (report: DayCloseReport) => number>> = {
@@ -75,24 +66,32 @@ const CHECK_COUNTS: Partial<Record<CheckCode, (report: DayCloseReport) => number
   fiscal_pending: fiscalInProgress,
   fiscal_rejected: report => report.fiscal.byStatus.rejected,
   high_anomalies: report => report.anomalies.high,
+  transfers_pending: report =>
+    transferCount(report, ['pending', 'customer_reported', 'needs_reconciliation']),
+  transfers_rejected: report => transferCount(report, ['rejected', 'cancelled']),
+  transfer_deposits_not_applied: report => report.transferConfirmations?.notApplied?.count ?? 0,
+};
+const CHECK_AMOUNTS: Partial<Record<CheckCode, (report: DayCloseReport) => number>> = {
+  cash_discrepancies: report => report.cash.overShort,
+  transfers_pending: report => report.transferConfirmations?.pending ?? 0,
+  transfers_rejected: report => report.transferConfirmations?.rejected ?? 0,
+  transfer_deposits_not_applied: report => report.transferConfirmations?.notApplied?.amount ?? 0,
 };
 
 export function DayCloseChecklist({
   report,
   frozen,
-  cashDifference,
   formatAmount,
 }: {
   report: DayCloseReport;
   frozen: boolean;
-  cashDifference: string;
-  formatAmount?: (amount: number) => string;
+  formatAmount: (amount: number) => string;
 }) {
   const { t } = useTranslation('reports');
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
   const { blockers, warnings } = report.readiness;
-  const checks = (Object.keys(CHECK_LINKS) as CheckCode[]).map(code => ({
+  const checks = CHECK_CODES.map(code => ({
     code,
     state: (blockers.includes(code)
       ? 'blocker'
@@ -100,12 +99,17 @@ export function DayCloseChecklist({
         ? 'warning'
         : 'done') as CheckState,
   }));
-  const activeTransferWarnings = TRANSFER_WARNING_CODES.filter(code => warnings.includes(code));
+  const rows: Array<{ code: CheckCode; state: CheckState }> = [
+    ...checks,
+    ...TRANSFER_CODES.filter(code => warnings.includes(code)).map(code => ({
+      code,
+      state: 'warning' as const,
+    })),
+  ];
   const clear = checks.filter(check => check.state === 'done').length;
   const untracked = warnings.filter(
     code => code === 'commissions_not_tracked' || code === 'waste_not_tracked'
   );
-  const formatMoney = formatAmount ?? ((amount: number) => String(amount));
 
   return (
     <div className="mt-3" data-testid="day-close-checklist">
@@ -113,8 +117,9 @@ export function DayCloseChecklist({
         {t('dayClose.checklist.summary', { clear, total: checks.length })}
       </p>
       <ul className="mt-2 divide-y divide-current/10 rounded-xl border border-current/15 bg-surface/60">
-        {checks.map(({ code, state }) => {
+        {rows.map(({ code, state }) => {
           const { icon: Icon, tone } = STATE_STYLE[state];
+          const amountOf = CHECK_AMOUNTS[code];
           return (
             <li
               key={code}
@@ -128,7 +133,7 @@ export function DayCloseChecklist({
                 <span className="min-w-0 flex-1 text-xs text-secondary-600">
                   {t(`dayClose.checklist.details.${code}`, {
                     count: CHECK_COUNTS[code]?.(report) ?? 0,
-                    amount: cashDifference,
+                    amount: amountOf ? formatAmount(amountOf(report)) : undefined,
                   })}
                 </span>
               )}
@@ -148,39 +153,6 @@ export function DayCloseChecklist({
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </Link>
                 )
-              )}
-            </li>
-          );
-        })}
-        {activeTransferWarnings.map(code => {
-          const { count, amount } = transferWarningCounts(report, code);
-          return (
-            <li
-              key={code}
-              className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm text-ink"
-              data-testid={`day-close-check-${code}`}
-              data-state="warning"
-            >
-              <AlertTriangle
-                className={`h-4 w-4 shrink-0 ${STATE_STYLE.warning.tone}`}
-                aria-hidden="true"
-              />
-              <span className="font-medium">{t(`dayClose.readiness.codes.${code}`)}</span>
-              <span className="min-w-0 flex-1 text-xs text-secondary-600">
-                {t(`dayClose.checklist.details.${code}`, {
-                  count,
-                  amount: formatMoney(amount),
-                })}
-              </span>
-              {!frozen && (
-                <Link
-                  to="/operations?tab=payments"
-                  className="ml-auto inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-primary-700 hover:underline"
-                  data-testid={`day-close-check-link-${code}`}
-                >
-                  {t('dayClose.checklist.review')}
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Link>
               )}
             </li>
           );

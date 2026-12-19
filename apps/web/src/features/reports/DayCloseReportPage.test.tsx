@@ -707,11 +707,7 @@ describe('DayCloseReportPage (-141b)', () => {
       readiness: {
         readyToSign: true,
         blockers: [],
-        warnings: [
-          'transfers_pending',
-          'transfers_rejected',
-          'transfer_deposits_not_applied',
-        ],
+        warnings: ['transfers_pending', 'transfers_rejected', 'transfer_deposits_not_applied'],
       },
     };
     render(<DayCloseReportPage />);
@@ -733,8 +729,43 @@ describe('DayCloseReportPage (-141b)', () => {
     }
     expect(screen.getByTestId('day-close-check-transfers_pending')).toHaveTextContent(/120[.,]000/);
     expect(screen.getByTestId('day-close-check-transfers_rejected')).toHaveTextContent(/55[.,]000/);
-    expect(
-      screen.getByTestId('day-close-check-transfer_deposits_not_applied')
-    ).toHaveTextContent(/55[.,]000/);
+    expect(screen.getByTestId('day-close-check-transfer_deposits_not_applied')).toHaveTextContent(
+      /55[.,]000/
+    );
+  });
+
+  it('counts every unresolved transfer state and keeps the admin-only payments link from managers', () => {
+    mockUserRole = 'manager';
+    mockData = {
+      ...reportFixture(),
+      transferConfirmations: {
+        ...transferFixture(),
+        byStatus: {
+          pending: 0,
+          customer_reported: 1,
+          manual_confirmed: 0,
+          provider_confirmed: 0,
+          rejected: 0,
+          cancelled: 1,
+          needs_reconciliation: 0,
+          legacy: 0,
+        },
+      },
+      readiness: {
+        readyToSign: true,
+        blockers: [],
+        warnings: ['transfers_pending', 'transfers_rejected'],
+      },
+    };
+    render(<DayCloseReportPage />);
+
+    expect(screen.getByTestId('day-close-check-transfers_pending')).toHaveTextContent(
+      /1 transferencia pendiente|1 pending transfer/
+    );
+    expect(screen.getByTestId('day-close-check-transfers_rejected')).toHaveTextContent(
+      /1 transferencia rechazada|1 rejected transfer/
+    );
+    expect(screen.queryByTestId('day-close-check-link-transfers_pending')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('day-close-check-link-transfers_rejected')).not.toBeInTheDocument();
   });
 });
