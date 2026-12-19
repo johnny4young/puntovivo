@@ -165,7 +165,8 @@ export function countInvoiceExportExclusions(vouchers: AccountingVoucher[]): {
   count: number;
   signedAmount: number;
 } {
-  const excluded = vouchers.filter(voucher => voucher.kind !== 'sale');
+  // void_store_credit only settles a void already counted, so it is not its own event.
+  const excluded = vouchers.filter(voucher => voucher.kind === 'refund' || voucher.kind === 'void');
   return { count: excluded.length, signedAmount: summarizeAccountingVouchers(excluded).total };
 }
 

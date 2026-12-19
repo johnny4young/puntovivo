@@ -722,7 +722,13 @@ describe('countInvoiceExportExclusions', () => {
     const sale = makeVoucher({ eventId: 's-1', total: 250 });
     const refund = makeVoucher({ kind: 'refund', eventId: 'r-1', total: 250, refundAmount: 45.5 });
     const voided = makeVoucher({ kind: 'void', eventId: 'v-1', total: 120.25 });
-    const mixed = [sale, refund, voided];
+    const voidCredit = makeVoucher({
+      kind: 'void_store_credit',
+      eventId: 'vsc-1',
+      total: 0,
+      payments: [{ method: 'cash', destination: 'store_credit', amount: 50 }],
+    });
+    const mixed = [sale, refund, voided, voidCredit];
 
     const exclusions = countInvoiceExportExclusions(mixed);
 
