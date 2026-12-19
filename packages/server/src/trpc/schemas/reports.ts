@@ -315,6 +315,9 @@ const readinessCode = z.enum([
   'fiscal_pending',
   'fiscal_rejected',
   'high_anomalies',
+  'transfers_pending',
+  'transfers_rejected',
+  'transfer_deposits_not_applied',
   'commissions_not_tracked',
   'waste_not_tracked',
 ]);

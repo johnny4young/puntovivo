@@ -2223,4 +2223,149 @@ describe('comprehensive day close — transfer confirmations', () => {
       expect.objectContaining({ destinationId: BANK.id, confirmed: 60, pending: 40, count: 1 }),
     ]);
   });
+
+  it('emits non-blocking readiness warnings for pending, rejected, and unapplied transfer deposits', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('readiness-warnings');
+    const at = '2026-07-14T15:00:00.000Z';
+
+    await db.insert(sales).values([
+      {
+        id: 'sale-warn-pending',
+        tenantId: tenant.tenantId,
+        saleNumber: 'VTA-WARN-1',
+        subtotal: 120,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: 120,
+        paymentMethod: 'transfer',
+        status: 'completed',
+        createdBy: tenant.userId,
+        cashSessionId: tenant.sessionId,
+        createdAt: at,
+        updatedAt: at,
+      },
+      {
+        id: 'sale-warn-rejected',
+        tenantId: tenant.tenantId,
+        saleNumber: 'VTA-WARN-2',
+        subtotal: 55,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: 55,
+        paymentMethod: 'transfer',
+        status: 'completed',
+        createdBy: tenant.userId,
+        cashSessionId: tenant.sessionId,
+        createdAt: at,
+        updatedAt: at,
+      },
+    ]);
+
+    await db.insert(salePayments).values([
+      {
+        id: 'pay-warn-pending',
+        tenantId: tenant.tenantId,
+        saleId: 'sale-warn-pending',
+        method: 'transfer',
+        amount: 120,
+        reference: 'REF-WARN-P',
+        confirmationStatus: 'pending',
+        destinationSnapshot: BANK,
+        transferDestinationId: BANK.id,
+        createdAt: at,
+      },
+      {
+        id: 'pay-warn-rejected',
+        tenantId: tenant.tenantId,
+        saleId: 'sale-warn-rejected',
+        method: 'transfer',
+        amount: 55,
+        reference: 'REF-WARN-R',
+        confirmationStatus: 'rejected',
+        destinationSnapshot: BANK,
+        transferDestinationId: BANK.id,
+        createdAt: at,
+      },
+    ]);
+
+    db.transaction(tx => {
+      writeAuditLog({
+        tx,
+        tenantId: tenant.tenantId,
+        actorId: tenant.managerId,
+        action: 'sale_payment.transfer_manual_confirmed',
+        resourceType: 'sale',
+        resourceId: 'sale-warn-rejected',
+        after: {
+          salePaymentId: 'pay-warn-rejected',
+          verifiedAmount: 55,
+          appliedAmount: 0,
+          surplusAmount: 0,
+          notAppliedReason: 'tender_rejected',
+          status: 'rejected',
+          reference: 'REF-WARN-LATE',
+          valueDate: '2026-07-14T15:10:00.000Z',
+        },
+        createdAt: '2026-07-14T15:10:00.000Z',
+      });
+    });
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.readiness.readyToSign).toBe(true);
+    expect(report.readiness.blockers).toEqual([]);
+    expect(report.readiness.warnings).toContain('transfers_pending');
+    expect(report.readiness.warnings).toContain('transfers_rejected');
+    expect(report.readiness.warnings).toContain('transfer_deposits_not_applied');
+  });
+
+  it('emits no transfer readiness warnings when all transfers are confirmed with zero unapplied deposits', async () => {
+    const db = getDatabase();
+    const tenant = await seedTenant('readiness-clean');
+    const at = '2026-07-14T16:00:00.000Z';
+
+    await db.insert(sales).values({
+      id: 'sale-clean-trf',
+      tenantId: tenant.tenantId,
+      saleNumber: 'VTA-CLEAN-1',
+      subtotal: 90,
+      taxAmount: 0,
+      discountAmount: 0,
+      total: 90,
+      paymentMethod: 'transfer',
+      status: 'completed',
+      createdBy: tenant.userId,
+      cashSessionId: tenant.sessionId,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await db.insert(salePayments).values({
+      id: 'pay-clean-trf',
+      tenantId: tenant.tenantId,
+      saleId: 'sale-clean-trf',
+      method: 'transfer',
+      amount: 90,
+      reference: 'REF-CLEAN-1',
+      confirmationStatus: 'manual_confirmed',
+      destinationSnapshot: BANK,
+      transferDestinationId: BANK.id,
+      createdAt: at,
+    });
+
+    const report = await computeComprehensiveDayCloseReport(db, {
+      tenantId: tenant.tenantId,
+      date: DAY,
+      now: new Date('2026-07-15T12:00:00.000Z'),
+    });
+
+    expect(report.readiness.readyToSign).toBe(true);
+    expect(report.readiness.warnings).not.toContain('transfers_pending');
+    expect(report.readiness.warnings).not.toContain('transfers_rejected');
+    expect(report.readiness.warnings).not.toContain('transfer_deposits_not_applied');
+  });
 });
