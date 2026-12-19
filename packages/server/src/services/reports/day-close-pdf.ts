@@ -41,6 +41,15 @@ const COPY = {
     reportHash: 'SHA-256 report hash',
     sales: 'Sales summary',
     payments: 'Payment settlement',
+    transferConfirmations: 'Transfer confirmations',
+    transferConfirmed: 'Confirmed',
+    transferPending: 'Pending confirmation',
+    transferRejected: 'Rejected',
+    transferUnapplied: 'Unapplied surplus',
+    transferNotApplied: 'Unabsorbed deposits',
+    transferDestinationsEmpty: 'No transfer destinations recorded',
+    transferUnknownDestination: 'Unassigned destination',
+    transferCountUnit: 'transfers',
     cash: 'Cash reconciliation',
     fiscal: 'Fiscal documents',
     adjustments: 'Voids and refunds',
@@ -101,6 +110,15 @@ const COPY = {
     reportHash: 'Huella SHA-256 del reporte',
     sales: 'Resumen de ventas',
     payments: 'Conciliación de pagos',
+    transferConfirmations: 'Confirmaciones por transferencia',
+    transferConfirmed: 'Confirmado',
+    transferPending: 'Pendiente de confirmación',
+    transferRejected: 'Rechazado',
+    transferUnapplied: 'Dinero no aplicado (excedente)',
+    transferNotApplied: 'Abonos no absorbidos',
+    transferDestinationsEmpty: 'Sin destinos de transferencia registrados',
+    transferUnknownDestination: 'Destino sin asignar',
+    transferCountUnit: 'transferencias',
     cash: 'Conciliación de caja',
     fiscal: 'Documentos fiscales',
     adjustments: 'Anulaciones y devoluciones',
@@ -175,6 +193,9 @@ const READINESS_LABELS = {
     fiscal_pending: 'Fiscal documents in progress',
     fiscal_rejected: 'Rejected fiscal documents',
     high_anomalies: 'High-severity anomalies',
+    transfers_pending: 'Pending transfer confirmations',
+    transfers_rejected: 'Rejected transfers',
+    transfer_deposits_not_applied: 'Unapplied transfer deposits',
     commissions_not_tracked: 'Commissions are not tracked yet',
     waste_not_tracked: 'Waste is not tracked yet',
   },
@@ -186,6 +207,9 @@ const READINESS_LABELS = {
     fiscal_pending: 'Documentos fiscales en proceso',
     fiscal_rejected: 'Documentos fiscales rechazados',
     high_anomalies: 'Anomalías de severidad alta',
+    transfers_pending: 'Transferencias pendientes de confirmar',
+    transfers_rejected: 'Transferencias rechazadas',
+    transfer_deposits_not_applied: 'Abonos sin aplicar',
     commissions_not_tracked: 'Las comisiones aún no se registran',
     waste_not_tracked: 'Las mermas aún no se registran',
   },
@@ -345,6 +369,29 @@ export async function renderDayClosePdf(input: RenderDayClosePdfInput): Promise<
         PAYMENT_METHODS[language][payment.method],
         `${currency.format(payment.amount)} · ${payment.transactionCount} ${copy.paymentTransactions}`
       );
+    }
+  }
+
+  // Older signed snapshots predate transferConfirmations; omit the section cleanly when absent.
+  if (report.transferConfirmations) {
+    const transfers = report.transferConfirmations;
+    const notApplied = transfers.notApplied ?? { count: 0, amount: 0 };
+    section(copy.transferConfirmations);
+    row(copy.transferConfirmed, currency.format(transfers.confirmed));
+    row(copy.transferPending, currency.format(transfers.pending));
+    row(copy.transferRejected, currency.format(transfers.rejected));
+    row(copy.transferUnapplied, currency.format(transfers.unapplied));
+    row(copy.transferNotApplied, eventSummary(notApplied.count, notApplied.amount));
+    if (transfers.destinations.length === 0) {
+      row(copy.transferConfirmations, copy.transferDestinationsEmpty);
+    } else {
+      for (const dest of transfers.destinations) {
+        const destLabel = dest.label?.trim() || copy.transferUnknownDestination;
+        row(
+          destLabel,
+          `${dest.count} ${copy.transferCountUnit} · ${copy.transferConfirmed}: ${currency.format(dest.confirmed)} · ${copy.transferPending}: ${currency.format(dest.pending)}`
+        );
+      }
     }
   }
 

@@ -157,6 +157,19 @@ export function summarizeAccountingVouchers(vouchers: AccountingVoucher[]): {
   return { total, iva, inc, rounding };
 }
 
+/**
+ * Period vouchers omitted by `buildSiigoInvoiceRows`, which exports only
+ * `sale` events. `signedAmount` follows `summarizeAccountingVouchers`.
+ */
+export function countInvoiceExportExclusions(vouchers: AccountingVoucher[]): {
+  count: number;
+  signedAmount: number;
+} {
+  // void_store_credit only settles a void already counted, so it is not its own event.
+  const excluded = vouchers.filter(voucher => voucher.kind === 'refund' || voucher.kind === 'void');
+  return { count: excluded.length, signedAmount: summarizeAccountingVouchers(excluded).total };
+}
+
 export interface SiigoRow {
   cells: string[];
 }
