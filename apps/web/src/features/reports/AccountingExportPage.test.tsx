@@ -238,4 +238,55 @@ describe('AccountingExportPage date range', () => {
     expect(screen.getByTestId('accounting-export-journal')).toBeDisabled();
     expect(screen.getByTestId('accounting-export-generic')).toBeDisabled();
   });
+
+  it('warns how many refunds and voids the invoice CSV leaves out, only when there are some', () => {
+    const voucher = (kind: string, eventId: string, total: number, refundAmount = 0) => ({
+      kind,
+      eventId,
+      saleNumber: `VTA-${eventId}`,
+      createdAt: '2026-07-15T10:00:00.000Z',
+      localDate: '2026-07-15',
+      siteNameSnapshot: 'Main site',
+      customerNameSnapshot: null,
+      customerTaxIdSnapshot: null,
+      currencyCode: 'COP',
+      subtotal: total,
+      discountAmount: 0,
+      taxAmount: 0,
+      tipAmount: 0,
+      serviceChargeAmount: 0,
+      total,
+      ivaAmount: 0,
+      incAmount: 0,
+      lines: [],
+      payments: [{ method: 'cash', destination: 'cash', amount: total }],
+      fiscalDocumentNumber: null,
+      fiscalCufe: null,
+      fiscalStatus: null,
+      refundAmount,
+      taxReconciled: true,
+      paymentReconciled: true,
+    });
+    const mockVouchers = (vouchers: ReturnType<typeof voucher>[]) =>
+      accountingUseQueryMock.mockReturnValue({
+        data: { vouchers, truncated: false },
+        error: null,
+        isLoading: false,
+      });
+
+    mockVouchers([voucher('sale', 's1', 100_000)]);
+    const { unmount } = render(<AccountingExportPage />);
+    expect(screen.queryByTestId('accounting-siigo-exclusions')).not.toBeInTheDocument();
+    unmount();
+
+    mockVouchers([
+      voucher('sale', 's1', 100_000),
+      voucher('void', 'v1', 30_000),
+      voucher('refund', 'r1', 15_000, 15_000),
+    ]);
+    render(<AccountingExportPage />);
+    const notice = screen.getByTestId('accounting-siigo-exclusions');
+    expect(notice).toHaveTextContent(/2 (events|eventos)/i);
+    expect(notice).toHaveTextContent(/45[.,]000/);
+  });
 });

@@ -294,8 +294,10 @@
     },
     "siigo": {
       "title": "Siigo (facturas de venta)",
-      "description": "CSV con las columnas documentadas de facturas de venta de Siigo Nube, una fila por línea de producto y hasta 500 filas por archivo. Los periodos grandes se descargan en un solo ZIP. Complete los códigos de su empresa antes de subirlo; la importación aún no se ha validado con una cuenta real de Siigo.",
+      "description": "CSV con solo facturas de venta en las columnas documentadas de Siigo Nube (una fila por línea de producto y hasta 500 filas por archivo; no incluye devoluciones ni anulaciones). Los periodos grandes se descargan en un solo ZIP. Complete los códigos de su empresa antes de subirlo; la importación aún no se ha validado con una cuenta real de Siigo.",
       "cta": "Descargar CSV Siigo",
+      "exclusions_one": "1 evento (devolución o anulación) por {{amount}} no se incluye en este archivo; expórtelo con el comprobante contable.",
+      "exclusions_other": "{{count}} eventos (devoluciones y anulaciones) por {{amount}} no se incluyen en este archivo; expórtelos con el comprobante contable.",
       "multiFile": "Se descargó un ZIP con {{count}} archivos CSV limitados.",
       "exportError": "No se pudo crear el archivo de Siigo. No se produjo una descarga parcial."
     },
