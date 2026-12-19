@@ -703,6 +703,33 @@
           "source": "apps/web/src/i18n/locales/es/receivables.json"
         },
         {
+          "id": "overdue-receivables",
+          "title": "Cobrar la cartera vencida desde Hoy",
+          "where": "Hoy y Seguimiento en vivo (/c/) · gerente o administrador",
+          "intro": "El bloque Cartera por cobrar muestra cuánto le deben sus clientes, cuánto de eso ya venció y a quién cobrarle primero. Solo aparece cuando algún cliente tiene saldo pendiente.",
+          "steps": [
+            "Defina el plazo de cada cliente que compra a crédito: en Clientes, edite el cliente, abra Facturación, dirección y crédito e ingrese Plazo de crédito (días), por ejemplo 15 o 30. Deje el campo vacío si el cliente no tiene plazo.",
+            "Cada venta a crédito nueva de ese cliente vence ese número de días después de la fecha de la venta. Cambiar el plazo no mueve el vencimiento de las ventas ya registradas.",
+            "En Hoy, revise Total por cobrar, Cartera vencida y Mayor saldo vencido. La tabla Prioridad de cobro hoy ordena hasta cinco clientes por monto vencido y muestra los días de mora de su cargo vencido más antiguo.",
+            "Use Abonar para registrar un pago sin salir de Hoy; el bloque se actualiza al confirmar.",
+            "Use WhatsApp para preparar un recordatorio: revise y edite el texto, cópielo o ábralo en WhatsApp. Puntovivo no envía mensajes por su cuenta."
+          ],
+          "check": "Las ventas a crédito registradas antes de definir un plazo suman en Total por cobrar pero nunca figuran como vencidas. Los abonos se aplican primero a las ventas más antiguas; una devolución o anulación descuenta primero la venta a la que pertenece. Si el teléfono del cliente no trae el indicativo del país y Puntovivo no puede deducirlo del país de la tienda, Abrir WhatsApp queda deshabilitado. Los clientes anonimizados cuentan en los totales pero no aparecen en la lista. Cada cambio de plazo queda en la auditoría.",
+          "related": [
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "negative-balances",
+              "label": "Revisar clientes con saldo negativo"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "owner-companion",
+              "label": "Seguir el día desde el celular (Companion)"
+            }
+          ],
+          "source": "apps/web/src/i18n/locales/es/dashboard.json"
+        },
+        {
           "id": "commissions-managers",
           "title": "Configurar comisiones de medios de pago y acceso a gerentes",
           "where": "Configurar el negocio → General → Cierre de caja · administrador",
@@ -750,6 +777,7 @@
             "Active el módulo Seguimiento en vivo en Configurar el negocio → Módulos y acceda desde su celular a /c/ con su cuenta de administrador o gerente (el rol consulta recibe solo el pulso de lectura).",
             "Antes de abrir la tienda, la pestaña Hoy muestra el resumen matutino («Buenos días»): el resultado sellado de ayer, el estado de documentos DIAN y del respaldo programado, las cajas por abrir con su fondo sugerido y la curva esperada según el mismo día de la semana anterior.",
             "Durante la jornada, use las cuatro pestañas —Hoy (ventas y curva horaria en vivo), Ayer (el cierre de ayer, o el de hoy una vez sellado), Cajas (estado y número de ventas por caja) y Más (notificaciones, idioma y enlace a la app completa)— para supervisar la operación.",
+            "Si sus clientes compran a crédito, Hoy muestra también el bloque Cartera por cobrar con el nombre, el monto vencido y los días de mora de cada cliente, y permite registrar un abono o preparar un recordatorio por WhatsApp. Lo ven solo administradores y gerentes.",
             "Cuando un cajero solicite aprobación (por ejemplo, un descuento por encima de su tope), abra Ver y decidir para consultar el margen resultante, el límite del cajero, el hábito de compra del cliente y la nota; confirme con su PIN de personal para aprobar, rechazar o responder «Dejar en X %» para que el cajero aplique el descuento habitual del cliente.",
             "Para recibir alertas cuando espera una aprobación, se completa un relevo de caja o se sella el día, encienda las notificaciones push opcionales en Más para ese teléfono (requiere HTTPS o localhost y clave de cifrado de la base de datos; los avisos nunca incluyen nombres de clientes)."
           ],

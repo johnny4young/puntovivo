@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SeverityMark } from '@/components/ui';
@@ -11,6 +12,12 @@ import { CompanionSalesCurve } from './CompanionSalesCurve';
 import { CompanionError } from './CompanionStatus';
 import { CompanionYourCall } from './CompanionYourCall';
 import type { LiveState } from './useCompanionLive';
+
+const OverdueReceivablesCard = lazy(() =>
+  import('@/features/dashboard/OverdueReceivablesCard').then(module => ({
+    default: module.OverdueReceivablesCard,
+  }))
+);
 
 interface CompanionTodayProps {
   today: OperationsToday;
@@ -104,6 +111,15 @@ export function CompanionToday({
       )}
 
       <CompanionRegisterList today={today} closed={closed} formatTime={formatTime} />
+      {today.receivablesSummary && today.receivablesSummary.totalReceivable > 0 && (
+        <Suspense fallback={null}>
+          <OverdueReceivablesCard
+            summary={today.receivablesSummary}
+            formatCurrency={formatCurrency}
+            compact
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

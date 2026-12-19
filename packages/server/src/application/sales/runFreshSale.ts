@@ -731,6 +731,7 @@ export async function runFreshSale(
         saleId,
         createdBy: ctx.user.id,
         note: saleNumber,
+        businessDate: businessClock.businessDate,
         enabled: input.status === 'completed',
       });
 

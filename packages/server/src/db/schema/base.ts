@@ -526,6 +526,8 @@ export const auditLogActionEnum = [
   // (the credit-sales feature put the cupo on the customer row instead);
   // these two actions cover the two real mutation surfaces.
   'customer.credit_limit.update',
+  // The term dates every later credit charge, so it decides what reads as overdue.
+  'customer.credit_term.update',
   // A rename keeps the former name here, so a later privacy disposal can find
   // it in promotion history and labels. The disposal then redacts this row.
   'customer.name.update',

@@ -57,6 +57,7 @@ describe('recordCreditSaleLedger', () => {
       creditAmount: 42_000,
       createdBy: cashierId,
       note: 'VTA-CR-001',
+      businessDate: '2026-12-10',
     });
 
     expect(result.id).toBeDefined();
@@ -99,6 +100,7 @@ describe('recordCreditSaleLedger', () => {
           saleId: null,
           creditAmount: 10_000,
           createdBy: createdBy as unknown as string,
+          businessDate: '2026-12-10',
         })
       ).toThrow(/createdBy actor/);
     }
@@ -119,6 +121,7 @@ describe('recordCreditSaleLedger', () => {
         saleId: 'irrelevant',
         creditAmount: 0,
         createdBy: 'irrelevant',
+        businessDate: '2026-12-10',
       })
     ).toThrow(/positive finite/);
 
@@ -130,6 +133,7 @@ describe('recordCreditSaleLedger', () => {
         saleId: 'irrelevant',
         creditAmount: -100,
         createdBy: 'irrelevant',
+        businessDate: '2026-12-10',
       })
     ).toThrow(/positive finite/);
   });

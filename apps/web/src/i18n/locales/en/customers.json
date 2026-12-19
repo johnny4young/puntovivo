@@ -120,6 +120,10 @@
         "placeholder": "0.00",
         "invalid": "Credit limit must be zero or greater"
       },
+      "creditTermDays": {
+        "label": "Credit term (days)",
+        "invalid": "Enter a whole number of days from 0 to {{max}}"
+      },
       "priceTier": {
         "label": "Price level",
         "tier1": "Price 1 (retail)",

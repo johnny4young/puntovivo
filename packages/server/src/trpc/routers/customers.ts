@@ -533,6 +533,9 @@ export const customersRouter = router({
       updateData.creditLimitCurrencyCode =
         nextLimit > 0 ? resolveTenantCurrency(ctx.db, ctx.tenantId) : null;
     }
+    if (updates.defaultCreditTermDays !== undefined) {
+      updateData.defaultCreditTermDays = updates.defaultCreditTermDays;
+    }
     if (updates.priceTier !== undefined) updateData.priceTier = updates.priceTier;
     if (updates.isActive !== undefined) updateData.isActive = updates.isActive;
 
@@ -548,6 +551,10 @@ export const customersRouter = router({
       updates.creditLimit !== undefined ? roundMoney(updates.creditLimit) : priorCreditLimit;
     const creditLimitChanged =
       updates.creditLimit !== undefined && nextCreditLimit !== priorCreditLimit;
+    const priorCreditTermDays = existing.defaultCreditTermDays ?? null;
+    const creditTermChanged =
+      updates.defaultCreditTermDays !== undefined &&
+      updates.defaultCreditTermDays !== priorCreditTermDays;
     const nextName = updates.name ?? existing.name;
 
     await ctx.db.transaction(tx => {
@@ -610,6 +617,22 @@ export const customersRouter = router({
           resourceId: id,
           before: { creditLimit: priorCreditLimit },
           after: { creditLimit: nextCreditLimit },
+          metadata: {
+            customerName: existing.name,
+            customerEmail: existing.email ?? null,
+          },
+        });
+      }
+      if (creditTermChanged) {
+        writeAuditLog({
+          tx,
+          tenantId: ctx.tenantId,
+          actorId: ctx.user!.id,
+          action: 'customer.credit_term.update',
+          resourceType: 'customer',
+          resourceId: id,
+          before: { defaultCreditTermDays: priorCreditTermDays },
+          after: { defaultCreditTermDays: updates.defaultCreditTermDays },
           metadata: {
             customerName: existing.name,
             customerEmail: existing.email ?? null,

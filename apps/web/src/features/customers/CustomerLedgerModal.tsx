@@ -26,7 +26,7 @@ import { formatSystemNote } from '@/lib/systemNotes';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { useAuth } from '@/features/auth/AuthProvider';
-import { invalidateCommittedGroups } from '@/lib/invalidateGroups';
+import { CUSTOMER_PAYMENT_INVALIDATIONS, invalidateCommittedGroups } from '@/lib/invalidateGroups';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
@@ -132,12 +132,7 @@ export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedge
       // payment is committed, so a failed refresh must not read as a failed payment.
       const [ledgerResult, groupsResult] = await Promise.allSettled([
         refreshLedger(),
-        invalidateCommittedGroups(utils, [
-          u => u.cashSessions.getActive,
-          u => u.cashSessions.movements,
-          u => u.cashSessions.report,
-          u => u.cashSessions.myShiftSummary,
-        ]),
+        invalidateCommittedGroups(utils, CUSTOMER_PAYMENT_INVALIDATIONS),
       ]);
       setAbonoMode(null);
       const refreshed =
@@ -157,7 +152,10 @@ export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedge
   });
   const addAdjustment = useCriticalMutation('customerLedger.addAdjustment', {
     onSuccess: async () => {
-      await refreshLedger();
+      await Promise.all([
+        refreshLedger(),
+        invalidateCommittedGroups(utils, [u => u.operations.today]),
+      ]);
       setAbonoMode(null);
       toast.success({ title: t('ledger.adjustmentModal.success') });
     },

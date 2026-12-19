@@ -26,6 +26,8 @@ export interface Customer {
   creditLimit?: number;
   // which catalog price (1 retail / 2 / 3) this customer buys at.
   priceTier?: 1 | 2 | 3;
+  // Days from a credit sale's business date to its due date; null leaves charges without one.
+  defaultCreditTermDays?: number | null;
   isActive: boolean;
   privacyStatus?: 'active' | 'anonymized';
   privacyDisposedAt?: string | null;

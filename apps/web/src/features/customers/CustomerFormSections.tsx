@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { QuickFormSection } from '@/components/experience/QuickFormSection';
 import type { CustomerCatalogItem } from '@/types';
 import { CustomerCatalogSelect } from './CustomerCatalogSelect';
-import type { CustomerFormValues } from './customerForm.types';
+import { MAX_CREDIT_TERM_DAYS, type CustomerFormValues } from './customerForm.types';
 
 interface CustomerEssentialSectionProps {
   form: UseFormReturn<CustomerFormValues>;
@@ -256,6 +256,34 @@ export function CustomerAdvancedFields({
           {form.formState.errors.creditLimit ? (
             <p className="mt-1 text-sm text-danger-500">
               {form.formState.errors.creditLimit.message}
+            </p>
+          ) : null}
+        </div>
+        <div>
+          <label htmlFor="customer-credit-term-days" className="label">
+            {t('form.fields.creditTermDays.label')}
+          </label>
+          <input
+            id="customer-credit-term-days"
+            type="number"
+            min={0}
+            max={MAX_CREDIT_TERM_DAYS}
+            step={1}
+            inputMode="numeric"
+            className="input mt-1"
+            data-testid="customer-credit-term-days-input"
+            {...form.register('defaultCreditTermDays', {
+              setValueAs: (value: unknown) =>
+                value === '' || value === null || value === undefined ? null : Number(value),
+              validate: value =>
+                value === null ||
+                (Number.isInteger(value) && value >= 0 && value <= MAX_CREDIT_TERM_DAYS) ||
+                t('form.fields.creditTermDays.invalid', { max: MAX_CREDIT_TERM_DAYS }),
+            })}
+          />
+          {form.formState.errors.defaultCreditTermDays ? (
+            <p className="mt-1 text-sm text-danger-500">
+              {form.formState.errors.defaultCreditTermDays.message}
             </p>
           ) : null}
         </div>

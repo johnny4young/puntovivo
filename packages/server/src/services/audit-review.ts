@@ -86,6 +86,7 @@ export const AUDIT_REVIEW_CATEGORY_ACTIONS = {
     'payment.retry',
     'payment.mark_settled',
     'customer.credit_limit.update',
+    'customer.credit_term.update',
     // moving the tier moves the override-detection baseline.
     'customer.price_tier.update',
     // opening receivables directly establish money owed.

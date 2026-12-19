@@ -44,6 +44,10 @@ import {
 import { appRouter } from '../trpc/router.js';
 import { getProductStockTotal } from '../services/inventory-balances.js';
 import { completeSale } from '../application/sales/completeSale.js';
+import { voidSale } from '../application/sales/voidSale.js';
+import { resolveTenantBusinessClock } from '../services/pharmacy/business-clock.js';
+import { addCalendarDays } from '../services/reports/day-window.js';
+import { summarizeOverdueReceivables } from '../services/customers/receivables-aging.js';
 import { requireCreditLimitNotExceeded } from '../services/credit-limit.js';
 import type { CompleteSaleContext } from '../application/sales/types.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
@@ -736,5 +740,48 @@ describe('credit limit projection rounding', () => {
     expect(() =>
       requireCreditLimitNotExceeded({ db, tenantId, customerId, attemptedAmount: 0.06 })
     ).toThrow(/exceeds limit/i);
+  });
+});
+
+describe('credit term and receivable aging', () => {
+  it('dates the charge from the customer term and keeps a voided sale off the overdue debt', async () => {
+    const db = getDatabase();
+    const customerId = await seedCustomer({ name: 'Cliente Plazo', creditLimit: 0 });
+    await db
+      .update(customers)
+      .set({ defaultCreditTermDays: 30 })
+      .where(eq(customers.id, customerId));
+    const productId = await seedProduct('Credit Item Term', 'CR-TERM-1', 10);
+    const creditSale = () =>
+      completeSale(buildContext(), {
+        mode: 'fresh',
+        customerId,
+        items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 10, discount: 0 }],
+        paymentMethod: 'credit',
+        paymentStatus: 'pending',
+        status: 'completed',
+        discountAmount: 0,
+      });
+
+    const first = (await creditSale()).sale as { id: string };
+    const { businessDate } = await resolveTenantBusinessClock(db, tenantId);
+    const firstCharge = await db
+      .select()
+      .from(customerLedgerEntries)
+      .where(eq(customerLedgerEntries.referenceSaleId, first.id))
+      .get();
+    expect(firstCharge?.dueDate).toBe(addCalendarDays(businessDate, 30));
+
+    // Age the first charge past due, then void a second, current sale.
+    await db
+      .update(customerLedgerEntries)
+      .set({ dueDate: addCalendarDays(businessDate, -5), occurredAt: '2026-01-01T12:00:00.000Z' })
+      .where(eq(customerLedgerEntries.id, firstCharge!.id));
+    const second = (await creditSale()).sale as { id: string };
+    await voidSale(buildContext(), { id: second.id, reason: 'wrong customer' });
+
+    const summary = summarizeOverdueReceivables(db, { tenantId, businessDate });
+    const row = summary.topOverdueCustomers.find(c => c.customerId === customerId);
+    expect(row).toMatchObject({ totalBalance: 10, overdueAmount: 10, oldestOverdueDays: 5 });
   });
 });

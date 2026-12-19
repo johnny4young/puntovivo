@@ -158,6 +158,7 @@
     "kds.order.ready": "Orden marcada como Listo en cocina",
     "kds.order.recalled": "Orden devuelta a pendiente en cocina",
     "customer.credit_limit.update": "Cupo de crédito del cliente actualizado",
+    "customer.credit_term.update": "Plazo de crédito del cliente actualizado",
     "customer.name.update": "Cliente renombrado",
     "customer.price_tier.update": "Nivel de precio del cliente cambiado",
     "customer.personal_data.export": "Datos personales del cliente exportados",

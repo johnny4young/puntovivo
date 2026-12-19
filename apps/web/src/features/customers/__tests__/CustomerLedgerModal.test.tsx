@@ -71,6 +71,7 @@ const cashSessionInvalidations = vi.hoisted(() => ({
   report: { invalidate: vi.fn(async () => undefined) },
   myShiftSummary: { invalidate: vi.fn(async () => undefined) },
 }));
+const operationsTodayInvalidate = vi.hoisted(() => vi.fn(async () => undefined));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
@@ -80,6 +81,7 @@ vi.mock('@/lib/trpc', () => ({
         getBalance: { invalidate: vi.fn(async () => undefined) },
       },
       cashSessions: cashSessionInvalidations,
+      operations: { today: { invalidate: operationsTodayInvalidate } },
     }),
     customerLedger: {
       list: {
@@ -154,7 +156,17 @@ describe('CustomerLedgerModal', () => {
     expect(cashSessionInvalidations.movements.invalidate).toHaveBeenCalledTimes(1);
     expect(cashSessionInvalidations.report.invalidate).toHaveBeenCalledTimes(1);
     expect(cashSessionInvalidations.myShiftSummary.invalidate).toHaveBeenCalledTimes(1);
+    // The Hoy receivables card reads the same balance.
+    expect(operationsTodayInvalidate).toHaveBeenCalledTimes(1);
     expect(toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes the Hoy receivables card after an adjustment', async () => {
+    render(<CustomerLedgerModal isOpen customer={makeCustomer()} onClose={vi.fn()} />);
+
+    await criticalOnSuccess.get('customerLedger.addAdjustment')?.();
+
+    expect(operationsTodayInvalidate).toHaveBeenCalledTimes(1);
   });
 
   it('warns when a post-payment refresh fails so stale drawer totals are not hidden', async () => {

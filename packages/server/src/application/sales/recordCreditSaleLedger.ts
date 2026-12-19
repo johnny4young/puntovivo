@@ -18,11 +18,13 @@
  * boundary.
  */
 
+import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
-import { customerLedgerEntries } from '../../db/schema.js';
+import { customerLedgerEntries, customers } from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
 import type { DatabaseInstance } from '../../db/index.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import { addCalendarDays } from '../../services/reports/day-window.js';
 
 export interface RecordCreditSaleLedgerInput {
   db: DatabaseInstance;
@@ -41,9 +43,14 @@ export interface RecordCreditSaleLedgerInput {
   /** Optional note — usually populated with the receipt number so
    * the ledger row is auditable end-to-end. */
   note?: string | null;
+  /** Tenant business date of the sale (YYYY-MM-DD); the customer's credit term counts from it. */
+  businessDate: string;
 }
 
-export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): { id: string } {
+export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): {
+  id: string;
+  dueDate: string | null;
+} {
   if (typeof input.createdBy !== 'string' || input.createdBy.trim() === '') {
     throw new Error('recordCreditSaleLedger requires a non-empty createdBy actor');
   }
@@ -60,6 +67,15 @@ export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): { id
       },
     });
   }
+
+  const customerRow = input.db
+    .select({ defaultCreditTermDays: customers.defaultCreditTermDays })
+    .from(customers)
+    .where(and(eq(customers.id, input.customerId), eq(customers.tenantId, input.tenantId)))
+    .get();
+  const termDays = customerRow?.defaultCreditTermDays ?? null;
+  const dueDate = termDays === null ? null : addCalendarDays(input.businessDate, termDays);
+
   const id = nanoid();
   input.db
     .insert(customerLedgerEntries)
@@ -75,10 +91,11 @@ export function recordCreditSaleLedger(input: RecordCreditSaleLedgerInput): { id
       // limit compares against, so sub-cent drift here would decide
       // CREDIT_LIMIT_EXCEEDED on a later sale.
       amount: roundMoney(Math.abs(input.creditAmount)),
+      dueDate,
       referenceSaleId: input.saleId ?? null,
       note: input.note ?? null,
       createdBy: input.createdBy,
     })
     .run();
-  return { id };
+  return { id, dueDate };
 }

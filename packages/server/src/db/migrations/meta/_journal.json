@@ -883,6 +883,13 @@
       "when": 1797300960441,
       "tag": "0125_unique_product_barcodes",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "6",
+      "when": 1797635249964,
+      "tag": "0126_customer_credit_due_dates",
+      "breakpoints": true
     }
   ]
 }

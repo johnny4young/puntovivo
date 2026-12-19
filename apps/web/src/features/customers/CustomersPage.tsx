@@ -235,6 +235,7 @@ export function CustomersPage() {
         // coerces undefined to 0 via the default value.
         creditLimit: Number.isFinite(values.creditLimit) ? values.creditLimit : 0,
         priceTier: values.priceTier,
+        defaultCreditTermDays: values.defaultCreditTermDays,
         isActive: values.isActive,
       });
       return;
@@ -257,6 +258,7 @@ export function CustomersPage() {
       notes: toOptionalString(values.notes),
       creditLimit: Number.isFinite(values.creditLimit) ? values.creditLimit : 0,
       priceTier: values.priceTier,
+      defaultCreditTermDays: values.defaultCreditTermDays,
       isActive: values.isActive,
     });
   };

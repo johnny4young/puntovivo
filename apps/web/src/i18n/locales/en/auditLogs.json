@@ -158,6 +158,7 @@
     "kds.order.ready": "KDS order marked ready",
     "kds.order.recalled": "KDS order recalled to pending",
     "customer.credit_limit.update": "Customer credit limit updated",
+    "customer.credit_term.update": "Customer credit term updated",
     "customer.name.update": "Customer renamed",
     "customer.price_tier.update": "Customer price level changed",
     "customer.personal_data.export": "Customer personal data exported",

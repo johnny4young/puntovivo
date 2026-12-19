@@ -19,6 +19,9 @@ const TodayArc = lazy(() => import('./TodayArc').then(module => ({ default: modu
 const GuidedDayCloseSheet = lazy(() =>
   import('../close/GuidedDayCloseSheet').then(module => ({ default: module.GuidedDayCloseSheet }))
 );
+const OverdueReceivablesCard = lazy(() =>
+  import('../OverdueReceivablesCard').then(module => ({ default: module.OverdueReceivablesCard }))
+);
 
 const EXPANDED_KEY = 'puntovivo.today.expanded';
 const CLOSE_PARAM = 'close';
@@ -246,6 +249,14 @@ export function TodayOverview({ formatCurrency }: TodayOverviewProps) {
           formatTime={formatters.time}
         />
       </div>
+      {today.receivablesSummary && today.receivablesSummary.totalReceivable > 0 && (
+        <Suspense fallback={null}>
+          <OverdueReceivablesCard
+            summary={today.receivablesSummary}
+            formatCurrency={formatCurrency}
+          />
+        </Suspense>
+      )}
       {closeSheet}
     </section>
   );

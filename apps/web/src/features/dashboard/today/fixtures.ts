@@ -124,6 +124,13 @@ export function todayFixture(overrides: Partial<OperationsToday> = {}): Operatio
       },
     ],
     fiscalEnabled: true,
+    receivablesSummary: {
+      totalReceivable: 0,
+      activeCustomerCount: 0,
+      overdueAmount: 0,
+      overdueCustomerCount: 0,
+      topOverdueCustomers: [],
+    },
     ...overrides,
   };
 }

@@ -67,12 +67,20 @@ liviana `@puntovivo/server/desktop-main`.
 
 ### Límite de Companion
 
-`/c` es una superficie instalable de solo lectura, no una copia reducida de la
+`/c` es una superficie instalable para el dueño, no una copia reducida de la
 aplicación del gerente. Administrador, gerente y lector llaman a un único
 procedimiento `companion.snapshot` protegido por módulo. Su modelo de lectura
 con zona horaria del negocio contiene solo totales acotados, doce referencias
 anónimas de ventas recientes, atención agregada y metadatos del firmante del
 cierre diario con integridad verificada. El cajero queda excluido.
+
+Administrador y gerente además leen `operations.today` allí y actúan sobre él:
+deciden aprobaciones pendientes con su PIN de personal, y la tarjeta de cartera
+nombra hasta cinco deudores vencidos con teléfono, monto vencido y días de mora
+para que registren un abono o abran un recordatorio de WhatsApp editado por el
+operador. La cartera abarca todo el tenant porque el libro de clientes no tiene
+sede. Los clientes anonimizados siguen en los totales pero nunca en esa lista.
+El lector nunca recibe nombres, teléfonos ni saldos de deudores.
 
 La entrada sin autenticar por `/c` vuelve directamente a esa superficie después
 de iniciar sesión, sin montar primero el tablero. El destino de retorno acepta

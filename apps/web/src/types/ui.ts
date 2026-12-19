@@ -213,6 +213,7 @@ export type AuditLogAction =
   | 'kds.routing.removed'
   // closure — credit-policy mutations.
   | 'customer.credit_limit.update'
+  | 'customer.credit_term.update'
   | 'customer.name.update'
   | 'customer.price_tier.update'
   // audited customer personal-data disclosure.
