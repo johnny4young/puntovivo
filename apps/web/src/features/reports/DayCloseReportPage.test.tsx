@@ -18,7 +18,9 @@ type DayCloseReadinessCode =
 type ProfitMarginData = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
 let mockData:
   | (ReturnType<typeof reportFixture> & {
-      transferConfirmations?: DayCloseTransferConfirmations;
+      transferConfirmations?: DayCloseTransferConfirmations & {
+        byStatus?: Record<string, number>;
+      };
     })
   | undefined;
 let mockSignoff: ReturnType<typeof signoffFixture> | null = null;
@@ -172,13 +174,13 @@ function reportFixture() {
       readyToSign: false,
       blockers: ['open_sessions'] as DayCloseReadinessCode[],
       warnings: [
-        'cash_discrepancies' as const,
-        'fiscal_pending' as const,
-        'fiscal_rejected' as const,
-        'high_anomalies' as const,
-        'commissions_not_tracked' as const,
-        'waste_not_tracked' as const,
-      ],
+        'cash_discrepancies',
+        'fiscal_pending',
+        'fiscal_rejected',
+        'high_anomalies',
+        'commissions_not_tracked',
+        'waste_not_tracked',
+      ] as DayCloseReadinessCode[],
     },
   };
 }
@@ -684,5 +686,102 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(cash).toHaveTextContent(/595[.,]?000/);
     expect(screen.getByTestId('day-close-report-page')).toHaveTextContent(/1[.,]?021[.,]?000/);
     expect(screen.getByTestId('day-close-sales-section')).toHaveTextContent(/900[.,]?000/);
+  });
+
+  it('displays non-blocking transfer readiness warnings and links only pending transfers to review', () => {
+    mockData = {
+      ...reportFixture(),
+      transferConfirmations: {
+        ...transferFixture(),
+        byStatus: {
+          customer_reported: 0,
+          pending: 2,
+          manual_confirmed: 1,
+          provider_confirmed: 0,
+          rejected: 1,
+          cancelled: 0,
+          needs_reconciliation: 0,
+          legacy: 0,
+        },
+        pending: 120_000,
+        rejected: 55_000,
+        notApplied: {
+          count: 1,
+          amount: 55_000,
+          byReason: {
+            tender_rejected: { count: 1, amount: 55_000 },
+            tender_cancelled: { count: 0, amount: 0 },
+            other: { count: 0, amount: 0 },
+          },
+        },
+      },
+      readiness: {
+        readyToSign: true,
+        blockers: [],
+        warnings: ['transfers_pending', 'transfers_rejected', 'transfer_deposits_not_applied'],
+      },
+    };
+    render(<DayCloseReportPage />);
+
+    expect(screen.getByTestId('day-close-readiness')).toHaveTextContent(/listo|ready/i);
+    for (const code of [
+      'transfers_pending',
+      'transfers_rejected',
+      'transfer_deposits_not_applied',
+    ]) {
+      expect(screen.getByTestId(`day-close-check-${code}`)).toHaveAttribute(
+        'data-state',
+        'warning'
+      );
+    }
+    expect(screen.getByTestId('day-close-check-link-transfers_pending')).toHaveAttribute(
+      'href',
+      '/operations?tab=payments'
+    );
+    // The payments tab lists only unconfirmed tenders, so these rows carry no dead link.
+    expect(screen.queryByTestId('day-close-check-link-transfers_rejected')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('day-close-check-link-transfer_deposits_not_applied')
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('day-close-check-transfers_pending')).toHaveTextContent(/120[.,]000/);
+    expect(screen.getByTestId('day-close-check-transfers_rejected')).toHaveTextContent(/55[.,]000/);
+    expect(screen.getByTestId('day-close-check-transfer_deposits_not_applied')).toHaveTextContent(
+      /55[.,]000/
+    );
+  });
+
+  it('counts every unresolved transfer state and keeps the admin-only payments link from managers', () => {
+    mockUserRole = 'manager';
+    mockData = {
+      ...reportFixture(),
+      transferConfirmations: {
+        ...transferFixture(),
+        byStatus: {
+          pending: 0,
+          customer_reported: 1,
+          manual_confirmed: 0,
+          provider_confirmed: 0,
+          rejected: 0,
+          cancelled: 1,
+          needs_reconciliation: 0,
+          legacy: 0,
+        },
+      },
+      readiness: {
+        readyToSign: true,
+        blockers: [],
+        warnings: ['transfers_pending', 'transfers_rejected'],
+      },
+    };
+    render(<DayCloseReportPage />);
+
+    expect(screen.getByTestId('day-close-check-transfers_pending')).toHaveTextContent(
+      /1 transferencia pendiente|1 pending transfer/
+    );
+    expect(screen.getByTestId('day-close-check-transfers_rejected')).toHaveTextContent(
+      /1 transferencia rechazada|1 rejected transfer/
+    );
+    expect(screen.queryByTestId('day-close-check-link-transfers_pending')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('day-close-check-link-transfers_rejected')).not.toBeInTheDocument();
   });
 });

@@ -13,6 +13,7 @@ import {
   buildJournalEntries,
   buildSiigoInvoiceRows,
   chunkSiigoRows,
+  countInvoiceExportExclusions,
   findSiigoConsecutiveCollisions,
   SIIGO_INVOICE_COLUMNS,
   summarizeAccountingVouchers,
@@ -170,6 +171,7 @@ export function AccountingExportPage() {
   const unreconciled = vouchers.filter(voucher => !voucher.taxReconciled);
   const paymentUnreconciled = vouchers.filter(voucher => !voucher.paymentReconciled);
   const saleVoucherCount = vouchers.filter(voucher => voucher.kind === 'sale').length;
+  const invoiceExclusions = useMemo(() => countInvoiceExportExclusions(vouchers), [vouchers]);
   const siigoCollisions = useMemo(() => findSiigoConsecutiveCollisions(vouchers), [vouchers]);
   // While a new range loads, `vouchers` still holds the previous period.
   const stale = vouchersQuery.isPlaceholderData;
@@ -607,6 +609,18 @@ export function AccountingExportPage() {
               {t('accounting.siigo.title')}
             </h2>
             <p className="text-sm text-secondary-500">{t('accounting.siigo.description')}</p>
+            {invoiceExclusions.count > 0 ? (
+              <p
+                className="rounded-xl border border-warning-300/70 bg-warning-50 px-3 py-2 text-xs text-warning-900"
+                role="status"
+                data-testid="accounting-siigo-exclusions"
+              >
+                {t('accounting.siigo.exclusions', {
+                  count: invoiceExclusions.count,
+                  amount: formatCurrency(Math.abs(invoiceExclusions.signedAmount)),
+                })}
+              </p>
+            ) : null}
             <Button
               type="button"
               variant="primary"
