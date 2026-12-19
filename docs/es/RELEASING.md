@@ -229,9 +229,12 @@ instalador. Verifica de nuevo `update-policy.json` después.
 - En Windows y Linux una actualización espera a que un administrador pulse
   **Reiniciar para instalar**; ver
   [Procedimientos operativos](./OPERATIONS-RUNBOOKS.md#update-rollback).
-- `.github/workflows/build-desktop.yml` tiene `PREVIOUS_RELEASE` y
-  `PREVIOUS_ELECTRON`, con el comentario "raise after each release". Si hay que
-  subirlos en cada release: pregúntale al autor.
+- `.github/workflows/build-desktop.yml` define `PREVIOUS_RELEASE` y
+  `PREVIOUS_ELECTRON` como línea base para
+  `scripts/verify-safe-storage-upgrade.mjs`, que falla a propósito si ni
+  Electron ni `apps/desktop/src/main/db-key-store.ts` cambian respecto a ella.
+  No los subas tras un release de rutina; actualízalos solo en la PR que suba
+  Electron o modifique `apps/desktop/src/main/db-key-store.ts`.
 - Borra el worktree y la rama de la PR de notas. release-please es dueño de la
   rama de la PR de release.
 
