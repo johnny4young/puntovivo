@@ -66,6 +66,44 @@
         "grossProfit": "Gross profit",
         "margin": "Margin"
       }
+    },
+    "shrinkage": {
+      "title": "Inventory shrinkage, write-offs and expiry",
+      "periodRange": "{{from}} – {{to}}",
+      "emptyLine": "No valued inventory shrinkage, damage or expiry write-offs recorded in this period.",
+      "exportCsv": "Export CSV",
+      "filename": "profitability-shrinkage",
+      "viewMovements": "View movements",
+      "unvaluedNotice_one": "{{count}} movement has no frozen cost and is excluded from the monetary total.",
+      "unvaluedNotice_other": "{{count}} movements have no frozen cost and are excluded from the monetary total.",
+      "bridge": {
+        "commercialGross": "Commercial gross profit",
+        "commercialGrossAllMethods": "Commercial gross profit (all payment methods)",
+        "shrinkageCost": "Shrinkage and write-offs at cost",
+        "movementsCount_one": "{{count}} movement",
+        "movementsCount_other": "{{count}} movements",
+        "netMerchandise": "Net merchandise result"
+      },
+      "reasons": {
+        "expiry": "Lot expiry",
+        "damage": "Breakage / damage",
+        "shrinkage": "Operational shrinkage"
+      },
+      "columns": {
+        "reason": "Reason",
+        "movements": "Movements",
+        "quantity": "Base units",
+        "cost": "Valued cost",
+        "product": "Product",
+        "section": "Section",
+        "label": "Item"
+      },
+      "topProductsTitle": "Top affected products",
+      "csvSections": {
+        "bridge": "Reconciliation",
+        "byReason": "By reason",
+        "topProducts": "Top affected products"
+      }
     }
   },
   "dayClose": {

@@ -154,7 +154,7 @@ export async function seedHistoricalPurchases(
         tenantId,
         productId: returnedItem.productId,
         siteId: site.id,
-        type: 'adjustment',
+        type: 'return',
         quantity: -returnedQty,
         previousStock: returnedItem.quantity,
         newStock: returnedItem.quantity - returnedQty,
