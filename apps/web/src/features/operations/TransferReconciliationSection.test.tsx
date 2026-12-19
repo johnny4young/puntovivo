@@ -439,6 +439,27 @@ describe('TransferReconciliationSection — tenders', () => {
     expect(toastSuccess).toHaveBeenCalledTimes(1);
   });
 
+  it('offers only reject on a parked tender that received no money', async () => {
+    const user = userEvent.setup();
+    mockTransferRows = [
+      transferRow({
+        salePaymentId: 'pay-empty',
+        amount: 100_000,
+        appliedAmount: 0,
+        surplusAmount: 0,
+        confirmationStatus: 'needs_reconciliation',
+        deposits: [],
+      }),
+    ];
+    renderSection();
+
+    await user.click(screen.getByTestId('transfer-resolve-pay-empty'));
+    await waitFor(() => {
+      expect(screen.getByTestId('transfer-resolution-reject')).toBeChecked();
+    });
+    expect(screen.queryByTestId('transfer-resolution-accept_shortfall')).not.toBeInTheDocument();
+  });
+
   it('lets a manager void a mistyped deposit with its deposit key', async () => {
     const user = userEvent.setup();
     mockTransferRows = [
@@ -466,6 +487,7 @@ describe('TransferReconciliationSection — tenders', () => {
       expect(screen.getByTestId('transfer-resolution-void_deposit')).toBeInTheDocument();
     });
 
+    expect(screen.queryByTestId('transfer-resolution-reject')).not.toBeInTheDocument();
     await user.click(screen.getByTestId('transfer-resolution-void_deposit'));
     expect(screen.getByTestId('transfer-resolve-deposit-select')).toHaveValue('dep-typo-01');
 

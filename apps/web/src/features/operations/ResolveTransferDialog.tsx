@@ -29,13 +29,12 @@ function availableResolutions(row: TransferReconciliationRow): TransferResolutio
   if (row.surplusAmount > 0) {
     options.push('surplus_refunded', 'surplus_kept');
   }
-  if (row.amount - row.appliedAmount > 0) {
+  if (row.appliedAmount > 0 && row.amount - row.appliedAmount > 0) {
     options.push('accept_shortfall');
   }
-  if ((row.deposits?.length ?? 0) > 0) {
-    options.push('void_deposit');
-  }
-  options.push('reject');
+  // Received money is voided, never rejected away.
+  if ((row.deposits?.length ?? 0) > 0) options.push('void_deposit');
+  else options.push('reject');
   return options;
 }
 

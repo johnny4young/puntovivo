@@ -22,6 +22,7 @@ import {
 import { roundMoney, sumMoneySql } from '../../lib/money.js';
 import { PAYMENT_SUM_EPSILON } from '../../application/sales/policies.js';
 import { summarizeDeposits } from '../../application/sales/transfer-adjustment.js';
+import { readVoidedDepositIds } from '../payments/transfer-reconciliation.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { detectAnomalies, type AnomalyKind } from '../ai/index.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
@@ -905,9 +906,18 @@ export async function computeComprehensiveDayCloseReport(
         .all()
     );
   }
+  const voidedDepositIds = readVoidedDepositIds(db, {
+    tenantId: input.tenantId,
+    saleIds: historySaleIds,
+    before: endExclusiveIso,
+  });
+  const isLiveDeposit = (row: { id: string }) => !voidedDepositIds.has(row.id);
   const transferConfirmations = summarizeTransferConfirmations(
     tenderRows,
-    summarizeDepositEvidence({ dayMovements: dayDepositRows, tenderHistory: tenderHistoryRows })
+    summarizeDepositEvidence({
+      dayMovements: dayDepositRows.filter(isLiveDeposit),
+      tenderHistory: tenderHistoryRows.filter(isLiveDeposit),
+    })
   );
 
   const closedSessionRows = db

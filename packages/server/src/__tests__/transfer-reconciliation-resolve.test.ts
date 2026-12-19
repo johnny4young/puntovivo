@@ -378,10 +378,38 @@ describe('payments.resolveTransferReconciliation', () => {
       remainingAmount: 0,
     });
 
+    // Received money must be voided before the tender can be rejected.
+    await expect(
+      mgr.payments.resolveTransferReconciliation({
+        siteId: siteA,
+        saleId: s2,
+        salePaymentId: p2,
+        resolution: 'reject',
+        note: 'Comprobante inválido, se cobrará por otro medio',
+        idempotencyKey: 'res-rej-with-deposit',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    // A tender parked for review with no money received.
+    const { saleId: s3, paymentId: p3 } = seedTransferSale('rej-empty', 40_000);
+    db.update(salePayments)
+      .set({ confirmationStatus: 'needs_reconciliation' })
+      .where(eq(salePayments.id, p3))
+      .run();
+    await expect(
+      mgr.payments.resolveTransferReconciliation({
+        siteId: siteA,
+        saleId: s3,
+        salePaymentId: p3,
+        resolution: 'accept_shortfall',
+        note: 'Sin abono recibido',
+        idempotencyKey: 'res-short-empty',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     const rejected = await mgr.payments.resolveTransferReconciliation({
       siteId: siteA,
-      saleId: s2,
-      salePaymentId: p2,
+      saleId: s3,
+      salePaymentId: p3,
       resolution: 'reject',
       note: 'Comprobante inválido, se cobrará por otro medio',
       idempotencyKey: 'res-rej',
@@ -390,7 +418,9 @@ describe('payments.resolveTransferReconciliation', () => {
       status: 'rejected',
       appliedAmount: 0,
     });
-    expect(listPendingTransfers(db, { tenantId, siteId: siteA })).toHaveLength(0);
+    expect(
+      listPendingTransfers(db, { tenantId, siteId: siteA }).map(row => row.salePaymentId)
+    ).toEqual([p2]);
   });
 
   it('voids a mistyped deposit via compensating audit row without mutating original audit_logs', async () => {
@@ -536,6 +566,14 @@ describe('payments.resolveTransferReconciliation', () => {
     expect(first.replayed).toBe(false);
     const replay = await mgr.payments.resolveTransferReconciliation(payload);
     expect(replay).toMatchObject({ ...first, replayed: true });
+    // A replay from another site of the same tenant is still a site mismatch.
+    await expect(
+      caller({
+        userId: managerId,
+        role: 'manager',
+        siteId: siteB,
+      }).payments.resolveTransferReconciliation({ ...payload, siteId: siteB })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
 
     const resolutionRows = db
       .select()

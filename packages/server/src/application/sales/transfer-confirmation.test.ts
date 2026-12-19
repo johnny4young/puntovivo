@@ -64,6 +64,8 @@ describe('transfer confirmation lifecycle', () => {
     expect(canTransition('pending', 'manual_confirmed').allowed).toBe(true);
     expect(canTransition('pending', 'provider_confirmed').allowed).toBe(true);
     expect(canTransition('pending', 'rejected').allowed).toBe(true);
+    // Voiding the only deposit of a parked tender reopens it as unpaid.
+    expect(canTransition('needs_reconciliation', 'pending').allowed).toBe(true);
     expect(canTransition('needs_reconciliation', 'provider_confirmed').allowed).toBe(true);
     expect(canTransition('customer_reported', 'provider_confirmed').allowed).toBe(true);
     expect(canTransition('unknown_future_state' as never, 'manual_confirmed')).toEqual({

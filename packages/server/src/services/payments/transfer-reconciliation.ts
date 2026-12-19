@@ -8,7 +8,7 @@
  *
  * @module services/payments/transfer-reconciliation
  */
-import { and, desc, eq, gte, inArray, lte, notInArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lt, lte, notInArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 import type { DatabaseInstance } from '../../db/index.js';
@@ -263,35 +263,40 @@ function readRecordedDeposits(
   return deposits;
 }
 
+/** Keeps `IN (...)` reads well below SQLite's bind-variable ceiling. */
+const SALE_ID_CHUNK_SIZE = 500;
+
 /**
  * The deposit movements a `void_deposit` resolution compensated, by audit row id.
- * The original rows stay untouched; every sum skips the ids listed here.
+ * The original rows stay untouched; every sum of deposits, including the day
+ * close, skips the ids listed here. `before` bounds the read for a past window.
  */
-function readVoidedDepositIds(
+export function readVoidedDepositIds(
   db: DatabaseInstance,
-  args: { tenantId: string; saleIds: readonly string[] }
+  args: { tenantId: string; saleIds: readonly string[]; before?: string }
 ): Set<string> {
   const voided = new Set<string>();
-  if (args.saleIds.length === 0) return voided;
-
-  const rows = db
-    .select({ resourceId: auditLogs.resourceId, after: auditLogs.after })
-    .from(auditLogs)
-    .where(
-      and(
-        eq(auditLogs.tenantId, args.tenantId),
-        eq(auditLogs.action, RESOLUTION_AUDIT_ACTION),
-        eq(auditLogs.resourceType, 'sale'),
-        inArray(auditLogs.resourceId, [...args.saleIds])
+  for (let offset = 0; offset < args.saleIds.length; offset += SALE_ID_CHUNK_SIZE) {
+    const rows = db
+      .select({ resourceId: auditLogs.resourceId, after: auditLogs.after })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, args.tenantId),
+          eq(auditLogs.action, RESOLUTION_AUDIT_ACTION),
+          eq(auditLogs.resourceType, 'sale'),
+          inArray(auditLogs.resourceId, args.saleIds.slice(offset, offset + SALE_ID_CHUNK_SIZE)),
+          ...(args.before ? [lt(auditLogs.createdAt, args.before)] : [])
+        )
       )
-    )
-    .all();
+      .all();
 
-  for (const row of rows) {
-    if (!row.resourceId) continue;
-    const parsed = readResolutionPayload(row.after, row.resourceId);
-    if (parsed?.resolution === 'void_deposit' && parsed.voidedAuditLogId) {
-      voided.add(parsed.voidedAuditLogId);
+    for (const row of rows) {
+      if (!row.resourceId) continue;
+      const parsed = readResolutionPayload(row.after, row.resourceId);
+      if (parsed?.resolution === 'void_deposit' && parsed.voidedAuditLogId) {
+        voided.add(parsed.voidedAuditLogId);
+      }
     }
   }
   return voided;
@@ -1168,6 +1173,8 @@ export function resolveTransferReconciliation(
 
   return db.transaction(
     tx => {
+      const { saleStatus, target } = loadSiteTransferTender(tx, args);
+      // Replays still pass the site check, so a key never answers for another site.
       const replay = findRecordedResolutionByKey(tx, {
         tenantId: args.tenantId,
         idempotencyKey: args.idempotencyKey,
@@ -1198,7 +1205,6 @@ export function resolveTransferReconciliation(
         };
       }
 
-      const { saleStatus, target } = loadSiteTransferTender(tx, args);
       if (saleStatus === 'voided' || saleStatus === 'cancelled') {
         throwServerError({
           trpcCode: 'CONFLICT',
@@ -1245,10 +1251,10 @@ export function resolveTransferReconciliation(
       let surplusResolvedAmount = 0;
 
       if (args.resolution === 'accept_shortfall') {
-        if (currentAccumulation.remainingAmount <= 0) {
+        if (currentAccumulation.remainingAmount <= 0 || currentAccumulation.appliedAmount <= 0) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
-            message: 'accept_shortfall requires a positive remaining shortfall',
+            message: 'accept_shortfall requires a received deposit and a positive shortfall',
           });
         }
         nextStatus = 'manual_confirmed';
@@ -1265,6 +1271,13 @@ export function resolveTransferReconciliation(
         surplusResolvedAmount = currentAccumulation.surplusAmount;
         nextSurplus = 0;
       } else if (args.resolution === 'reject') {
+        // Rejecting would drop received money from every figure; void it first.
+        if (activeDeposits.length > 0) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Void the recorded deposits before rejecting this transfer',
+          });
+        }
         nextStatus = 'rejected';
         nextApplied = 0;
         nextRemaining = roundMoney(target.amount);
