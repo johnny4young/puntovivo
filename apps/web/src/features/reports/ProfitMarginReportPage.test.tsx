@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@/test/utils';
 import { ProfitMarginReportPage } from './ProfitMarginReportPage';
 import i18n from '@/i18n';
+import { formatNumber } from '@/lib/utils';
 
 interface MockSummary {
   revenue: number;
@@ -508,10 +509,10 @@ describe('ProfitMarginReportPage', () => {
             productId: 'p-milk',
             name: 'Leche Entera 1L',
             sku: 'LAC-01',
-            unitAbbreviation: 'UND',
+            unitAbbreviation: 'KG',
             movementCount: 3,
             unvaluedMovementCount: 0,
-            quantity: 12,
+            quantity: 8.5,
             cost: 45_000,
             primaryReason: 'expiry',
           },
@@ -529,6 +530,9 @@ describe('ProfitMarginReportPage', () => {
       /Vencimiento de lote|Lot expiry/i
     );
     expect(screen.getByTestId('margin-shrinkage-products')).toHaveTextContent('Leche Entera 1L');
+    expect(screen.getByTestId('margin-shrinkage-products')).toHaveTextContent(
+      `${formatNumber(8.5)} KG`
+    );
     expect(screen.getByTestId('margin-shrinkage-movements-link')).toHaveAttribute(
       'href',
       '/inventory?view=movements'

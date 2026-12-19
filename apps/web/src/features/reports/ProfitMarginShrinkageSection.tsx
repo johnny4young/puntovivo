@@ -11,7 +11,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Badge, Button, KpiTile } from '@/components/ui';
-import { formatCurrency, formatPercent } from '@/lib/utils';
+import { formatCurrency, formatNumber, formatPercent } from '@/lib/utils';
 import { exportToCSV } from '@/services/export/exportService';
 
 type ProfitMarginShrinkage =
@@ -25,7 +25,7 @@ export interface ProfitMarginShrinkageSectionProps {
 }
 
 function formatBaseQuantity(quantity: number, unitAbbreviation: string | null): string {
-  const formatted = Number.isInteger(quantity) ? String(quantity) : quantity.toFixed(2);
+  const formatted = formatNumber(quantity);
   return unitAbbreviation ? `${formatted} ${unitAbbreviation}` : formatted;
 }
 

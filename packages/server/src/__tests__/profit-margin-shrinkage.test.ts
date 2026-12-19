@@ -588,6 +588,48 @@ describe('reports.profit.margin — inventoryShrinkage', () => {
     expect(siteAReport.inventoryShrinkage.netMerchandiseProfit).toBe(16_999.5);
   });
 
+  it('labels top products only with base units owned by the caller tenant', async () => {
+    const db = getDatabase();
+    const foreignUnitId = nanoid();
+    const foreignLinkId = nanoid();
+    db.insert(units)
+      .values({
+        id: foreignUnitId,
+        tenantId: otherTenantId,
+        name: 'Ajena',
+        abbreviation: 'AJN',
+        createdAt: IN_RANGE_AT,
+        updatedAt: IN_RANGE_AT,
+      })
+      .run();
+    db.insert(unitXProduct)
+      .values({
+        id: foreignLinkId,
+        productId: prodExpiry,
+        unitId: foreignUnitId,
+        equivalence: 1,
+        price: 5000,
+        isBase: true,
+      })
+      .run();
+    try {
+      const caller = appRouter.createCaller(buildContext());
+      const report = await caller.reports.profit.margin({
+        fromDay: FROM_DAY,
+        toDay: TO_DAY,
+        limit: 50,
+      });
+      const tenantUnit = db.select().from(units).where(eq(units.id, unitId)).get();
+      expect(
+        report.inventoryShrinkage.topProducts.find(item => item.productId === prodExpiry)
+          ?.unitAbbreviation
+      ).toBe(tenantUnit?.abbreviation);
+    } finally {
+      db.delete(unitXProduct).where(eq(unitXProduct.id, foreignLinkId)).run();
+      db.delete(units).where(eq(units.id, foreignUnitId)).run();
+    }
+  });
+
   it('returns zeroed shrinkage when the range has no qualifying write-offs', async () => {
     const caller = appRouter.createCaller(buildContext());
     const emptyRange = await caller.reports.profit.margin({

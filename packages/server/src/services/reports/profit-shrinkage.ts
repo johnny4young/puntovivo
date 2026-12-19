@@ -25,6 +25,7 @@ import {
   units,
 } from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
+import { fromInventoryCents } from '../inventory-valuation.js';
 
 export type InventoryShrinkageReason = 'expiry' | 'damage' | 'shrinkage';
 
@@ -73,7 +74,6 @@ export interface ComputeInventoryShrinkageInput {
 const REASON_ORDER: readonly InventoryShrinkageReason[] = ['expiry', 'damage', 'shrinkage'];
 const TOP_PRODUCTS_LIMIT = 10;
 
-const EXCLUDED_REFERENCES = new Set(['product-create', 'product-update']);
 const EXPIRY_PATTERN = /vencim|vencid|caduc|expir/i;
 const DAMAGE_PATTERN =
   /rotur|da[nñ]|quiebr|averi|deterior|roto|damage|broken|breakage|spoil|defect/i;
@@ -96,14 +96,9 @@ function classifyShrinkageReason(
 
 function isExcludedAdjustment(row: {
   reference: string | null;
-  notes: string | null;
   initialInventoryMode: string | null;
 }): boolean {
-  if (row.initialInventoryMode === 'initial') return true;
-  if (row.reference && EXCLUDED_REFERENCES.has(row.reference)) return true;
-  if (row.reference?.startsWith('DEV-COMP-')) return true;
-  if (row.notes?.trim() === 'Initial inventory entry') return true;
-  return false;
+  return row.initialInventoryMode === 'initial' || row.reference === 'product-update';
 }
 
 /**
@@ -251,7 +246,7 @@ export function computeProfitInventoryShrinkage(
       movementCount: bucket.movementCount,
       unvaluedMovementCount: bucket.unvaluedMovementCount,
       quantity: bucket.quantity,
-      cost: roundMoney(bucket.costCents / 100),
+      cost: fromInventoryCents(bucket.costCents),
     });
   }
 
@@ -270,7 +265,7 @@ export function computeProfitInventoryShrinkage(
         abbreviation: units.abbreviation,
       })
       .from(unitXProduct)
-      .innerJoin(units, eq(units.id, unitXProduct.unitId))
+      .innerJoin(units, and(eq(units.id, unitXProduct.unitId), eq(units.tenantId, input.tenantId)))
       .where(
         and(
           inArray(
@@ -310,12 +305,12 @@ export function computeProfitInventoryShrinkage(
       movementCount: bucket.movementCount,
       unvaluedMovementCount: bucket.unvaluedMovementCount,
       quantity: bucket.quantity,
-      cost: roundMoney(bucket.costCents / 100),
+      cost: fromInventoryCents(bucket.costCents),
       primaryReason,
     };
   });
 
-  const totalCost = roundMoney(totalCostCents / 100);
+  const totalCost = fromInventoryCents(totalCostCents);
   const netMerchandiseProfit = roundMoney(input.commercialGrossProfit - totalCost);
 
   return {
