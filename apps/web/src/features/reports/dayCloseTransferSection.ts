@@ -19,6 +19,8 @@ export interface DayCloseTransferConfirmations {
   unapplied: number;
   /** Money the planner replaced; already excluded from `reported`. */
   superseded?: number | undefined;
+  /** Confirmed tender money that never arrived: a shortfall a manager accepted. */
+  shortfallAccepted?: number | undefined;
   /** Deposits received against a rejected/cancelled tender. Never sale money. */
   notApplied?: DayCloseTransferNotApplied | undefined;
   destinations: Array<{
@@ -52,7 +54,8 @@ export const TRANSFER_FIGURE_KEYS = [
   'unapplied',
 ] as const;
 
-export type TransferFigureKey = (typeof TRANSFER_FIGURE_KEYS)[number] | 'superseded';
+export type TransferFigureKey =
+  (typeof TRANSFER_FIGURE_KEYS)[number] | 'superseded' | 'shortfallAccepted';
 
 export const TRANSFER_NOT_APPLIED_REASONS = [
   'tender_rejected',
@@ -119,6 +122,14 @@ export function deriveDayCloseTransferSection(
     key,
     amount: block[key],
   }));
+  // Only when present: without it, reported would not reconcile with confirmed.
+  if (block.shortfallAccepted) {
+    const confirmedIndex = figures.findIndex(figure => figure.key === 'confirmed');
+    figures.splice(confirmedIndex + 1, 0, {
+      key: 'shortfallAccepted',
+      amount: block.shortfallAccepted,
+    });
+  }
   if (typeof block.superseded === 'number') {
     figures.push({ key: 'superseded', amount: block.superseded });
   }

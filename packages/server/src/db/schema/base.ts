@@ -453,6 +453,7 @@ export const auditLogActionEnum = [
   // the current state for fast reads.
   'sale_payment.transfer_customer_reported',
   'sale_payment.transfer_manual_confirmed',
+  'sale_payment.transfer_reconciliation_resolved',
   'sale_payment.transfer_rejected',
   'sale_payment.transfer_needs_reconciliation',
   'sale_payment.transfer_cancelled',

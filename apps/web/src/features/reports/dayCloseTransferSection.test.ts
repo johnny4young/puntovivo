@@ -69,6 +69,16 @@ describe('deriveDayCloseTransferSection', () => {
     ]);
   });
 
+  it('shows an accepted shortfall next to confirmed money only when there is one', () => {
+    const view = deriveDayCloseTransferSection(block({ shortfallAccepted: 40_000 }));
+    expect(view?.figures.slice(2, 4)).toEqual([
+      { key: 'confirmed', amount: 200_000 },
+      { key: 'shortfallAccepted', amount: 40_000 },
+    ]);
+    const none = deriveDayCloseTransferSection(block({ shortfallAccepted: 0 }));
+    expect(none?.figures.map(figure => figure.key)).not.toContain('shortfallAccepted');
+  });
+
   it('leaves out superseded when an older snapshot does not carry it', () => {
     const older = { ...block() };
     delete older.superseded;

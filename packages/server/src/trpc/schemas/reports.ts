@@ -384,6 +384,11 @@ export const transferConfirmationsOutput = z.object({
    * verifying byte for byte.
    */
   superseded: money.optional(),
+  /**
+   * Confirmed tender money that never arrived because a manager accepted the
+   * shortfall. Optional so older signed snapshots still verify.
+   */
+  shortfallAccepted: money.optional(),
   /** Money received that no tender absorbed. Additive, never sale money. */
   notApplied: notAppliedDepositsOutput.optional(),
   byStatus: z.object({

@@ -72,7 +72,7 @@
     },
     {
       "namespace": "operations",
-      "prefixes": ["TRANSFER_DESTINATION_"]
+      "prefixes": ["TRANSFER_DESTINATION_", "TRANSFER_RECONCILIATION_", "TRANSFER_RESOLUTION_"]
     },
     {
       "namespace": "cashHandoffs",

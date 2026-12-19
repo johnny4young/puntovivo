@@ -211,6 +211,7 @@
       "saleTotal": "Sales with transfers",
       "reported": "Reported transfers",
       "confirmed": "Confirmed transfers",
+      "shortfallAccepted": "Accepted shortfall",
       "pending": "Pending confirmation",
       "rejected": "Rejected transfers",
       "legacy": "Transfers without a confirmation state",

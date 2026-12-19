@@ -24,6 +24,8 @@ import {
 } from './transferReconciliationPresentation';
 
 const depositMutate = vi.fn();
+const resolveMutate = vi.fn();
+const toastSuccess = vi.fn();
 const invalidateReconciliation = vi.fn(async () => undefined);
 const invalidatePendingTransfers = vi.fn(async () => undefined);
 const refetchPendingTransfers = vi.fn(async () => ({ isError: false }));
@@ -90,8 +92,39 @@ vi.mock('@/lib/trpc', () => ({
           },
         }),
       },
+      resolveTransferReconciliation: {
+        useMutation: (options: {
+          onSuccess?: (answer: unknown, variables: Record<string, unknown>) => void;
+        }) => ({
+          isPending: false,
+          mutate: (input: Record<string, unknown>) => {
+            resolveMutate(input);
+            options.onSuccess?.(
+              {
+                salePaymentId: input.salePaymentId,
+                previousStatus: 'needs_reconciliation',
+                status: 'manual_confirmed',
+                resolution: input.resolution,
+                appliedAmount: 100_000,
+                surplusAmount: 0,
+                replayed: false,
+              },
+              input
+            );
+          },
+        }),
+      },
     },
   },
+}));
+
+vi.mock('@/components/feedback/ToastProvider', () => ({
+  useToast: () => ({
+    success: toastSuccess,
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  }),
 }));
 
 vi.mock('@/features/auth/AuthProvider', () => ({
@@ -134,6 +167,8 @@ function bucketValue(bucket: string): string {
 
 beforeEach(() => {
   depositMutate.mockClear();
+  resolveMutate.mockClear();
+  toastSuccess.mockClear();
   invalidateReconciliation.mockClear();
   invalidatePendingTransfers.mockClear();
   refetchPendingTransfers.mockClear();
@@ -348,5 +383,124 @@ describe('TransferReconciliationSection — tenders', () => {
 
     fireEvent.click(depositButton);
     expect(screen.queryByTestId('manual-deposit-tender')).not.toBeInTheDocument();
+  });
+
+  it('shows the Resolve action only on needs_reconciliation rows and submits a surplus resolution', async () => {
+    const user = userEvent.setup();
+    mockTransferRows = [
+      transferRow({ salePaymentId: 'pay-rep', confirmationStatus: 'customer_reported' }),
+      transferRow({
+        salePaymentId: 'pay-rec',
+        saleNumber: 'V-000456',
+        amount: 100_000,
+        appliedAmount: 100_000,
+        surplusAmount: 15_000,
+        confirmationStatus: 'needs_reconciliation',
+        deposits: [
+          {
+            auditLogId: 'aud-1',
+            verifiedAmount: 115_000,
+            reference: 'NEQ-88',
+            recordedAt: '2026-11-20T14:10:00.000Z',
+          },
+        ],
+      }),
+    ];
+    renderSection();
+
+    expect(screen.queryByTestId('transfer-resolve-pay-rep')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('transfer-resolve-pay-rec'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('transfer-resolve-summary')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('transfer-resolution-surplus_refunded')).toBeChecked();
+
+    await user.click(screen.getByTestId('transfer-resolve-submit'));
+    expect(screen.getByRole('alert')).toHaveTextContent(/at least 3 characters/i);
+    expect(resolveMutate).not.toHaveBeenCalled();
+
+    await user.type(screen.getByTestId('transfer-resolve-note'), 'Refunded in cash');
+    await user.click(screen.getByTestId('transfer-resolve-submit'));
+
+    await waitFor(() => {
+      expect(resolveMutate).toHaveBeenCalledTimes(1);
+    });
+    expect(resolveMutate.mock.calls[0]?.[0]).toMatchObject({
+      siteId: 'site-1',
+      saleId: 'sale-1',
+      salePaymentId: 'pay-rec',
+      resolution: 'surplus_refunded',
+      note: 'Refunded in cash',
+    });
+    expect(invalidateReconciliation).toHaveBeenCalledTimes(1);
+    expect(invalidatePendingTransfers).toHaveBeenCalledTimes(1);
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers only reject on a parked tender that received no money', async () => {
+    const user = userEvent.setup();
+    mockTransferRows = [
+      transferRow({
+        salePaymentId: 'pay-empty',
+        amount: 100_000,
+        appliedAmount: 0,
+        surplusAmount: 0,
+        confirmationStatus: 'needs_reconciliation',
+        deposits: [],
+      }),
+    ];
+    renderSection();
+
+    await user.click(screen.getByTestId('transfer-resolve-pay-empty'));
+    await waitFor(() => {
+      expect(screen.getByTestId('transfer-resolution-reject')).toBeChecked();
+    });
+    expect(screen.queryByTestId('transfer-resolution-accept_shortfall')).not.toBeInTheDocument();
+  });
+
+  it('lets a manager void a mistyped deposit by its audit row', async () => {
+    const user = userEvent.setup();
+    mockTransferRows = [
+      transferRow({
+        salePaymentId: 'pay-void',
+        amount: 100_000,
+        appliedAmount: 100_000,
+        surplusAmount: 50_000,
+        confirmationStatus: 'needs_reconciliation',
+        deposits: [
+          {
+            auditLogId: 'aud-99',
+            verifiedAmount: 150_000,
+            reference: 'TYPO-1',
+            recordedAt: '2026-11-20T14:15:00.000Z',
+          },
+        ],
+      }),
+    ];
+    renderSection();
+
+    await user.click(screen.getByTestId('transfer-resolve-pay-void'));
+    await waitFor(() => {
+      expect(screen.getByTestId('transfer-resolution-void_deposit')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByTestId('transfer-resolution-reject')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('transfer-resolution-void_deposit'));
+    expect(screen.getByTestId('transfer-resolve-deposit-select')).toHaveValue('aud-99');
+
+    await user.type(screen.getByTestId('transfer-resolve-note'), 'Extra zero mistyped');
+    await user.click(screen.getByTestId('transfer-resolve-submit'));
+
+    await waitFor(() => {
+      expect(resolveMutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          salePaymentId: 'pay-void',
+          resolution: 'void_deposit',
+          voidDepositKey: 'aud-99',
+          note: 'Extra zero mistyped',
+        })
+      );
+    });
   });
 });
