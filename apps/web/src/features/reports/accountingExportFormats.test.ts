@@ -10,6 +10,7 @@ import {
   buildJournalEntries as buildJournalEntriesWithAccounts,
   buildSiigoInvoiceRows,
   chunkSiigoRows,
+  countInvoiceExportExclusions,
   findSiigoConsecutiveCollisions,
   siigoConsecutive,
   summarizeAccountingVouchers,
@@ -706,5 +707,34 @@ describe('generic voucher rows', () => {
     expect(genericSale[0]?.saleRoundingAdjustment).toBe(6);
     const genericRefund = buildGenericVoucherRows([roundedRefund]);
     expect(genericRefund[0]?.saleRoundingAdjustment).toBe(-6);
+  });
+});
+
+describe('countInvoiceExportExclusions', () => {
+  it('is empty for sales only', () => {
+    expect(countInvoiceExportExclusions([makeVoucher({ eventId: 's-1' })])).toEqual({
+      count: 0,
+      signedAmount: 0,
+    });
+  });
+
+  it('counts refunds and voids so the sales total plus the exclusions equals the period total', () => {
+    const sale = makeVoucher({ eventId: 's-1', total: 250 });
+    const refund = makeVoucher({ kind: 'refund', eventId: 'r-1', total: 250, refundAmount: 45.5 });
+    const voided = makeVoucher({ kind: 'void', eventId: 'v-1', total: 120.25 });
+    const voidCredit = makeVoucher({
+      kind: 'void_store_credit',
+      eventId: 'vsc-1',
+      total: 0,
+      payments: [{ method: 'cash', destination: 'store_credit', amount: 50 }],
+    });
+    const mixed = [sale, refund, voided, voidCredit];
+
+    const exclusions = countInvoiceExportExclusions(mixed);
+
+    expect(exclusions).toEqual({ count: 2, signedAmount: -165.75 });
+    expect(summarizeAccountingVouchers([sale]).total + exclusions.signedAmount).toBe(
+      summarizeAccountingVouchers(mixed).total
+    );
   });
 });
