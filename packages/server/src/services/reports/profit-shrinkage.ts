@@ -1,18 +1,6 @@
 /**
- * Operational inventory shrinkage and expiry write-off summary for Profitability.
- *
- * Reads strictly negative operational `adjustment` movements from
- * `inventory_movements` inside the tenant's business window (optionally scoped
- * to one site) and sums their frozen integer `cogsValueDeltaCents`, the same
- * commercial cost basis as sales COGS, without mutating or contaminating
- * commercial sales margins (`summary.grossProfit`, `byPaymentMethod`,
- * `byPaymentChannel`, or `products`).
- *
- * Movements without a frozen cost (legacy rows, lot- or serial-tracked count
- * differences) carry `cogsValueDeltaCents IS NULL`; they are counted separately
- * in `unvaluedMovementCount` and never estimated from today's catalog cost.
- *
- * @module services/reports/profit-shrinkage
+ * Valued shrinkage for Profitability: losses on the same cost basis as sales COGS,
+ * and movements without a frozen cost counted apart, never estimated.
  */
 
 import { roundQuantity } from '@puntovivo/shared/unit-math';

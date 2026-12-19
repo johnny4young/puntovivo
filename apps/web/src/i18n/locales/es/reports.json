@@ -78,6 +78,7 @@
       "unvaluedNotice_other": "{{count}} movimientos no tienen costo congelado y se excluyen del total monetario.",
       "bridge": {
         "commercialGross": "Utilidad bruta en ventas",
+        "commercialGrossAllMethods": "Utilidad bruta en ventas (todos los medios de pago)",
         "shrinkageCost": "Mermas y bajas al costo",
         "movementsCount_one": "{{count}} movimiento",
         "movementsCount_other": "{{count}} movimientos",

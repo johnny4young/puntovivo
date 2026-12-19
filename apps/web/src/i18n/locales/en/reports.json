@@ -78,6 +78,7 @@
       "unvaluedNotice_other": "{{count}} movements have no frozen cost and are excluded from the monetary total.",
       "bridge": {
         "commercialGross": "Commercial gross profit",
+        "commercialGrossAllMethods": "Commercial gross profit (all payment methods)",
         "shrinkageCost": "Shrinkage and write-offs at cost",
         "movementsCount_one": "{{count}} movement",
         "movementsCount_other": "{{count}} movements",

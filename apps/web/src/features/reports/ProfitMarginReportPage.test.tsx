@@ -465,6 +465,50 @@ describe('ProfitMarginReportPage', () => {
     expect(screen.queryByTestId('margin-export-shrinkage-csv')).not.toBeInTheDocument();
   });
 
+  it('labels the shrinkage bridge as covering every payment method while a method filter is active', () => {
+    mockData = makeData({
+      byPaymentMethod: [
+        {
+          method: 'card',
+          salesCount: 4,
+          revenue: 600_000,
+          cogs: 420_000,
+          grossProfit: 180_000,
+          grossMarginPct: 30,
+          fees: 0,
+          netProfit: 180_000,
+          netMarginPct: 30,
+        },
+      ],
+      inventoryShrinkage: {
+        totalCost: 10_000,
+        totalMovements: 1,
+        unvaluedMovementCount: 0,
+        commercialGrossProfit: 180_000,
+        commercialGrossMarginPct: 30,
+        netMerchandiseProfit: 170_000,
+        netMerchandiseMarginPct: 28.33,
+        byReason: [
+          {
+            reason: 'damage',
+            movementCount: 1,
+            unvaluedMovementCount: 0,
+            quantity: 1,
+            cost: 10_000,
+          },
+        ],
+        topProducts: [],
+      },
+    });
+    render(<ProfitMarginReportPage />);
+    const allMethodsLabel = i18n.t('reports:margin.shrinkage.bridge.commercialGrossAllMethods');
+    const bridge = screen.getByTestId('margin-shrinkage-bridge');
+    expect(bridge).not.toHaveTextContent(allMethodsLabel);
+
+    fireEvent.click(screen.getByTestId('payment-method-row-card'));
+    expect(screen.getByTestId('margin-shrinkage-bridge')).toHaveTextContent(allMethodsLabel);
+  });
+
   it('renders the shrinkage reconciliation bridge, reason breakdown, top products, unvalued notice, and CSV export', () => {
     mockData = makeData({
       summary: {

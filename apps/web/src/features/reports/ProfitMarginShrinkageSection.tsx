@@ -22,6 +22,8 @@ export interface ProfitMarginShrinkageSectionProps {
   fromDate: string;
   toDate: string;
   stale: boolean;
+  /** The bridge always uses every payment method; say so when the KPIs above are filtered. */
+  paymentMethodFiltered: boolean;
 }
 
 function formatBaseQuantity(quantity: number, unitAbbreviation: string | null): string {
@@ -34,8 +36,14 @@ export function ProfitMarginShrinkageSection({
   fromDate,
   toDate,
   stale,
+  paymentMethodFiltered,
 }: ProfitMarginShrinkageSectionProps): React.ReactElement {
   const { t } = useTranslation('reports');
+  const commercialGrossLabel = t(
+    paymentMethodFiltered
+      ? 'margin.shrinkage.bridge.commercialGrossAllMethods'
+      : 'margin.shrinkage.bridge.commercialGross'
+  );
   const hasMovements = shrinkage.totalMovements > 0;
 
   const handleExportShrinkageCsv = () => {
@@ -49,7 +57,7 @@ export function ProfitMarginShrinkageSection({
     }> = [
       {
         section: t('margin.shrinkage.csvSections.bridge'),
-        label: t('margin.shrinkage.bridge.commercialGross'),
+        label: commercialGrossLabel,
         movements: '',
         quantity: '',
         amount: shrinkage.commercialGrossProfit,
@@ -154,7 +162,7 @@ export function ProfitMarginShrinkageSection({
           >
             <KpiTile
               icon={TrendingUp}
-              label={t('margin.shrinkage.bridge.commercialGross')}
+              label={commercialGrossLabel}
               value={formatCurrency(shrinkage.commercialGrossProfit)}
               context={formatPercent(shrinkage.commercialGrossMarginPct)}
               tone={shrinkage.commercialGrossProfit >= 0 ? 'success' : 'danger'}

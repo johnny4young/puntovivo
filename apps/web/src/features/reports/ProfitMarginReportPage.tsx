@@ -463,6 +463,7 @@ export function ProfitMarginReportPage() {
               fromDate={fromDate}
               toDate={toDate}
               stale={stale}
+              paymentMethodFiltered={selectedMethod !== null}
             />
           )}
         </>
