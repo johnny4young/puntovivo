@@ -19,7 +19,6 @@ All notable product changes to Puntovivo are documented here.
 * **reports:** mostrar mermas y vencimientos valorados como bloque operativo en rentabilidad ([6c89230](https://github.com/johnny4young/puntovivo/commit/6c892309df470adab26c77be597e4c8b91d99d60))
 * **reports:** show valued inventory shrinkage and expiry block on profitability ([5105e95](https://github.com/johnny4young/puntovivo/commit/5105e95619e51d7741ae4bd82413a87ab5f54905))
 * **reports:** warn on unresolved transfers at day close and print them in PDF ([0665d17](https://github.com/johnny4young/puntovivo/commit/0665d17b19ce9c01b3a7fec45080deeb60c68308))
-* **website:** add Colombia pilot waitlist form and build-time RSS feed ([a7d3e51](https://github.com/johnny4young/puntovivo/commit/a7d3e51f99f2e15eceaeadb10fcf844b9a204cdd))
 * **website:** add Colombia pilot waitlist form and build-time RSS feed ([75dddd7](https://github.com/johnny4young/puntovivo/commit/75dddd77409ca1185b8680ec1912dfa45a08b1c4))
 * **website:** add consent line to the waitlist form ([b2a1529](https://github.com/johnny4young/puntovivo/commit/b2a1529b8fb7b6c7354d73e037e7d1c41e993295))
 
@@ -39,9 +38,7 @@ All notable product changes to Puntovivo are documented here.
 * **reports:** value shrinkage on the COGS basis and classify reasons on whole words ([842717a](https://github.com/johnny4young/puntovivo/commit/842717a38ebbeed5112573be271accb6516d5b25))
 * **reports:** warn when invoice CSV export omits voids and refunds ([636a930](https://github.com/johnny4young/puntovivo/commit/636a9300654ea81aeffe95400a91a243709e17ad))
 * **ui:** cover Select placeholder and pin field contrast gates ([713894c](https://github.com/johnny4young/puntovivo/commit/713894c6164b0d2d0eb7e08a162a0f25aa5447dd))
-* **ui:** fix dark transfer resolution radio contrast and mobile Companion header overflow ([2f4bf8f](https://github.com/johnny4young/puntovivo/commit/2f4bf8fd42d8efaa60508708403c26371621e0d6))
 * **ui:** fix dark transfer resolution radio contrast and mobile Companion header overflow ([3de652a](https://github.com/johnny4young/puntovivo/commit/3de652a215d2a914c694bb51805280cf5eb2b3ae))
-* **ui:** readable placeholders and no bright field edge in dark ([7c794ed](https://github.com/johnny4young/puntovivo/commit/7c794ede9ab3147ead08f29bc147f534566361db))
 * **ui:** readable placeholders and no bright field edge in dark ([5784f5f](https://github.com/johnny4young/puntovivo/commit/5784f5f037d6dc2d7c25ccca7b75d7f8fb5b6dd1))
 * **website:** harden waitlist submit and RSS feed output ([eb04217](https://github.com/johnny4young/puntovivo/commit/eb042174aa3c9b3b9fb080469300358148f13bd4))
 * **web:** widen bg-white contrast guard to every class carrier ([9ca6bc0](https://github.com/johnny4young/puntovivo/commit/9ca6bc0b018cff562c47be44e2c3a114dfa2ac14))
