@@ -587,6 +587,100 @@ export function findInvertedDarkPaletteOverrides(source, fileName = '') {
   return matches;
 }
 
+const OPAQUE_BG_WHITE = /^bg-white$/;
+const FIXED_DARK_INK = /^text-(?:black|(?:slate|gray|zinc|neutral|stone)-(?:800|900|950))$/;
+const MEDIA_BACKDROP_TAGS = new Set(['img', 'iframe', 'embed', 'object']);
+
+function extractRawClassTokens(node) {
+  if (ts.isStringLiteralLike(node)) return [node.text.trim().split(/\s+/).filter(Boolean)];
+  if (ts.isTemplateExpression(node)) {
+    const groups = [
+      [node.head.text.trim().split(/\s+/).filter(Boolean)],
+      ...node.templateSpans.flatMap(span => [
+        extractRawClassTokens(span.expression),
+        [span.literal.text.trim().split(/\s+/).filter(Boolean)],
+      ]),
+    ];
+    return groups.reduce(
+      (left, right) => left.flatMap(a => right.map(b => [...a, ...b])),
+      [[]]
+    );
+  }
+  if (ts.isConditionalExpression(node)) {
+    return [...extractRawClassTokens(node.whenTrue), ...extractRawClassTokens(node.whenFalse)];
+  }
+  if (ts.isBinaryExpression(node)) {
+    if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      return extractRawClassTokens(node.left).flatMap(a =>
+        extractRawClassTokens(node.right).map(b => [...a, ...b])
+      );
+    }
+    return [[], ...extractRawClassTokens(node.left), ...extractRawClassTokens(node.right)];
+  }
+  if (ts.isCallExpression(node)) {
+    return node.arguments
+      .map(extractRawClassTokens)
+      .reduce((left, right) => left.flatMap(a => right.map(b => [...a, ...b])), [[]]);
+  }
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
+    return extractRawClassTokens(node.expression);
+  }
+  return [[]];
+}
+
+/**
+ * Opaque `bg-white` stays pure white in `.dark` while theme text tokens invert
+ * to near-white, making controls unreadable (~1.07:1). Allow it only on media
+ * frames (`img`, `iframe`) or when paired with fixed dark ink or a `dark:bg-*`
+ * override in the same class list.
+ */
+export function findUnpairedBgWhite(source, fileName = '') {
+  if (!fileName.endsWith('.tsx') && !fileName.endsWith('.ts')) return [];
+  const file = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  );
+  const lines = new Set();
+  const visit = node => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText(file).toLowerCase();
+      if (!MEDIA_BACKDROP_TAGS.has(tag)) {
+        for (const prop of node.attributes.properties) {
+          if (!ts.isJsxAttribute(prop) || prop.name.getText(file) !== 'className' || !prop.initializer) {
+            continue;
+          }
+          const expr = ts.isJsxExpression(prop.initializer)
+            ? prop.initializer.expression
+            : prop.initializer;
+          if (!expr) continue;
+          const variants = extractRawClassTokens(expr);
+          const hasUnpaired = variants.some(tokens => {
+            const hasOpaqueWhite = tokens.some(tok => {
+              const base = tok.split(':').at(-1).replace(/^!|!$/g, '');
+              return OPAQUE_BG_WHITE.test(base) && !tok.startsWith('dark:');
+            });
+            if (!hasOpaqueWhite) return false;
+            const hasDarkBg = tokens.some(tok => tok.startsWith('dark:bg-'));
+            const hasFixedDarkInk = tokens.some(tok =>
+              FIXED_DARK_INK.test(tok.split(':').at(-1).replace(/^!|!$/g, ''))
+            );
+            return !hasDarkBg && !hasFixedDarkInk;
+          });
+          if (hasUnpaired) {
+            lines.add(file.getLineAndCharacterOfPosition(prop.getStart(file)).line + 1);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return [...lines];
+}
+
 export function runSourceCheck({
   sourceDir = DEFAULT_SOURCE_DIR,
   themeFile = DEFAULT_THEME_FILE,
@@ -620,6 +714,17 @@ export function runSourceCheck({
   if (invertedDark.length > 0) {
     console.error(
       `check-contrast: semantic ramps are inverted in .dark (50 is darkest, 950 is lightest); avoid low-step dark text or high-step dark backgrounds:\n${invertedDark.join('\n')}`
+    );
+    return 1;
+  }
+  const unpairedWhite = files.flatMap(file =>
+    findUnpairedBgWhite(readFileSync(file, 'utf8'), file).map(
+      line => `  - ${relative(REPO_ROOT, file)}:${line}`
+    )
+  );
+  if (unpairedWhite.length > 0) {
+    console.error(
+      `check-contrast: opaque bg-white without fixed dark ink or dark:bg-* turns white-on-white in dark mode; use bg-surface instead:\n${unpairedWhite.join('\n')}`
     );
     return 1;
   }

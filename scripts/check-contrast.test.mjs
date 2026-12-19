@@ -33,6 +33,7 @@ import {
   definedColorSteps,
   findInvertedDarkPaletteOverrides,
   findUndefinedColorSteps,
+  findUnpairedBgWhite,
   findWhiteOnStrongFill,
   runCli,
   runSourceCheck,
@@ -687,5 +688,34 @@ test('field surfaces use AA placeholders and a dimmed dark field highlight token
     /inset 0 1px 0 rgb\(255 255 255 \/ 0\.7\)/.test(componentsCss),
     false,
     'fields must use var(--field-highlight) instead of hardcoded 70% white'
+  );
+});
+
+test('source scan flags opaque bg-white without fixed dark ink or dark:bg-* override', () => {
+  assert.deepEqual(
+    findUnpairedBgWhite(
+      `export const C = ({ checked }: { checked: boolean }) => (
+        <label className={\`border \${checked ? 'bg-primary-50' : 'border-secondary-200 bg-white'}\`} />
+      );`,
+      'ResolveTransferDialog.tsx'
+    ),
+    [2]
+  );
+
+  assert.deepEqual(
+    findUnpairedBgWhite(
+      `export const Safe = () => (
+        <>
+          <div className="bg-white text-slate-900" />
+          <div className="bg-white dark:bg-surface" />
+          <div className="bg-white/10" />
+          <img className="bg-white" alt="" />
+          <iframe className="bg-white" title="preview" />
+          <label className="bg-surface" />
+        </>
+      );`,
+      'Safe.tsx'
+    ),
+    []
   );
 });
