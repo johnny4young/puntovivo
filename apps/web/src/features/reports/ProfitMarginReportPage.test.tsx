@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@/test/utils';
 import { ProfitMarginReportPage } from './ProfitMarginReportPage';
 import i18n from '@/i18n';
+import { formatNumber } from '@/lib/utils';
 
 interface MockSummary {
   revenue: number;
@@ -35,6 +36,34 @@ interface MockChannelRow extends MockPaymentRow {
   transferDestinationId: string | null;
 }
 
+interface MockShrinkage {
+  totalCost: number;
+  totalMovements: number;
+  unvaluedMovementCount: number;
+  commercialGrossProfit: number;
+  commercialGrossMarginPct: number;
+  netMerchandiseProfit: number;
+  netMerchandiseMarginPct: number;
+  byReason: Array<{
+    reason: 'expiry' | 'damage' | 'shrinkage';
+    movementCount: number;
+    unvaluedMovementCount: number;
+    quantity: number;
+    cost: number;
+  }>;
+  topProducts: Array<{
+    productId: string;
+    name: string;
+    sku: string;
+    unitAbbreviation: string | null;
+    movementCount: number;
+    unvaluedMovementCount: number;
+    quantity: number;
+    cost: number;
+    primaryReason: 'expiry' | 'damage' | 'shrinkage';
+  }>;
+}
+
 interface MockData {
   summary: MockSummary;
   products: Array<{
@@ -49,6 +78,7 @@ interface MockData {
   }>;
   byPaymentMethod: MockPaymentRow[];
   byPaymentChannel: MockChannelRow[];
+  inventoryShrinkage: MockShrinkage;
 }
 
 let mockData: MockData | null = null;
@@ -143,6 +173,17 @@ function makeData(overrides: Partial<MockData> = {}): MockData {
     products: [],
     byPaymentMethod: [],
     byPaymentChannel: [],
+    inventoryShrinkage: {
+      totalCost: 0,
+      totalMovements: 0,
+      unvaluedMovementCount: 0,
+      commercialGrossProfit: overrides.summary?.grossProfit ?? 0,
+      commercialGrossMarginPct: overrides.summary?.grossMarginPct ?? 0,
+      netMerchandiseProfit: overrides.summary?.grossProfit ?? 0,
+      netMerchandiseMarginPct: overrides.summary?.grossMarginPct ?? 0,
+      byReason: [],
+      topProducts: [],
+    },
     ...overrides,
   };
 }
@@ -399,5 +440,155 @@ describe('ProfitMarginReportPage', () => {
 
     expect(lastMarginOptions?.enabled).toBe(false);
     expect(screen.getByRole('alert')).toHaveTextContent(/366/);
+  });
+
+  it('renders a compact one-line empty state when the period has no shrinkage movements', () => {
+    mockData = makeData({
+      summary: {
+        revenue: 500_000,
+        cogs: 300_000,
+        cogsFromLots: 0,
+        cogsFromSnapshot: 300_000,
+        grossProfit: 200_000,
+        grossMarginPct: 40,
+        fees: 0,
+        netProfit: 200_000,
+        netMarginPct: 40,
+        salesCount: 4,
+        lineCount: 6,
+      },
+    });
+    render(<ProfitMarginReportPage />);
+    expect(screen.getByTestId('margin-inventory-shrinkage')).toBeInTheDocument();
+    expect(screen.getByTestId('margin-shrinkage-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('margin-shrinkage-bridge')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('margin-export-shrinkage-csv')).not.toBeInTheDocument();
+  });
+
+  it('labels the shrinkage bridge as covering every payment method while a method filter is active', () => {
+    mockData = makeData({
+      byPaymentMethod: [
+        {
+          method: 'card',
+          salesCount: 4,
+          revenue: 600_000,
+          cogs: 420_000,
+          grossProfit: 180_000,
+          grossMarginPct: 30,
+          fees: 0,
+          netProfit: 180_000,
+          netMarginPct: 30,
+        },
+      ],
+      inventoryShrinkage: {
+        totalCost: 10_000,
+        totalMovements: 1,
+        unvaluedMovementCount: 0,
+        commercialGrossProfit: 180_000,
+        commercialGrossMarginPct: 30,
+        netMerchandiseProfit: 170_000,
+        netMerchandiseMarginPct: 28.33,
+        byReason: [
+          {
+            reason: 'damage',
+            movementCount: 1,
+            unvaluedMovementCount: 0,
+            quantity: 1,
+            cost: 10_000,
+          },
+        ],
+        topProducts: [],
+      },
+    });
+    render(<ProfitMarginReportPage />);
+    const allMethodsLabel = i18n.t('reports:margin.shrinkage.bridge.commercialGrossAllMethods');
+    const bridge = screen.getByTestId('margin-shrinkage-bridge');
+    expect(bridge).not.toHaveTextContent(allMethodsLabel);
+
+    fireEvent.click(screen.getByTestId('payment-method-row-card'));
+    expect(screen.getByTestId('margin-shrinkage-bridge')).toHaveTextContent(allMethodsLabel);
+  });
+
+  it('renders the shrinkage reconciliation bridge, reason breakdown, top products, unvalued notice, and CSV export', () => {
+    mockData = makeData({
+      summary: {
+        revenue: 1_000_000,
+        cogs: 600_000,
+        cogsFromLots: 0,
+        cogsFromSnapshot: 600_000,
+        grossProfit: 400_000,
+        grossMarginPct: 40,
+        fees: 0,
+        netProfit: 400_000,
+        netMarginPct: 40,
+        salesCount: 10,
+        lineCount: 15,
+      },
+      inventoryShrinkage: {
+        totalCost: 65_000,
+        totalMovements: 5,
+        unvaluedMovementCount: 1,
+        commercialGrossProfit: 400_000,
+        commercialGrossMarginPct: 40,
+        netMerchandiseProfit: 335_000,
+        netMerchandiseMarginPct: 33.5,
+        byReason: [
+          {
+            reason: 'expiry',
+            movementCount: 3,
+            unvaluedMovementCount: 0,
+            quantity: 12,
+            cost: 45_000,
+          },
+          {
+            reason: 'damage',
+            movementCount: 2,
+            unvaluedMovementCount: 1,
+            quantity: 4,
+            cost: 20_000,
+          },
+        ],
+        topProducts: [
+          {
+            productId: 'p-milk',
+            name: 'Leche Entera 1L',
+            sku: 'LAC-01',
+            unitAbbreviation: 'KG',
+            movementCount: 3,
+            unvaluedMovementCount: 0,
+            quantity: 8.5,
+            cost: 45_000,
+            primaryReason: 'expiry',
+          },
+        ],
+      },
+    });
+    render(<ProfitMarginReportPage />);
+
+    const bridge = screen.getByTestId('margin-shrinkage-bridge');
+    expect(bridge.textContent).toMatch(/400/);
+    expect(bridge.textContent).toMatch(/65/);
+    expect(bridge.textContent).toMatch(/335/);
+    expect(screen.getByTestId('margin-shrinkage-unvalued')).toBeInTheDocument();
+    expect(screen.getByTestId('margin-shrinkage-unvalued')).not.toHaveTextContent(
+      /histórico|historical/i
+    );
+    expect(screen.getByTestId('margin-shrinkage-reasons')).toHaveTextContent(
+      /Vencimiento de lote|Lot expiry/i
+    );
+    expect(screen.getByTestId('margin-shrinkage-products')).toHaveTextContent('Leche Entera 1L');
+    expect(screen.getByTestId('margin-shrinkage-products')).toHaveTextContent(
+      `${formatNumber(8.5)} KG`
+    );
+    expect(screen.getByTestId('margin-shrinkage-movements-link')).toHaveAttribute(
+      'href',
+      '/inventory?view=movements'
+    );
+
+    fireEvent.click(screen.getByTestId('margin-export-shrinkage-csv'));
+    expect(exportToCSVMock).toHaveBeenCalledTimes(1);
+    expect(exportToCSVMock.mock.calls[0]?.[2]).toMatch(
+      /^(rentabilidad-mermas|profitability-shrinkage)-/
+    );
   });
 });

@@ -37,6 +37,20 @@ import {
   sales,
 } from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
+import {
+  computeProfitInventoryShrinkage,
+  type InventoryShrinkageProductRow,
+  type InventoryShrinkageReason,
+  type InventoryShrinkageReasonRow,
+  type ProfitMarginInventoryShrinkage,
+} from './profit-shrinkage.js';
+
+export type {
+  InventoryShrinkageProductRow,
+  InventoryShrinkageReason,
+  InventoryShrinkageReasonRow,
+  ProfitMarginInventoryShrinkage,
+};
 
 type PaymentMethod = (typeof paymentMethodEnum)[number];
 
@@ -110,12 +124,13 @@ export interface ProfitMarginReportSummary {
   lineCount: number;
 }
 
-/** Full report payload: summary + product, payment-method, and channel breakdowns. */
+/** Full report payload: summary + product, payment-method, channel, and shrinkage breakdowns. */
 export interface ProfitMarginReport {
   summary: ProfitMarginReportSummary;
   products: ProfitMarginProductRow[];
   byPaymentMethod: ProfitMarginPaymentMethodRow[];
   byPaymentChannel: ProfitMarginPaymentChannelRow[];
+  inventoryShrinkage: ProfitMarginInventoryShrinkage;
 }
 
 function marginPct(profit: number, revenue: number): number {
@@ -474,7 +489,21 @@ export function computeProfitMarginReport(
       for (const batch of saleBatches(findEligibleSaleIds(tx, input, window))) {
         accumulateSales(tx, input, batch, acc);
       }
-      return finalizeProfitMarginReport(acc, input.limit);
+      const commercial = finalizeCommercialProfitMarginReport(acc, input.limit);
+      const { commercialRevenue, commercialGrossProfit } = resolveFullCommercialTotals(
+        commercial,
+        Boolean(input.paymentMethod)
+      );
+      const inventoryShrinkage = computeProfitInventoryShrinkage(tx, {
+        tenantId: input.tenantId,
+        fromDate: input.fromDate,
+        toDate: input.toDate,
+        toDateExclusive: input.toDateExclusive,
+        siteId: input.siteId,
+        commercialRevenue,
+        commercialGrossProfit,
+      });
+      return { ...commercial, inventoryShrinkage };
     },
     { behavior: 'deferred' }
   );
@@ -505,7 +534,46 @@ export async function computeProfitMarginReportChunked(
     }
   }
 
-  return finalizeProfitMarginReport(acc, input.limit);
+  const commercial = finalizeCommercialProfitMarginReport(acc, input.limit);
+  const { commercialRevenue, commercialGrossProfit } = resolveFullCommercialTotals(
+    commercial,
+    Boolean(input.paymentMethod)
+  );
+  const inventoryShrinkage = db.transaction(
+    tx =>
+      computeProfitInventoryShrinkage(tx, {
+        tenantId: input.tenantId,
+        fromDate: input.fromDate,
+        toDate: input.toDate,
+        toDateExclusive: input.toDateExclusive,
+        siteId: input.siteId,
+        commercialRevenue,
+        commercialGrossProfit,
+      }),
+    { behavior: 'deferred' }
+  );
+  return { ...commercial, inventoryShrinkage };
+}
+
+function resolveFullCommercialTotals(
+  commercial: Omit<ProfitMarginReport, 'inventoryShrinkage'>,
+  filteredByPaymentMethod: boolean
+): { commercialRevenue: number; commercialGrossProfit: number } {
+  if (!filteredByPaymentMethod) {
+    return {
+      commercialRevenue: commercial.summary.revenue,
+      commercialGrossProfit: commercial.summary.grossProfit,
+    };
+  }
+  const commercialRevenue = commercial.byPaymentMethod.reduce(
+    (sum, row) => roundMoney(sum + row.revenue),
+    0
+  );
+  const commercialGrossProfit = commercial.byPaymentMethod.reduce(
+    (sum, row) => roundMoney(sum + row.grossProfit),
+    0
+  );
+  return { commercialRevenue, commercialGrossProfit };
 }
 
 function accumulateSales(
@@ -1123,10 +1191,10 @@ function accumulateSales(
   }
 }
 
-function finalizeProfitMarginReport(
+function finalizeCommercialProfitMarginReport(
   acc: ProfitMarginAccumulator,
   limit: number
-): ProfitMarginReport {
+): Omit<ProfitMarginReport, 'inventoryShrinkage'> {
   const {
     perChannel,
     perProduct,
