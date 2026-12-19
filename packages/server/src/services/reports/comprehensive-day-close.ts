@@ -22,7 +22,10 @@ import {
 import { roundMoney, sumMoneySql } from '../../lib/money.js';
 import { PAYMENT_SUM_EPSILON } from '../../application/sales/policies.js';
 import { summarizeDeposits } from '../../application/sales/transfer-adjustment.js';
-import { readResolutionEffects } from '../payments/transfer-reconciliation.js';
+import {
+  readResolutionEffects,
+  receivedTransferAmount,
+} from '../payments/transfer-reconciliation.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { detectAnomalies, type AnomalyKind } from '../ai/index.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
@@ -375,6 +378,8 @@ export interface TransferConfirmationSummary {
   superseded: number;
   /** Money received above what the sale expected; never applied to a sale. */
   unapplied: number;
+  /** Confirmed tender money that never arrived because a manager accepted the shortfall. */
+  shortfallAccepted: number;
   /** Money received that no tender absorbed: never sale money, never revenue. */
   notApplied: NotAppliedDepositsSummary;
   byStatus: Record<TransferConfirmationStatus | 'legacy', number>;
@@ -423,7 +428,8 @@ interface SaleDistribution {
  */
 export function summarizeTransferConfirmations(
   tenders: readonly TransferTenderRow[],
-  evidence: DepositEvidenceSummary
+  evidence: DepositEvidenceSummary,
+  acceptedShortfallReceived: ReadonlyMap<string, number> = new Map()
 ): TransferConfirmationSummary {
   const byStatus = zeroTransferStatusCounts();
   const saleTotals = new Map<string, number>();
@@ -435,6 +441,7 @@ export function summarizeTransferConfirmations(
   let rejected = 0;
   let legacy = 0;
   let superseded = 0;
+  let shortfallAccepted = 0;
 
   // Pass 1: a dead-state or dead-evidence row is a candidate, and it is
   // superseded only when the sale has no room left for it, so a replacement's
@@ -534,6 +541,7 @@ export function summarizeTransferConfirmations(
     }
 
     reported = roundMoney(reported + amount);
+    const received = receivedTransferAmount(row, acceptedShortfallReceived);
 
     if (!knownStatus) {
       legacy = roundMoney(legacy + amount);
@@ -541,7 +549,8 @@ export function summarizeTransferConfirmations(
     } else {
       byStatus[status] += 1;
       if (CONFIRMED_TRANSFER_STATUSES.includes(status)) {
-        confirmed = roundMoney(confirmed + amount);
+        confirmed = roundMoney(confirmed + received);
+        shortfallAccepted = roundMoney(shortfallAccepted + amount - received);
       } else if (PENDING_TRANSFER_STATUSES.includes(status)) {
         confirmed = roundMoney(confirmed + applied);
         pending = roundMoney(pending + amount - applied);
@@ -578,7 +587,7 @@ export function summarizeTransferConfirmations(
     }
     group.count += 1;
     if (knownStatus && CONFIRMED_TRANSFER_STATUSES.includes(status)) {
-      group.confirmed = roundMoney(group.confirmed + amount);
+      group.confirmed = roundMoney(group.confirmed + received);
     } else if (knownStatus && PENDING_TRANSFER_STATUSES.includes(status)) {
       group.confirmed = roundMoney(group.confirmed + applied);
       group.pending = roundMoney(group.pending + amount - applied);
@@ -622,6 +631,7 @@ export function summarizeTransferConfirmations(
     legacy,
     superseded,
     unapplied: roundMoney(evidence.unapplied),
+    shortfallAccepted,
     notApplied: evidence.notApplied,
     byStatus,
     destinations: destinationRows,
@@ -921,7 +931,8 @@ export async function computeComprehensiveDayCloseReport(
       dayMovements: dayDepositRows.filter(isLiveDeposit),
       tenderHistory: tenderHistoryRows.filter(isLiveDeposit),
       surplusResolvedTenderIds: resolutionEffects.surplusResolvedTenderIds,
-    })
+    }),
+    resolutionEffects.acceptedShortfallReceived
   );
 
   const closedSessionRows = db

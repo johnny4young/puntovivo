@@ -129,6 +129,7 @@ interface RecordedResolution {
   appliedAmount: number;
   remainingAmount: number;
   surplusAmount: number;
+  shortfallAcceptedAmount: number;
   idempotencyKey: string | null;
   voidedDepositKey: string | null;
   voidedAuditLogId: string | null;
@@ -197,6 +198,7 @@ function readResolutionPayload(
   const applied = after?.['appliedAmount'];
   const remaining = after?.['remainingAmount'];
   const surplus = after?.['surplusAmount'];
+  const shortfall = after?.['shortfallAcceptedAmount'];
   const idempotencyKey = after?.['idempotencyKey'];
   const voidedDepositKey = after?.['voidedDepositKey'];
   const voidedAuditLogId = after?.['voidedAuditLogId'];
@@ -216,6 +218,10 @@ function readResolutionPayload(
     surplusAmount:
       typeof surplus === 'number' && Number.isFinite(surplus) && surplus >= 0
         ? roundMoney(surplus)
+        : 0,
+    shortfallAcceptedAmount:
+      typeof shortfall === 'number' && Number.isFinite(shortfall) && shortfall > 0
+        ? roundMoney(shortfall)
         : 0,
     idempotencyKey:
       typeof idempotencyKey === 'string' && idempotencyKey.length > 0 ? idempotencyKey : null,
@@ -270,6 +276,22 @@ export interface ResolutionEffects {
   voidedDepositIds: Set<string>;
   /** Tenders whose surplus a manager refunded or kept. */
   surplusResolvedTenderIds: Set<string>;
+  /** Money actually received by tenders whose shortfall a manager accepted. */
+  acceptedShortfallReceived: Map<string, number>;
+}
+
+/**
+ * The money a confirmed transfer tender stands for. An accepted shortfall
+ * stays confirmed for the full tender, but only what arrived is received money;
+ * the rest is the shortfall the store assumed.
+ */
+export function receivedTransferAmount(
+  tender: { id: string; amount: number },
+  acceptedShortfallReceived: ReadonlyMap<string, number>
+): number {
+  const amount = roundMoney(tender.amount);
+  const received = acceptedShortfallReceived.get(tender.id);
+  return received === undefined ? amount : Math.min(amount, received);
 }
 
 /**
@@ -284,6 +306,7 @@ export function readResolutionEffects(
   const effects: ResolutionEffects = {
     voidedDepositIds: new Set(),
     surplusResolvedTenderIds: new Set(),
+    acceptedShortfallReceived: new Map(),
   };
   for (let offset = 0; offset < args.saleIds.length; offset += SALE_ID_CHUNK_SIZE) {
     const rows = db
@@ -310,6 +333,8 @@ export function readResolutionEffects(
         parsed?.resolution === 'surplus_kept'
       ) {
         effects.surplusResolvedTenderIds.add(parsed.salePaymentId);
+      } else if (parsed?.resolution === 'accept_shortfall' && parsed.shortfallAcceptedAmount > 0) {
+        effects.acceptedShortfallReceived.set(parsed.salePaymentId, parsed.appliedAmount);
       }
     }
   }
@@ -452,9 +477,10 @@ export function accumulateSaleDeposits(
   if (args.tenders.length === 0) return accumulationByTender;
 
   const saleScope = { tenantId: args.tenantId, saleIds: [args.saleId] };
+  const effects = readResolutionEffects(db, saleScope);
   const amountsByTender = appliedDepositsByTender(
     readRecordedDeposits(db, saleScope),
-    readResolutionEffects(db, saleScope).voidedDepositIds
+    effects.voidedDepositIds
   );
 
   for (const tender of args.tenders) {
@@ -467,7 +493,7 @@ export function accumulateSaleDeposits(
     if (isTransferConfirmed(tender.confirmationStatus)) {
       accumulationByTender.set(tender.id, {
         receivedAmount: accumulation.receivedAmount,
-        appliedAmount: roundMoney(tender.amount),
+        appliedAmount: receivedTransferAmount(tender, effects.acceptedShortfallReceived),
         remainingAmount: 0,
         surplusAmount: 0,
         status: 'manual_confirmed',
@@ -553,7 +579,8 @@ export function listPendingTransfers(
   // `summarizeDeposits`, so the surface never invents its own client-side sum.
   const saleScope = { tenantId: args.tenantId, saleIds: [...new Set(rows.map(row => row.saleId))] };
   const recordedDeposits = readRecordedDeposits(db, saleScope);
-  const voidedIds = readResolutionEffects(db, saleScope).voidedDepositIds;
+  const effects = readResolutionEffects(db, saleScope);
+  const voidedIds = effects.voidedDepositIds;
   const depositsByTender = appliedDepositsByTender(recordedDeposits, voidedIds);
   const depositDetailsByTender = activeDepositsByTender(recordedDeposits, voidedIds);
 
@@ -606,7 +633,12 @@ export function listPendingTransfers(
     return {
       ...row,
       presentationId,
-      appliedAmount: settled ? roundMoney(row.amount) : accumulation.appliedAmount,
+      appliedAmount: settled
+        ? receivedTransferAmount(
+            { id: row.salePaymentId, amount: row.amount },
+            effects.acceptedShortfallReceived
+          )
+        : accumulation.appliedAmount,
       surplusAmount: settled ? 0 : accumulation.surplusAmount,
       ...(args.includeDeposits
         ? { deposits: depositDetailsByTender.get(row.salePaymentId) ?? [] }

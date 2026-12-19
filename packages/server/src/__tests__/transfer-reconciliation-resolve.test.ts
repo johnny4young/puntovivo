@@ -16,6 +16,7 @@ import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 import { ServerErrorWithCode } from '../lib/errorCodes.js';
 import {
+  accumulateSaleDeposits,
   listPendingTransfers,
   registerManualDeposit,
   transferDepositMetrics,
@@ -377,6 +378,20 @@ describe('payments.resolveTransferReconciliation', () => {
       appliedAmount: 95_000,
       remainingAmount: 0,
     });
+    // The tender stays confirmed for its full amount, but only what arrived is received.
+    const confirmedRow = listPendingTransfers(db, {
+      tenantId,
+      siteId: siteA,
+      status: 'manual_confirmed',
+    }).find(row => row.salePaymentId === p1);
+    expect(confirmedRow).toMatchObject({ amount: 100_000, appliedAmount: 95_000 });
+    expect(
+      accumulateSaleDeposits(db, {
+        tenantId,
+        saleId: s1,
+        tenders: [{ id: p1, amount: 100_000, confirmationStatus: 'manual_confirmed' }],
+      }).get(p1)
+    ).toMatchObject({ appliedAmount: 95_000, remainingAmount: 0 });
 
     // Received money must be voided before the tender can be rejected.
     await expect(
