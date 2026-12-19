@@ -90,6 +90,9 @@
         "fiscal_pending": "Fiscal documents in progress",
         "fiscal_rejected": "Rejected fiscal documents",
         "high_anomalies": "High-severity anomalies",
+        "transfers_pending": "Pending transfer confirmations",
+        "transfers_rejected": "Rejected transfers",
+        "transfer_deposits_not_applied": "Unapplied transfer deposits",
         "commissions_not_tracked": "Commissions are not tracked yet",
         "waste_not_tracked": "Waste is not tracked yet"
       }
@@ -257,7 +260,13 @@
         "fiscal_rejected_one": "{{count}} document rejected",
         "fiscal_rejected_other": "{{count}} documents rejected",
         "high_anomalies_one": "{{count}} signal to review",
-        "high_anomalies_other": "{{count}} signals to review"
+        "high_anomalies_other": "{{count}} signals to review",
+        "transfers_pending_one": "{{count}} pending transfer totaling {{amount}}",
+        "transfers_pending_other": "{{count}} pending transfers totaling {{amount}}",
+        "transfers_rejected_one": "{{count}} rejected transfer totaling {{amount}}",
+        "transfers_rejected_other": "{{count}} rejected transfers totaling {{amount}}",
+        "transfer_deposits_not_applied_one": "{{count}} unapplied deposit totaling {{amount}}",
+        "transfer_deposits_not_applied_other": "{{count}} unapplied deposits totaling {{amount}}"
       }
     }
   },

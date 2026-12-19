@@ -1,4 +1,5 @@
 /** portable server-side PDF renderer contract. */
+import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { LOCALE_FALLBACK, type ResolvedLocale } from '../tenant-locale.js';
 import type { ComprehensiveDayCloseReport } from './comprehensive-day-close.js';
@@ -94,6 +95,24 @@ function render(language: 'en' | 'es', signatureMethod: 'pin' | 'drawn' = 'pin')
   });
 }
 
+function extractPdfText(pdf: Buffer): string {
+  const latin1 = pdf.toString('latin1');
+  const rawChunks: string[] = [latin1];
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  for (const match of latin1.matchAll(streamRegex)) {
+    const raw = Buffer.from(match[1]!, 'latin1');
+    try {
+      rawChunks.push(inflateSync(raw).toString('latin1'));
+    } catch {
+      rawChunks.push(match[1]!);
+    }
+  }
+  const combined = rawChunks.join('\n');
+  // Join wrapped PDF `(text) Tj` operands so line wraps do not split assertions.
+  const tjText = [...combined.matchAll(/\(([^()]*)\)\s*Tj/g)].map(match => match[1]!).join(' ');
+  return `${combined}\n${tjText}`;
+}
+
 describe('day-close PDF renderer', () => {
   it('renders a deterministic, bounded PDF carrying the evidence identity', async () => {
     const first = await render('en');
@@ -122,5 +141,115 @@ describe('day-close PDF renderer', () => {
     expect(buildDayClosePdfFilename('2026-07-14', 'abcdef0123456789')).toBe(
       'puntovivo-cierre-2026-07-14-abcdef01.pdf'
     );
+  });
+
+  it('omits the transfer confirmations section for legacy snapshots without transferConfirmations', async () => {
+    const textEs = extractPdfText(await render('es'));
+    const textEn = extractPdfText(await render('en'));
+    expect(textEs).not.toContain('Confirmaciones por transferencia');
+    expect(textEn).not.toContain('Transfer confirmations');
+  });
+
+  it('prints transfer confirmations, destination breakdown, and transfer warnings in ES and EN', async () => {
+    const reportWithTransfers: ComprehensiveDayCloseReport = {
+      ...report,
+      transferConfirmations: {
+        saleTotal: 275_000,
+        reported: 275_000,
+        confirmed: 100_000,
+        pending: 120_000,
+        rejected: 55_000,
+        legacy: 0,
+        superseded: 0,
+        unapplied: 15_000,
+        notApplied: {
+          count: 1,
+          amount: 55_000,
+          byReason: {
+            tender_rejected: { count: 1, amount: 55_000 },
+            tender_cancelled: { count: 0, amount: 0 },
+            other: { count: 0, amount: 0 },
+          },
+        },
+        byStatus: {
+          customer_reported: 0,
+          pending: 1,
+          manual_confirmed: 0,
+          provider_confirmed: 0,
+          rejected: 1,
+          cancelled: 0,
+          needs_reconciliation: 1,
+          legacy: 0,
+        },
+        destinations: [
+          {
+            destinationId: 'dest-nequi',
+            label: 'Nequi Sede Norte',
+            kind: 'nequi',
+            confirmed: 0,
+            pending: 120_000,
+            count: 2,
+            references: ['NEQ-100'],
+          },
+          {
+            destinationId: 'dest-bco',
+            label: 'Bancolombia QR',
+            kind: 'bancolombia',
+            confirmed: 100_000,
+            pending: 0,
+            count: 1,
+            references: ['BCO-200'],
+          },
+        ],
+      },
+      readiness: {
+        readyToSign: true,
+        blockers: [],
+        warnings: [
+          'transfers_pending',
+          'transfers_rejected',
+          'transfer_deposits_not_applied',
+          'commissions_not_tracked',
+          'waste_not_tracked',
+        ],
+      },
+    };
+
+    const pdfEs = await renderDayClosePdf({
+      tenantName: 'Puntovivo Test Store',
+      report: reportWithTransfers,
+      reportHash: 'b'.repeat(64),
+      signedByName: 'María Manager',
+      signedAt: '2026-07-15T03:00:00.000Z',
+      signatureMethod: 'pin',
+      locale: locale('es'),
+    });
+    const textEs = extractPdfText(pdfEs);
+    expect(textEs).toContain('Confirmaciones por transferencia');
+    expect(textEs).toContain('Pendiente de confirmaci');
+    expect(textEs).toContain('Abonos no absorbidos');
+    expect(textEs).toContain('Nequi Sede Norte');
+    expect(textEs).toContain('Bancolombia QR');
+    expect(textEs).toContain('Transferencias pendientes de confirmar');
+    expect(textEs).toContain('Transferencias rechazadas');
+    expect(textEs).toContain('Abonos sin aplicar');
+
+    const pdfEn = await renderDayClosePdf({
+      tenantName: 'Puntovivo Test Store',
+      report: reportWithTransfers,
+      reportHash: 'b'.repeat(64),
+      signedByName: 'María Manager',
+      signedAt: '2026-07-15T03:00:00.000Z',
+      signatureMethod: 'pin',
+      locale: locale('en'),
+    });
+    const textEn = extractPdfText(pdfEn);
+    expect(textEn).toContain('Transfer confirmations');
+    expect(textEn).toContain('Unapplied surplus');
+    expect(textEn).toContain('Unabsorbed deposits');
+    expect(textEn).toContain('Nequi Sede Norte');
+    expect(textEn).toContain('Pending transfer confirmations');
+    expect(textEn).toContain('Rejected transfers');
+    expect(textEn).toContain('Unapplied transfer deposits');
   });
 });

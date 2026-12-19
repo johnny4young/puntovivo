@@ -676,6 +676,9 @@ export type DayCloseReadinessCode =
   | 'fiscal_pending'
   | 'fiscal_rejected'
   | 'high_anomalies'
+  | 'transfers_pending'
+  | 'transfers_rejected'
+  | 'transfer_deposits_not_applied'
   | 'commissions_not_tracked'
   | 'waste_not_tracked';
 
@@ -1038,6 +1041,9 @@ export async function computeComprehensiveDayCloseReport(
   if (countFiscalInProgress(fiscalByStatus) > 0) warnings.push('fiscal_pending');
   if (fiscalByStatus.rejected > 0) warnings.push('fiscal_rejected');
   if (highAnomalies > 0) warnings.push('high_anomalies');
+  if (transferConfirmations.pending > 0) warnings.push('transfers_pending');
+  if (transferConfirmations.rejected > 0) warnings.push('transfers_rejected');
+  if (transferConfirmations.notApplied.count > 0) warnings.push('transfer_deposits_not_applied');
   // Coverage gaps remain explicit but follow actionable reconciliation risks.
   warnings.push('commissions_not_tracked', 'waste_not_tracked');
 
