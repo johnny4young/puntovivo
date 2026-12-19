@@ -589,15 +589,40 @@ export function findInvertedDarkPaletteOverrides(source, fileName = '') {
   return matches;
 }
 
-const OPAQUE_BG_WHITE = /^bg-white$/;
 const FIXED_DARK_INK = /^text-(?:black|(?:slate|gray|zinc|neutral|stone)-(?:800|900|950))$/;
 const MEDIA_BACKDROP_TAGS = new Set(['img', 'iframe', 'embed', 'object']);
 
 /**
+ * Reduce a class list to the three facts the bg-white rule needs, so
+ * alternatives stay few: opaque white, a `dark:` background override, and ink
+ * that stays dark in every theme (no variant, or `dark:` only).
+ */
+function whiteSurfaceFacts(text) {
+  const facts = new Set();
+  for (const token of text.split(/\s+/).filter(Boolean)) {
+    const parts = token.split(':');
+    const base = parts.pop().replace(/^!|!$/g, '');
+    const isDark = parts.includes('dark');
+    if (base === 'bg-white') {
+      if (!isDark) facts.add('white');
+    } else if (isDark && base.startsWith('bg-') && !base.startsWith('bg-white/')) {
+      facts.add('dark-bg');
+    } else if (FIXED_DARK_INK.test(base) && parts.every(variant => variant === 'dark')) {
+      facts.add('ink');
+    }
+  }
+  return [...facts].sort().join(' ');
+}
+
+const isUnpairedWhite = facts => {
+  const tokens = facts.split(' ');
+  return tokens.includes('white') && !tokens.includes('dark-bg') && !tokens.includes('ink');
+};
+
+/**
  * Opaque `bg-white` stays pure white in `.dark` while theme text tokens invert
- * to near-white, making controls unreadable (~1.07:1). Allow it only on media
- * frames (`img`, `iframe`) or when paired with fixed dark ink or a `dark:bg-*`
- * override in the same class list.
+ * to near-white (~1.07:1). Allow it on media frames, or when the same class
+ * list carries ink that is dark in every theme or a `dark:bg-*` override.
  */
 export function findUnpairedBgWhite(source, fileName = '') {
   if (!fileName.endsWith('.tsx') && !fileName.endsWith('.ts')) return [];
@@ -611,38 +636,22 @@ export function findUnpairedBgWhite(source, fileName = '') {
   const lines = new Set();
   const visit = node => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      const tag = node.tagName.getText(file).toLowerCase();
-      if (!MEDIA_BACKDROP_TAGS.has(tag)) {
-        for (const prop of node.attributes.properties) {
-          if (
-            !ts.isJsxAttribute(prop) ||
-            prop.name.getText(file) !== 'className' ||
-            !prop.initializer
-          ) {
-            continue;
-          }
-          const expr = ts.isJsxExpression(prop.initializer)
-            ? prop.initializer.expression
-            : prop.initializer;
-          if (!expr) continue;
-          const variants = classAlternatives(expr, text => text.trim());
-          const hasUnpaired = variants.some(classes => {
-            const tokens = classes.split(/\s+/).filter(Boolean);
-            const hasOpaqueWhite = tokens.some(tok => {
-              const base = tok.split(':').at(-1).replace(/^!|!$/g, '');
-              return OPAQUE_BG_WHITE.test(base) && !tok.startsWith('dark:');
-            });
-            if (!hasOpaqueWhite) return false;
-            const hasDarkBg = tokens.some(tok => tok.startsWith('dark:bg-'));
-            const hasFixedDarkInk = tokens.some(tok =>
-              FIXED_DARK_INK.test(tok.split(':').at(-1).replace(/^!|!$/g, ''))
-            );
-            return !hasDarkBg && !hasFixedDarkInk;
-          });
-          if (hasUnpaired) {
-            lines.add(file.getLineAndCharacterOfPosition(prop.getStart(file)).line + 1);
-          }
+      if (MEDIA_BACKDROP_TAGS.has(node.tagName.getText(file).toLowerCase())) return;
+    }
+    const isClassCarrier =
+      ts.isStringLiteralLike(node) ||
+      ts.isTemplateExpression(node) ||
+      ts.isCallExpression(node) ||
+      ts.isBinaryExpression(node);
+    if (isClassCarrier) {
+      const alternatives = classAlternatives(node, whiteSurfaceFacts);
+      // A carrier that names white is judged whole, so a sibling ink argument
+      // pairs with it instead of each string being judged alone.
+      if (alternatives.some(facts => facts.split(' ').includes('white'))) {
+        if (alternatives.some(isUnpairedWhite)) {
+          lines.add(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
         }
+        return;
       }
     }
     ts.forEachChild(node, visit);
