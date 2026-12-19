@@ -4,6 +4,52 @@ All notable product changes to Puntovivo are documented here.
 
 ---
 
+## [1.23.0](https://github.com/johnny4young/puntovivo/compare/v1.22.1...v1.23.0) (2026-12-19)
+
+
+### Funcionalidades
+
+* **customers:** set a credit term per customer and harden receivables aging ([9d12a94](https://github.com/johnny4young/puntovivo/commit/9d12a946d377d3945985c605ca419821e4ebf9cb))
+* **dashboard:** add actionable overdue receivables block to Today and Owner Companion ([5f378c1](https://github.com/johnny4young/puntovivo/commit/5f378c12a8fcec2d45a2f220ef856b6cb185b5e7))
+* **dashboard:** agregar bloque accionable de cartera vencida en Hoy y Owner Companion ([4ce558f](https://github.com/johnny4young/puntovivo/commit/4ce558f82a3909f3b8b34b2dc0360e08f7117979))
+* **fiscal:** parameterize Colombia annual UVT schedule and add 2027 provisional entry ([0224e22](https://github.com/johnny4young/puntovivo/commit/0224e226ce44e2393f9896ac1b7d2b7b578ba3d9))
+* **payments:** resolve transfer tenders stuck in needs_reconciliation ([e7d2b2f](https://github.com/johnny4young/puntovivo/commit/e7d2b2f010df68088e91a5eb445bd5567976449f))
+* **payments:** resolver pagos por transferencia en estado needs_reconciliation ([454418b](https://github.com/johnny4young/puntovivo/commit/454418b394ebd96e351d863ac95716ae06dd19b7))
+* **reports:** advertir transferencias pendientes al cierre del día e incluirlas en el PDF ([be97ce9](https://github.com/johnny4young/puntovivo/commit/be97ce97f951c9973b7f8490b0a717d5b418fb2a))
+* **reports:** mostrar mermas y vencimientos valorados como bloque operativo en rentabilidad ([6c89230](https://github.com/johnny4young/puntovivo/commit/6c892309df470adab26c77be597e4c8b91d99d60))
+* **reports:** show valued inventory shrinkage and expiry block on profitability ([5105e95](https://github.com/johnny4young/puntovivo/commit/5105e95619e51d7741ae4bd82413a87ab5f54905))
+* **reports:** warn on unresolved transfers at day close and print them in PDF ([0665d17](https://github.com/johnny4young/puntovivo/commit/0665d17b19ce9c01b3a7fec45080deeb60c68308))
+* **website:** add Colombia pilot waitlist form and build-time RSS feed ([75dddd7](https://github.com/johnny4young/puntovivo/commit/75dddd77409ca1185b8680ec1912dfa45a08b1c4))
+* **website:** add consent line to the waitlist form ([b2a1529](https://github.com/johnny4young/puntovivo/commit/b2a1529b8fb7b6c7354d73e037e7d1c41e993295))
+
+
+### Correcciones
+
+* **dashboard:** reuse the sale business date and harden the receivables card ([b9fb8d0](https://github.com/johnny4young/puntovivo/commit/b9fb8d0973b7dd3bb81afe59c3b2524f21de228e))
+* **payments:** exclude resolved surplus from the day close and limit deposit details ([6dd1b42](https://github.com/johnny4young/puntovivo/commit/6dd1b42467a7a282e3e72e14901f74848ca514b8))
+* **payments:** keep voided deposits out of the day close and guard resolutions ([013042e](https://github.com/johnny4young/puntovivo/commit/013042e3c8c1d84fb1df8ea705197270debd0345))
+* **payments:** report only received money for an accepted transfer shortfall ([44323ef](https://github.com/johnny4young/puntovivo/commit/44323efdf681aea74c801fb8034f4dc0a2afcc8c))
+* **reports:** advertir cuando el CSV de facturas para Siigo omite anulaciones y devoluciones ([4321f66](https://github.com/johnny4young/puntovivo/commit/4321f66518e23a12ccf0962ab89250be10de6e82))
+* **reports:** count every unresolved transfer state in the day close checklist ([feea126](https://github.com/johnny4young/puntovivo/commit/feea1260bfd06eb5fdc30ac3864a6df8c328c9ef))
+* **reports:** do not count void_store_credit as an excluded event ([f9ab3ce](https://github.com/johnny4young/puntovivo/commit/f9ab3ce5585bdefd2d430377de9d10c46a60c4bc))
+* **reports:** label the shrinkage bridge as all payment methods under a method filter ([d33086d](https://github.com/johnny4young/puntovivo/commit/d33086dd89dd4e8772e618a5f4856add4be662a3))
+* **reports:** link only pending transfers from the day close checklist ([b7808b4](https://github.com/johnny4young/puntovivo/commit/b7808b4543b0a36f9f51744cd85411867b0f1e24))
+* **reports:** scope shrinkage unit labels by tenant and format quantities by locale ([cf8a914](https://github.com/johnny4young/puntovivo/commit/cf8a914857b95ec631cac9c7103fd7dfb67d6b03))
+* **reports:** value shrinkage on the COGS basis and classify reasons on whole words ([842717a](https://github.com/johnny4young/puntovivo/commit/842717a38ebbeed5112573be271accb6516d5b25))
+* **reports:** warn when invoice CSV export omits voids and refunds ([636a930](https://github.com/johnny4young/puntovivo/commit/636a9300654ea81aeffe95400a91a243709e17ad))
+* **ui:** cover Select placeholder and pin field contrast gates ([713894c](https://github.com/johnny4young/puntovivo/commit/713894c6164b0d2d0eb7e08a162a0f25aa5447dd))
+* **ui:** fix dark transfer resolution radio contrast and mobile Companion header overflow ([3de652a](https://github.com/johnny4young/puntovivo/commit/3de652a215d2a914c694bb51805280cf5eb2b3ae))
+* **ui:** readable placeholders and no bright field edge in dark ([5784f5f](https://github.com/johnny4young/puntovivo/commit/5784f5f037d6dc2d7c25ccca7b75d7f8fb5b6dd1))
+* **website:** harden waitlist submit and RSS feed output ([eb04217](https://github.com/johnny4young/puntovivo/commit/eb042174aa3c9b3b9fb080469300358148f13bd4))
+* **web:** widen bg-white contrast guard to every class carrier ([9ca6bc0](https://github.com/johnny4young/puntovivo/commit/9ca6bc0b018cff562c47be44e2c3a114dfa2ac14))
+
+
+### Refactorizaciones
+
+* **payments:** share the site-scoped tender lookup for transfer resolution ([0da9efb](https://github.com/johnny4young/puntovivo/commit/0da9efb141daef5a1538395d2db00aa7001b3a05))
+* **reports:** reuse period summary for invoice CSV exclusions ([c2f7ee7](https://github.com/johnny4young/puntovivo/commit/c2f7ee7ba2c5ada00ac465558b97ad26889946e8))
+* **web:** reuse class walker in bg-white contrast guard ([3e1e648](https://github.com/johnny4young/puntovivo/commit/3e1e64838a23717b420ea3c9ce13f08cc081be9a))
+
 ## [1.22.1](https://github.com/johnny4young/puntovivo/compare/v1.22.0...v1.22.1) (2026-12-16)
 
 
