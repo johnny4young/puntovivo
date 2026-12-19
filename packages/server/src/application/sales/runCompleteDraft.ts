@@ -899,6 +899,7 @@ export async function runCompleteDraft(
           saleId: input.saleId,
           createdBy: ctx.user.id,
           note: existing.saleNumber,
+          businessDate: businessClock.businessDate,
           enabled: true,
         });
 

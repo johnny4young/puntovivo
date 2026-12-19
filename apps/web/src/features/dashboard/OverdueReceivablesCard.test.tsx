@@ -1,23 +1,33 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@/test/utils';
 import userEvent from '@testing-library/user-event';
 import i18n from '@/i18n';
 import { formatCurrency } from '@/lib/utils';
+import { __localeStoreForTests } from '@/features/locale/LocaleProvider';
 import { OverdueReceivablesCard, type ReceivablesSummary } from './OverdueReceivablesCard';
 
 const mutateAsyncMock = vi.fn();
 const invalidateTodayMock = vi.fn(async () => undefined);
-const invalidateDashboardMock = vi.fn(async () => undefined);
 const toastSuccessMock = vi.fn();
 
-vi.mock('@/lib/trpc', () => ({
-  trpc: {
-    useUtils: () => ({
-      operations: { today: { invalidate: invalidateTodayMock } },
-      dashboard: { summary: { invalidate: invalidateDashboardMock } },
-    }),
-  },
-}));
+vi.mock('@/lib/trpc', () => {
+  const leaf = () => ({ invalidate: vi.fn(async () => undefined) });
+  return {
+    trpc: {
+      useUtils: () => ({
+        operations: { today: { invalidate: invalidateTodayMock } },
+        customerLedger: { getBalance: leaf(), list: leaf() },
+        cashSessions: {
+          getActive: leaf(),
+          movements: leaf(),
+          report: leaf(),
+          myShiftSummary: leaf(),
+        },
+      }),
+    },
+  };
+});
 
 vi.mock('@/lib/useCriticalMutation', () => ({
   useCriticalMutation: (_path: string, options?: { onSuccess?: () => Promise<void> | void }) => ({
@@ -72,10 +82,23 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mutateAsyncMock.mockReset();
-  invalidateTodayMock.mockClear();
-  invalidateDashboardMock.mockClear();
+  invalidateTodayMock.mockReset();
+  invalidateTodayMock.mockResolvedValue(undefined);
   toastSuccessMock.mockClear();
 });
+
+afterEach(() => {
+  act(() => __localeStoreForTests.getState().reset());
+});
+
+function setTenantCountry(countryCode: string) {
+  act(() =>
+    __localeStoreForTests.getState().setResolved({
+      ...__localeStoreForTests.getState().resolved,
+      countryCode,
+    })
+  );
+}
 
 describe('OverdueReceivablesCard', () => {
   it('renders nothing when totalReceivable is zero', () => {
@@ -90,6 +113,7 @@ describe('OverdueReceivablesCard', () => {
 
   it('renders KPIs, top overdue table, WhatsApp editable reminder, and payment modal', async () => {
     const user = userEvent.setup();
+    setTenantCountry('CO');
     render(<OverdueReceivablesCard summary={sampleSummary()} formatCurrency={formatCurrency} />);
 
     expect(screen.getByTestId('today-receivables')).toBeInTheDocument();
@@ -128,7 +152,35 @@ describe('OverdueReceivablesCard', () => {
       );
     });
     expect(invalidateTodayMock).toHaveBeenCalledTimes(1);
-    expect(invalidateDashboardMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('dials a local 10-digit number as written outside Colombia', async () => {
+    const user = userEvent.setup();
+    setTenantCountry('US');
+    render(<OverdueReceivablesCard summary={sampleSummary()} formatCurrency={formatCurrency} />);
+
+    await user.click(screen.getByTestId('receivables-whatsapp-cust-1'));
+    expect(screen.getByTestId('receivables-whatsapp-open').getAttribute('href')).toMatch(
+      /^https:\/\/wa\.me\/3105551001\?text=/
+    );
+  });
+
+  it('confirms a committed abono even when the refresh fails', async () => {
+    const user = userEvent.setup();
+    invalidateTodayMock.mockRejectedValue(new Error('refetch failed'));
+    render(<OverdueReceivablesCard summary={sampleSummary()} formatCurrency={formatCurrency} />);
+
+    await user.click(screen.getByTestId('receivables-pay-cust-1'));
+    await user.type(await screen.findByLabelText(/amount|monto/i), '300000');
+    await user.click(
+      screen.getByRole('button', { name: /record payment|registrar abono|confirm/i })
+    );
+
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith({
+        title: expect.stringContaining('Ferretería El Prado'),
+      })
+    );
   });
 
   it('renders the compact Owner Companion variant with top overdue actions', () => {

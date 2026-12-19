@@ -151,6 +151,17 @@ export const SALE_COMPLETION_INVALIDATIONS: ReadonlyArray<InvalidationPicker> = 
   u => u.quotations.getById,
 ];
 
+/** A back-office abono lowers the receivable, can land in the open drawer and moves the Hoy receivables card. */
+export const CUSTOMER_PAYMENT_INVALIDATIONS: ReadonlyArray<InvalidationPicker> = [
+  u => u.customerLedger.getBalance,
+  u => u.customerLedger.list,
+  u => u.cashSessions.getActive,
+  u => u.cashSessions.movements,
+  u => u.cashSessions.report,
+  u => u.cashSessions.myShiftSummary,
+  u => u.operations.today,
+];
+
 /** Queries affected when the current operator opens a cash session. */
 export const CASH_SESSION_OPEN_INVALIDATIONS: ReadonlyArray<InvalidationPicker> = [
   u => u.setupReadiness.firstSale,

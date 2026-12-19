@@ -20,8 +20,10 @@ import {
   type CustomerLedgerAbonoValues,
 } from '@/features/customers/CustomerLedgerAbonoModal';
 import { translateServerError } from '@/lib/translateServerError';
+import { CUSTOMER_PAYMENT_INVALIDATIONS, invalidateCommittedGroups } from '@/lib/invalidateGroups';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
+import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 
 export type ReceivablesSummary =
   inferRouterOutputs<AppRouter>['operations']['today']['receivablesSummary'];
@@ -33,12 +35,14 @@ export interface OverdueReceivablesCardProps {
   compact?: boolean;
 }
 
-function sanitizeWhatsAppPhone(phone: string | null): string | null {
+function sanitizeWhatsAppPhone(phone: string | null, countryCode: string): string | null {
   if (!phone) return null;
   const digits = phone.replace(/\D/g, '');
   if (digits.length < 7) return null;
-  // Standard 10-digit Colombian mobile numbers get country prefix 57 when omitted.
-  return digits.length === 10 && digits.startsWith('3') ? `57${digits}` : digits;
+  // A 10-digit number starting with 3 is a Colombian mobile only for a Colombian store.
+  return countryCode === 'CO' && digits.length === 10 && digits.startsWith('3')
+    ? `57${digits}`
+    : digits;
 }
 
 export function OverdueReceivablesCard({
@@ -49,6 +53,7 @@ export function OverdueReceivablesCard({
   const { t } = useTranslation(['dashboard', 'errors']);
   const toast = useToast();
   const utils = trpc.useUtils();
+  const { countryCode } = useResolvedLocale();
 
   const [paymentTarget, setPaymentTarget] = useState<OverdueCustomer | null>(null);
   const [whatsAppTarget, setWhatsAppTarget] = useState<OverdueCustomer | null>(null);
@@ -57,10 +62,8 @@ export function OverdueReceivablesCard({
 
   const addPayment = useCriticalMutation('customerLedger.addPayment', {
     onSuccess: async () => {
-      await Promise.all([
-        utils.operations.today.invalidate(),
-        utils.dashboard.summary.invalidate(),
-      ]);
+      // The abono is committed: a failed refresh must not read as a failed payment.
+      await invalidateCommittedGroups(utils, CUSTOMER_PAYMENT_INVALIDATIONS);
       if (paymentTarget) {
         toast.success({
           title: t('dashboard:receivables.paymentRecorded', { name: paymentTarget.customerName }),
@@ -110,7 +113,9 @@ export function OverdueReceivablesCard({
     }
   };
 
-  const whatsAppDigits = whatsAppTarget ? sanitizeWhatsAppPhone(whatsAppTarget.phone) : null;
+  const whatsAppDigits = whatsAppTarget
+    ? sanitizeWhatsAppPhone(whatsAppTarget.phone, countryCode)
+    : null;
   const whatsAppHref = whatsAppDigits
     ? `https://wa.me/${whatsAppDigits}?text=${encodeURIComponent(whatsAppText)}`
     : null;

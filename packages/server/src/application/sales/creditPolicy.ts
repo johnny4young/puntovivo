@@ -106,6 +106,7 @@ export function recordCreditSaleLedgerInTransaction(args: {
   saleId: string;
   createdBy: string;
   note: string;
+  businessDate: string;
   enabled: boolean;
 }): void {
   const { db, tenantId, customerId, creditSaleAmount, saleId, createdBy, note, enabled } = args;
@@ -118,6 +119,7 @@ export function recordCreditSaleLedgerInTransaction(args: {
       saleId,
       createdBy,
       note,
+      businessDate: args.businessDate,
     });
   }
 }

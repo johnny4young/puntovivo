@@ -1,6 +1,6 @@
 /**
  * Unit & integration tests for customer receivables FIFO aging, credit terms,
- * and dashboard/operations overdue summaries.
+ * and the operations.today overdue summary.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -67,7 +67,7 @@ describe('computeCustomerFifoAging (pure FIFO)', () => {
   });
 });
 
-describe('receivablesSummary in dashboard.summary and operations.today', () => {
+describe('receivablesSummary in operations.today', () => {
   let server: PuntovivoServer;
   let tenantId: string;
   let adminId: string;
@@ -256,7 +256,6 @@ describe('receivablesSummary in dashboard.summary and operations.today', () => {
 
   it('stamps dueDate automatically from customer defaultCreditTermDays on new credit sales', () => {
     const db = getDatabase();
-    const refNow = new Date('2026-12-10T16:00:00.000Z');
     const created = recordCreditSaleLedger({
       db,
       tenantId,
@@ -264,9 +263,9 @@ describe('receivablesSummary in dashboard.summary and operations.today', () => {
       creditAmount: 50_000,
       createdBy: adminId,
       note: 'VTA-TERM-1',
-      now: refNow,
+      businessDate: '2026-12-20',
     });
-    expect(created.dueDate).toBe('2026-12-25');
+    expect(created.dueDate).toBe('2027-01-04');
 
     // Roll back our extra test charge so aggregate assertions stay exact
     db.delete(customerLedgerEntries).where(eq(customerLedgerEntries.id, created.id)).run();
@@ -278,38 +277,35 @@ describe('receivablesSummary in dashboard.summary and operations.today', () => {
       customerId: custLegacy,
       creditAmount: 25_000,
       createdBy: adminId,
-      now: refNow,
+      businessDate: '2026-12-20',
     });
     expect(legacyCreated.dueDate).toBeNull();
     db.delete(customerLedgerEntries).where(eq(customerLedgerEntries.id, legacyCreated.id)).run();
   });
 
-  it('returns overdue receivables in dashboard.summary and operations.today, excludes anonymized contacts, and hides from viewers', async () => {
+  it('returns overdue receivables in operations.today, excludes anonymized contacts, and hides from viewers', async () => {
     const adminCaller = appRouter.createCaller(buildContext('admin'));
     const viewerCaller = appRouter.createCaller(buildContext('viewer'));
 
-    const dash = await adminCaller.dashboard.summary();
-    const today = await adminCaller.operations.today();
-    const viewerDash = await viewerCaller.dashboard.summary();
+    const summary = (await adminCaller.operations.today()).receivablesSummary;
 
     // Totals: 900k + 500k + 300k + 200k = 1,900,000 total; 900k + 500k + 200k = 1,600,000 overdue
-    for (const summary of [dash.receivablesSummary, today.receivablesSummary]) {
-      expect(summary).not.toBeNull();
-      expect(summary!.totalReceivable).toBe(1_900_000);
-      expect(summary!.activeCustomerCount).toBe(4);
-      expect(summary!.overdueAmount).toBe(1_600_000);
-      expect(summary!.overdueCustomerCount).toBe(3);
-      // Only non-anonymized overdue customers surface in topOverdueCustomers
-      expect(summary!.topOverdueCustomers.map(c => c.customerId)).toEqual([custTop, custSecond]);
-      expect(summary!.topOverdueCustomers[0]).toMatchObject({
-        customerName: 'Ferretería El Prado',
-        overdueAmount: 900_000,
-        phone: '3105551001',
-      });
-      expect(summary!.topOverdueCustomers[0]!.oldestOverdueDays).toBeGreaterThan(0);
-    }
+    expect(summary.totalReceivable).toBe(1_900_000);
+    expect(summary.activeCustomerCount).toBe(4);
+    expect(summary.overdueAmount).toBe(1_600_000);
+    expect(summary.overdueCustomerCount).toBe(3);
+    // Only non-anonymized overdue customers surface in topOverdueCustomers
+    expect(summary.topOverdueCustomers.map(c => c.customerId)).toEqual([custTop, custSecond]);
+    expect(summary.topOverdueCustomers[0]).toMatchObject({
+      customerName: 'Ferretería El Prado',
+      overdueAmount: 900_000,
+      phone: '3105551001',
+    });
+    expect(summary.topOverdueCustomers[0]!.oldestOverdueDays).toBeGreaterThan(0);
 
+    // The Hoy and Companion cards read operations.today; the dashboard summary carries no debtor data.
+    expect(await adminCaller.dashboard.summary()).not.toHaveProperty('receivablesSummary');
     // Viewers do not receive customer receivable names/phones/balances
-    expect(viewerDash.receivablesSummary).toBeNull();
+    await expect(viewerCaller.operations.today()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
