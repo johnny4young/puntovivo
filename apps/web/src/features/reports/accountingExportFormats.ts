@@ -157,42 +157,16 @@ export function summarizeAccountingVouchers(vouchers: AccountingVoucher[]): {
   return { total, iva, inc, rounding };
 }
 
-export interface InvoiceExportExclusions {
-  count: number;
-  refundCount: number;
-  voidCount: number;
-  /** Signed total matching `summarizeAccountingVouchers` (negative for refunds and voids). */
-  signedAmount: number;
-}
-
 /**
- * Counts and sums period vouchers omitted by `buildSiigoInvoiceRows` (which
- * exports only `sale` events). Keeps `salesTotal + signedAmount === periodNetTotal`.
+ * Period vouchers omitted by `buildSiigoInvoiceRows`, which exports only
+ * `sale` events. `signedAmount` follows `summarizeAccountingVouchers`.
  */
-export function countInvoiceExportExclusions(
-  vouchers: AccountingVoucher[]
-): InvoiceExportExclusions {
-  let count = 0;
-  let refundCount = 0;
-  let voidCount = 0;
-  let signedAmount = 0;
-
-  for (const voucher of vouchers) {
-    if (voucher.kind === 'sale') continue;
-    count += 1;
-    if (voucher.kind === 'refund') {
-      refundCount += 1;
-      signedAmount = round2(signedAmount - voucher.refundAmount);
-    } else if (voucher.kind === 'void') {
-      voidCount += 1;
-      signedAmount = round2(signedAmount - voucher.total);
-    } else {
-      voidCount += 1;
-      signedAmount = round2(signedAmount + voucher.total * accountingVoucherSign(voucher));
-    }
-  }
-
-  return { count, refundCount, voidCount, signedAmount };
+export function countInvoiceExportExclusions(vouchers: AccountingVoucher[]): {
+  count: number;
+  signedAmount: number;
+} {
+  const excluded = vouchers.filter(voucher => voucher.kind !== 'sale');
+  return { count: excluded.length, signedAmount: summarizeAccountingVouchers(excluded).total };
 }
 
 export interface SiigoRow {
