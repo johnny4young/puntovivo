@@ -446,39 +446,41 @@ const combine = groups =>
  * List the class sets an expression can render. Ternary branches stay apart,
  * so a selected style is never paired with the unselected one.
  */
-function classAlternatives(node) {
-  if (ts.isStringLiteralLike(node)) return [relevantClasses(node.text)];
+function classAlternatives(node, keep = relevantClasses) {
+  if (ts.isStringLiteralLike(node)) return [keep(node.text)];
   if (ts.isTemplateExpression(node)) {
     return combine([
-      [relevantClasses(node.head.text)],
+      [keep(node.head.text)],
       ...node.templateSpans.flatMap(span => [
-        classAlternatives(span.expression),
-        [relevantClasses(span.literal.text)],
+        classAlternatives(span.expression, keep),
+        [keep(span.literal.text)],
       ]),
     ]);
   }
   if (ts.isConditionalExpression(node)) {
-    return [...classAlternatives(node.whenTrue), ...classAlternatives(node.whenFalse)];
+    return [...classAlternatives(node.whenTrue, keep), ...classAlternatives(node.whenFalse, keep)];
   }
   if (ts.isBinaryExpression(node)) {
     if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      return combine([classAlternatives(node.left), classAlternatives(node.right)]);
+      return combine([classAlternatives(node.left, keep), classAlternatives(node.right, keep)]);
     }
-    return ['', ...classAlternatives(node.left), ...classAlternatives(node.right)];
+    return ['', ...classAlternatives(node.left, keep), ...classAlternatives(node.right, keep)];
   }
-  if (ts.isCallExpression(node)) return combine(node.arguments.map(classAlternatives));
-  if (ts.isArrayLiteralExpression(node)) return combine(node.elements.map(classAlternatives));
+  if (ts.isCallExpression(node))
+    return combine(node.arguments.map(arg => classAlternatives(arg, keep)));
+  if (ts.isArrayLiteralExpression(node))
+    return combine(node.elements.map(element => classAlternatives(element, keep)));
   if (ts.isObjectLiteralExpression(node)) {
     return combine(
       node.properties.map(property =>
         property.name && ts.isStringLiteralLike(property.name)
-          ? ['', ...classAlternatives(property.name)]
+          ? ['', ...classAlternatives(property.name, keep)]
           : ['']
       )
     );
   }
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
-    return classAlternatives(node.expression);
+    return classAlternatives(node.expression, keep);
   }
   return [''];
 }
@@ -591,43 +593,6 @@ const OPAQUE_BG_WHITE = /^bg-white$/;
 const FIXED_DARK_INK = /^text-(?:black|(?:slate|gray|zinc|neutral|stone)-(?:800|900|950))$/;
 const MEDIA_BACKDROP_TAGS = new Set(['img', 'iframe', 'embed', 'object']);
 
-function extractRawClassTokens(node) {
-  if (ts.isStringLiteralLike(node)) return [node.text.trim().split(/\s+/).filter(Boolean)];
-  if (ts.isTemplateExpression(node)) {
-    const groups = [
-      [node.head.text.trim().split(/\s+/).filter(Boolean)],
-      ...node.templateSpans.flatMap(span => [
-        extractRawClassTokens(span.expression),
-        [span.literal.text.trim().split(/\s+/).filter(Boolean)],
-      ]),
-    ];
-    return groups.reduce(
-      (left, right) => left.flatMap(a => right.map(b => [...a, ...b])),
-      [[]]
-    );
-  }
-  if (ts.isConditionalExpression(node)) {
-    return [...extractRawClassTokens(node.whenTrue), ...extractRawClassTokens(node.whenFalse)];
-  }
-  if (ts.isBinaryExpression(node)) {
-    if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      return extractRawClassTokens(node.left).flatMap(a =>
-        extractRawClassTokens(node.right).map(b => [...a, ...b])
-      );
-    }
-    return [[], ...extractRawClassTokens(node.left), ...extractRawClassTokens(node.right)];
-  }
-  if (ts.isCallExpression(node)) {
-    return node.arguments
-      .map(extractRawClassTokens)
-      .reduce((left, right) => left.flatMap(a => right.map(b => [...a, ...b])), [[]]);
-  }
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
-    return extractRawClassTokens(node.expression);
-  }
-  return [[]];
-}
-
 /**
  * Opaque `bg-white` stays pure white in `.dark` while theme text tokens invert
  * to near-white, making controls unreadable (~1.07:1). Allow it only on media
@@ -649,15 +614,20 @@ export function findUnpairedBgWhite(source, fileName = '') {
       const tag = node.tagName.getText(file).toLowerCase();
       if (!MEDIA_BACKDROP_TAGS.has(tag)) {
         for (const prop of node.attributes.properties) {
-          if (!ts.isJsxAttribute(prop) || prop.name.getText(file) !== 'className' || !prop.initializer) {
+          if (
+            !ts.isJsxAttribute(prop) ||
+            prop.name.getText(file) !== 'className' ||
+            !prop.initializer
+          ) {
             continue;
           }
           const expr = ts.isJsxExpression(prop.initializer)
             ? prop.initializer.expression
             : prop.initializer;
           if (!expr) continue;
-          const variants = extractRawClassTokens(expr);
-          const hasUnpaired = variants.some(tokens => {
+          const variants = classAlternatives(expr, text => text.trim());
+          const hasUnpaired = variants.some(classes => {
+            const tokens = classes.split(/\s+/).filter(Boolean);
             const hasOpaqueWhite = tokens.some(tok => {
               const base = tok.split(':').at(-1).replace(/^!|!$/g, '');
               return OPAQUE_BG_WHITE.test(base) && !tok.startsWith('dark:');

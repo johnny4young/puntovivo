@@ -503,25 +503,4 @@ describe('TransferReconciliationSection — tenders', () => {
       );
     });
   });
-
-  it('uses adaptive theme surfaces instead of fixed bg-white on resolution options', async () => {
-    const user = userEvent.setup();
-    mockTransferRows = [
-      transferRow({
-        salePaymentId: 'pay-dark',
-        amount: 100_000,
-        appliedAmount: 100_000,
-        surplusAmount: 20_000,
-        confirmationStatus: 'needs_reconciliation',
-      }),
-    ];
-    renderSection();
-
-    await user.click(screen.getByTestId('transfer-resolve-pay-dark'));
-    const unselected = await screen.findByTestId('transfer-resolution-surplus_kept');
-    const optionLabel = unselected.closest('label');
-    expect(optionLabel).not.toBeNull();
-    expect(optionLabel).not.toHaveClass('bg-white');
-    expect(optionLabel).toHaveClass('bg-surface');
-  });
 });
