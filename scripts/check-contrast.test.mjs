@@ -33,6 +33,7 @@ import {
   definedColorSteps,
   findInvertedDarkPaletteOverrides,
   findUndefinedColorSteps,
+  findUnpairedBgWhite,
   findWhiteOnStrongFill,
   runCli,
   runSourceCheck,
@@ -687,5 +688,67 @@ test('field surfaces use AA placeholders and a dimmed dark field highlight token
     /inset 0 1px 0 rgb\(255 255 255 \/ 0\.7\)/.test(componentsCss),
     false,
     'fields must use var(--field-highlight) instead of hardcoded 70% white'
+  );
+});
+
+test('source scan flags opaque bg-white without fixed dark ink or dark:bg-* override', () => {
+  assert.deepEqual(
+    findUnpairedBgWhite(
+      `export const C = ({ checked }: { checked: boolean }) => (
+        <label className={\`border \${checked ? 'bg-primary-50' : 'border-secondary-200 bg-white'}\`} />
+      );`,
+      'ResolveTransferDialog.tsx'
+    ),
+    [2]
+  );
+
+  assert.deepEqual(
+    findUnpairedBgWhite(
+      `export const Safe = () => (
+        <>
+          <div className="bg-white text-slate-900" />
+          <div className="bg-white dark:bg-surface" />
+          <div className="bg-white md:dark:bg-surface text-fg" />
+          <div className="bg-white text-fg dark:text-black" />
+          <div className="bg-white/10" />
+          <img className="bg-white" alt="" />
+          <iframe className="bg-white" title="preview" />
+          <label className="bg-surface" />
+        </>
+      );`,
+      'Safe.tsx'
+    ),
+    []
+  );
+});
+
+test('source scan reaches every class carrier and ignores ink that is not always dark', () => {
+  const flagged = body => findUnpairedBgWhite(`export const C = () => ${body};`, 'C.tsx');
+  for (const body of [
+    `<div className={cn({ 'bg-white': !checked })} />`,
+    `<div className={cn(['border', 'bg-white'])} />`,
+    `<div className={cva('bg-white', { variants: {} })()} />`,
+    `<Panel panelClassName="bg-white" />`,
+    `<div className="bg-white text-fg hover:text-slate-900" />`,
+    `<div className="bg-white dark:bg-white text-fg" />`,
+    `<div className="bg-white dark:bg-white/5 text-fg" />`,
+  ]) {
+    assert.deepEqual(flagged(body), [1], body);
+  }
+  assert.deepEqual(
+    findUnpairedBgWhite(
+      `const opt = checked ? 'bg-primary-50' : 'bg-white';
+      export const C = () => <label className={opt} />;`,
+      'C.tsx'
+    ),
+    [1]
+  );
+});
+
+test('source scan stays linear on a class list with many conditional parts', () => {
+  const parts = Array.from({ length: 20 }, (_, i) => `c${i} && 'x${i}'`).join(', ');
+  assert.deepEqual(
+    findUnpairedBgWhite(`const a = <div className={cn('base', ${parts})} />;`, 'C.tsx'),
+    []
   );
 });

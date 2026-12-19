@@ -179,7 +179,7 @@ export function ResolveTransferDialog({
                   className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors ${
                     checked
                       ? 'border-primary-500 bg-primary-50/60'
-                      : 'border-secondary-200 bg-white hover:border-secondary-300'
+                      : 'border-secondary-200 bg-surface hover:border-secondary-300'
                   }`}
                 >
                   <input

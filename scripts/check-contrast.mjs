@@ -446,39 +446,41 @@ const combine = groups =>
  * List the class sets an expression can render. Ternary branches stay apart,
  * so a selected style is never paired with the unselected one.
  */
-function classAlternatives(node) {
-  if (ts.isStringLiteralLike(node)) return [relevantClasses(node.text)];
+function classAlternatives(node, keep = relevantClasses) {
+  if (ts.isStringLiteralLike(node)) return [keep(node.text)];
   if (ts.isTemplateExpression(node)) {
     return combine([
-      [relevantClasses(node.head.text)],
+      [keep(node.head.text)],
       ...node.templateSpans.flatMap(span => [
-        classAlternatives(span.expression),
-        [relevantClasses(span.literal.text)],
+        classAlternatives(span.expression, keep),
+        [keep(span.literal.text)],
       ]),
     ]);
   }
   if (ts.isConditionalExpression(node)) {
-    return [...classAlternatives(node.whenTrue), ...classAlternatives(node.whenFalse)];
+    return [...classAlternatives(node.whenTrue, keep), ...classAlternatives(node.whenFalse, keep)];
   }
   if (ts.isBinaryExpression(node)) {
     if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      return combine([classAlternatives(node.left), classAlternatives(node.right)]);
+      return combine([classAlternatives(node.left, keep), classAlternatives(node.right, keep)]);
     }
-    return ['', ...classAlternatives(node.left), ...classAlternatives(node.right)];
+    return ['', ...classAlternatives(node.left, keep), ...classAlternatives(node.right, keep)];
   }
-  if (ts.isCallExpression(node)) return combine(node.arguments.map(classAlternatives));
-  if (ts.isArrayLiteralExpression(node)) return combine(node.elements.map(classAlternatives));
+  if (ts.isCallExpression(node))
+    return combine(node.arguments.map(arg => classAlternatives(arg, keep)));
+  if (ts.isArrayLiteralExpression(node))
+    return combine(node.elements.map(element => classAlternatives(element, keep)));
   if (ts.isObjectLiteralExpression(node)) {
     return combine(
       node.properties.map(property =>
         property.name && ts.isStringLiteralLike(property.name)
-          ? ['', ...classAlternatives(property.name)]
+          ? ['', ...classAlternatives(property.name, keep)]
           : ['']
       )
     );
   }
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
-    return classAlternatives(node.expression);
+    return classAlternatives(node.expression, keep);
   }
   return [''];
 }
@@ -587,6 +589,77 @@ export function findInvertedDarkPaletteOverrides(source, fileName = '') {
   return matches;
 }
 
+const FIXED_DARK_INK = /^text-(?:black|(?:slate|gray|zinc|neutral|stone)-(?:800|900|950))$/;
+const MEDIA_BACKDROP_TAGS = new Set(['img', 'iframe', 'embed', 'object']);
+
+/**
+ * Reduce a class list to the three facts the bg-white rule needs, so
+ * alternatives stay few: opaque white, a `dark:` background override, and ink
+ * that stays dark in every theme (no variant, or `dark:` only).
+ */
+function whiteSurfaceFacts(text) {
+  const facts = new Set();
+  for (const token of text.split(/\s+/).filter(Boolean)) {
+    const parts = token.split(':');
+    const base = parts.pop().replace(/^!|!$/g, '');
+    const isDark = parts.includes('dark');
+    if (base === 'bg-white') {
+      if (!isDark) facts.add('white');
+    } else if (isDark && base.startsWith('bg-') && !base.startsWith('bg-white/')) {
+      facts.add('dark-bg');
+    } else if (FIXED_DARK_INK.test(base) && parts.every(variant => variant === 'dark')) {
+      facts.add('ink');
+    }
+  }
+  return [...facts].sort().join(' ');
+}
+
+const isUnpairedWhite = facts => {
+  const tokens = facts.split(' ');
+  return tokens.includes('white') && !tokens.includes('dark-bg') && !tokens.includes('ink');
+};
+
+/**
+ * Opaque `bg-white` stays pure white in `.dark` while theme text tokens invert
+ * to near-white (~1.07:1). Allow it on media frames, or when the same class
+ * list carries ink that is dark in every theme or a `dark:bg-*` override.
+ */
+export function findUnpairedBgWhite(source, fileName = '') {
+  if (!fileName.endsWith('.tsx') && !fileName.endsWith('.ts')) return [];
+  const file = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  );
+  const lines = new Set();
+  const visit = node => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      if (MEDIA_BACKDROP_TAGS.has(node.tagName.getText(file).toLowerCase())) return;
+    }
+    const isClassCarrier =
+      ts.isStringLiteralLike(node) ||
+      ts.isTemplateExpression(node) ||
+      ts.isCallExpression(node) ||
+      ts.isBinaryExpression(node);
+    if (isClassCarrier) {
+      const alternatives = classAlternatives(node, whiteSurfaceFacts);
+      // A carrier that names white is judged whole, so a sibling ink argument
+      // pairs with it instead of each string being judged alone.
+      if (alternatives.some(facts => facts.split(' ').includes('white'))) {
+        if (alternatives.some(isUnpairedWhite)) {
+          lines.add(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
+        }
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return [...lines];
+}
+
 export function runSourceCheck({
   sourceDir = DEFAULT_SOURCE_DIR,
   themeFile = DEFAULT_THEME_FILE,
@@ -620,6 +693,17 @@ export function runSourceCheck({
   if (invertedDark.length > 0) {
     console.error(
       `check-contrast: semantic ramps are inverted in .dark (50 is darkest, 950 is lightest); avoid low-step dark text or high-step dark backgrounds:\n${invertedDark.join('\n')}`
+    );
+    return 1;
+  }
+  const unpairedWhite = files.flatMap(file =>
+    findUnpairedBgWhite(readFileSync(file, 'utf8'), file).map(
+      line => `  - ${relative(REPO_ROOT, file)}:${line}`
+    )
+  );
+  if (unpairedWhite.length > 0) {
+    console.error(
+      `check-contrast: opaque bg-white without fixed dark ink or dark:bg-* turns white-on-white in dark mode; use bg-surface instead:\n${unpairedWhite.join('\n')}`
     );
     return 1;
   }
