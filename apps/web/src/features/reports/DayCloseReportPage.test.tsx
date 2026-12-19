@@ -677,7 +677,7 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(screen.getByTestId('day-close-sales-section')).toHaveTextContent(/900[.,]?000/);
   });
 
-  it('displays non-blocking transfer readiness warnings with review links when transfers are unresolved', () => {
+  it('displays non-blocking transfer readiness warnings and links only pending transfers to review', () => {
     mockData = {
       ...reportFixture(),
       transferConfirmations: {
@@ -722,11 +722,16 @@ describe('DayCloseReportPage (-141b)', () => {
         'data-state',
         'warning'
       );
-      expect(screen.getByTestId(`day-close-check-link-${code}`)).toHaveAttribute(
-        'href',
-        '/operations?tab=payments'
-      );
     }
+    expect(screen.getByTestId('day-close-check-link-transfers_pending')).toHaveAttribute(
+      'href',
+      '/operations?tab=payments'
+    );
+    // The payments tab lists only unconfirmed tenders, so these rows carry no dead link.
+    expect(screen.queryByTestId('day-close-check-link-transfers_rejected')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('day-close-check-link-transfer_deposits_not_applied')
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId('day-close-check-transfers_pending')).toHaveTextContent(/120[.,]000/);
     expect(screen.getByTestId('day-close-check-transfers_rejected')).toHaveTextContent(/55[.,]000/);
     expect(screen.getByTestId('day-close-check-transfer_deposits_not_applied')).toHaveTextContent(

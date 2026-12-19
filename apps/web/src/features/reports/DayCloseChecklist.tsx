@@ -29,8 +29,8 @@ type TransferStatus = keyof NonNullable<DayCloseReport['transferConfirmations']>
 
 // Differences and parked sales are resolved row by row in Hoy's guided close for that day.
 const guidedClose = (report: DayCloseReport) => `/dashboard?close=${report.date}`;
-const payments = () => '/operations?tab=payments';
-const CHECK_LINKS: Record<CheckCode, (report: DayCloseReport) => string> = {
+// The payments tab lists only unconfirmed tenders, so rejected and unapplied money get no link.
+const CHECK_LINKS: Partial<Record<CheckCode, (report: DayCloseReport) => string>> = {
   open_sessions: () => '/operations?tab=cash',
   unexplained_differences: guidedClose,
   unresolved_drafts: guidedClose,
@@ -38,15 +38,13 @@ const CHECK_LINKS: Record<CheckCode, (report: DayCloseReport) => string> = {
   fiscal_pending: () => '/fiscal-documents',
   fiscal_rejected: () => '/fiscal-documents',
   high_anomalies: () => '/dashboard',
-  transfers_pending: payments,
-  transfers_rejected: payments,
-  transfer_deposits_not_applied: payments,
+  transfers_pending: () => '/operations?tab=payments',
 };
 // Fiscal documents and the payments tab are admin only, so managers see the count without a dead link.
 const ADMIN_ONLY_CHECKS: ReadonlySet<CheckCode> = new Set([
   'fiscal_pending',
   'fiscal_rejected',
-  ...TRANSFER_CODES,
+  'transfers_pending',
 ]);
 
 const STATE_STYLE: Record<CheckState, { icon: typeof XCircle; tone: string }> = {
@@ -120,6 +118,7 @@ export function DayCloseChecklist({
         {rows.map(({ code, state }) => {
           const { icon: Icon, tone } = STATE_STYLE[state];
           const amountOf = CHECK_AMOUNTS[code];
+          const linkOf = CHECK_LINKS[code];
           return (
             <li
               key={code}
@@ -143,9 +142,10 @@ export function DayCloseChecklist({
                 </span>
               ) : (
                 !frozen &&
+                linkOf &&
                 (isAdmin || !ADMIN_ONLY_CHECKS.has(code)) && (
                   <Link
-                    to={CHECK_LINKS[code](report)}
+                    to={linkOf(report)}
                     className="ml-auto inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-primary-700 hover:underline"
                     data-testid={`day-close-check-link-${code}`}
                   >
