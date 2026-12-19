@@ -20,7 +20,10 @@ import {
   sales,
   siteTransferDestinations,
 } from '../../db/schema.js';
-import type { TransferConfirmationStatus } from '../../db/schema/base.js';
+import {
+  transferConfirmationStatusEnum,
+  type TransferConfirmationStatus,
+} from '../../db/schema/base.js';
 import {
   summarizeDeposits,
   type DepositAccumulation,
@@ -32,7 +35,10 @@ import {
 } from '../../application/sales/transfer-confirmation.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
-import type { TransferReconciliationResolution } from '../../trpc/schemas/payments.js';
+import {
+  transferReconciliationResolutionEnum,
+  type TransferReconciliationResolution,
+} from '../../trpc/schemas/payments.js';
 import { writeAuditLog } from '../audit-logs.js';
 
 const PENDING_STATUSES = ['pending', 'customer_reported', 'needs_reconciliation'] as const;
@@ -129,11 +135,6 @@ interface RecordedResolution {
   voidedAuditLogId: string | null;
 }
 
-interface ResolutionEffects {
-  voidedDepositKeys: Set<string>;
-  surplusResolvedTenders: Set<string>;
-}
-
 /**
  * Read one deposit payload without trusting it.
  *
@@ -190,27 +191,10 @@ function readResolutionPayload(
   saleId: string
 ): RecordedResolution | null {
   const salePaymentId = after?.['salePaymentId'];
-  const resolution = after?.['resolution'];
-  const newStatus = after?.['newStatus'];
+  const resolution = transferReconciliationResolutionEnum.safeParse(after?.['resolution']);
+  const newStatus = transferConfirmationStatusEnum.find(status => status === after?.['newStatus']);
   if (typeof salePaymentId !== 'string' || salePaymentId.length === 0) return null;
-  if (
-    resolution !== 'accept_shortfall' &&
-    resolution !== 'surplus_refunded' &&
-    resolution !== 'surplus_kept' &&
-    resolution !== 'reject' &&
-    resolution !== 'void_deposit'
-  ) {
-    return null;
-  }
-  if (
-    newStatus !== 'pending' &&
-    newStatus !== 'manual_confirmed' &&
-    newStatus !== 'provider_confirmed' &&
-    newStatus !== 'rejected' &&
-    newStatus !== 'needs_reconciliation'
-  ) {
-    return null;
-  }
+  if (!resolution.success || newStatus === undefined) return null;
   const applied = after?.['appliedAmount'];
   const remaining = after?.['remainingAmount'];
   const surplus = after?.['surplusAmount'];
@@ -220,7 +204,7 @@ function readResolutionPayload(
   return {
     saleId,
     salePaymentId,
-    resolution,
+    resolution: resolution.data,
     newStatus,
     appliedAmount:
       typeof applied === 'number' && Number.isFinite(applied) && applied >= 0
@@ -243,6 +227,15 @@ function readResolutionPayload(
   };
 }
 
+/**
+ * The deposit chain of the given sales, always tenant-scoped.
+ *
+ * This is the only source of the accumulated amount: `sale_payments` holds the
+ * tender's current state and has no running-total column (and gets none — the
+ * design keeps the evidence in the immutable chain). Called inside the writer
+ * transaction on the write path, so the aggregate a deposit is applied to can
+ * never be stale.
+ */
 function readRecordedDeposits(
   db: DatabaseInstance,
   args: { tenantId: string; saleIds: readonly string[] }
@@ -270,13 +263,16 @@ function readRecordedDeposits(
   return deposits;
 }
 
-function readResolutionEffects(
+/**
+ * The deposit movements a `void_deposit` resolution compensated, by audit row id.
+ * The original rows stay untouched; every sum skips the ids listed here.
+ */
+function readVoidedDepositIds(
   db: DatabaseInstance,
   args: { tenantId: string; saleIds: readonly string[] }
-): ResolutionEffects {
-  const voidedDepositKeys = new Set<string>();
-  const surplusResolvedTenders = new Set<string>();
-  if (args.saleIds.length === 0) return { voidedDepositKeys, surplusResolvedTenders };
+): Set<string> {
+  const voided = new Set<string>();
+  if (args.saleIds.length === 0) return voided;
 
   const rows = db
     .select({ resourceId: auditLogs.resourceId, after: auditLogs.after })
@@ -294,15 +290,11 @@ function readResolutionEffects(
   for (const row of rows) {
     if (!row.resourceId) continue;
     const parsed = readResolutionPayload(row.after, row.resourceId);
-    if (!parsed) continue;
-    if (parsed.resolution === 'void_deposit') {
-      if (parsed.voidedDepositKey) voidedDepositKeys.add(parsed.voidedDepositKey);
-      if (parsed.voidedAuditLogId) voidedDepositKeys.add(parsed.voidedAuditLogId);
-    } else if (parsed.resolution === 'surplus_refunded' || parsed.resolution === 'surplus_kept') {
-      surplusResolvedTenders.add(parsed.salePaymentId);
+    if (parsed?.resolution === 'void_deposit' && parsed.voidedAuditLogId) {
+      voided.add(parsed.voidedAuditLogId);
     }
   }
-  return { voidedDepositKeys, surplusResolvedTenders };
+  return voided;
 }
 
 function findRecordedResolutionByKey(
@@ -327,10 +319,9 @@ function findRecordedResolutionByKey(
   return parsed;
 }
 
-function isDepositVoided(deposit: RecordedDeposit, voidedKeys: ReadonlySet<string>): boolean {
-  if (deposit.auditLogId && voidedKeys.has(deposit.auditLogId)) return true;
-  if (deposit.idempotencyKey && voidedKeys.has(deposit.idempotencyKey)) return true;
-  return false;
+/** A movement that counts toward its tender: applied and not voided. */
+function isActiveDeposit(deposit: RecordedDeposit, voidedIds: ReadonlySet<string>): boolean {
+  return deposit.notAppliedReason === null && !voidedIds.has(deposit.auditLogId);
 }
 
 /**
@@ -385,12 +376,11 @@ function findRecordedDepositByKey(
  */
 function appliedDepositsByTender(
   deposits: readonly RecordedDeposit[],
-  voidedKeys: ReadonlySet<string> = new Set()
+  voidedIds: ReadonlySet<string> = new Set()
 ): Map<string, number[]> {
   const byTender = new Map<string, number[]>();
   for (const deposit of deposits) {
-    if (deposit.notAppliedReason !== null) continue;
-    if (isDepositVoided(deposit, voidedKeys)) continue;
+    if (!isActiveDeposit(deposit, voidedIds)) continue;
     const recorded = byTender.get(deposit.salePaymentId);
     if (recorded) recorded.push(deposit.verifiedAmount);
     else byTender.set(deposit.salePaymentId, [deposit.verifiedAmount]);
@@ -400,12 +390,11 @@ function appliedDepositsByTender(
 
 function activeDepositsByTender(
   deposits: readonly RecordedDeposit[],
-  voidedKeys: ReadonlySet<string>
+  voidedIds: ReadonlySet<string>
 ): Map<string, PendingTransferDeposit[]> {
   const byTender = new Map<string, PendingTransferDeposit[]>();
   for (const deposit of deposits) {
-    if (deposit.notAppliedReason !== null) continue;
-    if (isDepositVoided(deposit, voidedKeys)) continue;
+    if (!isActiveDeposit(deposit, voidedIds)) continue;
     const item: PendingTransferDeposit = {
       auditLogId: deposit.auditLogId,
       idempotencyKey: deposit.idempotencyKey,
@@ -444,13 +433,10 @@ export function accumulateSaleDeposits(
   const accumulationByTender = new Map<string, DepositAccumulation>();
   if (args.tenders.length === 0) return accumulationByTender;
 
-  const resolutionEffects = readResolutionEffects(db, {
-    tenantId: args.tenantId,
-    saleIds: [args.saleId],
-  });
+  const saleScope = { tenantId: args.tenantId, saleIds: [args.saleId] };
   const amountsByTender = appliedDepositsByTender(
-    readRecordedDeposits(db, { tenantId: args.tenantId, saleIds: [args.saleId] }),
-    resolutionEffects.voidedDepositKeys
+    readRecordedDeposits(db, saleScope),
+    readVoidedDepositIds(db, saleScope)
   );
 
   for (const tender of args.tenders) {
@@ -545,23 +531,11 @@ export function listPendingTransfers(
   // The movements behind each tender, in one tenant-scoped read instead of one
   // query per row. Both the write path and this projection go through
   // `summarizeDeposits`, so the surface never invents its own client-side sum.
-  const uniqueSaleIds = [...new Set(rows.map(row => row.saleId))];
-  const recordedDeposits = readRecordedDeposits(db, {
-    tenantId: args.tenantId,
-    saleIds: uniqueSaleIds,
-  });
-  const resolutionEffects = readResolutionEffects(db, {
-    tenantId: args.tenantId,
-    saleIds: uniqueSaleIds,
-  });
-  const depositsByTender = appliedDepositsByTender(
-    recordedDeposits,
-    resolutionEffects.voidedDepositKeys
-  );
-  const depositDetailsByTender = activeDepositsByTender(
-    recordedDeposits,
-    resolutionEffects.voidedDepositKeys
-  );
+  const saleScope = { tenantId: args.tenantId, saleIds: [...new Set(rows.map(row => row.saleId))] };
+  const recordedDeposits = readRecordedDeposits(db, saleScope);
+  const voidedIds = readVoidedDepositIds(db, saleScope);
+  const depositsByTender = appliedDepositsByTender(recordedDeposits, voidedIds);
+  const depositDetailsByTender = activeDepositsByTender(recordedDeposits, voidedIds);
 
   // Batch-read linked static QR presentations in one indexed query so the
   // reconciliation dialog reports the actual presentation instead of guessing.
@@ -620,6 +594,77 @@ export function listPendingTransfers(
 }
 
 /**
+ * The transfer tender a site-scoped reconciliation action targets.
+ *
+ * A sale belongs to the site of its cash session, or of its transfer
+ * destination when it has none. Acting from another site's reconciliation view
+ * would tie the money to the wrong register, so the caller's site is checked
+ * against the sale here and not only against the tenant.
+ */
+function loadSiteTransferTender(
+  tx: DatabaseInstance,
+  args: { tenantId: string; siteId: string; saleId: string; salePaymentId: string }
+) {
+  const sale = tx
+    .select({ cashSessionId: sales.cashSessionId, status: sales.status })
+    .from(sales)
+    .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
+    .get();
+  if (!sale) throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
+
+  const saleSiteId = sale.cashSessionId
+    ? (tx
+        .select({ siteId: cashSessions.siteId })
+        .from(cashSessions)
+        .where(
+          and(eq(cashSessions.id, sale.cashSessionId), eq(cashSessions.tenantId, args.tenantId))
+        )
+        .get()?.siteId ?? null)
+    : null;
+  if (saleSiteId !== null && saleSiteId !== args.siteId) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'The sale belongs to another site' });
+  }
+
+  const target = tx
+    .select({
+      id: salePayments.id,
+      method: salePayments.method,
+      amount: salePayments.amount,
+      reference: salePayments.reference,
+      confirmationStatus: salePayments.confirmationStatus,
+      transferDestinationId: salePayments.transferDestinationId,
+    })
+    .from(salePayments)
+    .where(
+      and(
+        eq(salePayments.id, args.salePaymentId),
+        eq(salePayments.saleId, args.saleId),
+        eq(salePayments.tenantId, args.tenantId)
+      )
+    )
+    .get();
+  if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'Transfer tender not found' });
+
+  if (saleSiteId === null && target.transferDestinationId) {
+    const destinationSiteId =
+      tx
+        .select({ siteId: siteTransferDestinations.siteId })
+        .from(siteTransferDestinations)
+        .where(
+          and(
+            eq(siteTransferDestinations.id, target.transferDestinationId),
+            eq(siteTransferDestinations.tenantId, args.tenantId)
+          )
+        )
+        .get()?.siteId ?? null;
+    if (destinationSiteId !== null && destinationSiteId !== args.siteId) {
+      throw new TRPCError({ code: 'CONFLICT', message: 'The sale belongs to another site' });
+    }
+  }
+  return { saleStatus: sale.status, target };
+}
+
+/**
  * Record money the operator actually verified against the bank.
  *
  * The confirmed amount of a transfer tender is the SUM of the deposits applied
@@ -667,82 +712,18 @@ export function registerManualDeposit(
   // left to chance.
   return db.transaction(
     tx => {
-      const sale = tx
-        .select({ total: sales.total, cashSessionId: sales.cashSessionId, status: sales.status })
-        .from(sales)
-        .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
-        .get();
-      if (!sale) throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
-      if (sale.status === 'voided' || sale.status === 'cancelled') {
+      const { saleStatus, target } = loadSiteTransferTender(tx, args);
+      if (saleStatus === 'voided' || saleStatus === 'cancelled') {
         throw new TRPCError({
           code: 'CONFLICT',
           message: 'Cannot record a deposit on a voided or cancelled sale',
         });
       }
-
-      // A sale belongs to the site of its cash session. Registering the deposit
-      // from another site's reconciliation view would tie the money to the
-      // wrong register, so the caller's site is checked against the sale here
-      // and not only against the tenant.
-      const saleSiteId = sale.cashSessionId
-        ? (tx
-            .select({ siteId: cashSessions.siteId })
-            .from(cashSessions)
-            .where(
-              and(eq(cashSessions.id, sale.cashSessionId), eq(cashSessions.tenantId, args.tenantId))
-            )
-            .get()?.siteId ?? null)
-        : null;
-      if (saleSiteId !== null && saleSiteId !== args.siteId) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'The sale belongs to another site',
-        });
-      }
-
-      const tenders = tx
-        .select({
-          id: salePayments.id,
-          method: salePayments.method,
-          amount: salePayments.amount,
-          reference: salePayments.reference,
-          confirmationStatus: salePayments.confirmationStatus,
-          transferDestinationId: salePayments.transferDestinationId,
-        })
-        .from(salePayments)
-        .where(and(eq(salePayments.saleId, args.saleId), eq(salePayments.tenantId, args.tenantId)))
-        .all();
-
-      const targetIndex = tenders.findIndex(tender => tender.id === args.salePaymentId);
-      if (targetIndex < 0) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Transfer tender not found' });
-      }
-      const target = tenders[targetIndex]!;
       if (target.method !== 'transfer') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Only transfer tenders take a deposit',
         });
-      }
-
-      if (saleSiteId === null && target.transferDestinationId) {
-        const destinationSiteId =
-          tx
-            .select({ siteId: siteTransferDestinations.siteId })
-            .from(siteTransferDestinations)
-            .where(
-              and(
-                eq(siteTransferDestinations.id, target.transferDestinationId),
-                eq(siteTransferDestinations.tenantId, args.tenantId)
-              )
-            )
-            .get()?.siteId ?? null;
-        if (destinationSiteId !== null && destinationSiteId !== args.siteId) {
-          throw new TRPCError({
-            code: 'CONFLICT',
-            message: 'The sale belongs to another site',
-          });
-        }
       }
 
       const verifiedAmount = roundMoney(args.verifiedAmount);
@@ -845,14 +826,12 @@ export function registerManualDeposit(
       // must not make the tender look paid while the customer still owes the
       // rest. Movements that were never applied stay out of the sum, so a tender
       // reopened for review does not count money it never absorbed.
-      const resolutionEffects = readResolutionEffects(tx, {
+      const voidedIds = readVoidedDepositIds(tx, {
         tenantId: args.tenantId,
         saleIds: [args.saleId],
       });
       const appliedAmounts =
-        appliedDepositsByTender(recorded, resolutionEffects.voidedDepositKeys).get(
-          args.salePaymentId
-        ) ?? [];
+        appliedDepositsByTender(recorded, voidedIds).get(args.salePaymentId) ?? [];
       const accumulation = summarizeDeposits(target.amount, [...appliedAmounts, verifiedAmount]);
       const status = accumulation.status;
 
@@ -1094,34 +1073,18 @@ export function transferDepositMetrics(
     return { partialOrMultipleDeposits: 0, excessTenders: 0, unappliedAmount: 0 };
   }
 
-  const uniqueMetricSaleIds = [...new Set(tenders.map(tender => tender.saleId))];
-  const deposits = readRecordedDeposits(db, {
-    tenantId,
-    saleIds: uniqueMetricSaleIds,
-  });
-  const resolutionEffects = readResolutionEffects(db, {
-    tenantId,
-    saleIds: uniqueMetricSaleIds,
-  });
-  const appliedByTender = appliedDepositsByTender(deposits, resolutionEffects.voidedDepositKeys);
+  const saleScope = { tenantId, saleIds: [...new Set(tenders.map(tender => tender.saleId))] };
+  const deposits = readRecordedDeposits(db, saleScope);
+  const voidedIds = readVoidedDepositIds(db, saleScope);
+  const appliedByTender = appliedDepositsByTender(deposits, voidedIds);
   const touchedInWindow = new Set(
     deposits
-      .filter(
-        deposit =>
-          inWindow(deposit.recordedAt) &&
-          !isDepositVoided(deposit, resolutionEffects.voidedDepositKeys)
-      )
+      .filter(deposit => inWindow(deposit.recordedAt) && !voidedIds.has(deposit.auditLogId))
       .map(deposit => deposit.salePaymentId)
   );
   const deadMoneyByTender = new Map<string, number>();
   for (const deposit of deposits) {
-    if (
-      deposit.notAppliedReason === null ||
-      !inWindow(deposit.recordedAt) ||
-      isDepositVoided(deposit, resolutionEffects.voidedDepositKeys)
-    ) {
-      continue;
-    }
+    if (deposit.notAppliedReason === null || !inWindow(deposit.recordedAt)) continue;
     deadMoneyByTender.set(
       deposit.salePaymentId,
       roundMoney((deadMoneyByTender.get(deposit.salePaymentId) ?? 0) + deposit.verifiedAmount)
@@ -1155,10 +1118,9 @@ export function transferDepositMetrics(
     ) {
       partialOrMultipleDeposits += 1;
     }
-    const surplusResolved =
-      resolutionEffects.surplusResolvedTenders.has(tender.id) ||
-      tender.confirmationStatus === 'manual_confirmed';
-    if (!surplusResolved && accumulation.surplusAmount > 0) {
+    // Deposits never close a tender with surplus, so a confirmed tender that
+    // still carries one had it resolved by a manager.
+    if (tender.confirmationStatus !== 'manual_confirmed' && accumulation.surplusAmount > 0) {
       excessTenders += 1;
       unappliedAmount = roundMoney(unappliedAmount + accumulation.surplusAmount);
     }
@@ -1236,75 +1198,19 @@ export function resolveTransferReconciliation(
         };
       }
 
-      const sale = tx
-        .select({ total: sales.total, cashSessionId: sales.cashSessionId, status: sales.status })
-        .from(sales)
-        .where(and(eq(sales.id, args.saleId), eq(sales.tenantId, args.tenantId)))
-        .get();
-      if (!sale) throw new TRPCError({ code: 'NOT_FOUND', message: 'Sale not found' });
-      if (sale.status === 'voided' || sale.status === 'cancelled') {
+      const { saleStatus, target } = loadSiteTransferTender(tx, args);
+      if (saleStatus === 'voided' || saleStatus === 'cancelled') {
         throwServerError({
           trpcCode: 'CONFLICT',
           errorCode: 'TRANSFER_RECONCILIATION_INVALID_STATE',
           message: 'Cannot resolve a transfer on a voided or cancelled sale',
         });
       }
-
-      const saleSiteId = sale.cashSessionId
-        ? (tx
-            .select({ siteId: cashSessions.siteId })
-            .from(cashSessions)
-            .where(
-              and(eq(cashSessions.id, sale.cashSessionId), eq(cashSessions.tenantId, args.tenantId))
-            )
-            .get()?.siteId ?? null)
-        : null;
-      if (saleSiteId !== null && saleSiteId !== args.siteId) {
-        throw new TRPCError({ code: 'CONFLICT', message: 'The sale belongs to another site' });
-      }
-
-      const target = tx
-        .select({
-          id: salePayments.id,
-          method: salePayments.method,
-          amount: salePayments.amount,
-          reference: salePayments.reference,
-          confirmationStatus: salePayments.confirmationStatus,
-          transferDestinationId: salePayments.transferDestinationId,
-        })
-        .from(salePayments)
-        .where(
-          and(
-            eq(salePayments.id, args.salePaymentId),
-            eq(salePayments.saleId, args.saleId),
-            eq(salePayments.tenantId, args.tenantId)
-          )
-        )
-        .get();
-      if (!target) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Transfer tender not found' });
-      }
       if (target.method !== 'transfer') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Only transfer tenders can be resolved',
         });
-      }
-      if (saleSiteId === null && target.transferDestinationId) {
-        const destinationSiteId =
-          tx
-            .select({ siteId: siteTransferDestinations.siteId })
-            .from(siteTransferDestinations)
-            .where(
-              and(
-                eq(siteTransferDestinations.id, target.transferDestinationId),
-                eq(siteTransferDestinations.tenantId, args.tenantId)
-              )
-            )
-            .get()?.siteId ?? null;
-        if (destinationSiteId !== null && destinationSiteId !== args.siteId) {
-          throw new TRPCError({ code: 'CONFLICT', message: 'The sale belongs to another site' });
-        }
       }
 
       if (target.confirmationStatus !== 'needs_reconciliation') {
@@ -1320,14 +1226,11 @@ export function resolveTransferReconciliation(
         tenantId: args.tenantId,
         saleIds: [args.saleId],
       }).filter(entry => entry.salePaymentId === args.salePaymentId);
-      const effects = readResolutionEffects(tx, {
+      const voidedIds = readVoidedDepositIds(tx, {
         tenantId: args.tenantId,
         saleIds: [args.saleId],
       });
-      const activeDeposits = recorded.filter(
-        entry =>
-          entry.notAppliedReason === null && !isDepositVoided(entry, effects.voidedDepositKeys)
-      );
+      const activeDeposits = recorded.filter(entry => isActiveDeposit(entry, voidedIds));
       const currentAccumulation = summarizeDeposits(
         target.amount,
         activeDeposits.map(entry => entry.verifiedAmount)

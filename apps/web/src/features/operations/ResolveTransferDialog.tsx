@@ -198,13 +198,8 @@ export function ResolveTransferDialog({
                     className="mt-0.5"
                     data-testid={`transfer-resolution-${option}`}
                   />
-                  <span className="block text-sm">
-                    <span className="block font-medium text-secondary-900">
-                      {t(`operations:payments.transfers.resolveDialog.options.${option}`)}
-                    </span>
-                    <span className="block text-xs text-secondary-600">
-                      {t(`operations:payments.transfers.resolveDialog.options.${option}Hint`)}
-                    </span>
+                  <span className="text-sm font-medium text-secondary-900">
+                    {t(`operations:payments.transfers.resolveDialog.options.${option}`)}
                   </span>
                 </label>
               );

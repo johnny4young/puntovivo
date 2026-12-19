@@ -682,15 +682,10 @@
         "resolutionLabel": "Resolución",
         "options": {
           "surplus_refunded": "Excedente devuelto al cliente",
-          "surplus_refundedHint": "Confirma el cobro y deja constancia de la devolución del excedente.",
           "surplus_kept": "Excedente conservado como saldo o propina",
-          "surplus_keptHint": "Confirma el cobro y cierra el excedente sin alterar la venta.",
           "accept_shortfall": "Aceptar diferencia faltante",
-          "accept_shortfallHint": "Confirma el cobro con el valor verificado y audita la diferencia.",
           "void_deposit": "Anular abono digitado por error",
-          "void_depositHint": "Compensa un abono equivocado y recalcula el estado del cobro.",
-          "reject": "Rechazar transferencia",
-          "rejectHint": "Marca el cobro como rechazado cuando no existe respaldo bancario válido."
+          "reject": "Rechazar transferencia"
         },
         "depositLabel": "Abono a anular",
         "depositOption": "{{amount}} · {{date}}",

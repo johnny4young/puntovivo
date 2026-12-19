@@ -682,15 +682,10 @@
         "resolutionLabel": "Resolution",
         "options": {
           "surplus_refunded": "Surplus refunded to customer",
-          "surplus_refundedHint": "Confirms the tender and records that the excess was returned.",
           "surplus_kept": "Surplus kept as credit or tip",
-          "surplus_keptHint": "Confirms the tender and closes the excess without changing the sale.",
           "accept_shortfall": "Accept partial amount",
-          "accept_shortfallHint": "Confirms the tender with the verified deposit and leaves the difference audited.",
           "void_deposit": "Void mistyped deposit",
-          "void_depositHint": "Marks a deposit entry as voided and recalculates the tender state.",
-          "reject": "Reject transfer",
-          "rejectHint": "Marks the tender rejected when no valid bank credit supports the sale."
+          "reject": "Reject transfer"
         },
         "depositLabel": "Deposit to void",
         "depositOption": "{{amount}} · {{date}}",

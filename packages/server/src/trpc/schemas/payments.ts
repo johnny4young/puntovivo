@@ -206,17 +206,6 @@ export const registerManualDepositInput = z
   })
   .strict();
 
-/**
- * Output row of `payments.pendingTransfers` and
- * `payments.transferReconciliation`.
- *
- * The procedures return the service row directly, so this schema is the
- * documented row contract the reconciliation surface and the deposit dialog
- * type against. `appliedAmount` and `surplusAmount` are the accumulated
- * deposit figures the server derives from the tender's movement chain, so the
- * client never sums deposits on its own. Purely additive: no input contract
- * changes.
- */
 export const transferReconciliationResolutionEnum = z.enum([
   'accept_shortfall',
   'surplus_refunded',
@@ -254,6 +243,17 @@ export const pendingTransferDepositOutput = z
   })
   .strict();
 
+/**
+ * Output row of `payments.pendingTransfers` and
+ * `payments.transferReconciliation`.
+ *
+ * The procedures return the service row directly, so this schema is the
+ * documented row contract the reconciliation surface and the deposit dialog
+ * type against. `appliedAmount` and `surplusAmount` are the accumulated
+ * deposit figures the server derives from the tender's movement chain, so the
+ * client never sums deposits on its own. Purely additive: no input contract
+ * changes.
+ */
 export const pendingTransferRowOutput = z
   .object({
     salePaymentId: z.string().min(1),
