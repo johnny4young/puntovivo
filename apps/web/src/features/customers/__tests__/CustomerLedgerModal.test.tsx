@@ -161,6 +161,14 @@ describe('CustomerLedgerModal', () => {
     expect(toastSuccess).toHaveBeenCalledTimes(1);
   });
 
+  it('refreshes the Hoy receivables card after an adjustment', async () => {
+    render(<CustomerLedgerModal isOpen customer={makeCustomer()} onClose={vi.fn()} />);
+
+    await criticalOnSuccess.get('customerLedger.addAdjustment')?.();
+
+    expect(operationsTodayInvalidate).toHaveBeenCalledTimes(1);
+  });
+
   it('warns when a post-payment refresh fails so stale drawer totals are not hidden', async () => {
     cashSessionInvalidations.getActive.invalidate.mockRejectedValueOnce(new Error('network'));
     render(<CustomerLedgerModal isOpen customer={makeCustomer()} onClose={vi.fn()} />);

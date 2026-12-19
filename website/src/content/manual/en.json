@@ -691,6 +691,33 @@
           "source": "apps/web/src/i18n/locales/en/receivables.json"
         },
         {
+          "id": "overdue-receivables",
+          "title": "Collect overdue customer balances from Today",
+          "where": "Today and Live follow-up (/c/) · manager or administrator",
+          "intro": "The Receivables block shows how much your customers owe, how much of it is already overdue and whom to collect from first. It appears only when some customer has an open balance.",
+          "steps": [
+            "Set a term for each customer who buys on credit: in Customers, edit the customer, open Billing, address, and credit and enter Credit term (days), for example 15 or 30. Leave the field empty when the customer has no term.",
+            "Each new credit sale for that customer falls due that many days after the sale date. Changing the term does not move the due date of sales already recorded.",
+            "On Today, review Total receivable, Overdue and Largest overdue balance. The collection priority table lists up to five customers by overdue amount and shows the days overdue of their oldest overdue charge.",
+            "Use Record payment to take a payment without leaving Today; the block refreshes when you confirm.",
+            "Use WhatsApp to prepare a reminder: review and edit the text, copy it or open it in WhatsApp. Puntovivo never sends messages on its own."
+          ],
+          "check": "Credit sales recorded before a term was set count toward Total receivable but never show as overdue. Payments settle the oldest sales first; a return or void first reduces the sale it belongs to. If the customer's phone has no country code and Puntovivo cannot infer it from the store country, Open WhatsApp stays disabled. Anonymized customers count in the totals but are not listed. Every term change is recorded in the audit log.",
+          "related": [
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "negative-balances",
+              "label": "Review customers with a negative balance"
+            },
+            {
+              "route": "/docs/rentabilidad",
+              "hash": "owner-companion",
+              "label": "Follow the day from your phone (Companion)"
+            }
+          ],
+          "source": "apps/web/src/i18n/locales/en/dashboard.json"
+        },
+        {
           "id": "commissions-managers",
           "title": "Configure payment commissions and manager visibility",
           "where": "Manage business → General → Cash close · admin",
@@ -734,6 +761,7 @@
             "Enable the Live view module under Manage business → Modules and open /c/ on your phone with an admin or manager account (viewers get the read-only pulse).",
             "Before the store opens, the Today tab switches to a morning recap showing yesterday's sealed net revenue, DIAN acceptance and scheduled backup status, registers ready to open with suggested floats, and today's expected curve from the same weekday last week.",
             "During business hours, navigate the four tabs—Today (live sales and hourly curve), Yesterday (yesterday's close, or today's once sealed), Registers (status and sales count per till), and More (notifications, language, and link to the full app).",
+            "If your customers buy on credit, Today also shows the Receivables block with each customer's name, overdue amount and days overdue, and lets you record a payment or prepare a WhatsApp reminder. Only administrators and managers see it.",
             "When a cashier requests approval (for example, an over-limit discount), open See and decide to check the resulting margin, cashier limit, customer habit, and note; confirm with your staff PIN to approve, reject, or answer Leave it at X% so the cashier applies the customer's usual discount.",
             "To receive alerts when an approval waits, a register handoff completes, or the day is sealed, opt in to web push notifications under More for that phone (requires HTTPS or localhost and a database encryption key; alerts never include customer names)."
           ],

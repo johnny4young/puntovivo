@@ -22,6 +22,7 @@ import {
 import { translateServerError } from '@/lib/translateServerError';
 import { CUSTOMER_PAYMENT_INVALIDATIONS, invalidateCommittedGroups } from '@/lib/invalidateGroups';
 import { trpc } from '@/lib/trpc';
+import { toWhatsAppNumber } from '@/lib/whatsappPhone';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 
@@ -33,16 +34,6 @@ export interface OverdueReceivablesCardProps {
   summary: ReceivablesSummary;
   formatCurrency: (value: number) => string;
   compact?: boolean;
-}
-
-function sanitizeWhatsAppPhone(phone: string | null, countryCode: string): string | null {
-  if (!phone) return null;
-  const digits = phone.replace(/\D/g, '');
-  if (digits.length < 7) return null;
-  // A 10-digit number starting with 3 is a Colombian mobile only for a Colombian store.
-  return countryCode === 'CO' && digits.length === 10 && digits.startsWith('3')
-    ? `57${digits}`
-    : digits;
 }
 
 export function OverdueReceivablesCard({
@@ -96,12 +87,16 @@ export function OverdueReceivablesCard({
   const handlePaymentSubmit = async (values: CustomerLedgerAbonoValues) => {
     if (!paymentTarget) return;
     setPaymentError(null);
-    await addPayment.mutateAsync({
-      customerId: paymentTarget.customerId,
-      amount: values.amount,
-      ...(values.note ? { note: values.note } : {}),
-      ...(values.paymentMethod ? { paymentMethod: values.paymentMethod } : {}),
-    });
+    try {
+      await addPayment.mutateAsync({
+        customerId: paymentTarget.customerId,
+        amount: values.amount,
+        ...(values.note ? { note: values.note } : {}),
+        ...(values.paymentMethod ? { paymentMethod: values.paymentMethod } : {}),
+      });
+    } catch {
+      // onError already shows the failure inside the dialog.
+    }
   };
 
   const handleCopyReminder = async () => {
@@ -114,7 +109,7 @@ export function OverdueReceivablesCard({
   };
 
   const whatsAppDigits = whatsAppTarget
-    ? sanitizeWhatsAppPhone(whatsAppTarget.phone, countryCode)
+    ? toWhatsAppNumber(whatsAppTarget.phone, countryCode)
     : null;
   const whatsAppHref = whatsAppDigits
     ? `https://wa.me/${whatsAppDigits}?text=${encodeURIComponent(whatsAppText)}`

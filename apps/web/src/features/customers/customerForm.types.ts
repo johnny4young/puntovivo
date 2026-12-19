@@ -1,5 +1,8 @@
 import type { Customer } from '@/types';
 
+/** Mirrors the customers.create/update input bound on the server. */
+export const MAX_CREDIT_TERM_DAYS = 3650;
+
 export interface CustomerFormValues {
   name: string;
   email: string;
@@ -18,6 +21,7 @@ export interface CustomerFormValues {
   notes: string;
   creditLimit: number;
   priceTier: 1 | 2 | 3;
+  defaultCreditTermDays: number | null;
   isActive: boolean;
 }
 
@@ -39,6 +43,7 @@ const defaultValues: CustomerFormValues = {
   notes: '',
   creditLimit: 0,
   priceTier: 1,
+  defaultCreditTermDays: null,
   isActive: true,
 };
 
@@ -68,6 +73,7 @@ export function createCustomerFormValues(
     notes: customer.notes ?? '',
     creditLimit: customer.creditLimit ?? 0,
     priceTier: customer.priceTier ?? 1,
+    defaultCreditTermDays: customer.defaultCreditTermDays ?? null,
     isActive: customer.isActive,
   };
 }
@@ -90,6 +96,7 @@ export function hasAdvancedCustomerData(customer: Customer | null): boolean {
     values.notes ||
     values.creditLimit > 0 ||
     values.priceTier !== 1 ||
+    values.defaultCreditTermDays !== null ||
     !values.isActive
   );
 }

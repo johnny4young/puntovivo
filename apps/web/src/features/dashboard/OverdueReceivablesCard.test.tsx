@@ -30,10 +30,18 @@ vi.mock('@/lib/trpc', () => {
 });
 
 vi.mock('@/lib/useCriticalMutation', () => ({
-  useCriticalMutation: (_path: string, options?: { onSuccess?: () => Promise<void> | void }) => ({
+  useCriticalMutation: (
+    _path: string,
+    options?: { onSuccess?: () => Promise<void> | void; onError?: (error: Error) => void }
+  ) => ({
     isPending: false,
     mutateAsync: async (input: Record<string, unknown>) => {
-      mutateAsyncMock(input);
+      try {
+        await mutateAsyncMock(input);
+      } catch (error) {
+        options?.onError?.(error as Error);
+        throw error;
+      }
       await options?.onSuccess?.();
     },
   }),
@@ -154,14 +162,14 @@ describe('OverdueReceivablesCard', () => {
     expect(invalidateTodayMock).toHaveBeenCalledTimes(1);
   });
 
-  it('dials a local 10-digit number as written outside Colombia', async () => {
+  it('dials a local number with the store country code', async () => {
     const user = userEvent.setup();
     setTenantCountry('US');
     render(<OverdueReceivablesCard summary={sampleSummary()} formatCurrency={formatCurrency} />);
 
     await user.click(screen.getByTestId('receivables-whatsapp-cust-1'));
     expect(screen.getByTestId('receivables-whatsapp-open').getAttribute('href')).toMatch(
-      /^https:\/\/wa\.me\/3105551001\?text=/
+      /^https:\/\/wa\.me\/13105551001\?text=/
     );
   });
 
@@ -193,5 +201,20 @@ describe('OverdueReceivablesCard', () => {
     expect(screen.getByTestId('companion-receivables-list')).toHaveTextContent(
       'Ferretería El Prado'
     );
+  });
+
+  it('keeps a rejected abono inside the dialog', async () => {
+    const user = userEvent.setup();
+    mutateAsyncMock.mockRejectedValueOnce(new Error('network'));
+    render(<OverdueReceivablesCard summary={sampleSummary()} formatCurrency={formatCurrency} />);
+
+    await user.click(screen.getByTestId('receivables-pay-cust-1'));
+    await user.type(await screen.findByLabelText(/amount|monto/i), '300000');
+    await user.click(
+      screen.getByRole('button', { name: /record payment|registrar abono|confirm/i })
+    );
+
+    expect(await screen.findByText('network')).toBeInTheDocument();
+    expect(toastSuccessMock).not.toHaveBeenCalled();
   });
 });

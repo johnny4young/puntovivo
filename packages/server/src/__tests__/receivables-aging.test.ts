@@ -49,6 +49,22 @@ describe('computeCustomerFifoAging (pure FIFO)', () => {
     expect(result.oldestOverdueDays).toBe(0);
   });
 
+  it('settles a return against its own sale before the oldest overdue charge', () => {
+    const result = computeCustomerFifoAging(
+      [
+        { amount: 100_000, dueDate: '2026-12-01', referenceSaleId: 'sale-a' },
+        { amount: 100_000, dueDate: '2027-01-30', referenceSaleId: 'sale-b' },
+        { amount: -60_000, dueDate: null, referenceSaleId: 'sale-b' },
+        { amount: -50_000, dueDate: null },
+      ],
+      '2026-12-18'
+    );
+
+    // The return clears 60k of sale B; the payment then settles the oldest charge, A.
+    expect(result.totalBalance).toBe(90_000);
+    expect(result.overdueAmount).toBe(50_000);
+  });
+
   it('returns zeroes once charges are fully settled', () => {
     const result = computeCustomerFifoAging(
       [

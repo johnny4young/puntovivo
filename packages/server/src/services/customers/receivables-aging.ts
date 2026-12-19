@@ -1,15 +1,16 @@
 /**
  * Deterministic FIFO aging for customer receivables (`customer_ledger_entries`).
  *
- * Mirrors the provider-payables FIFO convention: payments and returns settle
- * the oldest positive charges first. Charges created before due-date tracking
+ * Mirrors the provider-payables FIFO convention: payments settle the oldest
+ * positive charges first. A void or return reversal settles its own sale's charge
+ * first and only its remainder flows FIFO. Charges created before due-date tracking
  * (`dueDate IS NULL`) count toward `totalReceivable` and are never marked
  * artificially overdue.
  *
  * @module services/customers/receivables-aging
  */
 
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import { customerLedgerEntries, customers } from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
@@ -21,6 +22,7 @@ const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export interface CustomerLedgerAgingEntry {
   amount: number;
   dueDate: string | null;
+  referenceSaleId?: string | null;
 }
 
 export interface CustomerFifoAgingResult {
@@ -65,7 +67,12 @@ export function computeCustomerFifoAging(
   entries: ReadonlyArray<CustomerLedgerAgingEntry>,
   businessDate: string
 ): CustomerFifoAgingResult {
-  const charges: Array<{ remaining: number; dueDate: string | null }> = [];
+  const charges: Array<{
+    remaining: number;
+    dueDate: string | null;
+    referenceSaleId: string | null;
+  }> = [];
+  const credits: Array<{ amount: number; referenceSaleId: string | null }> = [];
   let creditsPool = 0;
 
   for (const entry of entries) {
@@ -74,10 +81,27 @@ export function computeCustomerFifoAging(
       charges.push({
         remaining: roundMoney(entry.amount),
         dueDate: entry.dueDate && ISO_DAY_PATTERN.test(entry.dueDate) ? entry.dueDate : null,
+        referenceSaleId: entry.referenceSaleId ?? null,
       });
     } else {
-      creditsPool = roundMoney(creditsPool + Math.abs(entry.amount));
+      credits.push({
+        amount: roundMoney(Math.abs(entry.amount)),
+        referenceSaleId: entry.referenceSaleId ?? null,
+      });
     }
+  }
+
+  for (const credit of credits) {
+    let unapplied = credit.amount;
+    const ownCharge = credit.referenceSaleId
+      ? charges.find(charge => charge.referenceSaleId === credit.referenceSaleId)
+      : undefined;
+    if (ownCharge) {
+      const applied = Math.min(ownCharge.remaining, unapplied);
+      ownCharge.remaining = roundMoney(ownCharge.remaining - applied);
+      unapplied = roundMoney(unapplied - applied);
+    }
+    creditsPool = roundMoney(creditsPool + unapplied);
   }
 
   for (const charge of charges) {
@@ -128,6 +152,7 @@ export function summarizeOverdueReceivables(
       customerId: customerLedgerEntries.customerId,
       amount: customerLedgerEntries.amount,
       dueDate: customerLedgerEntries.dueDate,
+      referenceSaleId: customerLedgerEntries.referenceSaleId,
       customerName: customers.name,
       phone: customers.phone,
       privacyStatus: customers.privacyStatus,
@@ -140,7 +165,18 @@ export function summarizeOverdueReceivables(
         eq(customers.tenantId, input.tenantId)
       )
     )
-    .where(eq(customerLedgerEntries.tenantId, input.tenantId))
+    .where(
+      and(
+        eq(customerLedgerEntries.tenantId, input.tenantId),
+        // Only customers who still owe; settled accounts never reach the FIFO pass.
+        sql`${customerLedgerEntries.customerId} IN (
+          SELECT ${customerLedgerEntries.customerId} FROM ${customerLedgerEntries}
+          WHERE ${customerLedgerEntries.tenantId} = ${input.tenantId}
+          GROUP BY ${customerLedgerEntries.customerId}
+          HAVING SUM(${customerLedgerEntries.amount}) > ${BALANCE_EPSILON}
+        )`
+      )
+    )
     .orderBy(
       asc(customerLedgerEntries.customerId),
       asc(customerLedgerEntries.occurredAt),
@@ -200,6 +236,7 @@ export function summarizeOverdueReceivables(
     currentEntries.push({
       amount: row.amount,
       dueDate: row.dueDate,
+      referenceSaleId: row.referenceSaleId,
     });
   }
   flushCustomer();

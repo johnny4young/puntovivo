@@ -219,7 +219,7 @@
     "actions": {
       "recordPayment": "Record payment",
       "whatsapp": "WhatsApp",
-      "noPhone": "Customer has no phone number on file"
+      "noPhone": "WhatsApp cannot open: the phone is missing or lacks its country code"
     },
     "paymentRecorded": "Payment recorded for {{name}}",
     "paymentError": "Could not record the payment",

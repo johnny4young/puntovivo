@@ -79,7 +79,7 @@ export function CustomerFormModal({
       }
     },
     errors => {
-      if (errors.creditLimit) {
+      if (errors.creditLimit || errors.defaultCreditTermDays) {
         setAdvancedOpen(true);
       }
     }

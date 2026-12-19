@@ -120,6 +120,10 @@
         "placeholder": "0.00",
         "invalid": "El cupo debe ser cero o mayor"
       },
+      "creditTermDays": {
+        "label": "Plazo de crédito (días)",
+        "invalid": "Ingrese un número entero de días entre 0 y {{max}}"
+      },
       "priceTier": {
         "label": "Nivel de precio",
         "tier1": "Precio 1 (minorista)",

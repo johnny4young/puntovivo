@@ -65,11 +65,19 @@ the server only through the message contract in
 
 ### Companion boundary
 
-`/c` is an installable read-only surface, not a smaller copy of the manager
+`/c` is an installable owner surface, not a smaller copy of the manager
 application. Admin, manager, and viewer call one module-gated
 `companion.snapshot` procedure. Its tenant-timezone read model contains only
 bounded totals, twelve recent anonymous sale references, aggregate attention,
 and integrity-verified day-close signer metadata. Cashier is excluded.
+
+Admin and manager additionally read `operations.today` there and act on it:
+they decide pending approvals with their staff PIN, and the receivables card
+names up to five overdue debtors with phone, overdue amount and days overdue
+so they can record an abono or open an operator-edited WhatsApp reminder.
+Receivables are tenant-wide because the customer ledger carries no site.
+Anonymized customers stay in the totals but never in that list. Viewer never
+receives debtor names, phones or balances.
 
 Unauthenticated entry through `/c` returns directly to that surface after
 login, without first mounting the dashboard. The return destination accepts

@@ -152,7 +152,10 @@ export function CustomerLedgerModal({ isOpen, customer, onClose }: CustomerLedge
   });
   const addAdjustment = useCriticalMutation('customerLedger.addAdjustment', {
     onSuccess: async () => {
-      await refreshLedger();
+      await Promise.all([
+        refreshLedger(),
+        invalidateCommittedGroups(utils, [u => u.operations.today]),
+      ]);
       setAbonoMode(null);
       toast.success({ title: t('ledger.adjustmentModal.success') });
     },

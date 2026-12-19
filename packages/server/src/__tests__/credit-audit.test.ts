@@ -241,6 +241,29 @@ describe('customers.update audit ( closure)', () => {
     expect(metadata?.customerEmail).toBe('cupo-cambio@example.test');
   });
 
+  it('writes one customer.credit_term.update row when the credit term changes', async () => {
+    const customerId = await seedCustomer({ name: 'Cliente Plazo Cambio', creditLimit: 0 });
+    const caller = appRouter.createCaller(fresh());
+
+    await caller.customers.update({ id: customerId, version: 0, defaultCreditTermDays: 30 });
+    await caller.customers.update({ id: customerId, version: 1, defaultCreditTermDays: 30 });
+
+    const row = await latestAuditRow({
+      resourceType: 'customer',
+      resourceId: customerId,
+      action: 'customer.credit_term.update',
+    });
+    expect(row?.before).toEqual({ defaultCreditTermDays: null });
+    expect(row?.after).toEqual({ defaultCreditTermDays: 30 });
+    expect(
+      await countAuditRows({
+        resourceType: 'customer',
+        resourceId: customerId,
+        action: 'customer.credit_term.update',
+      })
+    ).toBe(1);
+  });
+
   it('writes no row when the update payload omits creditLimit', async () => {
     const customerId = await seedCustomer({
       name: 'Cliente Solo Nombre',

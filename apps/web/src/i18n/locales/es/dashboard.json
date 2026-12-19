@@ -219,7 +219,7 @@
     "actions": {
       "recordPayment": "Abonar",
       "whatsapp": "WhatsApp",
-      "noPhone": "Este cliente no tiene teléfono registrado"
+      "noPhone": "No se puede abrir WhatsApp: el teléfono no está registrado o le falta el indicativo del país"
     },
     "paymentRecorded": "Abono registrado para {{name}}",
     "paymentError": "No se pudo registrar el abono",

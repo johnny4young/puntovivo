@@ -195,6 +195,39 @@ describe('CustomerFormModal', () => {
     expect(screen.getByText('Credit limit must be zero or greater')).toBeInTheDocument();
   });
 
+  it('saves the credit term in days and clears it when emptied', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi
+      .fn<(values: CustomerFormValues) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    renderModal({ customer: { ...existingCustomer, defaultCreditTermDays: 15 }, onSubmit });
+
+    await user.click(await screen.findByRole('button', { name: /Billing, address, and credit/ }));
+    const term = screen.getByLabelText('Credit term (days)');
+    expect(term).toHaveValue(15);
+    await user.clear(term);
+    await user.type(term, '30');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ defaultCreditTermDays: 30 })
+      )
+    );
+
+    await user.clear(term);
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenLastCalledWith(
+        expect.objectContaining({ defaultCreditTermDays: null })
+      )
+    );
+
+    await user.type(term, '2.5');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(await screen.findByText('Enter a whole number of days from 0 to 3650')).toBeVisible();
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+
   it('localizes seeded catalog options and their unavailable state', async () => {
     const user = userEvent.setup();
     renderModal({
