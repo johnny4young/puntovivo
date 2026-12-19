@@ -315,4 +315,14 @@ describe('CompanionOwnerViews', () => {
     renderViews('/c/?view=day&decide=a-1', 'day');
     expect(screen.getByTestId('companion-decide-sheet').closest('.dark')).not.toBeNull();
   });
+
+  it('wraps the Companion header and bounds the live status pill so long offline copy cannot overflow mobile viewports', () => {
+    renderViews('/c/', 'today');
+    const today = screen.getByTestId('companion-today');
+    const header = today.querySelector('header');
+    expect(header).toHaveClass('flex-wrap');
+    const pill = screen.getByTestId('companion-connection').parentElement;
+    expect(pill).toHaveClass('max-w-full');
+    expect(pill).not.toHaveClass('shrink-0');
+  });
 });

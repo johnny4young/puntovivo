@@ -7,18 +7,18 @@ export function CompanionConnection({ liveState }: { liveState: LiveState }) {
   const { t } = useTranslation('companion');
   return (
     <p
-      className={`flex items-center gap-1.5 text-sm ${
+      className={`flex min-w-0 items-center gap-1.5 text-sm ${
         liveState === 'open' ? 'text-success-700' : 'text-fg3'
       }`}
       data-testid="companion-connection"
       role="status"
     >
       {liveState === 'open' ? (
-        <Radio className="h-4 w-4" aria-hidden="true" />
+        <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
       ) : (
-        <WifiOff className="h-4 w-4" aria-hidden="true" />
+        <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
       )}
-      {t(`connection.${liveState}`)}
+      <span className="min-w-0 break-words">{t(`connection.${liveState}`)}</span>
     </p>
   );
 }
@@ -28,7 +28,7 @@ export function CompanionLivePill({ liveState }: { liveState: LiveState }) {
   return (
     <div
       className={cn(
-        'shrink-0 rounded-full px-3 py-1',
+        'max-w-full rounded-2xl px-3 py-1',
         liveState === 'open' ? 'bg-success-50' : 'bg-surface-2'
       )}
     >
