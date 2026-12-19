@@ -56,10 +56,10 @@ on:
         default: false
 
 env:
-  # The Electron line the last release shipped. Raise it after each runtime release.
+  # Baseline for scripts/verify-safe-storage-upgrade.mjs, which fails closed if
+  # neither Electron nor apps/desktop/src/main/db-key-store.ts differs from it.
+  # Bump both only in a PR that upgrades Electron or changes db-key-store.ts.
   PREVIOUS_ELECTRON: 43.8.3
-  # The last release; the safeStorage proof seals and rolls back with its key store.
-  # Raise it after each release.
   PREVIOUS_RELEASE: v1.15.6
   GIT_CONFIG_COUNT: '2'
   GIT_CONFIG_KEY_0: init.defaultBranch

@@ -223,8 +223,11 @@ installer. Verify `update-policy.json` again afterwards.
   **Restart to install**; see
   [Operations runbooks](./OPERATIONS-RUNBOOKS.md#update-rollback).
 - `.github/workflows/build-desktop.yml` holds `PREVIOUS_RELEASE` and
-  `PREVIOUS_ELECTRON`, commented "raise after each release". Whether to raise
-  them on every release: ask the author.
+  `PREVIOUS_ELECTRON` as the baseline for
+  `scripts/verify-safe-storage-upgrade.mjs`, which fails closed when neither
+  Electron nor `apps/desktop/src/main/db-key-store.ts` differs from it. Leave
+  both unchanged after routine releases; bump them only in a PR that upgrades
+  Electron or changes `apps/desktop/src/main/db-key-store.ts`.
 - Remove the worktree and branch of the notes PR. release-please owns the
   Release PR branch.
 
