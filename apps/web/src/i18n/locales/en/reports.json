@@ -74,8 +74,8 @@
       "exportCsv": "Export CSV",
       "filename": "profitability-shrinkage",
       "viewMovements": "View movements",
-      "unvaluedNotice_one": "{{count}} historical movement has no frozen cost and is excluded from the monetary total.",
-      "unvaluedNotice_other": "{{count}} historical movements have no frozen cost and are excluded from the monetary total.",
+      "unvaluedNotice_one": "{{count}} movement has no frozen cost and is excluded from the monetary total.",
+      "unvaluedNotice_other": "{{count}} movements have no frozen cost and are excluded from the monetary total.",
       "bridge": {
         "commercialGross": "Commercial gross profit",
         "shrinkageCost": "Shrinkage and write-offs at cost",

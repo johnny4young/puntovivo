@@ -526,6 +526,9 @@ describe('ProfitMarginReportPage', () => {
     expect(bridge.textContent).toMatch(/65/);
     expect(bridge.textContent).toMatch(/335/);
     expect(screen.getByTestId('margin-shrinkage-unvalued')).toBeInTheDocument();
+    expect(screen.getByTestId('margin-shrinkage-unvalued')).not.toHaveTextContent(
+      /histórico|historical/i
+    );
     expect(screen.getByTestId('margin-shrinkage-reasons')).toHaveTextContent(
       /Vencimiento de lote|Lot expiry/i
     );

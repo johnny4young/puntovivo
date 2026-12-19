@@ -22,6 +22,8 @@ import {
   users,
 } from '../db/schema.js';
 import { seedCommittedSaleSession } from './utils/cashSessionFixture.js';
+import { registerDevice } from '../services/devices/devicesService.js';
+import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 
@@ -628,6 +630,60 @@ describe('reports.profit.margin — inventoryShrinkage', () => {
       db.delete(unitXProduct).where(eq(unitXProduct.id, foreignLinkId)).run();
       db.delete(units).where(eq(units.id, foreignUnitId)).run();
     }
+  });
+
+  describe('through the real adjustment writer', () => {
+    const dayOffset = (days: number) =>
+      new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+    async function writeOff(sku: string, notes: string) {
+      const db = getDatabase();
+      const device = await registerDevice(db, {
+        tenantId,
+        userId,
+        kind: 'web',
+        name: `shrinkage-${sku}`,
+      });
+      const fresh = makeFreshContextFactory({
+        db,
+        serverApp: server.app,
+        tenantId,
+        userId,
+        email: 'admin@localhost',
+        siteId: siteA,
+        deviceId: device.deviceId,
+        defaultRole: 'admin',
+      });
+      const product = await appRouter.createCaller(fresh()).products.create({
+        name: `Producto ${sku}`,
+        sku,
+        price: 3000,
+        cost: 1500,
+        initialCost: 1000,
+        stock: 5,
+        siteId: siteA,
+      });
+      await appRouter
+        .createCaller(fresh())
+        .inventory.adjustStock({ productId: product.id, newStock: 4, notes, siteId: siteA });
+      const report = await appRouter.createCaller(buildContext()).reports.profit.margin({
+        fromDay: dayOffset(-1),
+        toDay: dayOffset(1),
+        limit: 50,
+      });
+      return report.inventoryShrinkage.topProducts.find(item => item.sku === sku);
+    }
+
+    it('values write-offs on the commercial cost basis used by COGS', async () => {
+      expect((await writeOff('BASIS-1', 'Conteo de góndola'))?.cost).toBe(1500);
+    });
+
+    it('classifies on whole words in the notes only', async () => {
+      expect(
+        (await writeOff('WORDS-1', 'Ciudadano reporta faltante por defecto del protocolo'))
+          ?.primaryReason
+      ).toBe('shrinkage');
+    });
   });
 
   it('returns zeroed shrinkage when the range has no qualifying write-offs', async () => {

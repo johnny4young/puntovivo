@@ -74,8 +74,8 @@
       "exportCsv": "Exportar CSV",
       "filename": "rentabilidad-mermas",
       "viewMovements": "Ver movimientos",
-      "unvaluedNotice_one": "{{count}} movimiento histórico no tiene costo congelado y se excluye del total monetario.",
-      "unvaluedNotice_other": "{{count}} movimientos históricos no tienen costo congelado y se excluyen del total monetario.",
+      "unvaluedNotice_one": "{{count}} movimiento no tiene costo congelado y se excluye del total monetario.",
+      "unvaluedNotice_other": "{{count}} movimientos no tienen costo congelado y se excluyen del total monetario.",
       "bridge": {
         "commercialGross": "Utilidad bruta en ventas",
         "shrinkageCost": "Mermas y bajas al costo",

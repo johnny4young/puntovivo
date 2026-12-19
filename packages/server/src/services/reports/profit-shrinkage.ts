@@ -3,13 +3,14 @@
  *
  * Reads strictly negative operational `adjustment` movements from
  * `inventory_movements` inside the tenant's business window (optionally scoped
- * to one site) and sums their frozen integer `inventoryValueDeltaCents` without
- * mutating or contaminating commercial sales margins (`summary.grossProfit`,
- * `byPaymentMethod`, `byPaymentChannel`, or `products`).
+ * to one site) and sums their frozen integer `cogsValueDeltaCents`, the same
+ * commercial cost basis as sales COGS, without mutating or contaminating
+ * commercial sales margins (`summary.grossProfit`, `byPaymentMethod`,
+ * `byPaymentChannel`, or `products`).
  *
- * Historical movements recorded before cent-level inventory valuation carry
- * `inventoryValueDeltaCents IS NULL`; they are counted separately in
- * `unvaluedMovementCount` and never estimated from today's catalog cost.
+ * Movements without a frozen cost (legacy rows, lot- or serial-tracked count
+ * differences) carry `cogsValueDeltaCents IS NULL`; they are counted separately
+ * in `unvaluedMovementCount` and never estimated from today's catalog cost.
  *
  * @module services/reports/profit-shrinkage
  */
@@ -74,9 +75,10 @@ export interface ComputeInventoryShrinkageInput {
 const REASON_ORDER: readonly InventoryShrinkageReason[] = ['expiry', 'damage', 'shrinkage'];
 const TOP_PRODUCTS_LIMIT = 10;
 
-const EXPIRY_PATTERN = /vencim|vencid|caduc|expir/i;
+// Word-start anchors keep everyday words (ciudadano, protocolo, por defecto) out of a reason.
+const EXPIRY_PATTERN = /\b(?:vencid|vencim|caducad|caducid|expir)/i;
 const DAMAGE_PATTERN =
-  /rotur|da[nñ]|quiebr|averi|deterior|roto|damage|broken|breakage|spoil|defect/i;
+  /\b(?:rot[oa]s?\b|rotura|dañ|danad|dano\b|quebr|quiebr|averí|averia|deterior|damage|broken|breakage|spoil|defectuos|defective)/i;
 
 function marginPct(profit: number, revenue: number): number {
   if (revenue <= 0) return 0;
@@ -87,9 +89,11 @@ function classifyShrinkageReason(
   reference: string | null,
   notes: string | null
 ): InventoryShrinkageReason {
-  const combined = `${reference ?? ''} ${notes ?? ''}`;
-  if (EXPIRY_PATTERN.test(combined)) return 'expiry';
-  if (DAMAGE_PATTERN.test(combined)) return 'damage';
+  // References carry generated ids, so only the server-owned prefix is read from them.
+  if (reference?.startsWith('inventory-count:')) return 'shrinkage';
+  const text = notes ?? '';
+  if (EXPIRY_PATTERN.test(text)) return 'expiry';
+  if (DAMAGE_PATTERN.test(text)) return 'damage';
   if (reference?.startsWith('pharmacy-destruction:')) return 'expiry';
   return 'shrinkage';
 }
@@ -130,7 +134,7 @@ export function computeProfitInventoryShrinkage(
       productSku: products.sku,
       previousStock: inventoryMovements.previousStock,
       newStock: inventoryMovements.newStock,
-      inventoryValueDeltaCents: inventoryMovements.inventoryValueDeltaCents,
+      cogsValueDeltaCents: inventoryMovements.cogsValueDeltaCents,
       reference: inventoryMovements.reference,
       notes: inventoryMovements.notes,
       initialInventoryMode: initialInventory.mode,
@@ -186,10 +190,10 @@ export function computeProfitInventoryShrinkage(
     if (lostQty <= 0) continue;
 
     const reason = classifyShrinkageReason(row.reference, row.notes);
-    const isUnvalued = row.inventoryValueDeltaCents === null;
+    const isUnvalued = row.cogsValueDeltaCents === null;
     const lossCents =
-      row.inventoryValueDeltaCents !== null && row.inventoryValueDeltaCents < 0
-        ? -row.inventoryValueDeltaCents
+      row.cogsValueDeltaCents !== null && row.cogsValueDeltaCents < 0
+        ? -row.cogsValueDeltaCents
         : 0;
 
     totalMovements += 1;
