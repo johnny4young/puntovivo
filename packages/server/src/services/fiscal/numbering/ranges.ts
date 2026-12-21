@@ -26,6 +26,7 @@ import {
   isCountryFiscalEnabled,
   isDianFlagOn,
 } from '../orchestrator/helpers.js';
+import { readCoFiscalSettings } from '../packs/co/settings.js';
 import { colombianDay, toColombianDayBoundary, validityBoundaryMs } from './day-boundary.js';
 import {
   numberingEnvironmentFromSettings,
@@ -261,6 +262,29 @@ function sharedDocumentNumber(short: PrefixedInterval, long: PrefixedInterval): 
   return null;
 }
 
+function firstSharedNumber(a: PrefixedInterval, b: PrefixedInterval): string | null {
+  return sharedDocumentNumber(a, b) ?? sharedDocumentNumber(b, a);
+}
+
+function unissued(from: number, to: number, current: number): [number, number] | null {
+  const next = Math.max(from, current + 1);
+  return next <= to ? [next, to] : null;
+}
+
+/** The numbers the DIAN contingency range in tenant settings can still issue. */
+function contingencyInterval(tx: DatabaseInstance, tenantId: string): PrefixedInterval | null {
+  const settings = tx
+    .select({ settings: tenants.settings })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .get()?.settings;
+  const co = readCoFiscalSettings((settings ?? {}) as Record<string, unknown>);
+  const { contingencyPrefix: prefix, contingencyRangeFrom: from, contingencyRangeTo: to } = co;
+  if (!co.contingencyResolutionNumber || !prefix || from === null || to === null) return null;
+  const interval = unissued(from, to, co.contingencyCurrentNumber ?? 0);
+  return interval && { prefix, interval };
+}
+
 /** A document of the tenant, in any format it was issued with, that the new range would repeat. */
 function issuedDocumentNumberInRange(
   tx: DatabaseInstance,
@@ -358,6 +382,7 @@ function validateNewRange(
     .from(fiscalNumberingResolutions)
     .where(eq(fiscalNumberingResolutions.tenantId, tenantId))
     .all();
+  const ours = { prefix, interval: candidate };
   for (const peer of peers) {
     const claimed = claimedInterval(peer);
     if (!claimed) continue;
@@ -367,10 +392,26 @@ function validateNewRange(
       }
       continue;
     }
-    const ours = { prefix, interval: candidate };
-    const theirs = { prefix: peer.prefix, interval: claimed };
-    const shared = sharedDocumentNumber(ours, theirs) ?? sharedDocumentNumber(theirs, ours);
+    // Numbers already issued are judged by the stored documents below, in the format they were printed.
+    const open =
+      peer.status === 'active' || peer.status === 'scheduled'
+        ? unissued(peer.fromNumber, peer.toNumber, peer.currentNumber)
+        : null;
+    const shared = open && firstSharedNumber(ours, { prefix: peer.prefix, interval: open });
     if (shared) rangeOverlap({ conflictingRangeId: peer.id, documentNumber: shared });
+  }
+  const contingency = contingencyInterval(tx, tenantId);
+  if (contingency) {
+    const shared =
+      contingency.prefix === prefix
+        ? candidate[0] <= contingency.interval[1] && contingency.interval[0] <= candidate[1]
+        : firstSharedNumber(ours, contingency);
+    if (shared) {
+      rangeOverlap({
+        conflictingRange: 'contingency',
+        ...(typeof shared === 'string' ? { documentNumber: shared } : {}),
+      });
+    }
   }
   const issued = issuedDocumentNumberInRange(tx, tenantId, prefix, candidate);
   if (issued) rangeOverlap({ documentNumber: issued });

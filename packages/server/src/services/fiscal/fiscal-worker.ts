@@ -70,6 +70,7 @@ import {
 } from './packs/co/settings.js';
 import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
 import { getFiscalAdapter } from './registry.js';
+import { fiscalDocumentNumberTaken } from './numbering/select.js';
 import { withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
 import { projectFiscalDocumentAccepted } from '../events/projector.js';
@@ -660,6 +661,20 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
             );
         const nextRetryAt =
           outage?.nextProbeAt ?? blocked?.nextProbeAtIso ?? laterIso(sentPollIntervalMs);
+        const contingencyNumber = response?.contingencyDocumentNumber;
+        // A registry range can print the same number; the document then waits with its own.
+        if (
+          typeof contingencyNumber === 'string' &&
+          fiscalDocumentNumberTaken(db, row.tenantId, contingencyNumber, payload.fiscalDocumentId)
+        ) {
+          return waitUntil(
+            nextRetryAt,
+            waitingError(
+              'CONTINGENCY_NUMBER_TAKEN',
+              'Another fiscal document already carries the contingency number'
+            )
+          );
+        }
         // The adapter only knows about this attempt, not when the outage began.
         const stored =
           outage && response?.contingencyStartedAt

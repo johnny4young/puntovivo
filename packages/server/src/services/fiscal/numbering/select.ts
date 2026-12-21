@@ -7,7 +7,7 @@
  *
  * @module services/fiscal/numbering/select
  */
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, ne } from 'drizzle-orm';
 import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
@@ -255,7 +255,8 @@ export function nextFiscalNumber(
 export function fiscalDocumentNumberTaken(
   tx: DatabaseInstance,
   tenantId: string,
-  documentNumber: string
+  documentNumber: string,
+  exceptDocumentId?: string
 ): boolean {
   return (
     tx
@@ -264,7 +265,8 @@ export function fiscalDocumentNumberTaken(
       .where(
         and(
           eq(fiscalDocuments.tenantId, tenantId),
-          eq(fiscalDocuments.documentNumber, documentNumber)
+          eq(fiscalDocuments.documentNumber, documentNumber),
+          exceptDocumentId === undefined ? undefined : ne(fiscalDocuments.id, exceptDocumentId)
         )
       )
       .get() !== undefined

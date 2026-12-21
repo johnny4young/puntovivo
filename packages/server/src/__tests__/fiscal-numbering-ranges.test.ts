@@ -36,6 +36,7 @@ import {
   classifyNumberingAlert,
 } from '../services/fiscal/numbering/ranges.js';
 import { computeNeedsAttention } from '../services/operations/attention.js';
+import { mergeCoFiscalSettingsIntoTenantSettings } from '../services/fiscal/packs/co/settings.js';
 
 const DAY_MS = 86_400_000;
 const TECHNICAL_KEY = 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c';
@@ -483,6 +484,65 @@ describe('fiscalNumbering.create — registration rules', () => {
         rangeInput({ siteId: siteC, prefix: 'XQ0', fromNumber: 1, toNumber: 100 })
       )
     ).resolves.toHaveProperty('id');
+  });
+
+  it('4. ignores numbers a retired range only ever printed with zero padding', async () => {
+    const legacy = await api().fiscalNumbering.create(
+      rangeInput({ siteId: siteC, prefix: 'RP', fromNumber: 1, toNumber: 50 })
+    );
+    // It issued RP0000000001 to RP0000000050 before Colombian numbers lost their padding.
+    getDatabase()
+      .update(fiscalNumberingResolutions)
+      .set({ currentNumber: 50, status: 'retired', isActive: false })
+      .where(eq(fiscalNumberingResolutions.id, legacy.id))
+      .run();
+    await expect(
+      api().fiscalNumbering.create(
+        rangeInput({ siteId: siteC, prefix: 'RP1', fromNumber: 1, toNumber: 100 })
+      )
+    ).resolves.toHaveProperty('id');
+  });
+
+  it('4. refuses numbers the contingency range can still issue', async () => {
+    const db = getDatabase();
+    const before = db.select().from(tenants).where(eq(tenants.id, tenantId)).get()!.settings;
+    db.update(tenants)
+      .set({
+        settings: mergeCoFiscalSettingsIntoTenantSettings(before as Record<string, unknown>, {
+          contingencyResolutionNumber: '18764000000077',
+          contingencyPrefix: 'CG',
+          contingencyRangeFrom: 1,
+          contingencyRangeTo: 100,
+          contingencyCurrentNumber: 4,
+        }),
+      })
+      .where(eq(tenants.id, tenantId))
+      .run();
+    try {
+      for (const clash of [
+        { prefix: 'CG', fromNumber: 50, toNumber: 1000, documentNumber: undefined },
+        { prefix: 'CG1', fromNumber: 1, toNumber: 5, documentNumber: 'CG11' },
+      ]) {
+        const { documentNumber, ...range } = clash;
+        expect(
+          await errorOf(api().fiscalNumbering.create(rangeInput({ siteId: siteC, ...range })))
+        ).toMatchObject({
+          errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP',
+          details: {
+            conflictingRange: 'contingency',
+            ...(documentNumber ? { documentNumber } : {}),
+          },
+        });
+      }
+      // The contingency range already spent CG1 to CG4.
+      await expect(
+        api().fiscalNumbering.create(
+          rangeInput({ siteId: siteC, prefix: 'CG', fromNumber: 1, toNumber: 4 })
+        )
+      ).resolves.toHaveProperty('id');
+    } finally {
+      db.update(tenants).set({ settings: before }).where(eq(tenants.id, tenantId)).run();
+    }
   });
 
   it('5. registers only DEE and FEV ranges', async () => {
