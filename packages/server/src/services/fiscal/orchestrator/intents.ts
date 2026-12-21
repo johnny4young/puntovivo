@@ -66,6 +66,7 @@ import {
 } from './snapshots.js';
 import {
   advanceFiscalConsecutive,
+  fiscalDocumentNumberTaken,
   nextFiscalNumber,
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -680,6 +681,12 @@ function materializeClaimedIntent(
       });
 
       const { consecutive, documentNumber } = nextFiscalNumber(resolution, payload.countryCode);
+      if (fiscalDocumentNumberTaken(tx, row.tenantId, documentNumber)) {
+        throw new FiscalIntentBlockedError('numbering_document_number_taken', {
+          resolutionId: resolution.id,
+          documentNumber,
+        });
+      }
       const originalDocument =
         row.kind === 'NC' || row.kind === 'ND'
           ? resolveOriginalSaleFiscalDocument(tx, row.tenantId, row.saleId)

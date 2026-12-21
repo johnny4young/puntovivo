@@ -878,6 +878,13 @@ export const SERVER_ERROR_CODES_A = {
    */
   FISCAL_SEQUENTIAL_NOT_ADVANCED: 'FISCAL_SEQUENTIAL_NOT_ADVANCED',
   /**
+   * The next number of a numbering range already belongs to another fiscal
+   * document of the tenant, because two prefixes read into each other.
+   * Nothing is issued and the range does not advance. `details` carries
+   * `{ resolutionId, documentNumber }`.
+   */
+  FISCAL_DOCUMENT_NUMBER_TAKEN: 'FISCAL_DOCUMENT_NUMBER_TAKEN',
+  /**
    * The numbering resolution cannot issue its next consecutive: the range is
    * exhausted, or the request falls outside the resolution's validity window.
    *  carries  plus the resolution coordinates. The intent

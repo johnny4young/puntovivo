@@ -50,6 +50,7 @@
         "numbering_resolution_changed": "The frozen numbering resolution changed after the sale.",
         "numbering_resolution_not_effective": "The numbering resolution was not effective when the sale completed.",
         "numbering_resolution_exhausted": "The numbering range is exhausted.",
+        "numbering_document_number_taken": "Another fiscal document already uses the next number of this range. Review the numbering ranges.",
         "sale_lines_missing": "The frozen sale has no fiscal lines.",
         "tax_header_mismatch": "The fiscal header does not reconcile with its frozen lines.",
         "adapter_configuration_invalid": "Fiscal configuration is incomplete (for example the NIT, the DIAN software or the issuer profile). Complete it and recheck.",

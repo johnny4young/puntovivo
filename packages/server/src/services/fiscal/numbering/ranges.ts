@@ -6,7 +6,8 @@
  *
  * @module services/fiscal/numbering/ranges
  */
-import { and, asc, count, desc, eq, gte, inArray, min } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, min, sql } from 'drizzle-orm';
+import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
@@ -219,6 +220,81 @@ function claimedInterval(range: {
   return range.currentNumber >= range.fromNumber ? [range.fromNumber, range.currentNumber] : null;
 }
 
+// The registry holds DIAN resolutions, so its numbers follow the Colombian format.
+const REGISTRY_COUNTRY = 'CO';
+
+function rangeOverlap(details: Record<string, unknown>): never {
+  throwServerError({
+    trpcCode: 'CONFLICT',
+    errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP',
+    message: 'The range shares document numbers with another registered range',
+    details,
+  });
+}
+
+type PrefixedInterval = { prefix: string; interval: [number, number] };
+
+/**
+ * First document number both ranges can issue when `long`'s prefix extends
+ * `short`'s with digits: `P` + 11 and `P1` + 1 both read `P11`.
+ */
+function sharedDocumentNumber(short: PrefixedInterval, long: PrefixedInterval): string | null {
+  if (long.prefix.length <= short.prefix.length || !long.prefix.startsWith(short.prefix)) {
+    return null;
+  }
+  const extra = long.prefix.slice(short.prefix.length);
+  // A consecutive never starts with zero, so only a digit run from 1 to 9 can be read into it.
+  if (!/^[1-9][0-9]*$/u.test(extra)) return null;
+  const head = Number(extra);
+  const [shortFrom, shortTo] = short.interval;
+  const [longFrom, longTo] = long.interval;
+  for (let scale = 10; head * scale <= shortTo; scale *= 10) {
+    const offset = head * scale;
+    const low = Math.max(longFrom, scale / 10, shortFrom - offset);
+    const high = Math.min(longTo, scale - 1, shortTo - offset);
+    if (low > high) continue;
+    const number = formatFiscalDocumentNumber(long.prefix, low, REGISTRY_COUNTRY);
+    if (number === formatFiscalDocumentNumber(short.prefix, offset + low, REGISTRY_COUNTRY)) {
+      return number;
+    }
+  }
+  return null;
+}
+
+/** A document of the tenant, in any format it was issued with, that the new range would repeat. */
+function issuedDocumentNumberInRange(
+  tx: DatabaseInstance,
+  tenantId: string,
+  prefix: string,
+  [from, to]: [number, number]
+): string | null {
+  const start = prefix.length + 1;
+  const tail = sql`substr(${fiscalDocuments.documentNumber}, ${start})`;
+  const rows = tx
+    .select({ documentNumber: fiscalDocuments.documentNumber })
+    .from(fiscalDocuments)
+    .where(
+      and(
+        eq(fiscalDocuments.tenantId, tenantId),
+        sql`substr(${fiscalDocuments.documentNumber}, 1, ${prefix.length}) = ${prefix}`,
+        sql`${tail} GLOB '[1-9]*'`,
+        sql`${tail} NOT GLOB '*[^0-9]*'`,
+        sql`CAST(${tail} AS INTEGER) BETWEEN ${from} AND ${to}`
+      )
+    )
+    .limit(20)
+    .all();
+  const match = rows.find(
+    row =>
+      formatFiscalDocumentNumber(
+        prefix,
+        Number(row.documentNumber.slice(prefix.length)),
+        REGISTRY_COUNTRY
+      ) === row.documentNumber
+  );
+  return match?.documentNumber ?? null;
+}
+
 /** Validation 1-8 of the design, against the caller's transaction. */
 function validateNewRange(
   tx: DatabaseInstance,
@@ -272,31 +348,32 @@ function validateNewRange(
   const peers = tx
     .select({
       id: fiscalNumberingResolutions.id,
+      prefix: fiscalNumberingResolutions.prefix,
       status: fiscalNumberingResolutions.status,
       fromNumber: fiscalNumberingResolutions.fromNumber,
       toNumber: fiscalNumberingResolutions.toNumber,
       currentNumber: fiscalNumberingResolutions.currentNumber,
     })
+    // Document numbers are unique per tenant, whatever the kind or environment.
     .from(fiscalNumberingResolutions)
-    .where(
-      and(
-        // Document numbers are unique per tenant, whatever the kind or environment.
-        eq(fiscalNumberingResolutions.tenantId, tenantId),
-        eq(fiscalNumberingResolutions.prefix, prefix)
-      )
-    )
+    .where(eq(fiscalNumberingResolutions.tenantId, tenantId))
     .all();
   for (const peer of peers) {
     const claimed = claimedInterval(peer);
-    if (claimed && candidate[0] <= claimed[1] && claimed[0] <= candidate[1]) {
-      throwServerError({
-        trpcCode: 'CONFLICT',
-        errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP',
-        message: 'The range shares consecutives with another registered range',
-        details: { conflictingRangeId: peer.id },
-      });
+    if (!claimed) continue;
+    if (peer.prefix === prefix) {
+      if (candidate[0] <= claimed[1] && claimed[0] <= candidate[1]) {
+        rangeOverlap({ conflictingRangeId: peer.id });
+      }
+      continue;
     }
+    const ours = { prefix, interval: candidate };
+    const theirs = { prefix: peer.prefix, interval: claimed };
+    const shared = sharedDocumentNumber(ours, theirs) ?? sharedDocumentNumber(theirs, ours);
+    if (shared) rangeOverlap({ conflictingRangeId: peer.id, documentNumber: shared });
   }
+  const issued = issuedDocumentNumberInRange(tx, tenantId, prefix, candidate);
+  if (issued) rangeOverlap({ documentNumber: issued });
   return { prefix, currentNumber, technicalKey };
 }
 

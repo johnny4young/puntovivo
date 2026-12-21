@@ -11,6 +11,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
+  fiscalDocuments,
   fiscalNumberingResolutions,
   tenants,
   type FiscalDocumentKind,
@@ -245,6 +246,29 @@ export function nextFiscalNumber(
     consecutive,
     documentNumber: formatFiscalDocumentNumber(resolution.prefix, consecutive, countryCode),
   };
+}
+
+/**
+ * Whether the tenant already holds a document with this number. Ranges whose
+ * prefixes read into each other can reach the same number from two sides.
+ */
+export function fiscalDocumentNumberTaken(
+  tx: DatabaseInstance,
+  tenantId: string,
+  documentNumber: string
+): boolean {
+  return (
+    tx
+      .select({ id: fiscalDocuments.id })
+      .from(fiscalDocuments)
+      .where(
+        and(
+          eq(fiscalDocuments.tenantId, tenantId),
+          eq(fiscalDocuments.documentNumber, documentNumber)
+        )
+      )
+      .get() !== undefined
+  );
 }
 
 /**

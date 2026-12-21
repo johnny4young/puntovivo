@@ -1394,4 +1394,74 @@ describe('fiscal orchestrator emission', () => {
       .get();
     expect(resolution?.currentNumber).toBe(2);
   });
+
+  it('refuses a number another range already issued instead of failing on the unique index', async () => {
+    const db = getDatabase();
+    const original = await db
+      .select({ prefix: fiscalNumberingResolutions.prefix })
+      .from(fiscalNumberingResolutions)
+      .where(eq(fiscalNumberingResolutions.id, harness.resolutionId))
+      .get();
+    // Two ranges registered before cross-prefix checks: P + 11 and P1 + 1 both read P11.
+    await db
+      .update(fiscalNumberingResolutions)
+      .set({ prefix: 'P', currentNumber: 10 })
+      .where(eq(fiscalNumberingResolutions.id, harness.resolutionId));
+    const siteB = await seedSecondSiteResolution(harness, 'collide');
+    await db
+      .update(fiscalNumberingResolutions)
+      .set({ prefix: 'P1', currentNumber: 0 })
+      .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId));
+    try {
+      const saleA = await seedCompletedSale({
+        harness,
+        saleNumber: 'COLLIDE-A-0001',
+        customerId: harness.customerId,
+      });
+      const saleB = await seedCompletedSale({
+        harness: siteB,
+        saleNumber: 'COLLIDE-B-0001',
+        customerId: harness.customerId,
+      });
+      const issued = await emitViaOutbox({
+        tenantId: harness.tenantId,
+        userId: harness.userId,
+        source: 'sale',
+        sourceId: saleA,
+        saleId: saleA,
+        kind: 'DEE',
+      });
+      expect(issued?.documentNumber).toBe('P11');
+
+      await expect(
+        emitViaOutbox({
+          tenantId: harness.tenantId,
+          userId: harness.userId,
+          source: 'sale',
+          sourceId: saleB,
+          saleId: saleB,
+          kind: 'DEE',
+        })
+      ).rejects.toMatchObject({
+        cause: {
+          errorCode: 'FISCAL_DOCUMENT_NUMBER_TAKEN',
+          details: { documentNumber: 'P11', resolutionId: siteB.resolutionId },
+        },
+      });
+      const siteBRange = await db
+        .select({ currentNumber: fiscalNumberingResolutions.currentNumber })
+        .from(fiscalNumberingResolutions)
+        .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId))
+        .get();
+      expect(siteBRange?.currentNumber).toBe(0);
+      expect(
+        await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.sourceId, saleB)).get()
+      ).toBeUndefined();
+    } finally {
+      await db
+        .update(fiscalNumberingResolutions)
+        .set({ prefix: original!.prefix })
+        .where(eq(fiscalNumberingResolutions.id, harness.resolutionId));
+    }
+  });
 });
