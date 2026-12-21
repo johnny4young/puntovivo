@@ -270,7 +270,6 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         '0124_anonymized_customer_deliveries',
         '0125_unique_product_barcodes',
         '0126_customer_credit_due_dates',
-        '0127_fiscal_documents_hash_kind',
       ].includes(entry.tag)
     ) {
       // A later marker skips every earlier entry in Drizzle. The exact

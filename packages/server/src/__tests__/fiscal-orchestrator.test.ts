@@ -1258,7 +1258,8 @@ describe('fiscal orchestrator emission', () => {
     const first = db.transaction(
       tx =>
         advanceFiscalConsecutive(tx, {
-          resolution: { id: harness.resolutionId, currentNumber: 0 },
+          resolution: { id: harness.resolutionId, currentNumber: 0, toNumber: 1000 },
+          consecutive: 1,
           tenantId: harness.tenantId,
           siteId: harness.siteId,
           kind: 'DEE',
@@ -1273,7 +1274,8 @@ describe('fiscal orchestrator emission', () => {
       db.transaction(
         tx =>
           advanceFiscalConsecutive(tx, {
-            resolution: { id: harness.resolutionId, currentNumber: 0 },
+            resolution: { id: harness.resolutionId, currentNumber: 0, toNumber: 1000 },
+            consecutive: 1,
             tenantId: harness.tenantId,
             siteId: harness.siteId,
             kind: 'DEE',
@@ -1292,7 +1294,8 @@ describe('fiscal orchestrator emission', () => {
       db.transaction(
         tx =>
           advanceFiscalConsecutive(tx, {
-            resolution: { id: harness.resolutionId, currentNumber: 1 },
+            resolution: { id: harness.resolutionId, currentNumber: 1, toNumber: 1000 },
+            consecutive: 2,
             tenantId: harness.tenantId,
             siteId: 'other-site',
             kind: 'DEE',
@@ -1305,6 +1308,42 @@ describe('fiscal orchestrator emission', () => {
         cause: expect.objectContaining({ errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED' }),
       })
     );
+  });
+
+  it('advanceFiscalConsecutive refuses a consecutive outside the unissued part of the range', async () => {
+    const db = getDatabase();
+    const range = db
+      .select()
+      .from(fiscalNumberingResolutions)
+      .where(eq(fiscalNumberingResolutions.id, harness.resolutionId))
+      .get()!;
+    for (const consecutive of [range.currentNumber, range.toNumber + 1]) {
+      expect(() =>
+        db.transaction(
+          tx =>
+            advanceFiscalConsecutive(tx, {
+              resolution: range,
+              consecutive,
+              tenantId: harness.tenantId,
+              siteId: harness.siteId,
+              kind: 'DEE',
+              now: new Date().toISOString(),
+            }),
+          { behavior: 'immediate' }
+        )
+      ).toThrow(
+        expect.objectContaining({
+          cause: expect.objectContaining({ errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED' }),
+        })
+      );
+    }
+    expect(
+      db
+        .select({ currentNumber: fiscalNumberingResolutions.currentNumber })
+        .from(fiscalNumberingResolutions)
+        .where(eq(fiscalNumberingResolutions.id, harness.resolutionId))
+        .get()?.currentNumber
+    ).toBe(range.currentNumber);
   });
 
   it('produces identical CO numbering format across enqueue and durable intent paths', async () => {
@@ -1393,5 +1432,92 @@ describe('fiscal orchestrator emission', () => {
       .where(eq(fiscalNumberingResolutions.id, harness.resolutionId))
       .get();
     expect(resolution?.currentNumber).toBe(2);
+  });
+
+  it('skips a number another range already issued and refuses only when the range runs out', async () => {
+    const db = getDatabase();
+    const original = await db
+      .select({ prefix: fiscalNumberingResolutions.prefix })
+      .from(fiscalNumberingResolutions)
+      .where(eq(fiscalNumberingResolutions.id, harness.resolutionId))
+      .get();
+    // Two ranges registered before cross-prefix checks: P + 11 and P1 + 1 both read P11.
+    await db
+      .update(fiscalNumberingResolutions)
+      .set({ prefix: 'P', currentNumber: 10 })
+      .where(eq(fiscalNumberingResolutions.id, harness.resolutionId));
+    const siteB = await seedSecondSiteResolution(harness, 'collide');
+    await db
+      .update(fiscalNumberingResolutions)
+      .set({ prefix: 'P1', currentNumber: 0 })
+      .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId));
+    try {
+      const saleA = await seedCompletedSale({
+        harness,
+        saleNumber: 'COLLIDE-A-0001',
+        customerId: harness.customerId,
+      });
+      const saleB = await seedCompletedSale({
+        harness: siteB,
+        saleNumber: 'COLLIDE-B-0001',
+        customerId: harness.customerId,
+      });
+      const issued = await emitViaOutbox({
+        tenantId: harness.tenantId,
+        userId: harness.userId,
+        source: 'sale',
+        sourceId: saleA,
+        saleId: saleA,
+        kind: 'DEE',
+      });
+      expect(issued?.documentNumber).toBe('P11');
+
+      const emitB = () =>
+        emitViaOutbox({
+          tenantId: harness.tenantId,
+          userId: harness.userId,
+          source: 'sale',
+          sourceId: saleB,
+          saleId: saleB,
+          kind: 'DEE',
+        });
+      const siteBRange = () =>
+        db
+          .select({
+            currentNumber: fiscalNumberingResolutions.currentNumber,
+            toNumber: fiscalNumberingResolutions.toNumber,
+          })
+          .from(fiscalNumberingResolutions)
+          .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId))
+          .get();
+      const { toNumber } = (await siteBRange())!;
+      // With P11 taken, a range ending at 1 has nothing left to issue.
+      await db
+        .update(fiscalNumberingResolutions)
+        .set({ toNumber: 1 })
+        .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId));
+      await expect(emitB()).rejects.toMatchObject({
+        cause: {
+          errorCode: 'FISCAL_DOCUMENT_NUMBER_TAKEN',
+          details: { resolutionId: siteB.resolutionId },
+        },
+      });
+      expect((await siteBRange())?.currentNumber).toBe(0);
+      expect(
+        await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.sourceId, saleB)).get()
+      ).toBeUndefined();
+
+      await db
+        .update(fiscalNumberingResolutions)
+        .set({ toNumber })
+        .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId));
+      expect((await emitB())?.documentNumber).toBe('P12');
+      expect((await siteBRange())?.currentNumber).toBe(2);
+    } finally {
+      await db
+        .update(fiscalNumberingResolutions)
+        .set({ prefix: original!.prefix })
+        .where(eq(fiscalNumberingResolutions.id, harness.resolutionId));
+    }
   });
 });

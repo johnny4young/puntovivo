@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent } from '@testing-library/react';
-import { render, screen } from '@/test/utils';
+import { render, screen, within } from '@/test/utils';
 import { SaleDetailsFiscalBlock } from './SaleDetailsFiscalBlock';
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
@@ -133,6 +133,36 @@ describe('SaleDetailsFiscalBlock', () => {
     // focuses on the country-neutral heading + loading affordance.
     expect(screen.getByRole('heading', { name: 'Fiscal XML' })).toBeInTheDocument();
     expect(screen.getByTestId('cfdi-xml-loading')).toBeInTheDocument();
+  });
+
+  it('names the credit note identifier CUDE inside the XML modal', () => {
+    render(
+      <SaleDetailsFiscalBlock
+        isAdmin
+        fiscalDocuments={[
+          {
+            id: 'fd_nc',
+            source: 'return',
+            kind: 'NC',
+            cufe: 'a'.repeat(96),
+            documentNumber: 'NC-7',
+            ordinaryDocumentNumber: null,
+            contingencyType: null,
+            status: 'accepted',
+            maturity: 'certified',
+            qrPayload: null,
+            xmlRef: '<Invoice />',
+            resolution: null,
+            emittedAt: new Date().toISOString(),
+            countryCode: 'CO',
+          },
+        ]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /View XML/i }));
+
+    expect(within(screen.getByRole('dialog')).getByText('CUDE')).toBeInTheDocument();
   });
 
   it('labels mock evidence as local-only and never renders an authority link', () => {

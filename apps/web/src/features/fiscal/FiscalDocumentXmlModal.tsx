@@ -19,7 +19,7 @@ export interface FiscalDocumentXmlModalProps {
   documentId: string;
   /** CUFE, CUDE, UUID, or local identifier — shown as document metadata. */
   cufe: string;
-  /** Resolved identifier label (`CUFE`, `CUDE`, `CUDS`, `UUID`, `TED`, or local label). */
+  /** Label for `cufe` from `fiscalIdentifierLabelKey`; the generic label when absent. */
   identifierLabel?: string | undefined;
   /** Country pack document number — shown as document metadata. */
   documentNumber: string;

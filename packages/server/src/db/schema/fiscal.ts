@@ -9,7 +9,6 @@
  * @module db/schema/fiscal
  */
 import {
-  check,
   foreignKey,
   index,
   integer,
@@ -19,7 +18,6 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
 import { relations, sql } from 'drizzle-orm';
-import { FISCAL_HASH_KINDS, type FiscalHashKind } from '@puntovivo/shared/dian-identifier';
 import { moneyPositiveChecks, nowIso, sqliteNow } from './base.js';
 import { sites, tenants, users } from './auth.js';
 import { customers } from './customers.js';
@@ -53,10 +51,6 @@ import { countryCatalog, fiscalIdentificationTypes } from './config.js';
 /** Kinds of fiscal documents DIAN recognises for POS / e-invoicing. */
 export const fiscalDocumentKindEnum = ['DEE', 'FEV', 'NC', 'ND'] as const;
 export type FiscalDocumentKind = (typeof fiscalDocumentKindEnum)[number];
-
-/** Colombian DIAN hash identifier kinds stored in `fiscal_documents.hash_kind` (NULL for non-CO packs). */
-export const fiscalHashKindEnum = FISCAL_HASH_KINDS;
-export type { FiscalHashKind };
 
 /**
  * Lifecycle states a fiscal document can occupy.
@@ -202,12 +196,10 @@ export const fiscalDocuments = sqliteTable(
     consecutive: integer('consecutive').notNull(),
     documentNumber: text('document_number').notNull(),
     /**
-     * Authority hash identifier (CUFE/CUDE for CO, UUID for MX, TED for CL).
-     * 96-char hex string computed via SHA-384 for DIAN. Unique.
+     * CUFE (Código Único de Factura Electrónica). 96-char hex string
+     * computed via SHA-384 per DIAN Resolución 165/2023. Unique.
      */
     cufe: text('cufe').notNull(),
-    /** DIAN hash discriminator (`CUFE` / `CUDE` / `CUDS`); NULL for non-CO providers. */
-    hashKind: text('hash_kind', { enum: fiscalHashKindEnum }),
     status: text('status', { enum: fiscalDocumentStatusEnum }).notNull().default('pending'),
     // --- Buyer snapshot (frozen at emission) ---------------------------------
     /** null when consumidor final; otherwise the source customer id. */
@@ -280,10 +272,6 @@ export const fiscalDocuments = sqliteTable(
     ...moneyPositiveChecks('fiscal_documents_tax', table.taxAmount),
     ...moneyPositiveChecks('fiscal_documents_discount', table.discountAmount),
     ...moneyPositiveChecks('fiscal_documents_total', table.totalAmount),
-    check(
-      'fiscal_documents_hash_kind_check',
-      sql`${table.hashKind} IS NULL OR ${table.hashKind} IN ('CUFE', 'CUDE', 'CUDS')`
-    ),
     // composite FK against `fiscal_identification_types`
     // PK (country_code, code). Replaces the legacy single-column FK
     // to `dian_identification_types.code` so SAT / SUNAT / SII rows

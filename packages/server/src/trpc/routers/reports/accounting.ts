@@ -33,7 +33,6 @@ import {
   auditLogs,
   cashSessions,
   fiscalDocuments,
-  type FiscalHashKind,
   saleItemTaxComponents,
   saleReturnItems,
   saleReturnItemTaxComponents,
@@ -142,8 +141,6 @@ export interface AccountingVoucher {
    * fiscal reference.
    */
   fiscalCufe: string | null;
-  /** DIAN hash kind (`CUFE` / `CUDE` / `CUDS`) when confirmed; NULL for non-CO or unconfirmed docs. */
-  fiscalHashKind: FiscalHashKind | null;
   /** Emission status, so the export can label an unconfirmed document. */
   fiscalStatus: string | null;
   /**
@@ -550,7 +547,6 @@ export const accountingReportsRouter = router({
               sourceId: fiscalDocuments.sourceId,
               documentNumber: fiscalDocuments.documentNumber,
               cufe: fiscalDocuments.cufe,
-              hashKind: fiscalDocuments.hashKind,
               status: fiscalDocuments.status,
               emittedAt: fiscalDocuments.emittedAt,
             })
@@ -568,7 +564,6 @@ export const accountingReportsRouter = router({
                   sourceId: fiscalDocuments.sourceId,
                   documentNumber: fiscalDocuments.documentNumber,
                   cufe: fiscalDocuments.cufe,
-                  hashKind: fiscalDocuments.hashKind,
                   status: fiscalDocuments.status,
                   emittedAt: fiscalDocuments.emittedAt,
                 })
@@ -587,7 +582,6 @@ export const accountingReportsRouter = router({
                   sourceId: fiscalDocuments.sourceId,
                   documentNumber: fiscalDocuments.documentNumber,
                   cufe: fiscalDocuments.cufe,
-                  hashKind: fiscalDocuments.hashKind,
                   status: fiscalDocuments.status,
                   emittedAt: fiscalDocuments.emittedAt,
                 })
@@ -686,34 +680,19 @@ export const accountingReportsRouter = router({
     };
     const buildFiscalMap = (
       rows: typeof saleFiscalRows
-    ): Map<
-      string,
-      {
-        documentNumber: string | null;
-        cufe: string | null;
-        hashKind: FiscalHashKind | null;
-        status: string;
-      }
-    > => {
+    ): Map<string, { documentNumber: string | null; cufe: string | null; status: string }> => {
       const result = new Map<
         string,
-        {
-          documentNumber: string | null;
-          cufe: string | null;
-          hashKind: FiscalHashKind | null;
-          status: string;
-        }
+        { documentNumber: string | null; cufe: string | null; status: string }
       >();
       const orderedRows = [...rows].sort((a, b) =>
         (a.emittedAt ?? '').localeCompare(b.emittedAt ?? '')
       );
       for (const doc of orderedRows) {
         if (doc.sourceId !== null) {
-          const confirmed = CONFIRMED_FISCAL_STATUSES.has(doc.status);
           result.set(doc.sourceId, {
             documentNumber: doc.documentNumber,
-            cufe: confirmed ? doc.cufe : null,
-            hashKind: confirmed ? doc.hashKind : null,
+            cufe: CONFIRMED_FISCAL_STATUSES.has(doc.status) ? doc.cufe : null,
             status: doc.status,
           });
         }
@@ -832,7 +811,6 @@ export const accountingReportsRouter = router({
         payments,
         fiscalDocumentNumber: fiscal?.documentNumber ?? null,
         fiscalCufe: fiscal?.cufe ?? null,
-        fiscalHashKind: fiscal?.hashKind ?? null,
         fiscalStatus: fiscal?.status ?? null,
         refundAmount: row.refundAmount,
         taxReconciled,
