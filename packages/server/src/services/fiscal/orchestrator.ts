@@ -19,6 +19,7 @@ export {
   materializeNextFiscalEmissionIntent,
   prepareSaleFiscalIntent,
   rearmClockSkewBlockedIntents,
+  restampRetriedClockSkewIntent,
   rearmConfigurationBlockedIntents,
   refreshBlockedIntentIssuerContract,
   sweepStaleFiscalIntentClaims,

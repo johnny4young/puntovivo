@@ -48,7 +48,10 @@ export function evaluateFiscalClockSkew(input: EvaluateFiscalClockSkewInput): Cl
   const stalenessMs = input.stalenessMs ?? DEFAULT_CLOCK_SKEW_STALENESS_MS;
   const absSkewMs = Math.abs(input.lastClockSkewMs);
 
-  if (measuredAtMs > nowMs + CLOCK_SKEW_BACKWARD_GRACE_MS) {
+  // Earlier than both the local and the DIAN time of the measurement: a clock
+  // corrected toward DIAN time is not a backward jump.
+  const earliestMeasurementMs = Math.min(measuredAtMs, measuredAtMs - input.lastClockSkewMs);
+  if (earliestMeasurementMs > nowMs + CLOCK_SKEW_BACKWARD_GRACE_MS) {
     return { state: 'blocked', stale: true, reason: 'clock_jumped_backward', absSkewMs };
   }
 

@@ -187,6 +187,21 @@ describe('FiscalHealthPanel', () => {
     await vi.waitFor(() => expect(fiscalIntentListInvalidate).toHaveBeenCalledTimes(1));
   });
 
+  it('tells the operator to fix the clock for a clock-skew obligation', () => {
+    mockIntentRows = [
+      {
+        id: 'intent-clock',
+        saleNumber: 'VTA-000011',
+        kind: 'DEE',
+        status: 'blocked',
+        reason: 'clock_skew_exceeded',
+        createdAt: '2026-05-05T12:00:00.000Z',
+      },
+    ];
+    render(<FiscalHealthPanel />);
+    expect(screen.getByText(/Check clock/)).toBeInTheDocument();
+  });
+
   it('triggers the retry mutation on admin click', async () => {
     mockFiscalRows = [
       {

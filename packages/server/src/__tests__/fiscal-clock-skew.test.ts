@@ -8,6 +8,7 @@ import {
   companies,
   customers,
   fiscalDocuments,
+  fiscalEmissionIntents,
   fiscalNumberingResolutions,
   fiscalOutbox,
   products,
@@ -23,6 +24,7 @@ import type {
   FiscalAdapterIssueInput,
   FiscalAdapterIssueResult,
 } from '../services/fiscal/adapter.js';
+import { FiscalProviderError } from '../services/fiscal/errors.js';
 import { createFiscalWorker } from '../services/fiscal/fiscal-worker.js';
 import { withLiveFiscalSecrets } from '../services/fiscal/issuer-context.js';
 import {
@@ -196,6 +198,16 @@ describe('evaluateFiscalClockSkew (pure)', () => {
         nowMs: baseNow,
       })
     ).toEqual({ state: 'ok', stale: true, absSkewMs: 2_000 });
+  });
+  it('does not read a clock corrected toward DIAN time as a backward jump', () => {
+    const measuredAtMs = baseNow;
+    expect(
+      evaluateFiscalClockSkew({
+        lastClockSkewMs: 120_000,
+        lastClockSkewMeasuredAt: new Date(measuredAtMs).toISOString(),
+        nowMs: measuredAtMs - 115_000,
+      })
+    ).toEqual({ state: 'warn', stale: false, absSkewMs: 120_000 });
   });
 });
 
@@ -775,5 +787,318 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     expect(co.clockSkewThresholdSeconds).toBe(600);
     // Client-injected lastClockSkewMs=0 was ignored; server measurement stays 420_000.
     expect(co.lastClockSkewMs).toBe(420_000);
+  });
+
+  const STALE_REQUESTED_AT = '2020-01-15T10:00:00.000Z';
+
+  function measureSkew(tenantId: string, clockSkewMs: number, atMs = Date.now()) {
+    recordCoClockSkewMeasurement(
+      getDatabase(),
+      tenantId,
+      {
+        serverDateIso: new Date(atMs - clockSkewMs).toISOString(),
+        clockSkewMs,
+        measuredAtIso: new Date(atMs).toISOString(),
+      },
+      { force: true }
+    );
+  }
+
+  /** A sale intent blocked on clock skew, stored with a stale stamp so a restamp is visible. */
+  async function seedClockBlockedIntent(h: Awaited<ReturnType<typeof seedTenant>>, ref: string) {
+    const db = getDatabase();
+    const saleId = await h.seedSale(ref);
+    const prepared = await prepareSaleFiscalIntent({
+      db,
+      tenantId: h.tenantId,
+      userId: h.userId,
+      saleId,
+      siteId: h.siteId,
+      customerId: h.customerId,
+      paymentMethod: 'cash',
+      amounts: { subtotal: 100, taxAmount: 19, discountAmount: 0, total: 119 },
+      lines: [
+        {
+          lineNumber: 1,
+          productId: h.productId,
+          productName: 'Prod',
+          productSku: 'SKU',
+          quantity: 1,
+          unitPrice: 100,
+          discountAmount: 0,
+          taxRate: 19,
+          taxKind: 'iva',
+          taxAmount: 19,
+          lineTotal: 119,
+          unitStandardCode: null,
+        },
+      ],
+      completedAt: new Date().toISOString(),
+      log: silentLog,
+      kind: 'DEE',
+    });
+    expect(prepared?.lastError).toMatchObject({ reason: 'clock_skew_exceeded' });
+    db.transaction(
+      tx =>
+        insertFiscalIntentInTransaction(tx, {
+          ...prepared!,
+          payload: { ...prepared!.payload, requestedAt: STALE_REQUESTED_AT },
+        }),
+      { behavior: 'immediate' }
+    );
+    return prepared!.id;
+  }
+
+  function readIntent(id: string) {
+    const row = getDatabase()
+      .select({ status: fiscalEmissionIntents.status, payload: fiscalEmissionIntents.payload })
+      .from(fiscalEmissionIntents)
+      .where(eq(fiscalEmissionIntents.id, id))
+      .get();
+    return {
+      status: row?.status,
+      requestedAt: (row?.payload as { requestedAt?: string }).requestedAt,
+    };
+  }
+
+  it('re-arms clock-skew intents on a settings save only when the threshold changes', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-SAVE-1');
+
+    measureSkew(h.tenantId, 120_000);
+    await h.caller.fiscalSettings.updateCo({ clockSkewThresholdSeconds: 300 });
+    expect(readIntent(intentId).status).toBe('blocked');
+
+    measureSkew(h.tenantId, 10_000);
+    await h.caller.fiscalSettings.updateCo({ clockSkewThresholdSeconds: 400 });
+    const rearmed = readIntent(intentId);
+    expect(rearmed.status).not.toBe('blocked');
+    expect(rearmed.requestedAt).not.toBe(STALE_REQUESTED_AT);
+  });
+
+  it('restamps intents re-armed by a clock check that lands in the warning band', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-CHECK-1');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async () =>
+          new Response(null, { headers: { Date: new Date(Date.now() - 120_000).toUTCString() } })
+      );
+    try {
+      const result = await h.caller.fiscalSettings.checkDianClock();
+      expect(result.evaluation.state).toBe('warn');
+      expect(result.rearmedIntents).toBe(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(readIntent(intentId).requestedAt).not.toBe(STALE_REQUESTED_AT);
+  });
+
+  it('restamps a clock-skew intent retried once the clock is in sync', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-RETRY-1');
+    measureSkew(h.tenantId, 5_000);
+    await h.caller.reports.fiscal.retryIntent({ intentId });
+    expect(readIntent(intentId).requestedAt).not.toBe(STALE_REQUESTED_AT);
+  });
+
+  function workerHarness(
+    issue: (input: FiscalAdapterIssueInput) => Promise<FiscalAdapterIssueResult>,
+    probeSkewMs: { value: number },
+    clock: { nowMs: number }
+  ) {
+    let probes = 0;
+    const adapter: FiscalAdapter = {
+      providerId: 'mock-co',
+      countryCode: 'CO',
+      maturity: 'draft',
+      capabilities: {
+        transmits: true,
+        supportsFetchStatus: false,
+        supportsDebitNote: true,
+        supportsVoid: true,
+      },
+      validateConfig: async () => ({ ok: true, issues: [] }),
+      issue,
+      voidDocument: async () => ({
+        cufe: 'v'.repeat(96),
+        status: 'voided',
+        providerId: 'mock-co',
+        providerResponse: null,
+        xmlRef: null,
+      }),
+      fetchStatus: async () => 'accepted',
+    };
+    const worker = createFiscalWorker({
+      db: getDatabase(),
+      resolveAdapter: () => adapter,
+      now: () => clock.nowMs,
+      sentPollIntervalMs: 1,
+      probeClock: async () => {
+        probes += 1;
+        return {
+          serverDateIso: new Date(clock.nowMs - probeSkewMs.value).toISOString(),
+          clockSkewMs: probeSkewMs.value,
+          measuredAtIso: new Date(clock.nowMs).toISOString(),
+        };
+      },
+    });
+    return { worker, probes: () => probes };
+  }
+
+  async function enqueueSale(h: Awaited<ReturnType<typeof seedTenant>>, ref: string) {
+    const saleId = await h.seedSale(ref);
+    const queued = await enqueueFiscalEmission({
+      db: getDatabase(),
+      tenantId: h.tenantId,
+      userId: h.userId,
+      source: 'sale',
+      sourceId: saleId,
+      saleId,
+      kind: 'DEE',
+      log: silentLog,
+    });
+    return queued!.id;
+  }
+
+  function readOutbox(documentId: string) {
+    return getDatabase()
+      .select({ payload: fiscalOutbox.payload, lastError: fiscalOutbox.lastError })
+      .from(fiscalOutbox)
+      .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+      .get();
+  }
+
+  function makeDue(documentId: string) {
+    getDatabase()
+      .update(fiscalOutbox)
+      .set({ nextRetryAt: null })
+      .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+      .run();
+  }
+
+  const accepted = (input: FiscalAdapterIssueInput): FiscalAdapterIssueResult => ({
+    cufe: nanoid(32).padEnd(96, 'c'),
+    status: 'accepted',
+    providerId: 'mock-co',
+    providerResponse: { isValid: true },
+    xmlRef: `<Invoice><cbc:IssueTime>${input.issueTime}</cbc:IssueTime></Invoice>`,
+  });
+  const unconfirmed = () =>
+    new FiscalProviderError('UNKNOWN', { message: 'no answer', providerCode: 'SEND_UNCONFIRMED' });
+
+  it('keeps an unconfirmed send across a clock-skew defer and signs it again unchanged', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 0,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const documentId = await enqueueSale(h, 'CS-UNCONF-1');
+    const inputs: FiscalAdapterIssueInput[] = [];
+    const probe = { value: 600_000 };
+    const clock = { nowMs: Date.now() };
+    const { worker } = workerHarness(
+      async input => {
+        inputs.push(input);
+        if (inputs.length === 1) throw unconfirmed();
+        return accepted(input);
+      },
+      probe,
+      clock
+    );
+
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(1);
+
+    measureSkew(h.tenantId, 600_000, clock.nowMs);
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(1);
+    expect(readOutbox(documentId)?.lastError).toMatchObject({
+      details: { providerCode: 'SEND_UNCONFIRMED' },
+    });
+
+    probe.value = 0;
+    clock.nowMs += 120_000;
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]?.submissionUnconfirmed).toBe(true);
+    expect(inputs[1]?.issueTime).toBe(inputs[0]?.issueTime);
+  });
+
+  it('persists a clock-skew restamp so a retry signs the same issue time', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 0,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const documentId = await enqueueSale(h, 'CS-RESTAMP-1');
+    const original = readOutbox(documentId)?.payload as { adapterInput: FiscalAdapterIssueInput };
+    const inputs: FiscalAdapterIssueInput[] = [];
+    const probe = { value: 600_000 };
+    const clock = { nowMs: Date.now() };
+    const { worker } = workerHarness(
+      async input => {
+        inputs.push(input);
+        if (inputs.length === 1) throw unconfirmed();
+        return accepted(input);
+      },
+      probe,
+      clock
+    );
+
+    measureSkew(h.tenantId, 600_000, clock.nowMs);
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(0);
+
+    probe.value = 5_000;
+    clock.nowMs += 120_000;
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.issueTime).not.toBe(original.adapterInput.issueTime);
+    const stored = readOutbox(documentId)?.payload as { adapterInput: FiscalAdapterIssueInput };
+    expect(stored.adapterInput.issueTime).toBe(inputs[0]?.issueTime);
+
+    clock.nowMs += 120_000;
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]?.issueTime).toBe(inputs[0]?.issueTime);
+    const doc = getDatabase()
+      .select({ emittedAt: fiscalDocuments.emittedAt })
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, documentId))
+      .get();
+    expect(doc?.emittedAt).toBe(new Date(clock.nowMs - 120_000).toISOString());
+  });
+
+  it('probes the DIAN clock once per tenant while several documents wait on skew', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 0,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    await enqueueSale(h, 'CS-PROBE-1');
+    await enqueueSale(h, 'CS-PROBE-2');
+    const clock = { nowMs: Date.now() };
+    const { worker, probes } = workerHarness(
+      async input => accepted(input),
+      { value: 600_000 },
+      clock
+    );
+
+    measureSkew(h.tenantId, 600_000, clock.nowMs);
+    await worker.tickOnce(h.tenantId);
+    await worker.tickOnce(h.tenantId);
+    expect(probes()).toBe(1);
   });
 });

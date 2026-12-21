@@ -61,6 +61,7 @@
         "original_dee_contract_changed": "The original invoice uses a different country or provider contract.",
         "monetary_total_mismatch": "The document totals do not reconcile with its lines and charges. Retrying does not fix it.",
         "charge_exceeds_total": "The tip or the service charge is larger than the sale total. Void the sale and record it again with a smaller amount.",
+        "clock_skew_exceeded": "The computer time does not match DIAN. Correct the computer date and time and press Check clock in Set up the business → Fiscal.",
         "invalid_discrepancy_response": "The correction concept is not valid for the original document.",
         "FISCAL_INTENT_MATERIALIZATION_FAILED": "Document creation failed and remains safely queued."
       }

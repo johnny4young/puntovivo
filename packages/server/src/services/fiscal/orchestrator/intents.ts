@@ -556,15 +556,42 @@ export function rearmConfigurationBlockedIntents(
   return rearmed;
 }
 
+/** Moves a clock-skew blocked intent to the current time, the moment it is really issued. */
+export function restampClockSkewIntentPayload(
+  payload: FiscalEmissionIntentPayloadV1,
+  now: Date,
+  timezone: string
+): FiscalEmissionIntentPayloadV1 {
+  return {
+    ...payload,
+    requestedAt: now.toISOString(),
+    adapterInput: { ...payload.adapterInput, ...splitIssueTimestamp(now, timezone) },
+  };
+}
+
 /**
- * Re-arm intents blocked specifically on `clock_skew_exceeded`.
- *
- * When `restampTimestamps` is true (fresh DIAN clock probe confirmed local
- * clock is now within warning bounds), updates `payload.requestedAt`,
- * `payload.adapterInput.issueDate`, and `payload.adapterInput.issueTime`
- * atomically so resolution validity checks and `emitted_at` match the
- * corrected system clock. When false (admin threshold override without clock
- * fix), preserves the original timestamps and records the override in audit.
+ * The payload a manually retried clock-skew intent should carry: restamped
+ * once the live clock is in sync, otherwise `null` to keep the stored one.
+ */
+export function restampRetriedClockSkewIntent(
+  payload: unknown,
+  lastError: unknown,
+  liveSettings: Record<string, unknown>,
+  now: Date,
+  timezone: string
+): FiscalEmissionIntentPayloadV1 | null {
+  if (!isPlainRecord(lastError) || lastError.reason !== 'clock_skew_exceeded') return null;
+  if (!isIntentPayloadV1(payload) || payload.countryCode !== 'CO') return null;
+  if (evaluateCoClockSkew(readCoFiscalSettings(liveSettings), now.getTime()).state !== 'ok') {
+    return null;
+  }
+  return restampClockSkewIntentPayload(payload, now, timezone);
+}
+
+/**
+ * Re-arm intents blocked on `clock_skew_exceeded`. `restampTimestamps` moves
+ * them to the current time when the clock is now trustworthy; otherwise the
+ * sale time is kept.
  */
 export function rearmClockSkewBlockedIntents(
   tx: DatabaseInstance,
@@ -600,15 +627,8 @@ export function rearmClockSkewBlockedIntents(
     if (!isPlainRecord(row.lastError) || row.lastError.reason !== 'clock_skew_exceeded') continue;
     if (!isIntentPayloadV1(row.payload) || row.payload.countryCode !== args.countryCode) continue;
 
-    const nextPayload: FiscalEmissionIntentPayloadV1 = args.restampTimestamps
-      ? {
-          ...row.payload,
-          requestedAt: nowIso,
-          adapterInput: {
-            ...row.payload.adapterInput,
-            ...splitIssueTimestamp(nowDate, timezone),
-          },
-        }
+    const nextPayload = args.restampTimestamps
+      ? restampClockSkewIntentPayload(row.payload, nowDate, timezone)
       : row.payload;
 
     tx.update(fiscalEmissionIntents)

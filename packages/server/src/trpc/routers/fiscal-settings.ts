@@ -69,7 +69,6 @@ import {
   type CoFiscalSettingsPatch,
 } from '../../services/fiscal/packs/co/settings.js';
 import {
-  DEFAULT_CLOCK_SKEW_WARN_SECONDS,
   evaluateCoClockSkew,
   recordCoClockSkewMeasurement,
 } from '../../services/fiscal/packs/co/clock-skew.js';
@@ -416,6 +415,7 @@ export const fiscalSettingsRouter = router({
     let nextCo = readCoFiscalSettings(null);
     const restoredDocIds: string[] = [];
     let validation = validateCoIssuerProfile(nextCo);
+    const { timezone } = await resolveTenantLocale(ctx.db, ctx.tenantId);
 
     const rearmed = ctx.db.transaction(tx => {
       const tenantRow = tx
@@ -564,15 +564,16 @@ export const fiscalSettingsRouter = router({
         countryCode: 'CO',
         liveSettings: nextSettings,
       });
-      if (input.clockSkewThresholdSeconds !== undefined) {
+      if (beforeCo.clockSkewThresholdSeconds !== nextCo.clockSkewThresholdSeconds) {
         const skewAfter = evaluateCoClockSkew(nextCo);
         if (skewAfter.state !== 'blocked') {
           totalRearmed += rearmClockSkewBlockedIntents(tx, {
             tenantId: ctx.tenantId,
             actorId: ctx.user!.id,
             countryCode: 'CO',
-            // Admin raised threshold without recalibrating clock: keep original timestamps.
-            restampTimestamps: false,
+            // A threshold raised over a clock that is still off keeps the sale time.
+            restampTimestamps: skewAfter.state === 'ok',
+            timezone,
           });
         }
       }
@@ -596,7 +597,7 @@ export const fiscalSettingsRouter = router({
   /**
    * Credential-free DIAN HTTP clock probe. Measures local-vs-DIAN clock skew,
    * persists telemetry on `tenants.settings.fiscal.co`, and re-arms clock-skew
-   * blocked intents (re-stamping timestamps when now within warning bounds).
+   * blocked intents with the current time once the clock is within threshold.
    */
   checkDianClock: adminProcedure.mutation(async ({ ctx }) => {
     const currentSettings = await readTenantSettings(ctx.db, ctx.tenantId);
@@ -624,15 +625,14 @@ export const fiscalSettingsRouter = router({
     let rearmedIntents = 0;
     if (evaluation.state !== 'blocked') {
       const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
-      const restampTimestamps =
-        Math.abs(sample.clockSkewMs) <= DEFAULT_CLOCK_SKEW_WARN_SECONDS * 1_000;
       rearmedIntents = ctx.db.transaction(
         tx =>
           rearmClockSkewBlockedIntents(tx, {
             tenantId: ctx.tenantId,
             actorId: ctx.user!.id,
             countryCode: 'CO',
-            restampTimestamps,
+            // The fresh measurement is within the threshold the stamps were blocked on.
+            restampTimestamps: true,
             timezone: locale.timezone,
           }),
         { behavior: 'immediate' }

@@ -59,7 +59,11 @@ import {
   contingencyResolutionNumber,
   ordinaryDocumentNumber,
 } from '../../../services/fiscal/ordinary-number.js';
-import { refreshBlockedIntentIssuerContract } from '../../../services/fiscal/orchestrator.js';
+import {
+  refreshBlockedIntentIssuerContract,
+  restampRetriedClockSkewIntent,
+} from '../../../services/fiscal/orchestrator.js';
+import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
 /**
  * resolve a stored `providerId` to its pack maturity so the
@@ -766,7 +770,9 @@ export const fiscalReportsRouter = router({
   retryIntent: adminProcedure
     .input(retryFiscalEmissionIntentInput)
     .mutation(async ({ ctx, input }) => {
-      const nowIso = new Date().toISOString();
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const { timezone } = await resolveTenantLocale(ctx.db, ctx.tenantId);
       const result = ctx.db.transaction(tx => {
         const row = tx
           .select({
@@ -814,12 +820,18 @@ export const fiscalReportsRouter = router({
           row.lastError,
           liveSettings
         );
+        const restampedPayload = restampRetriedClockSkewIntent(
+          row.payload,
+          row.lastError,
+          liveSettings,
+          now,
+          timezone
+        );
+        const nextPayload = refreshedPayload ?? restampedPayload;
         const updated = tx
           .update(fiscalEmissionIntents)
           .set({
-            ...(refreshedPayload
-              ? { payload: refreshedPayload as unknown as Record<string, unknown> }
-              : {}),
+            ...(nextPayload ? { payload: nextPayload as unknown as Record<string, unknown> } : {}),
             status: 'queued',
             attempts: row.status === 'dead_letter' ? 0 : row.attempts,
             nextRetryAt: null,
@@ -848,6 +860,7 @@ export const fiscalReportsRouter = router({
             status: 'queued',
             attempts: row.status === 'dead_letter' ? 0 : row.attempts,
             issuerContractRefreshed: refreshedPayload !== null,
+            ...(restampedPayload ? { timestampsRestamped: true } : {}),
           },
         });
         return { rearmed: true as const, status: 'queued' as const };
