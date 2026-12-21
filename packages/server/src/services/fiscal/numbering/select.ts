@@ -309,7 +309,7 @@ export function fiscalDocumentNumberTaken(
 export function advanceFiscalConsecutive(
   tx: DatabaseInstance,
   args: {
-    resolution: Pick<NumberingRange, 'id' | 'currentNumber'>;
+    resolution: Pick<NumberingRange, 'id' | 'currentNumber' | 'toNumber'>;
     /** The number issued; skipped numbers before it are spent with it. */
     consecutive: number;
     tenantId: string;
@@ -319,20 +319,25 @@ export function advanceFiscalConsecutive(
   }
 ): { consecutive: number } {
   const { consecutive } = args;
-  const updated = tx
-    .update(fiscalNumberingResolutions)
-    .set({ currentNumber: consecutive, updatedAt: args.now })
-    .where(
-      and(
-        eq(fiscalNumberingResolutions.id, args.resolution.id),
-        eq(fiscalNumberingResolutions.tenantId, args.tenantId),
-        eq(fiscalNumberingResolutions.siteId, args.siteId),
-        eq(fiscalNumberingResolutions.kind, args.kind),
-        eq(fiscalNumberingResolutions.currentNumber, args.resolution.currentNumber)
-      )
-    )
-    .run();
-  if (updated.changes !== 1) {
+  // Only a number this range has not issued yet can be issued.
+  const inRange =
+    consecutive > args.resolution.currentNumber && consecutive <= args.resolution.toNumber;
+  const changes = !inRange
+    ? 0
+    : tx
+        .update(fiscalNumberingResolutions)
+        .set({ currentNumber: consecutive, updatedAt: args.now })
+        .where(
+          and(
+            eq(fiscalNumberingResolutions.id, args.resolution.id),
+            eq(fiscalNumberingResolutions.tenantId, args.tenantId),
+            eq(fiscalNumberingResolutions.siteId, args.siteId),
+            eq(fiscalNumberingResolutions.kind, args.kind),
+            eq(fiscalNumberingResolutions.currentNumber, args.resolution.currentNumber)
+          )
+        )
+        .run().changes;
+  if (changes !== 1) {
     throwServerError({
       trpcCode: 'CONFLICT',
       errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED',

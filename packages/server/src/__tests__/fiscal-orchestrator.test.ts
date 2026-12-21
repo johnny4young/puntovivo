@@ -1258,7 +1258,7 @@ describe('fiscal orchestrator emission', () => {
     const first = db.transaction(
       tx =>
         advanceFiscalConsecutive(tx, {
-          resolution: { id: harness.resolutionId, currentNumber: 0 },
+          resolution: { id: harness.resolutionId, currentNumber: 0, toNumber: 1000 },
           consecutive: 1,
           tenantId: harness.tenantId,
           siteId: harness.siteId,
@@ -1274,7 +1274,7 @@ describe('fiscal orchestrator emission', () => {
       db.transaction(
         tx =>
           advanceFiscalConsecutive(tx, {
-            resolution: { id: harness.resolutionId, currentNumber: 0 },
+            resolution: { id: harness.resolutionId, currentNumber: 0, toNumber: 1000 },
             consecutive: 1,
             tenantId: harness.tenantId,
             siteId: harness.siteId,
@@ -1294,7 +1294,7 @@ describe('fiscal orchestrator emission', () => {
       db.transaction(
         tx =>
           advanceFiscalConsecutive(tx, {
-            resolution: { id: harness.resolutionId, currentNumber: 1 },
+            resolution: { id: harness.resolutionId, currentNumber: 1, toNumber: 1000 },
             consecutive: 2,
             tenantId: harness.tenantId,
             siteId: 'other-site',
@@ -1308,6 +1308,42 @@ describe('fiscal orchestrator emission', () => {
         cause: expect.objectContaining({ errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED' }),
       })
     );
+  });
+
+  it('advanceFiscalConsecutive refuses a consecutive outside the unissued part of the range', async () => {
+    const db = getDatabase();
+    const range = db
+      .select()
+      .from(fiscalNumberingResolutions)
+      .where(eq(fiscalNumberingResolutions.id, harness.resolutionId))
+      .get()!;
+    for (const consecutive of [range.currentNumber, range.toNumber + 1]) {
+      expect(() =>
+        db.transaction(
+          tx =>
+            advanceFiscalConsecutive(tx, {
+              resolution: range,
+              consecutive,
+              tenantId: harness.tenantId,
+              siteId: harness.siteId,
+              kind: 'DEE',
+              now: new Date().toISOString(),
+            }),
+          { behavior: 'immediate' }
+        )
+      ).toThrow(
+        expect.objectContaining({
+          cause: expect.objectContaining({ errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED' }),
+        })
+      );
+    }
+    expect(
+      db
+        .select({ currentNumber: fiscalNumberingResolutions.currentNumber })
+        .from(fiscalNumberingResolutions)
+        .where(eq(fiscalNumberingResolutions.id, harness.resolutionId))
+        .get()?.currentNumber
+    ).toBe(range.currentNumber);
   });
 
   it('produces identical CO numbering format across enqueue and durable intent paths', async () => {
