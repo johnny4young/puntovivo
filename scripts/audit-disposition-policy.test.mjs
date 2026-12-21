@@ -94,11 +94,17 @@ function decide({ advisories, policy = policyWith([]), auditStatus = 1, producti
   });
 }
 
-test('the checked-in disposition file is valid and empty in the steady state', () => {
-  const result = validateAuditDispositions({ policy: REAL_POLICY, now: NOW });
+test('the checked-in disposition file is valid and carries only the plist toolchain acceptance', () => {
+  const result = validateAuditDispositions({
+    policy: REAL_POLICY,
+    now: new Date('2026-12-21T12:00:00.000Z'),
+  });
   assert.equal(result.owner, 'platform-maintainers');
-  assert.equal(result.dispositionCount, 0);
-  assert.equal(result.nextReviewBy, null);
+  assert.equal(result.dispositionCount, 1);
+  assert.equal(result.nextReviewBy, '2027-01-20');
+  const plist = result.byAdvisoryId.get('GHSA-rwwr-mcmf-whxp');
+  assert.equal(plist?.packageName, 'plist');
+  assert.equal(plist?.category, 'tooling-unreachable');
 });
 
 test('disposition metadata is mandatory and bounded', () => {
