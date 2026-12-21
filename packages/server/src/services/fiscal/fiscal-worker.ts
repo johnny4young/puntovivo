@@ -70,7 +70,7 @@ import {
 } from './packs/co/settings.js';
 import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
 import { getFiscalAdapter } from './registry.js';
-import { fiscalDocumentNumberTaken } from './numbering/select.js';
+import { firstFreeFiscalNumber, fiscalDocumentNumberTaken } from './numbering/select.js';
 import { withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
 import { projectFiscalDocumentAccepted } from '../events/projector.js';
@@ -496,6 +496,37 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   }
 
   /** Store a document signed in contingency; it waits for the provider without spending retries. */
+  /**
+   * Moves the contingency cursor past numbers another document already prints,
+   * so the adapter signs the next free one. Past the range end the adapter sees
+   * the range spent; the cursor is persisted with the signed document.
+   */
+  function skipTakenContingencyNumbers(
+    row: FiscalRow,
+    settings: Record<string, unknown> | undefined
+  ): Record<string, unknown> | undefined {
+    if (row.payload.countryCode !== 'CO' || !settings) return settings;
+    const co = readCoFiscalSettings(settings);
+    const { contingencyPrefix: prefix, contingencyRangeFrom: from, contingencyRangeTo: to } = co;
+    if (!co.contingencyResolutionNumber || !prefix || from === null || to === null) {
+      return settings;
+    }
+    const start = Math.max(from, (co.contingencyCurrentNumber ?? 0) + 1);
+    if (start > to) return settings;
+    const free = firstFreeFiscalNumber(db, {
+      tenantId: row.tenantId,
+      prefix,
+      from: start,
+      to,
+      countryCode: 'CO',
+      exceptDocumentId: row.payload.fiscalDocumentId,
+    });
+    const cursor = (free?.consecutive ?? to + 1) - 1;
+    return cursor === start - 1
+      ? settings
+      : mergeCoFiscalSettingsIntoTenantSettings(settings, { contingencyCurrentNumber: cursor });
+  }
+
   function persistContingency(
     tx: DatabaseInstance,
     row: FiscalRow,
@@ -634,9 +665,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
             })
           : adapter.issue({
               ...hydrateLegacyHeaderCharges(db, row.tenantId, payload.adapterInput),
-              tenantSettings: withLiveFiscalSecrets(
-                payload.adapterInput.tenantSettings,
-                liveTenantSettings
+              tenantSettings: skipTakenContingencyNumbers(
+                row,
+                withLiveFiscalSecrets(payload.adapterInput.tenantSettings, liveTenantSettings)
               ),
               submissionUnconfirmed,
               knownOutage,
@@ -662,7 +693,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         const nextRetryAt =
           outage?.nextProbeAt ?? blocked?.nextProbeAtIso ?? laterIso(sentPollIntervalMs);
         const contingencyNumber = response?.contingencyDocumentNumber;
-        // A registry range can print the same number; the document then waits with its own.
+        // Taken after the skip above ran: wait, and the next attempt signs a free number.
         if (
           typeof contingencyNumber === 'string' &&
           fiscalDocumentNumberTaken(db, row.tenantId, contingencyNumber, payload.fiscalDocumentId)

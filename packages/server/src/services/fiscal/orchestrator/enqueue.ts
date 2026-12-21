@@ -63,7 +63,6 @@ import {
 } from './snapshots.js';
 import {
   advanceFiscalConsecutive,
-  fiscalDocumentNumberTaken,
   nextFiscalNumber,
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -429,15 +428,18 @@ export async function enqueueFiscalEmission(args: {
       });
       if (!selection.ok) throwUnusable(selection.reason, selection.details);
       const resolution = selection.range;
-      const { consecutive, documentNumber } = nextFiscalNumber(resolution, adapter.countryCode);
-      if (fiscalDocumentNumberTaken(writeTx, tenantId, documentNumber)) {
+      const next = nextFiscalNumber(writeTx, tenantId, resolution, adapter.countryCode);
+      if (!next) {
         throwServerError({
           trpcCode: 'CONFLICT',
           errorCode: 'FISCAL_DOCUMENT_NUMBER_TAKEN',
-          message: 'Another fiscal document already carries the next number',
-          details: { resolutionId: resolution.id, documentNumber },
+          message: 'Other fiscal documents already carry every remaining number of the range',
+          details: {
+            resolutionId: resolution.id,
+          },
         });
       }
+      const { consecutive, documentNumber } = next;
       const adapterInput: FiscalAdapterIssueInput = {
         ...adapterTemplate,
         resolution: {
@@ -534,6 +536,7 @@ export async function enqueueFiscalEmission(args: {
 
       advanceFiscalConsecutive(writeTx, {
         resolution,
+        consecutive,
         tenantId,
         siteId: saleSite.siteId,
         kind,

@@ -66,7 +66,6 @@ import {
 } from './snapshots.js';
 import {
   advanceFiscalConsecutive,
-  fiscalDocumentNumberTaken,
   nextFiscalNumber,
   numberingEnvironmentFromSettings,
   peekNumberingRange,
@@ -680,13 +679,13 @@ function materializeClaimedIntent(
         incAmount: headerTaxTotals.incAmount,
       });
 
-      const { consecutive, documentNumber } = nextFiscalNumber(resolution, payload.countryCode);
-      if (fiscalDocumentNumberTaken(tx, row.tenantId, documentNumber)) {
+      const next = nextFiscalNumber(tx, row.tenantId, resolution, payload.countryCode);
+      if (!next) {
         throw new FiscalIntentBlockedError('numbering_document_number_taken', {
           resolutionId: resolution.id,
-          documentNumber,
         });
       }
+      const { consecutive, documentNumber } = next;
       const originalDocument =
         row.kind === 'NC' || row.kind === 'ND'
           ? resolveOriginalSaleFiscalDocument(tx, row.tenantId, row.saleId)
@@ -861,6 +860,7 @@ function materializeClaimedIntent(
 
       advanceFiscalConsecutive(tx, {
         resolution,
+        consecutive,
         tenantId: row.tenantId,
         siteId: payload.siteId,
         kind: row.kind,

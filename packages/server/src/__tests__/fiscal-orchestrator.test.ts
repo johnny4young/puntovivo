@@ -1259,6 +1259,7 @@ describe('fiscal orchestrator emission', () => {
       tx =>
         advanceFiscalConsecutive(tx, {
           resolution: { id: harness.resolutionId, currentNumber: 0 },
+          consecutive: 1,
           tenantId: harness.tenantId,
           siteId: harness.siteId,
           kind: 'DEE',
@@ -1274,6 +1275,7 @@ describe('fiscal orchestrator emission', () => {
         tx =>
           advanceFiscalConsecutive(tx, {
             resolution: { id: harness.resolutionId, currentNumber: 0 },
+            consecutive: 1,
             tenantId: harness.tenantId,
             siteId: harness.siteId,
             kind: 'DEE',
@@ -1293,6 +1295,7 @@ describe('fiscal orchestrator emission', () => {
         tx =>
           advanceFiscalConsecutive(tx, {
             resolution: { id: harness.resolutionId, currentNumber: 1 },
+            consecutive: 2,
             tenantId: harness.tenantId,
             siteId: 'other-site',
             kind: 'DEE',
@@ -1395,7 +1398,7 @@ describe('fiscal orchestrator emission', () => {
     expect(resolution?.currentNumber).toBe(2);
   });
 
-  it('refuses a number another range already issued instead of failing on the unique index', async () => {
+  it('skips a number another range already issued and refuses only when the range runs out', async () => {
     const db = getDatabase();
     const original = await db
       .select({ prefix: fiscalNumberingResolutions.prefix })
@@ -1433,7 +1436,7 @@ describe('fiscal orchestrator emission', () => {
       });
       expect(issued?.documentNumber).toBe('P11');
 
-      await expect(
+      const emitB = () =>
         emitViaOutbox({
           tenantId: harness.tenantId,
           userId: harness.userId,
@@ -1441,22 +1444,39 @@ describe('fiscal orchestrator emission', () => {
           sourceId: saleB,
           saleId: saleB,
           kind: 'DEE',
-        })
-      ).rejects.toMatchObject({
+        });
+      const siteBRange = () =>
+        db
+          .select({
+            currentNumber: fiscalNumberingResolutions.currentNumber,
+            toNumber: fiscalNumberingResolutions.toNumber,
+          })
+          .from(fiscalNumberingResolutions)
+          .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId))
+          .get();
+      const { toNumber } = (await siteBRange())!;
+      // With P11 taken, a range ending at 1 has nothing left to issue.
+      await db
+        .update(fiscalNumberingResolutions)
+        .set({ toNumber: 1 })
+        .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId));
+      await expect(emitB()).rejects.toMatchObject({
         cause: {
           errorCode: 'FISCAL_DOCUMENT_NUMBER_TAKEN',
-          details: { documentNumber: 'P11', resolutionId: siteB.resolutionId },
+          details: { resolutionId: siteB.resolutionId },
         },
       });
-      const siteBRange = await db
-        .select({ currentNumber: fiscalNumberingResolutions.currentNumber })
-        .from(fiscalNumberingResolutions)
-        .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId))
-        .get();
-      expect(siteBRange?.currentNumber).toBe(0);
+      expect((await siteBRange())?.currentNumber).toBe(0);
       expect(
         await db.select().from(fiscalDocuments).where(eq(fiscalDocuments.sourceId, saleB)).get()
       ).toBeUndefined();
+
+      await db
+        .update(fiscalNumberingResolutions)
+        .set({ toNumber })
+        .where(eq(fiscalNumberingResolutions.id, siteB.resolutionId));
+      expect((await emitB())?.documentNumber).toBe('P12');
+      expect((await siteBRange())?.currentNumber).toBe(2);
     } finally {
       await db
         .update(fiscalNumberingResolutions)

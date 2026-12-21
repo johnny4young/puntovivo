@@ -254,7 +254,7 @@
     "CASH_MOVEMENT_PERSIST_FAILED": "The cash movement could not be persisted. Refresh the session and check that no duplicate entry was already recorded.",
     "RECEIPT_TEMPLATE_PERSIST_FAILED": "The receipt template change could not be persisted. Refresh the list and try again.",
     "FISCAL_SEQUENTIAL_NOT_ADVANCED": "A concurrent emitter raced past the same fiscal sequential window. Retry the operation; the next attempt picks a fresh number.",
-    "FISCAL_DOCUMENT_NUMBER_TAKEN": "Another fiscal document already uses that number.",
+    "FISCAL_DOCUMENT_NUMBER_TAKEN": "That range has no free numbers left.",
     "FISCAL_TAX_TOTAL_MISMATCH": "The fiscal tax totals no longer match the frozen sale lines. The sale remains saved, but fiscal emission was stopped for review.",
     "FISCAL_CORRECTION_CONCEPT_INVALID": "The selected fiscal correction concept does not apply to this operation or document type.",
     "DEVICE_PAIRING_CODE_ALLOCATION_EXHAUSTED": "Could not allocate a unique device pairing code after several attempts. Wait a moment and request a new code.",

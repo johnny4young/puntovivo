@@ -878,10 +878,11 @@ export const SERVER_ERROR_CODES_A = {
    */
   FISCAL_SEQUENTIAL_NOT_ADVANCED: 'FISCAL_SEQUENTIAL_NOT_ADVANCED',
   /**
-   * The next number of a numbering range already belongs to another fiscal
-   * document of the tenant, because two prefixes read into each other.
+   * Every remaining number of a numbering range already belongs to another
+   * fiscal document of the tenant, because two prefixes read into each other.
+   * Taken numbers are skipped first; this is raised only when none is left.
    * Nothing is issued and the range does not advance. `details` carries
-   * `{ resolutionId, documentNumber }`.
+   * `{ resolutionId }`.
    */
   FISCAL_DOCUMENT_NUMBER_TAKEN: 'FISCAL_DOCUMENT_NUMBER_TAKEN',
   /**

@@ -993,7 +993,7 @@ describe('emission draws from the active range and relieves a spent one', () => 
     }
   });
 
-  it('blocks the document, not the sale, when its next number is already taken', async () => {
+  it('skips numbers another document already prints and blocks only when the range runs out', async () => {
     const active = (await api().fiscalNumbering.list({ siteId: saleSiteId })).filter(
       range => range.kind === 'DEE' && (range.status === 'active' || range.status === 'scheduled')
     );
@@ -1001,38 +1001,45 @@ describe('emission draws from the active range and relieves a spent one', () => 
       await api().fiscalNumbering.retire({ id: range.id, reason: 'Rango previo' });
     }
     const range = await api().fiscalNumbering.create(
-      rangeInput({ siteId: saleSiteId, prefix: 'TKN', fromNumber: 1, toNumber: 10 })
+      rangeInput({ siteId: saleSiteId, prefix: 'TKN', fromNumber: 1, toNumber: 4 })
     );
+    // Documents registered before the cross-prefix checks can already read the next number.
+    const renumber = (saleId: string, documentNumber: string) =>
+      getDatabase()
+        .update(fiscalDocuments)
+        .set({ documentNumber })
+        .where(eq(fiscalDocuments.id, documentOf(saleId)!.id))
+        .run();
     const first = await sell();
     await settledIntent(first.id);
-    const issued = documentOf(first.id);
-    expect(issued?.documentNumber).toBe('TKN1');
-    // A document registered before the cross-prefix checks already reads TKN2.
-    getDatabase()
-      .update(fiscalDocuments)
-      .set({ documentNumber: 'TKN2' })
-      .where(eq(fiscalDocuments.id, issued!.id))
-      .run();
+    expect(documentOf(first.id)?.documentNumber).toBe('TKN1');
+    renumber(first.id, 'TKN2');
 
     const second = await sell();
-    expect(second.status).toBe('completed');
-    const blocked = await settledIntent(second.id);
+    expect(await settledIntent(second.id)).toMatchObject({ status: 'materialized' });
+    expect(documentOf(second.id)?.documentNumber).toBe('TKN3');
+    expect(rangeRow(range.id)?.currentNumber).toBe(3);
+    renumber(second.id, 'TKN4');
+
+    const third = await sell();
+    expect(third.status).toBe('completed');
+    const blocked = await settledIntent(third.id);
     expect(blocked).toMatchObject({ status: 'blocked' });
     expect(blocked.lastError).toMatchObject({
       reason: 'numbering_document_number_taken',
-      details: { documentNumber: 'TKN2', resolutionId: range.id },
+      details: { resolutionId: range.id },
     });
-    expect(documentOf(second.id)).toBeUndefined();
-    expect(rangeRow(range.id)?.currentNumber).toBe(1);
+    expect(documentOf(third.id)).toBeUndefined();
+    expect(rangeRow(range.id)?.currentNumber).toBe(3);
   });
 
   it('reports consumption, expiry and whether a successor waits', async () => {
     const usage = await api().fiscalNumbering.usage({ siteId: saleSiteId });
     const dee = usage.find(entry => entry.kind === 'DEE');
-    expect(dee).toMatchObject({ remaining: 9, remainingRatio: 0.9, hasScheduledSuccessor: false });
+    expect(dee).toMatchObject({ remaining: 1, remainingRatio: 0.25, hasScheduledSuccessor: false });
     expect(dee?.daysUntilExpiry).toBeGreaterThan(300);
-    // One document today: the range has been in use for one day, not fourteen.
-    expect(dee?.dailyAverage).toBeCloseTo(1);
+    // Two documents today: the range has been in use for one day, not fourteen.
+    expect(dee?.dailyAverage).toBeCloseTo(2);
   });
 });
 

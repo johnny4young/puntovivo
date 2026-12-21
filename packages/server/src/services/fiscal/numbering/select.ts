@@ -236,16 +236,45 @@ function relievedConcurrently(rangeId: string): never {
   });
 }
 
-/** Computes the next consecutive and country-formatted document number for a selected range. */
+/**
+ * First number from `from` to `to` that no stored document of the tenant
+ * carries; null when the rest of the range is taken. Numbers a range whose
+ * prefix reads into this one already printed are skipped, not reissued.
+ */
+export function firstFreeFiscalNumber(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    prefix: string;
+    from: number;
+    to: number;
+    countryCode: string;
+    exceptDocumentId?: string;
+  }
+): { consecutive: number; documentNumber: string } | null {
+  for (let consecutive = args.from; consecutive <= args.to; consecutive++) {
+    const documentNumber = formatFiscalDocumentNumber(args.prefix, consecutive, args.countryCode);
+    if (!fiscalDocumentNumberTaken(tx, args.tenantId, documentNumber, args.exceptDocumentId)) {
+      return { consecutive, documentNumber };
+    }
+  }
+  return null;
+}
+
+/** Next free consecutive of a selected range, or null when every remaining number is taken. */
 export function nextFiscalNumber(
-  resolution: Pick<NumberingRange, 'prefix' | 'currentNumber'>,
+  tx: DatabaseInstance,
+  tenantId: string,
+  resolution: Pick<NumberingRange, 'prefix' | 'currentNumber' | 'toNumber'>,
   countryCode: string
-): { consecutive: number; documentNumber: string } {
-  const consecutive = resolution.currentNumber + 1;
-  return {
-    consecutive,
-    documentNumber: formatFiscalDocumentNumber(resolution.prefix, consecutive, countryCode),
-  };
+): { consecutive: number; documentNumber: string } | null {
+  return firstFreeFiscalNumber(tx, {
+    tenantId,
+    prefix: resolution.prefix,
+    from: resolution.currentNumber + 1,
+    to: resolution.toNumber,
+    countryCode,
+  });
 }
 
 /**
@@ -281,13 +310,15 @@ export function advanceFiscalConsecutive(
   tx: DatabaseInstance,
   args: {
     resolution: Pick<NumberingRange, 'id' | 'currentNumber'>;
+    /** The number issued; skipped numbers before it are spent with it. */
+    consecutive: number;
     tenantId: string;
     siteId: string;
     kind: FiscalDocumentKind;
     now: string;
   }
 ): { consecutive: number } {
-  const consecutive = args.resolution.currentNumber + 1;
+  const { consecutive } = args;
   const updated = tx
     .update(fiscalNumberingResolutions)
     .set({ currentNumber: consecutive, updatedAt: args.now })

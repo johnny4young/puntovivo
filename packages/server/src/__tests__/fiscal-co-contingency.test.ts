@@ -883,19 +883,19 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
     expect(docAfter2?.status).toBe('accepted');
   });
 
-  it('keeps the ordinary number when the contingency number already belongs to another document', async () => {
+  it('skips contingency numbers another document already carries before signing', async () => {
     const db = getDatabase();
     const issueSpy = vi.fn<FiscalAdapter['issue']>();
     issueSpy.mockResolvedValue({
-      cufe: 'cufe-cont-300',
+      cufe: 'cufe-cont-23',
       status: 'contingency',
       providerId: 'co-dian-direct',
-      xmlRef: '<Invoice><cbc:ID>CONT300</cbc:ID></Invoice>',
+      xmlRef: '<Invoice><cbc:ID>CONT23</cbc:ID></Invoice>',
       providerResponse: {
         contingencyType: '03',
         contingencyCause: 'issuer_outage',
-        contingencyDocumentNumber: 'CONT300',
-        contingencyConsecutive: 300,
+        contingencyDocumentNumber: 'CONT23',
+        contingencyConsecutive: 23,
         contingencyStartedAt: '2026-11-26T12:00:00.000Z',
       },
     } satisfies FiscalAdapterIssueResult);
@@ -939,8 +939,25 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
       emittedByUserId: userId,
       emittedAt: '2026-11-26T12:00:00.000Z',
     });
-    // A registry range that shares the contingency prefix already printed CONT300.
-    await db.insert(fiscalDocuments).values(documentRow(`doc-t-${nanoid(6)}`, 'CONT300', 300));
+    // A registry range that shares the contingency prefix already printed CONT21 and CONT22.
+    for (const consecutive of [21, 22]) {
+      await db
+        .insert(fiscalDocuments)
+        .values(documentRow(`doc-t-${nanoid(6)}`, `CONT${consecutive}`, consecutive));
+    }
+    const live = db.select().from(tenants).where(eq(tenants.id, tenantId)).get()!.settings;
+    await db
+      .update(tenants)
+      .set({
+        settings: mergeCoFiscalSettingsIntoTenantSettings(live as Record<string, unknown>, {
+          contingencyResolutionNumber: '18764000009999',
+          contingencyPrefix: 'CONT',
+          contingencyRangeFrom: 1,
+          contingencyRangeTo: 50,
+          contingencyCurrentNumber: 20,
+        }),
+      })
+      .where(eq(tenants.id, tenantId));
     const docId = `doc-t-${nanoid(6)}`;
     await db.insert(fiscalDocuments).values(documentRow(docId, 'SETP990000012', 990000012));
     const outboxId = `ob-t-${nanoid(6)}`;
@@ -976,21 +993,20 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
           unknown
         >
       ).contingencyCurrentNumber;
-    const cursorBefore = cursor();
-
     const worker = getDefaultFiscalWorker()!;
     worker.allowProbeNow(tenantId);
     await worker.tickOnce(tenantId);
 
     expect(issueSpy).toHaveBeenCalledTimes(1);
+    const signedWith = issueSpy.mock.calls[0]![0].tenantSettings as Record<string, unknown>;
+    expect(readCoFiscalSettings(signedWith).contingencyCurrentNumber).toBe(22);
     const outbox = db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outboxId)).get();
     expect(outbox).toMatchObject({
       status: 'contingency',
-      attempts: 0,
-      lastError: { details: { providerCode: 'CONTINGENCY_NUMBER_TAKEN' } },
+      lastError: { details: { providerCode: 'CONTINGENCY_PENDING' } },
     });
     const doc = db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, docId)).get();
-    expect(doc).toMatchObject({ documentNumber: 'SETP990000012', xmlRef: null });
-    expect(cursor()).toBe(cursorBefore);
+    expect(doc).toMatchObject({ documentNumber: 'CONT23', consecutive: 23 });
+    expect(cursor()).toBe(23);
   });
 });

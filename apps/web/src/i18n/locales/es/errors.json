@@ -254,7 +254,7 @@
     "CASH_MOVEMENT_PERSIST_FAILED": "No se pudo persistir el movimiento de caja. Refresque la sesión y verifique que no quedó duplicado.",
     "RECEIPT_TEMPLATE_PERSIST_FAILED": "No se pudo persistir el cambio en la plantilla del recibo. Refresque la lista e intente de nuevo.",
     "FISCAL_SEQUENTIAL_NOT_ADVANCED": "Otra emisión simultánea consumió el mismo número fiscal. Reintente la operación; el siguiente intento toma un número fresco.",
-    "FISCAL_DOCUMENT_NUMBER_TAKEN": "Otro documento fiscal ya usa ese número.",
+    "FISCAL_DOCUMENT_NUMBER_TAKEN": "El rango ya no tiene números libres.",
     "FISCAL_TAX_TOTAL_MISMATCH": "Los totales fiscales de impuestos ya no coinciden con las líneas congeladas de la venta. La venta sigue guardada, pero la emisión fiscal se detuvo para revisión.",
     "FISCAL_CORRECTION_CONCEPT_INVALID": "El concepto fiscal de corrección seleccionado no aplica para esta operación o tipo de documento.",
     "DEVICE_PAIRING_CODE_ALLOCATION_EXHAUSTED": "No se pudo generar un código de vinculación único tras varios intentos. Espere un momento y solicite uno nuevo.",
