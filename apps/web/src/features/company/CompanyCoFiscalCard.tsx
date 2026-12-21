@@ -20,6 +20,11 @@
 import { useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, FileSignature } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import {
+  DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MAX_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MIN_CLOCK_SKEW_THRESHOLD_SECONDS,
+} from '@puntovivo/shared/fiscal-clock-skew';
 import { EmptyState } from '@/components/feedback/EmptyState';
 import { FiscalMaturityBadge } from '@/components/fiscal/FiscalMaturityBadge';
 import { SimpleFormField } from '@/components/form-controls/FormField';
@@ -27,6 +32,7 @@ import { Badge, Button } from '@/components/ui';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { trpc } from '@/lib/trpc';
+import { formatDateTime } from '@/lib/utils';
 import { nitHint } from './coNit';
 
 const CO_TAX_LEVEL_CODES = ['O-13', 'O-15', 'O-23', 'O-47', 'R-99-PN'] as const;
@@ -178,6 +184,7 @@ export function CompanyCoFiscalCard() {
         coSettings.postalZone ?? '',
         coSettings.merchantRegistration ?? '',
         coSettings.fiscalEmail ?? '',
+        coSettings.clockSkewThresholdSeconds ?? DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
       ].join('|')
     : 'empty';
   const storedTaxLevels = new Set((coSettings?.taxLevelCode ?? '').split(';'));
@@ -197,6 +204,31 @@ export function CompanyCoFiscalCard() {
     },
     onError: onErrorToast(toast, t, {
       titleKey: 'fiscal:settings.co.toast.saveError',
+    }),
+  });
+  const checkClockMutation = trpc.fiscalSettings.checkDianClock.useMutation({
+    onSuccess: async result => {
+      await Promise.all([
+        utils.fiscalSettings.getByCountry.invalidate({ countryCode: 'CO' }),
+        utils.reports.fiscal.list.invalidate(),
+      ]);
+      if (!result.reachable || !result.sample) {
+        toast.warning({ title: t('fiscal:settings.co.toast.clockCheckUnreachable') });
+        return;
+      }
+      const seconds = Math.round(Math.abs(result.sample.clockSkewMs) / 1000);
+      if (result.evaluation.state === 'blocked') {
+        toast.error({
+          title: t('fiscal:settings.co.toast.clockCheckedBlocked', { seconds }),
+        });
+      } else {
+        toast.success({
+          title: t('fiscal:settings.co.toast.clockCheckedOk', { seconds }),
+        });
+      }
+    },
+    onError: onErrorToast(toast, t, {
+      titleKey: 'fiscal:settings.co.toast.clockCheckError',
     }),
   });
   const validation = settingsQuery.data?.validation;
@@ -234,6 +266,9 @@ export function CompanyCoFiscalCard() {
     const nextPostalZone = getFormString(formData, 'postalZone').trim();
     const nextMerchantReg = getFormString(formData, 'merchantRegistration').trim();
     const nextFiscalEmail = getFormString(formData, 'fiscalEmail').trim();
+    const rawClockSkewThreshold = getFormString(formData, 'clockSkewThresholdSeconds').trim();
+    const parsedClockSkewThreshold =
+      rawClockSkewThreshold.length > 0 ? Number.parseInt(rawClockSkewThreshold, 10) : undefined;
     await updateMutation.mutateAsync({
       enabled: formData.get('enabled') === 'on',
       nit: nextNit.length > 0 ? nextNit : null,
@@ -260,6 +295,12 @@ export function CompanyCoFiscalCard() {
       postalZone: nextPostalZone.length > 0 ? nextPostalZone : null,
       merchantRegistration: nextMerchantReg.length > 0 ? nextMerchantReg : null,
       fiscalEmail: nextFiscalEmail.length > 0 ? nextFiscalEmail : null,
+      ...(parsedClockSkewThreshold !== undefined &&
+      Number.isInteger(parsedClockSkewThreshold) &&
+      parsedClockSkewThreshold >= MIN_CLOCK_SKEW_THRESHOLD_SECONDS &&
+      parsedClockSkewThreshold <= MAX_CLOCK_SKEW_THRESHOLD_SECONDS
+        ? { clockSkewThresholdSeconds: parsedClockSkewThreshold }
+        : {}),
     });
   };
 
@@ -540,6 +581,60 @@ export function CompanyCoFiscalCard() {
                 />
               </SimpleFormField>
             ))}
+          </div>
+
+          <div
+            className="rounded-lg border border-line bg-surface-subtle p-3 space-y-3"
+            data-testid="fiscal-co-clock-skew"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-medium text-secondary-800">
+                  {t('fiscal:settings.co.fields.clockSkewSection')}
+                </p>
+                <p className="text-xs text-secondary-500">
+                  {coSettings?.lastClockSkewMs !== null && coSettings?.lastClockSkewMs !== undefined
+                    ? t('fiscal:settings.co.fields.clockSkewMeasured', {
+                        seconds: Math.round(Math.abs(coSettings.lastClockSkewMs) / 1000),
+                      })
+                    : t('fiscal:settings.co.fields.clockSkewUnmeasured')}
+                  {coSettings?.lastClockSkewMeasuredAt
+                    ? ` · ${t('fiscal:settings.co.fields.clockSkewMeasuredAt', {
+                        at: formatDateTime(coSettings.lastClockSkewMeasuredAt),
+                      })}`
+                    : ''}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                disabled={checkClockMutation.isPending}
+                onClick={() => checkClockMutation.mutate()}
+                data-testid="fiscal-co-check-clock-btn"
+              >
+                {checkClockMutation.isPending
+                  ? t('fiscal:settings.co.actions.checkingClock')
+                  : t('fiscal:settings.co.actions.checkClock')}
+              </Button>
+            </div>
+            <SimpleFormField
+              label={t('fiscal:settings.co.fields.clockSkewThresholdSeconds')}
+              htmlFor="fiscal-co-clock-skew-threshold"
+            >
+              <input
+                id="fiscal-co-clock-skew-threshold"
+                name="clockSkewThresholdSeconds"
+                type="number"
+                min={MIN_CLOCK_SKEW_THRESHOLD_SECONDS}
+                max={MAX_CLOCK_SKEW_THRESHOLD_SECONDS}
+                step={1}
+                defaultValue={String(
+                  coSettings?.clockSkewThresholdSeconds ?? DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS
+                )}
+                className="pv-input"
+              />
+            </SimpleFormField>
           </div>
 
           <label className="flex items-center gap-3 rounded-lg border border-line bg-surface-subtle p-3 text-sm font-medium text-secondary-800">

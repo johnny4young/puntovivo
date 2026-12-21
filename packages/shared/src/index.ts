@@ -51,6 +51,11 @@ export { UNIT_DIMENSIONS, type UnitDimension } from './units.js';
 export { dianIdentifierName } from './dian-identifier.js';
 export { formatFiscalDocumentNumber } from './fiscal-numbering.js';
 export {
+  DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
+  evaluateFiscalClockSkew,
+  type ClockSkewEvaluation,
+} from './fiscal-clock-skew.js';
+export {
   MAX_SITE_QUICK_KEYS,
   SITE_QUICK_KEY_COLOURS,
   SITE_QUICK_KEY_KINDS,

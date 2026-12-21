@@ -800,6 +800,8 @@ export const SERVER_ERROR_CODES_A = {
   FISCAL_LINE_SNAPSHOT_UNKNOWN: 'FISCAL_LINE_SNAPSHOT_UNKNOWN',
   /** `reports.fiscal.getByCufe` could not find a row with that CUFE for the tenant. */
   FISCAL_DOCUMENT_NOT_FOUND: 'FISCAL_DOCUMENT_NOT_FOUND',
+  /** Local system clock skew against DIAN exceeds the configured signing threshold. */
+  FISCAL_CLOCK_SKEW_EXCEEDED: 'FISCAL_CLOCK_SKEW_EXCEEDED',
 
   // ---  multi-country fiscal packs ---
   /**

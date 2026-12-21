@@ -103,4 +103,82 @@ describe('FiscalReadinessStrip', () => {
 
     expect(screen.queryByTestId('fiscal-readiness-strip')).not.toBeInTheDocument();
   });
+
+  it('shows CO clock skew states (unmeasured, ok, warn, blocked) and hides the cell for MX', () => {
+    const nowIso = new Date().toISOString();
+
+    h.fiscal = {
+      countryCode: 'CO',
+      settings: {
+        environment: 'habilitacion',
+        clockSkewThresholdSeconds: 300,
+        lastClockSkewMs: null,
+        lastClockSkewMeasuredAt: null,
+      },
+      validation: { issues: [] },
+    };
+    const { rerender } = render(<FiscalReadinessStrip />);
+    expect(screen.getByTestId('fiscal-readiness-clock')).toHaveTextContent('Not measured');
+
+    h.fiscal = {
+      countryCode: 'CO',
+      settings: {
+        environment: 'habilitacion',
+        clockSkewThresholdSeconds: 300,
+        lastClockSkewMs: 12_000,
+        lastClockSkewMeasuredAt: nowIso,
+      },
+      validation: { issues: [] },
+    };
+    rerender(<FiscalReadinessStrip />);
+    expect(screen.getByTestId('fiscal-readiness-clock')).toHaveTextContent('In sync (12 s)');
+
+    h.fiscal = {
+      countryCode: 'CO',
+      settings: {
+        environment: 'habilitacion',
+        clockSkewThresholdSeconds: 300,
+        lastClockSkewMs: 90_000,
+        lastClockSkewMeasuredAt: nowIso,
+      },
+      validation: { issues: [] },
+    };
+    rerender(<FiscalReadinessStrip />);
+    expect(screen.getByTestId('fiscal-readiness-clock')).toHaveTextContent('Skew 90 s');
+
+    h.fiscal = {
+      countryCode: 'CO',
+      settings: {
+        environment: 'habilitacion',
+        clockSkewThresholdSeconds: 300,
+        lastClockSkewMs: 2_000,
+        lastClockSkewMeasuredAt: new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString(),
+      },
+      validation: { issues: [] },
+    };
+    rerender(<FiscalReadinessStrip />);
+    expect(screen.getByTestId('fiscal-readiness-clock')).toHaveTextContent('In sync (2 s)');
+
+    h.fiscal = {
+      countryCode: 'CO',
+      settings: {
+        environment: 'habilitacion',
+        clockSkewThresholdSeconds: 300,
+        lastClockSkewMs: 420_000,
+        lastClockSkewMeasuredAt: nowIso,
+      },
+      validation: { issues: [] },
+    };
+    rerender(<FiscalReadinessStrip />);
+    expect(screen.getByTestId('fiscal-readiness-clock')).toHaveTextContent('Blocked (420 s)');
+
+    h.country = 'MX';
+    h.fiscal = {
+      countryCode: 'MX',
+      settings: { environment: 'sandbox' },
+      validation: { issues: [] },
+    };
+    rerender(<FiscalReadinessStrip />);
+    expect(screen.queryByTestId('fiscal-readiness-clock')).not.toBeInTheDocument();
+  });
 });

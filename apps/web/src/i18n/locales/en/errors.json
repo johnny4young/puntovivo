@@ -197,6 +197,7 @@
     "FISCAL_LINE_SNAPSHOT_UNKNOWN": "This line has no sale-time product description, so it cannot be placed on a fiscal document.",
     "FISCAL_NUMBERING_RESOLUTION_UNUSABLE": "The fiscal numbering resolution cannot issue another number: its range is used up or it is outside its validity dates.",
     "FISCAL_DOCUMENT_NOT_FOUND": "The fiscal document or its retry row could not be found.",
+    "FISCAL_CLOCK_SKEW_EXCEEDED": "The system clock is out of sync with DIAN. Synchronize the system time before signing electronic documents.",
     "DEVICE_NOT_REGISTERED": "This device is not registered for your organization. Sign out and sign back in to reconnect the device.",
     "DEVICE_PAIRED_SITE_MISMATCH": "This terminal is paired to a different site and cannot operate on the requested site.",
     "DEVICE_SITE_AUTHORIZATION_REQUIRED": "Enter the pairing code for your site. An administrator creates it in Operations.",

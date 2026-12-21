@@ -191,7 +191,13 @@
         "addressLine": "Fiscal address",
         "postalZone": "Postal code",
         "merchantRegistration": "Commercial registration",
-        "fiscalEmail": "Fiscal email"
+        "fiscalEmail": "Fiscal email",
+        "clockSkewThresholdSeconds": "Clock skew threshold (seconds)",
+        "clockSkewSection": "DIAN clock sync",
+        "clockSkewMeasured": "Measured skew: {{seconds}} s",
+        "clockSkewUnmeasured": "Not measured yet",
+        "clockSkewMeasuredAt": "Measured: {{at}}",
+        "clockSkewSyncAction": "Synchronize system time"
       },
       "taxLevels": {
         "O-13": "Large taxpayer (O-13)",
@@ -219,11 +225,17 @@
       },
       "actions": {
         "save": "Save",
-        "saving": "Saving..."
+        "saving": "Saving...",
+        "checkClock": "Check clock",
+        "checkingClock": "Checking..."
       },
       "toast": {
         "saved": "Colombia fiscal settings saved",
-        "saveError": "Could not save Colombia fiscal settings"
+        "saveError": "Could not save Colombia fiscal settings",
+        "clockCheckedOk": "Clock verified against DIAN ({{seconds}} s)",
+        "clockCheckedBlocked": "Clock skew exceeds threshold ({{seconds}} s). Synchronize system time.",
+        "clockCheckUnreachable": "Could not reach DIAN server time",
+        "clockCheckError": "Could not verify clock against DIAN"
       }
     },
     "cl": {
@@ -278,6 +290,12 @@
     "production": "Production",
     "testing": "Testing",
     "viewQueue": "View queue",
+    "clock": "DIAN clock",
+    "clockOk": "In sync ({{seconds}} s)",
+    "clockWarn": "Skew {{seconds}} s",
+    "clockBlocked": "Blocked ({{seconds}} s)",
+    "clockUnmeasured": "Not measured",
+    "clockAction": "Sync system time",
     "countries": {
       "CO": "Colombia — DIAN",
       "MX": "Mexico — SAT",

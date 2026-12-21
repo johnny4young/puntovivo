@@ -197,6 +197,7 @@
     "FISCAL_LINE_SNAPSHOT_UNKNOWN": "Esta línea no tiene descripción del producto registrada en la venta, así que no se puede incluir en un documento fiscal.",
     "FISCAL_NUMBERING_RESOLUTION_UNUSABLE": "La resolución de numeración fiscal no puede emitir otro número: el rango se agotó o está fuera de sus fechas de vigencia.",
     "FISCAL_DOCUMENT_NOT_FOUND": "No se pudo encontrar el documento fiscal o su fila de reintento.",
+    "FISCAL_CLOCK_SKEW_EXCEEDED": "El reloj del sistema está desfasado frente a la DIAN. Sincronice la hora del equipo antes de firmar documentos electrónicos.",
     "DEVICE_NOT_REGISTERED": "Este equipo aún no está registrado para su organización. Cierre sesión y vuelva a iniciar para reconectar el dispositivo.",
     "DEVICE_PAIRED_SITE_MISMATCH": "Esta terminal está emparejada a otra sede y no puede operar en la sede solicitada.",
     "DEVICE_SITE_AUTHORIZATION_REQUIRED": "Escriba el código de emparejamiento de su sede. Un administrador lo genera en Operaciones.",

@@ -1,7 +1,8 @@
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
+import { evaluateFiscalClockSkew } from '@puntovivo/shared/fiscal-clock-skew';
 import { formatNumber } from '@/lib/utils';
 import { trpc } from '@/lib/trpc';
 
@@ -57,6 +58,7 @@ function ReadinessCell({
 /** What stands between the tenant and valid fiscal documents, on every finance page. */
 export function FiscalReadinessStrip() {
   const { t } = useTranslation('fiscal');
+  const [mountedAtMs] = useState(() => Date.now());
   const countryCode = trpc.tenantLocale.get.useQuery().data?.countryCode;
   const settingsQuery = trpc.fiscalSettings.getByCountry.useQuery(
     { countryCode: isFiscalCountry(countryCode) ? countryCode : 'CO' },
@@ -76,6 +78,37 @@ export function FiscalReadinessStrip() {
   const isProduction = environment === 'produccion' || environment === 'production';
   const attentionLoaded = attentionQueries.every(query => query.data !== undefined);
   const attention = attentionQueries.reduce((sum, query) => sum + (query.data?.total ?? 0), 0);
+  const nowMs = settingsQuery.dataUpdatedAt > 0 ? settingsQuery.dataUpdatedAt : mountedAtMs;
+
+  const clockStatus = (() => {
+    if (fiscal.countryCode !== 'CO' || !('clockSkewThresholdSeconds' in fiscal.settings)) {
+      return null;
+    }
+    const evaluation = evaluateFiscalClockSkew({
+      lastClockSkewMs: fiscal.settings.lastClockSkewMs,
+      lastClockSkewMeasuredAt: fiscal.settings.lastClockSkewMeasuredAt,
+      thresholdSeconds: fiscal.settings.clockSkewThresholdSeconds,
+      nowMs,
+    });
+    if (evaluation.state === 'unknown') {
+      return { value: t('readiness.clockUnmeasured'), ok: true, linkLabel: t('readiness.edit') };
+    }
+    const seconds = formatNumber(Math.round((evaluation.absSkewMs ?? 0) / 1000));
+    if (evaluation.state === 'ok') {
+      return {
+        value: t('readiness.clockOk', { seconds }),
+        ok: true,
+        linkLabel: t('readiness.edit'),
+      };
+    }
+    return {
+      value: t(evaluation.state === 'blocked' ? 'readiness.clockBlocked' : 'readiness.clockWarn', {
+        seconds,
+      }),
+      ok: false,
+      linkLabel: t('readiness.clockAction'),
+    };
+  })();
 
   return (
     <section
@@ -107,6 +140,15 @@ export function FiscalReadinessStrip() {
         link={{ to: '/fiscal-documents', label: t('readiness.viewQueue') }}
         testId="fiscal-readiness-pending"
       />
+      {clockStatus ? (
+        <ReadinessCell
+          label={t('readiness.clock')}
+          value={clockStatus.value}
+          ok={clockStatus.ok}
+          link={{ to: SETUP_LINK, label: clockStatus.linkLabel }}
+          testId="fiscal-readiness-clock"
+        />
+      ) : null}
     </section>
   );
 }

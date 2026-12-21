@@ -37,7 +37,10 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getFiscalAdapter } from '../../services/fiscal/registry.js';
 import { restoreContingencyDocuments } from '../../services/fiscal/contingency-restoration.js';
-import { rearmConfigurationBlockedIntents } from '../../services/fiscal/orchestrator.js';
+import {
+  rearmClockSkewBlockedIntents,
+  rearmConfigurationBlockedIntents,
+} from '../../services/fiscal/orchestrator.js';
 import { findRegimenFiscal } from '../../services/fiscal/packs/mx/catalogs/index.js';
 import { validateRfc } from '../../services/fiscal/packs/mx/rfc.js';
 import { validateNit } from '../../services/fiscal/packs/co/nit.js';
@@ -65,6 +68,16 @@ import {
   validateCoIssuerProfile,
   type CoFiscalSettingsPatch,
 } from '../../services/fiscal/packs/co/settings.js';
+import {
+  evaluateCoClockSkew,
+  recordCoClockSkewMeasurement,
+} from '../../services/fiscal/packs/co/clock-skew.js';
+import {
+  DIAN_SOAP_ENDPOINTS,
+  probeDianServerClock,
+} from '../../services/fiscal/packs/co/dian-soap-client.js';
+import { resolveTenantLocale } from '../../services/tenant-locale.js';
+import { resolveFiscalHashEnvironment } from '../../services/fiscal/issuer-context.js';
 import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
 import { assertContingencyRangeFree } from '../../services/fiscal/numbering/ranges.js';
 import {
@@ -402,6 +415,7 @@ export const fiscalSettingsRouter = router({
     let nextCo = readCoFiscalSettings(null);
     const restoredDocIds: string[] = [];
     let validation = validateCoIssuerProfile(nextCo);
+    const { timezone } = await resolveTenantLocale(ctx.db, ctx.tenantId);
 
     const rearmed = ctx.db.transaction(tx => {
       const tenantRow = tx
@@ -488,6 +502,9 @@ export const fiscalSettingsRouter = router({
           partial.dianOutageRestoredAt = nowIso;
         }
       }
+      if (input.clockSkewThresholdSeconds !== undefined) {
+        partial.clockSkewThresholdSeconds = input.clockSkewThresholdSeconds;
+      }
 
       const beforeCo = toCoFiscalSettingsView(currentCo);
       const nextSettings = mergeCoFiscalSettingsIntoTenantSettings(tenantSettings, partial);
@@ -541,12 +558,25 @@ export const fiscalSettingsRouter = router({
           : {}),
       });
       if (!nextCo.enabled || !validateCoEmissionConfig(nextCo).ok) return 0;
-      return rearmConfigurationBlockedIntents(tx, {
+      let totalRearmed = rearmConfigurationBlockedIntents(tx, {
         tenantId: ctx.tenantId,
         actorId: ctx.user!.id,
         countryCode: 'CO',
         liveSettings: nextSettings,
       });
+      if (beforeCo.clockSkewThresholdSeconds !== nextCo.clockSkewThresholdSeconds) {
+        const skewAfter = evaluateCoClockSkew(nextCo);
+        if (skewAfter.state !== 'blocked') {
+          totalRearmed += rearmClockSkewBlockedIntents(tx, {
+            tenantId: ctx.tenantId,
+            actorId: ctx.user!.id,
+            countryCode: 'CO',
+            trigger: 'threshold_change',
+            timezone,
+          });
+        }
+      }
+      return totalRearmed;
     });
     if (rearmed > 0 || restoredDocIds.length > 0) {
       const worker = getDefaultFiscalWorker();
@@ -560,6 +590,65 @@ export const fiscalSettingsRouter = router({
       ok: true as const,
       settings: toCoFiscalSettingsView(nextCo),
       validation,
+    };
+  }),
+
+  /**
+   * Credential-free DIAN HTTP clock probe. Measures local-vs-DIAN clock skew,
+   * persists telemetry on `tenants.settings.fiscal.co`, and re-arms clock-skew
+   * blocked intents with the current time once the clock is within threshold.
+   */
+  checkDianClock: adminProcedure.mutation(async ({ ctx }) => {
+    const currentSettings = await readTenantSettings(ctx.db, ctx.tenantId);
+    const currentCo = readCoFiscalSettings(currentSettings);
+    const sample = await probeDianServerClock(
+      DIAN_SOAP_ENDPOINTS[resolveFiscalHashEnvironment('CO', currentSettings)]
+    );
+    getDefaultFiscalWorker()?.noteClockProbed(ctx.tenantId);
+
+    if (!sample) {
+      const evaluation = evaluateCoClockSkew(currentCo);
+      return {
+        reachable: false as const,
+        sample: null,
+        evaluation,
+        rearmedIntents: 0,
+        settings: toCoFiscalSettingsView(currentCo),
+      };
+    }
+
+    recordCoClockSkewMeasurement(ctx.db, ctx.tenantId, sample, { force: true });
+    const updatedSettings = await readTenantSettings(ctx.db, ctx.tenantId);
+    const updatedCo = readCoFiscalSettings(updatedSettings);
+    const evaluation = evaluateCoClockSkew(updatedCo);
+
+    let rearmedIntents = 0;
+    if (evaluation.state !== 'blocked') {
+      const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
+      rearmedIntents = ctx.db.transaction(
+        tx =>
+          rearmClockSkewBlockedIntents(tx, {
+            tenantId: ctx.tenantId,
+            actorId: ctx.user!.id,
+            countryCode: 'CO',
+            trigger: 'check_clock',
+            timezone: locale.timezone,
+          }),
+        { behavior: 'immediate' }
+      );
+      const worker = getDefaultFiscalWorker();
+      worker?.allowProbeNow(ctx.tenantId);
+      worker?.tickOnce(ctx.tenantId).catch(() => {
+        /* worker owns diagnostics and queued work stays recoverable */
+      });
+    }
+
+    return {
+      reachable: true as const,
+      sample,
+      evaluation,
+      rearmedIntents,
+      settings: toCoFiscalSettingsView(updatedCo),
     };
   }),
 

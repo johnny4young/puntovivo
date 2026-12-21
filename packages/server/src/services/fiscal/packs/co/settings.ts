@@ -25,6 +25,11 @@
  */
 
 import type { FiscalAdapterValidationIssue, FiscalAdapterValidationResult } from '../../adapter.js';
+import {
+  DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MAX_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MIN_CLOCK_SKEW_THRESHOLD_SECONDS,
+} from '@puntovivo/shared/fiscal-clock-skew';
 import { validateNit } from './nit.js';
 
 /** `03` and `04` belong to invoices; `08` is the DIAN outage code of the POS document. */
@@ -108,6 +113,12 @@ export interface CoFiscalSettings {
   merchantRegistration: string | null;
   /** Issuer fiscal contact email. */
   fiscalEmail: string | null;
+  /** Maximum allowed local-vs-DIAN clock skew in seconds before blocking signing. */
+  clockSkewThresholdSeconds: number;
+  /** Server-measured local minus DIAN time in milliseconds (`null` until measured). */
+  lastClockSkewMs: number | null;
+  /** ISO timestamp when `lastClockSkewMs` was last measured (`null` until measured). */
+  lastClockSkewMeasuredAt: string | null;
 }
 
 const DEFAULT_CO_SETTINGS: CoFiscalSettings = {
@@ -135,6 +146,9 @@ const DEFAULT_CO_SETTINGS: CoFiscalSettings = {
   postalZone: null,
   merchantRegistration: null,
   fiscalEmail: null,
+  clockSkewThresholdSeconds: DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
+  lastClockSkewMs: null,
+  lastClockSkewMeasuredAt: null,
 };
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -147,6 +161,19 @@ function readString(value: unknown): string | null {
 
 function readPositiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function readFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readClockSkewThresholdSeconds(value: unknown): number {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_CLOCK_SKEW_THRESHOLD_SECONDS &&
+    value <= MAX_CLOCK_SKEW_THRESHOLD_SECONDS
+    ? value
+    : DEFAULT_CO_SETTINGS.clockSkewThresholdSeconds;
 }
 
 /** Blob keys from builds that stored numbering outside the resolutions table. */
@@ -199,6 +226,9 @@ export function readCoFiscalSettings(
     postalZone: readString(co.postalZone),
     merchantRegistration: readString(co.merchantRegistration),
     fiscalEmail: readString(co.fiscalEmail),
+    clockSkewThresholdSeconds: readClockSkewThresholdSeconds(co.clockSkewThresholdSeconds),
+    lastClockSkewMs: readFiniteNumber(co.lastClockSkewMs),
+    lastClockSkewMeasuredAt: readString(co.lastClockSkewMeasuredAt),
   };
 }
 
@@ -282,6 +312,13 @@ export function mergeCoFiscalSettingsIntoTenantSettings(
     coBranch.merchantRegistration = patch.merchantRegistration;
   }
   if (patch.fiscalEmail !== undefined) coBranch.fiscalEmail = patch.fiscalEmail;
+  if (patch.clockSkewThresholdSeconds !== undefined) {
+    coBranch.clockSkewThresholdSeconds = patch.clockSkewThresholdSeconds;
+  }
+  if (patch.lastClockSkewMs !== undefined) coBranch.lastClockSkewMs = patch.lastClockSkewMs;
+  if (patch.lastClockSkewMeasuredAt !== undefined) {
+    coBranch.lastClockSkewMeasuredAt = patch.lastClockSkewMeasuredAt;
+  }
 
   base.fiscal = { ...fiscalBranch, co: coBranch };
   return base;

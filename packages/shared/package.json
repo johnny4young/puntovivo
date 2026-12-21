@@ -80,6 +80,11 @@
       "import": "./dist/fiscal-numbering.js",
       "default": "./dist/fiscal-numbering.js"
     },
+    "./fiscal-clock-skew": {
+      "types": "./src/fiscal-clock-skew.ts",
+      "import": "./dist/fiscal-clock-skew.js",
+      "default": "./dist/fiscal-clock-skew.js"
+    },
     "./quick-keys": {
       "types": "./src/quick-keys.ts",
       "import": "./dist/quick-keys.js",

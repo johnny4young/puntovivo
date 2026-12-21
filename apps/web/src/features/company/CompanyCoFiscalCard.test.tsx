@@ -12,6 +12,7 @@
  * - The software PIN is write-only: blank keeps the stored PIN.
  */
 
+import { formatDateTime } from '@/lib/utils';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
@@ -19,6 +20,7 @@ import i18n from '@/i18n';
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
 const updateMutate = vi.fn();
+const checkClockMutate = vi.fn();
 const invalidateFiscalSettings = vi.fn(async () => undefined);
 const invalidateSetupReadiness = vi.fn(async () => undefined);
 const invalidateCheckoutReadiness = vi.fn(async () => undefined);
@@ -41,6 +43,9 @@ type CoSettingsResponse = {
     environment: 'habilitacion' | 'produccion';
     softwareId: string | null;
     softwarePinConfigured: boolean;
+    clockSkewThresholdSeconds?: number;
+    lastClockSkewMs?: number | null;
+    lastClockSkewMeasuredAt?: string | null;
   } | null;
   validation: {
     ok: boolean;
@@ -106,6 +111,12 @@ vi.mock('@/lib/trpc', () => ({
         useMutation: (options: { onSuccess?: unknown; onError?: unknown }) => ({
           mutate: (...args: unknown[]) => updateMutate(options, ...args),
           mutateAsync: async (...args: unknown[]) => updateMutate(options, ...args),
+          isPending: false,
+        }),
+      },
+      checkDianClock: {
+        useMutation: (options: { onSuccess?: unknown; onError?: unknown }) => ({
+          mutate: (...args: unknown[]) => checkClockMutate(options, ...args),
           isPending: false,
         }),
       },
@@ -283,5 +294,34 @@ describe('CompanyCoFiscalCard', () => {
     fireEvent.change(screen.getByLabelText(/Issuer NIT/i), { target: { value: '900373115' } });
     // DV of 900373115 is 3.
     expect(screen.getByTestId('co-nit-hint-suggest')).toHaveTextContent('3');
+  });
+
+  it('displays clock skew telemetry, triggers manual clock check, and submits threshold', () => {
+    mockSettingsResponse = {
+      ...UNCONFIGURED_CO,
+      settings: {
+        ...UNCONFIGURED_CO.settings!,
+        enabled: true,
+        nit: '900123456-8',
+        clockSkewThresholdSeconds: 300,
+        lastClockSkewMs: 420_000,
+        lastClockSkewMeasuredAt: '2026-12-20T12:00:00.000Z',
+      },
+    };
+    render(<CompanyCoFiscalCard />);
+
+    expect(screen.getByTestId('fiscal-co-clock-skew')).toHaveTextContent('420 s');
+    expect(screen.getByTestId('fiscal-co-clock-skew')).toHaveTextContent(
+      formatDateTime('2026-12-20T12:00:00.000Z')
+    );
+
+    fireEvent.click(screen.getByTestId('fiscal-co-check-clock-btn'));
+    expect(checkClockMutate).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText(/Clock skew threshold/i), { target: { value: '180' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save/i }));
+    expect(updateMutate.mock.calls.at(-1)?.[1]).toMatchObject({
+      clockSkewThresholdSeconds: 180,
+    });
   });
 });

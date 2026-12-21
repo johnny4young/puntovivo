@@ -61,6 +61,7 @@
         "original_dee_contract_changed": "La factura original usa un contrato de país o proveedor diferente.",
         "monetary_total_mismatch": "Los totales del documento no concilian con sus líneas y cargos. Reintentar no lo corrige.",
         "charge_exceeds_total": "La propina o el cargo por servicio supera el total de la venta. Anule la venta y regístrela de nuevo con un valor menor.",
+        "clock_skew_exceeded": "La hora del equipo no coincide con la de la DIAN. Corrija la fecha y la hora del equipo y pulse Verificar reloj en Configurar el negocio → Fiscal.",
         "invalid_discrepancy_response": "El concepto de corrección no es válido para el documento original.",
         "FISCAL_INTENT_MATERIALIZATION_FAILED": "La creación del documento falló y continúa en una cola segura."
       }

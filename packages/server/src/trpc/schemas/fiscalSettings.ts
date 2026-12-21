@@ -11,6 +11,10 @@
  */
 
 import { z } from 'zod';
+import {
+  MAX_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MIN_CLOCK_SKEW_THRESHOLD_SECONDS,
+} from '@puntovivo/shared/fiscal-clock-skew';
 
 /** Códigos de país soportados por el registry fiscal (). */
 export const fiscalCountryCodeEnum = z.enum(['CO', 'MX', 'CL']);
@@ -108,6 +112,13 @@ export const updateCoFiscalSettingsInput = z
     contingencyRangeFrom: z.number().int().min(1).optional().nullable(),
     /** Optional contingency type 03 range end consecutive. */
     contingencyRangeTo: z.number().int().min(1).optional().nullable(),
+    /** Maximum allowed local-vs-DIAN clock skew in seconds before blocking signing. */
+    clockSkewThresholdSeconds: z
+      .number()
+      .int()
+      .min(MIN_CLOCK_SKEW_THRESHOLD_SECONDS)
+      .max(MAX_CLOCK_SKEW_THRESHOLD_SECONDS)
+      .optional(),
   })
   .refine(
     data =>

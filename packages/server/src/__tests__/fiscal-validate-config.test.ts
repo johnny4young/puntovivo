@@ -97,6 +97,7 @@ describe('validateCoEmissionConfig', () => {
     expect(Object.keys(readCoFiscalSettings(stored)).sort()).toEqual(
       [
         'addressLine',
+        'clockSkewThresholdSeconds',
         'contingencyCurrentNumber',
         'contingencyPrefix',
         'contingencyRangeFrom',
@@ -110,6 +111,8 @@ describe('validateCoEmissionConfig', () => {
         'enabled',
         'environment',
         'fiscalEmail',
+        'lastClockSkewMeasuredAt',
+        'lastClockSkewMs',
         'merchantRegistration',
         'municipalityCode',
         'municipalityName',

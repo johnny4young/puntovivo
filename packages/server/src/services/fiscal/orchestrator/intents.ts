@@ -9,7 +9,7 @@
  *
  * @module services/fiscal/orchestrator/intents
  */
-import { and, eq, inArray, isNull, lte, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
@@ -57,6 +57,8 @@ import {
   splitIssueTimestamp,
 } from './helpers.js';
 import { findColombiaTotalsDefect, resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
+import { readCoFiscalSettings } from '../packs/co/settings.js';
+import { clockSkewBlockDetails, evaluateCoClockSkew } from '../packs/co/clock-skew.js';
 import {
   distinctPaymentMethods,
   resolveBuyer,
@@ -344,6 +346,24 @@ export async function prepareSaleFiscalIntent(
       lastError = blockedError('invalid_discrepancy_response', { reason: discrepancy.reason });
     }
   }
+  if (status === 'queued' && adapter.countryCode === 'CO') {
+    const coSettings = readCoFiscalSettings(tenantSettings);
+    const clockEval = evaluateCoClockSkew(coSettings, Date.parse(completedAt));
+    if (clockEval.state === 'blocked') {
+      status = 'blocked';
+      lastError = blockedError('clock_skew_exceeded', clockSkewBlockDetails(coSettings, clockEval));
+    } else if (clockEval.state === 'warn') {
+      args.log.warn(
+        {
+          tenantId,
+          saleId,
+          clockSkewMs: coSettings.lastClockSkewMs,
+          thresholdSeconds: coSettings.clockSkewThresholdSeconds,
+        },
+        'CO local clock skew above warning threshold; proceeding with fiscal intent'
+      );
+    }
+  }
   if (status === 'queued') {
     try {
       const validation = await adapter.validateConfig({
@@ -534,6 +554,125 @@ export function rearmConfigurationBlockedIntents(
     rearmed += 1;
   }
   return rearmed;
+}
+
+/** Moves a clock-skew blocked intent to the current time, the moment it is really issued. */
+export function restampClockSkewIntentPayload(
+  payload: FiscalEmissionIntentPayloadV1,
+  now: Date,
+  timezone: string
+): FiscalEmissionIntentPayloadV1 {
+  return {
+    ...payload,
+    requestedAt: now.toISOString(),
+    adapterInput: { ...payload.adapterInput, ...splitIssueTimestamp(now, timezone) },
+  };
+}
+
+/**
+ * Re-arm intents blocked on `clock_skew_exceeded`. They were never signed nor
+ * sent, so each one takes the current time and drops its old reason. Without
+ * an actor the audit entry names the user who requested the sale.
+ */
+export function rearmClockSkewBlockedIntents(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    actorId?: string | undefined;
+    countryCode: string;
+    intentIds?: readonly string[] | undefined;
+    trigger?: 'check_clock' | 'threshold_change' | 'retry' | 'clock_probe' | undefined;
+    now?: Date | undefined;
+    timezone?: string | undefined;
+  }
+): number {
+  const nowDate = args.now ?? new Date();
+  const nowIso = nowDate.toISOString();
+  const timezone = args.timezone ?? 'America/Bogota';
+  const ownedAndBlocked = and(
+    eq(fiscalEmissionIntents.tenantId, args.tenantId),
+    eq(fiscalEmissionIntents.status, 'blocked')
+  );
+  const blocked = tx
+    .select({
+      id: fiscalEmissionIntents.id,
+      attempts: fiscalEmissionIntents.attempts,
+      payload: fiscalEmissionIntents.payload,
+      lastError: fiscalEmissionIntents.lastError,
+      requestedByUserId: fiscalEmissionIntents.requestedByUserId,
+    })
+    .from(fiscalEmissionIntents)
+    .where(
+      args.intentIds
+        ? and(ownedAndBlocked, inArray(fiscalEmissionIntents.id, [...args.intentIds]))
+        : ownedAndBlocked
+    )
+    .all();
+
+  let rearmed = 0;
+  for (const row of blocked) {
+    if (!isPlainRecord(row.lastError) || row.lastError.reason !== 'clock_skew_exceeded') continue;
+    if (!isIntentPayloadV1(row.payload) || row.payload.countryCode !== args.countryCode) continue;
+
+    const restamped = restampClockSkewIntentPayload(row.payload, nowDate, timezone);
+    tx.update(fiscalEmissionIntents)
+      .set({
+        payload: restamped as unknown as Record<string, unknown>,
+        status: 'queued',
+        lastError: null,
+        nextRetryAt: null,
+        claimToken: null,
+        lockedAt: null,
+        updatedAt: nowIso,
+      })
+      .where(and(eq(fiscalEmissionIntents.id, row.id), ownedAndBlocked))
+      .run();
+
+    writeAuditLog({
+      tx,
+      tenantId: args.tenantId,
+      actorId: args.actorId ?? row.requestedByUserId,
+      action: 'fiscal.intent.rearmed',
+      resourceType: 'fiscal_emission_intent',
+      resourceId: row.id,
+      before: {
+        status: 'blocked',
+        attempts: row.attempts,
+        reason: 'clock_skew_exceeded',
+        requestedAt: row.payload.requestedAt,
+      },
+      after: { status: 'queued', attempts: row.attempts, requestedAt: restamped.requestedAt },
+      ...(args.trigger ? { metadata: { trigger: args.trigger } } : {}),
+    });
+    rearmed += 1;
+  }
+  return rearmed;
+}
+
+/** Provider of an intent of this country waiting only for its clock, or null when none waits. */
+export function findClockSkewBlockedIntentProvider(
+  db: DatabaseInstance,
+  tenantId: string,
+  countryCode: string
+): string | null {
+  const row = db
+    .select({
+      providerId: sql<
+        string | null
+      >`json_extract(${fiscalEmissionIntents.payload}, '$.providerId')`,
+    })
+    .from(fiscalEmissionIntents)
+    .where(
+      and(
+        eq(fiscalEmissionIntents.tenantId, tenantId),
+        eq(fiscalEmissionIntents.status, 'blocked'),
+        sql`json_extract(${fiscalEmissionIntents.lastError}, '$.reason') = 'clock_skew_exceeded'`,
+        sql`json_extract(${fiscalEmissionIntents.payload}, '$.countryCode') = ${countryCode}`
+      )
+    )
+    .limit(1)
+    .get();
+  return row ? (row.providerId ?? '') : null;
 }
 
 function isIntentPayloadV1(value: unknown): value is FiscalEmissionIntentPayloadV1 {
@@ -957,14 +1096,21 @@ async function validateFrozenAdapterContract(
       expectedProviderId: payload.providerId,
     });
   }
+  const liveTenantSettings = await readLiveTenantSettings(db, row.tenantId);
+  if (payload.countryCode === 'CO') {
+    const coSettings = readCoFiscalSettings(liveTenantSettings);
+    const clockEval = evaluateCoClockSkew(coSettings);
+    if (clockEval.state === 'blocked') {
+      throw new FiscalIntentBlockedError(
+        'clock_skew_exceeded',
+        clockSkewBlockDetails(coSettings, clockEval)
+      );
+    }
+  }
   const validation = await adapter.validateConfig({
     tenantId: row.tenantId,
     countryCode: payload.countryCode,
-    settings:
-      withLiveFiscalSecrets(
-        payload.adapterInput.tenantSettings,
-        await readLiveTenantSettings(db, row.tenantId)
-      ) ?? {},
+    settings: withLiveFiscalSecrets(payload.adapterInput.tenantSettings, liveTenantSettings) ?? {},
   });
   if (!validation.ok) {
     throw new FiscalIntentBlockedError('adapter_configuration_invalid', validation.issues);

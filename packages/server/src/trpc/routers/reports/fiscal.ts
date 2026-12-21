@@ -59,7 +59,11 @@ import {
   contingencyResolutionNumber,
   ordinaryDocumentNumber,
 } from '../../../services/fiscal/ordinary-number.js';
-import { refreshBlockedIntentIssuerContract } from '../../../services/fiscal/orchestrator.js';
+import {
+  rearmClockSkewBlockedIntents,
+  refreshBlockedIntentIssuerContract,
+} from '../../../services/fiscal/orchestrator.js';
+import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
 /**
  * resolve a stored `providerId` to its pack maturity so the
@@ -766,7 +770,9 @@ export const fiscalReportsRouter = router({
   retryIntent: adminProcedure
     .input(retryFiscalEmissionIntentInput)
     .mutation(async ({ ctx, input }) => {
-      const nowIso = new Date().toISOString();
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const { timezone } = await resolveTenantLocale(ctx.db, ctx.tenantId);
       const result = ctx.db.transaction(tx => {
         const row = tx
           .select({
@@ -809,6 +815,20 @@ export const fiscalReportsRouter = router({
           .from(tenants)
           .where(eq(tenants.id, ctx.tenantId))
           .get()?.settings ?? {}) as Record<string, unknown>;
+        const lastErrorReason = (row.lastError as { reason?: unknown } | null)?.reason;
+        if (row.status === 'blocked' && lastErrorReason === 'clock_skew_exceeded') {
+          const rearmed = rearmClockSkewBlockedIntents(tx, {
+            tenantId: ctx.tenantId,
+            actorId: ctx.user!.id,
+            countryCode: (row.payload as { countryCode?: string }).countryCode ?? 'CO',
+            intentIds: [row.id],
+            trigger: 'retry',
+            now,
+            timezone,
+          });
+          // A payload the re-arm cannot read keeps the generic re-queue below.
+          if (rearmed === 1) return { rearmed: true as const, status: 'queued' as const };
+        }
         const refreshedPayload = refreshBlockedIntentIssuerContract(
           row.payload,
           row.lastError,

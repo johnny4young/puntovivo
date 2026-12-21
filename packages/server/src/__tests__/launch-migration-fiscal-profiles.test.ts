@@ -359,6 +359,9 @@ describe(' fiscal profile migration', () => {
       postalZone: null,
       merchantRegistration: null,
       fiscalEmail: null,
+      clockSkewThresholdSeconds: 300,
+      lastClockSkewMs: null,
+      lastClockSkewMeasuredAt: null,
     });
 
     const audit = await db
