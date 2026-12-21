@@ -270,4 +270,31 @@ describe('FiscalDocumentXmlModal ( + )', () => {
     );
     expect(screen.queryByTestId('cfdi-xml-pre')).not.toBeInTheDocument();
   });
+
+  it('displays dynamic identifierLabel (CUDE / CUFE) instead of hardcoded label', () => {
+    xmlQueryRef.current = { data: sampleEnvelope, isLoading: false };
+    const { rerender } = render(
+      <FiscalDocumentXmlModal
+        isOpen
+        onClose={vi.fn()}
+        documentId="doc-8"
+        cufe="cude-hash-value"
+        identifierLabel="CUDE"
+        documentNumber="POS1"
+      />
+    );
+    expect(screen.getByText('CUDE')).toBeInTheDocument();
+
+    rerender(
+      <FiscalDocumentXmlModal
+        isOpen
+        onClose={vi.fn()}
+        documentId="doc-9"
+        cufe="cufe-hash-value"
+        identifierLabel="CUFE"
+        documentNumber="FE1"
+      />
+    );
+    expect(screen.getByText('CUFE')).toBeInTheDocument();
+  });
 });

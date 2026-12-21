@@ -16,6 +16,7 @@ import { CONTINGENCY_TYPE_LABELS } from './contingencyLabels';
 import { FiscalDocumentXmlModal } from './FiscalDocumentXmlModal';
 import { FiscalDocumentDetailsDrawer } from './FiscalDocumentDetailsDrawer';
 import { FiscalReadinessStrip } from './FiscalReadinessStrip';
+import { fiscalIdentifierLabelKey } from './identifierLabel';
 
 type FiscalKind = 'DEE' | 'FEV' | 'NC' | 'ND';
 type FiscalSource = 'sale' | 'void' | 'return';
@@ -51,7 +52,7 @@ const SOURCE_OPTIONS: readonly FiscalSource[] = ['sale', 'void', 'return'];
  * retry actions.
  */
 export function FiscalDocumentListPage() {
-  const { t } = useTranslation('fiscal');
+  const { t } = useTranslation(['fiscal', 'receipts']);
   const tenantCountryCode = trpc.tenantLocale.get.useQuery().data?.countryCode;
 
   const [kind, setKind] = useState<FiscalKind | ''>('');
@@ -70,7 +71,20 @@ export function FiscalDocumentListPage() {
     documentId: string;
     cufe: string;
     documentNumber: string;
+    identifierLabel: string;
   } | null>(null);
+
+  const resolveXmlIdentifierLabel = (row: FiscalDocumentListItem) =>
+    row.maturity === 'certified'
+      ? t(
+          fiscalIdentifierLabelKey(
+            tenantCountryCode ?? 'CO',
+            row.kind,
+            row.contingency?.typeCode ?? null,
+            row.hashKind
+          )
+        )
+      : t('list.columns.localIdentifier');
   // row-detail Drawer holding the columns trimmed off the default
   // table (provider id, full CUFE) plus the full record.
   const [detailsDoc, setDetailsDoc] = useState<FiscalDocumentListItem | null>(null);
@@ -267,6 +281,7 @@ export function FiscalDocumentListPage() {
                                 documentId: row.id,
                                 cufe: row.cufe,
                                 documentNumber: row.documentNumber,
+                                identifierLabel: resolveXmlIdentifierLabel(row),
                               })
                             }
                             aria-label={t('document.xml.viewButton')}
@@ -303,6 +318,7 @@ export function FiscalDocumentListPage() {
             documentId: doc.id,
             cufe: doc.cufe,
             documentNumber: doc.documentNumber,
+            identifierLabel: resolveXmlIdentifierLabel(doc),
           });
         }}
       />
@@ -312,6 +328,7 @@ export function FiscalDocumentListPage() {
         onClose={() => setXmlModalDoc(null)}
         documentId={xmlModalDoc?.documentId ?? ''}
         cufe={xmlModalDoc?.cufe ?? ''}
+        identifierLabel={xmlModalDoc?.identifierLabel}
         documentNumber={xmlModalDoc?.documentNumber ?? ''}
       />
     </div>

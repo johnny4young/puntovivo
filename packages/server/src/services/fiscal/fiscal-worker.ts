@@ -70,6 +70,7 @@ import {
 } from './packs/co/settings.js';
 import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
 import { getFiscalAdapter } from './registry.js';
+import { resolveFiscalDocumentHashKind } from './hash-kind.js';
 import { withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
 import { projectFiscalDocumentAccepted } from '../events/projector.js';
@@ -506,6 +507,11 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     saveDocument(tx, row, {
       status: 'contingency',
       cufe: issued.cufe,
+      hashKind: resolveFiscalDocumentHashKind({
+        providerId: row.payload.providerId,
+        kind: row.payload.adapterInput.kind,
+        providerResponse: issued.providerResponse,
+      }),
       providerResponse: issued.providerResponse,
       xmlRef: issued.xmlRef,
       ...ordinaryNumber(row),
@@ -682,6 +688,11 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         saveDocument(tx, row, {
           status: issued.status,
           cufe: issued.cufe,
+          hashKind: resolveFiscalDocumentHashKind({
+            providerId: row.payload.providerId,
+            kind: row.payload.adapterInput.kind,
+            providerResponse: issued.providerResponse,
+          }),
           providerResponse: issued.providerResponse,
           xmlRef: issued.xmlRef,
           ...(signedContingency ? {} : ordinaryNumber(row)),

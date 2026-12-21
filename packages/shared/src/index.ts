@@ -48,7 +48,11 @@ export {
   roundQuantity,
 } from './unit-math.js';
 export { UNIT_DIMENSIONS, type UnitDimension } from './units.js';
-export { dianIdentifierName } from './dian-identifier.js';
+export {
+  FISCAL_HASH_KINDS,
+  dianIdentifierName,
+  type FiscalHashKind,
+} from './dian-identifier.js';
 export { formatFiscalDocumentNumber } from './fiscal-numbering.js';
 export {
   MAX_SITE_QUICK_KEYS,

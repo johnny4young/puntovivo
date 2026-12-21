@@ -8,6 +8,7 @@
     "sourceLabel": "Origen",
     "cufeLabel": "CUFE",
     "cudeLabel": "CUDE",
+    "cudsLabel": "CUDS",
     "localIdentifierLabel": "Identificador fiscal local",
     "uuidLabel": "Folio fiscal (UUID)",
     "tedLabel": "TED",
@@ -16,7 +17,7 @@
     "qrCaption": "Escanee para verificar en {{authority}}",
     "verifyLink": "Verificar en {{authority}}",
     "viewXml": "Ver XML",
-    "copyCufe": "Copiar CUFE",
+    "copyCufe": "Copiar {{label}}",
     "copied": "Copiado",
     "nonCertifiedNotice": {
       "mock": "Solo demostración — este documento no se transmitió a {{authority}} y no puede verificarse allí.",

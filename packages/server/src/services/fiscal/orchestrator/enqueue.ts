@@ -47,6 +47,7 @@ import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
 import { resolveDianDiscrepancyResponse, findColombiaTotalsDefect } from '../packs/co/ubl21-xml.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
+import { resolveFiscalDocumentHashKind } from '../hash-kind.js';
 import type { EmitFiscalDocumentResult } from './types.js';
 import {
   isCountryFiscalEnabled,
@@ -477,6 +478,7 @@ export async function enqueueFiscalEmission(args: {
           consecutive,
           documentNumber,
           cufe: placeholderCufe,
+          hashKind: resolveFiscalDocumentHashKind({ providerId: adapter.providerId, kind }),
           status: 'pending',
           customerId: originalDocument ? originalDocument.customerId : buyer.customerId,
           buyerTaxId: adapterTemplate.buyer.taxId,

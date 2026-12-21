@@ -1,6 +1,7 @@
 // Shared types for the sale-receipt printer ( slice 29 — split
 // from the former monolithic `receiptPrinter.ts`).
 
+import type { FiscalHashKind } from '@puntovivo/shared/dian-identifier';
 import type { PaymentStatus, PaymentMethod, SaleItem, SalePayment, SaleStatus } from '@/types';
 import type { FiscalDocumentStatus } from '@/components/fiscal/FiscalStatusBadge';
 import type { FiscalMaturity } from '@/components/fiscal/FiscalMaturityBadge';
@@ -16,6 +17,7 @@ export interface ReceiptFiscalDocument {
   source: 'sale' | 'void' | 'return';
   kind: 'DEE' | 'FEV' | 'NC' | 'ND';
   cufe: string;
+  hashKind?: FiscalHashKind | null | undefined;
   documentNumber: string;
   contingencyType: string | null;
   status: FiscalDocumentStatus;

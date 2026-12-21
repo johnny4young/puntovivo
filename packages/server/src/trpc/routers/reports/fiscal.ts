@@ -152,6 +152,7 @@ const LIST_SELECT_COLUMNS = {
   ordinaryDocumentNumber,
   consecutive: fiscalDocuments.consecutive,
   cufe: fiscalDocuments.cufe,
+  hashKind: fiscalDocuments.hashKind,
   status: fiscalDocuments.status,
   buyerTaxId: fiscalDocuments.buyerTaxId,
   buyerTaxIdTypeCode: fiscalDocuments.buyerTaxIdTypeCode,
@@ -300,6 +301,7 @@ export const fiscalReportsRouter = router({
     // so the list never presents a mock/draft document as production.
     const items = rows.map(({ providerResponse, ...row }) => ({
       ...row,
+      documentHash: row.cufe,
       maturity: maturityForProvider(row.providerId),
       contingency: parseContingencySummary(row.status, row.emittedAt, providerResponse),
     }));
@@ -511,6 +513,7 @@ export const fiscalReportsRouter = router({
     return {
       header: {
         ...headerPublic,
+        documentHash: headerPublic.cufe,
         maturity: maturityForProvider(headerPublic.providerId),
         contingency: parseContingencySummary(
           headerPublic.status,
