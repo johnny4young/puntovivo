@@ -804,11 +804,9 @@ export const SERVER_ERROR_CODES_A = {
   // ---  multi-country fiscal packs ---
   /**
    * Sale lifecycle attempted to dispatch a fiscal adapter for a country
-   * whose pack is still parked. Mexico (CFDI 4.0) lands with ,
-   * Chile (SII) with . The caller in `sales.ts` already wraps
-   * `emitFiscalDocument` in a non-blocking try/catch, so this error
-   * appears in the server log warning channel rather than failing the
-   * sale itself.
+   * whose pack is still parked. The caller wraps fiscal enqueue in a
+   * non-blocking try/catch, so this error appears in the server log warning
+   * channel rather than failing the sale itself.
    */
   FISCAL_PACK_NOT_AVAILABLE: 'FISCAL_PACK_NOT_AVAILABLE',
 
@@ -879,6 +877,14 @@ export const SERVER_ERROR_CODES_A = {
    * document-kind) triple that raced.
    */
   FISCAL_SEQUENTIAL_NOT_ADVANCED: 'FISCAL_SEQUENTIAL_NOT_ADVANCED',
+  /**
+   * Every remaining number of a numbering range already belongs to another
+   * fiscal document of the tenant, because two prefixes read into each other.
+   * Taken numbers are skipped first; this is raised only when none is left.
+   * Nothing is issued and the range does not advance. `details` carries
+   * `{ resolutionId }`.
+   */
+  FISCAL_DOCUMENT_NUMBER_TAKEN: 'FISCAL_DOCUMENT_NUMBER_TAKEN',
   /**
    * The numbering resolution cannot issue its next consecutive: the range is
    * exhausted, or the request falls outside the resolution's validity window.

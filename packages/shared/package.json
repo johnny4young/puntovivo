@@ -75,6 +75,11 @@
       "import": "./dist/dian-identifier.js",
       "default": "./dist/dian-identifier.js"
     },
+    "./fiscal-numbering": {
+      "types": "./src/fiscal-numbering.ts",
+      "import": "./dist/fiscal-numbering.js",
+      "default": "./dist/fiscal-numbering.js"
+    },
     "./quick-keys": {
       "types": "./src/quick-keys.ts",
       "import": "./dist/quick-keys.js",

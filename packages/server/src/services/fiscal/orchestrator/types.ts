@@ -7,39 +7,9 @@
  *
  * @module services/fiscal/orchestrator/types
  */
-import type { DatabaseInstance } from '../../../db/index.js';
 import type { TaxKind } from '../../../db/schema.js';
-import { type FiscalDocumentKind, type FiscalDocumentSource } from '../../../db/schema.js';
-import type { FiscalAdapter, FiscalBuyerProfile } from '../adapter.js';
-import { type FiscalEnvironment } from '../cufe.js';
+import type { FiscalBuyerProfile } from '../adapter.js';
 import type { TaxComponentSnapshot } from '../../tax-components.js';
-
-export interface EmitFiscalDocumentArgs {
-  /** Database handle used for reads and the local fiscal write transaction. */
-  tx: DatabaseInstance;
-  tenantId: string;
-  userId: string;
-  source: FiscalDocumentSource;
-  /** Sale id for sale/void sources; saleReturns id for return source. */
-  sourceId: string;
-  /** Sale id that the document emission is about — matches `sourceId` for sales, the underlying sale for returns/voids. */
-  saleId: string;
-  kind: FiscalDocumentKind;
-  /** When source is void/return, pass the original sale's fiscal doc CUFE. */
-  // explicit `| undefined` so callers can pass
-  // `originalCufe: maybeCufe` (built from a nullable DB row) without
-  // violating `exactOptionalPropertyTypes`.
-  originalCufe?: string | undefined;
-  originalKind?: FiscalDocumentKind | undefined;
-  originalDocumentNumber?: string | undefined;
-  correctionConceptCode?: string | undefined;
-  correctionDescription?: string | undefined;
-  reasonCode?: string | undefined;
-  /** Country-specific adapter selected by the sale lifecycle caller. */
-  adapter: FiscalAdapter;
-  /** Environment flag. estado actual defaults to '2' (sandbox). */
-  environment?: FiscalEnvironment | undefined;
-}
 
 export interface EmitFiscalDocumentResult {
   id: string;

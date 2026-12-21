@@ -1,4 +1,6 @@
-/** Number the server would print: prefix plus the consecutive padded to 10 digits. */
+import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
+
+/** Number the server prints for a Colombian numbering resolution. */
 export function numberingDocumentNumber(prefix: string, consecutive: number): string {
-  return `${prefix}${consecutive.toString().padStart(10, '0')}`;
+  return formatFiscalDocumentNumber(prefix, consecutive, 'CO');
 }

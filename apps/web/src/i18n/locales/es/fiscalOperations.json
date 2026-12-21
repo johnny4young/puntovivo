@@ -50,6 +50,7 @@
         "numbering_resolution_changed": "La resolución congelada cambió después de la venta.",
         "numbering_resolution_not_effective": "La resolución no estaba vigente cuando se completó la venta.",
         "numbering_resolution_exhausted": "El rango de numeración está agotado.",
+        "numbering_document_number_taken": "Otros documentos fiscales ya usan todos los números que le quedan a este rango. Revise los rangos de numeración.",
         "sale_lines_missing": "La venta congelada no tiene líneas fiscales.",
         "tax_header_mismatch": "El encabezado fiscal no concilia con sus líneas congeladas.",
         "adapter_configuration_invalid": "Falta configuración fiscal (por ejemplo, el NIT, el software DIAN o el perfil del emisor). Complétela y verifique de nuevo.",

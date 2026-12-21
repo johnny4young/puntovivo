@@ -36,6 +36,7 @@ import {
   classifyNumberingAlert,
 } from '../services/fiscal/numbering/ranges.js';
 import { computeNeedsAttention } from '../services/operations/attention.js';
+import { mergeCoFiscalSettingsIntoTenantSettings } from '../services/fiscal/packs/co/settings.js';
 
 const DAY_MS = 86_400_000;
 const TECHNICAL_KEY = 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c';
@@ -443,6 +444,135 @@ describe('fiscalNumbering.create — registration rules', () => {
     ).toBe('FISCAL_NUMBERING_RANGE_OVERLAP');
   });
 
+  it('4. refuses a prefix whose numbers read as another range’s numbers', async () => {
+    const short = await api().fiscalNumbering.create(
+      rangeInput({ siteId: siteC, prefix: 'XQ', fromNumber: 1, toNumber: 100 })
+    );
+    // XQ1 + 1 reads XQ11, which XQ issues as its eleventh number.
+    expect(
+      await errorOf(
+        api().fiscalNumbering.create(
+          rangeInput({ siteId: siteC, prefix: 'XQ1', fromNumber: 1, toNumber: 10 })
+        )
+      )
+    ).toMatchObject({
+      errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP',
+      details: { conflictingRangeId: short.id, documentNumber: 'XQ11' },
+    });
+    // The other way round: YR + 51 reads YR51, the first number of YR5.
+    const long = await api().fiscalNumbering.create(
+      rangeInput({ siteId: siteC, prefix: 'YR5', fromNumber: 1, toNumber: 10 })
+    );
+    expect(
+      await errorOf(
+        api().fiscalNumbering.create(
+          rangeInput({ siteId: siteC, prefix: 'YR', fromNumber: 1, toNumber: 100 })
+        )
+      )
+    ).toMatchObject({
+      errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP',
+      details: { conflictingRangeId: long.id, documentNumber: 'YR51' },
+    });
+    // Up to 49 the YR numbers never reach YR5 + 1, and a leading zero never reads as a number.
+    await expect(
+      api().fiscalNumbering.create(
+        rangeInput({ siteId: siteC, prefix: 'YR', fromNumber: 1, toNumber: 49 })
+      )
+    ).resolves.toHaveProperty('id');
+    await expect(
+      api().fiscalNumbering.create(
+        rangeInput({ siteId: siteC, prefix: 'XQ0', fromNumber: 1, toNumber: 100 })
+      )
+    ).resolves.toHaveProperty('id');
+  });
+
+  it('4. ignores numbers a retired range only ever printed with zero padding', async () => {
+    const legacy = await api().fiscalNumbering.create(
+      rangeInput({ siteId: siteC, prefix: 'RP', fromNumber: 1, toNumber: 50 })
+    );
+    // It issued RP0000000001 to RP0000000050 before Colombian numbers lost their padding.
+    getDatabase()
+      .update(fiscalNumberingResolutions)
+      .set({ currentNumber: 50, status: 'retired', isActive: false })
+      .where(eq(fiscalNumberingResolutions.id, legacy.id))
+      .run();
+    await expect(
+      api().fiscalNumbering.create(
+        rangeInput({ siteId: siteC, prefix: 'RP1', fromNumber: 1, toNumber: 100 })
+      )
+    ).resolves.toHaveProperty('id');
+  });
+
+  it('4. refuses numbers the contingency range can still issue', async () => {
+    const db = getDatabase();
+    const before = db.select().from(tenants).where(eq(tenants.id, tenantId)).get()!.settings;
+    db.update(tenants)
+      .set({
+        settings: mergeCoFiscalSettingsIntoTenantSettings(before as Record<string, unknown>, {
+          contingencyResolutionNumber: '18764000000077',
+          contingencyPrefix: 'CG',
+          contingencyRangeFrom: 1,
+          contingencyRangeTo: 100,
+          contingencyCurrentNumber: 4,
+        }),
+      })
+      .where(eq(tenants.id, tenantId))
+      .run();
+    try {
+      for (const clash of [
+        { prefix: 'CG', fromNumber: 50, toNumber: 1000, documentNumber: undefined },
+        { prefix: 'CG1', fromNumber: 1, toNumber: 5, documentNumber: 'CG11' },
+      ]) {
+        const { documentNumber, ...range } = clash;
+        expect(
+          await errorOf(api().fiscalNumbering.create(rangeInput({ siteId: siteC, ...range })))
+        ).toMatchObject({
+          errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP',
+          details: {
+            conflictingRange: 'contingency',
+            ...(documentNumber ? { documentNumber } : {}),
+          },
+        });
+      }
+      // The contingency range already spent CG1 to CG4.
+      await expect(
+        api().fiscalNumbering.create(
+          rangeInput({ siteId: siteC, prefix: 'CG', fromNumber: 1, toNumber: 4 })
+        )
+      ).resolves.toHaveProperty('id');
+    } finally {
+      db.update(tenants).set({ settings: before }).where(eq(tenants.id, tenantId)).run();
+    }
+  });
+
+  it('refuses a contingency range whose numbers a registered range can still issue', async () => {
+    const db = getDatabase();
+    const before = db.select().from(tenants).where(eq(tenants.id, tenantId)).get()!.settings;
+    await api().fiscalNumbering.create(
+      rangeInput({ siteId: siteC, prefix: 'KQ1', fromNumber: 1, toNumber: 5 })
+    );
+    const contingency = { contingencyResolutionNumber: '18764000000078', contingencyRangeTo: 20 };
+    try {
+      for (const clash of [
+        { contingencyPrefix: 'KQ1', contingencyRangeFrom: 3 },
+        { contingencyPrefix: 'KQ', contingencyRangeFrom: 10 },
+      ]) {
+        expect(
+          await errorOf(api().fiscalSettings.updateCo({ ...contingency, ...clash }))
+        ).toMatchObject({ errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP' });
+      }
+      await expect(
+        api().fiscalSettings.updateCo({
+          ...contingency,
+          contingencyPrefix: 'KQ',
+          contingencyRangeFrom: 20,
+        })
+      ).resolves.toBeDefined();
+    } finally {
+      db.update(tenants).set({ settings: before }).where(eq(tenants.id, tenantId)).run();
+    }
+  });
+
   it('5. registers only DEE and FEV ranges', async () => {
     expect(
       (await errorOf(api().fiscalNumbering.create(rangeInput({ kind: 'NC' as never })))).code
@@ -663,7 +793,7 @@ describe('emission draws from the active range and relieves a spent one', () => 
     const [saleA, saleB] = await Promise.all([sell(), sell()]);
     await Promise.all([settledIntent(saleA.id), settledIntent(saleB.id)]);
     const numbers = [documentOf(saleA.id)?.documentNumber, documentOf(saleB.id)?.documentNumber];
-    expect(numbers.sort()).toEqual(['LST0000000001', 'NXT0000000001']);
+    expect(numbers.sort()).toEqual(['LST1', 'NXT1']);
     expect(rangeRow(last.id)).toMatchObject({
       status: 'exhausted',
       isActive: false,
@@ -698,7 +828,7 @@ describe('emission draws from the active range and relieves a spent one', () => 
     const blocked = intents.find(intent => intent.status === 'blocked');
     expect(blocked?.lastError).toMatchObject({ reason: 'numbering_resolution_exhausted' });
     const issued = [documentOf(saleA.id), documentOf(saleB.id)].filter(Boolean);
-    expect(issued.map(doc => doc?.documentNumber)).toEqual(['ONE0000000001']);
+    expect(issued.map(doc => doc?.documentNumber)).toEqual(['ONE1']);
   });
 
   it('closes an expired range and promotes the scheduled one in the same transaction', () => {
@@ -824,16 +954,92 @@ describe('emission draws from the active range and relieves a spent one', () => 
       intentId: blocked.id,
       log: { warn: () => {}, debug: () => {} },
     });
-    expect(documentOf(sale.id)?.documentNumber).toBe('RAR0000000001');
+    expect(documentOf(sale.id)?.documentNumber).toBe('RAR1');
+  });
+
+  it('refuses a range whose numbers a document already carries, including zero-padded legacy ones', async () => {
+    const sale = await sell();
+    await settledIntent(sale.id);
+    const issued = documentOf(sale.id);
+    expect(issued).toBeDefined();
+    // Before Colombian numbers dropped their padding, prefix L issued L0123456789.
+    getDatabase()
+      .update(fiscalDocuments)
+      .set({ documentNumber: 'L0123456789' })
+      .where(eq(fiscalDocuments.id, issued!.id))
+      .run();
+    try {
+      expect(
+        await errorOf(
+          api().fiscalNumbering.create(
+            rangeInput({
+              siteId: siteC,
+              prefix: 'L0',
+              fromNumber: 123456700,
+              toNumber: 123456800,
+            })
+          )
+        )
+      ).toMatchObject({
+        errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP',
+        details: { documentNumber: 'L0123456789' },
+      });
+    } finally {
+      getDatabase()
+        .update(fiscalDocuments)
+        .set({ documentNumber: issued!.documentNumber })
+        .where(eq(fiscalDocuments.id, issued!.id))
+        .run();
+    }
+  });
+
+  it('skips numbers another document already prints and blocks only when the range runs out', async () => {
+    const active = (await api().fiscalNumbering.list({ siteId: saleSiteId })).filter(
+      range => range.kind === 'DEE' && (range.status === 'active' || range.status === 'scheduled')
+    );
+    for (const range of active) {
+      await api().fiscalNumbering.retire({ id: range.id, reason: 'Rango previo' });
+    }
+    const range = await api().fiscalNumbering.create(
+      rangeInput({ siteId: saleSiteId, prefix: 'TKN', fromNumber: 1, toNumber: 4 })
+    );
+    // Documents registered before the cross-prefix checks can already read the next number.
+    const renumber = (saleId: string, documentNumber: string) =>
+      getDatabase()
+        .update(fiscalDocuments)
+        .set({ documentNumber })
+        .where(eq(fiscalDocuments.id, documentOf(saleId)!.id))
+        .run();
+    const first = await sell();
+    await settledIntent(first.id);
+    expect(documentOf(first.id)?.documentNumber).toBe('TKN1');
+    renumber(first.id, 'TKN2');
+
+    const second = await sell();
+    expect(await settledIntent(second.id)).toMatchObject({ status: 'materialized' });
+    expect(documentOf(second.id)?.documentNumber).toBe('TKN3');
+    expect(rangeRow(range.id)?.currentNumber).toBe(3);
+    renumber(second.id, 'TKN4');
+
+    const third = await sell();
+    expect(third.status).toBe('completed');
+    const blocked = await settledIntent(third.id);
+    expect(blocked).toMatchObject({ status: 'blocked' });
+    expect(blocked.lastError).toMatchObject({
+      reason: 'numbering_document_number_taken',
+      details: { resolutionId: range.id },
+    });
+    expect(documentOf(third.id)).toBeUndefined();
+    expect(rangeRow(range.id)?.currentNumber).toBe(3);
   });
 
   it('reports consumption, expiry and whether a successor waits', async () => {
     const usage = await api().fiscalNumbering.usage({ siteId: saleSiteId });
     const dee = usage.find(entry => entry.kind === 'DEE');
-    expect(dee).toMatchObject({ remaining: 9, remainingRatio: 0.9, hasScheduledSuccessor: false });
+    expect(dee).toMatchObject({ remaining: 1, remainingRatio: 0.25, hasScheduledSuccessor: false });
     expect(dee?.daysUntilExpiry).toBeGreaterThan(300);
-    // One document today: the range has been in use for one day, not fourteen.
-    expect(dee?.dailyAverage).toBeCloseTo(1);
+    // Two documents today: the range has been in use for one day, not fourteen.
+    expect(dee?.dailyAverage).toBeCloseTo(2);
   });
 });
 

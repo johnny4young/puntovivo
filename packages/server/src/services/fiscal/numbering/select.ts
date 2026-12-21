@@ -7,9 +7,11 @@
  *
  * @module services/fiscal/numbering/select
  */
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, ne } from 'drizzle-orm';
+import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
+  fiscalDocuments,
   fiscalNumberingResolutions,
   tenants,
   type FiscalDocumentKind,
@@ -232,4 +234,122 @@ function relievedConcurrently(rangeId: string): never {
     message: 'Fiscal numbering range changed while it was being relieved',
     details: { resolutionId: rangeId },
   });
+}
+
+/**
+ * First number from `from` to `to` that no stored document of the tenant
+ * carries; null when the rest of the range is taken. Numbers a range whose
+ * prefix reads into this one already printed are skipped, not reissued.
+ */
+export function firstFreeFiscalNumber(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    prefix: string;
+    from: number;
+    to: number;
+    countryCode: string;
+    exceptDocumentId?: string;
+  }
+): { consecutive: number; documentNumber: string } | null {
+  for (let consecutive = args.from; consecutive <= args.to; consecutive++) {
+    const documentNumber = formatFiscalDocumentNumber(args.prefix, consecutive, args.countryCode);
+    if (!fiscalDocumentNumberTaken(tx, args.tenantId, documentNumber, args.exceptDocumentId)) {
+      return { consecutive, documentNumber };
+    }
+  }
+  return null;
+}
+
+/** Next free consecutive of a selected range, or null when every remaining number is taken. */
+export function nextFiscalNumber(
+  tx: DatabaseInstance,
+  tenantId: string,
+  resolution: Pick<NumberingRange, 'prefix' | 'currentNumber' | 'toNumber'>,
+  countryCode: string
+): { consecutive: number; documentNumber: string } | null {
+  return firstFreeFiscalNumber(tx, {
+    tenantId,
+    prefix: resolution.prefix,
+    from: resolution.currentNumber + 1,
+    to: resolution.toNumber,
+    countryCode,
+  });
+}
+
+/**
+ * Whether the tenant already holds a document with this number. Ranges whose
+ * prefixes read into each other can reach the same number from two sides.
+ */
+export function fiscalDocumentNumberTaken(
+  tx: DatabaseInstance,
+  tenantId: string,
+  documentNumber: string,
+  exceptDocumentId?: string
+): boolean {
+  return (
+    tx
+      .select({ id: fiscalDocuments.id })
+      .from(fiscalDocuments)
+      .where(
+        and(
+          eq(fiscalDocuments.tenantId, tenantId),
+          eq(fiscalDocuments.documentNumber, documentNumber),
+          exceptDocumentId === undefined ? undefined : ne(fiscalDocuments.id, exceptDocumentId)
+        )
+      )
+      .get() !== undefined
+  );
+}
+
+/**
+ * Advances `current_number` inside the caller's write transaction using an
+ * optimistic compare-and-swap scoped to `(id, tenantId, siteId, kind, currentNumber)`.
+ */
+export function advanceFiscalConsecutive(
+  tx: DatabaseInstance,
+  args: {
+    resolution: Pick<NumberingRange, 'id' | 'currentNumber' | 'toNumber'>;
+    /** The number issued; skipped numbers before it are spent with it. */
+    consecutive: number;
+    tenantId: string;
+    siteId: string;
+    kind: FiscalDocumentKind;
+    now: string;
+  }
+): { consecutive: number } {
+  const { consecutive } = args;
+  // Only a number this range has not issued yet can be issued.
+  const inRange =
+    consecutive > args.resolution.currentNumber && consecutive <= args.resolution.toNumber;
+  const changes = !inRange
+    ? 0
+    : tx
+        .update(fiscalNumberingResolutions)
+        .set({ currentNumber: consecutive, updatedAt: args.now })
+        .where(
+          and(
+            eq(fiscalNumberingResolutions.id, args.resolution.id),
+            eq(fiscalNumberingResolutions.tenantId, args.tenantId),
+            eq(fiscalNumberingResolutions.siteId, args.siteId),
+            eq(fiscalNumberingResolutions.kind, args.kind),
+            eq(fiscalNumberingResolutions.currentNumber, args.resolution.currentNumber)
+          )
+        )
+        .run().changes;
+  if (changes !== 1) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED',
+      message: 'Fiscal numbering resolution was not advanced',
+      details: {
+        resolutionId: args.resolution.id,
+        tenantId: args.tenantId,
+        siteId: args.siteId,
+        kind: args.kind,
+        expectedConsecutive: consecutive,
+      },
+    });
+  }
+  return { consecutive };
 }

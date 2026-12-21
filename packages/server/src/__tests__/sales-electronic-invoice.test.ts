@@ -333,7 +333,7 @@ describe('sales.create — Colombian sale document', () => {
       buyerName: 'Ferretería La 14 SAS',
       buyerEmail: 'compras@ferreteria14.co',
     });
-    expect(doc.documentNumber).toMatch(/^FE\d{10}$/);
+    expect(doc.documentNumber).toBe('FE1');
     expect(doc.xmlRef).toContain('<cbc:InvoiceTypeCode>01</cbc:InvoiceTypeCode>');
   });
 
