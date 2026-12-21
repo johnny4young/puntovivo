@@ -20,6 +20,11 @@
 import { useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, FileSignature } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import {
+  DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MAX_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MIN_CLOCK_SKEW_THRESHOLD_SECONDS,
+} from '@puntovivo/shared/fiscal-clock-skew';
 import { EmptyState } from '@/components/feedback/EmptyState';
 import { FiscalMaturityBadge } from '@/components/fiscal/FiscalMaturityBadge';
 import { SimpleFormField } from '@/components/form-controls/FormField';
@@ -27,6 +32,7 @@ import { Badge, Button } from '@/components/ui';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { trpc } from '@/lib/trpc';
+import { formatDateTime } from '@/lib/utils';
 import { nitHint } from './coNit';
 
 const CO_TAX_LEVEL_CODES = ['O-13', 'O-15', 'O-23', 'O-47', 'R-99-PN'] as const;
@@ -178,7 +184,7 @@ export function CompanyCoFiscalCard() {
         coSettings.postalZone ?? '',
         coSettings.merchantRegistration ?? '',
         coSettings.fiscalEmail ?? '',
-        coSettings.clockSkewThresholdSeconds ?? 300,
+        coSettings.clockSkewThresholdSeconds ?? DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
       ].join('|')
     : 'empty';
   const storedTaxLevels = new Set((coSettings?.taxLevelCode ?? '').split(';'));
@@ -291,8 +297,8 @@ export function CompanyCoFiscalCard() {
       fiscalEmail: nextFiscalEmail.length > 0 ? nextFiscalEmail : null,
       ...(parsedClockSkewThreshold !== undefined &&
       Number.isInteger(parsedClockSkewThreshold) &&
-      parsedClockSkewThreshold >= 30 &&
-      parsedClockSkewThreshold <= 3600
+      parsedClockSkewThreshold >= MIN_CLOCK_SKEW_THRESHOLD_SECONDS &&
+      parsedClockSkewThreshold <= MAX_CLOCK_SKEW_THRESHOLD_SECONDS
         ? { clockSkewThresholdSeconds: parsedClockSkewThreshold }
         : {}),
     });
@@ -594,7 +600,7 @@ export function CompanyCoFiscalCard() {
                     : t('fiscal:settings.co.fields.clockSkewUnmeasured')}
                   {coSettings?.lastClockSkewMeasuredAt
                     ? ` · ${t('fiscal:settings.co.fields.clockSkewMeasuredAt', {
-                        at: new Date(coSettings.lastClockSkewMeasuredAt).toLocaleString(),
+                        at: formatDateTime(coSettings.lastClockSkewMeasuredAt),
                       })}`
                     : ''}
                 </p>
@@ -620,10 +626,12 @@ export function CompanyCoFiscalCard() {
                 id="fiscal-co-clock-skew-threshold"
                 name="clockSkewThresholdSeconds"
                 type="number"
-                min={30}
-                max={3600}
+                min={MIN_CLOCK_SKEW_THRESHOLD_SECONDS}
+                max={MAX_CLOCK_SKEW_THRESHOLD_SECONDS}
                 step={1}
-                defaultValue={String(coSettings?.clockSkewThresholdSeconds ?? 300)}
+                defaultValue={String(
+                  coSettings?.clockSkewThresholdSeconds ?? DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS
+                )}
                 className="pv-input"
               />
             </SimpleFormField>

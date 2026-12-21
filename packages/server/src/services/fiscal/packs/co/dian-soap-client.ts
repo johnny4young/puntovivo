@@ -309,13 +309,8 @@ export async function probeDianServerClock(
       // Drain/cancel body to avoid leaking sockets on GET fallback.
       await response.body?.cancel?.().catch(() => undefined);
       if (sample) return sample;
-      if (method === 'HEAD' && response.status !== 405 && response.status !== 501) {
-        // Server answered HEAD without a Date header; try GET once before giving up.
-        continue;
-      }
     } catch {
-      if (method === 'HEAD') continue;
-      return null;
+      // A failed HEAD still falls back to GET.
     }
   }
   return null;

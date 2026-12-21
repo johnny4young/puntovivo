@@ -2,6 +2,7 @@ import { CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
+import { evaluateFiscalClockSkew } from '@puntovivo/shared/fiscal-clock-skew';
 import { formatNumber } from '@/lib/utils';
 import { trpc } from '@/lib/trpc';
 
@@ -79,42 +80,33 @@ export function FiscalReadinessStrip() {
   const attention = attentionQueries.reduce((sum, query) => sum + (query.data?.total ?? 0), 0);
   const nowMs = settingsQuery.dataUpdatedAt > 0 ? settingsQuery.dataUpdatedAt : mountedAtMs;
 
-  const coClock =
-    fiscal.countryCode === 'CO' && 'clockSkewThresholdSeconds' in fiscal.settings
-      ? {
-          skewMs: fiscal.settings.lastClockSkewMs,
-          measuredAt: fiscal.settings.lastClockSkewMeasuredAt,
-          thresholdSeconds: fiscal.settings.clockSkewThresholdSeconds,
-        }
-      : null;
   const clockStatus = (() => {
-    if (!coClock) return null;
-    if (coClock.skewMs === null || !coClock.measuredAt) {
+    if (fiscal.countryCode !== 'CO' || !('clockSkewThresholdSeconds' in fiscal.settings)) {
+      return null;
+    }
+    const evaluation = evaluateFiscalClockSkew({
+      lastClockSkewMs: fiscal.settings.lastClockSkewMs,
+      lastClockSkewMeasuredAt: fiscal.settings.lastClockSkewMeasuredAt,
+      thresholdSeconds: fiscal.settings.clockSkewThresholdSeconds,
+      nowMs,
+    });
+    if (evaluation.state === 'unknown') {
       return { value: t('readiness.clockUnmeasured'), ok: true, linkLabel: t('readiness.edit') };
     }
-    const seconds = Math.round(Math.abs(coClock.skewMs) / 1000);
-    const measuredMs = Date.parse(coClock.measuredAt);
-    const jumped =
-      Number.isFinite(measuredMs) &&
-      (measuredMs > nowMs + 60_000 || nowMs - measuredMs > 7 * 24 * 60 * 60_000);
-    if (jumped || Math.abs(coClock.skewMs) > coClock.thresholdSeconds * 1000) {
+    const seconds = formatNumber(Math.round((evaluation.absSkewMs ?? 0) / 1000));
+    if (evaluation.state === 'ok') {
       return {
-        value: t('readiness.clockBlocked', { seconds: formatNumber(seconds) }),
-        ok: false,
-        linkLabel: t('readiness.clockAction'),
-      };
-    }
-    if (Math.abs(coClock.skewMs) > Math.min(60, coClock.thresholdSeconds) * 1000) {
-      return {
-        value: t('readiness.clockWarn', { seconds: formatNumber(seconds) }),
-        ok: false,
-        linkLabel: t('readiness.clockAction'),
+        value: t('readiness.clockOk', { seconds }),
+        ok: true,
+        linkLabel: t('readiness.edit'),
       };
     }
     return {
-      value: t('readiness.clockOk', { seconds: formatNumber(seconds) }),
-      ok: true,
-      linkLabel: t('readiness.edit'),
+      value: t(evaluation.state === 'blocked' ? 'readiness.clockBlocked' : 'readiness.clockWarn', {
+        seconds,
+      }),
+      ok: false,
+      linkLabel: t('readiness.clockAction'),
     };
   })();
 

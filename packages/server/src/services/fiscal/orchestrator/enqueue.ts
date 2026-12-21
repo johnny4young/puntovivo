@@ -47,7 +47,7 @@ import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
 import { resolveDianDiscrepancyResponse, findColombiaTotalsDefect } from '../packs/co/ubl21-xml.js';
 import { readCoFiscalSettings } from '../packs/co/settings.js';
-import { evaluateFiscalClockSkew } from '../packs/co/clock-skew.js';
+import { clockSkewBlockDetails, evaluateCoClockSkew } from '../packs/co/clock-skew.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import type { EmitFiscalDocumentResult } from './types.js';
 import {
@@ -425,24 +425,14 @@ export async function enqueueFiscalEmission(args: {
 
       if (adapter.countryCode === 'CO') {
         const coSettings = readCoFiscalSettings(tenantSettings);
-        const clockEval = evaluateFiscalClockSkew({
-          lastClockSkewMs: coSettings.lastClockSkewMs,
-          lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
-          thresholdSeconds: coSettings.clockSkewThresholdSeconds,
-          nowMs: issuedAt.getTime(),
-        });
+        const clockEval = evaluateCoClockSkew(coSettings, issuedAt.getTime());
         if (clockEval.state === 'blocked') {
           throwServerError({
             trpcCode: 'PRECONDITION_FAILED',
             errorCode: 'FISCAL_CLOCK_SKEW_EXCEEDED',
             message:
               'Local clock skew exceeds DIAN threshold; synchronize system clock before emitting',
-            details: {
-              clockSkewMs: coSettings.lastClockSkewMs,
-              thresholdSeconds: coSettings.clockSkewThresholdSeconds,
-              measuredAt: coSettings.lastClockSkewMeasuredAt,
-              reason: clockEval.reason,
-            },
+            details: clockSkewBlockDetails(coSettings, clockEval),
           });
         } else if (clockEval.state === 'warn') {
           args.log.warn(

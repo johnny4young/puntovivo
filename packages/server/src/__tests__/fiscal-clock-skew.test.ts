@@ -178,7 +178,7 @@ describe('evaluateFiscalClockSkew (pure)', () => {
     ).toMatchObject({ state: 'blocked', stale: true, reason: 'skew_exceeded' });
   });
 
-  it('blocks immediately on backward clock jump (>60s) and implausible forward jump (>7d)', () => {
+  it('blocks a backward clock jump (>60s) but keeps an idle till on its last skew', () => {
     const futureMeasured = new Date(baseNow + 120_000).toISOString();
     expect(
       evaluateFiscalClockSkew({
@@ -191,11 +191,11 @@ describe('evaluateFiscalClockSkew (pure)', () => {
     const eightDaysAgo = new Date(baseNow - 8 * 24 * 60 * 60_000).toISOString();
     expect(
       evaluateFiscalClockSkew({
-        lastClockSkewMs: 0,
+        lastClockSkewMs: 2_000,
         lastClockSkewMeasuredAt: eightDaysAgo,
         nowMs: baseNow,
       })
-    ).toMatchObject({ state: 'blocked', stale: true, reason: 'clock_jumped_forward' });
+    ).toEqual({ state: 'ok', stale: true, absSkewMs: 2_000 });
   });
 });
 

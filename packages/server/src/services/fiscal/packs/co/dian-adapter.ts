@@ -32,7 +32,11 @@ import {
   type DianSoapCredentials,
   type DianSoapResponse,
 } from './dian-soap-client.js';
-import { evaluateFiscalClockSkew, type DianClockSkewSample } from './clock-skew.js';
+import {
+  clockSkewBlockDetails,
+  evaluateCoClockSkew,
+  type DianClockSkewSample,
+} from './clock-skew.js';
 import { validateNit } from './nit.js';
 import {
   readCoFiscalSettings,
@@ -427,22 +431,12 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     assertLegalMonetaryTotalsMatchTotalAmount(normalizedInput);
 
     // Defense-in-depth: refuse to sign if live telemetry already shows clock skew over threshold.
-    const clockEval = evaluateFiscalClockSkew({
-      lastClockSkewMs: settings.lastClockSkewMs,
-      lastClockSkewMeasuredAt: settings.lastClockSkewMeasuredAt,
-      thresholdSeconds: settings.clockSkewThresholdSeconds,
-      nowMs: this.now().getTime(),
-    });
+    const clockEval = evaluateCoClockSkew(settings, this.now().getTime());
     if (clockEval.state === 'blocked') {
       throw new FiscalProviderError('UNKNOWN', {
         message: 'Local clock skew exceeds DIAN threshold; synchronize system clock before signing',
         providerCode: 'FISCAL_CLOCK_SKEW_EXCEEDED',
-        details: {
-          clockSkewMs: settings.lastClockSkewMs,
-          thresholdSeconds: settings.clockSkewThresholdSeconds,
-          measuredAt: settings.lastClockSkewMeasuredAt,
-          reason: clockEval.reason,
-        },
+        details: clockSkewBlockDetails(settings, clockEval),
       });
     }
 

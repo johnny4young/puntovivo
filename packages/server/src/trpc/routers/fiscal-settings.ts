@@ -70,7 +70,7 @@ import {
 } from '../../services/fiscal/packs/co/settings.js';
 import {
   DEFAULT_CLOCK_SKEW_WARN_SECONDS,
-  evaluateFiscalClockSkew,
+  evaluateCoClockSkew,
   recordCoClockSkewMeasurement,
 } from '../../services/fiscal/packs/co/clock-skew.js';
 import {
@@ -78,6 +78,7 @@ import {
   probeDianServerClock,
 } from '../../services/fiscal/packs/co/dian-soap-client.js';
 import { resolveTenantLocale } from '../../services/tenant-locale.js';
+import { resolveFiscalHashEnvironment } from '../../services/fiscal/issuer-context.js';
 import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
 import { assertContingencyRangeFree } from '../../services/fiscal/numbering/ranges.js';
 import {
@@ -564,11 +565,7 @@ export const fiscalSettingsRouter = router({
         liveSettings: nextSettings,
       });
       if (input.clockSkewThresholdSeconds !== undefined) {
-        const skewAfter = evaluateFiscalClockSkew({
-          lastClockSkewMs: nextCo.lastClockSkewMs,
-          lastClockSkewMeasuredAt: nextCo.lastClockSkewMeasuredAt,
-          thresholdSeconds: nextCo.clockSkewThresholdSeconds,
-        });
+        const skewAfter = evaluateCoClockSkew(nextCo);
         if (skewAfter.state !== 'blocked') {
           totalRearmed += rearmClockSkewBlockedIntents(tx, {
             tenantId: ctx.tenantId,
@@ -604,16 +601,12 @@ export const fiscalSettingsRouter = router({
   checkDianClock: adminProcedure.mutation(async ({ ctx }) => {
     const currentSettings = await readTenantSettings(ctx.db, ctx.tenantId);
     const currentCo = readCoFiscalSettings(currentSettings);
-    const env = currentCo.environment === 'produccion' ? '1' : '2';
-    const endpoint = DIAN_SOAP_ENDPOINTS[env];
-    const sample = await probeDianServerClock(endpoint);
+    const sample = await probeDianServerClock(
+      DIAN_SOAP_ENDPOINTS[resolveFiscalHashEnvironment('CO', currentSettings)]
+    );
 
     if (!sample) {
-      const evaluation = evaluateFiscalClockSkew({
-        lastClockSkewMs: currentCo.lastClockSkewMs,
-        lastClockSkewMeasuredAt: currentCo.lastClockSkewMeasuredAt,
-        thresholdSeconds: currentCo.clockSkewThresholdSeconds,
-      });
+      const evaluation = evaluateCoClockSkew(currentCo);
       return {
         reachable: false as const,
         sample: null,
@@ -626,11 +619,7 @@ export const fiscalSettingsRouter = router({
     recordCoClockSkewMeasurement(ctx.db, ctx.tenantId, sample, { force: true });
     const updatedSettings = await readTenantSettings(ctx.db, ctx.tenantId);
     const updatedCo = readCoFiscalSettings(updatedSettings);
-    const evaluation = evaluateFiscalClockSkew({
-      lastClockSkewMs: updatedCo.lastClockSkewMs,
-      lastClockSkewMeasuredAt: updatedCo.lastClockSkewMeasuredAt,
-      thresholdSeconds: updatedCo.clockSkewThresholdSeconds,
-    });
+    const evaluation = evaluateCoClockSkew(updatedCo);
 
     let rearmedIntents = 0;
     if (evaluation.state !== 'blocked') {

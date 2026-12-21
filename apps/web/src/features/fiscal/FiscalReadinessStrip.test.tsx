@@ -151,6 +151,19 @@ describe('FiscalReadinessStrip', () => {
       settings: {
         environment: 'habilitacion',
         clockSkewThresholdSeconds: 300,
+        lastClockSkewMs: 2_000,
+        lastClockSkewMeasuredAt: new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString(),
+      },
+      validation: { issues: [] },
+    };
+    rerender(<FiscalReadinessStrip />);
+    expect(screen.getByTestId('fiscal-readiness-clock')).toHaveTextContent('In sync (2 s)');
+
+    h.fiscal = {
+      countryCode: 'CO',
+      settings: {
+        environment: 'habilitacion',
+        clockSkewThresholdSeconds: 300,
         lastClockSkewMs: 420_000,
         lastClockSkewMeasuredAt: nowIso,
       },

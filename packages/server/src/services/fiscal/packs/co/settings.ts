@@ -25,6 +25,11 @@
  */
 
 import type { FiscalAdapterValidationIssue, FiscalAdapterValidationResult } from '../../adapter.js';
+import {
+  DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MAX_CLOCK_SKEW_THRESHOLD_SECONDS,
+  MIN_CLOCK_SKEW_THRESHOLD_SECONDS,
+} from '@puntovivo/shared/fiscal-clock-skew';
 import { validateNit } from './nit.js';
 
 /** `03` and `04` belong to invoices; `08` is the DIAN outage code of the POS document. */
@@ -141,7 +146,7 @@ const DEFAULT_CO_SETTINGS: CoFiscalSettings = {
   postalZone: null,
   merchantRegistration: null,
   fiscalEmail: null,
-  clockSkewThresholdSeconds: 300,
+  clockSkewThresholdSeconds: DEFAULT_CLOCK_SKEW_THRESHOLD_SECONDS,
   lastClockSkewMs: null,
   lastClockSkewMeasuredAt: null,
 };
@@ -163,7 +168,10 @@ function readFiniteNumber(value: unknown): number | null {
 }
 
 function readClockSkewThresholdSeconds(value: unknown): number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 30 && value <= 3600
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_CLOCK_SKEW_THRESHOLD_SECONDS &&
+    value <= MAX_CLOCK_SKEW_THRESHOLD_SECONDS
     ? value
     : DEFAULT_CO_SETTINGS.clockSkewThresholdSeconds;
 }

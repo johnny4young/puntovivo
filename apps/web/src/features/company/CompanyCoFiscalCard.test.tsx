@@ -12,6 +12,7 @@
  * - The software PIN is write-only: blank keeps the stored PIN.
  */
 
+import { formatDateTime } from '@/lib/utils';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
@@ -310,6 +311,9 @@ describe('CompanyCoFiscalCard', () => {
     render(<CompanyCoFiscalCard />);
 
     expect(screen.getByTestId('fiscal-co-clock-skew')).toHaveTextContent('420 s');
+    expect(screen.getByTestId('fiscal-co-clock-skew')).toHaveTextContent(
+      formatDateTime('2026-12-20T12:00:00.000Z')
+    );
 
     fireEvent.click(screen.getByTestId('fiscal-co-check-clock-btn'));
     expect(checkClockMutate).toHaveBeenCalledTimes(1);

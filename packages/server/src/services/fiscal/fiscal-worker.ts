@@ -71,7 +71,7 @@ import {
 import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
 import {
   DEFAULT_CLOCK_SKEW_WARN_SECONDS,
-  evaluateFiscalClockSkew,
+  evaluateCoClockSkew,
   recordCoClockSkewMeasurement,
   type DianClockSkewSample,
 } from './packs/co/clock-skew.js';
@@ -683,12 +683,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     let restampAfterClockSkew = false;
     if (payload.countryCode === 'CO' && !signedContingency) {
       let coSettings = readCoFiscalSettings(effectiveLiveSettings);
-      let clockEval = evaluateFiscalClockSkew({
-        lastClockSkewMs: coSettings.lastClockSkewMs,
-        lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
-        thresholdSeconds: coSettings.clockSkewThresholdSeconds,
-        nowMs: now(),
-      });
+      let clockEval = evaluateCoClockSkew(coSettings, now());
       if (clockEval.state === 'blocked' && !offline) {
         const env = resolveFiscalHashEnvironment('CO', effectiveLiveSettings);
         const freshSample = await probeClock(DIAN_SOAP_ENDPOINTS[env]).catch(() => null);
@@ -699,12 +694,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
           });
           effectiveLiveSettings = await readLiveTenantSettings(db, row.tenantId);
           coSettings = readCoFiscalSettings(effectiveLiveSettings);
-          clockEval = evaluateFiscalClockSkew({
-            lastClockSkewMs: coSettings.lastClockSkewMs,
-            lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
-            thresholdSeconds: coSettings.clockSkewThresholdSeconds,
-            nowMs: now(),
-          });
+          clockEval = evaluateCoClockSkew(coSettings, now());
         }
       }
       if (clockEval.state === 'blocked') {

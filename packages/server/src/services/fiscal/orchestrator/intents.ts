@@ -58,7 +58,7 @@ import {
 } from './helpers.js';
 import { findColombiaTotalsDefect, resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
 import { readCoFiscalSettings } from '../packs/co/settings.js';
-import { evaluateFiscalClockSkew } from '../packs/co/clock-skew.js';
+import { clockSkewBlockDetails, evaluateCoClockSkew } from '../packs/co/clock-skew.js';
 import {
   distinctPaymentMethods,
   resolveBuyer,
@@ -348,20 +348,10 @@ export async function prepareSaleFiscalIntent(
   }
   if (status === 'queued' && adapter.countryCode === 'CO') {
     const coSettings = readCoFiscalSettings(tenantSettings);
-    const clockEval = evaluateFiscalClockSkew({
-      lastClockSkewMs: coSettings.lastClockSkewMs,
-      lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
-      thresholdSeconds: coSettings.clockSkewThresholdSeconds,
-      nowMs: Date.parse(completedAt),
-    });
+    const clockEval = evaluateCoClockSkew(coSettings, Date.parse(completedAt));
     if (clockEval.state === 'blocked') {
       status = 'blocked';
-      lastError = blockedError('clock_skew_exceeded', {
-        clockSkewMs: coSettings.lastClockSkewMs,
-        thresholdSeconds: coSettings.clockSkewThresholdSeconds,
-        measuredAt: coSettings.lastClockSkewMeasuredAt,
-        reason: clockEval.reason,
-      });
+      lastError = blockedError('clock_skew_exceeded', clockSkewBlockDetails(coSettings, clockEval));
     } else if (clockEval.state === 'warn') {
       args.log.warn(
         {
@@ -1077,18 +1067,12 @@ async function validateFrozenAdapterContract(
   const liveTenantSettings = await readLiveTenantSettings(db, row.tenantId);
   if (payload.countryCode === 'CO') {
     const coSettings = readCoFiscalSettings(liveTenantSettings);
-    const clockEval = evaluateFiscalClockSkew({
-      lastClockSkewMs: coSettings.lastClockSkewMs,
-      lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
-      thresholdSeconds: coSettings.clockSkewThresholdSeconds,
-    });
+    const clockEval = evaluateCoClockSkew(coSettings);
     if (clockEval.state === 'blocked') {
-      throw new FiscalIntentBlockedError('clock_skew_exceeded', {
-        clockSkewMs: coSettings.lastClockSkewMs,
-        thresholdSeconds: coSettings.clockSkewThresholdSeconds,
-        measuredAt: coSettings.lastClockSkewMeasuredAt,
-        reason: clockEval.reason,
-      });
+      throw new FiscalIntentBlockedError(
+        'clock_skew_exceeded',
+        clockSkewBlockDetails(coSettings, clockEval)
+      );
     }
   }
   const validation = await adapter.validateConfig({
