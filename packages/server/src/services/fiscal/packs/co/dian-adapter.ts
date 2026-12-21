@@ -32,6 +32,7 @@ import {
   type DianSoapCredentials,
   type DianSoapResponse,
 } from './dian-soap-client.js';
+import { evaluateFiscalClockSkew, type DianClockSkewSample } from './clock-skew.js';
 import { validateNit } from './nit.js';
 import {
   readCoFiscalSettings,
@@ -425,6 +426,26 @@ export class ColombiaDianAdapter implements FiscalAdapter {
 
     assertLegalMonetaryTotalsMatchTotalAmount(normalizedInput);
 
+    // Defense-in-depth: refuse to sign if live telemetry already shows clock skew over threshold.
+    const clockEval = evaluateFiscalClockSkew({
+      lastClockSkewMs: settings.lastClockSkewMs,
+      lastClockSkewMeasuredAt: settings.lastClockSkewMeasuredAt,
+      thresholdSeconds: settings.clockSkewThresholdSeconds,
+      nowMs: this.now().getTime(),
+    });
+    if (clockEval.state === 'blocked') {
+      throw new FiscalProviderError('UNKNOWN', {
+        message: 'Local clock skew exceeds DIAN threshold; synchronize system clock before signing',
+        providerCode: 'FISCAL_CLOCK_SKEW_EXCEEDED',
+        details: {
+          clockSkewMs: settings.lastClockSkewMs,
+          thresholdSeconds: settings.clockSkewThresholdSeconds,
+          measuredAt: settings.lastClockSkewMeasuredAt,
+          reason: clockEval.reason,
+        },
+      });
+    }
+
     // A declared outage signs the contingency document without waiting for a SOAP timeout.
     if (settings.dianOutageDeclared) {
       return this.handleTransientOutage(normalizedInput, cufe, credentials, settings, {
@@ -450,7 +471,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
       signingTimeIso: this.now().toISOString(),
     });
 
-    const client = this.createClient(environment, credentials);
+    const client = this.createClient(environment, credentials, input.onClockSkewMeasured);
     const fileName = xmlFileNameFor(input.kind, input.resolution.consecutive, issuerNit);
     const useTestSet = environment === '2' && Boolean(this.options.testSetId);
 
@@ -575,7 +596,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
       });
     }
     const zipKey = context.providerResponse?.zipKey;
-    const client = this.createClient(environment, credentials);
+    const client = this.createClient(environment, credentials, context.onClockSkewMeasured);
     let response: DianSoapResponse;
     try {
       response =
@@ -613,6 +634,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     issuerNit: string;
     consecutive: number;
     previousProviderResponse?: Record<string, unknown> | null | undefined;
+    onClockSkewMeasured?: ((sample: DianClockSkewSample) => void) | undefined;
   }): Promise<FiscalAdapterIssueResult> {
     const credentials = this.options.credentials;
     if (!credentials?.certificatePem || !credentials?.privateKeyPem) {
@@ -621,7 +643,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
         providerCode: 'MISSING_CERTIFICATE',
       });
     }
-    const client = this.createClient(input.environment, credentials);
+    const client = this.createClient(input.environment, credentials, input.onClockSkewMeasured);
     const nit = validateNit(input.issuerNit);
     const fileName = xmlFileNameFor(
       input.kind,
@@ -792,7 +814,8 @@ export class ColombiaDianAdapter implements FiscalAdapter {
 
   private createClient(
     environment: FiscalEnvironment,
-    credentials: DianSoapCredentials
+    credentials: DianSoapCredentials,
+    onClockSkewMeasured?: (sample: DianClockSkewSample) => void
   ): DianSoapClient {
     return new DianSoapClient({
       environment,
@@ -800,6 +823,8 @@ export class ColombiaDianAdapter implements FiscalAdapter {
       endpointOverride: this.options.endpointOverride,
       timeoutMs: this.options.timeoutMs,
       fetchImpl: this.options.fetchImpl,
+      now: this.now,
+      onClockSkewMeasured,
     });
   }
 

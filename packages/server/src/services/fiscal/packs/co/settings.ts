@@ -108,6 +108,12 @@ export interface CoFiscalSettings {
   merchantRegistration: string | null;
   /** Issuer fiscal contact email. */
   fiscalEmail: string | null;
+  /** Maximum allowed local-vs-DIAN clock skew in seconds before blocking signing. */
+  clockSkewThresholdSeconds: number;
+  /** Server-measured local minus DIAN time in milliseconds (`null` until measured). */
+  lastClockSkewMs: number | null;
+  /** ISO timestamp when `lastClockSkewMs` was last measured (`null` until measured). */
+  lastClockSkewMeasuredAt: string | null;
 }
 
 const DEFAULT_CO_SETTINGS: CoFiscalSettings = {
@@ -135,6 +141,9 @@ const DEFAULT_CO_SETTINGS: CoFiscalSettings = {
   postalZone: null,
   merchantRegistration: null,
   fiscalEmail: null,
+  clockSkewThresholdSeconds: 300,
+  lastClockSkewMs: null,
+  lastClockSkewMeasuredAt: null,
 };
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -147,6 +156,16 @@ function readString(value: unknown): string | null {
 
 function readPositiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function readFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readClockSkewThresholdSeconds(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 30 && value <= 3600
+    ? value
+    : DEFAULT_CO_SETTINGS.clockSkewThresholdSeconds;
 }
 
 /** Blob keys from builds that stored numbering outside the resolutions table. */
@@ -199,6 +218,9 @@ export function readCoFiscalSettings(
     postalZone: readString(co.postalZone),
     merchantRegistration: readString(co.merchantRegistration),
     fiscalEmail: readString(co.fiscalEmail),
+    clockSkewThresholdSeconds: readClockSkewThresholdSeconds(co.clockSkewThresholdSeconds),
+    lastClockSkewMs: readFiniteNumber(co.lastClockSkewMs),
+    lastClockSkewMeasuredAt: readString(co.lastClockSkewMeasuredAt),
   };
 }
 
@@ -282,6 +304,13 @@ export function mergeCoFiscalSettingsIntoTenantSettings(
     coBranch.merchantRegistration = patch.merchantRegistration;
   }
   if (patch.fiscalEmail !== undefined) coBranch.fiscalEmail = patch.fiscalEmail;
+  if (patch.clockSkewThresholdSeconds !== undefined) {
+    coBranch.clockSkewThresholdSeconds = patch.clockSkewThresholdSeconds;
+  }
+  if (patch.lastClockSkewMs !== undefined) coBranch.lastClockSkewMs = patch.lastClockSkewMs;
+  if (patch.lastClockSkewMeasuredAt !== undefined) {
+    coBranch.lastClockSkewMeasuredAt = patch.lastClockSkewMeasuredAt;
+  }
 
   base.fiscal = { ...fiscalBranch, co: coBranch };
   return base;

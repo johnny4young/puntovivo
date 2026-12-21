@@ -66,6 +66,9 @@ const FISCAL_LIVE_OPERATIONAL_FIELDS: ReadonlyArray<readonly [country: string, f
   ['co', 'contingencyRangeFrom'],
   ['co', 'contingencyRangeTo'],
   ['co', 'contingencyCurrentNumber'],
+  ['co', 'clockSkewThresholdSeconds'],
+  ['co', 'lastClockSkewMs'],
+  ['co', 'lastClockSkewMeasuredAt'],
 ];
 
 /**
@@ -148,12 +151,23 @@ export function withLiveFiscalSecrets(
     const frozenBranch = asRecord((nextFiscal ?? frozenFiscal)[country]);
     const liveBranch = asRecord(liveFiscal[country]);
     if (!frozenBranch || !liveBranch) continue;
-    const liveValue = liveBranch[field];
-    if (liveValue === undefined) continue;
-    nextFiscal = {
-      ...(nextFiscal ?? frozenFiscal),
-      [country]: { ...frozenBranch, [field]: liveValue },
-    };
+    if (field in liveBranch) {
+      const liveValue = liveBranch[field];
+      if (liveValue !== undefined) {
+        nextFiscal = {
+          ...(nextFiscal ?? frozenFiscal),
+          [country]: { ...frozenBranch, [field]: liveValue },
+        };
+      }
+    } else if (
+      (field === 'lastClockSkewMs' || field === 'lastClockSkewMeasuredAt') &&
+      field in frozenBranch
+    ) {
+      nextFiscal = {
+        ...(nextFiscal ?? frozenFiscal),
+        [country]: { ...frozenBranch, [field]: null },
+      };
+    }
   }
   const frozenCo = asRecord((nextFiscal ?? frozenFiscal).co);
   const liveCo = asRecord(liveFiscal.co);

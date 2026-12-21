@@ -1,5 +1,5 @@
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { formatNumber } from '@/lib/utils';
@@ -57,6 +57,7 @@ function ReadinessCell({
 /** What stands between the tenant and valid fiscal documents, on every finance page. */
 export function FiscalReadinessStrip() {
   const { t } = useTranslation('fiscal');
+  const [mountedAtMs] = useState(() => Date.now());
   const countryCode = trpc.tenantLocale.get.useQuery().data?.countryCode;
   const settingsQuery = trpc.fiscalSettings.getByCountry.useQuery(
     { countryCode: isFiscalCountry(countryCode) ? countryCode : 'CO' },
@@ -76,6 +77,46 @@ export function FiscalReadinessStrip() {
   const isProduction = environment === 'produccion' || environment === 'production';
   const attentionLoaded = attentionQueries.every(query => query.data !== undefined);
   const attention = attentionQueries.reduce((sum, query) => sum + (query.data?.total ?? 0), 0);
+  const nowMs = settingsQuery.dataUpdatedAt > 0 ? settingsQuery.dataUpdatedAt : mountedAtMs;
+
+  const coClock =
+    fiscal.countryCode === 'CO' && 'clockSkewThresholdSeconds' in fiscal.settings
+      ? {
+          skewMs: fiscal.settings.lastClockSkewMs,
+          measuredAt: fiscal.settings.lastClockSkewMeasuredAt,
+          thresholdSeconds: fiscal.settings.clockSkewThresholdSeconds,
+        }
+      : null;
+  const clockStatus = (() => {
+    if (!coClock) return null;
+    if (coClock.skewMs === null || !coClock.measuredAt) {
+      return { value: t('readiness.clockUnmeasured'), ok: true, linkLabel: t('readiness.edit') };
+    }
+    const seconds = Math.round(Math.abs(coClock.skewMs) / 1000);
+    const measuredMs = Date.parse(coClock.measuredAt);
+    const jumped =
+      Number.isFinite(measuredMs) &&
+      (measuredMs > nowMs + 60_000 || nowMs - measuredMs > 7 * 24 * 60 * 60_000);
+    if (jumped || Math.abs(coClock.skewMs) > coClock.thresholdSeconds * 1000) {
+      return {
+        value: t('readiness.clockBlocked', { seconds: formatNumber(seconds) }),
+        ok: false,
+        linkLabel: t('readiness.clockAction'),
+      };
+    }
+    if (Math.abs(coClock.skewMs) > Math.min(60, coClock.thresholdSeconds) * 1000) {
+      return {
+        value: t('readiness.clockWarn', { seconds: formatNumber(seconds) }),
+        ok: false,
+        linkLabel: t('readiness.clockAction'),
+      };
+    }
+    return {
+      value: t('readiness.clockOk', { seconds: formatNumber(seconds) }),
+      ok: true,
+      linkLabel: t('readiness.edit'),
+    };
+  })();
 
   return (
     <section
@@ -107,6 +148,15 @@ export function FiscalReadinessStrip() {
         link={{ to: '/fiscal-documents', label: t('readiness.viewQueue') }}
         testId="fiscal-readiness-pending"
       />
+      {clockStatus ? (
+        <ReadinessCell
+          label={t('readiness.clock')}
+          value={clockStatus.value}
+          ok={clockStatus.ok}
+          link={{ to: SETUP_LINK, label: clockStatus.linkLabel }}
+          testId="fiscal-readiness-clock"
+        />
+      ) : null}
     </section>
   );
 }

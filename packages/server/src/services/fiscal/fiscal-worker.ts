@@ -69,13 +69,25 @@ import {
   type DianContingencyCause,
 } from './packs/co/settings.js';
 import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
+import {
+  DEFAULT_CLOCK_SKEW_WARN_SECONDS,
+  evaluateFiscalClockSkew,
+  recordCoClockSkewMeasurement,
+  type DianClockSkewSample,
+} from './packs/co/clock-skew.js';
+import { DIAN_SOAP_ENDPOINTS, probeDianServerClock } from './packs/co/dian-soap-client.js';
 import { getFiscalAdapter } from './registry.js';
 import { resolveFiscalDocumentHashKind } from './hash-kind.js';
-import { withLiveFiscalSecrets } from './issuer-context.js';
+import { resolveFiscalHashEnvironment, withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
 import { projectFiscalDocumentAccepted } from '../events/projector.js';
 import { isModuleActiveInSettings } from '../modules/manifest.js';
-import { hydrateLegacyHeaderCharges, readLiveTenantSettings } from './orchestrator/helpers.js';
+import {
+  hydrateLegacyHeaderCharges,
+  readLiveTenantSettings,
+  splitIssueTimestamp,
+} from './orchestrator/helpers.js';
+import { resolveTenantLocale } from '../tenant-locale.js';
 import {
   materializeNextFiscalEmissionIntent,
   sweepStaleFiscalIntentClaims,
@@ -97,7 +109,11 @@ const CIRCUIT_TRIPPING_ERROR_KINDS: ReadonlySet<NormalizedFiscalErrorKind> = new
   'RATE_LIMITED',
 ]);
 /** Last errors that prove the document never left this computer. */
-const NEVER_SUBMITTED_CODES = new Set<unknown>(['ISSUER_NETWORK_UNAVAILABLE', 'CIRCUIT_OPEN']);
+const NEVER_SUBMITTED_CODES = new Set<unknown>([
+  'ISSUER_NETWORK_UNAVAILABLE',
+  'CIRCUIT_OPEN',
+  'FISCAL_CLOCK_SKEW_EXCEEDED',
+]);
 
 type FiscalRow = OutboxRow<FiscalOutboxPayload, FiscalOutboxStatus>;
 type FiscalResult = OutboxProcessResult<FiscalOutboxStatus>;
@@ -143,6 +159,7 @@ export interface CreateFiscalWorkerOptions {
   circuitCooldownMs?: number;
   sentPollIntervalMs?: number;
   now?: () => number;
+  probeClock?: (endpoint: string) => Promise<DianClockSkewSample | null>;
 }
 
 export function createFiscalOutboxKernel(
@@ -222,7 +239,17 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     resolveAdapter = getFiscalAdapter,
     sentPollIntervalMs = DEFAULT_SENT_POLL_INTERVAL_MS,
     now = () => Date.now(),
+    probeClock = endpoint =>
+      probeDianServerClock(endpoint, { timeoutMs: 4_000, now: () => new Date(now()) }),
   } = opts;
+
+  const onClockSkewForTenant = (tenantId: string) => (sample: DianClockSkewSample) => {
+    try {
+      recordCoClockSkewMeasurement(db, tenantId, sample, { nowMs: now() });
+    } catch (err) {
+      log.warn({ err, tenantId }, 'failed to persist DIAN clock-skew telemetry');
+    }
+  };
 
   const circuitBreaker =
     opts.circuitBreaker ??
@@ -442,6 +469,8 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         adapter.fetchStatus(doc.cufe, {
           environment: payload.adapterInput.environment,
           providerResponse: previous,
+          onClockSkewMeasured:
+            payload.countryCode === 'CO' ? onClockSkewForTenant(row.tenantId) : undefined,
         }),
         ADAPTER_TIMEOUT_MS
       );
@@ -622,9 +651,71 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
 
     if (sent) return pollSentDocument(row, adapter, sent);
 
+    // CO clock-skew gate: before signing, check live skew; if blocked, attempt one
+    // lightweight probe (when online) so fixing the system clock unblocks automatically.
+    let effectiveLiveSettings = liveTenantSettings;
+    let restampAfterClockSkew = false;
+    if (payload.countryCode === 'CO' && !signedContingency) {
+      let coSettings = readCoFiscalSettings(effectiveLiveSettings);
+      let clockEval = evaluateFiscalClockSkew({
+        lastClockSkewMs: coSettings.lastClockSkewMs,
+        lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
+        thresholdSeconds: coSettings.clockSkewThresholdSeconds,
+        nowMs: now(),
+      });
+      if (clockEval.state === 'blocked' && !offline) {
+        const env = resolveFiscalHashEnvironment('CO', effectiveLiveSettings);
+        const freshSample = await probeClock(DIAN_SOAP_ENDPOINTS[env]).catch(() => null);
+        if (freshSample) {
+          recordCoClockSkewMeasurement(db, row.tenantId, freshSample, {
+            force: true,
+            nowMs: now(),
+          });
+          effectiveLiveSettings = await readLiveTenantSettings(db, row.tenantId);
+          coSettings = readCoFiscalSettings(effectiveLiveSettings);
+          clockEval = evaluateFiscalClockSkew({
+            lastClockSkewMs: coSettings.lastClockSkewMs,
+            lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
+            thresholdSeconds: coSettings.clockSkewThresholdSeconds,
+            nowMs: now(),
+          });
+        }
+      }
+      if (clockEval.state === 'blocked') {
+        return {
+          ok: 'defer',
+          status: 'retrying',
+          nextRetryAt: laterIso(sentPollIntervalMs),
+          error: waitingError(
+            'FISCAL_CLOCK_SKEW_EXCEEDED',
+            'Local clock skew exceeds DIAN threshold; synchronize system clock before signing'
+          ),
+        };
+      }
+      if (
+        row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED' &&
+        coSettings.lastClockSkewMs !== null &&
+        Math.abs(coSettings.lastClockSkewMs) <= DEFAULT_CLOCK_SKEW_WARN_SECONDS * 1_000
+      ) {
+        restampAfterClockSkew = true;
+      }
+    }
+
     try {
       if (adapter.providerId !== payload.providerId) {
         throw new TypeError('Frozen fiscal provider no longer matches the active country adapter');
+      }
+      const onClockSkewMeasured =
+        payload.countryCode === 'CO' ? onClockSkewForTenant(row.tenantId) : undefined;
+      const hydratedInput = hydrateLegacyHeaderCharges(db, row.tenantId, payload.adapterInput);
+      const restampedAtIso = restampAfterClockSkew ? new Date(now()).toISOString() : null;
+      let issueInput = hydratedInput;
+      if (restampedAtIso) {
+        const locale = await resolveTenantLocale(db, row.tenantId);
+        issueInput = {
+          ...hydratedInput,
+          ...splitIssueTimestamp(new Date(restampedAtIso), locale.timezone),
+        };
       }
       const issued = await withAdapterTimeout(
         signedContingency && adapter.transmitSignedContingencyXml
@@ -636,15 +727,17 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
               issuerNit: payload.adapterInput.issuerNit,
               consecutive: signedContingency.consecutive,
               previousProviderResponse: asRecord(signedContingency.providerResponse),
+              onClockSkewMeasured,
             })
           : adapter.issue({
-              ...hydrateLegacyHeaderCharges(db, row.tenantId, payload.adapterInput),
+              ...issueInput,
               tenantSettings: withLiveFiscalSecrets(
                 payload.adapterInput.tenantSettings,
-                liveTenantSettings
+                effectiveLiveSettings
               ),
               submissionUnconfirmed,
               knownOutage,
+              onClockSkewMeasured,
             }),
         ADAPTER_TIMEOUT_MS
       );
@@ -695,6 +788,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
           }),
           providerResponse: issued.providerResponse,
           xmlRef: issued.xmlRef,
+          ...(restampedAtIso ? { emittedAt: restampedAtIso } : {}),
           ...(signedContingency ? {} : ordinaryNumber(row)),
         });
         // Lets dead-letter triage reach the document without a second query.

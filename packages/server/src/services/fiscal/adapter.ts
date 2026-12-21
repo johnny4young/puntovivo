@@ -31,6 +31,7 @@ import type {
 import type { FiscalEnvironment } from './cufe.js';
 import type { TaxKind } from '../../db/schema.js';
 import type { DianContingencyCause } from './packs/co/settings.js';
+import type { DianClockSkewSample } from './packs/co/clock-skew.js';
 
 /**
  * Official DIAN Anexo Técnico FE 1.9 (Res. 000165/2023) — Credit Note (`NC`,
@@ -210,6 +211,8 @@ export interface FiscalAdapterIssueInput {
    * ignores it.
    */
   tenantSettings?: Record<string, unknown> | undefined;
+  /** Optional per-call clock-skew telemetry callback bound to the active tenant. */
+  onClockSkewMeasured?: ((sample: DianClockSkewSample) => void) | undefined;
   /**
    * Pre-allocated Chile CAF folio. The orchestrator
    * detects `adapter.countryCode === 'CL'`, runs the CAF allocator
@@ -324,6 +327,7 @@ export interface FiscalAdapterConfig {
 export interface FiscalStatusContext {
   environment?: FiscalEnvironment | undefined;
   providerResponse?: Record<string, unknown> | null | undefined;
+  onClockSkewMeasured?: ((sample: DianClockSkewSample) => void) | undefined;
 }
 
 /**
@@ -369,5 +373,6 @@ export interface FiscalAdapter {
     issuerNit: string;
     consecutive: number;
     previousProviderResponse?: Record<string, unknown> | null | undefined;
+    onClockSkewMeasured?: ((sample: DianClockSkewSample) => void) | undefined;
   }): Promise<FiscalAdapterIssueResult>;
 }

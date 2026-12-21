@@ -191,7 +191,13 @@
         "addressLine": "Dirección fiscal",
         "postalZone": "Código postal",
         "merchantRegistration": "Matrícula mercantil",
-        "fiscalEmail": "Correo electrónico fiscal"
+        "fiscalEmail": "Correo electrónico fiscal",
+        "clockSkewThresholdSeconds": "Umbral de desfase de reloj (segundos)",
+        "clockSkewSection": "Reloj frente a la DIAN",
+        "clockSkewMeasured": "Desfase medido: {{seconds}} s",
+        "clockSkewUnmeasured": "Sin medición reciente",
+        "clockSkewMeasuredAt": "Medido: {{at}}",
+        "clockSkewSyncAction": "Sincroniza la hora del sistema"
       },
       "taxLevels": {
         "O-13": "Gran contribuyente (O-13)",
@@ -219,11 +225,17 @@
       },
       "actions": {
         "save": "Guardar",
-        "saving": "Guardando..."
+        "saving": "Guardando...",
+        "checkClock": "Verificar reloj",
+        "checkingClock": "Verificando..."
       },
       "toast": {
         "saved": "Ajustes fiscales de Colombia guardados",
-        "saveError": "No se pudieron guardar los ajustes fiscales de Colombia"
+        "saveError": "No se pudieron guardar los ajustes fiscales de Colombia",
+        "clockCheckedOk": "Reloj verificado frente a la DIAN ({{seconds}} s)",
+        "clockCheckedBlocked": "Desfase de reloj fuera de umbral ({{seconds}} s). Sincroniza la hora del sistema.",
+        "clockCheckUnreachable": "No se pudo consultar la hora del servidor de la DIAN",
+        "clockCheckError": "No se pudo verificar el reloj frente a la DIAN"
       }
     },
     "cl": {
@@ -278,6 +290,12 @@
     "production": "Producción",
     "testing": "Pruebas",
     "viewQueue": "Ver cola",
+    "clock": "Reloj DIAN",
+    "clockOk": "En hora ({{seconds}} s)",
+    "clockWarn": "Desfase {{seconds}} s",
+    "clockBlocked": "Bloqueado ({{seconds}} s)",
+    "clockUnmeasured": "Sin medir",
+    "clockAction": "Sincronizar hora",
     "countries": {
       "CO": "Colombia — DIAN",
       "MX": "México — SAT",

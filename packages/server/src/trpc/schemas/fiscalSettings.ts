@@ -108,6 +108,8 @@ export const updateCoFiscalSettingsInput = z
     contingencyRangeFrom: z.number().int().min(1).optional().nullable(),
     /** Optional contingency type 03 range end consecutive. */
     contingencyRangeTo: z.number().int().min(1).optional().nullable(),
+    /** Maximum allowed local-vs-DIAN clock skew in seconds before blocking signing (30..3600). */
+    clockSkewThresholdSeconds: z.number().int().min(30).max(3600).optional(),
   })
   .refine(
     data =>

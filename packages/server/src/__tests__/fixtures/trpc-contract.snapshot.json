@@ -1050,6 +1050,12 @@
     "output": "inferred"
   },
   {
+    "path": "fiscalSettings.checkDianClock",
+    "kind": "mutation",
+    "input": "void",
+    "output": "inferred"
+  },
+  {
     "path": "fiscalSettings.getActiveCaf",
     "kind": "query",
     "input": "object{countryCode:enum(\"CO\"|\"MX\"|\"CL\"),tipoDte:string[minLength=2,maxLength=3]}",
@@ -1070,7 +1076,7 @@
   {
     "path": "fiscalSettings.updateCo",
     "kind": "mutation",
-    "input": "object{addressLine?:string[minLength=1,maxLength=200]|null,contingencyPrefix?:string[minLength=1,maxLength=20]|null,contingencyRangeFrom?:integer[min=1,max=9007199254740991]|null,contingencyRangeTo?:integer[min=1,max=9007199254740991]|null,contingencyResolutionNumber?:string[minLength=1,maxLength=60]|null,departmentCode?:string|null,departmentName?:string[minLength=1,maxLength=100]|null,dianOutageDeclared?:boolean,enabled?:boolean,environment?:enum(\"habilitacion\"|\"produccion\"),fiscalEmail?:string[format=email,maxLength=150]|null,merchantRegistration?:string[minLength=1,maxLength=40]|null,municipalityCode?:string|null,municipalityName?:string[minLength=1,maxLength=100]|null,nit?:string[minLength=1,maxLength=20]|null,organizationType?:enum(\"1\"|\"2\")|null,postalZone?:string[minLength=1,maxLength=12]|null,softwareId?:string[minLength=1,maxLength=100]|null,softwarePin?:string[minLength=1,maxLength=100]|null,taxLevelCode?:string[minLength=1,maxLength=60]|null,taxRegimeCode?:enum(\"48\"|\"49\")|null}",
+    "input": "object{addressLine?:string[minLength=1,maxLength=200]|null,clockSkewThresholdSeconds?:integer[min=30,max=3600],contingencyPrefix?:string[minLength=1,maxLength=20]|null,contingencyRangeFrom?:integer[min=1,max=9007199254740991]|null,contingencyRangeTo?:integer[min=1,max=9007199254740991]|null,contingencyResolutionNumber?:string[minLength=1,maxLength=60]|null,departmentCode?:string|null,departmentName?:string[minLength=1,maxLength=100]|null,dianOutageDeclared?:boolean,enabled?:boolean,environment?:enum(\"habilitacion\"|\"produccion\"),fiscalEmail?:string[format=email,maxLength=150]|null,merchantRegistration?:string[minLength=1,maxLength=40]|null,municipalityCode?:string|null,municipalityName?:string[minLength=1,maxLength=100]|null,nit?:string[minLength=1,maxLength=20]|null,organizationType?:enum(\"1\"|\"2\")|null,postalZone?:string[minLength=1,maxLength=12]|null,softwareId?:string[minLength=1,maxLength=100]|null,softwarePin?:string[minLength=1,maxLength=100]|null,taxLevelCode?:string[minLength=1,maxLength=60]|null,taxRegimeCode?:enum(\"48\"|\"49\")|null}",
     "output": "inferred"
   },
   {

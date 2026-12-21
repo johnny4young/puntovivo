@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import { SignedXml } from 'xml-crypto';
 import type { FiscalEnvironment } from '../../cufe.js';
+import type { DianClockSkewSample } from './clock-skew.js';
 import { certificateDerBase64 } from './xades-signer.js';
 
 export const DIAN_SOAP_ENDPOINTS: Record<FiscalEnvironment, string> = {
@@ -52,6 +53,8 @@ export interface DianSoapResponse {
   zipKey: string | null;
   errorMessages: string[];
   rawXml: string;
+  serverDateIso?: string | undefined;
+  clockSkewMs?: number | undefined;
 }
 
 export interface DianSoapClientOptions {
@@ -60,6 +63,8 @@ export interface DianSoapClientOptions {
   endpointOverride?: string | undefined;
   timeoutMs?: number | undefined;
   fetchImpl?: typeof fetch | undefined;
+  now?: (() => Date) | undefined;
+  onClockSkewMeasured?: ((sample: DianClockSkewSample) => void) | undefined;
 }
 
 const CRC32_TABLE = (() => {
@@ -259,15 +264,76 @@ export function parseDianSoapResponse(httpStatus: number, rawXml: string): DianS
   };
 }
 
+function extractClockSkewSample(
+  headers: Headers | undefined | null,
+  t0Ms: number,
+  t1Ms: number
+): DianClockSkewSample | null {
+  const rawDate = headers?.get?.('date');
+  if (!rawDate) return null;
+  const serverDateMs = Date.parse(rawDate);
+  if (!Number.isFinite(serverDateMs)) return null;
+  const localMidpointMs = Math.round((t0Ms + t1Ms) / 2);
+  return {
+    serverDateIso: new Date(serverDateMs).toISOString(),
+    clockSkewMs: localMidpointMs - serverDateMs,
+    measuredAtIso: new Date(t1Ms).toISOString(),
+  };
+}
+
+/**
+ * Credential-free HTTP probe that reads DIAN's `Date` header to measure clock
+ * skew even before an X.509 certificate is configured or while signing is blocked.
+ */
+export async function probeDianServerClock(
+  endpoint: string,
+  opts?: {
+    fetchImpl?: typeof fetch | undefined;
+    timeoutMs?: number | undefined;
+    now?: (() => Date) | undefined;
+  }
+): Promise<DianClockSkewSample | null> {
+  const fetchImpl = opts?.fetchImpl ?? fetch;
+  const timeoutMs = opts?.timeoutMs ?? 5_000;
+  const now = opts?.now ?? (() => new Date());
+
+  for (const method of ['HEAD', 'GET'] as const) {
+    try {
+      const t0 = now().getTime();
+      const response = await fetchImpl(endpoint, {
+        method,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const t1 = now().getTime();
+      const sample = extractClockSkewSample(response.headers, t0, t1);
+      // Drain/cancel body to avoid leaking sockets on GET fallback.
+      await response.body?.cancel?.().catch(() => undefined);
+      if (sample) return sample;
+      if (method === 'HEAD' && response.status !== 405 && response.status !== 501) {
+        // Server answered HEAD without a Date header; try GET once before giving up.
+        continue;
+      }
+    } catch {
+      if (method === 'HEAD') continue;
+      return null;
+    }
+  }
+  return null;
+}
+
 export class DianSoapClient {
   private readonly endpoint: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly now: () => Date;
+  private readonly onClockSkewMeasured?: ((sample: DianClockSkewSample) => void) | undefined;
 
   constructor(private readonly options: DianSoapClientOptions) {
     this.endpoint = options.endpointOverride ?? DIAN_SOAP_ENDPOINTS[options.environment];
     this.timeoutMs = options.timeoutMs ?? 20_000;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.now = options.now ?? (() => new Date());
+    this.onClockSkewMeasured = options.onClockSkewMeasured;
   }
 
   async sendBillSync(fileName: string, signedXml: string): Promise<DianSoapResponse> {
@@ -299,13 +365,16 @@ export class DianSoapClient {
   }
 
   private async invoke(action: DianSoapAction, bodyXml: string): Promise<DianSoapResponse> {
+    const requestNow = this.now();
     const envelope = buildDianSoapEnvelope({
       action,
       endpoint: this.endpoint,
       bodyXml,
       credentials: this.options.credentials,
+      now: requestNow,
     });
     const actionUri = `http://wcf.dian.colombia/IWcfDianCustomerServices/${action}`;
+    const t0 = this.now().getTime();
     const response = await this.fetchImpl(this.endpoint, {
       method: 'POST',
       headers: {
@@ -315,7 +384,21 @@ export class DianSoapClient {
       body: envelope,
       signal: AbortSignal.timeout(this.timeoutMs),
     });
+    const t1 = this.now().getTime();
+    const sample = extractClockSkewSample(response.headers, t0, t1);
+    if (sample && this.onClockSkewMeasured) {
+      try {
+        this.onClockSkewMeasured(sample);
+      } catch {
+        /* telemetry persistence must never abort SOAP response parsing */
+      }
+    }
     const rawXml = await response.text();
-    return parseDianSoapResponse(response.status, rawXml);
+    const parsed = parseDianSoapResponse(response.status, rawXml);
+    if (sample) {
+      parsed.serverDateIso = sample.serverDateIso;
+      parsed.clockSkewMs = sample.clockSkewMs;
+    }
+    return parsed;
   }
 }

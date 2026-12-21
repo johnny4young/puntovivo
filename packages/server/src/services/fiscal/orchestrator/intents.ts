@@ -58,6 +58,8 @@ import {
   splitIssueTimestamp,
 } from './helpers.js';
 import { findColombiaTotalsDefect, resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
+import { readCoFiscalSettings } from '../packs/co/settings.js';
+import { evaluateFiscalClockSkew } from '../packs/co/clock-skew.js';
 import {
   distinctPaymentMethods,
   resolveBuyer,
@@ -345,6 +347,34 @@ export async function prepareSaleFiscalIntent(
       lastError = blockedError('invalid_discrepancy_response', { reason: discrepancy.reason });
     }
   }
+  if (status === 'queued' && adapter.countryCode === 'CO') {
+    const coSettings = readCoFiscalSettings(tenantSettings);
+    const clockEval = evaluateFiscalClockSkew({
+      lastClockSkewMs: coSettings.lastClockSkewMs,
+      lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
+      thresholdSeconds: coSettings.clockSkewThresholdSeconds,
+      nowMs: Date.parse(completedAt),
+    });
+    if (clockEval.state === 'blocked') {
+      status = 'blocked';
+      lastError = blockedError('clock_skew_exceeded', {
+        clockSkewMs: coSettings.lastClockSkewMs,
+        thresholdSeconds: coSettings.clockSkewThresholdSeconds,
+        measuredAt: coSettings.lastClockSkewMeasuredAt,
+        reason: clockEval.reason,
+      });
+    } else if (clockEval.state === 'warn') {
+      args.log.warn(
+        {
+          tenantId,
+          saleId,
+          clockSkewMs: coSettings.lastClockSkewMs,
+          thresholdSeconds: coSettings.clockSkewThresholdSeconds,
+        },
+        'CO local clock skew above warning threshold; proceeding with fiscal intent'
+      );
+    }
+  }
   if (status === 'queued') {
     try {
       const validation = await adapter.validateConfig({
@@ -531,6 +561,93 @@ export function rearmConfigurationBlockedIntents(
       resourceId: row.id,
       before: { status: 'blocked', attempts: row.attempts },
       after: { status: 'queued', attempts: row.attempts, issuerContractRefreshed: true },
+    });
+    rearmed += 1;
+  }
+  return rearmed;
+}
+
+/**
+ * Re-arm intents blocked specifically on `clock_skew_exceeded`.
+ *
+ * When `restampTimestamps` is true (fresh DIAN clock probe confirmed local
+ * clock is now within warning bounds), updates `payload.requestedAt`,
+ * `payload.adapterInput.issueDate`, and `payload.adapterInput.issueTime`
+ * atomically so resolution validity checks and `emitted_at` match the
+ * corrected system clock. When false (admin threshold override without clock
+ * fix), preserves the original timestamps and records the override in audit.
+ */
+export function rearmClockSkewBlockedIntents(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    actorId: string;
+    countryCode: string;
+    restampTimestamps: boolean;
+    now?: Date | undefined;
+    timezone?: string | undefined;
+  }
+): number {
+  const nowDate = args.now ?? new Date();
+  const nowIso = nowDate.toISOString();
+  const timezone = args.timezone ?? 'America/Bogota';
+  const ownedAndBlocked = and(
+    eq(fiscalEmissionIntents.tenantId, args.tenantId),
+    eq(fiscalEmissionIntents.status, 'blocked')
+  );
+  const blocked = tx
+    .select({
+      id: fiscalEmissionIntents.id,
+      attempts: fiscalEmissionIntents.attempts,
+      payload: fiscalEmissionIntents.payload,
+      lastError: fiscalEmissionIntents.lastError,
+    })
+    .from(fiscalEmissionIntents)
+    .where(ownedAndBlocked)
+    .all();
+
+  let rearmed = 0;
+  for (const row of blocked) {
+    if (!isPlainRecord(row.lastError) || row.lastError.reason !== 'clock_skew_exceeded') continue;
+    if (!isIntentPayloadV1(row.payload) || row.payload.countryCode !== args.countryCode) continue;
+
+    const nextPayload: FiscalEmissionIntentPayloadV1 = args.restampTimestamps
+      ? {
+          ...row.payload,
+          requestedAt: nowIso,
+          adapterInput: {
+            ...row.payload.adapterInput,
+            ...splitIssueTimestamp(nowDate, timezone),
+          },
+        }
+      : row.payload;
+
+    tx.update(fiscalEmissionIntents)
+      .set({
+        payload: nextPayload as unknown as Record<string, unknown>,
+        status: 'queued',
+        nextRetryAt: null,
+        claimToken: null,
+        lockedAt: null,
+        updatedAt: nowIso,
+      })
+      .where(and(eq(fiscalEmissionIntents.id, row.id), ownedAndBlocked))
+      .run();
+
+    writeAuditLog({
+      tx,
+      tenantId: args.tenantId,
+      actorId: args.actorId,
+      action: 'fiscal.intent.rearmed',
+      resourceType: 'fiscal_emission_intent',
+      resourceId: row.id,
+      before: { status: 'blocked', attempts: row.attempts, reason: 'clock_skew_exceeded' },
+      after: {
+        status: 'queued',
+        attempts: row.attempts,
+        reason: 'clock_skew_exceeded',
+        timestampsRestamped: args.restampTimestamps,
+      },
     });
     rearmed += 1;
   }
@@ -955,14 +1072,27 @@ async function validateFrozenAdapterContract(
       expectedProviderId: payload.providerId,
     });
   }
+  const liveTenantSettings = await readLiveTenantSettings(db, row.tenantId);
+  if (payload.countryCode === 'CO') {
+    const coSettings = readCoFiscalSettings(liveTenantSettings);
+    const clockEval = evaluateFiscalClockSkew({
+      lastClockSkewMs: coSettings.lastClockSkewMs,
+      lastClockSkewMeasuredAt: coSettings.lastClockSkewMeasuredAt,
+      thresholdSeconds: coSettings.clockSkewThresholdSeconds,
+    });
+    if (clockEval.state === 'blocked') {
+      throw new FiscalIntentBlockedError('clock_skew_exceeded', {
+        clockSkewMs: coSettings.lastClockSkewMs,
+        thresholdSeconds: coSettings.clockSkewThresholdSeconds,
+        measuredAt: coSettings.lastClockSkewMeasuredAt,
+        reason: clockEval.reason,
+      });
+    }
+  }
   const validation = await adapter.validateConfig({
     tenantId: row.tenantId,
     countryCode: payload.countryCode,
-    settings:
-      withLiveFiscalSecrets(
-        payload.adapterInput.tenantSettings,
-        await readLiveTenantSettings(db, row.tenantId)
-      ) ?? {},
+    settings: withLiveFiscalSecrets(payload.adapterInput.tenantSettings, liveTenantSettings) ?? {},
   });
   if (!validation.ok) {
     throw new FiscalIntentBlockedError('adapter_configuration_invalid', validation.issues);
