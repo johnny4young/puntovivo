@@ -6,7 +6,7 @@
  *
  * @module services/fiscal/numbering/ranges
  */
-import { and, asc, count, desc, eq, gte, inArray, min, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, lt, min, sql } from 'drizzle-orm';
 import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../../db/index.js';
@@ -26,7 +26,7 @@ import {
   isCountryFiscalEnabled,
   isDianFlagOn,
 } from '../orchestrator/helpers.js';
-import { readCoFiscalSettings } from '../packs/co/settings.js';
+import { readCoFiscalSettings, type CoFiscalSettings } from '../packs/co/settings.js';
 import { colombianDay, toColombianDayBoundary, validityBoundaryMs } from './day-boundary.js';
 import {
   numberingEnvironmentFromSettings,
@@ -254,10 +254,7 @@ function sharedDocumentNumber(short: PrefixedInterval, long: PrefixedInterval): 
     const low = Math.max(longFrom, scale / 10, shortFrom - offset);
     const high = Math.min(longTo, scale - 1, shortTo - offset);
     if (low > high) continue;
-    const number = formatFiscalDocumentNumber(long.prefix, low, REGISTRY_COUNTRY);
-    if (number === formatFiscalDocumentNumber(short.prefix, offset + low, REGISTRY_COUNTRY)) {
-      return number;
-    }
+    return formatFiscalDocumentNumber(long.prefix, low, REGISTRY_COUNTRY);
   }
   return null;
 }
@@ -272,20 +269,36 @@ function unissued(from: number, to: number, current: number): [number, number] |
 }
 
 /** The numbers the DIAN contingency range in tenant settings can still issue. */
-function contingencyInterval(tx: DatabaseInstance, tenantId: string): PrefixedInterval | null {
-  const settings = tx
-    .select({ settings: tenants.settings })
-    .from(tenants)
-    .where(eq(tenants.id, tenantId))
-    .get()?.settings;
-  const co = readCoFiscalSettings((settings ?? {}) as Record<string, unknown>);
+function contingencyInterval(co: CoFiscalSettings): PrefixedInterval | null {
   const { contingencyPrefix: prefix, contingencyRangeFrom: from, contingencyRangeTo: to } = co;
   if (!co.contingencyResolutionNumber || !prefix || from === null || to === null) return null;
   const interval = unissued(from, to, co.contingencyCurrentNumber ?? 0);
   return interval && { prefix, interval };
 }
 
-/** A document of the tenant, in any format it was issued with, that the new range would repeat. */
+function tenantContingencyInterval(
+  tx: DatabaseInstance,
+  tenantId: string
+): PrefixedInterval | null {
+  const settings = tx
+    .select({ settings: tenants.settings })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .get()?.settings;
+  return contingencyInterval(readCoFiscalSettings((settings ?? {}) as Record<string, unknown>));
+}
+
+/** Refuses a contingency range whose remaining numbers the registry or a stored document repeats. */
+export function assertContingencyRangeFree(
+  tx: DatabaseInstance,
+  tenantId: string,
+  co: CoFiscalSettings
+): void {
+  const contingency = contingencyInterval(co);
+  if (contingency) assertRegistryFree(tx, tenantId, contingency);
+}
+
+/** A stored document of the tenant whose unpadded number the new range would print again. */
 function issuedDocumentNumberInRange(
   tx: DatabaseInstance,
   tenantId: string,
@@ -300,6 +313,9 @@ function issuedDocumentNumberInRange(
     .where(
       and(
         eq(fiscalDocuments.tenantId, tenantId),
+        // Byte bounds for prefix plus a leading digit, so the (tenant, number) index narrows the scan.
+        gte(fiscalDocuments.documentNumber, `${prefix}1`),
+        lt(fiscalDocuments.documentNumber, `${prefix}:`),
         sql`substr(${fiscalDocuments.documentNumber}, 1, ${prefix.length}) = ${prefix}`,
         sql`${tail} GLOB '[1-9]*'`,
         sql`${tail} NOT GLOB '*[^0-9]*'`,
@@ -317,6 +333,42 @@ function issuedDocumentNumberInRange(
       ) === row.documentNumber
   );
   return match?.documentNumber ?? null;
+}
+
+/** Refuses numbers a registered range can still issue or a stored document already carries. */
+function assertRegistryFree(tx: DatabaseInstance, tenantId: string, ours: PrefixedInterval): void {
+  const peers = tx
+    .select({
+      id: fiscalNumberingResolutions.id,
+      prefix: fiscalNumberingResolutions.prefix,
+      status: fiscalNumberingResolutions.status,
+      fromNumber: fiscalNumberingResolutions.fromNumber,
+      toNumber: fiscalNumberingResolutions.toNumber,
+      currentNumber: fiscalNumberingResolutions.currentNumber,
+    })
+    // Document numbers are unique per tenant, whatever the kind or environment.
+    .from(fiscalNumberingResolutions)
+    .where(eq(fiscalNumberingResolutions.tenantId, tenantId))
+    .all();
+  for (const peer of peers) {
+    const claimed = claimedInterval(peer);
+    if (!claimed) continue;
+    if (peer.prefix === ours.prefix) {
+      if (ours.interval[0] <= claimed[1] && claimed[0] <= ours.interval[1]) {
+        rangeOverlap({ conflictingRangeId: peer.id });
+      }
+      continue;
+    }
+    // Numbers already issued are judged by the stored documents below.
+    const open =
+      peer.status === 'active' || peer.status === 'scheduled'
+        ? unissued(peer.fromNumber, peer.toNumber, peer.currentNumber)
+        : null;
+    const shared = open && firstSharedNumber(ours, { prefix: peer.prefix, interval: open });
+    if (shared) rangeOverlap({ conflictingRangeId: peer.id, documentNumber: shared });
+  }
+  const issued = issuedDocumentNumberInRange(tx, tenantId, ours.prefix, ours.interval);
+  if (issued) rangeOverlap({ documentNumber: issued });
 }
 
 /** Validation 1-8 of the design, against the caller's transaction. */
@@ -369,38 +421,9 @@ function validateNewRange(
   // The new range claims only what it will issue: numbers before the declared
   // last one were issued elsewhere, possibly by a retired range.
   const candidate: [number, number] = [currentNumber + 1, input.toNumber];
-  const peers = tx
-    .select({
-      id: fiscalNumberingResolutions.id,
-      prefix: fiscalNumberingResolutions.prefix,
-      status: fiscalNumberingResolutions.status,
-      fromNumber: fiscalNumberingResolutions.fromNumber,
-      toNumber: fiscalNumberingResolutions.toNumber,
-      currentNumber: fiscalNumberingResolutions.currentNumber,
-    })
-    // Document numbers are unique per tenant, whatever the kind or environment.
-    .from(fiscalNumberingResolutions)
-    .where(eq(fiscalNumberingResolutions.tenantId, tenantId))
-    .all();
   const ours = { prefix, interval: candidate };
-  for (const peer of peers) {
-    const claimed = claimedInterval(peer);
-    if (!claimed) continue;
-    if (peer.prefix === prefix) {
-      if (candidate[0] <= claimed[1] && claimed[0] <= candidate[1]) {
-        rangeOverlap({ conflictingRangeId: peer.id });
-      }
-      continue;
-    }
-    // Numbers already issued are judged by the stored documents below, in the format they were printed.
-    const open =
-      peer.status === 'active' || peer.status === 'scheduled'
-        ? unissued(peer.fromNumber, peer.toNumber, peer.currentNumber)
-        : null;
-    const shared = open && firstSharedNumber(ours, { prefix: peer.prefix, interval: open });
-    if (shared) rangeOverlap({ conflictingRangeId: peer.id, documentNumber: shared });
-  }
-  const contingency = contingencyInterval(tx, tenantId);
+  assertRegistryFree(tx, tenantId, ours);
+  const contingency = tenantContingencyInterval(tx, tenantId);
   if (contingency) {
     const shared =
       contingency.prefix === prefix
@@ -413,8 +436,6 @@ function validateNewRange(
       });
     }
   }
-  const issued = issuedDocumentNumberInRange(tx, tenantId, prefix, candidate);
-  if (issued) rangeOverlap({ documentNumber: issued });
   return { prefix, currentNumber, technicalKey };
 }
 

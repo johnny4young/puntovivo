@@ -545,6 +545,34 @@ describe('fiscalNumbering.create — registration rules', () => {
     }
   });
 
+  it('refuses a contingency range whose numbers a registered range can still issue', async () => {
+    const db = getDatabase();
+    const before = db.select().from(tenants).where(eq(tenants.id, tenantId)).get()!.settings;
+    await api().fiscalNumbering.create(
+      rangeInput({ siteId: siteC, prefix: 'KQ1', fromNumber: 1, toNumber: 5 })
+    );
+    const contingency = { contingencyResolutionNumber: '18764000000078', contingencyRangeTo: 20 };
+    try {
+      for (const clash of [
+        { contingencyPrefix: 'KQ1', contingencyRangeFrom: 3 },
+        { contingencyPrefix: 'KQ', contingencyRangeFrom: 10 },
+      ]) {
+        expect(
+          await errorOf(api().fiscalSettings.updateCo({ ...contingency, ...clash }))
+        ).toMatchObject({ errorCode: 'FISCAL_NUMBERING_RANGE_OVERLAP' });
+      }
+      await expect(
+        api().fiscalSettings.updateCo({
+          ...contingency,
+          contingencyPrefix: 'KQ',
+          contingencyRangeFrom: 20,
+        })
+      ).resolves.toBeDefined();
+    } finally {
+      db.update(tenants).set({ settings: before }).where(eq(tenants.id, tenantId)).run();
+    }
+  });
+
   it('5. registers only DEE and FEV ranges', async () => {
     expect(
       (await errorOf(api().fiscalNumbering.create(rangeInput({ kind: 'NC' as never })))).code
