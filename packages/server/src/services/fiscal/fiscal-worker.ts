@@ -89,7 +89,9 @@ import {
 } from './orchestrator/helpers.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import {
+  hasClockSkewBlockedIntents,
   materializeNextFiscalEmissionIntent,
+  rearmClockSkewBlockedIntents,
   sweepStaleFiscalIntentClaims,
 } from './orchestrator/intents.js';
 import { FiscalCircuitBreaker, type FiscalCircuitSnapshot } from './circuit-breaker.js';
@@ -245,6 +247,46 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   } = opts;
 
   const lastClockProbeAt = new Map<string, number>();
+  const clockProbeDue = (tenantId: string) => {
+    const last = lastClockProbeAt.get(tenantId);
+    return last === undefined || now() - last >= CLOCK_PROBE_INTERVAL_MS;
+  };
+  /** Measures the DIAN clock and returns the live settings it wrote, or null without a sample. */
+  async function probeTenantClock(
+    tenantId: string,
+    liveSettings: Record<string, unknown>
+  ): Promise<Record<string, unknown> | null> {
+    lastClockProbeAt.set(tenantId, now());
+    const env = resolveFiscalHashEnvironment('CO', liveSettings);
+    const sample = await probeClock(DIAN_SOAP_ENDPOINTS[env]).catch(() => null);
+    if (!sample) return null;
+    recordCoClockSkewMeasurement(db, tenantId, sample, { force: true, nowMs: now() });
+    return readLiveTenantSettings(db, tenantId);
+  }
+
+  /** Intents never reach the outbox gate, so the probe that clears their wait runs here. */
+  async function resumeClockSkewIntents(tenantId: string): Promise<void> {
+    if (!clockProbeDue(tenantId) || !hasClockSkewBlockedIntents(db, tenantId)) return;
+    try {
+      const measured = await probeTenantClock(tenantId, await readLiveTenantSettings(db, tenantId));
+      if (!measured) return;
+      if (evaluateCoClockSkew(readCoFiscalSettings(measured), now()).state === 'blocked') return;
+      const { timezone } = await resolveTenantLocale(db, tenantId);
+      db.transaction(
+        tx =>
+          rearmClockSkewBlockedIntents(tx, {
+            tenantId,
+            countryCode: 'CO',
+            trigger: 'clock_probe',
+            now: new Date(now()),
+            timezone,
+          }),
+        { behavior: 'immediate' }
+      );
+    } catch (err) {
+      log.warn({ err, tenantId }, 'clock-skew intent resume failed (non-blocking)');
+    }
+  }
   const onClockSkewForTenant = (tenantId: string) => (sample: DianClockSkewSample) => {
     try {
       recordCoClockSkewMeasurement(db, tenantId, sample, { nowMs: now() });
@@ -679,28 +721,16 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
 
     if (sent) return pollSentDocument(row, adapter, sent);
 
-    // CO clock-skew gate before signing. One probe per tenant and interval lets a waiting
-    // outbox row resume by itself once the clock is fixed; blocked intents wait for Check clock.
+    // CO clock-skew gate before signing; the shared probe lets a waiting row resume by itself.
     let effectiveLiveSettings = liveTenantSettings;
     let restampAfterClockSkew = false;
     if (payload.countryCode === 'CO' && !signedContingency) {
       let coSettings = readCoFiscalSettings(effectiveLiveSettings);
       let clockEval = evaluateCoClockSkew(coSettings, now());
-      const lastProbeAt = lastClockProbeAt.get(row.tenantId);
-      if (
-        clockEval.state === 'blocked' &&
-        !offline &&
-        (lastProbeAt === undefined || now() - lastProbeAt >= CLOCK_PROBE_INTERVAL_MS)
-      ) {
-        lastClockProbeAt.set(row.tenantId, now());
-        const env = resolveFiscalHashEnvironment('CO', effectiveLiveSettings);
-        const freshSample = await probeClock(DIAN_SOAP_ENDPOINTS[env]).catch(() => null);
-        if (freshSample) {
-          recordCoClockSkewMeasurement(db, row.tenantId, freshSample, {
-            force: true,
-            nowMs: now(),
-          });
-          effectiveLiveSettings = await readLiveTenantSettings(db, row.tenantId);
+      if (clockEval.state === 'blocked' && !offline && clockProbeDue(row.tenantId)) {
+        const measured = await probeTenantClock(row.tenantId, effectiveLiveSettings);
+        if (measured) {
+          effectiveLiveSettings = measured;
           coSettings = readCoFiscalSettings(effectiveLiveSettings);
           clockEval = evaluateCoClockSkew(coSettings, now());
         }
@@ -1063,6 +1093,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
 
   async function tickOnceRaw(tenantId: string): Promise<TickOutcome> {
     if (stopped) return { processed: false };
+    await resumeClockSkewIntents(tenantId);
     const intentProcessed = await materializeNextFiscalEmissionIntent({ db, tenantId, log });
     const result = await settleNext(tenantId);
 

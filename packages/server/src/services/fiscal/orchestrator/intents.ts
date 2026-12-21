@@ -9,7 +9,7 @@
  *
  * @module services/fiscal/orchestrator/intents
  */
-import { and, eq, inArray, isNull, lte, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
@@ -570,36 +570,18 @@ export function restampClockSkewIntentPayload(
 }
 
 /**
- * The payload a manually retried clock-skew intent should carry: restamped
- * once the live clock is in sync, otherwise `null` to keep the stored one.
- */
-export function restampRetriedClockSkewIntent(
-  payload: unknown,
-  lastError: unknown,
-  liveSettings: Record<string, unknown>,
-  now: Date,
-  timezone: string
-): FiscalEmissionIntentPayloadV1 | null {
-  if (!isPlainRecord(lastError) || lastError.reason !== 'clock_skew_exceeded') return null;
-  if (!isIntentPayloadV1(payload) || payload.countryCode !== 'CO') return null;
-  if (evaluateCoClockSkew(readCoFiscalSettings(liveSettings), now.getTime()).state !== 'ok') {
-    return null;
-  }
-  return restampClockSkewIntentPayload(payload, now, timezone);
-}
-
-/**
- * Re-arm intents blocked on `clock_skew_exceeded`. `restampTimestamps` moves
- * them to the current time when the clock is now trustworthy; otherwise the
- * sale time is kept.
+ * Re-arm intents blocked on `clock_skew_exceeded`. They were never signed nor
+ * sent, so each one takes the current time and drops its old reason. Without
+ * an actor the audit entry names the user who requested the sale.
  */
 export function rearmClockSkewBlockedIntents(
   tx: DatabaseInstance,
   args: {
     tenantId: string;
-    actorId: string;
+    actorId?: string | undefined;
     countryCode: string;
-    restampTimestamps: boolean;
+    intentIds?: readonly string[] | undefined;
+    trigger?: 'check_clock' | 'threshold_change' | 'retry' | 'clock_probe' | undefined;
     now?: Date | undefined;
     timezone?: string | undefined;
   }
@@ -617,9 +599,14 @@ export function rearmClockSkewBlockedIntents(
       attempts: fiscalEmissionIntents.attempts,
       payload: fiscalEmissionIntents.payload,
       lastError: fiscalEmissionIntents.lastError,
+      requestedByUserId: fiscalEmissionIntents.requestedByUserId,
     })
     .from(fiscalEmissionIntents)
-    .where(ownedAndBlocked)
+    .where(
+      args.intentIds
+        ? and(ownedAndBlocked, inArray(fiscalEmissionIntents.id, [...args.intentIds]))
+        : ownedAndBlocked
+    )
     .all();
 
   let rearmed = 0;
@@ -627,14 +614,14 @@ export function rearmClockSkewBlockedIntents(
     if (!isPlainRecord(row.lastError) || row.lastError.reason !== 'clock_skew_exceeded') continue;
     if (!isIntentPayloadV1(row.payload) || row.payload.countryCode !== args.countryCode) continue;
 
-    const nextPayload = args.restampTimestamps
-      ? restampClockSkewIntentPayload(row.payload, nowDate, timezone)
-      : row.payload;
-
     tx.update(fiscalEmissionIntents)
       .set({
-        payload: nextPayload as unknown as Record<string, unknown>,
+        payload: restampClockSkewIntentPayload(row.payload, nowDate, timezone) as unknown as Record<
+          string,
+          unknown
+        >,
         status: 'queued',
+        lastError: null,
         nextRetryAt: null,
         claimToken: null,
         lockedAt: null,
@@ -646,21 +633,35 @@ export function rearmClockSkewBlockedIntents(
     writeAuditLog({
       tx,
       tenantId: args.tenantId,
-      actorId: args.actorId,
+      actorId: args.actorId ?? row.requestedByUserId,
       action: 'fiscal.intent.rearmed',
       resourceType: 'fiscal_emission_intent',
       resourceId: row.id,
       before: { status: 'blocked', attempts: row.attempts, reason: 'clock_skew_exceeded' },
-      after: {
-        status: 'queued',
-        attempts: row.attempts,
-        reason: 'clock_skew_exceeded',
-        timestampsRestamped: args.restampTimestamps,
-      },
+      after: { status: 'queued', attempts: row.attempts, timestampsRestamped: true },
+      ...(args.trigger ? { metadata: { trigger: args.trigger } } : {}),
     });
     rearmed += 1;
   }
   return rearmed;
+}
+
+/** Whether the tenant holds an intent waiting only for its clock. */
+export function hasClockSkewBlockedIntents(db: DatabaseInstance, tenantId: string): boolean {
+  return (
+    db
+      .select({ id: fiscalEmissionIntents.id })
+      .from(fiscalEmissionIntents)
+      .where(
+        and(
+          eq(fiscalEmissionIntents.tenantId, tenantId),
+          eq(fiscalEmissionIntents.status, 'blocked'),
+          sql`json_extract(${fiscalEmissionIntents.lastError}, '$.reason') = 'clock_skew_exceeded'`
+        )
+      )
+      .limit(1)
+      .get() !== undefined
+  );
 }
 
 function isIntentPayloadV1(value: unknown): value is FiscalEmissionIntentPayloadV1 {

@@ -571,8 +571,7 @@ export const fiscalSettingsRouter = router({
             tenantId: ctx.tenantId,
             actorId: ctx.user!.id,
             countryCode: 'CO',
-            // A threshold raised over a clock that is still off keeps the sale time.
-            restampTimestamps: skewAfter.state === 'ok',
+            trigger: 'threshold_change',
             timezone,
           });
         }
@@ -631,8 +630,7 @@ export const fiscalSettingsRouter = router({
             tenantId: ctx.tenantId,
             actorId: ctx.user!.id,
             countryCode: 'CO',
-            // The fresh measurement is within the threshold the stamps were blocked on.
-            restampTimestamps: true,
+            trigger: 'check_clock',
             timezone: locale.timezone,
           }),
         { behavior: 'immediate' }

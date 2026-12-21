@@ -60,8 +60,8 @@ import {
   ordinaryDocumentNumber,
 } from '../../../services/fiscal/ordinary-number.js';
 import {
+  rearmClockSkewBlockedIntents,
   refreshBlockedIntentIssuerContract,
-  restampRetriedClockSkewIntent,
 } from '../../../services/fiscal/orchestrator.js';
 import { resolveTenantLocale } from '../../../services/tenant-locale.js';
 
@@ -815,23 +815,32 @@ export const fiscalReportsRouter = router({
           .from(tenants)
           .where(eq(tenants.id, ctx.tenantId))
           .get()?.settings ?? {}) as Record<string, unknown>;
+        const lastErrorReason = (row.lastError as { reason?: unknown } | null)?.reason;
+        if (row.status === 'blocked' && lastErrorReason === 'clock_skew_exceeded') {
+          const rearmed = rearmClockSkewBlockedIntents(tx, {
+            tenantId: ctx.tenantId,
+            actorId: ctx.user!.id,
+            countryCode: (row.payload as { countryCode?: string }).countryCode ?? 'CO',
+            intentIds: [row.id],
+            trigger: 'retry',
+            now,
+            timezone,
+          });
+          return rearmed === 1
+            ? { rearmed: true as const, status: 'queued' as const }
+            : { rearmed: false as const, status: row.status };
+        }
         const refreshedPayload = refreshBlockedIntentIssuerContract(
           row.payload,
           row.lastError,
           liveSettings
         );
-        const restampedPayload = restampRetriedClockSkewIntent(
-          row.payload,
-          row.lastError,
-          liveSettings,
-          now,
-          timezone
-        );
-        const nextPayload = refreshedPayload ?? restampedPayload;
         const updated = tx
           .update(fiscalEmissionIntents)
           .set({
-            ...(nextPayload ? { payload: nextPayload as unknown as Record<string, unknown> } : {}),
+            ...(refreshedPayload
+              ? { payload: refreshedPayload as unknown as Record<string, unknown> }
+              : {}),
             status: 'queued',
             attempts: row.status === 'dead_letter' ? 0 : row.attempts,
             nextRetryAt: null,
@@ -860,7 +869,6 @@ export const fiscalReportsRouter = router({
             status: 'queued',
             attempts: row.status === 'dead_letter' ? 0 : row.attempts,
             issuerContractRefreshed: refreshedPayload !== null,
-            ...(restampedPayload ? { timestampsRestamped: true } : {}),
           },
         });
         return { rearmed: true as const, status: 'queued' as const };

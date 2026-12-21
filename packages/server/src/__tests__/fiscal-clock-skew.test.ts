@@ -629,7 +629,6 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
           tenantId: h.tenantId,
           actorId: h.userId,
           countryCode: 'CO',
-          restampTimestamps: true,
           now: fixedNow,
           timezone: 'America/Bogota',
         }),
@@ -851,12 +850,17 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
 
   function readIntent(id: string) {
     const row = getDatabase()
-      .select({ status: fiscalEmissionIntents.status, payload: fiscalEmissionIntents.payload })
+      .select({
+        status: fiscalEmissionIntents.status,
+        payload: fiscalEmissionIntents.payload,
+        lastError: fiscalEmissionIntents.lastError,
+      })
       .from(fiscalEmissionIntents)
       .where(eq(fiscalEmissionIntents.id, id))
       .get();
     return {
       status: row?.status,
+      lastError: row?.lastError,
       requestedAt: (row?.payload as { requestedAt?: string }).requestedAt,
     };
   }
@@ -872,7 +876,6 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     await h.caller.fiscalSettings.updateCo({ clockSkewThresholdSeconds: 300 });
     expect(readIntent(intentId).status).toBe('blocked');
 
-    measureSkew(h.tenantId, 10_000);
     await h.caller.fiscalSettings.updateCo({ clockSkewThresholdSeconds: 400 });
     const rearmed = readIntent(intentId);
     expect(rearmed.status).not.toBe('blocked');
@@ -901,14 +904,34 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     expect(readIntent(intentId).requestedAt).not.toBe(STALE_REQUESTED_AT);
   });
 
-  it('restamps a clock-skew intent retried once the clock is in sync', async () => {
+  it('restamps a retried clock-skew intent even while the clock is still off', async () => {
     const h = await seedTenant({
       lastClockSkewMs: 600_000,
       lastClockSkewMeasuredAt: new Date().toISOString(),
     });
     const intentId = await seedClockBlockedIntent(h, 'CS-RETRY-1');
-    measureSkew(h.tenantId, 5_000);
     await h.caller.reports.fiscal.retryIntent({ intentId });
+    expect(readIntent(intentId).requestedAt).not.toBe(STALE_REQUESTED_AT);
+  });
+
+  it('re-arms a clock-skew intent with the current time and without its old reason', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-REARM-1');
+    const rearmed = getDatabase().transaction(
+      tx =>
+        rearmClockSkewBlockedIntents(tx, {
+          tenantId: h.tenantId,
+          actorId: h.userId,
+          countryCode: 'CO',
+          timezone: 'America/Bogota',
+        }),
+      { behavior: 'immediate' }
+    );
+    expect(rearmed).toBe(1);
+    expect(readIntent(intentId)).toMatchObject({ status: 'queued', lastError: null });
     expect(readIntent(intentId).requestedAt).not.toBe(STALE_REQUESTED_AT);
   });
 
@@ -1100,5 +1123,39 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     await worker.tickOnce(h.tenantId);
     await worker.tickOnce(h.tenantId);
     expect(probes()).toBe(1);
+  });
+
+  it('resumes clock-skew intents by itself once a worker probe finds the clock in sync', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-AUTO-1');
+    const other = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const otherIntentId = await seedClockBlockedIntent(other, 'CS-AUTO-2');
+    const probe = { value: 600_000 };
+    const clock = { nowMs: Date.now() };
+    const { worker, probes } = workerHarness(async input => accepted(input), probe, clock);
+
+    await worker.tickOnce(h.tenantId);
+    expect(probes()).toBe(1);
+    expect(readIntent(intentId)).toMatchObject({
+      status: 'blocked',
+      requestedAt: STALE_REQUESTED_AT,
+    });
+
+    probe.value = 5_000;
+    clock.nowMs += 60_000;
+    await worker.tickOnce(h.tenantId);
+    const resumed = readIntent(intentId);
+    expect(resumed.status).not.toBe('blocked');
+    expect(resumed.requestedAt).not.toBe(STALE_REQUESTED_AT);
+    expect(readIntent(otherIntentId)).toMatchObject({
+      status: 'blocked',
+      requestedAt: STALE_REQUESTED_AT,
+    });
   });
 });
