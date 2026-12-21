@@ -68,6 +68,12 @@ function getFiscalAuthorityLabel(t: TFunction, countryCode: string): string {
   });
 }
 
+function getIdentifierLabel(t: TFunction, doc: SaleFiscalDocumentSummary): string {
+  return doc.maturity === 'certified'
+    ? t(fiscalIdentifierLabelKey(doc.countryCode, doc.kind, doc.contingencyType))
+    : t('receipts:fiscal.localIdentifierLabel');
+}
+
 export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetailsFiscalBlockProps) {
   const { t } = useTranslation(['receipts', 'fiscal']);
   const [selectedXmlDoc, setSelectedXmlDoc] = useState<SaleFiscalDocumentSummary | null>(null);
@@ -83,9 +89,7 @@ export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetails
           const hasFinalIdentifier = !isPlaceholderCufe(doc.cufe);
           const showIdentifier =
             hasFinalIdentifier && (!isCertified || CUFE_ELIGIBLE_STATUSES.has(doc.status));
-          const identifierLabel = isCertified
-            ? t(fiscalIdentifierLabelKey(doc.countryCode, doc.kind, doc.contingencyType))
-            : t('receipts:fiscal.localIdentifierLabel');
+          const identifierLabel = getIdentifierLabel(t, doc);
 
           return (
             <div key={doc.id} className="rounded-lg border border-border bg-surface-muted p-4">
@@ -179,6 +183,7 @@ export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetails
           onClose={() => setSelectedXmlDoc(null)}
           documentId={selectedXmlDoc.id}
           cufe={selectedXmlDoc.cufe}
+          identifierLabel={getIdentifierLabel(t, selectedXmlDoc)}
           documentNumber={selectedXmlDoc.documentNumber}
         />
       )}

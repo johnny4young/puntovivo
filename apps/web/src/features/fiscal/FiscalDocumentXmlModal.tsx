@@ -17,8 +17,10 @@ export interface FiscalDocumentXmlModalProps {
    * ship ~10kb per row to render the "Ver XML" affordance.
    */
   documentId: string;
-  /** CUFE, UUID, or local identifier — shown as document metadata. */
+  /** CUFE, CUDE, UUID, or local identifier — shown as document metadata. */
   cufe: string;
+  /** Label for `cufe` from `fiscalIdentifierLabelKey`; the generic label when absent. */
+  identifierLabel?: string | undefined;
   /** Country pack document number — shown as document metadata. */
   documentNumber: string;
 }
@@ -40,6 +42,7 @@ export function FiscalDocumentXmlModal({
   onClose,
   documentId,
   cufe,
+  identifierLabel,
   documentNumber,
 }: FiscalDocumentXmlModalProps) {
   const { t } = useTranslation('fiscal');
@@ -149,7 +152,7 @@ export function FiscalDocumentXmlModal({
             <p className="font-mono text-secondary-700">{documentNumber}</p>
           </div>
           <div>
-            <span className="label">{t('document.xml.cufe')}</span>
+            <span className="label">{identifierLabel ?? t('document.xml.cufe')}</span>
             <p className="break-all font-mono text-xs text-secondary-700">{cufe}</p>
           </div>
         </div>
