@@ -18,14 +18,12 @@ import {
   fiscalDocumentItemTaxComponents,
   fiscalDocuments,
   fiscalEmissionIntents,
-  fiscalNumberingResolutions,
   fiscalOutbox,
   tenants,
   type FiscalDocumentKind,
   type FiscalDocumentSource,
   type FiscalEmissionIntentRow,
 } from '../../../db/schema.js';
-import { throwServerError } from '../../../lib/errorCodes.js';
 import { writeAuditLog } from '../../audit-logs.js';
 import type { PuntovivoLogger } from '../../../logging/logger.js';
 import { resolveTenantLocale } from '../../tenant-locale.js';
@@ -67,6 +65,8 @@ import {
   type FiscalMonetarySnapshot,
 } from './snapshots.js';
 import {
+  advanceFiscalConsecutive,
+  nextFiscalNumber,
   numberingEnvironmentFromSettings,
   peekNumberingRange,
   selectNumberingRange,
@@ -679,8 +679,7 @@ function materializeClaimedIntent(
         incAmount: headerTaxTotals.incAmount,
       });
 
-      const consecutive = resolution.currentNumber + 1;
-      const documentNumber = `${resolution.prefix}${consecutive.toString().padStart(10, '0')}`;
+      const { consecutive, documentNumber } = nextFiscalNumber(resolution, payload.countryCode);
       const originalDocument =
         row.kind === 'NC' || row.kind === 'ND'
           ? resolveOriginalSaleFiscalDocument(tx, row.tenantId, row.saleId)
@@ -853,27 +852,13 @@ function materializeClaimedIntent(
         }
       }
 
-      const advanced = tx
-        .update(fiscalNumberingResolutions)
-        .set({ currentNumber: consecutive, updatedAt: now })
-        .where(
-          and(
-            eq(fiscalNumberingResolutions.id, resolution.id),
-            eq(fiscalNumberingResolutions.tenantId, row.tenantId),
-            eq(fiscalNumberingResolutions.siteId, payload.siteId),
-            eq(fiscalNumberingResolutions.kind, row.kind),
-            eq(fiscalNumberingResolutions.currentNumber, resolution.currentNumber)
-          )
-        )
-        .run();
-      if (advanced.changes !== 1) {
-        throwServerError({
-          trpcCode: 'CONFLICT',
-          errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED',
-          message: 'Fiscal numbering resolution was not advanced',
-          details: { resolutionId: resolution.id, tenantId: row.tenantId, kind: row.kind },
-        });
-      }
+      advanceFiscalConsecutive(tx, {
+        resolution,
+        tenantId: row.tenantId,
+        siteId: payload.siteId,
+        kind: row.kind,
+        now,
+      });
 
       tx.insert(fiscalOutbox)
         .values({

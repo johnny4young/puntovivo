@@ -8,6 +8,7 @@
  * @module services/fiscal/numbering/select
  */
 import { and, asc, eq } from 'drizzle-orm';
+import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   fiscalNumberingResolutions,
@@ -232,4 +233,61 @@ function relievedConcurrently(rangeId: string): never {
     message: 'Fiscal numbering range changed while it was being relieved',
     details: { resolutionId: rangeId },
   });
+}
+
+/** Computes the next consecutive and country-formatted document number for a selected range. */
+export function nextFiscalNumber(
+  resolution: Pick<NumberingRange, 'prefix' | 'currentNumber'>,
+  countryCode: string
+): { consecutive: number; documentNumber: string } {
+  const consecutive = resolution.currentNumber + 1;
+  return {
+    consecutive,
+    documentNumber: formatFiscalDocumentNumber(resolution.prefix, consecutive, countryCode),
+  };
+}
+
+/**
+ * Advances `current_number` inside the caller's write transaction using an
+ * optimistic compare-and-swap scoped to `(id, tenantId, siteId, kind, currentNumber)`.
+ */
+export function advanceFiscalConsecutive(
+  tx: DatabaseInstance,
+  args: {
+    resolution: Pick<NumberingRange, 'id' | 'currentNumber'>;
+    tenantId: string;
+    siteId: string;
+    kind: FiscalDocumentKind;
+    now: string;
+  }
+): { consecutive: number } {
+  const consecutive = args.resolution.currentNumber + 1;
+  const updated = tx
+    .update(fiscalNumberingResolutions)
+    .set({ currentNumber: consecutive, updatedAt: args.now })
+    .where(
+      and(
+        eq(fiscalNumberingResolutions.id, args.resolution.id),
+        eq(fiscalNumberingResolutions.tenantId, args.tenantId),
+        eq(fiscalNumberingResolutions.siteId, args.siteId),
+        eq(fiscalNumberingResolutions.kind, args.kind),
+        eq(fiscalNumberingResolutions.currentNumber, args.resolution.currentNumber)
+      )
+    )
+    .run();
+  if (updated.changes !== 1) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED',
+      message: 'Fiscal numbering resolution was not advanced',
+      details: {
+        resolutionId: args.resolution.id,
+        tenantId: args.tenantId,
+        siteId: args.siteId,
+        kind: args.kind,
+        expectedConsecutive: consecutive,
+      },
+    });
+  }
+  return { consecutive };
 }

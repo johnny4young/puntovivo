@@ -1,5 +1,5 @@
 /**
- * `emitFiscalDocument` integration tests.
+ * Fiscal orchestrator (`enqueueFiscalEmission` + worker + intents) integration tests.
  *
  * Runs HTTP-less against the in-memory sqlite DB seeded by `createServer`.
  * Uses `ColombiaMockAdapter` directly so the CUDE stays deterministic and we
@@ -33,6 +33,7 @@ import {
   customers,
   fiscalDocumentItems,
   fiscalDocuments,
+  fiscalEmissionIntents,
   fiscalNumberingResolutions,
   fiscalOutbox,
   identificationTypes,
@@ -48,7 +49,15 @@ import { computeCude } from '../services/fiscal/cude.js';
 import { splitIssueTimestamp } from '../services/fiscal/orchestrator/helpers.js';
 import { CONSUMIDOR_FINAL } from '../services/fiscal/cufe.js';
 import { ColombiaMockAdapter } from '../services/fiscal/packs/co/mock-adapter.js';
-import { emitFiscalDocument, enqueueFiscalEmission } from '../services/fiscal/orchestrator.js';
+import type { FiscalAdapter } from '../services/fiscal/adapter.js';
+import { createFiscalWorker } from '../services/fiscal/fiscal-worker.js';
+import { advanceFiscalConsecutive } from '../services/fiscal/numbering/select.js';
+import {
+  enqueueFiscalEmission,
+  insertFiscalIntentInTransaction,
+  materializeFiscalEmissionIntent,
+  prepareSaleFiscalIntent,
+} from '../services/fiscal/orchestrator.js';
 import { ServerErrorWithCode } from '../lib/errorCodes.js';
 
 let server: PuntovivoServer;
@@ -327,9 +336,54 @@ async function seedSecondSiteResolution(
   };
 }
 
-describe('emitFiscalDocument', () => {
+describe('fiscal orchestrator emission', () => {
   let harness: TenantHarness;
   let adapter: ColombiaMockAdapter;
+  const silentLog = {
+    debug: () => undefined,
+    info: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  };
+
+  async function emitViaOutbox(opts: {
+    tenantId: string;
+    userId: string;
+    source: 'sale' | 'void' | 'return';
+    sourceId: string;
+    saleId: string;
+    kind: 'DEE' | 'FEV' | 'NC' | 'ND';
+    adapter?: FiscalAdapter;
+  }) {
+    const db = getDatabase();
+    const queued = await enqueueFiscalEmission({
+      db,
+      tenantId: opts.tenantId,
+      userId: opts.userId,
+      source: opts.source,
+      sourceId: opts.sourceId,
+      saleId: opts.saleId,
+      kind: opts.kind,
+      log: silentLog,
+    });
+    if (!queued) return null;
+    const worker = createFiscalWorker({
+      db,
+      resolveAdapter: () => opts.adapter ?? adapter,
+    });
+    await worker.tickOnce(opts.tenantId);
+    const stored = await db
+      .select({
+        id: fiscalDocuments.id,
+        cufe: fiscalDocuments.cufe,
+        documentNumber: fiscalDocuments.documentNumber,
+        status: fiscalDocuments.status,
+      })
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, queued.id))
+      .get();
+    return stored ?? queued;
+  }
 
   beforeAll(async () => {
     server = await createServer({ dbPath: ':memory:', verbose: false });
@@ -345,6 +399,8 @@ describe('emitFiscalDocument', () => {
     const db = getDatabase();
     // Reset fiscal state between tests so (tenant, documentNumber) and
     // (source, sourceId, kind) are not polluted across cases.
+    await db.delete(fiscalOutbox);
+    await db.delete(fiscalEmissionIntents);
     await db.delete(fiscalDocumentItems);
     await db.delete(fiscalDocuments);
     await db
@@ -364,15 +420,13 @@ describe('emitFiscalDocument', () => {
       customerId: harness.customerId,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
 
     expect(result).toBeNull();
@@ -543,25 +597,6 @@ describe('emitFiscalDocument', () => {
     await db.update(saleItems).set({ taxAmount: 19 }).where(eq(saleItems.saleId, saleId));
 
     try {
-      await emitFiscalDocument({
-        tx: db,
-        tenantId: harness.tenantId,
-        userId: harness.userId,
-        source: 'sale',
-        sourceId: saleId,
-        saleId,
-        kind: 'DEE',
-        adapter,
-      });
-      throw new Error('Expected fiscal tax parity to fail');
-    } catch (error) {
-      expect((error as { cause?: unknown }).cause).toBeInstanceOf(ServerErrorWithCode);
-      expect((error as { cause: ServerErrorWithCode }).cause.errorCode).toBe(
-        'FISCAL_TAX_TOTAL_MISMATCH'
-      );
-    }
-
-    try {
       await enqueueFiscalEmission({
         db,
         tenantId: harness.tenantId,
@@ -570,16 +605,14 @@ describe('emitFiscalDocument', () => {
         sourceId: saleId,
         saleId,
         kind: 'DEE',
-        log: {
-          debug: () => undefined,
-          info: () => undefined,
-          warn: () => undefined,
-          error: () => undefined,
-        },
+        log: silentLog,
       });
       throw new Error('Expected queued fiscal tax parity to fail');
     } catch (error) {
-      expect(error).toMatchObject({ cause: { errorCode: 'FISCAL_TAX_TOTAL_MISMATCH' } });
+      expect((error as { cause?: unknown }).cause).toBeInstanceOf(ServerErrorWithCode);
+      expect((error as { cause: ServerErrorWithCode }).cause.errorCode).toBe(
+        'FISCAL_TAX_TOTAL_MISMATCH'
+      );
     }
 
     expect(
@@ -602,21 +635,19 @@ describe('emitFiscalDocument', () => {
       customerId: harness.customerId,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
 
     expect(result).not.toBeNull();
     expect(result?.cufe).toMatch(/^[0-9a-f]{96}$/);
     expect(result?.status).toBe('sent');
-    expect(result?.documentNumber).toMatch(/^PFXA0+1$/);
+    expect(result?.documentNumber).toBe('PFXA1');
 
     const stored = await db
       .select()
@@ -696,8 +727,7 @@ describe('emitFiscalDocument', () => {
         },
       },
     });
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
@@ -725,15 +755,13 @@ describe('emitFiscalDocument', () => {
       taxKind: 'inc',
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
     expect(result?.status).toBe('sent');
 
@@ -799,15 +827,13 @@ describe('emitFiscalDocument', () => {
       itemDiscount: 7,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
     expect(result?.status).toBe('sent');
 
@@ -828,15 +854,13 @@ describe('emitFiscalDocument', () => {
       customerId: null,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
 
     expect(result).not.toBeNull();
@@ -886,15 +910,13 @@ describe('emitFiscalDocument', () => {
       customerId: `customer-cf-nit-${customerTaxId ?? 'none'}`,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
 
     const stored = await db
@@ -915,19 +937,17 @@ describe('emitFiscalDocument', () => {
       customerId: harness.customerId,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
 
     expect(result).not.toBeNull();
-    expect(result?.documentNumber).toMatch(/^SSIT0+42$/);
+    expect(result?.documentNumber).toBe('SSIT42');
 
     const primaryResolution = await db
       .select()
@@ -952,15 +972,13 @@ describe('emitFiscalDocument', () => {
       customerId: harness.customerId,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
     expect(result).not.toBeNull();
 
@@ -994,15 +1012,13 @@ describe('emitFiscalDocument', () => {
       customerId: harness.customerId,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
     expect(result).not.toBeNull();
 
@@ -1038,25 +1054,21 @@ describe('emitFiscalDocument', () => {
       customerId: harness.customerId,
     });
 
-    const first = await emitFiscalDocument({
-      tx: db,
+    const first = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
-    const second = await emitFiscalDocument({
-      tx: db,
+    const second = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
 
     expect(first?.id).toBe(second?.id);
@@ -1124,15 +1136,15 @@ describe('emitFiscalDocument', () => {
 
     try {
       await expect(
-        emitFiscalDocument({
-          tx: db,
+        enqueueFiscalEmission({
+          db,
           tenantId: harness.tenantId,
           userId: harness.userId,
           source: 'sale',
           sourceId: saleId,
           saleId,
           kind: 'DEE',
-          adapter,
+          log: silentLog,
         })
       ).rejects.toThrow(/forced fiscal item failure/);
     } finally {
@@ -1174,25 +1186,21 @@ describe('emitFiscalDocument', () => {
       customerId: harnessB.customerId,
     });
 
-    const resA = await emitFiscalDocument({
-      tx: db,
+    const resA = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleA,
       saleId: saleA,
       kind: 'DEE',
-      adapter,
     });
-    const resB = await emitFiscalDocument({
-      tx: db,
+    const resB = await emitViaOutbox({
       tenantId: harnessB.tenantId,
       userId: harnessB.userId,
       source: 'sale',
       sourceId: saleB,
       saleId: saleB,
       kind: 'DEE',
-      adapter,
     });
 
     expect(resA?.cufe).not.toBe(resB?.cufe);
@@ -1227,15 +1235,13 @@ describe('emitFiscalDocument', () => {
       customerId: harness.customerId,
     });
 
-    const result = await emitFiscalDocument({
-      tx: db,
+    const result = await emitViaOutbox({
       tenantId: harness.tenantId,
       userId: harness.userId,
       source: 'sale',
       sourceId: saleId,
       saleId,
       kind: 'DEE',
-      adapter,
     });
     expect(result).toBeNull();
 
@@ -1244,5 +1250,148 @@ describe('emitFiscalDocument', () => {
       .update(fiscalNumberingResolutions)
       .set({ isActive: true, status: 'active' })
       .where(eq(fiscalNumberingResolutions.id, harness.resolutionId));
+  });
+
+  it('advanceFiscalConsecutive enforces CAS and tenant/site/kind scope', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const first = db.transaction(
+      tx =>
+        advanceFiscalConsecutive(tx, {
+          resolution: { id: harness.resolutionId, currentNumber: 0 },
+          tenantId: harness.tenantId,
+          siteId: harness.siteId,
+          kind: 'DEE',
+          now,
+        }),
+      { behavior: 'immediate' }
+    );
+    expect(first).toEqual({ consecutive: 1 });
+
+    // Stale currentNumber fails with FISCAL_SEQUENTIAL_NOT_ADVANCED.
+    expect(() =>
+      db.transaction(
+        tx =>
+          advanceFiscalConsecutive(tx, {
+            resolution: { id: harness.resolutionId, currentNumber: 0 },
+            tenantId: harness.tenantId,
+            siteId: harness.siteId,
+            kind: 'DEE',
+            now,
+          }),
+        { behavior: 'immediate' }
+      )
+    ).toThrow(
+      expect.objectContaining({
+        cause: expect.objectContaining({ errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED' }),
+      })
+    );
+
+    // Mismatched siteId/kind fails even with the latest currentNumber.
+    expect(() =>
+      db.transaction(
+        tx =>
+          advanceFiscalConsecutive(tx, {
+            resolution: { id: harness.resolutionId, currentNumber: 1 },
+            tenantId: harness.tenantId,
+            siteId: 'other-site',
+            kind: 'DEE',
+            now,
+          }),
+        { behavior: 'immediate' }
+      )
+    ).toThrow(
+      expect.objectContaining({
+        cause: expect.objectContaining({ errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED' }),
+      })
+    );
+  });
+
+  it('produces identical CO numbering format across enqueue and durable intent paths', async () => {
+    const db = getDatabase();
+    const saleEnqueue = await seedCompletedSale({
+      harness,
+      saleNumber: 'PARITY-ENQ-0001',
+      customerId: harness.customerId,
+    });
+    const saleIntent = await seedCompletedSale({
+      harness,
+      saleNumber: 'PARITY-INT-0001',
+      customerId: harness.customerId,
+    });
+
+    const fromEnqueue = await emitViaOutbox({
+      tenantId: harness.tenantId,
+      userId: harness.userId,
+      source: 'sale',
+      sourceId: saleEnqueue,
+      saleId: saleEnqueue,
+      kind: 'DEE',
+    });
+    expect(fromEnqueue?.documentNumber).toBe('PFXA1');
+
+    const prepared = await prepareSaleFiscalIntent({
+      db,
+      tenantId: harness.tenantId,
+      userId: harness.userId,
+      saleId: saleIntent,
+      siteId: harness.siteId,
+      customerId: harness.customerId,
+      paymentMethod: 'cash',
+      amounts: {
+        subtotal: 100,
+        taxAmount: 19,
+        discountAmount: 0,
+        total: 119,
+      },
+      lines: [
+        {
+          lineNumber: 1,
+          productId: harness.productId,
+          productName: 'Product as sold',
+          productSku: 'SKU-AS-SOLD',
+          quantity: 1,
+          unitPrice: 100,
+          discountAmount: 0,
+          taxRate: 19,
+          taxKind: 'iva',
+          taxAmount: 19,
+          lineTotal: 119,
+          unitStandardCode: null,
+        },
+      ],
+      completedAt: new Date().toISOString(),
+      log: silentLog,
+      kind: 'DEE',
+    });
+    expect(prepared).not.toBeNull();
+    expect(prepared?.status, JSON.stringify(prepared?.lastError)).toBe('queued');
+    db.transaction(tx => insertFiscalIntentInTransaction(tx, prepared!), { behavior: 'immediate' });
+    const materialized = await materializeFiscalEmissionIntent({
+      db,
+      tenantId: harness.tenantId,
+      intentId: prepared!.id,
+      log: silentLog,
+    });
+    expect(materialized).toMatchObject({ documentNumber: 'PFXA2', status: 'pending' });
+    const worker = createFiscalWorker({ db, resolveAdapter: () => adapter });
+    await worker.tickOnce(harness.tenantId);
+
+    const fromIntent = await db
+      .select({
+        documentNumber: fiscalDocuments.documentNumber,
+        consecutive: fiscalDocuments.consecutive,
+      })
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.sourceId, saleIntent))
+      .get();
+    expect(fromIntent).toEqual({ documentNumber: 'PFXA2', consecutive: 2 });
+
+    const resolution = await db
+      .select({ currentNumber: fiscalNumberingResolutions.currentNumber })
+      .from(fiscalNumberingResolutions)
+      .where(eq(fiscalNumberingResolutions.id, harness.resolutionId))
+      .get();
+    expect(resolution?.currentNumber).toBe(2);
   });
 });

@@ -4,7 +4,7 @@
  * Exercises the admin-only fiscal reports surface end-to-end against
  * an in-memory sqlite DB. Coverage:
  *
- * - Admin lists fiscal documents emitted by `emitFiscalDocument`.
+ * - Admin lists fiscal documents emitted via `enqueueFiscalEmission` + fiscal worker.
  * - Filters by kind / status narrow the result set.
  * - `getByCufe` returns the header + line snapshot.
  * - Unknown CUFE → NOT_FOUND with `FISCAL_DOCUMENT_NOT_FOUND`.
@@ -31,11 +31,13 @@ import {
   saleItems,
   sales,
   sites,
+  tenantLocaleSettings,
   tenants,
   users,
 } from '../db/schema.js';
 import { ColombiaMockAdapter } from '../services/fiscal/packs/co/mock-adapter.js';
-import { emitFiscalDocument } from '../services/fiscal/orchestrator.js';
+import { createFiscalWorker } from '../services/fiscal/fiscal-worker.js';
+import { enqueueFiscalEmission } from '../services/fiscal/orchestrator.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 
@@ -63,17 +65,22 @@ async function seedHarness(suffix: string): Promise<Harness> {
   const customerId = `rpt-customer-${suffix}`;
   const resolutionId = `rpt-res-${suffix}`;
 
+  const nit = suffix.endsWith('a') ? '900373115-3' : '800197268-4';
   await db.insert(tenants).values({
     id: tenantId,
     name: `Reports Tenant ${suffix}`,
     slug: `rpt-${suffix}`,
     settings: {
       fiscal_dian_enabled: true,
-      // No NIT: each fixture tenant hashes its own id, so their codes never collide.
-      fiscal: { co: { softwareId: 'sw-test', softwarePin: '12301' } },
+      fiscal: { co: { nit, softwareId: 'sw-test', softwarePin: '12301' } },
     },
     isActive: true,
     createdAt: now,
+    updatedAt: now,
+  });
+  await db.insert(tenantLocaleSettings).values({
+    tenantId,
+    countryCode: 'CO',
     updatedAt: now,
   });
   await db.insert(users).values({
@@ -220,18 +227,34 @@ async function seedSaleAndEmit(h: Harness, saleNumber: string): Promise<string> 
     costAtSale: 50,
     total: 119,
   });
-  const result = await emitFiscalDocument({
-    tx: db,
+  const queued = await enqueueFiscalEmission({
+    db,
     tenantId: h.tenantId,
     userId: h.userId,
     source: 'sale',
     sourceId: saleId,
     saleId,
     kind: 'DEE',
-    adapter: new ColombiaMockAdapter(),
+    log: {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+    },
   });
-  if (!result) throw new Error('Expected fiscal document emission');
-  return result.cufe;
+  if (!queued) throw new Error('Expected fiscal document emission');
+  const worker = createFiscalWorker({
+    db,
+    resolveAdapter: () => new ColombiaMockAdapter(),
+  });
+  await worker.tickOnce(h.tenantId);
+  const stored = await db
+    .select({ cufe: fiscalDocuments.cufe })
+    .from(fiscalDocuments)
+    .where(eq(fiscalDocuments.id, queued.id))
+    .get();
+  if (!stored) throw new Error('Expected emitted fiscal document row');
+  return stored.cufe;
 }
 
 async function seedBlockedIntent(h: Harness, saleNumber: string) {

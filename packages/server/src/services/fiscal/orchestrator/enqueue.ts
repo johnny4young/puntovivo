@@ -27,7 +27,6 @@ import {
   fiscalDocumentItems,
   fiscalDocumentItemTaxComponents,
   fiscalDocuments,
-  fiscalNumberingResolutions,
   fiscalOutbox,
   sales,
   tenants,
@@ -63,6 +62,8 @@ import {
   resolvePosRegister,
 } from './snapshots.js';
 import {
+  advanceFiscalConsecutive,
+  nextFiscalNumber,
   numberingEnvironmentFromSettings,
   peekNumberingRange,
   selectNumberingRange,
@@ -70,11 +71,10 @@ import {
 
 /**
  * Pre-create the `fiscal_documents` row + enqueue a
- * `fiscal_outbox` row in ONE local transaction (the  inversion of
- * the legacy `emitFiscalDocument`: the adapter is NOT called inline here —
- * the fiscal worker `services/fiscal/fiscal-worker.ts` drains the outbox,
- * calls the adapter out-of-band, and mirrors the verdict back to
- * `fiscal_documents.status`).
+ * `fiscal_outbox` row in ONE local transaction: the adapter is NOT called
+ * inline here — the fiscal worker (`services/fiscal/fiscal-worker.ts`) drains
+ * the outbox, calls the adapter out-of-band, and mirrors the verdict back to
+ * `fiscal_documents.status`.
  *
  * Invariants:
  * - Idempotent by `(tenantId, source, sourceId, kind)`: replay of the same
@@ -103,7 +103,7 @@ import {
  * `CAF_NOT_AVAILABLE` / `CAF_EXHAUSTED` throw rolls all three back.
  *
  * Preconditions:
- * - Same null surface as `emitFiscalDocument`: returns `null` when DIAN is
+ * - Returns `null` when DIAN is
  * disabled, the country pack is disabled, the sale has no cash session /
  * no active resolution / no items, OR the country pack's `validateConfig`
  * rejects (config error → skip enqueue; the operator must fix settings).
@@ -428,8 +428,7 @@ export async function enqueueFiscalEmission(args: {
       });
       if (!selection.ok) throwUnusable(selection.reason, selection.details);
       const resolution = selection.range;
-      const consecutive = resolution.currentNumber + 1;
-      const documentNumber = `${resolution.prefix}${consecutive.toString().padStart(10, '0')}`;
+      const { consecutive, documentNumber } = nextFiscalNumber(resolution, adapter.countryCode);
       const adapterInput: FiscalAdapterIssueInput = {
         ...adapterTemplate,
         resolution: {
@@ -524,36 +523,13 @@ export async function enqueueFiscalEmission(args: {
         }
       }
 
-      const updateResult = writeTx
-        .update(fiscalNumberingResolutions)
-        .set({ currentNumber: consecutive, updatedAt: now })
-        .where(
-          and(
-            eq(fiscalNumberingResolutions.id, resolution.id),
-            eq(fiscalNumberingResolutions.tenantId, tenantId),
-            eq(fiscalNumberingResolutions.siteId, saleSite.siteId),
-            eq(fiscalNumberingResolutions.kind, kind),
-            // The compare-and-swap. Without it every column in this predicate
-            // is immutable for the row, so `changes` is always 1 and the guard
-            // below can only fire if someone deleted the resolution mid-write.
-            eq(fiscalNumberingResolutions.currentNumber, resolution.currentNumber)
-          )
-        )
-        .run();
-      if (updateResult.changes !== 1) {
-        throwServerError({
-          trpcCode: 'CONFLICT',
-          errorCode: 'FISCAL_SEQUENTIAL_NOT_ADVANCED',
-          message: 'Fiscal numbering resolution was not advanced',
-          details: {
-            resolutionId: resolution.id,
-            tenantId,
-            siteId: saleSite.siteId,
-            kind,
-            expectedConsecutive: consecutive,
-          },
-        });
-      }
+      advanceFiscalConsecutive(writeTx, {
+        resolution,
+        tenantId,
+        siteId: saleSite.siteId,
+        kind,
+        now,
+      });
 
       // Enqueue the outbox row last so a constraint-violation roll-back
       // on fiscal_documents (rare — the duplicate probe runs first)

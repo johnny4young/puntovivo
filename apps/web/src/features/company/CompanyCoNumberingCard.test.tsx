@@ -166,7 +166,7 @@ describe('CompanyCoNumberingCard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Revisar' }));
     const confirm = screen.getByTestId('numbering-confirm');
-    expect(confirm).toHaveTextContent('SEDE0000000001');
+    expect(confirm).toHaveTextContent('SEDE1');
     expect(confirm).toHaveTextContent('no se puede editar');
     fireEvent.click(screen.getByRole('button', { name: 'Registrar' }));
     expect(createMutate).toHaveBeenCalledWith({

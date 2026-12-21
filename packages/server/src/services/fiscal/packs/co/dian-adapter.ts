@@ -9,6 +9,7 @@
  */
 
 import { createPrivateKey, X509Certificate } from 'node:crypto';
+import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
 import type { FiscalDocumentStatus } from '../../../../db/schema.js';
 import { roundMoney } from '../../../../lib/money.js';
 import type {
@@ -818,7 +819,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     const consecutive = Math.max(from, (current ?? 0) + 1);
     if (consecutive > to) return null;
 
-    const documentNumber = `${prefix}${consecutive}`;
+    const documentNumber = formatFiscalDocumentNumber(prefix, consecutive, 'CO');
     return {
       input: {
         ...input,

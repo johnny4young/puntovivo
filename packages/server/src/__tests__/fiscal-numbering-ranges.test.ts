@@ -663,7 +663,7 @@ describe('emission draws from the active range and relieves a spent one', () => 
     const [saleA, saleB] = await Promise.all([sell(), sell()]);
     await Promise.all([settledIntent(saleA.id), settledIntent(saleB.id)]);
     const numbers = [documentOf(saleA.id)?.documentNumber, documentOf(saleB.id)?.documentNumber];
-    expect(numbers.sort()).toEqual(['LST0000000001', 'NXT0000000001']);
+    expect(numbers.sort()).toEqual(['LST1', 'NXT1']);
     expect(rangeRow(last.id)).toMatchObject({
       status: 'exhausted',
       isActive: false,
@@ -698,7 +698,7 @@ describe('emission draws from the active range and relieves a spent one', () => 
     const blocked = intents.find(intent => intent.status === 'blocked');
     expect(blocked?.lastError).toMatchObject({ reason: 'numbering_resolution_exhausted' });
     const issued = [documentOf(saleA.id), documentOf(saleB.id)].filter(Boolean);
-    expect(issued.map(doc => doc?.documentNumber)).toEqual(['ONE0000000001']);
+    expect(issued.map(doc => doc?.documentNumber)).toEqual(['ONE1']);
   });
 
   it('closes an expired range and promotes the scheduled one in the same transaction', () => {
@@ -824,7 +824,7 @@ describe('emission draws from the active range and relieves a spent one', () => 
       intentId: blocked.id,
       log: { warn: () => {}, debug: () => {} },
     });
-    expect(documentOf(sale.id)?.documentNumber).toBe('RAR0000000001');
+    expect(documentOf(sale.id)?.documentNumber).toBe('RAR1');
   });
 
   it('reports consumption, expiry and whether a successor waits', async () => {

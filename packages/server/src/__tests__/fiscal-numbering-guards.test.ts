@@ -33,8 +33,9 @@ import { toColombianDayBoundary, withinMaxValidity } from '../services/fiscal/nu
 
 const ORCHESTRATOR = path.resolve(process.cwd(), 'src/services/fiscal/orchestrator');
 
-/** The three files that advance a resolution. */
-const ADVANCING_PATHS = ['enqueue.ts', 'emit.ts', 'intents.ts'];
+/** The active orchestrator paths that advance a resolution. */
+const ADVANCING_PATHS = ['enqueue.ts', 'intents.ts'];
+const SELECT_SOURCE = readFileSync(path.resolve(ORCHESTRATOR, '../numbering/select.ts'), 'utf8');
 
 function source(name: string): string {
   return readFileSync(path.join(ORCHESTRATOR, name), 'utf8');
@@ -206,20 +207,16 @@ describe('the advancing UPDATE is a real compare-and-swap', () => {
     expect(versioned.run(12, 'r1', 't1', 's1', 'DEE', 11).changes).toBe(0);
   });
 
-  it('is the predicate every advancing path actually uses', () => {
-    // Source-level because the race itself needs two real connections
-    // contending for one SQLite writer, which a single-process suite cannot
-    // stage honestly. Reverting any of the three fails here.
+  it('is the predicate the shared numbering advancer actually uses', () => {
+    expect(SELECT_SOURCE, 'select.ts lost the compare-and-swap').toMatch(
+      /eq\(\s*fiscalNumberingResolutions\.currentNumber,\s*args\.resolution\.currentNumber\s*\)/
+    );
+    expect(SELECT_SOURCE).toContain('FISCAL_SEQUENTIAL_NOT_ADVANCED');
     for (const name of ADVANCING_PATHS) {
-      expect(source(name), `${name} lost the compare-and-swap`).toMatch(
-        /eq\(\s*fiscalNumberingResolutions\.currentNumber,\s*resolution\.currentNumber\s*\)/
+      expect(source(name), `${name} does not use advanceFiscalConsecutive`).toContain(
+        'advanceFiscalConsecutive'
       );
-    }
-  });
-
-  it('still throws the specific conflict when the swap loses', () => {
-    for (const name of ADVANCING_PATHS) {
-      expect(source(name)).toContain('FISCAL_SEQUENTIAL_NOT_ADVANCED');
+      expect(source(name), `${name} does not use nextFiscalNumber`).toContain('nextFiscalNumber');
     }
   });
 });
@@ -237,16 +234,12 @@ describe('the fiscal writers reserve the SQLite writer', () => {
     }
   });
 
-  it('checks the resolution on every path, not just the intent one', () => {
-    // The selector applies checkResolutionUsable; the legacy inline path calls it directly.
-    expect(readFileSync(path.resolve(ORCHESTRATOR, '../numbering/select.ts'), 'utf8')).toContain(
-      'checkResolutionUsable'
-    );
-    for (const name of ['enqueue.ts', 'intents.ts']) {
+  it('checks the resolution on every path via the shared selector', () => {
+    expect(SELECT_SOURCE).toContain('checkResolutionUsable');
+    for (const name of ADVANCING_PATHS) {
       expect(source(name), `${name} does not use the shared selector`).toContain(
         'selectNumberingRange'
       );
     }
-    expect(source('emit.ts')).toContain('checkResolutionUsable');
   });
 });
