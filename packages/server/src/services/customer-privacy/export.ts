@@ -616,7 +616,6 @@ export function buildCustomerPersonalDataExport(
       kind: fiscalDocuments.kind,
       documentNumber: fiscalDocuments.documentNumber,
       cufe: fiscalDocuments.cufe,
-      hashKind: fiscalDocuments.hashKind,
       status: fiscalDocuments.status,
       buyerTaxId: fiscalDocuments.buyerTaxId,
       buyerCountryCode: fiscalDocuments.buyerCountryCode,

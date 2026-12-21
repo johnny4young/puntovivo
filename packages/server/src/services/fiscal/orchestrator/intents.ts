@@ -38,7 +38,6 @@ import { CONSUMIDOR_FINAL, type FiscalEnvironment } from '../cufe.js';
 import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
 import { describeFiscalProvider, getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
-import { resolveFiscalDocumentHashKind } from '../hash-kind.js';
 import {
   assertFiscalTaxHeaderParity,
   getResolvedLineTaxComponents,
@@ -815,10 +814,6 @@ function materializeClaimedIntent(
           consecutive,
           documentNumber,
           cufe: placeholderCufe,
-          hashKind: resolveFiscalDocumentHashKind({
-            providerId: payload.providerId,
-            kind: row.kind,
-          }),
           status: 'pending',
           customerId: originalDocument ? originalDocument.customerId : payload.buyerCustomerId,
           buyerTaxId: buyer.taxId,

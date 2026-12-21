@@ -126,8 +126,7 @@ export function FiscalDocumentDetailsDrawer({
                       fiscalIdentifierLabelKey(
                         countryCode,
                         item.kind,
-                        item.contingency?.typeCode ?? null,
-                        item.hashKind
+                        item.contingency?.typeCode ?? null
                       )
                     )
                   : t('list.columns.localIdentifier')

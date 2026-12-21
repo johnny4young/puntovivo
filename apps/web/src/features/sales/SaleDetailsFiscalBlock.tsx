@@ -15,7 +15,6 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { ExternalLink, FileText } from 'lucide-react';
-import type { FiscalHashKind } from '@puntovivo/shared/dian-identifier';
 import { FiscalMaturityBadge, type FiscalMaturity } from '@/components/fiscal/FiscalMaturityBadge';
 import {
   FiscalStatusBadge,
@@ -29,7 +28,6 @@ export interface SaleFiscalDocumentSummary {
   source: 'sale' | 'void' | 'return';
   kind: 'DEE' | 'FEV' | 'NC' | 'ND';
   cufe: string;
-  hashKind?: FiscalHashKind | null | undefined;
   documentNumber: string;
   ordinaryDocumentNumber: string | null;
   contingencyType: string | null;
@@ -70,6 +68,12 @@ function getFiscalAuthorityLabel(t: TFunction, countryCode: string): string {
   });
 }
 
+function getIdentifierLabel(t: TFunction, doc: SaleFiscalDocumentSummary): string {
+  return doc.maturity === 'certified'
+    ? t(fiscalIdentifierLabelKey(doc.countryCode, doc.kind, doc.contingencyType))
+    : t('receipts:fiscal.localIdentifierLabel');
+}
+
 export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetailsFiscalBlockProps) {
   const { t } = useTranslation(['receipts', 'fiscal']);
   const [selectedXmlDoc, setSelectedXmlDoc] = useState<SaleFiscalDocumentSummary | null>(null);
@@ -85,16 +89,7 @@ export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetails
           const hasFinalIdentifier = !isPlaceholderCufe(doc.cufe);
           const showIdentifier =
             hasFinalIdentifier && (!isCertified || CUFE_ELIGIBLE_STATUSES.has(doc.status));
-          const identifierLabel = isCertified
-            ? t(
-                fiscalIdentifierLabelKey(
-                  doc.countryCode,
-                  doc.kind,
-                  doc.contingencyType,
-                  doc.hashKind
-                )
-              )
-            : t('receipts:fiscal.localIdentifierLabel');
+          const identifierLabel = getIdentifierLabel(t, doc);
 
           return (
             <div key={doc.id} className="rounded-lg border border-border bg-surface-muted p-4">
@@ -188,18 +183,7 @@ export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetails
           onClose={() => setSelectedXmlDoc(null)}
           documentId={selectedXmlDoc.id}
           cufe={selectedXmlDoc.cufe}
-          identifierLabel={
-            selectedXmlDoc.maturity === 'certified'
-              ? t(
-                  fiscalIdentifierLabelKey(
-                    selectedXmlDoc.countryCode,
-                    selectedXmlDoc.kind,
-                    selectedXmlDoc.contingencyType,
-                    selectedXmlDoc.hashKind
-                  )
-                )
-              : t('receipts:fiscal.localIdentifierLabel')
-          }
+          identifierLabel={getIdentifierLabel(t, selectedXmlDoc)}
           documentNumber={selectedXmlDoc.documentNumber}
         />
       )}

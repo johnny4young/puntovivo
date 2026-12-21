@@ -890,13 +890,6 @@
       "when": 1797635249964,
       "tag": "0126_customer_credit_due_dates",
       "breakpoints": true
-    },
-    {
-      "idx": 127,
-      "version": "6",
-      "when": 1797831405845,
-      "tag": "0127_fiscal_documents_hash_kind",
-      "breakpoints": true
     }
   ]
 }

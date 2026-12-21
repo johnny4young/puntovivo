@@ -80,8 +80,7 @@ export function FiscalDocumentListPage() {
           fiscalIdentifierLabelKey(
             tenantCountryCode ?? 'CO',
             row.kind,
-            row.contingency?.typeCode ?? null,
-            row.hashKind
+            row.contingency?.typeCode ?? null
           )
         )
       : t('list.columns.localIdentifier');

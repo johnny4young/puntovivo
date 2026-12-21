@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "a63495f9-8b01-41cc-b3fd-4f5b4c5a7fbc",
+  "id": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
   "internal": {
     "indexes": {}
   },
-  "prevId": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
+  "prevId": "3208f5a3-65c7-4be9-b063-613e2063e2b5",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -9500,10 +9500,6 @@
         "chk_fiscal_documents_total_nonneg": {
           "name": "chk_fiscal_documents_total_nonneg",
           "value": "\"fiscal_documents\".\"total_amount\" >= 0"
-        },
-        "fiscal_documents_hash_kind_check": {
-          "name": "fiscal_documents_hash_kind_check",
-          "value": "\"fiscal_documents\".\"hash_kind\" IS NULL OR \"fiscal_documents\".\"hash_kind\" IN ('CUFE', 'CUDE', 'CUDS')"
         }
       },
       "columns": {
@@ -9626,13 +9622,6 @@
           "autoincrement": false,
           "name": "emitted_by_user_id",
           "notNull": true,
-          "primaryKey": false,
-          "type": "text"
-        },
-        "hash_kind": {
-          "autoincrement": false,
-          "name": "hash_kind",
-          "notNull": false,
           "primaryKey": false,
           "type": "text"
         },
