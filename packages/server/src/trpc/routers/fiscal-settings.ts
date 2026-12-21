@@ -66,6 +66,7 @@ import {
   type CoFiscalSettingsPatch,
 } from '../../services/fiscal/packs/co/settings.js';
 import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
+import { assertContingencyRangeFree } from '../../services/fiscal/numbering/ranges.js';
 import {
   getActiveCafInput,
   getFiscalSettingsInput,
@@ -491,6 +492,9 @@ export const fiscalSettingsRouter = router({
       const beforeCo = toCoFiscalSettingsView(currentCo);
       const nextSettings = mergeCoFiscalSettingsIntoTenantSettings(tenantSettings, partial);
       nextCo = readCoFiscalSettings(nextSettings);
+      if (CONTINGENCY_RANGE_FIELDS.some(field => input[field] !== undefined)) {
+        assertContingencyRangeFree(tx, ctx.tenantId, nextCo);
+      }
       if (
         nextCo.municipalityCode &&
         nextCo.departmentCode &&

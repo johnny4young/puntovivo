@@ -882,4 +882,131 @@ describe('DIAN contingency worker retransmission and settings restoration', () =
     expect(obAfter2?.status).toBe('accepted');
     expect(docAfter2?.status).toBe('accepted');
   });
+
+  it('skips contingency numbers another document already carries before signing', async () => {
+    const db = getDatabase();
+    const issueSpy = vi.fn<FiscalAdapter['issue']>();
+    issueSpy.mockResolvedValue({
+      cufe: 'cufe-cont-23',
+      status: 'contingency',
+      providerId: 'co-dian-direct',
+      xmlRef: '<Invoice><cbc:ID>CONT23</cbc:ID></Invoice>',
+      providerResponse: {
+        contingencyType: '03',
+        contingencyCause: 'issuer_outage',
+        contingencyDocumentNumber: 'CONT23',
+        contingencyConsecutive: 23,
+        contingencyStartedAt: '2026-11-26T12:00:00.000Z',
+      },
+    } satisfies FiscalAdapterIssueResult);
+    __setFiscalAdapterForTest('CO', {
+      providerId: 'co-dian-direct',
+      countryCode: 'CO',
+      maturity: 'certified',
+      capabilities: { supportsVoid: true, supportsDebitNote: true, supportsFetchStatus: true },
+      validateConfig: async () => ({ ok: true, issues: [] }),
+      issue: issueSpy,
+      voidDocument: async () => {
+        throw new Error('unused');
+      },
+      fetchStatus: async () => {
+        throw new Error('unused');
+      },
+      transmitSignedContingencyXml: vi.fn(),
+    });
+
+    const documentRow = (id: string, documentNumber: string, consecutive: number) => ({
+      id,
+      tenantId,
+      source: 'sale' as const,
+      sourceId: `sale-${id}`,
+      kind: 'FEV' as const,
+      resolutionId,
+      consecutive,
+      documentNumber,
+      cufe: `pending-cufe-${id}`,
+      status: 'pending' as const,
+      buyerTaxId: '800123456',
+      buyerCountryCode: 'CO',
+      buyerTaxIdTypeCode: '31',
+      buyerName: 'Cliente',
+      subtotal: 10000,
+      taxAmount: 1900,
+      totalAmount: 11900,
+      currencyCode: 'COP',
+      localeCode: 'es-CO',
+      providerId: 'co-dian-direct',
+      emittedByUserId: userId,
+      emittedAt: '2026-11-26T12:00:00.000Z',
+    });
+    // A registry range that shares the contingency prefix already printed CONT21 and CONT22.
+    for (const consecutive of [21, 22]) {
+      await db
+        .insert(fiscalDocuments)
+        .values(documentRow(`doc-t-${nanoid(6)}`, `CONT${consecutive}`, consecutive));
+    }
+    const live = db.select().from(tenants).where(eq(tenants.id, tenantId)).get()!.settings;
+    await db
+      .update(tenants)
+      .set({
+        settings: mergeCoFiscalSettingsIntoTenantSettings(live as Record<string, unknown>, {
+          contingencyResolutionNumber: '18764000009999',
+          contingencyPrefix: 'CONT',
+          contingencyRangeFrom: 1,
+          contingencyRangeTo: 50,
+          contingencyCurrentNumber: 20,
+        }),
+      })
+      .where(eq(tenants.id, tenantId));
+    const docId = `doc-t-${nanoid(6)}`;
+    await db.insert(fiscalDocuments).values(documentRow(docId, 'SETP990000012', 990000012));
+    const outboxId = `ob-t-${nanoid(6)}`;
+    await db.insert(fiscalOutbox).values({
+      id: outboxId,
+      tenantId,
+      fiscalDocumentId: docId,
+      providerId: 'co-dian-direct',
+      status: 'queued',
+      attempts: 0,
+      payload: {
+        countryCode: 'CO',
+        providerId: 'co-dian-direct',
+        fiscalDocumentId: docId,
+        adapterInput: makeFevInput({
+          tenantId,
+          environment: '2',
+          resolution: {
+            id: resolutionId,
+            resolutionNumber: '18760000001',
+            prefix: 'SETP',
+            technicalKey: 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c',
+            consecutive: 990000012,
+            documentNumber: 'SETP990000012',
+          },
+        }),
+      } as unknown as Record<string, unknown>,
+    });
+    const cursor = () =>
+      readCoFiscalSettings(
+        db.select().from(tenants).where(eq(tenants.id, tenantId)).get()!.settings as Record<
+          string,
+          unknown
+        >
+      ).contingencyCurrentNumber;
+    const worker = getDefaultFiscalWorker()!;
+    worker.allowProbeNow(tenantId);
+    await worker.tickOnce(tenantId);
+
+    expect(issueSpy).toHaveBeenCalledTimes(1);
+    const signedWith = issueSpy.mock.calls[0]![0].tenantSettings as Record<string, unknown>;
+    expect(readCoFiscalSettings(signedWith).contingencyCurrentNumber).toBe(22);
+    const outbox = db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outboxId)).get();
+    expect(outbox).toMatchObject({
+      status: 'contingency',
+      lastError: { details: { providerCode: 'CONTINGENCY_PENDING' } },
+    });
+    const doc = db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, docId)).get();
+    expect(doc).toMatchObject({ documentNumber: 'CONT23', consecutive: 23 });
+    expect(cursor()).toBe(23);
+  });
 });

@@ -212,11 +212,16 @@ describe('the advancing UPDATE is a real compare-and-swap', () => {
       /eq\(\s*fiscalNumberingResolutions\.currentNumber,\s*args\.resolution\.currentNumber\s*\)/
     );
     expect(SELECT_SOURCE).toContain('FISCAL_SEQUENTIAL_NOT_ADVANCED');
+    // A call, not an import, and no inline copy of the advancing UPDATE.
     for (const name of ADVANCING_PATHS) {
-      expect(source(name), `${name} does not use advanceFiscalConsecutive`).toContain(
-        'advanceFiscalConsecutive'
+      const text = source(name);
+      expect(text, `${name} does not call advanceFiscalConsecutive`).toMatch(
+        /advanceFiscalConsecutive\(\s*(tx|writeTx),/
       );
-      expect(source(name), `${name} does not use nextFiscalNumber`).toContain('nextFiscalNumber');
+      expect(text, `${name} does not call nextFiscalNumber`).toMatch(/nextFiscalNumber\(/);
+      expect(text, `${name} advances the resolution inline`).not.toContain(
+        'update(fiscalNumberingResolutions)'
+      );
     }
   });
 });
