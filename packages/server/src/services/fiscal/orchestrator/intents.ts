@@ -614,12 +614,10 @@ export function rearmClockSkewBlockedIntents(
     if (!isPlainRecord(row.lastError) || row.lastError.reason !== 'clock_skew_exceeded') continue;
     if (!isIntentPayloadV1(row.payload) || row.payload.countryCode !== args.countryCode) continue;
 
+    const restamped = restampClockSkewIntentPayload(row.payload, nowDate, timezone);
     tx.update(fiscalEmissionIntents)
       .set({
-        payload: restampClockSkewIntentPayload(row.payload, nowDate, timezone) as unknown as Record<
-          string,
-          unknown
-        >,
+        payload: restamped as unknown as Record<string, unknown>,
         status: 'queued',
         lastError: null,
         nextRetryAt: null,
@@ -637,8 +635,13 @@ export function rearmClockSkewBlockedIntents(
       action: 'fiscal.intent.rearmed',
       resourceType: 'fiscal_emission_intent',
       resourceId: row.id,
-      before: { status: 'blocked', attempts: row.attempts, reason: 'clock_skew_exceeded' },
-      after: { status: 'queued', attempts: row.attempts, timestampsRestamped: true },
+      before: {
+        status: 'blocked',
+        attempts: row.attempts,
+        reason: 'clock_skew_exceeded',
+        requestedAt: row.payload.requestedAt,
+      },
+      after: { status: 'queued', attempts: row.attempts, requestedAt: restamped.requestedAt },
       ...(args.trigger ? { metadata: { trigger: args.trigger } } : {}),
     });
     rearmed += 1;
@@ -646,22 +649,30 @@ export function rearmClockSkewBlockedIntents(
   return rearmed;
 }
 
-/** Whether the tenant holds an intent waiting only for its clock. */
-export function hasClockSkewBlockedIntents(db: DatabaseInstance, tenantId: string): boolean {
-  return (
-    db
-      .select({ id: fiscalEmissionIntents.id })
-      .from(fiscalEmissionIntents)
-      .where(
-        and(
-          eq(fiscalEmissionIntents.tenantId, tenantId),
-          eq(fiscalEmissionIntents.status, 'blocked'),
-          sql`json_extract(${fiscalEmissionIntents.lastError}, '$.reason') = 'clock_skew_exceeded'`
-        )
+/** Provider of an intent of this country waiting only for its clock, or null when none waits. */
+export function findClockSkewBlockedIntentProvider(
+  db: DatabaseInstance,
+  tenantId: string,
+  countryCode: string
+): string | null {
+  const row = db
+    .select({
+      providerId: sql<
+        string | null
+      >`json_extract(${fiscalEmissionIntents.payload}, '$.providerId')`,
+    })
+    .from(fiscalEmissionIntents)
+    .where(
+      and(
+        eq(fiscalEmissionIntents.tenantId, tenantId),
+        eq(fiscalEmissionIntents.status, 'blocked'),
+        sql`json_extract(${fiscalEmissionIntents.lastError}, '$.reason') = 'clock_skew_exceeded'`,
+        sql`json_extract(${fiscalEmissionIntents.payload}, '$.countryCode') = ${countryCode}`
       )
-      .limit(1)
-      .get() !== undefined
-  );
+    )
+    .limit(1)
+    .get();
+  return row ? (row.providerId ?? '') : null;
 }
 
 function isIntentPayloadV1(value: unknown): value is FiscalEmissionIntentPayloadV1 {

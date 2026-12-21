@@ -4,6 +4,7 @@ import { nanoid } from 'nanoid';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
 import {
+  auditLogs,
   cashSessions,
   companies,
   customers,
@@ -848,6 +849,19 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     return prepared!.id;
   }
 
+  function patchIntentPayload(id: string, patch: Record<string, unknown>) {
+    const db = getDatabase();
+    const row = db
+      .select({ payload: fiscalEmissionIntents.payload })
+      .from(fiscalEmissionIntents)
+      .where(eq(fiscalEmissionIntents.id, id))
+      .get();
+    db.update(fiscalEmissionIntents)
+      .set({ payload: { ...row!.payload, ...patch } })
+      .where(eq(fiscalEmissionIntents.id, id))
+      .run();
+  }
+
   function readIntent(id: string) {
     const row = getDatabase()
       .select({
@@ -937,7 +951,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
 
   function workerHarness(
     issue: (input: FiscalAdapterIssueInput) => Promise<FiscalAdapterIssueResult>,
-    probeSkewMs: { value: number },
+    probeSkewMs: { value: number | null; delayMs?: number },
     clock: { nowMs: number }
   ) {
     let probes = 0;
@@ -969,6 +983,8 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       sentPollIntervalMs: 1,
       probeClock: async () => {
         probes += 1;
+        if (probeSkewMs.delayMs) await new Promise(r => setTimeout(r, probeSkewMs.delayMs));
+        if (probeSkewMs.value === null) return null;
         return {
           serverDateIso: new Date(clock.nowMs - probeSkewMs.value).toISOString(),
           clockSkewMs: probeSkewMs.value,
@@ -1157,5 +1173,153 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       status: 'blocked',
       requestedAt: STALE_REQUESTED_AT,
     });
+    const audit = getDatabase()
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, intentId))
+      .all()
+      .find(row => row.action === 'fiscal.intent.rearmed');
+    expect(audit).toMatchObject({ actorId: h.userId, metadata: { trigger: 'clock_probe' } });
+    expect(audit?.before).toMatchObject({ requestedAt: STALE_REQUESTED_AT });
+    expect(audit?.after).toMatchObject({ requestedAt: resumed.requestedAt });
+  });
+
+  it('never probes DIAN for blocked intents during a declared outage', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+      dianOutageDeclared: true,
+      dianOutageStartedAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-OUTAGE-1');
+    const clock = { nowMs: Date.now() };
+    const { worker, probes } = workerHarness(
+      async input => accepted(input),
+      { value: 5_000, delayMs: 4_000 },
+      clock
+    );
+    await worker.tickOnce(h.tenantId);
+    expect(probes()).toBe(0);
+    expect(readIntent(intentId).status).toBe('blocked');
+  });
+
+  it('keeps intents blocked when the probe gets no answer and waits a minute to retry it', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-NOANSWER-1');
+    const clock = { nowMs: Date.now() };
+    const { worker, probes } = workerHarness(
+      async input => accepted(input),
+      { value: null },
+      clock
+    );
+    await worker.tickOnce(h.tenantId);
+    clock.nowMs += 30_000;
+    await worker.tickOnce(h.tenantId);
+    expect(probes()).toBe(1);
+    expect(readIntent(intentId).status).toBe('blocked');
+  });
+
+  it('throttles the clock probe per tenant, not across tenants', async () => {
+    const a = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    await seedClockBlockedIntent(a, 'CS-THROTTLE-A');
+    const b = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    await seedClockBlockedIntent(b, 'CS-THROTTLE-B');
+    const clock = { nowMs: Date.now() };
+    const { worker, probes } = workerHarness(
+      async input => accepted(input),
+      { value: 600_000 },
+      clock
+    );
+    await worker.tickOnce(b.tenantId);
+    await worker.tickOnce(a.tenantId);
+    expect(probes()).toBe(2);
+  });
+
+  it('resumes intents from an in-sync stored measurement even when the probe fails', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-STORED-1');
+    measureSkew(h.tenantId, 5_000);
+    const clock = { nowMs: Date.now() };
+    const { worker } = workerHarness(async input => accepted(input), { value: null }, clock);
+    await worker.tickOnce(h.tenantId);
+    expect(readIntent(intentId).status).not.toBe('blocked');
+  });
+
+  it('skips the worker probe right after a manual clock check', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    await seedClockBlockedIntent(h, 'CS-MANUAL-1');
+    const clock = { nowMs: Date.now() };
+    const { worker, probes } = workerHarness(
+      async input => accepted(input),
+      { value: 600_000 },
+      clock
+    );
+    worker.noteClockProbed(h.tenantId);
+    await worker.tickOnce(h.tenantId);
+    expect(probes()).toBe(0);
+  });
+
+  it('never probes DIAN for a clock-skew intent of another country', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-MX-1');
+    patchIntentPayload(intentId, { countryCode: 'MX' });
+    const clock = { nowMs: Date.now() };
+    const { worker, probes } = workerHarness(
+      async input => accepted(input),
+      { value: 5_000 },
+      clock
+    );
+    await worker.tickOnce(h.tenantId);
+    expect(probes()).toBe(0);
+  });
+
+  it('re-queues a retried clock-skew intent whose payload the re-arm cannot read', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-V2-RETRY-1');
+    patchIntentPayload(intentId, { version: 2 });
+    const result = await h.caller.reports.fiscal.retryIntent({ intentId });
+    expect(result).toMatchObject({ rearmed: true, status: 'queued' });
+  });
+
+  it('re-blocks a clock-skew intent retried while the clock is off, with a fresh reason', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-REBLOCK-1');
+    await h.caller.reports.fiscal.retryIntent({ intentId });
+    await materializeFiscalEmissionIntent({
+      db: getDatabase(),
+      tenantId: h.tenantId,
+      intentId,
+      log: silentLog,
+    });
+    const reblocked = readIntent(intentId);
+    expect(reblocked).toMatchObject({
+      status: 'blocked',
+      lastError: { reason: 'clock_skew_exceeded', details: { clockSkewMs: 600_000 } },
+    });
+    expect(reblocked.requestedAt).not.toBe(STALE_REQUESTED_AT);
   });
 });

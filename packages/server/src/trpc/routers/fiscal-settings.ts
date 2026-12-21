@@ -604,6 +604,7 @@ export const fiscalSettingsRouter = router({
     const sample = await probeDianServerClock(
       DIAN_SOAP_ENDPOINTS[resolveFiscalHashEnvironment('CO', currentSettings)]
     );
+    getDefaultFiscalWorker()?.noteClockProbed(ctx.tenantId);
 
     if (!sample) {
       const evaluation = evaluateCoClockSkew(currentCo);

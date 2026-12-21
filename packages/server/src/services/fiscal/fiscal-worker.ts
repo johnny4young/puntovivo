@@ -89,7 +89,7 @@ import {
 } from './orchestrator/helpers.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import {
-  hasClockSkewBlockedIntents,
+  findClockSkewBlockedIntentProvider,
   materializeNextFiscalEmissionIntent,
   rearmClockSkewBlockedIntents,
   sweepStaleFiscalIntentClaims,
@@ -137,6 +137,8 @@ export interface FiscalWorker {
   reconcileOnce(tenantId: string): Promise<TickOutcome>;
   getCircuitSnapshot(tenantId: string, providerId: string): FiscalCircuitSnapshot;
   allowProbeNow(tenantId: string): void;
+  /** Starts the per-tenant clock probe interval from a probe made outside the worker. */
+  noteClockProbed(tenantId: string): void;
   resetCircuitBreaker(tenantId?: string): void;
   start(): void;
   stop(): Promise<void>;
@@ -266,11 +268,21 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
 
   /** Intents never reach the outbox gate, so the probe that clears their wait runs here. */
   async function resumeClockSkewIntents(tenantId: string): Promise<void> {
-    if (!clockProbeDue(tenantId) || !hasClockSkewBlockedIntents(db, tenantId)) return;
+    const providerId = findClockSkewBlockedIntentProvider(db, tenantId, 'CO');
+    if (providerId === null) return;
     try {
-      const measured = await probeTenantClock(tenantId, await readLiveTenantSettings(db, tenantId));
-      if (!measured) return;
-      if (evaluateCoClockSkew(readCoFiscalSettings(measured), now()).state === 'blocked') return;
+      const live = await readLiveTenantSettings(db, tenantId);
+      const co = readCoFiscalSettings(live);
+      if (evaluateCoClockSkew(co, now()).state === 'blocked') {
+        // Never spend DIAN round trips while it is known to be down: contingency signing waits on this tick.
+        const offline =
+          co.dianOutageDeclared ||
+          circuitBreaker.getSnapshot(tenantId, providerId).state !== 'closed';
+        if (offline || !clockProbeDue(tenantId)) return;
+        const measured = await probeTenantClock(tenantId, live);
+        if (!measured) return;
+        if (evaluateCoClockSkew(readCoFiscalSettings(measured), now()).state === 'blocked') return;
+      }
       const { timezone } = await resolveTenantLocale(db, tenantId);
       db.transaction(
         tx =>
@@ -1234,6 +1246,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     reconcileOnce,
     getCircuitSnapshot,
     allowProbeNow,
+    noteClockProbed: (tenantId: string) => {
+      lastClockProbeAt.set(tenantId, now());
+    },
     resetCircuitBreaker,
     start,
     stop,

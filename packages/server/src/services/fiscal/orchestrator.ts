@@ -18,7 +18,7 @@ export {
   materializeFiscalEmissionIntent,
   materializeNextFiscalEmissionIntent,
   prepareSaleFiscalIntent,
-  hasClockSkewBlockedIntents,
+  findClockSkewBlockedIntentProvider,
   rearmClockSkewBlockedIntents,
   rearmConfigurationBlockedIntents,
   refreshBlockedIntentIssuerContract,

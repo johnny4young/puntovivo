@@ -826,9 +826,8 @@ export const fiscalReportsRouter = router({
             now,
             timezone,
           });
-          return rearmed === 1
-            ? { rearmed: true as const, status: 'queued' as const }
-            : { rearmed: false as const, status: row.status };
+          // A payload the re-arm cannot read keeps the generic re-queue below.
+          if (rearmed === 1) return { rearmed: true as const, status: 'queued' as const };
         }
         const refreshedPayload = refreshBlockedIntentIssuerContract(
           row.payload,
