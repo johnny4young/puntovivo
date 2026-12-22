@@ -1,5 +1,8 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 const workflow = readFileSync(
@@ -146,4 +149,17 @@ test('Windows E2E harness installer builds strictly after production artifacts a
     'make:desktop:e2e must run after Upload Windows artifacts'
   );
   assert.ok(uploadE2eIdx > buildE2eIdx, 'desktop-win-e2e upload must follow make:desktop:e2e');
+});
+
+test('the E2E installer step rejects an update feed anywhere in its output', t => {
+  const guard = workflow.match(/node -e "(const fs=.*E2E output must not emit.*)"\n/)?.[1];
+  assert.ok(guard, 'expected the inline update-feed guard');
+  const root = mkdtempSync(path.join(tmpdir(), 'puntovivo-feed-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const resources = path.join(root, 'apps/desktop/out-builder-e2e/win-unpacked/resources');
+  mkdirSync(resources, { recursive: true });
+  const run = () => spawnSync(process.execPath, ['-e', guard], { cwd: root }).status;
+  assert.equal(run(), 0);
+  writeFileSync(path.join(resources, 'app-update.yml'), 'provider: generic\n');
+  assert.equal(run(), 1);
 });

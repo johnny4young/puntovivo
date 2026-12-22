@@ -677,14 +677,14 @@ jobs:
         run: |
           set -euo pipefail
           pnpm --filter @puntovivo/desktop run make:desktop:e2e
-          node -e "const fs=require('node:fs');const d='apps/desktop/out-builder-e2e';const bad=fs.readdirSync(d).filter(f=>f==='app-update.yml'||/^latest.*\.yml$/i.test(f));if(bad.length){console.error('E2E output must not emit update feed files: '+bad.join(', '));process.exit(1)}"
+          node -e "const fs=require('node:fs');const path=require('node:path');const d='apps/desktop/out-builder-e2e';const bad=fs.readdirSync(d,{recursive:true}).filter(f=>/^(app-update|latest.*)\.yml$/i.test(path.basename(f)));if(bad.length){console.error('E2E output must not emit update feed files: '+bad.join(', '));process.exit(1)}"
 
       - name: Upload Windows E2E installer
         if: ${{ inputs.harness && !inputs.validate_only }}
         uses: actions/upload-artifact@v7
         with:
           name: desktop-win-e2e-${{ needs.verify-candidate.outputs.short_sha }}
-          path: apps/desktop/out-builder-e2e/Puntovivo-*-win-*.exe
+          path: apps/desktop/out-builder-e2e/Puntovivo-*-win-*-e2e.exe
           if-no-files-found: error
           retention-days: 7
 

@@ -7,9 +7,9 @@ const linuxSmoke = readFileSync(new URL('./run-linux-desktop-smoke.mjs', import.
 const linuxPortal = readFileSync(new URL('./linux-smoke-portal.py', import.meta.url), 'utf8');
 
 test('packaged runtime smoke waits for Electron before cleaning its profile', () => {
-  assert.match(smoke, /import \{ extractFile, listPackage \} from '@electron\/asar'/);
+  assert.match(smoke, /import \{ listPackage \} from '@electron\/asar'/);
   assert.match(smoke, /listPackage\(asar, \{ isPack: false \}\)/);
-  assert.match(smoke, /findE2eBuildMarkers\(extractFile/);
+  assert.match(smoke, /scanAsarBundles\(asar\)/);
   assert.doesNotMatch(smoke, /@electron.*asar.*bin.*asar\.(?:js|mjs)/);
   assert.match(smoke, /child\.once\('exit', \(\) => \{/);
   assert.match(smoke, /child\.kill\('SIGTERM'\)/);
@@ -107,7 +107,8 @@ test('packaged renderer smoke proves the preload bridge and a data-backed login'
 
 test('Linux smoke supplies a deterministic portal instead of filtering its diagnostics', () => {
   assert.match(linuxSmoke, /spawn\('gnome-keyring-daemon', \['--unlock', '--components=secrets'\]/);
-  assert.match(linuxSmoke, /await unlockKeyring\(\)/);
+  assert.match(linuxSmoke, /await unlockKeyring\(keyringHome\)/);
+  assert.match(linuxSmoke, /XDG_DATA_HOME: keyringHome/);
   assert.match(linuxSmoke, /spawn\('python3', \[portalScript\]/);
   assert.match(linuxSmoke, /await verifyPortalContract\(\)/);
   assert.match(linuxSmoke, /--verify-contract/);

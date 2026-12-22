@@ -26,7 +26,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { extractFile, listPackage } from '@electron/asar';
+import { listPackage } from '@electron/asar';
 import { chromium } from '@playwright/test';
 import {
   classifyElectronStdoutLine,
@@ -41,12 +41,12 @@ import {
   signBackIn,
   trackRendererRequests,
 } from './lib/packaged-first-use-journey.mjs';
-import { findE2eBuildMarkers } from './lib/e2e-build-markers.mjs';
+import { scanAsarBundles } from './lib/e2e-build-markers.mjs';
 
 const APP_NAME = 'Puntovivo';
-// Windows waits up to 30 s for its safeStorage key before the first seal.
+// Both include the 30 s Windows may take to save its safeStorage key before the first seal.
 const TIMEOUT_MS = Number(process.env.PUNTOVIVO_SMOKE_TIMEOUT_MS) || 75_000;
-const RENDERER_TIMEOUT_MS = Number(process.env.PUNTOVIVO_RENDERER_SMOKE_TIMEOUT_MS) || 90_000;
+const RENDERER_TIMEOUT_MS = Number(process.env.PUNTOVIVO_RENDERER_SMOKE_TIMEOUT_MS) || 120_000;
 const VERIFY_RENDERER = process.argv.includes('--renderer');
 
 const FATAL = [
@@ -139,10 +139,7 @@ function checkStructure(binary) {
   // Use @electron/asar's public API rather than its CLI file layout. The v4
   // package renamed bin/asar.js to bin/asar.mjs; importing listPackage keeps
   // this smoke stable across that packaging-only change.
-  const rawEntries = listPackage(asar, { isPack: false }).map(entry =>
-    entry.replace(/\\/g, '/').replace(/^\/+/, '')
-  );
-  const entries = rawEntries.join('\n');
+  const entries = listPackage(asar, { isPack: false }).join('\n').replace(/\\/g, '/');
   // SQLite v13 resolves its target-specific Node-API prebuild directly and no
   // longer depends on the legacy `bindings` package. Requiring that obsolete
   // transitive dependency here would reject a healthy v13 package.
@@ -163,16 +160,13 @@ function checkStructure(binary) {
   if (!hasNodeAddon(path.join(unpacked, 'node_modules', 'better-sqlite3'))) {
     fail('better_sqlite3.node was not unpacked into app.asar.unpacked');
   }
-  const bundledCjs = rawEntries.filter(
-    entry => entry.startsWith('.vite/') && entry.endsWith('.cjs')
-  );
-  if (bundledCjs.length === 0) {
+  const bundles = scanAsarBundles(asar);
+  if (bundles.length === 0) {
     fail('app.asar contains no .vite/**/*.cjs bundles');
   }
-  for (const entryPath of bundledCjs) {
-    const markers = findE2eBuildMarkers(extractFile(asar, entryPath).toString('utf8'));
+  for (const { entry, markers } of bundles) {
     if (markers.length > 0) {
-      fail(`packaged production app.asar leaked ${markers.join(', ')} in ${entryPath}`);
+      fail(`packaged production app.asar leaked ${markers.join(', ')} in ${entry}`);
     }
   }
   console.log(
@@ -507,7 +501,7 @@ function finish(error, { gracefulQuitRequested = false } = {}) {
     complete(error);
   });
 
-  // The test-only preload IPC has already scheduled app.quit(), which drains
+  // Closing the only window has already led to app.quit(), which drains
   // the embedded server and SQLite through the production lifecycle. Sending
   // SIGTERM here would create a second competing shutdown and surface OS/GPU
   // teardown errors after a successful journey.

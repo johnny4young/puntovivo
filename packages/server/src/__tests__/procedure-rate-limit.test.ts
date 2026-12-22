@@ -220,9 +220,9 @@ describe('consumeRateLimitBucket', () => {
     });
   });
 
-  it('enforces limits in a published desktop bundle whatever the environment says', () => {
+  it('ignores the E2E and test-runner bypasses in a published desktop bundle', () => {
     vi.stubGlobal('__PUNTOVIVO_E2E_BUILD__', false);
-    vi.stubEnv('PUNTOVIVO_RUNTIME_ENV', 'production');
+    vi.stubEnv('PUNTOVIVO_RUNTIME_ENV', 'development');
     vi.stubEnv('PUNTOVIVO_E2E', '1');
     try {
       const opts = { name: 'rl.published', max: 1, windowMs: 60_000, ip: '8.8.8.8' };

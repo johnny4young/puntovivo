@@ -80,6 +80,7 @@ test('local packaging prepares Electron native modules before electron-builder',
   );
   assert.match(e2eBuilderConfig, /^extends: \.\/electron-builder\.yml$/m);
   assert.match(e2eBuilderConfig, /^publish: null$/m);
+  assert.match(e2eBuilderConfig, /^artifactName: .*-e2e\.\$\{ext\}$/m);
   assert.match(e2eBuilderConfig, /^ {2}output: out-builder-e2e$/m);
 });
 

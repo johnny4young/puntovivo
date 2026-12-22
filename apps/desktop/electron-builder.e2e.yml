@@ -1,4 +1,5 @@
 extends: ./electron-builder.yml
 publish: null
+artifactName: ${productName}-${version}-${os}-${arch}-e2e.${ext}
 directories:
   output: out-builder-e2e
