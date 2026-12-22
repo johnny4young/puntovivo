@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -13,6 +13,7 @@ import {
   phaseTimeoutMessage,
   previousReleaseTag,
   unexpectedElectronWarnings,
+  unzip,
 } from './verify-safe-storage-upgrade.mjs';
 
 const chain = () => ({
@@ -149,5 +150,29 @@ test('defaults to the release before HEAD, even when HEAD carries a tag', () => 
     assert.equal(previousReleaseTag(repo), 'v1.1.0');
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('extracts a release archive, and fails when it cannot', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'puntovivo-unzip-'));
+  try {
+    const zip = path.join(directory, 'electron.zip');
+    const root = path.join(directory, 'electron');
+    mkdirSync(root);
+    // Holds one file, locales/es.pak.
+    writeFileSync(
+      zip,
+      Buffer.from(
+        'UEsDBBQAAAAAAAAAIQBH3dx5AgAAAAIAAAAOAAAAbG9jYWxlcy9lcy5wYWtva1BLAQIUAxQAAAAAAAAAIQBH3dx5AgAAAAIAAAAOAAAAAAAAAAAAAACAAQAAAABsb2NhbGVzL2VzLnBha1BLBQYAAAAAAQABADwAAAAuAAAAAAA=',
+        'base64'
+      )
+    );
+    unzip(zip, root);
+    assert.equal(readFileSync(path.join(root, 'locales', 'es.pak'), 'utf8'), 'ok');
+
+    writeFileSync(zip, 'not a zip');
+    assert.throws(() => unzip(zip, root));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
