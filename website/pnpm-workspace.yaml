@@ -19,9 +19,11 @@ minimumReleaseAgeExclude:
 # binary is already linked, so skip the pre-run verification here.
 verifyDepsBeforeRun: false
 
-# Security floor: css-select 6 and svgo 4 still ask for css-what ^7, and the
-# css-what advisory is only fixed in 8.1.0, so Dependabot cannot raise it on its
-# own. Force the patched release; drop this once the owners accept css-what 8.
+# Security floor: svgo 4 still asks for css-what ^7, and the css-what advisory is
+# only fixed in 8.1.0, so Dependabot cannot raise it on its own. Force the
+# patched release; drop this once the owners accept css-what 8.
+# css-select 7 is the first release on a patched domutils; drop once svgo asks for it.
 overrides:
+  'css-select@<7.0.0': '7.0.0'
   'css-what@<8.1.0': '8.1.0'
   'semver@>=7.0.0 <7.8.6': '7.8.6'
