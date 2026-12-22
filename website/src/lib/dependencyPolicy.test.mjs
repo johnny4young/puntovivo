@@ -45,4 +45,5 @@ test('the standalone site lock excludes known vulnerable build dependencies', ()
   assertMinimumVersion('http-cache-semantics', [4, 3, 0], 'GHSA-ch52-4w7c-c8xp');
   assertMinimumVersion('source-map-js', [1, 2, 2], 'GHSA-68fv-2mgg-jv7q');
   assertMinimumVersion('nanoid', [3, 3, 17], 'GHSA-2v37-7h3g-55p8');
+  assertMinimumVersion('domutils', [4, 1, 0], 'GHSA-42h4-gpjh-8xhf');
 });
