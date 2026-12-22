@@ -25,16 +25,13 @@ import type { DatabaseInstance } from '../../db/index.js';
 import { cashSessions, products, sales } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
+import { evaluateCashierClosingNoteEligibility } from '../../application/cash-sessions/cashierClosingNoteEligibility.js';
+import { DAY_CLOSE_BALANCED_EPSILON } from './day-close-constants.js';
 import { computeProfitMarginReport } from './profit-margin.js';
 import { windowReturnedAmountSql } from './net-sales.js';
 import { buildProductRevenueQuery } from './product-revenue.js';
 
-/**
- * Tolerance under which a closed session counts as balanced for the streak.
- * Mirrors CASH_OVER_SHORT_EPSILON (Operations cash panel) and the
- * live-delta epsilon so every surface agrees on "cuadrada".
- */
-export const DAY_CLOSE_BALANCED_EPSILON = 0.009;
+export { DAY_CLOSE_BALANCED_EPSILON };
 
 /** How far back the streak scan looks. A 90-day cap bounds the query and is
  * far beyond any realistic display need ("90+ días" reads as legendary). */
@@ -68,6 +65,9 @@ export interface DayCloseSummary {
     actualCount: number | null;
     overShort: number | null;
     balanced: boolean;
+    cashierClosingNote: string | null;
+    cashierClosingNoteAt: string | null;
+    canSubmitCashierClosingNote: boolean;
   };
   day: {
     /** UTC calendar day (YYYY-MM-DD) the summary covers. */
@@ -109,6 +109,10 @@ interface ComputeDayCloseSummaryInput {
   /** True when the viewer may summarize sessions closed by OTHER cashiers
    * (manager/admin today). Access control ONLY. */
   canViewAnyCashierSession: boolean;
+  /** Tenant IANA timezone used for cashier closing note business-day checks. */
+  timeZone?: string;
+  /** Optional clock override for deterministic tests. */
+  now?: Date;
 }
 
 /** UTC day (YYYY-MM-DD) of an ISO timestamp. */
@@ -140,6 +144,9 @@ export function computeDayCloseSummary(
       closedAt: cashSessions.closedAt,
       actualCount: cashSessions.actualCount,
       overShort: cashSessions.overShort,
+      differenceReason: cashSessions.differenceReason,
+      cashierClosingNote: cashSessions.cashierClosingNote,
+      cashierClosingNoteAt: cashSessions.cashierClosingNoteAt,
     })
     .from(cashSessions)
     .where(and(eq(cashSessions.tenantId, input.tenantId), eq(cashSessions.id, input.sessionId)))
@@ -371,6 +378,24 @@ export function computeDayCloseSummary(
   }
 
   const overShort = session.overShort ?? null;
+  const noteEligibility = evaluateCashierClosingNoteEligibility({
+    db,
+    tenantId: input.tenantId,
+    session: {
+      id: input.sessionId,
+      cashierId: session.cashierId,
+      status: session.status,
+      closedAt: session.closedAt,
+      overShort,
+      cashierClosingNote: session.cashierClosingNote ?? null,
+      differenceReason: session.differenceReason ?? null,
+    },
+    actorUserId: input.viewerUserId,
+    timeZone: input.timeZone ?? 'UTC',
+    nowMs: (input.now ?? new Date()).getTime(),
+  });
+  const canSeeCashierNote =
+    session.cashierId === input.viewerUserId || input.canViewAnyCashierSession;
 
   return {
     session: {
@@ -379,6 +404,9 @@ export function computeDayCloseSummary(
       actualCount: session.actualCount ?? null,
       overShort,
       balanced: Math.abs(overShort ?? 0) <= DAY_CLOSE_BALANCED_EPSILON,
+      cashierClosingNote: canSeeCashierNote ? (session.cashierClosingNote ?? null) : null,
+      cashierClosingNoteAt: canSeeCashierNote ? (session.cashierClosingNoteAt ?? null) : null,
+      canSubmitCashierClosingNote: noteEligibility.eligible,
     },
     previousWeek,
     day: {

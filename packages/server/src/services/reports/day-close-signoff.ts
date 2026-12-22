@@ -8,13 +8,14 @@
  * evidence to the UI.
  */
 import { createHash } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   DAY_CLOSE_PDF_MIME_TYPE,
   DAY_CLOSE_PDF_RENDERER_VERSION,
   DAY_CLOSE_SIGNOFF_SCHEMA_VERSION,
+  cashSessions,
   dayCloseArtifacts,
   dayCloseSignoffs,
   tenants,
@@ -35,6 +36,7 @@ import {
 } from '../../trpc/schemas/reports.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import { computeComprehensiveDayCloseReport } from './comprehensive-day-close.js';
+import { closedInWindowConditions } from './day-close-checklist.js';
 import { buildDayClosePdfFilename, renderDayClosePdf } from './day-close-pdf.js';
 
 export type DayCloseSignatureInput =
@@ -124,6 +126,16 @@ function throwIntegrityFailed(row: Pick<SignoffRow, 'id' | 'businessDate'>): nev
 
 function sha256(payload: Uint8Array): string {
   return createHash('sha256').update(payload).digest('hex');
+}
+
+function cashierNotesFingerprint(
+  notes: ReadonlyArray<{ sessionId: string; recordedAt: string }> | undefined
+): string {
+  if (!notes || notes.length === 0) return '';
+  return [...notes]
+    .map(item => `${item.sessionId}:${item.recordedAt}`)
+    .sort()
+    .join('|');
 }
 
 function artifactMetadataFromRow(row: SignoffRow): DayClosePdfArtifactOutput | null {
@@ -358,6 +370,7 @@ export async function signDayClose(
     });
   }
 
+  const expectedNotesFingerprint = cashierNotesFingerprint(report.cash.cashierNotes);
   const signedAt = (input.now ?? new Date()).toISOString();
   const reportSnapshot = report as unknown as Record<string, unknown>;
   const reportHash = hashCanonicalInput(reportSnapshot);
@@ -405,6 +418,40 @@ export async function signDayClose(
       tx => {
         const concurrent = findSignoffRow(tx, input.tenantId, input.date);
         if (concurrent) throwAlreadySigned(input.date, concurrent.id);
+
+        // Re-verify cashier closing notes under the writer lock so a note saved
+        // while rendering the PDF is never omitted from the frozen sign-off.
+        const currentNotes = tx
+          .select({
+            sessionId: cashSessions.id,
+            recordedAt: cashSessions.cashierClosingNoteAt,
+          })
+          .from(cashSessions)
+          .where(
+            and(
+              closedInWindowConditions(
+                input.tenantId,
+                report.window.start,
+                report.window.endExclusive
+              ),
+              isNotNull(cashSessions.cashierClosingNote),
+              isNotNull(cashSessions.cashierClosingNoteAt)
+            )
+          )
+          .all();
+        const currentNotesFingerprint = cashierNotesFingerprint(
+          currentNotes.filter(
+            (item): item is { sessionId: string; recordedAt: string } => item.recordedAt !== null
+          )
+        );
+        if (currentNotesFingerprint !== expectedNotesFingerprint) {
+          throwServerError({
+            trpcCode: 'CONFLICT',
+            errorCode: 'DAY_CLOSE_EVIDENCE_CHANGED',
+            message: 'Cashier closing notes changed while preparing the day-close sign-off',
+            details: { date: input.date },
+          });
+        }
 
         tx.insert(dayCloseSignoffs)
           .values({

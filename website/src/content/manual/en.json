@@ -340,9 +340,9 @@
             "Click Open cash and record the opening float by bill and coin denominations; the counted total must match the declared opening balance.",
             "During the shift use Record movement for cash drops, change replenishment, or petty-cash payouts, always documenting a reason.",
             "At shift end click Close cash and count the entire drawer by denomination. With blind close enabled, cashiers cannot see expected cash until submitting; managers and admins see the live variance indicator.",
-            "Submit the count and review balanced, over, or short status. Record a clear explanation for any discrepancy before Day close."
+            "Submit the count and review balanced, over, or short status. When a shift closes with a variance, the owning cashier can add a one-time optional closing note (up to 500 characters, within 24 hours and before a manager records the official reason or signs the day)."
           ],
-          "check": "A register occupied by another user cannot be opened simultaneously by a second cashier. Investigate cash differences through refunds and cash movements; never ring up a fake sale to balance the drawer.",
+          "check": "A register occupied by another user cannot be opened simultaneously by a second cashier. A cashier closing note provides context for the manager and never replaces or clears the official discrepancy reason required for Day close. Investigate cash differences through refunds and cash movements; never ring up a fake sale to balance the drawer.",
           "related": [
             {
               "route": "/docs/operacion",
@@ -582,7 +582,7 @@
             "Open Today and close → Day close and pick the business day you want to audit.",
             "Work through the readiness checklist: ensure cash sessions are closed, cash variances carry reasons, and parked sales are resolved.",
             "Review Payment settlement and Transfer confirmations. Confirmed transfers (verified funds) are reported separately from pending transfers and never summed together.",
-            "Inspect Cash reconciliation, Voids and refunds, and the Anomaly summary before signing.",
+            "Inspect Cash reconciliation (including any closing notes left by cashiers), Voids and refunds, and the Anomaly summary before signing.",
             "Once checks are clear, confirm the attestation and click Sign day close to freeze an immutable SHA-256 snapshot and download the verified printable PDF."
           ],
           "check": "Signing Day close is irreversible: it freezes that exact report as permanent daily evidence. Activity recorded afterward never rewrites the signed snapshot or PDF.",

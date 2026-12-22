@@ -169,6 +169,7 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
       'cashSessions.movements',
       'cashSessions.pendingChecks',
       'cashSessions.explainDifference',
+      'cashSessions.submitCashierClosingNote',
     ],
   ],
   [siteOf('cashSessionHandoffs'), 'handoffId', ['cashSessions.receiveHandoff']],

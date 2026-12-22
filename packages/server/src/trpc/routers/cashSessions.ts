@@ -9,6 +9,7 @@ import {
   listCashHandoffs,
   receiveCashHandoff,
   startCashHandoff,
+  submitCashierClosingNote,
   openCashSession,
   recordCashMovement,
   type CashSessionContext,
@@ -36,6 +37,7 @@ import {
   criticalCommandManagerOrAdminProcedure,
 } from '../middleware/criticalCommand.js';
 import { resolveCashCloseSettings } from '../../services/cash-close-settings.js';
+import { resolveTenantLocale } from '../../services/tenant-locale.js';
 import { computeDayCloseSummary } from '../../services/reports/day-close.js';
 import { computeCashierPace as computeCashierPaceFromTiming } from '../../services/reports/cashier-pace.js';
 import { computeCashierPace } from '../../services/cashier-pace.js';
@@ -57,6 +59,7 @@ import {
   recordCashMovementInput,
   shiftSummaryOutput,
   startCashHandoffInput,
+  submitCashierClosingNoteInput,
 } from '../schemas/cashSessions.js';
 
 const CASH_SESSION_REVIEW_EPSILON = 0.009;
@@ -486,12 +489,14 @@ export const cashSessionsRouter = router({
       // service inputs on purpose: profit visibility and cross-cashier
       // access must be able to diverge without touching the guard.
       const privileged = user.role === 'admin' || user.role === 'manager';
+      const locale = await resolveTenantLocale(ctx.db, ctx.tenantId);
       return computeDayCloseSummary(ctx.db, {
         tenantId: ctx.tenantId,
         sessionId: input.sessionId,
         viewerUserId: user.id,
         includeProfit: privileged,
         canViewAnyCashierSession: privileged,
+        timeZone: locale.timezone,
       });
     }),
 
@@ -659,6 +664,27 @@ export const cashSessionsRouter = router({
         if (targetSession) assertPairedDeviceRecordSite(ctx, targetSession.siteId);
       }
       return explainCashDifference(buildCashSessionContext(ctx), input);
+    }),
+
+  submitCashierClosingNote: criticalCommandCashierManagerOrAdminProcedure
+    .input(submitCashierClosingNoteInput)
+    .mutation(async ({ ctx, input }) => {
+      if (ctx.pairedSiteId) {
+        const targetSession = await getCashSessionAccessRecord(
+          ctx.db,
+          ctx.tenantId,
+          input.sessionId
+        );
+        if (targetSession) assertPairedDeviceRecordSite(ctx, targetSession.siteId);
+      }
+      const cc = asCriticalCommandContext(ctx);
+      return submitCashierClosingNote(
+        {
+          ...buildCashSessionContext(ctx),
+          completeInTransaction: cc.completeInTransaction,
+        },
+        input
+      );
     }),
 
   recordMovement: criticalCommandCashierManagerOrAdminProcedure

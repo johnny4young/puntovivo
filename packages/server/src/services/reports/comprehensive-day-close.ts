@@ -6,7 +6,7 @@
  * manager/admin procedure. Every query carries tenant scope explicitly.
  */
 
-import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
@@ -15,6 +15,7 @@ import {
   salePayments,
   saleReturns,
   sales,
+  users,
   type FiscalDocumentStatus,
   type TransferConfirmationStatus,
   paymentMethodEnum,
@@ -696,6 +697,17 @@ export type DayCloseReadinessCode =
   | 'commissions_not_tracked'
   | 'waste_not_tracked';
 
+export interface DayCloseCashierNote {
+  sessionId: string;
+  registerName: string;
+  cashierName: string | null;
+  overShort: number;
+  note: string;
+  recordedAt: string;
+  differenceReason: string | null;
+  differenceNote: string | null;
+}
+
 export interface ComprehensiveDayCloseReport {
   date: string;
   timeZone: string;
@@ -730,6 +742,7 @@ export interface ComprehensiveDayCloseReport {
     overShort: number;
     balancedSessions: number;
     discrepancySessions: number;
+    cashierNotes?: DayCloseCashierNote[];
   };
   fiscal: {
     total: number;
@@ -937,13 +950,21 @@ export async function computeComprehensiveDayCloseReport(
 
   const closedSessionRows = db
     .select({
+      id: cashSessions.id,
+      registerName: cashSessions.registerName,
+      cashierName: users.name,
       expected: cashSessions.expectedBalance,
       counted: cashSessions.actualCount,
       overShort: cashSessions.overShort,
       differenceReason: cashSessions.differenceReason,
+      differenceNote: cashSessions.differenceNote,
+      cashierClosingNote: cashSessions.cashierClosingNote,
+      cashierClosingNoteAt: cashSessions.cashierClosingNoteAt,
     })
     .from(cashSessions)
+    .leftJoin(users, eq(users.id, cashSessions.cashierId))
     .where(closedInWindowConditions(input.tenantId, startIso, endExclusiveIso))
+    .orderBy(asc(cashSessions.closedAt), asc(cashSessions.id))
     .all();
 
   const openAtDayEnd =
@@ -1056,6 +1077,22 @@ export async function computeComprehensiveDayCloseReport(
     if (alert.severity === 'high') highAnomalies += 1;
   }
 
+  const cashierNotes: DayCloseCashierNote[] = closedSessionRows
+    .filter(
+      (row): row is typeof row & { cashierClosingNote: string; cashierClosingNoteAt: string } =>
+        row.cashierClosingNote !== null && row.cashierClosingNoteAt !== null
+    )
+    .map(row => ({
+      sessionId: row.id,
+      registerName: row.registerName,
+      cashierName: row.cashierName ?? null,
+      overShort: roundMoney(row.overShort ?? 0),
+      note: row.cashierClosingNote,
+      recordedAt: row.cashierClosingNoteAt,
+      differenceReason: row.differenceReason,
+      differenceNote: row.differenceNote,
+    }));
+
   const discrepancySessions = closedSessionRows.length - balancedSessions;
   const blockers: DayCloseReadinessCode[] = [];
   const warnings: DayCloseReadinessCode[] = [];
@@ -1103,6 +1140,7 @@ export async function computeComprehensiveDayCloseReport(
       overShort,
       balancedSessions,
       discrepancySessions,
+      ...(cashierNotes.length > 0 ? { cashierNotes } : {}),
     },
     fiscal: { total: fiscalTotal, totalAmount: fiscalTotalAmount, byStatus: fiscalByStatus },
     adjustments: {

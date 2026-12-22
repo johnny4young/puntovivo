@@ -73,6 +73,14 @@ const COPY = {
     overShort: 'Over / short',
     balancedSessions: 'Balanced sessions',
     discrepancySessions: 'Sessions with discrepancy',
+    cashierNotes: 'Cashier closing notes',
+    cashierUnknown: 'Cashier',
+    managerVerdict: 'Manager reason',
+    differenceReasons: {
+      wrong_change: 'Wrong change given',
+      unrecorded_withdrawal: 'Unrecorded withdrawal',
+      other: 'Other',
+    },
     fiscalCount: 'Documents',
     fiscalAmount: 'Net fiscal amount',
     voids: 'Voids',
@@ -142,6 +150,14 @@ const COPY = {
     overShort: 'Diferencia de caja',
     balancedSessions: 'Sesiones cuadradas',
     discrepancySessions: 'Sesiones con diferencia',
+    cashierNotes: 'Notas de cierre del cajero',
+    cashierUnknown: 'Cajero',
+    managerVerdict: 'Dictamen del encargado',
+    differenceReasons: {
+      wrong_change: 'Cambio mal entregado',
+      unrecorded_withdrawal: 'Retiro sin registrar',
+      other: 'Otro',
+    },
     fiscalCount: 'Documentos',
     fiscalAmount: 'Monto fiscal neto',
     voids: 'Anulaciones',
@@ -403,6 +419,26 @@ export async function renderDayClosePdf(input: RenderDayClosePdfInput): Promise<
   row(copy.overShort, currency.format(report.cash.overShort));
   row(copy.balancedSessions, String(report.cash.balancedSessions));
   row(copy.discrepancySessions, String(report.cash.discrepancySessions));
+  if (report.cash.cashierNotes && report.cash.cashierNotes.length > 0) {
+    row(copy.cashierNotes, String(report.cash.cashierNotes.length));
+    for (const item of report.cash.cashierNotes) {
+      const cashierLabel = item.cashierName?.trim() || copy.cashierUnknown;
+      const reasonLabel =
+        item.differenceReason && Object.hasOwn(copy.differenceReasons, item.differenceReason)
+          ? copy.differenceReasons[item.differenceReason as keyof typeof copy.differenceReasons]
+          : item.differenceReason;
+      const verdictParts = [
+        reasonLabel ? `${copy.managerVerdict}: ${reasonLabel}` : null,
+        item.differenceNote?.trim() || null,
+      ].filter((part): part is string => Boolean(part));
+      const detailParts = [
+        `${dateTime.format(new Date(item.recordedAt))} · ${currency.format(item.overShort)}`,
+        item.note,
+        ...(verdictParts.length > 0 ? [verdictParts.join(' — ')] : []),
+      ];
+      row(`${item.registerName} · ${cashierLabel}`, detailParts.join('\n'));
+    }
+  }
 
   section(copy.fiscal);
   row(copy.fiscalCount, String(report.fiscal.total));

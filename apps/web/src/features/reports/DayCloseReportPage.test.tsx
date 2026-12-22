@@ -10,7 +10,15 @@ const refetch = vi.fn();
 const signoffRefetch = vi.fn();
 const profitRefetch = vi.fn();
 const invalidateSignoff = vi.fn();
+const invalidatePreview = vi.fn();
+const invalidateChecklist = vi.fn();
+const toastError = vi.fn();
 const signOff = vi.fn();
+let capturedSignOffOptions:
+  | {
+      onError?: (error: unknown, variables: { date: string }) => void;
+    }
+  | undefined;
 let mockPending = false;
 let mockError: Error | null = null;
 type DayCloseReadinessCode =
@@ -18,6 +26,18 @@ type DayCloseReadinessCode =
 type ProfitMarginData = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
 let mockData:
   | (ReturnType<typeof reportFixture> & {
+      cash: ReturnType<typeof reportFixture>['cash'] & {
+        cashierNotes?: Array<{
+          sessionId: string;
+          registerName: string;
+          cashierName: string | null;
+          overShort: number;
+          note: string;
+          recordedAt: string;
+          differenceReason: string | null;
+          differenceNote: string | null;
+        }>;
+      };
       transferConfirmations?: DayCloseTransferConfirmations & {
         byStatus?: Record<string, number>;
       };
@@ -55,7 +75,13 @@ vi.mock('@/lib/trpc', async () => ({
   fetchProtectedApi: vi.fn(),
   trpc: {
     useUtils: () => ({
-      reports: { dayClose: { signoff: { invalidate: invalidateSignoff } } },
+      reports: {
+        dayClose: {
+          signoff: { invalidate: invalidateSignoff },
+          preview: { invalidate: invalidatePreview },
+          checklist: { invalidate: invalidateChecklist },
+        },
+      },
     }),
     reports: {
       dayClose: {
@@ -99,14 +125,25 @@ vi.mock('@/lib/trpc', async () => ({
 }));
 
 vi.mock('@/lib/useCriticalMutation', () => ({
-  useCriticalMutation: () => ({ mutate: signOff, isPending: false }),
+  useCriticalMutation: (
+    _path: string,
+    options?: { onError?: (error: unknown, variables: { date: string }) => void }
+  ) => {
+    capturedSignOffOptions = options;
+    return { mutate: signOff, isPending: false };
+  },
 }));
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
-  useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+  useToast: () => ({ success: vi.fn(), error: toastError }),
 }));
 
 vi.mock('@/lib/translateServerError', () => ({
+  extractDesktopIpcSessionErrorCode: () => null,
+  extractServerErrorCode: (error: unknown) =>
+    error && typeof error === 'object' && 'errorCode' in error
+      ? (error as { errorCode: string }).errorCode
+      : null,
   translateServerError: (_error: unknown, _t: unknown, fallback: string) => fallback,
 }));
 
@@ -783,5 +820,66 @@ describe('DayCloseReportPage (-141b)', () => {
     );
     expect(screen.queryByTestId('day-close-check-link-transfers_pending')).not.toBeInTheDocument();
     expect(screen.queryByTestId('day-close-check-link-transfers_rejected')).not.toBeInTheDocument();
+  });
+
+  it('renders cashier closing notes inside the cash reconciliation section', () => {
+    const base = reportFixture();
+    mockData = {
+      ...base,
+      cash: {
+        ...base.cash,
+        cashierNotes: [
+          {
+            sessionId: 'cs-note-1',
+            registerName: 'Caja 1',
+            cashierName: 'Andrés Rojas',
+            overShort: -5_000,
+            note: 'Se entregó cambio de billete grande',
+            recordedAt: '2026-07-14T23:10:00.000Z',
+            differenceReason: 'wrong_change',
+            differenceNote: 'Verificado con cliente',
+          },
+        ],
+      },
+    };
+    render(<DayCloseReportPage />);
+
+    const cashSection = screen.getByTestId('day-close-cash-section');
+    const notesBlock = screen.getByTestId('day-close-cashier-notes');
+    expect(cashSection).toContainElement(notesBlock);
+    expect(notesBlock).toHaveTextContent('Caja 1');
+    expect(notesBlock).toHaveTextContent('Andrés Rojas');
+    expect(notesBlock).toHaveTextContent('Se entregó cambio de billete grande');
+    expect(notesBlock).toHaveTextContent('Verificado con cliente');
+  });
+
+  it('refetches report and checklist and displays review notice on DAY_CLOSE_EVIDENCE_CHANGED', async () => {
+    mockData = {
+      ...reportFixture(),
+      readiness: { readyToSign: true, blockers: [], warnings: [] },
+    };
+    invalidatePreview.mockClear();
+    invalidateChecklist.mockClear();
+    refetch.mockClear();
+    toastError.mockClear();
+    signOff.mockImplementation((variables: { date: string }) => {
+      capturedSignOffOptions?.onError?.(
+        { errorCode: 'DAY_CLOSE_EVIDENCE_CHANGED' },
+        { date: variables.date }
+      );
+    });
+
+    render(<DayCloseReportPage />);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Sign day close|Firmar cierre/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Sign and freeze|Firmar y proteger/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('day-close-evidence-changed')).toBeInTheDocument();
+    });
+    expect(invalidatePreview).toHaveBeenCalledTimes(1);
+    expect(invalidateChecklist).toHaveBeenCalledTimes(1);
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
   });
 });

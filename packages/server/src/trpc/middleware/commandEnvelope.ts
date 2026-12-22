@@ -93,6 +93,7 @@ export const TRANSACTIONAL_COMPLETION_REQUIRED_KINDS = new Set([
   'employeeShifts.schedule.update',
   'employeeShifts.schedule.cancel',
   'auth.changePassword',
+  'cashSessions.submitCashierClosingNote',
   'workforce.contracts.create',
   'workforce.contracts.end',
   'workforce.contracts.replace',

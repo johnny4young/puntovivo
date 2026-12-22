@@ -24,7 +24,7 @@ import { useTenant } from '@/features/tenant/TenantProvider';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { useIsModuleActive } from '@/features/modules';
 import { calendarDayAt, formatDate } from '@/lib/utils';
-import { translateServerError } from '@/lib/translateServerError';
+import { extractServerErrorCode, translateServerError } from '@/lib/translateServerError';
 import { DayCloseChecklist } from './DayCloseChecklist';
 import { fetchProtectedApi, trpc } from '@/lib/trpc';
 import { onErrorToast } from '@/lib/mutationHelpers';
@@ -45,7 +45,7 @@ type DayCloseReport = inferRouterOutputs<AppRouter>['reports']['dayClose']['prev
 type ReadinessCode = DayCloseReport['readiness']['warnings'][number];
 /** -141b — manager report with immutable sign-off evidence. */
 export function DayCloseReportPage() {
-  const { t } = useTranslation(['reports', 'errors']);
+  const { t, i18n } = useTranslation(['reports', 'errors']);
   const toast = useToast();
   const utils = trpc.useUtils();
   const { user } = useAuth();
@@ -61,6 +61,7 @@ export function DayCloseReportPage() {
   // operator picks a date, preserve that explicit choice.
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [evidenceChangedNotice, setEvidenceChangedNotice] = useState(false);
   const date = selectedDate ?? today;
   const signoffQuery = trpc.reports.dayClose.signoff.useQuery(
     {
@@ -104,6 +105,7 @@ export function DayCloseReportPage() {
   }, [dayCloseMeasurement, report, signoff, signoffQuery.isSuccess]);
   const signOffMutation = useCriticalMutation('reports.dayClose.signOff', {
     onSuccess: async (_signed, variables) => {
+      setEvidenceChangedNotice(false);
       await utils.reports.dayClose.signoff.invalidate({
         date: variables.date,
       });
@@ -115,9 +117,26 @@ export function DayCloseReportPage() {
     },
     onError: onErrorToast(toast, t, {
       titleKey: 'reports:dayClose.signoff.errorTitle',
-      extra: () => dayCloseMeasurement.recordValidationError(),
+      extra: (_description, error) => {
+        dayCloseMeasurement.recordValidationError();
+        if (extractServerErrorCode(error) === 'DAY_CLOSE_EVIDENCE_CHANGED') {
+          setEvidenceChangedNotice(true);
+          void utils.reports.dayClose.preview?.invalidate({ date });
+          void utils.reports.dayClose.checklist?.invalidate({ date });
+          void reportQuery.refetch();
+        }
+      },
     }),
   });
+  const cashierNoteTimeFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(i18n.language, {
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: report?.timeZone ?? locale.timezone,
+      }),
+    [i18n.language, locale.timezone, report?.timeZone]
+  );
   const isLoading =
     signoffQuery.isPending || (signoffQuery.isSuccess && !signoff && reportQuery.isPending);
   const queryError = signoffQuery.error ?? reportQuery.error;
@@ -199,6 +218,7 @@ export function DayCloseReportPage() {
                 if (selectedDate !== null && nextDate !== selectedDate) {
                   dayCloseMeasurement.recordBacktrack();
                 }
+                setEvidenceChangedNotice(false);
                 setSelectedDate(nextDate);
               }}
             />
@@ -233,6 +253,15 @@ export function DayCloseReportPage() {
 
       {report && (
         <>
+          {evidenceChangedNotice && !signoff && (
+            <StatusStrip
+              tone="warning"
+              icon={AlertTriangle}
+              title={t('dayClose.signoff.evidenceChanged')}
+              role="alert"
+              data-testid="day-close-evidence-changed"
+            />
+          )}
           <DayCloseSignoffCard
             key={`${date}:${signoff?.id ?? 'draft'}`}
             date={date}
@@ -485,6 +514,43 @@ export function DayCloseReportPage() {
                   value={String(report.cash.openSessions)}
                 />
               </div>
+              {report.cash.cashierNotes && report.cash.cashierNotes.length > 0 && (
+                <div className="mt-4 space-y-2.5" data-testid="day-close-cashier-notes">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-secondary-500">
+                    {t('dayClose.cashierNotes.title')}
+                  </p>
+                  <ul className="space-y-2">
+                    {report.cash.cashierNotes.map(item => (
+                      <li
+                        key={item.sessionId}
+                        className="rounded-xl border border-secondary-200 bg-secondary-50/70 p-3 text-sm"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary-600">
+                          <span className="font-semibold text-secondary-900">
+                            {item.registerName} ·{' '}
+                            {item.cashierName ?? t('dayClose.cashierNotes.unknownCashier')}
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {formatReportMoney(item.overShort, report.currencyCode)} ·{' '}
+                            {cashierNoteTimeFormatter.format(new Date(item.recordedAt))}
+                          </span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap text-secondary-900">{item.note}</p>
+                        {item.differenceReason && (
+                          <p className="mt-1.5 text-xs text-secondary-600">
+                            {t('dayClose.cashierNotes.verdict', {
+                              reason: t(`dayClose.cashierNotes.reasons.${item.differenceReason}`, {
+                                defaultValue: item.differenceReason,
+                              }),
+                            })}
+                            {item.differenceNote ? ` — ${item.differenceNote}` : ''}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </section>
 
             {report.fiscal.total > 0 && (

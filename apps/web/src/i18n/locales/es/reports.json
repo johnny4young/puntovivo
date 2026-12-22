@@ -159,7 +159,8 @@
       "pdfDownloadError": "No se pudo verificar y descargar el PDF firmado",
       "successTitle": "Cierre firmado",
       "successDescription": "Se guardaron el reporte inmutable y su evidencia de auditoría.",
-      "errorTitle": "No se pudo firmar el cierre"
+      "errorTitle": "No se pudo firmar el cierre",
+      "evidenceChanged": "Se registró una nueva nota del cajero. Revise las notas actualizadas y vuelva a firmar."
     },
     "kpis": {
       "netRevenue": "Ingresos netos",
@@ -198,6 +199,16 @@
       "voids": "Anulaciones",
       "events_one": "{{count}} evento",
       "events_other": "{{count}} eventos"
+    },
+    "cashierNotes": {
+      "title": "Notas de cierre del cajero",
+      "unknownCashier": "Cajero",
+      "verdict": "Dictamen: {{reason}}",
+      "reasons": {
+        "wrong_change": "Cambio mal entregado",
+        "unrecorded_withdrawal": "Retiro sin registrar",
+        "other": "Otro"
+      }
     },
     "payments": {
       "method": "Medio de pago",

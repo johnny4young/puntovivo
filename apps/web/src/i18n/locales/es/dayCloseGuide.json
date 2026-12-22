@@ -42,7 +42,10 @@
       "other": "Otro"
     },
     "noteLabel": "Qué pasó",
-    "save": "Guardar"
+    "save": "Guardar",
+    "cashierNoteTitle": "Nota del cajero",
+    "cashierNoteMeta": "{{name}} · {{time}}",
+    "cashierNoteMetaNoTime": "{{name}}"
   },
   "drafts": {
     "pending": "Venta suspendida · {{name}} · {{amount}}",

@@ -241,6 +241,18 @@
         "streak_one": "🔥 {{count}} día cuadrando la caja",
         "streak_other": "🔥 {{count}} días cuadrando la caja"
       },
+      "cashierNote": {
+        "title": "Nota de turno del cajero",
+        "label": "Contexto para el encargado (opcional)",
+        "placeholder": "Indique qué ocurrió durante el turno, por ejemplo un cambio o un billete dañado.",
+        "counter": "{{count}}/{{max}}",
+        "skip": "Omitir / Finalizar",
+        "save": "Guardar nota de turno",
+        "saving": "Guardando…",
+        "savedTitle": "Nota de turno guardada",
+        "savedMeta": "Registrada a las {{time}}",
+        "errorTitle": "No se pudo guardar la nota de turno"
+      },
       "finish": "Terminar"
     },
     "movementForm": {
