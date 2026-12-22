@@ -139,7 +139,7 @@ jobs:
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-x11 xvfb python3-dbus python3-gi libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev fakeroot rpm
+          sudo apt-get install -y dbus-x11 xvfb python3-dbus python3-gi gnome-keyring libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev fakeroot rpm
           sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2
 
       # Electron 42+ no longer downloads its runtime during package installation.
@@ -324,7 +324,7 @@ jobs:
         run: |
           pnpm --filter @puntovivo/server run build
           pnpm --filter @puntovivo/web run build
-          pnpm --filter @puntovivo/desktop run build:main
+          pnpm --filter @puntovivo/desktop run build:main:e2e
 
       - name: Run the short soak
         run: pnpm run soak:desktop --profile=short --out=soak-out
@@ -518,7 +518,7 @@ jobs:
     if: ${{ inputs.win }}
     name: Build Windows (${{ needs.verify-candidate.outputs.short_sha }})
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -671,6 +671,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build Windows E2E installer for target-hardware harness
+        if: ${{ inputs.harness && !inputs.validate_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --filter @puntovivo/desktop run make:desktop:e2e
+          node -e "const fs=require('node:fs');const d='apps/desktop/out-builder-e2e';const bad=fs.readdirSync(d).filter(f=>f==='app-update.yml'||/^latest.*\.yml$/i.test(f));if(bad.length){console.error('E2E output must not emit update feed files: '+bad.join(', '));process.exit(1)}"
+
+      - name: Upload Windows E2E installer
+        if: ${{ inputs.harness && !inputs.validate_only }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-win-e2e-${{ needs.verify-candidate.outputs.short_sha }}
+          path: apps/desktop/out-builder-e2e/Puntovivo-*-win-*.exe
+          if-no-files-found: error
+          retention-days: 7
+
   # Installs the Windows build the way the owner does on the target till and
   # runs scripts/target-hardware in short mode under Windows PowerShell 5.1, so
   # the harness cannot break unnoticed. Its run folder is the evidence.
@@ -732,10 +749,10 @@ jobs:
           pnpm --filter @puntovivo/server run build
           pnpm --filter @puntovivo/server run native:ensure:node
 
-      - name: Download the Windows installer
+      - name: Download the Windows E2E installer
         uses: actions/download-artifact@v8
         with:
-          name: desktop-win-${{ needs.verify-candidate.outputs.short_sha }}
+          name: desktop-win-e2e-${{ needs.verify-candidate.outputs.short_sha }}
           path: ${{ runner.temp }}/pv-build
 
       - name: Run the harness in short mode

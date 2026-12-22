@@ -1152,8 +1152,13 @@ pnpm run test:e2e:electron:external -- \
 
 `--candidate-root` lets the current tooling orchestrate a historical release
 checkout without modifying it; `--packaged-app` makes Playwright drive the
-installed signed candidate through the packaged CDP path rather than launching
-the development Electron bundle. On the representative host, place both signed
+packaged E2E test build (`out-builder-e2e`, `buildFlavor: 'e2e'`, compiled with
+`package:desktop:e2e`) through the packaged CDP path rather than launching the
+development Electron bundle. Because production builds (`out-builder`) compile
+with `__PUNTOVIVO_E2E_BUILD__=false` and strip every `e2e:*` hook and
+`PUNTOVIVO_DB_KEY` bypass at build time, Gate 5 pairs the `e2e` flavor suite
+with the hook-free packaged smoke (`scripts/run-desktop-smoke.mjs` with and
+without `--renderer`) against the real signed `out-builder` candidate. On the representative host, place both signed
 installers, the three distinct captures, before/after canary exports,
 before/after encrypted database snapshots, and `external-electron.json` in one
 session directory. Create `draft.json` in that directory with the final report
@@ -1293,7 +1298,7 @@ Fiscal emission runs with the mock adapter, which in a soak answers after
 ```bash
 pnpm --filter @puntovivo/server run build
 pnpm --filter @puntovivo/web run build
-pnpm --filter @puntovivo/desktop run build:main
+pnpm --filter @puntovivo/desktop run build:main:e2e
 pnpm --filter @puntovivo/desktop run electron:ensure:binary
 pnpm run soak:desktop --profile=short --out=output/soak
 ```

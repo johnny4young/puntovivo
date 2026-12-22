@@ -235,10 +235,10 @@ puntos de entrada de Electron y Vite por sí solo compila el destino equivocado.
 Si invocas Playwright directamente, recompila primero los bundles:
 
 ```sh
-pnpm --filter @puntovivo/desktop run build:main
+pnpm --filter @puntovivo/desktop run build:main:e2e
 ```
 
-Si faltan los bundles, `scripts/ensure-electron-main-build.mjs` falla de inmediato
+Si faltan los bundles o fueron compilados en modo producción, `scripts/ensure-electron-main-build.mjs --require-mode=e2e` falla de inmediato
 con el mismo comando.
 
 ### Ejecución
@@ -249,10 +249,13 @@ pnpm run test:e2e:electron
 # or web + electron back-to-back:
 pnpm run test:e2e
 
-# drive a freshly packaged macOS directory instead of the dev bundle:
-PUNTOVIVO_PACKAGED_APP=apps/desktop/out-builder/mac-arm64 \
+# drive a freshly packaged E2E test directory instead of the dev bundle:
+pnpm run package:desktop:e2e
+PUNTOVIVO_PACKAGED_APP=apps/desktop/out-builder-e2e/mac-arm64 \
   pnpm run test:e2e:electron:packaged
 ```
+
+> Las builds de producción (`build:main`, `package:desktop`, `make:desktop`, `out-builder/`) se compilan con `__PUNTOVIVO_E2E_BUILD__=false` y eliminan en compilación todos los hooks `e2e:*` y el bypass `PUNTOVIVO_DB_KEY`. Ejecuta siempre la suite E2E empaquetada contra el sabor no publicable `out-builder-e2e`, emparejado con `scripts/run-desktop-smoke.mjs` (runtime y `--renderer`) sobre el candidato firmado real en `out-builder`.
 
 Para evidencia representativa de release, usa el wrapper externo más estricto
 desde una sesión interactiva normal de Terminal/iTerm/Windows Terminal, nunca
@@ -299,12 +302,12 @@ Qué ocurre:
    ejecutarse allí. También puede reparar un Electron.app local dañado con una
    instalación nueva más firma ad hoc.
 3. Para ejecuciones de desarrollo,
-   `pnpm --filter @puntovivo/desktop run build:main` recompila los bundles Vite
-   principal y preload que inicia Electron y copia las migraciones de Drizzle
+   `pnpm --filter @puntovivo/desktop run build:main:e2e` recompila los bundles Vite
+   principal y preload habilitados para E2E que inicia Electron y copia las migraciones de Drizzle
    junto al servidor empaquetado.
-4. Para ejecuciones de desarrollo, `ensure-electron-main-build.mjs` verifica que
-   existan los bundles recompilados. Las ejecuciones empaquetadas manejan el
-   artefacto proporcionado sin recompilar sus bundles principal/preload ni
+4. Para ejecuciones de desarrollo, `ensure-electron-main-build.mjs --require-mode=e2e` verifica que
+   existan los bundles E2E recompilados. Las ejecuciones empaquetadas manejan el
+   artefacto `out-builder-e2e` proporcionado sin recompilar sus bundles principal/preload ni
    instalar un entorno de desarrollo.
 5. Se verifica el binario SQLite Node-API compartido en Node para que
    `globalSetup` de Playwright pueda preparar la base de datos.

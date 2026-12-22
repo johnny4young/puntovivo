@@ -247,14 +247,16 @@ Para repetir una fase de una corrida, agrega `-Force` a esa fase.
 ## Autoprueba en el CI
 
 Build Desktop (manual) tiene una entrada `harness`. Con `win` y `harness`
-encendidos y `validate_only` apagado, un job de Windows instala el artefacto
-del build con el arnés y lo corre en modo corto con Windows PowerShell 5.1: dos
+encendidos y `validate_only` apagado, `build-win` compila un instalador E2E de
+Windows separado y no publicable (`desktop-win-e2e-<sha>`, vía `make:desktop:e2e`)
+después de subir el candidato de producción, y `harness-win` lo instala y corre
+el arnés en modo corto con Windows PowerShell 5.1: dos
 arranques, una prueba de 2 minutos con el cajero simulado por entrada de
 DevTools, otra de 4 minutos por SendKeys y una comparación de las dos.
 La carpeta de corrida se sube como `target-hardware-selftest-<sha>`. Ese job
 usa `-TestProfile`, que siembra los datos demo en un perfil desechable y
-arranca Puntovivo con `PUNTOVIVO_E2E=1`, un `PUNTOVIVO_DB_KEY` desechable,
-`--user-data-dir` y un `PUNTOVIVO_BIND_PORT` libre. Nunca uses `-TestProfile`
-en el equipo que mides. `scripts/target-hardware-harness.test.mjs` corre los
+arranca la build de prueba E2E de Puntovivo con `PUNTOVIVO_E2E=1`, un
+`PUNTOVIVO_DB_KEY` desechable, `--user-data-dir` y un `PUNTOVIVO_BIND_PORT`
+libre. Nunca uses `-TestProfile` en el equipo que mides. `scripts/target-hardware-harness.test.mjs` corre los
 dos scripts sobre corridas sintéticas en el job de automatización de
 releases.

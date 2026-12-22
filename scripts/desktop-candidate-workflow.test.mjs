@@ -63,7 +63,7 @@ test('every full platform build starts clean, smokes the package, and uploads ev
     /xvfb-run -a -s "-screen 0 1280x1024x24 -extension MIT-SHM" dbus-run-session -- node scripts\/run-linux-desktop-smoke\.mjs --against-packaged apps\/desktop\/out-builder/
   );
   assert.doesNotMatch(workflow, /dbus-run-session -- xvfb-run/);
-  assert.match(workflow, /python3-dbus python3-gi/);
+  assert.match(workflow, /python3-dbus python3-gi gnome-keyring/);
   assert.match(
     workflow,
     /sudo chown root:root apps\/desktop\/out-builder\/linux-unpacked\/chrome-sandbox/
@@ -104,7 +104,7 @@ test('every full platform build starts clean, smokes the package, and uploads ev
   assert.equal((workflow.match(/--recovery-evidence /g) ?? []).length, 3);
   assert.doesNotMatch(workflow, /--renderer-smoke not-assessed/);
   assert.doesNotMatch(workflow, /--distribution-trust/);
-  assert.equal((workflow.match(/if-no-files-found: error/g) ?? []).length, 4);
+  assert.equal((workflow.match(/if-no-files-found: error/g) ?? []).length, 5);
   assert.equal(
     (workflow.match(/apps\/desktop\/out-builder\/candidate-evidence-\*\.json/g) ?? []).length,
     3
@@ -125,6 +125,17 @@ test('the soak is opt-in, bounded and keeps its evidence', () => {
   const job = workflow.slice(workflow.indexOf('  soak-win:'), workflow.indexOf('  build-mac:'));
   assert.match(job, /if: \$\{\{ inputs\.soak \}\}/);
   assert.match(job, /timeout-minutes: 50/);
+  assert.match(job, /pnpm --filter @puntovivo\/desktop run build:main:e2e/);
   assert.match(job, /pnpm run soak:desktop --profile=short --out=soak-out/);
   assert.match(job, /if: \$\{\{ always\(\) \}\}\n\s+uses: actions\/upload-artifact/);
+});
+
+test('Windows E2E harness installer builds strictly after production artifacts are uploaded', () => {
+  const winJob = workflow.slice(workflow.indexOf('  build-win:'), workflow.indexOf('  harness-win:'));
+  const uploadProdIdx = winJob.indexOf('name: Upload Windows artifacts');
+  const buildE2eIdx = winJob.indexOf('pnpm --filter @puntovivo/desktop run make:desktop:e2e');
+  const uploadE2eIdx = winJob.indexOf('name: desktop-win-e2e-${{ needs.verify-candidate.outputs.short_sha }}');
+  assert.ok(uploadProdIdx > 0, 'expected Upload Windows artifacts step');
+  assert.ok(buildE2eIdx > uploadProdIdx, 'make:desktop:e2e must run after Upload Windows artifacts');
+  assert.ok(uploadE2eIdx > buildE2eIdx, 'desktop-win-e2e upload must follow make:desktop:e2e');
 });

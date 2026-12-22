@@ -62,11 +62,44 @@ async function waitForPortal(portal, stderrOutput) {
   });
 }
 
-async function runSmoke(packagedPath, renderer) {
+async function unlockKeyring() {
+  const daemon = spawn('gnome-keyring-daemon', ['--unlock', '--components=secrets'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  daemon.stdout.on('data', chunk => {
+    stdout += chunk.toString();
+  });
+  daemon.stderr.on('data', chunk => {
+    stderr += chunk.toString();
+  });
+  daemon.stdin.end('proof\n');
+
+  const [code, signal] = await once(daemon, 'exit');
+  if (code !== 0) {
+    throw new Error(
+      `gnome-keyring-daemon unlock failed (code=${String(code)}, signal=${String(signal)}): ${stderr.trim()}`
+    );
+  }
+  const keyringEnv = {};
+  for (const line of stdout.split(/\r?\n/)) {
+    const eq = line.indexOf('=');
+    if (eq > 0) {
+      keyringEnv[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+  }
+  return keyringEnv;
+}
+
+async function runSmoke(packagedPath, renderer, extraEnv = {}) {
   const args = [smokeScript, '--against-packaged', packagedPath];
   if (renderer) args.push('--renderer');
 
-  const child = spawn(process.execPath, args, { stdio: 'inherit' });
+  const child = spawn(process.execPath, args, {
+    stdio: 'inherit',
+    env: { ...process.env, ...extraEnv },
+  });
   const [code, signal] = await once(child, 'exit');
   if (code !== 0) {
     throw new Error(
@@ -122,10 +155,11 @@ async function main() {
   });
 
   try {
+    const keyringEnv = await unlockKeyring();
     await waitForPortal(portal, () => portalStderr.trim());
     await verifyPortalContract();
-    await runSmoke(packagedPath, false);
-    await runSmoke(packagedPath, true);
+    await runSmoke(packagedPath, false, keyringEnv);
+    await runSmoke(packagedPath, true, keyringEnv);
     if (portalStderr.trim()) {
       throw new Error('Linux smoke portal emitted unexpected stderr output');
     }

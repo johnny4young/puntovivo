@@ -53,7 +53,8 @@ export function registerAppLifecycleIpc(deps: { ipc: TrustedIpcRegistrar }): voi
   handleTrusted('get-auto-update-status', () => getAutoUpdateStatus());
   handleTrusted('check-for-app-updates', () => checkForAppUpdates());
   handleTrusted('restart-to-apply-app-update', () => restartToApplyAppUpdate());
-  if (process.env.PUNTOVIVO_E2E === '1') {
+  const isE2eBuild = typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' ? __PUNTOVIVO_E2E_BUILD__ : false;
+  if (isE2eBuild && process.env.PUNTOVIVO_E2E === '1') {
     handleTrusted('e2e:request-app-quit', () => {
       scheduleE2eShutdown({ app });
       return { ok: true };

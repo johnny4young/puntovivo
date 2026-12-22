@@ -61,7 +61,7 @@ test('electron-builder packages the exact runtime the workspace develops against
 });
 
 test('local packaging prepares Electron native modules before electron-builder', () => {
-  for (const scriptName of ['package:desktop', 'make:desktop']) {
+  for (const scriptName of ['package:desktop', 'make:desktop', 'package:desktop:e2e', 'make:desktop:e2e']) {
     const script = desktopPackage.scripts[scriptName];
     const nativeIndex = script.indexOf('pnpm run native:ensure:electron');
     const builderIndex = script.indexOf('electron-builder');
@@ -69,6 +69,13 @@ test('local packaging prepares Electron native modules before electron-builder',
     assert.ok(nativeIndex >= 0, `${scriptName} must prepare Electron native modules`);
     assert.ok(builderIndex > nativeIndex, `${scriptName} must prepare natives before packaging`);
   }
+  const e2eBuilderConfig = readFileSync(
+    new URL('../apps/desktop/electron-builder.e2e.yml', import.meta.url),
+    'utf8'
+  );
+  assert.match(e2eBuilderConfig, /^extends: \.\/electron-builder\.yml$/m);
+  assert.match(e2eBuilderConfig, /^publish: null$/m);
+  assert.match(e2eBuilderConfig, /^ {2}output: out-builder-e2e$/m);
 });
 
 test('direct workflow packaging prepares Electron native modules', () => {
@@ -93,7 +100,7 @@ test('release packaging runs the full target-runtime smoke', () => {
     /if: matrix\.platform != 'linux'\s+run: \|\s+node scripts\/run-desktop-smoke\.mjs --against-packaged apps\/desktop\/out-builder\s+node scripts\/run-desktop-smoke\.mjs --against-packaged apps\/desktop\/out-builder --renderer/
   );
   assert.doesNotMatch(releaseWorkflow, /dbus-run-session -- xvfb-run/);
-  assert.match(releaseWorkflow, /python3-dbus python3-gi/);
+  assert.match(releaseWorkflow, /python3-dbus python3-gi gnome-keyring/);
   assert.doesNotMatch(releaseWorkflow, /uses:\s+pnpm\/action-setup/);
   assert.equal(
     (

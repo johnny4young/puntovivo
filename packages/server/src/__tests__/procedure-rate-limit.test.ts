@@ -219,4 +219,43 @@ describe('consumeRateLimitBucket', () => {
       firstDenial: false,
     });
   });
+
+  it('never bypasses rate limits in a production desktop bundle even under VITEST/NODE_ENV=test/PUNTOVIVO_E2E=1', () => {
+    const originalRuntimeEnv = process.env.PUNTOVIVO_RUNTIME_ENV;
+    const originalNodeEnv = process.env.NODE_ENV;
+    const originalE2e = process.env.PUNTOVIVO_E2E;
+    const originalVitest = process.env.VITEST;
+    const globals = globalThis as Record<string, unknown>;
+    const hadFlag = '__PUNTOVIVO_E2E_BUILD__' in globals;
+    const originalFlag = globals.__PUNTOVIVO_E2E_BUILD__;
+
+    globals.__PUNTOVIVO_E2E_BUILD__ = false;
+    process.env.PUNTOVIVO_RUNTIME_ENV = 'production';
+    process.env.NODE_ENV = 'test';
+    process.env.VITEST = 'true';
+    process.env.PUNTOVIVO_E2E = '1';
+
+    try {
+      const opts = {
+        name: 'rl.prod-desktop',
+        max: 1,
+        windowMs: 60_000,
+        keyBy: ['ip' as const],
+        ip: '8.8.8.8',
+      };
+
+      expect(consumeRateLimitBucket(opts)).toEqual({ outcome: 'allowed', firstDenial: false });
+      expect(consumeRateLimitBucket(opts)).toEqual({ outcome: 'denied', firstDenial: true });
+    } finally {
+      if (hadFlag) globals.__PUNTOVIVO_E2E_BUILD__ = originalFlag;
+      else delete globals.__PUNTOVIVO_E2E_BUILD__;
+      if (originalRuntimeEnv === undefined) delete process.env.PUNTOVIVO_RUNTIME_ENV;
+      else process.env.PUNTOVIVO_RUNTIME_ENV = originalRuntimeEnv;
+      process.env.NODE_ENV = originalNodeEnv;
+      if (originalE2e === undefined) delete process.env.PUNTOVIVO_E2E;
+      else process.env.PUNTOVIVO_E2E = originalE2e;
+      if (originalVitest === undefined) delete process.env.VITEST;
+      else process.env.VITEST = originalVitest;
+    }
+  });
 });

@@ -407,6 +407,8 @@ const peripheralsAPI: PeripheralsAPI = {
   dispatchLocalEscpos: payload => ipcRenderer.invoke('peripherals:dispatch-local-escpos', payload),
 };
 
+const isE2eBuild = typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' ? __PUNTOVIVO_E2E_BUILD__ : false;
+
 // Custom APIs for renderer
 const electronAPI: ElectronAPI = {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
@@ -420,8 +422,12 @@ const electronAPI: ElectronAPI = {
     };
   },
   getServerRestartStats: () => ipcRenderer.invoke('server:get-restart-stats'),
-  crashServerWorkerForE2e: () => ipcRenderer.invoke('e2e:crash-server-worker'),
-  exhaustServerWorkerHeapForE2e: () => ipcRenderer.invoke('e2e:exhaust-server-worker-heap'),
+  ...(isE2eBuild
+    ? {
+        crashServerWorkerForE2e: () => ipcRenderer.invoke('e2e:crash-server-worker'),
+        exhaustServerWorkerHeapForE2e: () => ipcRenderer.invoke('e2e:exhaust-server-worker-heap'),
+      }
+    : {}),
   openCustomerDisplay: (accessId: string) =>
     invokeSessionProtected('window:open-customer-display', accessId),
   getAutoUpdateStatus: () => ipcRenderer.invoke('get-auto-update-status'),
@@ -481,13 +487,17 @@ const electronAPI: ElectronAPI = {
   device: deviceAPI,
   runtime: runtimeAPI,
   peripherals: peripheralsAPI,
-  requestE2eAppQuit: () => ipcRenderer.invoke('e2e:request-app-quit'),
-  simulateDownloadedAppUpdateForE2e: version =>
-    ipcRenderer.invoke('e2e:simulate-downloaded-app-update', version),
-  evaluateAppUpdateCandidateForE2e: (version, mode) =>
-    ipcRenderer.invoke('e2e:evaluate-app-update-candidate', version, mode),
-  wasAppUpdateRestartRequestedForE2e: () =>
-    ipcRenderer.invoke('e2e:was-app-update-restart-requested'),
+  ...(isE2eBuild
+    ? {
+        requestE2eAppQuit: () => ipcRenderer.invoke('e2e:request-app-quit'),
+        simulateDownloadedAppUpdateForE2e: version =>
+          ipcRenderer.invoke('e2e:simulate-downloaded-app-update', version),
+        evaluateAppUpdateCandidateForE2e: (version, mode) =>
+          ipcRenderer.invoke('e2e:evaluate-app-update-candidate', version, mode),
+        wasAppUpdateRestartRequestedForE2e: () =>
+          ipcRenderer.invoke('e2e:was-app-update-restart-requested'),
+      }
+    : {}),
 };
 
 const syncAPI: SyncAPI = {

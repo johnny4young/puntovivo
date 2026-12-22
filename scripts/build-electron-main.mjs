@@ -3,26 +3,49 @@
  * Builds the Electron main + preload Vite artefacts without launching
  * Electron or packaging the app.
  *
- * Electron Forge owns the exact Vite config shape through
- * @electron-forge/plugin-vite. Calling `vite build --config ...`
- * directly misses the Forge-injected entry points and can build the
- * wrong target. This script runs only the Vite plugin production hooks, so E2E
- * smoke gets the same `.vite/build` and `.vite/preload` output that
- * Forge produces, without invoking native rebuilds, packagers, or publishers.
+ * Pass `--e2e` to enable the compile-time `__PUNTOVIVO_E2E_BUILD__` flag for
+ * test/soak builds only. Without `--e2e`, the script forces production mode
+ * regardless of any ambient `PUNTOVIVO_E2E_BUILD` variable and verifies that
+ * no E2E/soak runtime markers survive in the emitted `.vite/` bundles.
  *
  * @module scripts/build-electron-main
  */
 
 import { Listr } from 'listr2';
 import forgeConfig from '../apps/desktop/forge.config.js';
-import { cp, mkdir, rm } from 'node:fs/promises';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const FORBIDDEN_PRODUCTION_MARKERS = [
+  'e2e:request-app-quit',
+  'e2e:simulate-downloaded-app-update',
+  'e2e:evaluate-app-update-candidate',
+  'e2e:was-app-update-restart-requested',
+  'e2e:crash-server-worker',
+  'e2e:exhaust-server-worker-heap',
+  'PUNTOVIVO_SOAK',
+];
+
+const argv = process.argv.slice(2);
+const unknownArgs = argv.filter(arg => arg !== '--e2e');
+if (unknownArgs.length > 0) {
+  throw new Error(`Unknown arguments for build-electron-main.mjs: ${unknownArgs.join(', ')}`);
+}
+const isE2eBuild = argv.includes('--e2e');
+const buildMode = isE2eBuild ? 'e2e' : 'production';
+
+// Override ambient shell state so a stray PUNTOVIVO_E2E_BUILD=1 can never taint
+// a production build or package.
+process.env.PUNTOVIVO_E2E_BUILD = isE2eBuild ? '1' : '0';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..');
 const desktopRoot = resolve(repoRoot, 'apps/desktop');
-const mainOutput = resolve(desktopRoot, '.vite/build');
+const viteRoot = resolve(desktopRoot, '.vite');
+const mainOutput = resolve(viteRoot, 'build');
+const preloadOutput = resolve(viteRoot, 'preload');
+const buildModeFile = resolve(viteRoot, 'build-mode.json');
 const migrationsSource = resolve(repoRoot, 'packages/server/src/db/migrations');
 const migrationsOutput = resolve(mainOutput, 'migrations');
 const isRuntimeMigrationFile = source => {
@@ -34,6 +57,20 @@ const isRuntimeMigrationFile = source => {
     (!path.includes(sep) && path.endsWith('.sql'))
   );
 };
+
+async function collectCjsFiles(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectCjsFiles(fullPath)));
+    } else if (entry.isFile() && entry.name.endsWith('.cjs')) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
 
 // Use the public plugin and its hook contract. Forge 8 intentionally stops
 // exporting its internal config generator; resolving a private file would
@@ -48,7 +85,7 @@ if (hooks.some(hook => typeof hook !== 'function')) {
 }
 await new Listr(
   hooks.map(hook => ({
-    title: 'Building Electron main and preload with the Forge Vite plugin',
+    title: `Building Electron main and preload with the Forge Vite plugin (${buildMode})`,
     // Forge binds task-aware hooks to a real Listr task; returned nested
     // tasks must execute, not merely resolve their task-list description.
     task: (_context, task) => hook.call(task, forgeConfig, desktopRoot),
@@ -64,6 +101,26 @@ await cp(migrationsSource, migrationsOutput, {
   recursive: true,
   filter: isRuntimeMigrationFile,
 });
+await writeFile(buildModeFile, `${JSON.stringify({ mode: buildMode }, null, 2)}\n`, 'utf8');
+
+if (!isE2eBuild) {
+  const cjsFiles = [...(await collectCjsFiles(mainOutput)), ...(await collectCjsFiles(preloadOutput))];
+  const leaks = [];
+  for (const filePath of cjsFiles) {
+    const text = await readFile(filePath, 'utf8');
+    for (const marker of FORBIDDEN_PRODUCTION_MARKERS) {
+      if (text.includes(marker)) {
+        leaks.push(`${relative(repoRoot, filePath)} contains ${marker}`);
+      }
+    }
+  }
+  if (leaks.length > 0) {
+    throw new Error(
+      `Production Electron bundle leaked E2E/soak markers:\n${leaks.map(item => `  - ${item}`).join('\n')}`
+    );
+  }
+}
+
 process.stdout.write(
-  `[electron-main-build] Copied ${relative(repoRoot, migrationsSource)} -> ${relative(repoRoot, migrationsOutput)}\n`
+  `[electron-main-build] Built mode=${buildMode}; copied ${relative(repoRoot, migrationsSource)} -> ${relative(repoRoot, migrationsOutput)}\n`
 );

@@ -105,7 +105,8 @@ serveHost<ServerWorkerOperations, WorkerStartOptions, ServerWorkerInfo>({
 });
 
 function testFaultsAllowed(): boolean {
-  return process.env.PUNTOVIVO_E2E === '1' || process.env.PUNTOVIVO_SOAK === '1';
+  const e2eBuild = typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' ? __PUNTOVIVO_E2E_BUILD__ : true;
+  return e2eBuild && (process.env.PUNTOVIVO_E2E === '1' || process.env.PUNTOVIVO_SOAK === '1');
 }
 
 function exhaustHeap(): void {

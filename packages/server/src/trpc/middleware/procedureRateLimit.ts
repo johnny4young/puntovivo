@@ -87,6 +87,8 @@ function bucketKey(
   return parts.join('|');
 }
 
+declare const __PUNTOVIVO_E2E_BUILD__: boolean | undefined;
+
 function isE2eBypassEnabled(): boolean {
   if (process.env.PUNTOVIVO_E2E !== '1') {
     return false;
@@ -132,10 +134,13 @@ export function consumeRateLimitBucket(options: RateLimitConsumeOptions): RateLi
     return { outcome: 'allowed', firstDenial: false };
   }
 
+  const isProductionDesktopBundle =
+    typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' && !__PUNTOVIVO_E2E_BUILD__;
   const isTestRunner =
-    process.env.NODE_ENV === 'test' ||
-    process.env.VITEST === 'true' ||
-    process.env.VITEST_WORKER_ID !== undefined;
+    !isProductionDesktopBundle &&
+    (process.env.NODE_ENV === 'test' ||
+      process.env.VITEST === 'true' ||
+      process.env.VITEST_WORKER_ID !== undefined);
   if (isTestRunner && options.enforceInTest !== true) {
     return { outcome: 'allowed', firstDenial: false };
   }

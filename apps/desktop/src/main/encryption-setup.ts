@@ -85,6 +85,8 @@ interface EncryptionSetupDeps {
   platform?: NodeJS.Platform;
   /** Resolves once the OS key that seals new envelopes is on disk (see os-key-gate.ts). */
   waitForOsKey?: () => Promise<void>;
+  /** Explicit override for unit tests executed outside Vite builds. */
+  e2eBuildEnabled?: boolean;
 }
 
 function resolveDevMigrationsPath(app: EncryptionSetupDeps['app'], cwd: string): string {
@@ -121,6 +123,7 @@ export function createEncryptionSetup({
   resourcesPath = process.resourcesPath,
   platform = process.platform,
   waitForOsKey = () => Promise.resolve(),
+  e2eBuildEnabled,
 }: EncryptionSetupDeps): EncryptionSetup {
   // development may opt into the shared encrypted DB; packaged builds always
   // resolve under userData regardless of inherited shell variables.
@@ -136,9 +139,16 @@ export function createEncryptionSetup({
   let prepared = false;
 
   function resolveTestOrDevDatabaseEncryptionKey(): string | undefined {
+    const e2eBuild =
+      typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean'
+        ? __PUNTOVIVO_E2E_BUILD__
+        : (e2eBuildEnabled ?? false);
     const isE2e = env.PUNTOVIVO_E2E === '1';
-    if (app.isPackaged && !isE2e) return undefined;
-    if (!app.isPackaged && !isE2e && !devSharedDbPath) return undefined;
+    if (app.isPackaged) {
+      if (!e2eBuild || !isE2e) return undefined;
+    } else if (!isE2e && !devSharedDbPath) {
+      return undefined;
+    }
 
     const key = env.PUNTOVIVO_DB_KEY;
     if (key === undefined) {
@@ -149,7 +159,7 @@ export function createEncryptionSetup({
             'launching electron-forge directly.'
         );
       }
-      if (app.isPackaged && isE2e) {
+      if (app.isPackaged && e2eBuild && isE2e) {
         throw new Error('Packaged Electron E2E requires an ephemeral PUNTOVIVO_DB_KEY');
       }
       return undefined;

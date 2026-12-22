@@ -253,6 +253,7 @@ jobs:
               - '.github/workflows/build-desktop.yml'
               - 'apps/desktop/package.json'
               - 'apps/desktop/electron-builder.yml'
+              - 'apps/desktop/electron-builder.e2e.yml'
               - 'apps/desktop/forge.config.js'
               - 'apps/desktop/scripts/prune-native-prebuilds.mjs'
               - 'apps/web/vite.config.ts'

@@ -26,7 +26,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { listPackage } from '@electron/asar';
+import { extractFile, listPackage } from '@electron/asar';
 import { chromium } from '@playwright/test';
 import {
   classifyElectronStdoutLine,
@@ -43,9 +43,19 @@ import {
 } from './lib/packaged-first-use-journey.mjs';
 
 const APP_NAME = 'Puntovivo';
-const TIMEOUT_MS = Number(process.env.PUNTOVIVO_SMOKE_TIMEOUT_MS) || 45_000;
+const TIMEOUT_MS = Number(process.env.PUNTOVIVO_SMOKE_TIMEOUT_MS) || 75_000;
 const RENDERER_TIMEOUT_MS = Number(process.env.PUNTOVIVO_RENDERER_SMOKE_TIMEOUT_MS) || 90_000;
 const VERIFY_RENDERER = process.argv.includes('--renderer');
+
+const FORBIDDEN_PRODUCTION_MARKERS = [
+  'e2e:request-app-quit',
+  'e2e:simulate-downloaded-app-update',
+  'e2e:evaluate-app-update-candidate',
+  'e2e:was-app-update-restart-requested',
+  'e2e:crash-server-worker',
+  'e2e:exhaust-server-worker-heap',
+  'PUNTOVIVO_SOAK',
+];
 
 const FATAL = [
   /Cannot find module/i,
@@ -137,7 +147,10 @@ function checkStructure(binary) {
   // Use @electron/asar's public API rather than its CLI file layout. The v4
   // package renamed bin/asar.js to bin/asar.mjs; importing listPackage keeps
   // this smoke stable across that packaging-only change.
-  const entries = listPackage(asar, { isPack: false }).join('\n').replace(/\\/g, '/');
+  const rawEntries = listPackage(asar, { isPack: false }).map(entry =>
+    entry.replace(/\\/g, '/').replace(/^\/+/, '')
+  );
+  const entries = rawEntries.join('\n');
   // SQLite v13 resolves its target-specific Node-API prebuild directly and no
   // longer depends on the legacy `bindings` package. Requiring that obsolete
   // transitive dependency here would reject a healthy v13 package.
@@ -158,8 +171,22 @@ function checkStructure(binary) {
   if (!hasNodeAddon(path.join(unpacked, 'node_modules', 'better-sqlite3'))) {
     fail('better_sqlite3.node was not unpacked into app.asar.unpacked');
   }
+  const bundledCjs = rawEntries.filter(
+    entry => entry.startsWith('.vite/') && entry.endsWith('.cjs')
+  );
+  if (bundledCjs.length === 0) {
+    fail('app.asar contains no .vite/**/*.cjs bundles');
+  }
+  for (const entryPath of bundledCjs) {
+    const content = extractFile(asar, entryPath).toString('utf8');
+    for (const marker of FORBIDDEN_PRODUCTION_MARKERS) {
+      if (content.includes(marker)) {
+        fail(`packaged production app.asar leaked ${marker} in ${entryPath}`);
+      }
+    }
+  }
   console.log(
-    '[desktop-smoke] structure OK: native addons, server worker and PDF.js worker are packaged'
+    '[desktop-smoke] structure OK: native addons, server worker, PDF.js worker and production-only bundles are packaged'
   );
 }
 
@@ -183,11 +210,12 @@ const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'puntovivo-smoke-'));
 const serverPort = await reserveLoopbackPort();
 const rendererPort = VERIFY_RENDERER ? await reserveLoopbackPort() : null;
 const childArgs = [`--user-data-dir=${userDataDir}`];
-// Chromium can initialize password storage even when the application injects
-// its own temporary DB key. Keep the smoke isolated from host keychain prompts.
+// Keep safeStorage isolated inside the disposable profile: macOS uses its mock
+// keychain, Linux uses the unlocked gnome-keyring from run-linux-desktop-smoke,
+// and Windows seals per-profile DPAPI state inside userDataDir.
 if (process.platform === 'darwin') childArgs.push('--use-mock-keychain');
 if (process.platform === 'linux') {
-  childArgs.push('--password-store=basic', '--disable-gpu', '--disable-software-rasterizer');
+  childArgs.push('--password-store=gnome-libsecret', '--disable-gpu', '--disable-software-rasterizer');
 }
 if (rendererPort !== null) {
   childArgs.push(`--remote-debugging-port=${rendererPort}`, '--remote-debugging-address=127.0.0.1');
@@ -197,14 +225,10 @@ const child = spawn(binary, childArgs, {
     ...process.env,
     ELECTRON_ENABLE_LOGGING: '1',
     ELECTRON_DISABLE_GPU: '1',
-    // This flag is the packaged-runtime authority for the ephemeral key below.
-    // Keep it enabled in BOTH smoke modes: without it, packaged builds correctly
-    // ignore PUNTOVIVO_DB_KEY and reach for the operator's real OS keychain.
+    // Negative security probe: production builds must ignore these env vars,
+    // withhold every e2e:* preload method, and seal a real safeStorage envelope.
     PUNTOVIVO_E2E: '1',
-    // Avoid colliding with a local dev stack or a parallel smoke on port 8090.
     PUNTOVIVO_BIND_PORT: String(serverPort),
-    // Never let a validation build access the operator's real safeStorage
-    // envelope. A fresh random key still proves SQLCipher + native startup.
     PUNTOVIVO_DB_KEY: randomBytes(32).toString('hex'),
     // Update transport has separate contract tests. A --dir validation bundle
     // intentionally has no app-update.yml and must not perform network I/O.
@@ -306,6 +330,18 @@ async function verifyPackagedRenderer() {
       electron: Boolean(window.electron),
       api: Boolean(window.api),
       serverUrl: await window.electron?.getServerUrl?.(),
+      leakedE2eMethods: [
+        'requestE2eAppQuit',
+        'crashServerWorkerForE2e',
+        'exhaustServerWorkerHeapForE2e',
+        'simulateDownloadedAppUpdateForE2e',
+        'evaluateAppUpdateCandidateForE2e',
+        'wasAppUpdateRestartRequestedForE2e',
+      ].filter(
+        name =>
+          typeof window.electron?.[name] !== 'undefined' ||
+          typeof window.api?.[name] !== 'undefined'
+      ),
     }));
     if (
       !bridge.electron ||
@@ -314,6 +350,11 @@ async function verifyPackagedRenderer() {
     ) {
       throw new Error(
         'packaged preload bridge is missing or returned an invalid embedded-server URL'
+      );
+    }
+    if (bridge.leakedE2eMethods.length > 0) {
+      throw new Error(
+        `packaged production preload exposed E2E methods: ${bridge.leakedE2eMethods.join(', ')}`
       );
     }
 
@@ -345,22 +386,15 @@ async function verifyPackagedRenderer() {
   }
 
   // Playwright exposes no public disconnect operation for a Browser returned
-  // by connectOverCDP(). Browser.close() is NOT a connection-only cleanup: it
-  // sends Browser.close to the remote Electron instance. On headless Linux
-  // that destroys the renderer surface while its GPU service is still
-  // publishing frames, producing SharedImageManager and PutImage Drawable
-  // errors after an otherwise successful journey. macOS and Windows need the
-  // test-only preload IPC so app.quit() drains native lifecycle state without
-  // a signal race. X11 is the inverse: app.quit() destroys the renderer while
-  // its final PutImage is in flight, whereas the owned-process SIGTERM path
-  // exits cleanly. Select exactly one shutdown authority per platform; child
-  // exit then closes the CDP transport without a second shutdown.
-  if (page && process.platform !== 'linux') {
+  // by connectOverCDP(). Browser.close() sends Browser.close to Electron and
+  // tears down the GPU surface abruptly on headless Linux. Production builds
+  // ship without e2e:* IPC, so Windows closes the single main window (with
+  // closeToTray=false on a fresh profile, triggering window-all-closed ->
+  // app.quit() before userDataDir cleanup) while macOS and Linux exit via the
+  // owned-process SIGTERM path; child exit then closes the CDP transport.
+  if (page && process.platform === 'win32') {
     try {
-      const quitResult = await page.evaluate(() => window.electron?.requestE2eAppQuit?.());
-      if (quitResult?.ok !== true) {
-        throw new Error('packaged preload did not acknowledge the E2E quit request');
-      }
+      await page.evaluate(() => window.close());
       finish(rendererError, { gracefulQuitRequested: true });
       return;
     } catch (error) {
@@ -414,7 +448,13 @@ function removeUserDataBestEffort() {
 function complete(error) {
   if (completed) return;
   completed = true;
+  const sealedKeyEnvelopePath = path.join(userDataDir, 'data', '.dbkey.enc');
+  const createdSealedKeyEnvelope = existsSync(sealedKeyEnvelopePath);
   removeUserDataBestEffort();
+  if (!error && !createdSealedKeyEnvelope) {
+    error =
+      'packaged production build did not create a safeStorage envelope (.dbkey.enc); decoy PUNTOVIVO_DB_KEY may have been honored';
+  }
   // A packaged first run must never print a credential. This fails even a
   // journey that otherwise passed, in both smoke modes.
   if (!error && CREDENTIAL_BANNER.test(output)) {
