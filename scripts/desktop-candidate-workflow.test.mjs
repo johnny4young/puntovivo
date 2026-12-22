@@ -131,11 +131,19 @@ test('the soak is opt-in, bounded and keeps its evidence', () => {
 });
 
 test('Windows E2E harness installer builds strictly after production artifacts are uploaded', () => {
-  const winJob = workflow.slice(workflow.indexOf('  build-win:'), workflow.indexOf('  harness-win:'));
+  const winJob = workflow.slice(
+    workflow.indexOf('  build-win:'),
+    workflow.indexOf('  harness-win:')
+  );
   const uploadProdIdx = winJob.indexOf('name: Upload Windows artifacts');
   const buildE2eIdx = winJob.indexOf('pnpm --filter @puntovivo/desktop run make:desktop:e2e');
-  const uploadE2eIdx = winJob.indexOf('name: desktop-win-e2e-${{ needs.verify-candidate.outputs.short_sha }}');
+  const uploadE2eIdx = winJob.indexOf(
+    'name: desktop-win-e2e-${{ needs.verify-candidate.outputs.short_sha }}'
+  );
   assert.ok(uploadProdIdx > 0, 'expected Upload Windows artifacts step');
-  assert.ok(buildE2eIdx > uploadProdIdx, 'make:desktop:e2e must run after Upload Windows artifacts');
+  assert.ok(
+    buildE2eIdx > uploadProdIdx,
+    'make:desktop:e2e must run after Upload Windows artifacts'
+  );
   assert.ok(uploadE2eIdx > buildE2eIdx, 'desktop-win-e2e upload must follow make:desktop:e2e');
 });

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import viteMainConfig from '../apps/desktop/vite.main.config.ts';
 import vitePreloadConfig from '../apps/desktop/vite.preload.config.ts';
+import { findE2eBuildMarkers } from './lib/e2e-build-markers.mjs';
 
 function withE2eBuildEnv(value, fn) {
   const prev = process.env.PUNTOVIVO_E2E_BUILD;
@@ -63,7 +64,12 @@ test('Electron main and preload configs enable __PUNTOVIVO_E2E_BUILD__ only when
       viteMainConfig({ command: 'build', isPreview: false, isSsrBuild: true, mode: 'production' })
     );
     const preload = withE2eBuildEnv(raw, () =>
-      vitePreloadConfig({ command: 'build', isPreview: false, isSsrBuild: false, mode: 'production' })
+      vitePreloadConfig({
+        command: 'build',
+        isPreview: false,
+        isSsrBuild: false,
+        mode: 'production',
+      })
     );
     assert.equal(main.define?.__PUNTOVIVO_E2E_BUILD__, 'false');
     assert.equal(preload.define?.__PUNTOVIVO_E2E_BUILD__, 'false');
@@ -80,7 +86,25 @@ test('Electron main and preload configs enable __PUNTOVIVO_E2E_BUILD__ only when
   assert.equal(preloadE2e.define?.__PUNTOVIVO_E2E_BUILD__, 'true');
 
   const preloadDev = withE2eBuildEnv(undefined, () =>
-    vitePreloadConfig({ command: 'build', isPreview: false, isSsrBuild: false, mode: 'development' })
+    vitePreloadConfig({
+      command: 'build',
+      isPreview: false,
+      isSsrBuild: false,
+      mode: 'development',
+    })
   );
   assert.equal(preloadDev.build?.minify, false);
+});
+
+test('the bundle scan finds every quoted e2e channel and soak variable, not vendored script names', () => {
+  assert.deepEqual(
+    findE2eBuildMarkers(
+      'r(`e2e:request-app-quit`);i("e2e:a-later-channel");process.env.PUNTOVIVO_SOAK_CONTROL_DIR'
+    ),
+    ['e2e:request-app-quit', 'e2e:a-later-channel', 'PUNTOVIVO_SOAK_CONTROL_DIR']
+  );
+  assert.deepEqual(
+    findE2eBuildMarkers('{"test:e2e:watch":"vitest"};process.env.PUNTOVIVO_E2E'),
+    []
+  );
 });

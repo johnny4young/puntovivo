@@ -16,6 +16,7 @@ import {
   unwrapDesktopIpcSessionResult,
   type DesktopIpcSessionResult,
 } from '../main/ipc/session-authorization.js';
+import { E2E_BUILD } from '../e2e-build.js';
 import { createSessionApi, type SessionAPI } from './session-api.js';
 
 export type { SessionAPI } from './session-api.js';
@@ -407,8 +408,6 @@ const peripheralsAPI: PeripheralsAPI = {
   dispatchLocalEscpos: payload => ipcRenderer.invoke('peripherals:dispatch-local-escpos', payload),
 };
 
-const isE2eBuild = typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' ? __PUNTOVIVO_E2E_BUILD__ : false;
-
 // Custom APIs for renderer
 const electronAPI: ElectronAPI = {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
@@ -422,7 +421,7 @@ const electronAPI: ElectronAPI = {
     };
   },
   getServerRestartStats: () => ipcRenderer.invoke('server:get-restart-stats'),
-  ...(isE2eBuild
+  ...(E2E_BUILD
     ? {
         crashServerWorkerForE2e: () => ipcRenderer.invoke('e2e:crash-server-worker'),
         exhaustServerWorkerHeapForE2e: () => ipcRenderer.invoke('e2e:exhaust-server-worker-heap'),
@@ -487,7 +486,7 @@ const electronAPI: ElectronAPI = {
   device: deviceAPI,
   runtime: runtimeAPI,
   peripherals: peripheralsAPI,
-  ...(isE2eBuild
+  ...(E2E_BUILD
     ? {
         requestE2eAppQuit: () => ipcRenderer.invoke('e2e:request-app-quit'),
         simulateDownloadedAppUpdateForE2e: version =>

@@ -37,6 +37,7 @@ import {
   type DesktopAuditAnchorStore,
 } from './audit-anchor-store.ts';
 import { recoverInterruptedDatabaseRestore } from './database-restore-transaction.ts';
+import { E2E_BUILD } from '../e2e-build.ts';
 
 export interface DbKeyRotationStatus {
   /** False for env-key installs (dev shared DB, E2E) that cannot rotate an envelope. */
@@ -85,7 +86,7 @@ interface EncryptionSetupDeps {
   platform?: NodeJS.Platform;
   /** Resolves once the OS key that seals new envelopes is on disk (see os-key-gate.ts). */
   waitForOsKey?: () => Promise<void>;
-  /** Explicit override for unit tests executed outside Vite builds. */
+  /** Unit-test override of the build flag. */
   e2eBuildEnabled?: boolean;
 }
 
@@ -123,7 +124,7 @@ export function createEncryptionSetup({
   resourcesPath = process.resourcesPath,
   platform = process.platform,
   waitForOsKey = () => Promise.resolve(),
-  e2eBuildEnabled,
+  e2eBuildEnabled = E2E_BUILD,
 }: EncryptionSetupDeps): EncryptionSetup {
   // development may opt into the shared encrypted DB; packaged builds always
   // resolve under userData regardless of inherited shell variables.
@@ -139,13 +140,9 @@ export function createEncryptionSetup({
   let prepared = false;
 
   function resolveTestOrDevDatabaseEncryptionKey(): string | undefined {
-    const e2eBuild =
-      typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean'
-        ? __PUNTOVIVO_E2E_BUILD__
-        : (e2eBuildEnabled ?? false);
     const isE2e = env.PUNTOVIVO_E2E === '1';
     if (app.isPackaged) {
-      if (!e2eBuild || !isE2e) return undefined;
+      if (!e2eBuildEnabled || !isE2e) return undefined;
     } else if (!isE2e && !devSharedDbPath) {
       return undefined;
     }
@@ -159,7 +156,7 @@ export function createEncryptionSetup({
             'launching electron-forge directly.'
         );
       }
-      if (app.isPackaged && e2eBuild && isE2e) {
+      if (app.isPackaged && e2eBuildEnabled && isE2e) {
         throw new Error('Packaged Electron E2E requires an ephemeral PUNTOVIVO_DB_KEY');
       }
       return undefined;

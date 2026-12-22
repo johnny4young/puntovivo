@@ -61,7 +61,12 @@ test('electron-builder packages the exact runtime the workspace develops against
 });
 
 test('local packaging prepares Electron native modules before electron-builder', () => {
-  for (const scriptName of ['package:desktop', 'make:desktop', 'package:desktop:e2e', 'make:desktop:e2e']) {
+  for (const scriptName of [
+    'package:desktop',
+    'make:desktop',
+    'package:desktop:e2e',
+    'make:desktop:e2e',
+  ]) {
     const script = desktopPackage.scripts[scriptName];
     const nativeIndex = script.indexOf('pnpm run native:ensure:electron');
     const builderIndex = script.indexOf('electron-builder');

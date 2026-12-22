@@ -121,6 +121,7 @@ import {
   type DesktopEmergencyRecoveryRequest,
 } from './emergency-recovery/mode.js';
 import { runDesktopEmergencyRecovery } from './emergency-recovery/run.js';
+import { E2E_BUILD } from '../e2e-build.js';
 
 // structured main/renderer/backup child loggers.
 const mainLog = createModuleLogger('electron-main');
@@ -145,9 +146,8 @@ app.setName('Puntovivo');
 
 const WEB_DEV_SERVER_URL = process.env.WEB_DEV_SERVER_URL || 'http://localhost:3000';
 const isDev = !app.isPackaged;
-const isE2eBuild = typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' ? __PUNTOVIVO_E2E_BUILD__ : false;
-const isE2e = isE2eBuild && process.env.PUNTOVIVO_E2E === '1';
-const isSoak = isE2eBuild && process.env.PUNTOVIVO_SOAK === '1';
+const isE2e = E2E_BUILD && process.env.PUNTOVIVO_E2E === '1';
+const isSoak = E2E_BUILD && process.env.PUNTOVIVO_SOAK === '1';
 const packagedRecoveryRequested = isPackagedRecoveryRequested(process.argv);
 let packagedRecoveryRequest: PackagedRecoveryRequest | null = null;
 let packagedRecoveryRequestError: Error | null = null;
@@ -194,7 +194,7 @@ if (!packagedRecoveryRequested && !app.requestSingleInstanceLock()) {
 }
 // a packaged build never opens DevTools from an inherited env var.
 const shouldOpenDevTools = !app.isPackaged && process.env.PUNTOVIVO_OPEN_DEVTOOLS === 'true';
-if (app.isPackaged && !isE2eBuild) {
+if (app.isPackaged && !E2E_BUILD) {
   process.env.PUNTOVIVO_RUNTIME_ENV = 'production';
 } else {
   process.env.PUNTOVIVO_RUNTIME_ENV ??= isDev ? 'development' : 'production';

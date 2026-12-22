@@ -7,8 +7,8 @@
  *   check --run <dir> --min-sales <n> [--input sendkeys|cdp]
  *                                             asserts the run folder is complete
  *
- * The packaged app accepts PUNTOVIVO_DB_KEY only with PUNTOVIVO_E2E=1, which
- * the harness sets for -TestProfile. Never point --profile at a real profile.
+ * Only an E2E test build accepts PUNTOVIVO_DB_KEY, and only with
+ * PUNTOVIVO_E2E=1, which the harness sets for -TestProfile. Never point --profile at a real profile.
  *
  * @module scripts/target-hardware/ci-fixture
  */

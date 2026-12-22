@@ -28,6 +28,7 @@ import {
 } from './auto-updater/install-policy';
 import { readDeviceIdFromDir } from './device-id-store.js';
 import { t } from './i18n';
+import { E2E_BUILD } from '../e2e-build.js';
 
 export type {
   AutoUpdateActionResult,
@@ -40,7 +41,6 @@ export type {
 const log = createModuleLogger('auto-updater');
 
 const AUTO_UPDATE_ENABLED = process.env.AUTO_UPDATE !== 'false';
-const E2E_BUILD = typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' ? __PUNTOVIVO_E2E_BUILD__ : false;
 const E2E_UPDATE_SIMULATION =
   E2E_BUILD && process.env.PUNTOVIVO_E2E === '1' && process.env.PUNTOVIVO_E2E_UPDATER === '1';
 // electron-updater auto-installs on all three: mac (Squirrel.Mac zip), windows

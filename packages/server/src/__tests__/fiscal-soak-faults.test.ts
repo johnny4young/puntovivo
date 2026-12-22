@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FiscalProviderError } from '../services/fiscal/errors.js';
 import { applySoakFiscalFaults } from '../services/fiscal/packs/co/soak-faults.js';
 
@@ -32,22 +32,14 @@ describe('soak fiscal faults', () => {
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(50);
   });
 
-  it('is completely disabled when compiled with __PUNTOVIVO_E2E_BUILD__=false', async () => {
-    const globals = globalThis as Record<string, unknown>;
-    const hadFlag = '__PUNTOVIVO_E2E_BUILD__' in globals;
-    const originalFlag = globals.__PUNTOVIVO_E2E_BUILD__;
-    globals.__PUNTOVIVO_E2E_BUILD__ = false;
+  it('does nothing in a published desktop bundle even with the soak variables set', async () => {
+    vi.stubGlobal('__PUNTOVIVO_E2E_BUILD__', false);
     try {
       await expect(
-        applySoakFiscalFaults({
-          PUNTOVIVO_SOAK: '1',
-          PUNTOVIVO_SOAK_FISCAL_FAIL_EVERY: '1',
-          PUNTOVIVO_SOAK_FISCAL_LATENCY_MS: '500',
-        })
+        applySoakFiscalFaults({ PUNTOVIVO_SOAK: '1', PUNTOVIVO_SOAK_FISCAL_FAIL_EVERY: '1' })
       ).resolves.toBeUndefined();
     } finally {
-      if (hadFlag) globals.__PUNTOVIVO_E2E_BUILD__ = originalFlag;
-      else delete globals.__PUNTOVIVO_E2E_BUILD__;
+      vi.unstubAllGlobals();
     }
   });
 });

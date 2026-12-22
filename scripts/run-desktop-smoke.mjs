@@ -41,21 +41,13 @@ import {
   signBackIn,
   trackRendererRequests,
 } from './lib/packaged-first-use-journey.mjs';
+import { findE2eBuildMarkers } from './lib/e2e-build-markers.mjs';
 
 const APP_NAME = 'Puntovivo';
+// Windows waits up to 30 s for its safeStorage key before the first seal.
 const TIMEOUT_MS = Number(process.env.PUNTOVIVO_SMOKE_TIMEOUT_MS) || 75_000;
 const RENDERER_TIMEOUT_MS = Number(process.env.PUNTOVIVO_RENDERER_SMOKE_TIMEOUT_MS) || 90_000;
 const VERIFY_RENDERER = process.argv.includes('--renderer');
-
-const FORBIDDEN_PRODUCTION_MARKERS = [
-  'e2e:request-app-quit',
-  'e2e:simulate-downloaded-app-update',
-  'e2e:evaluate-app-update-candidate',
-  'e2e:was-app-update-restart-requested',
-  'e2e:crash-server-worker',
-  'e2e:exhaust-server-worker-heap',
-  'PUNTOVIVO_SOAK',
-];
 
 const FATAL = [
   /Cannot find module/i,
@@ -178,11 +170,9 @@ function checkStructure(binary) {
     fail('app.asar contains no .vite/**/*.cjs bundles');
   }
   for (const entryPath of bundledCjs) {
-    const content = extractFile(asar, entryPath).toString('utf8');
-    for (const marker of FORBIDDEN_PRODUCTION_MARKERS) {
-      if (content.includes(marker)) {
-        fail(`packaged production app.asar leaked ${marker} in ${entryPath}`);
-      }
+    const markers = findE2eBuildMarkers(extractFile(asar, entryPath).toString('utf8'));
+    if (markers.length > 0) {
+      fail(`packaged production app.asar leaked ${markers.join(', ')} in ${entryPath}`);
     }
   }
   console.log(
@@ -215,7 +205,11 @@ const childArgs = [`--user-data-dir=${userDataDir}`];
 // and Windows seals per-profile DPAPI state inside userDataDir.
 if (process.platform === 'darwin') childArgs.push('--use-mock-keychain');
 if (process.platform === 'linux') {
-  childArgs.push('--password-store=gnome-libsecret', '--disable-gpu', '--disable-software-rasterizer');
+  childArgs.push(
+    '--password-store=gnome-libsecret',
+    '--disable-gpu',
+    '--disable-software-rasterizer'
+  );
 }
 if (rendererPort !== null) {
   childArgs.push(`--remote-debugging-port=${rendererPort}`, '--remote-debugging-address=127.0.0.1');
@@ -330,17 +324,8 @@ async function verifyPackagedRenderer() {
       electron: Boolean(window.electron),
       api: Boolean(window.api),
       serverUrl: await window.electron?.getServerUrl?.(),
-      leakedE2eMethods: [
-        'requestE2eAppQuit',
-        'crashServerWorkerForE2e',
-        'exhaustServerWorkerHeapForE2e',
-        'simulateDownloadedAppUpdateForE2e',
-        'evaluateAppUpdateCandidateForE2e',
-        'wasAppUpdateRestartRequestedForE2e',
-      ].filter(
-        name =>
-          typeof window.electron?.[name] !== 'undefined' ||
-          typeof window.api?.[name] !== 'undefined'
+      leakedE2eMethods: Object.keys({ ...window.electron, ...window.api }).filter(name =>
+        name.includes('E2e')
       ),
     }));
     if (
@@ -394,7 +379,10 @@ async function verifyPackagedRenderer() {
   // owned-process SIGTERM path; child exit then closes the CDP transport.
   if (page && process.platform === 'win32') {
     try {
-      await page.evaluate(() => window.close());
+      // Closing later lets this call return before its page goes away.
+      await page.evaluate(() => {
+        setTimeout(() => window.close(), 100);
+      });
       finish(rendererError, { gracefulQuitRequested: true });
       return;
     } catch (error) {

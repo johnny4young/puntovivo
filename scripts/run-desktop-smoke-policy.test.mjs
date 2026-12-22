@@ -9,8 +9,7 @@ const linuxPortal = readFileSync(new URL('./linux-smoke-portal.py', import.meta.
 test('packaged runtime smoke waits for Electron before cleaning its profile', () => {
   assert.match(smoke, /import \{ extractFile, listPackage \} from '@electron\/asar'/);
   assert.match(smoke, /listPackage\(asar, \{ isPack: false \}\)/);
-  assert.match(smoke, /extractFile\(asar, entryPath\)/);
-  assert.match(smoke, /FORBIDDEN_PRODUCTION_MARKERS/);
+  assert.match(smoke, /findE2eBuildMarkers\(extractFile/);
   assert.doesNotMatch(smoke, /@electron.*asar.*bin.*asar\.(?:js|mjs)/);
   assert.match(smoke, /child\.once\('exit', \(\) => \{/);
   assert.match(smoke, /child\.kill\('SIGTERM'\)/);

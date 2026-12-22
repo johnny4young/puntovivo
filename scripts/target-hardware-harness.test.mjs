@@ -271,7 +271,10 @@ test('build-desktop runs the harness self-test on the Windows installer under Po
   assert.match(job, /needs: \[verify-candidate, build-win\]/u);
   assert.match(job, /if: \$\{\{ inputs\.harness && inputs\.win && !inputs\.validate_only \}\}/u);
   assert.match(job, /timeout-minutes: \d+/u);
-  assert.match(job, /name: desktop-win-e2e-\$\{\{ needs\.verify-candidate\.outputs\.short_sha \}\}/u);
+  assert.match(
+    job,
+    /name: desktop-win-e2e-\$\{\{ needs\.verify-candidate\.outputs\.short_sha \}\}/u
+  );
   assert.match(
     job,
     /shell: powershell\n/u,

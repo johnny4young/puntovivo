@@ -1145,14 +1145,14 @@ that exact UUID in both the external command and the Gate 5 draft:
 ```bash
 pnpm run test:e2e:electron:external -- \
   --candidate-root /absolute/path/to/clean-candidate-worktree \
-  --packaged-app /absolute/path/to/the/installed/signed/Puntovivo.app \
+  --packaged-app /absolute/path/to/clean-candidate-worktree/apps/desktop/out-builder-e2e/mac-arm64 \
   --session-id 018f6f8c-4e5b-7a21-8abc-1234567890ab \
   --output .artifacts/gate5/macos-sequoia/external-electron.json
 ```
 
 `--candidate-root` lets the current tooling orchestrate a historical release
 checkout without modifying it; `--packaged-app` makes Playwright drive the
-packaged E2E test build (`out-builder-e2e`, `buildFlavor: 'e2e'`, compiled with
+packaged E2E test build (`out-builder-e2e`, compiled from the candidate worktree with
 `package:desktop:e2e`) through the packaged CDP path rather than launching the
 development Electron bundle. Because production builds (`out-builder`) compile
 with `__PUNTOVIVO_E2E_BUILD__=false` and strip every `e2e:*` hook and

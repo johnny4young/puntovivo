@@ -375,12 +375,12 @@ Genera un ID nuevo de correlación con `node -p "crypto.randomUUID()"` y usa ese
 ```bash
 pnpm run test:e2e:electron:external -- \
   --candidate-root /absolute/path/to/clean-candidate-worktree \
-  --packaged-app /absolute/path/to/the/installed/signed/Puntovivo.app \
+  --packaged-app /absolute/path/to/clean-candidate-worktree/apps/desktop/out-builder-e2e/mac-arm64 \
   --session-id 018f6f8c-4e5b-7a21-8abc-1234567890ab \
   --output .artifacts/gate5/macos-sequoia/external-electron.json
 ```
 
-`--candidate-root` permite que las herramientas actuales orquesten un checkout de versión histórica sin modificarlo; `--packaged-app` hace que Playwright maneje la build de prueba E2E empaquetada (`out-builder-e2e`, `buildFlavor: 'e2e'`, compilada con `package:desktop:e2e`) mediante la ruta CDP empaquetada en lugar de iniciar el bundle Electron de desarrollo. Como las builds de producción (`out-builder`) se compilan con `__PUNTOVIVO_E2E_BUILD__=false` y eliminan en compilación todos los hooks `e2e:*` y el bypass `PUNTOVIVO_DB_KEY`, Gate 5 empareja la suite sobre el sabor `e2e` con el smoke empaquetado sin hooks (`scripts/run-desktop-smoke.mjs` con y sin `--renderer`) sobre el candidato firmado real en `out-builder`. En el host representativo, coloca ambos instaladores firmados, las tres capturas distintas, exportaciones de canario antes/después, instantáneas cifradas de base antes/después y `external-electron.json` en un directorio de sesión. Crea `draft.json` allí con los campos finales del informe más un objeto `artifactFiles` cuyos diez valores sean nombres de archivo:
+`--candidate-root` permite que las herramientas actuales orquesten un checkout de versión histórica sin modificarlo; `--packaged-app` hace que Playwright maneje la build de prueba E2E empaquetada (`out-builder-e2e`, compilada en el worktree candidato con `package:desktop:e2e`) mediante la ruta CDP empaquetada en lugar de iniciar el bundle Electron de desarrollo. Como las builds de producción (`out-builder`) se compilan con `__PUNTOVIVO_E2E_BUILD__=false` y eliminan en compilación todos los hooks `e2e:*` y el bypass `PUNTOVIVO_DB_KEY`, Gate 5 empareja la suite sobre el sabor `e2e` con el smoke empaquetado sin hooks (`scripts/run-desktop-smoke.mjs` con y sin `--renderer`) sobre el candidato firmado real en `out-builder`. En el host representativo, coloca ambos instaladores firmados, las tres capturas distintas, exportaciones de canario antes/después, instantáneas cifradas de base antes/después y `external-electron.json` en un directorio de sesión. Crea `draft.json` allí con los campos finales del informe más un objeto `artifactFiles` cuyos diez valores sean nombres de archivo:
 
 ```json
 {

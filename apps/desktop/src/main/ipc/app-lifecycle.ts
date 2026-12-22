@@ -19,6 +19,7 @@ import { scheduleE2eShutdown } from '../e2e-shutdown.js';
 import { resolveLocalApiOrigin } from '../renderer-security-headers.js';
 import { getServerUrl, whenServerReady } from '../runtime.js';
 import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
+import { E2E_BUILD } from '../../e2e-build.ts';
 
 export function registerAppLifecycleIpc(deps: { ipc: TrustedIpcRegistrar }): void {
   const { handleTrusted, onTrusted } = deps.ipc;
@@ -53,8 +54,7 @@ export function registerAppLifecycleIpc(deps: { ipc: TrustedIpcRegistrar }): voi
   handleTrusted('get-auto-update-status', () => getAutoUpdateStatus());
   handleTrusted('check-for-app-updates', () => checkForAppUpdates());
   handleTrusted('restart-to-apply-app-update', () => restartToApplyAppUpdate());
-  const isE2eBuild = typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' ? __PUNTOVIVO_E2E_BUILD__ : false;
-  if (isE2eBuild && process.env.PUNTOVIVO_E2E === '1') {
+  if (E2E_BUILD && process.env.PUNTOVIVO_E2E === '1') {
     handleTrusted('e2e:request-app-quit', () => {
       scheduleE2eShutdown({ app });
       return { ok: true };

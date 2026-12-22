@@ -267,7 +267,7 @@ y úsalo en el comando y en el borrador de Gate 5 correspondiente:
 ```sh
 pnpm run test:e2e:electron:external -- \
   --candidate-root /absolute/path/to/a/clean/candidate-worktree \
-  --packaged-app /absolute/path/to/the/installed/signed/Puntovivo.app \
+  --packaged-app /absolute/path/to/a/clean/candidate-worktree/apps/desktop/out-builder-e2e/mac-arm64 \
   --session-id 018f6f8c-4e5b-7a21-8abc-1234567890ab \
   --output .artifacts/gate5/current-host/external-electron.json
 ```
@@ -275,7 +275,7 @@ pnpm run test:e2e:electron:external -- \
 El wrapper rechaza un árbol candidato con cambios, un destino empaquetado
 faltante, ejecución sin TTY, `TERM=dumb` y señales de
 CI/Codex/XCTest/inyección de bibliotecas dinámicas antes de iniciar Electron.
-Maneja el candidato firmado instalado mediante el fixture CDP empaquetado y
+Maneja la build de prueba E2E empaquetada del candidato mediante el fixture CDP empaquetado y
 luego escribe un informe sanitizado vinculado al SHA del candidato, versiones
 de la app/Electron/Node, SO/arquitectura, comando exacto, duración, UUID de sesión
 de Gate 5 y resultado de salida. Nunca contiene el hostname, la ruta local,
@@ -288,8 +288,8 @@ en el borrador de Gate 5.
 `--candidate-root` es especialmente importante para un SHA histórico publicado:
 el wrapper vive en el checkout actual de herramientas, pero ejecuta
 `pnpm run test:e2e:electron:packaged` en el worktree candidato limpio separado
-mientras `PUNTOVIVO_PACKAGED_APP` apunta al artefacto instalado. Instala primero
-las dependencias y bindings nativos de ese worktree. Consulta la sección
+mientras `PUNTOVIVO_PACKAGED_APP` apunta al artefacto `out-builder-e2e`. Instala primero
+las dependencias y bindings nativos de ese worktree y corre allí `package:desktop:e2e`. Consulta la sección
 representativa de Gate 5 en `docs/TESTING.md` para el contrato de artefactos de
 instalación firmada, actualización y reversión de versión.
 
