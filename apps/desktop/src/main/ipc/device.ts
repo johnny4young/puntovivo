@@ -12,14 +12,16 @@
  * @module main/ipc/device
  */
 
-import { app, ipcMain } from 'electron';
+import { app } from 'electron';
 import type { createModuleLogger } from '@puntovivo/server';
 import { readDeviceIdFromDir, writeDeviceIdToDir } from '../device-id-store.js';
 import * as desktopSession from '../session/desktopSession.js';
 import { createDeviceHandlers } from './device-handlers.js';
 import { captureDesktopIpcSessionResult } from './session-authorization.js';
+import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
 export interface DeviceIpcDeps {
+  ipc: TrustedIpcRegistrar;
   /** The `electron-main` module logger owned by index.ts. */
   log: ReturnType<typeof createModuleLogger>;
 }
@@ -33,9 +35,9 @@ export function registerDeviceIpc(deps: DeviceIpcDeps): void {
     log: deps.log,
   });
 
-  ipcMain.handle('device:get-id', () => handlers.getId());
+  deps.ipc.handleTrusted('device:get-id', () => handlers.getId());
 
-  ipcMain.handle('device:set-id', async (_event, deviceId: unknown) => {
+  deps.ipc.handleTrusted('device:set-id', async (_event, deviceId: unknown) => {
     return captureDesktopIpcSessionResult(() => handlers.setId(deviceId));
   });
 }

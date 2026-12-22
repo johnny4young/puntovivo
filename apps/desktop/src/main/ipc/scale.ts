@@ -1,5 +1,5 @@
 /** Binds the scale IPC core to ipcMain; one serial read at a time on this device. */
-import { app, ipcMain } from 'electron';
+import { app } from 'electron';
 import { join } from 'node:path';
 import * as desktopSession from '../session/desktopSession.js';
 import { createScalePreferences } from '../scale/preferences.js';
@@ -21,10 +21,12 @@ import {
   testScale,
   type ScaleDependencies,
 } from './scale-handlers.js';
+import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
 const scaleLog = createModuleLogger('scale');
 
-export function registerScaleIpc(): void {
+export function registerScaleIpc(deps: { ipc: TrustedIpcRegistrar }): void {
+  const { handleTrusted } = deps.ipc;
   onSerialBindingLoadError(error =>
     scaleLog.warn({ err: error }, 'serial scale driver unavailable')
   );
@@ -33,7 +35,7 @@ export function registerScaleIpc(): void {
   const readWeight = createBoundedScaleReadQueue(config =>
     readScaleWeight(config, openSerialScalePort)
   );
-  const deps: ScaleDependencies = {
+  const scaleDeps: ScaleDependencies = {
     session: desktopSession,
     captureSession: desktopSession.captureSessionGuard,
     driverAvailable: async () => (await loadSerialBinding()) !== null,
@@ -43,17 +45,17 @@ export function registerScaleIpc(): void {
     readWeight,
   };
 
-  ipcMain.handle('scale:get-status', () =>
-    captureDesktopIpcSessionResult(() => getScaleStatus(deps))
+  handleTrusted('scale:get-status', () =>
+    captureDesktopIpcSessionResult(() => getScaleStatus(scaleDeps))
   );
-  ipcMain.handle('scale:get-settings', () =>
-    captureDesktopIpcSessionResult(() => getScaleSettings(deps))
+  handleTrusted('scale:get-settings', () =>
+    captureDesktopIpcSessionResult(() => getScaleSettings(scaleDeps))
   );
-  ipcMain.handle('scale:save-settings', (_event, config: unknown) =>
-    captureDesktopIpcSessionResult(() => saveScaleSettings(config, deps))
+  handleTrusted('scale:save-settings', (_event, config: unknown) =>
+    captureDesktopIpcSessionResult(() => saveScaleSettings(config, scaleDeps))
   );
-  ipcMain.handle('scale:test', (_event, config: unknown) =>
-    captureDesktopIpcSessionResult(() => testScale(config, deps))
+  handleTrusted('scale:test', (_event, config: unknown) =>
+    captureDesktopIpcSessionResult(() => testScale(config, scaleDeps))
   );
-  ipcMain.handle('scale:read', () => captureDesktopIpcSessionResult(() => readScale(deps)));
+  handleTrusted('scale:read', () => captureDesktopIpcSessionResult(() => readScale(scaleDeps)));
 }

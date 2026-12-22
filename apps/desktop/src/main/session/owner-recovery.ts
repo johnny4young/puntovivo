@@ -17,12 +17,14 @@ interface OwnerRecoveryDependencies extends MainFrameTrust {
 
 export type { OwnerRecoveryResult, OwnerRecoveryStatus };
 
-const UNAVAILABLE_STATUS: OwnerRecoveryStatus = {
+export const OWNER_RECOVERY_UNAVAILABLE_STATUS: OwnerRecoveryStatus = {
   available: false,
   mode: 'none',
   osAuthSupported: false,
   osAuthEnabled: false,
 };
+
+const UNAVAILABLE_STATUS = OWNER_RECOVERY_UNAVAILABLE_STATUS;
 
 const DEFAULT_PASSWORD_MIN_LENGTH = 4;
 

@@ -11,11 +11,11 @@
  * @module main/ipc/peripherals
  */
 
-import { ipcMain } from 'electron';
 import { sessionGateFailure } from './session-gate.js';
+import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
-export function registerPeripheralsIpc(): void {
-  ipcMain.handle('peripherals:dispatch-local-escpos', async (_event, payload) => {
+export function registerPeripheralsIpc(deps: { ipc: TrustedIpcRegistrar }): void {
+  deps.ipc.handleTrusted('peripherals:dispatch-local-escpos', async (_event, payload: unknown) => {
     // Same renderer-as-attacker posture as the db:*/sync:* handlers: the
     // bridge is a hardware actuator, so it must not be reachable before a
     // verified login registers a session ( vector 1). The bridge

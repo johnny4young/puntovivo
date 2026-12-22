@@ -82,18 +82,18 @@ test('main registers only retained sync channels, not raw database operations', 
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const registrations = new Map<string, (...args: unknown[]) => unknown>();
-  const exports: { registerDataBridgeIpc?: (deps: { log: object }) => void } = {};
+  const ipc = {
+    handleTrusted: (channel: string, handler: (...args: unknown[]) => unknown) =>
+      registrations.set(channel, handler),
+    onTrusted: () => {
+      throw new Error('Unexpected sync IPC registration');
+    },
+  };
+  const exports: { registerDataBridgeIpc?: (deps: { ipc: typeof ipc; log: object }) => void } = {};
   runInNewContext(compiled, {
     exports,
     require: (name: string) => {
       switch (name) {
-        case 'electron':
-          return {
-            ipcMain: {
-              handle: (channel: string, handler: (...args: unknown[]) => unknown) =>
-                registrations.set(channel, handler),
-            },
-          };
         case '../session/desktopSession.js':
         case '../runtime.js':
           return {};
@@ -112,7 +112,7 @@ test('main registers only retained sync channels, not raw database operations', 
     },
   });
   assert.ok(exports.registerDataBridgeIpc);
-  exports.registerDataBridgeIpc({ log: {} });
+  exports.registerDataBridgeIpc({ ipc, log: {} });
   assert.deepEqual([...registrations.keys()].sort(), ['sync:getStatus', 'sync:triggerSync']);
   assert.equal(registrations.get('sync:getStatus')!(undefined), 'status');
   assert.equal(registrations.get('sync:triggerSync')!(undefined), 'trigger');

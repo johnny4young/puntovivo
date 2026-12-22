@@ -11,7 +11,7 @@
  * @module main/ipc/print
  */
 
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import { join } from 'node:path';
 import * as desktopSession from '../session/desktopSession.js';
 import { captureDesktopIpcSessionResult } from './session-authorization.js';
@@ -31,6 +31,7 @@ import {
   settleWithin,
 } from './print-handler.js';
 import { getReceiptPrintSettings, type ReceiptPrintSettings } from './settings.js';
+import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
 // `print` is one of the frequent-error surfaces split out of
 // `electron-main` so operators can filter the stream by module=print
@@ -106,7 +107,8 @@ function printerPreferences() {
   return createSystemPrinterPreferences(join(app.getPath('userData'), 'printer-preferences'));
 }
 
-export function registerPrintIpc(): void {
+export function registerPrintIpc(deps: { ipc: TrustedIpcRegistrar }): void {
+  const { handleTrusted } = deps.ipc;
   function depsFor(sender: Electron.WebContents) {
     return {
       session: desktopSession,
@@ -126,10 +128,10 @@ export function registerPrintIpc(): void {
       throw error;
     }
   }
-  ipcMain.handle('list-system-printers', event =>
+  handleTrusted('list-system-printers', event =>
     captureDesktopIpcSessionResult(() => localized(() => listSystemPrinters(depsFor(event.sender))))
   );
-  ipcMain.handle('select-system-printer', (event, name: unknown) =>
+  handleTrusted('select-system-printer', (event, name: unknown) =>
     captureDesktopIpcSessionResult(() =>
       localized(() => selectSystemPrinter(name, depsFor(event.sender)))
     )
@@ -140,16 +142,16 @@ export function registerPrintIpc(): void {
     logError: (error: unknown) => printLog.error({ err: error }, 'receipt printing failed'),
     t,
   };
-  ipcMain.handle('test-system-printer', () =>
+  handleTrusted('test-system-printer', () =>
     handlePrintReceiptRequest(
       `<html><head><style>@page{margin:0}body{font:12px monospace;max-width:48mm;overflow-wrap:anywhere}p{margin:8px 0}</style></head><body><h1>Puntovivo</h1><p>${t('print.testReceipt')}</p><p>58 mm / 80 mm</p><p>1234567890 1234567890</p></body></html>`,
       { ...handlerDeps, loadSettings: async () => ({ silent: false, printBackground: true }) }
     )
   );
-  ipcMain.handle('print-receipt', (_event, receiptHtml: unknown) =>
+  handleTrusted('print-receipt', (_event, receiptHtml: unknown) =>
     handlePrintReceiptRequest(receiptHtml, handlerDeps)
   );
-  ipcMain.handle('print-document', (_event, documentHtml: unknown) =>
+  handleTrusted('print-document', (_event, documentHtml: unknown) =>
     handlePrintReceiptRequest(documentHtml, {
       ...handlerDeps,
       printReceipt: html => printDocument(html),
