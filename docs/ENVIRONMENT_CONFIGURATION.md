@@ -97,11 +97,11 @@ Variables. See [Observability](./OBSERVABILITY.md#configuration).
 
 ### Desktop / Electron runtime
 
-| Variable                             | Default                 | Purpose                                                         |
-| ------------------------------------ | ----------------------- | --------------------------------------------------------------- |
-| `WEB_DEV_SERVER_URL`                 | `http://localhost:3000` | Renderer URL in desktop development mode                        |
-| `PUNTOVIVO_OPEN_DEVTOOLS`            | unset                   | `true` opens DevTools at startup. Ignored in packaged builds.   |
-| `PUNTOVIVO_SERVER_WORKER_MAX_OLD_MB` | `384`                   | Old-generation heap cap, in MB, for the embedded server worker. |
+| Variable                             | Default                 | Purpose                                                                                                                                                                               |
+| ------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WEB_DEV_SERVER_URL`                 | `http://localhost:3000` | Renderer URL in desktop development mode. Must be a loopback host (`localhost`, `127.0.0.1` or `[::1]`); from any other host the window loads but every desktop IPC call is rejected. |
+| `PUNTOVIVO_OPEN_DEVTOOLS`            | unset                   | `true` opens DevTools at startup. Ignored in packaged builds.                                                                                                                         |
+| `PUNTOVIVO_SERVER_WORKER_MAX_OLD_MB` | `384`                   | Old-generation heap cap, in MB, for the embedded server worker.                                                                                                                       |
 
 ### Updates
 

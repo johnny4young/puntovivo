@@ -12,7 +12,7 @@ import type { PuntovivoLogger } from '@puntovivo/server';
 import { t } from './i18n';
 import { isAllowedExternalUrl } from './external-url-policy.js';
 import {
-  isPackagedRendererUrl,
+  isPackagedEntryDocumentUrl,
   PACKAGED_RENDERER_ENTRY_URL,
   resolveCustomerDisplayRendererUrl,
 } from './renderer-protocol.js';
@@ -236,7 +236,7 @@ export function createWindowLifecycle({
       try {
         const url = new URL(target);
         if (isDev) return url.origin === new URL(webDevServerUrl).origin;
-        return isPackagedRendererUrl(target);
+        return isPackagedEntryDocumentUrl(target);
       } catch {
         return false;
       }
