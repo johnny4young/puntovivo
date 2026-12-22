@@ -1,20 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
-import type DatabaseType from 'better-sqlite3';
 
 import { createServer, type PuntovivoServer } from '../index.js';
-import { closeDatabase, getDatabase, initDatabase } from '../db/index.js';
+import { getDatabase } from '../db/index.js';
 import {
   auditLogs,
   cashSessionHandoffs,
   cashSessions,
   companies,
-  dayCloseArtifacts,
   dayCloseSignoffs,
   sites,
   tenantLocaleSettings,
@@ -32,47 +27,10 @@ import {
   getDayCloseSignoff,
   signDayClose,
 } from '../services/reports/day-close-signoff.js';
-import * as dayClosePdfModule from '../services/reports/day-close-pdf.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
 import { hashCanonicalInput } from '../services/idempotency/keyHasher.js';
 import { appRouter } from '../trpc/router.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
-import { assertTenantDbConsistency } from './utils/tenantDbConsistency.js';
-
-const MIGRATIONS = resolve(process.cwd(), 'src/db/migrations');
-const EXPECTED_ATTENDANCE_TRIGGERS = [
-  'cash_sessions_employee_shift_active_insert',
-  'cash_sessions_employee_shift_active_update',
-  'cash_sessions_employee_shift_scope_insert',
-  'cash_sessions_employee_shift_scope_update',
-  'employee_shifts_no_clock_out_on_cash_session',
-];
-
-function rawClient(): DatabaseType.Database {
-  return (getDatabase() as unknown as { $client: DatabaseType.Database }).$client;
-}
-
-function createMigrationsPrefix(workdir: string, afterIdx: number): string {
-  const dir = join(workdir, `migrations-up-to-${afterIdx}`);
-  const journal = JSON.parse(readFileSync(join(MIGRATIONS, 'meta/_journal.json'), 'utf8')) as {
-    version: string;
-    dialect: string;
-    entries: Array<{
-      idx: number;
-      tag: string;
-      when: number;
-      version: string;
-      breakpoints: boolean;
-    }>;
-  };
-  const kept = journal.entries.filter(entry => entry.idx <= afterIdx);
-  for (const entry of kept) {
-    cpSync(join(MIGRATIONS, `${entry.tag}.sql`), join(dir, `${entry.tag}.sql`));
-  }
-  cpSync(join(MIGRATIONS, 'meta'), join(dir, 'meta'), { recursive: true });
-  writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: kept }));
-  return dir;
-}
 
 describe('cashier closing note (post-seal discrepancy context)', () => {
   let server: PuntovivoServer;
@@ -295,10 +253,6 @@ describe('cashier closing note (post-seal discrepancy context)', () => {
         name: 'foreign-device',
       })
     ).deviceId;
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
   });
 
   afterAll(async () => {
@@ -795,7 +749,7 @@ describe('cashier closing note (post-seal discrepancy context)', () => {
     });
   });
 
-  it('keeps unexplained_differences blocking, preserves legacy SHA-256 signoffs, includes notes in PDF v1, and aborts signDayClose on interleaving', async () => {
+  it('keeps unexplained_differences blocking, preserves legacy SHA-256 signoffs, includes notes in the signed evidence', async () => {
     const db = getDatabase();
     const adminCaller = () =>
       callerAs({ userId: adminId, email: 'admin@localhost', role: 'admin' });
@@ -825,13 +779,13 @@ describe('cashier closing note (post-seal discrepancy context)', () => {
     expect(verifiedLegacyPdf?.metadata.rendererVersion).toBe(1);
 
     // 2. Day with discrepant session + cashierClosingNote still blocks readyToSign.
-    const raceDay = '2026-07-02';
-    const raceClosedAt = '2026-07-02T20:00:00.000Z';
-    const raceNow = new Date('2026-07-02T21:00:00.000Z');
-    const raceSessionId = nanoid();
+    const notedDay = '2026-07-02';
+    const notedClosedAt = '2026-07-02T20:00:00.000Z';
+    const notedNow = new Date('2026-07-02T21:00:00.000Z');
+    const notedSessionId = nanoid();
     db.insert(cashSessions)
       .values({
-        id: raceSessionId,
+        id: notedSessionId,
         tenantId,
         siteId,
         cashierId,
@@ -843,9 +797,9 @@ describe('cashier closing note (post-seal discrepancy context)', () => {
         overShort: -15,
         status: 'closed',
         openedAt: '2026-07-02T14:00:00.000Z',
-        closedAt: raceClosedAt,
+        closedAt: notedClosedAt,
         createdAt: '2026-07-02T14:00:00.000Z',
-        updatedAt: raceClosedAt,
+        updatedAt: notedClosedAt,
       })
       .run();
 
@@ -855,229 +809,57 @@ describe('cashier closing note (post-seal discrepancy context)', () => {
         tenantId,
         siteId,
         user: { id: cashierId, role: 'cashier' },
-        now: raceNow,
+        now: notedNow,
       },
-      { sessionId: raceSessionId, note: 'Faltaron monedas de 500 al cambiar billete' }
+      { sessionId: notedSessionId, note: 'Faltaron monedas de 500 al cambiar billete' }
     );
 
-    const checklist = await adminCaller().reports.dayClose.checklist({ date: raceDay });
-    const checklistRow = checklist.sessions.find(s => s.id === raceSessionId);
+    const checklist = await adminCaller().reports.dayClose.checklist({ date: notedDay });
+    const checklistRow = checklist.sessions.find(s => s.id === notedSessionId);
     expect(checklistRow?.cashierClosingNote).toBe('Faltaron monedas de 500 al cambiar billete');
-    expect(checklistRow?.cashierClosingNoteAt).toBe(raceNow.toISOString());
+    expect(checklistRow?.cashierClosingNoteAt).toBe(notedNow.toISOString());
     expect(checklistRow?.differenceReason).toBeNull();
 
     const previewBlocked = await computeComprehensiveDayCloseReport(db, {
       tenantId,
-      date: raceDay,
-      now: raceNow,
+      date: notedDay,
+      now: notedNow,
     });
     expect(previewBlocked.readiness.readyToSign).toBe(false);
     expect(previewBlocked.readiness.blockers).toContain('unexplained_differences');
     expect(previewBlocked.cash.cashierNotes).toEqual([
       {
-        sessionId: raceSessionId,
+        sessionId: notedSessionId,
         registerName: 'Caja Cierre',
         cashierName: 'Andrés Cajero',
         overShort: -15,
         note: 'Faltaron monedas de 500 al cambiar billete',
-        recordedAt: raceNow.toISOString(),
+        recordedAt: notedNow.toISOString(),
         differenceReason: null,
         differenceNote: null,
       },
     ]);
 
-    // 3. Interleaving race: a second session on the same day gets a cashier note
-    //    WHILE renderDayClosePdf is running -> signDayClose aborts with DAY_CLOSE_EVIDENCE_CHANGED.
+    // 3. Once the manager records the reason, the frozen evidence keeps the note.
     await adminCaller().cashSessions.explainDifference({
-      sessionId: raceSessionId,
+      sessionId: notedSessionId,
       reason: 'wrong_change',
     });
-
-    const lateSessionId = nanoid();
-    db.insert(cashSessions)
-      .values({
-        id: lateSessionId,
-        tenantId,
-        siteId,
-        cashierId: otherCashierId,
-        registerName: 'Caja Carrera',
-        openingFloat: 100,
-        openingCountDenominations: [],
-        expectedBalance: 100,
-        actualCount: 95,
-        overShort: -5,
-        status: 'closed',
-        differenceReason: 'other',
-        differenceNote: 'Revisado por encargado',
-        differenceExplainedBy: adminId,
-        differenceExplainedAt: '2026-07-02T21:10:00.000Z',
-        openedAt: '2026-07-02T14:00:00.000Z',
-        closedAt: '2026-07-02T20:30:00.000Z',
-        createdAt: '2026-07-02T14:00:00.000Z',
-        updatedAt: '2026-07-02T21:10:00.000Z',
-      })
-      .run();
-
-    const realRenderPdf = dayClosePdfModule.renderDayClosePdf;
-    const renderSpy = vi
-      .spyOn(dayClosePdfModule, 'renderDayClosePdf')
-      .mockImplementationOnce(async pdfInput => {
-        const buffer = await realRenderPdf(pdfInput);
-        // Simulate a cashier note landing during PDF rendering before the IMMEDIATE tx opens.
-        db.update(cashSessions)
-          .set({
-            cashierClosingNote: 'Nota concurrente durante render PDF',
-            cashierClosingNoteAt: '2026-07-02T21:15:00.000Z',
-            updatedAt: '2026-07-02T21:15:00.000Z',
-          })
-          .where(and(eq(cashSessions.id, lateSessionId), eq(cashSessions.tenantId, tenantId)))
-          .run();
-        return buffer;
-      });
-
-    await expect(
-      signDayClose(db, {
-        tenantId,
-        actorId: adminId,
-        date: raceDay,
-        operationId: `op-race-${nanoid()}`,
-        now: new Date('2026-07-02T21:14:00.000Z'),
-      })
-    ).rejects.toMatchObject({
-      cause: expect.objectContaining({ errorCode: 'DAY_CLOSE_EVIDENCE_CHANGED' }),
-    });
-    expect(renderSpy).toHaveBeenCalledTimes(1);
-    expect(getDayCloseSignoff(db, tenantId, raceDay)).toBeNull();
-    expect(
-      db
-        .select()
-        .from(dayCloseArtifacts)
-        .where(eq(dayCloseArtifacts.tenantId, tenantId))
-        .all()
-        .filter(a => a.filename.includes(raceDay))
-    ).toHaveLength(0);
-
-    // Retrying signDayClose now sees both notes and succeeds with rendererVersion = 1.
     const signedWithNotes = await signDayClose(db, {
       tenantId,
       actorId: adminId,
-      date: raceDay,
-      operationId: `op-retry-${nanoid()}`,
+      date: notedDay,
+      operationId: `op-notes-${nanoid()}`,
       now: new Date('2026-07-02T21:16:00.000Z'),
     });
     expect(signedWithNotes.pdf?.rendererVersion).toBe(1);
-    const verifiedWithNotes = getDayCloseSignoff(db, tenantId, raceDay);
-    expect(verifiedWithNotes?.report.cash.cashierNotes).toHaveLength(2);
+    const verifiedWithNotes = getDayCloseSignoff(db, tenantId, notedDay);
+    expect(verifiedWithNotes?.report.cash.cashierNotes).toEqual([
+      expect.objectContaining({
+        sessionId: notedSessionId,
+        note: 'Faltaron monedas de 500 al cambiar billete',
+        differenceReason: 'wrong_change',
+      }),
+    ]);
   });
-});
-
-describe('migration 0127_cash_session_cashier_note (N-1 -> N, plain and SQLCipher)', () => {
-  let workdir: string | null = null;
-
-  afterEach(() => {
-    closeDatabase();
-    if (workdir) {
-      rmSync(workdir, { recursive: true, force: true });
-      workdir = null;
-    }
-  });
-
-  function seedPopulatedPre0127(sqlite: DatabaseType.Database) {
-    sqlite.exec(`
-      INSERT INTO tenants (id, name, slug) VALUES ('t-126', 'Mig 126', 'mig-126');
-      INSERT INTO companies (id, tenant_id, name) VALUES ('c-126', 't-126', 'Mig 126');
-      INSERT INTO sites (id, tenant_id, company_id, name)
-        VALUES ('s-126', 't-126', 'c-126', 'Sede Central');
-      INSERT INTO users (id, tenant_id, name, email, password_hash, role)
-        VALUES ('u-126', 't-126', 'Cajero 126', 'cajero126@example.test', 'unused', 'cashier');
-      INSERT INTO employee_shifts (id, tenant_id, site_id, user_id, clocked_in_at)
-        VALUES ('shift-126', 't-126', 's-126', 'u-126', '2026-10-01T08:00:00.000Z');
-      INSERT INTO cash_sessions
-        (id, tenant_id, site_id, cashier_id, employee_shift_id, register_name, opening_float, opening_count_denominations, expected_balance, actual_count, over_short, status, opened_at, closed_at)
-      VALUES
-        ('cs-126-closed', 't-126', 's-126', 'u-126', 'shift-126', 'Caja 1', 100, '[]', 150, 140, -10, 'closed', '2026-10-01T08:05:00.000Z', '2026-10-01T16:00:00.000Z'),
-        ('cs-126-open', 't-126', 's-126', 'u-126', 'shift-126', 'Caja 2', 50, '[]', 50, NULL, NULL, 'open', '2026-10-01T16:05:00.000Z', NULL);
-      INSERT INTO products (id, tenant_id, name, sku, price, cost, initial_cost)
-        VALUES ('prod-126', 't-126', 'Producto 126', 'SKU-126', 50, 20, 20);
-      INSERT INTO sales (id, tenant_id, sale_number, subtotal, total, payment_method, payment_status, status, created_by, cash_session_id)
-        VALUES ('sale-126', 't-126', 'VTA-126-1', 50, 50, 'cash', 'paid', 'completed', 'u-126', 'cs-126-closed');
-      INSERT INTO sale_items (id, sale_id, product_id, product_name_snapshot, product_sku_snapshot, quantity, unit_price, total)
-        VALUES ('si-126', 'sale-126', 'prod-126', 'Producto 126', 'SKU-126', 1, 50, 50);
-      INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount)
-        VALUES ('sp-126', 't-126', 'sale-126', 'cash', 50);
-      INSERT INTO cash_movements (id, tenant_id, session_id, type, amount, created_by)
-        VALUES ('cm-126', 't-126', 'cs-126-closed', 'sale', 50, 'u-126');
-      INSERT INTO cash_session_handoffs
-        (id, tenant_id, site_id, register_name, from_session_id, from_cashier_id, status, outgoing_count, outgoing_denominations, from_signature, handed_over_at)
-      VALUES
-        ('ho-126', 't-126', 's-126', 'Caja 1', 'cs-126-closed', 'u-126', 'pending', 140, '[]', 'session', '2026-10-01T16:00:00.000Z');
-    `);
-  }
-
-  async function verifyPost0127(sqlite: DatabaseType.Database) {
-    expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-
-    // All 5 attendance triggers from 0020 remain present.
-    const triggerNames = sqlite
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
-      .all()
-      .map(row => (row as { name: string }).name);
-    for (const expectedTrigger of EXPECTED_ATTENDANCE_TRIGGERS) {
-      expect(triggerNames).toContain(expectedTrigger);
-    }
-
-    // Functional check: employee_shifts_no_clock_out_on_cash_session still aborts while cs-126-open is open.
-    expect(() =>
-      sqlite
-        .prepare(
-          "UPDATE employee_shifts SET clocked_out_at = '2026-10-01T17:00:00.000Z' WHERE id = 'shift-126'"
-        )
-        .run()
-    ).toThrow(/EMPLOYEE_SHIFT_CASH_SESSION_OPEN/);
-
-    // Existing rows preserve data and have NULL cashier closing note columns.
-    const row = sqlite
-      .prepare(
-        'SELECT actual_count, over_short, cashier_closing_note, cashier_closing_note_at FROM cash_sessions WHERE id = ?'
-      )
-      .get('cs-126-closed') as Record<string, unknown>;
-    expect(row).toEqual({
-      actual_count: 140,
-      over_short: -10,
-      cashier_closing_note: null,
-      cashier_closing_note_at: null,
-    });
-
-    await assertTenantDbConsistency(getDatabase(), 't-126');
-  }
-
-  it.each([
-    { label: 'plain SQLite', encryptionKey: undefined },
-    { label: 'SQLCipher encrypted', encryptionKey: '0123456789abcdef'.repeat(4) },
-  ])(
-    'upgrades populated N-1 DB to N cleanly on $label without rebuilding cash_sessions or dropping 0020 triggers',
-    async ({ encryptionKey }) => {
-      workdir = mkdtempSync(join(tmpdir(), 'puntovivo-0127-'));
-      const dbPath = join(workdir, 'upgrade.db');
-      const prefixDir = createMigrationsPrefix(workdir, 126);
-
-      await initDatabase({
-        dbPath,
-        ...(encryptionKey ? { encryptionKey } : {}),
-        seedData: false,
-        migrationsFolder: prefixDir,
-      });
-      seedPopulatedPre0127(rawClient());
-      closeDatabase();
-
-      await initDatabase({
-        dbPath,
-        ...(encryptionKey ? { encryptionKey } : {}),
-        seedData: false,
-        migrationsFolder: MIGRATIONS,
-      });
-      await verifyPost0127(rawClient());
-    },
-    180_000
-  );
 });

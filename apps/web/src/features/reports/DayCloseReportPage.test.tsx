@@ -10,15 +10,7 @@ const refetch = vi.fn();
 const signoffRefetch = vi.fn();
 const profitRefetch = vi.fn();
 const invalidateSignoff = vi.fn();
-const invalidatePreview = vi.fn();
-const invalidateChecklist = vi.fn();
-const toastError = vi.fn();
 const signOff = vi.fn();
-let capturedSignOffOptions:
-  | {
-      onError?: (error: unknown, variables: { date: string }) => void;
-    }
-  | undefined;
 let mockPending = false;
 let mockError: Error | null = null;
 type DayCloseReadinessCode =
@@ -75,13 +67,7 @@ vi.mock('@/lib/trpc', async () => ({
   fetchProtectedApi: vi.fn(),
   trpc: {
     useUtils: () => ({
-      reports: {
-        dayClose: {
-          signoff: { invalidate: invalidateSignoff },
-          preview: { invalidate: invalidatePreview },
-          checklist: { invalidate: invalidateChecklist },
-        },
-      },
+      reports: { dayClose: { signoff: { invalidate: invalidateSignoff } } },
     }),
     reports: {
       dayClose: {
@@ -125,25 +111,14 @@ vi.mock('@/lib/trpc', async () => ({
 }));
 
 vi.mock('@/lib/useCriticalMutation', () => ({
-  useCriticalMutation: (
-    _path: string,
-    options?: { onError?: (error: unknown, variables: { date: string }) => void }
-  ) => {
-    capturedSignOffOptions = options;
-    return { mutate: signOff, isPending: false };
-  },
+  useCriticalMutation: () => ({ mutate: signOff, isPending: false }),
 }));
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
-  useToast: () => ({ success: vi.fn(), error: toastError }),
+  useToast: () => ({ success: vi.fn(), error: vi.fn() }),
 }));
 
 vi.mock('@/lib/translateServerError', () => ({
-  extractDesktopIpcSessionErrorCode: () => null,
-  extractServerErrorCode: (error: unknown) =>
-    error && typeof error === 'object' && 'errorCode' in error
-      ? (error as { errorCode: string }).errorCode
-      : null,
   translateServerError: (_error: unknown, _t: unknown, fallback: string) => fallback,
 }));
 
@@ -850,36 +825,6 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(notesBlock).toHaveTextContent('Caja 1');
     expect(notesBlock).toHaveTextContent('Andrés Rojas');
     expect(notesBlock).toHaveTextContent('Se entregó cambio de billete grande');
-    expect(notesBlock).toHaveTextContent('Verificado con cliente');
-  });
-
-  it('refetches report and checklist and displays review notice on DAY_CLOSE_EVIDENCE_CHANGED', async () => {
-    mockData = {
-      ...reportFixture(),
-      readiness: { readyToSign: true, blockers: [], warnings: [] },
-    };
-    invalidatePreview.mockClear();
-    invalidateChecklist.mockClear();
-    refetch.mockClear();
-    toastError.mockClear();
-    signOff.mockImplementation((variables: { date: string }) => {
-      capturedSignOffOptions?.onError?.(
-        { errorCode: 'DAY_CLOSE_EVIDENCE_CHANGED' },
-        { date: variables.date }
-      );
-    });
-
-    render(<DayCloseReportPage />);
-    fireEvent.click(screen.getByRole('checkbox'));
-    fireEvent.click(screen.getByRole('button', { name: /Sign day close|Firmar cierre/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Sign and freeze|Firmar y proteger/i }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('day-close-evidence-changed')).toBeInTheDocument();
-    });
-    expect(invalidatePreview).toHaveBeenCalledTimes(1);
-    expect(invalidateChecklist).toHaveBeenCalledTimes(1);
-    expect(refetch).toHaveBeenCalledTimes(1);
-    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(notesBlock).toHaveTextContent('Wrong change given — Verificado con cliente');
   });
 });

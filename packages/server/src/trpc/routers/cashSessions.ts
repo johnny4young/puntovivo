@@ -669,14 +669,6 @@ export const cashSessionsRouter = router({
   submitCashierClosingNote: criticalCommandCashierManagerOrAdminProcedure
     .input(submitCashierClosingNoteInput)
     .mutation(async ({ ctx, input }) => {
-      if (ctx.pairedSiteId) {
-        const targetSession = await getCashSessionAccessRecord(
-          ctx.db,
-          ctx.tenantId,
-          input.sessionId
-        );
-        if (targetSession) assertPairedDeviceRecordSite(ctx, targetSession.siteId);
-      }
       const cc = asCriticalCommandContext(ctx);
       return submitCashierClosingNote(
         {

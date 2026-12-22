@@ -128,8 +128,8 @@ export async function computeDayCloseChecklist(
         hasDifference: closedInWindow && hasCashDifference(row.overShort),
         differenceReason: closedInWindow ? row.differenceReason : null,
         differenceNote: closedInWindow ? row.differenceNote : null,
-        cashierClosingNote: closedInWindow ? (row.cashierClosingNote ?? null) : null,
-        cashierClosingNoteAt: closedInWindow ? (row.cashierClosingNoteAt ?? null) : null,
+        cashierClosingNote: closedInWindow ? row.cashierClosingNote : null,
+        cashierClosingNoteAt: closedInWindow ? row.cashierClosingNoteAt : null,
       };
     }),
     drafts: draftRows.map(row => ({

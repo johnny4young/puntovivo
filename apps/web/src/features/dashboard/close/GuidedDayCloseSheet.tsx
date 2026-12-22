@@ -95,13 +95,8 @@ export function GuidedDayCloseSheet({
     },
     onError: onErrorToast(toast, t, {
       titleKey: 'dayCloseGuide:errors.sign',
-      extra: (_description, error) => {
-        const code = extractServerErrorCode(error);
-        signature.setInvalid(code === 'DAY_CLOSE_PIN_INVALID');
-        if (code === 'DAY_CLOSE_EVIDENCE_CHANGED') {
-          void refreshChecklist();
-        }
-      },
+      extra: (_description, error) =>
+        signature.setInvalid(extractServerErrorCode(error) === 'DAY_CLOSE_PIN_INVALID'),
     }),
   });
 

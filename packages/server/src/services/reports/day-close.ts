@@ -387,15 +387,13 @@ export function computeDayCloseSummary(
       status: session.status,
       closedAt: session.closedAt,
       overShort,
-      cashierClosingNote: session.cashierClosingNote ?? null,
-      differenceReason: session.differenceReason ?? null,
+      cashierClosingNote: session.cashierClosingNote,
+      differenceReason: session.differenceReason,
     },
     actorUserId: input.viewerUserId,
     timeZone: input.timeZone ?? 'UTC',
     nowMs: (input.now ?? new Date()).getTime(),
   });
-  const canSeeCashierNote =
-    session.cashierId === input.viewerUserId || input.canViewAnyCashierSession;
 
   return {
     session: {
@@ -404,8 +402,8 @@ export function computeDayCloseSummary(
       actualCount: session.actualCount ?? null,
       overShort,
       balanced: Math.abs(overShort ?? 0) <= DAY_CLOSE_BALANCED_EPSILON,
-      cashierClosingNote: canSeeCashierNote ? (session.cashierClosingNote ?? null) : null,
-      cashierClosingNoteAt: canSeeCashierNote ? (session.cashierClosingNoteAt ?? null) : null,
+      cashierClosingNote: session.cashierClosingNote,
+      cashierClosingNoteAt: session.cashierClosingNoteAt,
       canSubmitCashierClosingNote: noteEligibility.eligible,
     },
     previousWeek,

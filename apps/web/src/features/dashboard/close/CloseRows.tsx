@@ -168,18 +168,16 @@ export function DifferenceRow({
             : undefined
       }
       beforeActions={
-        session.cashierClosingNote ? (
+        session.cashierClosingNote && session.cashierClosingNoteAt ? (
           <div className="w-full pl-10" data-testid={`day-close-cashier-note-${session.id}`}>
             <div className="rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-fg3">
                 <span>{t('difference.cashierNoteTitle')}</span>
                 <span>
-                  {session.cashierClosingNoteAt
-                    ? t('difference.cashierNoteMeta', {
-                        name: session.cashierName,
-                        time: formatTime(session.cashierClosingNoteAt),
-                      })
-                    : t('difference.cashierNoteMetaNoTime', { name: session.cashierName })}
+                  {t('difference.cashierNoteMeta', {
+                    name: session.cashierName,
+                    time: formatTime(session.cashierClosingNoteAt),
+                  })}
                 </span>
               </div>
               <p className="mt-1 whitespace-pre-wrap text-fg1">{session.cashierClosingNote}</p>

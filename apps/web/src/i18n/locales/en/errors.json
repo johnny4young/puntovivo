@@ -62,7 +62,6 @@
     "DAY_CLOSE_NOT_READY": "Resolve every blocking item before signing this business day.",
     "DAY_CLOSE_PIN_INVALID": "That PIN does not match. Try again or sign on screen.",
     "DAY_CLOSE_SIGNOFF_INTEGRITY_FAILED": "The signed day-close evidence failed its integrity check. Stop and contact support.",
-    "DAY_CLOSE_EVIDENCE_CHANGED": "A cashier closing note was recorded while preparing the sign-off. Review the updated notes and sign again.",
     "CASHIER_CLOSING_NOTE_NOT_ALLOWED": "Only the owning cashier can add a closing note after a direct shift close with a difference.",
     "CASHIER_CLOSING_NOTE_ALREADY_RECORDED": "This shift already has a recorded closing note and cannot be edited.",
     "CASHIER_CLOSING_NOTE_WINDOW_EXPIRED": "The window to add a closing note for this shift has expired or the difference was already reviewed.",

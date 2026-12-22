@@ -159,8 +159,7 @@
       "pdfDownloadError": "The signed PDF could not be verified and downloaded",
       "successTitle": "Day close signed",
       "successDescription": "The immutable report and its audit evidence were saved.",
-      "errorTitle": "The day close could not be signed",
-      "evidenceChanged": "A new cashier note was recorded. Review the updated notes and sign again."
+      "errorTitle": "The day close could not be signed"
     },
     "kpis": {
       "netRevenue": "Net revenue",
@@ -203,12 +202,7 @@
     "cashierNotes": {
       "title": "Cashier closing notes",
       "unknownCashier": "Cashier",
-      "verdict": "Manager reason: {{reason}}",
-      "reasons": {
-        "wrong_change": "Wrong change given",
-        "unrecorded_withdrawal": "Unrecorded withdrawal",
-        "other": "Other"
-      }
+      "verdict": "Manager reason: {{reason}}"
     },
     "payments": {
       "method": "Tender",
