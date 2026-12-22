@@ -164,6 +164,7 @@ jobs:
               - 'playwright.web.config.ts'
               - 'scripts/web-e2e-env.mjs'
             pharmacy_electron_roles:
+              - 'apps/desktop/electron-builder.yml'
               - 'e2e/shared/**'
               - 'e2e/electron/pharmacy-roles.spec.ts'
               # Harness/config changes can break the same hosted launch.

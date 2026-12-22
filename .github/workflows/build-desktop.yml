@@ -59,8 +59,8 @@ env:
   # Baseline for scripts/verify-safe-storage-upgrade.mjs, which fails closed if
   # neither Electron nor apps/desktop/src/main/db-key-store.ts differs from it.
   # Bump both only in a PR that upgrades Electron or changes db-key-store.ts.
-  PREVIOUS_ELECTRON: 43.8.3
-  PREVIOUS_RELEASE: v1.15.6
+  PREVIOUS_ELECTRON: 45.2.2
+  PREVIOUS_RELEASE: v1.23.0
   GIT_CONFIG_COUNT: '2'
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
