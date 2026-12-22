@@ -81,6 +81,7 @@
     "cash_session.explain_difference": "Cash difference explained",
     "inventory.adjust_stock": "Stock adjusted",
     "inventory.revalue": "Inventory revalued",
+    "inventory_lot.adjust_unit_cost": "Lot unit cost adjusted",
     "inventory.count.create": "Blind count started",
     "inventory.count.save": "Blind count progress saved",
     "inventory.count.submit": "Blind count submitted",

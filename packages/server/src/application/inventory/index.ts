@@ -1,6 +1,11 @@
 /** Inventory stock mutation use-case boundary. */
 export { adjustInventoryStock } from './adjustInventoryStock.js';
+export {
+  adjustUntouchedLotUnitCost,
+  evaluateUntouchedLotEligibility,
+} from './adjustUntouchedLotUnitCost.js';
 export { createInventoryMovement } from './createInventoryMovement.js';
+export { resolveMovementSource } from './resolveMovementSource.js';
 export { createInventoryTransfer } from './createInventoryTransfer.js';
 export { executeInventoryTransformation } from './executeInventoryTransformation.js';
 export {

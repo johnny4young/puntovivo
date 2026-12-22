@@ -81,6 +81,7 @@
     "cash_session.explain_difference": "Diferencia de caja explicada",
     "inventory.adjust_stock": "Stock ajustado",
     "inventory.revalue": "Inventario revalorado",
+    "inventory_lot.adjust_unit_cost": "Costo unitario de lote ajustado",
     "inventory.count.create": "Conteo ciego iniciado",
     "inventory.count.save": "Avance del conteo ciego guardado",
     "inventory.count.submit": "Conteo ciego enviado",

@@ -98,6 +98,7 @@ export type CriticalCommandPath =
   | 'inventory.adjustStock'
   | 'inventory.createMovement'
   | 'inventoryLots.receive'
+  | 'inventoryLots.adjustUntouchedUnitCost'
   | 'inventory.createCountSession'
   | 'inventory.saveCountSession'
   | 'inventory.submitCountSession'

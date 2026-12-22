@@ -50,9 +50,16 @@ export const activeSuggestionsInput = z
   })
   .optional();
 
+export const adjustUntouchedUnitCostInput = z.object({
+  lotId: z.string().min(1, 'Lot id is required'),
+  newUnitCost: z.number().finite().min(0, 'Unit cost cannot be negative'),
+  reason: z.string().trim().min(5, 'A reason is required').max(300),
+});
+
 export type ReceiveLotInputSchema = z.infer<typeof receiveLotInput>;
 export type ListLotsInputSchema = z.infer<typeof listLotsInput>;
 export type ExpiringLotsInputSchema = z.infer<typeof expiringLotsInput>;
 export type SuggestDiscountInputSchema = z.infer<typeof suggestDiscountInput>;
 export type DismissSuggestionInputSchema = z.infer<typeof dismissSuggestionInput>;
 export type ActiveSuggestionsInputSchema = z.infer<typeof activeSuggestionsInput>;
+export type AdjustUntouchedUnitCostInput = z.infer<typeof adjustUntouchedUnitCostInput>;

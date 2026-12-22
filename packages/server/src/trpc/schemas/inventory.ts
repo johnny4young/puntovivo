@@ -157,6 +157,50 @@ export const listReplenishmentSuggestionsInput = paginationInput.extend({
   search: z.string().trim().min(1).max(120).optional(),
 });
 
+export const resolveMovementSourceInput = z.object({
+  movementId: z.string().min(1, 'Movement ID is required'),
+});
+
+export const untouchedLotBlockedReasonEnum = z.enum([
+  'consumed',
+  'not_active',
+  'recalled',
+  'active_count',
+  'blended_lot',
+  'origin_not_verifiable',
+  'legacy_valuation_unadopted',
+  'payable_linked',
+  'voided_purchase',
+]);
+
+export const resolveMovementSourceOutput = z.object({
+  source: z
+    .object({
+      kind: z.enum(['sale', 'purchase', 'transfer', 'return']),
+      id: z.string(),
+      parentId: z.string().nullable(),
+      parentKind: z.enum(['sale', 'purchase']).nullable(),
+      label: z.string(),
+      canOpen: z.boolean(),
+    })
+    .nullable(),
+  lots: z.array(
+    z.object({
+      id: z.string(),
+      lotNumber: z.string(),
+      siteId: z.string(),
+      productId: z.string(),
+      onHand: z.number(),
+      unitCost: z.number(),
+      carryingValueCents: z.number().nullable(),
+      status: z.string(),
+      canAdjustUnitCost: z.boolean(),
+      blockedReason: untouchedLotBlockedReasonEnum.nullable(),
+      hasLinkedPayable: z.boolean(),
+    })
+  ),
+});
+
 export type ListMovementsInput = z.infer<typeof listMovementsInput>;
 export type ListStockInput = z.infer<typeof listStockInput>;
 export type ListEntriesInput = z.infer<typeof listEntriesInput>;
@@ -171,3 +215,6 @@ export type SubmitInventoryCountInput = z.infer<typeof submitInventoryCountInput
 export type ApproveInventoryCountInput = z.infer<typeof approveInventoryCountInput>;
 export type RejectInventoryCountInput = z.infer<typeof rejectInventoryCountInput>;
 export type ListReplenishmentSuggestionsInput = z.infer<typeof listReplenishmentSuggestionsInput>;
+export type ResolveMovementSourceInput = z.infer<typeof resolveMovementSourceInput>;
+export type UntouchedLotBlockedReason = z.infer<typeof untouchedLotBlockedReasonEnum>;
+export type ResolveMovementSourceOutput = z.infer<typeof resolveMovementSourceOutput>;

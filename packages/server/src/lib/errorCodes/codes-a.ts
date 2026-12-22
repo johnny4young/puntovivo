@@ -571,6 +571,14 @@ export const SERVER_ERROR_CODES_A = {
   /** the referenced lot does not exist under the caller's tenant
    * (cross-tenant probes land here too). details: { lotId }. */
   LOT_NOT_FOUND: 'LOT_NOT_FOUND',
+  /** Lot already has sales, transfers, returns, transformations, or count variances. */
+  LOT_UNIT_COST_ADJUSTMENT_CONSUMED: 'LOT_UNIT_COST_ADJUSTMENT_CONSUMED',
+  /** Lot is inactive, recalled, blended, legacy, under active count, or lacks a verifiable origin. */
+  LOT_UNIT_COST_ADJUSTMENT_BLOCKED: 'LOT_UNIT_COST_ADJUSTMENT_BLOCKED',
+  /** Originating purchase is linked to a supplier payable invoice (open or paid). */
+  LOT_UNIT_COST_ADJUSTMENT_PAYABLE_LINKED: 'LOT_UNIT_COST_ADJUSTMENT_PAYABLE_LINKED',
+  /** Requested unit cost matches the lot's current cost with zero value delta. */
+  LOT_UNIT_COST_UNCHANGED: 'LOT_UNIT_COST_UNCHANGED',
   /** the lot cannot receive an expiry-discount suggestion: no
    * expiry date, already expired, depleted, inactive, or outside the tier
    * window. details: { lotId, reason }. */

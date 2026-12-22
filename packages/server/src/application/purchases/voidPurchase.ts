@@ -26,12 +26,11 @@ import {
   orderItems,
   orders,
   products,
-  providerPayableInvoicePurchases,
-  providerPayableInvoices,
   purchaseItemLots,
   purchaseItems,
   purchases,
 } from '../../db/schema.js';
+import { findLinkedPayableInvoiceId } from '../provider-payables/hasLinkedPayableForPurchases.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { QUANTITY_EPSILON, settleDebitedBalance } from '../../lib/quantity.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
@@ -109,29 +108,7 @@ export async function voidPurchase(ctx: CriticalPurchaseContext, input: VoidPurc
         });
       }
 
-      const linkedBridgeInvoice = tx
-        .select({ invoiceId: providerPayableInvoicePurchases.invoiceId })
-        .from(providerPayableInvoicePurchases)
-        .where(
-          and(
-            eq(providerPayableInvoicePurchases.tenantId, ctx.tenantId),
-            eq(providerPayableInvoicePurchases.purchaseId, input.id)
-          )
-        )
-        .get();
-      const linkedDirectInvoice = linkedBridgeInvoice
-        ? null
-        : tx
-            .select({ invoiceId: providerPayableInvoices.id })
-            .from(providerPayableInvoices)
-            .where(
-              and(
-                eq(providerPayableInvoices.tenantId, ctx.tenantId),
-                eq(providerPayableInvoices.purchaseId, input.id)
-              )
-            )
-            .get();
-      const linkedInvoiceId = linkedBridgeInvoice?.invoiceId ?? linkedDirectInvoice?.invoiceId;
+      const linkedInvoiceId = findLinkedPayableInvoiceId(tx, ctx.tenantId, [input.id]);
       if (linkedInvoiceId) {
         throwServerError({
           trpcCode: 'BAD_REQUEST',

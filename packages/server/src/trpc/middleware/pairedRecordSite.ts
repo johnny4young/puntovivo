@@ -191,6 +191,7 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
   [siteOf('orders'), 'id', ['orders.getById', 'orders.void', 'orders.submitDraft']],
   [siteOf('orders'), 'orderId', ['purchases.createFromOrder']],
   [siteOf('inventoryMovements'), 'id', ['inventory.getMovement']],
+  [siteOf('inventoryMovements'), 'movementId', ['inventory.resolveMovementSource']],
   [
     siteOf('inventoryCountSessions'),
     'id',
@@ -212,6 +213,7 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
     siteOf('inventoryLots'),
     'lotId',
     [
+      'inventoryLots.adjustUntouchedUnitCost',
       'inventoryLots.suggestDiscount',
       'pharmacy.transitionLot',
       'pharmacy.destroyLot',

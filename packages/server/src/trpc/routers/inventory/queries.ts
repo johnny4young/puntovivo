@@ -31,7 +31,10 @@ import {
   unitXProduct,
   units,
 } from '../../../db/schema.js';
-import { getInventoryCountRecord } from '../../../application/inventory/index.js';
+import {
+  getInventoryCountRecord,
+  resolveMovementSource,
+} from '../../../application/inventory/index.js';
 import { roundQuantity } from '@puntovivo/shared/unit-math';
 import { roundMoney } from '../../../lib/money.js';
 import {
@@ -55,6 +58,8 @@ import {
   listReplenishmentSuggestionsInput,
   listStockInput,
   productStockInput,
+  resolveMovementSourceInput,
+  resolveMovementSourceOutput,
 } from '../../schemas/inventory.js';
 
 function literalContains(column: AnySQLiteColumn, value: string) {
@@ -566,6 +571,21 @@ export const inventoryQueryProcedures = {
       .get();
     return { ...movement, siteId: ownedSite?.id ?? null };
   }),
+
+  resolveMovementSource: managerOrAdminProcedure
+    .input(resolveMovementSourceInput)
+    .output(resolveMovementSourceOutput)
+    .query(({ ctx, input }) =>
+      resolveMovementSource(
+        {
+          db: ctx.db,
+          tenantId: ctx.tenantId,
+          pairedSiteId: ctx.pairedSiteId,
+          userRole: ctx.user!.role,
+        },
+        input.movementId
+      )
+    ),
 
   /**
    * List on-hand balances attributed to a specific site ().

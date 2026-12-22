@@ -139,6 +139,7 @@ const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'data_retention.policy.updated',
   'data_retention.sweep.run',
   // expiry-radar discount suggestions.
+  'inventory_lot.adjust_unit_cost',
   'inventory.lot.discount_suggested',
   'inventory.lot.discount_suggestion_dismissed',
   'inventory.lot.discount_promotion_activated',
