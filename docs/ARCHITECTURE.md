@@ -938,7 +938,7 @@ Every desktop capability follows:
 
 ```text
 renderer -> contextBridge wrapper -> ipcRenderer.invoke
-         -> validated ipcMain.handle -> main-process capability
+         -> handleTrusted (sender and origin check) -> main-process capability
 ```
 
 Preload wrappers stay narrow and declarative. Business data flows over

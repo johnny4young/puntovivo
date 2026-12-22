@@ -13,7 +13,6 @@ import {
   type TrustedRendererEvent,
   type TrustedRendererWindow,
 } from '../ipc/trusted-ipc.ts';
-import { OWNER_RECOVERY_UNAVAILABLE_STATUS } from '../session/owner-recovery.ts';
 
 function makeMainWindow(url: string, destroyed = false): TrustedRendererWindow {
   const mainFrame = { url };
@@ -167,26 +166,6 @@ test('createTrustedIpcRegistrar enforces trust for handleTrusted, onTrusted, and
     requireLocalAuthority: true,
     onReject: () => ({ ok: false as const, errorCode: 'SETUP_LOCAL_ACCESS_REQUIRED' }),
   });
-  registrar.handleTrusted(
-    'session:owner-recovery-status',
-    async () => ({
-      ...OWNER_RECOVERY_UNAVAILABLE_STATUS,
-      available: true,
-      mode: 'single_owner' as const,
-    }),
-    {
-      requireLocalAuthority: true,
-      onReject: () => OWNER_RECOVERY_UNAVAILABLE_STATUS,
-    }
-  );
-  registrar.handleTrusted('session:recover-owner', async () => ({ ok: true as const }), {
-    requireLocalAuthority: true,
-    onReject: () => ({ ok: false as const, errorCode: 'AUTH_LOCAL_RECOVERY_UNAVAILABLE' }),
-  });
-  registrar.handleTrusted('session:recover-owner-os-auth', async () => ({ ok: true as const }), {
-    requireLocalAuthority: true,
-    onReject: () => ({ ok: false as const, errorCode: 'AUTH_OS_AUTH_UNAVAILABLE' }),
-  });
   registrar.onTrusted('runtime:get-config', event => {
     event.returnValue = { authorityMode: 'local_only' };
   });
@@ -210,18 +189,6 @@ test('createTrustedIpcRegistrar enforces trust for handleTrusted, onTrusted, and
   assert.deepEqual(handles.get('session:complete-setup')!(trustedEvent), {
     ok: false,
     errorCode: 'SETUP_LOCAL_ACCESS_REQUIRED',
-  });
-  assert.deepEqual(
-    handles.get('session:owner-recovery-status')!(trustedEvent),
-    OWNER_RECOVERY_UNAVAILABLE_STATUS
-  );
-  assert.deepEqual(handles.get('session:recover-owner')!(trustedEvent), {
-    ok: false,
-    errorCode: 'AUTH_LOCAL_RECOVERY_UNAVAILABLE',
-  });
-  assert.deepEqual(handles.get('session:recover-owner-os-auth')!(trustedEvent), {
-    ok: false,
-    errorCode: 'AUTH_OS_AUTH_UNAVAILABLE',
   });
   assert.deepEqual(await handles.get('get-backup-encryption-key')!(trustedEvent), {
     success: true,

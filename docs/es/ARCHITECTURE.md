@@ -1044,7 +1044,7 @@ Toda capacidad de escritorio sigue:
 
 ```text
 renderer -> contextBridge wrapper -> ipcRenderer.invoke
-         -> validated ipcMain.handle -> main-process capability
+         -> handleTrusted (sender and origin check) -> main-process capability
 ```
 
 Los contenedores preload permanecen limitados y declarativos. Los datos del
