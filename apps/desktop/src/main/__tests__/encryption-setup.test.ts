@@ -152,6 +152,7 @@ describe('createEncryptionSetup backup protection status', () => {
       cwd: dir,
       resourcesPath: dir,
       platform: 'darwin',
+      e2eBuildEnabled: true,
     });
 
     await setup.prepareDatabaseEncryption();
@@ -174,6 +175,7 @@ describe('createEncryptionSetup backup protection status', () => {
       cwd: dir,
       resourcesPath: dir,
       platform: 'darwin',
+      e2eBuildEnabled: true,
     });
 
     await assert.rejects(
@@ -277,6 +279,40 @@ describe('createEncryptionSetup first seal on Windows', () => {
     const setup = packagedWindowsSetup(() => Promise.reject(new Error('key not saved')));
 
     await assert.rejects(setup.resolveDatabaseEncryptionKey(), /key not saved/);
+    assert.equal(existsSync(join(dir, 'data', '.dbkey.enc')), false);
+  });
+
+  it('ignores PUNTOVIVO_E2E and PUNTOVIVO_DB_KEY in packaged production builds', async () => {
+    const setup = createEncryptionSetup({
+      app: makeApp(dir, true),
+      safeStorage: makeSafeStorage(),
+      log: silentLog,
+      env: { PUNTOVIVO_E2E: '1', PUNTOVIVO_DB_KEY: KEY },
+      cwd: dir,
+      resourcesPath: dir,
+      platform: 'darwin',
+      e2eBuildEnabled: false,
+    });
+
+    const resolvedKey = await setup.resolveDatabaseEncryptionKey();
+    assert.notEqual(resolvedKey, KEY);
+    assert.equal(existsSync(join(dir, 'data', '.dbkey.enc')), true);
+  });
+
+  it('accepts PUNTOVIVO_DB_KEY in packaged E2E test builds when PUNTOVIVO_E2E=1', async () => {
+    const setup = createEncryptionSetup({
+      app: makeApp(dir, true),
+      safeStorage: makeSafeStorage(),
+      log: silentLog,
+      env: { PUNTOVIVO_E2E: '1', PUNTOVIVO_DB_KEY: KEY },
+      cwd: dir,
+      resourcesPath: dir,
+      platform: 'darwin',
+      e2eBuildEnabled: true,
+    });
+
+    const resolvedKey = await setup.resolveDatabaseEncryptionKey();
+    assert.equal(resolvedKey, KEY);
     assert.equal(existsSync(join(dir, 'data', '.dbkey.enc')), false);
   });
 });

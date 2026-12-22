@@ -19,9 +19,18 @@ const legacyMethods = [
   'getPendingSyncItems',
 ];
 
+const e2eMethods = [
+  'requestE2eAppQuit',
+  'crashServerWorkerForE2e',
+  'exhaustServerWorkerHeapForE2e',
+  'simulateDownloadedAppUpdateForE2e',
+  'evaluateAppUpdateCandidateForE2e',
+  'wasAppUpdateRestartRequestedForE2e',
+];
+
 // Execute the real preload bundle with only Electron mocked. An absent type
 // declaration alone cannot prove that a capability is gone at runtime.
-function loadPreload() {
+function loadPreload(e2eBuild = false) {
   const exposed = new Map<string, Record<string, unknown>>();
   const calls: string[] = [];
   const result = buildSync({
@@ -30,6 +39,7 @@ function loadPreload() {
     platform: 'node',
     format: 'cjs',
     external: ['electron'],
+    define: { __PUNTOVIVO_E2E_BUILD__: JSON.stringify(e2eBuild) },
     write: false,
   });
   runInNewContext(result.outputFiles[0]!.text, {
@@ -60,6 +70,24 @@ test('preload exposes no raw database aliases or generic CRUD methods', () => {
   assert.ok(api);
   assert.equal('db' in api, false);
   for (const method of legacyMethods) assert.equal(method in api, false, method);
+});
+
+test('preload exposes E2E methods only in E2E builds, never in production builds', () => {
+  const prod = loadPreload(false);
+  const prodElectron = prod.exposed.get('electron')!;
+  const prodApi = prod.exposed.get('api')!;
+  for (const method of e2eMethods) {
+    assert.equal(method in prodElectron, false, `prod electron must omit ${method}`);
+    assert.equal(method in prodApi, false, `prod api must omit ${method}`);
+  }
+
+  const e2e = loadPreload(true);
+  const e2eElectron = e2e.exposed.get('electron')!;
+  const e2eApi = e2e.exposed.get('api')!;
+  for (const method of e2eMethods) {
+    assert.equal(typeof e2eElectron[method], 'function', `e2e electron must expose ${method}`);
+    assert.equal(typeof e2eApi[method], 'function', `e2e api must expose ${method}`);
+  }
 });
 
 test('retained sync, session, backup and hardware capabilities remain callable', async () => {

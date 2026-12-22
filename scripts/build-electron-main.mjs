@@ -10,19 +10,37 @@
  * smoke gets the same `.vite/build` and `.vite/preload` output that
  * Forge produces, without invoking native rebuilds, packagers, or publishers.
  *
+ * `--e2e` compiles the E2E and soak hooks in. Without it the script fails if
+ * any of them survives in the emitted bundles.
+ *
  * @module scripts/build-electron-main
  */
 
 import { Listr } from 'listr2';
 import forgeConfig from '../apps/desktop/forge.config.js';
-import { cp, mkdir, rm } from 'node:fs/promises';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findE2eBuildMarkers } from './lib/e2e-build-markers.mjs';
+
+const argv = process.argv.slice(2);
+const unknownArgs = argv.filter(arg => arg !== '--e2e');
+if (unknownArgs.length > 0) {
+  throw new Error(`Unknown arguments for build-electron-main.mjs: ${unknownArgs.join(', ')}`);
+}
+const isE2eBuild = argv.includes('--e2e');
+const buildMode = isE2eBuild ? 'e2e' : 'production';
+
+// Override ambient shell state so a stray PUNTOVIVO_E2E_BUILD=1 can never taint
+// a production build or package.
+process.env.PUNTOVIVO_E2E_BUILD = isE2eBuild ? '1' : '0';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..');
 const desktopRoot = resolve(repoRoot, 'apps/desktop');
-const mainOutput = resolve(desktopRoot, '.vite/build');
+const viteRoot = resolve(desktopRoot, '.vite');
+const mainOutput = resolve(viteRoot, 'build');
+const buildModeFile = resolve(viteRoot, 'build-mode.json');
 const migrationsSource = resolve(repoRoot, 'packages/server/src/db/migrations');
 const migrationsOutput = resolve(mainOutput, 'migrations');
 const isRuntimeMigrationFile = source => {
@@ -48,7 +66,7 @@ if (hooks.some(hook => typeof hook !== 'function')) {
 }
 await new Listr(
   hooks.map(hook => ({
-    title: 'Building Electron main and preload with the Forge Vite plugin',
+    title: `Building Electron main and preload with the Forge Vite plugin (${buildMode})`,
     // Forge binds task-aware hooks to a real Listr task; returned nested
     // tasks must execute, not merely resolve their task-list description.
     task: (_context, task) => hook.call(task, forgeConfig, desktopRoot),
@@ -64,6 +82,20 @@ await cp(migrationsSource, migrationsOutput, {
   recursive: true,
   filter: isRuntimeMigrationFile,
 });
+await writeFile(buildModeFile, `${JSON.stringify({ mode: buildMode }, null, 2)}\n`, 'utf8');
+
+if (!isE2eBuild) {
+  const leaks = [];
+  for (const file of await readdir(viteRoot, { recursive: true })) {
+    if (!file.endsWith('.cjs')) continue;
+    const markers = findE2eBuildMarkers(await readFile(join(viteRoot, file), 'utf8'));
+    if (markers.length > 0) leaks.push(`  - ${file}: ${markers.join(', ')}`);
+  }
+  if (leaks.length > 0) {
+    throw new Error(`Production Electron bundle leaked E2E/soak markers:\n${leaks.join('\n')}`);
+  }
+}
+
 process.stdout.write(
-  `[electron-main-build] Copied ${relative(repoRoot, migrationsSource)} -> ${relative(repoRoot, migrationsOutput)}\n`
+  `[electron-main-build] Built mode=${buildMode}; copied ${relative(repoRoot, migrationsSource)} -> ${relative(repoRoot, migrationsOutput)}\n`
 );

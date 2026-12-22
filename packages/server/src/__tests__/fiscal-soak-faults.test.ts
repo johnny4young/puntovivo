@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FiscalProviderError } from '../services/fiscal/errors.js';
 import { applySoakFiscalFaults } from '../services/fiscal/packs/co/soak-faults.js';
 
@@ -30,5 +30,16 @@ describe('soak fiscal faults', () => {
     const startedAt = Date.now();
     await applySoakFiscalFaults({ PUNTOVIVO_SOAK: '1', PUNTOVIVO_SOAK_FISCAL_LATENCY_MS: '60' });
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(50);
+  });
+
+  it('does nothing in a published desktop bundle even with the soak variables set', async () => {
+    vi.stubGlobal('__PUNTOVIVO_E2E_BUILD__', false);
+    try {
+      await expect(
+        applySoakFiscalFaults({ PUNTOVIVO_SOAK: '1', PUNTOVIVO_SOAK_FISCAL_FAIL_EVERY: '1' })
+      ).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

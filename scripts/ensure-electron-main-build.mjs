@@ -7,15 +7,18 @@
  * `apps/desktop/`, whose package.json selects `.vite/build/index.cjs`.
  * `pnpm run test:e2e:electron`
  * rebuilds these artefacts through
- * `pnpm --filter @puntovivo/desktop run build:main` before invoking
+ * `pnpm --filter @puntovivo/desktop run build:main:e2e` before invoking
  * Playwright. This script remains as the fast failure path for direct
  * Playwright invocations or stale local workflows that skipped the
  * build step.
  *
+ * `--require-mode=e2e` also rejects a production bundle, which ignores
+ * PUNTOVIVO_E2E and PUNTOVIVO_SOAK.
+ *
  * @module scripts/ensure-electron-main-build
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -43,6 +46,18 @@ if (!existsSync(migrationsJournal)) {
   missing.push(relative(repoRoot, migrationsJournal));
 }
 
+const args = process.argv.slice(2);
+const requireE2e = args.includes('--require-mode=e2e');
+if (args.length !== (requireE2e ? 1 : 0)) {
+  process.stderr.write(`Unknown arguments for ensure-electron-main-build.mjs: ${args.join(' ')}\n`);
+  process.exit(1);
+}
+if (missing.length === 0 && requireE2e) {
+  const modeFile = join(repoRoot, 'apps/desktop/.vite/build-mode.json');
+  const mode = existsSync(modeFile) ? JSON.parse(readFileSync(modeFile, 'utf8')).mode : 'unknown';
+  if (mode !== 'e2e') missing.push(`E2E test build (found a ${mode} build)`);
+}
+
 if (missing.length === 0) {
   process.exit(0);
 }
@@ -56,7 +71,7 @@ const lines = [
   '',
   '  Rebuild the Electron main + preload bundles with:',
   '',
-  '    pnpm --filter @puntovivo/desktop run build:main',
+  `    pnpm --filter @puntovivo/desktop run build:main${requireE2e ? ':e2e' : ''}`,
   '',
   '  Then re-run: pnpm run test:e2e:electron',
   '',

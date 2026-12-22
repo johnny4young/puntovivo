@@ -5,7 +5,7 @@
  * per call instead of mutating global process env.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetProcedureRateLimitForTest,
   checkProcedureRateLimit,
@@ -218,5 +218,19 @@ describe('consumeRateLimitBucket', () => {
       outcome: 'denied',
       firstDenial: false,
     });
+  });
+
+  it('ignores the E2E and test-runner bypasses in a published desktop bundle', () => {
+    vi.stubGlobal('__PUNTOVIVO_E2E_BUILD__', false);
+    vi.stubEnv('PUNTOVIVO_RUNTIME_ENV', 'development');
+    vi.stubEnv('PUNTOVIVO_E2E', '1');
+    try {
+      const opts = { name: 'rl.published', max: 1, windowMs: 60_000, ip: '8.8.8.8' };
+      expect(consumeRateLimitBucket(opts).outcome).toBe('allowed');
+      expect(consumeRateLimitBucket(opts).outcome).toBe('denied');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });

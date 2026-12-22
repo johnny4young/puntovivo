@@ -2,6 +2,9 @@
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const portalScript = fileURLToPath(new URL('./linux-smoke-portal.py', import.meta.url));
@@ -62,11 +65,46 @@ async function waitForPortal(portal, stderrOutput) {
   });
 }
 
-async function runSmoke(packagedPath, renderer) {
+async function unlockKeyring(keyringHome) {
+  const daemon = spawn('gnome-keyring-daemon', ['--unlock', '--components=secrets'], {
+    // The login keyring keeps its first password, so it must not outlive this run.
+    env: { ...process.env, XDG_DATA_HOME: keyringHome },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  daemon.stdout.on('data', chunk => {
+    stdout += chunk.toString();
+  });
+  daemon.stderr.on('data', chunk => {
+    stderr += chunk.toString();
+  });
+  daemon.stdin.end('proof');
+
+  const [code, signal] = await once(daemon, 'exit');
+  if (code !== 0) {
+    throw new Error(
+      `gnome-keyring-daemon unlock failed (code=${String(code)}, signal=${String(signal)}): ${stderr.trim()}`
+    );
+  }
+  const keyringEnv = {};
+  for (const line of stdout.split(/\r?\n/)) {
+    const eq = line.indexOf('=');
+    if (eq > 0) {
+      keyringEnv[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+  }
+  return keyringEnv;
+}
+
+async function runSmoke(packagedPath, renderer, extraEnv = {}) {
   const args = [smokeScript, '--against-packaged', packagedPath];
   if (renderer) args.push('--renderer');
 
-  const child = spawn(process.execPath, args, { stdio: 'inherit' });
+  const child = spawn(process.execPath, args, {
+    stdio: 'inherit',
+    env: { ...process.env, ...extraEnv },
+  });
   const [code, signal] = await once(child, 'exit');
   if (code !== 0) {
     throw new Error(
@@ -111,6 +149,7 @@ async function stopPortal(portal) {
 
 async function main() {
   const packagedPath = parsePackagedPath(process.argv.slice(2));
+  const keyringHome = mkdtempSync(path.join(tmpdir(), 'puntovivo-keyring-'));
   let portalStderr = '';
   const portal = spawn('python3', [portalScript], {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -122,15 +161,17 @@ async function main() {
   });
 
   try {
+    const keyringEnv = await unlockKeyring(keyringHome);
     await waitForPortal(portal, () => portalStderr.trim());
     await verifyPortalContract();
-    await runSmoke(packagedPath, false);
-    await runSmoke(packagedPath, true);
+    await runSmoke(packagedPath, false, keyringEnv);
+    await runSmoke(packagedPath, true, keyringEnv);
     if (portalStderr.trim()) {
       throw new Error('Linux smoke portal emitted unexpected stderr output');
     }
   } finally {
     await stopPortal(portal);
+    rmSync(keyringHome, { recursive: true, force: true });
   }
 }
 

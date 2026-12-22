@@ -121,6 +121,7 @@ import {
   type DesktopEmergencyRecoveryRequest,
 } from './emergency-recovery/mode.js';
 import { runDesktopEmergencyRecovery } from './emergency-recovery/run.js';
+import { E2E_BUILD } from '../e2e-build.js';
 
 // structured main/renderer/backup child loggers.
 const mainLog = createModuleLogger('electron-main');
@@ -145,7 +146,8 @@ app.setName('Puntovivo');
 
 const WEB_DEV_SERVER_URL = process.env.WEB_DEV_SERVER_URL || 'http://localhost:3000';
 const isDev = !app.isPackaged;
-const isE2e = process.env.PUNTOVIVO_E2E === '1';
+const isE2e = E2E_BUILD && process.env.PUNTOVIVO_E2E === '1';
+const isSoak = E2E_BUILD && process.env.PUNTOVIVO_SOAK === '1';
 const packagedRecoveryRequested = isPackagedRecoveryRequested(process.argv);
 let packagedRecoveryRequest: PackagedRecoveryRequest | null = null;
 let packagedRecoveryRequestError: Error | null = null;
@@ -192,7 +194,11 @@ if (!packagedRecoveryRequested && !app.requestSingleInstanceLock()) {
 }
 // a packaged build never opens DevTools from an inherited env var.
 const shouldOpenDevTools = !app.isPackaged && process.env.PUNTOVIVO_OPEN_DEVTOOLS === 'true';
-process.env.PUNTOVIVO_RUNTIME_ENV ??= isDev ? 'development' : 'production';
+if (app.isPackaged && !E2E_BUILD) {
+  process.env.PUNTOVIVO_RUNTIME_ENV = 'production';
+} else {
+  process.env.PUNTOVIVO_RUNTIME_ENV ??= isDev ? 'development' : 'production';
+}
 // The server registers its own telemetry inside its worker; main crashes
 // need this thread's adapter. A no-op without a DSN.
 void initServerTelemetryAdapter({ appVersion: app.getVersion() });
@@ -289,7 +295,7 @@ const serverLifecycle = createServerLifecycle({
     join(__dirname, 'server-worker.cjs'),
     resolveWorkerResourceLimits()
   ),
-  allowTestCrash: isE2e || process.env.PUNTOVIVO_SOAK === '1',
+  allowTestCrash: isE2e || isSoak,
   // The emergency CLI only writes one row; it must not serve the LAN or drain outboxes.
   listen: !emergencyRecoveryRequested,
   isQuitting: () => isQuitting,
@@ -388,7 +394,7 @@ const windowLifecycle = createWindowLifecycle({
   },
   isQuitting: () => isQuitting,
   onVisibilityChange: () => trayControllerRef.current?.refresh(),
-  ...(process.env.PUNTOVIVO_SOAK === '1' && process.env.PUNTOVIVO_SOAK_CONTROL_DIR
+  ...(isSoak && process.env.PUNTOVIVO_SOAK_CONTROL_DIR
     ? {
         beforeRendererLoad: webContents =>
           installSoakMode({

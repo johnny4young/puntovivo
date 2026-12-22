@@ -283,6 +283,9 @@ export async function runCli({ argv = process.argv.slice(2), env = process.env }
         PUNTOVIVO_E2E: '1',
         PUNTOVIVO_DB_KEY: MEASURE_DB_KEY,
         PUNTOVIVO_LOG_LEVEL: 'warn',
+        // A published bundle has no E2E bypass, and this workload passes both default limits.
+        PUNTOVIVO_RATE_LIMIT_READ_MAX: '100000',
+        PUNTOVIVO_RATE_LIMIT_SALES_WRITE_MAX: '100000',
       },
     });
   } catch (err) {

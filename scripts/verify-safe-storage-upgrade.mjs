@@ -100,6 +100,16 @@ function resolveBinary(root) {
   return path.join(root, process.platform === 'win32' ? 'electron.exe' : 'electron');
 }
 
+/** Windows uses its own tar: PowerShell 5.1 started from pwsh loads pwsh's Archive module and fails. */
+export function unzip(zipPath, directory) {
+  if (process.platform === 'win32') {
+    const tar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+    execFileSync(tar, ['-xf', zipPath, '-C', directory]);
+  } else {
+    execFileSync('unzip', ['-q', zipPath, '-d', directory]);
+  }
+}
+
 async function downloadElectron(version, directory) {
   const release = `https://github.com/electron/electron/releases/download/v${version}`;
   const fileName = electronZipName(version);
@@ -118,14 +128,8 @@ async function downloadElectron(version, directory) {
   if (process.platform === 'darwin') {
     execFileSync('ditto', ['-x', '-k', zipPath, root]);
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', path.join(root, 'Electron.app')]);
-  } else if (process.platform === 'win32') {
-    execFileSync('powershell', [
-      '-NoProfile',
-      '-Command',
-      `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${root}' -Force`,
-    ]);
   } else {
-    execFileSync('unzip', ['-q', zipPath, '-d', root]);
+    unzip(zipPath, root);
   }
   return resolveBinary(root);
 }

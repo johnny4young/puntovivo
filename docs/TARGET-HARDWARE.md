@@ -236,13 +236,16 @@ To repeat one phase of a run, add `-Force` to that phase.
 ## Self-test in CI
 
 Build Desktop (manual) has a `harness` input. With `win` and `harness` on and
-`validate_only` off, a Windows job installs the build artifact with the
-harness and runs it in short mode under Windows PowerShell 5.1: two startups,
+`validate_only` off, `build-win` builds a separate non-publishable Windows E2E
+installer (`desktop-win-e2e-<sha>`, compiled via `make:desktop:e2e`) after
+uploading the production candidate, and `harness-win` installs it and runs the
+harness in short mode under Windows PowerShell 5.1: two startups,
 a 2-minute soak with the simulated cashier on DevTools input, a 4-minute soak
 on SendKeys input, and a comparison of the two. The run folder
 is uploaded as `target-hardware-selftest-<sha>`. That job uses `-TestProfile`,
-which seeds the demo data into a throwaway profile and starts Puntovivo with
-`PUNTOVIVO_E2E=1`, a throwaway `PUNTOVIVO_DB_KEY`, `--user-data-dir` and a free
-`PUNTOVIVO_BIND_PORT`. Never use `-TestProfile` on the till you measure.
+which seeds the demo data into a throwaway profile and starts the E2E test build
+of Puntovivo with `PUNTOVIVO_E2E=1`, a throwaway `PUNTOVIVO_DB_KEY`,
+`--user-data-dir` and a free `PUNTOVIVO_BIND_PORT`. Never use `-TestProfile` on
+the till you measure.
 `scripts/target-hardware-harness.test.mjs` runs both scripts on synthetic
 runs in the release automation job.

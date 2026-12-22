@@ -23,6 +23,7 @@ import {
 } from './contract.ts';
 import { createInProcessLauncher } from './in-process.ts';
 import { WORKER_STATS_INTERVAL_MS } from './memory-policy.ts';
+import { E2E_BUILD } from '../../e2e-build.ts';
 
 if (!parentPort) throw new Error('The server worker must run in a worker thread');
 const port: MessagePort = parentPort;
@@ -105,7 +106,7 @@ serveHost<ServerWorkerOperations, WorkerStartOptions, ServerWorkerInfo>({
 });
 
 function testFaultsAllowed(): boolean {
-  return process.env.PUNTOVIVO_E2E === '1' || process.env.PUNTOVIVO_SOAK === '1';
+  return E2E_BUILD && (process.env.PUNTOVIVO_E2E === '1' || process.env.PUNTOVIVO_SOAK === '1');
 }
 
 function exhaustHeap(): void {
