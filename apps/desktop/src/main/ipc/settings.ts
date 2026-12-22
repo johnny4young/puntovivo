@@ -13,7 +13,7 @@
  * @module main/ipc/settings
  */
 
-import { ipcMain, nativeTheme, type BrowserWindow } from 'electron';
+import { nativeTheme, type BrowserWindow } from 'electron';
 // read authenticated identity from the main-process singleton,
 // never from renderer-supplied arguments.
 import * as desktopSession from '../session/desktopSession.js';
@@ -22,6 +22,7 @@ import { t, setMainLocale, normalizeMainLocale, type MainLocale } from '../i18n'
 import { refreshAutoUpdateTranslations } from '../auto-updater';
 import { handleGatedSettingsUpdate, handleLocaleUpdate } from './settings-handlers.ts';
 import { captureDesktopIpcSessionResult } from './session-authorization.ts';
+import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
 export interface ReceiptPrintSettings {
   silent: boolean;
@@ -138,6 +139,7 @@ async function saveTraySettings(
 }
 
 export interface SettingsIpcDeps {
+  ipc: TrustedIpcRegistrar;
   /** Live main window (or null) — needed to retitle it on locale change. */
   getMainWindow: () => BrowserWindow | null;
   /**
@@ -149,35 +151,36 @@ export interface SettingsIpcDeps {
 }
 
 export function registerSettingsIpc(deps: SettingsIpcDeps): void {
-  ipcMain.handle('get-receipt-print-settings', async () => {
+  const { handleTrusted } = deps.ipc;
+  handleTrusted('get-receipt-print-settings', async () => {
     return getReceiptPrintSettings();
   });
   // Gate rationale + the update-main-locale exemption live in
   // settings-handlers.ts, where node tests pin both.
-  ipcMain.handle('update-receipt-print-settings', async (_event, settings: unknown) => {
+  handleTrusted('update-receipt-print-settings', async (_event, settings: unknown) => {
     return captureDesktopIpcSessionResult(() =>
       handleGatedSettingsUpdate(desktopSession, () => saveReceiptPrintSettings(settings))
     );
   });
   // The window opens before the server; the theme lives in its database.
-  ipcMain.handle('get-theme-preference', async () => {
+  handleTrusted('get-theme-preference', async () => {
     await whenServerReady();
     return getThemePreference();
   });
-  ipcMain.handle('update-theme-preference', async (_event, preference: unknown) => {
+  handleTrusted('update-theme-preference', async (_event, preference: unknown) => {
     return captureDesktopIpcSessionResult(() =>
       handleGatedSettingsUpdate(desktopSession, () => saveThemePreference(preference))
     );
   });
-  ipcMain.handle('get-tray-settings', async () => {
+  handleTrusted('get-tray-settings', async () => {
     return getTraySettings();
   });
-  ipcMain.handle('update-tray-settings', async (_event, settings: unknown) => {
+  handleTrusted('update-tray-settings', async (_event, settings: unknown) => {
     return captureDesktopIpcSessionResult(() =>
       handleGatedSettingsUpdate(desktopSession, () => saveTraySettings(settings, deps.refreshTray))
     );
   });
-  ipcMain.handle('update-main-locale', async (_event, locale: unknown): Promise<MainLocale> => {
+  handleTrusted('update-main-locale', async (_event, locale: unknown): Promise<MainLocale> => {
     return handleLocaleUpdate<MainLocale>(
       {
         normalize: normalizeMainLocale,

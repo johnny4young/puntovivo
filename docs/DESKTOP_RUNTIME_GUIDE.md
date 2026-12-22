@@ -274,7 +274,7 @@ Renderer code
   -> window.electron / window.sync
   -> preload bridge
   -> ipcRenderer.invoke(channel, payload)
-  -> ipcMain.handle(channel, handler)
+  -> handleTrusted(channel, handler): main window, top frame and app origin only
   -> Electron main code
 ```
 
@@ -417,7 +417,7 @@ Recommended pattern:
 1. add method to `ElectronAPI` or `SyncAPI` in [index.ts](../apps/desktop/src/preload/index.ts)
 2. mirror the typing in [index.d.ts](../apps/desktop/src/preload/index.d.ts)
 3. expose it with `ipcRenderer.invoke(...)` in preload
-4. implement `ipcMain.handle(...)` in main
+4. register it in main with `handleTrusted(...)` from [trusted-ipc.ts](../apps/desktop/src/main/ipc/trusted-ipc.ts); a test rejects direct `ipcMain.handle(...)` calls
 5. keep the actual logic in a helper function instead of inlining large handlers
 
 Good use cases for new IPC:
@@ -581,7 +581,7 @@ Use this decision table:
 Use this path:
 
 1. add persistence logic in main using `appSettings`
-2. add `ipcMain.handle(...)`
+2. register the channel with `handleTrusted(...)`
 3. expose method in preload
 4. type it in `index.d.ts`
 5. consume it from a renderer settings card

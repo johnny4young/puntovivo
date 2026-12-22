@@ -15,6 +15,8 @@ export const PACKAGED_RENDERER_SCHEME = 'puntovivo-app';
 export const PACKAGED_RENDERER_HOST = 'app';
 export const PACKAGED_RENDERER_ORIGIN = `${PACKAGED_RENDERER_SCHEME}://${PACKAGED_RENDERER_HOST}`;
 export const PACKAGED_RENDERER_ENTRY_URL = `${PACKAGED_RENDERER_ORIGIN}/index.html`;
+/** Root links from the web app load the same document as the entry URL. */
+const PACKAGED_ENTRY_DOCUMENT_PATHS: ReadonlySet<string> = new Set(['/', '/index.html']);
 const CUSTOMER_DISPLAY_ACCESS_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -79,6 +81,18 @@ export function isPackagedRendererUrl(value: string): boolean {
   }
 }
 
+/** True only for URLs that load the app document; navigation and IPC trust both rely on it. */
+export function isPackagedEntryDocumentUrl(value: string): boolean {
+  if (!isPackagedRendererUrl(value)) return false;
+  const url = new URL(value);
+  return (
+    url.port === '' &&
+    url.username === '' &&
+    url.password === '' &&
+    PACKAGED_ENTRY_DOCUMENT_PATHS.has(url.pathname)
+  );
+}
+
 export function resolvePackagedRendererPath(
   rendererRoot: string,
   requestUrl: string
@@ -92,7 +106,9 @@ export function resolvePackagedRendererPath(
     return null;
   }
 
-  const requestedPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const requestedPath = PACKAGED_ENTRY_DOCUMENT_PATHS.has(pathname)
+    ? 'index.html'
+    : pathname.replace(/^\/+/, '');
   const root = resolve(rendererRoot);
   const candidate = resolve(root, requestedPath);
   const relativePath = relative(root, candidate);

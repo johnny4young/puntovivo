@@ -39,7 +39,11 @@ import Database from 'better-sqlite3';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { prepareBaseline, prepareFirstSaleBaseline } from '../shared/baseline.js';
+import {
+  prepareBaseline,
+  prepareCompanionBaseline,
+  prepareFirstSaleBaseline,
+} from '../shared/baseline.js';
 import {
   applyE2eSqlCipherKey,
   ELECTRON_E2E_DB_KEY,
@@ -93,6 +97,8 @@ export default async function globalSetup(_config: FullConfig) {
     // lives in its own tenant, so it composes with the baseline above instead
     // of competing with it for the seeded one.
     await prepareFirstSaleBaseline(db);
+    // The owner companion needs its module enabled, which its own tenant has.
+    await prepareCompanionBaseline(db);
   } finally {
     db.close();
   }

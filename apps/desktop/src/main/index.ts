@@ -60,7 +60,11 @@ import { registerSessionIpc } from './ipc/session-ipc.js';
 import { createInstallationClaimHandler } from './session/installation-claim.js';
 import { createOsAuthProvider } from './session/os-auth-prompt.js';
 import { authorizeDowngradeRestore } from './downgrade-restore-auth.js';
-import { createOwnerRecoveryHandlers } from './session/owner-recovery.js';
+import {
+  createOwnerRecoveryHandlers,
+  OWNER_RECOVERY_UNAVAILABLE_STATUS,
+} from './session/owner-recovery.js';
+import { createTrustedIpcRegistrar } from './ipc/trusted-ipc.js';
 import { registerWindowIpc } from './ipc/window.js';
 import { createHubAuthSession, HUB_AUTH_STATE_FILE } from './session/hub-auth-session.js';
 import { createEmbeddedAuthFetch, EMBEDDED_AUTH_ORIGIN } from './session/embedded-auth-fetch.js';
@@ -421,12 +425,28 @@ subscribeAutoUpdateStatus(status => {
 });
 windowLifecycle.installGlobalWebContentsPolicy();
 
+const rendererTrust = {
+  getMainWindow: windowLifecycle.getWindow,
+  isHubClient: authorityRuntime.authorityMode === 'hub_client',
+  isDev,
+  webDevServerUrl: WEB_DEV_SERVER_URL,
+};
+const trustedIpc = createTrustedIpcRegistrar({
+  ipcMain,
+  trust: rendererTrust,
+  log: mainLog,
+});
+
 // IPC registration remains synchronous and before app-ready. Every channel is
 // still owned by the same focused module; only lifecycle state moved out.
-registerAppLifecycleIpc();
-registerWindowIpc({ openCustomerDisplay: windowLifecycle.openCustomerDisplay });
-registerPeripheralsIpc();
+registerAppLifecycleIpc({ ipc: trustedIpc });
+registerWindowIpc({
+  ipc: trustedIpc,
+  openCustomerDisplay: windowLifecycle.openCustomerDisplay,
+});
+registerPeripheralsIpc({ ipc: trustedIpc });
 registerBackupIpc({
+  ipc: trustedIpc,
   dbPath: encryptionSetup.dbPath,
   migrationsPath: encryptionSetup.migrationsPath,
   auditAnchorStatePath: encryptionSetup.auditAnchorStatePath,
@@ -502,30 +522,30 @@ registerBackupIpc({
   },
 });
 registerSettingsIpc({
+  ipc: trustedIpc,
   getMainWindow: windowLifecycle.getWindow,
   refreshTray: trayController.refresh,
 });
-registerDeviceIpc({ log: mainLog });
+registerDeviceIpc({ ipc: trustedIpc, log: mainLog });
 registerSessionIpc({
+  ipc: trustedIpc,
   ...(hubAuthSession ? { hubAuthSession } : {}),
   ...(localAuthSession ? { localAuthSession } : {}),
 });
-const localOwnerTrust = {
-  getMainWindow: windowLifecycle.getWindow,
-  isHubClient: authorityRuntime.authorityMode === 'hub_client',
-  isDev,
-  webDevServerUrl: WEB_DEV_SERVER_URL,
-};
-ipcMain.handle(
+trustedIpc.handleTrusted(
   'session:complete-setup',
-  createInstallationClaimHandler({ ...localOwnerTrust, getServerHost })
+  createInstallationClaimHandler({ ...rendererTrust, getServerHost }),
+  {
+    requireLocalAuthority: true,
+    onReject: () => ({ ok: false as const, errorCode: 'SETUP_LOCAL_ACCESS_REQUIRED' }),
+  }
 );
 const osAuthProvider = createOsAuthProvider({
   platform: process.platform,
   systemPreferences,
 });
 const ownerRecovery = createOwnerRecoveryHandlers({
-  ...localOwnerTrust,
+  ...rendererTrust,
   getServerHost,
   osAuth: osAuthProvider,
   getOsAuthPromptReason: () =>
@@ -533,13 +553,23 @@ const ownerRecovery = createOwnerRecoveryHandlers({
       process.platform === 'darwin' ? 'recovery.osAuthPromptDarwin' : 'recovery.osAuthPromptWindows'
     ),
 });
-ipcMain.handle('session:owner-recovery-status', ownerRecovery.status);
-ipcMain.handle('session:recover-owner', ownerRecovery.recover);
-ipcMain.handle('session:recover-owner-os-auth', ownerRecovery.recoverWithOsAuth);
-registerDataBridgeIpc({ log: mainLog });
-registerPrintIpc();
-registerScaleIpc();
+trustedIpc.handleTrusted('session:owner-recovery-status', ownerRecovery.status, {
+  requireLocalAuthority: true,
+  onReject: () => OWNER_RECOVERY_UNAVAILABLE_STATUS,
+});
+trustedIpc.handleTrusted('session:recover-owner', ownerRecovery.recover, {
+  requireLocalAuthority: true,
+  onReject: () => ({ ok: false as const, errorCode: 'AUTH_LOCAL_RECOVERY_UNAVAILABLE' }),
+});
+trustedIpc.handleTrusted('session:recover-owner-os-auth', ownerRecovery.recoverWithOsAuth, {
+  requireLocalAuthority: true,
+  onReject: () => ({ ok: false as const, errorCode: 'AUTH_OS_AUTH_UNAVAILABLE' }),
+});
+registerDataBridgeIpc({ ipc: trustedIpc, log: mainLog });
+registerPrintIpc({ ipc: trustedIpc });
+registerScaleIpc({ ipc: trustedIpc });
 registerServerStateIpc({
+  ipc: trustedIpc,
   getState: serverLifecycle.getState,
   getRestartStats: () => workerCrashLog.stats(),
 });

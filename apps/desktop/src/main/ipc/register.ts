@@ -6,14 +6,15 @@
  * @module main/ipc/register
  */
 
-import { ipcMain } from 'electron';
 import type { createModuleLogger } from '@puntovivo/server';
 import * as desktopSession from '../session/desktopSession.js';
 import { createDataBridgeHandlers, type DataBridgeOperations } from './data-bridge-handlers.js';
 import { captureDesktopIpcSessionResult } from './session-authorization.js';
 import { awaitServerHost, readThroughRestart } from '../runtime.js';
+import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
 export interface DataBridgeIpcDeps {
+  ipc: TrustedIpcRegistrar;
   /** The electron-main module logger owned by index.ts. */
   log: ReturnType<typeof createModuleLogger>;
 }
@@ -30,10 +31,10 @@ export function registerDataBridgeIpc(deps: DataBridgeIpcDeps): void {
     operations: dataBridgeOperations,
   });
 
-  ipcMain.handle('sync:getStatus', (_event, rendererTenantId?: unknown) =>
+  deps.ipc.handleTrusted('sync:getStatus', (_event, rendererTenantId?: unknown) =>
     captureDesktopIpcSessionResult(() => handlers.getSyncStatus(rendererTenantId))
   );
-  ipcMain.handle('sync:triggerSync', (_event, rendererTenantId?: unknown) =>
+  deps.ipc.handleTrusted('sync:triggerSync', (_event, rendererTenantId?: unknown) =>
     captureDesktopIpcSessionResult(() => handlers.triggerSync(rendererTenantId))
   );
 }

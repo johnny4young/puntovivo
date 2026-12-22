@@ -6,6 +6,7 @@ import {
   PACKAGED_RENDERER_ENTRY_URL,
   PACKAGED_RENDERER_SCHEME,
   installPackagedRendererProtocol,
+  isPackagedEntryDocumentUrl,
   isPackagedRendererUrl,
   registerPackagedRendererScheme,
   resolveCustomerDisplayRendererUrl,
@@ -79,6 +80,26 @@ test('resolves only assets inside the packaged renderer root', () => {
   assert.equal(resolvePackagedRendererPath(root, 'puntovivo-app://other/index.html'), null);
   assert.equal(resolvePackagedRendererPath(root, 'puntovivo-app://app/..%2F..%2Fsecret'), null);
   assert.equal(isPackagedRendererUrl('https://example.com'), false);
+});
+
+test('the entry document check matches what the protocol serves as index.html', () => {
+  const root = resolve('/Applications/Puntovivo.app/Contents/Resources/dist');
+  for (const url of [
+    PACKAGED_RENDERER_ENTRY_URL,
+    'puntovivo-app://app/',
+    'puntovivo-app://app/?close=2026-12-20',
+  ]) {
+    assert.equal(isPackagedEntryDocumentUrl(url), true, url);
+    assert.equal(resolvePackagedRendererPath(root, url), join(root, 'index.html'), url);
+  }
+  for (const url of [
+    'puntovivo-app://app/sales',
+    'puntovivo-app://app/assets/index.js',
+    'puntovivo-app://app.evil.example/',
+    'https://app/',
+  ]) {
+    assert.equal(isPackagedEntryDocumentUrl(url), false, url);
+  }
 });
 
 test('serves packaged assets through net.fetch and rejects foreign hosts', async () => {

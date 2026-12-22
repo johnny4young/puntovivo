@@ -13,7 +13,6 @@
  * @module main/ipc/session-ipc
  */
 
-import { ipcMain } from 'electron';
 import { getServerHost } from '../runtime.js';
 import * as desktopSession from '../session/desktopSession.js';
 import {
@@ -25,6 +24,7 @@ import {
   type HubRealtimeInput,
   type HubSwitchStaffInput,
 } from '../session/hub-auth-session.js';
+import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
 // vector 1 — session lifecycle. `session:register` is called
 // by the renderer's AuthProvider after a successful login (or after a
@@ -33,9 +33,12 @@ import {
 // sync:* handler (see ./register.ts) throws SESSION_NOT_REGISTERED so
 // the renderer can never reach the SQLite store with a tenantId of its
 // choosing.
-export function registerSessionIpc(
-  options: { hubAuthSession?: HubAuthSession; localAuthSession?: HubAuthSession } = {}
-): void {
+export function registerSessionIpc(options: {
+  ipc: TrustedIpcRegistrar;
+  hubAuthSession?: HubAuthSession;
+  localAuthSession?: HubAuthSession;
+}): void {
+  const { handleTrusted } = options.ipc;
   const realtimeHandles = new Map<
     string,
     { handle: HubRealtimeHandle; removeDestroyedListener: () => void }
@@ -61,7 +64,7 @@ export function registerSessionIpc(
     realtimeHandles.delete(key);
   }
 
-  ipcMain.handle('session:register', async (_event, accessToken: unknown) => {
+  handleTrusted('session:register', async (_event, accessToken: unknown) => {
     if (typeof accessToken !== 'string' || accessToken.length === 0) {
       throw new Error('SESSION_REGISTER_REJECTED');
     }
@@ -76,7 +79,7 @@ export function registerSessionIpc(
     }
     return { ok: true };
   });
-  ipcMain.handle('session:resume', async () => {
+  handleTrusted('session:resume', async () => {
     const token = options.hubAuthSession
       ? await desktopSession.resume(options.hubAuthSession.verifyAccessToken)
       : await (async () => {
@@ -88,62 +91,62 @@ export function registerSessionIpc(
         })();
     return { token };
   });
-  ipcMain.handle('session:clear', async () => {
+  handleTrusted('session:clear', async () => {
     closeRealtimeHandles();
     desktopSession.clear();
     return { ok: true };
   });
   // Fixed authentication operations only: local main custody is not a general
   // HTTP proxy and does not replace server verification for native authority.
-  ipcMain.handle('session:local-login', (_event, input: HubLoginInput) =>
+  handleTrusted('session:local-login', (_event, input: HubLoginInput) =>
     captureHubAuthIpc(async () => {
       if (!options.localAuthSession) throw new Error('Embedded authentication is unavailable');
       return options.localAuthSession.login(input);
     })
   );
-  ipcMain.handle('session:local-refresh', () =>
+  handleTrusted('session:local-refresh', () =>
     captureHubAuthIpc(async () => {
       if (!options.localAuthSession) throw new Error('Embedded authentication is unavailable');
       return options.localAuthSession.refresh();
     })
   );
-  ipcMain.handle('session:local-switch-staff', (_event, input: HubSwitchStaffInput) =>
+  handleTrusted('session:local-switch-staff', (_event, input: HubSwitchStaffInput) =>
     captureHubAuthIpc(async () => {
       if (!options.localAuthSession) throw new Error('Embedded authentication is unavailable');
       return options.localAuthSession.switchStaff(input);
     })
   );
-  ipcMain.handle('session:local-logout', () =>
+  handleTrusted('session:local-logout', () =>
     captureHubAuthIpc(async () => {
       if (options.localAuthSession) await options.localAuthSession.logout();
       desktopSession.clear();
       return { ok: true as const };
     })
   );
-  ipcMain.handle('session:local-clear', () => {
+  handleTrusted('session:local-clear', () => {
     desktopSession.clear();
     options.localAuthSession?.clear();
     return { ok: true as const };
   });
-  ipcMain.handle('session:hub-login', (_event, input: HubLoginInput) =>
+  handleTrusted('session:hub-login', (_event, input: HubLoginInput) =>
     captureHubAuthIpc(async () => {
       if (!options.hubAuthSession) throw new Error('Store Hub authentication is unavailable');
       return options.hubAuthSession.login(input);
     })
   );
-  ipcMain.handle('session:hub-refresh', () =>
+  handleTrusted('session:hub-refresh', () =>
     captureHubAuthIpc(async () => {
       if (!options.hubAuthSession) throw new Error('Store Hub authentication is unavailable');
       return options.hubAuthSession.refresh();
     })
   );
-  ipcMain.handle('session:hub-switch-staff', (_event, input: HubSwitchStaffInput) =>
+  handleTrusted('session:hub-switch-staff', (_event, input: HubSwitchStaffInput) =>
     captureHubAuthIpc(async () => {
       if (!options.hubAuthSession) throw new Error('Store Hub authentication is unavailable');
       return options.hubAuthSession.switchStaff(input);
     })
   );
-  ipcMain.handle('session:hub-logout', () =>
+  handleTrusted('session:hub-logout', () =>
     captureHubAuthIpc(async () => {
       closeRealtimeHandles();
       if (options.hubAuthSession) await options.hubAuthSession.logout();
@@ -151,11 +154,11 @@ export function registerSessionIpc(
       return { ok: true as const };
     })
   );
-  ipcMain.handle('session:hub-request', (_event, input: HubApiRequest) => {
+  handleTrusted('session:hub-request', (_event, input: HubApiRequest) => {
     if (!options.hubAuthSession) throw new Error('Store Hub transport is unavailable');
     return options.hubAuthSession.request(input);
   });
-  ipcMain.handle(
+  handleTrusted(
     'session:hub-realtime-open',
     (event, input: HubRealtimeInput & { subscriptionId: string }) =>
       captureHubAuthIpc(async () => {
@@ -192,13 +195,13 @@ export function registerSessionIpc(
         }
       })
   );
-  ipcMain.handle('session:hub-realtime-close', (event, subscriptionId: string) => {
+  handleTrusted('session:hub-realtime-close', (event, subscriptionId: string) => {
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(subscriptionId)) return { ok: false as const };
     const key = realtimeKey(event.sender.id, subscriptionId);
     closeRealtimeHandle(key);
     return { ok: true as const };
   });
-  ipcMain.handle('session:hub-clear', () => {
+  handleTrusted('session:hub-clear', () => {
     // Drop IPC authority even if keychain/filesystem cleanup subsequently fails.
     desktopSession.clear();
     closeRealtimeHandles();

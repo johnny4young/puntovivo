@@ -1,32 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import type { EmbeddedServerHost } from '../server-host/contract.ts';
+import {
+  isTrustedRendererEvent,
+  type RendererTrustConfig,
+  type TrustedRendererEvent,
+} from '../ipc/trusted-ipc.ts';
 
 /** Only well-formed code strings may cross to the renderer; the server owns the real alphabet. */
 const RECOVERY_CODE_SHAPE = /^[0-9A-Z]{5}(?:-[0-9A-Z]{5}){3}$/;
 const MAX_FORWARDED_RECOVERY_CODES = 20;
 
-/** Structural Electron-free identity guard: object equality is intentional, not renderer IDs. */
-interface SetupSender {
-  isDestroyed: () => boolean;
-  mainFrame: { url: string };
-}
-/** Minimal main-window handle; native object identity binds the setup capability. */
-interface SetupWindow {
-  isDestroyed: () => boolean;
-  webContents: SetupSender;
-}
 /** Invoking frame and sender identities supplied by Electron, never by renderer input. */
-export interface SetupEvent {
-  sender: SetupSender;
-  senderFrame: { url: string } | null;
-}
+export type SetupEvent = TrustedRendererEvent;
 /** Trust configuration shared by every fixed local-owner command. */
-export interface MainFrameTrust {
-  getMainWindow: () => SetupWindow | null;
-  isHubClient: boolean;
-  isDev: boolean;
-  webDevServerUrl: string;
-}
+export type MainFrameTrust = RendererTrustConfig;
 /** Runtime-owned handles and trust configuration for the fixed first-use command. */
 interface SetupClaimDependencies extends MainFrameTrust {
   getServerHost: () => Pick<EmbeddedServerHost, 'getSetupToken' | 'inject'> | null;
@@ -36,44 +23,9 @@ interface SetupClaimDependencies extends MainFrameTrust {
 export type InstallationClaimResult =
   { ok: true; recoveryCodes?: string[] } | { ok: false; errorCode: string };
 
-function trustedOrigin(url: string, options: MainFrameTrust): boolean {
-  try {
-    const target = new URL(url);
-    if (!options.isDev) {
-      return (
-        target.protocol === 'puntovivo-app:' &&
-        target.hostname === 'app' &&
-        target.port === '' &&
-        target.username === '' &&
-        target.password === '' &&
-        target.pathname === '/index.html'
-      );
-    }
-    const expected = new URL(options.webDevServerUrl);
-    return (
-      ['http:', 'https:'].includes(expected.protocol) &&
-      ['localhost', '127.0.0.1', '[::1]'].includes(expected.hostname) &&
-      target.origin === expected.origin &&
-      target.username === '' &&
-      target.password === ''
-    );
-  } catch {
-    return false;
-  }
-}
-
 /** True only for the local main window's top frame on the packaged (or dev) origin. */
 export function isTrustedMainFrame(event: SetupEvent, options: MainFrameTrust): boolean {
-  const window = options.getMainWindow();
-  return Boolean(
-    !options.isHubClient &&
-    window &&
-    !window.isDestroyed() &&
-    !event.sender.isDestroyed() &&
-    event.sender === window.webContents &&
-    event.senderFrame === event.sender.mainFrame &&
-    trustedOrigin(event.sender.mainFrame.url, options)
-  );
+  return isTrustedRendererEvent(event, options, { requireLocalAuthority: true });
 }
 
 /**

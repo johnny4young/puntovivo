@@ -1,25 +1,28 @@
 /** Embedded server state for the renderer: current value, pushes and restart stats. */
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow } from 'electron';
 import type { WorkerRestartStats } from '../server-host/crash-log.ts';
 import type { EmbeddedServerState } from '../server-lifecycle.ts';
 import { getServerHost } from '../runtime.js';
+import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
 export const SERVER_STATE_CHANNEL = 'server:state';
 
 export function registerServerStateIpc(deps: {
+  ipc: TrustedIpcRegistrar;
   getState: () => EmbeddedServerState;
   getRestartStats: () => Promise<WorkerRestartStats>;
 }): void {
-  ipcMain.handle('server:get-state', () => deps.getState());
-  ipcMain.handle('server:get-restart-stats', () => deps.getRestartStats());
+  const { handleTrusted } = deps.ipc;
+  handleTrusted('server:get-state', () => deps.getState());
+  handleTrusted('server:get-restart-stats', () => deps.getRestartStats());
   if (process.env.PUNTOVIVO_E2E === '1') {
-    ipcMain.handle('e2e:crash-server-worker', () => {
+    handleTrusted('e2e:crash-server-worker', () => {
       const host = getServerHost();
       if (!host?.simulateCrash) return { ok: false };
       host.simulateCrash();
       return { ok: true };
     });
-    ipcMain.handle('e2e:exhaust-server-worker-heap', () => {
+    handleTrusted('e2e:exhaust-server-worker-heap', () => {
       const host = getServerHost();
       if (!host?.simulateOutOfMemory) return { ok: false };
       host.simulateOutOfMemory();
