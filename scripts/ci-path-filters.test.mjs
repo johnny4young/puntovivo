@@ -256,6 +256,7 @@ test('pharmacy role changes run their affected Electron journey in hosted CI', (
   const filters = readPathFilters(workflow);
   const patterns = (filters.pharmacy_electron_roles ?? []).map(globToRegExp);
   for (const file of [
+    'apps/desktop/electron-builder.yml',
     'e2e/shared/pharmacy-role-journey.ts',
     'e2e/shared/baseline.ts',
     'e2e/electron/pharmacy-roles.spec.ts',
