@@ -9,6 +9,7 @@ const linuxPortal = readFileSync(new URL('./linux-smoke-portal.py', import.meta.
 test('packaged runtime smoke waits for Electron before cleaning its profile', () => {
   assert.match(smoke, /import \{ listPackage \} from '@electron\/asar'/);
   assert.match(smoke, /listPackage\(asar, \{ isPack: false \}\)/);
+  assert.match(smoke, /scanAsarBundles\(asar\)/);
   assert.doesNotMatch(smoke, /@electron.*asar.*bin.*asar\.(?:js|mjs)/);
   assert.match(smoke, /child\.once\('exit', \(\) => \{/);
   assert.match(smoke, /child\.kill\('SIGTERM'\)/);
@@ -43,8 +44,11 @@ test('packaged renderer smoke proves the preload bridge and a data-backed login'
   assert.match(smoke, /PUNTOVIVO_DB_KEY: randomBytes\(32\)\.toString\('hex'\)/);
   assert.match(smoke, /AUTO_UPDATE: 'false'/);
   assert.match(smoke, /--use-mock-keychain/);
-  assert.match(smoke, /--password-store=basic/);
+  assert.match(smoke, /--password-store=gnome-libsecret/);
+  assert.doesNotMatch(smoke, /--password-store=basic/);
   assert.match(smoke, /--disable-gpu/);
+  assert.match(smoke, /\.dbkey\.enc/);
+  assert.match(smoke, /leakedE2eMethods/);
   assert.doesNotMatch(smoke, /KEY_STORE_GATED|keyGated/);
   assert.match(smoke, /Boolean\(window\.electron\)/);
   assert.match(smoke, /Boolean\(window\.api\)/);
@@ -72,20 +76,20 @@ test('packaged renderer smoke proves the preload bridge and a data-backed login'
     'closing a connected CDP Browser shuts down the remote Electron process'
   );
   assert.match(rendererJourney, /exit then closes the CDP transport/);
-  assert.match(rendererJourney, /window\.electron\?\.requestE2eAppQuit\?\.\(\)/);
-  assert.match(rendererJourney, /quitResult\?\.ok !== true/);
+  assert.doesNotMatch(rendererJourney, /window\.electron\?\.requestE2eAppQuit\?\.\(\)/);
+  assert.match(rendererJourney, /page && process\.platform === 'win32'/);
+  assert.match(rendererJourney, /window\.close\(\)/);
   assert.match(rendererJourney, /gracefulQuitRequested: true/);
-  assert.match(rendererJourney, /page && process\.platform !== 'linux'/);
-  assert.match(rendererJourney, /X11 is the inverse/);
   const inOrder = [
     'const requests = trackRendererRequests(page)',
     "page.locator('#setup-businessName')",
+    'leakedE2eMethods',
     'claimInstallation(page, owner',
     'signBackIn(page, owner',
     'company-tab-readiness',
     'settleRenderer(page, requests)',
     'renderer OK',
-    'requestE2eAppQuit',
+    'window.close()',
   ].map(marker => rendererJourney.indexOf(marker));
   assert.ok(
     inOrder.every(
@@ -102,11 +106,14 @@ test('packaged renderer smoke proves the preload bridge and a data-backed login'
 });
 
 test('Linux smoke supplies a deterministic portal instead of filtering its diagnostics', () => {
+  assert.match(linuxSmoke, /spawn\('gnome-keyring-daemon', \['--unlock', '--components=secrets'\]/);
+  assert.match(linuxSmoke, /await unlockKeyring\(keyringHome\)/);
+  assert.match(linuxSmoke, /XDG_DATA_HOME: keyringHome/);
   assert.match(linuxSmoke, /spawn\('python3', \[portalScript\]/);
   assert.match(linuxSmoke, /await verifyPortalContract\(\)/);
   assert.match(linuxSmoke, /--verify-contract/);
-  assert.match(linuxSmoke, /await runSmoke\(packagedPath, false\)/);
-  assert.match(linuxSmoke, /await runSmoke\(packagedPath, true\)/);
+  assert.match(linuxSmoke, /await runSmoke\(packagedPath, false, keyringEnv\)/);
+  assert.match(linuxSmoke, /await runSmoke\(packagedPath, true, keyringEnv\)/);
   assert.match(linuxSmoke, /Linux smoke portal emitted unexpected stderr output/);
   assert.doesNotMatch(linuxSmoke, /warning.*allow|ignore.*warning|suppress/i);
 

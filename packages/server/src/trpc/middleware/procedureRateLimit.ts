@@ -87,6 +87,8 @@ function bucketKey(
   return parts.join('|');
 }
 
+declare const __PUNTOVIVO_E2E_BUILD__: boolean | undefined;
+
 function isE2eBypassEnabled(): boolean {
   if (process.env.PUNTOVIVO_E2E !== '1') {
     return false;
@@ -105,6 +107,17 @@ function isE2eBypassEnabled(): boolean {
     process.env.PLAYWRIGHT_BROWSERS_PATH !== undefined ||
     process.env.CI === 'true'
   );
+}
+
+function isBypassed(enforceInTest: boolean): boolean {
+  // Only the desktop bundle defines the flag, and only test builds set it.
+  if (typeof __PUNTOVIVO_E2E_BUILD__ === 'boolean' && !__PUNTOVIVO_E2E_BUILD__) return false;
+  if (isE2eBypassEnabled()) return true;
+  const isTestRunner =
+    process.env.NODE_ENV === 'test' ||
+    process.env.VITEST === 'true' ||
+    process.env.VITEST_WORKER_ID !== undefined;
+  return isTestRunner && !enforceInTest;
 }
 
 /** Options accepted by {@link consumeRateLimitBucket} / {@link checkProcedureRateLimit}. */
@@ -128,15 +141,7 @@ export type RateLimitConsumeOptions = ProcedureRateLimitOptions & {
 export function consumeRateLimitBucket(options: RateLimitConsumeOptions): RateLimitDecision {
   const { name, max, windowMs, keyBy = ['ip'] } = options;
 
-  if (isE2eBypassEnabled()) {
-    return { outcome: 'allowed', firstDenial: false };
-  }
-
-  const isTestRunner =
-    process.env.NODE_ENV === 'test' ||
-    process.env.VITEST === 'true' ||
-    process.env.VITEST_WORKER_ID !== undefined;
-  if (isTestRunner && options.enforceInTest !== true) {
+  if (isBypassed(options.enforceInTest === true)) {
     return { outcome: 'allowed', firstDenial: false };
   }
 

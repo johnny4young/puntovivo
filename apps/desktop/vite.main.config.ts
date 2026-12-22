@@ -26,6 +26,7 @@ export default defineConfig(({ mode }) => ({
   // equivalent Node value instead of allowing import.meta to degrade to {}.
   define: {
     'import.meta.url': 'require("node:url").pathToFileURL(__filename).href',
+    __PUNTOVIVO_E2E_BUILD__: JSON.stringify(process.env.PUNTOVIVO_E2E_BUILD === '1'),
   },
   build: {
     // sourcemaps only outside production (dev debugging); prod

@@ -159,7 +159,7 @@ async function main() {
     throw new Error('--session-id is required and must match the Gate 5 draft');
   }
   if (!options.packagedApp || !existsSync(options.packagedApp)) {
-    throw new Error('--packaged-app must point to the installed signed candidate');
+    throw new Error('--packaged-app must point to the packaged E2E test build of the candidate');
   }
   const host = assessExternalElectronHost();
   if (!host.eligible) {

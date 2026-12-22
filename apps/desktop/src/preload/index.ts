@@ -16,6 +16,7 @@ import {
   unwrapDesktopIpcSessionResult,
   type DesktopIpcSessionResult,
 } from '../main/ipc/session-authorization.js';
+import { E2E_BUILD } from '../e2e-build.js';
 import { createSessionApi, type SessionAPI } from './session-api.js';
 
 export type { SessionAPI } from './session-api.js';
@@ -420,8 +421,12 @@ const electronAPI: ElectronAPI = {
     };
   },
   getServerRestartStats: () => ipcRenderer.invoke('server:get-restart-stats'),
-  crashServerWorkerForE2e: () => ipcRenderer.invoke('e2e:crash-server-worker'),
-  exhaustServerWorkerHeapForE2e: () => ipcRenderer.invoke('e2e:exhaust-server-worker-heap'),
+  ...(E2E_BUILD
+    ? {
+        crashServerWorkerForE2e: () => ipcRenderer.invoke('e2e:crash-server-worker'),
+        exhaustServerWorkerHeapForE2e: () => ipcRenderer.invoke('e2e:exhaust-server-worker-heap'),
+      }
+    : {}),
   openCustomerDisplay: (accessId: string) =>
     invokeSessionProtected('window:open-customer-display', accessId),
   getAutoUpdateStatus: () => ipcRenderer.invoke('get-auto-update-status'),
@@ -481,13 +486,17 @@ const electronAPI: ElectronAPI = {
   device: deviceAPI,
   runtime: runtimeAPI,
   peripherals: peripheralsAPI,
-  requestE2eAppQuit: () => ipcRenderer.invoke('e2e:request-app-quit'),
-  simulateDownloadedAppUpdateForE2e: version =>
-    ipcRenderer.invoke('e2e:simulate-downloaded-app-update', version),
-  evaluateAppUpdateCandidateForE2e: (version, mode) =>
-    ipcRenderer.invoke('e2e:evaluate-app-update-candidate', version, mode),
-  wasAppUpdateRestartRequestedForE2e: () =>
-    ipcRenderer.invoke('e2e:was-app-update-restart-requested'),
+  ...(E2E_BUILD
+    ? {
+        requestE2eAppQuit: () => ipcRenderer.invoke('e2e:request-app-quit'),
+        simulateDownloadedAppUpdateForE2e: version =>
+          ipcRenderer.invoke('e2e:simulate-downloaded-app-update', version),
+        evaluateAppUpdateCandidateForE2e: (version, mode) =>
+          ipcRenderer.invoke('e2e:evaluate-app-update-candidate', version, mode),
+        wasAppUpdateRestartRequestedForE2e: () =>
+          ipcRenderer.invoke('e2e:was-app-update-restart-requested'),
+      }
+    : {}),
 };
 
 const syncAPI: SyncAPI = {

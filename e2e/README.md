@@ -234,10 +234,10 @@ builds the wrong target. If you invoke Playwright directly, rebuild the
 bundles first:
 
 ```sh
-pnpm --filter @puntovivo/desktop run build:main
+pnpm --filter @puntovivo/desktop run build:main:e2e
 ```
 
-If the bundles are missing, `scripts/ensure-electron-main-build.mjs`
+If the bundles are missing or were built in production mode, `scripts/ensure-electron-main-build.mjs --require-mode=e2e`
 fails fast with the same command.
 
 ### Run
@@ -248,10 +248,13 @@ pnpm run test:e2e:electron
 # or web + electron back-to-back:
 pnpm run test:e2e
 
-# drive a freshly packaged macOS directory instead of the dev bundle:
-PUNTOVIVO_PACKAGED_APP=apps/desktop/out-builder/mac-arm64 \
+# drive a freshly packaged E2E test directory instead of the dev bundle:
+pnpm run package:desktop:e2e
+PUNTOVIVO_PACKAGED_APP=apps/desktop/out-builder-e2e/mac-arm64 \
   pnpm run test:e2e:electron:packaged
 ```
+
+> Production builds (`build:main`, `package:desktop`, `make:desktop`, `out-builder/`) compile with `__PUNTOVIVO_E2E_BUILD__=false` and strip every `e2e:*` hook and `PUNTOVIVO_DB_KEY` bypass at build time. Always run the packaged Electron E2E suite against the non-publishable `out-builder-e2e` flavor, paired with `scripts/run-desktop-smoke.mjs` (runtime and `--renderer`) against the real signed `out-builder` candidate.
 
 For representative release evidence, use the stricter external wrapper from a
 normal interactive Terminal/iTerm/Windows Terminal session, never from Codex,
@@ -263,14 +266,14 @@ it in the command and the matching Gate 5 draft:
 ```sh
 pnpm run test:e2e:electron:external -- \
   --candidate-root /absolute/path/to/a/clean/candidate-worktree \
-  --packaged-app /absolute/path/to/the/installed/signed/Puntovivo.app \
+  --packaged-app /absolute/path/to/a/clean/candidate-worktree/apps/desktop/out-builder-e2e/mac-arm64 \
   --session-id 018f6f8c-4e5b-7a21-8abc-1234567890ab \
   --output .artifacts/gate5/current-host/external-electron.json
 ```
 
 The wrapper refuses a dirty candidate tree, missing packaged target, non-TTY
 execution, `TERM=dumb`, and CI/Codex/XCTest/dynamic-library-injection signals
-before launching Electron. It drives the installed signed candidate through
+before launching Electron. It drives the candidate's packaged E2E test build through
 the packaged CDP fixture, then writes a sanitized report bound to the candidate
 SHA, app/Electron/Node versions, OS/architecture, exact command, duration, Gate
 5 session UUID, and exit result. It never contains the hostname, local path,
@@ -281,8 +284,8 @@ identity; use the same value in the Gate 5 draft.
 
 `--candidate-root` is especially important for a released historical SHA: the
 wrapper lives in the current tooling checkout but executes `pnpm run test:e2e:electron:packaged` inside the separate clean candidate worktree while
-`PUNTOVIVO_PACKAGED_APP` points at the installed artifact. Install that
-worktree's dependencies and native bindings first. See the representative Gate
+`PUNTOVIVO_PACKAGED_APP` points at the `out-builder-e2e` artifact. Install that
+worktree's dependencies and native bindings and run `package:desktop:e2e` there first. See the representative Gate
 5 section in `docs/TESTING.md` for the signed-install/upgrade/downgrade artifact
 contract.
 
@@ -294,11 +297,11 @@ What happens:
    and has a valid macOS code signature when running on macOS. It can
    also repair a corrupt local Electron.app with a fresh install plus
    ad-hoc signing.
-3. For development runs, `pnpm --filter @puntovivo/desktop run build:main`
-   rebuilds the Vite main + preload bundles that Electron launches and copies
+3. For development runs, `pnpm --filter @puntovivo/desktop run build:main:e2e`
+   rebuilds the E2E-enabled Vite main + preload bundles that Electron launches and copies
    Drizzle migrations beside the bundled server.
-4. For development runs, `ensure-electron-main-build.mjs` verifies the rebuilt
-   bundles are present. Packaged runs drive the supplied artifact without
+4. For development runs, `ensure-electron-main-build.mjs --require-mode=e2e` verifies the rebuilt
+   E2E bundles are present. Packaged runs drive the supplied `out-builder-e2e` artifact without
    rebuilding its main/preload bundles or installing a development runtime.
 5. The shared Node-API SQLite binary is verified under Node so Playwright
    `globalSetup` can seed the DB.

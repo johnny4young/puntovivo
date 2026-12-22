@@ -181,7 +181,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-x11 xvfb python3-dbus python3-gi libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev
+          sudo apt-get install -y dbus-x11 xvfb python3-dbus python3-gi gnome-keyring libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev
           sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2
 
       # Build the web + server + electron main/preload bundles that

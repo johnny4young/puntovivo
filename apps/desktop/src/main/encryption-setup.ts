@@ -37,6 +37,7 @@ import {
   type DesktopAuditAnchorStore,
 } from './audit-anchor-store.ts';
 import { recoverInterruptedDatabaseRestore } from './database-restore-transaction.ts';
+import { E2E_BUILD } from '../e2e-build.ts';
 
 export interface DbKeyRotationStatus {
   /** False for env-key installs (dev shared DB, E2E) that cannot rotate an envelope. */
@@ -85,6 +86,8 @@ interface EncryptionSetupDeps {
   platform?: NodeJS.Platform;
   /** Resolves once the OS key that seals new envelopes is on disk (see os-key-gate.ts). */
   waitForOsKey?: () => Promise<void>;
+  /** Unit-test override of the build flag. */
+  e2eBuildEnabled?: boolean;
 }
 
 function resolveDevMigrationsPath(app: EncryptionSetupDeps['app'], cwd: string): string {
@@ -121,6 +124,7 @@ export function createEncryptionSetup({
   resourcesPath = process.resourcesPath,
   platform = process.platform,
   waitForOsKey = () => Promise.resolve(),
+  e2eBuildEnabled = E2E_BUILD,
 }: EncryptionSetupDeps): EncryptionSetup {
   // development may opt into the shared encrypted DB; packaged builds always
   // resolve under userData regardless of inherited shell variables.
@@ -137,8 +141,11 @@ export function createEncryptionSetup({
 
   function resolveTestOrDevDatabaseEncryptionKey(): string | undefined {
     const isE2e = env.PUNTOVIVO_E2E === '1';
-    if (app.isPackaged && !isE2e) return undefined;
-    if (!app.isPackaged && !isE2e && !devSharedDbPath) return undefined;
+    if (app.isPackaged) {
+      if (!e2eBuildEnabled || !isE2e) return undefined;
+    } else if (!isE2e && !devSharedDbPath) {
+      return undefined;
+    }
 
     const key = env.PUNTOVIVO_DB_KEY;
     if (key === undefined) {
@@ -149,7 +156,7 @@ export function createEncryptionSetup({
             'launching electron-forge directly.'
         );
       }
-      if (app.isPackaged && isE2e) {
+      if (app.isPackaged && e2eBuildEnabled && isE2e) {
         throw new Error('Packaged Electron E2E requires an ephemeral PUNTOVIVO_DB_KEY');
       }
       return undefined;
