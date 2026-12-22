@@ -249,7 +249,7 @@ Renderer code
   -> window.electron / window.sync
   -> preload bridge
   -> ipcRenderer.invoke(channel, payload)
-  -> ipcMain.handle(channel, handler)
+  -> handleTrusted(channel, handler): main window, top frame and app origin only
   -> Electron main code
 ```
 
@@ -389,7 +389,7 @@ Patrón recomendado:
 1. agrega el método a `ElectronAPI` o `SyncAPI` en [index.ts](../../apps/desktop/src/preload/index.ts)
 2. refleja el tipado en [index.d.ts](../../apps/desktop/src/preload/index.d.ts)
 3. expón el método con `ipcRenderer.invoke(...)` en preload
-4. implementa `ipcMain.handle(...)` en el proceso principal
+4. regístralo en el proceso principal con `handleTrusted(...)` de [trusted-ipc.ts](../../apps/desktop/src/main/ipc/trusted-ipc.ts); una prueba rechaza las llamadas directas a `ipcMain.handle(...)`
 5. mantén la lógica real en una función helper en lugar de escribir handlers extensos en línea
 
 Buenos casos de uso para IPC nuevo:
@@ -552,7 +552,7 @@ Usa esta tabla de decisión:
 Sigue esta ruta:
 
 1. agrega la lógica de persistencia en el proceso principal con `appSettings`
-2. agrega `ipcMain.handle(...)`
+2. registra el canal con `handleTrusted(...)`
 3. expón el método en preload
 4. agrega el tipado en `index.d.ts`
 5. consúmelo desde una tarjeta de ajustes del renderizador

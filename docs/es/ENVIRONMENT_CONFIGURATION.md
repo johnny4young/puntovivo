@@ -98,11 +98,11 @@ Variables de entorno web. Consulte [Observabilidad](./OBSERVABILITY.md#configura
 
 ### Entorno de escritorio / Electron
 
-| Variable                             | Valor predeterminado    | Propósito                                                                            |
-| ------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------ |
-| `WEB_DEV_SERVER_URL`                 | `http://localhost:3000` | URL del renderer durante el desarrollo de escritorio.                                |
-| `PUNTOVIVO_OPEN_DEVTOOLS`            | Sin definir             | `true` abre DevTools al iniciar. Se ignora en las versiones empaquetadas.            |
-| `PUNTOVIVO_SERVER_WORKER_MAX_OLD_MB` | `384`                   | Límite del heap de generación antigua, en MB, para el worker del servidor integrado. |
+| Variable                             | Valor predeterminado    | Propósito                                                                                                                                                                                                  |
+| ------------------------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WEB_DEV_SERVER_URL`                 | `http://localhost:3000` | URL del renderer durante el desarrollo de escritorio. Debe ser un host loopback (`localhost`, `127.0.0.1` o `[::1]`); desde cualquier otro host la ventana carga, pero se rechazan todas las llamadas IPC. |
+| `PUNTOVIVO_OPEN_DEVTOOLS`            | Sin definir             | `true` abre DevTools al iniciar. Se ignora en las versiones empaquetadas.                                                                                                                                  |
+| `PUNTOVIVO_SERVER_WORKER_MAX_OLD_MB` | `384`                   | Límite del heap de generación antigua, en MB, para el worker del servidor integrado.                                                                                                                       |
 
 ### Actualizaciones
 

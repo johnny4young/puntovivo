@@ -5,7 +5,7 @@
  */
 
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
-import { PACKAGED_RENDERER_HOST, PACKAGED_RENDERER_SCHEME } from '../renderer-protocol.ts';
+import { isPackagedEntryDocumentUrl } from '../renderer-protocol.ts';
 
 export const IPC_UNTRUSTED_SENDER_ERROR = 'IPC_UNTRUSTED_SENDER';
 
@@ -66,17 +66,8 @@ export interface TrustedIpcRegistrar {
 
 export function isTrustedRendererOrigin(url: string, trust: RendererTrustConfig): boolean {
   try {
+    if (!trust.isDev) return isPackagedEntryDocumentUrl(url);
     const target = new URL(url);
-    if (!trust.isDev) {
-      return (
-        target.protocol === `${PACKAGED_RENDERER_SCHEME}:` &&
-        target.hostname === PACKAGED_RENDERER_HOST &&
-        target.port === '' &&
-        target.username === '' &&
-        target.password === '' &&
-        target.pathname === '/index.html'
-      );
-    }
     const expected = new URL(trust.webDevServerUrl);
     return (
       ['http:', 'https:'].includes(expected.protocol) &&

@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
+import ts from 'typescript';
 import {
   createTrustedIpcRegistrar,
   IPC_UNTRUSTED_SENDER_ERROR,
@@ -13,7 +14,6 @@ import {
   type TrustedRendererEvent,
   type TrustedRendererWindow,
 } from '../ipc/trusted-ipc.ts';
-import { OWNER_RECOVERY_UNAVAILABLE_STATUS } from '../session/owner-recovery.ts';
 
 function makeMainWindow(url: string, destroyed = false): TrustedRendererWindow {
   const mainFrame = { url };
@@ -50,9 +50,15 @@ function makeTrust(
   };
 }
 
-test('isTrustedRendererEvent accepts packaged main window top frame with hash route', () => {
-  const win = makeMainWindow('puntovivo-app://app/index.html#/sales');
-  assert.equal(isTrustedRendererEvent(makeEvent(win), makeTrust(win)), true);
+test('isTrustedRendererEvent accepts every packaged URL that serves the app document', () => {
+  for (const url of [
+    'puntovivo-app://app/index.html#/sales',
+    'puntovivo-app://app/',
+    'puntovivo-app://app/?close=2026-12-20',
+  ]) {
+    const win = makeMainWindow(url);
+    assert.equal(isTrustedRendererEvent(makeEvent(win), makeTrust(win)), true, url);
+  }
 });
 
 test('isTrustedRendererEvent accepts dev main window top frame on exact loopback origin', () => {
@@ -90,6 +96,9 @@ test('isTrustedRendererEvent rejects untrusted frames, windows, and origins', ()
     'https://evil.example/index.html',
     'puntovivo-app://other/index.html',
     'puntovivo-app://app/other.html',
+    'puntovivo-app://app/sales',
+    'puntovivo-app://app.evil.example/',
+    'https://app/',
     'puntovivo-app://user:pass@app/index.html',
     'puntovivo-app://app:8080/index.html',
     'about:blank',
@@ -167,26 +176,6 @@ test('createTrustedIpcRegistrar enforces trust for handleTrusted, onTrusted, and
     requireLocalAuthority: true,
     onReject: () => ({ ok: false as const, errorCode: 'SETUP_LOCAL_ACCESS_REQUIRED' }),
   });
-  registrar.handleTrusted(
-    'session:owner-recovery-status',
-    async () => ({
-      ...OWNER_RECOVERY_UNAVAILABLE_STATUS,
-      available: true,
-      mode: 'single_owner' as const,
-    }),
-    {
-      requireLocalAuthority: true,
-      onReject: () => OWNER_RECOVERY_UNAVAILABLE_STATUS,
-    }
-  );
-  registrar.handleTrusted('session:recover-owner', async () => ({ ok: true as const }), {
-    requireLocalAuthority: true,
-    onReject: () => ({ ok: false as const, errorCode: 'AUTH_LOCAL_RECOVERY_UNAVAILABLE' }),
-  });
-  registrar.handleTrusted('session:recover-owner-os-auth', async () => ({ ok: true as const }), {
-    requireLocalAuthority: true,
-    onReject: () => ({ ok: false as const, errorCode: 'AUTH_OS_AUTH_UNAVAILABLE' }),
-  });
   registrar.onTrusted('runtime:get-config', event => {
     event.returnValue = { authorityMode: 'local_only' };
   });
@@ -210,18 +199,6 @@ test('createTrustedIpcRegistrar enforces trust for handleTrusted, onTrusted, and
   assert.deepEqual(handles.get('session:complete-setup')!(trustedEvent), {
     ok: false,
     errorCode: 'SETUP_LOCAL_ACCESS_REQUIRED',
-  });
-  assert.deepEqual(
-    handles.get('session:owner-recovery-status')!(trustedEvent),
-    OWNER_RECOVERY_UNAVAILABLE_STATUS
-  );
-  assert.deepEqual(handles.get('session:recover-owner')!(trustedEvent), {
-    ok: false,
-    errorCode: 'AUTH_LOCAL_RECOVERY_UNAVAILABLE',
-  });
-  assert.deepEqual(handles.get('session:recover-owner-os-auth')!(trustedEvent), {
-    ok: false,
-    errorCode: 'AUTH_OS_AUTH_UNAVAILABLE',
   });
   assert.deepEqual(await handles.get('get-backup-encryption-key')!(trustedEvent), {
     success: true,
@@ -260,27 +237,56 @@ function walkTsFiles(dir: string): string[] {
   return results;
 }
 
+const LISTENER_METHODS = new Set(['handle', 'handleOnce', 'on', 'once', 'addListener']);
+
+/** Uses of `ipcMain` under any alias or access style, and listeners added on a `*.ipc` object. */
+function findIpcUses(fileName: string, source: string) {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
+  let ipcMainUses = 0;
+  const scopedListeners: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'ipcMain') {
+      ipcMainUses += 1;
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const method = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : node.argumentExpression.getText(file).slice(1, -1);
+      if (LISTENER_METHODS.has(method) && /\bipc$/.test(node.expression.getText(file))) {
+        scopedListeners.push(node.getText(file));
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return { ipcMainUses, scopedListeners };
+}
+
 test('static guard: all main-process IPC registrations flow through trusted-ipc', () => {
   const mainRoot = fileURLToPath(new URL('..', import.meta.url));
-  const files = walkTsFiles(mainRoot);
-  const directCallPattern = /\bipcMain\s*\.\s*(?:handle|handleOnce|on|once)\s*\(/;
-  const ipcMainImportPattern = /import\s+(?!type\b)[^;]*\bipcMain\b[^;]*from\s+['"]electron['"]/;
-
-  for (const file of files) {
+  for (const file of walkTsFiles(mainRoot)) {
     const rel = relative(mainRoot, file).replaceAll('\\', '/');
     if (rel === 'ipc/trusted-ipc.ts') continue;
-    const source = readFileSync(file, 'utf8');
-    assert.equal(
-      directCallPattern.test(source),
-      false,
-      `Direct ipcMain handler registration is forbidden in ${rel}; use trusted-ipc`
-    );
-    if (rel !== 'index.ts') {
-      assert.equal(
-        ipcMainImportPattern.test(source),
-        false,
-        `Importing ipcMain is forbidden outside main/index.ts and ipc/trusted-ipc.ts (found in ${rel})`
-      );
-    }
+    const uses = findIpcUses(rel, readFileSync(file, 'utf8'));
+    // index.ts imports ipcMain once and hands it to createTrustedIpcRegistrar once.
+    assert.equal(uses.ipcMainUses, rel === 'index.ts' ? 2 : 0, `${rel}: use trusted-ipc`);
+    assert.deepEqual(uses.scopedListeners, [], `${rel}: use trusted-ipc`);
+  }
+});
+
+test('static guard recognizes aliased, computed and per-window IPC registration', () => {
+  for (const source of [
+    "import { ipcMain as bus } from 'electron'; bus.handle('x', f);",
+    "import * as electron from 'electron'; electron.ipcMain['handle']('x', f);",
+    "import * as electron from 'electron'; electron['ipcMain'].on('x', f);",
+  ]) {
+    assert.equal(findIpcUses('probe.ts', source).ipcMainUses, 1, source);
+  }
+  for (const source of [
+    "window.webContents.ipc.handle('x', f);",
+    "contents.mainFrame.ipc.on('x', f);",
+    "const { ipc } = contents; ipc['handle']('x', f);",
+  ]) {
+    assert.equal(findIpcUses('probe.ts', source).scopedListeners.length, 1, source);
   }
 });
