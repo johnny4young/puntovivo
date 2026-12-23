@@ -4,6 +4,62 @@ All notable product changes to Puntovivo are documented here.
 
 ---
 
+## [1.24.0](https://github.com/johnny4young/puntovivo/compare/v1.23.0...v1.24.0) (2026-12-23)
+
+
+### Funcionalidades
+
+* **fiscal:** detect DIAN clock skew before signing and surface diagnostics ([f7efb5e](https://github.com/johnny4young/puntovivo/commit/f7efb5e35bd055dfcf6fb9f4e79d30b0fd463ccf)), refs [#681](https://github.com/johnny4young/puntovivo/issues/681)
+* **fiscal:** detectar desfase de reloj DIAN antes de firmar y mostrar diagnóstico ([f03a6b6](https://github.com/johnny4young/puntovivo/commit/f03a6b67854dd94d8a494644d327bc6ccfbd9c3c))
+* **fiscal:** etiquetar CUFE/CUDE en el modal XML desde la etiqueta derivada ([243325f](https://github.com/johnny4young/puntovivo/commit/243325fd52cab46073cba600b5bf55f726df5561))
+* **fiscal:** persist hash_kind and label CUFE/CUDE across projections and XML modal ([7259013](https://github.com/johnny4young/puntovivo/commit/725901373bce8fcdcfa3b07f786ad3b9636e6678)), refs [#696](https://github.com/johnny4young/puntovivo/issues/696)
+* **fiscal:** resume clock-skew intents automatically with the current time ([3c17eac](https://github.com/johnny4young/puntovivo/commit/3c17eac05a6e69119ce178554458aa618ba81e33))
+* **inventory:** abrir documento origen desde movimientos y ajustar costo auditado en lotes sin consumo ([fa0a9b6](https://github.com/johnny4young/puntovivo/commit/fa0a9b6b29e012818c56484e453fb296ffe51129))
+* **inventory:** correct an untouched lot by its exact total ([9235ea6](https://github.com/johnny4young/puntovivo/commit/9235ea65550411df313ebe80dbb12967df87c71b))
+* **inventory:** open movement source document and audit untouched lot cost adjustments ([2863585](https://github.com/johnny4young/puntovivo/commit/28635853d8373394c8d511422a493b0d63e268cb))
+* **sales:** add optional post-seal cashier closing note on drawer discrepancies ([f103bc1](https://github.com/johnny4young/puntovivo/commit/f103bc1b27f9026100ab1268021f6e883e6e3d7f))
+* **sales:** agregar nota contextual opcional del cajero tras sellar cierre ciego con diferencia ([667b33a](https://github.com/johnny4young/puntovivo/commit/667b33a9723eb3608c4f00c181a8a844b7c0118c))
+
+
+### Correcciones
+
+* **desktop:** conservar el puente IPC al volver a la app desde el companion ([6587b2a](https://github.com/johnny4young/puntovivo/commit/6587b2adc1353795e36acfd281b29b236402188d))
+* **desktop:** corregir el smoke empaquetado en Windows y Linux y cerrar el bypass de límites ([e00e58a](https://github.com/johnny4young/puntovivo/commit/e00e58a8070a6d81e43a1d0765d0c02fcb77107f))
+* **desktop:** extract the previous Electron with Windows tar in the safeStorage proof ([8959f3c](https://github.com/johnny4young/puntovivo/commit/8959f3c73560cb51688227bfcbe4d96880d8972d))
+* **desktop:** extract the previous Electron with Windows tar in the safeStorage proof ([7c84eef](https://github.com/johnny4young/puntovivo/commit/7c84eef18137955fefdf330bbc7ea175ec210360))
+* **desktop:** restringir el modo E2E a builds de prueba en compilación ([6d71249](https://github.com/johnny4young/puntovivo/commit/6d7124970df86d2a1e244e742245042455c92e4a))
+* **desktop:** restringir el modo E2E a builds de prueba en compilación ([eb352fd](https://github.com/johnny4young/puntovivo/commit/eb352fdf9143298c3e72d1d09fe94f94b2eddb5d)), refs [#678](https://github.com/johnny4young/puntovivo/issues/678)
+* **desktop:** validar remitente y origen en todos los canales IPC ([acc7c30](https://github.com/johnny4young/puntovivo/commit/acc7c30f6f5cf4d3ba8247980342564f05b6ce4e))
+* **desktop:** validar remitente y origen en todos los canales IPC ([1ac0481](https://github.com/johnny4young/puntovivo/commit/1ac0481153d0ee8faf67ca9d83141c60b4a5fe96))
+* **fiscal:** check contingency numbers and judge issued numbers by stored documents ([15ed8bc](https://github.com/johnny4young/puntovivo/commit/15ed8bcb017d0fb9d7d652fa99212dfc5bc7e412))
+* **fiscal:** keep clock-skew retries safe and resumable ([e72bff0](https://github.com/johnny4young/puntovivo/commit/e72bff0dd5fc260ccae19e87965ed9cad00a35d4))
+* **fiscal:** keep the clock-skew resume probe off DIAN outages ([13cda19](https://github.com/johnny4young/puntovivo/commit/13cda1946e613863a6dfcdef1705d394f8cf333d))
+* **fiscal:** refuse a consecutive outside the unissued part of the range ([a8b035f](https://github.com/johnny4young/puntovivo/commit/a8b035f18bcc05d0c7f280b9567b5c9ff8015f9e))
+* **fiscal:** refuse contingency ranges the registry already numbers ([1a6e8d8](https://github.com/johnny4young/puntovivo/commit/1a6e8d86088202290a85beafac8a17c06818ee8c))
+* **fiscal:** refuse document numbers two numbering prefixes can share ([11fa55a](https://github.com/johnny4young/puntovivo/commit/11fa55a1142785d1d92ff13560114eb522a5121b))
+* **fiscal:** share the clock skew evaluator and stop blocking idle tills ([8f4bc87](https://github.com/johnny4young/puntovivo/commit/8f4bc872e708fe21dfc4afdc09eb17c23bb53597))
+* **fiscal:** skip numbers other documents already carry ([c9d05f3](https://github.com/johnny4young/puntovivo/commit/c9d05f311f2758f627c23837ec0bb66abb499de5))
+* **inventory:** keep lot cost corrections exact and current ([c5e7d7e](https://github.com/johnny4young/puntovivo/commit/c5e7d7ea3c61bdeeb9aef44ea49c473b8bcd7cb9))
+* **inventory:** retry a lot cost correction against the live lot ([8c9ab11](https://github.com/johnny4young/puntovivo/commit/8c9ab1180832ce15a8269bed5924c4525b1a57e6))
+* **sales:** corregir contraste y tema en el resumen de cierre de caja ([b353932](https://github.com/johnny4young/puntovivo/commit/b35393216c6598222ee09c4467f5bc253f11cd0e))
+* **sales:** keep cashier notes legible in signed evidence and safe while typing ([325efd3](https://github.com/johnny4young/puntovivo/commit/325efd3faacc7f8f6fa588c021a79259ba94d61f))
+* **sales:** keep day-close summary and pulse card readable across themes ([53a2deb](https://github.com/johnny4young/puntovivo/commit/53a2deb91be326e80b9f0948f3f3b7db7b4e99c3))
+* **security:** drop the plist audit disposition ([f383835](https://github.com/johnny4young/puntovivo/commit/f3838356f1c207b2829cd000dea7471a6925f258))
+* **security:** retirar la excepción de auditoría de plist ([402c2f9](https://github.com/johnny4young/puntovivo/commit/402c2f95d0fdd8dbbb7387b65c2fe872db117629))
+
+
+### Refactorizaciones
+
+* **desktop:** centralizar la bandera de build E2E y su escaneo ([1bd667f](https://github.com/johnny4young/puntovivo/commit/1bd667f30e12fe204b7ba17e1f1138f1bca01b96))
+* **desktop:** unificar los tipos de confianza IPC y documentar handleTrusted ([11d5551](https://github.com/johnny4young/puntovivo/commit/11d55510a9334c3d33b132840009d638413f55ac))
+* **fiscal:** centralizar la asignación de consecutivos y retirar la ruta legacy de emisión ([2344196](https://github.com/johnny4young/puntovivo/commit/2344196315585044711777c352d17f2e30391caa))
+* **fiscal:** centralize consecutive allocation and retire legacy emit path ([6603760](https://github.com/johnny4young/puntovivo/commit/66037609128ad46d98cf272552484ddfcab4bc9d)), refs [#667](https://github.com/johnny4young/puntovivo/issues/667)
+* **fiscal:** label the XML modal identifier from the derived DIAN name ([96982ff](https://github.com/johnny4young/puntovivo/commit/96982ffd4f59b28bb7219b532c37f14e059ce16d))
+* **inventory:** derive lot consumption from the received quantity ([40089fc](https://github.com/johnny4young/puntovivo/commit/40089fca7bf246e40648e38c5bdfae7db71245ea))
+* **inventory:** import the transfer details modal statically in the movement drawer ([f4e93ed](https://github.com/johnny4young/puntovivo/commit/f4e93ed033d80dec59fedd3c52bca1b6e2c8d541))
+* **inventory:** simplify the movement source and lot cost contracts ([067dd5a](https://github.com/johnny4young/puntovivo/commit/067dd5a8f2c77e9fcf3fd6d142c84ffcd89d26b9))
+* **sales:** drop the unreachable cashier note sign-off guard ([eeae317](https://github.com/johnny4young/puntovivo/commit/eeae317317a112035781bb47caaab7ef14cce02b))
+
 ## [1.23.0](https://github.com/johnny4young/puntovivo/compare/v1.22.1...v1.23.0) (2026-12-19)
 
 
