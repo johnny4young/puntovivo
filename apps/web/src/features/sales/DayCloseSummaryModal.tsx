@@ -38,13 +38,14 @@ function balanceStateOf(overShort: number | null, balanced: boolean) {
 }
 
 const BALANCE_TONES = {
-  balanced: 'border-success-500/30 bg-success-500/15 text-success-100',
-  over: 'border-warning-400/40 bg-warning-500/15 text-warning-100',
-  short: 'border-danger-400/40 bg-danger-500/15 text-danger-100',
+  balanced: 'border-success-300 bg-success-50 text-success-800',
+  over: 'border-warning-300 bg-warning-50 text-warning-800',
+  short: 'border-danger-300 bg-danger-50 text-danger-800',
 } as const;
 
-const TILE_CLASS = 'rounded-[16px] border border-secondary-800/70 bg-secondary-900/60 p-4';
-const TILE_LABEL_CLASS = 'text-[10px] font-semibold uppercase tracking-[0.22em] text-secondary-300';
+const TILE_CLASS = 'rounded-[16px] border border-line bg-surface p-4';
+const TILE_LABEL_CLASS =
+  'text-[10px] font-semibold uppercase tracking-[0.22em] text-muted-foreground';
 const CASHIER_NOTE_MIN_LENGTH = 3;
 const CASHIER_NOTE_MAX_LENGTH = 500;
 
@@ -168,12 +169,12 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
       )}
       <div
         hidden={isExitConfirmationOpen}
-        className="space-y-4 rounded-[20px] bg-secondary-950 p-4 text-secondary-50 sm:p-5"
+        className="space-y-4 rounded-[20px] bg-surface-2 p-4 text-ink sm:p-5"
         data-testid="day-close-summary"
         aria-busy={summaryQuery.isPending}
       >
         {summaryQuery.isPending && (
-          <p role="status" className="animate-pulse py-8 text-center text-sm text-secondary-300">
+          <p role="status" className="animate-pulse py-8 text-center text-sm text-muted-foreground">
             {t('cashSession.dayClose.loading')}
           </p>
         )}
@@ -181,7 +182,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
         {summaryQuery.isError && (
           <p
             role="alert"
-            className="rounded-2xl border border-danger-400/40 bg-danger-500/15 px-4 py-3 text-sm text-danger-100"
+            className="rounded-2xl border border-danger-300 bg-danger-50 px-4 py-3 text-sm text-danger-800"
           >
             {t('cashSession.dayClose.error')}
           </p>
@@ -197,10 +198,10 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                   <ShoppingBag className="mr-1.5 inline h-3 w-3" aria-hidden="true" />
                   {t('cashSession.dayClose.salesTitle')}
                 </p>
-                <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-secondary-50">
+                <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-ink">
                   {formatCurrency(summary.day.revenue)}
                 </p>
-                <p className="mt-0.5 text-[11.5px] text-secondary-300">
+                <p className="mt-0.5 text-[11.5px] text-muted-foreground">
                   {t('cashSession.dayClose.salesCount', { count: summary.day.salesCount })}
                 </p>
               </div>
@@ -209,7 +210,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                 className={`rounded-[16px] border p-4 ${BALANCE_TONES[balanceState]}`}
                 data-testid="day-close-balance"
               >
-                <p className={TILE_LABEL_CLASS}>
+                <p className="text-[10px] font-semibold uppercase tracking-[0.22em]">
                   <Scale className="mr-1.5 inline h-3 w-3" aria-hidden="true" />
                   {t('cashSession.dayClose.balanceTitle')}
                 </p>
@@ -218,7 +219,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                     amount: formatCurrency(Math.abs(summary.session.overShort ?? 0)),
                   })}
                 </p>
-                <p className="mt-0.5 text-[11.5px] opacity-80">
+                <p className="mt-0.5 text-[11.5px] opacity-85">
                   {t('cashSession.dayClose.counted', {
                     amount: formatCurrency(summary.session.actualCount ?? 0),
                   })}
@@ -231,10 +232,10 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                     <TrendingUp className="mr-1.5 inline h-3 w-3" aria-hidden="true" />
                     {t('cashSession.dayClose.marginTitle')}
                   </p>
-                  <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-secondary-50">
+                  <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-ink">
                     {formatCurrency(summary.margin.grossProfit)}
                   </p>
-                  <p className="mt-0.5 text-[11.5px] text-secondary-300">
+                  <p className="mt-0.5 text-[11.5px] text-muted-foreground">
                     {t('cashSession.dayClose.marginDetail', {
                       percent: summary.margin.grossMarginPct.toFixed(1),
                     })}
@@ -248,12 +249,12 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                   {t('cashSession.dayClose.streakTitle')}
                 </p>
                 {summary.streakDays > 0 ? (
-                  <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-secondary-50">
+                  <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-ink">
                     <span aria-hidden="true">🔥 </span>
                     {t('cashSession.dayClose.streakDays', { count: summary.streakDays })}
                   </p>
                 ) : (
-                  <p className="mt-1.5 text-[12.5px] leading-5 text-secondary-300">
+                  <p className="mt-1.5 text-[12.5px] leading-5 text-muted-foreground">
                     {t('cashSession.dayClose.streakZero')}
                   </p>
                 )}
@@ -262,7 +263,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
 
             {!summary.session.balanced && recordedCashierNote && (
               <section
-                className="rounded-[16px] border border-secondary-700/80 bg-secondary-900/80 p-4"
+                className="rounded-[16px] border border-line bg-surface p-4"
                 data-testid="day-close-cashier-note-readonly"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -271,14 +272,14 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                     {t('cashSession.dayClose.cashierNote.title')}
                   </p>
                   {recordedCashierNoteAt && (
-                    <span className="text-[11.5px] text-secondary-300">
+                    <span className="text-[11.5px] text-muted-foreground">
                       {t('cashSession.dayClose.cashierNote.savedMeta', {
                         time: formatTime(recordedCashierNoteAt),
                       })}
                     </span>
                   )}
                 </div>
-                <p className="mt-2 whitespace-pre-wrap text-[13.5px] leading-5 text-secondary-50">
+                <p className="mt-2 whitespace-pre-wrap text-[13.5px] leading-5 text-ink">
                   {recordedCashierNote}
                 </p>
               </section>
@@ -286,7 +287,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
 
             {canSubmitCashierNote && (
               <form
-                className="rounded-[16px] border border-warning-400/40 bg-secondary-900/80 p-4"
+                className="rounded-[16px] border border-warning-400/50 bg-surface p-4"
                 data-testid="day-close-cashier-note-form"
                 onSubmit={event => {
                   event.preventDefault();
@@ -304,7 +305,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                     {t('cashSession.dayClose.cashierNote.label')}
                   </label>
                   <span
-                    className="font-mono text-[11px] tabular-nums text-secondary-300"
+                    className="font-mono text-[11px] tabular-nums text-muted-foreground"
                     data-testid="day-close-cashier-note-counter"
                   >
                     {t('cashSession.dayClose.cashierNote.counter', {
@@ -323,7 +324,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                     if (noteError) setNoteError(null);
                   }}
                   placeholder={t('cashSession.dayClose.cashierNote.placeholder')}
-                  className="mt-2.5 w-full rounded-xl border border-secondary-700 bg-secondary-950/90 px-3 py-2 text-sm text-secondary-50 placeholder:text-secondary-400 focus:border-primary-400 focus:outline-none focus:ring-2 focus:ring-primary-400/30"
+                  className="mt-2.5 w-full rounded-xl border border-line-strong bg-surface-2 px-3 py-2 text-sm text-ink placeholder:text-fg3 focus:border-primary-400 focus:outline-none focus:ring-2 focus:ring-primary-400/30"
                   data-testid="day-close-cashier-note-input"
                   disabled={submitNoteMutation.isPending}
                 />
@@ -357,7 +358,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
             {noteError && (
               <p
                 role="alert"
-                className="rounded-xl border border-danger-400/40 bg-danger-500/15 px-3 py-2 text-xs text-danger-100"
+                className="rounded-xl border border-danger-300 bg-danger-50 px-3 py-2 text-xs text-danger-800"
                 data-testid="day-close-cashier-note-error"
               >
                 {noteError}
@@ -382,11 +383,11 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
 
             <section className={TILE_CLASS} data-testid="day-close-top-products">
               <p className={TILE_LABEL_CLASS}>{t('cashSession.dayClose.topProductsTitle')}</p>
-              <p className="mt-1 text-xs text-secondary-300">
+              <p className="mt-1 text-xs text-muted-foreground">
                 {t('cashSession.dayClose.topProductsBasis')}
               </p>
               {summary.topProducts.length === 0 ? (
-                <p className="mt-2 text-[12.5px] text-secondary-300">
+                <p className="mt-2 text-[12.5px] text-muted-foreground">
                   {t('cashSession.dayClose.noSales')}
                 </p>
               ) : (
@@ -394,24 +395,22 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                   {summary.topProducts.map((product, index) => (
                     <li
                       key={product.productId}
-                      className="flex items-center justify-between gap-3 rounded-[10px] border border-secondary-800/70 bg-secondary-950/40 px-3 py-2"
+                      className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2/60 px-3 py-2"
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
-                        <span className="font-mono text-[11px] text-secondary-300">
+                        <span className="font-mono text-[11px] text-muted-foreground">
                           {index + 1}
                         </span>
-                        <span className="truncate text-[13px] text-secondary-50">
-                          {product.name}
-                        </span>
+                        <span className="truncate text-[13px] text-ink">{product.name}</span>
                       </span>
                       <span className="flex shrink-0 items-baseline gap-3 font-mono text-[12px] tabular-nums">
-                        <span className="text-secondary-200">
+                        <span className="text-secondary-700">
                           {formatCurrency(product.revenue)}
                         </span>
                         {product.grossProfit !== null && (
                           <span
                             className={
-                              product.grossProfit < 0 ? 'text-danger-200' : 'text-success-200'
+                              product.grossProfit < 0 ? 'text-danger-700' : 'text-success-700'
                             }
                           >
                             {t(

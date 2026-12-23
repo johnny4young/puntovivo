@@ -114,7 +114,7 @@ export function DayClosePulseCard({
   }
   return (
     <section
-      className="overflow-hidden rounded-[18px] border border-primary-400/25 bg-gradient-to-br from-primary-500/15 via-surface-2 to-surface-3"
+      className="overflow-hidden rounded-[18px] border border-primary-400/25 bg-surface bg-gradient-to-br from-primary-500/15 via-surface-2 to-surface-3"
       data-testid="day-close-pulse"
       aria-busy={isGenerating}
     >

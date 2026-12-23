@@ -117,7 +117,7 @@ export const ENFORCED_PAIRS = [
   ['surface-2', 'fg3'],
   ['surface', 'success-600'],
   ['surface', 'warning-600'],
-  // Status text on its own tints, and on the inverted day-close panel.
+  // Status text on its own tints, and on inverted secondary-950 panels.
   ...['success', 'warning', 'danger'].flatMap(status => [
     ...['50', '100', '200'].flatMap(fill =>
       ['800', '900', '950'].map(text => [`${status}-${fill}`, `${status}-${text}`])
