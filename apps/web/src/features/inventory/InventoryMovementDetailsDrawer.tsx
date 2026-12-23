@@ -21,6 +21,7 @@ import { cn, formatCurrency, formatDateTime, formatNumber } from '@/lib/utils';
 import type { InventoryMovement } from '@/types';
 import { movementBadgeTones } from '@/features/inventory/inventoryMovementColumns';
 import { getMovementDelta } from './inventoryMovementDelta';
+import { InventoryTransferDetailsModal } from './InventoryTransferDetailsModal';
 import type { LotUnitCostTarget } from './LotUnitCostAdjustmentModal';
 
 type MovementSource = NonNullable<
@@ -33,11 +34,6 @@ const LazySaleDetailsModal = lazy(() =>
 const LazyPurchaseDetailsModal = lazy(() =>
   import('@/features/purchases/PurchaseDetailsModal').then(m => ({
     default: m.PurchaseDetailsModal,
-  }))
-);
-const LazyInventoryTransferDetailsModal = lazy(() =>
-  import('@/features/inventory/InventoryTransferDetailsModal').then(m => ({
-    default: m.InventoryTransferDetailsModal,
   }))
 );
 const LazyLotUnitCostAdjustmentModal = lazy(() =>
@@ -268,13 +264,11 @@ export function InventoryMovementDetailsDrawer({
       )}
 
       {item && activeModal?.kind === 'transfer' && (
-        <Suspense fallback={null}>
-          <LazyInventoryTransferDetailsModal
-            transferId={activeModal.id}
-            isOpen
-            onClose={() => setActiveModal(null)}
-          />
-        </Suspense>
+        <InventoryTransferDetailsModal
+          transferId={activeModal.id}
+          isOpen
+          onClose={() => setActiveModal(null)}
+        />
       )}
 
       {item && adjustingLot && (

@@ -4,7 +4,7 @@
  * Covers:
  * - trimmed movement fields, unattributed site, em-dash placeholders, close action, null item;
  * - clickable source document link opening PurchaseDetailsModal, SaleDetailsModal, and
- *   InventoryTransferDetailsModal lazily and conditionally;
+ *   InventoryTransferDetailsModal on demand;
  * - onExchangeStarted closing modal/drawer and navigating to /sales;
  * - static reference text when the movement has no source to open;
  * - multi-lot cards, untouched lot cost adjustment modal with live delta, and blocked states;
@@ -226,7 +226,7 @@ describe('InventoryMovementDetailsDrawer', () => {
     expect(screen.getByText('manual-adjustment')).toBeInTheDocument();
   });
 
-  it('lazily mounts PurchaseDetailsModal and InventoryTransferDetailsModal when source link is clicked', async () => {
+  it('mounts PurchaseDetailsModal and InventoryTransferDetailsModal only when source link is clicked', async () => {
     resolveSourceState = {
       data: {
         source: {
