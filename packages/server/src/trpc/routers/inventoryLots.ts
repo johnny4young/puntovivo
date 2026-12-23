@@ -50,12 +50,14 @@ import { writeAuditLog } from '../../services/audit-logs.js';
 import { addCalendarDays } from '../../services/reports/day-window.js';
 import {
   activeSuggestionsInput,
+  adjustUntouchedUnitCostInput,
   dismissSuggestionInput,
   expiringLotsInput,
   listLotsInput,
   receiveLotInput,
   suggestDiscountInput,
 } from '../schemas/inventoryLots.js';
+import { adjustUntouchedLotUnitCost } from '../../application/inventory/index.js';
 import { asCriticalCommandContext } from '../middleware/commandEnvelope.js';
 import { criticalCommandManagerOrAdminProcedure } from '../middleware/criticalCommand.js';
 import { ensureTenantSite } from '../middleware/tenantSite.js';
@@ -309,6 +311,25 @@ export const inventoryLotsRouter = router({
           return lot;
         },
         { behavior: 'immediate' }
+      );
+    }),
+
+  adjustUntouchedUnitCost: criticalCommandManagerOrAdminProcedure
+    .input(adjustUntouchedUnitCostInput)
+    .mutation(async ({ ctx, input }) => {
+      const criticalCtx = asCriticalCommandContext(ctx);
+      const businessClock = await resolveTenantBusinessClock(criticalCtx.db, criticalCtx.tenantId);
+      return adjustUntouchedLotUnitCost(
+        {
+          db: criticalCtx.db,
+          tenantId: criticalCtx.tenantId,
+          user: criticalCtx.user,
+          deviceId: criticalCtx.deviceId,
+          envelope: criticalCtx.envelope,
+          businessClock,
+          completeInTransaction: criticalCtx.completeInTransaction,
+        },
+        input
       );
     }),
 

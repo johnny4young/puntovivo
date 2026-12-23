@@ -1,28 +1,46 @@
 /**
  * Inventory Movement detail Drawer.
  *
- * Read-only slide-over holding the Movements-table fields trimmed off the
- * default table (stock-after, reference, notes) plus the type + signed delta,
- * so the table can default to the smallest useful column set (date, product,
- * movement, type). Reuses the shared `Drawer` primitive for the
- * dialog a11y contract and mirrors `InventoryStockDetailsDrawer`.
+ * Slide-over holding the Movements-table detail fields, clickable source
+ * document link (sale, purchase, transfer, return), and associated lot cards
+ * with audited unit-cost adjustment for untouched lots.
  *
  * @module features/inventory/InventoryMovementDetailsDrawer
  */
-import type { ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useState, type ReactNode } from 'react';
+import type { AppRouter } from '@puntovivo/server';
+import type { inferRouterOutputs } from '@trpc/server';
+import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
+import { ArrowUpRight } from 'lucide-react';
 import { formatSystemNote } from '@/lib/systemNotes';
 import { Drawer } from '@/components/feedback/Drawer';
-import { cn, formatDateTime, formatNumber } from '@/lib/utils';
+import { Badge } from '@/components/ui';
+import { trpc } from '@/lib/trpc';
+import { cn, formatCurrency, formatDateTime, formatNumber } from '@/lib/utils';
 import type { InventoryMovement } from '@/types';
 import { movementBadgeTones } from '@/features/inventory/inventoryMovementColumns';
 import { getMovementDelta } from './inventoryMovementDelta';
+import { InventoryTransferDetailsModal } from './InventoryTransferDetailsModal';
 
-/**
- * Props for {@link InventoryMovementDetailsDrawer}. The Drawer is open exactly
- * when `item` is non-null (the parent owns the open/close state).
- */
-import { Badge } from '@/components/ui';
+type MovementSource = NonNullable<
+  inferRouterOutputs<AppRouter>['inventory']['resolveMovementSource']['source']
+>;
+
+const LazySaleDetailsModal = lazy(() =>
+  import('@/features/sales/SaleDetailsModal').then(m => ({ default: m.SaleDetailsModal }))
+);
+const LazyPurchaseDetailsModal = lazy(() =>
+  import('@/features/purchases/PurchaseDetailsModal').then(m => ({
+    default: m.PurchaseDetailsModal,
+  }))
+);
+const LazyLotUnitCostAdjustmentModal = lazy(() =>
+  import('@/features/inventory/LotUnitCostAdjustmentModal').then(m => ({
+    default: m.LotUnitCostAdjustmentModal,
+  }))
+);
+
 export interface InventoryMovementDetailsDrawerProps {
   /** The movement row to detail. `null` keeps the Drawer closed. */
   item: InventoryMovement | null;
@@ -39,60 +57,234 @@ function DetailField({ label, value }: { label: string; value: ReactNode }) {
     </div>
   );
 }
+
 export function InventoryMovementDetailsDrawer({
   item,
   onClose,
 }: InventoryMovementDetailsDrawerProps) {
   const { t } = useTranslation('inventory');
+  const navigate = useNavigate();
+  const [activeModal, setActiveModal] = useState<MovementSource | null>(null);
+  const [adjustingLotId, setAdjustingLotId] = useState<string | null>(null);
+
+  const sourceQuery = trpc.inventory.resolveMovementSource.useQuery(
+    { movementId: item?.id ?? '' },
+    // Stock and eligibility are live: any sale, count or invoice elsewhere can change them.
+    { enabled: Boolean(item), staleTime: 0 }
+  );
+
+  const handleSourceClose = () => {
+    setActiveModal(null);
+    void sourceQuery.refetch();
+  };
+
+  const handleClose = useCallback(() => {
+    setActiveModal(null);
+    setAdjustingLotId(null);
+    onClose();
+  }, [onClose]);
+
+  const handleExchangeStarted = () => {
+    handleClose();
+    navigate('/sales');
+  };
+
+  const resolvedSource = sourceQuery.data?.source ?? null;
+  const resolvedLots = sourceQuery.data?.lots ?? [];
+  const adjustingLot = resolvedLots.find(lot => lot.id === adjustingLotId);
+
   const footer = item ? (
     <div className="flex justify-end">
-      <button type="button" className="btn-outline" onClick={onClose}>
+      <button type="button" className="btn-outline" onClick={handleClose}>
         {t('movements.details.close')}
       </button>
     </div>
   ) : undefined;
+
   const delta = item ? getMovementDelta(item) : 0;
-  return (
-    <Drawer
-      isOpen={!!item}
-      onClose={onClose}
-      title={item?.productName ?? t('movements.details.title')}
-      size="md"
-      testId="inventory-movement-details-drawer"
-      footer={footer}
+  const hasNestedModal = activeModal !== null || adjustingLot !== undefined;
+
+  const referenceContent: ReactNode = resolvedSource ? (
+    <button
+      type="button"
+      onClick={() => setActiveModal(resolvedSource)}
+      aria-label={t('movements.details.openSourceAria', { label: resolvedSource.label })}
+      className="inline-flex items-center gap-1 font-medium text-primary-700 hover:text-primary-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 rounded"
+      data-testid="movement-source-link"
     >
-      {item && (
-        <dl data-testid="inventory-movement-details-fields">
-          <DetailField label={t('table.date')} value={formatDateTime(item.createdAt)} />
-          <DetailField
-            label={t('table.type')}
-            value={
-              <Badge variant={movementBadgeTones[item.type] ?? 'neutral'}>
-                {t(`movements.types.${item.type}`)}
-              </Badge>
-            }
+      <span>{resolvedSource.label}</span>
+      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+    </button>
+  ) : (
+    item?.reference || '—'
+  );
+
+  return (
+    <>
+      <Drawer
+        isOpen={!!item}
+        onClose={handleClose}
+        closeOnEsc={!hasNestedModal}
+        closeOnBackdrop={!hasNestedModal}
+        title={item?.productName ?? t('movements.details.title')}
+        size="md"
+        testId="inventory-movement-details-drawer"
+        footer={footer}
+      >
+        {item && (
+          <div className="space-y-5">
+            <dl data-testid="inventory-movement-details-fields">
+              <DetailField label={t('table.date')} value={formatDateTime(item.createdAt)} />
+              <DetailField
+                label={t('table.type')}
+                value={
+                  <Badge variant={movementBadgeTones[item.type] ?? 'neutral'}>
+                    {t(`movements.types.${item.type}`)}
+                  </Badge>
+                }
+              />
+              <DetailField
+                label={t('table.site')}
+                value={item.siteName ?? t('movements.details.unattributedSite')}
+              />
+              <DetailField
+                label={t('table.movement')}
+                value={
+                  <span className={cn('pv-mv', delta > 0 && 'up', delta < 0 && 'down')}>
+                    {delta > 0 ? '+' : ''}
+                    {formatNumber(delta)}
+                  </span>
+                }
+              />
+              <DetailField label={t('table.stockAfter')} value={formatNumber(item.newStock)} />
+              <DetailField label={t('table.reference')} value={referenceContent} />
+              <DetailField
+                label={t('table.notes')}
+                value={item.notes ? formatSystemNote(item.notes, t) : '—'}
+              />
+            </dl>
+
+            {resolvedLots.length > 0 && (
+              <section
+                aria-label={t('movements.details.lotsTitle')}
+                className="space-y-3"
+                data-testid="movement-lots-section"
+              >
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-secondary-500">
+                  {t('movements.details.lotsTitle')}
+                </h3>
+                <div className="space-y-3">
+                  {resolvedLots.map(lot => {
+                    const carryingValue =
+                      lot.carryingValueCents !== null
+                        ? lot.carryingValueCents / 100
+                        : lot.onHand * lot.unitCost;
+                    return (
+                      <div
+                        key={lot.id}
+                        className="rounded-xl border border-line bg-surface p-3 space-y-3"
+                        data-testid={`movement-lot-card-${lot.id}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-secondary-900">
+                            {t('movements.details.lotCode', { code: lot.lotNumber })}
+                          </span>
+                          {!lot.blockedReason && (
+                            <button
+                              type="button"
+                              className="btn-outline btn-sm"
+                              onClick={() => setAdjustingLotId(lot.id)}
+                              data-testid={`adjust-lot-cost-${lot.id}`}
+                            >
+                              {t('movements.details.adjustUnitCost')}
+                            </button>
+                          )}
+                        </div>
+
+                        <dl className="grid grid-cols-3 gap-2 text-sm">
+                          <div>
+                            <dt className="text-xs text-secondary-500">
+                              {t('movements.details.lotOnHand')}
+                            </dt>
+                            <dd className="font-medium text-secondary-900">
+                              {formatNumber(lot.onHand)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-xs text-secondary-500">
+                              {t('movements.details.lotUnitCost')}
+                            </dt>
+                            <dd className="font-medium text-secondary-900">
+                              {formatCurrency(lot.unitCost)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-xs text-secondary-500">
+                              {t('movements.details.lotCarryingValue')}
+                            </dt>
+                            <dd className="font-medium text-secondary-900">
+                              {formatCurrency(carryingValue)}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        {lot.blockedReason && (
+                          <p
+                            className="rounded-lg border border-line bg-surface-2/60 px-2.5 py-2 text-xs text-secondary-600"
+                            data-testid={`lot-blocked-reason-${lot.id}`}
+                          >
+                            {t(`movements.details.lotBlocked.${lot.blockedReason}`)}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </Drawer>
+
+      {item && activeModal?.kind === 'sale' && (
+        <Suspense fallback={null}>
+          <LazySaleDetailsModal
+            saleId={activeModal.id}
+            isOpen
+            onClose={handleSourceClose}
+            onExchangeStarted={handleExchangeStarted}
           />
-          <DetailField
-            label={t('table.site')}
-            value={item.siteName ?? t('movements.details.unattributedSite')}
-          />
-          <DetailField
-            label={t('table.movement')}
-            value={
-              <span className={cn('pv-mv', delta > 0 && 'up', delta < 0 && 'down')}>
-                {delta > 0 ? '+' : ''}
-                {formatNumber(delta)}
-              </span>
-            }
-          />
-          <DetailField label={t('table.stockAfter')} value={formatNumber(item.newStock)} />
-          <DetailField label={t('table.reference')} value={item.reference || '—'} />
-          <DetailField
-            label={t('table.notes')}
-            value={item.notes ? formatSystemNote(item.notes, t) : '—'}
-          />
-        </dl>
+        </Suspense>
       )}
-    </Drawer>
+
+      {item && activeModal?.kind === 'purchase' && (
+        <Suspense fallback={null}>
+          <LazyPurchaseDetailsModal
+            purchaseId={activeModal.id}
+            isOpen
+            onClose={handleSourceClose}
+          />
+        </Suspense>
+      )}
+
+      {item && activeModal?.kind === 'transfer' && (
+        <InventoryTransferDetailsModal
+          transferId={activeModal.id}
+          isOpen
+          onClose={handleSourceClose}
+        />
+      )}
+
+      {item && adjustingLot && (
+        <Suspense fallback={null}>
+          <LazyLotUnitCostAdjustmentModal
+            key={adjustingLot.id}
+            isOpen
+            lot={adjustingLot}
+            onClose={() => setAdjustingLotId(null)}
+          />
+        </Suspense>
+      )}
+    </>
   );
 }

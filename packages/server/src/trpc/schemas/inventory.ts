@@ -157,6 +157,45 @@ export const listReplenishmentSuggestionsInput = paginationInput.extend({
   search: z.string().trim().min(1).max(120).optional(),
 });
 
+export const resolveMovementSourceInput = z.object({
+  movementId: z.string().min(1, 'Movement ID is required'),
+});
+
+export const untouchedLotBlockedReasonEnum = z.enum([
+  'consumed',
+  'not_active',
+  'recalled',
+  'active_count',
+  'blended_lot',
+  'origin_not_verifiable',
+  'legacy_valuation_unadopted',
+  'payable_linked',
+  'voided_purchase',
+]);
+
+export const resolveMovementSourceOutput = z.object({
+  /** Document the movement opens; a return or void opens the sale or purchase it reverses. */
+  source: z
+    .object({
+      kind: z.enum(['sale', 'purchase', 'transfer']),
+      id: z.string(),
+      label: z.string(),
+    })
+    .nullable(),
+  lots: z.array(
+    z.object({
+      id: z.string(),
+      lotNumber: z.string(),
+      onHand: z.number(),
+      unitCost: z.number(),
+      carryingValueCents: z.number().nullable(),
+      valuationVersion: z.number(),
+      /** Null when the unit cost can be corrected. */
+      blockedReason: untouchedLotBlockedReasonEnum.nullable(),
+    })
+  ),
+});
+
 export type ListMovementsInput = z.infer<typeof listMovementsInput>;
 export type ListStockInput = z.infer<typeof listStockInput>;
 export type ListEntriesInput = z.infer<typeof listEntriesInput>;
@@ -171,3 +210,6 @@ export type SubmitInventoryCountInput = z.infer<typeof submitInventoryCountInput
 export type ApproveInventoryCountInput = z.infer<typeof approveInventoryCountInput>;
 export type RejectInventoryCountInput = z.infer<typeof rejectInventoryCountInput>;
 export type ListReplenishmentSuggestionsInput = z.infer<typeof listReplenishmentSuggestionsInput>;
+export type ResolveMovementSourceInput = z.infer<typeof resolveMovementSourceInput>;
+export type UntouchedLotBlockedReason = z.infer<typeof untouchedLotBlockedReasonEnum>;
+export type ResolveMovementSourceOutput = z.infer<typeof resolveMovementSourceOutput>;

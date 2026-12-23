@@ -312,6 +312,7 @@ export const auditLogActionEnum = [
   'cash_session.cashier_closing_note',
   'inventory.adjust_stock',
   'inventory.revalue',
+  'inventory_lot.adjust_unit_cost',
   'inventory.count.create',
   'inventory.count.save',
   'inventory.count.submit',

@@ -50,9 +50,24 @@ export const activeSuggestionsInput = z
   })
   .optional();
 
+export const adjustUntouchedUnitCostInput = z
+  .object({
+    lotId: z.string().min(1, 'Lot id is required'),
+    newUnitCost: z.number().finite().min(0, 'Unit cost cannot be negative').optional(),
+    /** Exact corrected value of the whole lot, for costs a rounded unit cost cannot express. */
+    newTotalValue: z.number().finite().min(0, 'Lot value cannot be negative').optional(),
+    expectedVersion: z.number().int().min(0),
+    reason: z.string().trim().min(5, 'A reason is required').max(300),
+  })
+  .refine(input => (input.newUnitCost === undefined) !== (input.newTotalValue === undefined), {
+    message: 'Provide either the unit cost or the lot value',
+    path: ['newUnitCost'],
+  });
+
 export type ReceiveLotInputSchema = z.infer<typeof receiveLotInput>;
 export type ListLotsInputSchema = z.infer<typeof listLotsInput>;
 export type ExpiringLotsInputSchema = z.infer<typeof expiringLotsInput>;
 export type SuggestDiscountInputSchema = z.infer<typeof suggestDiscountInput>;
 export type DismissSuggestionInputSchema = z.infer<typeof dismissSuggestionInput>;
 export type ActiveSuggestionsInputSchema = z.infer<typeof activeSuggestionsInput>;
+export type AdjustUntouchedUnitCostInput = z.infer<typeof adjustUntouchedUnitCostInput>;

@@ -82,6 +82,7 @@
     "cash_session.cashier_closing_note": "Nota de cierre del cajero registrada",
     "inventory.adjust_stock": "Stock ajustado",
     "inventory.revalue": "Inventario revalorado",
+    "inventory_lot.adjust_unit_cost": "Costo unitario de lote ajustado",
     "inventory.count.create": "Conteo ciego iniciado",
     "inventory.count.save": "Avance del conteo ciego guardado",
     "inventory.count.submit": "Conteo ciego enviado",

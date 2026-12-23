@@ -517,7 +517,8 @@
             "Record incoming stock via a purchase or order reception. Capture exact lot numbers and expiration dates for lot-tracked items, and exact serials for serialized goods.",
             "Use Transfers to move stock between sites, recording sent quantities, destination receipts, and variances; never fake a transfer as a $0 sale.",
             "Run a physical count to compare shelves against system balances. Enter counted quantities, lots, or serials and submit while the baseline stays current.",
-            "Check stock movements (sales, returns, receptions, transfers) to diagnose discrepancies before approving adjustments."
+            "Check stock movements (sales, returns, receptions, transfers) to diagnose discrepancies before approving adjustments. Opening a movement's details lets you click its reference to inspect the originating sale, purchase, or transfer directly.",
+            "If you spot a unit-cost typo on a newly received lot that has no sales, transfers, returns, active counts, or linked supplier payable invoices, open it from the movement details and choose Adjust unit cost with a reason. Correct by unit cost, or by lot total when the invoice shows the value of the whole lot and the unit cost does not divide evenly; the total is kept to the cent. The product's catalog cost does not change: correct it separately in the product. Each correction updates the lot's valuation and records a zero-quantity revaluation movement alongside an audit log entry."
           ],
           "check": "Never switch tracking modes to bypass lots, serials, or in-transit stock. Blocked or quarantined lots remain unsellable until explicitly resolved.",
           "related": [
