@@ -25,11 +25,9 @@ All notable product changes to Puntovivo are documented here.
 
 * **desktop:** conservar el puente IPC al volver a la app desde el companion ([6587b2a](https://github.com/johnny4young/puntovivo/commit/6587b2adc1353795e36acfd281b29b236402188d))
 * **desktop:** corregir el smoke empaquetado en Windows y Linux y cerrar el bypass de límites ([e00e58a](https://github.com/johnny4young/puntovivo/commit/e00e58a8070a6d81e43a1d0765d0c02fcb77107f))
-* **desktop:** extract the previous Electron with Windows tar in the safeStorage proof ([8959f3c](https://github.com/johnny4young/puntovivo/commit/8959f3c73560cb51688227bfcbe4d96880d8972d))
 * **desktop:** extract the previous Electron with Windows tar in the safeStorage proof ([7c84eef](https://github.com/johnny4young/puntovivo/commit/7c84eef18137955fefdf330bbc7ea175ec210360))
 * **desktop:** restringir el modo E2E a builds de prueba en compilación ([6d71249](https://github.com/johnny4young/puntovivo/commit/6d7124970df86d2a1e244e742245042455c92e4a))
 * **desktop:** restringir el modo E2E a builds de prueba en compilación ([eb352fd](https://github.com/johnny4young/puntovivo/commit/eb352fdf9143298c3e72d1d09fe94f94b2eddb5d)), refs [#678](https://github.com/johnny4young/puntovivo/issues/678)
-* **desktop:** validar remitente y origen en todos los canales IPC ([acc7c30](https://github.com/johnny4young/puntovivo/commit/acc7c30f6f5cf4d3ba8247980342564f05b6ce4e))
 * **desktop:** validar remitente y origen en todos los canales IPC ([1ac0481](https://github.com/johnny4young/puntovivo/commit/1ac0481153d0ee8faf67ca9d83141c60b4a5fe96))
 * **fiscal:** check contingency numbers and judge issued numbers by stored documents ([15ed8bc](https://github.com/johnny4young/puntovivo/commit/15ed8bcb017d0fb9d7d652fa99212dfc5bc7e412))
 * **fiscal:** keep clock-skew retries safe and resumable ([e72bff0](https://github.com/johnny4young/puntovivo/commit/e72bff0dd5fc260ccae19e87965ed9cad00a35d4))
