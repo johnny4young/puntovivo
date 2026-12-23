@@ -13,7 +13,7 @@
  * 1. `cash_session.close` audit log metadata (forensic snapshot at
  * close-time).
  * 2. `pending_warning` journal effects, one per non-zero category,
- * so the future Operations Center () can render
+ * so the future Operations Center can render
  * "shift X closed with N pending DEEs".
  *
  * The new `cashSessions.pendingChecks` tRPC query is the UI's pre-close

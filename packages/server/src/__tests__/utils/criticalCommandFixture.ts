@@ -215,8 +215,7 @@ export interface FreshContextOverrides {
  * Pre-bind tenant / user / device / site / role and return a function
  * that mints a fresh `Context` per call. The returned factory is the
  * recommended replacement for the legacy `createTestContext()` helper
- * in test files where the dominant procedure surface is critical
- * ().
+ * in test files where the dominant procedure surface is critical.
  *
  * Usage:
  *

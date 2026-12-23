@@ -1,5 +1,5 @@
 /**
- * Quotations tRPC Router ().
+ * Quotations tRPC Router.
  *
  * Procedures:
  * - `quotations.create`       (manager+) — create a draft quotation

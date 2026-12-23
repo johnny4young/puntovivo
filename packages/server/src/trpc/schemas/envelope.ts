@@ -36,7 +36,7 @@ export const commandEnvelopeSchema = z.object({
   idempotencyKey: z.string().min(8).max(128),
   /**
    * ISO 8601 UTC timestamp from the cashier device clock. Used for
-   * sync ordering () and clock-skew diagnostics. The
+   * sync ordering and clock-skew diagnostics. The
    * `created_at` column on each emitted row uses the server clock,
    * so this field is metadata only, not a substitute.
    */

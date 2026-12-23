@@ -263,7 +263,7 @@ export const fiscalReportsRouter = router({
 
   /**
    * Paged list of fiscal documents for the admin Fiscal Documents page
-   * and the  Operations Center Fiscal Health panel.
+   * and the Operations Center Fiscal Health panel.
    * Tenant-scoped via `ctx.tenantId`. Optional filters: kind, status,
    * source, date range.
    *

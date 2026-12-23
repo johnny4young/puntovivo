@@ -70,7 +70,7 @@ A maintainer can ask Centinela for an AI review with the `centinela: ai-review` 
 **API and desktop**
 
 - `/api/trpc` is the application API. Do not add REST routes; only `/api/health` and `/api/realtime/*` remain.
-- The Electron renderer is sandboxed: a new preload API is a one-line `ipcRenderer.invoke` wrapper routed to an `ipcMain.handle` channel.
+- The Electron renderer is sandboxed: a new preload API is a one-line `ipcRenderer.invoke` wrapper, and its channel is registered with `handleTrusted` or `onTrusted` from `apps/desktop/src/main/ipc/trusted-ipc.ts`, never with `ipcMain.handle` or `ipcMain.on` directly.
 - The embedded server runs on a worker thread. Main process code reaches it only through `apps/desktop/src/main/server-host/` and never imports `@puntovivo/server`.
 - Main process code never blocks: no synchronous file, process or crypto work.
 

@@ -45,7 +45,7 @@ export type ClaimedOutboxRow<TPayload, TStatus extends string = string> = Outbox
  * Normalized error shape that every concrete outbox surfaces in
  * `lastError`. Workers map provider-specific codes (Bold, Wompi,
  * DIAN, SAT, SII) into this taxonomy so the Operations Center
- * () renders consistent messages.
+ * renders consistent messages.
  */
 export interface NormalizedOutboxError {
   /** Stable code the UI maps to a translation. */

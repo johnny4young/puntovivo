@@ -16,7 +16,7 @@ import { hash } from 'argon2';
 import { nanoid } from 'nanoid';
 import type { EmbeddingModelV4 } from '@ai-sdk/provider';
 
-// Same stub the  slice 1b test uses: OpenAI advertises an
+// Same stub the slice 1b test uses: OpenAI advertises an
 // embedding model factory + reports configured. The procedure never
 // calls the factory (drift is a DB-only read), but `resolveActive
 // EmbeddingModelId` walks the same capability gate as `embedText`.

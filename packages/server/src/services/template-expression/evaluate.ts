@@ -1,5 +1,5 @@
 /**
- * Receipt template expression engine — evaluate back-end (,  split).
+ * Receipt template expression engine — evaluate back-end.
  *
  * Coercion helpers (incl. the MAX_DECIMALS clamp), the date-pattern formatter,
  * the whitelisted FUNCTION_REGISTRY, the evaluator (catch-all + arity guard),

@@ -70,7 +70,7 @@ Un mantenedor puede pedir a Centinela una revisión con IA con la etiqueta `cent
 **API y escritorio**
 
 - `/api/trpc` es la API de la aplicación. No se agregan rutas REST; solo quedan `/api/health` y `/api/realtime/*`.
-- El renderer de Electron está aislado: una API nueva del preload es un envoltorio de una línea sobre `ipcRenderer.invoke`, conectado a un canal `ipcMain.handle`.
+- El renderer de Electron está aislado: una API nueva del preload es un envoltorio de una línea sobre `ipcRenderer.invoke`, y su canal se registra con `handleTrusted` u `onTrusted` de `apps/desktop/src/main/ipc/trusted-ipc.ts`, nunca con `ipcMain.handle` ni `ipcMain.on` directamente.
 - El servidor integrado corre en un worker thread. El proceso principal llega a él solo mediante `apps/desktop/src/main/server-host/` y nunca importa `@puntovivo/server`.
 - El proceso principal nunca se bloquea: nada de trabajo síncrono de archivos, procesos o criptografía.
 

@@ -9,8 +9,8 @@
  * fail the second insert with a constraint violation — the transaction
  * makes the failure mode "first writer wins" predictably).
  *
- * Decomposed into per-concern modules under `receipt-templates/` (
- * slice 22). This file stays as a thin re-export barrel so existing
+ * Decomposed into per-concern modules under `receipt-templates/`.
+ * This file stays as a thin re-export barrel so existing
  * importers resolve unchanged.
  *
  * @module services/receipt-templates

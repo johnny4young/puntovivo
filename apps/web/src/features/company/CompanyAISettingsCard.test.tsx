@@ -2,7 +2,7 @@
  * slice 2 — CompanyAISettingsCard tests.
  *
  * Focus: the Test transcription affordance. The save / Test
- * connection paths shipped earlier () — this suite locks
+ * connection paths shipped earlier — this suite locks
  * the new pieces:
  * (a) Button renders when admin + AI on + provider configured +
  * capable.

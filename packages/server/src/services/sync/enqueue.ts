@@ -82,7 +82,7 @@ import {
  * Shape of the procedure context the helper expects. Stays
  * structural so any tRPC ctx (or a unit-test fake) can pass.
  * `envelope` and `deviceId` are populated by the
- * `commandEnvelope` middleware () when the procedure runs
+ * `commandEnvelope` middleware when the procedure runs
  * inside `criticalCommandProcedure`; otherwise they're undefined
  * (or `null` when the application services explicitly model
  * "envelope absent" as null instead of undefined).

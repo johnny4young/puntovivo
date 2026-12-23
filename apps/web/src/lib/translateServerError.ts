@@ -592,7 +592,7 @@ export const KNOWN_SERVER_ERROR_CODES = [
   'RESTAURANT_SPLIT_STALE',
   'RESTAURANT_SPLIT_SINGLE_DINER',
   'RESTAURANT_SPLIT_TERMS_DIFFER',
-  // --- kitchen display () ---
+  // --- kitchen display ---
   'KDS_ORDER_NOT_FOUND',
   'KDS_ORDER_NOT_READY',
   'KDS_SNAPSHOT_INVALID',

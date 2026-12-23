@@ -6,7 +6,7 @@
  * `discountSettings.update`, and invalidates once the save settles so admins
  * see the persisted ladder immediately.
  *
- * The ladder drives the  expiry radar: a lot expiring within
+ * The ladder drives the expiry radar: a lot expiring within
  * `maxDays` earns `pct`, first match wins. The editor is deliberately a
  * small fixed list of rows (add/remove/edit) rather than a free-form JSON
  * box — pricing policy is owner territory, but it should not require

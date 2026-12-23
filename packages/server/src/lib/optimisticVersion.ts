@@ -14,7 +14,7 @@
  * This is the *live-edit* layer guard (two browser tabs against the same
  * authoritative embedded DB) and is intentionally distinct from the
  * *sync-layer* auto-LWW reconciliation policy in
- * `docs/architecture/0004-conflict-policy.md` (), which handles
+ * `docs/architecture/0004-conflict-policy.md`, which handles
  * offline cross-device merges with an audit trail.
  *
  * Invariants:

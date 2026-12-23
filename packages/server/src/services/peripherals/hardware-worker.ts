@@ -12,7 +12,7 @@
  * queued -> submitting -> printed | failed
  * \-> retrying -> dead_letter
  *
- * Mirrors the fiscal worker () structurally: stale-claim
+ * Mirrors the fiscal worker structurally: stale-claim
  * sweep at startup + periodic, BOUNDED_EXPONENTIAL_BACKOFF retry
  * policy, per-tenant fan-out with a hard cap so a hot tenant
  * doesn't starve others. The two outboxes do NOT share a kernel

@@ -147,7 +147,7 @@ export function getBearerToken(request: FastifyRequest): string | null {
  *
  * Receives the FastifyInstance directly (not a FastifyRequest) so that
  * non-HTTP callers — specifically the Electron main-process
- * `desktopSession` () — can validate tokens without faking a
+ * `desktopSession` — can validate tokens without faking a
  * Fastify request object. Both `verifyAccessToken` and
  * `verifyRefreshToken` collapse onto this helper for consistency: any
  * change to the verification contract (e.g. revoking on tenant

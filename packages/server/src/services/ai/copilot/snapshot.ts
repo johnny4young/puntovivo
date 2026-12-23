@@ -6,7 +6,7 @@
  * rows into a fresh in-memory SQLite snapshot (`sales_summary` /
  * `sale_line_items`) and executes the validated read-only query against THAT
  * snapshot only, then normalizes the rows + infers a chart. Split out of
- * `copilot.ts` ().
+ * `copilot.ts`.
  *
  * @module services/ai/copilot/snapshot
  */

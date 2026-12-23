@@ -1,5 +1,5 @@
 /**
- * Public result/context types for the voice cart-command parser ().
+ * Public result/context types for the voice cart-command parser.
  *
  * @module services/ai/voice/parse-cart-command/types
  */

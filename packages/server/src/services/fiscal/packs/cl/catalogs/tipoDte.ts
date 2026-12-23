@@ -51,7 +51,7 @@ export const TIPO_DTE_CATALOG: ReadonlyArray<TipoDteEntry> = [
 /**
  * Búsqueda case-sensitive por código SII. Devuelve `undefined` si
  * el código no está en el catálogo curado — el caller decide si
- * caer al modelado completo () o rechazar.
+ * caer al modelado completo o rechazar.
  */
 export function findTipoDte(code: number): TipoDteEntry | undefined {
   return TIPO_DTE_CATALOG.find(entry => entry.code === code);

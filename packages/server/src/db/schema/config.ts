@@ -142,7 +142,7 @@ export const appSettings = sqliteTable('app_settings', {
 });
 
 // ============================================================================
-// LOSS-PREVENTION SETTINGS ()
+// LOSS-PREVENTION SETTINGS
 // ============================================================================
 
 /**
@@ -167,7 +167,7 @@ export const lossPreventionSettingsRelations = relations(lossPreventionSettings,
 }));
 
 // ============================================================================
-// LOCALE CATALOGS ()
+// LOCALE CATALOGS
 // ============================================================================
 //
 // Global read-only catalogs. `country_catalog` + `currency_catalog` are

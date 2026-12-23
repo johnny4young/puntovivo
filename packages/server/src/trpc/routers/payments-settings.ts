@@ -20,7 +20,7 @@
  * Per ADR-0006 /  the diagnostic exporter's `SENSITIVE_KEYS`
  * denylist redacts every credential key listed in
  * `CREDENTIAL_FIELDS_BY_RAIL` so the support bundle stays safe out of
- * the box; future per-OS keychain integration is the  lane.
+ * the box; future per-OS keychain integration is the lane.
  *
  * Multi-tenant: every read / write scopes by `ctx.tenantId`. There is
  * no global storage of payment credentials.

@@ -1,6 +1,6 @@
-// /  — SQLCipher key handling for backup bundles: key-shape
-// validation, applying a key to a connection, and in-place rekey (
-// slice 31). assertEncryptionKeyShape + applySqlCipherKey are internal and
+// SQLCipher key handling for backup bundles: key-shape
+// validation, applying a key to a connection, and in-place rekey.
+// assertEncryptionKeyShape + applySqlCipherKey are internal and
 // shared with create.ts / integrity.ts; rekeySqliteDatabase is public.
 
 import Database from 'better-sqlite3';

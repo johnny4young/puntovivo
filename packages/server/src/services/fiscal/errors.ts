@@ -3,7 +3,7 @@
  *
  * Closed list of `NormalizedFiscalErrorKind` values that the fiscal
  * worker maps every adapter throw into. The Operations Center
- * () renders consistent operator-facing messages keyed off
+ * renders consistent operator-facing messages keyed off
  * the normalized kind regardless of which country pack threw.
  *
  * Adapters that want to be precise can throw `FiscalProviderError`

@@ -3,15 +3,15 @@
  *
  * Holds read-only aggregate surfaces that are NOT tied to a single
  * resource router. Sub-routers shipped so far:
- * - `reports.fiscal.*` ( + ) — fiscal documents list
+ * - `reports.fiscal.*` — fiscal documents list
  * + retry mutation, used by the Fiscal Documents page and the
  * Operations Center Fiscal Health tab.
- * - `reports.cash.*` () — tenant-wide cash reconciliation
+ * - `reports.cash.*` — tenant-wide cash reconciliation
  * for the Operations Center Cash tab.
- * - `reports.diagnostics.*` () — admin-only bulk export of
+ * - `reports.diagnostics.*` — admin-only bulk export of
  * `operation_events` + outboxes for support tickets, surfaced as
  * the Operations Center Diagnostics tab.
- * - `reports.profit.*` () — realized margin / COGS report over
+ * - `reports.profit.*` — realized margin / COGS report over
  * the `sale_item_lots` ledger, surfaced as the admin Profitability
  * page.
  * - `reports.receivables.*` — read-only listing of customers whose

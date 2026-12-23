@@ -7,14 +7,14 @@
  * - `payments.peekOutbox` tails `payment_outbox` for operator forensics.
  * - `payments.reconciliation` returns a deterministic mismatch snapshot
  * across local tenders and provider outbox rows.
- * - `payments.methodBreakdown` () aggregates the recent window
+ * - `payments.methodBreakdown` aggregates the recent window
  * by `(rail, status)` so the operator sees at a glance which rail
  * is failing.
- * - `payments.retryOutbox` () admin override: resets a row to
+ * - `payments.retryOutbox` admin override: resets a row to
  * `queued` so the worker re-dispatches it. Refuses to operate on
  * `settled` rows (terminal — operator must reverse via mark-settled
  * if they really want to undo a confirmed settlement).
- * - `payments.markSettled` () admin override: flips a row to
+ * - `payments.markSettled` admin override: flips a row to
  * `settled` when the provider already confirmed out-of-band. The
  * optional `providerTransactionId` lets the operator paste the
  * provider-portal value at override time.
@@ -22,7 +22,7 @@
  * Real provider credential storage and worker-side rail calls remain in
  * follow-up  slices; the retry / mark-settled mutations target
  * the existing `payment_outbox` rows produced by the deterministic
- * adapters + the  statement-import path.
+ * adapters + the statement-import path.
  *
  * @module trpc/routers/payments
  */

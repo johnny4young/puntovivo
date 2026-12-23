@@ -11,7 +11,7 @@ import type { ProductSearchItem } from '@/types';
 import { addOmniboxSelectionToCart, resolveBarcodeCartSelection } from './salesOmnibox';
 
 /**
- * () — "la app entera es una caja". Resolves an omnibox query
+ * "La app entera es una caja". Resolves an omnibox query
  * from the command palette into the cashier's active cart:
  *
  * - Exact barcode hit (base or packaging code, same `lookupByBarcode`

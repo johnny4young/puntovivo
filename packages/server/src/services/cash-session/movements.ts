@@ -1,7 +1,7 @@
 /**
  * Cash-movement math + the in-transaction drawer mutations.
  *
- * The invariant core ( / 055 / 056): the sign-convention SSOT
+ * The invariant core: the sign-convention SSOT
  * (`getCashMovementSignedAmount`), the TOCTOU re-check that the bound
  * session is still open (`assertCashSessionStillOpen`), the lockstep
  * movement-insert + expected-balance advance (`insertCashMovement`),

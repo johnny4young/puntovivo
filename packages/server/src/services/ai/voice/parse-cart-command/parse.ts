@@ -5,7 +5,7 @@
  * extracts a bounded ADD-only set of cart actions via `generateObject`
  * against the tenant's configured language provider. Each parsed
  * `productHint` is then resolved to a real catalog row via the same
- * embeddings stack semantic search uses () — top-1 above the
+ * embeddings stack semantic search uses — top-1 above the
  * shared cosine floor, or `null` when the hint is too vague.
  *
  * One `generateObject` call covers the parse step; one or more

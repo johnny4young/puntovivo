@@ -6,7 +6,7 @@
  * The IP bucket blunts brute-force from a single origin; the username bucket
  * blunts credential-stuffing attacks that rotate IPs against one account.
  *
- * ## Persistence ()
+ * ## Persistence
  *
  * Buckets are persisted to the `login_attempts` table so the 10/IP/60s and
  * 5-fail/username/15min caps survive a server restart. The in-memory Maps

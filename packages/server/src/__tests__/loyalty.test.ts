@@ -1,5 +1,5 @@
 /**
- * minimum viable loyalty ().
+ * minimum viable loyalty.
  *
  * Pins the contracts that make points trustworthy:
  * - the ledger is the truth and the balance is its rollup — parity

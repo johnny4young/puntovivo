@@ -1,6 +1,6 @@
 /**
- * Auditoría 2026-06 — dedicated regression suite for `roundMoney`
- * (), the single source of truth for every monetary rounding in
+ * Auditoría 2026-06 — dedicated regression suite for `roundMoney`,
+ * the single source of truth for every monetary rounding in
  * the application layer. Until now the helper was only exercised
  * indirectly (through completeSale / cash-session flows), so a refactor
  * could silently swap it for banker's rounding or drop the EPSILON

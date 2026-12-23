@@ -85,7 +85,7 @@ export class ChileSIIAdapter implements FiscalAdapter {
     }
 
     // Probe del giro comercial. Reusamos el code MISSING_RESOLUTION
-    // del enum compartido () con la equivalencia semántica
+    // del enum compartido con la equivalencia semántica
     // documentada — el giro chileno cumple el rol del régimen
     // fiscal mexicano: "actividad económica declarada al SII".
     if (!cl.giroCode) {

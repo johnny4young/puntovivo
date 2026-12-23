@@ -2,10 +2,10 @@
  * Receipt printer contract.
  *
  * Two drivers will conform to this interface:
- * - `system` (): wraps the existing `webContents.print()` IPC
+ * - `system`: wraps the existing `webContents.print()` IPC
  * path. The `print(job)` method is a typed identifier; the actual
  * print continues to flow through the legacy renderer→main IPC.
- * - `escpos` (): generates ESC/POS bytes and writes them
+ * - `escpos`: generates ESC/POS bytes and writes them
  * over USB / TCP / serial. Includes the `ESC p m t1 t2` sequence
  * to kick the cash drawer.
  *

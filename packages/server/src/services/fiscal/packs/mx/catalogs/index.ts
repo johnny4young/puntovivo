@@ -4,15 +4,15 @@
  * Re-exporta los cinco catálogos curados que el adapter
  * MexicoCFDIAdapter consume:
  *
- * - `regimenFiscal` () → tipos de régimen tributario (601
+ * - `regimenFiscal` → tipos de régimen tributario (601
  * General PM, 612 PF Empresarial, 626 RESICO, etc.).
- * - `usoCfdi` () → propósito declarado del comprobante por
+ * - `usoCfdi` → propósito declarado del comprobante por
  * el comprador.
- * - `formaPago` () → método de pago aceptado por el SAT
+ * - `formaPago` → método de pago aceptado por el SAT
  * (01 Efectivo, 04 Tarjeta de crédito, etc.).
- * - `claveUnidad` () → unidad de medida UN/CEFACT (H87
+ * - `claveUnidad` → unidad de medida UN/CEFACT (H87
  * Pieza, KGM Kilogramo, etc.).
- * - `claveProdServ` () → clasificación SAT de
+ * - `claveProdServ` → clasificación SAT de
  * producto/servicio (subset curado de 40 claves para retail
  * LATAM; el catálogo completo de 50k+ queda capturado como
  * follow-up ).

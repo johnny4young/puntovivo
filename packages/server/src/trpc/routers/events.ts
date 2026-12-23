@@ -9,8 +9,8 @@
  * server source.
  * - `events.peekOutbox` (managerOrAdmin) — paginated tail of
  * `webhook_outbox` ordered by `(priority DESC, createdAt ASC)`
- * for forensics. Mirrors `sync.peekOutbox` () +
- * `peripherals.peekHardwareOutbox` ().
+ * for forensics. Mirrors `sync.peekOutbox` +
+ * `peripherals.peekHardwareOutbox`.
  *
  * No writes.  adds the HTTP delivery worker that drains the
  * outbox; the subscriber URL config UI gets a separate admin tab.

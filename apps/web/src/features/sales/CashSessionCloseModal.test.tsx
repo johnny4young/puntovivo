@@ -64,7 +64,7 @@ describe('CashSessionCloseModal', () => {
 
     expect(screen.queryByText('Expected balance')).not.toBeInTheDocument();
     expect(screen.queryByTestId('close-session-expected')).not.toBeInTheDocument();
-    // V6 reskin () now renders "Blind close" both as a header
+    // V6 reskin now renders "Blind close" both as a header
     // badge and as an inline label inside the form, so use the
     // multi-match query to verify the term surfaces at least once.
     expect(screen.getAllByText('Blind close').length).toBeGreaterThan(0);

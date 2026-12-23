@@ -3,7 +3,7 @@
  *
  * Generates a reproducible stream of provider statement rows + the
  * matching POS-side `payment_outbox` rows so the matcher test, the
- * benchmark harness, and any future  UX work share the same
+ * benchmark harness, and any future UX work share the same
  * source of truth.
  *
  * Why a generator instead of static JSON files:

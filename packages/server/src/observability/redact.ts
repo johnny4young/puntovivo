@@ -1,7 +1,7 @@
 /**
  * Attribute redaction for the telemetry sink path.
  *
- * The pino root logger already applies `REDACT_PATHS` () to
+ * The pino root logger already applies `REDACT_PATHS` to
  * every NDJSON record. That redaction lives on the pino instance —
  * it does not run for objects we hand to an external sink. This
  * helper applies the same spirit on a plain attrs bag before the

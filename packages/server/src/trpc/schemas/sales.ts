@@ -586,7 +586,7 @@ export const discardDraftInput = z
 export const carryDraftOverInput = discardDraftInput;
 
 /**
- * Input for `sales.completeDraft` (). Transitions an existing
+ * Input for `sales.completeDraft`. Transitions an existing
  * draft to `status='completed'`, inserts payments + cash movement, and
  * leaves items untouched. The draft must NOT be suspended — if
  * `suspended_at` is non-null the caller must first `sales.resume` to
@@ -678,7 +678,7 @@ export const promotionQuoteInput = z.discriminatedUnion('mode', [
     .strict(),
 ]);
 
-// /  — no Zod refine here for "credit tender requires
+// No Zod refine here for "credit tender requires
 // customerId". The effective customer is the input's when it carries one
 // and the draft row's otherwise ( lifted the create-time lock), so
 // the pair can only be judged after that resolution — which Zod, seeing

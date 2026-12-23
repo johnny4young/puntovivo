@@ -5,7 +5,7 @@
  * Deliberately public so login / first-paint vitals are captured before
  * authentication. `tenant_id` is derived from `ctx` (null for anonymous
  * page loads), NEVER from client input. When a tenant is present the
- * sample is gated by that tenant's telemetry opt-in (). The
+ * sample is gated by that tenant's telemetry opt-in. The
  * unauthenticated write surface is bounded by the global per-IP rate
  * limit + the strict input bounds in `schemas/observability.ts`;
  * will add per-tenant buckets.
@@ -64,7 +64,7 @@ export const observabilityRouter = router({
     // from client input. Null on anonymous (pre-login) page loads.
     const tenantId = ctx.tenantId;
 
-    // Respect the per-tenant telemetry opt-in () when the tenant is
+    // Respect the per-tenant telemetry opt-in when the tenant is
     // known; anonymous samples carry no tenant to opt out and are accepted.
     if (tenantId !== null) {
       const enabled = await isTelemetryEnabled(ctx.db, tenantId);

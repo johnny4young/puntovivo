@@ -166,7 +166,7 @@ function resolveTracesSampleRate(raw: string | undefined): number {
  *
  * `defaultIntegrations: false` is deliberate: the SDK's
  * auto-instrumentation monkey-patches http/undici and would distort
- * the  p95 latency budgets; every event in this codebase
+ * the p95 latency budgets; every event in this codebase
  * reaches the sink through the explicit capture helpers instead.
  */
 export async function initServerTelemetryAdapter(

@@ -70,7 +70,7 @@ export interface TenantSettings {
   /**
    * tenant-tuned expiry-discount ladder (first match wins,
    * always sorted ascending by `maxDays` server-side). Absent for tenants
-   * that never tuned it; the radar falls back to the  defaults.
+   * that never tuned it; the radar falls back to the defaults.
    */
   discount?: {
     expiryTiers: Array<{ maxDays: number; pct: number }>;

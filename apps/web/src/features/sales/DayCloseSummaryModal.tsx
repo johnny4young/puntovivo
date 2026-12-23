@@ -17,7 +17,7 @@ import { DayClosePulseCard } from './DayClosePulseCard';
 import { buildDayPulseText, buildWhatsAppShareUrl } from './dayPulse';
 
 /**
- * Props for {@link DayCloseSummaryModal} ().
+ * Props for {@link DayCloseSummaryModal}.
  *
  * The modal is additive to the close flow: it mounts AFTER
  * `cashSessions.close` succeeds (the toast stays intact) and fetches the

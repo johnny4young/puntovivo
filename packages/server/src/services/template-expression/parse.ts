@@ -1,5 +1,5 @@
 /**
- * Receipt template expression engine — parse front-end (,  split).
+ * Receipt template expression engine — parse front-end.
  *
  * Bounds + AST node types, the tokenizer, the recursive-descent parser, and the
  * `parseTemplate` entry. Enforces the expression-length, function-arg-count, and

@@ -4,7 +4,7 @@
  * Extracted from `InventoryPage` so the column-set test can import a pure
  * function without pulling the heavy page module, and so `InventoryPage`
  * stays a component-only export (react-refresh hygiene). Mirrors
- * `inventoryStockColumns` ().
+ * `inventoryStockColumns`.
  *
  * The Movements log renders the smallest useful column set for an at-a-glance
  * scan (date, product, the signed delta, type). Stock-after, reference and

@@ -1,5 +1,5 @@
 /**
- * Drizzle schema — short-lived manager approval requests ().
+ * Drizzle schema — short-lived manager approval requests.
  *
  * Approval rows carry identity and decision evidence, never credentials.
  * The manager/admin PIN is verified per decision and is not persisted in

@@ -141,7 +141,7 @@ const FISCAL_OUTBOX_FAILURE_STATUSES = ['rejected', 'dead_letter'] as const;
  * Count fiscal-document outbox rows in a terminal-failure state
  * (rejected / dead_letter) for the tenant. A positive count means
  * emitted documents are failing to reach DIAN — surfaced as a warning,
- * never a sale blocker (: emission is out-of-band).
+ * never a sale blocker (emission is out-of-band).
  */
 export async function countFiscalOutboxFailures(
   db: DatabaseInstance,

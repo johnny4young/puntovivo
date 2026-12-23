@@ -1,13 +1,13 @@
 /**
- * minimum viable loyalty ().
+ * minimum viable loyalty.
  *
  * Append-only points ledger with a materialized balance, same discipline as
- * the cash session (): `loyalty_movements` is the truth,
+ * the cash session: `loyalty_movements` is the truth,
  * `loyalty_accounts.points` is the fast read, and BOTH move inside one
  * transaction so a crash can never leave a balance that its ledger does not
  * explain. Parity `points ≡ Σ(movements.points)` is pinned by `loyalty.test.ts`.
  *
- * v1 rule (per the  spec): `earn = floor(total × rate)` where `rate` is
+ * v1 rule (per the spec): `earn = floor(total × rate)` where `rate` is
  * points per currency unit, tuned per tenant (`tenants.settings.loyalty`).
  * The earned rate is SNAPSHOT on the movement, so a later rate change never
  * rewrites what a customer was already told they earned.

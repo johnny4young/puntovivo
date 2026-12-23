@@ -7,7 +7,7 @@
  * route, comparing LCP / TTI / CLS / performance-score against the budget in
  * the repo's `perf-budget.json` (`lighthouse` section).
  *
- * This is the FOURTH metric of the  perf-budget engine, mirroring
+ * This is the FOURTH metric of the perf-budget engine, mirroring
  * `check-electron-memory.mjs`: WARN-FIRST + SELF-SKIPPING for local operator
  * diagnostics, and hard-fail in CI when `--strict --require-measurement` is
  * passed by `run-lighthouse-gate.mjs`.

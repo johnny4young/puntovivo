@@ -3,7 +3,7 @@
  *
  * The static system prompt ( cache-stable), the per-call dynamic
  * `<context>` block, the context-injection into the latest user turn, and the
- * flat message transcript builder. Split out of `copilot.ts` ().
+ * flat message transcript builder. Split out of `copilot.ts`.
  *
  * @module services/ai/copilot/prompts
  */

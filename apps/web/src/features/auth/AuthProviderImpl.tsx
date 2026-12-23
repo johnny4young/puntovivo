@@ -486,7 +486,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           const existing = await readDeviceId();
           if (!isCurrent()) return;
           // discriminate hub_client terminals so the
-          // Operations Center Authority tab () can render
+          // Operations Center Authority tab can render
           // which devices are hub clients vs full local installs.
           const kind = isElectron ? (isHubTill ? 'hub_client' : 'desktop') : 'web';
           const friendlyName =

@@ -4,7 +4,7 @@
  * `initDatabase({ encryptionKey })` must:
  * 1. Select SQLCipher v4 (`PRAGMA cipher='sqlcipher'` +
  * `PRAGMA legacy=4`) and apply `PRAGMA key` BEFORE any other
- * PRAGMA, so the very first read (the  PRAGMA cluster)
+ * PRAGMA, so the very first read (the PRAGMA cluster)
  * speaks to a successfully-keyed page cipher.
  * 2. Leave the on-disk file unreadable by a vanilla `new Database()`
  * open (no key) — the canonical "stolen laptop" defence.
@@ -13,7 +13,7 @@
  * 4. Tolerate `dbPath === ':memory:'` (the fork rejects keys on
  * transient DBs; we skip the PRAGMA when there is no on-disk
  * surface to protect).
- * 5. Still apply the  PRAGMAs (WAL, foreign_keys, cache_size,
+ * 5. Still apply the PRAGMAs (WAL, foreign_keys, cache_size,
  * …) on the encrypted connection.
  */
 

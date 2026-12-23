@@ -9,7 +9,7 @@
  * null cash session, while leaving non-financial drafts, their cancelled
  * terminal form, and bound sales alone.
  * This is the defense-in-depth backstop for the application-only
- * `requireActiveCashSession` invariant ( / ).
+ * `requireActiveCashSession` invariant.
  *
  * 2. Adding that CHECK is a full SQLite table rebuild (CREATE
  * __new_sales / INSERT…SELECT / DROP TABLE sales / RENAME), and

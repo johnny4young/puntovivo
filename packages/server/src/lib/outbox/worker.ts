@@ -80,7 +80,7 @@ export interface OutboxWorkerOptions<TPayload, TStatus extends string> {
  *
  * Multi-tenant note: workers are tenant-scoped by design — a single
  * worker process drives one tenant at a time. The orchestrator
- * () decides which tenants get cycled when.
+ * decides which tenants get cycled when.
  */
 export async function tickOutbox<TPayload, TStatus extends string>(
   db: DatabaseInstance,

@@ -506,7 +506,7 @@
   }
 
   /* ==========================================================================
-   * 7b. DRAWERS ()
+   * 7b. DRAWERS
    *
    * .drawer-shell          — Sliding panel used by the reusable <Drawer>.
    * .drawer-pinned-content — Optional non-scrolling summary between header and
@@ -538,7 +538,7 @@
   }
 
   /* ==========================================================================
-   * 7c. SALES POS SHELL ()
+   * 7c. SALES POS SHELL
    *
    * .sales-pos-shell — the /sales POS region is bounded to the viewport at xl
    * so the cart list + checkout panel scroll internally and
@@ -3714,7 +3714,7 @@
   .label {
     /* slice B (2026-05-21): bumped from text-secondary-500
      * (oklch L=0.61) to text-fg2 (oklch L=0.37, semantic
-     * mid-contrast foreground from the  ramp) so labels
+     * mid-contrast foreground from the ramp) so labels
      * rendered against the page background clear WCAG AA 4.5:1. */
     @apply block text-[0.72rem] font-semibold uppercase tracking-[0.22em] text-fg2;
   }
