@@ -105,6 +105,15 @@ export const explainCashDifferenceInput = z
     path: ['note'],
   });
 
+export const submitCashierClosingNoteInput = z.object({
+  sessionId: z.string().min(1, 'Session id is required'),
+  note: z
+    .string()
+    .trim()
+    .min(3, 'Cashier closing note must be at least 3 characters')
+    .max(500, 'Cashier closing note must be 500 characters or fewer'),
+});
+
 export const pendingChecksInput = z
   .object({
     sessionId: z.string().min(1).optional(),
@@ -125,6 +134,9 @@ export const dayCloseSummaryOutput = z.object({
     actualCount: z.number().nullable(),
     overShort: z.number().nullable(),
     balanced: z.boolean(),
+    cashierClosingNote: z.string().nullable(),
+    cashierClosingNoteAt: z.string().nullable(),
+    canSubmitCashierClosingNote: z.boolean(),
   }),
   day: z.object({
     date: z.string(),
@@ -171,3 +183,4 @@ export type RecordCashMovementInput = z.infer<typeof recordCashMovementInput>;
 export type PendingChecksInput = z.infer<typeof pendingChecksInput>;
 export type DayCloseSummaryInput = z.infer<typeof dayCloseSummaryInput>;
 export type DayCloseSummaryOutput = z.infer<typeof dayCloseSummaryOutput>;
+export type SubmitCashierClosingNoteInput = z.infer<typeof submitCashierClosingNoteInput>;

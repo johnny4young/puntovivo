@@ -324,6 +324,9 @@ export const cashSessions = sqliteTable(
     differenceNote: text('difference_note'),
     differenceExplainedBy: text('difference_explained_by').references(() => users.id),
     differenceExplainedAt: text('difference_explained_at'),
+    // Optional post-seal context note recorded once by the owning cashier.
+    cashierClosingNote: text('cashier_closing_note'),
+    cashierClosingNoteAt: text('cashier_closing_note_at'),
     createdAt: text('created_at').notNull().default(sqliteNow).$defaultFn(nowIso),
     updatedAt: text('updated_at').notNull().default(sqliteNow).$defaultFn(nowIso),
   },

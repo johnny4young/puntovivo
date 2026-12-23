@@ -442,6 +442,21 @@ export const comprehensiveDayCloseReportOutput = z.object({
     overShort: money,
     balancedSessions: z.number().int().nonnegative(),
     discrepancySessions: z.number().int().nonnegative(),
+    /** Optional so historical signed snapshots without cashier notes stay hash-valid. */
+    cashierNotes: z
+      .array(
+        z.object({
+          sessionId: z.string(),
+          registerName: z.string(),
+          cashierName: z.string().nullable(),
+          overShort: z.number(),
+          note: z.string(),
+          recordedAt: z.string(),
+          differenceReason: z.string().nullable(),
+          differenceNote: z.string().nullable(),
+        })
+      )
+      .optional(),
   }),
   fiscal: z.object({
     total: z.number().int().nonnegative(),
@@ -529,6 +544,8 @@ export const dayCloseChecklistOutput = z.object({
       hasDifference: z.boolean(),
       differenceReason: z.enum(cashDifferenceReasonEnum).nullable(),
       differenceNote: z.string().nullable(),
+      cashierClosingNote: z.string().nullable(),
+      cashierClosingNoteAt: z.string().nullable(),
     })
   ),
   drafts: z.array(

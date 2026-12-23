@@ -6,10 +6,11 @@
  * margin/pulse data when those fields are null (cashier view), celebrate the
  * streak only when it is positive, and keep the single "Done" exit.
  */
-import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { act, screen } from '@testing-library/react';
+import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
+import { render } from '@/test/utils';
 import { DayCloseSummaryModal } from './DayCloseSummaryModal';
 
 interface MockQueryState {
@@ -19,9 +20,55 @@ interface MockQueryState {
 }
 
 let mockQueryState: MockQueryState;
+const invalidateSummary = vi.fn().mockResolvedValue(undefined);
+const invalidateChecklist = vi.fn().mockResolvedValue(undefined);
+const toastSuccess = vi.fn();
+const submitNoteMutate = vi.fn();
+let isSubmitPending = false;
+let capturedSubmitOptions:
+  | {
+      onSuccess?: (saved: {
+        sessionId: string;
+        cashierClosingNote: string;
+        cashierClosingNoteAt: string;
+      }) => Promise<void> | void;
+      onError?: (error: unknown) => void;
+    }
+  | undefined;
+
+vi.mock('@/components/feedback/ToastProvider', () => ({
+  useToast: () => ({ success: toastSuccess, error: vi.fn() }),
+}));
+
+vi.mock('@/lib/useCriticalMutation', () => ({
+  useCriticalMutation: (
+    _path: string,
+    options?: {
+      onSuccess?: (saved: {
+        sessionId: string;
+        cashierClosingNote: string;
+        cashierClosingNoteAt: string;
+      }) => Promise<void> | void;
+      onError?: (error: unknown) => void;
+    }
+  ) => {
+    capturedSubmitOptions = options;
+    return { mutate: submitNoteMutate, isPending: isSubmitPending };
+  },
+}));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({
+      cashSessions: {
+        dayCloseSummary: { invalidate: invalidateSummary },
+      },
+      reports: {
+        dayClose: {
+          checklist: { invalidate: invalidateChecklist },
+        },
+      },
+    }),
     cashSessions: {
       dayCloseSummary: {
         useQuery: () => mockQueryState,
@@ -37,6 +84,9 @@ const adminSummary = {
     actualCount: 350,
     overShort: 0,
     balanced: true,
+    cashierClosingNote: null,
+    cashierClosingNoteAt: null,
+    canSubmitCashierClosingNote: false,
   },
   day: { date: '2026-07-10', salesCount: 12, revenue: 950 },
   pulse: { averageTicket: 79.17, previousWeekRevenue: 800, revenueChangePct: 18.8 },
@@ -76,6 +126,12 @@ const cashierSummary = {
 describe('DayCloseSummaryModal', () => {
   beforeEach(async () => {
     mockQueryState = { data: adminSummary, isPending: false, isError: false };
+    invalidateSummary.mockClear();
+    invalidateChecklist.mockClear();
+    toastSuccess.mockClear();
+    submitNoteMutate.mockReset();
+    capturedSubmitOptions = undefined;
+    isSubmitPending = false;
     await i18n.changeLanguage('en');
   });
 
@@ -225,6 +281,185 @@ describe('DayCloseSummaryModal', () => {
 
     await user.click(screen.getByRole('button', { name: 'Done' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the cashier closing note form on balanced sessions', () => {
+    render(<DayCloseSummaryModal sessionId="cs-1" onClose={vi.fn()} />);
+
+    expect(screen.queryByTestId('day-close-cashier-note-form')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('day-close-cashier-note-readonly')).not.toBeInTheDocument();
+  });
+
+  it('lets the owning cashier save a one-time closing note on discrepancy and switches to read-only', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    mockQueryState = {
+      data: {
+        ...cashierSummary,
+        session: {
+          ...cashierSummary.session,
+          overShort: -12.5,
+          balanced: false,
+          canSubmitCashierClosingNote: true,
+        },
+      },
+      isPending: false,
+      isError: false,
+    };
+    submitNoteMutate.mockImplementation(async (payload: { sessionId: string; note: string }) => {
+      await capturedSubmitOptions?.onSuccess?.({
+        sessionId: payload.sessionId,
+        cashierClosingNote: payload.note,
+        cashierClosingNoteAt: '2026-07-10T22:20:00.000Z',
+      });
+    });
+
+    render(<DayCloseSummaryModal sessionId="cs-1" onClose={onClose} />);
+
+    const form = screen.getByTestId('day-close-cashier-note-form');
+    expect(form).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save shift note' })).toBeDisabled();
+    expect(screen.getByTestId('day-close-cashier-note-counter')).toHaveTextContent('0/500');
+
+    const input = screen.getByTestId('day-close-cashier-note-input');
+    await user.type(input, 'ab');
+    expect(screen.getByRole('button', { name: 'Save shift note' })).toBeDisabled();
+
+    await user.type(input, 'c — gave change for a large bill');
+    expect(screen.getByRole('button', { name: 'Save shift note' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Save shift note' }));
+
+    expect(submitNoteMutate).toHaveBeenCalledWith({
+      sessionId: 'cs-1',
+      note: 'abc — gave change for a large bill',
+    });
+    expect(invalidateSummary).toHaveBeenCalledWith({ sessionId: 'cs-1' });
+    expect(invalidateChecklist).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('day-close-cashier-note-form')).not.toBeInTheDocument();
+    expect(screen.getByTestId('day-close-cashier-note-readonly')).toHaveTextContent(
+      'abc — gave change for a large bill'
+    );
+
+    // Exiting remains unblocked.
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders an already-recorded cashier closing note read-only and supports skipping the form', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    mockQueryState = {
+      data: {
+        ...cashierSummary,
+        session: {
+          ...cashierSummary.session,
+          overShort: -5,
+          balanced: false,
+          cashierClosingNote: 'Damaged bill set aside',
+          cashierClosingNoteAt: '2026-07-10T22:25:00.000Z',
+          canSubmitCashierClosingNote: false,
+        },
+      },
+      isPending: false,
+      isError: false,
+    };
+
+    const { rerender } = render(<DayCloseSummaryModal sessionId="cs-1" onClose={onClose} />);
+    expect(screen.getByTestId('day-close-cashier-note-readonly')).toHaveTextContent(
+      'Damaged bill set aside'
+    );
+    expect(screen.queryByTestId('day-close-cashier-note-form')).not.toBeInTheDocument();
+
+    mockQueryState = {
+      data: {
+        ...cashierSummary,
+        session: {
+          ...cashierSummary.session,
+          overShort: -5,
+          balanced: false,
+          cashierClosingNote: null,
+          cashierClosingNoteAt: null,
+          canSubmitCashierClosingNote: true,
+        },
+      },
+      isPending: false,
+      isError: false,
+    };
+    rerender(<DayCloseSummaryModal sessionId="cs-2" onClose={onClose} />);
+    await user.click(screen.getByRole('button', { name: 'Skip / Finish' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  describe('unsaved cashier note', () => {
+    const openNoteSummary = {
+      ...cashierSummary,
+      session: {
+        ...cashierSummary.session,
+        overShort: -5,
+        balanced: false,
+        canSubmitCashierClosingNote: true,
+      },
+    };
+
+    beforeEach(() => {
+      mockQueryState = { data: openNoteSummary, isPending: false, isError: false };
+    });
+
+    it.each([
+      ['Done', (user: UserEvent) => user.click(screen.getByRole('button', { name: 'Done' }))],
+      ['Skip', (user: UserEvent) => user.click(screen.getByTestId('day-close-cashier-note-skip'))],
+      ['Escape', (user: UserEvent) => user.keyboard('{Escape}')],
+    ])('asks before %s discards a typed note', async (_label, leave) => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      render(<DayCloseSummaryModal sessionId="cs-1" onClose={onClose} />);
+      await user.type(screen.getByTestId('day-close-cashier-note-input'), 'Damaged bill');
+
+      await leave(user);
+      expect(onClose).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole('button', { name: 'Keep editing' }));
+      expect(screen.getByTestId('day-close-cashier-note-input')).toHaveValue('Damaged bill');
+      expect(screen.getByTestId('day-close-cashier-note-input')).toHaveFocus();
+
+      await leave(user);
+      await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays open while the note is being saved', async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      isSubmitPending = true;
+      render(<DayCloseSummaryModal sessionId="cs-1" onClose={onClose} />);
+
+      expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
+      await user.keyboard('{Escape}');
+      await user.click(screen.getByRole('button', { name: /close/i }));
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('withdraws the form but keeps the reason when the server rejects the note for good', () => {
+      const { rerender } = render(<DayCloseSummaryModal sessionId="cs-1" onClose={vi.fn()} />);
+      act(() => {
+        capturedSubmitOptions?.onError?.({
+          data: { errorCode: 'CASHIER_CLOSING_NOTE_WINDOW_EXPIRED' },
+        });
+      });
+      expect(invalidateSummary).toHaveBeenCalledWith({ sessionId: 'cs-1' });
+
+      mockQueryState = {
+        data: {
+          ...openNoteSummary,
+          session: { ...openNoteSummary.session, canSubmitCashierClosingNote: false },
+        },
+        isPending: false,
+        isError: false,
+      };
+      rerender(<DayCloseSummaryModal sessionId="cs-1" onClose={vi.fn()} />);
+      expect(screen.queryByTestId('day-close-cashier-note-form')).not.toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(/has expired/);
+    });
   });
 });
 

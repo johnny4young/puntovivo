@@ -199,6 +199,11 @@
       "events_one": "{{count}} event",
       "events_other": "{{count}} events"
     },
+    "cashierNotes": {
+      "title": "Cashier closing notes",
+      "unknownCashier": "Cashier",
+      "verdict": "Manager reason: {{reason}}"
+    },
     "payments": {
       "method": "Tender",
       "transactions": "Transactions",

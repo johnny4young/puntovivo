@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
+  "id": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
   "internal": {
     "indexes": {}
   },
-  "prevId": "3208f5a3-65c7-4be9-b063-613e2063e2b5",
+  "prevId": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -1476,6 +1476,20 @@
         "actual_count_denominations": {
           "autoincrement": false,
           "name": "actual_count_denominations",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "cashier_closing_note": {
+          "autoincrement": false,
+          "name": "cashier_closing_note",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "cashier_closing_note_at": {
+          "autoincrement": false,
+          "name": "cashier_closing_note_at",
           "notNull": false,
           "primaryKey": false,
           "type": "text"

@@ -73,6 +73,15 @@ const COPY = {
     overShort: 'Over / short',
     balancedSessions: 'Balanced sessions',
     discrepancySessions: 'Sessions with discrepancy',
+    cashierNotes: 'Cashier closing notes',
+    cashier: 'Cashier',
+    cashierNote: 'Cashier note',
+    managerVerdict: 'Manager reason',
+    differenceReasons: {
+      wrong_change: 'Wrong change given',
+      unrecorded_withdrawal: 'Unrecorded withdrawal',
+      other: 'Other',
+    },
     fiscalCount: 'Documents',
     fiscalAmount: 'Net fiscal amount',
     voids: 'Voids',
@@ -142,6 +151,15 @@ const COPY = {
     overShort: 'Diferencia de caja',
     balancedSessions: 'Sesiones cuadradas',
     discrepancySessions: 'Sesiones con diferencia',
+    cashierNotes: 'Notas de cierre del cajero',
+    cashier: 'Cajero',
+    cashierNote: 'Nota del cajero',
+    managerVerdict: 'Dictamen del encargado',
+    differenceReasons: {
+      wrong_change: 'Cambio mal entregado',
+      unrecorded_withdrawal: 'Retiro sin registrar',
+      other: 'Otro',
+    },
     fiscalCount: 'Documentos',
     fiscalAmount: 'Monto fiscal neto',
     voids: 'Anulaciones',
@@ -261,6 +279,21 @@ function supportedLanguage(language: string): SupportedLanguage {
 
 export function buildDayClosePdfFilename(date: string, reportHash: string): string {
   return `puntovivo-cierre-${date}-${reportHash.slice(0, 8)}.pdf`;
+}
+
+const WIN_ANSI_CHARACTER = /^[\u0020-\u007e\u00a0-\u00ffŒœŠšŽžŸƒˆ˜–—‘’‚“”„†‡•…‰‹›€™]$/u;
+
+/**
+ * Fit free text to the built-in PDF font on one paragraph. A single character
+ * outside WinAnsi garbles its whole line, so those print as `?`; the signed
+ * JSON snapshot keeps the exact text.
+ */
+function toPdfText(value: string): string {
+  const paragraph = value.normalize('NFC').replace(/\s+/g, ' ').trim();
+  return Array.from(new Intl.Segmenter().segment(paragraph), ({ segment }) => {
+    const base = segment.replace(/[\p{M}\p{Cf}]/gu, '');
+    return [segment, base].find(text => WIN_ANSI_CHARACTER.test(text)) ?? '?';
+  }).join('');
 }
 
 /** Render a compact A4 report without accessing browser APIs. */
@@ -403,6 +436,22 @@ export async function renderDayClosePdf(input: RenderDayClosePdfInput): Promise<
   row(copy.overShort, currency.format(report.cash.overShort));
   row(copy.balancedSessions, String(report.cash.balancedSessions));
   row(copy.discrepancySessions, String(report.cash.discrepancySessions));
+  if (report.cash.cashierNotes && report.cash.cashierNotes.length > 0) {
+    row(copy.cashierNotes, String(report.cash.cashierNotes.length));
+    for (const item of report.cash.cashierNotes) {
+      const cashier = [item.registerName, item.cashierName].filter(Boolean).join(' · ');
+      const recorded = `${dateTime.format(new Date(item.recordedAt))} · ${currency.format(item.overShort)}`;
+      const reason =
+        item.differenceReason && Object.hasOwn(copy.differenceReasons, item.differenceReason)
+          ? copy.differenceReasons[item.differenceReason as keyof typeof copy.differenceReasons]
+          : item.differenceReason;
+      const verdict = [reason, item.differenceNote].filter(Boolean).join(' — ');
+      row(copy.cashier, `${toPdfText(cashier)}\n${toPdfText(recorded)}`);
+      // Free text stays in its own labelled row so it can never pass for the manager's reason.
+      row(copy.cashierNote, toPdfText(item.note));
+      if (verdict) row(copy.managerVerdict, toPdfText(verdict));
+    }
+  }
 
   section(copy.fiscal);
   row(copy.fiscalCount, String(report.fiscal.total));

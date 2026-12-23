@@ -70,6 +70,7 @@ export const AUDIT_REVIEW_CATEGORY_ACTIONS = {
     'cash_session.handoff_receive',
     'cash_session.handoff_superseded',
     'cash_session.explain_difference',
+    'cash_session.cashier_closing_note',
     'cash_drawer.open',
     'loss_prevention.settings.updated',
     'loss_prevention.triggered',

@@ -18,6 +18,18 @@ type DayCloseReadinessCode =
 type ProfitMarginData = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
 let mockData:
   | (ReturnType<typeof reportFixture> & {
+      cash: ReturnType<typeof reportFixture>['cash'] & {
+        cashierNotes?: Array<{
+          sessionId: string;
+          registerName: string;
+          cashierName: string | null;
+          overShort: number;
+          note: string;
+          recordedAt: string;
+          differenceReason: string | null;
+          differenceNote: string | null;
+        }>;
+      };
       transferConfirmations?: DayCloseTransferConfirmations & {
         byStatus?: Record<string, number>;
       };
@@ -783,5 +795,36 @@ describe('DayCloseReportPage (-141b)', () => {
     );
     expect(screen.queryByTestId('day-close-check-link-transfers_pending')).not.toBeInTheDocument();
     expect(screen.queryByTestId('day-close-check-link-transfers_rejected')).not.toBeInTheDocument();
+  });
+
+  it('renders cashier closing notes inside the cash reconciliation section', () => {
+    const base = reportFixture();
+    mockData = {
+      ...base,
+      cash: {
+        ...base.cash,
+        cashierNotes: [
+          {
+            sessionId: 'cs-note-1',
+            registerName: 'Caja 1',
+            cashierName: 'Andrés Rojas',
+            overShort: -5_000,
+            note: 'Se entregó cambio de billete grande',
+            recordedAt: '2026-07-14T23:10:00.000Z',
+            differenceReason: 'wrong_change',
+            differenceNote: 'Verificado con cliente',
+          },
+        ],
+      },
+    };
+    render(<DayCloseReportPage />);
+
+    const cashSection = screen.getByTestId('day-close-cash-section');
+    const notesBlock = screen.getByTestId('day-close-cashier-notes');
+    expect(cashSection).toContainElement(notesBlock);
+    expect(notesBlock).toHaveTextContent('Caja 1');
+    expect(notesBlock).toHaveTextContent('Andrés Rojas');
+    expect(notesBlock).toHaveTextContent('Se entregó cambio de billete grande');
+    expect(notesBlock).toHaveTextContent('Wrong change given — Verificado con cliente');
   });
 });

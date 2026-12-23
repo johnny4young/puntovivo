@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "businessDate": "2026-07-01",
+  "timeZone": "America/New_York",
+  "currencyCode": "COP",
+  "reportHash": "e4d6327d1b2c6b409d6aa8427c1bd55c28bab49ce46a5aab5f9f4a92551b9ce5",
+  "signedAt": "2026-07-01T23:00:00.000Z",
+  "reportSnapshot": {
+    "date": "2026-07-01",
+    "timeZone": "America/New_York",
+    "currencyCode": "COP",
+    "generatedAt": "2026-07-01T23:00:00.000Z",
+    "window": {
+      "start": "2026-07-01T04:00:00.000Z",
+      "endExclusive": "2026-07-02T04:00:00.000Z"
+    },
+    "sales": {
+      "count": 0,
+      "subtotal": 0,
+      "discounts": 0,
+      "taxes": 0,
+      "tips": 0,
+      "serviceCharges": 0,
+      "grossRevenue": 0,
+      "refundAmount": 0,
+      "netRevenue": 0
+    },
+    "payments": [],
+    "transferConfirmations": {
+      "saleTotal": 0,
+      "reported": 0,
+      "confirmed": 0,
+      "pending": 0,
+      "rejected": 0,
+      "legacy": 0,
+      "superseded": 0,
+      "unapplied": 0,
+      "shortfallAccepted": 0,
+      "notApplied": {
+        "count": 0,
+        "amount": 0,
+        "byReason": {
+          "tender_rejected": {
+            "count": 0,
+            "amount": 0
+          },
+          "tender_cancelled": {
+            "count": 0,
+            "amount": 0
+          },
+          "other": {
+            "count": 0,
+            "amount": 0
+          }
+        }
+      },
+      "byStatus": {
+        "pending": 0,
+        "customer_reported": 0,
+        "manual_confirmed": 0,
+        "provider_confirmed": 0,
+        "rejected": 0,
+        "needs_reconciliation": 0,
+        "cancelled": 0,
+        "legacy": 0
+      },
+      "destinations": []
+    },
+    "cash": {
+      "closedSessions": 1,
+      "openSessions": 0,
+      "expected": 150,
+      "counted": 140,
+      "overShort": -10,
+      "balancedSessions": 0,
+      "discrepancySessions": 1
+    },
+    "fiscal": {
+      "total": 0,
+      "totalAmount": 0,
+      "byStatus": {
+        "pending": 0,
+        "sent": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "contingency": 0,
+        "voided": 0,
+        "notified_correction": 0,
+        "partial_send": 0
+      }
+    },
+    "adjustments": {
+      "voids": {
+        "count": 0,
+        "amount": 0
+      },
+      "refunds": {
+        "count": 0,
+        "amount": 0
+      }
+    },
+    "anomalies": {
+      "total": 0,
+      "high": 0,
+      "medium": 0,
+      "byKind": {
+        "ticketsPerHourSpike": 0,
+        "voidRate": 0,
+        "refundAmount": 0,
+        "noSaleSessions": 0
+      }
+    },
+    "capabilities": {
+      "commissions": "not_tracked",
+      "waste": "not_tracked"
+    },
+    "readiness": {
+      "readyToSign": true,
+      "blockers": [],
+      "warnings": ["cash_discrepancies", "commissions_not_tracked", "waste_not_tracked"]
+    }
+  }
+}
