@@ -79,12 +79,10 @@ export function InventoryMovementDetailsDrawer({
     onClose();
   }, [onClose]);
 
-  const handleExchangeStarted = useCallback(() => {
-    setActiveModal(null);
-    setAdjustingLot(null);
-    onClose();
+  const handleExchangeStarted = () => {
+    handleClose();
     navigate('/sales');
-  }, [navigate, onClose]);
+  };
 
   const resolvedSource = sourceQuery.data?.source ?? null;
   const resolvedLots = sourceQuery.data?.lots ?? [];

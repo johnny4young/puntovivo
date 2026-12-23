@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import type { AnySQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
@@ -6,20 +6,16 @@ import {
   inventoryCountIdentities,
   inventoryCountLines,
   inventoryCountSessions,
-  inventoryLotEvents,
   inventoryLots,
   inventoryMovements,
   inventoryTransformationInputs,
   inventoryTransformationOutputs,
-  pharmacyFneLedger,
   pharmacyLotFractionations,
   pharmacyRecallLots,
   purchaseItemLots,
   purchaseItems,
-  purchaseReturnItemLots,
   purchases,
   saleItemLots,
-  saleReturnItemLots,
   transferOrderItemLots,
 } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
@@ -75,17 +71,11 @@ export function getUntouchedLotBlockedReason(
   tenantId: string,
   lot: typeof inventoryLots.$inferSelect
 ): UntouchedLotBlockedReason | null {
-  const isUsedIn = (table: LotUsageTable, lotColumns: AnySQLiteColumn[], filter?: SQL) =>
+  const isUsedIn = (table: LotUsageTable, lotColumns: AnySQLiteColumn[]) =>
     db
       .select({ found: sql`1` })
       .from(table)
-      .where(
-        and(
-          eq(table.tenantId, tenantId),
-          or(...lotColumns.map(column => eq(column, lot.id))),
-          filter
-        )
-      )
+      .where(and(eq(table.tenantId, tenantId), or(...lotColumns.map(column => eq(column, lot.id)))))
       .limit(1)
       .get() !== undefined;
 
@@ -153,32 +143,21 @@ export function getUntouchedLotBlockedReason(
         (row.appliedValueDeltaCents !== null && row.appliedValueDeltaCents !== 0))
   );
 
+  // These flows can put units back, so the quantity alone would not reveal them.
+  // Supplier returns and destruction never do: the received quantity check below catches those.
   if (
     hasApprovedCountVariance ||
     isUsedIn(saleItemLots, [saleItemLots.lotId]) ||
-    isUsedIn(saleReturnItemLots, [saleReturnItemLots.lotId]) ||
     isUsedIn(transferOrderItemLots, [
       transferOrderItemLots.sourceLotId,
       transferOrderItemLots.destinationLotId,
     ]) ||
-    isUsedIn(purchaseReturnItemLots, [purchaseReturnItemLots.inventoryLotId]) ||
     isUsedIn(inventoryTransformationInputs, [inventoryTransformationInputs.lotId]) ||
     isUsedIn(inventoryTransformationOutputs, [inventoryTransformationOutputs.lotId]) ||
     isUsedIn(pharmacyLotFractionations, [
       pharmacyLotFractionations.sourceLotId,
       pharmacyLotFractionations.targetLotId,
-    ]) ||
-    // Receiving a controlled medicine writes a 'receipt' row; every other movement is usage.
-    isUsedIn(
-      pharmacyFneLedger,
-      [pharmacyFneLedger.lotId],
-      ne(pharmacyFneLedger.movementType, 'receipt')
-    ) ||
-    isUsedIn(
-      inventoryLotEvents,
-      [inventoryLotEvents.lotId],
-      inArray(inventoryLotEvents.eventType, ['destruction', 'supplier_return'])
-    )
+    ])
   ) {
     return 'consumed';
   }
@@ -212,10 +191,13 @@ export function getUntouchedLotBlockedReason(
   if (receivedQuantities.length > 1) return 'blended_lot';
 
   const [receivedQuantity] = receivedQuantities;
+  if (receivedQuantity !== undefined && receivedQuantity - lot.onHand > QUANTITY_EPSILON) {
+    return 'consumed';
+  }
   if (
     receivedQuantity === undefined ||
     Math.abs(lot.valuationQuantity - lot.onHand) > QUANTITY_EPSILON ||
-    Math.abs(receivedQuantity - lot.onHand) > QUANTITY_EPSILON
+    lot.onHand - receivedQuantity > QUANTITY_EPSILON
   ) {
     return 'origin_not_verifiable';
   }
