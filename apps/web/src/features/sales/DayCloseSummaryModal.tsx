@@ -1,10 +1,15 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flame, MessageSquareText, Scale, ShoppingBag, TrendingUp } from 'lucide-react';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { ModalButton } from '@/components/form-controls/Modal';
+import {
+  UnsavedChangesActions,
+  UnsavedChangesBody,
+} from '@/components/navigation/UnsavedChangesPrompt';
+import { useUnsavedChangesGuard } from '@/components/navigation/useUnsavedChangesGuard';
 import { Overlay } from '@/components/overlay/Overlay';
-import { translateServerError } from '@/lib/translateServerError';
+import { extractServerErrorCode, translateServerError } from '@/lib/translateServerError';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatCurrency, formatDate } from '@/lib/utils';
@@ -44,7 +49,7 @@ const CASHIER_NOTE_MIN_LENGTH = 3;
 const CASHIER_NOTE_MAX_LENGTH = 500;
 
 export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModalProps) {
-  const { t, i18n } = useTranslation(['sales', 'errors']);
+  const { t, i18n } = useTranslation(['sales', 'errors', 'common']);
   const toast = useToast();
   const utils = trpc.useUtils();
   const noteInputId = useId();
@@ -76,6 +81,10 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
       setNoteError(
         translateServerError(error, t, t('sales:cashSession.dayClose.cashierNote.errorTitle'))
       );
+      // The server will never accept this note, so let it withdraw the form.
+      if (extractServerErrorCode(error)?.startsWith('CASHIER_CLOSING_NOTE_')) {
+        void utils.cashSessions.dayCloseSummary.invalidate({ sessionId });
+      }
     },
   });
 
@@ -97,10 +106,28 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
     Boolean(summary && !summary.session.balanced && summary.session.canSubmitCashierClosingNote) &&
     recordedCashierNote === null;
 
+  const isSavingNote = submitNoteMutation.isPending && submittedNote === null;
+  const { requestClose, isExitConfirmationOpen, keepEditing, discardChanges } =
+    useUnsavedChangesGuard({ when: canSubmitCashierNote && noteDraft.trim() !== '', onClose });
+  const handleRequestClose = () => {
+    if (!isSavingNote) requestClose();
+  };
+
+  const keepEditingId = `${noteInputId}-keep-editing`;
+  const wasExitConfirmationOpen = useRef(false);
+  useEffect(() => {
+    if (wasExitConfirmationOpen.current === isExitConfirmationOpen) return;
+    wasExitConfirmationOpen.current = isExitConfirmationOpen;
+    document.getElementById(isExitConfirmationOpen ? keepEditingId : noteInputId)?.focus();
+  }, [isExitConfirmationOpen, keepEditingId, noteInputId]);
+
   return (
     <Overlay
       isOpen
-      onClose={onClose}
+      onClose={handleRequestClose}
+      closeOnBackdrop={!isSavingNote && !isExitConfirmationOpen}
+      closeOnEsc={!isSavingNote && !isExitConfirmationOpen}
+      showCloseButton={!isExitConfirmationOpen}
       size="lg"
       kicker={t('cashSession.dayClose.kicker')}
       title={t('cashSession.dayClose.title')}
@@ -113,14 +140,34 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
           : undefined
       }
       footer={
-        <>
-          <ModalButton variant="primary" onClick={onClose} className="sm:min-w-[10rem]">
+        isExitConfirmationOpen ? (
+          <UnsavedChangesActions
+            keepEditingId={keepEditingId}
+            keepEditingLabel={t('common:unsavedChanges.keepEditingAction')}
+            discardLabel={t('common:unsavedChanges.discardAction')}
+            onKeepEditing={keepEditing}
+            onDiscard={discardChanges}
+          />
+        ) : (
+          <ModalButton
+            variant="primary"
+            onClick={handleRequestClose}
+            disabled={isSavingNote}
+            className="sm:min-w-[10rem]"
+          >
             {t('cashSession.dayClose.finish')}
           </ModalButton>
-        </>
+        )
       }
     >
+      {isExitConfirmationOpen && (
+        <UnsavedChangesBody
+          summary={t('common:unsavedChanges.summary')}
+          message={t('common:unsavedChanges.message')}
+        />
+      )}
       <div
+        hidden={isExitConfirmationOpen}
         className="space-y-4 rounded-[20px] bg-secondary-950 p-4 text-secondary-50 sm:p-5"
         data-testid="day-close-summary"
         aria-busy={summaryQuery.isPending}
@@ -280,21 +327,13 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                   data-testid="day-close-cashier-note-input"
                   disabled={submitNoteMutation.isPending}
                 />
-                {noteError && (
-                  <p
-                    role="alert"
-                    className="mt-2 rounded-xl border border-danger-400/40 bg-danger-500/15 px-3 py-2 text-xs text-danger-100"
-                    data-testid="day-close-cashier-note-error"
-                  >
-                    {noteError}
-                  </p>
-                )}
                 <div className="mt-3 flex flex-wrap justify-end gap-2">
                   <ModalButton
                     type="button"
                     variant="secondary"
-                    onClick={onClose}
-                    data-testid="day-close-cashier-note-skip"
+                    onClick={handleRequestClose}
+                    disabled={isSavingNote}
+                    testId="day-close-cashier-note-skip"
                   >
                     {t('cashSession.dayClose.cashierNote.skip')}
                   </ModalButton>
@@ -305,7 +344,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                       submitNoteMutation.isPending ||
                       noteDraft.trim().length < CASHIER_NOTE_MIN_LENGTH
                     }
-                    data-testid="day-close-cashier-note-submit"
+                    testId="day-close-cashier-note-submit"
                   >
                     {submitNoteMutation.isPending
                       ? t('cashSession.dayClose.cashierNote.saving')
@@ -313,6 +352,16 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                   </ModalButton>
                 </div>
               </form>
+            )}
+
+            {noteError && (
+              <p
+                role="alert"
+                className="rounded-xl border border-danger-400/40 bg-danger-500/15 px-3 py-2 text-xs text-danger-100"
+                data-testid="day-close-cashier-note-error"
+              >
+                {noteError}
+              </p>
             )}
 
             {summary.pulse && summary.margin && (

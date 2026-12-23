@@ -74,7 +74,8 @@ const COPY = {
     balancedSessions: 'Balanced sessions',
     discrepancySessions: 'Sessions with discrepancy',
     cashierNotes: 'Cashier closing notes',
-    cashierUnknown: 'Cashier',
+    cashier: 'Cashier',
+    cashierNote: 'Cashier note',
     managerVerdict: 'Manager reason',
     differenceReasons: {
       wrong_change: 'Wrong change given',
@@ -151,7 +152,8 @@ const COPY = {
     balancedSessions: 'Sesiones cuadradas',
     discrepancySessions: 'Sesiones con diferencia',
     cashierNotes: 'Notas de cierre del cajero',
-    cashierUnknown: 'Cajero',
+    cashier: 'Cajero',
+    cashierNote: 'Nota del cajero',
     managerVerdict: 'Dictamen del encargado',
     differenceReasons: {
       wrong_change: 'Cambio mal entregado',
@@ -277,6 +279,21 @@ function supportedLanguage(language: string): SupportedLanguage {
 
 export function buildDayClosePdfFilename(date: string, reportHash: string): string {
   return `puntovivo-cierre-${date}-${reportHash.slice(0, 8)}.pdf`;
+}
+
+const WIN_ANSI_CHARACTER = /^[\u0020-\u007e\u00a0-\u00ffŒœŠšŽžŸƒˆ˜–—‘’‚“”„†‡•…‰‹›€™]$/u;
+
+/**
+ * Fit free text to the built-in PDF font on one paragraph. A single character
+ * outside WinAnsi garbles its whole line, so those print as `?`; the signed
+ * JSON snapshot keeps the exact text.
+ */
+function toPdfText(value: string): string {
+  const paragraph = value.normalize('NFC').replace(/\s+/g, ' ').trim();
+  return Array.from(new Intl.Segmenter().segment(paragraph), ({ segment }) => {
+    const base = segment.replace(/[\p{M}\p{Cf}]/gu, '');
+    return [segment, base].find(text => WIN_ANSI_CHARACTER.test(text)) ?? '?';
+  }).join('');
 }
 
 /** Render a compact A4 report without accessing browser APIs. */
@@ -422,21 +439,17 @@ export async function renderDayClosePdf(input: RenderDayClosePdfInput): Promise<
   if (report.cash.cashierNotes && report.cash.cashierNotes.length > 0) {
     row(copy.cashierNotes, String(report.cash.cashierNotes.length));
     for (const item of report.cash.cashierNotes) {
-      const cashierLabel = item.cashierName?.trim() || copy.cashierUnknown;
-      const reasonLabel =
+      const cashier = [item.registerName, item.cashierName].filter(Boolean).join(' · ');
+      const recorded = `${dateTime.format(new Date(item.recordedAt))} · ${currency.format(item.overShort)}`;
+      const reason =
         item.differenceReason && Object.hasOwn(copy.differenceReasons, item.differenceReason)
           ? copy.differenceReasons[item.differenceReason as keyof typeof copy.differenceReasons]
           : item.differenceReason;
-      const verdictParts = [
-        reasonLabel ? `${copy.managerVerdict}: ${reasonLabel}` : null,
-        item.differenceNote?.trim() || null,
-      ].filter((part): part is string => Boolean(part));
-      const detailParts = [
-        `${dateTime.format(new Date(item.recordedAt))} · ${currency.format(item.overShort)}`,
-        item.note,
-        ...(verdictParts.length > 0 ? [verdictParts.join(' — ')] : []),
-      ];
-      row(`${item.registerName} · ${cashierLabel}`, detailParts.join('\n'));
+      const verdict = [reason, item.differenceNote].filter(Boolean).join(' — ');
+      row(copy.cashier, `${toPdfText(cashier)}\n${toPdfText(recorded)}`);
+      // Free text stays in its own labelled row so it can never pass for the manager's reason.
+      row(copy.cashierNote, toPdfText(item.note));
+      if (verdict) row(copy.managerVerdict, toPdfText(verdict));
     }
   }
 

@@ -28,8 +28,8 @@ import {
   signDayClose,
 } from '../services/reports/day-close-signoff.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
-import { hashCanonicalInput } from '../services/idempotency/keyHasher.js';
 import { appRouter } from '../trpc/router.js';
+import legacySignoffFixture from './fixtures/day-close-signoff-legacy.json' with { type: 'json' };
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 
 describe('cashier closing note (post-seal discrepancy context)', () => {
@@ -754,29 +754,22 @@ describe('cashier closing note (post-seal discrepancy context)', () => {
     const adminCaller = () =>
       callerAs({ userId: adminId, email: 'admin@localhost', role: 'admin' });
 
-    // 1. Historical sign-off without cashierNotes verifies SHA-256 + PDF v1 cleanly.
-    const legacyDay = '2026-07-01';
-    const legacyNow = new Date('2026-07-01T23:00:00.000Z');
-    const legacyReport = await computeComprehensiveDayCloseReport(db, {
-      tenantId,
-      date: legacyDay,
-      now: legacyNow,
-    });
-    expect('cashierNotes' in legacyReport.cash).toBe(false);
-
-    const legacySigned = await signDayClose(db, {
-      tenantId,
-      actorId: adminId,
-      date: legacyDay,
-      operationId: `op-legacy-${nanoid()}`,
-      now: legacyNow,
-    });
-    expect(legacySigned.pdf?.rendererVersion).toBe(1);
-    const verifiedLegacy = getDayCloseSignoff(db, tenantId, legacyDay);
-    expect(verifiedLegacy?.reportHash).toBe(hashCanonicalInput(verifiedLegacy?.report));
-    expect(verifiedLegacy?.report.cash.cashierNotes).toBeUndefined();
-    const verifiedLegacyPdf = getDayClosePdfArtifact(db, tenantId, legacySigned.pdf!.id);
-    expect(verifiedLegacyPdf?.metadata.rendererVersion).toBe(1);
+    // 1. A sign-off written before cashier notes existed still verifies and gains no field.
+    const { reportSnapshot, ...legacySignoff } = legacySignoffFixture;
+    db.insert(dayCloseSignoffs)
+      .values({
+        id: nanoid(),
+        tenantId,
+        ...legacySignoff,
+        reportSnapshot,
+        signedByUserId: adminId,
+        signedByName: 'Admin',
+        signatureMethod: 'session',
+      })
+      .run();
+    const verifiedLegacy = getDayCloseSignoff(db, tenantId, legacySignoff.businessDate);
+    expect(verifiedLegacy?.reportHash).toBe(legacySignoff.reportHash);
+    expect(verifiedLegacy?.report).toEqual(reportSnapshot);
 
     // 2. Day with discrepant session + cashierClosingNote still blocks readyToSign.
     const notedDay = '2026-07-02';
@@ -852,7 +845,9 @@ describe('cashier closing note (post-seal discrepancy context)', () => {
       operationId: `op-notes-${nanoid()}`,
       now: new Date('2026-07-02T21:16:00.000Z'),
     });
-    expect(signedWithNotes.pdf?.rendererVersion).toBe(1);
+    expect(getDayClosePdfArtifact(db, tenantId, signedWithNotes.pdf!.id)?.metadata).toEqual(
+      signedWithNotes.pdf
+    );
     const verifiedWithNotes = getDayCloseSignoff(db, tenantId, notedDay);
     expect(verifiedWithNotes?.report.cash.cashierNotes).toEqual([
       expect.objectContaining({

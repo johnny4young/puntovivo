@@ -352,7 +352,7 @@
             "Pulse Abrir caja e ingrese la base de apertura contando billetes y monedas por denominación; el total contado debe coincidir con la base declarada.",
             "Durante el turno use Registrar movimiento para ingresos de cambio, retiros parciales o gastos de caja menor, anotando siempre el motivo.",
             "Al finalizar el turno pulse Cerrar caja y cuente todo el efectivo del cajón por denominaciones. Con cierre ciego activo, el cajero no ve el saldo esperado hasta enviar su conteo; gerentes y administradores ven el indicador en vivo.",
-            "Envíe el conteo y revise el resultado: cuadrada, sobrante o faltante. Si la caja cierra con diferencia, el cajero titular puede agregar una nota opcional de contexto (una sola vez, hasta 500 caracteres, dentro de las 24 horas posteriores y antes de que el encargado dictamine el motivo o firme el día)."
+            "Envíe el conteo y revise el resultado: cuadrada, sobrante o faltante. Si la caja cierra con diferencia, el cajero titular puede escribir en ese mismo resumen una nota opcional de contexto (una sola vez, hasta 500 caracteres). Guárdela antes de cerrar el resumen: después no podrá agregarla."
           ],
           "check": "Una caja abierta por otro operador no puede abrirse al mismo tiempo por un segundo usuario. La nota del cajero queda como contexto para el encargado y nunca reemplaza ni desbloquea el motivo oficial de la diferencia en el Cierre del día. Si hay un faltante o sobrante, revise devoluciones y movimientos de efectivo; nunca cree una venta ficticia para cuadrar el cajón.",
           "related": [

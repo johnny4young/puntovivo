@@ -340,7 +340,7 @@
             "Click Open cash and record the opening float by bill and coin denominations; the counted total must match the declared opening balance.",
             "During the shift use Record movement for cash drops, change replenishment, or petty-cash payouts, always documenting a reason.",
             "At shift end click Close cash and count the entire drawer by denomination. With blind close enabled, cashiers cannot see expected cash until submitting; managers and admins see the live variance indicator.",
-            "Submit the count and review balanced, over, or short status. When a shift closes with a variance, the owning cashier can add a one-time optional closing note (up to 500 characters, within 24 hours and before a manager records the official reason or signs the day)."
+            "Submit the count and review balanced, over, or short status. When a shift closes with a variance, the owning cashier can write a one-time optional closing note in that same summary (up to 500 characters). Save it before leaving the summary: it cannot be added afterwards."
           ],
           "check": "A register occupied by another user cannot be opened simultaneously by a second cashier. A cashier closing note provides context for the manager and never replaces or clears the official discrepancy reason required for Day close. Investigate cash differences through refunds and cash movements; never ring up a fake sale to balance the drawer.",
           "related": [
