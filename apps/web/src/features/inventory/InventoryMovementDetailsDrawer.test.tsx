@@ -6,13 +6,15 @@
  * - clickable source document link opening PurchaseDetailsModal, SaleDetailsModal, and
  *   InventoryTransferDetailsModal lazily and conditionally;
  * - onExchangeStarted closing modal/drawer and navigating to /sales;
- * - static reference text when source is null or canOpen is false;
+ * - static reference text when the movement has no source to open;
  * - multi-lot cards, untouched lot cost adjustment modal with live delta, and blocked states;
  * - zero serious accessibility violations.
  *
  * @module features/inventory/InventoryMovementDetailsDrawer.test
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppRouter } from '@puntovivo/server';
+import type { inferRouterOutputs } from '@trpc/server';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import i18next from 'i18next';
 import { render } from '@/test/utils';
@@ -30,39 +32,7 @@ vi.mock('react-router', async importOriginal => {
   };
 });
 
-interface SourceQueryResult {
-  source: {
-    kind: 'sale' | 'purchase' | 'transfer' | 'return';
-    id: string;
-    parentId: string | null;
-    parentKind: 'sale' | 'purchase' | null;
-    label: string;
-    canOpen: boolean;
-  } | null;
-  lots: Array<{
-    id: string;
-    lotNumber: string;
-    siteId: string;
-    productId: string;
-    onHand: number;
-    unitCost: number;
-    carryingValueCents: number | null;
-    status: string;
-    canAdjustUnitCost: boolean;
-    blockedReason:
-      | 'consumed'
-      | 'not_active'
-      | 'recalled'
-      | 'active_count'
-      | 'blended_lot'
-      | 'origin_not_verifiable'
-      | 'legacy_valuation_unadopted'
-      | 'payable_linked'
-      | 'voided_purchase'
-      | null;
-    hasLinkedPayable: boolean;
-  }>;
-}
+type SourceQueryResult = inferRouterOutputs<AppRouter>['inventory']['resolveMovementSource'];
 
 let resolveSourceState: { data: SourceQueryResult | undefined; isLoading: boolean; error: null } = {
   data: { source: null, lots: [] },
@@ -244,31 +214,16 @@ describe('InventoryMovementDetailsDrawer', () => {
     expect(screen.queryByTestId('inventory-movement-details-drawer')).not.toBeInTheDocument();
   });
 
-  it('renders static reference text when source cannot be opened', () => {
-    resolveSourceState = {
-      data: {
-        source: {
-          kind: 'purchase',
-          id: 'pur-99',
-          parentId: null,
-          parentKind: null,
-          label: 'COM-000099',
-          canOpen: false,
-        },
-        lots: [],
-      },
-      isLoading: false,
-      error: null,
-    };
-
+  it('renders static reference text when the movement has no source to open', () => {
     render(
-      <ToastProvider>
-        <InventoryMovementDetailsDrawer item={item} onClose={vi.fn()} />
-      </ToastProvider>
+      <InventoryMovementDetailsDrawer
+        item={{ ...item, reference: 'manual-adjustment' }}
+        onClose={vi.fn()}
+      />
     );
 
     expect(screen.queryByTestId('movement-source-link')).not.toBeInTheDocument();
-    expect(screen.getByText('COM-000099')).toBeInTheDocument();
+    expect(screen.getByText('manual-adjustment')).toBeInTheDocument();
   });
 
   it('lazily mounts PurchaseDetailsModal and InventoryTransferDetailsModal when source link is clicked', async () => {
@@ -277,10 +232,7 @@ describe('InventoryMovementDetailsDrawer', () => {
         source: {
           kind: 'purchase',
           id: 'pur-1',
-          parentId: null,
-          parentKind: null,
           label: 'COM-000001',
-          canOpen: true,
         },
         lots: [],
       },
@@ -304,10 +256,7 @@ describe('InventoryMovementDetailsDrawer', () => {
         source: {
           kind: 'transfer',
           id: 'trf-7',
-          parentId: null,
-          parentKind: null,
           label: 'Main Store → North Branch',
-          canOpen: true,
         },
         lots: [],
       },
@@ -330,10 +279,7 @@ describe('InventoryMovementDetailsDrawer', () => {
         source: {
           kind: 'sale',
           id: 'sale-42',
-          parentId: null,
-          parentKind: null,
           label: 'VTA-000042',
-          canOpen: true,
         },
         lots: [],
       },
@@ -360,50 +306,32 @@ describe('InventoryMovementDetailsDrawer', () => {
         source: {
           kind: 'purchase',
           id: 'pur-2',
-          parentId: null,
-          parentKind: null,
           label: 'COM-000002',
-          canOpen: true,
         },
         lots: [
           {
             id: 'lot-open',
             lotNumber: 'L-100',
-            siteId: 'site-1',
-            productId: 'p-1',
             onHand: 10,
             unitCost: 10,
             carryingValueCents: 10000,
-            status: 'active',
-            canAdjustUnitCost: true,
             blockedReason: null,
-            hasLinkedPayable: false,
           },
           {
             id: 'lot-consumed',
             lotNumber: 'L-101',
-            siteId: 'site-1',
-            productId: 'p-1',
             onHand: 4,
             unitCost: 10,
             carryingValueCents: 4000,
-            status: 'active',
-            canAdjustUnitCost: false,
             blockedReason: 'consumed',
-            hasLinkedPayable: false,
           },
           {
             id: 'lot-payable',
             lotNumber: 'L-102',
-            siteId: 'site-1',
-            productId: 'p-1',
             onHand: 5,
             unitCost: 10,
             carryingValueCents: 5000,
-            status: 'active',
-            canAdjustUnitCost: false,
             blockedReason: 'payable_linked',
-            hasLinkedPayable: true,
           },
         ],
       },
@@ -462,24 +390,16 @@ describe('InventoryMovementDetailsDrawer', () => {
         source: {
           kind: 'purchase',
           id: 'pur-1',
-          parentId: null,
-          parentKind: null,
           label: 'COM-000001',
-          canOpen: true,
         },
         lots: [
           {
             id: 'lot-open',
             lotNumber: 'L-100',
-            siteId: 'site-1',
-            productId: 'p-1',
             onHand: 10,
             unitCost: 10,
             carryingValueCents: 10000,
-            status: 'active',
-            canAdjustUnitCost: true,
             blockedReason: null,
-            hasLinkedPayable: false,
           },
         ],
       },

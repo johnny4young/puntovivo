@@ -80,7 +80,7 @@ function siteOf(name: keyof typeof SITE_OWNED_TABLES): RecordSiteLookup {
 }
 
 /** Drawer, else open restaurant service. A retail draft has neither and belongs to no site. */
-const siteOfSale: RecordSiteLookup = (db, tenantId, saleId) => {
+export const siteOfSale: RecordSiteLookup = (db, tenantId, saleId) => {
   const row = db
     .select({ drawerSiteId: cashSessions.siteId, serviceSiteId: restaurantServices.siteId })
     .from(sales)

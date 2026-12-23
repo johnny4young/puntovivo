@@ -30,7 +30,7 @@ import {
   purchaseItems,
   purchases,
 } from '../../db/schema.js';
-import { findLinkedPayableInvoiceId } from '../provider-payables/hasLinkedPayableForPurchases.js';
+import { findLinkedPayableInvoiceId } from '../provider-payables/findLinkedPayableInvoiceId.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { QUANTITY_EPSILON, settleDebitedBalance } from '../../lib/quantity.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
@@ -108,7 +108,7 @@ export async function voidPurchase(ctx: CriticalPurchaseContext, input: VoidPurc
         });
       }
 
-      const linkedInvoiceId = findLinkedPayableInvoiceId(tx, ctx.tenantId, [input.id]);
+      const linkedInvoiceId = findLinkedPayableInvoiceId(tx, ctx.tenantId, input.id);
       if (linkedInvoiceId) {
         throwServerError({
           trpcCode: 'BAD_REQUEST',

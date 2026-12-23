@@ -1,4 +1,5 @@
-import { and, eq, inArray, ne, or } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import type { AnySQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
@@ -23,6 +24,7 @@ import {
 } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney, tryRoundMoneyToSafeCents } from '../../lib/money.js';
+import { QUANTITY_EPSILON } from '../../lib/quantity.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getProductStockTotal } from '../../services/inventory-balances.js';
 import { legacyInventoryValue, toInventoryCents } from '../../services/inventory-valuation.js';
@@ -34,27 +36,9 @@ import {
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import type { UntouchedLotBlockedReason } from '../../trpc/schemas/inventory.js';
 import type { AdjustUntouchedUnitCostInput } from '../../trpc/schemas/inventoryLots.js';
-import { hasLinkedPayableForPurchases } from '../provider-payables/hasLinkedPayableForPurchases.js';
+import { findLinkedPayableInvoiceId } from '../provider-payables/findLinkedPayableInvoiceId.js';
 
-const LOT_QTY_EPSILON = 1e-6;
-
-export interface LotEligibilitySubject {
-  id: string;
-  siteId: string;
-  productId: string;
-  lotNumber: string;
-  onHand: number;
-  unitCost: number;
-  carryingValueCents: number | null;
-  valuationQuantity: number | null;
-  status: string;
-}
-
-export interface UntouchedLotEligibility {
-  canAdjustUnitCost: boolean;
-  blockedReason: UntouchedLotBlockedReason | null;
-  hasLinkedPayable: boolean;
-}
+export const LOT_COST_ADJUSTMENT_REFERENCE_PREFIX = 'lot-cost-adjustment:';
 
 export interface AdjustUntouchedLotUnitCostContext {
   db: DatabaseInstance;
@@ -80,18 +64,33 @@ export interface AdjustUntouchedLotUnitCostResult {
   movementId: string;
 }
 
+type LotUsageTable = SQLiteTable & { tenantId: AnySQLiteColumn };
+
 /**
- * Shared synchronous eligibility check used by both movement-source reads and
- * the IMMEDIATE write transaction so UI gating and server enforcement never drift.
+ * Why the unit cost of a lot can no longer be corrected, or null when it can.
+ * Reads and the IMMEDIATE write share it so the UI never offers what the server rejects.
  */
-export function evaluateUntouchedLotEligibility(
+export function getUntouchedLotBlockedReason(
   db: Pick<DatabaseInstance, 'select'>,
   tenantId: string,
-  lot: LotEligibilitySubject
-): UntouchedLotEligibility {
+  lot: typeof inventoryLots.$inferSelect
+): UntouchedLotBlockedReason | null {
+  const isUsedIn = (table: LotUsageTable, lotColumns: AnySQLiteColumn[], filter?: SQL) =>
+    db
+      .select({ found: sql`1` })
+      .from(table)
+      .where(
+        and(
+          eq(table.tenantId, tenantId),
+          or(...lotColumns.map(column => eq(column, lot.id))),
+          filter
+        )
+      )
+      .limit(1)
+      .get() !== undefined;
+
   const purchaseLotRows = db
     .select({
-      id: purchaseItemLots.id,
       baseQuantity: purchaseItemLots.baseQuantity,
       totalCostCents: purchaseItemLots.totalCostCents,
       purchaseId: purchases.id,
@@ -108,130 +107,12 @@ export function evaluateUntouchedLotEligibility(
     )
     .all();
 
-  const linkedPurchaseIds = [...new Set(purchaseLotRows.map(row => row.purchaseId))];
-  const hasLinkedPayable = hasLinkedPayableForPurchases(db, tenantId, linkedPurchaseIds);
-
-  const recallRow = db
-    .select({ recallId: pharmacyRecallLots.recallId })
-    .from(pharmacyRecallLots)
-    .where(and(eq(pharmacyRecallLots.tenantId, tenantId), eq(pharmacyRecallLots.lotId, lot.id)))
-    .get();
-  if (lot.status === 'recalled' || recallRow) {
-    return { canAdjustUnitCost: false, blockedReason: 'recalled', hasLinkedPayable };
+  if (lot.status === 'recalled' || isUsedIn(pharmacyRecallLots, [pharmacyRecallLots.lotId])) {
+    return 'recalled';
   }
-
   if (purchaseLotRows.length === 1 && purchaseLotRows[0]!.purchaseStatus === 'voided') {
-    return { canAdjustUnitCost: false, blockedReason: 'voided_purchase', hasLinkedPayable };
+    return 'voided_purchase';
   }
-
-  const hasSaleConsumption = Boolean(
-    db
-      .select({ id: saleItemLots.id })
-      .from(saleItemLots)
-      .where(and(eq(saleItemLots.tenantId, tenantId), eq(saleItemLots.lotId, lot.id)))
-      .get()
-  );
-  const hasSaleReturn = Boolean(
-    db
-      .select({ id: saleReturnItemLots.id })
-      .from(saleReturnItemLots)
-      .where(and(eq(saleReturnItemLots.tenantId, tenantId), eq(saleReturnItemLots.lotId, lot.id)))
-      .get()
-  );
-  const hasTransfer = Boolean(
-    db
-      .select({ id: transferOrderItemLots.id })
-      .from(transferOrderItemLots)
-      .where(
-        and(
-          eq(transferOrderItemLots.tenantId, tenantId),
-          or(
-            eq(transferOrderItemLots.sourceLotId, lot.id),
-            eq(transferOrderItemLots.destinationLotId, lot.id)
-          )
-        )
-      )
-      .get()
-  );
-  const hasPurchaseReturn = Boolean(
-    db
-      .select({ id: purchaseReturnItemLots.id })
-      .from(purchaseReturnItemLots)
-      .where(
-        and(
-          eq(purchaseReturnItemLots.tenantId, tenantId),
-          eq(purchaseReturnItemLots.inventoryLotId, lot.id)
-        )
-      )
-      .get()
-  );
-  const hasTransformationInput = Boolean(
-    db
-      .select({ id: inventoryTransformationInputs.id })
-      .from(inventoryTransformationInputs)
-      .where(
-        and(
-          eq(inventoryTransformationInputs.tenantId, tenantId),
-          eq(inventoryTransformationInputs.lotId, lot.id)
-        )
-      )
-      .get()
-  );
-  const hasTransformationOutput = Boolean(
-    db
-      .select({ id: inventoryTransformationOutputs.id })
-      .from(inventoryTransformationOutputs)
-      .where(
-        and(
-          eq(inventoryTransformationOutputs.tenantId, tenantId),
-          eq(inventoryTransformationOutputs.lotId, lot.id)
-        )
-      )
-      .get()
-  );
-  const hasFractionation = Boolean(
-    db
-      .select({ id: pharmacyLotFractionations.id })
-      .from(pharmacyLotFractionations)
-      .where(
-        and(
-          eq(pharmacyLotFractionations.tenantId, tenantId),
-          or(
-            eq(pharmacyLotFractionations.sourceLotId, lot.id),
-            eq(pharmacyLotFractionations.targetLotId, lot.id)
-          )
-        )
-      )
-      .get()
-  );
-  // Controlled-medicine receipt rows log movementType='receipt'; any other
-  // FNE ledger movement indicates dispensation, destruction, return, or adjustment.
-  const hasFneActivity = Boolean(
-    db
-      .select({ id: pharmacyFneLedger.id })
-      .from(pharmacyFneLedger)
-      .where(
-        and(
-          eq(pharmacyFneLedger.tenantId, tenantId),
-          eq(pharmacyFneLedger.lotId, lot.id),
-          ne(pharmacyFneLedger.movementType, 'receipt')
-        )
-      )
-      .get()
-  );
-  const hasOutflowEvent = Boolean(
-    db
-      .select({ id: inventoryLotEvents.id })
-      .from(inventoryLotEvents)
-      .where(
-        and(
-          eq(inventoryLotEvents.tenantId, tenantId),
-          eq(inventoryLotEvents.lotId, lot.id),
-          inArray(inventoryLotEvents.eventType, ['destruction', 'supplier_return'])
-        )
-      )
-      .get()
-  );
 
   const countRows = db
     .select({
@@ -268,51 +149,52 @@ export function evaluateUntouchedLotEligibility(
     row =>
       row.sessionStatus === 'approved' &&
       ((row.countedQuantity !== null &&
-        Math.abs(row.countedQuantity - row.expectedQuantity) > LOT_QTY_EPSILON) ||
+        Math.abs(row.countedQuantity - row.expectedQuantity) > QUANTITY_EPSILON) ||
         (row.appliedValueDeltaCents !== null && row.appliedValueDeltaCents !== 0))
   );
 
   if (
-    hasSaleConsumption ||
-    hasSaleReturn ||
-    hasTransfer ||
-    hasPurchaseReturn ||
-    hasTransformationInput ||
-    hasTransformationOutput ||
-    hasFractionation ||
-    hasFneActivity ||
-    hasOutflowEvent ||
-    hasApprovedCountVariance
+    hasApprovedCountVariance ||
+    isUsedIn(saleItemLots, [saleItemLots.lotId]) ||
+    isUsedIn(saleReturnItemLots, [saleReturnItemLots.lotId]) ||
+    isUsedIn(transferOrderItemLots, [
+      transferOrderItemLots.sourceLotId,
+      transferOrderItemLots.destinationLotId,
+    ]) ||
+    isUsedIn(purchaseReturnItemLots, [purchaseReturnItemLots.inventoryLotId]) ||
+    isUsedIn(inventoryTransformationInputs, [inventoryTransformationInputs.lotId]) ||
+    isUsedIn(inventoryTransformationOutputs, [inventoryTransformationOutputs.lotId]) ||
+    isUsedIn(pharmacyLotFractionations, [
+      pharmacyLotFractionations.sourceLotId,
+      pharmacyLotFractionations.targetLotId,
+    ]) ||
+    // Receiving a controlled medicine writes a 'receipt' row; every other movement is usage.
+    isUsedIn(
+      pharmacyFneLedger,
+      [pharmacyFneLedger.lotId],
+      ne(pharmacyFneLedger.movementType, 'receipt')
+    ) ||
+    isUsedIn(
+      inventoryLotEvents,
+      [inventoryLotEvents.lotId],
+      inArray(inventoryLotEvents.eventType, ['destruction', 'supplier_return'])
+    )
   ) {
-    return { canAdjustUnitCost: false, blockedReason: 'consumed', hasLinkedPayable };
+    return 'consumed';
   }
 
   // Updating unit_cost advances custody_version via trigger, which would
   // invalidate an in-progress or submitted physical count on this lot.
-  const hasActiveCount = countRows.some(
-    row => row.sessionStatus !== 'approved' && row.sessionStatus !== 'rejected'
-  );
-  if (hasActiveCount) {
-    return { canAdjustUnitCost: false, blockedReason: 'active_count', hasLinkedPayable };
+  if (countRows.some(row => row.sessionStatus !== 'approved' && row.sessionStatus !== 'rejected')) {
+    return 'active_count';
   }
-
-  if (lot.status !== 'active' || !(lot.onHand > 0)) {
-    return { canAdjustUnitCost: false, blockedReason: 'not_active', hasLinkedPayable };
-  }
-
+  if (lot.status !== 'active' || !(lot.onHand > 0)) return 'not_active';
   if (lot.carryingValueCents === null || lot.valuationQuantity === null) {
-    return {
-      canAdjustUnitCost: false,
-      blockedReason: 'legacy_valuation_unadopted',
-      hasLinkedPayable,
-    };
+    return 'legacy_valuation_unadopted';
   }
 
   const directReceiptRows = db
-    .select({
-      id: inventoryMovements.id,
-      quantity: inventoryMovements.quantity,
-    })
+    .select({ quantity: inventoryMovements.quantity })
     .from(inventoryMovements)
     .where(
       and(
@@ -323,54 +205,25 @@ export function evaluateUntouchedLotEligibility(
       )
     )
     .all();
+  const receivedQuantities = [
+    ...purchaseLotRows.map(row => row.baseQuantity),
+    ...directReceiptRows.map(row => row.quantity),
+  ];
+  if (receivedQuantities.length > 1) return 'blended_lot';
 
+  const [receivedQuantity] = receivedQuantities;
   if (
-    (purchaseLotRows.length > 0 && directReceiptRows.length > 0) ||
-    purchaseLotRows.length > 1 ||
-    directReceiptRows.length > 1
+    receivedQuantity === undefined ||
+    Math.abs(lot.valuationQuantity - lot.onHand) > QUANTITY_EPSILON ||
+    Math.abs(receivedQuantity - lot.onHand) > QUANTITY_EPSILON
   ) {
-    return { canAdjustUnitCost: false, blockedReason: 'blended_lot', hasLinkedPayable };
+    return 'origin_not_verifiable';
   }
 
-  if (Math.abs(lot.valuationQuantity - lot.onHand) > LOT_QTY_EPSILON) {
-    return { canAdjustUnitCost: false, blockedReason: 'origin_not_verifiable', hasLinkedPayable };
-  }
-
-  if (purchaseLotRows.length === 1) {
-    const origin = purchaseLotRows[0]!;
-    if (Math.abs(origin.baseQuantity - lot.onHand) > LOT_QTY_EPSILON) {
-      return {
-        canAdjustUnitCost: false,
-        blockedReason: 'origin_not_verifiable',
-        hasLinkedPayable,
-      };
-    }
-    if (origin.totalCostCents === null) {
-      return {
-        canAdjustUnitCost: false,
-        blockedReason: 'legacy_valuation_unadopted',
-        hasLinkedPayable,
-      };
-    }
-    if (hasLinkedPayable) {
-      return { canAdjustUnitCost: false, blockedReason: 'payable_linked', hasLinkedPayable: true };
-    }
-    return { canAdjustUnitCost: true, blockedReason: null, hasLinkedPayable: false };
-  }
-
-  if (directReceiptRows.length === 1) {
-    const receipt = directReceiptRows[0]!;
-    if (Math.abs(receipt.quantity - lot.onHand) > LOT_QTY_EPSILON) {
-      return {
-        canAdjustUnitCost: false,
-        blockedReason: 'origin_not_verifiable',
-        hasLinkedPayable,
-      };
-    }
-    return { canAdjustUnitCost: true, blockedReason: null, hasLinkedPayable: false };
-  }
-
-  return { canAdjustUnitCost: false, blockedReason: 'origin_not_verifiable', hasLinkedPayable };
+  const [origin] = purchaseLotRows;
+  if (!origin) return null;
+  if (origin.totalCostCents === null) return 'legacy_valuation_unadopted';
+  return findLinkedPayableInvoiceId(db, tenantId, origin.purchaseId) ? 'payable_linked' : null;
 }
 
 function throwBlockedAdjustment(lotId: string, blockedReason: UntouchedLotBlockedReason): never {
@@ -434,10 +287,8 @@ export function adjustUntouchedLotUnitCost(
         });
       }
 
-      const eligibility = evaluateUntouchedLotEligibility(tx, ctx.tenantId, lot);
-      if (!eligibility.canAdjustUnitCost || eligibility.blockedReason !== null) {
-        throwBlockedAdjustment(lot.id, eligibility.blockedReason ?? 'origin_not_verifiable');
-      }
+      const blockedReason = getUntouchedLotBlockedReason(tx, ctx.tenantId, lot);
+      if (blockedReason) throwBlockedAdjustment(lot.id, blockedReason);
 
       const oldValueCents = lot.carryingValueCents!;
       const newValueCents = inventoryValueGuard(
@@ -446,7 +297,7 @@ export function adjustUntouchedLotUnitCost(
       );
       const deltaCents = newValueCents - oldValueCents;
 
-      if (roundMoney(roundedUnitCost) === roundMoney(lot.unitCost) && deltaCents === 0) {
+      if (roundedUnitCost === roundMoney(lot.unitCost) && deltaCents === 0) {
         throwServerError({
           trpcCode: 'BAD_REQUEST',
           errorCode: 'LOT_UNIT_COST_UNCHANGED',
@@ -489,7 +340,7 @@ export function adjustUntouchedLotUnitCost(
           newStock: currentTotalStock,
           inventoryValueDeltaCents: deltaCents,
           cogsValueDeltaCents: deltaCents,
-          reference: `lot-cost-adjustment:${lot.id}`,
+          reference: `${LOT_COST_ADJUSTMENT_REFERENCE_PREFIX}${lot.id}`,
           notes: reason,
           createdBy: ctx.user.id,
           syncStatus: 'pending',

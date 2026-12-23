@@ -8,6 +8,8 @@
  * @module features/inventory/InventoryMovementDetailsDrawer
  */
 import { lazy, Suspense, useCallback, useState, type ReactNode } from 'react';
+import type { AppRouter } from '@puntovivo/server';
+import type { inferRouterOutputs } from '@trpc/server';
 import { useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight } from 'lucide-react';
@@ -20,6 +22,10 @@ import type { InventoryMovement } from '@/types';
 import { movementBadgeTones } from '@/features/inventory/inventoryMovementColumns';
 import { getMovementDelta } from './inventoryMovementDelta';
 import type { LotUnitCostTarget } from './LotUnitCostAdjustmentModal';
+
+type MovementSource = NonNullable<
+  inferRouterOutputs<AppRouter>['inventory']['resolveMovementSource']['source']
+>;
 
 const LazySaleDetailsModal = lazy(() =>
   import('@/features/sales/SaleDetailsModal').then(m => ({ default: m.SaleDetailsModal }))
@@ -39,11 +45,6 @@ const LazyLotUnitCostAdjustmentModal = lazy(() =>
     default: m.LotUnitCostAdjustmentModal,
   }))
 );
-
-type ActiveSourceModal =
-  | { kind: 'sale'; id: string }
-  | { kind: 'purchase'; id: string }
-  | { kind: 'transfer'; id: string };
 
 export interface InventoryMovementDetailsDrawerProps {
   /** The movement row to detail. `null` keeps the Drawer closed. */
@@ -68,7 +69,7 @@ export function InventoryMovementDetailsDrawer({
 }: InventoryMovementDetailsDrawerProps) {
   const { t } = useTranslation('inventory');
   const navigate = useNavigate();
-  const [activeModal, setActiveModal] = useState<ActiveSourceModal | null>(null);
+  const [activeModal, setActiveModal] = useState<MovementSource | null>(null);
   const [adjustingLot, setAdjustingLot] = useState<LotUnitCostTarget | null>(null);
 
   const sourceQuery = trpc.inventory.resolveMovementSource.useQuery(
@@ -92,24 +93,6 @@ export function InventoryMovementDetailsDrawer({
   const resolvedSource = sourceQuery.data?.source ?? null;
   const resolvedLots = sourceQuery.data?.lots ?? [];
 
-  const handleOpenSource = useCallback(() => {
-    if (!resolvedSource || !resolvedSource.canOpen) return;
-    if (resolvedSource.kind === 'sale') {
-      setActiveModal({ kind: 'sale', id: resolvedSource.id });
-    } else if (resolvedSource.kind === 'purchase') {
-      setActiveModal({ kind: 'purchase', id: resolvedSource.id });
-    } else if (resolvedSource.kind === 'transfer') {
-      setActiveModal({ kind: 'transfer', id: resolvedSource.id });
-    } else if (resolvedSource.kind === 'return') {
-      const targetId = resolvedSource.parentId ?? resolvedSource.id;
-      if (resolvedSource.parentKind === 'purchase') {
-        setActiveModal({ kind: 'purchase', id: targetId });
-      } else {
-        setActiveModal({ kind: 'sale', id: targetId });
-      }
-    }
-  }, [resolvedSource]);
-
   const footer = item ? (
     <div className="flex justify-end">
       <button type="button" className="btn-outline" onClick={handleClose}>
@@ -121,21 +104,20 @@ export function InventoryMovementDetailsDrawer({
   const delta = item ? getMovementDelta(item) : 0;
   const hasNestedModal = activeModal !== null || adjustingLot !== null;
 
-  const referenceContent: ReactNode =
-    resolvedSource && resolvedSource.canOpen ? (
-      <button
-        type="button"
-        onClick={handleOpenSource}
-        aria-label={t('movements.details.openSourceAria', { label: resolvedSource.label })}
-        className="inline-flex items-center gap-1 font-medium text-primary-700 hover:text-primary-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 rounded"
-        data-testid="movement-source-link"
-      >
-        <span>{resolvedSource.label}</span>
-        <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      </button>
-    ) : (
-      resolvedSource?.label || item?.reference || '—'
-    );
+  const referenceContent: ReactNode = resolvedSource ? (
+    <button
+      type="button"
+      onClick={() => setActiveModal(resolvedSource)}
+      aria-label={t('movements.details.openSourceAria', { label: resolvedSource.label })}
+      className="inline-flex items-center gap-1 font-medium text-primary-700 hover:text-primary-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 rounded"
+      data-testid="movement-source-link"
+    >
+      <span>{resolvedSource.label}</span>
+      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+    </button>
+  ) : (
+    item?.reference || '—'
+  );
 
   return (
     <>
@@ -207,19 +189,11 @@ export function InventoryMovementDetailsDrawer({
                           <span className="text-sm font-semibold text-secondary-900">
                             {t('movements.details.lotCode', { code: lot.lotNumber })}
                           </span>
-                          {lot.canAdjustUnitCost && (
+                          {!lot.blockedReason && (
                             <button
                               type="button"
                               className="btn-outline btn-sm"
-                              onClick={() =>
-                                setAdjustingLot({
-                                  id: lot.id,
-                                  lotNumber: lot.lotNumber,
-                                  onHand: lot.onHand,
-                                  unitCost: lot.unitCost,
-                                  carryingValueCents: lot.carryingValueCents,
-                                })
-                              }
+                              onClick={() => setAdjustingLot(lot)}
                               data-testid={`adjust-lot-cost-${lot.id}`}
                             >
                               {t('movements.details.adjustUnitCost')}
@@ -254,7 +228,7 @@ export function InventoryMovementDetailsDrawer({
                           </div>
                         </dl>
 
-                        {!lot.canAdjustUnitCost && lot.blockedReason && (
+                        {lot.blockedReason && (
                           <p
                             className="rounded-lg border border-line bg-surface-2/60 px-2.5 py-2 text-xs text-secondary-600"
                             data-testid={`lot-blocked-reason-${lot.id}`}

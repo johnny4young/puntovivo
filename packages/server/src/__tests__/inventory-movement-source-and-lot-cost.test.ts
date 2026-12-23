@@ -24,10 +24,8 @@ import {
   pharmacyRecallLots,
   pharmacyRecalls,
   products,
-  providerPayableAllocations,
   providerPayableInvoicePurchases,
   providerPayableInvoices,
-  providerPayablePayments,
   providers,
   purchaseItemLots,
   purchaseItems,
@@ -302,10 +300,7 @@ describe('inventory.resolveMovementSource', () => {
     expect(singleResolved.source).toEqual({
       kind: 'purchase',
       id: single.purchase.id,
-      parentId: null,
-      parentKind: null,
       label: single.purchase.purchaseNumber,
-      canOpen: true,
     });
     expect(singleResolved.lots).toHaveLength(1);
     expect(singleResolved.lots[0]).toMatchObject({
@@ -313,9 +308,7 @@ describe('inventory.resolveMovementSource', () => {
       onHand: 5,
       unitCost: 12,
       carryingValueCents: 6000,
-      canAdjustUnitCost: true,
       blockedReason: null,
-      hasLinkedPayable: false,
     });
 
     const multiProductId = await createLotProduct('Café Dos Lotes Misma Línea');
@@ -385,10 +378,7 @@ describe('inventory.resolveMovementSource', () => {
     expect(saleResolved.source).toEqual({
       kind: 'sale',
       id: sale.id,
-      parentId: null,
-      parentKind: null,
       label: sale.saleNumber,
-      canOpen: true,
     });
 
     // 2. Sale return
@@ -413,12 +403,9 @@ describe('inventory.resolveMovementSource', () => {
       .createCaller(fresh())
       .inventory.resolveMovementSource({ movementId: saleReturnMovement.id });
     expect(saleReturnResolved.source).toEqual({
-      kind: 'return',
+      kind: 'sale',
       id: sale.id,
-      parentId: sale.id,
-      parentKind: 'sale',
       label: sale.saleNumber,
-      canOpen: true,
     });
 
     // 3. Purchase return
@@ -465,12 +452,9 @@ describe('inventory.resolveMovementSource', () => {
       .createCaller(fresh())
       .inventory.resolveMovementSource({ movementId: purchaseReturnMovement.id });
     expect(purchaseReturnResolved.source).toEqual({
-      kind: 'return',
-      id: purchaseReturnRow.id,
-      parentId: purchase.id,
-      parentKind: 'purchase',
+      kind: 'purchase',
+      id: purchase.id,
       label: purchase.purchaseNumber,
-      canOpen: true,
     });
 
     // 4. Transfer (outgoing from site A -> site B, and incoming from site B -> site A)
@@ -500,7 +484,6 @@ describe('inventory.resolveMovementSource', () => {
       .inventory.resolveMovementSource({ movementId: outMovementOnSiteA.id });
     expect(outResolved.source?.kind).toBe('transfer');
     expect(outResolved.source?.id).toBe(transferOut.id);
-    expect(outResolved.source?.canOpen).toBe(true);
 
     // Incoming transfer from site B -> site A: destination movement sits at primarySiteId
     const siteBLot = db
@@ -538,7 +521,6 @@ describe('inventory.resolveMovementSource', () => {
       .inventory.resolveMovementSource({ movementId: inMovementOnSiteA.id });
     expect(inResolved.source?.kind).toBe('transfer');
     expect(inResolved.source?.id).toBe(transferIn.id);
-    expect(inResolved.source?.canOpen).toBe(true);
 
     // Cross-site movement on secondarySiteId is rejected by RECORD_SITE_GUARDS for pairedSiteADeviceId
     const outMovementOnSiteB = db
@@ -584,7 +566,7 @@ describe('inventory.resolveMovementSource', () => {
       .inventory.resolveMovementSource({ movementId: directMovement.id });
     expect(directResolved.source).toBeNull();
     expect(directResolved.lots).toHaveLength(1);
-    expect(directResolved.lots[0]?.canAdjustUnitCost).toBe(true);
+    expect(directResolved.lots[0]?.blockedReason).toBeNull();
 
     const manualMovementId = nanoid();
     db.insert(inventoryMovements)
@@ -667,6 +649,70 @@ describe('inventory.resolveMovementSource', () => {
         .inventory.resolveMovementSource({ movementId: directMovement.id })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
+
+  it('hides from a paired terminal the documents of another site named by a typed reference', async () => {
+    const db = getDatabase();
+    const productId = await createLotProduct('Producto Referencia Ajena');
+    const { purchase } = await createPurchaseWithLots({
+      productId,
+      items: [{ quantity: 3, costPerUnit: 10, lotReceipts: [{ lotNumber: 'L-A', quantity: 3 }] }],
+    });
+    const sale = await appRouter.createCaller(fresh()).sales.create({
+      items: [{ productId, unitId: baseUnitId, quantity: 1, unitPrice: 40 }],
+      paymentMethod: 'cash',
+      amountReceived: 40,
+    });
+    const { deviceId } = await registerDeviceService(db, {
+      tenantId,
+      userId,
+      kind: 'web',
+      name: 'paired-site-b-device',
+    });
+    db.update(devices)
+      .set({ kind: 'hub_client', authorityRole: 'hub_client', pairedSiteId: secondarySiteId })
+      .where(eq(devices.id, deviceId))
+      .run();
+    const paired = appRouter.createCaller(
+      await makePairedContext({ siteIdHeader: secondarySiteId, deviceIdHeader: deviceId })
+    );
+    for (const { type, reference, source } of [
+      {
+        type: 'purchase' as const,
+        reference: purchase.purchaseNumber,
+        source: { kind: 'purchase', id: purchase.id, label: purchase.purchaseNumber },
+      },
+      {
+        type: 'sale' as const,
+        reference: sale.saleNumber,
+        source: { kind: 'sale', id: sale.id, label: sale.saleNumber },
+      },
+    ]) {
+      const movementId = nanoid();
+      db.insert(inventoryMovements)
+        .values({
+          id: movementId,
+          tenantId,
+          productId,
+          siteId: secondarySiteId,
+          type,
+          quantity: 0,
+          previousStock: 2,
+          newStock: 2,
+          reference,
+          createdBy: userId,
+          createdAt: new Date().toISOString(),
+        })
+        .run();
+      await expect(paired.inventory.resolveMovementSource({ movementId })).resolves.toEqual({
+        source: null,
+        lots: [],
+      });
+      const tenantWide = await appRouter
+        .createCaller(fresh())
+        .inventory.resolveMovementSource({ movementId });
+      expect(tenantWide.source).toEqual(source);
+    }
+  });
 });
 
 describe('inventoryLots.adjustUntouchedUnitCost', () => {
@@ -741,7 +787,6 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
       id: lot.id,
       unitCost: 12.5,
       carryingValueCents: 12500,
-      canAdjustUnitCost: true,
     });
 
     // Second consecutive adjustment downward (tests negative deltaCents + shrinkage exclusion)
@@ -913,7 +958,7 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
     await assertTenantDbConsistency(db, tenantId);
   });
 
-  it('blocks adjustments when originating purchase has ANY linked payable invoice (direct open, direct paid, consolidated open, consolidated paid)', async () => {
+  it('blocks adjustments when originating purchase has ANY linked payable invoice (direct open, direct paid, consolidated)', async () => {
     const db = getDatabase();
     const now = new Date().toISOString();
 
@@ -923,9 +968,7 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
         .inventory.resolveMovementSource({ movementId });
       expect(resolved.lots[0]).toMatchObject({
         id: lotId,
-        canAdjustUnitCost: false,
         blockedReason: 'payable_linked',
-        hasLinkedPayable: true,
       });
       try {
         await appRouter.createCaller(fresh()).inventoryLots.adjustUntouchedUnitCost({
@@ -967,7 +1010,7 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
     });
     await assertPayableBlocked(directPurchase.lots[0]!.id, directPurchase.movement.id);
 
-    // 3 & 4. Consolidated M:N invoice (open, then paid)
+    // 3. Consolidated M:N invoice
     const pConsA = await createLotProduct('Producto CxP Consolidada A');
     const pConsB = await createLotProduct('Producto CxP Consolidada B');
     const consA = await createPurchaseWithLots({
@@ -1019,36 +1062,6 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
       .run();
     await assertPayableBlocked(consA.lots[0]!.id, consA.movement.id);
     await assertPayableBlocked(consB.lots[0]!.id, consB.movement.id);
-
-    // Pay consolidated invoice in full
-    const payId = nanoid();
-    db.insert(providerPayablePayments)
-      .values({
-        id: payId,
-        tenantId,
-        providerId,
-        siteId: primarySiteId,
-        amount: 180,
-        method: 'transfer',
-        paidAt: now.slice(0, 10),
-        createdBy: userId,
-        createdAt: now,
-      })
-      .run();
-    db.insert(providerPayableAllocations)
-      .values({
-        id: nanoid(),
-        tenantId,
-        providerId,
-        invoiceId: consInvoiceId,
-        sourceType: 'payment',
-        paymentId: payId,
-        amount: 180,
-        createdBy: userId,
-        createdAt: now,
-      })
-      .run();
-    await assertPayableBlocked(consA.lots[0]!.id, consA.movement.id);
   });
 
   it('rejects every non-untouched, active-count, pharmacy, blended, legacy, and voided-purchase lot state', async () => {

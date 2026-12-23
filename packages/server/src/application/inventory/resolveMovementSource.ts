@@ -1,8 +1,7 @@
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
-  cashSessions,
   inventoryLots,
   inventoryMovements,
   products,
@@ -10,103 +9,133 @@ import {
   purchaseItems,
   purchaseReturns,
   purchases,
-  restaurantChecks,
-  restaurantServices,
   sales,
   sites,
   transferOrders,
 } from '../../db/schema.js';
+import { siteOfSale } from '../../trpc/middleware/pairedRecordSite.js';
 import type { ResolveMovementSourceOutput } from '../../trpc/schemas/inventory.js';
-import { evaluateUntouchedLotEligibility } from './adjustUntouchedLotUnitCost.js';
-
-const LOT_COST_ADJUSTMENT_PREFIX = 'lot-cost-adjustment:';
+import {
+  getUntouchedLotBlockedReason,
+  LOT_COST_ADJUSTMENT_REFERENCE_PREFIX,
+} from './adjustUntouchedLotUnitCost.js';
 
 export interface ResolveMovementSourceContext {
   db: DatabaseInstance;
   tenantId: string;
   pairedSiteId?: string | null | undefined;
-  userRole: string;
 }
 
-function resolveSaleSiteId(
-  db: Pick<DatabaseInstance, 'select'>,
-  tenantId: string,
-  saleId: string
-): string | null {
-  const row = db
-    .select({
-      drawerSiteId: cashSessions.siteId,
-      serviceSiteId: restaurantServices.siteId,
-    })
+type MovementSource = NonNullable<ResolveMovementSourceOutput['source']>;
+
+/** A paired terminal gets no link, label or id of a document that belongs to another site. */
+function isVisible(ctx: ResolveMovementSourceContext, siteIds: Array<string | null | undefined>) {
+  return (
+    !ctx.pairedSiteId || siteIds.includes(ctx.pairedSiteId) || siteIds.every(siteId => !siteId)
+  );
+}
+
+function findSale(ctx: ResolveMovementSourceContext, ref: string): MovementSource | null {
+  const sale = ctx.db
+    .select({ id: sales.id, label: sales.saleNumber })
     .from(sales)
-    .leftJoin(
-      cashSessions,
-      and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, tenantId))
-    )
-    .leftJoin(
-      restaurantChecks,
-      and(eq(restaurantChecks.saleId, sales.id), eq(restaurantChecks.tenantId, tenantId))
-    )
-    .leftJoin(
-      restaurantServices,
+    .where(and(eq(sales.tenantId, ctx.tenantId), or(eq(sales.id, ref), eq(sales.saleNumber, ref))))
+    .get();
+  if (!sale || !isVisible(ctx, [siteOfSale(ctx.db, ctx.tenantId, sale.id)])) return null;
+  return { kind: 'sale', ...sale };
+}
+
+function findPurchase(ctx: ResolveMovementSourceContext, ref: string): MovementSource | null {
+  const purchase = ctx.db
+    .select({ id: purchases.id, label: purchases.purchaseNumber, siteId: purchases.siteId })
+    .from(purchases)
+    .where(
       and(
-        eq(restaurantServices.id, restaurantChecks.serviceId),
-        eq(restaurantServices.tenantId, tenantId)
+        eq(purchases.tenantId, ctx.tenantId),
+        or(eq(purchases.id, ref), eq(purchases.purchaseNumber, ref))
       )
     )
-    .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
     .get();
-  return row?.drawerSiteId ?? row?.serviceSiteId ?? null;
+  if (!purchase || !isVisible(ctx, [purchase.siteId])) return null;
+  return { kind: 'purchase', id: purchase.id, label: purchase.label };
 }
 
-function findSaleByReference(
-  db: Pick<DatabaseInstance, 'select'>,
-  tenantId: string,
-  ref: string
-): { id: string; saleNumber: string } | null {
-  const byId = db
-    .select({ id: sales.id, saleNumber: sales.saleNumber })
-    .from(sales)
-    .where(and(eq(sales.tenantId, tenantId), eq(sales.id, ref)))
-    .get();
-  if (byId) return byId;
-
-  return (
-    db
-      .select({ id: sales.id, saleNumber: sales.saleNumber })
-      .from(sales)
-      .where(and(eq(sales.tenantId, tenantId), eq(sales.saleNumber, ref)))
-      .get() ?? null
-  );
-}
-
-function findPurchaseByReference(
-  db: Pick<DatabaseInstance, 'select'>,
-  tenantId: string,
-  ref: string
-): { id: string; purchaseNumber: string; siteId: string } | null {
-  const byId = db
+function findTransfer(ctx: ResolveMovementSourceContext, ref: string): MovementSource | null {
+  const transfer = ctx.db
     .select({
-      id: purchases.id,
-      purchaseNumber: purchases.purchaseNumber,
-      siteId: purchases.siteId,
+      id: transferOrders.id,
+      fromSiteId: transferOrders.fromSiteId,
+      toSiteId: transferOrders.toSiteId,
     })
-    .from(purchases)
-    .where(and(eq(purchases.tenantId, tenantId), eq(purchases.id, ref)))
+    .from(transferOrders)
+    .where(and(eq(transferOrders.tenantId, ctx.tenantId), eq(transferOrders.id, ref)))
     .get();
-  if (byId) return byId;
-
-  return (
-    db
-      .select({
-        id: purchases.id,
-        purchaseNumber: purchases.purchaseNumber,
-        siteId: purchases.siteId,
-      })
-      .from(purchases)
-      .where(and(eq(purchases.tenantId, tenantId), eq(purchases.purchaseNumber, ref)))
-      .get() ?? null
+  if (!transfer || !isVisible(ctx, [transfer.fromSiteId, transfer.toSiteId])) return null;
+  const nameById = new Map(
+    ctx.db
+      .select({ id: sites.id, name: sites.name })
+      .from(sites)
+      .where(
+        and(
+          eq(sites.tenantId, ctx.tenantId),
+          inArray(sites.id, [transfer.fromSiteId, transfer.toSiteId])
+        )
+      )
+      .all()
+      .map(site => [site.id, site.name] as const)
   );
+  return {
+    kind: 'transfer',
+    id: transfer.id,
+    label: `${nameById.get(transfer.fromSiteId)} → ${nameById.get(transfer.toSiteId)}`,
+  };
+}
+
+function findSource(
+  ctx: ResolveMovementSourceContext,
+  type: typeof inventoryMovements.$inferSelect.type,
+  ref: string
+): MovementSource | null {
+  if (type === 'sale') return findSale(ctx, ref);
+  if (type === 'purchase') return findPurchase(ctx, ref);
+  if (type === 'transfer') return findTransfer(ctx, ref);
+  if (type !== 'return') return null;
+  // A supplier return references its own id; a voided purchase and a customer return reference the document.
+  const purchaseReturn = ctx.db
+    .select({ purchaseId: purchaseReturns.purchaseId })
+    .from(purchaseReturns)
+    .where(and(eq(purchaseReturns.tenantId, ctx.tenantId), eq(purchaseReturns.id, ref)))
+    .get();
+  return findPurchase(ctx, purchaseReturn?.purchaseId ?? ref) ?? findSale(ctx, ref);
+}
+
+function findLotIds(
+  ctx: ResolveMovementSourceContext,
+  movement: { type: string; productId: string },
+  ref: string,
+  source: MovementSource | null
+): string[] {
+  if (movement.type === 'adjustment') {
+    return ref.startsWith(LOT_COST_ADJUSTMENT_REFERENCE_PREFIX)
+      ? [ref.slice(LOT_COST_ADJUSTMENT_REFERENCE_PREFIX.length)]
+      : [];
+  }
+  if (movement.type !== 'purchase') return [];
+  // A direct lot receipt has no document: its reference is the lot id.
+  if (!source) return [ref];
+  return ctx.db
+    .select({ lotId: purchaseItemLots.inventoryLotId })
+    .from(purchaseItemLots)
+    .innerJoin(purchaseItems, eq(purchaseItems.id, purchaseItemLots.purchaseItemId))
+    .where(
+      and(
+        eq(purchaseItemLots.tenantId, ctx.tenantId),
+        eq(purchaseItems.purchaseId, source.id),
+        eq(purchaseItems.productId, movement.productId)
+      )
+    )
+    .all()
+    .map(row => row.lotId);
 }
 
 export function resolveMovementSource(
@@ -115,9 +144,7 @@ export function resolveMovementSource(
 ): ResolveMovementSourceOutput {
   const movement = ctx.db
     .select({
-      id: inventoryMovements.id,
       productId: inventoryMovements.productId,
-      siteId: inventoryMovements.siteId,
       type: inventoryMovements.type,
       reference: inventoryMovements.reference,
       tracksLots: products.tracksLots,
@@ -131,243 +158,37 @@ export function resolveMovementSource(
       and(eq(inventoryMovements.id, movementId), eq(inventoryMovements.tenantId, ctx.tenantId))
     )
     .get();
-
   if (!movement) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Inventory movement not found' });
   }
 
-  const ref = movement.reference?.trim() || null;
-  const pairedSiteId = ctx.pairedSiteId ?? null;
-  const isManagerOrAdmin = ctx.userRole === 'admin' || ctx.userRole === 'manager';
+  const ref = movement.reference?.trim();
+  if (!ref) return { source: null, lots: [] };
 
-  let source: ResolveMovementSourceOutput['source'] = null;
-  const candidateLotIds: string[] = [];
+  const source = findSource(ctx, movement.type, ref);
+  const lotIds = movement.tracksLots ? findLotIds(ctx, movement, ref, source) : [];
+  if (lotIds.length === 0) return { source, lots: [] };
 
-  if (ref) {
-    if (movement.type === 'sale') {
-      const sale = findSaleByReference(ctx.db, ctx.tenantId, ref);
-      if (sale) {
-        const saleSiteId = resolveSaleSiteId(ctx.db, ctx.tenantId, sale.id);
-        const canOpen = !pairedSiteId || !saleSiteId || saleSiteId === pairedSiteId;
-        source = {
-          kind: 'sale',
-          id: sale.id,
-          parentId: null,
-          parentKind: null,
-          label: sale.saleNumber,
-          canOpen,
-        };
-      }
-    } else if (movement.type === 'purchase') {
-      const purchase = findPurchaseByReference(ctx.db, ctx.tenantId, ref);
-      if (purchase) {
-        const canOpen = isManagerOrAdmin && (!pairedSiteId || purchase.siteId === pairedSiteId);
-        source = {
-          kind: 'purchase',
-          id: purchase.id,
-          parentId: null,
-          parentKind: null,
-          label: purchase.purchaseNumber,
-          canOpen,
-        };
-        if (movement.tracksLots) {
-          const linkedLots = ctx.db
-            .select({ inventoryLotId: purchaseItemLots.inventoryLotId })
-            .from(purchaseItemLots)
-            .innerJoin(purchaseItems, eq(purchaseItems.id, purchaseItemLots.purchaseItemId))
-            .where(
-              and(
-                eq(purchaseItemLots.tenantId, ctx.tenantId),
-                eq(purchaseItems.purchaseId, purchase.id),
-                eq(purchaseItems.productId, movement.productId)
-              )
-            )
-            .all();
-          const seen = new Set<string>();
-          for (const row of linkedLots) {
-            if (!seen.has(row.inventoryLotId)) {
-              seen.add(row.inventoryLotId);
-              candidateLotIds.push(row.inventoryLotId);
-            }
-          }
-        }
-      } else if (movement.tracksLots) {
-        // Direct lot receipt via inventoryLots.receive stores the lot id in reference.
-        const directLot = ctx.db
-          .select({ id: inventoryLots.id, siteId: inventoryLots.siteId })
-          .from(inventoryLots)
-          .where(
-            and(
-              eq(inventoryLots.tenantId, ctx.tenantId),
-              eq(inventoryLots.id, ref),
-              eq(inventoryLots.productId, movement.productId)
-            )
-          )
-          .get();
-        if (directLot && (!pairedSiteId || directLot.siteId === pairedSiteId)) {
-          candidateLotIds.push(directLot.id);
-        }
-      }
-    } else if (movement.type === 'return') {
-      const purchaseReturn = ctx.db
-        .select({
-          id: purchaseReturns.id,
-          purchaseId: purchaseReturns.purchaseId,
-          purchaseNumber: purchases.purchaseNumber,
-          siteId: purchases.siteId,
-        })
-        .from(purchaseReturns)
-        .innerJoin(
-          purchases,
-          and(eq(purchases.id, purchaseReturns.purchaseId), eq(purchases.tenantId, ctx.tenantId))
-        )
-        .where(and(eq(purchaseReturns.tenantId, ctx.tenantId), eq(purchaseReturns.id, ref)))
-        .get();
-
-      if (purchaseReturn) {
-        const canOpen =
-          isManagerOrAdmin && (!pairedSiteId || purchaseReturn.siteId === pairedSiteId);
-        source = {
-          kind: 'return',
-          id: purchaseReturn.id,
-          parentId: purchaseReturn.purchaseId,
-          parentKind: 'purchase',
-          label: purchaseReturn.purchaseNumber,
-          canOpen,
-        };
-      } else {
-        // Voided purchases also emit type='return' movements with reference = purchase.id.
-        const voidedPurchase = findPurchaseByReference(ctx.db, ctx.tenantId, ref);
-        if (voidedPurchase) {
-          const canOpen =
-            isManagerOrAdmin && (!pairedSiteId || voidedPurchase.siteId === pairedSiteId);
-          source = {
-            kind: 'return',
-            id: voidedPurchase.id,
-            parentId: voidedPurchase.id,
-            parentKind: 'purchase',
-            label: voidedPurchase.purchaseNumber,
-            canOpen,
-          };
-        } else {
-          const sale = findSaleByReference(ctx.db, ctx.tenantId, ref);
-          if (sale) {
-            const saleSiteId = resolveSaleSiteId(ctx.db, ctx.tenantId, sale.id);
-            const canOpen = !pairedSiteId || !saleSiteId || saleSiteId === pairedSiteId;
-            source = {
-              kind: 'return',
-              id: sale.id,
-              parentId: sale.id,
-              parentKind: 'sale',
-              label: sale.saleNumber,
-              canOpen,
-            };
-          }
-        }
-      }
-    } else if (movement.type === 'transfer') {
-      const transfer = ctx.db
-        .select({
-          id: transferOrders.id,
-          fromSiteId: transferOrders.fromSiteId,
-          toSiteId: transferOrders.toSiteId,
-        })
-        .from(transferOrders)
-        .where(and(eq(transferOrders.tenantId, ctx.tenantId), eq(transferOrders.id, ref)))
-        .get();
-      if (transfer) {
-        const siteRows = ctx.db
-          .select({ id: sites.id, name: sites.name })
-          .from(sites)
-          .where(
-            and(
-              eq(sites.tenantId, ctx.tenantId),
-              inArray(sites.id, [transfer.fromSiteId, transfer.toSiteId])
-            )
-          )
-          .all();
-        const siteNameById = new Map(siteRows.map(s => [s.id, s.name] as const));
-        const fromName = siteNameById.get(transfer.fromSiteId);
-        const toName = siteNameById.get(transfer.toSiteId);
-        const label = fromName && toName ? `${fromName} → ${toName}` : transfer.id.slice(0, 8);
-        const canOpen =
-          isManagerOrAdmin &&
-          (!pairedSiteId ||
-            transfer.fromSiteId === pairedSiteId ||
-            transfer.toSiteId === pairedSiteId);
-        source = {
-          kind: 'transfer',
-          id: transfer.id,
-          parentId: null,
-          parentKind: null,
-          label,
-          canOpen,
-        };
-      }
-    } else if (movement.type === 'adjustment' && ref.startsWith(LOT_COST_ADJUSTMENT_PREFIX)) {
-      const lotId = ref.slice(LOT_COST_ADJUSTMENT_PREFIX.length).trim();
-      if (lotId && movement.tracksLots) {
-        const lot = ctx.db
-          .select({ id: inventoryLots.id, siteId: inventoryLots.siteId })
-          .from(inventoryLots)
-          .where(
-            and(
-              eq(inventoryLots.tenantId, ctx.tenantId),
-              eq(inventoryLots.id, lotId),
-              eq(inventoryLots.productId, movement.productId)
-            )
-          )
-          .get();
-        if (lot && (!pairedSiteId || lot.siteId === pairedSiteId)) {
-          candidateLotIds.push(lot.id);
-        }
-      }
-    }
-  }
-
-  const lots: ResolveMovementSourceOutput['lots'] = [];
-  if (movement.tracksLots && candidateLotIds.length > 0) {
-    const lotRows = ctx.db
-      .select({
-        id: inventoryLots.id,
-        lotNumber: inventoryLots.lotNumber,
-        siteId: inventoryLots.siteId,
-        productId: inventoryLots.productId,
-        onHand: inventoryLots.onHand,
-        unitCost: inventoryLots.unitCost,
-        carryingValueCents: inventoryLots.carryingValueCents,
-        valuationQuantity: inventoryLots.valuationQuantity,
-        status: inventoryLots.status,
-      })
-      .from(inventoryLots)
-      .where(
-        and(
-          eq(inventoryLots.tenantId, ctx.tenantId),
-          inArray(inventoryLots.id, candidateLotIds),
-          ...(pairedSiteId ? [eq(inventoryLots.siteId, pairedSiteId)] : [])
-        )
+  const lots = ctx.db
+    .select()
+    .from(inventoryLots)
+    .where(
+      and(
+        eq(inventoryLots.tenantId, ctx.tenantId),
+        eq(inventoryLots.productId, movement.productId),
+        inArray(inventoryLots.id, lotIds),
+        ctx.pairedSiteId ? eq(inventoryLots.siteId, ctx.pairedSiteId) : undefined
       )
-      .all();
-    const lotById = new Map(lotRows.map(row => [row.id, row] as const));
-    for (const lotId of candidateLotIds) {
-      const lot = lotById.get(lotId);
-      if (!lot) continue;
-      const eligibility = evaluateUntouchedLotEligibility(ctx.db, ctx.tenantId, lot);
-      lots.push({
-        id: lot.id,
-        lotNumber: lot.lotNumber,
-        siteId: lot.siteId,
-        productId: lot.productId,
-        onHand: lot.onHand,
-        unitCost: lot.unitCost,
-        carryingValueCents: lot.carryingValueCents,
-        status: lot.status,
-        canAdjustUnitCost: isManagerOrAdmin && eligibility.canAdjustUnitCost,
-        blockedReason: eligibility.blockedReason,
-        hasLinkedPayable: eligibility.hasLinkedPayable,
-      });
-    }
-  }
-
+    )
+    .orderBy(inventoryLots.lotNumber)
+    .all()
+    .map(lot => ({
+      id: lot.id,
+      lotNumber: lot.lotNumber,
+      onHand: lot.onHand,
+      unitCost: lot.unitCost,
+      carryingValueCents: lot.carryingValueCents,
+      blockedReason: getUntouchedLotBlockedReason(ctx.db, ctx.tenantId, lot),
+    }));
   return { source, lots };
 }

@@ -1227,7 +1227,7 @@
     "path": "inventory.resolveMovementSource",
     "kind": "query",
     "input": "object{movementId:string[minLength=1]}",
-    "output": "object{lots:array<object>,source:object{canOpen:boolean,id:string,kind:enum(\"sale\"|\"purchase\"|\"transfer\"|\"return\"),label:string,parentId:string|null,parentKind:enum(\"sale\"|\"purchase\")|null}|null}"
+    "output": "object{lots:array<object>,source:object{id:string,kind:enum(\"sale\"|\"purchase\"|\"transfer\"),label:string}|null}"
   },
   {
     "path": "inventory.saveCountSession",

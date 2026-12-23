@@ -174,29 +174,23 @@ export const untouchedLotBlockedReasonEnum = z.enum([
 ]);
 
 export const resolveMovementSourceOutput = z.object({
+  /** Document the movement opens; a return or void opens the sale or purchase it reverses. */
   source: z
     .object({
-      kind: z.enum(['sale', 'purchase', 'transfer', 'return']),
+      kind: z.enum(['sale', 'purchase', 'transfer']),
       id: z.string(),
-      parentId: z.string().nullable(),
-      parentKind: z.enum(['sale', 'purchase']).nullable(),
       label: z.string(),
-      canOpen: z.boolean(),
     })
     .nullable(),
   lots: z.array(
     z.object({
       id: z.string(),
       lotNumber: z.string(),
-      siteId: z.string(),
-      productId: z.string(),
       onHand: z.number(),
       unitCost: z.number(),
       carryingValueCents: z.number().nullable(),
-      status: z.string(),
-      canAdjustUnitCost: z.boolean(),
+      /** Null when the unit cost can be corrected. */
       blockedReason: untouchedLotBlockedReasonEnum.nullable(),
-      hasLinkedPayable: z.boolean(),
     })
   ),
 });

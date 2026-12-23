@@ -577,12 +577,7 @@ export const inventoryQueryProcedures = {
     .output(resolveMovementSourceOutput)
     .query(({ ctx, input }) =>
       resolveMovementSource(
-        {
-          db: ctx.db,
-          tenantId: ctx.tenantId,
-          pairedSiteId: ctx.pairedSiteId,
-          userRole: ctx.user!.role,
-        },
+        { db: ctx.db, tenantId: ctx.tenantId, pairedSiteId: ctx.pairedSiteId },
         input.movementId
       )
     ),

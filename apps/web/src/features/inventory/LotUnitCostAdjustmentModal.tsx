@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { invalidateGroups } from '@/lib/invalidateGroups';
+import { roundMoney } from '@/lib/money';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
@@ -20,18 +21,12 @@ export interface LotUnitCostAdjustmentModalProps {
   isOpen: boolean;
   lot: LotUnitCostTarget;
   onClose: () => void;
-  onAdjusted?: (() => void) | undefined;
-}
-
-function roundMoneyClient(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
 export function LotUnitCostAdjustmentModal({
   isOpen,
   lot,
   onClose,
-  onAdjusted,
 }: LotUnitCostAdjustmentModalProps) {
   const { t } = useTranslation(['inventory', 'errors']);
   const toast = useToast();
@@ -46,14 +41,13 @@ export function LotUnitCostAdjustmentModal({
   const currentValue =
     lot.carryingValueCents !== null
       ? lot.carryingValueCents / 100
-      : roundMoneyClient(lot.onHand * lot.unitCost);
+      : roundMoney(lot.onHand * lot.unitCost);
 
   const parsedCost = Number(costDraft);
   const hasValidCost = costDraft.trim() !== '' && Number.isFinite(parsedCost) && parsedCost >= 0;
-  const roundedCost = hasValidCost ? roundMoneyClient(parsedCost) : null;
-  const projectedValue =
-    roundedCost !== null ? roundMoneyClient(lot.onHand * roundedCost) : currentValue;
-  const valueDelta = roundMoneyClient(projectedValue - currentValue);
+  const roundedCost = hasValidCost ? roundMoney(parsedCost) : null;
+  const projectedValue = roundedCost !== null ? roundMoney(lot.onHand * roundedCost) : currentValue;
+  const valueDelta = roundMoney(projectedValue - currentValue);
   const trimmedReason = reason.trim();
 
   const mutation = useCriticalMutation('inventoryLots.adjustUntouchedUnitCost', {
@@ -66,7 +60,6 @@ export function LotUnitCostAdjustmentModal({
         u => u.inventoryLots.expiring,
       ]);
       toast.success({ title: t('inventory:movements.lotCostAdjustment.success') });
-      onAdjusted?.();
       onClose();
     },
     onError: error => {
@@ -83,10 +76,7 @@ export function LotUnitCostAdjustmentModal({
       setFormError(t('inventory:movements.lotCostAdjustment.costInvalid'));
       return;
     }
-    if (
-      roundedCost === roundMoneyClient(lot.unitCost) &&
-      Math.round(projectedValue * 100) === Math.round(currentValue * 100)
-    ) {
+    if (roundedCost === roundMoney(lot.unitCost) && valueDelta === 0) {
       setFormError(t('inventory:movements.lotCostAdjustment.unchanged'));
       return;
     }
