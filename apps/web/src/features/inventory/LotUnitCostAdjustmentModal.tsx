@@ -1,4 +1,6 @@
 import { useId, useState, type FormEvent } from 'react';
+import type { AppRouter } from '@puntovivo/server';
+import type { inferRouterOutputs } from '@trpc/server';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
@@ -10,17 +12,12 @@ import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { cn, formatCurrency, formatNumber } from '@/lib/utils';
 
-export interface LotUnitCostTarget {
-  id: string;
-  lotNumber: string;
-  onHand: number;
-  unitCost: number;
-  carryingValueCents: number | null;
-  valuationVersion: number;
-}
+export type LotUnitCostTarget =
+  inferRouterOutputs<AppRouter>['inventory']['resolveMovementSource']['lots'][number];
 
 export interface LotUnitCostAdjustmentModalProps {
   isOpen: boolean;
+  /** Live query row: the values shown and the version sent must come from the same read. */
   lot: LotUnitCostTarget;
   onClose: () => void;
 }
@@ -46,10 +43,11 @@ export function LotUnitCostAdjustmentModal({
   const currentAmount = { unit: roundMoney(lot.unitCost), total: currentValue };
 
   const [basis, setBasis] = useState<CostBasis>('unit');
-  const [draft, setDraft] = useState(() => String(currentAmount.unit));
+  const [typedAmount, setTypedAmount] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
+  const draft = typedAmount ?? String(currentAmount[basis]);
   const parsedAmount = Number(draft);
   const amount =
     draft.trim() !== '' && Number.isFinite(parsedAmount) && parsedAmount >= 0
@@ -58,7 +56,7 @@ export function LotUnitCostAdjustmentModal({
   const isUnchanged = amount === currentAmount[basis];
   // The entered basis is exact and the other figure follows from it, as the server stores them.
   let projected = currentAmount;
-  if (amount !== null && !isUnchanged) {
+  if (amount !== null && !isUnchanged && !lot.blockedReason) {
     projected =
       basis === 'total'
         ? { unit: roundMoney(amount / lot.onHand), total: amount }
@@ -87,8 +85,21 @@ export function LotUnitCostAdjustmentModal({
     },
   });
 
+  const [seenVersion, setSeenVersion] = useState(lot.valuationVersion);
+  if (lot.valuationVersion !== seenVersion) {
+    setSeenVersion(lot.valuationVersion);
+    // A pending save refetches its own result; any other change must be announced.
+    if (typedAmount !== null && !mutation.isPending) {
+      setFormError(t('errors:server.STALE_VERSION'));
+    }
+  }
+  const visibleError = lot.blockedReason
+    ? t(`inventory:movements.details.lotBlocked.${lot.blockedReason}`)
+    : formError;
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (lot.blockedReason) return;
     setFormError(null);
     if (amount === null) {
       setFormError(t('inventory:movements.lotCostAdjustment.costInvalid'));
@@ -130,7 +141,7 @@ export function LotUnitCostAdjustmentModal({
             type="submit"
             form="lot-unit-cost-adjustment-form"
             className="btn-primary"
-            disabled={mutation.isPending}
+            disabled={mutation.isPending || lot.blockedReason !== null}
           >
             {mutation.isPending
               ? t('inventory:movements.lotCostAdjustment.saving')
@@ -173,7 +184,7 @@ export function LotUnitCostAdjustmentModal({
           value={basis}
           onChange={next => {
             setBasis(next);
-            setDraft(String(currentAmount[next]));
+            setTypedAmount(null);
             setFormError(null);
           }}
           labelFor={option =>
@@ -199,7 +210,7 @@ export function LotUnitCostAdjustmentModal({
             className="input w-full"
             value={draft}
             onChange={e => {
-              setDraft(e.target.value);
+              setTypedAmount(e.target.value);
               setFormError(null);
             }}
             disabled={mutation.isPending}
@@ -264,13 +275,13 @@ export function LotUnitCostAdjustmentModal({
           />
         </div>
 
-        {formError && (
+        {visibleError && (
           <div
             role="alert"
             className="rounded-xl border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-700"
             data-testid="lot-unit-cost-error"
           >
-            {formError}
+            {visibleError}
           </div>
         )}
       </form>

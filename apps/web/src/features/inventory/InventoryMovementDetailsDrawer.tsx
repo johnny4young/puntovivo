@@ -22,7 +22,6 @@ import type { InventoryMovement } from '@/types';
 import { movementBadgeTones } from '@/features/inventory/inventoryMovementColumns';
 import { getMovementDelta } from './inventoryMovementDelta';
 import { InventoryTransferDetailsModal } from './InventoryTransferDetailsModal';
-import type { LotUnitCostTarget } from './LotUnitCostAdjustmentModal';
 
 type MovementSource = NonNullable<
   inferRouterOutputs<AppRouter>['inventory']['resolveMovementSource']['source']
@@ -66,7 +65,7 @@ export function InventoryMovementDetailsDrawer({
   const { t } = useTranslation('inventory');
   const navigate = useNavigate();
   const [activeModal, setActiveModal] = useState<MovementSource | null>(null);
-  const [adjustingLot, setAdjustingLot] = useState<LotUnitCostTarget | null>(null);
+  const [adjustingLotId, setAdjustingLotId] = useState<string | null>(null);
 
   const sourceQuery = trpc.inventory.resolveMovementSource.useQuery(
     { movementId: item?.id ?? '' },
@@ -81,7 +80,7 @@ export function InventoryMovementDetailsDrawer({
 
   const handleClose = useCallback(() => {
     setActiveModal(null);
-    setAdjustingLot(null);
+    setAdjustingLotId(null);
     onClose();
   }, [onClose]);
 
@@ -92,6 +91,7 @@ export function InventoryMovementDetailsDrawer({
 
   const resolvedSource = sourceQuery.data?.source ?? null;
   const resolvedLots = sourceQuery.data?.lots ?? [];
+  const adjustingLot = resolvedLots.find(lot => lot.id === adjustingLotId);
 
   const footer = item ? (
     <div className="flex justify-end">
@@ -102,7 +102,7 @@ export function InventoryMovementDetailsDrawer({
   ) : undefined;
 
   const delta = item ? getMovementDelta(item) : 0;
-  const hasNestedModal = activeModal !== null || adjustingLot !== null;
+  const hasNestedModal = activeModal !== null || adjustingLot !== undefined;
 
   const referenceContent: ReactNode = resolvedSource ? (
     <button
@@ -193,7 +193,7 @@ export function InventoryMovementDetailsDrawer({
                             <button
                               type="button"
                               className="btn-outline btn-sm"
-                              onClick={() => setAdjustingLot(lot)}
+                              onClick={() => setAdjustingLotId(lot.id)}
                               data-testid={`adjust-lot-cost-${lot.id}`}
                             >
                               {t('movements.details.adjustUnitCost')}
@@ -278,10 +278,10 @@ export function InventoryMovementDetailsDrawer({
       {item && adjustingLot && (
         <Suspense fallback={null}>
           <LazyLotUnitCostAdjustmentModal
-            key={`${adjustingLot.id}-${adjustingLot.unitCost}`}
+            key={adjustingLot.id}
             isOpen
             lot={adjustingLot}
-            onClose={() => setAdjustingLot(null)}
+            onClose={() => setAdjustingLotId(null)}
           />
         </Suspense>
       )}

@@ -41,6 +41,7 @@ let resolveSourceState: { data: SourceQueryResult | undefined; isLoading: boolea
 };
 
 const mutateMock = vi.fn();
+let mutationError: Error | null = null;
 const invalidateMock = vi.fn().mockResolvedValue(undefined);
 const refetchMock = vi.fn();
 let sourceQueryOptions: unknown;
@@ -80,7 +81,8 @@ vi.mock('@/lib/useCriticalMutation', () => ({
     return {
       mutate: (input: unknown) => {
         mutateMock(input);
-        void options?.onSuccess?.();
+        if (mutationError) options?.onError?.(mutationError);
+        else void options?.onSuccess?.();
       },
       isPending: false,
     };
@@ -164,6 +166,7 @@ describe('InventoryMovementDetailsDrawer', () => {
     invalidateMock.mockClear();
     refetchMock.mockClear();
     mutationOptionsCapture = undefined;
+    mutationError = null;
     resolveSourceState = { data: { source: null, lots: [] }, isLoading: false, error: null };
   });
 
@@ -488,6 +491,108 @@ describe('InventoryMovementDetailsDrawer', () => {
       reason: 'Typo in invoice line cost',
     });
     await waitFor(() => expect(invalidateMock).toHaveBeenCalled());
+  });
+
+  describe('when the lot changes while its cost dialog is open', () => {
+    const lot = {
+      id: 'lot-1',
+      lotNumber: 'L-1',
+      onHand: 5,
+      unitCost: 10,
+      carryingValueCents: 5000,
+      valuationVersion: 1,
+      blockedReason: null,
+    } satisfies SourceQueryResult['lots'][number];
+    const showLots = (...lots: SourceQueryResult['lots']) => {
+      resolveSourceState = { data: { source: null, lots }, isLoading: false, error: null };
+    };
+    const ui = () => (
+      <ToastProvider>
+        <InventoryMovementDetailsDrawer item={item} onClose={vi.fn()} />
+      </ToastProvider>
+    );
+    const openDialog = async () => {
+      showLots(lot);
+      const { rerender } = render(ui());
+      fireEvent.click(screen.getByTestId('adjust-lot-cost-lot-1'));
+      const form = await screen.findByTestId('lot-unit-cost-adjustment-form');
+      const refetchTo = (...lots: SourceQueryResult['lots']) => {
+        showLots(...lots);
+        rerender(ui());
+      };
+      return { form, refetchTo };
+    };
+    const type = (testId: string, value: string) =>
+      fireEvent.change(screen.getByTestId(testId), { target: { value } });
+
+    it('retries a rejected save against the refreshed lot without retyping', async () => {
+      const { form, refetchTo } = await openDialog();
+      fireEvent.click(screen.getByTestId('lot-cost-basis-total'));
+      type('lot-unit-cost-input', '55');
+      type('lot-unit-cost-reason', 'Typo in invoice line cost');
+      mutationError = Object.assign(new Error('stale'), {
+        data: { errorCode: 'STALE_VERSION' },
+      });
+      fireEvent.submit(form);
+      expect(mutateMock).toHaveBeenLastCalledWith(expect.objectContaining({ expectedVersion: 1 }));
+
+      // A total correction elsewhere can move the value and keep the rounded unit cost.
+      refetchTo({ ...lot, carryingValueCents: 5002, valuationVersion: 2 });
+      expect(screen.getByTestId('lot-unit-cost-error')).toHaveTextContent(/another user/i);
+      expect(form).toHaveTextContent('50.02');
+      expect(screen.getByTestId('lot-cost-delta-value')).toHaveTextContent('4.98');
+      expect(screen.getByTestId('lot-unit-cost-input')).toHaveValue(55);
+
+      mutationError = null;
+      fireEvent.submit(form);
+      expect(mutateMock).toHaveBeenLastCalledWith({
+        lotId: 'lot-1',
+        newTotalValue: 55,
+        expectedVersion: 2,
+        reason: 'Typo in invoice line cost',
+      });
+      await waitFor(() => expect(form).not.toBeInTheDocument());
+    });
+
+    it('announces a background change to a typed correction and follows it otherwise', async () => {
+      const { form, refetchTo } = await openDialog();
+      refetchTo({ ...lot, unitCost: 11, carryingValueCents: 5500, valuationVersion: 2 });
+      expect(screen.getByTestId('lot-unit-cost-input')).toHaveValue(11);
+      expect(screen.queryByTestId('lot-unit-cost-error')).not.toBeInTheDocument();
+
+      type('lot-unit-cost-input', '12');
+      refetchTo({ ...lot, unitCost: 13, carryingValueCents: 6500, valuationVersion: 3 });
+      expect(screen.getByTestId('lot-unit-cost-error')).toHaveTextContent(/another user/i);
+      expect(screen.getByTestId('lot-cost-delta-value')).toHaveTextContent('-$5.00');
+
+      type('lot-unit-cost-reason', 'Typo in invoice line cost');
+      fireEvent.submit(form);
+      expect(mutateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ newUnitCost: 12, expectedVersion: 3 })
+      );
+      await waitFor(() => expect(form).not.toBeInTheDocument());
+    });
+
+    it('withdraws the save once the lot is no longer eligible or disappears', async () => {
+      const { form, refetchTo } = await openDialog();
+      type('lot-unit-cost-input', '12');
+      type('lot-unit-cost-reason', 'Typo in invoice line cost');
+      refetchTo({
+        ...lot,
+        onHand: 0,
+        carryingValueCents: 0,
+        valuationVersion: 2,
+        blockedReason: 'not_active',
+      });
+      expect(screen.getByTestId('lot-unit-cost-error')).toHaveTextContent(/active lots/i);
+      expect(screen.getByRole('button', { name: 'Save cost' })).toBeDisabled();
+      fireEvent.submit(form);
+      expect(mutateMock).not.toHaveBeenCalled();
+
+      refetchTo();
+      expect(form).not.toBeInTheDocument();
+      expect(screen.getByTestId('inventory-movement-details-drawer')).toBeInTheDocument();
+    });
   });
 
   it('has no serious accessibility violations', async () => {
