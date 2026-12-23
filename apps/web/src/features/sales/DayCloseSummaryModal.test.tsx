@@ -490,10 +490,10 @@ describe('day pulse share', () => {
     render(<DayCloseSummaryModal sessionId="cs-1" onClose={vi.fn()} />);
 
     const summary = screen.getByTestId('day-close-summary');
-    expect(summary.className).toContain('bg-surface-2');
-    expect(summary.className).not.toContain('bg-secondary-950');
+    expect(summary).toHaveClass('bg-surface-2');
+    expect(summary).not.toHaveClass('bg-secondary-950');
 
     const pulse = screen.getByTestId('day-close-pulse');
-    expect(pulse.className).toContain('bg-surface');
+    expect(pulse).toHaveClass('bg-surface');
   });
 });
