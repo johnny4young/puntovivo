@@ -188,6 +188,7 @@ export function resolveMovementSource(
       onHand: lot.onHand,
       unitCost: lot.unitCost,
       carryingValueCents: lot.carryingValueCents,
+      valuationVersion: lot.valuationVersion,
       blockedReason: getUntouchedLotBlockedReason(ctx.db, ctx.tenantId, lot),
     }));
   return { source, lots };

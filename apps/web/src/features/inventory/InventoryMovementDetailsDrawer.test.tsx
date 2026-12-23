@@ -15,7 +15,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppRouter } from '@puntovivo/server';
 import type { inferRouterOutputs } from '@trpc/server';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import i18next from 'i18next';
 import { render } from '@/test/utils';
 import { ToastProvider } from '@/components/feedback/ToastProvider';
@@ -42,13 +42,19 @@ let resolveSourceState: { data: SourceQueryResult | undefined; isLoading: boolea
 
 const mutateMock = vi.fn();
 const invalidateMock = vi.fn().mockResolvedValue(undefined);
-let mutationOptionsCapture: { onSuccess?: () => Promise<void> | void } | undefined;
+const refetchMock = vi.fn();
+let sourceQueryOptions: unknown;
+let mutationOptionsCapture:
+  { onSuccess?: () => Promise<void> | void; onError?: (err: unknown) => void } | undefined;
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     inventory: {
       resolveMovementSource: {
-        useQuery: () => resolveSourceState,
+        useQuery: (_input: unknown, options: unknown) => {
+          sourceQueryOptions = options;
+          return { ...resolveSourceState, refetch: refetchMock };
+        },
       },
     },
     useUtils: () => ({
@@ -156,6 +162,7 @@ describe('InventoryMovementDetailsDrawer', () => {
     navigateMock.mockReset();
     mutateMock.mockReset();
     invalidateMock.mockClear();
+    refetchMock.mockClear();
     mutationOptionsCapture = undefined;
     resolveSourceState = { data: { source: null, lots: [] }, isLoading: false, error: null };
   });
@@ -248,7 +255,11 @@ describe('InventoryMovementDetailsDrawer', () => {
     });
     expect(screen.getByText('Purchase modal: pur-1')).toBeInTheDocument();
 
+    // The document can be returned or voided in there, so the cards must not wait for a remount.
+    expect(sourceQueryOptions).toMatchObject({ staleTime: 0 });
+    expect(refetchMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Close purchase modal'));
+    expect(refetchMock).toHaveBeenCalledOnce();
     expect(screen.queryByTestId('mock-purchase-details-modal')).not.toBeInTheDocument();
 
     resolveSourceState = {
@@ -315,6 +326,7 @@ describe('InventoryMovementDetailsDrawer', () => {
             onHand: 10,
             unitCost: 10,
             carryingValueCents: 10000,
+            valuationVersion: 3,
             blockedReason: null,
           },
           {
@@ -323,6 +335,7 @@ describe('InventoryMovementDetailsDrawer', () => {
             onHand: 4,
             unitCost: 10,
             carryingValueCents: 4000,
+            valuationVersion: 3,
             blockedReason: 'consumed',
           },
           {
@@ -331,6 +344,7 @@ describe('InventoryMovementDetailsDrawer', () => {
             onHand: 5,
             unitCost: 10,
             carryingValueCents: 5000,
+            valuationVersion: 3,
             blockedReason: 'payable_linked',
           },
         ],
@@ -376,12 +390,53 @@ describe('InventoryMovementDetailsDrawer', () => {
     expect(mutateMock).toHaveBeenCalledWith({
       lotId: 'lot-open',
       newUnitCost: 12.5,
+      expectedVersion: 3,
       reason: 'Typo in invoice line cost',
     });
     expect(mutationOptionsCapture).toBeDefined();
     await waitFor(() => {
       expect(invalidateMock).toHaveBeenCalled();
     });
+  });
+
+  it('keeps the exact receipt value for an untouched cost and refreshes the card when a save fails', async () => {
+    resolveSourceState = {
+      data: {
+        source: null,
+        lots: [
+          {
+            id: 'lot-1',
+            lotNumber: 'L-1',
+            onHand: 60,
+            unitCost: 833.33,
+            carryingValueCents: 5000000,
+            valuationVersion: 1,
+            blockedReason: null,
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    render(
+      <ToastProvider>
+        <InventoryMovementDetailsDrawer item={item} onClose={vi.fn()} />
+      </ToastProvider>
+    );
+    fireEvent.click(screen.getByTestId('adjust-lot-cost-lot-1'));
+    await screen.findByTestId('lot-unit-cost-adjustment-form');
+    expect(screen.getByTestId('lot-cost-projected-value')).toHaveTextContent(/50,000/);
+    expect(screen.getByTestId('lot-cost-delta-value')).not.toHaveTextContent(/[1-9]/);
+
+    fireEvent.change(screen.getByTestId('lot-unit-cost-reason'), {
+      target: { value: 'Typo in invoice line cost' },
+    });
+    fireEvent.submit(screen.getByTestId('lot-unit-cost-adjustment-form'));
+    expect(mutateMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('lot-unit-cost-error')).toHaveTextContent(/must differ/i);
+
+    act(() => mutationOptionsCapture?.onError?.(new Error('rejected')));
+    expect(invalidateMock).toHaveBeenCalledOnce();
   });
 
   it('has no serious accessibility violations', async () => {
@@ -399,6 +454,7 @@ describe('InventoryMovementDetailsDrawer', () => {
             onHand: 10,
             unitCost: 10,
             carryingValueCents: 10000,
+            valuationVersion: 3,
             blockedReason: null,
           },
         ],

@@ -15,6 +15,7 @@ export interface LotUnitCostTarget {
   onHand: number;
   unitCost: number;
   carryingValueCents: number | null;
+  valuationVersion: number;
 }
 
 export interface LotUnitCostAdjustmentModalProps {
@@ -46,7 +47,9 @@ export function LotUnitCostAdjustmentModal({
   const parsedCost = Number(costDraft);
   const hasValidCost = costDraft.trim() !== '' && Number.isFinite(parsedCost) && parsedCost >= 0;
   const roundedCost = hasValidCost ? roundMoney(parsedCost) : null;
-  const projectedValue = roundedCost !== null ? roundMoney(lot.onHand * roundedCost) : currentValue;
+  const isUnchanged = roundedCost === roundMoney(lot.unitCost);
+  const projectedValue =
+    roundedCost !== null && !isUnchanged ? roundMoney(lot.onHand * roundedCost) : currentValue;
   const valueDelta = roundMoney(projectedValue - currentValue);
   const trimmedReason = reason.trim();
 
@@ -63,6 +66,7 @@ export function LotUnitCostAdjustmentModal({
       onClose();
     },
     onError: error => {
+      void utils.inventory.resolveMovementSource.invalidate();
       setFormError(
         translateServerError(error, t, t('inventory:movements.lotCostAdjustment.error'))
       );
@@ -76,7 +80,7 @@ export function LotUnitCostAdjustmentModal({
       setFormError(t('inventory:movements.lotCostAdjustment.costInvalid'));
       return;
     }
-    if (roundedCost === roundMoney(lot.unitCost) && valueDelta === 0) {
+    if (isUnchanged) {
       setFormError(t('inventory:movements.lotCostAdjustment.unchanged'));
       return;
     }
@@ -87,6 +91,7 @@ export function LotUnitCostAdjustmentModal({
     mutation.mutate({
       lotId: lot.id,
       newUnitCost: roundedCost,
+      expectedVersion: lot.valuationVersion,
       reason: trimmedReason,
     });
   };

@@ -189,6 +189,7 @@ export const resolveMovementSourceOutput = z.object({
       onHand: z.number(),
       unitCost: z.number(),
       carryingValueCents: z.number().nullable(),
+      valuationVersion: z.number(),
       /** Null when the unit cost can be corrected. */
       blockedReason: untouchedLotBlockedReasonEnum.nullable(),
     })

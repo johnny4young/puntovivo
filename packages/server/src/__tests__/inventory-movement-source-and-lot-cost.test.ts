@@ -52,10 +52,16 @@ const as = (ctx: Context = fresh()) => appRouter.createCaller(ctx);
 const pairedTo = (siteId: string): Context => ({ ...fresh({ siteId }), pairedSiteId: siteId });
 const resolve = (movementId: string, ctx?: Context) =>
   as(ctx).inventory.resolveMovementSource({ movementId });
-const adjust = (lotId: string, newUnitCost: number, ctx?: Context) =>
+const adjust = (
+  lotId: string,
+  newUnitCost: number,
+  ctx?: Context,
+  expectedVersion = readLot(lotId).valuationVersion
+) =>
   as(ctx).inventoryLots.adjustUntouchedUnitCost({
     lotId,
     newUnitCost,
+    expectedVersion,
     reason: 'Error de digitación al recibir',
   });
 const failsWith = (errorCode: string) => ({ cause: expect.objectContaining({ errorCode }) });
@@ -459,7 +465,8 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
       idempotencyKey: randomUUID(),
       clientCreatedAt: now,
     };
-    const raised = await adjust(lot.id, 12.5, fresh({ envelope }));
+    const openedAt = lot.valuationVersion;
+    const raised = await adjust(lot.id, 12.5, fresh({ envelope }), openedAt);
     expect(raised).toMatchObject({
       previousUnitCost: 10,
       unitCost: 12.5,
@@ -467,7 +474,7 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
       carryingValueCents: 6250,
       deltaCents: 1250,
     });
-    await expect(adjust(lot.id, 12.5, fresh({ envelope }))).resolves.toEqual(raised);
+    await expect(adjust(lot.id, 12.5, fresh({ envelope }), openedAt)).resolves.toEqual(raised);
 
     const lowered = await adjust(lot.id, 11);
     expect(lowered).toMatchObject({ previousUnitCost: 12.5, unitCost: 11, deltaCents: -750 });
@@ -532,6 +539,62 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
 
     await assertTenantDbConsistency(db, tenantId);
   });
+
+  it('rejects the current cost even when the receipt total does not match it exactly', async () => {
+    const productId = createProduct();
+    const db = getDatabase();
+    const boxId = nanoid();
+    db.insert(units).values({ id: boxId, tenantId, name: 'Caja x1000', abbreviation: 'CJM' }).run();
+    db.insert(unitXProduct)
+      .values({ id: nanoid(), productId, unitId: boxId, equivalence: 1000, price: 50 })
+      .run();
+    await as().purchases.create({
+      providerId,
+      items: [
+        {
+          productId,
+          unitId: boxId,
+          quantity: 1,
+          costPerUnit: 35.5,
+          lotReceipts: [{ lotNumber: 'L-1', baseQuantity: 1000, expiresAt: null }],
+        },
+      ],
+    });
+    const { lots } = await resolve(findMovement(productId, 'purchase').id);
+    expect(lots[0]).toMatchObject({ unitCost: 0.04, carryingValueCents: 3550 });
+
+    await expect(adjust(lots[0]!.id, 0.04)).rejects.toMatchObject(
+      failsWith('LOT_UNIT_COST_UNCHANGED')
+    );
+    expect(readLot(lots[0]!.id).carryingValueCents).toBe(3550);
+  });
+
+  it('rejects a correction made from a card another user already changed', async () => {
+    const { lot, movement } = await buyLot();
+    const { lots } = await resolve(movement.id);
+    await adjust(lot.id, 12, fresh(), lots[0]!.valuationVersion);
+    await expect(adjust(lot.id, 11, fresh(), lots[0]!.valuationVersion)).rejects.toMatchObject(
+      failsWith('STALE_VERSION')
+    );
+    expect(readLot(lot.id).unitCost).toBe(12);
+  });
+
+  it.each(['sale', 'correction'] as const)(
+    'keeps one consistent cost when a sale and a correction race, %s first',
+    async first => {
+      const { productId, lot } = await buyLot();
+      const actions = [() => sell(productId), () => adjust(lot.id, 12)];
+      const results = await Promise.allSettled(
+        (first === 'sale' ? actions : actions.reverse()).map(action => action())
+      );
+      const corrected = results[first === 'sale' ? 1 : 0]!.status === 'fulfilled';
+      expect(readLot(lot.id)).toMatchObject({
+        onHand: 4,
+        carryingValueCents: corrected ? 4800 : 4000,
+      });
+      await assertTenantDbConsistency(getDatabase(), tenantId);
+    }
+  );
 
   const blockedStates: Array<
     [state: string, blockedReason: string, arrange: (bought: BoughtLot) => unknown]

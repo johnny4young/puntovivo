@@ -268,6 +268,7 @@ describe('SaleDetailsModal shift policy', () => {
     mocks.toastSuccess.mockReset();
     mocks.toastInfo.mockReset();
     mocks.saleQueryError = null;
+    mocks.sale.status = 'completed';
     mocks.sale.paymentStatus = 'paid';
     mocks.sale.returnState = null;
     mocks.sale.receiptPresentationSnapshotVersion = null;
@@ -376,6 +377,12 @@ describe('SaleDetailsModal shift policy', () => {
         { staleTime: 0 }
       );
     });
+  });
+
+  it('never prints a receipt for a sale that is still a draft', () => {
+    mocks.sale.status = 'draft';
+    render(<SaleDetailsModal isOpen saleId="sale-1" onClose={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Print' })).toBeDisabled();
   });
 
   it('explains frozen receipt presentation only for snapshotted sales', async () => {

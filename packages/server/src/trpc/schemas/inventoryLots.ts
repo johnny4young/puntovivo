@@ -53,6 +53,7 @@ export const activeSuggestionsInput = z
 export const adjustUntouchedUnitCostInput = z.object({
   lotId: z.string().min(1, 'Lot id is required'),
   newUnitCost: z.number().finite().min(0, 'Unit cost cannot be negative'),
+  expectedVersion: z.number().int().min(0),
   reason: z.string().trim().min(5, 'A reason is required').max(300),
 });
 

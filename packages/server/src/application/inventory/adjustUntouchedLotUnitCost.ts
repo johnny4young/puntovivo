@@ -20,6 +20,7 @@ import {
 } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney, tryRoundMoneyToSafeCents } from '../../lib/money.js';
+import { assertVersionedWriteApplied } from '../../lib/optimisticVersion.js';
 import { QUANTITY_EPSILON } from '../../lib/quantity.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getProductStockTotal } from '../../services/inventory-balances.js';
@@ -272,14 +273,8 @@ export function adjustUntouchedLotUnitCost(
       const blockedReason = getUntouchedLotBlockedReason(tx, ctx.tenantId, lot);
       if (blockedReason) throwBlockedAdjustment(lot.id, blockedReason);
 
-      const oldValueCents = lot.carryingValueCents!;
-      const newValueCents = inventoryValueGuard(
-        () => toInventoryCents(legacyInventoryValue(lot.onHand, roundedUnitCost)),
-        'LOT_COST_INVALID'
-      );
-      const deltaCents = newValueCents - oldValueCents;
-
-      if (roundedUnitCost === roundMoney(lot.unitCost) && deltaCents === 0) {
+      // A receipt keeps its exact total, so re-entering the rounded cost would shift the value.
+      if (roundedUnitCost === roundMoney(lot.unitCost)) {
         throwServerError({
           trpcCode: 'BAD_REQUEST',
           errorCode: 'LOT_UNIT_COST_UNCHANGED',
@@ -288,7 +283,15 @@ export function adjustUntouchedLotUnitCost(
         });
       }
 
-      tx.update(inventoryLots)
+      const oldValueCents = lot.carryingValueCents!;
+      const newValueCents = inventoryValueGuard(
+        () => toInventoryCents(legacyInventoryValue(lot.onHand, roundedUnitCost)),
+        'LOT_COST_INVALID'
+      );
+      const deltaCents = newValueCents - oldValueCents;
+
+      const { changes } = tx
+        .update(inventoryLots)
         .set({
           unitCost: roundedUnitCost,
           carryingValueCents: newValueCents,
@@ -297,8 +300,15 @@ export function adjustUntouchedLotUnitCost(
           syncVersion: (lot.syncVersion ?? 0) + 1,
           updatedAt: now,
         })
-        .where(and(eq(inventoryLots.id, lot.id), eq(inventoryLots.tenantId, ctx.tenantId)))
+        .where(
+          and(
+            eq(inventoryLots.id, lot.id),
+            eq(inventoryLots.tenantId, ctx.tenantId),
+            eq(inventoryLots.valuationVersion, input.expectedVersion)
+          )
+        )
         .run();
+      assertVersionedWriteApplied('inventory_lot', changes, input.expectedVersion);
 
       const updatedVersion =
         tx

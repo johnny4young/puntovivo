@@ -70,8 +70,14 @@ export function InventoryMovementDetailsDrawer({
 
   const sourceQuery = trpc.inventory.resolveMovementSource.useQuery(
     { movementId: item?.id ?? '' },
-    { enabled: Boolean(item) }
+    // Stock and eligibility are live: any sale, count or invoice elsewhere can change them.
+    { enabled: Boolean(item), staleTime: 0 }
   );
+
+  const handleSourceClose = () => {
+    setActiveModal(null);
+    void sourceQuery.refetch();
+  };
 
   const handleClose = useCallback(() => {
     setActiveModal(null);
@@ -245,7 +251,7 @@ export function InventoryMovementDetailsDrawer({
           <LazySaleDetailsModal
             saleId={activeModal.id}
             isOpen
-            onClose={() => setActiveModal(null)}
+            onClose={handleSourceClose}
             onExchangeStarted={handleExchangeStarted}
           />
         </Suspense>
@@ -256,7 +262,7 @@ export function InventoryMovementDetailsDrawer({
           <LazyPurchaseDetailsModal
             purchaseId={activeModal.id}
             isOpen
-            onClose={() => setActiveModal(null)}
+            onClose={handleSourceClose}
           />
         </Suspense>
       )}
@@ -265,7 +271,7 @@ export function InventoryMovementDetailsDrawer({
         <InventoryTransferDetailsModal
           transferId={activeModal.id}
           isOpen
-          onClose={() => setActiveModal(null)}
+          onClose={handleSourceClose}
         />
       )}
 

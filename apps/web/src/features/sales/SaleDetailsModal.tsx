@@ -335,7 +335,7 @@ export function SaleDetailsModal({
     (saleQuery.isFetching ||
       (!voidOriginalSessionOpen &&
         (voidActiveShiftChecking || voidActiveShiftError || !activeCashSessionQuery.data)));
-  // any non-draft sale is reprintable. The server enforces the
+  // any non-draft sale is printable and reprintable. The server enforces the
   // cashier-active-session rule; UI surfaces the button for everyone and
   // shows the translated error on denial.
   const canReprintSale = !!sale && sale.status !== 'draft';
@@ -495,7 +495,9 @@ export function SaleDetailsModal({
             <ModalButton
               onClick={handlePrint}
               variant="primary"
-              disabled={!sale || isPrinting || returnMutation.isPending || voidMutation.isPending}
+              disabled={
+                !canReprintSale || isPrinting || returnMutation.isPending || voidMutation.isPending
+              }
             >
               <span className="inline-flex items-center gap-2">
                 <Printer className="h-4 w-4" />

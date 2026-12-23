@@ -1256,7 +1256,7 @@
   {
     "path": "inventoryLots.adjustUntouchedUnitCost",
     "kind": "mutation",
-    "input": "object{lotId:string[minLength=1],newUnitCost:number[min=0],reason:string[minLength=5,maxLength=300]}",
+    "input": "object{expectedVersion:integer[min=0,max=9007199254740991],lotId:string[minLength=1],newUnitCost:number[min=0],reason:string[minLength=5,maxLength=300]}",
     "output": "inferred"
   },
   {
