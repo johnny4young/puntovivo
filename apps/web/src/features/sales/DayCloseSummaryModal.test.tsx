@@ -270,7 +270,7 @@ describe('DayCloseSummaryModal', () => {
     render(<DayCloseSummaryModal sessionId="cs-1" onClose={vi.fn()} />);
 
     const loss = screen.getByText('-$25.00');
-    expect(loss).toHaveClass('text-danger-200');
+    expect(loss).toHaveClass('text-danger-700');
     expect(screen.queryByText('+-$25.00')).not.toBeInTheDocument();
   });
 
@@ -483,5 +483,17 @@ describe('day pulse share', () => {
     render(<DayCloseSummaryModal sessionId="cs-1" onClose={vi.fn()} />);
 
     expect(screen.queryByTestId('day-close-whatsapp')).not.toBeInTheDocument();
+  });
+
+  it('uses adaptive surface tokens so dark mode stays dark and pulse header stays readable', () => {
+    mockQueryState = { data: adminSummary, isPending: false, isError: false };
+    render(<DayCloseSummaryModal sessionId="cs-1" onClose={vi.fn()} />);
+
+    const summary = screen.getByTestId('day-close-summary');
+    expect(summary.className).toContain('bg-surface-2');
+    expect(summary.className).not.toContain('bg-secondary-950');
+
+    const pulse = screen.getByTestId('day-close-pulse');
+    expect(pulse.className).toContain('bg-surface');
   });
 });
