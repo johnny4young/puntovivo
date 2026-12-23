@@ -2,7 +2,7 @@
  * Sync router —  contract v1 surface ( split).
  *
  * `sync.getContract` / `sync.peekOutbox` (manager/admin) + `sync.retry`
- * (admin): the manifest negotiation, the Operations Center tail (),
+ * (admin): the manifest negotiation, the Operations Center tail,
  * and the operator-driven retry of stuck `sync_outbox` rows. All operate on
  * `sync_outbox` (migration 0016).  migrated the legacy queue /
  * conflict / status procedures (now in queue.ts / conflicts.ts / status.ts)

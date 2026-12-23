@@ -4,7 +4,7 @@
  * Read-only slide-over that holds the customer fields trimmed off the
  * default `CustomersPage` table (email, phone, type, location) plus the
  * identification, so the table can default to the smallest useful column
- * set (name + status). Reuses the shared `Drawer` primitive () for
+ * set (name + status). Reuses the shared `Drawer` primitive for
  * the dialog a11y contract (focus-trap / ESC / labelled-by title) and
  * mirrors `ProductDetailsDrawer`. The optional `onEdit` footer action is
  * passed unconditionally by the caller because the customer edit

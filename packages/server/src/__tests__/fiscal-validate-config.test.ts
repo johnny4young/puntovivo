@@ -8,11 +8,11 @@
  * - ColombiaMockAdapter → ok=false con MISSING_NIT / MISSING_SOFTWARE
  * mientras falten el NIT válido o el software DIAN (ID + PIN) que
  * entran al CUDE; ok=true con ambos.
- * - MexicoCFDIAdapter () → ok=false con MISSING_RFC /
+ * - MexicoCFDIAdapter → ok=false con MISSING_RFC /
  * MISSING_RESOLUTION / MISSING_CERTIFICATE cuando los settings
  * están vacíos; ok=true cuando RFC válido + régimen válido +
  * lugar de expedición de 5 dígitos.
- * - ChileSIIAdapter () → ok=false con MISSING_RUT /
+ * - ChileSIIAdapter → ok=false con MISSING_RUT /
  * MISSING_RESOLUTION / MISSING_CERTIFICATE cuando los settings
  * están vacíos; ok=true cuando RUT válido + giro CIIU.cl +
  * casa matriz + comuna SUBDERE válida.

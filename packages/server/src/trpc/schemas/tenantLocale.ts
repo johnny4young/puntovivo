@@ -1,5 +1,5 @@
 /**
- * Zod schemas for the `tenantLocale` tRPC router ().
+ * Zod schemas for the `tenantLocale` tRPC router.
  */
 
 import { z } from 'zod';

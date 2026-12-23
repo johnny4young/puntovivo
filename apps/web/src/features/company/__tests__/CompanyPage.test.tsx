@@ -377,7 +377,7 @@ describe('CompanyPage tab behavior', () => {
     await openAdvancedSettings(user);
     await user.click(screen.getByTestId('company-tab-fiscal'));
 
-    // Neither MX nor CL render; the real CO config card does (
+    // Neither MX nor CL render; the real CO config card does (it
     // replaced the old "coming soon" placeholder).
     expect(screen.queryByTestId('card-fiscal-mx')).not.toBeInTheDocument();
     expect(screen.queryByTestId('card-fiscal-cl')).not.toBeInTheDocument();

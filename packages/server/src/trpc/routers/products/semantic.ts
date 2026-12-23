@@ -4,7 +4,7 @@
  * extracted verbatim from the former flat `trpc/routers/products.ts`
  * during the megafile decomposition. Exported as a procedure record that
  * `index.ts` spreads into the assembled `productsRouter` (paths unchanged).
- * All four procedures stay gated behind the `semantic-search` module ().
+ * All four procedures stay gated behind the `semantic-search` module.
  *
  * @module trpc/routers/products/semantic
  */

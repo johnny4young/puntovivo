@@ -33,7 +33,7 @@ import { authRefreshFamilies, sites, tenants, users } from './auth.js';
  * `kind` discriminates `desktop` (Electron) from `web` (browser-only,
  * dev or self-hosted). `is_active=false` revokes the device without
  * deleting the row so future audits can still join via
- * `audit_logs.operation_id` → operation journal () → device.
+ * `audit_logs.operation_id` → operation journal → device.
  */
 export const devices = sqliteTable(
   'devices',
@@ -384,7 +384,7 @@ export const operationEffects = sqliteTable(
  * committed cleanly, but the DIAN adapter rejected the emission with
  * a transient error. The sale row stays intact, the operation event
  * transitions to `partial`, and a row lands here so the operator can
- * retry from the Operations Center ().
+ * retry from the Operations Center.
  *
  * `recoverable` distinguishes retryable failures (provider 5xx,
  * network timeout) from permanent ones (validation rejection at the

@@ -1,4 +1,4 @@
-// /  — atomic, integrity-checked ZIP backup of the live DB
+// Atomic, integrity-checked ZIP backup of the live DB
 // ( slice 31).
 
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';

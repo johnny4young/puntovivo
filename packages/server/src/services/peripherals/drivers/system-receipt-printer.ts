@@ -47,7 +47,7 @@ export class SystemReceiptPrinterAdapter implements ReceiptPrinterAdapter {
   async testPrint(): Promise<TestResult> {
     // Non-destructive: do NOT trigger a real print dialog on the
     // operator's screen. The acknowledgement is enough — once the
-    // ESC/POS driver lands (), its testPrint will perform an
+    // ESC/POS driver lands, its testPrint will perform an
     // actual paper test.
     return {
       status: 'ok',

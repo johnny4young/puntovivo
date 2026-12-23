@@ -8,7 +8,7 @@
  *
  * - `.get` — managerOrAdmin (serves the admin settings card; the radar
  * panel reads the ladder from the `auth.me` session payload instead,
- * same as the  blind-close flag).
+ * same as the blind-close flag).
  * - `.update` — admin-only: pricing policy is owner territory.
  *
  * @module trpc/routers/discountSettings

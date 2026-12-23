@@ -126,7 +126,7 @@ export const dayCloseSummaryInput = z.object({
 });
 
 /** explicit output contract keeps owner-only pulse redaction and the
- * share-card metrics visible to the  API snapshot gate. */
+ * share-card metrics visible to the API snapshot gate. */
 export const dayCloseSummaryOutput = z.object({
   session: z.object({
     registerName: z.string(),

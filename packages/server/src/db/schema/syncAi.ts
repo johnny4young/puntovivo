@@ -25,9 +25,9 @@ import {
 // ============================================================================
 //
 // Closes ADR-0003's promise of five purpose-specific outboxes. Mirrors the
-// kernel projection used by `fiscal_outbox` () and `hardware_outbox`
-// () PLUS adds the per-entity contract columns ADR-0002 + ADR-0004
-// lock in: payload version, command-envelope correlation
+// kernel projection used by `fiscal_outbox` and `hardware_outbox`
+// PLUS adds the per-entity contract columns the command envelope and
+// conflict policy lock in: payload version, command-envelope correlation
 // (idempotency_key + device_id + operation_event_id), conflict policy
 // per ADR-0004, and a soft `depends_on_operation_id` for topological
 // ordering on the consumer side.
@@ -95,7 +95,7 @@ export const syncOutbox = sqliteTable(
     payload: text('payload', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     payloadVersion: integer('payload_version').notNull().default(1),
     /**
-     * Command-envelope key (). Nullable because catalog /
+     * Command-envelope key. Nullable because catalog /
      * preferences writes are not envelope-wrapped. When present, the
      * partial unique index `idx_sync_outbox_idempotent` collapses
      * duplicate enqueues for retries.
@@ -184,7 +184,7 @@ export type FiscalDocumentItem = typeof fiscalDocumentItems.$inferSelect;
 export type NewFiscalDocumentItem = typeof fiscalDocumentItems.$inferInsert;
 
 // ============================================================================
-// LOGIN RATE-LIMIT STATE ()
+// LOGIN RATE-LIMIT STATE
 // ============================================================================
 //
 // Persistent counters backing `security/loginRateLimit.ts`.
@@ -398,7 +398,7 @@ export type AIAuditLogRow = typeof aiAuditLog.$inferSelect;
 export type NewAIAuditLogRow = typeof aiAuditLog.$inferInsert;
 
 // ============================================================================
-// AI ANOMALY SNOOZES ()
+// AI ANOMALY SNOOZES
 // ============================================================================
 
 /**

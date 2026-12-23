@@ -2,8 +2,8 @@
  * Step 3 — post-migration catalog-seed hook.
  *
  * Idempotent (`INSERT OR IGNORE`), table-existence-gated seeders for the
- * read-only catalogs that must exist on every boot: the  locale
- * matrices (currency + country) and the  fiscal identification
+ * read-only catalogs that must exist on every boot: the locale
+ * matrices (currency + country) and the fiscal identification
  * types (DIAN / SAT / SUNAT / SII). Invoked from `initDatabase()` after
  * `drizzleMigrate()`.
  *
@@ -65,7 +65,7 @@ export function seedCatalogs(database: DatabaseInstance): void {
 
 /**
  * Seed the global `currency_catalog` + `country_catalog` tables with
- * the  matrices (18 currencies, 21 LATAM+USA countries). Uses
+ * the matrices (18 currencies, 21 LATAM+USA countries). Uses
  * `INSERT OR IGNORE` so the function is safe to re-run on every boot
  * existing rows are preserved, new rows are added. Updates to
  * existing rows (e.g. adjusting `display_decimals`) require a targeted

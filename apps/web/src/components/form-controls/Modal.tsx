@@ -89,7 +89,7 @@ export function Modal({
   const titleId = useId();
 
   // (review follow-up) — focus-trap, ESC close, focus restoration
-  // (incl. the  restoreFocusTo override) and body-scroll-lock now
+  // (incl. the restoreFocusTo override) and body-scroll-lock now
   // live in the shared useDialogA11y hook (also consumed by Drawer). Modal
   // keeps its historical single-dialog behaviour — it does not pass
   // `requireTopmost`, so the topmost-dialog arbitration is off.

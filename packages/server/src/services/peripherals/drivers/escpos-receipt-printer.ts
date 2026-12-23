@@ -3,7 +3,7 @@
  *
  * Real ESC/POS device driver that sends pre-built bytes to a
  * thermal printer over USB / TCP / serial / mock channels. Sibling
- * of `SystemReceiptPrinterAdapter` () — both implement the
+ * of `SystemReceiptPrinterAdapter` — both implement the
  * same `ReceiptPrinterAdapter` contract; the registry dispatches
  * by `driverId`.
  *

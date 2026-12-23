@@ -101,7 +101,7 @@ export function useSalesPageData({
   // The active site's active printer config is read via the SAME
   // `peripherals.activeForSite` query that  already mounts for
   // the barcode scanner + cash-drawer detection. This hook owns that
-  // single subscription so both  and the  consumers
+  // single subscription so both  and the consumers
   // (scanner, cash drawer) share it — two separate `useQuery` calls
   // would resolve to the same cache key but generate duplicate
   // background refetches with mismatched `staleTime`. When the active

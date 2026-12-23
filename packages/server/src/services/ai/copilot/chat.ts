@@ -6,7 +6,7 @@
  * nests cache tokens; OpenAI flattens them), and the error-code mapping. Wires
  * the prompt builders + the tenant-scoped `runReadOnlySQL` tool into a single
  * `generateText` call, then records one audit-log row per call. Split out of
- * `copilot.ts` ().
+ * `copilot.ts`.
  *
  * @module services/ai/copilot/chat
  */

@@ -46,7 +46,7 @@ export type SetupReadinessSectionId = (typeof setupReadinessSectionIdEnum)[numbe
  * - `optional-pending`: nice-to-have but not blocking the daily flow
  * (e.g. zero peripherals registered, only manual payment rails).
  * Counted at half-weight by the score.
- * - `warning` (): configured-but-degraded, or an optional-yet-
+ * - `warning`: configured-but-degraded, or an optional-yet-
  * recommended signal that needs attention (e.g. DIAN turned on but
  * incomplete, fiscal documents failing transmission, sync backlog).
  * A reminder — NEVER blocks selling. Counted at half-weight by the

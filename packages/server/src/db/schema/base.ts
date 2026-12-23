@@ -15,7 +15,7 @@ import type { UnitDimension } from '@puntovivo/shared/units';
 import { USER_ROLES } from '@puntovivo/shared/roles';
 
 // ============================================================================
-// MONEY INVARIANTS ()
+// MONEY INVARIANTS
 // ============================================================================
 //
 // Every monetary column in the schema is stored as `real()` (SQLite IEEE-754
@@ -24,7 +24,7 @@ import { USER_ROLES } from '@puntovivo/shared/roles';
 // no defence against an unrounded write — a bug in a future feature, a raw
 // SQL CLI session, or a botched import could persist values like
 // `100.005000000001` or a negative `total = -50`. The audit
-// () names this as a data-integrity gap
+// names this as a data-integrity gap
 // that blocks  (multi-currency operations) and  (NFe Brazil).
 //
 // closes the gap with table-level CHECK constraints. The

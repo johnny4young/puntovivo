@@ -7,8 +7,8 @@
  * Booting the upgraded build against it with a key would fail at the
  * first read (SQLITE_NOTADB), bricking the app — which is exactly
  * why the acceptance gated the production rollout of Step-1 on this
- * module. The migration is silent (
- * prescription): detect → checkpoint → backup → rekey in place →
+ * module. The migration is silent:
+ * detect → checkpoint → backup → rekey in place →
  * verify → drop the backup.
  *
  * Crash-safety contract:
@@ -157,7 +157,7 @@ export async function migrateCleartextDatabase(
 
   // 1. Flush + truncate the WAL on a keyless connection so the main
   // file carries every committed page before the in-place rewrite.
-  // UNLIKE the  checkpoint in createBackupBundle — where a
+  // UNLIKE the checkpoint in createBackupBundle — where a
   // partial checkpoint is tolerable because db.backup() captures
   // the leftover WAL frames anyway — the .bak here is a raw
   // copyFile of the MAIN file only. A partial checkpoint

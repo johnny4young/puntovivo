@@ -7,7 +7,7 @@
  * The implementation lives in focused sibling modules ( Slice 17):
  * - `connection.ts` — `initDatabase` / `getDatabase` / `closeDatabase` + singletons
  * - `options.ts` — `DatabaseOptions` + boot-time option validation
- * - `migration-baseline.ts` — the  versioned-migration adoption shim
+ * - `migration-baseline.ts` — the versioned-migration adoption shim
  * - `catalog-seed.ts` — the post-migration catalog seeders
  * - `types.ts` — the `DatabaseInstance` type
  *

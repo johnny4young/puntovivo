@@ -1,5 +1,5 @@
 /**
- * Voice cart-command LLM-output schema + transcript bound ().
+ * Voice cart-command LLM-output schema + transcript bound.
  *
  * @module services/ai/voice/parse-cart-command/schema
  */

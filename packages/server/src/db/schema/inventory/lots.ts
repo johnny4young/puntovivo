@@ -127,7 +127,7 @@ export const priceSuggestionReasonEnum = ['expiry'] as const;
 export const priceSuggestionStatusEnum = ['active', 'converted', 'dismissed'] as const;
 
 /**
- * A discount suggestion recorded from the expiry radar ( / ).
+ * A discount suggestion recorded from the expiry radar.
  * One row per accepted CTA: the manager saw a lot expiring soon and accepted
  * the deterministic tier discount (see EXPIRY_DISCOUNT_TIERS in
  * services/price-suggestions.ts). The POS reads active rows to badge the

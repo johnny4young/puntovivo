@@ -27,7 +27,7 @@ import { formatLotExpiryDate, isLotExpiredAt } from './lotForm';
 const EXPIRY_WINDOW_OPTIONS = [7, 15, 30, 60] as const;
 const DEFAULT_EXPIRY_WINDOW_DAYS = 30;
 
-/** the  ladder stays the fallback for tenants that never
+/** the ladder stays the fallback for tenants that never
  * tuned it (and for a session payload that predates the setting). */
 const DEFAULT_TIERS: ReadonlyArray<{
   maxDays: number;
@@ -49,7 +49,7 @@ const DEFAULT_TIERS: ReadonlyArray<{
 
 /**
  * Display mirror of the server tier rule (services/price-suggestions.ts),
- * evaluated against the TENANT's ladder (). The server RECOMPUTES
+ * evaluated against the TENANT's ladder. The server RECOMPUTES
  * the percent on accept from its own copy of the same settings, so drift
  * shows a stale preview, never a wrong stored value.
  */
@@ -108,7 +108,7 @@ function urgencyTone(daysLeft: number): 'danger' | 'warning' | 'neutral' {
 }
 
 /**
- * () — the actionable expiry radar. Lists the tenant's lots
+ * The actionable expiry radar. Lists the tenant's lots
  * expiring within 30 days (FEFO order comes from the server), prices the
  * risk per row (on hand × unit cost), and lets a manager accept the
  * deterministic tier discount per lot. Active suggestions render as a badge
@@ -120,7 +120,7 @@ export function ExpiryRadarPanel() {
   const { t } = useTranslation(['inventory', 'promotions']);
   const { timezone } = useResolvedLocale();
   // the tenant's tuned ladder rides the auth.me session payload
-  // (same channel as the  blind-close flag); fall back to the
+  // (same channel as the blind-close flag); fall back to the
   // defaults when the tenant never tuned it.
   const { tenantSettings } = useTenant();
   const tiers = tenantSettings?.discount?.expiryTiers ?? DEFAULT_TIERS;

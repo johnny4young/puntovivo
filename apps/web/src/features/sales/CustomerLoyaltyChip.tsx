@@ -3,7 +3,7 @@ import { BadgeDollarSign, Sparkles } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 
 /**
- * () — the customer's point balance, right where the cashier
+ * The customer's point balance, right where the cashier
  * picks them at checkout. Self-contained: renders nothing without a
  * customer (walk-in), while the read is in flight, or when the customer has
  * no points — the chip only appears when it has something to say, so the

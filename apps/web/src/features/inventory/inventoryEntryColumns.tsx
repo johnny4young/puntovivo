@@ -3,7 +3,7 @@
  *
  * Extracted from `InventoryPage` so the column-set test can import a pure
  * function without the heavy page module, and to keep `InventoryPage` a
- * component-only export. Mirrors `inventoryStockColumns` ().
+ * component-only export. Mirrors `inventoryStockColumns`.
  *
  * The Entries log renders the smallest useful column set (date, mode, product,
  * counted quantity). Unit, normalized quantity, cost, stock-after and notes are

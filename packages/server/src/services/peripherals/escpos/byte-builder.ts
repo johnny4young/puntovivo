@@ -5,8 +5,8 @@
  * optional drawer pulse) into a `Uint8Array` of canonical ESC/POS
  * commands. Pure module: zero I/O, zero native deps, fully unit
  * testable. Mirrors the purity convention of
- * `services/peripherals/barcode/parser.ts` () and
- * `services/fiscal/qr-builder.ts` ().
+ * `services/peripherals/barcode/parser.ts` and
+ * `services/fiscal/qr-builder.ts`.
  *
  * The reference printer family is the Epson TM-T20/T88 + Xprinter
  * XP-58/XP-80 that dominate LATAM retail today; their bytes follow

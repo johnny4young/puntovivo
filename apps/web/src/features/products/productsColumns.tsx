@@ -1,4 +1,4 @@
-// /  — the ProductsPage table column factory, extracted from
+// The ProductsPage table column factory, extracted from
 // ProductsPage.tsx ( slice 32). Pure presentational: given the row
 // action callbacks + role/mode flags it returns the DataTable column set.
 

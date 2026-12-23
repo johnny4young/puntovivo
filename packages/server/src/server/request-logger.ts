@@ -3,7 +3,7 @@
  *
  * every log line emitted during a request carries the
  * Fastify requestId plus the best-effort Command-Envelope deviceId and
- * the  renderer-minted correlationId. Extracted to module scope
+ * the renderer-minted correlationId. Extracted to module scope
  * so the unit test can drive `buildRequestScopedLoggerBindings` with a
  * stub request without spinning up the full Fastify server.
  *

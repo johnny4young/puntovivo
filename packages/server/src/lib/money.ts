@@ -1,6 +1,5 @@
 /**
- * Server compatibility facade for the shared money primitive
- * (, centralized by ).
+ * Server compatibility facade for the shared money primitive.
  *
  * Why this exists. The schema (`db/schema.ts`) declares CHECK invariants
  * on every monetary column: `chk_<col>_nonneg` (no negatives on

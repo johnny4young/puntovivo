@@ -2,9 +2,9 @@
  * `enqueueWebhook`: write a public event to webhook_outbox
  * with envelope-keyed idempotency.
  *
- * Mirror of `services/sync/enqueue.ts::enqueueSync` () and
- * `services/peripherals/enqueue-hardware.ts::enqueueHardware`
- * (). Captures the partial-unique-idx UNIQUE conflict and
+ * Mirror of `services/sync/enqueue.ts::enqueueSync` and
+ * `services/peripherals/enqueue-hardware.ts::enqueueHardware`.
+ * Captures the partial-unique-idx UNIQUE conflict and
  * returns `{deduped: true, id}` instead of throwing — a duplicate
  * envelope replay collapses to one row.
  *

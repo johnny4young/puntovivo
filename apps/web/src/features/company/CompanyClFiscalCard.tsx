@@ -312,8 +312,8 @@ export function CompanyClFiscalCard() {
   const toast = useToast();
   const utils = trpc.useUtils();
 
-  // El `countryCode` del tenant lo leemos del resolver de locale
-  // (). Cuando el tenant es CL renderizamos el form;
+  // El `countryCode` del tenant lo leemos del resolver de locale.
+  // Cuando el tenant es CL renderizamos el form;
   // cuando es CO/MX no renderizamos nada (CompanyPage hace el
   // dispatch).
   const localeQuery = trpc.tenantLocale.get.useQuery();

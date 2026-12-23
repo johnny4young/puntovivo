@@ -1,5 +1,5 @@
 /**
- * Receptor resolution for CFDI 4.0 serialization (): registered
+ * Receptor resolution for CFDI 4.0 serialization: registered
  * customer vs consumidor final vs foreign buyer.
  *
  * @module services/fiscal/packs/mx/cfdi40-xml/receptor

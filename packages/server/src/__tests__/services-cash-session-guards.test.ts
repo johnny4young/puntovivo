@@ -8,7 +8,7 @@
  * declared-amount vs counted-denominations reconciliation with its two
  * distinct rejections and the sub-cent IEEE-754 tolerance.
  * - `assertCashSessionStillOpen` — the in-transaction TOCTOU re-check
- * () on its rejecting branch.
+ * on its rejecting branch.
  * - `requireActiveCashSession` — the no-active-site rejection.
  * - register-name + default-denomination normalization helpers.
  */

@@ -4,7 +4,7 @@
  * Read-only slide-over holding the Movements-table fields trimmed off the
  * default table (stock-after, reference, notes) plus the type + signed delta,
  * so the table can default to the smallest useful column set (date, product,
- * movement, type). Reuses the shared `Drawer` primitive () for the
+ * movement, type). Reuses the shared `Drawer` primitive for the
  * dialog a11y contract and mirrors `InventoryStockDetailsDrawer`.
  *
  * @module features/inventory/InventoryMovementDetailsDrawer

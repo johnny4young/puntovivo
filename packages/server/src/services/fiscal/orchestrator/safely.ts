@@ -1,5 +1,5 @@
 /**
- * Fiscal orchestrator — best-effort wrapper ().
+ * Fiscal orchestrator — best-effort wrapper.
  *
  * `safelyEmitFiscalDocument` wraps `enqueueFiscalEmission`, catches ALL throws
  * (returns null), and fires the worker tick on success — never blocking or

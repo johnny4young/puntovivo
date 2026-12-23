@@ -1,5 +1,5 @@
 /**
- * Peripherals tRPC Router ().
+ * Peripherals tRPC Router.
  *
  * decomposed into per-concern record modules (queries / crud /
  * actions) + a helpers.ts leaf. This barrel re-assembles the flat router so

@@ -1,5 +1,5 @@
 /**
- * Tenant locale resolver ().
+ * Tenant locale resolver.
  *
  * A single function — `resolveTenantLocale` — reads the tenant's row
  * in `tenant_locale_settings`, joins `country_catalog` + `currency_catalog`,

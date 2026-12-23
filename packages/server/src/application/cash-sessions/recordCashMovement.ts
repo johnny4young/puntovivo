@@ -10,7 +10,7 @@
  *
  * Manual movement types (`paid_in`, `paid_out`, `skim`,
  * `replenishment`) only — `sale` and `refund` flow through the
- * sale-lifecycle use-cases ( / ) and never enter here.
+ * sale-lifecycle use-cases and never enter here.
  *
  * Adds `assertCashSessionStillOpen` to the in-tx path so all three
  * shift-lifecycle commands (open / close / recordMovement) have TOCTOU

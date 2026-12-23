@@ -138,7 +138,7 @@ interface DataTableProps<TData extends RowData> {
    * Column id to filter CLIENT-SIDE as the user types. Correct only when
    * `data` already holds every row the user could match — with a paged
    * query it silently filters the loaded page and reports "no results" for
-   * rows the server never sent (). For a paged source use
+   * rows the server never sent. For a paged source use
    * {@link DataTableProps.searchValue} instead.
    */
   searchKey?: string | undefined;

@@ -15,7 +15,7 @@
  * matches label + saleNumber, pagination.
  * - discardDraft: flips to 'cancelled', same lock rules as resume, and
  * reverses stock debited at draft creation.
- * - getForReprint (): increments `reprintCount`, stamps
+ * - getForReprint: increments `reprintCount`, stamps
  * timestamps, rejects drafts, cashier limited to active session,
  * manager override, audit row emitted with reason metadata.
  * - cross-tenant isolation: a user in tenant B cannot see tenant A's

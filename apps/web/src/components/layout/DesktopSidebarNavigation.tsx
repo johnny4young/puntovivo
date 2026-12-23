@@ -22,7 +22,7 @@ function NavigationLink({
    * optional hover/focus prefetch handler. Wired only for the
    * `/sales` entry so its heavy entry queries warm the cache before the
    * route mounts; undefined for every other link (no-op). Widened to
-   * include `undefined` per the  exactOptionalPropertyTypes rule.
+   * include `undefined` per the exactOptionalPropertyTypes rule.
    */
   onPrefetch?: (() => void) | undefined;
 }) {
@@ -126,7 +126,7 @@ function WorkspaceGroupHeader({
   controlsId: string;
 }) {
   const { t } = useTranslation('workspaces');
-  // (slice A) — generalises the  collapsible
+  // (slice A) — generalises the collapsible
   // section header to every workspace. The header carries the
   // workspace icon, label, and a chevron that flips on collapse.
   // aria-expanded + aria-controls satisfy the WAI-ARIA disclosure
@@ -148,7 +148,7 @@ function WorkspaceGroupHeader({
   // mid-contrast foreground, oklch L=0.37). The original token
   // rendered at 3.69:1 against `--background` on 7.8pt body text,
   // failing WCAG AA 4.5:1. `text-fg2` is the canonical readable-
-  // muted token from the  foreground ramp.
+  // muted token from the foreground ramp.
   return (
     <div className="flex w-full items-center gap-1">
       <Link

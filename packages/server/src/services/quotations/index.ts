@@ -1,5 +1,5 @@
 /**
- * Quotation Service ().
+ * Quotation Service.
  *
  * A quotation is a non-binding pre-sale document. Creating, updating status,
  * or deleting a draft quotation never touches `inventory_balances` (the

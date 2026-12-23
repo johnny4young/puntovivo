@@ -117,7 +117,7 @@ vi.mock('@/components/feedback/ToastProvider', () => ({
 
 // the panel previews the percent from the tenant's tuned ladder
 // (auth.me session payload). Default to an untuned tenant so the existing
-// assertions keep exercising the  fallback ladder.
+// assertions keep exercising the fallback ladder.
 let mockTenantSettings: {
   businessType?: 'retail' | 'pharmacy';
   discount?: { expiryTiers: Array<{ maxDays: number; pct: number }> };

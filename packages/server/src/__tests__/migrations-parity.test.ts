@@ -14,7 +14,7 @@
  * test does NOT freeze the exact list, only confirms that the full
  * surface materialises from the migrations + seed-catalog path, with
  * spot-checks on the tables that the retirement is most likely to
- * regress (the catalog tables and the  fiscal tables).
+ * regress (the catalog tables and the fiscal tables).
  *
  * If a future diff breaks parity — e.g. a migration stops creating
  * `fiscal_identification_types` or `seedCatalogs` is accidentally
@@ -96,7 +96,7 @@ describe('schema parity ( Step 3)', () => {
     expect(tables.length).toBeGreaterThanOrEqual(40);
     expect(indices.length).toBeGreaterThanOrEqual(40);
 
-    // Spot-check: the catalog tables ( / ) that
+    // Spot-check: the catalog tables that
     // `seedCatalogs` targets must exist. If retirement disconnects the
     // migration path for these, the hook would otherwise crash on every
     // boot.

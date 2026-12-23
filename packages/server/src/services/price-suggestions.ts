@@ -1,5 +1,5 @@
 /**
- * expiry-radar discount suggestions ().
+ * expiry-radar discount suggestions.
  *
  * The radar (Inventario → Vencimientos) lists lots expiring soon; its CTA
  * records a DISCOUNT SUGGESTION computed from a deterministic tier rule.
@@ -7,7 +7,7 @@
  *
  * - the tier rule (`EXPIRY_DISCOUNT_TIERS` / `suggestedDiscountPctForExpiry`)
  * exported constants so a future tenant setting can replace them without
- * rewriting callers (same posture as the  margin thresholds);
+ * rewriting callers (same posture as the margin thresholds);
  * - `createExpirySuggestion` / `dismissSuggestion` — the two mutations, each
  * atomic with its `writeAuditLog` row (the AC is that the CTA leaves an
  * audit trail);
@@ -43,7 +43,7 @@ export interface ExpiryDiscountTier {
 }
 
 /**
- * The v1 rule from the  spec: ≤7 days → 30%, ≤15 → 20%, ≤30 → 10%.
+ * The v1 rule from the spec: ≤7 days → 30%, ≤15 → 20%, ≤30 → 10%.
  * Exported so the radar UI can show the would-be percent per row and so a
  * future tenant setting can override the values in one place.
  */

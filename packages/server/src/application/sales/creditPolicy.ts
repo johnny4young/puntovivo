@@ -5,7 +5,7 @@
  * Wraps the two credit touchpoints that were inlined in both
  * `runFreshSale` and `runCompleteDraft`:
  *
- * - `runCreditPreflight` — pre-tx cupo invariant (): the
+ * - `runCreditPreflight` — pre-tx cupo invariant: the
  * customer-required throw + `requireCreditLimitNotExceeded`. Runs
  * BEFORE the sale tx so a cupo violation never decrements stock /
  * inserts a sale row that would have to be voided.

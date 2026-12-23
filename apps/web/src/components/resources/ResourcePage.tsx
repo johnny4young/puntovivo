@@ -25,7 +25,7 @@ interface ResourcePageProps<TData extends RowData> {
   /**
    * Column filtered client-side. Correct only when `data` holds every row
    * the user could match; with a paged query use {@link searchValue}
-   * instead (). Optional since  so a controlled-search caller
+   * instead. Optional since  so a controlled-search caller
    * can omit it entirely.
    */
   searchKey?: string;

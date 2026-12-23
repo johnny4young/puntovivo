@@ -19,7 +19,7 @@
  * `trpc/middleware/modules.ts::createModuleGuard`), (d) add the i18n
  * strings under `apps/web/src/i18n/locales/{en,es}/modules.json`.
  *
- * Mirrors the  sync contract pattern in
+ * Mirrors the sync contract pattern in
  * `services/sync/contract.ts`. Keep this file PURE — no DB calls, no
  * tRPC types — so the renderer can import the same constants for the
  * client-side gate.
@@ -86,7 +86,7 @@ export const MODULE_IDS = [
 export type ModuleId = (typeof MODULE_IDS)[number];
 
 /**
- * Product classification () that drives the Ring-1 retail scope gate.
+ * Product classification that drives the Ring-1 retail scope gate.
  *
  * - `core`         — required for Ring-1 retail sellability; ON for a fresh
  * retail tenant by default.
@@ -131,14 +131,14 @@ export interface ModuleDescriptor {
    */
   i18nKey: string;
   /**
-   * Product classification (). Drives `RING1_RETAIL_PROFILE`: only
+   * Product classification. Drives `RING1_RETAIL_PROFILE`: only
    * `core` modules are ON for a fresh retail tenant. Independent of
    * `defaultEnabled` (the resolution fallback for unconfigured tenants) so
    * changing the retail profile never silently flips an existing tenant.
    */
   classification: ModuleClassification;
   /**
-   * Market ring this module serves ():
+   * Market ring this module serves:
    * `1` = generic retail MVP (Ring-1), `2` = restaurant + pharmacy,
    * `3` = service verticals. A fresh retail tenant only enables Ring-1
    * `core` modules; Ring-2/3 surfaces are pulled forward when a pilot makes

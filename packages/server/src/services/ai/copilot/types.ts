@@ -3,7 +3,7 @@
  *
  * The public chat / SQL-result shapes consumed across the service + the tRPC
  * router, plus the internal snapshot / usage / run-option shapes shared
- * between the per-concern modules. Split out of `copilot.ts` () so
+ * between the per-concern modules. Split out of `copilot.ts` so
  * every module imports its types from one leaf.
  *
  * @module services/ai/copilot/types

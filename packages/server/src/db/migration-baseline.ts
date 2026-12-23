@@ -494,7 +494,7 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
       );
     }
     // serial logistics ALTERs `product_serials` and creates a
-    // transfer bridge that references the  tables. A purchase-only
+    // transfer bridge that references the tables. A purchase-only
     // adoption fixture that legitimately skipped 0025 has no ALTER target,
     // so pin this migration under the exact same narrow partial-DB guard.
     if (entry.tag === '0026_eng110d_serial_logistics') {

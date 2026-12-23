@@ -1,5 +1,5 @@
 /**
- * DTE 1.0 node builders (): Detalle item, Totales, Referencia,
+ * DTE 1.0 node builders: Detalle item, Totales, Referencia,
  * TED, and CAF <DA> extraction.
  *
  * @module services/fiscal/packs/cl/dte10-xml/nodes

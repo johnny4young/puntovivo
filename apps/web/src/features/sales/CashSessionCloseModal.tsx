@@ -77,7 +77,7 @@ export function CashSessionCloseModal({
   // is role-gated: cashiers keep the blind close while managers/admins
   // closing or supervising a till get live feedback so balancing feels like
   // hitting the mark instead of filling a form. When the tenant relaxed
-  // blind close (), every role sees it.
+  // blind close, every role sees it.
   const canSeeLiveDelta = !blindClose || user?.role === 'admin' || user?.role === 'manager';
   const actualCountLabel = canSeeLiveDelta
     ? t('cashSession.closeForm.supervisedActualCount')
