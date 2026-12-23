@@ -5,7 +5,7 @@
  * default table (min stock, sell price, valuation, updated date) plus the
  * SKU + category, so the table can default to the smallest useful column
  * set (name + stock + status). Reuses the shared `Drawer` primitive
- * () for the dialog a11y contract and mirrors `ProductDetailsDrawer`
+ * for the dialog a11y contract and mirrors `ProductDetailsDrawer`
  * / `CustomerDetailsDrawer`. The optional `onAdjust` footer action is wired
  * only for manager / admin by the caller (mirrors the row's Adjust gating).
  *

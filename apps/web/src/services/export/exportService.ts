@@ -1,4 +1,4 @@
-// Table export service (CSV / Excel / PDF / print) + the  download /
+// Table export service (CSV / Excel / PDF / print) + the download /
 // filename / MIME layer, split into per-concern modules under ./exportService/
 // ( slice 30: types, format, escape, mime, filename, csv, excel, pdf,
 // print, index). This thin re-export barrel keeps the

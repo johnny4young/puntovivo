@@ -583,7 +583,7 @@ export const inventoryQueryProcedures = {
     ),
 
   /**
-   * List on-hand balances attributed to a specific site ().
+   * List on-hand balances attributed to a specific site.
    *
    * Seeds the site on first access with 0-on_hand rows. `inventory_balances`
    * is the single source of truth; opening quantities come from the mutation

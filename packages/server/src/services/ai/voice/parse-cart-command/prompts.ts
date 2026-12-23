@@ -1,6 +1,6 @@
 /**
- * System + user prompt templates for the voice cart-command parser
- * (). Private to the parse-cart-command module group.
+ * System + user prompt templates for the voice cart-command parser.
+ * Private to the parse-cart-command module group.
  *
  * @module services/ai/voice/parse-cart-command/prompts
  */

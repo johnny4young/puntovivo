@@ -2,7 +2,7 @@
  * acceptance — login rate-limit state persists across a
  * server restart.
  *
- * Acceptance criteria ():
+ * Acceptance criteria:
  *
  * "Attacker tripping the username cap, server restart, next attempt
  * still 429."

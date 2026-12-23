@@ -11,7 +11,7 @@
  * ('pending', 'sent', 'contingency')`. These are documents the
  * authority has not confirmed yet (typical: PT outage).
  * Reusing `fiscal_documents.status` rather than the future
- * `fiscal_outbox` () means coverage today is already correct
+ * `fiscal_outbox` means coverage today is already correct
  * for the rows the orchestrator wrote.
  *
  * 2. Pending payment sales — `sales` rows on the session with

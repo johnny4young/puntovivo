@@ -7,10 +7,10 @@
  * enforcement + `ai_audit_log` pipeline; this module is the vision
  * counterpart of `completeAI` in `client.ts`.
  *
- * Slice 1 () shipped the pipeline + Zod output schema.
+ * Slice 1 shipped the pipeline + Zod output schema.
  * Line-to-product mapping shipped in slice 1b. The 10-receipt
  * accuracy benchmark + mobile/tablet camera capture ship in slice 1d
- * () — see `scripts/benchmark-invoice-ocr.ts` and the
+ * — see `scripts/benchmark-invoice-ocr.ts` and the
  * scoring helper in `./benchmark-scoring.ts`.
  *
  * @module services/ai/vision/invoice-ocr

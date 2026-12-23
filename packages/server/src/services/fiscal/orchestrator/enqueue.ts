@@ -2,7 +2,7 @@
  * Fiscal orchestrator —  outbox emit.
  *
  * `enqueueFiscalEmission` pre-creates the document + items, allocates the Chile
- * CAF folio (), advances the consecutive (FISCAL_SEQUENTIAL_NOT_ADVANCED
+ * CAF folio, advances the consecutive (FISCAL_SEQUENTIAL_NOT_ADVANCED
  * TOCTOU guard) and enqueues the fiscal_outbox row in ONE write transaction; the
  * adapter runs out-of-band via the worker. Relieving a spent numbering range
  * happens inside that same transaction.
@@ -99,7 +99,7 @@ import {
  * - The CUFE column is seeded with a `pending-<nanoid>` placeholder that
  * satisfies the `fiscal_documents.cufe` UNIQUE constraint at insert; the
  * worker overwrites it with the adapter-returned CUFE on `accepted`.
- * - Chile only (): the next CAF folio is allocated inside the same
+ * - Chile only: the next CAF folio is allocated inside the same
  * write transaction (`allocateNextFolio`), so the folio cursor advance,
  * the document insert, and the outbox enqueue commit atomically — a
  * `CAF_NOT_AVAILABLE` / `CAF_EXHAUSTED` throw rolls all three back.

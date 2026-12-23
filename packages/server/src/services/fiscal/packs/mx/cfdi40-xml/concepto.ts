@@ -1,6 +1,5 @@
 /**
- * Concepto + aggregated-Impuestos builders for CFDI 4.0 serialization
- * ().
+ * Concepto + aggregated-Impuestos builders for CFDI 4.0 serialization.
  *
  * @module services/fiscal/packs/mx/cfdi40-xml/concepto
  */

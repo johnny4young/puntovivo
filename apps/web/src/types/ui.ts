@@ -27,7 +27,7 @@ export type CashMovementType =
 export type TransferHistoryStatus = 'completed' | 'in_transit' | 'void';
 
 // ============================================================================
-// QUOTATIONS ()
+// QUOTATIONS
 // ============================================================================
 
 export type QuotationStatus = 'draft' | 'sent' | 'accepted' | 'rejected' | 'expired' | 'converted';
@@ -39,7 +39,7 @@ export type QuotationTransitionStatus = Extract<
 >;
 
 // ============================================================================
-// AUDIT LOGS ()
+// AUDIT LOGS
 // ============================================================================
 
 // Mirror of `auditLogActionEnum` in packages/server/src/db/schema.ts. The

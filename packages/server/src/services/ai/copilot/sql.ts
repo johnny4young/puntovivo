@@ -5,7 +5,7 @@
  * comment-free, allowlisted-table contract the co-pilot's `runReadOnlySQL`
  * tool depends on; `resolveWindow` derives the bounded analytics window
  * (default 90 days) shared by the snapshot loader + the chat orchestrator.
- * Split out of `copilot.ts` ().
+ * Split out of `copilot.ts`.
  *
  * @module services/ai/copilot/sql
  */

@@ -5,7 +5,7 @@
  * table (unit, normalized quantity, cost, stock-after, notes) plus the mode +
  * counted quantity, so the table can default to the smallest useful column set
  * (date, mode, product, counted qty). Reuses the shared `Drawer` primitive
- * () and mirrors `InventoryStockDetailsDrawer`.
+ * and mirrors `InventoryStockDetailsDrawer`.
  *
  * @module features/inventory/InventoryEntryDetailsDrawer
  */

@@ -1,5 +1,5 @@
 /**
- * Audit Log Service ().
+ * Audit Log Service.
  *
  * Every call writes a single immutable row into `audit_logs`. The writer is
  * designed to be invoked from **inside the caller's transaction** so the

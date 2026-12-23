@@ -872,7 +872,7 @@ export const commandEnvelope = middleware(async ({ ctx, next, path, getRawInput 
 
   // Best-effort device liveness update — log via the request-scoped
   // child logger so recurring failures (e.g. DB lock contention)
-  // surface in the operations dashboard later ().
+  // surface in the operations dashboard later.
   markSeen(ctx.db, { tenantId, deviceId: device.id }).catch(err => {
     requestLog.warn({ err }, 'markSeen failed after successful command');
   });

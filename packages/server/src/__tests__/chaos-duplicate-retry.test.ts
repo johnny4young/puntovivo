@@ -7,7 +7,7 @@
  *
  * Coverage matrix:
  *
- * - sync_outbox  — partial unique idx idempotent (). Already
+ * - sync_outbox  — partial unique idx idempotent. Already
  * exercised end-to-end in `sync-contract-v1.test.ts`. This file
  * re-asserts the cross-tenant safety story (same key on tenant A
  * vs tenant B → two rows, not one) so the multi-tenant invariant

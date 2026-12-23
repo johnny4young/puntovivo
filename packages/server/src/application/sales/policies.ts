@@ -203,7 +203,7 @@ export function resolveSalePayments(args: {
   // Legacy single-tender path: one payment row whose amount equals the
   // sale total (cash overage is change, not a tender). Credit tenders
   // ignore `amountReceived` entirely because the customer pays nothing
-  // at the register — the whole sale lands on the ledger ().
+  // at the register — the whole sale lands on the ledger.
   const legacyAmount =
     args.legacyMethod === 'credit'
       ? args.total

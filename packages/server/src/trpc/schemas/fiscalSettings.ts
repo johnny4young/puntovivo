@@ -16,7 +16,7 @@ import {
   MIN_CLOCK_SKEW_THRESHOLD_SECONDS,
 } from '@puntovivo/shared/fiscal-clock-skew';
 
-/** Códigos de país soportados por el registry fiscal (). */
+/** Códigos de país soportados por el registry fiscal. */
 export const fiscalCountryCodeEnum = z.enum(['CO', 'MX', 'CL']);
 
 export const getFiscalSettingsInput = z.object({

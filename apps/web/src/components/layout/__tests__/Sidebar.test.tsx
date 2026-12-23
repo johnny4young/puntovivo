@@ -296,7 +296,7 @@ describe('Sidebar workspaces', () => {
   it('clicking a workspace header toggles aria-expanded and persists in localStorage', () => {
     render(<Sidebar {...sidebarProps} />);
     openDesktopMoreTools();
-    // /dashboard now belongs to Operate (), so use an inactive
+    // /dashboard now belongs to Operate, so use an inactive
     // workspace to keep this test focused on disclosure persistence.
     const catalog = screen.getByTestId('sidebar-workspace-catalog');
     expect(catalog.getAttribute('aria-expanded')).toBe('false');

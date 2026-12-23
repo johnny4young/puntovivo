@@ -2,7 +2,7 @@
  * Shared types for the peripheral adapter layer.
  *
  * `NormalizedHardwareError` mirrors the fiscal `NormalizedFiscalError`
- * shape (): a closed-set discriminator + raw provider context
+ * shape: a closed-set discriminator + raw provider context
  * so the Operations Center can render consistent operator copy
  * regardless of which driver surfaced the error.  /
  * extend the kind union as new failure modes appear.

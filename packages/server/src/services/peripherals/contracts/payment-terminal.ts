@@ -2,10 +2,10 @@
  * Payment terminal contract.
  *
  * Two drivers will conform to this interface:
- * - `manual` (): formalizes today's "cashier reads the slip
+ * - `manual`: formalizes today's "cashier reads the slip
  * and types the auth code" flow. `charge()` returns a `manual`
  * status that the renderer recognizes and prompts the operator.
- * - Bold / Wompi / MercadoPago (, gated on provider sandbox
+ * - Bold / Wompi / MercadoPago (gated on provider sandbox
  * + physical terminal): real Bluetooth/HTTPS adapters that drive
  * the terminal end-to-end and persist auth/reference codes.
  *

@@ -170,7 +170,7 @@ export const initialInventoryRelations = relations(initialInventory, ({ one }) =
 }));
 
 // ============================================================================
-// INVENTORY BALANCES ()
+// INVENTORY BALANCES
 // ============================================================================
 
 /**

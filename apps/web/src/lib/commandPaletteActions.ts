@@ -27,7 +27,7 @@ export interface CommandActionContext {
   navigate: NavigateFunction;
   logout: () => Promise<void>;
   /**
-   * () — omnibox sell handler wired by CommandPaletteBody
+   * Omnibox sell handler wired by CommandPaletteBody
    * (it needs React context: trpc utils, cart store owner, toasts). The
    * synthetic "Vender «query»" row calls it with the raw typed query.
    * Optional so the static catalogue and its tests stay context-free.

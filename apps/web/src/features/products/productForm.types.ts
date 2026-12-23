@@ -110,7 +110,7 @@ export interface ProductFormModalProps {
   onClose: () => void;
   /**
    * Persists the form. May return the newly created product so the
-   * quick-create flow () can hand it back to the caller via
+   * quick-create flow can hand it back to the caller via
    * `onCreated`. Existing callers that ignore the return value stay
    * backward compatible — TypeScript treats `Promise<Product | void>`
    * as compatible with a `Promise<void>` consumer.

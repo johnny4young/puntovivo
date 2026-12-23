@@ -12,7 +12,7 @@
  * refuses NULL rows so any row a previous build wrote stays invisible.
  *
  * Auth-checked users see unseen entries; the
- * Overlay primitive () surfaces the most recent unseen one,
+ * Overlay primitive surfaces the most recent unseen one,
  * and `markSeen` writes an ack so the same release does not repeat.
  *
  * Procedures:

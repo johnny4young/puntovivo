@@ -1,7 +1,7 @@
 /**
  * Pre-Fastify server configuration resolution.
  *
- * Runs before the Fastify instance is built: the  verbose-prod
+ * Runs before the Fastify instance is built: the verbose-prod
  * refusal, JWT-secret resolution (explicit vs auto-generated), the
  * Authority Node runtime resolution + bind host/port, the
  * site_hub LAN-bind hardening, and the effective CORS allow-list. Resolution

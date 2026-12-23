@@ -11,7 +11,7 @@
  * - **Electron**: prefer `window.electron.device.getId()` so the id
  * lives in the user's userData folder (survives browser cache
  * wipes). The Electron preload populates this in a follow-up
- * ticket (); for now we fall back to localStorage.
+ * ticket; for now we fall back to localStorage.
  * - **Web (browser)**: localStorage under the key
  * `puntovivo:deviceId`.
  *

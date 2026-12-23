@@ -21,7 +21,7 @@
  * entry, (c) add the module id (already gated by the modules manifest's
  * own exhaustiveness), (d) add i18n strings for `surfaces.<i18nKey>.*`.
  *
- * Mirrors the  module manifest pattern.  (Mexico
+ * Mirrors the module manifest pattern.  (Mexico
  * restaurant vertical) plugs real workflows into the existing shells
  * without forking the App component or introducing bespoke routing.
  *

@@ -113,7 +113,7 @@ export function buildFiscalQrPayload(input: BuildFiscalQrInput): string | null {
       });
     case 'CL':
       // TODO() — Chile SII TED hash. The CL pack ships
-      // `validateRut` + RUT catalog () but the XML DTE
+      // `validateRut` + RUT catalog but the XML DTE
       // serialization that produces the TED is parked. Until then
       // CL receipts render the status badge + document number but
       // no scannable QR. The receipt's status copy still tells the

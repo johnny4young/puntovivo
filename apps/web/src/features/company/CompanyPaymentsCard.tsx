@@ -24,7 +24,7 @@
  * so the read-side stays addressable; visual collapse is driven by the
  * `.pv-acc.open` recipe.
  *
- * Mirror-structural with `CompanyMxFiscalCard` () — same
+ * Mirror-structural with `CompanyMxFiscalCard` — same
  * glyph header + readiness chip + save CTA vocabulary. Lives inside
  * the `payments` tab on `CompanyPage`.
  *

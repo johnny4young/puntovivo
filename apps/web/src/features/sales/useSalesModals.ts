@@ -39,7 +39,7 @@ export interface UseSalesModalsParams {
   selectedRegisterAssignment: RegisterAssignment | null;
   /** The currently keyboard-selected history row, or null — drives the reprint shortcut. */
   selectedHistorySaleId: string | null;
-  /** Server-derived checkout reminders (), mapped to PreflightItems by the shell. */
+  /** Server-derived checkout reminders, mapped to PreflightItems by the shell. */
   checkoutReadinessItems: PreflightItem[];
   /** Read by `handleFastCash` to decide open-vs-bump; the value stays shell-owned. */
   isPaymentModalOpen: boolean;

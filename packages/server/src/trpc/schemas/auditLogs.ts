@@ -1,5 +1,5 @@
 /**
- * Audit Log Zod Schemas ().
+ * Audit Log Zod Schemas.
  *
  * @module trpc/schemas/auditLogs
  */

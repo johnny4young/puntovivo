@@ -155,7 +155,7 @@ export function sanitisePrintHtml(input: string): string {
     allowedTags: ALLOWED_TAGS,
     allowedAttributes: ALLOWED_ATTRIBUTES,
     // Style preserved verbatim — receipt CSS is operator-authored and
-    // already constrained by the template editor's allow-list ().
+    // already constrained by the template editor's allow-list.
     // Locking down individual declarations would force every existing
     // template through a re-validation pass; out of scope for .
     allowedStyles: {},

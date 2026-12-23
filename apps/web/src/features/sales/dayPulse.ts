@@ -2,7 +2,7 @@ import type { TFunction } from 'i18next';
 import { formatCurrency } from '@/lib/utils';
 
 /**
- * () — the fields the shareable day pulse consumes. A local
+ * The fields the shareable day pulse consumes. A local
  * structural type (instead of the router inference) so the pure builder
  * stays unit-testable without a tRPC harness; it matches the
  * `cashSessions.dayCloseSummary` payload by construction.
@@ -69,7 +69,7 @@ export function buildDayPulseText(summary: DayPulseSummary, t: TFunction): strin
   return lines.join('\n');
 }
 
-/** wa.me deep link for the pulse (v1 share channel per the  spec). */
+/** wa.me deep link for the pulse (v1 share channel per the spec). */
 export function buildWhatsAppShareUrl(text: string): string {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }

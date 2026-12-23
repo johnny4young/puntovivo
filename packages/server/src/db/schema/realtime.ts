@@ -24,7 +24,7 @@ import { sales } from './sales.js';
 import { restaurantTables } from './salesAux.js';
 
 // ============================================================================
-// KDS ORDERS ()
+// KDS ORDERS
 // ============================================================================
 
 export const kdsOrderStatusEnum = ['pending', 'ready', 'cancelled'] as const;
@@ -125,7 +125,7 @@ export const webVitalDeviceClassEnum = ['low', 'mid', 'high', 'unknown'] as cons
  * no tenant. It is ALWAYS derived server-side from the session, never from
  * client input (a public mutation must not trust a client-supplied tenant).
  * - `tenantPlan` is a forward-looking placeholder fixed to `'unknown'` until a
- * billing tier concept lands (); the column exists now so the future
+ * billing tier concept lands; the column exists now so the future
  * aggregation dashboard can slice by plan without a schema change.
  * - The table is write-optimised; the `(tenant_id, metric, created_at)` index
  * keeps the future per-tenant median / p95 queries cheap.

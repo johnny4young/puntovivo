@@ -169,7 +169,7 @@ describe('useSalesKeyboardShortcuts — Ctrl/Cmd guard lift', () => {
   });
 
   it('still fires Alt+P (focus product input) after the Ctrl guard was lifted', () => {
-    // Regression: the  refactor must not break existing
+    // Regression: the refactor must not break existing
     // Alt-based shortcuts that cashiers already depend on.
     renderHook(() => useSalesKeyboardShortcuts(defaultOptions));
     fireKey('p', { altKey: true });

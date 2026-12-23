@@ -3,7 +3,7 @@ import { assertOperatorSyncPayload } from '../../../services/sync/operator-polic
  * Sync router — conflict surface ( split).
  *
  * `sync.listConflicts` (manager/admin) + `sync.resolve` (admin). `resolve`
- * carries the  transaction-guarded `findEntity` check so a concurrent
+ * carries the transaction-guarded `findEntity` check so a concurrent
  * delete between the outer unsupported-entityType guard and the keepLocal /
  * merged write cannot leave the path resolving against stale data.
  *

@@ -435,7 +435,7 @@ export async function claimActiveDeviceIdentity(
 /**
  * Bump `last_seen_at` to track liveness. Cheap (one row update); the
  * Command Envelope middleware calls it on every successful critical
- * mutation so the Operations Center () can render device
+ * mutation so the Operations Center can render device
  * health later.
  */
 export async function markSeen(

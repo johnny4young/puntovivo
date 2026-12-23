@@ -14,7 +14,7 @@
  * PUNTOVIVO_HUB_URL          - Hub URL when authorityMode=hub_client ( plumbing)
  * PUNTOVIVO_SITE_ID          - Operator-supplied site identifier
  * PUNTOVIVO_DEVICE_ID        - Operator-supplied device identifier
- * PUNTOVIVO_ALLOWED_LAN_ORIGINS - CSV of CORS origins for site_hub LAN bind ()
+ * PUNTOVIVO_ALLOWED_LAN_ORIGINS - CSV of CORS origins for site_hub LAN bind
  * PORT               - Legacy alias for PUNTOVIVO_BIND_PORT (default: 8090)
  * HOST               - Legacy alias for PUNTOVIVO_BIND_HOST (default: 127.0.0.1)
  * DATABASE_URL       - SQLite database path (default: ./data/local.db)

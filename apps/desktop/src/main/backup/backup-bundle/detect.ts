@@ -1,4 +1,4 @@
-// /  — backup-file format detection + cleartext-SQLite probe
+// Backup-file format detection + cleartext-SQLite probe
 // ( slice 31). Pure 16-byte header reads; no connection, no key.
 
 import { open } from 'node:fs/promises';

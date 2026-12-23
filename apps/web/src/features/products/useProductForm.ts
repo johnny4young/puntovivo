@@ -26,7 +26,7 @@ type PricingInput = { marginPercent: number } | { marginAmount: number } | { pri
  * Inputs the form logic needs. Mirrors the subset of ProductFormModalProps
  * that drives react-hook-form: the mode + product seed the defaults, the
  * optional defaultName pre-fills create mode, and onSubmit / onCreated wire
- * the submit pipeline ().
+ * the submit pipeline.
  */
 export interface UseProductFormArgs {
   mode: ProductRole;
@@ -42,7 +42,7 @@ export interface UseProductFormArgs {
 
 /**
  * Owns the react-hook-form wiring for the product form: the `useForm`
- * instance (with the  create-mode `defaultName` prefill), the
+ * instance (with the create-mode `defaultName` prefill), the
  * `handleSubmit` wrapper that fires `onCreated` on create, the two
  * `useFieldArray` controllers, every pre-built `form.register(...)` field
  * config, the price/margin sync helpers, the base-unit + provider-duplicate

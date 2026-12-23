@@ -125,7 +125,7 @@ export type NewSitePeripheralRow = typeof sitePeripherals.$inferInsert;
 // HARDWARE OUTBOX (ESC/POS printer + cash drawer queue)
 // ============================================================================
 //
-// Mirror of `fiscal_outbox` () for peripheral I/O.  deferred
+// Mirror of `fiscal_outbox` for peripheral I/O.  deferred
 // this table to here because the two default drivers (`system` printer +
 // `manual` payment terminal) had no async fan-out. With 's `escpos`
 // driver landing real device I/O — which can fail recoverably on USB

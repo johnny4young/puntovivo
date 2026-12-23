@@ -1151,7 +1151,7 @@ describe('customerLedger.* router', () => {
   });
 
   // -------------------------------------------------------------------------
-  // customers.{create,update} — creditLimit round-trip ()
+  // customers.{create,update} — creditLimit round-trip
   // -------------------------------------------------------------------------
 
   describe('creditLimit on customers.{create,update}', () => {

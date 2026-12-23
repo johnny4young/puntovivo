@@ -1,5 +1,5 @@
 /**
- * Quotation Zod Schemas ().
+ * Quotation Zod Schemas.
  *
  * The first slice ships CRUD + status transitions only — convert-to-sale,
  * version history, margin analysis, and follow-up reminders are deferred to

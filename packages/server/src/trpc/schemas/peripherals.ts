@@ -112,7 +112,7 @@ export const printReceiptInput = z.object({
 });
 export type PrintReceiptInput = z.infer<typeof printReceiptInput>;
 
-// /  — role-aware cash drawer kick. Cashiers bind an
+// Role-aware cash drawer kick. Cashiers bind an
 // exact one-time approval; direct-authority roles omit it. Idempotent on
 // the hardware side (a stale retry just re-pulses the relay).
 export const kickCashDrawerInput = z.object({

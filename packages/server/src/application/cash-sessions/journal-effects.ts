@@ -2,7 +2,7 @@
  * Best-effort journal effect emission for the cash-session
  * use-cases.
  *
- * Mirror of `application/sales/journal-effects.ts` (). Kept as a
+ * Mirror of `application/sales/journal-effects.ts`. Kept as a
  * sibling module instead of cross-importing so each aggregate boundary
  * stays self-contained and discoverable: a future reader looking at
  * `application/cash-sessions/closeCashSession.ts` finds its effect

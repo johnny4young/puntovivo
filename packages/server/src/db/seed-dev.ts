@@ -126,10 +126,10 @@ export interface SeedDevOptions {
   /**
    * Country code para el tenant demo. Default `'CO'` para preservar
    * paridad con todos los tests + E2E existentes que asumen Colombia.
-   * `'MX'` activa el pack México () — flippea `tenantLocaleSettings.countryCode`,
+   * `'MX'` activa el pack México — flippea `tenantLocaleSettings.countryCode`,
    * setea el namespace `fiscal.mx.*` con valores de prueba, y deja
    * los seed sales emitiendo CFDI 4.0 vía `MexicoCFDIAdapter`.
-   * `'CL'` activa el pack Chile () — flippea
+   * `'CL'` activa el pack Chile — flippea
    * `tenantLocaleSettings.countryCode` a CL, currency a CLP, setea
    * el namespace `fiscal.cl.*` con valores de prueba, e inserta
    * CAFs fixture para TipoDTE 33, 39 y 61 (folios 1..100) para que
@@ -402,7 +402,7 @@ export async function seedDevData(
       .run();
   }
 
-  // ----- 3b. Fiscal placeholders () --------------------------------
+  // ----- 3b. Fiscal placeholders --------------------------------
   // The orchestrator skips emission when no active numbering resolution
   // exists for the sale site. Seed a DEE range per site for every sale and an
   // FEV range per site so checkout can offer a buyer-requested invoice.

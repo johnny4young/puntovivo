@@ -4,7 +4,7 @@
  * The analytics window default, the snapshot / result row caps, the SQL
  * length ceiling, the analytics-table allowlist + the forbidden-keyword
  * guard, and the public `copilotLimits` projection. Split out of
- * `copilot.ts` ().
+ * `copilot.ts`.
  *
  * @module services/ai/copilot/constants
  */

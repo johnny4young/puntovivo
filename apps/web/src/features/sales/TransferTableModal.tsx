@@ -58,7 +58,7 @@ export function TransferTableModal({ draft, onClose }: TransferTableModalProps) 
   // Selection state. The `<select>` value is either a real tableId or
   // the sentinel CLEAR_TABLE_VALUE. We map the sentinel back to `null`
   // on confirm — the server's `changeTable` mutation accepts
-  // `{ tableId: string | null }` per the  contract.
+  // `{ tableId: string | null }` per the contract.
   //
   // The parent (`SuspendedSalesPanel`) wraps this component with a
   // `key={draft?.id}` so React remounts a fresh instance whenever the

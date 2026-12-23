@@ -38,7 +38,7 @@
  * - TED.DD con RE, TD, F, FE, RR, RSR, MNT, IT1, CAF<DA>, TSTED.
  * - TED.FRMT placeholder vacío con algoritmo declarado.
  *
- * Cobertura DIFERIDA ():
+ * Cobertura DIFERIDA:
  *
  * - Firma XAdES sobre el Documento entero.
  * - TED.FRMT real con RSA de la RSAPK del CAF.

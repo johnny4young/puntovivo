@@ -458,7 +458,7 @@ export type NewWebhookDeliveryRow = typeof webhookDeliveries.$inferInsert;
 //
 // Captures the running receivable balance for a customer as signed
 // deltas. `sale` rows credit the balance when a sale closes with the
-// `credit` payment method (); `payment` rows debit it when the
+// `credit` payment method; `payment` rows debit it when the
 // customer abona; `adjustment` covers manual reconciliations.
 // Current balance = SUM(amount) WHERE customer_id = X (no denorm column
 // to avoid dual-write drift).

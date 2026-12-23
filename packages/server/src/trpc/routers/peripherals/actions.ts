@@ -383,7 +383,7 @@ export const peripheralsActionProcedures = {
           updatedAt: now,
         })
         .where(and(eq(hardwareOutbox.id, input.id), eq(hardwareOutbox.tenantId, ctx.tenantId)));
-      // Mirror of `sync.retry` (): no fire-and-forget tick —
+      // Mirror of `sync.retry`: no fire-and-forget tick —
       // the next periodic worker tick (30s default) drains the
       // requeued row. Avoids re-failing the row immediately when
       // the underlying transient error has not yet cleared.

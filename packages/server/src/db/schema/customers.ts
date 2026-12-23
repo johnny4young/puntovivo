@@ -263,11 +263,11 @@ export const customersRelations = relations(customers, ({ one, many }) => ({
 // ============================================================================
 
 /**
- * A customer's materialized point balance ( / ).
+ * A customer's materialized point balance.
  *
  * `points` is a ROLLUP of `loyalty_movements`, maintained only by
  * `services/loyalty.ts` inside the same transaction as the movement it
- * follows — same discipline as `cash_sessions.expected_balance` ():
+ * follows — same discipline as `cash_sessions.expected_balance`:
  * the ledger is the truth, the balance is the fast read. Parity
  * `points ≡ Σ(movements.points)` is pinned by `loyalty.test.ts`.
  */
@@ -298,7 +298,7 @@ export const loyaltyAccounts = sqliteTable(
 export const loyaltyMovementKindEnum = ['earn', 'redeem', 'adjust', 'revert', 'restore'] as const;
 
 /**
- * Append-only points ledger ( / ). Same posture as
+ * Append-only points ledger. Same posture as
  * `sale_item_lots`: every balance change leaves an auditable row carrying
  * its provenance (`saleId` when the sale path drove it, null for a manual
  * adjustment). Rows are NEVER updated or deleted — a reverted earn appends

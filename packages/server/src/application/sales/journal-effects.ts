@@ -54,7 +54,7 @@ export interface PersistedPaymentEffect {
 /**
  * Emit one journal effect row per entry. Calls are sequential so the
  * `operation_effects` rows land in the order the caller provided —
- * the Operations Center () renders effects ordered by
+ * the Operations Center renders effects ordered by
  * `created_at`, so a stable order keeps the trail readable.
  */
 export async function emitCompleteSaleEffects(

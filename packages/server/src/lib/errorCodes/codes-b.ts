@@ -193,7 +193,7 @@ export const SERVER_ERROR_CODES_B = {
    */
   AI_VOICE_COMMAND_UNRECOGNIZED: 'AI_VOICE_COMMAND_UNRECOGNIZED',
 
-  // --- module activation kernel () ---
+  // --- module activation kernel ---
   /**
    * The caller hit a procedure that requires a tenant module that
    * is currently deactivated. Distinct from a role-based FORBIDDEN
@@ -353,7 +353,7 @@ export const SERVER_ERROR_CODES_B = {
   /** Lines cannot move between checks priced at different tiers or billed to different customers. */
   RESTAURANT_SPLIT_TERMS_DIFFER: 'RESTAURANT_SPLIT_TERMS_DIFFER',
 
-  // --- kitchen display () ---
+  // --- kitchen display ---
   /**
    * `kds_orders` row not found for the (tenant, id) pair.
    * Mirrors the cross-tenant collapse contract: a card from another
@@ -375,7 +375,7 @@ export const SERVER_ERROR_CODES_B = {
   KDS_LINE_STATE_INVALID: 'KDS_LINE_STATE_INVALID',
   KDS_ORDER_LIMIT_EXCEEDED: 'KDS_ORDER_LIMIT_EXCEEDED',
 
-  // --- credit sales domain () ---
+  // --- credit sales domain ---
   /**
    * `completeSale` refused the credit-sale payload because the projected
    * balance (`currentBalance + grandTotal`) would exceed the customer's
