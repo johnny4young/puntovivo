@@ -2,17 +2,5 @@
   "schemaVersion": 1,
   "$comment": "Time-bounded acceptances for dependency advisories that the audit's own production-graph classifier proved not-runtime-reachable. This file is deliberately empty in the steady state: raising a narrow version floor in the overrides block of pnpm-workspace.yaml remains the normal remedy, and a disposition is only for a build-only advisory with no compatible patched release. A disposition never asserts reachability, it only records the human argument and the deadline; the gate refuses it outright when the classifier reports runtime-reachable or unknown, when the package name does not match, when the advisory has left the report, or when the review date has passed. See docs/SECURITY.md.",
   "owner": "platform-maintainers",
-  "dispositions": [
-    {
-      "category": "tooling-unreachable",
-      "reviewedOn": "2026-12-21",
-      "reviewBy": "2027-01-20",
-      "reason": "plist 3.1.1 predates the binary property-list recursion fix released in 5.0.1. The only patched lines are 5.x and 6.x, which are ESM-only major bumps; the CommonJS owners that pull plist 3.x (app-builder-lib and @electron/osx-sign under electron-builder and electron-forge) have not published a compatible release, so a narrow version floor would break macOS signing.",
-      "removalCriteria": "Remove once app-builder-lib and @electron/osx-sign publish releases that depend on plist 5.0.1 or newer and the workspace adopts them, or once the audit no longer reports GHSA-rwwr-mcmf-whxp.",
-      "reachabilityArgument": "plist is absent from every production manifest graph (web, server and desktop runtime dependencies); it is reached only through desktop devDependencies electron-builder and electron-forge, which run at packaging time on the build host. It is not imported by the Vite web bundle, the embedded server worker or the main process, and the vulnerable binary-plist parser only reads Info.plist files of the app being signed on the build machine, never operator or network input.",
-      "advisories": {
-        "GHSA-rwwr-mcmf-whxp": "plist"
-      }
-    }
-  ]
+  "dispositions": []
 }
