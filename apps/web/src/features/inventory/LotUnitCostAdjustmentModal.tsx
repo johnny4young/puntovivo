@@ -4,6 +4,7 @@ import { Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { invalidateGroups } from '@/lib/invalidateGroups';
 import { roundMoney } from '@/lib/money';
+import { ChipRadioGroup } from '@/features/sales/ChipRadioGroup';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
@@ -24,6 +25,9 @@ export interface LotUnitCostAdjustmentModalProps {
   onClose: () => void;
 }
 
+type CostBasis = 'unit' | 'total';
+const COST_BASES: readonly CostBasis[] = ['unit', 'total'];
+
 export function LotUnitCostAdjustmentModal({
   isOpen,
   lot,
@@ -35,22 +39,32 @@ export function LotUnitCostAdjustmentModal({
   const costInputId = useId();
   const reasonInputId = useId();
 
-  const [costDraft, setCostDraft] = useState(() => String(lot.unitCost));
-  const [reason, setReason] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-
   const currentValue =
     lot.carryingValueCents !== null
       ? lot.carryingValueCents / 100
       : roundMoney(lot.onHand * lot.unitCost);
+  const currentAmount = { unit: roundMoney(lot.unitCost), total: currentValue };
 
-  const parsedCost = Number(costDraft);
-  const hasValidCost = costDraft.trim() !== '' && Number.isFinite(parsedCost) && parsedCost >= 0;
-  const roundedCost = hasValidCost ? roundMoney(parsedCost) : null;
-  const isUnchanged = roundedCost === roundMoney(lot.unitCost);
-  const projectedValue =
-    roundedCost !== null && !isUnchanged ? roundMoney(lot.onHand * roundedCost) : currentValue;
-  const valueDelta = roundMoney(projectedValue - currentValue);
+  const [basis, setBasis] = useState<CostBasis>('unit');
+  const [draft, setDraft] = useState(() => String(currentAmount.unit));
+  const [reason, setReason] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const parsedAmount = Number(draft);
+  const amount =
+    draft.trim() !== '' && Number.isFinite(parsedAmount) && parsedAmount >= 0
+      ? roundMoney(parsedAmount)
+      : null;
+  const isUnchanged = amount === currentAmount[basis];
+  // The entered basis is exact and the other figure follows from it, as the server stores them.
+  let projected = currentAmount;
+  if (amount !== null && !isUnchanged) {
+    projected =
+      basis === 'total'
+        ? { unit: roundMoney(amount / lot.onHand), total: amount }
+        : { unit: amount, total: roundMoney(lot.onHand * amount) };
+  }
+  const valueDelta = roundMoney(projected.total - currentValue);
   const trimmedReason = reason.trim();
 
   const mutation = useCriticalMutation('inventoryLots.adjustUntouchedUnitCost', {
@@ -76,7 +90,7 @@ export function LotUnitCostAdjustmentModal({
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     setFormError(null);
-    if (!hasValidCost || roundedCost === null) {
+    if (amount === null) {
       setFormError(t('inventory:movements.lotCostAdjustment.costInvalid'));
       return;
     }
@@ -90,7 +104,7 @@ export function LotUnitCostAdjustmentModal({
     }
     mutation.mutate({
       lotId: lot.id,
-      newUnitCost: roundedCost,
+      ...(basis === 'total' ? { newTotalValue: amount } : { newUnitCost: amount }),
       expectedVersion: lot.valuationVersion,
       reason: trimmedReason,
     });
@@ -134,7 +148,7 @@ export function LotUnitCostAdjustmentModal({
         <dl className="grid grid-cols-3 gap-2 rounded-xl border border-line bg-surface-2/60 p-3 text-sm">
           <div>
             <dt className="text-xs text-secondary-500">
-              {t('inventory:movements.lotCostAdjustment.onHand')}
+              {t('inventory:movements.details.lotOnHand')}
             </dt>
             <dd className="font-medium text-secondary-900">{formatNumber(lot.onHand)}</dd>
           </div>
@@ -152,9 +166,29 @@ export function LotUnitCostAdjustmentModal({
           </div>
         </dl>
 
+        <ChipRadioGroup
+          name="lot-cost-basis"
+          legend={t('inventory:movements.lotCostAdjustment.basis')}
+          options={COST_BASES}
+          value={basis}
+          onChange={next => {
+            setBasis(next);
+            setDraft(String(currentAmount[next]));
+            setFormError(null);
+          }}
+          labelFor={option =>
+            option === 'total'
+              ? t('inventory:movements.lotCostAdjustment.basisTotal')
+              : t('inventory:movements.details.lotUnitCost')
+          }
+          testIdPrefix="lot-cost-basis"
+        />
+
         <div className="space-y-1.5">
           <label htmlFor={costInputId} className="block text-sm font-medium text-secondary-700">
-            {t('inventory:movements.lotCostAdjustment.newUnitCost')}
+            {basis === 'total'
+              ? t('inventory:movements.lotCostAdjustment.projectedValue')
+              : t('inventory:movements.lotCostAdjustment.newUnitCost')}
           </label>
           <input
             id={costInputId}
@@ -163,9 +197,9 @@ export function LotUnitCostAdjustmentModal({
             min={0}
             step="any"
             className="input w-full"
-            value={costDraft}
+            value={draft}
             onChange={e => {
-              setCostDraft(e.target.value);
+              setDraft(e.target.value);
               setFormError(null);
             }}
             disabled={mutation.isPending}
@@ -176,10 +210,12 @@ export function LotUnitCostAdjustmentModal({
         <dl className="grid grid-cols-2 gap-2 rounded-xl border border-line bg-surface p-3 text-sm">
           <div>
             <dt className="text-xs text-secondary-500">
-              {t('inventory:movements.lotCostAdjustment.projectedValue')}
+              {basis === 'total'
+                ? t('inventory:movements.lotCostAdjustment.newUnitCost')
+                : t('inventory:movements.lotCostAdjustment.projectedValue')}
             </dt>
             <dd className="font-semibold text-secondary-900" data-testid="lot-cost-projected-value">
-              {formatCurrency(projectedValue)}
+              {formatCurrency(basis === 'total' ? projected.unit : projected.total)}
             </dd>
           </div>
           <div>
@@ -200,6 +236,10 @@ export function LotUnitCostAdjustmentModal({
             </dd>
           </div>
         </dl>
+
+        <p className="text-xs text-secondary-600">
+          {t('inventory:movements.lotCostAdjustment.catalogNote')}
+        </p>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">

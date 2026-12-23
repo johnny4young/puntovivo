@@ -439,6 +439,57 @@ describe('InventoryMovementDetailsDrawer', () => {
     expect(invalidateMock).toHaveBeenCalledOnce();
   });
 
+  it('corrects by exact lot total when the unit cost cannot express it', async () => {
+    resolveSourceState = {
+      data: {
+        source: null,
+        lots: [
+          {
+            id: 'lot-1',
+            lotNumber: 'L-1',
+            onHand: 1000,
+            unitCost: 0.04,
+            carryingValueCents: 3550,
+            valuationVersion: 1,
+            blockedReason: null,
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    render(
+      <ToastProvider>
+        <InventoryMovementDetailsDrawer item={item} onClose={vi.fn()} />
+      </ToastProvider>
+    );
+    fireEvent.click(screen.getByTestId('adjust-lot-cost-lot-1'));
+    await screen.findByTestId('lot-unit-cost-adjustment-form');
+    expect(screen.getByText(/catalog cost does not change/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Lot total' }));
+    const total = screen.getByLabelText('New value');
+    expect(total).toHaveValue(35.5);
+    fireEvent.change(screen.getByTestId('lot-unit-cost-reason'), {
+      target: { value: 'Typo in invoice line cost' },
+    });
+    fireEvent.submit(screen.getByTestId('lot-unit-cost-adjustment-form'));
+    expect(screen.getByTestId('lot-unit-cost-error')).toHaveTextContent(/must differ/i);
+    expect(mutateMock).not.toHaveBeenCalled();
+
+    fireEvent.change(total, { target: { value: '36.5' } });
+    expect(screen.getByTestId('lot-cost-projected-value')).toHaveTextContent('0.04');
+    expect(screen.getByTestId('lot-cost-delta-value')).toHaveTextContent(/\+.*1\.00/);
+    fireEvent.submit(screen.getByTestId('lot-unit-cost-adjustment-form'));
+    expect(mutateMock).toHaveBeenCalledWith({
+      lotId: 'lot-1',
+      newTotalValue: 36.5,
+      expectedVersion: 1,
+      reason: 'Typo in invoice line cost',
+    });
+    await waitFor(() => expect(invalidateMock).toHaveBeenCalled());
+  });
+
   it('has no serious accessibility violations', async () => {
     resolveSourceState = {
       data: {

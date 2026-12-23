@@ -234,19 +234,37 @@ function throwBlockedAdjustment(lotId: string, blockedReason: UntouchedLotBlocke
   });
 }
 
+/** The entered basis is authoritative; like a receipt, a total keeps its cents and only the unit cost rounds. */
+function resolveCorrectedCost(
+  lot: typeof inventoryLots.$inferSelect,
+  input: AdjustUntouchedUnitCostInput
+): { unitCost: number; valueCents: number } {
+  const value =
+    input.newTotalValue === undefined ? null : tryRoundMoneyToSafeCents(input.newTotalValue);
+  const unitCost = tryRoundMoneyToSafeCents(
+    value === null ? (input.newUnitCost ?? Number.NaN) : value / lot.onHand
+  );
+  if (unitCost === null) {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'LOT_COST_INVALID',
+      message: 'Lot cost must fit the exact supported cent range',
+      details: { lotId: lot.id },
+    });
+  }
+  return inventoryValueGuard(
+    () => ({
+      unitCost,
+      valueCents: toInventoryCents(value ?? legacyInventoryValue(lot.onHand, unitCost)),
+    }),
+    'LOT_COST_INVALID'
+  );
+}
+
 export function adjustUntouchedLotUnitCost(
   ctx: AdjustUntouchedLotUnitCostContext,
   input: AdjustUntouchedUnitCostInput
 ): AdjustUntouchedLotUnitCostResult {
-  const roundedUnitCost = tryRoundMoneyToSafeCents(input.newUnitCost);
-  if (roundedUnitCost === null || roundedUnitCost < 0) {
-    throwServerError({
-      trpcCode: 'BAD_REQUEST',
-      errorCode: 'LOT_COST_INVALID',
-      message: 'Lot unit cost must fit the exact supported cent range',
-      details: { lotId: input.lotId },
-    });
-  }
   const now = ctx.businessClock?.nowIso ?? new Date().toISOString();
   const reason = input.reason.trim();
 
@@ -273,27 +291,28 @@ export function adjustUntouchedLotUnitCost(
       const blockedReason = getUntouchedLotBlockedReason(tx, ctx.tenantId, lot);
       if (blockedReason) throwBlockedAdjustment(lot.id, blockedReason);
 
+      const oldValueCents = lot.carryingValueCents!;
+      const { unitCost: newUnitCost, valueCents: newValueCents } = resolveCorrectedCost(lot, input);
       // A receipt keeps its exact total, so re-entering the rounded cost would shift the value.
-      if (roundedUnitCost === roundMoney(lot.unitCost)) {
+      const isUnchanged =
+        input.newTotalValue === undefined
+          ? newUnitCost === roundMoney(lot.unitCost)
+          : newValueCents === oldValueCents;
+      if (isUnchanged) {
         throwServerError({
           trpcCode: 'BAD_REQUEST',
           errorCode: 'LOT_UNIT_COST_UNCHANGED',
-          message: 'The new unit cost matches the current lot cost',
-          details: { lotId: lot.id, unitCost: lot.unitCost },
+          message: 'The correction matches the current lot cost',
+          details: { lotId: lot.id, unitCost: lot.unitCost, carryingValueCents: oldValueCents },
         });
       }
 
-      const oldValueCents = lot.carryingValueCents!;
-      const newValueCents = inventoryValueGuard(
-        () => toInventoryCents(legacyInventoryValue(lot.onHand, roundedUnitCost)),
-        'LOT_COST_INVALID'
-      );
       const deltaCents = newValueCents - oldValueCents;
 
       const { changes } = tx
         .update(inventoryLots)
         .set({
-          unitCost: roundedUnitCost,
+          unitCost: newUnitCost,
           carryingValueCents: newValueCents,
           valuationQuantity: lot.onHand,
           syncStatus: 'pending',
@@ -354,7 +373,7 @@ export function adjustUntouchedLotUnitCost(
           onHand: lot.onHand,
         },
         after: {
-          unitCost: roundedUnitCost,
+          unitCost: newUnitCost,
           carryingValueCents: newValueCents,
           onHand: lot.onHand,
         },
@@ -385,7 +404,7 @@ export function adjustUntouchedLotUnitCost(
           productId: lot.productId,
           lotNumber: lot.lotNumber,
           onHand: lot.onHand,
-          unitCost: roundedUnitCost,
+          unitCost: newUnitCost,
           carryingValueCents: newValueCents,
           valuationQuantity: lot.onHand,
           valuationVersion: updatedVersion,
@@ -413,7 +432,7 @@ export function adjustUntouchedLotUnitCost(
         productId: lot.productId,
         onHand: lot.onHand,
         previousUnitCost: lot.unitCost,
-        unitCost: roundedUnitCost,
+        unitCost: newUnitCost,
         previousValueCents: oldValueCents,
         carryingValueCents: newValueCents,
         deltaCents,

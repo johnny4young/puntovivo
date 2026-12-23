@@ -577,7 +577,7 @@ export const SERVER_ERROR_CODES_A = {
   LOT_UNIT_COST_ADJUSTMENT_BLOCKED: 'LOT_UNIT_COST_ADJUSTMENT_BLOCKED',
   /** Originating purchase is linked to a supplier payable invoice (open or paid). */
   LOT_UNIT_COST_ADJUSTMENT_PAYABLE_LINKED: 'LOT_UNIT_COST_ADJUSTMENT_PAYABLE_LINKED',
-  /** Requested unit cost matches the lot's current cost with zero value delta. */
+  /** Requested unit cost or lot value matches the lot's current one. */
   LOT_UNIT_COST_UNCHANGED: 'LOT_UNIT_COST_UNCHANGED',
   /** the lot cannot receive an expiry-discount suggestion: no
    * expiry date, already expired, depleted, inactive, or outside the tier

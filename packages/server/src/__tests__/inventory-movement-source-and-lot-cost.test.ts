@@ -64,6 +64,13 @@ const adjust = (
     expectedVersion,
     reason: 'Error de digitación al recibir',
   });
+const adjustTotal = (lotId: string, newTotalValue: number) =>
+  as().inventoryLots.adjustUntouchedUnitCost({
+    lotId,
+    newTotalValue,
+    expectedVersion: readLot(lotId).valuationVersion,
+    reason: 'Error de digitación al recibir',
+  });
 const failsWith = (errorCode: string) => ({ cause: expect.objectContaining({ errorCode }) });
 
 function createProduct(owner = tenantId) {
@@ -146,11 +153,36 @@ async function buyLot() {
 }
 type BoughtLot = Awaited<ReturnType<typeof buyLot>>;
 
-const sell = (productId: string) =>
+/** 1,000 units for 35.50: no 2-decimal unit cost multiplies back to that total. */
+async function buyUnevenLot() {
+  const productId = createProduct();
+  const db = getDatabase();
+  const boxId = nanoid();
+  db.insert(units).values({ id: boxId, tenantId, name: boxId, abbreviation: boxId }).run();
+  db.insert(unitXProduct)
+    .values({ id: nanoid(), productId, unitId: boxId, equivalence: 1000, price: 50 })
+    .run();
+  const purchase = await as().purchases.create({
+    providerId,
+    items: [
+      {
+        productId,
+        unitId: boxId,
+        quantity: 1,
+        costPerUnit: 35.5,
+        lotReceipts: [{ lotNumber: 'L-1', baseQuantity: 1000, expiresAt: null }],
+      },
+    ],
+  });
+  const lot = db.select().from(inventoryLots).where(eq(inventoryLots.productId, productId)).get()!;
+  return { productId, purchase, lot };
+}
+
+const sell = (productId: string, quantity = 1) =>
   as().sales.create({
-    items: [{ productId, unitId, quantity: 1, unitPrice: 30 }],
+    items: [{ productId, unitId, quantity, unitPrice: 30 }],
     paymentMethod: 'cash',
-    amountReceived: 30,
+    amountReceived: 30 * quantity,
   });
 
 async function returnSale(saleId: string) {
@@ -169,7 +201,7 @@ const transfer = (productId: string, lotId: string, fromSiteId: string, toSiteId
     items: [{ productId, quantity: 1, lotAllocations: [{ lotId, quantity: 1 }] }],
   });
 
-async function returnToSupplier(purchaseId: string) {
+async function returnToSupplier(purchaseId: string, baseQuantity = 1) {
   const { items } = await as().purchases.getById({ id: purchaseId });
   const itemLot = getDatabase()
     .select()
@@ -183,7 +215,7 @@ async function returnToSupplier(purchaseId: string) {
       {
         purchaseItemId: items[0]!.id,
         quantity: 1,
-        lotAllocations: [{ purchaseItemLotId: itemLot.id, baseQuantity: 1 }],
+        lotAllocations: [{ purchaseItemLotId: itemLot.id, baseQuantity }],
       },
     ],
   });
@@ -541,25 +573,7 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
   });
 
   it('rejects the current cost even when the receipt total does not match it exactly', async () => {
-    const productId = createProduct();
-    const db = getDatabase();
-    const boxId = nanoid();
-    db.insert(units).values({ id: boxId, tenantId, name: 'Caja x1000', abbreviation: 'CJM' }).run();
-    db.insert(unitXProduct)
-      .values({ id: nanoid(), productId, unitId: boxId, equivalence: 1000, price: 50 })
-      .run();
-    await as().purchases.create({
-      providerId,
-      items: [
-        {
-          productId,
-          unitId: boxId,
-          quantity: 1,
-          costPerUnit: 35.5,
-          lotReceipts: [{ lotNumber: 'L-1', baseQuantity: 1000, expiresAt: null }],
-        },
-      ],
-    });
+    const { productId } = await buyUnevenLot();
     const { lots } = await resolve(findMovement(productId, 'purchase').id);
     expect(lots[0]).toMatchObject({ unitCost: 0.04, carryingValueCents: 3550 });
 
@@ -568,6 +582,70 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
     );
     expect(readLot(lots[0]!.id).carryingValueCents).toBe(3550);
   });
+
+  it('keeps a corrected lot total to the cent and leaves no residue once the lot is sold', async () => {
+    const { productId, lot } = await buyUnevenLot();
+    await expect(adjustTotal(lot.id, 36.5)).resolves.toMatchObject({
+      unitCost: 0.04,
+      previousValueCents: 3550,
+      carryingValueCents: 3650,
+      deltaCents: 100,
+    });
+    expect(readLot(lot.id)).toMatchObject({ unitCost: 0.04, carryingValueCents: 3650 });
+    const audit = getDatabase()
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, lot.id))
+      .get()!;
+    expect(audit.before).toMatchObject({ unitCost: 0.04, carryingValueCents: 3550 });
+    expect(audit.after).toMatchObject({ unitCost: 0.04, carryingValueCents: 3650 });
+    await expect(adjustTotal(lot.id, 36.5)).rejects.toMatchObject(
+      failsWith('LOT_UNIT_COST_UNCHANGED')
+    );
+
+    await sell(productId, 333);
+    await sell(productId, 667);
+    const soldCents = getDatabase()
+      .select()
+      .from(inventoryMovements)
+      .where(and(eq(inventoryMovements.productId, productId), eq(inventoryMovements.type, 'sale')))
+      .all()
+      .reduce((sum, movement) => sum + movement.inventoryValueDeltaCents!, 0);
+    expect(soldCents).toBe(-3650);
+    expect(readLot(lot.id)).toMatchObject({ onHand: 0, carryingValueCents: 0 });
+    await assertTenantDbConsistency(getDatabase(), tenantId);
+  });
+
+  it('returns a lot to the supplier at its corrected total', async () => {
+    const { productId, purchase, lot } = await buyUnevenLot();
+    await adjustTotal(lot.id, 36.5);
+    await returnToSupplier(purchase.id, 1000);
+    expect(findMovement(productId, 'return').inventoryValueDeltaCents).toBe(-3650);
+    expect(readLot(lot.id)).toMatchObject({ onHand: 0, carryingValueCents: 0 });
+    await assertTenantDbConsistency(getDatabase(), tenantId);
+  });
+
+  it('derives the unit cost from the total by the receipt rule', async () => {
+    const { lot } = await buyLot();
+    await adjustTotal(lot.id, 50.03);
+    expect(readLot(lot.id)).toMatchObject({ unitCost: 10.01, carryingValueCents: 5003 });
+  });
+
+  it.each([{}, { newUnitCost: 12, newTotalValue: 60 }])(
+    'requires exactly one basis per correction (%j)',
+    async basis => {
+      const { lot } = await buyLot();
+      await expect(
+        as().inventoryLots.adjustUntouchedUnitCost({
+          lotId: lot.id,
+          ...basis,
+          expectedVersion: lot.valuationVersion,
+          reason: 'Error de digitación al recibir',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(readLot(lot.id)).toMatchObject({ unitCost: 10, carryingValueCents: 5000 });
+    }
+  );
 
   it('rejects a correction made from a card another user already changed', async () => {
     const { lot, movement } = await buyLot();
