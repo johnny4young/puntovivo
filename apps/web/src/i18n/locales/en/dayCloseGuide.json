@@ -42,7 +42,9 @@
       "other": "Other"
     },
     "noteLabel": "What happened",
-    "save": "Save"
+    "save": "Save",
+    "cashierNoteTitle": "Cashier note",
+    "cashierNoteMeta": "{{name}} · {{time}}"
   },
   "drafts": {
     "pending": "Suspended sale · {{name}} · {{amount}}",

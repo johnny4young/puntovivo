@@ -252,4 +252,33 @@ describe('GuidedDayCloseSheet', () => {
     expect(text).not.toContain('Domicilio');
     expect(text).not.toContain('Andrés');
   });
+
+  it('shows the cashier closing note read-only above the reason chips without unlocking the blocker', () => {
+    const checklist = closeChecklistFixture();
+    state.checklist = closeChecklistFixture({
+      sessions: [
+        {
+          ...checklist.sessions[0]!,
+          cashierClosingNote: 'Billete deteriorado guardado aparte',
+          cashierClosingNoteAt: '2026-11-11T19:08:00.000Z',
+        },
+        checklist.sessions[1]!,
+      ],
+    });
+    renderSheet();
+
+    const row = screen.getByTestId('day-close-row-difference-session-1');
+    const noteCard = screen.getByTestId('day-close-cashier-note-session-1');
+    expect(row).toHaveAttribute('data-state', 'todo');
+    expect(noteCard).toHaveTextContent('Cashier note');
+    expect(noteCard).toHaveTextContent('Andrés Rojas');
+    expect(noteCard).toHaveTextContent('Billete deteriorado guardado aparte');
+
+    // Rendered before the manager reason chips group inside the same row.
+    const reasonGroup = within(row).getByRole('group');
+    expect(
+      Boolean(noteCard.compareDocumentPosition(reasonGroup) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+    expect(screen.queryByTestId('day-close-cashier-note-session-2')).not.toBeInTheDocument();
+  });
 });

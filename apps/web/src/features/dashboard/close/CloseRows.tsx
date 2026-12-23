@@ -47,6 +47,7 @@ export function CloseRow({
   state,
   title,
   detail,
+  beforeActions,
   actions,
   testId,
   children,
@@ -54,6 +55,7 @@ export function CloseRow({
   state: RowState;
   title: ReactNode;
   detail?: ReactNode;
+  beforeActions?: ReactNode;
   actions?: ReactNode;
   testId: string;
   children?: ReactNode;
@@ -69,6 +71,7 @@ export function CloseRow({
         <p className="text-[16.5px] font-semibold text-fg1">{title}</p>
         {detail && <p className="text-sm text-fg3">{detail}</p>}
       </div>
+      {beforeActions}
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       {children}
     </li>
@@ -163,6 +166,24 @@ export function DifferenceRow({
                 time: formatTime(session.closedAt),
               })
             : undefined
+      }
+      beforeActions={
+        session.cashierClosingNote && session.cashierClosingNoteAt ? (
+          <div className="w-full pl-10" data-testid={`day-close-cashier-note-${session.id}`}>
+            <div className="rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-fg3">
+                <span>{t('difference.cashierNoteTitle')}</span>
+                <span>
+                  {t('difference.cashierNoteMeta', {
+                    name: session.cashierName,
+                    time: formatTime(session.cashierClosingNoteAt),
+                  })}
+                </span>
+              </div>
+              <p className="mt-1 whitespace-pre-wrap text-fg1">{session.cashierClosingNote}</p>
+            </div>
+          </div>
+        ) : undefined
       }
       actions={
         !frozen && (

@@ -45,7 +45,7 @@ type DayCloseReport = inferRouterOutputs<AppRouter>['reports']['dayClose']['prev
 type ReadinessCode = DayCloseReport['readiness']['warnings'][number];
 /** -141b — manager report with immutable sign-off evidence. */
 export function DayCloseReportPage() {
-  const { t } = useTranslation(['reports', 'errors']);
+  const { t, i18n } = useTranslation(['reports', 'errors', 'dayCloseGuide']);
   const toast = useToast();
   const utils = trpc.useUtils();
   const { user } = useAuth();
@@ -118,6 +118,15 @@ export function DayCloseReportPage() {
       extra: () => dayCloseMeasurement.recordValidationError(),
     }),
   });
+  const cashierNoteTimeFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(i18n.language, {
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: report?.timeZone ?? locale.timezone,
+      }),
+    [i18n.language, locale.timezone, report?.timeZone]
+  );
   const isLoading =
     signoffQuery.isPending || (signoffQuery.isSuccess && !signoff && reportQuery.isPending);
   const queryError = signoffQuery.error ?? reportQuery.error;
@@ -485,6 +494,46 @@ export function DayCloseReportPage() {
                   value={String(report.cash.openSessions)}
                 />
               </div>
+              {report.cash.cashierNotes && report.cash.cashierNotes.length > 0 && (
+                <div className="mt-4 space-y-2.5" data-testid="day-close-cashier-notes">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-secondary-500">
+                    {t('dayClose.cashierNotes.title')}
+                  </p>
+                  <ul className="space-y-2">
+                    {report.cash.cashierNotes.map(item => (
+                      <li
+                        key={item.sessionId}
+                        className="rounded-xl border border-secondary-200 bg-secondary-50/70 p-3 text-sm"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary-600">
+                          <span className="font-semibold text-secondary-900">
+                            {item.registerName} ·{' '}
+                            {item.cashierName ?? t('dayClose.cashierNotes.unknownCashier')}
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {formatReportMoney(item.overShort, report.currencyCode)} ·{' '}
+                            {cashierNoteTimeFormatter.format(new Date(item.recordedAt))}
+                          </span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap text-secondary-900">{item.note}</p>
+                        {item.differenceReason && (
+                          <p className="mt-1.5 text-xs text-secondary-600">
+                            {t('dayClose.cashierNotes.verdict', {
+                              reason: t(
+                                `dayCloseGuide:difference.reasons.${item.differenceReason}`,
+                                {
+                                  defaultValue: item.differenceReason,
+                                }
+                              ),
+                            })}
+                            {item.differenceNote ? ` — ${item.differenceNote}` : ''}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </section>
 
             {report.fiscal.total > 0 && (

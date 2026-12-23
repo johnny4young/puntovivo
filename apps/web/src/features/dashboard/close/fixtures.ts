@@ -81,6 +81,8 @@ export function closeChecklistFixture(overrides: Partial<CloseChecklist> = {}): 
         hasDifference: true,
         differenceReason: null,
         differenceNote: null,
+        cashierClosingNote: null,
+        cashierClosingNoteAt: null,
       },
       {
         id: 'session-2',
@@ -95,6 +97,8 @@ export function closeChecklistFixture(overrides: Partial<CloseChecklist> = {}): 
         hasDifference: true,
         differenceReason: 'wrong_change',
         differenceNote: null,
+        cashierClosingNote: null,
+        cashierClosingNoteAt: null,
       },
     ],
     drafts: [

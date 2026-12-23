@@ -33,6 +33,18 @@ export {
 } from './handoffs.js';
 export { explainCashDifference, type ExplainCashDifferenceInput } from './explainDifference.js';
 export {
+  CASHIER_CLOSING_NOTE_WINDOW_MS,
+  evaluateCashierClosingNoteEligibility,
+  type CashierClosingNoteDenialCode,
+  type CashierClosingNoteEligibility,
+} from './cashierClosingNoteEligibility.js';
+export {
+  submitCashierClosingNote,
+  type SubmitCashierClosingNoteContext,
+  type SubmitCashierClosingNoteInput,
+  type SubmitCashierClosingNoteResult,
+} from './submitCashierClosingNote.js';
+export {
   getPendingChecksForSession,
   getPendingFiscalForSession,
   getPendingPaymentForSession,

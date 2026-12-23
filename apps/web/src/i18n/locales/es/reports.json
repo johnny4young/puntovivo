@@ -199,6 +199,11 @@
       "events_one": "{{count}} evento",
       "events_other": "{{count}} eventos"
     },
+    "cashierNotes": {
+      "title": "Notas de cierre del cajero",
+      "unknownCashier": "Cajero",
+      "verdict": "Dictamen: {{reason}}"
+    },
     "payments": {
       "method": "Medio de pago",
       "transactions": "Transacciones",

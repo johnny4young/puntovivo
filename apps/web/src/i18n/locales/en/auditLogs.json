@@ -79,6 +79,7 @@
     "cash_session.handoff_receive": "Register received",
     "cash_session.handoff_superseded": "Register handoff replaced by a direct open",
     "cash_session.explain_difference": "Cash difference explained",
+    "cash_session.cashier_closing_note": "Cashier closing note recorded",
     "inventory.adjust_stock": "Stock adjusted",
     "inventory.revalue": "Inventory revalued",
     "inventory_lot.adjust_unit_cost": "Lot unit cost adjusted",

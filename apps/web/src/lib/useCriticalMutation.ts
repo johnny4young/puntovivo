@@ -95,6 +95,7 @@ export type CriticalCommandPath =
   | 'cashSessions.startHandoff'
   | 'cashSessions.receiveHandoff'
   | 'cashSessions.explainDifference'
+  | 'cashSessions.submitCashierClosingNote'
   | 'inventory.adjustStock'
   | 'inventory.createMovement'
   | 'inventoryLots.receive'

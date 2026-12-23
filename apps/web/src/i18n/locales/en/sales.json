@@ -241,6 +241,18 @@
         "streak_one": "🔥 {{count}} day balancing the register",
         "streak_other": "🔥 {{count}} days balancing the register"
       },
+      "cashierNote": {
+        "title": "Cashier shift note",
+        "label": "Context for the manager (optional)",
+        "placeholder": "Note what happened during the shift, such as a change issue or damaged bill.",
+        "counter": "{{count}}/{{max}}",
+        "skip": "Skip / Finish",
+        "save": "Save shift note",
+        "saving": "Saving…",
+        "savedTitle": "Shift note saved",
+        "savedMeta": "Recorded at {{time}}",
+        "errorTitle": "Could not save shift note"
+      },
       "finish": "Done"
     },
     "movementForm": {

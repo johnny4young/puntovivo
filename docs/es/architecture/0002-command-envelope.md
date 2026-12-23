@@ -121,6 +121,7 @@ Agregar uno exige ADR sustituto o modificación documentada aquí.
 - `cashSessions.recordMovement` (para `paid_in`, `paid_out`, `skim` y `replenishment`)
 - `cashSessions.startHandoff` y `cashSessions.receiveHandoff` (relevo de caja, ADR-0036)
 - `cashSessions.explainDifference` (motivo de la diferencia de una caja cerrada, manager/admin)
+- `cashSessions.submitCashierClosingNote` (nota única del cajero titular sobre una caja cerrada con diferencia)
 
 **Informes y certificaciones**
 

@@ -161,6 +161,8 @@ Adding to this list requires a superseding ADR or a documented amendment here.
   register handoff, ADR-0036)
 - `cashSessions.explainDifference` (manager/admin reason for a closed
   over/short)
+- `cashSessions.submitCashierClosingNote` (one-time note from the owning
+  cashier on a closed over/short)
 
 **Reports / attestations**
 

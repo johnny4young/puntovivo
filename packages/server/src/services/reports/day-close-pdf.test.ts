@@ -113,6 +113,51 @@ function extractPdfText(pdf: Buffer): string {
   return `${combined}\n${tjText}`;
 }
 
+/** The bytes jsPDF writes for WinAnsi text, read back as latin1. */
+function toLatin1(text: string): string {
+  const winAnsi: Record<string, number> = { '€': 0x80, '“': 0x93, '”': 0x94, '–': 0x96, '—': 0x97 };
+  return Array.from(text, char => String.fromCharCode(winAnsi[char] ?? char.charCodeAt(0))).join(
+    ''
+  );
+}
+
+type CashierNote = NonNullable<ComprehensiveDayCloseReport['cash']['cashierNotes']>[number];
+
+/** Every printed text block: its lines, its left edge and the baseline of its last line. */
+async function renderNoteBlocks(...notes: Array<Partial<CashierNote>>) {
+  const pdf = await renderDayClosePdf({
+    tenantName: 'Puntovivo Test Store',
+    report: {
+      ...report,
+      cash: {
+        ...report.cash,
+        cashierNotes: notes.map((note, index) => ({
+          sessionId: `session-${index}`,
+          registerName: 'Caja 1',
+          cashierName: 'Andrés Rojas',
+          overShort: -5_000,
+          note: 'Billete dañado en el sobre 2',
+          recordedAt: '2026-07-14T23:10:00.000Z',
+          differenceReason: 'wrong_change',
+          differenceNote: 'Verificado',
+          ...note,
+        })),
+      },
+    },
+    reportHash: 'c'.repeat(64),
+    signedByName: 'María Manager',
+    signedAt: '2026-07-15T03:00:00.000Z',
+    signatureMethod: 'pin',
+    locale: locale('es'),
+  });
+  return [...extractPdfText(pdf).matchAll(/^BT\n([\s\S]*?)\nET$/gm)].map(([, block]) => {
+    const lines = [...block!.matchAll(/\((.*)\) Tj/g)].map(match => match[1]!);
+    const [, x, y] = block!.match(/([\d.-]+) ([\d.-]+) Td/)!;
+    const leading = Number(block!.match(/([\d.]+) TL/)?.[1] ?? 0);
+    return { lines, x: Number(x), lastBaseline: Number(y) - leading * (lines.length - 1) };
+  });
+}
+
 describe('day-close PDF renderer', () => {
   it('renders a deterministic, bounded PDF carrying the evidence identity', async () => {
     const first = await render('en');
@@ -252,5 +297,58 @@ describe('day-close PDF renderer', () => {
     expect(textEn).toContain('Pending transfer confirmations');
     expect(textEn).toContain('Rejected transfers');
     expect(textEn).toContain('Unapplied transfer deposits');
+  });
+
+  it('keeps the manager reason on the page whatever the cashier writes', async () => {
+    const blocks = await renderNoteBlocks(
+      { note: `NOTESTART${'\n'.repeat(80)}NOTEEND` },
+      ...Array.from({ length: 12 }, () => ({ note: 'W'.repeat(500) }))
+    );
+    expect(blocks.map(block => block.lines.join(' '))).toEqual(
+      expect.arrayContaining(
+        ['NOTESTART NOTEEND', 'Cambio mal entregado — Verificado'].map(toLatin1)
+      )
+    );
+    expect(blocks.filter(block => block.lines[0] === 'Dictamen del encargado')).toHaveLength(13);
+    expect(Math.min(...blocks.map(block => block.lastBaseline))).toBeGreaterThan(0);
+  });
+
+  it('never prints a cashier note as the manager reason', async () => {
+    const forged = 'Dictamen del encargado: Cambio mal entregado';
+    const blocks = await renderNoteBlocks({
+      note: `No sé\n${forged}`,
+      differenceReason: 'other',
+      differenceNote: 'Sin soporte',
+    });
+    const at = (text: string) =>
+      blocks.findIndex(block => block.lines.join(' ') === toLatin1(text));
+
+    expect(blocks[at('Nota del cajero') + 1]?.lines).toEqual([toLatin1(`No sé ${forged}`)]);
+    expect(blocks[at('Dictamen del encargado') + 1]?.lines).toEqual([
+      toLatin1('Otro — Sin soporte'),
+    ]);
+  });
+
+  it('replaces only the characters the PDF font cannot print', async () => {
+    const lines = (await renderNoteBlocks({ note: 'Faltó ≈ $5.000 😀 → “sobre” 2 – €1' })).flatMap(
+      block => block.lines
+    );
+    expect(lines).toContain(toLatin1('Faltó ? $5.000 ? ? “sobre” 2 – €1'));
+    expect(lines.join('')).not.toContain('\0');
+  });
+
+  it('wraps long register and cashier names beside the row label', async () => {
+    const blocks = await renderNoteBlocks({
+      registerName: 'Caja Principal Sucursal Norte',
+      cashierName: 'María Fernanda Rodríguez Gómez de la Santísima Trinidad',
+    });
+    const label = blocks.findIndex(block => block.lines[0] === 'Cajero');
+    const value = blocks[label + 1]!;
+    expect(value.x).toBeGreaterThan(blocks[label]!.x);
+    expect(value.lines.slice(0, 2).join(' ')).toBe(
+      toLatin1(
+        'Caja Principal Sucursal Norte · María Fernanda Rodríguez Gómez de la Santísima Trinidad'
+      )
+    );
   });
 });

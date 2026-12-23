@@ -82,6 +82,8 @@ export async function computeDayCloseChecklist(
       overShort: cashSessions.overShort,
       differenceReason: cashSessions.differenceReason,
       differenceNote: cashSessions.differenceNote,
+      cashierClosingNote: cashSessions.cashierClosingNote,
+      cashierClosingNoteAt: cashSessions.cashierClosingNoteAt,
     })
     .from(cashSessions)
     .innerJoin(users, eq(users.id, cashSessions.cashierId))
@@ -126,6 +128,8 @@ export async function computeDayCloseChecklist(
         hasDifference: closedInWindow && hasCashDifference(row.overShort),
         differenceReason: closedInWindow ? row.differenceReason : null,
         differenceNote: closedInWindow ? row.differenceNote : null,
+        cashierClosingNote: closedInWindow ? row.cashierClosingNote : null,
+        cashierClosingNoteAt: closedInWindow ? row.cashierClosingNoteAt : null,
       };
     }),
     drafts: draftRows.map(row => ({
