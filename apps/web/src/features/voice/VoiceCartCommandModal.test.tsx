@@ -293,7 +293,7 @@ describe('VoiceCartCommandModal ( slice 3)', () => {
       costUsd: 0.0002,
       durationMs: 600,
       provider: 'openai',
-      model: 'gpt-4.1-mini',
+      model: 'gpt-6-luna',
       auditLogId: 'a2',
       matches: [
         {
@@ -363,7 +363,7 @@ describe('VoiceCartCommandModal ( slice 3)', () => {
       costUsd: 0,
       durationMs: 100,
       provider: 'openai',
-      model: 'gpt-4.1-mini',
+      model: 'gpt-6-luna',
       auditLogId: 'a2',
       matches: [
         {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { anthropicProvider } from './anthropic.js';
-import { DEFAULT_PROVIDER_ID, getProvider, listProviders } from './registry.js';
+import { DEFAULT_PROVIDER_ID, getProvider, isRetiredModel, listProviders } from './registry.js';
+import type { AIProviderId } from './types.js';
 
 describe('ai/providers/registry', () => {
   describe('DEFAULT_PROVIDER_ID', () => {
@@ -56,5 +57,40 @@ describe('ai/providers/registry', () => {
       expect(byId.openai.defaultModelId).toBeTruthy();
       expect(byId.ollama.defaultModelId).toBeTruthy();
     });
+
+    it('solo avisa del retiro de modelos que todavía se pueden elegir', () => {
+      const openaiEntry = (now: Date) => listProviders(now).find(entry => entry.id === 'openai')!;
+      const before = openaiEntry(new Date('2027-01-13T23:59:59.999Z'));
+      expect(before.retiringModels).toHaveProperty(['gpt-4.1'], '2027-01-14');
+      // Retiring at OpenAI, but this app never offered it.
+      expect(before.retiringModels).not.toHaveProperty(['gpt-4o-2024-11-20']);
+
+      const after = openaiEntry(new Date('2027-01-14T00:00:00.000Z'));
+      expect(after.supportedModelIds).toEqual(['gpt-6-luna']);
+      expect(after).not.toHaveProperty('retiringModels');
+    });
+  });
+
+  describe('retiro de modelos', () => {
+    it('reconoce los modelos de OpenAI ya retirados', () => {
+      const now = new Date('2026-12-24T00:00:00.000Z');
+      expect(isRetiredModel(getProvider('openai'), 'gpt-4-turbo', now)).toBe(true);
+    });
+
+    it.each<AIProviderId>(['anthropic', 'openai', 'ollama'])(
+      'no usa por defecto en %s un modelo retirado ni con retiro anunciado',
+      id => {
+        const provider = getProvider(id);
+        const leaving = [
+          ...Object.keys(provider.retiringModels ?? {}),
+          ...(provider.retiredModelIds ?? []),
+        ];
+        expect(leaving).not.toContain(provider.defaultModelId);
+        expect(leaving).not.toContain(provider.defaultEmbeddingModelId);
+        if (provider.supportedModelIds) {
+          expect(provider.supportedModelIds).toContain(provider.defaultModelId);
+        }
+      }
+    );
   });
 });
