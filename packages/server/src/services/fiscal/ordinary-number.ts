@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { fiscalDocuments, fiscalOutbox } from '../../db/schema.js';
 
 /**
@@ -16,6 +16,21 @@ export const ordinaryDocumentNumber = sql<string | null>`NULLIF((
   ORDER BY ${fiscalOutbox.createdAt}
   LIMIT 1
 ), ${fiscalDocuments.documentNumber})`;
+
+/**
+ * Due date the newest attempt of the document declares for its credit part, null
+ * when it froze none. Select it from `fiscal_documents`.
+ */
+export const creditDueDate = sql<string | null>`(
+  SELECT json_extract(${fiscalOutbox.payload}, '$.adapterInput.creditDueDate')
+  FROM ${fiscalOutbox}
+  WHERE ${and(
+    eq(fiscalOutbox.fiscalDocumentId, fiscalDocuments.id),
+    eq(fiscalOutbox.tenantId, fiscalDocuments.tenantId)
+  )}
+  ORDER BY ${desc(fiscalOutbox.createdAt)}, ${desc(fiscalOutbox.id)}
+  LIMIT 1
+)`;
 
 /** DIAN contingency type (`03`, `04` or `08`) the document was signed under; null for an ordinary one. */
 export const contingencyType = sql<

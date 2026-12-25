@@ -85,7 +85,7 @@ import { isModuleActiveInSettings } from '../modules/manifest.js';
 import {
   hydrateLegacyHeaderCharges,
   readLiveTenantSettings,
-  splitIssueTimestamp,
+  restampIssueInput,
 } from './orchestrator/helpers.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import {
@@ -797,7 +797,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         // Stored before signing, so every later attempt signs the same issue time.
         const restampedAt = new Date(now());
         const locale = await resolveTenantLocale(db, row.tenantId);
-        adapterInput = { ...adapterInput, ...splitIssueTimestamp(restampedAt, locale.timezone) };
+        adapterInput = restampIssueInput(adapterInput, restampedAt, locale.timezone);
         const restampedPayload: FiscalOutboxPayload = { ...payload, adapterInput };
         db.transaction(
           tx => {

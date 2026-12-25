@@ -523,6 +523,7 @@ describe('receiptPrinter', () => {
           qrPayload: `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${realCufe}`,
           xmlRef: null,
           resolution: null,
+          creditDueDate: null,
           emittedAt: sale.createdAt,
           countryCode: 'CO',
         },
@@ -554,6 +555,7 @@ describe('receiptPrinter', () => {
           qrPayload: `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${realCufe}`,
           xmlRef: null,
           resolution: null,
+          creditDueDate: null,
           emittedAt: sale.createdAt,
           countryCode: 'CO',
         },
@@ -584,6 +586,7 @@ describe('receiptPrinter', () => {
           qrPayload: null,
           xmlRef: null,
           resolution: null,
+          creditDueDate: null,
           emittedAt: sale.createdAt,
           countryCode: 'CO',
         },
@@ -616,6 +619,7 @@ describe('receiptPrinter', () => {
           qrPayload: null,
           xmlRef: null,
           resolution: null,
+          creditDueDate: null,
           emittedAt: sale.createdAt,
           countryCode: 'CO',
         },
@@ -641,6 +645,7 @@ describe('receiptPrinter', () => {
           qrPayload: null,
           xmlRef: null,
           resolution: null,
+          creditDueDate: null,
           emittedAt: sale.createdAt,
           countryCode: 'CO',
         },
@@ -668,6 +673,7 @@ describe('receiptPrinter', () => {
             'https://verificacfdi.facturaelectronica.sat.gob.mx/?id=00000000-1111-2222-3333-444444444444',
           xmlRef: null,
           resolution: null,
+          creditDueDate: null,
           emittedAt: sale.createdAt,
           countryCode: 'MX',
         },
@@ -698,6 +704,7 @@ describe('receiptPrinter', () => {
           qrPayload: `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${localIdentifier}`,
           xmlRef: null,
           resolution: '18760000001 | OB 1-1000000 | 2026-01-01 - 2027-01-01',
+          creditDueDate: null,
           emittedAt: sale.createdAt,
           countryCode: 'CO',
         },
@@ -710,5 +717,34 @@ describe('receiptPrinter', () => {
     expect(html).toContain('18760000001');
     expect(html).not.toContain('class="receipt-fiscal-qr"');
     expect(html).not.toContain('Scan to verify on DIAN');
+  });
+
+  it.each([
+    ['prints the due date the document declares', '2027-01-24'],
+    ['prints no due date without a credit term', null],
+  ])('%s', async (_label, creditDueDate) => {
+    const html = await buildSaleReceiptHtml({
+      ...sale,
+      fiscalDocuments: [
+        {
+          id: 'fd_credit',
+          source: 'sale',
+          kind: 'DEE',
+          cufe: 'a1b2c3d4'.repeat(12),
+          documentNumber: 'OB0000000011',
+          contingencyType: null,
+          status: 'accepted',
+          maturity: 'mock',
+          qrPayload: null,
+          xmlRef: null,
+          resolution: null,
+          creditDueDate,
+          emittedAt: sale.createdAt,
+          countryCode: 'CO',
+        },
+      ],
+    });
+    expect(html.includes('Due date')).toBe(creditDueDate !== null);
+    if (creditDueDate) expect(html).toContain(`<span>${creditDueDate}</span>`);
   });
 });

@@ -28,7 +28,24 @@ const DIAN_POS_DOCUMENT_CODE = '20';
 /** DIAN caps every POS extension value at 100 characters. */
 const POS_EXTENSION_VALUE_MAX = 100;
 
-/** Map Puntovivo payment methods to DIAN Table 13.3.4.2 PaymentMeansCode and PaymentMeans ID (1=Contado, 2=Crédito). */
+/** Tenders the document declares; a payload without the list has only the dominant one. */
+function declaredTenders(
+  input: Pick<FiscalAdapterIssueInput, 'paymentMethod' | 'paymentMethods'>
+): Array<string | undefined> {
+  return input.paymentMethods?.length ? input.paymentMethods : [input.paymentMethod];
+}
+
+/** Whether part of the document is on credit, so it has a due date to declare. */
+export function declaresCredit(
+  input: Pick<FiscalAdapterIssueInput, 'paymentMethod' | 'paymentMethods'>
+): boolean {
+  return declaredTenders(input).includes('credit');
+}
+
+/**
+ * Map Puntovivo payment methods to DIAN Table 13.3.4.2 PaymentMeansCode and PaymentMeans ID
+ * (1=Contado, 2=Crédito). `card` does not record debit or credit, so it declares 48.
+ */
 export function mapPaymentMethodToDianPaymentMeans(paymentMethod: string | null | undefined): {
   paymentFormId: '1' | '2';
   paymentMeansCode: string;
@@ -40,17 +57,11 @@ export function mapPaymentMethodToDianPaymentMeans(paymentMethod: string | null 
   if (normalized === 'cash') {
     return { paymentFormId: '1', paymentMeansCode: '10' };
   }
-  if (normalized === 'debit' || normalized === 'debit_card') {
-    return { paymentFormId: '1', paymentMeansCode: '49' };
-  }
-  if (normalized === 'card' || normalized === 'credit_card') {
+  if (normalized === 'card') {
     return { paymentFormId: '1', paymentMeansCode: '48' };
   }
-  if (normalized === 'transfer' || normalized === 'bank_transfer') {
+  if (normalized === 'transfer') {
     return { paymentFormId: '1', paymentMeansCode: '47' };
-  }
-  if (normalized === 'nequi' || normalized === 'daviplata' || normalized === 'pse') {
-    return { paymentFormId: '1', paymentMeansCode: '42' };
   }
   return { paymentFormId: '1', paymentMeansCode: 'ZZZ' };
 }
@@ -197,14 +208,14 @@ function buildCustomerPartyXml(input: FiscalAdapterIssueInput): string {
 
 function buildPaymentMeansXml(input: FiscalAdapterIssueInput): string {
   // DIAN repeats the group per tender; the credit part goes first so no reader takes it as paid.
-  const groups = (input.paymentMethods?.length ? input.paymentMethods : [input.paymentMethod])
+  const groups = declaredTenders(input)
     .map(mapPaymentMethodToDianPaymentMeans)
     .sort((a, b) => b.paymentFormId.localeCompare(a.paymentFormId))
     .map(({ paymentFormId, paymentMeansCode }) => {
-      // DIAN rejects credit without a due date and no credit term is recorded: payable on demand.
+      // DIAN rejects credit without a due date; without a credit term it is payable on demand.
       const dueDateXml =
         paymentFormId === '2'
-          ? `<cbc:PaymentDueDate>${escapeXml(input.issueDate)}</cbc:PaymentDueDate>`
+          ? `<cbc:PaymentDueDate>${escapeXml(input.creditDueDate ?? input.issueDate)}</cbc:PaymentDueDate>`
           : '';
       return (
         `<cac:PaymentMeans>` +

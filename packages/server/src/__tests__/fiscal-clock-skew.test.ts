@@ -1121,6 +1121,87 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     expect(doc?.emittedAt).toBe(new Date(clock.nowMs - 120_000).toISOString());
   });
 
+  it.each([
+    ['raises an earlier due date to the new issue date', '2020-02-14', 'issueDate'],
+    ['keeps a later due date', '2099-12-31', '2099-12-31'],
+  ])('re-arming a sale intent %s', async (_label, creditDueDate, expected) => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-DUE-INTENT');
+    const adapterInput = () =>
+      (
+        getDatabase()
+          .select({ payload: fiscalEmissionIntents.payload })
+          .from(fiscalEmissionIntents)
+          .where(eq(fiscalEmissionIntents.id, intentId))
+          .get()!.payload as { adapterInput: FiscalAdapterIssueInput }
+      ).adapterInput;
+    patchIntentPayload(intentId, {
+      adapterInput: { ...adapterInput(), issueDate: '2020-01-15', creditDueDate },
+    });
+    getDatabase().transaction(
+      tx => rearmClockSkewBlockedIntents(tx, { tenantId: h.tenantId, countryCode: 'CO' }),
+      { behavior: 'immediate' }
+    );
+    const restamped = adapterInput();
+    expect(restamped.issueDate).not.toBe('2020-01-15');
+    expect(restamped.creditDueDate).toBe(expected === 'issueDate' ? restamped.issueDate : expected);
+  });
+
+  it.each([
+    ['raises the earlier due date of a sale', 'sale', '2020-02-14', 'issueDate'],
+    ['keeps the later due date of a sale', 'sale', '2099-12-31', '2099-12-31'],
+    // A note often leaves after its invoice fell due, and repeats that date.
+    ['keeps the earlier due date of a note', 'void', '2020-02-14', '2020-02-14'],
+  ] as const)(
+    'restamping a queued document %s',
+    async (_label, source, creditDueDate, expected) => {
+      const h = await seedTenant({
+        lastClockSkewMs: 0,
+        lastClockSkewMeasuredAt: new Date().toISOString(),
+      });
+      const documentId = await enqueueSale(h, 'CS-DUE-OUTBOX');
+      const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
+      getDatabase()
+        .update(fiscalOutbox)
+        .set({
+          payload: {
+            ...payload,
+            adapterInput: { ...payload.adapterInput, source, creditDueDate },
+          },
+        })
+        .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+        .run();
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const probe = { value: 600_000 };
+      const clock = { nowMs: Date.now() };
+      const { worker } = workerHarness(
+        async input => {
+          inputs.push(input);
+          return accepted(input);
+        },
+        probe,
+        clock
+      );
+      measureSkew(h.tenantId, 600_000, clock.nowMs);
+      await worker.tickOnce(h.tenantId);
+      probe.value = 5_000;
+      clock.nowMs += 120_000;
+      makeDue(documentId);
+      await worker.tickOnce(h.tenantId);
+
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]!.issueTime).not.toBe(payload.adapterInput.issueTime);
+      const dueDate = expected === 'issueDate' ? inputs[0]!.issueDate : expected;
+      expect(inputs[0]!.creditDueDate).toBe(dueDate);
+      expect(readOutbox(documentId)!.payload).toMatchObject({
+        adapterInput: { creditDueDate: dueDate },
+      });
+    }
+  );
+
   it('frees the circuit probe when the clock defers it, so sending resumes without a restart', async () => {
     const h = await seedTenant({
       lastClockSkewMs: 0,

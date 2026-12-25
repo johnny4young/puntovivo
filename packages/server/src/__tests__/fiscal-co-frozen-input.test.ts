@@ -3,11 +3,12 @@
  * @module __tests__/fiscal-co-frozen-input
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
 import {
+  customerLedgerEntries,
   customers,
   fiscalDocuments,
   fiscalEmissionIntents,
@@ -18,6 +19,9 @@ import {
   products,
   receiptTemplates,
   regimeTypes,
+  salePayments,
+  saleReturns,
+  sales,
   sites,
   tenantLocaleSettings,
   tenants,
@@ -26,6 +30,7 @@ import {
   users,
 } from '../db/schema.js';
 import { seedCustomerReferenceCatalogs } from '../services/customers/reference-catalog-defaults.js';
+import { enqueueFiscalEmission } from '../services/fiscal/orchestrator.js';
 import { registerDevice } from '../services/devices/devicesService.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 import { appRouter } from '../trpc/router.js';
@@ -281,6 +286,218 @@ describe('payment means of a Colombian sale', () => {
     expect(xml.match(/<cac:PaymentMeans>.*<\/cac:PaymentMeans>/)![0]).toBe(
       paymentGroup('1', '10') + paymentGroup('1', '48')
     );
+  });
+});
+
+describe('credit due date', () => {
+  const silentLog = { warn() {}, info() {}, debug() {}, error() {} };
+  const splitCredit: Partial<SaleInput> = {
+    payments: [
+      { method: 'cash', amount: 5_000 },
+      { method: 'credit', amount: 15_000 },
+    ],
+  };
+  const customerWithTerm = (defaultCreditTermDays: number | null) =>
+    seedCustomer({ creditLimit: 100_000, defaultCreditTermDays });
+  const sellOnCredit = async (termDays: number | null) =>
+    sell(20_000, { customerId: await customerWithTerm(termDays), ...splitCredit });
+  const ledgerDueDate = (saleId: string) =>
+    getDatabase()
+      .select({ dueDate: customerLedgerEntries.dueDate })
+      .from(customerLedgerEntries)
+      .where(
+        and(
+          eq(customerLedgerEntries.referenceSaleId, saleId),
+          eq(customerLedgerEntries.kind, 'sale')
+        )
+      )
+      .get()!.dueDate;
+  const dueDates = (xml: string | null) =>
+    [...xml!.matchAll(/<cbc:PaymentDueDate>([^<]+)</g)].map(match => match[1]);
+  const saleXml = async (saleId: string) => (await waitForDocument(saleId, 'DEE')).xmlRef!;
+  const voidXml = async (saleId: string) => {
+    await api().sales.void({ id: saleId, reason: 'Prueba' });
+    return (await waitForDocument(saleId, 'NC')).xmlRef!;
+  };
+  const returnXml = async (saleId: string) => {
+    await api().sales.returnSale({ id: saleId });
+    const { id } = getDatabase()
+      .select({ id: saleReturns.id })
+      .from(saleReturns)
+      .where(eq(saleReturns.saleId, saleId))
+      .get()!;
+    return (await waitForDocument(id, 'NC')).xmlRef!;
+  };
+  /** Emits a sale through the path without an intent; the sale closes while DIAN is off. */
+  const enqueueDirectly = async (saleId: string) => {
+    await setTenantSettings({ fiscal_dian_enabled: true });
+    await enqueueFiscalEmission({
+      db: getDatabase(),
+      tenantId,
+      userId,
+      source: 'sale',
+      sourceId: saleId,
+      saleId,
+      kind: 'DEE',
+      log: silentLog,
+    });
+    await server.fiscalWorker.tickOnce(tenantId);
+    return saleXml(saleId);
+  };
+  const sellWithoutIntent = async (termDays: number) => {
+    await setTenantSettings({ fiscal_dian_enabled: false });
+    return sellOnCredit(termDays);
+  };
+  const receiptDueDates = async (saleId: string) =>
+    (await api().sales.getById({ id: saleId })).fiscalDocuments.map(document => [
+      document.source,
+      document.creditDueDate,
+    ]);
+  const outboxOf = (documentId: string) =>
+    getDatabase()
+      .select()
+      .from(fiscalOutbox)
+      .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+      .orderBy(desc(fiscalOutbox.createdAt))
+      .get()!;
+  const patchFrozenInput = (documentId: string, patch: Record<string, unknown>) => {
+    const { id, payload } = outboxOf(documentId);
+    const adapterInput = { ...(payload.adapterInput as object), ...patch };
+    getDatabase()
+      .update(fiscalOutbox)
+      .set({ payload: { ...payload, adapterInput } })
+      .where(eq(fiscalOutbox.id, id))
+      .run();
+  };
+
+  it.each([
+    ['a fresh sale', async () => (await sellOnCredit(30)).id, saleXml],
+    [
+      'a completed draft',
+      async () => {
+        const draft = await sell(20_000, {
+          customerId: await customerWithTerm(30),
+          status: 'draft',
+          paymentStatus: 'pending',
+        });
+        await api().sales.completeDraft({
+          saleId: draft.id,
+          paymentMethod: 'cash',
+          ...splitCredit,
+        });
+        return draft.id;
+      },
+      saleXml,
+    ],
+    ['a void note', async () => (await sellOnCredit(30)).id, voidXml],
+    ['a return note', async () => (await sellOnCredit(30)).id, returnXml],
+    [
+      'a sale queued without an intent',
+      async () => (await sellWithoutIntent(30)).id,
+      enqueueDirectly,
+    ],
+  ])('declares the receivable due date on %s', async (_label, createSale, emit) => {
+    const saleId = await createSale();
+    const xml = await emit(saleId);
+    const dueDate = ledgerDueDate(saleId)!;
+    expect(dueDate > issueDateOf(xml)).toBe(true);
+    // The cash group carries no due date, so the credit one is the only match.
+    expect(xml).toContain(paymentGroup('2', 'ZZZ', dueDate) + paymentGroup('1', '10'));
+    expect(dueDates(xml)).toEqual([dueDate]);
+  });
+
+  it('reads the credit tender from the sale header when it has no payment rows', async () => {
+    const sale = await sellWithoutIntent(30);
+    const db = getDatabase();
+    db.delete(salePayments).where(eq(salePayments.saleId, sale.id)).run();
+    db.update(sales).set({ paymentMethod: 'credit' }).where(eq(sales.id, sale.id)).run();
+    expect(dueDates(await enqueueDirectly(sale.id))).toEqual([ledgerDueDate(sale.id)]);
+  });
+
+  it('keeps the agreed date after the customer term changes', async () => {
+    const customerId = await customerWithTerm(30);
+    const sale = await sell(20_000, { customerId, ...splitCredit });
+    const agreed = ledgerDueDate(sale.id);
+    getDatabase()
+      .update(customers)
+      .set({ defaultCreditTermDays: 90 })
+      .where(eq(customers.id, customerId))
+      .run();
+
+    const frozenInIntent = (kind: 'DEE' | 'NC') =>
+      (
+        getDatabase()
+          .select({ payload: fiscalEmissionIntents.payload })
+          .from(fiscalEmissionIntents)
+          .where(
+            and(eq(fiscalEmissionIntents.sourceId, sale.id), eq(fiscalEmissionIntents.kind, kind))
+          )
+          .get()!.payload.adapterInput as Record<string, unknown>
+      ).creditDueDate;
+    expect(frozenInIntent('DEE')).toBe(agreed);
+    expect(dueDates(await saleXml(sale.id))).toEqual([agreed]);
+    expect(dueDates(await voidXml(sale.id))).toEqual([agreed]);
+    // The note takes it from its original once numbered, never from its own intent.
+    expect(frozenInIntent('NC')).toBeUndefined();
+    // Only the sale document prints it; the note does not set a date to pay.
+    expect(await receiptDueDates(sale.id)).toEqual([
+      ['sale', agreed],
+      ['void', null],
+    ]);
+  });
+
+  it('falls due on the sale date with a term of zero days', async () => {
+    const sale = await sellOnCredit(0);
+    const xml = await saleXml(sale.id);
+    expect(dueDates(xml)).toEqual([issueDateOf(xml)]);
+    expect(await receiptDueDates(sale.id)).toEqual([['sale', issueDateOf(xml)]]);
+  });
+
+  it('prints no due date for a customer without a term', async () => {
+    const sale = await sellOnCredit(null);
+    const xml = await saleXml(sale.id);
+    expect(dueDates(xml)).toEqual([issueDateOf(xml)]);
+    expect(await receiptDueDates(sale.id)).toEqual([['sale', null]]);
+  });
+
+  it('repeats on a note the issue date an older document declared', async () => {
+    const sale = await sellOnCredit(30);
+    const original = await waitForDocument(sale.id, 'DEE');
+    patchFrozenInput(original.id, { creditDueDate: undefined, issueDate: '2026-01-31' });
+    expect(dueDates(await voidXml(sale.id))).toEqual(['2026-01-31']);
+  });
+
+  it('uses the newest attempt of a document sent more than once', async () => {
+    const sale = await sellOnCredit(30);
+    const original = await waitForDocument(sale.id, 'DEE');
+    const first = outboxOf(original.id);
+    getDatabase()
+      .insert(fiscalOutbox)
+      .values({
+        ...first,
+        id: nanoid(),
+        createdAt: new Date(Date.parse(first.createdAt) + 60_000).toISOString(),
+      })
+      .run();
+    patchFrozenInput(original.id, { creditDueDate: '2027-03-15', issueDate: '2027-02-13' });
+
+    expect(await receiptDueDates(sale.id)).toEqual([['sale', '2027-03-15']]);
+    const note = await voidXml(sale.id);
+    expect(dueDates(note)).toEqual(['2027-03-15']);
+    expect(note).toMatch(
+      /<cac:BillingReference>.*<cbc:IssueDate>2027-02-13<.*<\/cac:BillingReference>/
+    );
+  });
+
+  it.each(['cfdi-mx', 'sii-cl'])('prints no due date on a %s document', async providerId => {
+    const sale = await sellOnCredit(30);
+    const { id } = await waitForDocument(sale.id, 'DEE');
+    getDatabase()
+      .update(fiscalDocuments)
+      .set({ providerId })
+      .where(eq(fiscalDocuments.id, id))
+      .run();
+    expect(await receiptDueDates(sale.id)).toEqual([['sale', null]]);
   });
 });
 

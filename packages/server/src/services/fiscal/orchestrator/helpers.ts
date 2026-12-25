@@ -6,7 +6,7 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   fiscalDocuments,
@@ -58,6 +58,22 @@ export function splitIssueTimestamp(
   const abs = Math.abs(offsetMinutes);
   const offset = `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
   return { issueDate: date, issueTime: `${time}${offset}` };
+}
+
+/**
+ * Moves an unsent input to the time it is really issued. A sale's due date came
+ * from the same wrong clock, so it never stays before the new issue date; a
+ * note repeats its original's, which may already be past.
+ */
+export function restampIssueInput<
+  T extends Pick<FiscalAdapterIssueInput, 'source' | 'creditDueDate'>,
+>(input: T, now: Date, timeZone: string): T & { issueDate: string; issueTime: string } {
+  const stamp = splitIssueTimestamp(now, timeZone);
+  const fallsBehind =
+    input.source === 'sale' &&
+    input.creditDueDate !== undefined &&
+    input.creditDueDate < stamp.issueDate;
+  return { ...input, ...stamp, ...(fallsBehind ? { creditDueDate: stamp.issueDate } : {}) };
 }
 
 /**
@@ -276,6 +292,8 @@ export interface OriginalSaleFiscalDocument {
   providerId: string | null;
   status: string;
   issueDate: string | undefined;
+  /** Due date a note repeats: the one the original declared for its credit part. */
+  creditDueDate: string | undefined;
   isIssuerContingency: boolean;
   buyerProfile: FiscalBuyerProfile;
 }
@@ -321,10 +339,12 @@ export function resolveOriginalSaleFiscalDocument(
   if (!row) return undefined;
   const { id, emittedAt, contingencyType: originalContingencyType, ...document } = row;
   const frozen = readFrozenIssueInput(tx, tenantId, id);
+  // The frozen input holds the date in the XML; only a synchronous document has none.
+  const issueDate = frozen?.issueDate ?? colombianDay(emittedAt) ?? undefined;
   return {
     ...document,
-    // The frozen input holds the date in the XML; only a synchronous document has none.
-    issueDate: frozen?.issueDate ?? colombianDay(emittedAt) ?? undefined,
+    issueDate,
+    creditDueDate: frozen?.creditDueDate ?? issueDate,
     isIssuerContingency: originalContingencyType === '03',
     buyerProfile: {
       personType: frozen?.buyer?.personType,
@@ -333,7 +353,7 @@ export function resolveOriginalSaleFiscalDocument(
   };
 }
 
-/** Issue input frozen when the document took its number. */
+/** Issue input of the newest attempt: a requeued document leaves older rows with dates never signed. */
 function readFrozenIssueInput(
   tx: DatabaseInstance,
   tenantId: string,
@@ -345,7 +365,7 @@ function readFrozenIssueInput(
     .where(
       and(eq(fiscalOutbox.tenantId, tenantId), eq(fiscalOutbox.fiscalDocumentId, fiscalDocumentId))
     )
-    .orderBy(asc(fiscalOutbox.createdAt))
+    .orderBy(desc(fiscalOutbox.createdAt), desc(fiscalOutbox.id))
     .get();
   const input = isPlainRecord(row?.payload) ? row.payload.adapterInput : undefined;
   return isPlainRecord(input) ? input : undefined;

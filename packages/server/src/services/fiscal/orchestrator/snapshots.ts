@@ -11,6 +11,7 @@ import { and, eq, inArray, or } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   cashSessions,
+  customerLedgerEntries,
   customers,
   fiscalIdentificationTypes,
   identificationTypes,
@@ -198,6 +199,31 @@ export function resolvePaymentMethods(
       .where(and(eq(salePayments.saleId, saleId), eq(salePayments.tenantId, tenantId)))
       .orderBy(salePayments.createdAt, salePayments.id)
       .all()
+  );
+}
+
+/** Due date the sale's receivable took, or undefined when the customer had no credit term. */
+export function resolveCreditDueDate(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): string | undefined {
+  return (
+    tx
+      .select({ dueDate: customerLedgerEntries.dueDate })
+      .from(sales)
+      .innerJoin(
+        customerLedgerEntries,
+        and(
+          eq(customerLedgerEntries.tenantId, tenantId),
+          // The customer lets SQLite use the ledger index inside the write transaction.
+          eq(customerLedgerEntries.customerId, sales.customerId),
+          eq(customerLedgerEntries.referenceSaleId, sales.id),
+          eq(customerLedgerEntries.kind, 'sale')
+        )
+      )
+      .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
+      .get()?.dueDate ?? undefined
   );
 }
 
