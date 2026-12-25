@@ -19,6 +19,7 @@ import { OfflineSyncQueueList } from './OfflineSyncQueueList';
 
 interface MockQueueRow {
   id: string;
+  status: string;
   entityType: string;
   entityId: string;
   operation: string;
@@ -76,6 +77,7 @@ vi.mock('@/hooks', () => ({
 function makeRow(overrides: Partial<MockQueueRow> = {}): MockQueueRow {
   return {
     id: `outbox-${Math.random().toString(36).slice(2, 8)}`,
+    status: 'queued',
     entityType: 'sales',
     entityId: 'sale-aaaaaaaa1234',
     operation: 'create',
@@ -161,6 +163,15 @@ describe('OfflineSyncQueueList', () => {
     const row3 = screen.getByTestId('offline-sync-queue-row-r3');
     expect(row3).toHaveAttribute('data-status', 'failed');
     expect(row3).toHaveTextContent('Inventory move');
+  });
+
+  it('muestra como fallida una fila cerrada aunque solo tenga un intento', () => {
+    mockRows = [makeRow({ id: 'dead', status: 'dead_letter', attempts: 1 })];
+    render(<OfflineSyncQueueList />);
+    expect(screen.getByTestId('offline-sync-queue-row-dead')).toHaveAttribute(
+      'data-status',
+      'failed'
+    );
   });
 
   it('formats elapsed time using i18next pluralization', () => {

@@ -2,10 +2,11 @@
  * Offline V12 sync queue list.
  *
  * Right-side panel inside `OfflineModePanel` that surfaces every
- * row sitting in `sync_outbox` waiting to upload to the hub.
+ * row sitting in `sync_outbox` waiting to upload to the hub,
+ * then the ones that failed for good.
  * Each row carries: ticket-id tile, entity-type label, elapsed
  * time since `createdAt`, and a status badge driven by
- * `attempts` + `lastError`.
+ * `status` + `attempts`.
  *
  * Data source: `trpc.sync.listQueue`. The query is tenant-scoped and
  * manager/admin only server-side; the renderer does NOT pass any
@@ -40,6 +41,7 @@ import { useCanViewSyncQueue } from './useCanViewSyncQueue';
  */
 interface QueueRow {
   id: string;
+  status: string;
   entityType: string;
   entityId: string;
   operation: string;
@@ -51,15 +53,12 @@ interface QueueRow {
 type DerivedStatus = 'pending' | 'retrying' | 'failed';
 
 /**
- * Derive the badge tone from the row's attempts. Live device
- * retries cap at 's MAX_RETRIES (3); once exceeded the
- * server flips the row to `failed` / `dead_letter`. Gate purely
- * on `attempts` so a dead-letter row whose `lastError` was
- * administratively cleared still surfaces as failed (not as a
- * misleading "Retrying" spinner).
+ * Derive the badge tone. A `dead_letter` row is final whatever its
+ * attempts say; a live row shows as failed after three. `lastError`
+ * is ignored because an admin retry clears it.
  */
 function deriveStatus(row: QueueRow): DerivedStatus {
-  if (row.attempts >= 3) return 'failed';
+  if (row.status === 'dead_letter' || row.attempts >= 3) return 'failed';
   if (row.attempts > 0) return 'retrying';
   return 'pending';
 }

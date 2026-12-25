@@ -1029,6 +1029,15 @@ move backward if the clock does. This is per-row atomicity, not an all-or-nothin
 batch or an acknowledgement from a remote server, and does not rearm durable
 `submitting` claims.
 
+`sync.push` and the desktop trigger share `processSyncOutbox` and one entity
+registry. A push processes one batch; the desktop drains the queue in batches,
+returns to the event loop every 25 rows so other requests are served, and stops
+after 30 seconds with the rest still pending. Rows held by a pending conflict
+sort last. A row whose type is `local_only`, or whose product has a pharmacy
+profile, settles as `local_only`; a type with no registered table settles as
+`dead_letter`. Neither is selected again: `sync.pull` and `sync.listQueue` list
+dead letters, and `sync.retry` re-arms them.
+
 The v4 contract separately exposes operator recovery restrictions: inventory
 aggregates cannot be replaced or discarded through arbitrary JSON, and product
 recovery accepts only allowlisted metadata for an existing tenant product.

@@ -418,7 +418,7 @@ const REMOTE_SYNC_APPLY_BLOCKED_ENTITY_TYPES = new Set<string>([
   'transfer_orders',
 ]);
 
-const LOCAL_ONLY_SYNC_ENTITY_TYPES = new Set<string>([
+const LOCAL_ONLY_SYNC_ENTITY_TYPES = [
   // A count and its exact custody children require an aggregate codec, not independent LWW apply.
   'inventory_count_sessions',
   'inventory_count_lines',
@@ -446,7 +446,15 @@ const LOCAL_ONLY_SYNC_ENTITY_TYPES = new Set<string>([
   'pharmacy_fne_ledger',
   'pharmacy_customer_allergies',
   'inventory_lot_events',
-]);
+] as const satisfies readonly SyncEntityType[];
+
+const localOnlySyncEntityTypes = new Set<string>(LOCAL_ONLY_SYNC_ENTITY_TYPES);
+
+/** Every type whose rows are eligible for transport. */
+export type OutboundSyncEntityType = Exclude<
+  SyncEntityType,
+  (typeof LOCAL_ONLY_SYNC_ENTITY_TYPES)[number]
+>;
 
 /**
  * Aggregate roots whose own row is transportable in general, but must stay
@@ -480,7 +488,7 @@ export function isLocalOnlyAggregateRoot(entityType: string): boolean {
  * `local_only`; no push/worker query may treat it as transportable work.
  */
 export function resolveSyncTransportPolicy(entityType: string): SyncTransportPolicy {
-  return LOCAL_ONLY_SYNC_ENTITY_TYPES.has(entityType) ? 'local_only' : 'outbound';
+  return localOnlySyncEntityTypes.has(entityType) ? 'local_only' : 'outbound';
 }
 
 /**

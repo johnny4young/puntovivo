@@ -39,6 +39,8 @@ export * from './db/schema.js';
 // .pnpm peer instance) and break its typecheck. Consume these instead.
 export { and, eq, inArray, sql } from 'drizzle-orm';
 export { getDatabase, type DatabaseInstance } from './db/index.js';
+// The desktop drain runs the same outbox processing as `sync.push`.
+export { getSyncOverview, processSyncOutbox } from './services/sync/process-outbox.js';
 // the embedded Electron main records restore-drill evidence in
 // the same immutable audit table as server-side sensitive operations.
 export { writeAuditLog, type WriteAuditLogArgs } from './services/audit-logs.js';

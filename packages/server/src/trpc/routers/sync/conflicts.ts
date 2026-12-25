@@ -18,7 +18,7 @@ import { syncConflicts, syncOutbox } from '../../../db/schema.js';
 import { listConflictsInput, resolveSyncConflictInput } from '../../schemas/sync.js';
 import { enqueueSyncInTransaction } from '../../../services/sync/enqueue.js';
 import { writeAuditLog } from '../../../services/audit-logs.js';
-import { isRemoteSyncApplyBlocked } from '../../../services/sync/contract.js';
+import { isRemoteSyncApplyBlocked, type SyncEntityType } from '../../../services/sync/contract.js';
 import {
   iterateSyncEntityPayloads,
   findEntity,
@@ -26,7 +26,6 @@ import {
   getConflictLocalRecordExists,
   getSyncEntityConfiguration,
   getSyncOverview,
-  type SyncEntityType,
 } from './helpers.js';
 
 export const syncConflictsProcedures = {

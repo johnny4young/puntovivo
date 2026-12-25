@@ -10,14 +10,13 @@
 import { eq, and, desc, inArray } from 'drizzle-orm';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
 import { tenantProcedure } from '../../middleware/tenant.js';
-import { syncConflicts, syncOutbox } from '../../../db/schema.js';
+import { syncConflicts, syncOutbox, type SyncOutboxStatus } from '../../../db/schema.js';
 import { pullSyncInput } from '../../schemas/sync.js';
 import {
   PENDING_STATUSES,
   getConflictResolutionAvailability,
   getConflictLocalRecordExists,
   getSyncOverview,
-  type PendingStatus,
 } from './helpers.js';
 
 export const syncStatusProcedures = {
@@ -29,13 +28,12 @@ export const syncStatusProcedures = {
   }),
 
   /**
-   * Return a sync snapshot with pending sync_outbox rows and
+   * Return a sync snapshot with pending and dead-lettered sync_outbox rows and
    * conflicts. Read-only mirror of `sync.status` plus the actual row
    * payloads.
    */
   pull: managerOrAdminProcedure.input(pullSyncInput).query(async ({ ctx, input }) => {
-    const [overview, queue, conflicts] = await Promise.all([
-      getSyncOverview(ctx.db, ctx.tenantId),
+    const listRows = (statuses: readonly SyncOutboxStatus[]) =>
       ctx.db
         .select({
           id: syncOutbox.id,
@@ -51,14 +49,16 @@ export const syncStatusProcedures = {
         })
         .from(syncOutbox)
         .where(
-          and(
-            eq(syncOutbox.tenantId, ctx.tenantId),
-            inArray(syncOutbox.status, PENDING_STATUSES as unknown as PendingStatus[])
-          )
+          and(eq(syncOutbox.tenantId, ctx.tenantId), inArray(syncOutbox.status, [...statuses]))
         )
         .orderBy(syncOutbox.createdAt)
         .limit(input.queueLimit)
-        .all(),
+        .all();
+    const [overview, queue, deadLetters, conflicts] = await Promise.all([
+      getSyncOverview(ctx.db, ctx.tenantId),
+      listRows(PENDING_STATUSES),
+      // Listed apart: in one limited list either group could hide the other.
+      listRows(['dead_letter']),
       ctx.db
         .select()
         .from(syncConflicts)
@@ -71,6 +71,7 @@ export const syncStatusProcedures = {
     return {
       ...overview,
       queue,
+      deadLetters,
       conflicts: conflicts.map(conflict => {
         const exists = getConflictLocalRecordExists(ctx.db, ctx.tenantId, conflict);
         return {
