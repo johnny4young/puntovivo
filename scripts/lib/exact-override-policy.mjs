@@ -47,6 +47,32 @@ function parsePolicyDate(value, label, endOfDay = false) {
   return instant;
 }
 
+/** Fail closed on a review whose dates are malformed, too far apart or expired. */
+export function validateReviewWindow(review, prefix, now = new Date()) {
+  // Own-property lookup only: a plain index would resolve inherited keys
+  // such as constructor or __proto__ to a truthy non-number, passing this
+  // guard and then making every later cadence comparison NaN-false, which
+  // silently removes the review-window bound entirely.
+  if (!Object.hasOwn(MAX_REVIEW_DAYS, review.category)) {
+    throw new Error(`${prefix} has unsupported category ${review.category}`);
+  }
+  const maxDays = MAX_REVIEW_DAYS[review.category];
+  const reviewedAt = parsePolicyDate(review.reviewedOn, `${prefix} reviewedOn`);
+  const reviewBy = parsePolicyDate(review.reviewBy, `${prefix} reviewBy`, true);
+  const maxReviewAt = reviewedAt + maxDays * 24 * 60 * 60 * 1000;
+  if (reviewedAt > now.getTime()) {
+    throw new Error(`${prefix} reviewedOn is in the future`);
+  }
+  if (reviewBy < reviewedAt) throw new Error(`${prefix} reviewBy predates reviewedOn`);
+  if (reviewBy > maxReviewAt + 24 * 60 * 60 * 1000 - 1) {
+    throw new Error(`${prefix} exceeds the ${maxDays}-day ${review.category} cadence`);
+  }
+  if (now.getTime() > reviewBy) {
+    throw new Error(`${prefix} expired on ${review.reviewBy}; review or remove its overrides`);
+  }
+  return reviewBy;
+}
+
 export function validateExactOverridePolicy({ overrides, policy, now = new Date() }) {
   if (policy?.schemaVersion !== 1) throw new Error('Exact override policy schemaVersion must be 1');
   if (!/^[a-z][a-z0-9-]+$/u.test(policy.owner ?? '')) {
@@ -66,14 +92,6 @@ export function validateExactOverridePolicy({ overrides, policy, now = new Date(
 
   for (const [index, review] of policy.reviews.entries()) {
     const prefix = `Exact override review ${index + 1}`;
-    // Own-property lookup only: a plain index would resolve inherited keys
-    // such as constructor or __proto__ to a truthy non-number, passing this
-    // guard and then making every later cadence comparison NaN-false, which
-    // silently removes the review-window bound entirely.
-    if (!Object.hasOwn(MAX_REVIEW_DAYS, review.category)) {
-      throw new Error(`${prefix} has unsupported category ${review.category}`);
-    }
-    const maxDays = MAX_REVIEW_DAYS[review.category];
     if (typeof review.reason !== 'string' || review.reason.trim().length < 20) {
       throw new Error(`${prefix} requires a concrete reason`);
     }
@@ -89,19 +107,7 @@ export function validateExactOverridePolicy({ overrides, policy, now = new Date(
       throw new Error(`${prefix} requires pins`);
     }
 
-    const reviewedAt = parsePolicyDate(review.reviewedOn, `${prefix} reviewedOn`);
-    const reviewBy = parsePolicyDate(review.reviewBy, `${prefix} reviewBy`, true);
-    const maxReviewAt = reviewedAt + maxDays * 24 * 60 * 60 * 1000;
-    if (reviewedAt > now.getTime()) {
-      throw new Error(`${prefix} reviewedOn is in the future`);
-    }
-    if (reviewBy < reviewedAt) throw new Error(`${prefix} reviewBy predates reviewedOn`);
-    if (reviewBy > maxReviewAt + 24 * 60 * 60 * 1000 - 1) {
-      throw new Error(`${prefix} exceeds the ${maxDays}-day ${review.category} cadence`);
-    }
-    if (now.getTime() > reviewBy) {
-      throw new Error(`${prefix} expired on ${review.reviewBy}; review or remove its overrides`);
-    }
+    const reviewBy = validateReviewWindow(review, prefix, now);
     nextReviewAt = Math.min(nextReviewAt, reviewBy);
 
     for (const [selector, reviewedTarget] of Object.entries(review.pins)) {

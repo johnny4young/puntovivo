@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import path from 'node:path';
 
-import { isExactRegistryOverride } from './lib/exact-override-policy.mjs';
+import { isExactRegistryOverride, validateReviewWindow } from './lib/exact-override-policy.mjs';
 import {
   EXACT_VERSION,
   parseWorkspacePackageExtensionSelectors,
@@ -36,6 +36,14 @@ const PATCHED_FLOORS = {
   tar: ['8.1.9'],
   undici: ['6.29.2', '7.30.4', '8.14.1'],
   ws: ['8.23.4'],
+};
+
+// Recheck the maintainer advisories before moving these dates; nothing else
+// notices a floor that a newer advisory left behind.
+const FLOOR_REVIEW = {
+  category: 'security-floor',
+  reviewedOn: '2026-12-24',
+  reviewBy: '2027-01-23',
 };
 
 function isPatched(name, version) {
@@ -397,6 +405,13 @@ for (const name of Object.keys(PATCHED_FLOORS)) {
   });
 }
 
+test('los pisos corregidos tienen una revisión vigente y fallan al vencer', () => {
+  const check = now => validateReviewWindow(FLOOR_REVIEW, 'Patched floors review', now);
+  assert.doesNotThrow(() => check());
+  const expired = new Date(Date.parse(`${FLOOR_REVIEW.reviewBy}T00:00:00Z`) + 24 * 60 * 60 * 1000);
+  assert.throws(() => check(expired), /Patched floors review expired/);
+});
+
 test('los pisos corregidos rechazan prereleases, líneas mayores no revisadas y versiones previas', () => {
   for (const version of [
     '7.30.3',
@@ -464,9 +479,8 @@ for (const hook of [
 }
 
 test('glob brace parsing treats excessive nesting as literal without stack exhaustion', () => {
-  const globRequire = createRequire(require.resolve('minimatch'));
-  const { expand, EXPANSION_MAX_DEPTH } = globRequire('brace-expansion');
-  assert.equal(EXPANSION_MAX_DEPTH, 1_000);
+  // minimatch bundles its own brace-expansion, so only its API runs that copy.
+  const { braceExpand: expand } = require('minimatch');
   const depth = 6_000;
   const pattern = '{'.repeat(depth) + 'a,b' + '}'.repeat(depth);
   // Upstream deliberately treats over-depth input as literal instead of
@@ -477,8 +491,7 @@ test('glob brace parsing treats excessive nesting as literal without stack exhau
 });
 
 test('glob brace parsing processes long comma groups without stack exhaustion', () => {
-  const globRequire = createRequire(require.resolve('minimatch'));
-  const { expand } = globRequire('brace-expansion');
+  const { braceExpand: expand } = require('minimatch');
   const count = 8_000;
   assert.deepEqual(expand('{' + '{a},'.repeat(count) + 'b}'), [...Array(count).fill('{a}'), 'b']);
 });
@@ -499,9 +512,7 @@ test('Electron development and production packaging share the reviewed patched r
 });
 
 test('glob brace rewrite work is bounded while ordinary patterns still expand', () => {
-  const globRequire = createRequire(require.resolve('minimatch'));
-  const { expand, EXPANSION_MAX_REWRITES } = globRequire('brace-expansion');
-  assert.equal(EXPANSION_MAX_REWRITES, 1_000);
+  const { braceExpand: expand } = require('minimatch');
   const pattern = '{a}' + '}'.repeat(2_000) + ',z}';
   assert.deepEqual(expand(pattern), [pattern]);
   assert.deepEqual(expand('{a},b}'), ['a}', 'b']);
