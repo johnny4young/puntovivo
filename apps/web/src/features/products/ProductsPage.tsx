@@ -99,7 +99,10 @@ export function ProductsPage() {
   });
   const marginByProduct = useMemo(() => {
     if (!isAdmin || !showMarginColumn || !marginQuery.data) return null;
-    return new Map(marginQuery.data.products.map(row => [row.productId, row.grossMarginPct]));
+    const { products, losingProducts } = marginQuery.data;
+    return new Map(
+      [...products, ...losingProducts].map(row => [row.productId, row.grossMarginPct])
+    );
   }, [isAdmin, showMarginColumn, marginQuery.data]);
 
   // the semantic-search toggle/state machine + module gate lives in

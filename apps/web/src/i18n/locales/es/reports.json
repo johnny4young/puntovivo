@@ -54,6 +54,9 @@
     "byProduct": {
       "title": "Por producto",
       "exportCsv": "Exportar CSV",
+      "showingTop": "Los {{shown}} que más ganan, de {{total}} productos vendidos.",
+      "showingLosses": "Los {{shown}} que más pierden, de {{total}} productos a pérdida.",
+      "onlyLosses": "A pérdida ({{total}})",
       "filename": "rentabilidad-productos",
       "skuHeader": "SKU",
       "emptyTitle": "Sin ventas en este rango",
