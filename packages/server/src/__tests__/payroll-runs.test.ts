@@ -1004,6 +1004,57 @@ describe('límite de días pagables por periodo', () => {
     expect(conceptLines('base_salary').reduce((sum, line) => sum + line.quantity!, 0)).toBe(30);
   });
 
+  it.each([
+    ['un reemplazo de condiciones', 'contract-monthly-a'],
+    ['un contrato nuevo sin interrupción', null],
+  ])('no reconoce el día 31 como ingreso tras %s', async (_case, predecessorId) => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    const settle = async (from: string, until: string, payrollDays?: number) => {
+      const run = await regularRun((await period(from, until, until)).id);
+      const { employee } = await preparedEmployee(run.id);
+      const days = payrollDays ?? employee.payableDays!.maxPayrollDays;
+      await approveRun(run, [
+        settlement('monthly-a', { payrollDays: days, contributionBaseAmount: 100_000 }),
+      ]);
+      return days;
+    };
+    await settle('2026-08-01', '2026-08-16');
+    // One unpaid absence leaves a day of August free.
+    await settle('2026-08-16', '2026-08-31', 14);
+    sqlite()
+      .prepare(
+        `UPDATE employment_contracts SET effective_until='2026-08-31', version=version+1
+         WHERE id='contract-monthly-a'`
+      )
+      .run();
+    sqlite()
+      .prepare(
+        `INSERT INTO employment_contracts(
+          id,tenant_id,user_id,site_id,position,effective_from,time_zone,currency_code,
+          pay_basis,pay_amount,version,predecessor_id,created_by_user_id,updated_by_user_id
+        ) VALUES ('contract-raise','tenant','monthly-a','site','Operator','2026-08-31',
+          'America/Bogota','COP','monthly',2500000,1,?,'admin','admin')`
+      )
+      .run(predecessorId);
+    expect(await settle('2026-08-31', '2026-09-16')).toBe(15);
+    expect(await settle('2026-09-16', '2026-10-01')).toBe(15);
+  });
+
+  it('reconoce el día 31 a quien ingresa ese día y permite revisar la corrida', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000, { from: '2026-08-31' });
+    for (const [from, until, days] of [
+      ['2026-08-31', '2026-09-16', 16],
+      ['2026-09-16', '2026-10-01', 15],
+    ] as const) {
+      const run = await regularRun((await period(from, until, until)).id);
+      const { employee } = await preparedEmployee(run.id);
+      expect(employee.payableDays!.maxPayrollDays).toBe(days);
+      await approveRun(run, [
+        settlement('monthly-a', { payrollDays: days, contributionBaseAmount: 100_000 }),
+      ]);
+    }
+  });
+
   it('descuenta el mes ya pagado por una quincena mensual aprobada antes del límite', async () => {
     seedWorker('monthly-a', 'monthly', 2_000_000);
     const first = await regularRun((await period(...FIRST)).id);

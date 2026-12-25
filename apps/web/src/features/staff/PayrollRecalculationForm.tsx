@@ -39,6 +39,11 @@ interface EmployeeDraft {
   reviewReason: string;
   concepts: ConceptDraft[];
 }
+/** Day counts stay unset until typed, so a refetched preparation can still update the proposal. */
+type StoredDraft = Omit<EmployeeDraft, 'payrollDays' | 'transportDays'> & {
+  payrollDays: string | null;
+  transportDays: string | null;
+};
 function conceptDraft(): ConceptDraft {
   return {
     key: crypto.randomUUID(),
@@ -50,15 +55,11 @@ function conceptDraft(): ConceptDraft {
   };
 }
 
-function initialDraft(run: PayrollRun, employee: PayrollPreparationEmployee): EmployeeDraft {
+function initialDraft(run: PayrollRun): StoredDraft {
   const adjustment = run.kind === 'adjustment';
   return {
     selected: true,
-    payrollDays: adjustment
-      ? '0'
-      : employee.payBasis === 'monthly'
-        ? String(employee.payableDays?.maxPayrollDays ?? '')
-        : '',
+    payrollDays: adjustment ? '0' : null,
     workedHours: adjustment ? '0' : '',
     employeeClassification: adjustment ? 'private_cst' : 'review_required',
     holidayCalendarReviewed: adjustment,
@@ -66,7 +67,7 @@ function initialDraft(run: PayrollRun, employee: PayrollPreparationEmployee): Em
     contributionExemption: adjustment ? 'does_not_apply' : 'review_required',
     contributionBaseAmount: adjustment ? '0' : '',
     transportAssistance: adjustment ? 'does_not_apply' : 'review_required',
-    transportDays: String(employee.payableDays?.proposedTransportDays ?? ''),
+    transportDays: null,
     withholdingStatus: adjustment ? 'complete' : 'review_required',
     withholdingAmount: adjustment ? '0' : '',
     benefitsReviewed: adjustment,
@@ -206,7 +207,7 @@ export function PayrollRecalculationForm({
     { gcTime: 0, staleTime: 0 }
   );
   const eligible = preparation.data?.employees ?? [];
-  const [drafts, setDrafts] = useState<Record<string, EmployeeDraft>>({});
+  const [drafts, setDrafts] = useState<Record<string, StoredDraft>>({});
   const [policyAcknowledged, setPolicyAcknowledged] = useState(false);
   const [reason, setReason] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -217,16 +218,18 @@ export function PayrollRecalculationForm({
     preparation.data !== undefined && preparation.data.runVersion !== run.version;
 
   function draftFor(employee: PayrollPreparationEmployee): EmployeeDraft {
-    return drafts[employee.userId] ?? initialDraft(run, employee);
+    const stored = drafts[employee.userId] ?? initialDraft(run);
+    const { maxPayrollDays, proposedTransportDays } = employee.payableDays ?? {};
+    return {
+      ...stored,
+      payrollDays: stored.payrollDays ?? String(maxPayrollDays ?? ''),
+      transportDays: stored.transportDays ?? String(proposedTransportDays ?? ''),
+    };
   }
-  function update(
-    userId: string,
-    employee: PayrollPreparationEmployee,
-    change: Partial<EmployeeDraft>
-  ) {
+  function update(userId: string, change: Partial<EmployeeDraft>) {
     setDrafts(previous => ({
       ...previous,
-      [userId]: { ...(previous[userId] ?? initialDraft(run, employee)), ...change },
+      [userId]: { ...(previous[userId] ?? initialDraft(run)), ...change },
     }));
   }
   function submit() {
@@ -338,9 +341,7 @@ export function PayrollRecalculationForm({
                   type="checkbox"
                   checked={draft.selected}
                   disabled={saving || run.kind === 'regular' || !configured}
-                  onChange={event =>
-                    update(employee.userId, employee, { selected: event.target.checked })
-                  }
+                  onChange={event => update(employee.userId, { selected: event.target.checked })}
                 />
                 <span>
                   <span className="block font-semibold">
@@ -417,7 +418,6 @@ export function PayrollRecalculationForm({
                       onChange={event =>
                         update(
                           employee.userId,
-                          employee,
                           monthly
                             ? { payrollDays: event.target.value }
                             : { workedHours: event.target.value }
@@ -432,7 +432,7 @@ export function PayrollRecalculationForm({
                       value={draft.employeeClassification}
                       disabled={saving}
                       onChange={event =>
-                        update(employee.userId, employee, {
+                        update(employee.userId, {
                           employeeClassification: event.target
                             .value as EmployeeDraft['employeeClassification'],
                         })
@@ -449,9 +449,7 @@ export function PayrollRecalculationForm({
                     label={t('runs.recalculate.contributionExemption')}
                     value={draft.contributionExemption}
                     disabled={saving}
-                    onChange={value =>
-                      update(employee.userId, employee, { contributionExemption: value })
-                    }
+                    onChange={value => update(employee.userId, { contributionExemption: value })}
                     t={t}
                   />
                   <label className="block">
@@ -462,7 +460,7 @@ export function PayrollRecalculationForm({
                       value={draft.contributionBaseAmount}
                       disabled={saving}
                       onChange={event =>
-                        update(employee.userId, employee, {
+                        update(employee.userId, {
                           contributionBaseAmount: event.target.value,
                         })
                       }
@@ -472,9 +470,7 @@ export function PayrollRecalculationForm({
                     label={t('runs.recalculate.transportAssistance')}
                     value={draft.transportAssistance}
                     disabled={saving}
-                    onChange={value =>
-                      update(employee.userId, employee, { transportAssistance: value })
-                    }
+                    onChange={value => update(employee.userId, { transportAssistance: value })}
                     t={t}
                   />
                   {!monthly && draft.transportAssistance === 'applies' && (
@@ -490,7 +486,7 @@ export function PayrollRecalculationForm({
                         value={draft.transportDays}
                         disabled={saving}
                         onChange={event =>
-                          update(employee.userId, employee, { transportDays: event.target.value })
+                          update(employee.userId, { transportDays: event.target.value })
                         }
                       />
                     </label>
@@ -502,7 +498,7 @@ export function PayrollRecalculationForm({
                       value={draft.withholdingStatus}
                       disabled={saving}
                       onChange={event =>
-                        update(employee.userId, employee, {
+                        update(employee.userId, {
                           withholdingStatus: event.target
                             .value as EmployeeDraft['withholdingStatus'],
                         })
@@ -523,7 +519,7 @@ export function PayrollRecalculationForm({
                         value={draft.withholdingAmount}
                         disabled={saving}
                         onChange={event =>
-                          update(employee.userId, employee, {
+                          update(employee.userId, {
                             withholdingAmount: event.target.value,
                           })
                         }
@@ -543,7 +539,7 @@ export function PayrollRecalculationForm({
                         checked={draft[field]}
                         disabled={saving}
                         onChange={event =>
-                          update(employee.userId, employee, {
+                          update(employee.userId, {
                             [field]: event.target.checked,
                           })
                         }
@@ -559,7 +555,7 @@ export function PayrollRecalculationForm({
                       value={draft.reviewReason}
                       disabled={saving}
                       onChange={event =>
-                        update(employee.userId, employee, {
+                        update(employee.userId, {
                           reviewReason: event.target.value,
                         })
                       }
@@ -573,7 +569,7 @@ export function PayrollRecalculationForm({
                         size="compact"
                         disabled={saving || draft.concepts.length >= 100}
                         onClick={() =>
-                          update(employee.userId, employee, {
+                          update(employee.userId, {
                             concepts: [...draft.concepts, conceptDraft()],
                           })
                         }
@@ -587,14 +583,14 @@ export function PayrollRecalculationForm({
                         concept={concept}
                         disabled={saving}
                         onChange={next =>
-                          update(employee.userId, employee, {
+                          update(employee.userId, {
                             concepts: draft.concepts.map(item =>
                               item.key === concept.key ? next : item
                             ),
                           })
                         }
                         onRemove={() =>
-                          update(employee.userId, employee, {
+                          update(employee.userId, {
                             concepts: draft.concepts.filter(item => item.key !== concept.key),
                           })
                         }

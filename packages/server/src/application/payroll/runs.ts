@@ -46,6 +46,7 @@ import {
 import { readTenantPayrollAnnualOverrides } from '../../services/payroll/annual-overrides.js';
 import {
   availableDaysByKind,
+  loadDay31Hires,
   loadRevisionPayrollDays,
   loadSettledPayrollDays,
   payrollActiveWindow,
@@ -947,6 +948,7 @@ function requireAvailableDays(
     untilDate: period.untilDate,
     userIds,
   });
+  const day31Hires = loadDay31Hires(tx, tenantId, userIds);
   const paidDays = new Map(
     loadRevisionPayrollDays(tx, tenantId, [revisionId], userIds).map(row => [row.userId, row])
   );
@@ -958,8 +960,9 @@ function requireAvailableDays(
     const { activeFrom, activeUntil } = payrollActiveWindow(period, profile, contract);
     if (!(activeFrom < activeUntil)) denyPayroll('blocked');
     const limits = availableDaysByKind(
-      { activeFrom, activeUntil, contractFrom: contract.effectiveFrom },
-      settled.get(employee.userId) ?? []
+      { activeFrom, activeUntil },
+      settled.get(employee.userId) ?? [],
+      day31Hires.get(employee.userId)
     );
     if (paid.salaryDays > limits.maxPayrollDays || paid.transportDays > limits.maxTransportDays)
       denyPayroll('blocked');

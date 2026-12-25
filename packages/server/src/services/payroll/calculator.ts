@@ -412,6 +412,15 @@ export function calculateColombiaPrePayroll(
     blockers.push('integral_salary_minimum_not_met');
   }
 
+  const monthlyIntegralIbc =
+    minimumWage !== null && contract.integralSalary && contract.payBasis === 'monthly'
+      ? safeMoney(
+          Math.min(
+            contract.payAmount * policy.integralSalaryIbcRate,
+            minimumWage * policy.maximumIbcMinimumWageMultiples
+          )
+        )
+      : null;
   const contributionBase = settlement.contributionBaseAmount;
   if (
     minimumWage !== null &&
@@ -420,18 +429,8 @@ export function calculateColombiaPrePayroll(
   ) {
     blockers.push('contribution_base_above_cap');
   }
-  if (
-    minimumWage !== null &&
-    contributionBase !== null &&
-    contract.integralSalary &&
-    contract.payBasis === 'monthly' &&
-    settlement.payrollDays !== null
-  ) {
-    const monthlyIbc = Math.min(
-      contract.payAmount * policy.integralSalaryIbcRate,
-      minimumWage * policy.maximumIbcMinimumWageMultiples
-    );
-    const expectedIbc = safeMoney((monthlyIbc * settlement.payrollDays) / 30);
+  if (monthlyIntegralIbc !== null && contributionBase !== null && settlement.payrollDays !== null) {
+    const expectedIbc = safeMoney((monthlyIntegralIbc * settlement.payrollDays) / 30);
     if (expectedIbc === null || contributionBase !== expectedIbc) {
       blockers.push('integral_salary_ibc_mismatch');
     }
@@ -542,7 +541,12 @@ export function calculateColombiaPrePayroll(
   ) {
     return blocked(policy.policyVersion, ['money_range_exceeded']);
   }
-  const fspRate = solidarityPensionRate(ibc, minimumWage!, policy.solidarityPensionBrackets);
+  // Brackets are monthly: an integral salary keeps its rate when a shorter run prorates the base.
+  const fspRate = solidarityPensionRate(
+    monthlyIntegralIbc ?? ibc,
+    minimumWage!,
+    policy.solidarityPensionBrackets
+  );
   if (
     fspRate > 0 &&
     !contribution('deduction', 'solidarity_pension', 'Solidarity pension fund', fspRate)

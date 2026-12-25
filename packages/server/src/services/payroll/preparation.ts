@@ -22,6 +22,7 @@ import { parsePayrollContractEvidence } from './contract-evidence.js';
 import {
   availableDaysByKind,
   availablePayrollDays,
+  loadDay31Hires,
   loadSettledPayrollDays,
   payrollActiveWindow,
 } from './payable-days.js';
@@ -246,14 +247,16 @@ export function prepareRegularPayrollRunAuthority(
         : []
     )
   );
+  const payableUserIds = baseEmployees
+    .filter(employee => employee.blockers.size === 0)
+    .map(employee => employee.userId);
   const settledDays = loadSettledPayrollDays(db, tenantId, {
     excludeRunId: run.id,
     fromDate: period.fromDate,
     untilDate: period.untilDate,
-    userIds: baseEmployees
-      .filter(employee => employee.blockers.size === 0)
-      .map(employee => employee.userId),
+    userIds: payableUserIds,
   });
+  const day31Hires = loadDay31Hires(db, tenantId, payableUserIds);
   const employeesByUser = new Map<string, RegularPayrollEmployeeAuthority>();
   const tokenEmployees: Array<Record<string, unknown>> = [];
   const employees = baseEmployees.map(employee => {
@@ -263,10 +266,11 @@ export function prepareRegularPayrollRunAuthority(
       contract?.payBasis === 'hourly' ? (attendanceByUser.get(userId) ?? null) : null;
     let payableDays: PayrollPayableDays | null = null;
     if (blockers.size === 0 && profile && contract) {
-      const window = { activeFrom, activeUntil, contractFrom: contract.effectiveFrom };
-      const limits = availableDaysByKind(window, settledDays.get(userId) ?? []);
+      const window = { activeFrom, activeUntil };
+      const hires = day31Hires.get(userId);
+      const limits = availableDaysByKind(window, settledDays.get(userId) ?? [], hires);
       payableDays = {
-        periodDays: availablePayrollDays(window, []),
+        periodDays: availablePayrollDays(window, [], hires),
         ...limits,
         proposedTransportDays:
           contract.payBasis === 'hourly'

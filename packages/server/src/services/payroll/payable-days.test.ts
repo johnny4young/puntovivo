@@ -7,15 +7,17 @@ import {
   type PriorPayrollDays,
 } from './payable-days.js';
 
-const OLD_CONTRACT = '2020-01-01';
-
 function available(
   activeFrom: string,
   activeUntil: string,
   priors: PriorPayrollDays[] = [],
-  contractFrom = OLD_CONTRACT
+  hiredOn?: string
 ): number {
-  return availablePayrollDays({ activeFrom, activeUntil, contractFrom }, priors);
+  return availablePayrollDays(
+    { activeFrom, activeUntil },
+    priors,
+    new Set(hiredOn === undefined ? [] : [hiredOn])
+  );
 }
 
 function prior(fromDate: string, untilDate: string, days: number): PriorPayrollDays {
@@ -85,6 +87,16 @@ describe('días pagables de la pre-nómina', () => {
     expect(available(hired, '2026-09-07', [], hired)).toBe(7);
     expect(available(hired, '2026-09-16', [], hired)).toBe(16);
     expect(available('2026-09-16', '2026-10-01', [prior(hired, '2026-09-16', 16)], hired)).toBe(15);
+  });
+
+  it('no reconoce el día 31 a quien ya trabajaba, aunque un corte anterior empiece ese día', () => {
+    const july = prior('2026-07-31', '2026-08-31', 30);
+    const renewed = available('2026-08-31', '2026-09-16', [july]);
+    const rest = available('2026-09-16', '2026-10-01', [
+      july,
+      prior('2026-08-31', '2026-09-16', renewed),
+    ]);
+    expect([renewed, rest]).toEqual([15, 15]);
   });
 
   it('conserva los días de cada semana de un ingreso en día 31 en cualquier orden', () => {

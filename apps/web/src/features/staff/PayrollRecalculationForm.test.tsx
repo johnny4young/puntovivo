@@ -77,9 +77,9 @@ beforeEach(async () => {
   mocks.preparation.employees[0]!.configurationBlockers = [];
 });
 
-function renderForm() {
+function mountForm() {
   const onSubmit = vi.fn().mockResolvedValue(undefined);
-  render(
+  const form = () => (
     <PayrollRecalculationForm
       run={run}
       saving={false}
@@ -88,8 +88,11 @@ function renderForm() {
       onSubmit={onSubmit}
     />
   );
-  return onSubmit;
+  const { rerender } = render(form());
+  return { onSubmit, refetched: () => rerender(form()) };
 }
+
+const renderForm = () => mountForm().onSubmit;
 
 /** Complete every review except the day counts and the transport decision. */
 async function completeReview(user: ReturnType<typeof userEvent.setup>) {
@@ -176,6 +179,57 @@ describe('PayrollRecalculationForm', () => {
     await calculate(user);
     expect(onSubmit.mock.calls.map(call => call[0][0].transportAssistanceDays)).toEqual([5, null]);
   });
+
+  it.each([
+    ['hourly', /Transport days/, '4', '3', 'transportAssistanceDays'],
+    ['monthly', /Payroll days/, '15', '14', 'payrollDays'],
+  ] as const)(
+    'actualiza los días propuestos (%s) si la preparación cambia con el formulario empezado',
+    async (payBasis, label, before, after, field) => {
+      const user = userEvent.setup();
+      const original = mocks.preparation;
+      const prepare = (days: string, authorityToken: string) => {
+        mocks.preparation = {
+          ...original,
+          authorityToken,
+          employees: [
+            {
+              ...original.employees[0]!,
+              payBasis,
+              derivedWorkedSeconds: payBasis === 'hourly' ? Number(days) * 28_800 : null,
+              payableDays: {
+                periodDays: 15,
+                maxPayrollDays: payBasis === 'monthly' ? Number(days) : 15,
+                maxTransportDays: 15,
+                proposedTransportDays: payBasis === 'hourly' ? Number(days) : null,
+              },
+            },
+          ],
+        };
+      };
+      try {
+        prepare(before, 'a'.repeat(64));
+        const { onSubmit, refetched } = mountForm();
+        await completeReview(user);
+        await user.selectOptions(screen.getByLabelText('Transport assistance'), 'applies');
+        expect(screen.getByLabelText(label)).toHaveValue(before);
+        prepare(after, 'b'.repeat(64));
+        refetched();
+        expect(screen.getByLabelText(label)).toHaveValue(after);
+        await calculate(user);
+        expect(onSubmit.mock.calls[0]![0][0]).toMatchObject({ [field]: Number(after) });
+        expect(onSubmit.mock.calls[0]![1]).toBe('b'.repeat(64));
+        // A value typed by the administrator is a decision: later proposals do not replace it.
+        await user.clear(screen.getByLabelText(label));
+        await user.type(screen.getByLabelText(label), '2');
+        prepare(before, 'c'.repeat(64));
+        refetched();
+        expect(screen.getByLabelText(label)).toHaveValue('2');
+      } finally {
+        mocks.preparation = original;
+      }
+    }
+  );
 
   it('avisa cuando otras corridas ya cubren días del mes y no por un ingreso a mitad de periodo', () => {
     const employee = mocks.preparation.employees[0]!;

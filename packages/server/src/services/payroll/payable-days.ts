@@ -1,7 +1,9 @@
 /** Payable days under Colombia's 30-day commercial month, shared by preparation and review. */
-import { and, eq, gt, inArray, lt, ne } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, like, lt, ne, notExists } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  employmentContracts,
   payrollConceptLines,
   payrollEmployeeResults,
   payrollPeriods,
@@ -13,12 +15,13 @@ import { addCalendarDays } from '../reports/day-window.js';
 
 const COMMERCIAL_MONTH_DAYS = 30;
 
-/** Half-open employment window inside one period, plus the contract start that anchors a hire. */
+/** Half-open employment window inside one period. */
 export interface PayrollDayWindow {
   activeFrom: string;
   activeUntil: string;
-  contractFrom: string;
 }
+
+const NO_HIRES: ReadonlySet<string> = new Set();
 
 interface EffectiveWindow {
   effectiveFrom: string;
@@ -74,9 +77,9 @@ function nextMonthStart(date: string): string {
   return monthStart(addCalendarDays(monthStart(date), 31));
 }
 
-/** Day 31 adds nothing to a full month, so a window that opens on it borrows day 30. */
-function payableFrom(date: string): string {
-  return date.endsWith('-31') ? `${date.slice(0, 8)}30` : date;
+/** Day 31 adds nothing to a full month, so only someone hired on it borrows day 30. */
+function payableFrom(date: string, day31Hires: ReadonlySet<string>): string {
+  return day31Hires.has(date) ? `${date.slice(0, 8)}30` : date;
 }
 
 function daysByMonth(from: string, until: string): Array<{ month: string; days: number }> {
@@ -93,11 +96,12 @@ function daysByMonth(from: string, until: string): Array<{ month: string; days: 
 /** Highest day count one run may settle without paying any calendar month beyond 30 days. */
 export function availablePayrollDays(
   window: PayrollDayWindow,
-  priorRuns: readonly PriorPayrollDays[]
+  priorRuns: readonly PriorPayrollDays[],
+  day31Hires: ReadonlySet<string> = NO_HIRES
 ): number {
   const settled = new Map<string, number>();
   for (const prior of priorRuns) {
-    const months = daysByMonth(payableFrom(prior.fromDate), prior.untilDate);
+    const months = daysByMonth(payableFrom(prior.fromDate, day31Hires), prior.untilDate);
     const total = months.reduce((sum, month) => sum + month.days, 0);
     for (const [index, { month, days }] of months.entries()) {
       // The split of a straddling run is unknown: charge only what must belong to this month.
@@ -108,8 +112,7 @@ export function availablePayrollDays(
       settled.set(month, (settled.get(month) ?? 0) + charge);
     }
   }
-  const from =
-    window.activeFrom === window.contractFrom ? payableFrom(window.activeFrom) : window.activeFrom;
+  const from = payableFrom(window.activeFrom, day31Hires);
   const available = daysByMonth(from, window.activeUntil).reduce(
     (sum, { month, days }) =>
       sum + Math.min(days, Math.max(0, COMMERCIAL_MONTH_DAYS - (settled.get(month) ?? 0))),
@@ -232,19 +235,65 @@ export function loadSettledPayrollDays(
   return settled;
 }
 
+/**
+ * Dates on day 31 when each employee was hired. A contract that continues another one, by
+ * replacement or back to back, is not a hire: its month already counts 30 days.
+ */
+export function loadDay31Hires(
+  db: DatabaseInstance,
+  tenantId: string,
+  userIds: readonly string[]
+): Map<string, Set<string>> {
+  const hires = new Map<string, Set<string>>();
+  if (userIds.length === 0) return hires;
+  const previous = alias(employmentContracts, 'previous_contract');
+  const rows = db
+    .select({ userId: employmentContracts.userId, hiredOn: employmentContracts.effectiveFrom })
+    .from(employmentContracts)
+    .where(
+      and(
+        eq(employmentContracts.tenantId, tenantId),
+        inArray(employmentContracts.userId, [...userIds]),
+        isNull(employmentContracts.voidedAt),
+        like(employmentContracts.effectiveFrom, '%-31'),
+        notExists(
+          db
+            .select({ id: previous.id })
+            .from(previous)
+            .where(
+              and(
+                eq(previous.tenantId, tenantId),
+                eq(previous.userId, employmentContracts.userId),
+                isNull(previous.voidedAt),
+                eq(previous.effectiveUntil, employmentContracts.effectiveFrom)
+              )
+            )
+        )
+      )
+    )
+    .all();
+  for (const { userId, hiredOn } of rows) {
+    hires.set(userId, (hires.get(userId) ?? new Set()).add(hiredOn));
+  }
+  return hires;
+}
+
 /** Salary and transport ceilings for one employee, counting what other runs already settled. */
 export function availableDaysByKind(
   window: PayrollDayWindow,
-  settled: readonly SettledPayrollDays[]
+  settled: readonly SettledPayrollDays[],
+  day31Hires: ReadonlySet<string> = NO_HIRES
 ): { maxPayrollDays: number; maxTransportDays: number } {
   return {
     maxPayrollDays: availablePayrollDays(
       window,
-      settled.map(prior => ({ ...prior, days: prior.salaryDays }))
+      settled.map(prior => ({ ...prior, days: prior.salaryDays })),
+      day31Hires
     ),
     maxTransportDays: availablePayrollDays(
       window,
-      settled.map(prior => ({ ...prior, days: prior.transportDays }))
+      settled.map(prior => ({ ...prior, days: prior.transportDays })),
+      day31Hires
     ),
   };
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { roundMoney } from '../../lib/money.js';
 import {
   calculateColombiaPrePayroll,
   colombiaPrePayrollInputSchema,
@@ -282,6 +283,38 @@ describe('Colombia reviewed pre-payroll calculator', () => {
       blockers: ['integral_salary_ibc_mismatch'],
     });
   });
+
+  it.each([
+    [25_000_000, 17_500_000, 0.01],
+    [45_000_000, 31_500_000, 0.014],
+    [70_000_000, 43_772_625, 0.02],
+  ])(
+    'conserva la tarifa mensual de solidaridad pensional del integral de %i en periodos parciales',
+    (payAmount, monthlyBase, rate) => {
+      const base = input();
+      const solidarity = (payrollDays: number) => {
+        const contributionBaseAmount = roundMoney((monthlyBase * payrollDays) / 30);
+        const result = calculateColombiaPrePayroll({
+          ...base,
+          contract: { ...base.contract, payAmount, integralSalary: true },
+          settlement: {
+            ...base.settlement,
+            payrollDays,
+            contributionBaseAmount,
+            transportAssistance: 'does_not_apply',
+          },
+        });
+        if (result.status !== 'complete') throw new Error('expected complete result');
+        const line = result.concepts.find(concept => concept.code === 'solidarity_pension');
+        expect(line).toMatchObject({ rate, baseAmount: contributionBaseAmount });
+        return line!.amount;
+      };
+      const month = solidarity(30);
+      expect(month).toBe(roundMoney(monthlyBase * rate));
+      expect(Math.abs(2 * solidarity(15) - month)).toBeLessThanOrEqual(0.01);
+      expect(solidarity(7)).toBe(roundMoney(roundMoney((monthlyBase * 7) / 30) * rate));
+    }
+  );
 
   it('rejects transport assistance when reviewed evidence contradicts the profile or threshold', () => {
     const base = input();
