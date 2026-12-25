@@ -85,6 +85,6 @@
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "engines": {
-    "node": ">=26.13.1"
+    "node": ">=26.15.1"
   }
 }

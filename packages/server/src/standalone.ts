@@ -40,6 +40,7 @@ import './loadEnv.js';
 
 import { createServer, createModuleLogger } from './index.js';
 import { captureProcessCrash, flushServerTelemetry } from './observability/index.js';
+import { warnIfNodeBelowFloor } from './config/node-floor.js';
 import { resolveRuntimeConfig } from './config/runtime.js';
 import { resolveStandaloneEncryptionKey } from './config/standalone-database.js';
 import { createGracefulShutdownHandler } from './lifecycle/gracefulShutdown.js';
@@ -77,6 +78,7 @@ async function main(): Promise<void> {
   banner();
 
   try {
+    warnIfNodeBelowFloor();
     // Resolve every fail-closed boot option inside this boundary so bad
     // production encryption, authority, and timeout configuration all reach
     // the same actionable fatal startup path.

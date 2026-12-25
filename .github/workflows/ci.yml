@@ -231,6 +231,8 @@ jobs:
               - 'scripts/check-migration-chain*.mjs'
               - 'scripts/check-repository-hygiene*.mjs'
               - 'scripts/check-setup*'
+              # The setup test compares the Node floor of every manifest.
+              - 'website/package.json'
               - 'scripts/ensure-shared-build.test.mjs'
               - 'scripts/pnpm-command.test.mjs'
               - 'scripts/run-dependency-audit*.mjs'

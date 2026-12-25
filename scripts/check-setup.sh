@@ -6,18 +6,32 @@ echo "  Puntovivo - Setup Verification"
 echo "======================================"
 echo ""
 
-# Check Node.js version
+FAILED=0
+
+# Check Node.js version against engines.node in package.json
 echo "Checking Node.js version..."
+NODE_FLOOR=$(sed -n 's/.*"node": *">=\([^"]*\)".*/\1/p' package.json 2>/dev/null)
 NODE_VERSION=$(node -v 2>/dev/null)
-if [ $? -eq 0 ]; then
-    echo "✓ Node.js: $NODE_VERSION"
-    MAJOR_VERSION=$(echo $NODE_VERSION | cut -d'v' -f2 | cut -d'.' -f1)
-    if [ "$MAJOR_VERSION" -lt 26 ]; then
-        echo "⚠ Warning: Node.js 26+ is required (you have $NODE_VERSION)"
-    fi
-else
-    echo "✗ Node.js not found. Please install Node.js 26+"
+if [ $? -ne 0 ]; then
+    echo "✗ Node.js not found. Please install Node.js ${NODE_FLOOR:-26} or newer"
     exit 1
+fi
+# A prerelease does not match, because it does not satisfy the floor.
+RELEASE_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+$'
+NODE_RELEASE="${NODE_VERSION#v}"
+if ! [[ "$NODE_FLOOR" =~ $RELEASE_PATTERN ]]; then
+    echo "✗ Cannot read the required Node.js version from package.json"
+    FAILED=1
+elif ! [[ "$NODE_RELEASE" =~ $RELEASE_PATTERN ]]; then
+    echo "✗ Node.js $NODE_FLOOR or newer is required (you have $NODE_VERSION, not a stable release)"
+    FAILED=1
+elif [ "$(printf '%s\n' "$NODE_FLOOR" "$NODE_RELEASE" | sort -V | head -n1)" = "$NODE_FLOOR" ]; then
+    echo "✓ Node.js: $NODE_VERSION"
+elif [ "${NODE_RELEASE%%.*}" -lt "${NODE_FLOOR%%.*}" ]; then
+    echo "⚠ Warning: Node.js $NODE_FLOOR or newer is required (you have $NODE_VERSION)"
+else
+    echo "✗ Node.js $NODE_FLOOR or newer is required (you have $NODE_VERSION). Please upgrade it"
+    FAILED=1
 fi
 
 # Check pnpm version (this repo migrated from npm to pnpm)
@@ -29,8 +43,6 @@ else
     echo "✗ pnpm not found. Enable it with: corepack enable"
     exit 1
 fi
-
-FAILED=0
 
 echo ""
 echo "Checking if dependencies are installed..."
