@@ -158,10 +158,10 @@ describe('PayrollRecalculationForm', () => {
       proposedTransportDays: 4,
     };
     const onSubmit = renderForm();
-    expect(screen.queryByLabelText(/Transport assistance days/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Transport days/)).not.toBeInTheDocument();
     await completeReview(user);
     await user.selectOptions(screen.getByLabelText('Transport assistance'), 'applies');
-    const days = screen.getByLabelText('Transport assistance days (0–15)');
+    const days = screen.getByLabelText('Transport days (0–15)');
     expect(days).toHaveValue('4');
     await user.clear(days);
     await user.type(days, '16');

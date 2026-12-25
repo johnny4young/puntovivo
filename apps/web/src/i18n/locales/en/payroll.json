@@ -300,7 +300,7 @@
       },
       "payrollDays": "Payroll days (0–{{max}})",
       "payrollDaysAboveMax": "{{employee}}: payroll days exceed the available maximum ({{max}}).",
-      "transportDays": "Transport assistance days (0–{{max}})",
+      "transportDays": "Transport days (0–{{max}})",
       "transportDaysAboveMax": "{{employee}}: transport assistance days exceed the available maximum ({{max}}).",
       "daysAlreadySettled": "Other reviewed or approved runs this month already cover some of these days.",
       "workedHours": "Reviewed worked hours",

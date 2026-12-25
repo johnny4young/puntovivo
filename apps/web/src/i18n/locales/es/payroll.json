@@ -300,7 +300,7 @@
       },
       "payrollDays": "Días de nómina (0–{{max}})",
       "payrollDaysAboveMax": "{{employee}}: los días de nómina superan el máximo disponible ({{max}}).",
-      "transportDays": "Días de auxilio de transporte (0–{{max}})",
+      "transportDays": "Días de transporte (0–{{max}})",
       "transportDaysAboveMax": "{{employee}}: los días de auxilio de transporte superan el máximo disponible ({{max}}).",
       "daysAlreadySettled": "Otras corridas revisadas o aprobadas del mes ya cubren parte de estos días.",
       "workedHours": "Horas trabajadas revisadas",
