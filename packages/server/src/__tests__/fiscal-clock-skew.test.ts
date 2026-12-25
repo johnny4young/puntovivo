@@ -1294,75 +1294,89 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     }
   );
 
-  const MINUTE_MS = 60_000;
-  it.each<
-    [
-      title: string,
-      setup: {
-        blockedSkewMs: number;
-        skewMs: number;
-        thresholdSeconds: number;
-        elapsedMs: number;
-        /** End of the numbering range, from the stored issue date. */
-        validForMs: number;
-      },
-      keepsDate: boolean,
-    ]
-  >([
-    [
-      'conserva la fecha correcta si solo se subió el umbral',
-      {
-        blockedSkewMs: 55 * MINUTE_MS,
-        skewMs: 55 * MINUTE_MS,
-        thresholdSeconds: 3_600,
-        elapsedMs: 60 * MINUTE_MS,
-        validForMs: 365 * 86_400_000,
-      },
-      true,
-    ],
-    [
-      'conserva la fecha si la resolución venció mientras esperaba',
-      {
-        blockedSkewMs: 120 * MINUTE_MS,
-        skewMs: 90_000,
-        thresholdSeconds: 300,
-        elapsedMs: 86_400_000,
-        validForMs: 60 * MINUTE_MS,
-      },
-      true,
-    ],
-    [
-      'toma la fecha actual si la resolución tampoco cubría la guardada',
-      {
-        blockedSkewMs: 120 * MINUTE_MS,
-        skewMs: 90_000,
-        thresholdSeconds: 300,
-        elapsedMs: 86_400_000,
-        validForMs: -60 * MINUTE_MS,
-      },
-      false,
-    ],
-  ])('un documento que esperaba el reloj %s', async (_title, setup, keepsDate) => {
-    const db = getDatabase();
+  it.each<[title: string, blockedMinutes: number, skewMinutes: number, thresholdSeconds: number]>([
+    ['al corregir el reloj', 10, 4, 300],
+    ['al subir solo el umbral', 55, 55, 3_600],
+  ])(
+    'un documento que esperaba desde antes de la medianoche se fecha el día en que se firma: %s',
+    async (_title, blockedMinutes, skewMinutes, thresholdSeconds) => {
+      const db = getDatabase();
+      const h = await seedTenant({
+        lastClockSkewMs: 0,
+        lastClockSkewMeasuredAt: new Date().toISOString(),
+      });
+      const documentId = await enqueueSale(h, 'CS-MIDNIGHT-1');
+      const midnightMs = Date.parse(
+        `${splitIssueTimestamp(new Date(), 'America/Bogota').issueDate}T00:00:00-05:00`
+      );
+      const storedAt = new Date(midnightMs - 3 * 60_000);
+      const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
+      const stored = splitIssueTimestamp(storedAt, 'America/Bogota');
+      db.update(fiscalOutbox)
+        .set({ payload: { ...payload, adapterInput: { ...payload.adapterInput, ...stored } } })
+        .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+        .run();
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const probe = { value: blockedMinutes * 60_000 };
+      const clock = { nowMs: storedAt.getTime() };
+      const { worker } = workerHarness(
+        async input => {
+          inputs.push(input);
+          return accepted(input);
+        },
+        probe,
+        clock
+      );
+      measureSkew(h.tenantId, probe.value, clock.nowMs);
+      await worker.tickOnce(h.tenantId);
+      expect(inputs).toHaveLength(0);
+
+      await h.caller.fiscalSettings.updateCo({ clockSkewThresholdSeconds: thresholdSeconds });
+      probe.value = skewMinutes * 60_000;
+      clock.nowMs = midnightMs + 5 * 60_000;
+      makeDue(documentId);
+      await worker.tickOnce(h.tenantId);
+
+      // DIAN rejects an invoice whose issue date is not the day it was signed.
+      const signed = splitIssueTimestamp(new Date(clock.nowMs), 'America/Bogota');
+      expect(signed.issueDate).not.toBe(stored.issueDate);
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]).toMatchObject(signed);
+    }
+  );
+
+  it('no vuelve a fechar un documento enviado cuyo número de contingencia ya estaba tomado', async () => {
     const h = await seedTenant({
       lastClockSkewMs: 0,
       lastClockSkewMeasuredAt: new Date().toISOString(),
     });
-    const documentId = await enqueueSale(h, 'CS-KEEP-1');
-    const readDocument = () =>
-      db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, documentId)).get()!;
-    const { emittedAt } = readDocument();
-    db.update(fiscalNumberingResolutions)
-      .set({ validUntil: new Date(Date.parse(emittedAt) + setup.validForMs).toISOString() })
-      .where(eq(fiscalNumberingResolutions.id, h.resolutionId))
+    const documentId = await enqueueSale(h, 'CS-TAKEN-1');
+    const takenId = await enqueueSale(h, 'CS-TAKEN-2');
+    getDatabase()
+      .update(fiscalOutbox)
+      .set({ nextRetryAt: new Date(Date.now() + 86_400_000).toISOString() })
+      .where(eq(fiscalOutbox.fiscalDocumentId, takenId))
       .run();
+    const taken = getDatabase()
+      .select({ documentNumber: fiscalDocuments.documentNumber })
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, takenId))
+      .get()!;
     const inputs: FiscalAdapterIssueInput[] = [];
-    const probe = { value: setup.blockedSkewMs };
-    const clock = { nowMs: Date.parse(emittedAt) + MINUTE_MS };
+    const probe = { value: 600_000 };
+    const clock = { nowMs: Date.now() };
     const { worker } = workerHarness(
       async input => {
         inputs.push(input);
-        return accepted(input);
+        if (inputs.length > 1) return accepted(input);
+        return {
+          ...accepted(input),
+          status: 'contingency',
+          providerResponse: {
+            contingencyCause: 'dian_outage',
+            contingencyDocumentNumber: taken.documentNumber,
+          },
+        };
       },
       probe,
       clock
@@ -1371,16 +1385,21 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     await worker.tickOnce(h.tenantId);
     expect(inputs).toHaveLength(0);
 
-    await h.caller.fiscalSettings.updateCo({ clockSkewThresholdSeconds: setup.thresholdSeconds });
-    probe.value = setup.skewMs;
-    clock.nowMs = Date.parse(emittedAt) + setup.elapsedMs;
+    probe.value = 90_000;
+    clock.nowMs += 120_000;
     makeDue(documentId);
     await worker.tickOnce(h.tenantId);
-
-    const issuedAt = keepsDate ? emittedAt : new Date(clock.nowMs).toISOString();
     expect(inputs).toHaveLength(1);
-    expect(inputs[0]).toMatchObject(splitIssueTimestamp(new Date(issuedAt), 'America/Bogota'));
-    expect(readDocument()).toMatchObject({ status: 'accepted', emittedAt: issuedAt });
+
+    clock.nowMs += 600_000;
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).toMatchObject({
+      submissionUnconfirmed: true,
+      issueDate: inputs[0]!.issueDate,
+      issueTime: inputs[0]!.issueTime,
+    });
   });
 
   it('resumes clock-skew intents by itself once a worker probe finds the clock in sync', async () => {
