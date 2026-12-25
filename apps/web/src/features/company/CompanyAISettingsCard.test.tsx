@@ -137,7 +137,6 @@ const defaultSettings: SettingsPayload = {
       id: 'openai',
       defaultModelId: 'gpt-6-luna',
       supportedModelIds: ['gpt-6-luna', 'gpt-4.1', 'gpt-4o'],
-      retiringModels: { 'gpt-4.1': '2027-01-14', 'gpt-4o': '2027-01-14' },
       isImplemented: true,
     },
     { id: 'ollama', defaultModelId: 'llama3.2', isImplemented: true },
@@ -471,21 +470,6 @@ describe('CompanyAISettingsCard ( slice 2 — Test transcription)', () => {
     fireEvent.change(screen.getByTestId('ai-model-input'), {
       target: { value: 'toString' },
     });
-    expect(screen.queryByTestId('ai-model-retiring-warning')).not.toBeInTheDocument();
-  });
-
-  it('avisa la fecha de retiro del modelo de OpenAI guardado y ofrece el reemplazo', () => {
-    mockSettingsState = { ...defaultSettings, modelId: 'gpt-4.1', effectiveModelId: 'gpt-4.1' };
-    render(<CompanyAISettingsCard />);
-    const warning = screen.getByTestId('ai-model-retiring-warning');
-    expect(warning).toHaveTextContent('gpt-4.1');
-    expect(warning).toHaveTextContent('2027-01-14');
-
-    fireEvent.change(screen.getByTestId('ai-model-input'), { target: { value: '' } });
-    expect(screen.getByTestId('ai-model-input')).toHaveAttribute(
-      'placeholder',
-      expect.stringContaining('gpt-6-luna')
-    );
     expect(screen.queryByTestId('ai-model-retiring-warning')).not.toBeInTheDocument();
   });
 

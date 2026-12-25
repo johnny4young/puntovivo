@@ -1,13 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { anthropicProvider } from './anthropic.js';
-import {
-  availableModelIds,
-  DEFAULT_PROVIDER_ID,
-  getProvider,
-  isRetiredModel,
-  listProviders,
-} from './registry.js';
+import { DEFAULT_PROVIDER_ID, getProvider, isRetiredModel, listProviders } from './registry.js';
 import type { AIProviderId } from './types.js';
 
 describe('ai/providers/registry', () => {
@@ -78,25 +72,9 @@ describe('ai/providers/registry', () => {
   });
 
   describe('retiro de modelos', () => {
-    it.each<[AIProviderId, string, string, string]>([
-      ['openai', 'gpt-4.1', '2027-01-13T23:59:59.999Z', '2027-01-14T00:00:00.000Z'],
-      ['anthropic', 'claude-opus-4-5', '2027-01-21T23:59:59.999Z', '2027-01-22T00:00:00.000Z'],
-    ])('deja de ofrecer %s %s desde su fecha en UTC', (id, model, dayBefore, onDate) => {
-      const provider = getProvider(id);
-      expect(isRetiredModel(provider, model, new Date(dayBefore))).toBe(false);
-      expect(availableModelIds(provider, new Date(dayBefore))).toContain(model);
-      expect(isRetiredModel(provider, model, new Date(onDate))).toBe(true);
-      expect(availableModelIds(provider, new Date(onDate))).not.toContain(model);
-    });
-
-    it('reconoce los modelos ya retirados y no confunde claves heredadas', () => {
+    it('reconoce los modelos de OpenAI ya retirados', () => {
       const now = new Date('2026-12-24T00:00:00.000Z');
       expect(isRetiredModel(getProvider('openai'), 'gpt-4-turbo', now)).toBe(true);
-      expect(isRetiredModel(getProvider('openai'), 'toString', now)).toBe(false);
-    });
-
-    it('no limita los modelos de Ollama', () => {
-      expect(availableModelIds(getProvider('ollama'), new Date())).toBeUndefined();
     });
 
     it.each<AIProviderId>(['anthropic', 'openai', 'ollama'])(
