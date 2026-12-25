@@ -184,7 +184,7 @@ describe('PayrollRecalculationForm', () => {
     ['hourly', /Transport days/, '4', '3', 'transportAssistanceDays'],
     ['monthly', /Payroll days/, '15', '14', 'payrollDays'],
   ] as const)(
-    'actualiza los días propuestos (%s) si la preparación cambia con el formulario empezado',
+    'actualiza los días propuestos (%s) y borra la base, la retención y los días escritos solo si cambia la propuesta',
     async (payBasis, label, before, after, field) => {
       const user = userEvent.setup();
       const original = mocks.preparation;
