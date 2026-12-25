@@ -48,7 +48,7 @@ import {
   type OutboxRow,
 } from '../../lib/outbox/index.js';
 import { createModuleLogger, type PuntovivoLogger } from '../../logging/logger.js';
-import { instantiateAdapter } from './registry.js';
+import { instantiateAdapter, validatePeripheralConfig } from './registry.js';
 import {
   EscPosReceiptPrinterAdapter,
   escposReceiptPrinterConfigSchema,
@@ -59,7 +59,11 @@ import type { KdsStationPrinterConfig } from '../../db/schema.js';
 import type { NormalizedHardwareError } from './types.js';
 import type { NormalizedOutboxError } from '../../lib/outbox/types.js';
 import { WorkerActivityTracker } from '../../lib/worker-activity.js';
-import { isPreWriteError, markComandaMayHavePrinted, markedPayload } from '../kds/comanda-paper.js';
+import {
+  leavesPaperInDoubt,
+  markComandaMayHavePrinted,
+  markedPayload,
+} from '../kds/comanda-paper.js';
 
 const fallbackLog = createModuleLogger('services/peripherals/hardware-worker');
 
@@ -298,6 +302,22 @@ export function createHardwareWorker(opts: CreateHardwareWorkerOptions): Hardwar
         },
       };
     }
+    // A stored config the driver rejects never reached the device; retrying cannot fix it.
+    const validation = validatePeripheralConfig({
+      kind: peripheralRow.kind,
+      driver: peripheralRow.driver,
+      config: peripheralRow.config ?? {},
+    });
+    if (!validation.ok && validation.code === 'PERIPHERAL_CONFIG_INVALID') {
+      return {
+        ok: false,
+        error: {
+          errorCode: 'INVALID_CONFIG',
+          providerMessage: validation.message,
+          recoverable: false,
+        },
+      };
+    }
     const adapter = instantiateAdapter(peripheralRow);
     if (!adapter) {
       return {
@@ -408,7 +428,8 @@ export function createHardwareWorker(opts: CreateHardwareWorkerOptions): Hardwar
         if (
           result.ok ||
           row.payload.kind !== 'print-kitchen-ticket' ||
-          isPreWriteError(result.error.errorCode)
+          // The new error overwrites the previous one, which may be the only trace of a doubt.
+          !(leavesPaperInDoubt(result.error) || leavesPaperInDoubt(row.lastError))
         ) {
           return result;
         }

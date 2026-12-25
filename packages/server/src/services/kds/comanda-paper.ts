@@ -19,7 +19,9 @@ const PRE_WRITE_ERRORS: ReadonlySet<unknown> = new Set<NormalizedHardwareErrorKi
   'DRIVER_NOT_IMPLEMENTED',
 ]);
 
-export const isPreWriteError = (errorCode: unknown): boolean => PRE_WRITE_ERRORS.has(errorCode);
+/** Whether an attempt that ended in this error may still have printed. */
+export const leavesPaperInDoubt = (error: { errorCode?: unknown } | null): boolean =>
+  error !== null && !PRE_WRITE_ERRORS.has(error.errorCode);
 
 /** Payload with the mark set, for an update of `hardware_outbox`. */
 export const markedPayload: SQL = sql`json_set(${hardwareOutbox.payload}, '$.mayHavePrinted', json('true'))`;
@@ -42,6 +44,6 @@ export function comandaMayHavePrinted(
     job.status === 'printed' ||
     job.payload.mayHavePrinted === true ||
     // Jobs that failed before the mark existed only have their last error.
-    (job.lastError !== null && !isPreWriteError(job.lastError.errorCode))
+    leavesPaperInDoubt(job.lastError)
   );
 }

@@ -28,6 +28,7 @@ import {
   saleItemLots,
   saleItems,
   sales,
+  sitePeripherals,
   sites,
   tenants,
   units,
@@ -333,7 +334,7 @@ function downgradeToLegacy(saleId: string, status: 'pending' | 'ready') {
   return order.id;
 }
 
-async function paperDish(): Promise<string> {
+async function paperDish(mode: 'tcp' | 'site_printer' = 'tcp'): Promise<string> {
   const code = `papel-${nanoid(5)
     .toLowerCase()
     .replace(/[^a-z0-9]/g, 'x')}`;
@@ -345,9 +346,8 @@ async function paperDish(): Promise<string> {
     position: 1,
     expectedVersion: 0,
     printerConfig: {
-      mode: 'tcp',
-      host: '192.168.1.55',
-      port: 9100,
+      mode,
+      ...(mode === 'tcp' ? { host: '192.168.1.55', port: 9100 } : {}),
       paperWidth: '80mm',
       characterSet: 'cp858',
       copies: 1,
@@ -393,7 +393,11 @@ const transportError = (kind: NormalizedHardwareErrorKind) => async () => {
 };
 
 /** One attempt of the real worker on this comanda; every other job waits. */
-async function attemptComanda(saleItemId: string, write: () => Promise<void>) {
+async function attemptComanda(
+  saleItemId: string,
+  write: () => Promise<void>,
+  outcome = 'retrying'
+) {
   const { id } = comandaOf(saleItemId);
   db.update(hardwareOutbox)
     .set({ nextRetryAt: new Date(Date.now() + DAY_MS).toISOString() })
@@ -401,7 +405,26 @@ async function attemptComanda(saleItemId: string, write: () => Promise<void>) {
   db.update(hardwareOutbox).set({ nextRetryAt: null }).where(eq(hardwareOutbox.id, id)).run();
   __setEscPosTransportForTest({ write, close: async () => {} });
   const result = await createHardwareWorker({ db }).tickOnce(tenantId);
-  expect(result).toMatchObject({ rowId: id, outcome: 'retrying' });
+  expect(result).toMatchObject({ rowId: id, outcome });
+}
+
+/** Stored directly: registering it would reject a configuration that is no longer valid. */
+function sitePrinter(config: Record<string, unknown>) {
+  const now = new Date().toISOString();
+  db.insert(sitePeripherals)
+    .values({
+      id: nanoid(),
+      tenantId,
+      siteId,
+      kind: 'printer',
+      driver: 'escpos',
+      displayName: 'Impresora de la sede',
+      config,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .run();
 }
 
 /** The table was opened with the till clock one hour fast, corrected before what came next. */
@@ -574,6 +597,7 @@ beforeAll(async () => {
 afterEach(() => {
   vi.useRealTimers();
   __setEscPosTransportForTest(null);
+  db.delete(sitePeripherals).where(eq(sitePeripherals.tenantId, tenantId)).run();
 });
 
 afterAll(async () => {
@@ -643,6 +667,26 @@ const PREPARED_SIGNALS: Array<[string, () => Promise<string>]> = [
         attempts: 0,
         lastError: null,
       });
+      return a.saleId;
+    },
+  ],
+  [
+    'una comanda dudosa de la versión anterior que luego encontró la impresora apagada',
+    async () => {
+      const a = await seat([line(await paperDish())]);
+      setComanda(a.itemIds[0]!, failedWith('PROTOCOL_ERROR'));
+      await attemptComanda(a.itemIds[0]!, transportError('DEVICE_OFFLINE'));
+      expect(comandaOf(a.itemIds[0]!).lastError).toMatchObject({ errorCode: 'DEVICE_OFFLINE' });
+      return a.saleId;
+    },
+  ],
+  [
+    'una comanda dudosa de la versión anterior que el administrador volvió a poner en cola',
+    async () => {
+      const a = await seat([line(await paperDish())]);
+      setComanda(a.itemIds[0]!, failedWith('UNKNOWN'));
+      await as(admin).peripherals.retryHardwareOutbox({ id: comandaOf(a.itemIds[0]!).id });
+      expect(comandaOf(a.itemIds[0]!)).toMatchObject({ status: 'queued', lastError: null });
       return a.saleId;
     },
   ],
@@ -1114,6 +1158,18 @@ describe('descartes que siguen siendo libres para el cajero', () => {
         await attemptComanda(id, transportError('DEVICE_TIMEOUT'));
         await as(admin).peripherals.retryHardwareOutbox({ id: comandaOf(id).id });
         await attemptComanda(id, transportError('DEVICE_OFFLINE'));
+        return a.saleId;
+      },
+    ],
+    [
+      'una comanda cuya impresora de la sede quedó mal configurada',
+      async () => {
+        const a = await seat([line(await paperDish('site_printer'))]);
+        const write = vi.fn(async () => {});
+        sitePrinter({ channel: 'tcp', host: '8.8.8.8', port: 9100 });
+        await attemptComanda(a.itemIds[0]!, write, 'dead_letter');
+        expect(write).not.toHaveBeenCalled();
+        expect(comandaOf(a.itemIds[0]!).lastError).toMatchObject({ errorCode: 'INVALID_CONFIG' });
         return a.saleId;
       },
     ],
