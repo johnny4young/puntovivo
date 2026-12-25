@@ -51,7 +51,6 @@ import {
   isCountryFiscalEnabled,
   isDianEnabled,
   isPlainRecord,
-  moveReceivableDueDate,
   readLiveTenantSettings,
   resolveOriginalSaleDocumentKind,
   resolveOriginalSaleFiscalDocument,
@@ -652,7 +651,6 @@ export function rearmClockSkewBlockedIntents(
       })
       .where(and(eq(fiscalEmissionIntents.id, row.id), ownedAndBlocked))
       .run();
-    moveReceivableDueDate(tx, args.tenantId, row.payload.adapterInput, restamped.adapterInput);
 
     writeAuditLog({
       tx,
@@ -666,14 +664,8 @@ export function rearmClockSkewBlockedIntents(
         attempts: row.attempts,
         reason: 'clock_skew_exceeded',
         requestedAt: row.payload.requestedAt,
-        creditDueDate: row.payload.adapterInput.creditDueDate,
       },
-      after: {
-        status: 'queued',
-        attempts: row.attempts,
-        requestedAt: restamped.requestedAt,
-        creditDueDate: restamped.adapterInput.creditDueDate,
-      },
+      after: { status: 'queued', attempts: row.attempts, requestedAt: restamped.requestedAt },
       ...(args.trigger ? { metadata: { trigger: args.trigger } } : {}),
     });
     rearmed += 1;

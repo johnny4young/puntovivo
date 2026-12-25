@@ -27,7 +27,7 @@ import type {
   FiscalAdapterIssueResult,
 } from '../services/fiscal/adapter.js';
 import { FiscalProviderError } from '../services/fiscal/errors.js';
-import { createFiscalWorker } from '../services/fiscal/fiscal-worker.js';
+import { createFiscalWorker, getDefaultFiscalWorker } from '../services/fiscal/fiscal-worker.js';
 import { withLiveFiscalSecrets } from '../services/fiscal/issuer-context.js';
 import {
   enqueueFiscalEmission,
@@ -1150,19 +1150,15 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
         .get()!.dueDate;
   }
 
-  const plusDays = (day: string, days: number) =>
-    new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
-
-  // Issue date, due date and the credit term between both.
-  const WRONG_CLOCKS = [
-    ['a clock reset to the past', '2020-01-15', '2020-02-14', 30],
-    ['a clock ahead', '2099-12-01', '2099-12-31', 30],
-    ['a term of zero days', '2020-01-15', '2020-01-15', 0],
+  // The receivable keeps its date: nothing here proves that the sale itself was dated wrong.
+  const RESTAMPED_DUE_DATES = [
+    ['raises a due date that already passed', '2020-02-14', 'issue date'],
+    ['keeps a due date still ahead', '2099-12-31', '2099-12-31'],
   ] as const;
 
-  it.each(WRONG_CLOCKS)(
-    're-arming a sale intent keeps the credit term after %s',
-    async (_label, issueDate, creditDueDate, termDays) => {
+  it.each(RESTAMPED_DUE_DATES)(
+    're-arming a sale intent %s and leaves the receivable alone',
+    async (_label, creditDueDate, expected) => {
       const h = await seedTenant({
         lastClockSkewMs: 600_000,
         lastClockSkewMeasuredAt: new Date().toISOString(),
@@ -1176,36 +1172,29 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
           .get()!;
       const adapterInput = () => readRow().payload.adapterInput as FiscalAdapterIssueInput;
       const receivable = seedReceivable(h, readRow().saleId, creditDueDate);
-      const otherReceivable = seedReceivable(h, await h.seedSale('CS-DUE-OTHER'), creditDueDate);
       patchIntentPayload(intentId, {
-        adapterInput: { ...adapterInput(), issueDate, creditDueDate },
+        adapterInput: { ...adapterInput(), issueDate: '2020-01-15', creditDueDate },
       });
       getDatabase().transaction(
         tx => rearmClockSkewBlockedIntents(tx, { tenantId: h.tenantId, countryCode: 'CO' }),
         { behavior: 'immediate' }
       );
       const restamped = adapterInput();
-      expect(restamped.issueDate).not.toBe(issueDate);
-      expect(restamped.creditDueDate).toBe(plusDays(restamped.issueDate, termDays));
-      expect(receivable()).toBe(restamped.creditDueDate);
-      expect(otherReceivable()).toBe(creditDueDate);
-      const audit = getDatabase()
-        .select({ before: auditLogs.before, after: auditLogs.after })
-        .from(auditLogs)
-        .where(eq(auditLogs.resourceId, intentId))
-        .get()!;
-      expect(audit.before).toMatchObject({ creditDueDate });
-      expect(audit.after).toMatchObject({ creditDueDate: restamped.creditDueDate });
+      expect(restamped.issueDate).not.toBe('2020-01-15');
+      expect(restamped.creditDueDate).toBe(
+        expected === 'issue date' ? restamped.issueDate : expected
+      );
+      expect(receivable()).toBe(creditDueDate);
     }
   );
 
   it.each([
-    ...WRONG_CLOCKS.map(([label, ...dates]) => [`of a sale after ${label}`, 'sale', ...dates]),
+    ...RESTAMPED_DUE_DATES.map(([label, ...dates]) => [`${label} of a sale`, 'sale', ...dates]),
     // A note repeats the date of its invoice, which has often passed already.
-    ['of a note', 'void', '2020-01-15', '2020-02-14', null],
-  ] as Array<[string, 'sale' | 'void', string, string, number | null]>)(
-    'restamping a queued document keeps the credit term %s',
-    async (_label, source, issueDate, creditDueDate, termDays) => {
+    ['keeps the due date of a note', 'void', '2020-02-14', '2020-02-14'],
+  ] as Array<[string, 'sale' | 'void', string, string]>)(
+    'restamping a queued document %s and leaves the receivable alone',
+    async (_label, source, creditDueDate, expected) => {
       const h = await seedTenant({
         lastClockSkewMs: 0,
         lastClockSkewMeasuredAt: new Date().toISOString(),
@@ -1213,16 +1202,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       const documentId = await enqueueSale(h, 'CS-DUE-OUTBOX');
       const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
       const receivable = seedReceivable(h, payload.adapterInput.sourceId, creditDueDate);
-      getDatabase()
-        .update(fiscalOutbox)
-        .set({
-          payload: {
-            ...payload,
-            adapterInput: { ...payload.adapterInput, source, issueDate, creditDueDate },
-          },
-        })
-        .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
-        .run();
+      patchOutboxInput(documentId, { source, issueDate: '2020-01-15', creditDueDate });
       const inputs: FiscalAdapterIssueInput[] = [];
       const probe = { value: 600_000 };
       const clock = { nowMs: Date.now() };
@@ -1242,13 +1222,116 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       await worker.tickOnce(h.tenantId);
 
       expect(inputs).toHaveLength(1);
-      expect(inputs[0]!.issueDate).not.toBe(issueDate);
-      const dueDate = termDays === null ? creditDueDate : plusDays(inputs[0]!.issueDate, termDays);
+      expect(inputs[0]!.issueDate).not.toBe('2020-01-15');
+      const dueDate = expected === 'issue date' ? inputs[0]!.issueDate : expected;
       expect(inputs[0]!.creditDueDate).toBe(dueDate);
       expect(readOutbox(documentId)!.payload).toMatchObject({
         adapterInput: { creditDueDate: dueDate },
       });
-      expect(receivable()).toBe(dueDate);
+      expect(receivable()).toBe(creditDueDate);
+    }
+  );
+
+  /** Merges fields into the frozen input of a document with a single attempt. */
+  function patchOutboxInput(documentId: string, patch: Partial<FiscalAdapterIssueInput>) {
+    const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
+    getDatabase()
+      .update(fiscalOutbox)
+      .set({ payload: { ...payload, adapterInput: { ...payload.adapterInput, ...patch } } })
+      .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+      .run();
+  }
+
+  /**
+   * A 30-day credit sale made at `soldAt`, sent once per scripted outcome by the
+   * real retry and worker. A retry with `skewMs` waits until the clock is fixed.
+   */
+  async function resendCreditSale(
+    soldAt: string,
+    creditDueDate: string,
+    outcomes: Array<'rejected' | 'failed' | 'accepted'>,
+    retries: Array<{ at: string; skewMs: number }>
+  ) {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(soldAt) });
+    // The harness worker sends, so the server's own one must not claim the row first.
+    const wake = vi.spyOn(getDefaultFiscalWorker()!, 'tickOnce').mockResolvedValue(false as never);
+    try {
+      const h = await seedTenant({
+        lastClockSkewMs: 0,
+        lastClockSkewMeasuredAt: new Date().toISOString(),
+      });
+      const documentId = await enqueueSale(h, 'CS-DUE-RESEND');
+      patchOutboxInput(documentId, { creditDueDate });
+      const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
+      const receivable = seedReceivable(h, payload.adapterInput.sourceId, creditDueDate);
+      const signed: Array<{ issueDate: string; creditDueDate: string | undefined }> = [];
+      const probe = { value: 0 };
+      const clock = { nowMs: Date.now() };
+      const { worker } = workerHarness(
+        async input => {
+          signed.push({ issueDate: input.issueDate, creditDueDate: input.creditDueDate });
+          const outcome = outcomes[signed.length - 1]!;
+          if (outcome === 'failed') {
+            throw new FiscalProviderError('MALFORMED_REQUEST', { message: 'bad request' });
+          }
+          return { ...accepted(input), status: outcome };
+        },
+        probe,
+        clock
+      );
+      await worker.tickOnce(h.tenantId);
+      for (const { at, skewMs } of retries) {
+        vi.setSystemTime(new Date(at));
+        clock.nowMs = Date.now();
+        probe.value = skewMs;
+        measureSkew(h.tenantId, skewMs, clock.nowMs);
+        const { requeuedAs } = await h.caller.reports.fiscal.retryDocument({
+          fiscalDocumentId: documentId,
+        });
+        expect(requeuedAs).toBeTruthy();
+        await worker.tickOnce(h.tenantId);
+        if (skewMs === 0) continue;
+        probe.value = 0;
+        clock.nowMs += 300_000;
+        vi.setSystemTime(clock.nowMs);
+        makeDue(documentId);
+        await worker.tickOnce(h.tenantId);
+      }
+      expect(signed).toHaveLength(outcomes.length);
+      return { signed, receivable: receivable() };
+    } finally {
+      wake.mockRestore();
+      vi.useRealTimers();
+    }
+  }
+
+  it('an overdue debt stays overdue when its document is resent with the clock minutes off', async () => {
+    const { signed, receivable } = await resendCreditSale(
+      '2026-12-01T15:00:00Z',
+      '2026-12-31',
+      ['rejected', 'accepted'],
+      [{ at: '2027-01-10T15:00:00Z', skewMs: 400_000 }]
+    );
+    expect(signed[1]).toEqual({ issueDate: '2027-01-10', creditDueDate: '2027-01-10' });
+    expect(receivable).toBe('2026-12-31');
+  });
+
+  // The first attempt was dated a month ahead, so every timestamp makes it look the newest.
+  it.each(['rejected', 'failed'] as const)(
+    'a further retry copies the corrected attempt when that one was %s',
+    async second => {
+      const { signed, receivable } = await resendCreditSale(
+        '2027-01-25T15:00:00Z',
+        '2027-02-24',
+        ['rejected', second, 'accepted'],
+        [
+          { at: '2026-12-25T15:00:00Z', skewMs: 600_000 },
+          { at: '2026-12-26T15:00:00Z', skewMs: 0 },
+        ]
+      );
+      const corrected = { issueDate: '2026-12-25', creditDueDate: '2027-02-24' };
+      expect(signed.slice(1)).toEqual([corrected, corrected]);
+      expect(receivable).toBe('2027-02-24');
     }
   );
 
