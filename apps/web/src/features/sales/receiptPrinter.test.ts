@@ -720,8 +720,8 @@ describe('receiptPrinter', () => {
   });
 
   it.each([
-    ['prints the due date the document declares', '2027-01-24'],
-    ['prints no due date without a credit term', null],
+    ['imprime el vencimiento que declara el documento', '2027-01-24'],
+    ['no imprime vencimiento sin plazo de crédito', null],
   ])('%s', async (_label, creditDueDate) => {
     const html = await buildSaleReceiptHtml({
       ...sale,

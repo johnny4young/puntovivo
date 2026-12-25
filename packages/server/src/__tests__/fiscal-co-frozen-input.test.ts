@@ -289,7 +289,7 @@ describe('payment means of a Colombian sale', () => {
   });
 });
 
-describe('credit due date', () => {
+describe('vencimiento de una venta a crédito', () => {
   const silentLog = { warn() {}, info() {}, debug() {}, error() {} };
   const splitCredit: Partial<SaleInput> = {
     payments: [
@@ -371,9 +371,9 @@ describe('credit due date', () => {
   };
 
   it.each([
-    ['a fresh sale', async () => (await sellOnCredit(30)).id, saleXml],
+    ['una venta nueva', async () => (await sellOnCredit(30)).id, saleXml],
     [
-      'a completed draft',
+      'un borrador completado',
       async () => {
         const draft = await sell(20_000, {
           customerId: await customerWithTerm(30),
@@ -389,14 +389,14 @@ describe('credit due date', () => {
       },
       saleXml,
     ],
-    ['a void note', async () => (await sellOnCredit(30)).id, voidXml],
-    ['a return note', async () => (await sellOnCredit(30)).id, returnXml],
+    ['una nota de anulación', async () => (await sellOnCredit(30)).id, voidXml],
+    ['una nota de devolución', async () => (await sellOnCredit(30)).id, returnXml],
     [
-      'a sale queued without an intent',
+      'una venta encolada sin intención',
       async () => (await sellWithoutIntent(30)).id,
       enqueueDirectly,
     ],
-  ])('declares the receivable due date on %s', async (_label, createSale, emit) => {
+  ])('declara el vencimiento de la cartera en %s', async (_label, createSale, emit) => {
     const saleId = await createSale();
     const xml = await emit(saleId);
     const dueDate = ledgerDueDate(saleId)!;
@@ -406,7 +406,7 @@ describe('credit due date', () => {
     expect(dueDates(xml)).toEqual([dueDate]);
   });
 
-  it('reads the credit tender from the sale header when it has no payment rows', async () => {
+  it('toma el crédito del encabezado de la venta si no tiene filas de pago', async () => {
     const sale = await sellWithoutIntent(30);
     const db = getDatabase();
     db.delete(salePayments).where(eq(salePayments.saleId, sale.id)).run();
@@ -414,7 +414,7 @@ describe('credit due date', () => {
     expect(dueDates(await enqueueDirectly(sale.id))).toEqual([ledgerDueDate(sale.id)]);
   });
 
-  it('keeps the agreed date after the customer term changes', async () => {
+  it('conserva la fecha acordada aunque cambie el plazo del cliente', async () => {
     const customerId = await customerWithTerm(30);
     const sale = await sell(20_000, { customerId, ...splitCredit });
     const agreed = ledgerDueDate(sale.id);
@@ -446,14 +446,14 @@ describe('credit due date', () => {
     ]);
   });
 
-  it('falls due on the sale date with a term of zero days', async () => {
+  it('vence el día de la venta con un plazo de cero días', async () => {
     const sale = await sellOnCredit(0);
     const xml = await saleXml(sale.id);
     expect(dueDates(xml)).toEqual([issueDateOf(xml)]);
     expect(await receiptDueDates(sale.id)).toEqual([['sale', issueDateOf(xml)]]);
   });
 
-  it('never falls due before a document issued after the term passed', async () => {
+  it('nunca vence antes de un documento emitido después del plazo', async () => {
     const sale = await sellWithoutIntent(0);
     getDatabase()
       .update(customerLedgerEntries)
@@ -463,16 +463,18 @@ describe('credit due date', () => {
     const xml = await enqueueDirectly(sale.id);
     expect(dueDates(xml)).toEqual([issueDateOf(xml)]);
     expect(await receiptDueDates(sale.id)).toEqual([['sale', issueDateOf(xml)]]);
+    // The note repeats the date its original declared, not the one agreed.
+    expect(dueDates(await voidXml(sale.id))).toEqual([issueDateOf(xml)]);
   });
 
-  it('prints no due date for a customer without a term', async () => {
+  it('no imprime vencimiento si el cliente no tiene plazo', async () => {
     const sale = await sellOnCredit(null);
     const xml = await saleXml(sale.id);
     expect(dueDates(xml)).toEqual([issueDateOf(xml)]);
     expect(await receiptDueDates(sale.id)).toEqual([['sale', null]]);
   });
 
-  it('repeats on a note the issue date an older document declared', async () => {
+  it('repite en la nota la fecha de emisión que declaró un documento anterior', async () => {
     const sale = await sellOnCredit(30);
     const original = await waitForDocument(sale.id, 'DEE');
     patchFrozenInput(original.id, { creditDueDate: undefined, issueDate: '2026-01-31' });
@@ -480,12 +482,12 @@ describe('credit due date', () => {
   });
 
   it.each([
-    ['created last', 60_000, 'none'],
-    ['created last, though a corrected clock dates it before', -60_000, 'none'],
-    ['signed, though a slow clock created it first', -60_000, 'latest'],
+    ['creado de último', 60_000, 'none'],
+    ['creado de último, aunque un reloj corregido le ponga una fecha anterior', -60_000, 'none'],
+    ['firmado, aunque un reloj atrasado lo haya creado primero', -60_000, 'latest'],
     // Lifting an outage could send an older attempt, which then took the signed CUFE too.
-    ['created last when both carry the signed CUFE', -60_000, 'both'],
-  ] as const)('uses the attempt %s', async (_label, offsetMs, signed) => {
+    ['creado de último cuando ambos llevan el CUFE firmado', -60_000, 'both'],
+  ] as const)('usa el intento %s', async (_label, offsetMs, signed) => {
     const sale = await sellOnCredit(30);
     const original = await waitForDocument(sale.id, 'DEE');
     const first = outboxOf(original.id);
@@ -521,16 +523,19 @@ describe('credit due date', () => {
     );
   });
 
-  it.each(['cfdi-mx', 'sii-cl'])('prints no due date on a %s document', async providerId => {
-    const sale = await sellOnCredit(30);
-    const { id } = await waitForDocument(sale.id, 'DEE');
-    getDatabase()
-      .update(fiscalDocuments)
-      .set({ providerId })
-      .where(eq(fiscalDocuments.id, id))
-      .run();
-    expect(await receiptDueDates(sale.id)).toEqual([['sale', null]]);
-  });
+  it.each(['cfdi-mx', 'sii-cl'])(
+    'no imprime vencimiento en un documento de %s',
+    async providerId => {
+      const sale = await sellOnCredit(30);
+      const { id } = await waitForDocument(sale.id, 'DEE');
+      getDatabase()
+        .update(fiscalDocuments)
+        .set({ providerId })
+        .where(eq(fiscalDocuments.id, id))
+        .run();
+      expect(await receiptDueDates(sale.id)).toEqual([['sale', null]]);
+    }
+  );
 });
 
 describe('a tip larger than the sale', () => {

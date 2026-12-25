@@ -27,11 +27,14 @@ export const signedAttemptFirst = [
 ];
 
 /**
- * Due date the signed attempt of the document declares for its credit part, null
- * when it froze none. Select it from `fiscal_documents`.
+ * Due date the signed attempt of a sale document declares, null when it froze none:
+ * `declaredDueDate` in SQL. Select it from `fiscal_documents`.
  */
 export const creditDueDate = sql<string | null>`(
-  SELECT json_extract(${fiscalOutbox.payload}, '$.adapterInput.creditDueDate')
+  SELECT MAX(
+    json_extract(${fiscalOutbox.payload}, '$.adapterInput.creditDueDate'),
+    json_extract(${fiscalOutbox.payload}, '$.adapterInput.issueDate')
+  )
   FROM ${fiscalOutbox}
   WHERE ${and(
     eq(fiscalOutbox.fiscalDocumentId, fiscalDocuments.id),

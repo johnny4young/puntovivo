@@ -167,7 +167,10 @@ export interface FiscalAdapterIssueInput {
   paymentMethod?: string | undefined;
   /** Every tender of the sale, credit included; absent on payloads frozen before it existed. */
   paymentMethods?: string[] | undefined;
-  /** `YYYY-MM-DD` the receivable falls due; absent without a credit term or on older payloads. */
+  /**
+   * `YYYY-MM-DD` agreed for the credit part, as the receivable has it; absent without a
+   * credit term or on older payloads. `declaredDueDate` gives the date in the XML.
+   */
   creditDueDate?: string | undefined;
   resolution: FiscalAdapterResolution;
   buyer: FiscalAdapterBuyer;

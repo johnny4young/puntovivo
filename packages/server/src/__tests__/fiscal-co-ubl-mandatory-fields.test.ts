@@ -262,7 +262,7 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     expect(normalizeDianTaxLevelCode(' ; ')).toBeNull();
   });
 
-  it('maps every tender a sale can store to DIAN Table 13.3.4.2', () => {
+  it('asigna a cada medio que una venta puede guardar su código de la tabla 13.3.4.2', () => {
     const declared = Object.fromEntries(
       paymentMethodEnum.map(method => {
         const { paymentFormId, paymentMeansCode } = mapPaymentMethodToDianPaymentMeans(method);
@@ -281,17 +281,19 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
   });
 
   it.each([
-    ['the frozen due date', '2026-12-26'],
+    ['el vencimiento acordado de una venta', 'sale', '2026-12-26', '2026-12-26'],
     // Payloads frozen before the field existed keep what they always declared.
-    ['the issue date when none was frozen', undefined],
-  ])('declares %s on a credit sale', (_label, creditDueDate) => {
+    ['la emisión si no hay vencimiento congelado', 'sale', undefined, '2026-11-26'],
+    ['la emisión de una venta emitida después del plazo', 'sale', '2026-10-31', '2026-11-26'],
+    ['el vencimiento ya pasado que repite una nota', 'void', '2026-10-31', '2026-10-31'],
+  ] as const)('declara %s', (_label, source, creditDueDate, declared) => {
     const creditXml = buildColombiaUbl21DraftXml(
-      makeInput({ paymentMethod: 'credit', creditDueDate }),
+      makeInput({ source, paymentMethod: 'credit', creditDueDate }),
       'd'.repeat(96),
       { mode: 'dian' }
     );
     expect(creditXml).toContain(
-      `<cac:PaymentMeans><cbc:ID>2</cbc:ID><cbc:PaymentMeansCode>ZZZ</cbc:PaymentMeansCode><cbc:PaymentDueDate>${creditDueDate ?? '2026-11-26'}</cbc:PaymentDueDate></cac:PaymentMeans>`
+      `<cac:PaymentMeans><cbc:ID>2</cbc:ID><cbc:PaymentMeansCode>ZZZ</cbc:PaymentMeansCode><cbc:PaymentDueDate>${declared}</cbc:PaymentDueDate></cac:PaymentMeans>`
     );
   });
 

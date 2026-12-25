@@ -20,6 +20,7 @@ import {
 import type { FiscalAdapterIssueInput, FiscalBuyerProfile } from '../adapter.js';
 import { colombianDay, validityBoundaryMs } from '../numbering/day-boundary.js';
 import { contingencyType, signedAttemptFirst } from '../ordinary-number.js';
+import { declaredDueDate } from '../packs/co/ubl21-xml.js';
 
 /**
  * Wall-clock `YYYY-MM-DD` + `HH:mm:ss±HH:MM` pair for the emission
@@ -328,7 +329,9 @@ export function resolveOriginalSaleFiscalDocument(
   return {
     ...document,
     issueDate,
-    creditDueDate: frozen?.creditDueDate ?? issueDate,
+    creditDueDate:
+      issueDate &&
+      declaredDueDate({ source: 'sale', issueDate, creditDueDate: frozen?.creditDueDate }),
     isIssuerContingency: originalContingencyType === '03',
     buyerProfile: {
       personType: frozen?.buyer?.personType,

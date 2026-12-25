@@ -154,7 +154,7 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
     }
   });
 
-  it('prints the credit due date on every output, and nothing without one', () => {
+  it('imprime el vencimiento del crédito en todas las salidas, y nada si no lo hay', () => {
     const outputs = (creditDueDate: string | null, language: string) => {
       const row = makeFiscalRow({ creditDueDate });
       const localized = localizeRenderFiscal(row, language);

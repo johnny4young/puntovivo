@@ -43,6 +43,19 @@ export function declaresCredit(
 }
 
 /**
+ * Due date the XML declares for the credit part. DIAN rejects credit without one, so without
+ * a term it is the issue date. A sale never falls due before it is issued; a note repeats the
+ * date of its original, which may have passed.
+ */
+export function declaredDueDate({
+  source,
+  issueDate,
+  creditDueDate = issueDate,
+}: Pick<FiscalAdapterIssueInput, 'source' | 'issueDate' | 'creditDueDate'>): string {
+  return source === 'sale' && creditDueDate < issueDate ? issueDate : creditDueDate;
+}
+
+/**
  * Map Puntovivo payment methods to DIAN Table 13.3.4.2 PaymentMeansCode and PaymentMeans ID
  * (1=Contado, 2=Crédito). `card` does not record debit or credit, so it declares 48.
  */
@@ -212,10 +225,9 @@ function buildPaymentMeansXml(input: FiscalAdapterIssueInput): string {
     .map(mapPaymentMethodToDianPaymentMeans)
     .sort((a, b) => b.paymentFormId.localeCompare(a.paymentFormId))
     .map(({ paymentFormId, paymentMeansCode }) => {
-      // DIAN rejects credit without a due date; without a credit term it is payable on demand.
       const dueDateXml =
         paymentFormId === '2'
-          ? `<cbc:PaymentDueDate>${escapeXml(input.creditDueDate ?? input.issueDate)}</cbc:PaymentDueDate>`
+          ? `<cbc:PaymentDueDate>${escapeXml(declaredDueDate(input))}</cbc:PaymentDueDate>`
           : '';
       return (
         `<cac:PaymentMeans>` +

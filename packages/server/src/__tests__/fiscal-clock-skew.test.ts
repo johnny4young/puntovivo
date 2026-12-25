@@ -7,7 +7,6 @@ import {
   auditLogs,
   cashSessions,
   companies,
-  customerLedgerEntries,
   customers,
   fiscalDocuments,
   fiscalEmissionIntents,
@@ -53,8 +52,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { addCustomerLedgerPayment } from '../application/customers/addCustomerLedgerPayment.js';
 import { resolveOriginalSaleFiscalDocument } from '../services/fiscal/orchestrator/helpers.js';
+import { declaredDueDate } from '../services/fiscal/packs/co/ubl21-xml.js';
 
 function derLen(len: number): Buffer {
   if (len < 0x80) return Buffer.from([len]);
@@ -1130,120 +1129,6 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     expect(doc?.emittedAt).toBe(new Date(clock.nowMs - 120_000).toISOString());
   });
 
-  /** Receivable of a sale on credit, as the sale's own transaction records it. */
-  function seedReceivable(
-    h: Awaited<ReturnType<typeof seedTenant>>,
-    saleId: string,
-    dueDate: string | null
-  ) {
-    const id = nanoid();
-    getDatabase()
-      .insert(customerLedgerEntries)
-      .values({
-        id,
-        tenantId: h.tenantId,
-        customerId: h.customerId,
-        kind: 'sale',
-        amount: 119,
-        dueDate,
-        referenceSaleId: saleId,
-        createdBy: h.userId,
-      })
-      .run();
-    return () =>
-      getDatabase()
-        .select({ dueDate: customerLedgerEntries.dueDate })
-        .from(customerLedgerEntries)
-        .where(eq(customerLedgerEntries.id, id))
-        .get()!.dueDate;
-  }
-
-  // Frozen date, date of the receivable, expected date. The receivable never moves: nothing
-  // here proves that the sale itself was dated wrong.
-  type DueDates = [string | undefined, string | null, string | undefined];
-  const RESTAMPED_DUE_DATES: Array<[string, ...DueDates]> = [
-    ['raises a due date that already passed', '2020-02-14', '2020-02-14', 'issue date'],
-    ['keeps a due date still ahead', '2099-12-31', '2099-12-31', '2099-12-31'],
-    ['returns a raised due date to the agreed one', '2099-12-31', '2099-06-30', '2099-06-30'],
-    ['keeps the frozen due date without one to read', '2099-12-31', null, '2099-12-31'],
-    ['adds no due date to an input without one', undefined, '2099-12-31', undefined],
-  ];
-
-  it.each(RESTAMPED_DUE_DATES)(
-    're-arming a sale intent %s and leaves the receivable alone',
-    async (_label, creditDueDate, agreed, expected) => {
-      const h = await seedTenant({
-        lastClockSkewMs: 600_000,
-        lastClockSkewMeasuredAt: new Date().toISOString(),
-      });
-      const intentId = await seedClockBlockedIntent(h, 'CS-DUE-INTENT');
-      const readRow = () =>
-        getDatabase()
-          .select({ payload: fiscalEmissionIntents.payload, saleId: fiscalEmissionIntents.saleId })
-          .from(fiscalEmissionIntents)
-          .where(eq(fiscalEmissionIntents.id, intentId))
-          .get()!;
-      const adapterInput = () => readRow().payload.adapterInput as FiscalAdapterIssueInput;
-      const receivable = seedReceivable(h, readRow().saleId, agreed);
-      patchIntentPayload(intentId, {
-        adapterInput: { ...adapterInput(), issueDate: '2020-01-15', creditDueDate },
-      });
-      getDatabase().transaction(
-        tx => rearmClockSkewBlockedIntents(tx, { tenantId: h.tenantId, countryCode: 'CO' }),
-        { behavior: 'immediate' }
-      );
-      const restamped = adapterInput();
-      expect(restamped.issueDate).not.toBe('2020-01-15');
-      expect(restamped.creditDueDate).toBe(
-        expected === 'issue date' ? restamped.issueDate : expected
-      );
-      expect(receivable()).toBe(agreed);
-    }
-  );
-
-  it.each([
-    ...RESTAMPED_DUE_DATES.map(([label, ...dates]) => [`${label} of a sale`, 'sale', ...dates]),
-    // A note repeats the date of its invoice, which has often passed already.
-    ['keeps the due date of a note', 'void', '2020-02-14', '2099-12-31', '2020-02-14'],
-  ] as Array<[string, 'sale' | 'void', ...DueDates]>)(
-    'restamping a queued document %s and leaves the receivable alone',
-    async (_label, source, creditDueDate, agreed, expected) => {
-      const h = await seedTenant({
-        lastClockSkewMs: 0,
-        lastClockSkewMeasuredAt: new Date().toISOString(),
-      });
-      const documentId = await enqueueSale(h, 'CS-DUE-OUTBOX');
-      const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
-      const receivable = seedReceivable(h, payload.adapterInput.sourceId, agreed);
-      patchOutboxInput(documentId, { source, issueDate: '2020-01-15', creditDueDate });
-      const inputs: FiscalAdapterIssueInput[] = [];
-      const probe = { value: 600_000 };
-      const clock = { nowMs: Date.now() };
-      const { worker } = workerHarness(
-        async input => {
-          inputs.push(input);
-          return accepted(input);
-        },
-        probe,
-        clock
-      );
-      measureSkew(h.tenantId, 600_000, clock.nowMs);
-      await worker.tickOnce(h.tenantId);
-      probe.value = 5_000;
-      clock.nowMs += 120_000;
-      makeDue(documentId);
-      await worker.tickOnce(h.tenantId);
-
-      expect(inputs).toHaveLength(1);
-      expect(inputs[0]!.issueDate).not.toBe('2020-01-15');
-      const dueDate = expected === 'issue date' ? inputs[0]!.issueDate : expected;
-      expect(inputs[0]!.creditDueDate).toBe(dueDate);
-      const stored = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
-      expect(stored.adapterInput.creditDueDate).toBe(dueDate);
-      expect(receivable()).toBe(agreed);
-    }
-  );
-
   /** Merges fields into the frozen input of a document with a single attempt. */
   function patchOutboxInput(documentId: string, patch: Partial<FiscalAdapterIssueInput>) {
     const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
@@ -1282,8 +1167,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       const documentId = await enqueueSale(h, 'CS-DUE-RESEND');
       patchOutboxInput(documentId, { creditDueDate });
       const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
-      const receivable = seedReceivable(h, payload.adapterInput.sourceId, creditDueDate);
-      const signed: Array<{ issueDate: string; creditDueDate: string | undefined }> = [];
+      const signed: Array<{ issueDate: string; dueDate: string }> = [];
       // DIAN refuses the signed contingency document for good once, then takes it.
       const transmit = vi
         .fn<NonNullable<FiscalAdapter['transmitSignedContingencyXml']>>()
@@ -1301,7 +1185,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       const clock = { nowMs: Date.now() };
       const { worker } = workerHarness(
         async input => {
-          signed.push({ issueDate: input.issueDate, creditDueDate: input.creditDueDate });
+          signed.push({ issueDate: input.issueDate, dueDate: declaredDueDate(input) });
           const outcome = outcomes[signed.length - 1]!;
           if (outcome === 'failed') {
             throw new FiscalProviderError('MALFORMED_REQUEST', { message: 'bad request' });
@@ -1346,29 +1230,31 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       }
       expect(signed).toHaveLength(outcomes.length);
       await andThen({ h, saleId: payload.adapterInput.sourceId, documentId, worker, advance });
-      return { signed, receivable: receivable() };
+      return signed;
     } finally {
       wake.mockRestore();
       vi.useRealTimers();
     }
   }
 
-  it('an overdue debt stays overdue when its document is resent with the clock minutes off', async () => {
-    const { signed, receivable } = await resendCreditSale(
+  it('un documento reenviado después del plazo vence el día en que se emite', async () => {
+    const signed = await resendCreditSale(
       '2026-12-01T15:00:00Z',
       '2026-12-31',
       ['rejected', 'accepted'],
       [{ at: '2027-01-10T15:00:00Z', skewMs: 400_000 }]
     );
-    expect(signed[1]).toEqual({ issueDate: '2027-01-10', creditDueDate: '2027-01-10' });
-    expect(receivable).toBe('2026-12-31');
+    expect(signed).toEqual([
+      { issueDate: '2026-12-01', dueDate: '2026-12-31' },
+      { issueDate: '2027-01-10', dueDate: '2027-01-10' },
+    ]);
   });
 
   // The first attempt was dated a month ahead, so every timestamp makes it look the newest.
   it.each(['rejected', 'failed'] as const)(
-    'a further retry copies the corrected attempt when that one was %s',
+    'otro reintento copia el intento corregido cuando ese quedó %s',
     async second => {
-      const { signed, receivable } = await resendCreditSale(
+      const signed = await resendCreditSale(
         '2027-01-25T15:00:00Z',
         '2027-02-24',
         ['rejected', second, 'accepted'],
@@ -1377,9 +1263,8 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
           { at: '2026-12-26T15:00:00Z', skewMs: 0 },
         ]
       );
-      const corrected = { issueDate: '2026-12-25', creditDueDate: '2027-02-24' };
+      const corrected = { issueDate: '2026-12-25', dueDate: '2027-02-24' };
       expect(signed.slice(1)).toEqual([corrected, corrected]);
-      expect(receivable).toBe('2027-02-24');
     }
   );
 
@@ -1436,62 +1321,31 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
   });
 
   it('reintentar con el reloj todavía errado no pierde el vencimiento acordado', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-25T15:00:00Z') });
-    const wake = vi.spyOn(getDefaultFiscalWorker()!, 'tickOnce').mockResolvedValue(false as never);
-    try {
-      const h = await seedTenant({
-        lastClockSkewMs: 600_000,
-        lastClockSkewMeasuredAt: new Date().toISOString(),
-      });
-      const db = getDatabase();
-      const intentId = await seedClockBlockedIntent(h, 'CS-DUE-WRONG');
-      const read = () =>
-        db
-          .select({ payload: fiscalEmissionIntents.payload, saleId: fiscalEmissionIntents.saleId })
-          .from(fiscalEmissionIntents)
-          .where(eq(fiscalEmissionIntents.id, intentId))
-          .get()!;
-      const dates = () => {
-        const { issueDate, creditDueDate } = read().payload.adapterInput as FiscalAdapterIssueInput;
-        return { issueDate, creditDueDate };
-      };
-      const receivable = seedReceivable(h, read().saleId, '2027-01-24');
-      patchIntentPayload(intentId, {
-        adapterInput: { ...(read().payload.adapterInput as object), creditDueDate: '2027-01-24' },
-      });
-      const retryAt = async (at: string, skewMs: number) => {
-        vi.setSystemTime(new Date(at));
-        measureSkew(h.tenantId, skewMs);
-        await h.caller.reports.fiscal.retryIntent({ intentId });
-      };
-
-      await retryAt('2027-12-25T15:00:00Z', 365 * 86_400_000);
-      expect(dates()).toEqual({ issueDate: '2027-12-25', creditDueDate: '2027-12-25' });
-      await materializeFiscalEmissionIntent({
-        db,
-        tenantId: h.tenantId,
-        intentId,
-        log: silentLog,
-      });
-      expect(readIntent(intentId).lastError).toMatchObject({ reason: 'clock_skew_exceeded' });
-
-      // Neither a payment nor a new term changes the date agreed for this sale.
-      await addCustomerLedgerPayment(
-        { db, tenantId: h.tenantId, user: { id: h.userId }, siteId: null },
-        { customerId: h.customerId, amount: 50, paymentMethod: 'transfer' }
-      );
-      db.update(customers)
-        .set({ defaultCreditTermDays: 90 })
-        .where(eq(customers.id, h.customerId))
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const db = getDatabase();
+    const intentId = await seedClockBlockedIntent(h, 'CS-DUE-WRONG');
+    const thisIntent = eq(fiscalEmissionIntents.id, intentId);
+    const input = () =>
+      db
+        .select({ payload: fiscalEmissionIntents.payload })
+        .from(fiscalEmissionIntents)
+        .where(thisIntent)
+        .get()!.payload.adapterInput as FiscalAdapterIssueInput;
+    patchIntentPayload(intentId, { adapterInput: { ...input(), creditDueDate: '2027-01-24' } });
+    const rearmAt = (now: string) => {
+      db.update(fiscalEmissionIntents)
+        .set({ status: 'blocked', lastError: { reason: 'clock_skew_exceeded' } })
+        .where(thisIntent)
         .run();
-
-      await retryAt('2026-12-25T16:00:00Z', 0);
-      expect(dates()).toEqual({ issueDate: '2026-12-25', creditDueDate: '2027-01-24' });
-      expect(receivable()).toBe('2027-01-24');
-    } finally {
-      wake.mockRestore();
-      vi.useRealTimers();
-    }
+      const args = { tenantId: h.tenantId, countryCode: 'CO', now: new Date(now) };
+      db.transaction(tx => rearmClockSkewBlockedIntents(tx, args), { behavior: 'immediate' });
+      return [input().issueDate, declaredDueDate(input())];
+    };
+    expect(rearmAt('2027-12-25T15:00:00Z')).toEqual(['2027-12-25', '2027-12-25']);
+    expect(rearmAt('2026-12-25T16:00:00Z')).toEqual(['2026-12-25', '2027-01-24']);
   });
 
   it('el orden de los intentos se conserva después de VACUUM y al restaurar un respaldo', async () => {
