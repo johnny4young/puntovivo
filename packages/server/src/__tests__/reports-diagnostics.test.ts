@@ -439,6 +439,45 @@ describe('reports.diagnostics', () => {
     expect(result.suggestedFilename.endsWith('.zip')).toBe(true);
   });
 
+  it('omite el contenido de las filas de sync ya cerradas y no deja que desplacen a las demás', async () => {
+    const harness = await seedHarness('settled');
+    const row = (
+      status: 'synced' | 'local_only' | 'queued',
+      createdAt = '2026-05-10T00:00:00.000Z'
+    ) => ({
+      id: nanoid(),
+      tenantId: harness.tenantId,
+      status,
+      entityType: 'customers',
+      entityId: nanoid(),
+      operation: 'update' as const,
+      conflictPolicy: 'manual' as const,
+      payload: { note: 'contenido' },
+      payloadVersion: 1,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    const pending = row('queued', '2026-05-11T00:00:00.000Z');
+    getDatabase().transaction(tx => {
+      for (let index = 0; index < __TEST_ROW_LIMIT; index += 1) {
+        tx.insert(syncOutbox)
+          .values(row(index % 2 === 0 ? 'synced' : 'local_only'))
+          .run();
+      }
+      tx.insert(syncOutbox).values(pending).run();
+    });
+    const caller = appRouter.createCaller(buildCtx(harness.tenantId, harness.adminId, 'admin'));
+    const range = { fromDate: RANGE_FROM, toDate: RANGE_TO };
+
+    const { tables, manifest } = await caller.reports.diagnostics.export(range);
+    const preview = await caller.reports.diagnostics.preview(range);
+
+    expect(tables.sync_outbox[0]).toMatchObject({ id: pending.id, payload: pending.payload });
+    expect(tables.sync_outbox.slice(1).every(entry => entry.payload === null)).toBe(true);
+    expect(manifest.counts.sync_outbox).toBe(__TEST_ROW_LIMIT + 1);
+    expect(preview.estimatedSizeBytes).toBe(JSON.stringify(pending.payload).length);
+  });
+
   it('respects includeOutboxes filter while keeping counts honest', async () => {
     const caller = appRouter.createCaller(buildCtx(harnessA.tenantId, harnessA.adminId, 'admin'));
     const result = await caller.reports.diagnostics.export({

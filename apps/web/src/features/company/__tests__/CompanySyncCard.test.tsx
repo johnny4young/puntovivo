@@ -96,6 +96,7 @@ describe('CompanySyncCard', () => {
       processedIds: ['queue-1', 'queue-2'],
       conflictIds: [],
       errors: [],
+      deadLettered: [],
       pendingCount: 0,
       retryingCount: 0,
       failedCount: 0,
@@ -140,6 +141,22 @@ describe('CompanySyncCard', () => {
       expect(pushMutation).toHaveBeenCalledWith({ limit: 50 });
       expect(attentionInvalidate).toHaveBeenCalled();
     });
+  });
+
+  it('avisa cuando procesar la cola deja un cambio como fallido', async () => {
+    const user = userEvent.setup();
+    pushMutation.mockResolvedValue({
+      success: true,
+      synced: 0,
+      errors: [],
+      deadLettered: ['Unsupported sync entity type: purchase_items'],
+    });
+    renderWithProviders(<CompanySyncCard />);
+    await screen.findByText(/product change waiting to sync/i);
+
+    await user.click(screen.getByRole('button', { name: /process queue/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cannot be synced yet/i);
   });
 
   it('pulls a fresh snapshot on demand', async () => {

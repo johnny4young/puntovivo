@@ -25,6 +25,9 @@ const LAST_SYNC_KEY_PREFIX = 'sync_last_sync:';
  */
 export const PENDING_STATUSES = ['queued', 'submitting', 'retrying'] as const;
 
+/** Finished rows kept as history until retention removes them; no longer pending intent. */
+export const SETTLED_STATUSES = ['synced', 'local_only'] as const;
+
 const SETTLE_BATCH_SIZE = 500;
 const ROWS_PER_TURN = 25;
 /** Below the 90 s the desktop host waits for accepted calls before it closes the server. */
@@ -281,7 +284,7 @@ async function selectBatch(db: DatabaseInstance, tenantId: string, limit: number
     where ${syncConflicts.tenantId} = ${tenantId} and ${syncConflicts.status} = 'pending'
   )`.as('blocked');
   return db
-    .select({ id: syncOutbox.id, blocked })
+    .select({ id: syncOutbox.id, attempts: syncOutbox.attempts, blocked })
     .from(syncOutbox)
     .where(processableRows(tenantId, inArray(syncOutbox.entityType, transportableTypes)))
     .orderBy(asc(blocked), desc(syncOutbox.priority), syncOutbox.createdAt)
@@ -289,7 +292,11 @@ async function selectBatch(db: DatabaseInstance, tenantId: string, limit: number
     .all();
 }
 
-function processRow(db: DatabaseInstance, tenantId: string, id: string) {
+function processRow(
+  db: DatabaseInstance,
+  tenantId: string,
+  { id, attempts }: { id: string; attempts: number }
+) {
   const row = and(eq(syncOutbox.id, id), eq(syncOutbox.tenantId, tenantId));
   // Processing is local SQLite work. An IMMEDIATE writer transaction lets us
   // recheck the selected row and commit every resulting effect atomically,
@@ -299,6 +306,7 @@ function processRow(db: DatabaseInstance, tenantId: string, id: string) {
       const current = db
         .select({
           status: syncOutbox.status,
+          attempts: syncOutbox.attempts,
           entityType: syncOutbox.entityType,
           entityId: syncOutbox.entityId,
           operation: syncOutbox.operation,
@@ -310,6 +318,8 @@ function processRow(db: DatabaseInstance, tenantId: string, id: string) {
       if (!current || (current.status !== 'queued' && current.status !== 'retrying')) {
         return { kind: 'skipped' } as const;
       }
+      // A concurrent run failed it after this batch was selected.
+      if (current.attempts > attempts) return { kind: 'skipped' } as const;
       const config = getSyncEntityConfiguration(current.entityType);
       if (!config) return { kind: 'skipped' } as const;
       const { entityType, entityId } = current;
@@ -373,6 +383,10 @@ export interface ProcessSyncOutboxOptions {
 /**
  * Process a tenant's pending rows: mark them synced, retain them locally, open
  * a conflict when the local record is missing, or dead-letter an unsupported type.
+ *
+ * `errors` covers rows that stay pending; dead-lettered ones are finished and go
+ * in `deadLettered`. `hasMore` means healthy rows are left: every pass settles or
+ * blocks what it takes, so a caller may repeat until it is false.
  */
 export async function processSyncOutbox(
   db: DatabaseInstance,
@@ -384,11 +398,13 @@ export async function processSyncOutbox(
   const processedIds: string[] = [];
   const conflictIds: string[] = [];
   const unsupportedTypes = new Set<string>();
-  const failures: string[] = [];
+  const errors: string[] = [];
+  let unsettledTypes: boolean;
 
   for (;;) {
     const settled = settleUntransportableRows(db, tenantId);
     for (const type of settled.unsupportedTypes) unsupportedTypes.add(type);
+    unsettledTypes = drain && settled.hasMore;
     if (!settled.hasMore || !mayContinue()) break;
     await yieldToEventLoop();
   }
@@ -399,17 +415,17 @@ export async function processSyncOutbox(
   do {
     const batch = await selectBatch(db, tenantId, limit);
     hasMore = batch.length === limit;
-    for (const { id, blocked } of batch) {
+    for (const { id, attempts, blocked } of batch) {
       // Blocked rows sort last, so reaching one means no healthy row is left.
       if (blocked || attempted.has(id)) hasMore = false;
       if (attempted.has(id)) continue;
       attempted.add(id);
 
-      const outcome = processRow(db, tenantId, id);
+      const outcome = processRow(db, tenantId, { id, attempts });
       if (outcome.kind === 'processed') {
         processedIds.push(id);
       } else if (outcome.kind === 'failure') {
-        failures.push(outcome.message);
+        errors.push(outcome.message);
         conflictIds.push(outcome.conflictId);
       }
       // better-sqlite3 is synchronous: only a macrotask lets requests in.
@@ -418,15 +434,13 @@ export async function processSyncOutbox(
     if (hasMore) await yieldToEventLoop();
   } while (hasMore && mayContinue());
 
-  const errors = [
-    ...[...unsupportedTypes].map(type => `Unsupported sync entity type: ${type}`),
-    ...failures,
-  ];
   return {
     success: errors.length === 0,
     synced: processedIds.length,
     processedIds,
     conflictIds,
     errors,
+    deadLettered: [...unsupportedTypes].map(type => `Unsupported sync entity type: ${type}`),
+    hasMore: hasMore || unsettledTypes,
   };
 }

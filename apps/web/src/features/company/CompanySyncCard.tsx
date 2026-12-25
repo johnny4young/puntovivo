@@ -15,6 +15,7 @@ import {
   CompanySyncQueuePreview,
 } from '@/features/company/CompanySyncPreviewSections';
 import { CompanySyncMergeModal } from '@/features/company/CompanySyncMergeModal';
+import { getSyncQueueIssueMessage } from '@/features/company/companySyncDisplay';
 import { useSyncSnapshot } from '@/features/company/useSyncSnapshot';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { trpc, vanillaClient } from '@/lib/trpc';
@@ -95,11 +96,9 @@ export function CompanySyncCard() {
     onSuccess: async result => {
       await refreshSyncSnapshot();
 
-      if (result.errors.length > 0) {
-        toast.error({
-          title: t('company.sync.toast.syncWithIssues'),
-          description: result.errors[0],
-        });
+      const issue = getSyncQueueIssueMessage(t, result.errors[0] ?? result.deadLettered[0]);
+      if (issue) {
+        toast.error({ title: t('company.sync.toast.syncWithIssues'), description: issue });
         return;
       }
 

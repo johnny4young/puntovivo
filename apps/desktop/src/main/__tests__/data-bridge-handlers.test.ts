@@ -85,6 +85,33 @@ describe('authenticated data-bridge handler core', () => {
     });
   }
 
+  it('triggerSync repite las pasadas hasta terminar y suma sus resultados', async () => {
+    const status = { isOnline: true, lastSync: null, conflicts: 1 };
+    const passes = [
+      { ...status, success: false, synced: 3, errors: ['a'], pendingItems: 9, hasMore: true },
+      { ...status, success: true, synced: 4, errors: [], pendingItems: 5, hasMore: true },
+      { ...status, success: false, synced: 0, errors: ['b'], pendingItems: 2, hasMore: false },
+    ];
+    let calls = 0;
+    const handlers = createDataBridgeHandlers({
+      session: { requireTenantId: () => 'tenant-main', requireOneOfRoles: () => 'admin' },
+      log: silentLog,
+      operations: { ...operations, triggerSync: async () => passes[calls++]! },
+    });
+
+    const result = await handlers.triggerSync();
+
+    assert.equal(calls, 3);
+    assert.deepEqual(result, {
+      ...status,
+      success: false,
+      synced: 7,
+      errors: ['a', 'b'],
+      pendingItems: 2,
+      hasMore: false,
+    });
+  });
+
   it('does not warn for absent or matching compatibility hints', () => {
     let warnings = 0;
     const log = { warn: () => warnings++ };

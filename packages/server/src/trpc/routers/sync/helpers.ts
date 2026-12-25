@@ -16,9 +16,19 @@ import { syncConflictResolutionAvailability } from '../../../services/sync/contr
 import type Database from 'better-sqlite3';
 import type { DatabaseInstance } from '../../../db/index.js';
 import { findEntity, getSyncEntityConfiguration } from '../../../services/sync/entities.js';
-import { getSyncOverview, PENDING_STATUSES } from '../../../services/sync/process-outbox.js';
+import {
+  getSyncOverview,
+  PENDING_STATUSES,
+  SETTLED_STATUSES,
+} from '../../../services/sync/process-outbox.js';
 
-export { findEntity, getSyncEntityConfiguration, getSyncOverview, PENDING_STATUSES };
+export {
+  findEntity,
+  getSyncEntityConfiguration,
+  getSyncOverview,
+  PENDING_STATUSES,
+  SETTLED_STATUSES,
+};
 export { markEntityAsSynced, syncEntityConfig } from '../../../services/sync/entities.js';
 export { getLastSyncKey, saveLastSyncAt } from '../../../services/sync/process-outbox.js';
 
@@ -40,7 +50,10 @@ export function getConflictLocalRecordExists(
   return Boolean(findEntity(db, config, tenantId, conflict.entityId));
 }
 
-/** Stream original queued snapshots under the caller's writer transaction without materializing the queue. */
+/**
+ * Stream original queued snapshots under the caller's writer transaction without materializing the queue.
+ * Settled rows are history, not intent a resolution could discard, so they are left out.
+ */
 export function* iterateSyncEntityPayloads(
   db: DatabaseInstance,
   tenantId: string,
@@ -49,9 +62,10 @@ export function* iterateSyncEntityPayloads(
 ): Generator<Record<string, unknown>> {
   const rows = getSqliteClient(db)
     .prepare(
-      'SELECT payload FROM sync_outbox WHERE tenant_id = ? AND entity_type = ? AND entity_id = ?'
+      `SELECT payload FROM sync_outbox WHERE tenant_id = ? AND entity_type = ? AND entity_id = ?
+       AND status NOT IN (${SETTLED_STATUSES.map(() => '?').join(', ')})`
     )
-    .iterate(tenantId, entityType, entityId);
+    .iterate(tenantId, entityType, entityId, ...SETTLED_STATUSES);
   for (const raw of rows) {
     let value: unknown;
     try {

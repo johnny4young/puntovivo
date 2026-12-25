@@ -7,7 +7,7 @@
  * @module trpc/routers/sync/status
  */
 
-import { eq, and, desc, inArray } from 'drizzle-orm';
+import { eq, and, asc, desc, inArray, type SQL } from 'drizzle-orm';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
 import { tenantProcedure } from '../../middleware/tenant.js';
 import { syncConflicts, syncOutbox, type SyncOutboxStatus } from '../../../db/schema.js';
@@ -33,7 +33,7 @@ export const syncStatusProcedures = {
    * payloads.
    */
   pull: managerOrAdminProcedure.input(pullSyncInput).query(async ({ ctx, input }) => {
-    const listRows = (statuses: readonly SyncOutboxStatus[]) =>
+    const listRows = (statuses: readonly SyncOutboxStatus[], ...order: SQL[]) =>
       ctx.db
         .select({
           id: syncOutbox.id,
@@ -51,14 +51,15 @@ export const syncStatusProcedures = {
         .where(
           and(eq(syncOutbox.tenantId, ctx.tenantId), inArray(syncOutbox.status, [...statuses]))
         )
-        .orderBy(syncOutbox.createdAt)
+        .orderBy(...order, asc(syncOutbox.createdAt))
         .limit(input.queueLimit)
         .all();
     const [overview, queue, deadLetters, conflicts] = await Promise.all([
       getSyncOverview(ctx.db, ctx.tenantId),
       listRows(PENDING_STATUSES),
       // Listed apart: in one limited list either group could hide the other.
-      listRows(['dead_letter']),
+      // A row that fails again moves to the back, so retrying uncovers the rest.
+      listRows(['dead_letter'], asc(syncOutbox.updatedAt)),
       ctx.db
         .select()
         .from(syncConflicts)

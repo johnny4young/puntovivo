@@ -985,8 +985,8 @@ describe('Sync tRPC Router', () => {
       const first = await push(50);
 
       expect((await outboxRow(productRow))?.status).toBe('synced');
-      expect(first.success).toBe(false);
-      expect([...first.errors].sort()).toEqual([
+      expect(first).toMatchObject({ success: true, errors: [], pendingCount: 0, failedCount: 50 });
+      expect([...first.deadLettered].sort()).toEqual([
         'Unsupported sync entity type: purchase_items',
         'Unsupported sync entity type: stock_adjustments',
       ]);
@@ -1001,7 +1001,7 @@ describe('Sync tRPC Router', () => {
 
       const second = await push(50);
 
-      expect(second.success).toBe(true);
+      expect(second).toMatchObject({ success: true, deadLettered: [] });
       expect(await Promise.all(unsupported.map(outboxRow))).toEqual(settled);
     });
 
@@ -1147,7 +1147,7 @@ describe('Sync tRPC Router', () => {
         drain: true,
       });
 
-      expect(result.errors).toEqual(['Unsupported sync entity type: purchase_items']);
+      expect(result.deadLettered).toEqual(['Unsupported sync entity type: purchase_items']);
       const statuses = await Promise.all(ids.map(async id => (await outboxRow(id))?.status));
       expect(new Set(statuses)).toEqual(new Set(['dead_letter']));
     });
@@ -1166,9 +1166,97 @@ describe('Sync tRPC Router', () => {
       const status = await appRouter.createCaller(userCtx()).sync.status();
       const rest = await processSyncOutbox(getDatabase(), testTenantId, { limit: 5, drain: true });
 
-      expect(partial).toMatchObject({ success: true, synced: 5 });
+      expect(partial).toMatchObject({ success: true, synced: 5, hasMore: true });
       expect(status.pendingCount).toBe(7);
-      expect(rest.synced).toBe(7);
+      expect(rest).toMatchObject({ synced: 7, hasMore: false });
+    });
+
+    it('avisa que quedan cambios sanos aunque se abran conflictos, pero no por filas bloqueadas', async () => {
+      const entityId = await insertPromotion();
+      for (let index = 0; index < 5; index += 1) {
+        await insertOutboxRow({ entityType: 'promotions', priority: 9 });
+      }
+      for (let index = 0; index < 5; index += 1) {
+        await insertOutboxRow({ entityType: 'promotions', entityId });
+      }
+      const pass = () =>
+        processSyncOutbox(getDatabase(), testTenantId, { limit: 5, drain: true, budgetMs: 0 });
+
+      expect(await pass()).toMatchObject({ synced: 0, hasMore: true });
+      expect(await pass()).toMatchObject({ synced: 5, hasMore: true });
+      expect(await pass()).toMatchObject({ synced: 0, hasMore: false });
+    });
+
+    it('dos procesos simultáneos no intentan dos veces la misma fila fallida', async () => {
+      const ids: string[] = [];
+      for (let index = 0; index < 60; index += 1) {
+        ids.push(await insertOutboxRow({ entityType: 'promotions' }));
+      }
+
+      await Promise.all([
+        processSyncOutbox(getDatabase(), testTenantId, { limit: 500, drain: true }),
+        processSyncOutbox(getDatabase(), testTenantId, { limit: 50 }),
+      ]);
+
+      const rows = await Promise.all(ids.map(outboxRow));
+      expect(new Set(rows.map(row => `${row?.status}:${row?.attempts}`))).toEqual(
+        new Set(['retrying:1'])
+      );
+    });
+
+    it('una fila que vuelve a fallar deja ver las fallidas que ocultaba', async () => {
+      const dead = { entityType: 'purchase_items', status: 'dead_letter' as const, attempts: 1 };
+      const oldest: string[] = [];
+      for (let index = 0; index < 5; index += 1) oldest.push(await insertOutboxRow(dead));
+      const hidden = await insertOutboxRow({ ...dead, createdAt: '2026-02-01T00:00:00.000Z' });
+      const caller = appRouter.createCaller(userCtx());
+      const listed = async () =>
+        (await caller.sync.pull({ queueLimit: 5, conflictLimit: 5 })).deadLetters.map(
+          row => row.id
+        );
+      expect(await listed()).not.toContain(hidden);
+
+      for (const id of oldest) await caller.sync.retry({ id });
+      await push();
+
+      expect((await listed())[0]).toBe(hidden);
+    });
+
+    it('un costo ya sincronizado no impide resolver un conflicto posterior', async () => {
+      const entityId = nanoid();
+      await insertSyncProduct(entityId);
+      const settled = await Promise.all([
+        insertOutboxRow({ entityId, status: 'synced', payload: { id: entityId, cost: 10 } }),
+        insertOutboxRow({ entityId, status: 'local_only', payload: { id: entityId, cost: 11 } }),
+      ]);
+      const pending = await insertOutboxRow({ entityId, payload: { name: 'Local' } });
+      const id = nanoid();
+      await getDatabase()
+        .insert(syncConflicts)
+        .values({
+          id,
+          tenantId: testTenantId,
+          entityType: 'products',
+          entityId,
+          localData: { name: 'Local' },
+          remoteData: { name: 'Remoto' },
+          status: 'pending',
+        });
+      const caller = appRouter.createCaller(userCtx());
+
+      const snapshot = await caller.sync.pull({});
+      expect(snapshot.conflicts.find(row => row.id === id)?.resolutionAvailability).toEqual({
+        local: true,
+        remote: true,
+        merged: true,
+      });
+      await caller.sync.resolve({ id, resolution: 'remote_wins' });
+
+      expect(await outboxRow(pending)).toBeUndefined();
+      expect((await Promise.all(settled.map(outboxRow))).map(row => row?.status)).toEqual([
+        'synced',
+        'local_only',
+      ]);
     });
 
     it('muestra las filas fallidas aparte de las pendientes y permite reintentarlas', async () => {

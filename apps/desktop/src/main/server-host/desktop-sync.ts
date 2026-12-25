@@ -26,11 +26,11 @@ export async function handleDesktopTriggerSync(
   database: SyncDatabase,
   tenantId: string
 ): Promise<DesktopSyncTriggerResult> {
-  // One trigger drains the queue: the renderer stops triggering on its own
-  // while any conflict is pending.
-  const { success, synced, errors } = await processSyncOutbox(database, tenantId, {
+  // One pass, bounded in time because shutdown waits for it. Main repeats it
+  // while `hasMore`: the renderer stops triggering when a conflict is pending.
+  const { success, synced, errors, hasMore } = await processSyncOutbox(database, tenantId, {
     limit: DRAIN_BATCH_SIZE,
     drain: true,
   });
-  return { success, synced, errors, ...(await getDesktopSyncStatus(database, tenantId)) };
+  return { success, synced, errors, hasMore, ...(await getDesktopSyncStatus(database, tenantId)) };
 }

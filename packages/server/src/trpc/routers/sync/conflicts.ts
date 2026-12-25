@@ -11,7 +11,7 @@ import { assertOperatorSyncPayload } from '../../../services/sync/operator-polic
  */
 
 import { TRPCError } from '@trpc/server';
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { eq, and, desc, notInArray, sql } from 'drizzle-orm';
 import { adminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import { syncConflicts, syncOutbox } from '../../../db/schema.js';
@@ -26,6 +26,7 @@ import {
   getConflictLocalRecordExists,
   getSyncEntityConfiguration,
   getSyncOverview,
+  SETTLED_STATUSES,
 } from './helpers.js';
 
 export const syncConflictsProcedures = {
@@ -158,7 +159,8 @@ export const syncConflictsProcedures = {
             and(
               eq(syncOutbox.tenantId, ctx.tenantId),
               eq(syncOutbox.entityType, conflict.entityType),
-              eq(syncOutbox.entityId, conflict.entityId)
+              eq(syncOutbox.entityId, conflict.entityId),
+              notInArray(syncOutbox.status, [...SETTLED_STATUSES])
             )
           )
           .run();
