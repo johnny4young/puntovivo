@@ -781,7 +781,8 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         }
       }
       // Only a measurement made just now tells a corrected clock from one that is wrong now.
-      // Without it the document keeps its date and waits, at most until that date.
+      // Without it the document keeps its date and waits until then, or longer while a stored
+      // measurement blocks the clock.
       const measuredAgoMs = now() - Date.parse(coSettings.lastClockSkewMeasuredAt ?? '');
       const clockConfirmed = measuredAgoMs >= 0 && measuredAgoMs < CLOCK_PROBE_INTERVAL_MS;
       if (datedAhead && clockEval.state !== 'blocked' && !clockConfirmed) {
