@@ -66,11 +66,11 @@
       "category": "security-floor",
       "reviewedOn": "2026-12-24",
       "reviewBy": "2027-01-23",
-      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-hp5p-9wvv-f553 and GHSA-c2rc-mfgr-7g6v, and minimatch GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw and GHSA-x3pc-7mcg-p4r2, across archiver, exceljs, Sentry and the lint and packaging tools; minimatch 11.0.22 also brings the brace-expansion fix for GHSA-6jwq-xf8q-xcwh. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors. Accepted residuals: GHSA-ph72-6qx5-m2gq needs glob 15 and only affects includeChildMatches false, which no owner uses; the glob 14.0.9 default entry bundles minimatch 11.0.10 and older brace-expansion and path-scurry copies still affected by GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2, GHSA-6jwq-xf8q-xcwh and GHSA-86h8-372j-hxmj, with no fixed 14.x release; minimatch also bundles its brace-expansion, which the lockfile floor cannot see; and GHSA-69rp-mmxg-f33g, memory growth when matching untrusted strings, affects minimatch through 11.0.22 and the glob copy; its 11.0.23 fix is still inside the release-age window.",
+      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-hp5p-9wvv-f553 and GHSA-c2rc-mfgr-7g6v, and minimatch GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw and GHSA-x3pc-7mcg-p4r2, across archiver, exceljs, Sentry and the lint and packaging tools; minimatch 11.0.22 is the first release whose bundled brace-expansion has the GHSA-6jwq-xf8q-xcwh fix, so its own floor, not the brace-expansion one, covers that copy. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors. Accepted residuals: GHSA-ph72-6qx5-m2gq needs glob 15 and only affects includeChildMatches false, which no owner uses; the glob 14.0.9 default entry bundles minimatch 11.0.10 and older brace-expansion and path-scurry copies still affected by GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2, GHSA-6jwq-xf8q-xcwh and GHSA-86h8-372j-hxmj, with no fixed 14.x release; and GHSA-69rp-mmxg-f33g, memory growth when matching untrusted strings, affects minimatch through 11.0.22 and the glob copy; its 11.0.23 fix is still inside the release-age window.",
       "removalCriteria": "Remove a selector once every owner declares a patched glob or minimatch range and the full dependency audit plus the web, server and desktop gates pass without it.",
       "pins": {
         "glob@>=9.0.0 <14.0.9": "14.0.9",
-        "minimatch@<11.0.14": "11.0.22"
+        "minimatch@<11.0.22": "11.0.22"
       }
     },
     {

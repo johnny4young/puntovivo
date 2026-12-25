@@ -31,7 +31,8 @@ const PATCHED_FLOORS = {
   'fast-uri': ['3.1.9', '4.2.3'],
   glob: ['14.0.9'],
   'ip-address': ['10.7.4'],
-  minimatch: ['11.0.14'],
+  // Its default entry bundles brace-expansion, first patched in this release.
+  minimatch: ['11.0.22'],
   'path-scurry': ['3.0.2'],
   tar: ['8.1.9'],
   undici: ['6.29.2', '7.30.4', '8.14.1'],
@@ -516,4 +517,12 @@ test('glob brace rewrite work is bounded while ordinary patterns still expand', 
   const pattern = '{a}' + '}'.repeat(2_000) + ',z}';
   assert.deepEqual(expand(pattern), [pattern]);
   assert.deepEqual(expand('{a},b}'), ['a}', 'b']);
+});
+
+test('la expansión de llaves limita el trabajo total de los grupos anidados repetidos', () => {
+  const { braceExpand: expand } = require('minimatch');
+  // Without the step limit this blocks for tens of seconds and then expands,
+  // so the literal result proves the limit without timing it.
+  const pattern = '{'.repeat(1_000) + '{a,b,c}'.repeat(9) + '}'.repeat(1_000);
+  assert.deepEqual(expand(pattern), [pattern]);
 });
