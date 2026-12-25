@@ -56,6 +56,13 @@ view drift from the sale that is eventually paid.
   established guest count.
 - Completing or discarding the sale settles or cancels its check in the same
   sale transaction. The service closes only after its last open check closes.
+- Discarding a check is controlled once its food was prepared or its precheck
+  was printed. Preparation is read from history, not only from the current line
+  state: a recall, a split, a regroup or a comanda already on paper still
+  counts. A controlled discard needs a reason, and a cashier also needs a
+  `sale_discard` approval bound to that sale and its total. Managers need one
+  only past the void limits of their shift or the dual-approval threshold.
+  Prepared lines leave stock as waste; the rest returns to it.
 - Moving a normalized check is allowed only when it is the sole account of its
   service and the target table has no draft or open service. The writer moves
   the service row itself together with the sale table, preserving diner

@@ -177,7 +177,9 @@ Aditiva, sin reescritura. Migración `0003_unit_dimension_standard_code`.
    cantidades elegidas a sus lotes congelados y guarda procedencia inmutable;
    devoluciones parciales acumuladas no exceden asignación original. Anular
    todo/descartar borrador usa `restoreLotsForSale`, repone lotes y elimina
-   procedencia abandonada. Reponer cantidad no libera cuarentena ni vencimiento;
+   procedencia abandonada. Descartar un borrador omite las líneas que la cocina
+   ya preparó: se registran como merma, así que sus lotes siguen consumidos y
+   conservan su procedencia. Reponer cantidad no libera cuarentena ni vencimiento;
    solo reactiva un lote agotado aún válido. `sale_items.costAtSale` conserva
    la instantánea de `product.cost`; el COGS exacto está en `sale_item_lots`
    para informes sin regresión del campo existente.
