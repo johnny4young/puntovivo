@@ -14,8 +14,11 @@ import {
   inventoryBalances,
   kdsOrderLines,
   kdsOrders,
+  kdsRoutingRules,
   kdsStations,
   products,
+  restaurantCheckLines,
+  restaurantChecks,
   restaurantTables,
   saleItems,
   sales,
@@ -26,6 +29,7 @@ import {
   users,
 } from '../db/schema.js';
 import { reconcileKitchenSaleInTransaction } from '../application/kds/sale-lifecycle.js';
+import { submitKitchenSaleInTransaction } from '../application/kds/submit.js';
 import { appRouter } from '../trpc/router.js';
 import { registerDevice } from '../services/devices/devicesService.js';
 import { countHardwareOutboxFailures } from '../services/operations/attention.js';
@@ -247,8 +251,8 @@ function voidSale(saleId: string): void {
   );
 }
 
-/** Voids one dish the way the product does it: split it to a child check and discard that. */
-async function voidDish(saleId: string, name: string): Promise<void> {
+/** Moves one dish to a check of its own and returns that check's sale. */
+async function moveDish(saleId: string, name: string): Promise<string> {
   const item = db
     .select({ id: saleItems.id })
     .from(saleItems)
@@ -261,7 +265,12 @@ async function voidDish(saleId: string, name: string): Promise<void> {
     tableId: null,
     label: 'aparte',
   });
-  voidSale(split.created.id);
+  return split.created.id;
+}
+
+/** Voids one dish the way the product does it: split it to a child check and discard that. */
+async function voidDish(saleId: string, name: string): Promise<void> {
+  voidSale(await moveDish(saleId, name));
 }
 
 const tableChecks = async (tableId: string) =>
@@ -308,6 +317,134 @@ async function voidPaid(saleId: string) {
     .where(eq(sales.id, saleId))
     .run();
   return as('admin').sales.void({ id: saleId, reason: 'Error de cobro' });
+}
+
+const productNamed = (name: string) =>
+  db.select().from(products).where(eq(products.name, name)).get()!.id;
+
+/** Splits recorded by the versions that did not link the shares of a dish. */
+const forgetLinks = () =>
+  db.run(
+    sql`UPDATE audit_logs SET metadata = json_remove(metadata, '$.fragments') WHERE action LIKE 'restaurant_check.split%'`
+  );
+
+/** Another site of the same business, with an open cash session. */
+function openOtherSite(): string {
+  const id = nanoid();
+  const site = db.select().from(sites).where(eq(sites.id, siteId)).get()!;
+  db.insert(sites)
+    .values({ ...site, id, name: `Sede ${id}` })
+    .run();
+  const session = db.select().from(cashSessions).where(eq(cashSessions.siteId, siteId)).get()!;
+  db.insert(cashSessions)
+    .values({ ...session, id: nanoid(), siteId: id, registerName: `Caja ${id}` })
+    .run();
+  return id;
+}
+
+/** A paid counter sale of a dish whose routing rule at that site keeps it out of the kitchen. */
+async function sellWithoutKitchen(atSiteId: string, name: string): Promise<string> {
+  const productId = productNamed(name);
+  const rule = db
+    .select()
+    .from(kdsRoutingRules)
+    .where(and(eq(kdsRoutingRules.siteId, atSiteId), eq(kdsRoutingRules.targetId, productId)))
+    .get();
+  await as('admin').kds.saveRoutingRule({
+    siteId: atSiteId,
+    targetKind: 'product',
+    targetId: productId,
+    route: 'exclude',
+    stationId: null,
+    expectedRuleId: rule?.id ?? null,
+    expectedVersion: rule?.version ?? 0,
+  });
+  const item = db.select().from(saleItems).where(eq(saleItems.productId, productId)).get()!;
+  const sale = db.select().from(sales).where(eq(sales.id, item.saleId)).get()!;
+  const session = db.select().from(cashSessions).where(eq(cashSessions.siteId, atSiteId)).get()!;
+  const id = nanoid();
+  db.insert(sales)
+    .values({
+      ...sale,
+      id,
+      saleNumber: `MOSTRADOR-${id}`,
+      tableId: null,
+      cashSessionId: session.id,
+      status: 'completed',
+      paymentStatus: 'paid',
+      suspendedAt: null,
+      suspendedBy: null,
+      suspendedLabel: null,
+    })
+    .run();
+  const saleItemId = nanoid();
+  db.insert(saleItems)
+    .values({ ...item, id: saleItemId, saleId: id })
+    .run();
+  db.transaction(
+    tx => submitKitchenSaleInTransaction(tx, { tenantId, siteId: atSiteId, actorId: adminId }, id),
+    { behavior: 'immediate' }
+  );
+  return saleItemId;
+}
+
+/** The same dish ordered again at the table once its routing rule keeps it out of the kitchen. */
+async function orderWithoutKitchen(saleId: string, name: string, sameStamp = false) {
+  const saleItemId = await sellWithoutKitchen(siteId, name);
+  const check = db
+    .select()
+    .from(restaurantChecks)
+    .where(eq(restaurantChecks.saleId, saleId))
+    .get()!;
+  db.insert(restaurantCheckLines)
+    .values({ id: nanoid(), tenantId, checkId: check.id, saleItemId, createdAt: '2026-01-01' })
+    .run();
+  if (sameStamp) {
+    db.run(
+      sql`UPDATE kds_line_dispatches SET created_at = '2026-01-01' WHERE source_sale_item_id = ${saleItemId}`
+    );
+  }
+}
+
+/** Repeats a row in bulk; `ids` gives the columns that must change in each copy. */
+function repeatRow(table: string, rowId: string, times: number, ids: Record<string, string>) {
+  const columns = (db.all(sql`SELECT name FROM pragma_table_info(${table})`) as { name: string }[])
+    .map(column => column.name)
+    .map(name => [`"${name}"`, ids[name] ? `'${ids[name]}' || n` : `"${name}"`] as const);
+  db.run(
+    sql.raw(
+      `WITH RECURSIVE copies(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM copies WHERE n < ${times}) ` +
+        `INSERT INTO ${table} (${columns.map(([name]) => name).join()}) ` +
+        `SELECT ${columns.map(([, value]) => value).join()} FROM ${table}, copies WHERE id = '${rowId}'`
+    )
+  );
+}
+
+/** More rows than SQLite accepts as separate variables in one statement. */
+const TOO_MANY_VARIABLES = 33_000;
+
+function repeatExcludedItem(saleItemId: string): void {
+  const prefix = nanoid();
+  const rowOf = (table: string, column: string) =>
+    (
+      db.all(sql.raw(`SELECT id FROM ${table} WHERE ${column} = '${saleItemId}'`)) as {
+        id: string;
+      }[]
+    )[0]?.id;
+  repeatRow('sale_items', saleItemId, TOO_MANY_VARIABLES, { id: prefix });
+  repeatRow(
+    'kds_line_dispatches',
+    rowOf('kds_line_dispatches', 'source_sale_item_id')!,
+    TOO_MANY_VARIABLES,
+    { id: prefix, source_sale_item_id: prefix }
+  );
+  const checkLineId = rowOf('restaurant_check_lines', 'sale_item_id');
+  if (checkLineId) {
+    repeatRow('restaurant_check_lines', checkLineId, TOO_MANY_VARIABLES, {
+      id: prefix,
+      sale_item_id: prefix,
+    });
+  }
 }
 
 /** What reached the paper, in order. */
@@ -662,11 +799,6 @@ describe('plato compartido entre cuentas', () => {
   });
 
   describe('dividido antes de guardar el vínculo entre las partes', () => {
-    const forgetLinks = () =>
-      db.run(
-        sql`UPDATE audit_logs SET metadata = json_remove(metadata, '$.fragments') WHERE action LIKE 'restaurant_check.split%'`
-      );
-
     it('imprime el aviso y la comanda mientras pueda quedar una parte', async () => {
       const check = await openCheck({});
       await attempt('offline');
@@ -722,7 +854,189 @@ describe('plato compartido entre cuentas', () => {
       expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
       expect(statuses(check.orderId, 'void')).toEqual([]);
     });
+
+    it('sigue a la parte que después se movió a otra cuenta de la mesa', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder, share] = await splitInTwo(check.tableId);
+      forgetLinks();
+      const moved = await moveDish(share!, check.steak);
+      await cancelCheck(share!);
+      await cancelCheck(holder!);
+      await reconnect();
+      expect(papers()).toEqual(['ANULACION', 'COMANDA']);
+      expect(printer.voidTickets()[0]).toContain(`ANULAR 1 x ${check.steak}`);
+      expect(printer.voidTickets()[0]).not.toContain(check.trout);
+      expect(printer.comandas()[0]).toContain(check.steak);
+      expect(printer.comandas()[0]).not.toContain(check.trout);
+      expect(moved).not.toBe(share);
+    });
+
+    it('sigue a la parte aunque la línea de cocina haya cambiado de cuenta', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder] = await splitInTwo(check.tableId);
+      forgetLinks();
+      await cancelCheck(await moveDish(holder!, check.steak));
+      await reconnect();
+      expect(papers()).toEqual(['ANULACION', 'COMANDA']);
+      expect(printer.comandas()[0]).toContain(check.steak);
+    });
+
+    it('omite un plato entero aunque en la misma mesa se haya dividido otro igual', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const whole = await moveDish(check.saleId, check.trout);
+      const [share] = await shareDish(check.tableId, check.saleId, check.steak, true);
+      forgetLinks();
+      const productId = productNamed(check.steak);
+      for (const table of [saleItems, kdsOrderLines]) {
+        db.update(table)
+          .set({ productId })
+          .where(eq(table.productId, productNamed(check.trout)))
+          .run();
+      }
+
+      await cancelCheck(whole);
+
+      expect(statuses(check.orderId, 'void')).toEqual([]);
+      await reconnect();
+      expect(papers()).toEqual(['COMANDA']);
+      expect(printer.comandas()[0]).toContain(check.steak);
+      expect(printer.comandas()[0]).not.toContain(check.trout);
+      expect(share).toBeDefined();
+    });
+
+    describe('cuando ya no quedaba ninguna parte', () => {
+      /** Steak shared and dropped before the printer is back; the trout keeps the table open. */
+      async function dropSharedSteak(linked: boolean) {
+        const check = await openCheck({});
+        await attempt('offline');
+        const [holder, share] = await shareDish(check.tableId, check.saleId, check.steak, false);
+        if (!linked) forgetLinks();
+        await discard(share!);
+        await discard(holder!);
+        return check;
+      }
+
+      async function expectOnlyTrout(check: Awaited<ReturnType<typeof openCheck>>) {
+        await reconnect();
+        expect(printer.comandas()).toHaveLength(1);
+        expect(printer.comandas()[0]).toContain(check.trout);
+        expect(printer.comandas()[0]).not.toContain(check.steak);
+      }
+
+      it('no vuelve a imprimir el plato si después se pide otro igual sin cocina', async () => {
+        const check = await dropSharedSteak(false);
+        await orderWithoutKitchen(check.saleId, check.steak);
+        await expectOnlyTrout(check);
+      });
+
+      it('no vuelve a imprimir el plato si después se divide otro igual con vínculo', async () => {
+        const check = await dropSharedSteak(false);
+        await shareDish(check.tableId, check.saleId, check.trout, true);
+        const productId = productNamed(check.steak);
+        const trout = productNamed(check.trout);
+        db.update(saleItems).set({ productId }).where(eq(saleItems.productId, trout)).run();
+        await expectOnlyTrout(check);
+      });
+
+      it('no lo da por dividido antes si todas las divisiones tienen vínculo', async () => {
+        const check = await dropSharedSteak(true);
+        await orderWithoutKitchen(check.saleId, check.steak, true);
+        await expectOnlyTrout(check);
+      });
+    });
+
+    it('cancela un plato sin dividir aunque otra sede haya dividido el mismo producto', async () => {
+      const check = await openCheck({});
+      const other = await openCheck({});
+      const shares = await splitInTwo(other.tableId);
+      forgetLinks();
+      const otherSite = openOtherSite();
+      db.update(restaurantTables)
+        .set({ siteId: otherSite })
+        .where(eq(restaurantTables.id, other.tableId))
+        .run();
+      db.run(
+        sql`UPDATE restaurant_services SET site_id = ${otherSite} WHERE table_id = ${other.tableId}`
+      );
+      db.run(
+        sql`UPDATE audit_logs SET metadata = json_set(metadata, '$.siteId', ${otherSite}) WHERE json_extract(metadata, '$.tableId') = ${other.tableId}`
+      );
+      db.run(
+        sql`UPDATE kds_line_dispatches SET site_id = ${otherSite} WHERE source_sale_item_id IN (SELECT id FROM sale_items WHERE sale_id IN (${shares[0]}, ${shares[1]}))`
+      );
+      db.update(saleItems)
+        .set({ productId: productNamed(check.steak) })
+        .where(inArray(saleItems.saleId, shares))
+        .run();
+      await attempt('offline');
+
+      await discard(check.saleId);
+
+      expect(statuses(check.orderId, 'void')).toEqual([]);
+      await reconnect();
+      expect(printer.papers.length).toBe(1);
+      expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+      expect(printer.comandas()[0]).toContain(other.steak);
+    });
+
+    it('decide aunque haya más partes posibles que variables admite una consulta', async () => {
+      const check = await openCheck({});
+      await attempt('ok');
+      const [holder, share] = await splitInTwo(check.tableId);
+      forgetLinks();
+      const [item] = db.select().from(saleItems).where(eq(saleItems.saleId, share!)).all();
+      repeatExcludedItem(item!.id);
+      await cancelCheck(holder!);
+      await drain();
+      expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+    }, 30_000);
   });
+});
+
+describe('plato sin dividir que después se vende sin pasar por cocina', () => {
+  it('no imprime nada si la cuenta se descartó y otra sede vendió el producto', async () => {
+    const check = await openCheck({});
+    await attempt('offline');
+    await sellWithoutKitchen(openOtherSite(), check.steak);
+    await discard(check.saleId);
+    expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+    await reconnect();
+    expect(papers()).toEqual([]);
+  });
+
+  it('no vuelve a imprimir un plato ya anulado cuando otra sede vende el producto', async () => {
+    const check = await openCheck({});
+    await attempt('offline');
+    await discard(await moveDish(check.saleId, check.steak));
+    expect(statuses(check.orderId, 'void')).toEqual([]);
+    await sellWithoutKitchen(openOtherSite(), check.steak);
+    await reconnect();
+    expect(papers()).toEqual(['COMANDA']);
+    expect(printer.comandas()[0]).toContain(check.trout);
+    expect(printer.comandas()[0]).not.toContain(check.steak);
+  });
+
+  it('no imprime nada si el producto se excluyó de cocina en la misma sede', async () => {
+    const check = await openCheck({});
+    await attempt('offline');
+    await sellWithoutKitchen(siteId, check.steak);
+    await discard(check.saleId);
+    expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+    await reconnect();
+    expect(papers()).toEqual([]);
+  });
+
+  it('anula una venta pagada aunque el producto tenga miles de ventas posteriores', async () => {
+    const check = await openCheck({});
+    await attempt('ok');
+    repeatExcludedItem(await sellWithoutKitchen(openOtherSite(), check.steak));
+    await voidPaid(check.saleId);
+    await drain();
+    expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+  }, 30_000);
 });
 
 describe('aviso de anulación', () => {

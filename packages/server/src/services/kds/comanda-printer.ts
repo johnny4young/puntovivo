@@ -433,7 +433,6 @@ function readOrderDemand(
       id: kdsOrderLines.id,
       status: kdsOrderLines.status,
       sourceSaleItemId: kdsOrderLines.sourceSaleItemId,
-      productId: kdsOrderLines.productId,
     })
     .from(kdsOrderLines)
     .where(linesOf(args))

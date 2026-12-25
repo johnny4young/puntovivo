@@ -4,17 +4,24 @@
  *
  * @module services/kds/shared-dish
  */
-import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
   kdsLineDispatches,
   kdsOrderLines,
   kdsOrders,
+  restaurantCheckLines,
+  restaurantChecks,
   saleItems,
   sales,
 } from '../../db/schema.js';
 import type { SplitFragment } from '../../application/restaurant/split-equal.js';
+
+/** One bound value whatever the length, so a long list never fails the void that asks. */
+const isOneOf = (value: SQLWrapper, ids: Iterable<string>): SQL =>
+  sql`${value} IN (SELECT value FROM json_each(${JSON.stringify([...ids])}))`;
 
 const splitAudits = (tenantId: string) =>
   and(
@@ -46,7 +53,7 @@ function followSplits(
       .where(
         and(
           splitAudits(tenantId),
-          sql`EXISTS (SELECT 1 FROM json_each(${auditLogs.metadata}, '$.fragments') AS fragment WHERE ${inArray(sql`json_extract(fragment.value, ${`$.${from}`})`, pending)})`
+          sql`EXISTS (SELECT 1 FROM json_each(${auditLogs.metadata}, '$.fragments') AS fragment WHERE ${isOneOf(sql`json_extract(fragment.value, ${`$.${from}`})`, pending)})`
         )
       )
       .all();
@@ -67,60 +74,105 @@ function followSplits(
 function liveItems(
   db: DatabaseInstance,
   tenantId: string,
-  saleItemIds: readonly string[]
+  saleItemIds: Iterable<string>
 ): Set<string> {
-  if (saleItemIds.length === 0) return new Set();
   return new Set(
     db
       .select({ id: saleItems.id })
       .from(saleItems)
       .innerJoin(sales, and(eq(sales.id, saleItems.saleId), eq(sales.tenantId, tenantId)))
-      .where(
-        and(inArray(saleItems.id, [...saleItemIds]), inArray(sales.status, ['draft', 'completed']))
-      )
+      .where(and(isOneOf(saleItems.id, saleItemIds), inArray(sales.status, ['draft', 'completed'])))
       .all()
       .map(item => item.id)
   );
 }
 
-type KitchenLine = Pick<
-  typeof kdsOrderLines.$inferSelect,
-  'id' | 'status' | 'sourceSaleItemId' | 'productId'
->;
+type KitchenLine = Pick<typeof kdsOrderLines.$inferSelect, 'id' | 'status' | 'sourceSaleItemId'>;
 
 /**
- * Shares are fenced from the kitchen with an `exclude` dispatch. Splits made before
- * links were recorded leave only that, so any later one of the same dish may be a share.
+ * Which of these lines were split before links were recorded and may have a live share.
+ * It needs proof of that split: an audit row without links for the same table service, which
+ * its checks never leave, and a source item left with less than the kitchen was asked for.
  */
-function mayHaveUnlinkedShare(db: DatabaseInstance, tenantId: string, line: KitchenLine): boolean {
+function linesWithUntracedShare(
+  db: DatabaseInstance,
+  tenantId: string,
+  lineIds: readonly string[]
+): Set<string> {
+  const ownItem = alias(saleItems, 'own_item');
+  const ownCheckLine = alias(restaurantCheckLines, 'own_check_line');
+  const ownCheck = alias(restaurantChecks, 'own_check');
   const candidates = db
-    .select({ id: saleItems.id })
-    .from(kdsLineDispatches)
+    .select({ lineId: kdsOrderLines.id, shareId: saleItems.id })
+    .from(kdsOrderLines)
+    .innerJoin(
+      ownItem,
+      and(
+        eq(ownItem.id, kdsOrderLines.sourceSaleItemId),
+        lt(ownItem.quantity, kdsOrderLines.quantity)
+      )
+    )
+    .innerJoin(
+      ownCheckLine,
+      and(eq(ownCheckLine.tenantId, tenantId), eq(ownCheckLine.saleItemId, ownItem.id))
+    )
+    .innerJoin(
+      ownCheck,
+      and(eq(ownCheck.id, ownCheckLine.checkId), eq(ownCheck.tenantId, tenantId))
+    )
+    .innerJoin(
+      restaurantChecks,
+      and(
+        eq(restaurantChecks.tenantId, tenantId),
+        eq(restaurantChecks.serviceId, ownCheck.serviceId)
+      )
+    )
+    .innerJoin(
+      restaurantCheckLines,
+      and(
+        eq(restaurantCheckLines.tenantId, tenantId),
+        eq(restaurantCheckLines.checkId, restaurantChecks.id)
+      )
+    )
     .innerJoin(
       saleItems,
       and(
-        eq(saleItems.id, kdsLineDispatches.sourceSaleItemId),
-        eq(saleItems.productId, line.productId)
+        eq(saleItems.id, restaurantCheckLines.saleItemId),
+        eq(saleItems.productId, kdsOrderLines.productId)
+      )
+    )
+    .innerJoin(
+      kdsLineDispatches,
+      and(
+        eq(kdsLineDispatches.tenantId, tenantId),
+        eq(kdsLineDispatches.sourceSaleItemId, saleItems.id),
+        eq(kdsLineDispatches.route, 'exclude'),
+        // A split stamps both rows alike; a dish excluded by its routing rule does not.
+        eq(kdsLineDispatches.createdAt, restaurantCheckLines.createdAt)
       )
     )
     .where(
       and(
-        // The plus keeps SQLite on the short rowid range instead of the whole tenant.
-        sql`+${kdsLineDispatches.tenantId} = ${tenantId}`,
-        eq(kdsLineDispatches.route, 'exclude'),
-        sql`${kdsLineDispatches}.rowid > (SELECT own.rowid FROM ${kdsLineDispatches} AS own WHERE own.tenant_id = ${tenantId} AND own.source_sale_item_id = ${line.sourceSaleItemId})`,
+        eq(kdsOrderLines.tenantId, tenantId),
+        isOneOf(kdsOrderLines.id, lineIds),
+        sql`${ownCheck.serviceId} IN (SELECT listed_check.service_id FROM ${auditLogs}, json_each(${auditLogs.after}, '$.checks') AS listed JOIN ${restaurantChecks} AS listed_check ON listed_check.id = json_extract(listed.value, '$.checkId') AND listed_check.tenant_id = ${tenantId} WHERE ${splitAudits(tenantId)} AND json_type(${auditLogs.metadata}, '$.fragments') IS NULL)`,
         sql`${saleItems.id} NOT IN (SELECT json_extract(fragment.value, '$.saleItemId') FROM ${auditLogs}, json_each(${auditLogs.metadata}, '$.fragments') AS fragment WHERE ${splitAudits(tenantId)})`
       )
     )
-    .all()
-    .map(item => item.id);
-  const shares = followSplits(db, tenantId, candidates, 'shares');
-  return liveItems(db, tenantId, [...shares.keys()]).size > 0;
+    .all();
+  const originOf = followSplits(
+    db,
+    tenantId,
+    candidates.map(candidate => candidate.shareId),
+    'shares'
+  );
+  const live = new Set([...liveItems(db, tenantId, originOf.keys())].map(id => originOf.get(id)));
+  return new Set(candidates.filter(({ shareId }) => live.has(shareId)).map(c => c.lineId));
 }
 
 /**
  * `wanted`: some open or paid check still has the dish. `dropped`: none does.
- * `unknown`: its line is voided and it may have shares that cannot be traced.
+ * `unknown`: its line is voided and it was split without links, so a live share may be its own.
  */
 export type DishDemand = 'wanted' | 'dropped' | 'unknown';
 
@@ -139,11 +191,14 @@ export function readDishDemand(
   );
   const shareIds = [...originOf.keys()].filter(id => originOf.get(id) !== id);
   const shared = new Set([...liveItems(db, tenantId, shareIds)].map(id => originOf.get(id)));
+  const unclaimed = voided.filter(line => !shared.has(line.sourceSaleItemId)).map(line => line.id);
+  const untraced = linesWithUntracedShare(db, tenantId, unclaimed);
+  const dropped = new Set(unclaimed.filter(id => !untraced.has(id)));
   return new Map(
-    lines.map(line => {
-      if (line.status !== 'voided' || shared.has(line.sourceSaleItemId)) return [line.id, 'wanted'];
-      return [line.id, mayHaveUnlinkedShare(db, tenantId, line) ? 'unknown' : 'dropped'];
-    })
+    lines.map(({ id }) => [
+      id,
+      dropped.has(id) ? 'dropped' : untraced.has(id) ? 'unknown' : 'wanted',
+    ])
   );
 }
 
@@ -192,8 +247,8 @@ export function readLinesReleasedByVoid(
         eq(kdsOrderLines.tenantId, args.tenantId),
         eq(kdsOrderLines.status, 'voided'),
         or(
-          inArray(kdsOrderLines.id, [...args.voidedLineIds]),
-          inArray(kdsOrderLines.sourceSaleItemId, originIds)
+          isOneOf(kdsOrderLines.id, args.voidedLineIds),
+          isOneOf(kdsOrderLines.sourceSaleItemId, originIds)
         )
       )
     )
