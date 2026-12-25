@@ -1,5 +1,6 @@
+import userEvent from '@testing-library/user-event';
 import { render, screen } from '@/test/utils';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Select } from './Select';
 
 const options = [{ value: 'main', label: 'Main branch' }];
@@ -30,5 +31,70 @@ describe('Select trigger name', () => {
     const placeholder = screen.getByText('Pick one');
     expect(placeholder).toHaveClass('text-fg3');
     expect(placeholder).not.toHaveClass('text-secondary-400');
+  });
+});
+
+describe('Select listbox', () => {
+  beforeAll(() => {
+    // jsdom has no layout, so it leaves scrollIntoView undefined.
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  const sites = [
+    { value: 'norte', label: 'Sede Norte' },
+    { value: 'centro', label: 'Sede Centro' },
+    { value: 'bodega', label: 'Bodega' },
+  ];
+
+  it('opens on the selected option and picks with the keyboard', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Select aria-label="Sede" options={sites} value="centro" onChange={onChange} />);
+
+    const trigger = screen.getByRole('button', { name: 'Sede: Sede Centro' });
+    trigger.focus();
+    await user.keyboard('{ArrowDown}');
+
+    const listbox = screen.getByRole('listbox');
+    expect(trigger).toHaveAttribute('aria-controls', listbox.id);
+    expect(trigger).toHaveAttribute(
+      'aria-activedescendant',
+      screen.getByRole('option', { name: 'Sede Centro' }).id
+    );
+
+    await user.keyboard('{Home}{Enter}');
+    expect(onChange).toHaveBeenCalledWith('norte');
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  });
+
+  it('jumps to the option that matches the typed letters', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Select aria-label="Sede" options={sites} value="norte" onChange={onChange} />);
+
+    screen.getByRole('button', { name: 'Sede: Sede Norte' }).focus();
+    await user.keyboard('{ArrowDown}bo{Enter}');
+
+    expect(onChange).toHaveBeenCalledWith('bodega');
+  });
+
+  it('closes on Escape and on a press outside', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <Select aria-label="Sede" options={sites} value="norte" />
+        <button type="button">Afuera</button>
+      </>
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Sede: Sede Norte' });
+    await user.click(trigger);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'Afuera' }));
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 });

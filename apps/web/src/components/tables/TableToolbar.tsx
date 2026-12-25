@@ -1,4 +1,3 @@
-import { useState, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Download,
@@ -14,7 +13,15 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ExportFormat } from '@/hooks/useTableExport';
-import { Button, Badge } from '@/components/ui';
+import {
+  Badge,
+  Button,
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuLabel,
+  MenuSeparator,
+} from '@/components/ui';
 export interface TableToolbarColumn {
   key: string;
   header: string;
@@ -61,38 +68,6 @@ export interface TableToolbarProps {
   /** Show print button */
   showPrint?: boolean;
 }
-interface DropdownProps {
-  isOpen: boolean;
-  onClose: () => void;
-  children: React.ReactNode;
-  className?: string;
-}
-function Dropdown({ isOpen, onClose, children, className }: DropdownProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (ref.current && !ref.current.contains(event.target as Node)) {
-        onClose();
-      }
-    }
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }
-  }, [isOpen, onClose]);
-  if (!isOpen) return null;
-  return (
-    <div
-      ref={ref}
-      className={cn(
-        'absolute top-full left-0 mt-1 z-50 min-w-[180px] rounded-md border border-secondary-200 bg-surface shadow-lg ring-1 ring-black ring-opacity-5',
-        className
-      )}
-    >
-      {children}
-    </div>
-  );
-}
 export function TableToolbar({
   columns,
   visibleColumns,
@@ -105,7 +80,6 @@ export function TableToolbar({
   selectedCount = 0,
   totalCount,
   isExporting = false,
-  exportFormat,
   onExportCSV,
   onExportExcel,
   onExportPDF,
@@ -117,8 +91,6 @@ export function TableToolbar({
   showPrint = true,
 }: TableToolbarProps) {
   const { t } = useTranslation('common');
-  const [exportDropdownOpen, setExportDropdownOpen] = useState(false);
-  const [columnsDropdownOpen, setColumnsDropdownOpen] = useState(false);
   const hasExportOptions = onExportCSV || onExportExcel || onExportPDF;
   return (
     <div className={cn('flex flex-wrap items-center justify-between gap-4', className)}>
@@ -166,164 +138,87 @@ export function TableToolbar({
 
       {/* Right section: Actions */}
       <div className="flex items-center gap-2">
-        {/* Column visibility toggle */}
         {showColumnToggle && (
-          <div className="relative">
-            <Button
-              variant="outline"
-              size="compact"
-              onClick={() => setColumnsDropdownOpen(!columnsDropdownOpen)}
-              className="gap-2"
-              aria-label={t('toolbar.toggleColumns')}
-              aria-expanded={columnsDropdownOpen}
-            >
-              <Columns className="h-4 w-4" />
-              <span className="hidden sm:inline">{t('toolbar.columns')}</span>
-              <ChevronDown
-                className={cn('h-4 w-4 transition-transform', columnsDropdownOpen && 'rotate-180')}
-              />
-            </Button>
-
-            <Dropdown
-              isOpen={columnsDropdownOpen}
-              onClose={() => setColumnsDropdownOpen(false)}
-              className="right-0 left-auto max-h-64 overflow-y-auto"
-            >
-              <div className="p-2">
-                <div className="px-2 py-1.5 text-xs font-semibold text-secondary-500 uppercase tracking-wider">
-                  {t('toolbar.toggleColumns')}
-                </div>
-                <div className="my-1 h-px bg-secondary-200" />
-                {columns.map(column => (
-                  <label
-                    key={column.key}
-                    className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-secondary-50 cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={visibleColumns.has(column.key)}
-                      onChange={() => onToggleColumn(column.key)}
-                      className="h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500"
-                    />
-                    <span className="text-sm text-secondary-700">{column.header}</span>
-                  </label>
-                ))}
-                <div className="my-1 h-px bg-secondary-200" />
-                <Button
-                  variant="ghost"
-                  size="compact"
-                  onClick={() => {
-                    onShowAllColumns();
-                    setColumnsDropdownOpen(false);
-                  }}
-                  className="w-full justify-start px-2 text-left text-primary-800 hover:bg-primary-50"
-                >
-                  {t('toolbar.showAllColumns')}
-                </Button>
-              </div>
-            </Dropdown>
-          </div>
+          <Menu
+            className="max-h-72"
+            trigger={
+              <Button
+                variant="outline"
+                size="compact"
+                className="group gap-2"
+                aria-label={t('toolbar.toggleColumns')}
+              >
+                <Columns className="h-4 w-4" />
+                <span className="hidden sm:inline">{t('toolbar.columns')}</span>
+                <ChevronDown className="h-4 w-4 transition-transform group-data-[state=open]:rotate-180" />
+              </Button>
+            }
+          >
+            <MenuLabel>{t('toolbar.toggleColumns')}</MenuLabel>
+            {columns.map(column => (
+              <MenuCheckboxItem
+                key={column.key}
+                checked={visibleColumns.has(column.key)}
+                onCheckedChange={() => onToggleColumn(column.key)}
+              >
+                {column.header}
+              </MenuCheckboxItem>
+            ))}
+            <MenuSeparator />
+            <MenuItem onSelect={onShowAllColumns}>{t('toolbar.showAllColumns')}</MenuItem>
+          </Menu>
         )}
 
-        {/* Export dropdown */}
         {showExport && hasExportOptions && (
-          <div className="relative">
-            <Button
-              variant="outline"
-              size="compact"
-              onClick={() => setExportDropdownOpen(!exportDropdownOpen)}
-              disabled={isExporting}
-              className={cn('gap-2', isExporting && 'cursor-wait opacity-70')}
-              aria-label={t('toolbar.export')}
-              aria-expanded={exportDropdownOpen}
-            >
-              {isExporting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              <span className="hidden sm:inline">
-                {isExporting ? t('toolbar.exporting') : t('toolbar.export')}
-              </span>
-              <ChevronDown
-                className={cn('h-4 w-4 transition-transform', exportDropdownOpen && 'rotate-180')}
-              />
-            </Button>
-
-            <Dropdown
-              isOpen={exportDropdownOpen && !isExporting}
-              onClose={() => setExportDropdownOpen(false)}
-              className="right-0 left-auto"
-            >
-              <div className="py-1">
-                {onExportCSV && (
-                  <Button
-                    variant="ghost"
-                    size="compact"
-                    onClick={() => {
-                      onExportCSV();
-                      setExportDropdownOpen(false);
-                    }}
-                    disabled={isExporting}
-                    className="w-full justify-start gap-3 px-4 py-2 text-sm text-secondary-700 hover:bg-secondary-50 disabled:opacity-50"
-                  >
-                    <File className="h-4 w-4 text-green-600" />
-                    <div className="flex flex-col items-start">
-                      <span>{t('toolbar.exportCSV')}</span>
-                      <span className="text-xs text-secondary-400">
-                        {t('toolbar.exportCSVDesc')}
-                      </span>
-                    </div>
-                    {exportFormat === 'csv' && <Loader2 className="ml-auto h-4 w-4 animate-spin" />}
-                  </Button>
+          <Menu
+            trigger={
+              <Button
+                variant="outline"
+                size="compact"
+                disabled={isExporting}
+                className={cn('group gap-2', isExporting && 'cursor-wait opacity-70')}
+                aria-label={t('toolbar.export')}
+              >
+                {isExporting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
                 )}
-                {onExportExcel && (
-                  <Button
-                    variant="ghost"
-                    size="compact"
-                    onClick={() => {
-                      onExportExcel();
-                      setExportDropdownOpen(false);
-                    }}
-                    disabled={isExporting}
-                    className="w-full justify-start gap-3 px-4 py-2 text-sm text-secondary-700 hover:bg-secondary-50 disabled:opacity-50"
-                  >
-                    <FileSpreadsheet className="h-4 w-4 text-green-700" />
-                    <div className="flex flex-col items-start">
-                      <span>{t('toolbar.exportExcel')}</span>
-                      <span className="text-xs text-secondary-400">
-                        {t('toolbar.exportExcelDesc')}
-                      </span>
-                    </div>
-                    {exportFormat === 'excel' && (
-                      <Loader2 className="ml-auto h-4 w-4 animate-spin" />
-                    )}
-                  </Button>
-                )}
-                {onExportPDF && (
-                  <Button
-                    variant="ghost"
-                    size="compact"
-                    onClick={() => {
-                      onExportPDF();
-                      setExportDropdownOpen(false);
-                    }}
-                    disabled={isExporting}
-                    className="w-full justify-start gap-3 px-4 py-2 text-sm text-secondary-700 hover:bg-secondary-50 disabled:opacity-50"
-                  >
-                    <FileText className="h-4 w-4 text-red-600" />
-                    <div className="flex flex-col items-start">
-                      <span>{t('toolbar.exportPDF')}</span>
-                      <span className="text-xs text-secondary-400">
-                        {t('toolbar.exportPDFDesc')}
-                      </span>
-                    </div>
-                    {exportFormat === 'pdf' && <Loader2 className="ml-auto h-4 w-4 animate-spin" />}
-                  </Button>
-                )}
-              </div>
-            </Dropdown>
-          </div>
+                <span className="hidden sm:inline">
+                  {isExporting ? t('toolbar.exporting') : t('toolbar.export')}
+                </span>
+                <ChevronDown className="h-4 w-4 transition-transform group-data-[state=open]:rotate-180" />
+              </Button>
+            }
+          >
+            {onExportCSV && (
+              <MenuItem
+                onSelect={onExportCSV}
+                icon={<File />}
+                description={t('toolbar.exportCSVDesc')}
+              >
+                {t('toolbar.exportCSV')}
+              </MenuItem>
+            )}
+            {onExportExcel && (
+              <MenuItem
+                onSelect={onExportExcel}
+                icon={<FileSpreadsheet />}
+                description={t('toolbar.exportExcelDesc')}
+              >
+                {t('toolbar.exportExcel')}
+              </MenuItem>
+            )}
+            {onExportPDF && (
+              <MenuItem
+                onSelect={onExportPDF}
+                icon={<FileText />}
+                description={t('toolbar.exportPDFDesc')}
+              >
+                {t('toolbar.exportPDF')}
+              </MenuItem>
+            )}
+          </Menu>
         )}
 
         {/* Print button */}

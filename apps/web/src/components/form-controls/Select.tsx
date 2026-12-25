@@ -2,6 +2,7 @@ import { useState, useId, useRef, useEffect, forwardRef, type ReactNode, useCall
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Check, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Popover } from '@/components/ui/Popover';
 
 export interface SelectOption {
   value: string | number;
@@ -70,7 +71,9 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
     const [isOpen, setIsOpen] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [highlightedIndex, setHighlightedIndex] = useState(0);
-    const containerRef = useRef<HTMLDivElement>(null);
+    const listboxId = useId();
+    const anchorRef = useRef<HTMLDivElement>(null);
+    const typeahead = useRef({ text: '', at: 0 });
     const searchInputRef = useRef<HTMLInputElement>(null);
     const listRef = useRef<HTMLUListElement>(null);
 
@@ -82,15 +85,28 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
       ? options.filter(opt => opt.label.toLowerCase().includes(searchTerm.toLowerCase()))
       : options;
 
+    const close = useCallback(() => {
+      // Focus sitting in the search box would be lost with the popover; hand it back.
+      const trigger = anchorRef.current?.querySelector<HTMLElement>('button');
+      if (anchorRef.current?.contains(document.activeElement)) trigger?.focus();
+      setIsOpen(false);
+      setSearchTerm('');
+      setHighlightedIndex(0);
+    }, []);
+
+    const open = useCallback(() => {
+      const selectedIndex = options.findIndex(opt => opt.value === value);
+      setHighlightedIndex(Math.max(selectedIndex, 0));
+      setIsOpen(true);
+    }, [options, value]);
+
     const handleSelect = useCallback(
       (option: SelectOption) => {
         if (option.disabled) return;
         onChange?.(option.value);
-        setIsOpen(false);
-        setSearchTerm('');
-        setHighlightedIndex(0);
+        close();
       },
-      [onChange]
+      [onChange, close]
     );
 
     const handleClear = useCallback(
@@ -104,59 +120,66 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent) => {
         if (disabled) return;
+        const last = filteredOptions.length - 1;
 
         switch (e.key) {
           case 'Enter':
           case ' ':
+            // Space belongs to the search box while the user is typing a filter.
+            if (e.key === ' ' && isOpen && searchable) return;
             e.preventDefault();
             if (isOpen && filteredOptions[highlightedIndex]) {
               handleSelect(filteredOptions[highlightedIndex]);
             } else {
-              setHighlightedIndex(0);
-              setIsOpen(true);
+              open();
             }
             break;
-          case 'Escape':
-            if (isOpen) {
-              e.preventDefault();
-              setIsOpen(false);
-              setSearchTerm('');
-              setHighlightedIndex(0);
-            }
+          case 'Tab':
+            if (isOpen) close();
             break;
           case 'ArrowDown':
             e.preventDefault();
-            if (!isOpen) {
-              setHighlightedIndex(0);
-              setIsOpen(true);
-            } else {
-              setHighlightedIndex(prev => (prev < filteredOptions.length - 1 ? prev + 1 : prev));
-            }
+            if (!isOpen) open();
+            else setHighlightedIndex(prev => Math.min(prev + 1, last));
             break;
           case 'ArrowUp':
             e.preventDefault();
-            if (isOpen) {
-              setHighlightedIndex(prev => (prev > 0 ? prev - 1 : prev));
-            }
+            if (isOpen) setHighlightedIndex(prev => Math.max(prev - 1, 0));
             break;
+          case 'Home':
+          case 'End':
+            if (!isOpen || searchable) return;
+            e.preventDefault();
+            setHighlightedIndex(e.key === 'Home' ? 0 : last);
+            break;
+          default: {
+            if (searchable || e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
+            // Type-ahead: letters typed in quick succession jump to the matching option.
+            const now = Date.now();
+            const text = (now - typeahead.current.at < 600 ? typeahead.current.text : '') + e.key;
+            typeahead.current = { text, at: now };
+            const matchIndex = filteredOptions.findIndex(
+              opt => !opt.disabled && opt.label.toLowerCase().startsWith(text.toLowerCase())
+            );
+            const match = filteredOptions[matchIndex];
+            if (!match) return;
+            if (isOpen) setHighlightedIndex(matchIndex);
+            else onChange?.(match.value);
+          }
         }
       },
-      [disabled, isOpen, filteredOptions, highlightedIndex, handleSelect]
+      [
+        disabled,
+        isOpen,
+        searchable,
+        filteredOptions,
+        highlightedIndex,
+        handleSelect,
+        open,
+        close,
+        onChange,
+      ]
     );
-
-    // Close on outside click
-    useEffect(() => {
-      const handleClickOutside = (event: MouseEvent) => {
-        if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-          setIsOpen(false);
-          setSearchTerm('');
-          setHighlightedIndex(0);
-        }
-      };
-
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
 
     // Focus search input when opened
     useEffect(() => {
@@ -176,7 +199,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
     }, [highlightedIndex, isOpen]);
 
     return (
-      <div className={cn('w-full', wrapperClassName)} ref={containerRef}>
+      <div className={cn('w-full', wrapperClassName)}>
         {label && (
           <label
             htmlFor={triggerId}
@@ -190,7 +213,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
           </label>
         )}
 
-        <div className="relative">
+        <div className="relative" ref={anchorRef}>
           <button
             ref={ref}
             id={triggerId}
@@ -199,7 +222,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
             type="button"
             name={name}
             disabled={disabled}
-            onClick={() => !disabled && setIsOpen(!isOpen)}
+            onClick={() => !disabled && (isOpen ? close() : open())}
             onKeyDown={handleKeyDown}
             className={cn(
               'select-trigger flex items-center justify-between gap-2 text-left',
@@ -209,6 +232,12 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
             )}
             aria-haspopup="listbox"
             aria-expanded={isOpen}
+            aria-controls={isOpen ? listboxId : undefined}
+            aria-activedescendant={
+              isOpen && !searchable && filteredOptions[highlightedIndex]
+                ? `${listboxId}-${highlightedIndex}`
+                : undefined
+            }
           >
             <span
               className={cn(
@@ -241,8 +270,15 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
             </div>
           </button>
 
-          {isOpen && (
-            <div className="operator-popover absolute z-50 mt-2 w-full animate-pop-in overflow-hidden rounded-[14px] border border-line/80 p-2 backdrop-blur-xl">
+          <Popover
+            open={isOpen}
+            onOpenChange={next => !next && close()}
+            anchorRef={anchorRef}
+            placement="bottom-start"
+            matchAnchorWidth
+            className="operator-popover overflow-hidden rounded-[14px] p-2"
+          >
+            <div onKeyDown={searchable ? handleKeyDown : undefined}>
               {searchable && (
                 <div className="border-b border-line/70 px-1 pb-3 pt-1">
                   <div className="relative">
@@ -264,6 +300,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
 
               <ul
                 ref={listRef}
+                id={listboxId}
                 role="listbox"
                 className="scrollbar-thin max-h-64 overflow-auto py-1.5"
               >
@@ -275,6 +312,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
                   filteredOptions.map((option, index) => (
                     <li
                       key={option.value}
+                      id={`${listboxId}-${index}`}
                       role="option"
                       data-value={String(option.value)}
                       aria-selected={option.value === value}
@@ -298,7 +336,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
                 )}
               </ul>
             </div>
-          )}
+          </Popover>
         </div>
 
         {error && <p className="mt-2 text-sm text-danger-600">{error}</p>}

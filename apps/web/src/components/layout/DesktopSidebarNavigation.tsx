@@ -3,6 +3,7 @@ import { Link, NavLink } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, ChevronDown, Grid3X3 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Tooltip } from '@/components/ui/Tooltip';
 import { ariaKeyshortcutsForRoute } from '@/lib/shortcuts';
 import { routeOwnsPath, type VisibleWorkspace, type WorkspaceItem } from './workspaces';
 import { taskOwnsPath, type PrimaryTask } from './taskRegistry';
@@ -34,41 +35,42 @@ function NavigationLink({
     ? `${name} (${visibleBadgeCount} ${t('badges.unreadAlertsSr', { defaultValue: 'unread alerts' })})`
     : undefined;
   return (
-    <NavLink
-      to={item.href}
-      aria-keyshortcuts={ariaKeyshortcutsForRoute(item.href)}
-      aria-label={accessibleName}
-      onClick={onNavigate}
-      onMouseEnter={onPrefetch}
-      onFocus={onPrefetch}
-      title={collapsed ? name : undefined}
-      className={({ isActive }) =>
-        cn(
-          'operator-nav-link group flex items-center gap-3 rounded-[12px] px-3 py-2 text-sm font-medium transition-all duration-200',
-          collapsed && 'justify-center px-0',
-          isActive
-            ? 'bg-primary text-primary-foreground dark:bg-[var(--operator-commit)] dark:text-[var(--operator-commit-foreground)]'
-            : //  slice B: text-secondary-600 (oklch L=0.48)
-              // sat below WCAG AA 4.5:1 at body text size. text-fg2
-              // (semantic mid-contrast foreground, L=0.37) is the
-              // accessible default for inactive nav text.
-              'text-fg2 hover:bg-secondary-100/80 hover:text-secondary-950'
-        )
-      }
-    >
-      <span className="relative inline-flex items-center justify-center">
-        <item.icon className="h-5 w-5 shrink-0" />
-        {showBadge && (
-          <span
-            className="absolute -right-2 -top-1.5 inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-destructive px-1 text-[0.65rem] font-semibold leading-none text-destructive-foreground"
-            aria-hidden="true"
-          >
-            {visibleBadgeCount > 9 ? '9+' : visibleBadgeCount}
-          </span>
-        )}
-      </span>
-      {!collapsed && <span className="flex-1 truncate">{name}</span>}
-    </NavLink>
+    <Tooltip content={collapsed ? name : null} side="right">
+      <NavLink
+        to={item.href}
+        aria-keyshortcuts={ariaKeyshortcutsForRoute(item.href)}
+        aria-label={accessibleName}
+        onClick={onNavigate}
+        onMouseEnter={onPrefetch}
+        onFocus={onPrefetch}
+        className={({ isActive }) =>
+          cn(
+            'operator-nav-link group flex items-center gap-3 rounded-[12px] px-3 py-2 text-sm font-medium transition-all duration-200',
+            collapsed && 'justify-center px-0',
+            isActive
+              ? 'bg-primary text-primary-foreground dark:bg-[var(--operator-commit)] dark:text-[var(--operator-commit-foreground)]'
+              : //  slice B: text-secondary-600 (oklch L=0.48)
+                // sat below WCAG AA 4.5:1 at body text size. text-fg2
+                // (semantic mid-contrast foreground, L=0.37) is the
+                // accessible default for inactive nav text.
+                'text-fg2 hover:bg-secondary-100/80 hover:text-secondary-950'
+          )
+        }
+      >
+        <span className="relative inline-flex items-center justify-center">
+          <item.icon className="h-5 w-5 shrink-0" />
+          {showBadge && (
+            <span
+              className="absolute -right-2 -top-1.5 inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-destructive px-1 text-[0.65rem] font-semibold leading-none text-destructive-foreground"
+              aria-hidden="true"
+            >
+              {visibleBadgeCount > 9 ? '9+' : visibleBadgeCount}
+            </span>
+          )}
+        </span>
+        {!collapsed && <span className="flex-1 truncate">{name}</span>}
+      </NavLink>
+    </Tooltip>
   );
 }
 
@@ -222,16 +224,17 @@ export function SidebarWorkspaces({
             badgeCount={task.href === '/dashboard' ? dashboardBadge : undefined}
           />
         ))}
-        <button
-          type="button"
-          onClick={onExpandNavigation}
-          aria-label={tWorkspaces('taskNavigation.openMoreTools')}
-          title={tWorkspaces('taskNavigation.moreTools')}
-          className="operator-nav-link flex min-h-11 w-full items-center justify-center rounded-[12px] text-fg2 transition-colors hover:bg-secondary-100/80 hover:text-secondary-950"
-          data-testid="sidebar-expand-more-tools"
-        >
-          <Grid3X3 className="h-5 w-5" aria-hidden="true" />
-        </button>
+        <Tooltip content={tWorkspaces('taskNavigation.moreTools')} side="right">
+          <button
+            type="button"
+            onClick={onExpandNavigation}
+            aria-label={tWorkspaces('taskNavigation.openMoreTools')}
+            className="operator-nav-link flex min-h-11 w-full items-center justify-center rounded-[12px] text-fg2 transition-colors hover:bg-secondary-100/80 hover:text-secondary-950"
+            data-testid="sidebar-expand-more-tools"
+          >
+            <Grid3X3 className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </Tooltip>
       </div>
     );
   }
@@ -338,38 +341,39 @@ function PrimaryTaskLink({
     : undefined;
 
   return (
-    <NavLink
-      to={task.href}
-      aria-keyshortcuts={ariaKeyshortcutsForRoute(task.href)}
-      onClick={onNavigate}
-      onMouseEnter={onPrefetch}
-      onFocus={onPrefetch}
-      aria-label={accessibleName}
-      title={collapsed ? label : undefined}
-      data-testid={`sidebar-primary-task-${task.id}`}
-      className={({ isActive }) =>
-        cn(
-          'operator-nav-link group flex min-h-11 items-center gap-3 rounded-[13px] px-3 py-2 text-sm font-semibold transition-all duration-200',
-          collapsed && 'justify-center px-0',
-          isActive
-            ? 'bg-primary text-primary-foreground dark:bg-[var(--operator-commit)] dark:text-[var(--operator-commit-foreground)] shadow-[0_16px_32px_-24px_color-mix(in_oklch,var(--primary)_80%,transparent)]'
-            : 'text-secondary-800 hover:bg-secondary-100/80 hover:text-secondary-950'
-        )
-      }
-    >
-      <span className="relative inline-flex items-center justify-center">
-        <task.icon className="h-5 w-5 shrink-0" aria-hidden="true" />
-        {showBadge && (
-          <span
-            className="absolute -right-2 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[0.65rem] font-semibold leading-none text-destructive-foreground"
-            aria-hidden="true"
-          >
-            {visibleBadgeCount > 9 ? '9+' : visibleBadgeCount}
-          </span>
-        )}
-      </span>
-      {!collapsed && <span className="min-w-0 flex-1 truncate">{label}</span>}
-    </NavLink>
+    <Tooltip content={collapsed ? label : null} side="right">
+      <NavLink
+        to={task.href}
+        aria-keyshortcuts={ariaKeyshortcutsForRoute(task.href)}
+        onClick={onNavigate}
+        onMouseEnter={onPrefetch}
+        onFocus={onPrefetch}
+        aria-label={accessibleName}
+        data-testid={`sidebar-primary-task-${task.id}`}
+        className={({ isActive }) =>
+          cn(
+            'operator-nav-link group flex min-h-11 items-center gap-3 rounded-[13px] px-3 py-2 text-sm font-semibold transition-all duration-200',
+            collapsed && 'justify-center px-0',
+            isActive
+              ? 'bg-primary text-primary-foreground dark:bg-[var(--operator-commit)] dark:text-[var(--operator-commit-foreground)] shadow-[0_16px_32px_-24px_color-mix(in_oklch,var(--primary)_80%,transparent)]'
+              : 'text-secondary-800 hover:bg-secondary-100/80 hover:text-secondary-950'
+          )
+        }
+      >
+        <span className="relative inline-flex items-center justify-center">
+          <task.icon className="h-5 w-5 shrink-0" aria-hidden="true" />
+          {showBadge && (
+            <span
+              className="absolute -right-2 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[0.65rem] font-semibold leading-none text-destructive-foreground"
+              aria-hidden="true"
+            >
+              {visibleBadgeCount > 9 ? '9+' : visibleBadgeCount}
+            </span>
+          )}
+        </span>
+        {!collapsed && <span className="min-w-0 flex-1 truncate">{label}</span>}
+      </NavLink>
+    </Tooltip>
   );
 }
 
