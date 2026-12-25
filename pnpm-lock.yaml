@@ -242,13 +242,13 @@ importers:
         version: 3.14.34(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@trpc/client':
         specifier: ^11.28.5
-        version: 11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)
+        version: 11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10))(@typescript/typescript6@6.0.2)
       '@trpc/react-query':
         specifier: ^11.28.5
-        version: 11.28.5(@tanstack/react-query@5.108.4(@types/react@19.3.3)(react@19.3.1))(@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2))(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)(react@19.3.1)
+        version: 11.28.5(@tanstack/react-query@5.108.4(@types/react@19.3.3)(react@19.3.1))(@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10))(@typescript/typescript6@6.0.2))(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10))(@typescript/typescript6@6.0.2)(react@19.3.1)
       '@trpc/server':
         specifier: ^11.28.5
-        version: 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)
+        version: 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10)
       '@uiw/react-codemirror':
         specifier: ^4.25.14
         version: 4.25.14(@codemirror/autocomplete@6.20.4)(@codemirror/language@6.13.1)(@codemirror/lint@6.9.8)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2)(codemirror@6.0.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -429,7 +429,7 @@ importers:
         version: 11.27.0
       '@trpc/server':
         specifier: ^11.28.5
-        version: 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)
+        version: 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10)
       '@xmldom/xmldom':
         specifier: 0.9.12
         version: 0.9.12
@@ -449,8 +449,8 @@ importers:
         specifier: ^5.12.1
         version: 5.12.1
       fastify:
-        specifier: ^5.12.8
-        version: 5.12.8
+        specifier: ^5.12.10
+        version: 5.12.10
       fastify-plugin:
         specifier: ^6.0.1
         version: 6.0.1
@@ -3668,8 +3668,8 @@ packages:
   fastify-plugin@6.0.1:
     resolution: {integrity: sha512-4wW4RxSmvPXLrh5mgQEiu43qU3bw44N2ss4FTkTkQIbprUhE+/s43QX0j/ttcztdWK7PEkHqVthdc5GdEGDvjA==}
 
-  fastify@5.12.8:
-    resolution: {integrity: sha512-moP8exb2sCHLUbJkwp+I6C0padhy4D8lp0SdmzY7HhSdZuqm7O/u3o2aq7u8okaQ//33QDzj3G/u+FsSdB8Qzw==}
+  fastify@5.12.10:
+    resolution: {integrity: sha512-ieKIElsU4FcDj/7IQ9y3WivB9MKY7z5c7g3MkKysqb+kW2aG5cQ9SPTY8DD7sM8uqWq1/PidFT/6GczhUZaaMg==}
 
   fastparallel@2.4.1:
     resolution: {integrity: sha512-qUmhxPgNHmvRjZKBFUNI0oZuuH9OlSIOXmJ98lhKPxMZZ7zS/Fi0wRHOihDSz0R1YiIOjxzOY4bq65YTcdBi2Q==}
@@ -7406,24 +7406,24 @@ snapshots:
     dependencies:
       '@testing-library/dom': 10.4.2
 
-  '@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)':
+  '@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10))(@typescript/typescript6@6.0.2)':
     dependencies:
-      '@trpc/server': 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)
+      '@trpc/server': 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10)
       typescript: '@typescript/typescript6@6.0.2'
 
-  '@trpc/react-query@11.28.5(@tanstack/react-query@5.108.4(@types/react@19.3.3)(react@19.3.1))(@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2))(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)(react@19.3.1)':
+  '@trpc/react-query@11.28.5(@tanstack/react-query@5.108.4(@types/react@19.3.3)(react@19.3.1))(@trpc/client@11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10))(@typescript/typescript6@6.0.2))(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10))(@typescript/typescript6@6.0.2)(react@19.3.1)':
     dependencies:
       '@tanstack/react-query': 5.108.4(@types/react@19.3.3)(react@19.3.1)
-      '@trpc/client': 11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8))(@typescript/typescript6@6.0.2)
-      '@trpc/server': 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)
+      '@trpc/client': 11.28.5(@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10))(@typescript/typescript6@6.0.2)
+      '@trpc/server': 11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10)
       react: 19.3.1
       typescript: '@typescript/typescript6@6.0.2'
 
-  '@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.8)':
+  '@trpc/server@11.28.5(@typescript/typescript6@6.0.2)(fastify@5.12.10)':
     dependencies:
       typescript: '@typescript/typescript6@6.0.2'
     optionalDependencies:
-      fastify: 5.12.8
+      fastify: 5.12.10
 
   '@types/archiver@8.0.0':
     dependencies:
@@ -8841,7 +8841,7 @@ snapshots:
 
   fastify-plugin@6.0.1: {}
 
-  fastify@5.12.8:
+  fastify@5.12.10:
     dependencies:
       '@fastify/ajv-compiler': 4.0.8
       '@fastify/error': 4.3.0
