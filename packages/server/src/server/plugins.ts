@@ -15,7 +15,7 @@ import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AuthorityMode } from '../config/runtime.js';
 import { CORRELATION_ID_HEADER } from '../observability/index.js';
 import { ssePlugin } from '../realtime/sse.js';
@@ -332,10 +332,12 @@ export async function registerHttpPlugins(
   await app.register(ssePlugin, { corsOrigins: effectiveCorsOrigins });
 }
 
-function rejectCsrf(reply: import('fastify').FastifyReply): void {
+// Return the reply: an async hook that resolves without it lets the handler
+// run while an onSend hook still holds the 403.
+function rejectCsrf(reply: FastifyReply): FastifyReply {
   // This hook answers before tRPC, so preserve its error envelope rather than
   // returning a plain JSON object that the Web client cannot decode.
-  reply.code(403).send({
+  return reply.code(403).send({
     error: {
       message: 'CSRF_VALIDATION_FAILED: missing or invalid CSRF token',
       code: -32003,
