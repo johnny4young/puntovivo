@@ -306,6 +306,104 @@ describe('createOutboxKernel — failure + retry', () => {
   });
 });
 
+describe('createOutboxKernel — reloj corregido hacia atrás', () => {
+  const HOUR = 3_600_000;
+  const at = (ms: number) => new Date(ms).toISOString();
+  const read = (id: string) =>
+    getDatabase().select().from(testOutbox).where(eq(testOutbox.id, id)).get()!;
+  const claimAt = (ms: number) =>
+    kernel.claimNext(getDatabase(), { tenantId, workerId: 'w-step', nowIso: at(ms) });
+
+  it.each([12 * HOUR, 24 * HOUR])(
+    'una fila aplazada con el reloj %i ms adelantado conserva su espera, contada desde la corrección',
+    async aheadMs => {
+      const now = Date.now();
+      const { id } = await kernel.enqueue(getDatabase(), {
+        tenantId,
+        payload: { saleId: 'step', total: 1 },
+      });
+      const claimed = (await claimAt(now + aheadMs))!;
+      kernel.defer(getDatabase(), {
+        ...claimed,
+        status: 'retrying',
+        nextRetryAt: at(now + aheadMs + 60_000),
+        nowIso: at(now + aheadMs),
+      });
+
+      expect(await claimAt(now)).toBeNull();
+      expect(read(id)).toMatchObject({ nextRetryAt: at(now + 60_000), updatedAt: at(now) });
+      expect(await claimAt(now + 59_000)).toBeNull();
+      expect((await claimAt(now + 60_000))?.id).toBe(id);
+    }
+  );
+
+  it('trae al presente el bloqueo de un envío en curso sin quitárselo a su dueño', async () => {
+    const now = Date.now();
+    const { id } = await kernel.enqueue(getDatabase(), {
+      tenantId,
+      payload: { saleId: 'lease', total: 1 },
+    });
+    const owner = (await claimAt(now + 24 * HOUR))!;
+
+    expect(await claimAt(now)).toBeNull();
+    expect(read(id)).toMatchObject({ lockedAt: at(now), claimToken: owner.claimToken });
+    expect(kernel.complete(getDatabase(), owner)).toBe(true);
+  });
+
+  it('un reloj reiniciado a una fecha imposible no acorta las esperas guardadas', async () => {
+    const now = Date.now();
+    const { id } = await kernel.enqueue(getDatabase(), {
+      tenantId,
+      payload: { saleId: 'reset', total: 1 },
+    });
+    kernel.defer(getDatabase(), {
+      ...(await claimAt(now))!,
+      status: 'retrying',
+      nextRetryAt: at(now + 24 * HOUR),
+      nowIso: at(now),
+    });
+    expect(await claimAt(Date.UTC(2020, 0, 1))).toBeNull();
+    expect(await claimAt(now + HOUR)).toBeNull();
+    expect(read(id)).toMatchObject({ nextRetryAt: at(now + 24 * HOUR), updatedAt: at(now) });
+  });
+
+  it('también corrige la fecha de una fila terminada', async () => {
+    const now = Date.now();
+    const { id } = await kernel.enqueue(getDatabase(), {
+      tenantId,
+      payload: { saleId: 'done', total: 1 },
+    });
+    kernel.fail(getDatabase(), {
+      ...(await claimAt(now + 24 * HOUR))!,
+      error: { errorCode: 'X', providerMessage: 'x', recoverable: false, details: null },
+      nowIso: at(now + 24 * HOUR),
+    });
+    await claimAt(now);
+    expect(read(id)).toMatchObject({
+      status: 'dead_letter',
+      nextRetryAt: null,
+      updatedAt: at(now),
+    });
+  });
+
+  it('no toca una fila escrita con la hora correcta', async () => {
+    const now = Date.now();
+    const { id } = await kernel.enqueue(getDatabase(), {
+      tenantId,
+      payload: { saleId: 'right', total: 1 },
+    });
+    kernel.defer(getDatabase(), {
+      ...(await claimAt(now))!,
+      status: 'retrying',
+      nextRetryAt: at(now + 6 * HOUR),
+      nowIso: at(now),
+    });
+    await claimAt(now + HOUR);
+    await claimAt(now + HOUR - 1_000);
+    expect(read(id)).toMatchObject({ nextRetryAt: at(now + 6 * HOUR), updatedAt: at(now) });
+  });
+});
+
 describe('createOutboxKernel — concurrency', () => {
   it('two parallel claimNext calls produce different rows or one null', async () => {
     const db = getDatabase();

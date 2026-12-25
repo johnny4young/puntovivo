@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { createServer, type PuntovivoServer } from '../index.js';
@@ -1377,5 +1377,203 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       lastError: { reason: 'clock_skew_exceeded', details: { clockSkewMs: 600_000 } },
     });
     expect(reblocked.requestedAt).not.toBe(STALE_REQUESTED_AT);
+  });
+
+  describe('reloj adelantado que se corrige con la aplicación en uso', () => {
+    const HOUR = 3_600_000;
+    const CYCLE_MS = 30_000;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** One computer: database, worker and gate read the same clock, `aheadMs` off DIAN time. */
+    function computer(issue: FiscalAdapter['issue'], fetchStatus?: FiscalAdapter['fetchStatus']) {
+      const realStartMs = Date.now();
+      let elapsedMs = 0;
+      let aheadMs = 0;
+      let probes = 0;
+      const sync = () => vi.setSystemTime(realStartMs + elapsedMs + aheadMs);
+      const adapter: FiscalAdapter = {
+        providerId: 'mock-co',
+        countryCode: 'CO',
+        maturity: 'draft',
+        capabilities: {
+          transmits: true,
+          supportsFetchStatus: true,
+          supportsDebitNote: true,
+          supportsVoid: true,
+        },
+        validateConfig: async () => ({ ok: true, issues: [] }),
+        issue,
+        voidDocument: async () => {
+          throw new Error('not used');
+        },
+        fetchStatus: fetchStatus ?? (async () => 'accepted'),
+      };
+      return {
+        probes: () => probes,
+        setAhead(ms: number) {
+          aheadMs = ms;
+          sync();
+        },
+        start: () =>
+          createFiscalWorker({
+            db: getDatabase(),
+            resolveAdapter: () => adapter,
+            probeClock: async () => {
+              probes += 1;
+              return {
+                serverDateIso: new Date(realStartMs + elapsedMs).toISOString(),
+                clockSkewMs: aheadMs,
+                measuredAtIso: new Date().toISOString(),
+              };
+            },
+          }),
+        async cycles(
+          worker: ReturnType<typeof createFiscalWorker>,
+          tenantId: string,
+          count: number
+        ) {
+          for (let i = 0; i < count; i += 1) {
+            elapsedMs += CYCLE_MS;
+            sync();
+            for (let row = 0; row < 25; row += 1) {
+              if (!(await worker.tickOnce(tenantId)).processed) break;
+            }
+          }
+        },
+      };
+    }
+
+    const inSync = () => ({
+      lastClockSkewMs: 0,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const outboxRow = (documentId: string) =>
+      getDatabase()
+        .select()
+        .from(fiscalOutbox)
+        .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+        .get()!;
+    const documentStatus = (documentId: string) =>
+      getDatabase()
+        .select({ status: fiscalDocuments.status })
+        .from(fiscalDocuments)
+        .where(eq(fiscalDocuments.id, documentId))
+        .get()?.status;
+
+    it.each([
+      { aheadHours: 12, restart: false },
+      { aheadHours: 12, restart: true },
+      { aheadHours: 24, restart: false },
+      { aheadHours: 24, restart: true },
+      { aheadHours: -24, restart: false },
+    ])(
+      'reanuda el documento y el intento en dos ciclos ($aheadHours h, reinicio: $restart)',
+      async ({ aheadHours, restart }) => {
+        const pc = computer(async input => accepted(input));
+        const h = await seedTenant(inSync());
+        const documentId = await enqueueSale(h, 'CS-STEP-1');
+        pc.setAhead(aheadHours * HOUR);
+        measureSkew(h.tenantId, aheadHours * HOUR);
+        const intentId = await seedClockBlockedIntent(h, 'CS-STEP-2');
+        let worker = pc.start();
+        await pc.cycles(worker, h.tenantId, 3);
+        expect(outboxRow(documentId).lastError).toMatchObject({
+          details: { providerCode: 'FISCAL_CLOCK_SKEW_EXCEEDED' },
+        });
+        expect(readIntent(intentId).status).toBe('blocked');
+
+        pc.setAhead(0);
+        if (restart) worker = pc.start();
+        const probesBefore = pc.probes();
+        await pc.cycles(worker, h.tenantId, 2);
+        expect(documentStatus(documentId)).toBe('accepted');
+        expect(readIntent(intentId).status).toBe('materialized');
+        expect(pc.probes() - probesBefore).toBe(1);
+      }
+    );
+
+    it.each([
+      { name: 'una caída del proveedor', code: 'PROVIDER_5XX', providerCode: 'HTTP_503' },
+      { name: 'un envío sin confirmar', code: 'UNKNOWN', providerCode: 'SEND_UNCONFIRMED' },
+    ] as const)('una fila que espera por $name conserva su espera y su firma', async failure => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = computer(async input => {
+        inputs.push(input);
+        if (inputs.length > 1) return accepted(input);
+        throw new FiscalProviderError(failure.code, {
+          message: 'no answer',
+          providerCode: failure.providerCode,
+        });
+      });
+      const h = await seedTenant();
+      pc.setAhead(24 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-WAIT');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(inputs).toHaveLength(1);
+
+      pc.setAhead(0);
+      await pc.cycles(worker, h.tenantId, 2);
+      expect(inputs).toHaveLength(1);
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(inputs).toHaveLength(2);
+      expect(inputs[1]).toMatchObject({
+        submissionUnconfirmed: true,
+        issueDate: inputs[0]!.issueDate,
+        issueTime: inputs[0]!.issueTime,
+      });
+      expect(documentStatus(documentId)).toBe('accepted');
+      expect(worker.getCircuitSnapshot(h.tenantId, 'mock-co').state).toBe('closed');
+    });
+
+    it('reintenta un intento sin numerar que quedó aplazado en el futuro', async () => {
+      const pc = computer(async input => accepted(input));
+      const h = await seedTenant({ ...inSync(), lastClockSkewMs: 600_000 });
+      const intentId = await seedClockBlockedIntent(h, 'CS-STEP-INTENT');
+      patchIntentPayload(intentId, { requestedAt: new Date().toISOString() });
+      const worker = pc.start();
+      pc.setAhead(24 * HOUR);
+      measureSkew(h.tenantId, 24 * HOUR);
+      await pc.cycles(worker, h.tenantId, 1);
+      getDatabase()
+        .update(fiscalEmissionIntents)
+        .set({
+          status: 'retrying',
+          lastError: null,
+          nextRetryAt: new Date(Date.now() + CYCLE_MS).toISOString(),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(fiscalEmissionIntents.id, intentId))
+        .run();
+
+      pc.setAhead(0);
+      measureSkew(h.tenantId, 0);
+      await pc.cycles(worker, h.tenantId, 2);
+      expect(readIntent(intentId).status).toBe('materialized');
+    });
+
+    it('programa la próxima consulta con la hora corregida si el reloj cambia durante la consulta', async () => {
+      const pc = computer(
+        async input => ({ ...accepted(input), status: 'sent' }),
+        async () => {
+          pc.setAhead(0);
+          return 'sent';
+        }
+      );
+      const h = await seedTenant();
+      pc.setAhead(24 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-POLL');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 2);
+      expect(Date.parse(outboxRow(documentId).nextRetryAt!) - Date.now()).toBeLessThanOrEqual(
+        CYCLE_MS
+      );
+    });
   });
 });

@@ -1064,6 +1064,20 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     });
   });
 
+  it('una falla fechada en el futuro permite un sondeo y no deja el circuito abierto', () => {
+    const breaker = new FiscalCircuitBreaker({ cooldownMs: 60_000 });
+    const day = 86_400_000;
+    breaker.recordFailure('t', 'p', 'HTTP_503', day);
+    expect(breaker.check('t', 'p', 1_000)).toMatchObject({ allowRequest: true, isProbe: true });
+    // The failed probe starts a normal cooldown instead of keeping the later mark.
+    expect(breaker.recordFailure('t', 'p', 'HTTP_503', 1_000)).toMatchObject({
+      nextProbeAtIso: new Date(61_000).toISOString(),
+      outageStartedAt: new Date(1_000).toISOString(),
+    });
+    expect(breaker.check('t', 'p', 60_999).allowRequest).toBe(false);
+    expect(breaker.check('t', 'p', 61_000).allowRequest).toBe(true);
+  });
+
   it('overlapping ticks never sign two sales with the same contingency number', async () => {
     const db = getDatabase();
     const before = await db.select().from(tenants).where(eq(tenants.id, tenantId)).get();

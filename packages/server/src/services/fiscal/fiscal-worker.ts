@@ -251,7 +251,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   const lastClockProbeAt = new Map<string, number>();
   const clockProbeDue = (tenantId: string) => {
     const last = lastClockProbeAt.get(tenantId);
-    return last === undefined || now() - last >= CLOCK_PROBE_INTERVAL_MS;
+    // A last probe later than now was dated by a clock that has since moved back.
+    const elapsed = last === undefined ? Infinity : now() - last;
+    return elapsed < 0 || elapsed >= CLOCK_PROBE_INTERVAL_MS;
   };
   /** Measures the DIAN clock and returns the live settings it wrote, or null without a sample. */
   async function probeTenantClock(
@@ -517,7 +519,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       statusPollCount: polls + 1,
       lastStatusCheckedAt: new Date(now()).toISOString(),
     };
-    const nextPollAt = new Date(now() + nextPollDelayMs(sentPollIntervalMs, polls)).toISOString();
+    // Read after the answer: the clock can be corrected while the request is in flight.
+    const nextPollAt = () =>
+      new Date(now() + nextPollDelayMs(sentPollIntervalMs, polls)).toISOString();
 
     try {
       const status = await withAdapterTimeout(
@@ -554,7 +558,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       return {
         ok: 'defer',
         status: 'awaiting_confirmation',
-        nextRetryAt: nextPollAt,
+        nextRetryAt: nextPollAt(),
         persist: tx => saveDocument(tx, row, { providerResponse: evidence }),
       };
     } catch (err) {
@@ -566,7 +570,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       return {
         ok: 'defer',
         status: 'awaiting_confirmation',
-        nextRetryAt: nextProbeAt ?? nextPollAt,
+        nextRetryAt: nextProbeAt ?? nextPollAt(),
         error: toOutboxError(failure),
         persist,
       };
