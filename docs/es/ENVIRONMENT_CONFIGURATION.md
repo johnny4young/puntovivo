@@ -219,6 +219,14 @@ conversión automática para el servidor independiente: realice y ensaye una
 migración sin conexión sobre una copia verificada antes de pasar el despliegue
 a producción.
 
+### El servidor independiente usa el Node.js del equipo
+
+Al iniciar, el servidor independiente compara el Node.js instalado con
+`engines.node` de `packages/server/package.json`. Si la versión no cumple, el
+servidor registra una advertencia y sigue funcionando. Actualice Node.js y
+reinicie el servidor. La aplicación de escritorio no se ve afectada: usa el
+entorno propio de Electron.
+
 ### El modo de escritorio mantiene Fastify integrado
 
 En escritorio, el backend se ejecuta en un worker thread dentro del proceso de
