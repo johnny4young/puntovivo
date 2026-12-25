@@ -13,6 +13,9 @@ describe('formatSystemNote', () => {
     expect(formatSystemNote('Refunded sale VTA-N-000004', t)).toBe(
       'Devolución de la venta VTA-N-000004'
     );
+    expect(
+      formatSystemNote('Discarded prepared order VTA-N-000004: El cliente se fue\nsin pagar', t)
+    ).toBe('Pedido preparado descartado VTA-N-000004: El cliente se fue\nsin pagar');
     expect(formatSystemNote('Entregar en bodega | Refunded: expired', t)).toBe(
       'Entregar en bodega | Devolución: Vencido / mal estado'
     );

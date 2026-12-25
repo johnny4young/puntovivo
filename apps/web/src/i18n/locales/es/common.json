@@ -428,6 +428,7 @@
     "refundedSale": "Devolución de la venta {{number}}",
     "voidedSale": "Anulación de la venta {{number}}",
     "discardedDraft": "Borrador descartado {{number}}",
+    "discardedPrepared": "Pedido preparado descartado {{number}}: {{reason}}",
     "purchase": "Compra {{number}}",
     "purchaseAtSite": "Compra {{number}} · {{site}}",
     "purchaseForOrder": "Compra {{number}} · pedido {{order}}",

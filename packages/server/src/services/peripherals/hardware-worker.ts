@@ -59,6 +59,7 @@ import type { KdsStationPrinterConfig } from '../../db/schema.js';
 import type { NormalizedHardwareError } from './types.js';
 import type { NormalizedOutboxError } from '../../lib/outbox/types.js';
 import { WorkerActivityTracker } from '../../lib/worker-activity.js';
+import { isPreWriteError, markComandaMayHavePrinted, markedPayload } from '../kds/comanda-paper.js';
 
 const fallbackLog = createModuleLogger('services/peripherals/hardware-worker');
 
@@ -84,6 +85,8 @@ export type HardwareOutboxPayload =
       ticketKind?: 'order' | 'void';
       stationPrinterConfig?: KdsStationPrinterConfig;
       isPrecheck?: boolean;
+      /** Kitchen tickets only: an attempt may have reached the paper. Never cleared. */
+      mayHavePrinted?: boolean;
     }
   | {
       kind: 'kick-drawer';
@@ -192,6 +195,8 @@ export function createHardwareWorker(opts: CreateHardwareWorkerOptions): Hardwar
           claimToken: null,
           lockedAt: null,
           status: sql`CASE WHEN ${hardwareOutbox.status} = 'submitting' THEN 'queued' ELSE ${hardwareOutbox.status} END`,
+          // The app may have died after printing and before settling the job.
+          payload: sql`CASE WHEN ${hardwareOutbox.status} = 'submitting' AND ${hardwareOutbox.kind} = 'print-kitchen-ticket' THEN ${markedPayload} ELSE ${hardwareOutbox.payload} END`,
           updatedAt: new Date().toISOString(),
         })
         .where(and(isNotNull(hardwareOutbox.lockedAt), lte(hardwareOutbox.lockedAt, cutoff)));
@@ -398,7 +403,17 @@ export function createHardwareWorker(opts: CreateHardwareWorkerOptions): Hardwar
       kernel,
       workerId,
       loggerLabel: 'hardware-outbox-worker',
-      process: async ({ row }) => processHardwareRow(row),
+      process: async ({ row }) => {
+        const result = await processHardwareRow(row);
+        if (
+          result.ok ||
+          row.payload.kind !== 'print-kitchen-ticket' ||
+          isPreWriteError(result.error.errorCode)
+        ) {
+          return result;
+        }
+        return { ...result, persist: tx => markComandaMayHavePrinted(tx, row) };
+      },
       onSettled: (tx, outcome) => {
         try {
           tx.transaction(metadataTx => {

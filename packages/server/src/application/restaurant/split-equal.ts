@@ -208,7 +208,7 @@ interface TargetCheckHandle {
 }
 
 /** Audited link that lets a later discard trace a fragment back to its kitchen line. */
-interface SplitFragment {
+export interface SplitFragment {
   saleItemId: string;
   sourceSaleItemId: string;
 }

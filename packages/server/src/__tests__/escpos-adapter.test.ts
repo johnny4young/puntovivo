@@ -9,7 +9,7 @@
  * the error to the discriminated union.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EscPosCashDrawerAdapter,
   EscPosReceiptPrinterAdapter,
@@ -24,6 +24,12 @@ import {
   type EscPosTransport,
   type ReceiptDocument,
 } from '../services/peripherals/index.js';
+
+vi.mock('node:dns/promises', () => ({
+  lookup: async () => {
+    throw new Error('getaddrinfo ENOTFOUND impresora.local');
+  },
+}));
 
 const TENANT = 'tenant-test';
 const SITE = 'site-test';
@@ -157,6 +163,20 @@ describe('EscPosReceiptPrinterAdapter', () => {
       metadata: { document: { lines: [{ text: 'venta' }] } },
     });
     expect(result.status).toBe('error');
+    expect(result.error?.kind).toBe('DEVICE_OFFLINE');
+  });
+
+  it('reporta sin conexión una impresora cuyo nombre no resuelve', async () => {
+    const adapter = new EscPosReceiptPrinterAdapter(
+      TENANT,
+      SITE,
+      PERIPHERAL,
+      escposReceiptPrinterConfigSchema.parse({ channel: 'tcp', host: 'impresora.local' })
+    );
+    const result = await adapter.print({
+      kind: 'kitchen-ticket',
+      escposBytes: new Uint8Array([1]),
+    });
     expect(result.error?.kind).toBe('DEVICE_OFFLINE');
   });
 

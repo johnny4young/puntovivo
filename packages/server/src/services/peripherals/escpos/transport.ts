@@ -142,7 +142,13 @@ export class TcpEscPosTransport implements EscPosTransport {
           details: err.details,
         });
       }
-      throw err;
+      // The name did not resolve, which is how a printer found by name looks when it is off.
+      const message = err instanceof Error ? err.message : String(err);
+      throw new EscPosTransportError(`TCP lookup of ${this.host} failed: ${message}`, {
+        kind: 'DEVICE_OFFLINE',
+        message,
+        details: { host: this.host, port: this.port },
+      });
     }
     return await new Promise<Socket>((resolve, reject) => {
       const socket = new Socket();

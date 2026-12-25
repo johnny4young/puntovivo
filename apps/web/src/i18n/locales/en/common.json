@@ -428,6 +428,7 @@
     "refundedSale": "Return of sale {{number}}",
     "voidedSale": "Voided sale {{number}}",
     "discardedDraft": "Discarded draft {{number}}",
+    "discardedPrepared": "Discarded prepared order {{number}}: {{reason}}",
     "purchase": "Purchase {{number}}",
     "purchaseAtSite": "Purchase {{number}} · {{site}}",
     "purchaseForOrder": "Purchase {{number}} · order {{order}}",

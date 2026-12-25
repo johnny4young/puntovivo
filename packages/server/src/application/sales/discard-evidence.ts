@@ -7,7 +7,7 @@
  *
  * @module application/sales/discard-evidence
  */
-import { and, eq, gte, inArray, or } from 'drizzle-orm';
+import { and, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
@@ -21,17 +21,22 @@ import {
   restaurantServices,
   sales,
 } from '../../db/schema.js';
+import { comandaMayHavePrinted } from '../../services/kds/comanda-paper.js';
 import { stationComandaKeys } from '../../services/kds/comanda-printer.js';
 import { parseLegacyKitchenItems } from '../kds/legacy.js';
+import type { SplitFragment } from '../restaurant/split-equal.js';
 
 export interface DiscardEvidence {
   preparedSaleItemIds: Set<string>;
   precheckPrinted: boolean;
 }
 
+/** Order of an audit row by insertion: the till clock can be corrected mid-visit. */
+const auditPosition = sql<number>`rowid`;
+
 interface SplitLink {
   sourceSaleItemId: string;
-  createdAt: string;
+  position: number;
 }
 
 /** One dish the kitchen received; `lineId` is null on a ticket not adopted yet. */
@@ -70,40 +75,38 @@ function readService(db: DatabaseInstance, tenantId: string, saleId: string) {
   return { ...service, checks };
 }
 
+/** Followed by item id with no time window: the till clock can move back during the visit. */
 function readSplitLinks(
   db: DatabaseInstance,
   tenantId: string,
-  openedAt: string
+  saleItemIds: readonly string[]
 ): Map<string, SplitLink> {
   const links = new Map<string, SplitLink>();
-  const rows = db
-    .select({ metadata: auditLogs.metadata, createdAt: auditLogs.createdAt })
-    .from(auditLogs)
-    .where(
-      and(
-        eq(auditLogs.tenantId, tenantId),
-        inArray(auditLogs.action, [
-          'restaurant_check.split_equal',
-          'restaurant_check.split_shared_line',
-        ]),
-        gte(auditLogs.createdAt, openedAt)
+  let pending = [...saleItemIds];
+  while (pending.length > 0) {
+    const found = db
+      .select({ metadata: auditLogs.metadata, position: auditPosition })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          inArray(auditLogs.action, [
+            'restaurant_check.split_equal',
+            'restaurant_check.split_shared_line',
+          ]),
+          sql`EXISTS (SELECT 1 FROM json_each(${auditLogs.metadata}, '$.fragments') AS fragment WHERE ${inArray(sql`json_extract(fragment.value, '$.saleItemId')`, pending)})`
+        )
       )
-    )
-    .all();
-  for (const row of rows) {
-    const fragments = row.metadata?.fragments;
-    if (!Array.isArray(fragments)) continue;
-    for (const fragment of fragments as Array<Record<string, unknown> | null>) {
-      if (
-        typeof fragment?.saleItemId === 'string' &&
-        typeof fragment.sourceSaleItemId === 'string'
-      ) {
-        links.set(fragment.saleItemId, {
-          sourceSaleItemId: fragment.sourceSaleItemId,
-          createdAt: row.createdAt,
-        });
+      .all();
+    const sources = new Set<string>();
+    for (const { metadata, position } of found) {
+      for (const { saleItemId, sourceSaleItemId } of metadata!.fragments as SplitFragment[]) {
+        if (links.has(saleItemId)) continue;
+        links.set(saleItemId, { sourceSaleItemId, position });
+        sources.add(sourceSaleItemId);
       }
     }
+    pending = [...sources].filter(id => !links.has(id));
   }
   return links;
 }
@@ -112,13 +115,13 @@ function readSplitLinks(
 function lineageOf(
   saleItemId: string,
   links: ReadonlyMap<string, SplitLink>,
-  since?: string
+  since?: number
 ): string[] {
   const lineage = [saleItemId];
   let link = links.get(saleItemId);
   while (
     link &&
-    (since === undefined || link.createdAt >= since) &&
+    (since === undefined || link.position > since) &&
     !lineage.includes(link.sourceSaleItemId)
   ) {
     lineage.push(link.sourceSaleItemId);
@@ -214,6 +217,7 @@ function keepPrepared(
       .select({
         key: hardwareOutbox.idempotencyKey,
         status: hardwareOutbox.status,
+        payload: hardwareOutbox.payload,
         lastError: hardwareOutbox.lastError,
       })
       .from(hardwareOutbox)
@@ -225,14 +229,7 @@ function keepPrepared(
         )
       )
       .all()
-      // PROTOCOL_ERROR is raised by the write itself, so paper may be out. A
-      // connection error proves the opposite.
-      .filter(
-        job =>
-          job.status === 'submitting' ||
-          job.status === 'printed' ||
-          job.lastError?.errorCode === 'PROTOCOL_ERROR'
-      )
+      .filter(comandaMayHavePrinted)
       .map(job => orderByComandaKey.get(job.key!))
   );
   return dishes.filter(
@@ -351,18 +348,23 @@ function readPrecheckPrinted(
   }
 ): boolean {
   const saleNumbers = new Set<unknown>(args.service.checks.map(check => check.saleNumber));
+  const knownIds = [...new Set(args.items.flatMap(item => lineageOf(item.id, args.links)))];
   return db
     .select({
       resourceId: auditLogs.resourceId,
       after: auditLogs.after,
       createdAt: auditLogs.createdAt,
+      position: auditPosition,
     })
     .from(auditLogs)
     .where(
       and(
         eq(auditLogs.tenantId, args.tenantId),
         eq(auditLogs.action, 'restaurant_check.precheck_printed'),
-        gte(auditLogs.createdAt, args.service.openedAt)
+        or(
+          gte(auditLogs.createdAt, args.service.openedAt),
+          sql`EXISTS (SELECT 1 FROM json_each(${auditLogs.after}, '$.saleItemIds') AS printed WHERE ${inArray(sql`printed.value`, knownIds)})`
+        )
       )
     )
     .all()
@@ -378,7 +380,7 @@ function readPrecheckPrinted(
       const printed = new Set<unknown>(printedIds);
       // Only splits made after printing separate a fragment from the printed item.
       return args.items.some(item =>
-        lineageOf(item.id, args.links, row.createdAt).some(id => printed.has(id))
+        lineageOf(item.id, args.links, row.position).some(id => printed.has(id))
       );
     });
 }
@@ -396,7 +398,11 @@ export function readDiscardEvidence(
   }
   const service = readService(db, args.tenantId, args.saleId);
   const links = service
-    ? readSplitLinks(db, args.tenantId, service.openedAt)
+    ? readSplitLinks(
+        db,
+        args.tenantId,
+        args.items.map(item => item.id)
+      )
     : new Map<string, SplitLink>();
   return {
     preparedSaleItemIds: readPreparedItems(db, {

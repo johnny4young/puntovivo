@@ -58,9 +58,11 @@ view drift from the sale that is eventually paid.
   sale transaction. The service closes only after its last open check closes.
 - Discarding a check is controlled once its food was prepared or its precheck
   was printed. Preparation is read from history, not only from the current line
-  state: a recall, a split, a regroup or a comanda already on paper still
-  counts. A controlled discard needs a reason, and a cashier also needs a
-  `sale_discard` approval bound to that sale and its total. Managers need one
+  state: a recall, a split, a regroup or a comanda that may be on paper still
+  counts. Only a print attempt that failed before writing, such as an offline
+  printer, proves there is no paper; later retries never clear the doubt. A
+  controlled discard needs a reason, and a cashier also needs a `sale_discard`
+  approval bound to that sale, its total and its reason. Managers need one
   only past the void limits of their shift or the dual-approval threshold.
   Prepared lines leave stock as waste; the rest returns to it.
 - Moving a normalized check is allowed only when it is the sole account of its

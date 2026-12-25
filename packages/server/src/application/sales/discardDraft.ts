@@ -76,7 +76,7 @@ const MIN_REASON_LENGTH = 3;
 
 export interface DiscardDraftInput {
   saleId: string;
-  /** Required when the draft is controlled and no grant carries one. */
+  /** Required when the draft is controlled without a grant; a grant brings the approved one. */
   reason?: string | undefined;
   approvalRequestId?: string | undefined;
 }
@@ -326,7 +326,8 @@ async function runDiscardDraft(
             message: 'The draft total changed after it was approved',
           });
         }
-        reason ??= claim?.reason ?? null;
+        // The approver agreed to that reason; the requester cannot swap it afterwards.
+        if (claim) reason = claim.reason;
         if (!reason || reason.length < MIN_REASON_LENGTH) {
           throwServerError({
             trpcCode: 'BAD_REQUEST',

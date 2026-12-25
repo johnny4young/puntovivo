@@ -2,7 +2,7 @@
  * Descartar una cuenta con comida ya preparada o con precuenta impresa: exige
  * motivo y aprobación, y registra los platos como merma en vez de devolverlos.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 
@@ -23,6 +23,7 @@ import {
   managerApprovalRequests,
   products,
   restaurantChecks,
+  restaurantServices,
   restaurantTables,
   saleItemLots,
   saleItems,
@@ -35,6 +36,15 @@ import {
 import { resolveTenantLocale } from '../services/tenant-locale.js';
 import { hashStaffPin } from '../security/staffPins.js';
 import { registerDevice } from '../services/devices/devicesService.js';
+import {
+  __setEscPosTransportForTest,
+  EscPosTransportError,
+} from '../services/peripherals/escpos/transport.js';
+import {
+  createHardwareWorker,
+  setDefaultHardwareWorker,
+} from '../services/peripherals/hardware-worker.js';
+import type { NormalizedHardwareErrorKind } from '../services/peripherals/types.js';
 import {
   DEFAULT_LOSS_PREVENTION_SETTINGS,
   writeLossPreventionSettings,
@@ -371,6 +381,66 @@ function setComanda(saleItemId: string, patch: Partial<typeof hardwareOutbox.$in
   expect(result.changes).toBe(1);
 }
 
+const comandaOf = (saleItemId: string) =>
+  db
+    .select()
+    .from(hardwareOutbox)
+    .where(eq(hardwareOutbox.idempotencyKey, `kds-comanda:${kitchenLine(saleItemId).orderId}:c1`))
+    .get()!;
+
+const transportError = (kind: NormalizedHardwareErrorKind) => async () => {
+  throw new EscPosTransportError(kind, { kind, message: kind });
+};
+
+/** One attempt of the real worker on this comanda; every other job waits. */
+async function attemptComanda(saleItemId: string, write: () => Promise<void>) {
+  const { id } = comandaOf(saleItemId);
+  db.update(hardwareOutbox)
+    .set({ nextRetryAt: new Date(Date.now() + DAY_MS).toISOString() })
+    .run();
+  db.update(hardwareOutbox).set({ nextRetryAt: null }).where(eq(hardwareOutbox.id, id)).run();
+  __setEscPosTransportForTest({ write, close: async () => {} });
+  const result = await createHardwareWorker({ db }).tickOnce(tenantId);
+  expect(result).toMatchObject({ rowId: id, outcome: 'retrying' });
+}
+
+/** The table was opened with the till clock one hour fast, corrected before what came next. */
+function openedWithFastClock(saleId: string) {
+  const { serviceId } = db
+    .select()
+    .from(restaurantChecks)
+    .where(eq(restaurantChecks.saleId, saleId))
+    .get()!;
+  db.update(restaurantServices)
+    .set({ openedAt: new Date(Date.now() + 3_600_000).toISOString() })
+    .where(eq(restaurantServices.id, serviceId))
+    .run();
+}
+
+/** Same correction, applied after the last audited action of this kind. */
+function auditedWithFastClock(
+  action: 'restaurant_check.precheck_printed' | 'restaurant_check.split_equal'
+) {
+  const row = db.select().from(auditLogs).where(eq(auditLogs.action, action)).all().at(-1)!;
+  db.update(auditLogs)
+    .set({ createdAt: new Date(Date.now() + 3_600_000).toISOString() })
+    .where(eq(auditLogs.id, row.id))
+    .run();
+}
+
+/** Prechecks audited before the dishes were recorded only name the table. */
+function forgetPrintedDishes(tableId: string) {
+  const row = db
+    .select()
+    .from(auditLogs)
+    .where(eq(auditLogs.action, 'restaurant_check.precheck_printed'))
+    .all()
+    .find(entry => entry.resourceId === tableId)!;
+  const { saleItemIds, ...after } = row.after ?? {};
+  void saleItemIds;
+  db.update(auditLogs).set({ after }).where(eq(auditLogs.id, row.id)).run();
+}
+
 const failedWith = (errorCode: string) => ({
   status: 'retrying' as const,
   lastError: { errorCode, providerMessage: 'x', recoverable: true },
@@ -465,6 +535,8 @@ const resetPolicies = () =>
 
 beforeAll(async () => {
   server = await createServer({ dbPath: ':memory:', verbose: false });
+  // Only the attempts a test asks for may touch a comanda.
+  setDefaultHardwareWorker(null);
   db = getDatabase();
   const owner = db.select().from(users).where(eq(users.email, 'admin@localhost')).get()!;
   tenantId = owner.tenantId;
@@ -497,6 +569,11 @@ beforeAll(async () => {
   otherCashier = await person('cashier');
   openDrawer(cashier);
   openDrawer(admin);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  __setEscPosTransportForTest(null);
 });
 
 afterAll(async () => {
@@ -543,6 +620,81 @@ const PREPARED_SIGNALS: Array<[string, () => Promise<string>]> = [
       const a = await seat([line(await paperDish())]);
       setComanda(a.itemIds[0]!, failedWith('PROTOCOL_ERROR'));
       return a.saleId;
+    },
+  ],
+  [
+    'una comanda que se imprimió a medias y luego encontró la impresora apagada',
+    async () => {
+      const a = await seat([line(await paperDish())]);
+      await attemptComanda(a.itemIds[0]!, transportError('PROTOCOL_ERROR'));
+      await attemptComanda(a.itemIds[0]!, transportError('DEVICE_OFFLINE'));
+      expect(comandaOf(a.itemIds[0]!).lastError).toMatchObject({ errorCode: 'DEVICE_OFFLINE' });
+      return a.saleId;
+    },
+  ],
+  [
+    'una comanda dudosa que el administrador volvió a poner en cola',
+    async () => {
+      const a = await seat([line(await paperDish())]);
+      await attemptComanda(a.itemIds[0]!, transportError('PROTOCOL_ERROR'));
+      await as(admin).peripherals.retryHardwareOutbox({ id: comandaOf(a.itemIds[0]!).id });
+      expect(comandaOf(a.itemIds[0]!)).toMatchObject({
+        status: 'queued',
+        attempts: 0,
+        lastError: null,
+      });
+      return a.saleId;
+    },
+  ],
+  [
+    'una comanda que quedó a medias cuando se cerró la aplicación',
+    async () => {
+      const a = await seat([line(await paperDish())]);
+      setComanda(a.itemIds[0]!, {
+        status: 'submitting',
+        claimToken: 'cerrada',
+        lockedAt: new Date(Date.now() - DAY_MS).toISOString(),
+      });
+      // Starting the worker sweeps the claims a previous run left behind.
+      const worker = createHardwareWorker({ db });
+      worker.start();
+      await vi.waitFor(() => expect(comandaOf(a.itemIds[0]!).status).toBe('queued'));
+      await worker.stop();
+      expect(comandaOf(a.itemIds[0]!)).toMatchObject({ attempts: 0, lastError: null });
+      return a.saleId;
+    },
+  ],
+  [
+    'una comanda que agotó el tiempo de impresión y luego encontró la impresora apagada',
+    async () => {
+      const a = await seat([line(await paperDish())]);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const attempt = attemptComanda(a.itemIds[0]!, () => new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(30_000);
+      await attempt;
+      vi.useRealTimers();
+      expect(comandaOf(a.itemIds[0]!).lastError).toMatchObject({ errorCode: 'UNKNOWN' });
+      await attemptComanda(a.itemIds[0]!, transportError('DEVICE_OFFLINE'));
+      return a.saleId;
+    },
+  ],
+  [
+    'una precuenta impresa después de atrasar el reloj de la caja',
+    async () => {
+      const a = await seat([line(await dish())]);
+      openedWithFastClock(a.saleId);
+      await printPrecheck(a);
+      return a.saleId;
+    },
+  ],
+  [
+    'una precuenta impresa antes de atrasar el reloj y dividir la cuenta',
+    async () => {
+      const a = await seat([line(await dish())]);
+      openedWithFastClock(a.saleId);
+      await printPrecheck(a);
+      auditedWithFastClock('restaurant_check.precheck_printed');
+      return (await splitEqually(a))[1]!.saleId;
     },
   ],
   [
@@ -593,15 +745,7 @@ const PREPARED_SIGNALS: Array<[string, () => Promise<string>]> = [
     async () => {
       const a = await seat([line(await dish())]);
       await printPrecheck(a);
-      const row = db
-        .select()
-        .from(auditLogs)
-        .where(eq(auditLogs.action, 'restaurant_check.precheck_printed'))
-        .all()
-        .find(entry => entry.resourceId === a.tableId)!;
-      const { saleItemIds, ...after } = row.after ?? {};
-      void saleItemIds;
-      db.update(auditLogs).set({ after }).where(eq(auditLogs.id, row.id)).run();
+      forgetPrintedDishes(a.tableId);
       return a.saleId;
     },
   ],
@@ -767,6 +911,24 @@ describe('descartar una cuenta preparada', () => {
       approvalRequestId: requestId,
       kitchen: [{ saleItemId: a.itemIds[0], quantity: 2, prepared: true }],
     });
+  });
+
+  it('un motivo que menciona un daño no cambia la causa de la merma', async () => {
+    const productId = await dish();
+    const a = await seat([line(productId)]);
+    await cook(a.itemIds[0]!, 'ready');
+    const reason = 'Datáfono dañado, el cliente se fue';
+    await as(manager).sales.discardDraft({ saleId: a.saleId, reason });
+    const report = computeProfitInventoryShrinkage(db, {
+      tenantId,
+      siteId,
+      fromDate: new Date(Date.now() - DAY_MS).toISOString(),
+      toDate: new Date(Date.now() + DAY_MS).toISOString(),
+      commercialRevenue: 0,
+      commercialGrossProfit: 0,
+    });
+    expect(movementsOf(productId).at(-1)!.notes).toContain(reason);
+    expect(report.byReason.find(entry => entry.reason === 'damage')?.movementCount ?? 0).toBe(0);
   });
 
   it('devuelve al inventario solo lo que no se preparó', async () => {
@@ -944,6 +1106,18 @@ describe('descartes que siguen siendo libres para el cajero', () => {
       },
     ],
     [
+      'una comanda que siempre encontró la impresora apagada',
+      async () => {
+        const a = await seat([line(await paperDish())]);
+        const id = a.itemIds[0]!;
+        await attemptComanda(id, transportError('DEVICE_OFFLINE'));
+        await attemptComanda(id, transportError('DEVICE_TIMEOUT'));
+        await as(admin).peripherals.retryHardwareOutbox({ id: comandaOf(id).id });
+        await attemptComanda(id, transportError('DEVICE_OFFLINE'));
+        return a.saleId;
+      },
+    ],
+    [
       'un producto que no pasa por la cocina',
       async () => {
         const productId = await dish();
@@ -984,6 +1158,26 @@ describe('descartes que siguen siendo libres para el cajero', () => {
         await wait();
         await printPrecheck(first!, first!.checkId);
         return second!.saleId;
+      },
+    ],
+    [
+      'la segunda parte de una división cuando el reloj se atrasó antes de imprimir la primera',
+      async () => {
+        const [first, second] = await splitEqually(await seat([line(await dish())]));
+        auditedWithFastClock('restaurant_check.split_equal');
+        await printPrecheck(first!, first!.checkId);
+        return second!.saleId;
+      },
+    ],
+    [
+      'una mesa cuya visita anterior tuvo precuenta',
+      async () => {
+        const a = await seat([line(await dish())]);
+        await printPrecheck(a);
+        forgetPrintedDishes(a.tableId);
+        await as(admin).sales.discardDraft({ saleId: a.saleId, reason: REASON });
+        await wait();
+        return (await seat([line(await dish())], a.tableId)).saleId;
       },
     ],
     [
@@ -1081,6 +1275,19 @@ describe('la aprobación queda atada a la cuenta', () => {
 
     await decide(third.id);
     await as(cashier).sales.discardDraft({ saleId: a.saleId, approvalRequestId: third.id });
+  });
+
+  it('conserva el motivo aprobado aunque el cajero envíe otro al confirmar', async () => {
+    const productId = await dish();
+    const a = await seat([line(productId)]);
+    await cook(a.itemIds[0]!, 'ready');
+    await as(cashier).sales.discardDraft({
+      saleId: a.saleId,
+      approvalRequestId: await approvedRequest(a.saleId),
+      reason: 'Otro motivo que nadie aprobó',
+    });
+    expect(discardAudit(a.saleId)?.metadata).toMatchObject({ reason: REASON });
+    expect(movementsOf(productId).at(-1)!.notes).toMatch(new RegExp(`: ${REASON}$`));
   });
 
   it('no sirve para otra cuenta ni se puede usar dos veces', async () => {
