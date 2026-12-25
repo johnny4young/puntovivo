@@ -278,7 +278,9 @@ sigue bloqueado hasta diseñar una cadena consciente del dispositivo.
 ## Dependencias y controles de release
 
 Los scripts de compilación pnpm están permitidos explícitamente. Cada gate CI
-de workspace audita dependencias de producción. Antes de un release se requieren
+de workspace audita dependencias de producción. El mismo gate consulta en el
+registro la versión de pnpm fijada en `packageManager` y falla de forma cerrada
+ante cualquier aviso o respuesta no verificable. Antes de un release se requieren
 validación multiplataforma, firma/notarización cuando corresponda, comprobación
 del feed de actualizaciones y ensayos de respaldo/restauración.
 

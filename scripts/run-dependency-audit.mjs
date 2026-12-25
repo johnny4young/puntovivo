@@ -15,28 +15,40 @@ import {
   applyAuditDispositions,
   validateAuditDispositions,
 } from './lib/audit-disposition-policy.mjs';
+import {
+  auditPinnedPnpm,
+  queryPnpmAdvisories,
+  readPinnedPnpmVersion,
+} from './lib/package-manager-advisories.mjs';
 import { resolvePnpmInvocation } from './lib/pnpm-command.mjs';
 
 /**
- * A registry timeout is failed evidence, never a clean advisory report. Retain
- * the known pnpm diagnostic without echoing arbitrary registry text (which may
- * contain credentials, terminal escapes or an unbounded response body).
+ * A registry timeout is failed evidence, never a clean advisory report. Only
+ * exact pnpm diagnostics are recognised, and each maps to a fixed summary, so
+ * arbitrary registry text (which may contain credentials, terminal escapes or
+ * an unbounded response body) is never echoed.
+ *
+ * @returns {string | null} null when the error is not a known network failure.
  */
-function isKnownRegistryTimeout(error) {
-  return (
-    error !== null &&
-    typeof error === 'object' &&
+function summarizeKnownNetworkFailure(error) {
+  if (error === null || typeof error !== 'object' || typeof error.message !== 'string') return null;
+  if (
     (error.code === 23 || error.code === '23') &&
-    typeof error.message === 'string' &&
     /^The operation was aborted due to timeout\.?$/.test(error.message)
-  );
+  ) {
+    return 'the registry timed out (code 23)';
+  }
+  // pnpm 11.29.1 reports timeouts and dropped connections with the same text.
+  if (error.code === 'pnpm' && ['fetch failed', 'terminated'].includes(error.message)) {
+    return 'the registry timed out or dropped the connection';
+  }
+  return null;
 }
 
 export function extractRunnerAuditAdvisories(report) {
   if (report && typeof report === 'object' && Object.hasOwn(report, 'error')) {
-    if (isKnownRegistryTimeout(report.error)) {
-      throw new Error('pnpm audit failed (code 23): The operation was aborted due to timeout');
-    }
+    const summary = summarizeKnownNetworkFailure(report.error);
+    if (summary) throw new Error(`pnpm audit failed - ${summary}`);
     throw new Error('pnpm audit returned an unsupported error report');
   }
   return extractAuditAdvisories(report);
@@ -47,7 +59,7 @@ export function extractRunnerAuditAdvisories(report) {
  *
  * `readAuditTransportError` interpolates the registry's own message, which may
  * carry credentials, terminal escapes or an unbounded response body, so retry
- * diagnostics must not reuse it. Only a recognised registry timeout is worth
+ * diagnostics must not reuse it. Only a recognised network failure is worth
  * another attempt; any other envelope is an answer we cannot interpret, and
  * retrying it just delays the same fail-closed result.
  *
@@ -57,9 +69,8 @@ export function extractRunnerAuditAdvisories(report) {
  */
 export function describeAuditTransportError(report) {
   if (!report || typeof report !== 'object' || !Object.hasOwn(report, 'error')) return null;
-  if (isKnownRegistryTimeout(report.error)) {
-    return { retryable: true, summary: 'the registry timed out (code 23)' };
-  }
+  const summary = summarizeKnownNetworkFailure(report.error);
+  if (summary) return { retryable: true, summary };
   return { retryable: false, summary: 'the registry returned an unsupported error report' };
 }
 
@@ -204,39 +215,42 @@ function parseBackoffOverride(raw) {
  *
  * A report that parses but carries a transport error is a failed attempt, not
  * a result: only a report with no transport error is returned. Exhausting the
- * attempts throws, so the caller fails closed.
+ * attempts throws, so the caller fails closed. `label` and `describeFailure`
+ * let the pinned pnpm check share this policy with its own envelope.
  *
- * @param {{runAudit: () => {result: object, report: unknown},
+ * @param {{runAudit: () => {result: object, report: unknown} | Promise<{result?: object, report: unknown}>,
+ *   label?: string,
+ *   describeFailure?: (report: unknown) => {retryable: boolean, summary: string} | null,
  *   sleep?: (ms: number) => Promise<void>,
  *   log?: (line: string) => void}} args
- * @returns {Promise<{result: object, report: unknown}>}
+ * @returns {Promise<{result?: object, report: unknown}>}
  */
 export async function runAuditWithRetries({
   runAudit,
+  label = 'pnpm audit',
+  describeFailure = describeAuditTransportError,
   sleep = ms => new Promise(done => setTimeout(done, ms)),
   log = line => console.error(line),
 }) {
   let lastSummary = '';
   for (let attempt = 1; attempt <= AUDIT_ATTEMPTS; attempt += 1) {
-    const { result, report } = runAudit();
-    const transport = describeAuditTransportError(report);
+    const { result, report } = await runAudit();
+    const transport = describeFailure(report);
     if (!transport) return { result, report };
     if (!transport.retryable) {
-      throw new Error(
-        `pnpm audit returned an unsupported error report. The gate stays fail-closed.`
-      );
+      throw new Error(`${label} failed - ${transport.summary}. The gate stays fail-closed.`);
     }
     lastSummary = transport.summary;
     if (attempt < AUDIT_ATTEMPTS) {
       const waitMs = AUDIT_BACKOFF_MS[attempt - 1];
       log(
-        `pnpm audit attempt ${attempt}/${AUDIT_ATTEMPTS} could not reach the advisory registry - ${transport.summary}; retrying in ${waitMs / 1000}s`
+        `${label} attempt ${attempt}/${AUDIT_ATTEMPTS} could not reach the advisory registry - ${transport.summary}; retrying in ${waitMs / 1000}s`
       );
       await sleep(waitMs);
     }
   }
   throw new Error(
-    `pnpm audit could not reach the advisory registry after ${AUDIT_ATTEMPTS} attempts - ${lastSummary}. The gate stays fail-closed.`
+    `${label} could not reach the advisory registry after ${AUDIT_ATTEMPTS} attempts - ${lastSummary}. The gate stays fail-closed.`
   );
 }
 
@@ -317,6 +331,23 @@ if (isDirectInvocation) {
     for (const line of outcome.out) console.log(line);
     for (const line of outcome.err) console.error(line);
     process.exitCode = outcome.exitCode;
+
+    const pin = await auditPinnedPnpm({
+      version: readPinnedPnpmVersion(
+        JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+      ),
+      query: async version => {
+        const { report } = await runAuditWithRetries({
+          label: 'pnpm pin audit',
+          describeFailure: answer => answer.error ?? null,
+          runAudit: () => queryPnpmAdvisories(version),
+        });
+        return report.advisories;
+      },
+    });
+    for (const line of pin.out) console.log(line);
+    for (const line of pin.err) console.error(line);
+    if (pin.exitCode !== 0) process.exitCode = pin.exitCode;
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
