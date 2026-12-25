@@ -48,7 +48,7 @@ import {
   type FneLedgerMovement,
 } from './fne.js';
 import { findInactiveInvimaRegistrationProductIds } from './invima-catalog.js';
-import { matchesAllergyIngredient } from './allergies.js';
+import { matchAllergy, type AllergyMatch } from './allergy-match.js';
 import { pharmacyEquivalenceKey } from './generic-alternatives.js';
 
 const roundQuantity = (value: number) => Math.round(value * 1_000_000_000) / 1_000_000_000;
@@ -497,6 +497,7 @@ export async function getPharmacyCheckoutRequirements(
       }
     | {
         kind: 'customer_allergy';
+        match: AllergyMatch;
         severity: 'mild' | 'moderate' | 'severe';
         activeIngredient: string;
         productId: string;
@@ -534,7 +535,6 @@ export async function getPharmacyCheckoutRequirements(
     const allergies = db
       .select({
         activeIngredient: pharmacyCustomerAllergies.activeIngredient,
-        activeIngredientNormalized: pharmacyCustomerAllergies.activeIngredientNormalized,
         severity: pharmacyCustomerAllergies.severity,
       })
       .from(pharmacyCustomerAllergies)
@@ -547,20 +547,18 @@ export async function getPharmacyCheckoutRequirements(
       .all();
     for (const allergy of allergies) {
       for (const profile of profiles) {
-        const matches =
-          matchesAllergyIngredient(
-            profile.activeIngredient,
-            allergy.activeIngredient,
-            allergy.activeIngredientNormalized
-          ) ||
-          matchesAllergyIngredient(
-            profile.genericName,
-            allergy.activeIngredient,
-            allergy.activeIngredientNormalized
-          );
-        if (matches) {
+        const found = [profile.activeIngredient, profile.genericName].map(name =>
+          matchAllergy(name, allergy.activeIngredient)
+        );
+        const match = found.includes('ingredient')
+          ? 'ingredient'
+          : found.includes('family')
+            ? 'family'
+            : null;
+        if (match) {
           safetyAlerts.push({
             kind: 'customer_allergy',
+            match,
             severity: allergy.severity,
             activeIngredient: allergy.activeIngredient,
             productId: profile.productId,

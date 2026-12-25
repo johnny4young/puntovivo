@@ -692,6 +692,7 @@ describe('Band 6B — Pharmacy operational closure (Colombia)', () => {
         }),
         expect.objectContaining({
           kind: 'customer_allergy',
+          match: 'ingredient',
           severity: 'severe',
           productId: ibu.id,
           activeIngredient: 'Ibuprofeno',
@@ -1300,6 +1301,22 @@ describe('Band 6B — Pharmacy operational closure (Colombia)', () => {
       activeIngredient: 'Penicilina',
       severity: 'mild',
     });
+    const withPenicillin = await caller('cashier').pharmacy.checkoutRequirements({
+      customerId: cust.id,
+      items: [{ productId: amox.id, quantity: 1, unitEquivalence: 1 }],
+    });
+    // The recorded family name alerts on its member, apart from the same-substance alert.
+    expect(withPenicillin.safetyAlerts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'customer_allergy',
+          match: 'family',
+          severity: 'mild',
+          activeIngredient: 'Penicilina',
+          productId: amox.id,
+        }),
+      ])
+    );
     await caller('manager').pharmacy.removeCustomerAllergy({ id: removedAllergy.id });
 
     const preflight = await caller('cashier').pharmacy.checkoutRequirements({
@@ -1313,6 +1330,7 @@ describe('Band 6B — Pharmacy operational closure (Colombia)', () => {
     // Matches Amoxicilina via base INN, does NOT false-match Sulfato ferroso on 'Sulfa', and omits clinical notes
     expect(allergyAlerts).toHaveLength(1);
     expect(allergyAlerts[0]?.productId).toBe(amox.id);
+    expect(allergyAlerts[0]?.match).toBe('ingredient');
     expect('notes' in allergyAlerts[0]!).toBe(false);
 
     // Complete a sale so disposePersonalData takes the 'anonymize' path

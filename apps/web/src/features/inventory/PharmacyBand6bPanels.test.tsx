@@ -264,6 +264,7 @@ describe('Band 6B — Pharmacy panels, register hints, and payload guards', () =
         safetyAlerts={[
           {
             kind: 'customer_allergy',
+            match: 'ingredient',
             severity: 'severe',
             activeIngredient: 'Ibuprofeno',
             productId: 'prod-ibu',
@@ -282,6 +283,30 @@ describe('Band 6B — Pharmacy panels, register hints, and payload guards', () =
 
     expect(screen.getByTestId('pharmacy-allergy-alert')).toHaveTextContent(/Ibuprofeno/i);
     expect(screen.getByTestId('pharmacy-duplicity-alert')).toHaveTextContent(/Dolex Forte/i);
+  });
+
+  it('names a related-family allergy as one to ask about, not as the recorded substance', () => {
+    render(
+      <PharmacyTicketNotices
+        customerNote={null}
+        hasControlled={false}
+        safetyAlerts={[
+          {
+            kind: 'customer_allergy',
+            match: 'family',
+            severity: 'severe',
+            activeIngredient: 'Penicilina',
+            productId: 'prod-amox',
+            productName: 'Amoxicilina 500 mg',
+          },
+        ]}
+      />
+    );
+
+    const alert = screen.getByTestId('pharmacy-allergy-alert');
+    expect(alert).toHaveTextContent(/Amoxicilina 500 mg/);
+    expect(alert).toHaveTextContent(/Penicilina/);
+    expect(alert).toHaveTextContent(/famil/i);
   });
 
   it('mounts Fractionation, Environmental 1403, INVIMA/CUM, and FNE panels with real rows', () => {
