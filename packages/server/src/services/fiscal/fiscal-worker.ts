@@ -70,7 +70,6 @@ import {
 } from './packs/co/settings.js';
 import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
 import {
-  DEFAULT_CLOCK_SKEW_WARN_SECONDS,
   evaluateCoClockSkew,
   recordCoClockSkewMeasurement,
   type DianClockSkewSample,
@@ -776,14 +775,10 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
                 ),
         };
       }
-      if (
+      // Past the gate the clock is good enough to sign, so it is good enough to date the document.
+      restampAfterClockSkew =
         !submissionUnconfirmed &&
-        row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED' &&
-        coSettings.lastClockSkewMs !== null &&
-        Math.abs(coSettings.lastClockSkewMs) <= DEFAULT_CLOCK_SKEW_WARN_SECONDS * 1_000
-      ) {
-        restampAfterClockSkew = true;
-      }
+        row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED';
     }
 
     try {

@@ -35,6 +35,7 @@ import {
   prepareSaleFiscalIntent,
   rearmClockSkewBlockedIntents,
 } from '../services/fiscal/orchestrator.js';
+import { splitIssueTimestamp } from '../services/fiscal/orchestrator/helpers.js';
 import {
   evaluateFiscalClockSkew,
   recordCoClockSkewMeasurement,
@@ -1066,7 +1067,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       details: { providerCode: 'SEND_UNCONFIRMED' },
     });
 
-    probe.value = 0;
+    probe.value = 90_000;
     clock.nowMs += 120_000;
     makeDue(documentId);
     await worker.tickOnce(h.tenantId);
@@ -1099,7 +1100,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     await worker.tickOnce(h.tenantId);
     expect(inputs).toHaveLength(0);
 
-    probe.value = 5_000;
+    probe.value = 90_000;
     clock.nowMs += 120_000;
     makeDue(documentId);
     await worker.tickOnce(h.tenantId);
@@ -1196,6 +1197,102 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     await worker.tickOnce(h.tenantId);
     expect(probes()).toBe(1);
   });
+
+  it.each<[skewMs: number, thresholdSeconds: number, signs: boolean]>([
+    [5_000, 300, true],
+    [60_000, 300, true],
+    [61_000, 300, true],
+    [90_000, 300, true],
+    [-90_000, 300, true],
+    [299_000, 300, true],
+    [300_000, 300, true],
+    [301_000, 300, false],
+    [20_000, 30, true],
+    [45_000, 30, false],
+    [600_000, 3_600, true],
+  ])(
+    'fecha igual el documento y el intento que esperaban el reloj (desfase %i ms, umbral %i s, firma: %s)',
+    async (skewMs, thresholdSeconds, signs) => {
+      const db = getDatabase();
+      const h = await seedTenant({
+        clockSkewThresholdSeconds: thresholdSeconds,
+        lastClockSkewMs: 0,
+        lastClockSkewMeasuredAt: new Date().toISOString(),
+      });
+      const stale = splitIssueTimestamp(new Date(STALE_REQUESTED_AT), 'America/Bogota');
+      const documentId = await enqueueSale(h, 'CS-PARITY-DOC');
+      const readDocument = () =>
+        db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, documentId)).get()!;
+      const readInput = () =>
+        (readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput }).adapterInput;
+      const numbered = readDocument();
+      db.update(fiscalDocuments)
+        .set({ emittedAt: STALE_REQUESTED_AT })
+        .where(eq(fiscalDocuments.id, documentId))
+        .run();
+      db.update(fiscalOutbox)
+        .set({
+          payload: {
+            ...(readOutbox(documentId)!.payload as Record<string, unknown>),
+            adapterInput: { ...readInput(), ...stale },
+          },
+        })
+        .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+        .run();
+
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const probe = { value: 7_200_000 };
+      // Intents check the gate with the real clock, so the last measurement must not be ahead of it.
+      const clock = { nowMs: Date.now() - 120_000 };
+      const { worker } = workerHarness(
+        async input => {
+          inputs.push(input);
+          return accepted(input);
+        },
+        probe,
+        clock
+      );
+      measureSkew(h.tenantId, probe.value, clock.nowMs);
+      const intentId = await seedClockBlockedIntent(h, 'CS-PARITY-INTENT');
+      const readIntentInput = () =>
+        (
+          db
+            .select({ payload: fiscalEmissionIntents.payload })
+            .from(fiscalEmissionIntents)
+            .where(eq(fiscalEmissionIntents.id, intentId))
+            .get()!.payload as { adapterInput: FiscalAdapterIssueInput }
+        ).adapterInput;
+      patchIntentPayload(intentId, { adapterInput: { ...readIntentInput(), ...stale } });
+      await worker.tickOnce(h.tenantId);
+      expect(inputs).toHaveLength(0);
+      expect(readOutbox(documentId)?.lastError).toMatchObject({
+        details: { providerCode: 'FISCAL_CLOCK_SKEW_EXCEEDED' },
+      });
+
+      probe.value = skewMs;
+      clock.nowMs += 120_000;
+      makeDue(documentId);
+      // Each tick settles one row, and the intent needs one more to become a document.
+      for (let tick = 0; tick < 4; tick += 1) await worker.tickOnce(h.tenantId);
+
+      const expected = signs ? splitIssueTimestamp(new Date(clock.nowMs), 'America/Bogota') : stale;
+      const expectedAt = signs ? new Date(clock.nowMs).toISOString() : STALE_REQUESTED_AT;
+      const sources = [readInput().sourceId, readIntentInput().sourceId];
+      expect(inputs.map(input => input.sourceId).sort()).toEqual(signs ? sources.sort() : []);
+      for (const input of inputs) expect(input).toMatchObject(expected);
+      expect(readInput()).toMatchObject(expected);
+      expect(readIntentInput()).toMatchObject(expected);
+      expect(readDocument()).toMatchObject({
+        emittedAt: expectedAt,
+        consecutive: numbered.consecutive,
+        documentNumber: numbered.documentNumber,
+      });
+      expect(readIntent(intentId)).toMatchObject({
+        status: signs ? 'materialized' : 'blocked',
+        requestedAt: expectedAt,
+      });
+    }
+  );
 
   it('resumes clock-skew intents by itself once a worker probe finds the clock in sync', async () => {
     const h = await seedTenant({
