@@ -379,6 +379,7 @@ export function PharmacyFnePanel({
                     data-testid="pharmacy-allergy-ingredient"
                     className="pv-input"
                     value={allergyIngredient}
+                    aria-describedby="pharmacy-allergy-scope"
                     onChange={e => setAllergyIngredient(e.target.value)}
                   />
                 </div>
@@ -400,6 +401,9 @@ export function PharmacyFnePanel({
                   </select>
                 </div>
               </div>
+              <p id="pharmacy-allergy-scope" className="text-xs text-secondary-600">
+                {t('pharmacy:fne.allergyScope')}
+              </p>
               <div className="pv-field">
                 <label className="label" htmlFor="pharmacy-allergy-notes">
                   {t('pharmacy:fne.allergyNotes')}

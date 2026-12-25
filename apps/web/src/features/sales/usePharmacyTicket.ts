@@ -27,6 +27,8 @@ export type PharmacySafetyAlert =
     }
   | {
       kind: 'customer_allergy';
+      /** `family`: a related medicine, not the recorded substance. */
+      match: 'ingredient' | 'family';
       severity: 'mild' | 'moderate' | 'severe';
       activeIngredient: string;
       productId: string;
