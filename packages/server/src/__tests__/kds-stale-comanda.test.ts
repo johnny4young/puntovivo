@@ -3,7 +3,7 @@
  * manual retries and stale claims must never print a voided dish.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 
 import { createServer, type PuntovivoServer } from '../index.js';
@@ -296,6 +296,24 @@ async function shareDish(tableId: string, saleId: string, name: string, keep: bo
 
 const discard = (saleId: string) => as('manager').sales.discardDraft({ saleId });
 
+/** What a discard does to the kitchen, without the policies that only the command applies. */
+async function cancelCheck(saleId: string) {
+  db.update(sales).set({ status: 'cancelled' }).where(eq(sales.id, saleId)).run();
+  voidSale(saleId);
+}
+
+async function voidPaid(saleId: string) {
+  db.update(sales)
+    .set({ status: 'completed', paymentStatus: 'paid', suspendedAt: null })
+    .where(eq(sales.id, saleId))
+    .run();
+  return as('admin').sales.void({ id: saleId, reason: 'Error de cobro' });
+}
+
+/** What reached the paper, in order. */
+const papers = () =>
+  printer.texts().map(text => (text.includes('ANULACION') ? 'ANULACION' : 'COMANDA'));
+
 async function drain(): Promise<void> {
   const worker = createHardwareWorker({ db });
   for (let i = 0; i < 20; i += 1) {
@@ -367,9 +385,9 @@ beforeAll(async () => {
       siteId,
       cashierId: adminId,
       registerName: 'Caja',
-      openingFloat: 0,
+      openingFloat: 500000,
       openingCountDenominations: [],
-      expectedBalance: 0,
+      expectedBalance: 500000,
       status: 'open',
       openedAt: new Date().toISOString(),
     })
@@ -526,6 +544,184 @@ describe('plato compartido entre cuentas', () => {
     expect(printer.papers).toHaveLength(1);
     expect(printer.comandas()[0]).toContain(`1 UND x ${check.steak}`);
     expect(printer.comandas()[0]).not.toContain(check.trout);
+  });
+
+  describe.each([
+    ['descarta una cuenta abierta', cancelCheck],
+    ['anula una cuenta pagada', voidPaid],
+  ] as const)('si al final se %s', (_, releaseLast) => {
+    it('avisa cuando la comanda salió después de descartar la primera parte', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder, last] = await splitInTwo(check.tableId);
+      await cancelCheck(holder!);
+      await reconnect();
+      expect(papers()).toEqual(['COMANDA']);
+
+      await releaseLast(last!);
+      await drain();
+
+      expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+      expect(printer.voidTickets()[0]).toContain(`ANULAR 1 x ${check.steak}`);
+      expect(printer.voidTickets()[0]).toContain(`ANULAR 1 x ${check.trout}`);
+    });
+
+    it('avisa una sola vez, y no antes, cuando la comanda ya estaba impresa', async () => {
+      const check = await openCheck({});
+      await attempt('ok');
+      const [holder, last] = await splitInTwo(check.tableId);
+      await cancelCheck(holder!);
+      await drain();
+      expect(papers()).toEqual(['COMANDA']);
+
+      await releaseLast(last!);
+      await drain();
+      expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+    });
+
+    it('no imprime nada cuando la comanda nunca salió', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder, last] = await splitInTwo(check.tableId);
+      await cancelCheck(holder!);
+      await releaseLast(last!);
+      expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+      await reconnect();
+      expect(papers()).toEqual([]);
+    });
+  });
+
+  it('avisa al descartar la última parte si el primer intento quedó en duda', async () => {
+    const check = await openCheck({});
+    await attempt('doubt');
+    const [holder, last] = await splitInTwo(check.tableId);
+    await cancelCheck(holder!);
+    expect(statuses(check.orderId, 'void')).toEqual([]);
+
+    await cancelCheck(last!);
+    await reconnect();
+    expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+    expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+  });
+
+  it('imprime la segunda copia sin avisar mientras quede una parte', async () => {
+    const check = await openCheck({ copies: 2 });
+    await createHardwareWorker({ db }).tickOnce(tenantId);
+    const [holder, last] = await splitInTwo(check.tableId);
+    await cancelCheck(holder!);
+    await reconnect();
+    expect(papers()).toEqual(['COMANDA', 'COMANDA']);
+
+    await cancelCheck(last!);
+    await drain();
+    expect(papers()).toEqual(['COMANDA', 'COMANDA', 'ANULACION', 'ANULACION']);
+  });
+
+  it('no avisa cuando se descarta primero la parte sin línea de cocina', async () => {
+    const check = await openCheck({});
+    await attempt('ok');
+    const [holder, other] = await splitInTwo(check.tableId);
+    await cancelCheck(other!);
+    await drain();
+    expect(papers()).toEqual(['COMANDA']);
+
+    await cancelCheck(holder!);
+    await drain();
+    expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+  });
+
+  it('avisa solo del plato que nadie comparte', async () => {
+    const check = await openCheck({});
+    await attempt('ok');
+    const [last] = await shareDish(check.tableId, check.saleId, check.steak, true);
+    await cancelCheck(check.saleId);
+    await drain();
+    expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+    expect(printer.voidTickets()[0]).toContain(`ANULAR 1 x ${check.trout}`);
+    expect(printer.voidTickets()[0]).not.toContain(check.steak);
+
+    await cancelCheck(last!);
+    await drain();
+    expect(printer.voidTickets()).toHaveLength(2);
+    expect(printer.voidTickets()[1]).toContain(`ANULAR 1 x ${check.steak}`);
+    expect(printer.voidTickets()[1]).not.toContain(check.trout);
+  });
+
+  it('avisa cuando la última parte venía de volver a dividir otra', async () => {
+    const check = await openCheck({});
+    await attempt('ok');
+    const [holder, share] = await shareDish(check.tableId, check.saleId, check.steak, false);
+    const [last] = await shareDish(check.tableId, share!, check.steak, true);
+    for (const saleId of [holder!, share!]) await cancelCheck(saleId);
+    await drain();
+    expect(papers()).toEqual(['COMANDA']);
+
+    await cancelCheck(last!);
+    await drain();
+    expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+  });
+
+  describe('dividido antes de guardar el vínculo entre las partes', () => {
+    const forgetLinks = () =>
+      db.run(
+        sql`UPDATE audit_logs SET metadata = json_remove(metadata, '$.fragments') WHERE action LIKE 'restaurant_check.split%'`
+      );
+
+    it('imprime el aviso y la comanda mientras pueda quedar una parte', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder] = await splitInTwo(check.tableId);
+      forgetLinks();
+      await discard(holder!);
+      await reconnect();
+      expect(papers()).toEqual(['ANULACION', 'COMANDA']);
+      expect(printer.comandas()[0]).toContain(check.steak);
+    });
+
+    it('sigue a la parte que se volvió a dividir con vínculo', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder, share] = await shareDish(check.tableId, check.saleId, check.steak, false);
+      forgetLinks();
+      await shareDish(check.tableId, share!, check.steak, true);
+      for (const saleId of [holder!, share!, check.saleId]) await discard(saleId);
+      await reconnect();
+      expect(printer.comandas()).toHaveLength(1);
+      expect(printer.comandas()[0]).toContain(check.steak);
+      expect(printer.comandas()[0]).not.toContain(check.trout);
+    });
+
+    it('no imprime la comanda si ya no queda ninguna parte', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder, last] = await splitInTwo(check.tableId);
+      forgetLinks();
+      await discard(holder!);
+      await discard(last!);
+      await reconnect();
+      expect(printer.comandas()).toHaveLength(0);
+      expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+    });
+
+    it('cancela un plato sin dividir aunque otras cuentas compartan el mismo producto', async () => {
+      const earlier = await openCheck({});
+      const shares = await splitInTwo(earlier.tableId);
+      forgetLinks();
+      const check = await openCheck({});
+      const later = await openCheck({});
+      shares.push(...(await splitInTwo(later.tableId)));
+      const steak = db.select().from(products).where(eq(products.name, check.steak)).get()!;
+      db.update(saleItems)
+        .set({ productId: steak.id })
+        .where(inArray(saleItems.saleId, shares))
+        .run();
+      await attempt('offline');
+
+      await discard(check.saleId);
+
+      expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+      expect(statuses(check.orderId, 'void')).toEqual([]);
+    });
   });
 });
 

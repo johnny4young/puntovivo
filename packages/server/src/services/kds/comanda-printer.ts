@@ -28,7 +28,7 @@ import {
 } from '../peripherals/escpos/byte-builder.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { comandaMayHavePrinted } from './comanda-paper.js';
-import { itemsWithLiveShare } from './shared-dish.js';
+import { readDishDemand, type DishDemand } from './shared-dish.js';
 
 const log = createModuleLogger('services/kds/comanda-printer');
 
@@ -424,27 +424,25 @@ export function enqueueStationComandaInTransaction(
 const linesOf = (args: { tenantId: string; orderId: string }) =>
   and(eq(kdsOrderLines.tenantId, args.tenantId), eq(kdsOrderLines.orderId, args.orderId));
 
-/** Lines of an order; `dropped` when no check waits for the dish any more. */
-function readLineDemand(
+function readOrderDemand(
   db: DatabaseInstance,
   args: { tenantId: string; orderId: string }
-): Array<{ id: string; dropped: boolean }> {
+): Map<string, DishDemand> {
   const lines = db
     .select({
       id: kdsOrderLines.id,
       status: kdsOrderLines.status,
-      saleItemId: kdsOrderLines.sourceSaleItemId,
+      sourceSaleItemId: kdsOrderLines.sourceSaleItemId,
+      productId: kdsOrderLines.productId,
     })
     .from(kdsOrderLines)
     .where(linesOf(args))
     .all();
-  const voided = lines.filter(line => line.status === 'voided').map(line => line.saleItemId);
-  const shared = itemsWithLiveShare(db, args.tenantId, voided);
-  return lines.map(line => ({
-    id: line.id,
-    dropped: line.status === 'voided' && !shared.has(line.saleItemId),
-  }));
+  return readDishDemand(db, args.tenantId, lines);
 }
+
+const nothingToCook = (demand: ReadonlyMap<string, DishDemand>): boolean =>
+  demand.size > 0 && [...demand.values()].every(value => value === 'dropped');
 
 export type QueuedComandaAction =
   { action: 'print' | 'cancel' } | { action: 'rebuild'; document: ReceiptDocument };
@@ -469,13 +467,13 @@ export function resolveQueuedComanda(
     )
     .get();
   if (!order) return { action: 'print' };
-  const demand = readLineDemand(db, args);
-  if (demand.length === 0) return { action: 'print' };
-  if (demand.every(line => line.dropped)) return { action: 'cancel' };
+  const demand = readOrderDemand(db, args);
+  if (demand.size === 0) return { action: 'print' };
+  if (nothingToCook(demand)) return { action: 'cancel' };
 
   const isLate = args.nowMs - Date.parse(order.createdAt) >= LATE_COMANDA_MS;
-  const droppedIds = new Set(demand.filter(line => line.dropped).map(line => line.id));
-  if (droppedIds.size === 0 && !isLate) return { action: 'print' };
+  const hasDropped = [...demand.values()].includes('dropped');
+  if (!hasDropped && !isLate) return { action: 'print' };
   try {
     const lines = db
       .select()
@@ -507,35 +505,48 @@ export function resolveQueuedComanda(
         saleNumber: order.saleNumber,
         roundLabel: lines[0]?.roundLabel ?? null,
         timestampIso: order.createdAt,
-        lines: lines.filter(line => !droppedIds.has(line.id)),
+        lines: lines.filter(line => demand.get(line.id) !== 'dropped'),
         orderNotes: order.notes,
         isLate,
       }),
     };
   } catch (err) {
     // Without the notice the stored paper is still right; with a dropped dish it is not.
-    if (droppedIds.size > 0) throw err;
+    if (hasDropped) throw err;
     log.warn({ err, orderId: args.orderId }, 'late kitchen comanda printed without its notice');
     return { action: 'print' };
   }
 }
 
+interface ReleasedLine {
+  id: string;
+  productName: string;
+  quantity: number;
+  dinerLabel?: string | null | undefined;
+}
+
 /**
- * Closes the comanda jobs that have nothing left to cook and tells whether the
- * kitchen may hold a paper that needs a void ticket.
+ * Closes the comanda jobs that have nothing left to cook and returns the lines
+ * the kitchen must be told to stop preparing.
+ *
+ * | Dish    | Waiting comanda   | Void ticket                  |
+ * | ------- | ----------------- | ---------------------------- |
+ * | wanted  | prints it         | no                           |
+ * | dropped | leaves it out     | if a copy may be on paper    |
+ * | unknown | prints it         | yes: the kitchen has to ask  |
  */
-function settleComandaJobsForVoid(
+function settleComandaForVoid(
   tx: DatabaseInstance,
-  args: { tenantId: string; orderId: string; now: string }
-): boolean {
+  args: { tenantId: string; orderId: string; now: string; lines: readonly ReleasedLine[] }
+): ReleasedLine[] {
   const ownJobs = and(
     eq(hardwareOutbox.tenantId, args.tenantId),
     eq(hardwareOutbox.kind, 'print-kitchen-ticket'),
     inArray(hardwareOutbox.idempotencyKey, stationComandaKeys(args.orderId))
   );
   const jobs = tx.select().from(hardwareOutbox).where(ownJobs).all();
-  const demand = readLineDemand(tx, args);
-  if (demand.length > 0 && demand.every(line => line.dropped)) {
+  const demand = readOrderDemand(tx, args);
+  if (nothingToCook(demand)) {
     tx.update(hardwareOutbox)
       .set({ status: 'cancelled', nextRetryAt: null, updatedAt: args.now })
       .where(
@@ -547,14 +558,17 @@ function settleComandaJobsForVoid(
       .run();
   }
   // Without jobs, or with jobs older than the mark, an extra void ticket is the safe answer.
-  return (
+  const mayBeOnPaper =
     jobs.length === 0 ||
-    jobs.some(job => job.payloadVersion < PAPER_MARK_VERSION || comandaMayHavePrinted(job))
-  );
+    jobs.some(job => job.payloadVersion < PAPER_MARK_VERSION || comandaMayHavePrinted(job));
+  return args.lines.filter(line => {
+    const value = demand.get(line.id);
+    return value === 'unknown' || (value === 'dropped' && mayBeOnPaper);
+  });
 }
 
 /**
- * Enqueue ESC/POS void tickets when submitted KDS lines are cancelled or discarded.
+ * Enqueue ESC/POS void tickets for the dishes no check waits for any more.
  */
 export function enqueueStationVoidTicketInTransaction(
   tx: DatabaseInstance,
@@ -568,17 +582,13 @@ export function enqueueStationVoidTicketInTransaction(
     orderId: string;
     stationCode: string;
     stationName: string;
-    eventSequence: number;
     reason: 'discard' | 'void';
-    lines: ReadonlyArray<{
-      productName: string;
-      quantity: number;
-      dinerLabel?: string | null | undefined;
-    }>;
+    lines: readonly ReleasedLine[];
     now: string;
   }
 ): string[] {
-  if (args.lines.length === 0 || !settleComandaJobsForVoid(tx, args)) return [];
+  const lines = settleComandaForVoid(tx, args);
+  if (lines.length === 0) return [];
   const station = tx
     .select({ printerConfig: kdsStations.printerConfig })
     .from(kdsStations)
@@ -607,7 +617,7 @@ export function enqueueStationVoidTicketInTransaction(
     reason: args.reason,
     timestampIso: args.now,
     timezone,
-    lines: args.lines,
+    lines,
   });
   return insertComandaOutboxJob(tx, {
     tenantId: args.tenantId,
@@ -619,7 +629,7 @@ export function enqueueStationVoidTicketInTransaction(
     ticketKind: 'void',
     printerConfig: station.printerConfig,
     document,
-    idempotencyBase: `kds-void:${args.orderId}:seq-${args.eventSequence}`,
+    idempotencyBase: `kds-void:${args.orderId}:sale-${args.saleId}`,
     now: args.now,
   });
 }

@@ -1272,7 +1272,7 @@
         {
           "id": "restaurante-faq-kds-impresora",
           "q": "Does an order showing on KDS prove it printed on a physical kitchen printer?",
-          "a": "No. KDS maintains local preparation state on screen and does not verify physical paper output on a thermal printer. Test kitchen printers separately. If the printer was off, it prints the pending orders without the voided dishes when it comes back, and those printed ten minutes or more after the order say IMPRESION TARDIA (late print): check with the floor before preparing them. A void ticket prints only if the order may have reached the paper."
+          "a": "No. KDS maintains local preparation state on screen and does not verify physical paper output on a thermal printer. Test kitchen printers separately. If the printer was off, it prints the pending orders without the voided dishes when it comes back, and those printed ten minutes or more after the order say IMPRESION TARDIA (late print): check with the floor before preparing them. A void ticket prints only if the order may have reached the paper and, for a dish split between checks, only when no check keeps a share of it."
         },
         {
           "id": "restaurante-faq-propinas",

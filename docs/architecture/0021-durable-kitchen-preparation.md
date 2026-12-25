@@ -87,8 +87,11 @@ prints, the hardware worker rereads its lines: voided lines are left out, a full
 voided comanda ends as `cancelled`, and one that prints ten minutes or more after
 the order says so. A shared dish stays on the comanda while any open or paid
 check keeps a share of it, even if the check holding its kitchen line was
-discarded. A void ticket is skipped only when every copy is known not to have
-reached the paper; any doubt keeps it.
+discarded. The void ticket for that dish waits until its last share is discarded
+or voided. It is then skipped only when every copy is known not to have reached
+the paper; any doubt keeps it. When a voided dish may have shares that cannot be
+traced, because it was split before the links were recorded, both the void ticket
+and the comanda print.
 
 ### Historical evidence
 

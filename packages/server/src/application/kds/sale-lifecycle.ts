@@ -14,6 +14,7 @@ import { appendKitchenEvent } from './events.js';
 import { adoptLegacyKitchenSale } from './legacy.js';
 import { kitchenOrderState, loadKitchenOrderLines, updateKitchenLine } from './line-state.js';
 import { enqueueStationVoidTicketInTransaction } from '../../services/kds/comanda-printer.js';
+import { readLinesReleasedByVoid } from '../../services/kds/shared-dish.js';
 
 /**
  * Adopt the source BEFORE a split moves sale_items. Then call this for the child.
@@ -27,6 +28,47 @@ export function reconcileKitchenSaleInTransaction(
   saleId: string,
   voidReason?: 'discard' | 'void'
 ): void {
+  const changedLineIds = reconcileKitchenLines(tx, scope, saleId, voidReason);
+  if (voidReason) enqueueVoidTickets(tx, scope, saleId, voidReason, changedLineIds);
+}
+
+/** Runs even when the sale held no kitchen line: it may have had the last share of a dish. */
+function enqueueVoidTickets(
+  tx: DatabaseInstance,
+  scope: KdsWriteScope,
+  saleId: string,
+  reason: 'discard' | 'void',
+  voidedLineIds: readonly string[]
+): void {
+  const released = readLinesReleasedByVoid(tx, { ...scope, saleId, voidedLineIds });
+  if (!released.length) return;
+  const sale = loadKitchenSale(tx, scope, saleId);
+  for (const orderId of new Set(released.map(line => line.orderId))) {
+    const order = requireKitchenOrder(tx, scope, orderId);
+    enqueueStationVoidTicketInTransaction(tx, {
+      tenantId: scope.tenantId,
+      siteId: scope.siteId,
+      actorId: scope.actorId,
+      saleId,
+      saleNumber: sale.saleNumber,
+      tableLabel: sale.tableLabel,
+      orderId,
+      stationCode: order.station,
+      stationName: order.stationName ?? order.station,
+      reason,
+      lines: released.filter(line => line.orderId === orderId),
+      now: new Date().toISOString(),
+    });
+  }
+}
+
+/** Returns the ids of the lines it changed. */
+function reconcileKitchenLines(
+  tx: DatabaseInstance,
+  scope: KdsWriteScope,
+  saleId: string,
+  voidReason?: 'discard' | 'void'
+): string[] {
   adoptLegacyKitchenSale(tx, scope, saleId);
   const sourceIds = tx
     .select({ id: saleItems.id })
@@ -52,7 +94,7 @@ export function reconcileKitchenSaleInTransaction(
     )
     .limit(KDS_MAX_LINES + 1)
     .all();
-  if (!affected.length) return;
+  if (!affected.length) return [];
   if (sourceIds.length > KDS_MAX_LINES || affected.length > KDS_MAX_LINES) {
     throwServerError({
       trpcCode: 'CONFLICT',
@@ -67,6 +109,7 @@ export function reconcileKitchenSaleInTransaction(
     ids.add(line.id);
     idsByOrder.set(line.orderId, ids);
   }
+  const changedLineIds: string[] = [];
   for (const [orderId, ids] of idsByOrder) {
     const order = requireKitchenOrder(tx, scope, orderId);
     const before = loadKitchenOrderLines(tx, order);
@@ -118,30 +161,7 @@ export function reconcileKitchenSaleInTransaction(
       },
       kitchenOrderState(next, scope.actorId)
     );
-    if (voidReason) {
-      const changedIds = new Set(changes.map(c => c.id));
-      enqueueStationVoidTicketInTransaction(tx, {
-        tenantId: scope.tenantId,
-        siteId: scope.siteId,
-        actorId: scope.actorId,
-        saleId,
-        saleNumber: sale.saleNumber,
-        tableLabel: sale.tableLabel,
-        orderId,
-        stationCode: order.station,
-        stationName: order.stationName ?? order.station,
-        eventSequence: after.version,
-        reason: voidReason,
-        lines: before
-          .filter(line => changedIds.has(line.id))
-          .map(line => ({
-            productName: line.productName,
-            quantity: line.quantity,
-            dinerLabel: line.dinerLabel,
-          })),
-        now: new Date().toISOString(),
-      });
-    }
+    changedLineIds.push(...changes.map(change => change.id));
     writeAuditLog({
       tx,
       tenantId: scope.tenantId,
@@ -154,4 +174,5 @@ export function reconcileKitchenSaleInTransaction(
       metadata: { lineIds: changes.map(change => change.id), saleId, reason: voidReason ?? null },
     });
   }
+  return changedLineIds;
 }
