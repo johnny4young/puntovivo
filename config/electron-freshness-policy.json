@@ -1,0 +1,4 @@
+{
+  "$comment": "Temporary exceptions for scripts/check-electron-freshness.mjs. Each entry needs the finding id shown in the issue, a reason of at least 20 characters and an expiresOn date (YYYY-MM-DD) at most 30 days ahead. The reason is published in the issue.",
+  "exceptions": []
+}

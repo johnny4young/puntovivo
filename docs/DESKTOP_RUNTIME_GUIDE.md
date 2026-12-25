@@ -29,6 +29,18 @@ and prunes prebuilds inside its staging directory, without replacing the
 checkout binary. Electron embeds its own Node 24, so the packaged app runs on an
 older Node line than the tooling.
 
+The local server runs on Electron's Node, so `engines` and `.nvmrc` do not patch
+it: only an Electron bump does. Dependabot skips `electron` because each bump
+needs installer tests, so the daily `electron-freshness.yml` workflow opens or
+updates one issue when the pinned line has had a newer version for more than 30
+days, when its Node is older than the latest security release of that Node line,
+or when support ends within 60 days. A run that reports `No comprobado` failed to
+check; it is not an approval. To accept a finding for up to 30 days, add its id,
+a reason and an expiry date to `config/electron-freshness-policy.json`; closing
+the issue by hand does not silence it. The Node index does not flag every
+security fix with `security`, and Electron can patch Chromium without changing
+its Node, which is why the age limit also applies.
+
 ## Supported Windows contract
 
 The desktop release is **x64 only and needs 64-bit Windows 10 or later**. Electron

@@ -1,0 +1,39 @@
+name: Electron Freshness
+
+# Dependabot ignores electron on purpose, so this is the only signal that the
+# pin fell behind. It needs the network and stays out of the pull request gates.
+on:
+  schedule:
+    - cron: '41 10 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+# Two parallel runs could each open an issue.
+concurrency:
+  group: electron-freshness
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Electron Freshness
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+      # A run on a bump branch must not close the issue before the merge.
+      - name: Check the pinned Electron
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-electron-freshness.mjs ${{ github.ref == 'refs/heads/main' && '--publish' || '' }}

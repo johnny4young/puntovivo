@@ -250,6 +250,7 @@ jobs:
               # curated note for the version this manifest declares.
               - '.github/workflows/release-please.yml'
               - '.release-please-manifest.json'
+              - '.github/workflows/electron-freshness.yml'
               # Packaging and candidate policy tests read these inputs.
               - '.github/workflows/build-desktop.yml'
               - 'apps/desktop/package.json'
