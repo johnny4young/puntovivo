@@ -5,9 +5,12 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import path from 'node:path';
 
+import { isExactRegistryOverride } from './lib/exact-override-policy.mjs';
 import {
   EXACT_VERSION,
   parseWorkspacePackageExtensionSelectors,
+  parseWorkspacePackageExtensionTargets,
+  readWorkspaceSection,
 } from './lib/workspace-manifest.mjs';
 
 const require = createRequire(import.meta.url);
@@ -18,6 +21,33 @@ const dataTableSource = readFileSync(
   'utf8'
 );
 const readJson = url => JSON.parse(readFileSync(url, 'utf8'));
+
+// One patched floor per accepted major; an unlisted major fails until reviewed.
+// Maintainer advisories set these, because pnpm audit misses several of them.
+const PATCHED_FLOORS = {
+  'brace-expansion': ['5.0.13'],
+  'cross-spawn': ['7.1.1'],
+  dompurify: ['3.5.0'],
+  'fast-uri': ['3.1.9', '4.2.3'],
+  glob: ['14.0.9'],
+  'ip-address': ['10.7.4'],
+  minimatch: ['11.0.14'],
+  'path-scurry': ['3.0.2'],
+  tar: ['8.1.9'],
+  undici: ['6.29.2', '7.30.4', '8.14.1'],
+  ws: ['8.23.4'],
+};
+
+function isPatched(name, version) {
+  if (!/^\d+\.\d+\.\d+$/u.test(version)) return false;
+  const [major, minor, patch] = version.split('.').map(Number);
+  return PATCHED_FLOORS[name].some(floor => {
+    const [floorMajor, floorMinor, floorPatch] = floor.split('.').map(Number);
+    return (
+      major === floorMajor && (minor > floorMinor || (minor === floorMinor && patch >= floorPatch))
+    );
+  });
+}
 
 test('dependency policy replaces deprecations instead of suppressing warnings', () => {
   assert.doesNotMatch(workspaceManifest, /^allowedDeprecatedVersions:/m);
@@ -337,17 +367,67 @@ test('the rate limiter subnet dependency rejects cross-family allowlist matches'
   assert.equal(new Address6('2001:db8::1').isInSubnet(new Address6('2001:db8::/32')), true);
 });
 
-test('HTTP consumers keep patched undici releases within their existing major lines', () => {
+test('los consumidores HTTP usan un undici corregido dentro de su línea mayor', () => {
   const owners = [
-    ['app-builder-lib', '7.30.1'],
-    ['node-gyp', '6.29.1'],
-    ['@ai-sdk/provider-utils', '7.30.1'],
-    ['jsdom', '8.14.0'],
+    ['app-builder-lib', 7],
+    ['node-gyp', 6],
+    ['@ai-sdk/provider-utils', 7],
+    ['jsdom', 8],
   ];
-  for (const [owner, version] of owners) {
+  for (const [owner, major] of owners) {
     const ownerRequire = createRequire(require.resolve(owner + '/package.json'));
-    assert.equal(ownerRequire('undici/package.json').version, version, owner);
+    const { version } = ownerRequire('undici/package.json');
+    assert.equal(Number(version.split('.')[0]), major, owner);
+    assert.ok(isPatched('undici', version), `${owner} resolves undici ${version}`);
   }
+});
+
+// Only the packages section lists resolved versions; the lockfile's overrides
+// header repeats selectors such as glob@>=9.0.0 <14.0.9.
+const lockedPackages = readWorkspaceSection(lockfile, 'packages');
+for (const name of Object.keys(PATCHED_FLOORS)) {
+  test(`el lockfile mantiene ${name} en su piso corregido o por encima`, () => {
+    const key = new RegExp(`^ {2}'?${name}@(.+?)'?:$`, 'u');
+    const versions = lockedPackages.flatMap(line => line.match(key)?.[1] ?? []);
+    assert.ok(versions.length > 0, `${name} left the lockfile; drop its floor`);
+    assert.deepEqual(
+      versions.filter(version => !isPatched(name, version)),
+      []
+    );
+  });
+}
+
+test('los pisos corregidos rechazan prereleases, líneas mayores no revisadas y versiones previas', () => {
+  for (const version of [
+    '7.30.3',
+    '7.29.9',
+    '8.14.1-rc.1',
+    '9.0.0',
+    'https://example.test/u.tgz',
+  ]) {
+    assert.equal(isPatched('undici', version), false, version);
+  }
+  for (const version of ['6.29.2', '7.30.4', '7.31.0', '8.14.1']) {
+    assert.equal(isPatched('undici', version), true, version);
+  }
+});
+
+test('packageExtensions declara rangos para que ningún pin exacto evada la política', () => {
+  const read = line => parseWorkspacePackageExtensionTargets(`packageExtensions:\n  a:\n${line}\n`);
+  for (const value of ["'7.30.1'", '7.30.1 # note', '"npm:undici@7.30.1"']) {
+    assert.ok(
+      read(`    dependencies:\n      undici: ${value}`).some(isExactRegistryOverride),
+      value
+    );
+  }
+  assert.throws(
+    () => read('    dependencies: { undici: 7.30.1 }'),
+    /Unsupported packageExtensions/
+  );
+  assert.deepEqual(
+    parseWorkspacePackageExtensionTargets(workspaceManifest).filter(isExactRegistryOverride),
+    []
+  );
 });
 
 for (const hook of [

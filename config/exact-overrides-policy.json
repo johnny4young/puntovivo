@@ -23,8 +23,8 @@
     },
     {
       "category": "security-floor",
-      "reviewedOn": "2026-12-02",
-      "reviewBy": "2027-01-01",
+      "reviewedOn": "2026-12-24",
+      "reviewBy": "2027-01-23",
       "reason": "Force the vulnerable esbuild 0.27.7 line, still pinned exactly by an owner, to the patched 0.28.1 release through the narrowest known selector instead of suppressing low-severity advisories.",
       "removalCriteria": "Remove a selector when the lockfile has no vulnerable path without it; otherwise advance the floor to the newest owner-compatible patched release and rerun the full dependency audit.",
       "pins": {
@@ -33,8 +33,8 @@
     },
     {
       "category": "deprecation-floor",
-      "reviewedOn": "2026-12-02",
-      "reviewBy": "2027-01-01",
+      "reviewedOn": "2026-12-24",
+      "reviewBy": "2027-01-23",
       "reason": "Replace upstream-deprecated runtime and packaging transitives with the narrowest maintained owner-compatible releases.",
       "removalCriteria": "Remove a selector after every owner resolves a non-deprecated release without it and the dependency, desktop packaging, and applicable workspace gates remain clean.",
       "pins": {
@@ -43,25 +43,9 @@
       }
     },
     {
-      "category": "security-floor",
-      "reviewedOn": "2026-11-25",
-      "reviewBy": "2026-12-25",
-      "reason": "Patch the existing undici 6/7/8, fast-uri 3/4, ip-address 10 and DOMPurify 3 lines for current HTTP, URI normalization, subnet-family and sanitization advisories without broad major overrides or audit exclusions.",
-      "removalCriteria": "Remove each vulnerable-version or parent selector when every owning package resolves the patched floor without it and the full dependency audit and all applicable workspace gates pass.",
-      "pins": {
-        "jspdf>dompurify": "3.5.0",
-        "fast-uri@>=3.0.0 <3.1.9": "3.1.9",
-        "fast-uri@>=4.0.0 <4.2.3": "4.2.3",
-        "undici@>=6.0.0 <6.29.1": "6.29.1",
-        "undici@>=7.0.0 <7.30.1": "7.30.1",
-        "undici@>=8.0.0 <8.12.3": "8.12.3",
-        "ip-address@>=10.0.0 <10.7.4": "10.7.4"
-      }
-    },
-    {
       "category": "compatibility",
-      "reviewedOn": "2026-12-02",
-      "reviewBy": "2027-01-01",
+      "reviewedOn": "2026-12-24",
+      "reviewBy": "2027-01-23",
       "reason": "Remove got and its unpatched cache dependency from app-builder-lib using the maintained fetch downloader, paired with the compatibility patch that preserves request deadlines, environment proxies, progress and checksum validation under the pinned Node line. Forge 8 independently removes got and fast-glob.",
       "removalCriteria": "Remove this selector and the compatibility patch when app-builder-lib owns @electron/get 5 or later with fetch-compatible deadlines and proxy handling and the downloader plus packaging gates pass without them.",
       "pins": {
@@ -80,43 +64,23 @@
     },
     {
       "category": "security-floor",
-      "reviewedOn": "2026-12-01",
-      "reviewBy": "2026-12-31",
-      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4 and GHSA-qxr8-q827-836c and minimatch GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw and the 11.0.6 to 11.0.9 advisory fixed in 11.0.10 across archiver, exceljs, Sentry and the lint and packaging tools. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors.",
+      "reviewedOn": "2026-12-24",
+      "reviewBy": "2027-01-23",
+      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-hp5p-9wvv-f553 and GHSA-c2rc-mfgr-7g6v, and minimatch GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw and GHSA-x3pc-7mcg-p4r2, across archiver, exceljs, Sentry and the lint and packaging tools; minimatch 11.0.22 also brings the brace-expansion fix for GHSA-6jwq-xf8q-xcwh. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors. Accepted residuals: GHSA-ph72-6qx5-m2gq needs glob 15 and only affects includeChildMatches false, which no owner uses; the glob 14.0.9 default entry bundles older minimatch, brace-expansion and path-scurry copies still affected by GHSA-x3pc-7mcg-p4r2, GHSA-6jwq-xf8q-xcwh and GHSA-86h8-372j-hxmj, with no fixed 14.x release.",
       "removalCriteria": "Remove a selector once every owner declares a patched glob or minimatch range and the full dependency audit plus the web, server and desktop gates pass without it.",
       "pins": {
-        "glob@>=9.0.0 <14.0.6": "14.0.6",
-        "minimatch@<11.0.10": "11.0.10"
+        "glob@>=9.0.0 <14.0.9": "14.0.9",
+        "minimatch@<11.0.14": "11.0.22"
       }
     },
     {
       "category": "security-floor",
-      "reviewedOn": "2026-12-01",
-      "reviewBy": "2026-12-31",
-      "reason": "Patch cross-spawn GHSA-ghv9-86vm-4v8m, command injection on Windows when spawning batch files, runtime-reachable through @ai-sdk/mcp in the web app, cross-env under argon2 in the server and desktop-embedded server, and @electron/rebuild. Every owner declares a ^7.0 range that accepts the patched 7.1 line.",
-      "removalCriteria": "Remove this selector once every owner resolves cross-spawn 7.1.0 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
+      "reviewedOn": "2026-12-24",
+      "reviewBy": "2027-01-23",
+      "reason": "Patch the node-tar 7.x advisories (symlink containment, PAX header parsing and smuggling, NUL truncation and path-reservation DoS) and the 8.x ones fixed from 8.0.5 through 8.1.9, including GHSA-844h-fxvq-x544 and GHSA-4fq2-59rh-c7cw, reached through app-builder-lib and node-gyp under @electron/rebuild. app-builder-lib only calls file-based tar.extract and tar.create (compatible with tar 8), and Puntovivo disables native rebuilds so node-gyp's streaming extract path is never invoked.",
+      "removalCriteria": "Remove this selector once app-builder-lib and node-gyp under @electron/rebuild resolve tar 8.1.9 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
       "pins": {
-        "cross-spawn@>=7.0.0 <7.1.0": "7.1.2"
-      }
-    },
-    {
-      "category": "security-floor",
-      "reviewedOn": "2026-12-01",
-      "reviewBy": "2026-12-31",
-      "reason": "Patch ws GHSA-37g9-w4hg-h9qr, memory exhaustion DoS via unbounded automatic pong responses, reached through puppeteer-core under lighthouse and ink under @electron-forge/cli. Both owners declare ^8.20 / ^8.22 ranges that accept 8.23.1.",
-      "removalCriteria": "Remove this selector once every owner resolves ws 8.23.0 or later without it and the full dependency audit plus the web and desktop gates pass.",
-      "pins": {
-        "ws@>=8.0.0 <8.23.0": "8.23.1"
-      }
-    },
-    {
-      "category": "security-floor",
-      "reviewedOn": "2026-12-02",
-      "reviewBy": "2027-01-01",
-      "reason": "Patch the 14 node-tar 7.x advisories (13 high, 1 moderate — symlink containment, PAX header parsing/smuggling, NUL truncation, and path-reservation DoS; GHSA-7c32-79xj-j3jp requires >=8.0.2) reached through app-builder-lib and node-gyp under @electron/rebuild. app-builder-lib only calls file-based tar.extract and tar.create (compatible with tar 8), and Puntovivo disables native rebuilds so node-gyp's streaming extract path is never invoked.",
-      "removalCriteria": "Remove this selector once app-builder-lib and node-gyp under @electron/rebuild resolve tar 8.0.2 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
-      "pins": {
-        "tar@<8.0.2": "8.0.4"
+        "tar@<8.1.9": "8.1.12"
       }
     },
     {
