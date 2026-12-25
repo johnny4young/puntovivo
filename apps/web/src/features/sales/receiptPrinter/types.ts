@@ -28,6 +28,8 @@ export interface ReceiptFiscalDocument {
   qrPayload: string | null;
   xmlRef: string | null;
   resolution: string | null;
+  /** `YYYY-MM-DD` the document declares for its credit part; printed without date parsing. */
+  creditDueDate: string | null;
   emittedAt: string;
   countryCode: string;
 }

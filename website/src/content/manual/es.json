@@ -710,7 +710,7 @@
           "intro": "El bloque Cartera por cobrar muestra cuánto le deben sus clientes, cuánto de eso ya venció y a quién cobrarle primero. Solo aparece cuando algún cliente tiene saldo pendiente.",
           "steps": [
             "Defina el plazo de cada cliente que compra a crédito: en Clientes, edite el cliente, abra Facturación, dirección y crédito e ingrese Plazo de crédito (días), por ejemplo 15 o 30. Deje el campo vacío si el cliente no tiene plazo.",
-            "Cada venta a crédito nueva de ese cliente vence ese número de días después de la fecha de la venta. Cambiar el plazo no mueve el vencimiento de las ventas ya registradas.",
+            "Cada venta a crédito nueva de ese cliente vence ese número de días después de la fecha de la venta. Cambiar el plazo no mueve el vencimiento de las ventas ya registradas. En Colombia, el documento electrónico y su recibo muestran esa misma fecha.",
             "En Hoy, revise Total por cobrar, Cartera vencida y Mayor saldo vencido. La tabla Prioridad de cobro hoy ordena hasta cinco clientes por monto vencido y muestra los días de mora de su cargo vencido más antiguo.",
             "Use Abonar para registrar un pago sin salir de Hoy; el bloque se actualiza al confirmar.",
             "Use WhatsApp para preparar un recordatorio: revise y edite el texto, cópielo o ábralo en WhatsApp. Puntovivo no envía mensajes por su cuenta."

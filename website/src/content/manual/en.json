@@ -698,7 +698,7 @@
           "intro": "The Receivables block shows how much your customers owe, how much of it is already overdue and whom to collect from first. It appears only when some customer has an open balance.",
           "steps": [
             "Set a term for each customer who buys on credit: in Customers, edit the customer, open Billing, address, and credit and enter Credit term (days), for example 15 or 30. Leave the field empty when the customer has no term.",
-            "Each new credit sale for that customer falls due that many days after the sale date. Changing the term does not move the due date of sales already recorded.",
+            "Each new credit sale for that customer falls due that many days after the sale date. Changing the term does not move the due date of sales already recorded. In Colombia, the electronic document and its receipt show that same date.",
             "On Today, review Total receivable, Overdue and Largest overdue balance. The collection priority table lists up to five customers by overdue amount and shows the days overdue of their oldest overdue charge.",
             "Use Record payment to take a payment without leaving Today; the block refreshes when you confirm.",
             "Use WhatsApp to prepare a reminder: review and edit the text, copy it or open it in WhatsApp. Puntovivo never sends messages on its own."

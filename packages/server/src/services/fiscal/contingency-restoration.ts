@@ -4,7 +4,7 @@
  * @module services/fiscal/contingency-restoration
  */
 
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import { fiscalDocuments, fiscalOutbox } from '../../db/schema.js';
 import { computeDianContingencyDeadline } from './packs/co/dian-adapter.js';
@@ -116,7 +116,9 @@ export function restoreContingencyDocuments(
       .select({ id: fiscalOutbox.id, status: fiscalOutbox.status })
       .from(fiscalOutbox)
       .where(and(eq(fiscalOutbox.tenantId, tenantId), eq(fiscalOutbox.fiscalDocumentId, id)))
-      .orderBy(desc(fiscalOutbox.createdAt), desc(fiscalOutbox.id))
+      // The same attempt that a manual retry picks: a corrected clock can leave an older one
+      // with the latest date.
+      .orderBy(sql`${fiscalOutbox}.rowid DESC`)
       .all();
     // Two live rows would send the same document twice.
     if (!attempts[0] || attempts.some(row => row.status !== 'dead_letter')) continue;
