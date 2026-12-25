@@ -112,6 +112,72 @@ describe('authenticated data-bridge handler core', () => {
     });
   });
 
+  describe('triggerSync cuando la sesión cambia entre dos pasadas', () => {
+    const start = { tenantId: 'tenant-a', role: 'cashier' };
+    async function syncWithSessionChange(next: typeof start | null) {
+      let session: typeof start | null = start;
+      const calls: string[] = [];
+      const active = () => {
+        if (!session) throw new Error('SESSION_NOT_REGISTERED');
+        return session;
+      };
+      const handlers = createDataBridgeHandlers({
+        session: {
+          requireTenantId: () => active().tenantId,
+          requireOneOfRoles: allowed => {
+            if (!allowed.includes(active().role)) throw new Error('SESSION_ROLE_FORBIDDEN');
+            return active().role;
+          },
+        },
+        log: silentLog,
+        operations: {
+          ...operations,
+          triggerSync: async tenantId => {
+            calls.push(tenantId);
+            session = next;
+            return {
+              isOnline: true,
+              lastSync: null,
+              conflicts: 0,
+              pendingItems: 0,
+              success: true,
+              synced: 1,
+              errors: [],
+              hasMore: calls.length < 3,
+            };
+          },
+        },
+      });
+      const outcome = await handlers.triggerSync().then(
+        result => result.synced,
+        (error: Error) => error.message
+      );
+      return { outcome, calls: calls.length };
+    }
+
+    for (const [name, next, expected] of [
+      ['se detiene al cerrar sesión', null, 'SESSION_NOT_REGISTERED'],
+      [
+        'se detiene al entrar otra empresa',
+        { tenantId: 'tenant-b', role: 'admin' },
+        'SESSION_NOT_REGISTERED',
+      ],
+      [
+        'se detiene si el nuevo rol no puede sincronizar',
+        { ...start, role: 'viewer' },
+        'SESSION_ROLE_FORBIDDEN',
+      ],
+    ] as const) {
+      it(name, async () => {
+        assert.deepEqual(await syncWithSessionChange(next), { outcome: expected, calls: 1 });
+      });
+    }
+
+    it('continúa cuando la misma sesión solo renueva su token', async () => {
+      assert.deepEqual(await syncWithSessionChange({ ...start }), { outcome: 3, calls: 3 });
+    });
+  });
+
   it('does not warn for absent or matching compatibility hints', () => {
     let warnings = 0;
     const log = { warn: () => warnings++ };

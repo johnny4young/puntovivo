@@ -374,7 +374,10 @@ function processRow(
 export interface ProcessSyncOutboxOptions {
   /** Rows selected per batch. */
   limit: number;
-  /** Keep taking batches until no healthy row is left; otherwise one batch runs. */
+  /**
+   * Keep taking batches until no healthy row is left, skipping rows already held
+   * by a conflict. Otherwise one batch runs and reports the held rows it reaches.
+   */
   drain?: boolean;
   /** Time after which a drain takes no further batch; the rest stays pending. */
   budgetMs?: number;
@@ -409,17 +412,19 @@ export async function processSyncOutbox(
     await yieldToEventLoop();
   }
 
-  // A row that fails stays `retrying`; one drain must not attempt it twice.
-  const attempted = new Set<string>();
+  let attempted = 0;
   let hasMore: boolean;
   do {
     const batch = await selectBatch(db, tenantId, limit);
     hasMore = batch.length === limit;
     for (const { id, attempts, blocked } of batch) {
       // Blocked rows sort last, so reaching one means no healthy row is left.
-      if (blocked || attempted.has(id)) hasMore = false;
-      if (attempted.has(id)) continue;
-      attempted.add(id);
+      if (blocked) {
+        hasMore = false;
+        // An earlier batch or pass may have just failed them; do not attempt them twice.
+        if (drain) break;
+      }
+      attempted += 1;
 
       const outcome = processRow(db, tenantId, { id, attempts });
       if (outcome.kind === 'processed') {
@@ -429,7 +434,7 @@ export async function processSyncOutbox(
         conflictIds.push(outcome.conflictId);
       }
       // better-sqlite3 is synchronous: only a macrotask lets requests in.
-      if (attempted.size % ROWS_PER_TURN === 0) await yieldToEventLoop();
+      if (attempted % ROWS_PER_TURN === 0) await yieldToEventLoop();
     }
     if (hasMore) await yieldToEventLoop();
   } while (hasMore && mayContinue());

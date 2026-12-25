@@ -1033,9 +1033,12 @@ batch or an acknowledgement from a remote server, and does not rearm durable
 registry. A push processes one batch; the desktop drains the queue in batches,
 returns to the event loop every 25 rows so other requests are served, and ends a
 pass after 30 seconds; the main process starts another pass while healthy rows
-remain, even if a conflict is pending. Rows held by a pending conflict sort last,
-and a row that a concurrent run just failed is not attempted again. A row whose type is `local_only`, or whose product has a pharmacy
-profile, settles as `local_only`; a type with no registered table settles as
+remain, even if a conflict is pending. It checks the session's tenant and role
+before each pass, and stops if they changed or the server restarted. Rows held by
+a pending conflict sort last: a push reports the ones it reaches, and the desktop
+drain leaves them until the conflict is resolved. A row that a concurrent run just
+failed is not attempted again. A row whose type is `local_only`, or whose product
+has a pharmacy profile, settles as `local_only`; a type with no registered table settles as
 `dead_letter`. Neither is selected again: `sync.pull` and `sync.listQueue` list
 dead letters, and `sync.retry` re-arms them. `synced` and `local_only` rows are
 history until retention removes them: they do not affect conflict resolution, and

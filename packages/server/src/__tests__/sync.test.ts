@@ -1187,6 +1187,52 @@ describe('Sync tRPC Router', () => {
       expect(await pass()).toMatchObject({ synced: 0, hasMore: false });
     });
 
+    it('varias pasadas intentan una sola vez la fila fallida y la retoman al resolver su conflicto', async () => {
+      const missingId = nanoid();
+      const failing = await insertOutboxRow({
+        entityType: 'promotions',
+        entityId: missingId,
+        priority: 9,
+      });
+      const entityId = await insertPromotion();
+      for (let index = 0; index < 7; index += 1) {
+        await insertOutboxRow({ entityType: 'promotions', entityId });
+      }
+      const drain = async () => {
+        const errors: string[] = [];
+        let hasMore = true;
+        while (hasMore) {
+          const pass = await processSyncOutbox(getDatabase(), testTenantId, {
+            limit: 3,
+            drain: true,
+            budgetMs: 0,
+          });
+          errors.push(...pass.errors);
+          hasMore = pass.hasMore;
+        }
+        return errors;
+      };
+
+      expect(await drain()).toHaveLength(1);
+      expect(await outboxRow(failing)).toMatchObject({ status: 'retrying', attempts: 1 });
+
+      await getDatabase()
+        .update(syncConflicts)
+        .set({ status: 'resolved' })
+        .where(eq(syncConflicts.entityId, missingId));
+      await getDatabase().insert(promotions).values({
+        id: missingId,
+        tenantId: testTenantId,
+        name: 'Recuperada',
+        discountPct: 10,
+        createdBy: testUserId,
+        updatedBy: testUserId,
+      });
+
+      expect(await drain()).toEqual([]);
+      expect((await outboxRow(failing))?.status).toBe('synced');
+    });
+
     it('dos procesos simultáneos no intentan dos veces la misma fila fallida', async () => {
       const ids: string[] = [];
       for (let index = 0; index < 60; index += 1) {

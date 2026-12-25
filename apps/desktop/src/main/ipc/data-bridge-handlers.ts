@@ -49,12 +49,14 @@ export function resolveActiveTenantId(
   return sessionTenantId;
 }
 
-/** Separate calls let a shutdown stop the drain between passes. */
+/** Separate calls let a shutdown or a session change stop the drain between passes. */
 async function syncUntilDrained(
-  pass: () => Promise<DesktopSyncTriggerResult>
+  pass: () => Promise<DesktopSyncTriggerResult>,
+  assertStillAllowed: () => void
 ): Promise<DesktopSyncTriggerResult> {
   let total = await pass();
   while (total.hasMore) {
+    assertStillAllowed();
     const next = await pass();
     total = {
       ...next,
@@ -82,7 +84,16 @@ export function createDataBridgeHandlers(deps: DataBridgeHandlerDeps) {
       deps.session,
       async ({ tenantId }, rendererTenantId?: unknown) => {
         const active = activeTenant(tenantId, rendererTenantId);
-        return syncUntilDrained(() => operations.triggerSync(active));
+        return syncUntilDrained(
+          () => operations.triggerSync(active),
+          () => {
+            // Compared by value: a token refresh registers the same operator again.
+            if (deps.session.requireTenantId() !== active) {
+              throw new Error('SESSION_NOT_REGISTERED');
+            }
+            deps.session.requireOneOfRoles(SYNC_PUSH_ROLES);
+          }
+        );
       },
       SYNC_PUSH_ROLES
     ),

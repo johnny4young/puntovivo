@@ -11,7 +11,13 @@ import {
   type EmbeddedServerState,
   type FatalWorkerExit,
 } from '../server-lifecycle.ts';
-import { awaitServerHost, getServerHost, readThroughRestart, setServerHost } from '../runtime.ts';
+import {
+  awaitServerHost,
+  getServerHost,
+  readThroughRestart,
+  runSyncPass,
+  setServerHost,
+} from '../runtime.ts';
 import { fakeServerWorkerTransport, until, type FakeStart } from './helpers/fake-server-worker.ts';
 
 afterEach(() => setServerHost(null));
@@ -446,5 +452,25 @@ describe('embedded server crash recovery', () => {
       }),
       /real failure/
     );
+  });
+
+  it('una pasada de sincronización no pide otra si cambió el servidor', async () => {
+    const hostWith = (id: number, during: () => void) =>
+      ({
+        ...fakeHost(id),
+        triggerSync: async () => {
+          during();
+          return { synced: 1, hasMore: true };
+        },
+      }) as unknown as EmbeddedServerHost;
+
+    setServerHost(hostWith(1, () => {}));
+    assert.equal((await runSyncPass('tenant-a')).hasMore, true);
+
+    setServerHost(hostWith(2, () => setServerHost(null)));
+    assert.equal((await runSyncPass('tenant-a')).hasMore, false);
+
+    setServerHost(hostWith(3, () => setServerHost(fakeHost(4))));
+    assert.equal((await runSyncPass('tenant-a')).hasMore, false);
   });
 });
