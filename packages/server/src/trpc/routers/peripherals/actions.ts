@@ -347,7 +347,7 @@ export const peripheralsActionProcedures = {
    * (`retrying` / `dead_letter` / `failed`) reset `attempts=0`,
    * clear `lastError`, move status back to `queued`, and clear
    * `nextRetryAt`/`claimToken`/`lockedAt`.
-   * `queued` / `submitting` / `printed` are no-ops so a drained
+   * `queued` / `submitting` / `printed` / `cancelled` are no-ops so a drained
    * row cannot be accidentally replayed. Admin-only — mirrors
    * `sync.retry` and `reports.fiscal.retryDocument`.
    */

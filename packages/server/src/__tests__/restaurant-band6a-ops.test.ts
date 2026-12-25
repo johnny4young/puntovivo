@@ -429,6 +429,11 @@ describe('Band 6A — Restaurant operational closure', () => {
     };
     expect(orderPayload.stationCode).toBe('grill');
     expect(orderPayload.ticketKind).toBe('order');
+    // Only a comanda that may be on paper needs a void ticket.
+    await db
+      .update(hardwareOutbox)
+      .set({ status: 'printed', nextRetryAt: null })
+      .where(eq(hardwareOutbox.id, outboxOrders[0]!.id));
     expect(orderPayload.stationPrinterConfig.host).toBe('192.168.1.55');
     // Starts with ESC @ init and ends with GS V 0 cut.
     expect(orderPayload.escposBytes.slice(0, 2)).toEqual(Array.from(ESCPOS_BYTES.INIT));

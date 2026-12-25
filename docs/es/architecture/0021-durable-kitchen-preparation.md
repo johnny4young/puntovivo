@@ -38,6 +38,8 @@ Recuperar reabre la preparación existente; reenviar crea un evento de notificac
 
 La entrega de SSE es al menos una vez. Un cierre inesperado después de difundir y antes de finalizar puede repetir una invalidación, lo cual es seguro porque los clientes vuelven a leer el estado persistido. El acuse de entrega significa que el difusor local de tiempo real aceptó la invalidación, no que una pantalla física de cocina o impresora la recibió. El sondeo/reconexión del tablero sigue siendo necesario. Esto no garantiza entrega al hardware.
 
+El papel se comprueba contra el mismo estado persistido. Justo antes de imprimir una comanda en cola, el trabajador de hardware vuelve a leer sus líneas: omite las anuladas, termina como `cancelled` una comanda anulada por completo y avisa cuando se imprime diez minutos o más después del pedido. El aviso de anulación se omite solo cuando se sabe que ninguna copia llegó al papel; ante cualquier duda se conserva.
+
 ### Evidencia histórica
 
 Las migraciones agregan estado normalizado y conservan los bytes existentes de `items_json` y la identidad de los tickets heredados. La adopción diferida estricta y acotada registra su origen una sola vez, sin crear una notificación nueva de cocina. La evidencia heredada inválida se conserva y se muestra como no verificada; nunca se prepara parcialmente ni se repara silenciosamente. Reiniciar/repetir no puede adoptar ni despachar dos veces una línea existente.

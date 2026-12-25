@@ -5,11 +5,14 @@
  * into `hardware_outbox` inside the same SQLite transaction as the KDS submission
  * or void event so kitchen paper never silently drops on crash.
  */
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   hardwareOutbox,
+  kdsOrderEvents,
+  kdsOrderLines,
+  kdsOrders,
   kdsStations,
   sitePeripherals,
   tenants,
@@ -23,6 +26,15 @@ import {
   type ReceiptDocument,
   type ReceiptLine,
 } from '../peripherals/escpos/byte-builder.js';
+import { createModuleLogger } from '../../logging/logger.js';
+import { comandaMayHavePrinted } from './comanda-paper.js';
+
+const log = createModuleLogger('services/kds/comanda-printer');
+
+/** From this payload version on, a job remembers whether an attempt may have printed. */
+const PAPER_MARK_VERSION = 2;
+/** After this long the kitchen may have resolved the order by voice, so the paper says so. */
+const LATE_COMANDA_MS = 10 * 60_000;
 
 const COURSE_LABELS_ES: Record<string, string> = {
   starter: 'ENTRADAS',
@@ -55,6 +67,7 @@ export interface KitchenComandaInput {
   timezone?: string | null | undefined;
   lines: readonly KitchenComandaLineInput[];
   orderNotes?: string | null | undefined;
+  isLate?: boolean | undefined;
 }
 
 export interface KitchenVoidTicketInput {
@@ -121,6 +134,10 @@ export function buildKitchenComandaDocument(input: KitchenComandaInput): Receipt
     doubleHeight: true,
   });
   lines.push({ text: 'COMANDA DE COCINA', align: 'center', bold: true });
+  if (input.isLate) {
+    lines.push({ text: 'IMPRESION TARDIA', align: 'center', bold: true });
+    lines.push({ text: 'VERIFIQUE ANTES DE PREPARAR', align: 'center', bold: true });
+  }
   lines.push({ text: '--------------------------------' });
   lines.push({
     text: `Mesa: ${input.tableLabel?.trim() || 'Para llevar'}`,
@@ -316,7 +333,7 @@ function insertComandaOutboxJob(
           ticketKind: args.ticketKind,
           stationPrinterConfig: args.printerConfig,
         },
-        payloadVersion: 1,
+        payloadVersion: PAPER_MARK_VERSION,
         attempts: 0,
         priority: args.ticketKind === 'void' ? 10 : 5,
         idempotencyKey,
@@ -327,6 +344,28 @@ function insertComandaOutboxJob(
     insertedIds.push(id);
   }
   return insertedIds;
+}
+
+function buildStationComanda(
+  db: DatabaseInstance,
+  args: Omit<KitchenComandaInput, 'waiterName' | 'timezone'> & {
+    tenantId: string;
+    actorId: string | null;
+  }
+): ReceiptDocument {
+  const { tenantId, actorId, ...input } = args;
+  const actor = actorId
+    ? db
+        .select({ name: users.name })
+        .from(users)
+        .where(and(eq(users.id, actorId), eq(users.tenantId, tenantId)))
+        .get()
+    : undefined;
+  return buildKitchenComandaDocument({
+    ...input,
+    waiterName: actor?.name ?? null,
+    timezone: resolveTenantTimezone(db, tenantId),
+  });
 }
 
 /**
@@ -353,21 +392,15 @@ export function enqueueStationComandaInTransaction(
   }
 ): string[] {
   if (!hasActiveStationPrinter(args.printerConfig) || args.lines.length === 0) return [];
-  const actor = tx
-    .select({ name: users.name })
-    .from(users)
-    .where(and(eq(users.id, args.actorId), eq(users.tenantId, args.tenantId)))
-    .get();
-  const timezone = resolveTenantTimezone(tx, args.tenantId);
-  const document = buildKitchenComandaDocument({
+  const document = buildStationComanda(tx, {
+    tenantId: args.tenantId,
+    actorId: args.actorId,
     stationName: args.stationName,
     stationCode: args.stationCode,
     tableLabel: args.tableLabel,
     saleNumber: args.saleNumber,
     roundLabel: args.roundLabel,
-    waiterName: actor?.name ?? null,
     timestampIso: args.now,
-    timezone,
     lines: args.lines,
     orderNotes: args.orderNotes,
   });
@@ -384,6 +417,124 @@ export function enqueueStationComandaInTransaction(
     idempotencyBase: comandaKeyBase(args.orderId),
     now: args.now,
   });
+}
+
+const linesOf = (args: { tenantId: string; orderId: string }) =>
+  and(eq(kdsOrderLines.tenantId, args.tenantId), eq(kdsOrderLines.orderId, args.orderId));
+
+const lineStatuses = (db: DatabaseInstance, args: { tenantId: string; orderId: string }) =>
+  db
+    .select({ status: kdsOrderLines.status })
+    .from(kdsOrderLines)
+    .where(linesOf(args))
+    .all()
+    .map(line => line.status);
+
+export type QueuedComandaAction =
+  { action: 'print' | 'cancel' } | { action: 'rebuild'; document: ReceiptDocument };
+
+/**
+ * What a queued comanda must do now, since its lines may have been voided while it waited.
+ * `print` keeps the stored bytes; `rebuild` lists only the lines that are still live.
+ */
+export function resolveQueuedComanda(
+  db: DatabaseInstance,
+  args: { tenantId: string; siteId: string; orderId: string; nowMs: number }
+): QueuedComandaAction {
+  const order = db
+    .select()
+    .from(kdsOrders)
+    .where(
+      and(
+        eq(kdsOrders.id, args.orderId),
+        eq(kdsOrders.tenantId, args.tenantId),
+        eq(kdsOrders.siteId, args.siteId)
+      )
+    )
+    .get();
+  if (!order) return { action: 'print' };
+  const statuses = lineStatuses(db, args);
+  if (statuses.length === 0) return { action: 'print' };
+  if (statuses.every(status => status === 'voided')) return { action: 'cancel' };
+
+  const isLate = args.nowMs - Date.parse(order.createdAt) >= LATE_COMANDA_MS;
+  const hasVoided = statuses.includes('voided');
+  if (!hasVoided && !isLate) return { action: 'print' };
+  try {
+    const lines = db
+      .select()
+      .from(kdsOrderLines)
+      .where(linesOf(args))
+      // Line ids are random and share one timestamp; insertion order is the order on the paper.
+      .orderBy(asc(sql`rowid`))
+      .all();
+    const submitted = db
+      .select({ actorId: kdsOrderEvents.actorId })
+      .from(kdsOrderEvents)
+      .where(
+        and(
+          eq(kdsOrderEvents.tenantId, args.tenantId),
+          eq(kdsOrderEvents.siteId, args.siteId),
+          eq(kdsOrderEvents.orderId, args.orderId),
+          eq(kdsOrderEvents.kind, 'submitted')
+        )
+      )
+      .get();
+    return {
+      action: 'rebuild',
+      document: buildStationComanda(db, {
+        tenantId: args.tenantId,
+        actorId: submitted?.actorId ?? null,
+        stationName: order.stationName ?? order.station,
+        stationCode: order.station,
+        tableLabel: order.tableLabel,
+        saleNumber: order.saleNumber,
+        roundLabel: lines[0]?.roundLabel ?? null,
+        timestampIso: order.createdAt,
+        lines: lines.filter(line => line.status !== 'voided'),
+        orderNotes: order.notes,
+        isLate,
+      }),
+    };
+  } catch (err) {
+    // Without the notice the stored paper is still right; with a voided line it is not.
+    if (hasVoided) throw err;
+    log.warn({ err, orderId: args.orderId }, 'late kitchen comanda printed without its notice');
+    return { action: 'print' };
+  }
+}
+
+/**
+ * Closes the comanda jobs that have nothing left to cook and tells whether the
+ * kitchen may hold a paper that needs a void ticket.
+ */
+function settleComandaJobsForVoid(
+  tx: DatabaseInstance,
+  args: { tenantId: string; orderId: string; now: string }
+): boolean {
+  const ownJobs = and(
+    eq(hardwareOutbox.tenantId, args.tenantId),
+    eq(hardwareOutbox.kind, 'print-kitchen-ticket'),
+    inArray(hardwareOutbox.idempotencyKey, stationComandaKeys(args.orderId))
+  );
+  const jobs = tx.select().from(hardwareOutbox).where(ownJobs).all();
+  const statuses = lineStatuses(tx, args);
+  if (statuses.length > 0 && statuses.every(status => status === 'voided')) {
+    tx.update(hardwareOutbox)
+      .set({ status: 'cancelled', nextRetryAt: null, updatedAt: args.now })
+      .where(
+        and(
+          ownJobs,
+          inArray(hardwareOutbox.status, ['queued', 'retrying', 'failed', 'dead_letter'])
+        )
+      )
+      .run();
+  }
+  // Without jobs, or with jobs older than the mark, an extra void ticket is the safe answer.
+  return (
+    jobs.length === 0 ||
+    jobs.some(job => job.payloadVersion < PAPER_MARK_VERSION || comandaMayHavePrinted(job))
+  );
 }
 
 /**
@@ -411,7 +562,7 @@ export function enqueueStationVoidTicketInTransaction(
     now: string;
   }
 ): string[] {
-  if (args.lines.length === 0) return [];
+  if (args.lines.length === 0 || !settleComandaJobsForVoid(tx, args)) return [];
   const station = tx
     .select({ printerConfig: kdsStations.printerConfig })
     .from(kdsStations)

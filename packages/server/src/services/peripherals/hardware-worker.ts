@@ -9,7 +9,7 @@
  *
  * Lifecycle:
  *
- * queued -> submitting -> printed | failed
+ * queued -> submitting -> printed | failed | cancelled
  * \-> retrying -> dead_letter
  *
  * Mirrors the fiscal worker structurally: stale-claim
@@ -56,8 +56,9 @@ import {
 import type { CashDrawerAdapter, ReceiptPrinterAdapter } from './index.js';
 import type { ReceiptDocument } from './escpos/byte-builder.js';
 import type { KdsStationPrinterConfig } from '../../db/schema.js';
+import { resolveQueuedComanda } from '../kds/comanda-printer.js';
 import type { NormalizedHardwareError } from './types.js';
-import type { NormalizedOutboxError } from '../../lib/outbox/types.js';
+import type { NormalizedOutboxError, OutboxMutation } from '../../lib/outbox/types.js';
 import { WorkerActivityTracker } from '../../lib/worker-activity.js';
 import {
   leavesPaperInDoubt,
@@ -129,7 +130,7 @@ export function createHardwareOutboxKernel(
     succeededStatus: 'printed',
     retryingStatus: 'retrying',
     deadLetterStatus: 'dead_letter',
-    terminalStatuses: ['printed', 'failed', 'dead_letter'] as const,
+    terminalStatuses: ['printed', 'failed', 'dead_letter', 'cancelled'] as const,
     retryPolicy,
   });
 }
@@ -231,9 +232,38 @@ export function createHardwareWorker(opts: CreateHardwareWorkerOptions): Hardwar
 
   async function processHardwareRow(
     row: OutboxRow<HardwareOutboxPayload, HardwareOutboxStatus>
-  ): Promise<{ ok: true } | { ok: false; error: NormalizedOutboxError }> {
-    const payload = row.payload;
+  ): Promise<{ ok: true; persist?: OutboxMutation } | { ok: false; error: NormalizedOutboxError }> {
+    let payload = row.payload;
     const kind = payload.kind as HardwareOutboxKind;
+
+    // The stored bytes are as old as the job, and its dishes may have been voided since.
+    if (
+      payload.kind === 'print-kitchen-ticket' &&
+      payload.ticketKind !== 'void' &&
+      payload.orderId
+    ) {
+      const current = resolveQueuedComanda(db, {
+        tenantId: row.tenantId,
+        siteId: payload.siteId,
+        orderId: payload.orderId,
+        nowMs: Date.now(),
+      });
+      if (current.action === 'cancel') {
+        return {
+          ok: true,
+          persist: tx => {
+            tx.update(hardwareOutbox)
+              .set({ status: 'cancelled' })
+              .where(and(eq(hardwareOutbox.id, row.id), eq(hardwareOutbox.tenantId, row.tenantId)))
+              .run();
+          },
+        };
+      }
+      if (current.action === 'rebuild') {
+        payload = { ...payload, document: current.document };
+        delete payload.escposBytes;
+      }
+    }
 
     // Station-dedicated TCP kitchen printer bypasses the single site receipt printer slot.
     if (payload.kind === 'print-kitchen-ticket' && payload.stationPrinterConfig?.mode === 'tcp') {
