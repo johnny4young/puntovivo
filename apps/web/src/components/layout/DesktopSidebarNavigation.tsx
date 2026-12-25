@@ -213,7 +213,7 @@ export function SidebarWorkspaces({
 
   if (collapsed) {
     return (
-      <div className="space-y-2" data-testid="sidebar-primary-tasks">
+      <div className="flex flex-col gap-2" data-testid="sidebar-primary-tasks">
         {primaryTasks.map(task => (
           <PrimaryTaskLink
             key={task.id}

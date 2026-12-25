@@ -78,6 +78,22 @@ describe('Select listbox', () => {
     expect(onChange).toHaveBeenCalledWith('bodega');
   });
 
+  it('opens on the match without committing when letters reach a closed select', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Select aria-label="Sede" options={sites} value="norte" onChange={onChange} />);
+
+    const trigger = screen.getByRole('button', { name: 'Sede: Sede Norte' });
+    trigger.focus();
+    await user.keyboard('b');
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(trigger).toHaveAttribute(
+      'aria-activedescendant',
+      screen.getByRole('option', { name: 'Bodega' }).id
+    );
+  });
+
   it('closes on Escape and on a press outside', async () => {
     const user = userEvent.setup();
     render(

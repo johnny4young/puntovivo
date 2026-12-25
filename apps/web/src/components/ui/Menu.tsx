@@ -15,6 +15,7 @@ import {
 } from 'react';
 import { Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { assignRef } from './assignRef';
 import { Popover, type PopoverPlacement } from './Popover';
 
 const MenuContext = createContext<{ close: () => void } | null>(null);
@@ -41,11 +42,6 @@ export interface MenuProps {
 }
 
 const ITEM_SELECTOR = '[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])';
-
-function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
-  if (typeof ref === 'function') ref(value);
-  else if (ref) ref.current = value;
-}
 
 /**
  * Action menu opened from a button: one tab stop, arrow keys, Home, End and

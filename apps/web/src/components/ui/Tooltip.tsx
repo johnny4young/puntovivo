@@ -11,6 +11,7 @@ import {
   type ReactNode,
   type Ref,
 } from 'react';
+import { assignRef } from './assignRef';
 import { Popover, type PopoverPlacement } from './Popover';
 
 export interface TooltipProps {
@@ -53,15 +54,11 @@ if (typeof document !== 'undefined') {
   document.addEventListener('keydown', onKeyDown, true);
 }
 
-function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
-  if (typeof ref === 'function') ref(value);
-  else if (ref) ref.current = value;
-}
-
 /**
  * Hover and keyboard-focus hint for a control. It replaces the native title
  * attribute: it appears on focus, stays while the pointer rests on it and
- * closes with Escape.
+ * closes with Escape. The bubble is a sibling of the control, so space its
+ * container with gap: space-x and space-y would shift the control on hover.
  */
 export function Tooltip({ content, shortcut, side = 'top', children }: TooltipProps) {
   const id = useId();

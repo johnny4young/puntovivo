@@ -161,24 +161,15 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
             const matchIndex = filteredOptions.findIndex(
               opt => !opt.disabled && opt.label.toLowerCase().startsWith(text.toLowerCase())
             );
-            const match = filteredOptions[matchIndex];
-            if (!match) return;
-            if (isOpen) setHighlightedIndex(matchIndex);
-            else onChange?.(match.value);
+            if (matchIndex === -1) return;
+            e.preventDefault();
+            // Only Enter commits: a stray key or a scanner must not change a closed field.
+            setHighlightedIndex(matchIndex);
+            if (!isOpen) setIsOpen(true);
           }
         }
       },
-      [
-        disabled,
-        isOpen,
-        searchable,
-        filteredOptions,
-        highlightedIndex,
-        handleSelect,
-        open,
-        close,
-        onChange,
-      ]
+      [disabled, isOpen, searchable, filteredOptions, highlightedIndex, handleSelect, open, close]
     );
 
     // Focus search input when opened

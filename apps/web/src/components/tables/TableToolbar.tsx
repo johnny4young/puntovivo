@@ -12,7 +12,6 @@ import {
   Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { ExportFormat } from '@/hooks/useTableExport';
 import {
   Badge,
   Button,
@@ -47,8 +46,6 @@ export interface TableToolbarProps {
   totalCount?: number;
   /** Whether export is in progress */
   isExporting?: boolean;
-  /** Current export format being processed */
-  exportFormat?: ExportFormat | null;
   /** Callback for CSV export */
   onExportCSV?: () => void;
   /** Callback for Excel export */
