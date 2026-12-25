@@ -3,6 +3,7 @@
  * manual retries and stale claims must never print a voided dish.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 
@@ -32,6 +33,7 @@ import { reconcileKitchenSaleInTransaction } from '../application/kds/sale-lifec
 import { submitKitchenSaleInTransaction } from '../application/kds/submit.js';
 import { appRouter } from '../trpc/router.js';
 import { registerDevice } from '../services/devices/devicesService.js';
+import { readDishDemand } from '../services/kds/shared-dish.js';
 import { countHardwareOutboxFailures } from '../services/operations/attention.js';
 import {
   createHardwareWorker,
@@ -993,6 +995,51 @@ describe('plato compartido entre cuentas', () => {
       await drain();
       expect(papers()).toEqual(['COMANDA', 'ANULACION']);
     }, 30_000);
+
+    it.each<[string, Array<[table: string, index: string, stat: string]>]>([
+      ['sin estadísticas', []],
+      [
+        'con estadísticas de cuando había pocas cuentas',
+        [
+          ['restaurant_checks', 'sqlite_autoindex_restaurant_checks_1', '24 1'],
+          ['audit_logs', 'idx_audit_logs_tenant_action_created', '91 91 19 1'],
+        ],
+      ],
+    ])('busca cada cuenta por su id al leer divisiones antiguas, %s', async (_case, stats) => {
+      const check = await openCheck({});
+      await splitInTwo(check.tableId);
+      forgetLinks();
+      const lines = db
+        .select()
+        .from(kdsOrderLines)
+        .where(eq(kdsOrderLines.orderId, check.orderId))
+        .all()
+        .map(line => ({ ...line, status: 'voided' as const }));
+      const sqlite = (db as unknown as { $client: Database.Database }).$client;
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const demand = readDishDemand(db, tenantId, lines);
+      const queries = prepare.mock.calls.map(([query]) => query);
+      prepare.mockRestore();
+      expect([...demand.values()]).toEqual(['unknown', 'unknown']);
+      const query = queries.find(candidate => candidate.includes('listed_check'))!;
+
+      // A copy, so the statistics never reach the other tests.
+      const copy = new Database(sqlite.serialize());
+      try {
+        copy.exec('ANALYZE; DELETE FROM sqlite_stat1; DELETE FROM sqlite_stat4;');
+        const insert = copy.prepare('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)');
+        for (const row of stats) insert.run(...row);
+        copy.exec('ANALYZE sqlite_schema');
+        const plan = copy
+          .prepare(`EXPLAIN QUERY PLAN ${query}`)
+          .all(...Array.from(query.matchAll(/\?/g), () => null)) as Array<{ detail: string }>;
+        expect(plan.map(step => step.detail).filter(step => step.includes('listed_check'))).toEqual(
+          ['SEARCH listed_check USING INDEX sqlite_autoindex_restaurant_checks_1 (id=?)']
+        );
+      } finally {
+        copy.close();
+      }
+    });
   });
 });
 

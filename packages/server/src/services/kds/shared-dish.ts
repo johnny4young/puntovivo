@@ -155,7 +155,9 @@ function linesWithUntracedShare(
       and(
         eq(kdsOrderLines.tenantId, tenantId),
         isOneOf(kdsOrderLines.id, lineIds),
-        sql`${ownCheck.serviceId} IN (SELECT listed_check.service_id FROM ${auditLogs}, json_each(${auditLogs.after}, '$.checks') AS listed JOIN ${restaurantChecks} AS listed_check ON listed_check.id = json_extract(listed.value, '$.checkId') AND listed_check.tenant_id = ${tenantId} WHERE ${splitAudits(tenantId)} AND json_type(${auditLogs.metadata}, '$.fragments') IS NULL)`,
+        // CROSS JOIN fixes the join order: without fresh statistics SQLite reads every check
+        // for each old split instead of looking up the few it lists.
+        sql`${ownCheck.serviceId} IN (SELECT listed_check.service_id FROM ${auditLogs} CROSS JOIN json_each(${auditLogs.after}, '$.checks') AS listed CROSS JOIN ${restaurantChecks} AS listed_check ON listed_check.id = json_extract(listed.value, '$.checkId') AND listed_check.tenant_id = ${tenantId} WHERE ${splitAudits(tenantId)} AND json_type(${auditLogs.metadata}, '$.fragments') IS NULL)`,
         sql`${saleItems.id} NOT IN (SELECT json_extract(fragment.value, '$.saleItemId') FROM ${auditLogs}, json_each(${auditLogs.metadata}, '$.fragments') AS fragment WHERE ${splitAudits(tenantId)})`
       )
     )
