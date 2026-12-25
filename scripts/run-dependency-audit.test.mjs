@@ -90,8 +90,12 @@ test('importing the runner does not execute the audit', async () => {
  * clock are injected, so none of this touches a registry or real time.
  */
 
-/** The real shape pnpm emits when the advisory endpoint times out. */
+/** The shape pnpm 11.7.0 emits when the advisory endpoint times out. */
 const TRANSPORT_FAILURE = { error: { code: 23, message: 'The operation was aborted due to timeout' } };
+/** The shapes pnpm 11.29.1 emits for no response and for a response cut off midway. */
+const FETCH_FAILURES = ['fetch failed', 'terminated'].map(message => ({
+  error: { code: 'pnpm', message },
+}));
 /** A parseable report with no transport envelope: a real answer. */
 const CLEAN_REPORT = { advisories: {}, metadata: {} };
 
@@ -184,6 +188,42 @@ test('a transport envelope that is not the known timeout is not retried', async 
   assert.deepEqual(run.slept, []);
 });
 
+test('los cortes de red que informa pnpm 11.29.1 se reintentan y luego fallan cerrados', async () => {
+  for (const failure of FETCH_FAILURES) {
+    const recovered = driveRetries([failure, CLEAN_REPORT]);
+    assert.equal((await recovered.promise).report, CLEAN_REPORT);
+    assert.deepEqual(recovered.slept, [AUDIT_BACKOFF_MS[0]]);
+
+    const exhausted = driveRetries(Array.from({ length: AUDIT_ATTEMPTS }, () => failure));
+    await assert.rejects(exhausted.promise, {
+      message:
+        'pnpm audit could not reach the advisory registry after 3 attempts - the registry timed out or dropped the connection. The gate stays fail-closed.',
+    });
+    assert.deepEqual(exhausted.slept, AUDIT_BACKOFF_MS);
+    assert.throws(() => extractRunnerAuditAdvisories(failure), {
+      message: 'pnpm audit failed - the registry timed out or dropped the connection',
+    });
+  }
+});
+
+test('un error de pnpm que solo se parece a un corte de red no se reintenta ni se reproduce', async () => {
+  for (const error of [
+    { code: 'pnpm', message: 'secret' },
+    { code: 'pnpm', message: 'fetch failed: secret' },
+    { code: 'pnpm', message: 'terminated\nsecret' },
+    { code: 'secret', message: 'fetch failed' },
+    { code: 'ERR_PNPM_AUDIT_BAD_RESPONSE', message: 'responded with 403: secret' },
+  ]) {
+    const run = driveRetries([{ error }]);
+    await assert.rejects(run.promise, rejection => {
+      assert.match(rejection.message, /unsupported error report/);
+      assert.doesNotMatch(rejection.message, /secret/);
+      return true;
+    });
+    assert.equal(run.attempts(), 1);
+  }
+});
+
 test('known pnpm timeout envelopes remain failed evidence with bounded diagnostics', () => {
   for (const code of [23, '23']) {
     assert.throws(
@@ -191,7 +231,7 @@ test('known pnpm timeout envelopes remain failed evidence with bounded diagnosti
         extractRunnerAuditAdvisories({
           error: { code, message: 'The operation was aborted due to timeout' },
         }),
-      { message: 'pnpm audit failed (code 23): The operation was aborted due to timeout' }
+      { message: 'pnpm audit failed - the registry timed out (code 23)' }
     );
   }
 });
@@ -255,6 +295,16 @@ test('CLI retries a registry timeout, then fails closed without requesting the g
     result.stderr,
     /pnpm audit could not reach the advisory registry after 3 attempts - the registry timed out \(code 23\)\. The gate stays fail-closed\./
   );
+});
+
+test('CLI reintenta los cortes de red de pnpm 11.29.1 antes de fallar cerrado', () => {
+  for (const failure of FETCH_FAILURES) {
+    const result = runCliAgainstStub(`console.log(${JSON.stringify(JSON.stringify(failure))});`);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /attempt 2\/3 could not reach the advisory registry/);
+    assert.match(result.stderr, /after 3 attempts - the registry timed out or dropped/);
+  }
 });
 
 test('CLI does not retry an envelope it cannot interpret, and never echoes it', () => {
