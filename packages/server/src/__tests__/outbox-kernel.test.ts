@@ -367,7 +367,7 @@ describe('createOutboxKernel — reloj corregido hacia atrás', () => {
     expect(read(id)).toMatchObject({ nextRetryAt: at(now + 24 * HOUR), updatedAt: at(now) });
   });
 
-  it('también corrige la fecha de una fila terminada', async () => {
+  it('no cambia la fecha de una fila terminada', async () => {
     const now = Date.now();
     const { id } = await kernel.enqueue(getDatabase(), {
       tenantId,
@@ -382,7 +382,7 @@ describe('createOutboxKernel — reloj corregido hacia atrás', () => {
     expect(read(id)).toMatchObject({
       status: 'dead_letter',
       nextRetryAt: null,
-      updatedAt: at(now),
+      updatedAt: at(now + 24 * HOUR),
     });
   });
 

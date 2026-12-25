@@ -44,6 +44,7 @@ import {
   DianSoapClient,
   probeDianServerClock,
 } from '../services/fiscal/packs/co/dian-soap-client.js';
+import { ColombiaDianAdapter } from '../services/fiscal/packs/co/dian-adapter.js';
 import { readCoFiscalSettings } from '../services/fiscal/packs/co/settings.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
@@ -1420,6 +1421,10 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
           aheadMs = ms;
           sync();
         },
+        skip(ms: number) {
+          elapsedMs += ms;
+          sync();
+        },
         start: () =>
           createFiscalWorker({
             db: getDatabase(),
@@ -1453,6 +1458,8 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       lastClockSkewMs: 0,
       lastClockSkewMeasuredAt: new Date().toISOString(),
     });
+    const issuedAt = (input: FiscalAdapterIssueInput) =>
+      Date.parse(`${input.issueDate}T${input.issueTime}`);
     const outboxRow = (documentId: string) =>
       getDatabase()
         .select()
@@ -1498,38 +1505,120 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       }
     );
 
-    it.each([
-      { name: 'una caída del proveedor', code: 'PROVIDER_5XX', providerCode: 'HTTP_503' },
-      { name: 'un envío sin confirmar', code: 'UNKNOWN', providerCode: 'SEND_UNCONFIRMED' },
-    ] as const)('una fila que espera por $name conserva su espera y su firma', async failure => {
-      const inputs: FiscalAdapterIssueInput[] = [];
-      const pc = computer(async input => {
+    const failingOnce = (inputs: FiscalAdapterIssueInput[], providerCode: string) =>
+      computer(async input => {
         inputs.push(input);
         if (inputs.length > 1) return accepted(input);
-        throw new FiscalProviderError(failure.code, {
-          message: 'no answer',
-          providerCode: failure.providerCode,
-        });
+        throw new FiscalProviderError('PROVIDER_5XX', { message: 'no answer', providerCode });
       });
+
+    it('un documento que nunca salió conserva su espera y toma la fecha corregida', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = failingOnce(inputs, 'ISSUER_NETWORK_UNAVAILABLE');
       const h = await seedTenant();
       pc.setAhead(24 * HOUR);
       const documentId = await enqueueSale(h, 'CS-STEP-WAIT');
       const worker = pc.start();
       await pc.cycles(worker, h.tenantId, 1);
-      expect(inputs).toHaveLength(1);
 
       pc.setAhead(0);
       await pc.cycles(worker, h.tenantId, 2);
       expect(inputs).toHaveLength(1);
       await pc.cycles(worker, h.tenantId, 1);
       expect(inputs).toHaveLength(2);
+      expect(inputs[1]!.submissionUnconfirmed).toBe(false);
+      expect(issuedAt(inputs[1]!)).toBe(Math.floor(Date.now() / 1_000) * 1_000);
+      expect(documentStatus(documentId)).toBe('accepted');
+      expect(worker.getCircuitSnapshot(h.tenantId, 'mock-co').state).toBe('closed');
+    });
+
+    it('un envío sin confirmar espera la fecha que ya lleva y no la cambia', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = failingOnce(inputs, 'SUBMISSION_UNCONFIRMED');
+      const h = await seedTenant();
+      pc.setAhead(12 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-DOUBT');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+
+      pc.setAhead(0);
+      await pc.cycles(worker, h.tenantId, 4);
+      expect(inputs).toHaveLength(1);
+      const { nextRetryAt, lastError } = outboxRow(documentId);
+      expect(Date.parse(nextRetryAt!)).toBe(issuedAt(inputs[0]!));
+      expect(lastError).toMatchObject({ details: { providerCode: 'SUBMISSION_UNCONFIRMED' } });
+
+      pc.skip(12 * HOUR);
+      await pc.cycles(worker, h.tenantId, 1);
       expect(inputs[1]).toMatchObject({
         submissionUnconfirmed: true,
         issueDate: inputs[0]!.issueDate,
         issueTime: inputs[0]!.issueTime,
       });
       expect(documentStatus(documentId)).toBe('accepted');
-      expect(worker.getCircuitSnapshot(h.tenantId, 'mock-co').state).toBe('closed');
+    });
+
+    it('un reloj atrasado por error no le pone su fecha a un documento bien fechado', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = failingOnce(inputs, 'ISSUER_NETWORK_UNAVAILABLE');
+      const h = await seedTenant();
+      const documentId = await enqueueSale(h, 'CS-STEP-BEHIND');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+
+      pc.setAhead(-12 * HOUR);
+      await pc.cycles(worker, h.tenantId, 4);
+      expect(inputs).toHaveLength(1);
+      pc.setAhead(0);
+      await pc.cycles(worker, h.tenantId, 2);
+      expect(issuedAt(inputs[1]!)).toBeGreaterThanOrEqual(issuedAt(inputs[0]!));
+      expect(documentStatus(documentId)).toBe('accepted');
+    });
+
+    it.each([
+      {
+        name: 'sin internet',
+        error: new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }),
+      },
+      { name: 'sin respuesta', error: new DOMException('timed out', 'TimeoutError') },
+    ])('el adaptador real firma con la fecha del documento ($name)', async ({ error }) => {
+      let answer: (() => Response) | null = null;
+      const real = new ColombiaDianAdapter({
+        credentials: makeSelfSignedTestCreds(),
+        fetchImpl: async () => {
+          if (!answer) throw error;
+          return answer();
+        },
+      });
+      const pc = computer(input => real.issue(input));
+      const h = await seedTenant();
+      pc.setAhead(24 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-REAL');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(documentStatus(documentId)).toBe('contingency');
+
+      pc.setAhead(0);
+      answer = () =>
+        new Response(
+          '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><SendBillSyncResponse><SendBillSyncResult><b:IsValid>true</b:IsValid><b:StatusCode>00</b:StatusCode></SendBillSyncResult></SendBillSyncResponse></s:Body></s:Envelope>',
+          { status: 200 }
+        );
+      await pc.cycles(worker, h.tenantId, 4);
+      if (documentStatus(documentId) !== 'accepted') {
+        pc.skip(24 * HOUR);
+        await pc.cycles(worker, h.tenantId, 1);
+      }
+      const doc = getDatabase()
+        .select()
+        .from(fiscalDocuments)
+        .where(eq(fiscalDocuments.id, documentId))
+        .get()!;
+      expect(doc.status).toBe('accepted');
+      const tag = (name: string) => doc.xmlRef!.match(new RegExp(`<${name}>([^<]+)`))![1]!;
+      const issued = Date.parse(`${tag('cbc:IssueDate')}T${tag('cbc:IssueTime')}`);
+      const signed = Date.parse(tag('xades:SigningTime'));
+      expect(Math.abs(signed - issued)).toBeLessThan(10 * CYCLE_MS);
     });
 
     it('reintenta un intento sin numerar que quedó aplazado en el futuro', async () => {

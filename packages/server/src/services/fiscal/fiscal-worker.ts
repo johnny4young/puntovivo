@@ -723,6 +723,18 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     const submissionUnconfirmed =
       row.lastError !== null && !NEVER_SUBMITTED_CODES.has(row.lastError.details?.providerCode);
 
+    // Dated by a clock that has since moved back: signed now, its two dates would not match.
+    // A malformed payload has no input here; the attempt below rejects it.
+    const issuedAtMs = Date.parse(
+      `${payload.adapterInput?.issueDate}T${payload.adapterInput?.issueTime}`
+    );
+    const datedAhead =
+      payload.countryCode === 'CO' && !sent && !signedContingency && issuedAtMs > now();
+    if (datedAhead && submissionUnconfirmed && row.lastError) {
+      // The authority may already hold it with that date, so it cannot take another one.
+      return waitUntil(new Date(issuedAtMs).toISOString(), row.lastError);
+    }
+
     // While the provider is known to be down nothing is sent; a new sale is signed right away.
     const circuit = outageDeclared
       ? null
@@ -757,7 +769,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     if (payload.countryCode === 'CO' && !signedContingency) {
       let coSettings = readCoFiscalSettings(effectiveLiveSettings);
       let clockEval = evaluateCoClockSkew(coSettings, now());
-      if (clockEval.state === 'blocked' && !offline && clockProbeDue(row.tenantId)) {
+      // Measured before a new date too: the clock that is wrong may be the current one.
+      const measureFirst = clockEval.state === 'blocked' || datedAhead;
+      if (measureFirst && !offline && clockProbeDue(row.tenantId)) {
         const measured = await probeTenantClock(row.tenantId, effectiveLiveSettings);
         if (measured) {
           effectiveLiveSettings = measured;
@@ -797,7 +811,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       const onClockSkewMeasured =
         payload.countryCode === 'CO' ? onClockSkewForTenant(row.tenantId) : undefined;
       let adapterInput = payload.adapterInput;
-      if (restampAfterClockSkew) {
+      if (restampAfterClockSkew || datedAhead) {
         // Stored before signing, so every later attempt signs the same issue time.
         const restampedAt = new Date(now());
         const locale = await resolveTenantLocale(db, row.tenantId);

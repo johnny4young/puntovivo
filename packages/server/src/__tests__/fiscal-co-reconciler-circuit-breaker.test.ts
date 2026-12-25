@@ -44,7 +44,7 @@ function makeIssueInput(
     sourceId: `sale-${consecutive}`,
     kind: 'FEV',
     issueDate: '2026-12-01',
-    issueTime: '10:00:00-05:00',
+    issueTime: '05:00:00-05:00',
     environment: '2',
     issuerNit: '900373115-3',
     issuerName: 'Comercializadora Andina SAS',
@@ -1072,10 +1072,69 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     // The failed probe starts a normal cooldown instead of keeping the later mark.
     expect(breaker.recordFailure('t', 'p', 'HTTP_503', 1_000)).toMatchObject({
       nextProbeAtIso: new Date(61_000).toISOString(),
-      outageStartedAt: new Date(1_000).toISOString(),
     });
     expect(breaker.check('t', 'p', 60_999).allowRequest).toBe(false);
     expect(breaker.check('t', 'p', 61_000).allowRequest).toBe(true);
+  });
+
+  it('un reloj atrasado por error no adelanta el inicio de una caída abierta', () => {
+    const breaker = new FiscalCircuitBreaker({ cooldownMs: 60_000 });
+    const start = Date.UTC(2026, 11, 25, 15);
+    breaker.recordFailure('t', 'p', 'HTTP_503', start);
+    for (const nowMs of [start - 12 * 3_600_000, start + 3_600_000]) {
+      expect(breaker.check('t', 'p', nowMs).allowRequest).toBe(true);
+      expect(breaker.recordFailure('t', 'p', 'HTTP_503', nowMs).outageStartedAt).toBe(
+        new Date(start).toISOString()
+      );
+    }
+  });
+
+  it('retryDocument toma el último intento aunque uno anterior tenga una fecha posterior', async () => {
+    const db = getDatabase();
+    const caller = appRouter.createCaller(
+      makeFreshContextFactory({
+        db,
+        serverApp: server.app,
+        tenantId,
+        userId,
+        email: userEmail,
+        siteId,
+        deviceId: 'dev-rec',
+        defaultRole: 'admin',
+      })()
+    );
+    const ahead = new Date(Date.now() + 86_400_000).toISOString();
+    const { docId, outboxId } = await seedQueuedDoc({
+      docStatus: 'contingency',
+      outboxStatus: 'dead_letter',
+    });
+    db.update(fiscalOutbox)
+      .set({ createdAt: ahead, updatedAt: ahead })
+      .where(eq(fiscalOutbox.id, outboxId))
+      .run();
+    const first = db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outboxId)).get()!;
+    const nowIso = new Date().toISOString();
+    db.insert(fiscalOutbox)
+      .values({
+        ...first,
+        id: `${outboxId}-2`,
+        status: 'contingency',
+        nextRetryAt: ahead,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .run();
+    const reconcileSpy = vi
+      .spyOn(getDefaultFiscalWorker()!, 'reconcileOnce')
+      .mockResolvedValue({ processed: false });
+    try {
+      expect(await caller.reports.fiscal.retryDocument({ fiscalDocumentId: docId })).toMatchObject({
+        rearmed: true,
+        outboxRowId: `${outboxId}-2`,
+      });
+    } finally {
+      reconcileSpy.mockRestore();
+    }
   });
 
   it('overlapping ticks never sign two sales with the same contingency number', async () => {

@@ -9,8 +9,8 @@ type QueueTable = SQLiteTable & {
 };
 
 /**
- * Re-dates rows written while the local clock was ahead. Corrected back, that clock leaves
- * retries and leases waiting for hours; each row waits its own delay again, counted from now.
+ * Re-dates waiting and leased rows written while the local clock was ahead. Corrected back, that
+ * clock leaves them waiting for hours; each row waits its own delay again, counted from now.
  * Runs on the first call of the process and whenever the clock moved back since the last one.
  * A clock older than the newest migration is wrong itself, so nothing is re-dated from it.
  */
@@ -32,8 +32,10 @@ export function createClockStepRealigner(table: QueueTable) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- reason: Drizzle rejects a parametric SQLiteTable, as in the kernel.
       (db.update(table) as any)
         .set(values)
-        // Finished rows too: retryDocument picks the latest attempt of a document by updated_at.
-        .where(sql`${updatedAt} > ${nowIso} OR ${lockedAt} > ${nowIso}`)
+        // Finished rows have neither a wait nor a lease, so they keep their real dates.
+        .where(
+          sql`(${nextRetryAt} IS NOT NULL AND ${updatedAt} > ${nowIso}) OR ${lockedAt} > ${nowIso}`
+        )
         .run();
     }
     lastSeen.set(db, nowIso);

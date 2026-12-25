@@ -175,8 +175,7 @@ export class FiscalCircuitBreaker {
 
     existing.state = 'open';
     existing.openedAtMs = nowMs;
-    const startedAt = existing.outageStartedAt;
-    existing.outageStartedAt = earliest(startedAt && startedAt < nowIso ? startedAt : nowIso);
+    existing.outageStartedAt = earliest(existing.outageStartedAt ?? nowIso);
     existing.outageEndedAt = null;
     existing.lastFailureReason = reason;
     existing.cause = cause;

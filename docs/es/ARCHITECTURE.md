@@ -187,8 +187,10 @@ conserva la pantalla activa.
   las respuestas sustituidas informan pérdida de propiedad sin modificar al
   ganador. Los efectos remotos siguen siendo al menos una vez. Los metadatos
   opcionales de aceptación fiscal y salud usan puntos de guardado de mejor esfuerzo.
-  Una fila de cola fechada por un reloj local que después retrocedió vuelve a
-  esperar su propio plazo, contado desde la hora corregida.
+  Una fila de cola en espera fechada por un reloj local que después retrocedió
+  vuelve a esperar su propio plazo, contado desde la hora corregida. Un documento
+  colombiano con fecha posterior a esa hora toma una fecha nueva si nunca se
+  envió; uno sin confirmar espera hasta la fecha que ya lleva.
 - Las mutaciones de stock de compras y órdenes de inventario completan sus
   filas comerciales por negocio/sede, evidencia de auditoría, filas de outbox
   de sincronización, resultado canónico de repetición y éxito de idempotencia

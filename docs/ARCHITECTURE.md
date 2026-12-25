@@ -172,8 +172,10 @@ display.
   one synchronous immediate transaction; superseded responses report lost
   ownership without modifying the winner. Remote effects remain at-least-once.
   Optional fiscal accepted-event and health metadata use best-effort savepoints.
-  A queue row dated by a local clock that later moved back waits its own delay
-  again, counted from the corrected time.
+  A waiting queue row dated by a local clock that later moved back waits its own
+  delay again, counted from the corrected time. A Colombian document dated ahead
+  of that time takes a new date if it was never submitted; an unconfirmed one
+  waits until the date it carries.
 - Purchase and inventory-order stock mutations finish their tenant/site-scoped
   business rows, audit evidence, sync outbox rows, canonical replay result, and
   idempotency success in one `BEGIN IMMEDIATE` transaction. A crash or replay

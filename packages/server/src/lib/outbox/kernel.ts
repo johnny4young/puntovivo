@@ -136,7 +136,7 @@ export interface OutboxKernel<TStatus extends string, TPayload> {
     db: DatabaseInstance,
     args: { tenantId: string; payload: TPayload; priority?: number; payloadVersion?: number }
   ) => Promise<{ id: string }>;
-  /** Re-dates rows written by a clock that has since moved back; `claimNext` runs it. */
+  /** Re-dates waiting and leased rows written by a clock that has since moved back; `claimNext` runs it. */
   realignAfterClockStep: (db: DatabaseInstance, nowIso?: string) => void;
   claimNext: (
     db: DatabaseInstance,
