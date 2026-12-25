@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { fiscalDocuments, fiscalOutbox } from '../../db/schema.js';
 
 /**
@@ -18,13 +18,13 @@ export const ordinaryDocumentNumber = sql<string | null>`NULLIF((
 ), ${fiscalDocuments.documentNumber})`;
 
 /**
- * Orders the attempts of a document, signed one first. A retry made with a slow
- * clock sorts before the attempt it replaces, so the date alone cannot tell.
+ * Orders the attempts of a document, signed one first, then the last one inserted.
+ * A retry made with a slow clock is dated before the attempt it replaces, so no
+ * date can tell; a manual retry copies the last one inserted too.
  */
 export const signedAttemptFirst = [
   sql`${fiscalOutbox.cufe} IS ${fiscalDocuments.cufe} DESC`,
-  desc(fiscalOutbox.createdAt),
-  desc(fiscalOutbox.id),
+  sql`${fiscalOutbox}.rowid DESC`,
 ];
 
 /**

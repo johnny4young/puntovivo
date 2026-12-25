@@ -31,10 +31,10 @@ import {
 } from '../../../db/schema.js';
 import { roundMoney } from '../../../lib/money.js';
 import { CONSUMIDOR_FINAL } from '../cufe.js';
-import type { FiscalBuyerProfile, FiscalPosRegister } from '../adapter.js';
+import type { FiscalAdapterIssueInput, FiscalBuyerProfile, FiscalPosRegister } from '../adapter.js';
 import type { ResolvedBuyer, ResolvedLine } from './types.js';
 import type { FiscalDocumentSource } from '../../../db/schema.js';
-import { abbrToDianCode } from './helpers.js';
+import { abbrToDianCode, splitIssueTimestamp } from './helpers.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 
 /** The customer form stores the catalog code and older rows the id, so a lookup accepts both. */
@@ -229,6 +229,28 @@ export function resolveCreditDueDate(
     .get()?.dueDate;
   if (!dueDate) return undefined;
   return dueDate < issueDate ? issueDate : dueDate;
+}
+
+/**
+ * Moves an unsent input to the time it is really issued. The due date of a sale
+ * is read again from its receivable, because an earlier correction made with a
+ * wrong clock may have raised it; a note repeats its original's.
+ */
+export function restampIssueInput<
+  T extends Pick<FiscalAdapterIssueInput, 'tenantId' | 'source' | 'sourceId' | 'creditDueDate'>,
+>(
+  tx: DatabaseInstance,
+  input: T,
+  now: Date,
+  timeZone: string
+): T & { issueDate: string; issueTime: string } {
+  const stamp = splitIssueTimestamp(now, timeZone);
+  const { tenantId, source, sourceId, creditDueDate } = input;
+  if (source !== 'sale' || creditDueDate === undefined) return { ...input, ...stamp };
+  const dueDate =
+    resolveCreditDueDate(tx, tenantId, sourceId, stamp.issueDate) ??
+    (creditDueDate < stamp.issueDate ? stamp.issueDate : creditDueDate);
+  return { ...input, ...stamp, creditDueDate: dueDate };
 }
 
 /** Drawer, cashier and site that rang the sale, or undefined for a sale without a drawer. */

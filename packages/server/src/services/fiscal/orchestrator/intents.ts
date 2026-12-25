@@ -54,7 +54,6 @@ import {
   readLiveTenantSettings,
   resolveOriginalSaleDocumentKind,
   resolveOriginalSaleFiscalDocument,
-  restampIssueInput,
   splitIssueTimestamp,
 } from './helpers.js';
 import {
@@ -70,6 +69,7 @@ import {
   resolveCreditDueDate,
   resolvePaymentMethods,
   resolvePosRegister,
+  restampIssueInput,
   type FiscalMonetarySnapshot,
 } from './snapshots.js';
 import {
@@ -582,6 +582,7 @@ export function rearmConfigurationBlockedIntents(
 
 /** Moves a clock-skew blocked intent to the current time, the moment it is really issued. */
 export function restampClockSkewIntentPayload(
+  tx: DatabaseInstance,
   payload: FiscalEmissionIntentPayloadV1,
   now: Date,
   timezone: string
@@ -589,7 +590,7 @@ export function restampClockSkewIntentPayload(
   return {
     ...payload,
     requestedAt: now.toISOString(),
-    adapterInput: restampIssueInput(payload.adapterInput, now, timezone),
+    adapterInput: restampIssueInput(tx, payload.adapterInput, now, timezone),
   };
 }
 
@@ -638,7 +639,7 @@ export function rearmClockSkewBlockedIntents(
     if (!isPlainRecord(row.lastError) || row.lastError.reason !== 'clock_skew_exceeded') continue;
     if (!isIntentPayloadV1(row.payload) || row.payload.countryCode !== args.countryCode) continue;
 
-    const restamped = restampClockSkewIntentPayload(row.payload, nowDate, timezone);
+    const restamped = restampClockSkewIntentPayload(tx, row.payload, nowDate, timezone);
     tx.update(fiscalEmissionIntents)
       .set({
         payload: restamped as unknown as Record<string, unknown>,

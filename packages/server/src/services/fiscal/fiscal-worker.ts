@@ -82,11 +82,8 @@ import { resolveFiscalHashEnvironment, withLiveFiscalSecrets } from './issuer-co
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
 import { projectFiscalDocumentAccepted } from '../events/projector.js';
 import { isModuleActiveInSettings } from '../modules/manifest.js';
-import {
-  hydrateLegacyHeaderCharges,
-  readLiveTenantSettings,
-  restampIssueInput,
-} from './orchestrator/helpers.js';
+import { hydrateLegacyHeaderCharges, readLiveTenantSettings } from './orchestrator/helpers.js';
+import { restampIssueInput } from './orchestrator/snapshots.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import {
   findClockSkewBlockedIntentProvider,
@@ -797,7 +794,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         // Stored before signing, so every later attempt signs the same issue time.
         const restampedAt = new Date(now());
         const locale = await resolveTenantLocale(db, row.tenantId);
-        adapterInput = restampIssueInput(adapterInput, restampedAt, locale.timezone);
+        adapterInput = restampIssueInput(db, adapterInput, restampedAt, locale.timezone);
         const restampedPayload: FiscalOutboxPayload = { ...payload, adapterInput };
         db.transaction(
           tx => {
