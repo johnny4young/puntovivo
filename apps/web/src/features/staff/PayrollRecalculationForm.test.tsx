@@ -216,15 +216,36 @@ describe('PayrollRecalculationForm', () => {
         prepare(after, 'b'.repeat(64));
         refetched();
         expect(screen.getByLabelText(label)).toHaveValue(after);
+        // Both amounts were reviewed for the previous days, so they must be entered again.
+        const base = screen.getByLabelText('Reviewed contribution base (COP)');
+        const withholding = screen.getByLabelText('Withholding amount (COP)');
+        expect(base).toHaveValue('');
+        expect(withholding).toHaveValue('');
+        await user.type(withholding, '0');
         await calculate(user);
-        expect(onSubmit.mock.calls[0]![0][0]).toMatchObject({ [field]: Number(after) });
+        expect(onSubmit).not.toHaveBeenCalled();
+        expect(screen.getByText(/complete every displayed value/)).toBeInTheDocument();
+        await user.type(base, '900000');
+        await calculate(user);
+        expect(onSubmit.mock.calls[0]![0][0]).toMatchObject({
+          [field]: Number(after),
+          contributionBaseAmount: 900_000,
+        });
         expect(onSubmit.mock.calls[0]![1]).toBe('b'.repeat(64));
-        // A value typed by the administrator is a decision: later proposals do not replace it.
+        // A typed count is never replaced by a later proposal: it is asked for again.
         await user.clear(screen.getByLabelText(label));
         await user.type(screen.getByLabelText(label), '2');
-        prepare(before, 'c'.repeat(64));
+        prepare(after, 'c'.repeat(64));
         refetched();
         expect(screen.getByLabelText(label)).toHaveValue('2');
+        expect(base).toHaveValue('900000');
+        prepare(before, 'd'.repeat(64));
+        refetched();
+        expect(screen.getByLabelText(label)).toHaveValue('');
+        await user.type(base, '800000');
+        await user.type(withholding, '0');
+        await calculate(user);
+        expect(onSubmit).toHaveBeenCalledTimes(1);
       } finally {
         mocks.preparation = original;
       }

@@ -300,6 +300,28 @@ function insertShift(id: string, userId: string, from: string, until: string): v
     .run(id, userId, from, until);
 }
 
+/** End the seeded contract on August 31 and start another one the same day. */
+function continueContractOnDay31(
+  userId: string,
+  basis: 'monthly' | 'hourly',
+  predecessorId: string | null
+): void {
+  sqlite()
+    .prepare(
+      `UPDATE employment_contracts SET effective_until='2026-08-31', version=version+1 WHERE id=?`
+    )
+    .run(`contract-${userId}`);
+  sqlite()
+    .prepare(
+      `INSERT INTO employment_contracts(
+        id,tenant_id,user_id,site_id,position,effective_from,time_zone,currency_code,
+        pay_basis,pay_amount,version,predecessor_id,created_by_user_id,updated_by_user_id
+      ) VALUES ('contract-next','tenant',?,'site','Operator','2026-08-31',
+        'America/Bogota','COP',?,?,1,?,'admin','admin')`
+    )
+    .run(userId, basis, basis === 'monthly' ? 2_500_000 : 12_000, predecessorId);
+}
+
 function hourly(userId: string, seconds: number, transportAssistanceDays: number | null) {
   return settlement(userId, {
     payrollDays: null,
@@ -1021,23 +1043,30 @@ describe('límite de días pagables por periodo', () => {
     await settle('2026-08-01', '2026-08-16');
     // One unpaid absence leaves a day of August free.
     await settle('2026-08-16', '2026-08-31', 14);
-    sqlite()
-      .prepare(
-        `UPDATE employment_contracts SET effective_until='2026-08-31', version=version+1
-         WHERE id='contract-monthly-a'`
-      )
-      .run();
-    sqlite()
-      .prepare(
-        `INSERT INTO employment_contracts(
-          id,tenant_id,user_id,site_id,position,effective_from,time_zone,currency_code,
-          pay_basis,pay_amount,version,predecessor_id,created_by_user_id,updated_by_user_id
-        ) VALUES ('contract-raise','tenant','monthly-a','site','Operator','2026-08-31',
-          'America/Bogota','COP','monthly',2500000,1,?,'admin','admin')`
-      )
-      .run(predecessorId);
+    continueContractOnDay31('monthly-a', 'monthly', predecessorId);
     expect(await settle('2026-08-31', '2026-09-16')).toBe(15);
     expect(await settle('2026-09-16', '2026-10-01')).toBe(15);
+  });
+
+  it.each([
+    ['paga el día a quien pasa de hora a salario mensual', 'monthly', 16],
+    ['no suma transporte a quien sigue por hora', 'hourly', 15],
+  ] as const)('con un contrato nuevo el día 31, %s', async (_case, basis, max) => {
+    seedWorker('hourly-a', 'hourly', 10_000, { transport: true });
+    insertShift('s1', 'hourly-a', '2026-08-03T13:00:00.000Z', '2026-08-03T21:00:00.000Z');
+    const august = await regularRun((await period('2026-08-01', '2026-08-31', '2026-08-31')).id);
+    await approveRun(august, [hourly('hourly-a', 8 * 3_600, 1)]);
+    continueContractOnDay31('hourly-a', basis, 'contract-hourly-a');
+    const next = await regularRun((await period('2026-08-31', '2026-09-16', '2026-09-16')).id);
+
+    const { employee } = await preparedEmployee(next.id);
+    await approveRun(next, [
+      basis === 'monthly'
+        ? settlement('hourly-a', { payrollDays: max, contributionBaseAmount: 1_000_000 })
+        : { ...hourly('hourly-a', 0, max), contributionBaseAmount: 0 },
+    ]);
+
+    expect(employee.payableDays).toMatchObject({ maxPayrollDays: max, maxTransportDays: max });
   });
 
   it('reconoce el día 31 a quien ingresa ese día y permite revisar la corrida', async () => {

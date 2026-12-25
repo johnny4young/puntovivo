@@ -1,5 +1,5 @@
 /** Payable days under Colombia's 30-day commercial month, shared by preparation and review. */
-import { and, eq, gt, inArray, isNull, like, lt, ne, notExists } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, like, lt, ne, notExists, or } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
@@ -237,7 +237,8 @@ export function loadSettledPayrollDays(
 
 /**
  * Dates on day 31 when each employee was hired. A contract that continues another one, by
- * replacement or back to back, is not a hire: its month already counts 30 days.
+ * replacement or back to back, is not a hire: its month already counts 30 days. Moving from
+ * hourly to monthly pay counts as one, because the hourly contract never paid that day.
  */
 export function loadDay31Hires(
   db: DatabaseInstance,
@@ -265,7 +266,8 @@ export function loadDay31Hires(
                 eq(previous.tenantId, tenantId),
                 eq(previous.userId, employmentContracts.userId),
                 isNull(previous.voidedAt),
-                eq(previous.effectiveUntil, employmentContracts.effectiveFrom)
+                eq(previous.effectiveUntil, employmentContracts.effectiveFrom),
+                or(eq(previous.payBasis, 'monthly'), eq(employmentContracts.payBasis, 'hourly'))
               )
             )
         )
