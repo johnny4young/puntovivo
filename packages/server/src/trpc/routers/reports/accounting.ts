@@ -7,7 +7,7 @@
  * sale from an earlier range by the void itself, and store credit issued
  * by a void by its movement time. A sale voided inside the same range is
  * omitted together with its void. A resolved transfer difference is its
- * own voucher, dated by the resolution so a filed period never changes.
+ * own voucher, dated by the resolution: a later one never changes a filed period.
  * Each event carries the source sale's frozen lines and tenders plus the
  * event's emitted fiscal document reference when one exists. The client builds the vendor-specific
  * files (Siigo template, balanced journal entries, generic CSV) from
@@ -395,6 +395,7 @@ export const accountingReportsRouter = router({
           ...saleHeaderColumns,
           eventId: auditLogs.id,
           after: auditLogs.after,
+          redactedAt: auditLogs.redactedAt,
           tenderId: salePayments.id,
           status: sales.status,
           voidedAt,
@@ -424,19 +425,31 @@ export const accountingReportsRouter = router({
           )
         );
     // No SQL limit: rows are dropped after parsing, so one could hide valid events.
-    const resolutionRows = await selectTransferResolutions(
-      sql<string>`${auditLogs.createdAt}`,
-      inArray(sales.status, ['completed', 'voided']),
-      gte(auditLogs.createdAt, startIso),
-      lt(auditLogs.createdAt, endExclusiveIso)
-    );
-    const voidedResolutionRows = await selectTransferResolutions(
-      voidedAt,
-      eq(sales.status, 'voided'),
-      lt(auditLogs.createdAt, startIso),
-      gte(voidedAt, startIso),
-      lt(voidedAt, endExclusiveIso)
-    );
+    const resolutionRows = input.includeTransferDifferences
+      ? await selectTransferResolutions(
+          sql<string>`${auditLogs.createdAt}`,
+          inArray(sales.status, ['completed', 'voided']),
+          gte(auditLogs.createdAt, startIso),
+          lt(auditLogs.createdAt, endExclusiveIso)
+        )
+      : [];
+    const voidedResolutionRows = input.includeTransferDifferences
+      ? await selectTransferResolutions(
+          voidedAt,
+          eq(sales.status, 'voided'),
+          lt(auditLogs.createdAt, startIso),
+          gte(voidedAt, startIso),
+          lt(voidedAt, endExclusiveIso)
+        )
+      : [];
+    // Retention erases the amount for good, so the export can only say which sales to check.
+    const erasedTransferResolutions = [
+      ...new Set(
+        [...resolutionRows, ...voidedResolutionRows]
+          .filter(row => row.redactedAt !== null)
+          .map(row => row.saleNumber)
+      ),
+    ].sort((a, b) => a.localeCompare(b));
     // Completing a draft replaces its tenders: a resolution of one that is gone books nothing.
     const readLiveDifference = (row: (typeof resolutionRows)[number]) => {
       const difference = readTransferDifference(row.after, row.saleId);
@@ -929,6 +942,6 @@ export const accountingReportsRouter = router({
       };
     });
 
-    return { vouchers, truncated };
+    return { vouchers, truncated, erasedTransferResolutions };
   }),
 });

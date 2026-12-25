@@ -437,6 +437,7 @@
       "fiscalStatus": "Estado fiscal"
     },
     "unreconciled": "{{count}} venta(s) tienen impuestos que no cuadran con sus líneas ({{sales}}). Exportarlas clasificaría impuesto como ingreso; resuélvalas antes de exportar.",
+    "erasedTransfers": "{{count}} venta(s) tienen una transferencia resuelta que la auditoría ya no guarda ({{sales}}). Si hubo diferencia, no se incluye en estos archivos; verifique el banco.",
     "paymentUnreconciled": "{{count}} devolución(es) no cuadran con sus destinos de pago registrados ({{sales}}). Exportarlas inventaría dinero o lo movería entre cuentas; repare los registros antes de exportar.",
     "siigoCollision": "Dos ventas de sedes distintas comparten el mismo número de factura ({{consecutives}}) y Siigo las uniría en un solo documento. Exporte una sede a la vez con el filtro de sede."
   }

@@ -46,13 +46,18 @@ function cloneAccounts(accounts: AccountingPucAccounts): AccountingPucAccounts {
   return { ...accounts, paymentMethods: { ...accounts.paymentMethods } };
 }
 
+/** An older server omits the newer accounts and rejects them on save; the journal uses defaults. */
+function knownLedgerKeys(accounts: AccountingPucAccounts) {
+  return LEDGER_ACCOUNT_KEYS.filter(key => accounts[key] !== undefined);
+}
+
 function accountsAreValid(
   accounts: AccountingPucAccounts | null
 ): accounts is AccountingPucAccounts {
   if (!accounts) return false;
   return [
     ...Object.values(accounts.paymentMethods),
-    ...LEDGER_ACCOUNT_KEYS.map(key => accounts[key] ?? ''),
+    ...knownLedgerKeys(accounts).map(key => accounts[key] ?? ''),
   ].every(account => PUC_CODE_PATTERN.test(account));
 }
 
@@ -144,6 +149,7 @@ export function AccountingExportPage() {
     () => ({
       from: fromDate,
       to: toDate,
+      includeTransferDifferences: true,
       ...(selectedSiteId ? { siteId: selectedSiteId } : {}),
     }),
     [fromDate, toDate, selectedSiteId]
@@ -164,6 +170,8 @@ export function AccountingExportPage() {
     [validRange, vouchersQuery.data]
   );
   const truncated = validRange && (vouchersQuery.data?.truncated ?? false);
+
+  const erasedTransfers = validRange ? (vouchersQuery.data?.erasedTransferResolutions ?? []) : [];
 
   const totals = useMemo(() => summarizeAccountingVouchers(vouchers), [vouchers]);
 
@@ -443,7 +451,7 @@ export function AccountingExportPage() {
             <fieldset>
               <legend className="label">{t('accounting.settings.ledgerAccounts')}</legend>
               <div className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {LEDGER_ACCOUNT_KEYS.map(key => (
+                {knownLedgerKeys(accountsDraft).map(key => (
                   <label className="block" key={key}>
                     <span className="text-xs font-medium text-secondary-600">
                       {t(`accounting.settings.fields.${key}`)}
@@ -562,6 +570,18 @@ export function AccountingExportPage() {
               .slice(0, 5)
               .map(voucher => voucher.saleNumber)
               .join(', '),
+          })}
+        </div>
+      ) : null}
+      {erasedTransfers.length > 0 ? (
+        <div
+          className="rounded-2xl border border-warning-300/70 bg-warning-50 px-4 py-3 text-sm text-warning-900"
+          role="alert"
+          data-testid="accounting-erased-transfers"
+        >
+          {t('accounting.erasedTransfers', {
+            count: erasedTransfers.length,
+            sales: erasedTransfers.slice(0, 5).join(', '),
           })}
         </div>
       ) : null}

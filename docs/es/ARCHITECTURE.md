@@ -825,9 +825,12 @@ ambos pagos como pasivos con clientes en lugar de efectivo externo.
 
 Una diferencia de transferencia resuelta nunca reescribe la venta en la
 exportación contable: un faltante aceptado o un sobrante conservado es un
-comprobante aparte, fechado en su resolución, así que un periodo ya entregado no
-cambia. Una anulación posterior revierte el faltante en la fecha de la anulación,
-y el archivo de facturas siempre conserva el valor de la factura.
+comprobante aparte, fechado en su resolución, así que resolverla después nunca
+cambia un periodo ya entregado. Una anulación posterior revierte el faltante en la
+fecha de la anulación, y el archivo de facturas siempre conserva el valor de la
+factura. Cuando la retención de auditoría ya borró una resolución, su valor se
+pierde: la exportación nombra las ventas afectadas en lugar de omitir la
+diferencia en silencio.
 
 Los reembolsos parciales distribuyen cada nuevo importe frente a la capacidad
 restante de los pagos originales, usando límites acumulados exactos en centavos

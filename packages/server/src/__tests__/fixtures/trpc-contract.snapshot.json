@@ -2726,7 +2726,7 @@
   {
     "path": "reports.accounting.vouchers",
     "kind": "query",
-    "input": "object{from:string,limit?:integer[min=1,max=5000]=2000,siteId?:string[minLength=1],to:string}",
+    "input": "object{from:string,includeTransferDifferences?:boolean,limit?:integer[min=1,max=5000]=2000,siteId?:string[minLength=1],to:string}",
     "output": "inferred"
   },
   {
