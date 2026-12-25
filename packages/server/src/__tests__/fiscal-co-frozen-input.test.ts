@@ -482,6 +482,7 @@ describe('credit due date', () => {
   it.each([
     ['created last', 60_000, null],
     ['signed, though a slow clock created it first', -60_000, 'signed'],
+    ['inserted last, though a corrected clock dated it first', -60_000, null],
   ] as const)('uses the attempt %s', async (_label, offsetMs, signed) => {
     const sale = await sellOnCredit(30);
     const original = await waitForDocument(sale.id, 'DEE');

@@ -1232,6 +1232,87 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     }
   );
 
+  // A retry made while the clock is a year ahead raises the due date; the next correction undoes it.
+  it('re-arming a sale intent again returns to the agreed due date', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const intentId = await seedClockBlockedIntent(h, 'CS-DUE-TWICE');
+    const db = getDatabase();
+    const readRow = () =>
+      db
+        .select({ payload: fiscalEmissionIntents.payload, saleId: fiscalEmissionIntents.saleId })
+        .from(fiscalEmissionIntents)
+        .where(eq(fiscalEmissionIntents.id, intentId))
+        .get()!;
+    const adapterInput = () => readRow().payload.adapterInput as FiscalAdapterIssueInput;
+    const receivable = seedReceivable(h, readRow().saleId, '2099-12-31');
+    patchIntentPayload(intentId, {
+      adapterInput: { ...adapterInput(), creditDueDate: '2099-12-31' },
+    });
+    const rearm = (now: Date) =>
+      db.transaction(
+        tx => rearmClockSkewBlockedIntents(tx, { tenantId: h.tenantId, countryCode: 'CO', now }),
+        { behavior: 'immediate' }
+      );
+
+    expect(rearm(new Date('2100-06-01T15:00:00Z'))).toBe(1);
+    expect(adapterInput()).toMatchObject({
+      issueDate: '2100-06-01',
+      creditDueDate: '2100-06-01',
+    });
+    db.update(fiscalEmissionIntents)
+      .set({ status: 'blocked', lastError: { reason: 'clock_skew_exceeded' } })
+      .where(eq(fiscalEmissionIntents.id, intentId))
+      .run();
+    expect(rearm(new Date('2099-01-15T15:00:00Z'))).toBe(1);
+    expect(adapterInput()).toMatchObject({
+      issueDate: '2099-01-15',
+      creditDueDate: '2099-12-31',
+    });
+    expect(receivable()).toBe('2099-12-31');
+  });
+
+  it.each([
+    ['the agreed one', '2099-12-31', '2099-12-31'],
+    // Without a receivable to read, the stored date is the only evidence left.
+    ['the stored one when the receivable has none', null, '2100-06-01'],
+  ])(
+    'restamping a queued document whose due date was raised uses %s',
+    async (_label, agreed, dueDate) => {
+      const h = await seedTenant({
+        lastClockSkewMs: 0,
+        lastClockSkewMeasuredAt: new Date().toISOString(),
+      });
+      const documentId = await enqueueSale(h, 'CS-DUE-RAISED');
+      const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
+      seedReceivable(h, payload.adapterInput.sourceId, agreed);
+      patchOutboxInput(documentId, { issueDate: '2100-06-01', creditDueDate: '2100-06-01' });
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const probe = { value: 600_000 };
+      const clock = { nowMs: Date.now() };
+      const { worker } = workerHarness(
+        async input => {
+          inputs.push(input);
+          return accepted(input);
+        },
+        probe,
+        clock
+      );
+      measureSkew(h.tenantId, 600_000, clock.nowMs);
+      await worker.tickOnce(h.tenantId);
+      probe.value = 5_000;
+      clock.nowMs += 120_000;
+      makeDue(documentId);
+      await worker.tickOnce(h.tenantId);
+
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]!.issueDate).not.toBe('2100-06-01');
+      expect(inputs[0]!.creditDueDate).toBe(dueDate);
+    }
+  );
+
   /** Merges fields into the frozen input of a document with a single attempt. */
   function patchOutboxInput(documentId: string, patch: Partial<FiscalAdapterIssueInput>) {
     const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
