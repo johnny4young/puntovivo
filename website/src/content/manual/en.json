@@ -1428,7 +1428,7 @@
         {
           "id": "mayorista-faq-contabilidad",
           "q": "Can I hand off sales data to my accountant for Siigo, Alegra, or World Office?",
-          "a": "Yes. Billing and control includes Accountant export (Siigo CSV automatically zipped in 500-row chunks, Alegra journal entries with editable PUC accounts, and generic detailed CSV). Company-specific codes stay blank on purpose so your accountant maps and tests them before live import."
+          "a": "Yes. Billing and control includes Accountant export (Siigo CSV automatically zipped in 500-row chunks, Alegra journal entries with editable PUC accounts, and generic detailed CSV). Company-specific codes stay blank on purpose so your accountant maps and tests them before live import. If you accept a transfer shortfall or keep a transfer surplus, the difference goes in the journal entries as its own voucher, dated the day you resolved it; the Siigo CSV keeps the invoice value. Confirm the PUC accounts for transfer shortfall and surplus with your accountant."
         }
       ],
       "check": "When exporting to Siigo across multiple sites, ensure sites do not share overlapping invoice consecutives—or export one site at a time using the site filter.",

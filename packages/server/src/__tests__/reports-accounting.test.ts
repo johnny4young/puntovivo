@@ -39,7 +39,12 @@ import {
 } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
 import { issueStoreCreditForVoid } from '../services/store-credit.js';
-import { writeAuditLog } from '../services/audit-logs.js';
+import { redactAuditLogPayloads, writeAuditLog } from '../services/audit-logs.js';
+import { registerManualDeposit } from '../services/payments/transfer-reconciliation.js';
+import { computeComprehensiveDayCloseReport } from '../services/reports/comprehensive-day-close.js';
+import { calendarDayInTimeZone } from '../services/reports/day-window.js';
+import type { TransferReconciliationResolution } from '../trpc/schemas/payments.js';
+import type { AccountingVoucher } from '../trpc/routers/reports/accounting.js';
 import type { Context } from '../trpc/context.js';
 
 let server: PuntovivoServer;
@@ -223,7 +228,7 @@ interface SaleSeed {
     taxAmount: number;
     total: number;
   }>;
-  payments?: Array<{ id: string; method: string; amount: number }>;
+  payments?: Array<{ id: string; method: string; amount: number; confirmationStatus?: 'pending' }>;
 }
 
 async function insertSale(harness: Harness, seed: SaleSeed): Promise<void> {
@@ -274,6 +279,7 @@ async function insertSale(harness: Harness, seed: SaleSeed): Promise<void> {
       saleId: seed.id,
       method: payment.method as 'cash',
       amount: payment.amount,
+      ...(payment.confirmationStatus ? { confirmationStatus: payment.confirmationStatus } : {}),
       createdAt: seed.createdAt,
     });
   }
@@ -305,6 +311,8 @@ describe('reports.accounting settings', () => {
     loyalty: '280507',
     refunds: '417596',
     rounding: '429582',
+    transferShortfall: '539596',
+    transferSurplus: '429506',
   };
 
   it('round-trips versioned PUC accounts and the tenant-owned site preference', async () => {
@@ -321,6 +329,8 @@ describe('reports.accounting settings', () => {
         iva: '240802',
         storeCredit: '280505',
         loyalty: '280505',
+        transferShortfall: '539595',
+        transferSurplus: '429505',
       },
     });
 
@@ -345,6 +355,23 @@ describe('reports.accounting settings', () => {
     await caller.reports.accounting.updateAccounts(withoutRounding);
 
     expect((await caller.reports.accounting.settings()).accounts.rounding).toBe('429582');
+  });
+
+  it('conserva las cuentas de diferencias de transferencia cuando un guardado las omite', async () => {
+    const harness = await seedHarness('settings-transfer');
+    const caller = appRouter.createCaller(buildCtx(harness.tenantId, harness.adminId, 'admin'));
+    await caller.reports.accounting.updateAccounts(customAccounts);
+
+    const { transferShortfall: _shortfall, transferSurplus: _surplus, ...older } = customAccounts;
+    await caller.reports.accounting.updateAccounts({ ...older, income: '413597' });
+
+    expect((await caller.reports.accounting.settings()).accounts).toEqual({
+      ...customAccounts,
+      income: '413597',
+    });
+    await expect(
+      caller.reports.accounting.updateAccounts({ ...customAccounts, transferShortfall: '0539' })
+    ).rejects.toThrow(/starting from 1 to 9/);
   });
 
   it('rejects malformed accounts, foreign sites and non-admin access', async () => {
@@ -1327,5 +1354,454 @@ describe('reports.accounting.vouchers', () => {
     });
     const voucher = result.vouchers.find(v => v.saleNumber === 'VTA-800001');
     expect(voucher?.roundingAdjustment).toBe(6);
+  });
+});
+
+describe('reports.accounting.vouchers con diferencias de transferencia', () => {
+  type DifferenceKind = Extract<AccountingVoucher['kind'], `transfer_${string}`>;
+  const BANK_DIRECTION: Record<DifferenceKind, 1 | -1> = {
+    transfer_shortfall: -1,
+    transfer_surplus: 1,
+    transfer_shortfall_void: 1,
+  };
+  const JUNE = { from: '2026-06-01', to: '2026-06-30' };
+  const JULY = { from: '2026-07-01', to: '2026-07-31' };
+  const AUGUST = { from: '2026-08-01', to: '2026-08-31' };
+
+  const adminCaller = (harness: Harness) =>
+    appRouter.createCaller(buildCtx(harness.tenantId, harness.adminId, 'admin'));
+
+  const isDifference = (
+    voucher: AccountingVoucher
+  ): voucher is AccountingVoucher & { kind: DifferenceKind } =>
+    voucher.kind.startsWith('transfer_');
+
+  /** Net transfer money the vouchers book, with each kind's bank direction applied. */
+  const netTransfer = (vouchers: AccountingVoucher[]): number =>
+    vouchers.reduce((sum, voucher) => {
+      const direction = isDifference(voucher)
+        ? BANK_DIRECTION[voucher.kind]
+        : voucher.kind === 'sale'
+          ? 1
+          : -1;
+      return voucher.payments
+        .filter(payment => payment.method === 'transfer')
+        .reduce((total, payment) => total + payment.amount * direction, sum);
+    }, 0);
+
+  async function insertTransferSale(
+    harness: Harness,
+    seed: {
+      id: string;
+      tenders: number[];
+      createdAt?: string;
+      status?: SaleSeed['status'];
+      cashSessionId?: string;
+    }
+  ): Promise<{ saleId: string; saleNumber: string; tenderIds: string[] }> {
+    const saleId = `racc-ts-${seed.id}`;
+    const total = seed.tenders.reduce((sum, amount) => sum + amount, 0);
+    const tenderIds = seed.tenders.map((_, index) => `racc-tp-${seed.id}-${index}`);
+    await insertSale(harness, {
+      id: saleId,
+      saleNumber: `VTA-T-${seed.id}`,
+      createdAt: seed.createdAt ?? '2026-06-15T15:00:00.000Z',
+      cashSessionId: seed.cashSessionId ?? harness.sessionAId,
+      status: seed.status ?? 'completed',
+      subtotal: total,
+      taxAmount: 0,
+      total,
+      lines: [{ id: `racc-tl-${seed.id}`, taxKind: 'iva', taxRate: 0, taxAmount: 0, total }],
+      payments: seed.tenders.map((amount, index) => ({
+        id: tenderIds[index]!,
+        method: 'transfer',
+        amount,
+        confirmationStatus: 'pending',
+      })),
+    });
+    return { saleId, saleNumber: `VTA-T-${seed.id}`, tenderIds };
+  }
+
+  function writeSaleAudit(
+    harness: Harness,
+    row: {
+      id?: string;
+      saleId: string;
+      createdAt: string;
+      action?: 'sale.void' | 'sale_payment.transfer_reconciliation_resolved';
+      after?: Record<string, unknown>;
+    }
+  ): string {
+    return getDatabase().transaction(tx =>
+      writeAuditLog({
+        tx: tx as unknown as ReturnType<typeof getDatabase>,
+        ...(row.id ? { id: row.id } : {}),
+        tenantId: harness.tenantId,
+        actorId: harness.adminId,
+        action: row.action ?? 'sale_payment.transfer_reconciliation_resolved',
+        resourceType: 'sale',
+        resourceId: row.saleId,
+        ...(row.after ? { after: row.after } : {}),
+        createdAt: row.createdAt,
+      })
+    );
+  }
+
+  const shortfall = (salePaymentId: string, amount: unknown) => ({
+    salePaymentId,
+    resolution: 'accept_shortfall',
+    newStatus: 'manual_confirmed',
+    shortfallAcceptedAmount: amount,
+    surplusResolvedAmount: 0,
+  });
+  const surplusKept = (salePaymentId: string, amount: unknown) => ({
+    salePaymentId,
+    resolution: 'surplus_kept',
+    newStatus: 'manual_confirmed',
+    shortfallAcceptedAmount: 0,
+    surplusResolvedAmount: amount,
+  });
+
+  /** What each resolution books. A new resolution does not compile until it is decided here. */
+  const ACCOUNTING_BY_RESOLUTION: Record<
+    TransferReconciliationResolution,
+    {
+      tender: number;
+      deposit: number | null;
+      event: { kind: DifferenceKind; amount: number } | null;
+      /** Null when no money was confirmed, so the export makes no promise about the bank. */
+      netBank: number | null;
+    }
+  > = {
+    accept_shortfall: {
+      tender: 200_000,
+      deposit: 150_000,
+      event: { kind: 'transfer_shortfall', amount: 50_000 },
+      netBank: 150_000,
+    },
+    surplus_kept: {
+      tender: 100_000,
+      deposit: 110_000,
+      event: { kind: 'transfer_surplus', amount: 10_000 },
+      netBank: 110_000,
+    },
+    surplus_refunded: { tender: 100_000, deposit: 110_000, event: null, netBank: 100_000 },
+    reject: { tender: 40_000, deposit: null, event: null, netBank: null },
+    void_deposit: { tender: 60_000, deposit: 30_000, event: null, netBank: null },
+  };
+
+  /** Runs the real services, so the test reads the payload production writes. */
+  async function depositAndResolve(
+    harness: Harness,
+    args: {
+      saleId: string;
+      tenderId: string;
+      deposit: number | null;
+      resolution: TransferReconciliationResolution;
+    }
+  ): Promise<void> {
+    const db = getDatabase();
+    if (args.deposit === null) {
+      await db
+        .update(salePayments)
+        .set({ confirmationStatus: 'needs_reconciliation' })
+        .where(eq(salePayments.id, args.tenderId));
+    } else {
+      registerManualDeposit(db, {
+        tenantId: harness.tenantId,
+        siteId: harness.siteAId,
+        actorId: harness.adminId,
+        saleId: args.saleId,
+        salePaymentId: args.tenderId,
+        verifiedAmount: args.deposit,
+        reference: null,
+        valueDate: null,
+        note: null,
+        idempotencyKey: `dep-${args.tenderId}`,
+      });
+    }
+    await adminCaller(harness).payments.resolveTransferReconciliation({
+      siteId: harness.siteAId,
+      saleId: args.saleId,
+      salePaymentId: args.tenderId,
+      resolution: args.resolution,
+      note: 'Resolución de prueba',
+      idempotencyKey: `res-${args.tenderId}`,
+      ...(args.resolution === 'void_deposit' ? { voidDepositKey: `dep-${args.tenderId}` } : {}),
+    });
+  }
+
+  it.each(Object.entries(ACCOUNTING_BY_RESOLUTION))(
+    'contabiliza la resolución %s sin tocar el comprobante de la venta',
+    async (resolution, expected) => {
+      const harness = await seedHarness(`tr-${resolution}`);
+      const from = calendarDayInTimeZone(new Date(), 'America/Bogota');
+      const { saleId, tenderIds } = await insertTransferSale(harness, {
+        id: resolution,
+        tenders: [expected.tender],
+        createdAt: new Date().toISOString(),
+      });
+      const caller = adminCaller(harness);
+      const range = () => ({ from, to: calendarDayInTimeZone(new Date(), 'America/Bogota') });
+      const before = await caller.reports.accounting.vouchers(range());
+
+      await depositAndResolve(harness, {
+        saleId,
+        tenderId: tenderIds[0]!,
+        deposit: expected.deposit,
+        resolution: resolution as TransferReconciliationResolution,
+      });
+
+      const { vouchers } = await caller.reports.accounting.vouchers(range());
+      expect(vouchers.filter(voucher => voucher.kind === 'sale')).toEqual(before.vouchers);
+      expect(
+        vouchers
+          .filter(isDifference)
+          .map(({ kind, payments }) => ({ kind, amount: payments[0]?.amount }))
+      ).toEqual(expected.event ? [expected.event] : []);
+      if (expected.netBank !== null) expect(netTransfer(vouchers)).toBe(expected.netBank);
+    }
+  );
+
+  it('coincide con lo confirmado en el cierre del día cuando se acepta un faltante', async () => {
+    const harness = await seedHarness('tr-close');
+    const { saleId, tenderIds } = await insertTransferSale(harness, {
+      id: 'close',
+      tenders: [200_000],
+      createdAt: new Date().toISOString(),
+    });
+    const date = calendarDayInTimeZone(new Date(), 'America/Bogota');
+    await depositAndResolve(harness, {
+      saleId,
+      tenderId: tenderIds[0]!,
+      deposit: 150_000,
+      resolution: 'accept_shortfall',
+    });
+
+    const close = await computeComprehensiveDayCloseReport(getDatabase(), {
+      tenantId: harness.tenantId,
+      date,
+    });
+    const { vouchers } = await adminCaller(harness).reports.accounting.vouchers({
+      from: date,
+      to: date,
+    });
+    expect(close.transferConfirmations?.confirmed).toBe(150_000);
+    expect(netTransfer(vouchers)).toBe(close.transferConfirmations?.confirmed);
+  });
+
+  it('fecha la diferencia en la resolución y no cambia el mes de la venta', async () => {
+    const harness = await seedHarness('tr-period');
+    const { saleId, saleNumber, tenderIds } = await insertTransferSale(harness, {
+      id: 'period',
+      tenders: [200_000],
+    });
+    const caller = adminCaller(harness);
+    const juneBefore = await caller.reports.accounting.vouchers(JUNE);
+    expect(juneBefore.vouchers).toHaveLength(1);
+
+    // Bogotá is UTC-5: already 1 August in UTC, still 31 July for the tenant.
+    const resolvedAt = '2026-08-01T03:30:00.000Z';
+    const eventId = writeSaleAudit(harness, {
+      saleId,
+      createdAt: resolvedAt,
+      after: shortfall(tenderIds[0]!, 50_000),
+    });
+
+    expect(await caller.reports.accounting.vouchers(JUNE)).toEqual(juneBefore);
+    expect((await caller.reports.accounting.vouchers(AUGUST)).vouchers).toEqual([]);
+    const july = await caller.reports.accounting.vouchers(JULY);
+    expect(july.vouchers).toEqual([
+      {
+        kind: 'transfer_shortfall',
+        eventId,
+        saleNumber,
+        createdAt: resolvedAt,
+        localDate: '2026-07-31',
+        siteNameSnapshot: 'Sede A',
+        customerNameSnapshot: 'Cliente Prueba',
+        customerTaxIdSnapshot: '900123456',
+        currencyCode: 'COP',
+        subtotal: 0,
+        discountAmount: 0,
+        taxAmount: 0,
+        tipAmount: 0,
+        serviceChargeAmount: 0,
+        roundingAdjustment: 0,
+        total: 0,
+        ivaAmount: 0,
+        incAmount: 0,
+        lines: [],
+        payments: [{ method: 'transfer', destination: null, amount: 50_000 }],
+        fiscalDocumentNumber: null,
+        fiscalCufe: null,
+        fiscalStatus: null,
+        refundAmount: 0,
+        taxReconciled: true,
+        paymentReconciled: true,
+      },
+    ]);
+  });
+
+  it('revierte el faltante al anular la venta y conserva el sobrante', async () => {
+    const harness = await seedHarness('tr-void');
+    const { saleId, tenderIds } = await insertTransferSale(harness, {
+      id: 'void',
+      tenders: [200_000, 100_000, 80_000],
+      status: 'voided',
+    });
+    const [first, second, third] = tenderIds as [string, string, string];
+    const resolvedAt = '2026-07-10T15:00:00.000Z';
+    const voidedAt = '2026-08-20T15:00:00.000Z';
+    // Written against id order to prove one void sorts its reversals by event id.
+    writeSaleAudit(harness, {
+      id: 'racc-tv-b',
+      saleId,
+      createdAt: resolvedAt,
+      after: shortfall(second, 30_000.555),
+    });
+    writeSaleAudit(harness, {
+      id: 'racc-tv-a',
+      saleId,
+      createdAt: resolvedAt,
+      after: shortfall(first, 50_000),
+    });
+    writeSaleAudit(harness, {
+      id: 'racc-tv-c',
+      saleId,
+      createdAt: resolvedAt,
+      after: surplusKept(third, 7_000),
+    });
+    writeSaleAudit(harness, { saleId, createdAt: voidedAt, action: 'sale.void' });
+
+    const caller = adminCaller(harness);
+    const events = async (range: { from: string; to: string }) =>
+      (await caller.reports.accounting.vouchers(range)).vouchers.map(voucher => [
+        voucher.kind,
+        voucher.eventId,
+        voucher.localDate,
+        voucher.payments.reduce((sum, payment) => sum + payment.amount, 0),
+      ]);
+
+    expect(await events(JULY)).toEqual([
+      ['transfer_shortfall', 'racc-tv-a', '2026-07-10', 50_000],
+      ['transfer_shortfall', 'racc-tv-b', '2026-07-10', 30_000.56],
+      ['transfer_surplus', 'racc-tv-c', '2026-07-10', 7_000],
+    ]);
+    expect(await events(AUGUST)).toEqual([
+      ['transfer_shortfall_void', 'racc-tv-a', '2026-08-20', 50_000],
+      ['transfer_shortfall_void', 'racc-tv-b', '2026-08-20', 30_000.56],
+      ['void', saleId, '2026-08-20', 380_000],
+    ]);
+
+    // Resolved and voided in one range: the shortfalls cancel out, the kept surplus stays.
+    expect(await events({ from: JULY.from, to: AUGUST.to })).toEqual([
+      ['transfer_surplus', 'racc-tv-c', '2026-07-10', 7_000],
+      ['void', saleId, '2026-08-20', 380_000],
+    ]);
+
+    const everyMonth = (
+      await Promise.all(
+        [JUNE, JULY, AUGUST].map(range => caller.reports.accounting.vouchers(range))
+      )
+    ).flatMap(result => result.vouchers);
+    expect(netTransfer(everyMonth)).toBe(7_000);
+  });
+
+  it('ignora resoluciones de otra empresa, de otra sede o de pagos que la venta ya no tiene', async () => {
+    const harness = await seedHarness('tr-scope');
+    const other = await seedHarness('tr-foreign');
+    const { saleId, tenderIds } = await insertTransferSale(harness, {
+      id: 'scope',
+      tenders: [200_000],
+    });
+    const parked = await insertTransferSale(harness, {
+      id: 'parked',
+      tenders: [90_000],
+      status: 'draft',
+    });
+    const resolvedAt = '2026-07-10T15:00:00.000Z';
+    // Completing a draft replaces its tenders, so an earlier resolution names a dead one.
+    writeSaleAudit(harness, {
+      saleId,
+      createdAt: resolvedAt,
+      after: shortfall('racc-tp-replaced', 40_000),
+    });
+    writeSaleAudit(harness, {
+      saleId: parked.saleId,
+      createdAt: resolvedAt,
+      after: shortfall(parked.tenderIds[0]!, 10_000),
+    });
+    writeSaleAudit(other, {
+      saleId,
+      createdAt: resolvedAt,
+      after: shortfall(tenderIds[0]!, 60_000),
+    });
+    const caller = adminCaller(harness);
+    expect((await caller.reports.accounting.vouchers(JULY)).vouchers).toEqual([]);
+    expect((await adminCaller(other).reports.accounting.vouchers(JULY)).vouchers).toEqual([]);
+
+    writeSaleAudit(harness, {
+      saleId,
+      createdAt: resolvedAt,
+      after: surplusKept(tenderIds[0]!, 5_000),
+    });
+    const bySite = async (siteId: string) =>
+      (await caller.reports.accounting.vouchers({ ...JULY, siteId })).vouchers.map(
+        voucher => voucher.kind
+      );
+    expect(await bySite(harness.siteAId)).toEqual(['transfer_surplus']);
+    expect(await bySite(harness.siteBId)).toEqual([]);
+  });
+
+  it('descarta evidencia borrada o ilegible sin ocultar las diferencias válidas', async () => {
+    const harness = await seedHarness('tr-corrupt');
+    const { saleId, tenderIds } = await insertTransferSale(harness, {
+      id: 'corrupt',
+      tenders: [200_000, 100_000],
+    });
+    const [first, second] = tenderIds as [string, string];
+    const { shortfallAcceptedAmount: _missing, ...withoutAmount } = shortfall(first, 0);
+    [
+      withoutAmount,
+      shortfall(first, '50000'),
+      shortfall(first, -5),
+      surplusKept(first, null),
+      { ...shortfall(first, 5), resolution: 'desconocida' },
+    ].forEach((after, index) =>
+      writeSaleAudit(harness, { saleId, createdAt: `2026-07-0${index + 1}T15:00:00.000Z`, after })
+    );
+    const redacted = writeSaleAudit(harness, {
+      saleId,
+      createdAt: '2026-07-07T15:00:00.000Z',
+      after: shortfall(first, 50_000),
+    });
+    getDatabase().transaction(tx =>
+      redactAuditLogPayloads({
+        tx: tx as unknown as ReturnType<typeof getDatabase>,
+        tenantId: harness.tenantId,
+        ids: [redacted],
+        redactedAt: '2026-07-08T15:00:00.000Z',
+      })
+    );
+    writeSaleAudit(harness, {
+      id: 'racc-tc-1',
+      saleId,
+      createdAt: '2026-07-20T15:00:00.000Z',
+      after: shortfall(first, 50_000),
+    });
+    writeSaleAudit(harness, {
+      id: 'racc-tc-2',
+      saleId,
+      createdAt: '2026-07-21T15:00:00.000Z',
+      after: surplusKept(second, 9_000),
+    });
+
+    const read = async (limit: number) => {
+      const result = await adminCaller(harness).reports.accounting.vouchers({ ...JULY, limit });
+      return { truncated: result.truncated, ids: result.vouchers.map(voucher => voucher.eventId) };
+    };
+    expect(await read(2)).toEqual({ truncated: false, ids: ['racc-tc-1', 'racc-tc-2'] });
+    expect(await read(1)).toEqual({ truncated: true, ids: ['racc-tc-1'] });
   });
 });

@@ -37,6 +37,8 @@ const TEST_PUC_ACCOUNTS: AccountingPucAccounts = {
   loyalty: '280505',
   refunds: '417595',
   rounding: '429581',
+  transferShortfall: '539595',
+  transferSurplus: '429505',
 };
 
 function buildJournalEntries(vouchers: AccountingVoucher[]) {
@@ -612,6 +614,175 @@ describe('void reversal exports', () => {
       inc: -8,
       rounding: -3,
     });
+  });
+});
+
+describe('diferencias de transferencia', () => {
+  const event = (
+    kind: AccountingVoucher['kind'],
+    amount: number,
+    idTail = 'diff0001',
+    method = 'transfer'
+  ) =>
+    makeVoucher({
+      kind,
+      eventId: `resolution-${idTail}`,
+      subtotal: 0,
+      taxAmount: 0,
+      total: 0,
+      ivaAmount: 0,
+      incAmount: 0,
+      lines: [],
+      payments: [{ method, destination: null, amount }],
+      fiscalDocumentNumber: null,
+      fiscalCufe: null,
+      fiscalStatus: null,
+    });
+  const transferSale = (amount: number) =>
+    makeVoucher({
+      taxAmount: 0,
+      ivaAmount: 0,
+      incAmount: 0,
+      total: amount,
+      payments: [{ method: 'transfer', amount }],
+    });
+  const shortfall = event('transfer_shortfall', 50_000);
+  const surplus = event('transfer_surplus', 10_000, 'diff0002');
+  const shortfallVoid = event('transfer_shortfall_void', 50_000, 'diff0001');
+  const differences = [shortfall, surplus, shortfallVoid];
+
+  // A new kind does not compile until someone decides how it posts.
+  const ONE_OF_EACH: Record<AccountingVoucher['kind'], AccountingVoucher> = {
+    sale: makeVoucher(),
+    refund: makeVoucher({ kind: 'refund', eventId: 'return-0001abcd', refundAmount: 127 }),
+    void: makeVoucher({ kind: 'void' }),
+    void_store_credit: event('void_store_credit', 6_000, 'move0003', 'credit'),
+    transfer_shortfall: shortfall,
+    transfer_surplus: surplus,
+    transfer_shortfall_void: shortfallVoid,
+  };
+
+  const bank = TEST_PUC_ACCOUNTS.paymentMethods.transfer;
+  const bankBalance = (vouchers: AccountingVoucher[]) =>
+    buildJournalEntries(vouchers)
+      .filter(row => row.account === bank)
+      .reduce((sum, row) => sum + row.debit - row.credit, 0);
+
+  it('cuadra débitos y créditos en cada comprobante, sea cual sea el evento', () => {
+    const rows = buildJournalEntries(Object.values(ONE_OF_EACH));
+    const balances = new Map<string, number>();
+    for (const row of rows) {
+      expect(Math.min(row.debit, row.credit)).toBe(0);
+      expect(Math.max(row.debit, row.credit)).toBeGreaterThan(0);
+      balances.set(row.voucher, (balances.get(row.voucher) ?? 0) + row.debit - row.credit);
+    }
+    expect(balances.size).toBe(Object.keys(ONE_OF_EACH).length);
+    for (const balance of balances.values()) expect(balance).toBeCloseTo(0, 2);
+  });
+
+  it('lleva cada diferencia entre el banco y su cuenta configurada', () => {
+    const cells = buildJournalEntries(differences).map(row => [
+      row.voucher,
+      row.account,
+      row.description,
+      row.debit,
+      row.credit,
+    ]);
+    expect(cells).toEqual([
+      [
+        'VTA-N-000123-DIF-diff0001',
+        '539595',
+        'Diferencia en recaudo por transferencia venta VTA-N-000123',
+        50_000,
+        0,
+      ],
+      [
+        'VTA-N-000123-DIF-diff0001',
+        bank,
+        'Diferencia en recaudo por transferencia venta VTA-N-000123',
+        0,
+        50_000,
+      ],
+      [
+        'VTA-N-000123-DIF-diff0002',
+        bank,
+        'Sobrante conservado de transferencia venta VTA-N-000123',
+        10_000,
+        0,
+      ],
+      [
+        'VTA-N-000123-DIF-diff0002',
+        '429505',
+        'Sobrante conservado de transferencia venta VTA-N-000123',
+        0,
+        10_000,
+      ],
+      [
+        'VTA-N-000123-ANU-DIF-diff0001',
+        bank,
+        'Anulación · Diferencia en recaudo por transferencia venta VTA-N-000123',
+        50_000,
+        0,
+      ],
+      [
+        'VTA-N-000123-ANU-DIF-diff0001',
+        '539595',
+        'Anulación · Diferencia en recaudo por transferencia venta VTA-N-000123',
+        0,
+        50_000,
+      ],
+    ]);
+
+    const custom = buildJournalEntriesWithAccounts([shortfall, surplus], {
+      ...TEST_PUC_ACCOUNTS,
+      transferShortfall: '530596',
+      transferSurplus: '238096',
+    }).map(row => row.account);
+    expect(custom).toEqual(['530596', bank, bank, '238096']);
+
+    // An older server does not send the two accounts.
+    const older = { ...TEST_PUC_ACCOUNTS };
+    delete older.transferShortfall;
+    delete older.transferSurplus;
+    expect(
+      buildJournalEntriesWithAccounts([shortfall, surplus], older).map(row => row.account)
+    ).toEqual(['539595', bank, bank, '429505']);
+  });
+
+  it('deja en el banco solo el dinero que llegó', () => {
+    expect(bankBalance([transferSale(200_000), shortfall])).toBe(150_000);
+    expect(bankBalance([transferSale(100_000), surplus])).toBe(110_000);
+    // Sale, shortfall, void and its reversal: nothing is left in the bank.
+    const voided = makeVoucher({ ...transferSale(200_000), kind: 'void' });
+    expect(bankBalance([transferSale(200_000), shortfall, voided, shortfallVoid])).toBe(0);
+  });
+
+  it('rechaza una diferencia sin importe válido', () => {
+    for (const amount of [0, -1, Number.NaN]) {
+      expect(() => buildJournalEntries([event('transfer_shortfall', amount)])).toThrow(
+        'ACCOUNTING_REFUND_PAYMENT_UNRECONCILED'
+      );
+    }
+    expect(() => buildJournalEntries([{ ...surplus, paymentReconciled: false }])).toThrow(
+      'ACCOUNTING_REFUND_PAYMENT_UNRECONCILED'
+    );
+  });
+
+  it('firma el pago del detalle genérico según lo que le pasa al banco', () => {
+    const rows = buildGenericVoucherRows(differences);
+    expect(rows.map(row => [row.eventType, row.paymentMethods, row.saleTotal])).toEqual([
+      ['transfer_shortfall', 'transfer:-50000', 0],
+      ['transfer_surplus', 'transfer:10000', 0],
+      ['transfer_shortfall_void', 'transfer:50000', 0],
+    ]);
+  });
+
+  it('no cambia las facturas de Siigo, sus exclusiones ni los totales del periodo', () => {
+    const sales = [makeVoucher(), makeVoucher({ kind: 'void', total: 40 })];
+    const mixed = [...sales, ...differences];
+    expect(buildSiigoInvoiceRows(mixed)).toEqual(buildSiigoInvoiceRows(sales));
+    expect(countInvoiceExportExclusions(mixed)).toEqual(countInvoiceExportExclusions(sales));
+    expect(summarizeAccountingVouchers(mixed)).toEqual(summarizeAccountingVouchers(sales));
   });
 });
 

@@ -354,12 +354,14 @@
       "cta": "Download Siigo CSV",
       "exclusions_one": "1 event (refund or void) for {{amount}} is not included in this file; export it with the journal entries CSV.",
       "exclusions_other": "{{count}} events (refunds and voids) totaling {{amount}} are not included in this file; export them with the journal entries CSV.",
+      "transferDifferences_one": "1 transfer difference is not included in this file; export it with the journal entries CSV.",
+      "transferDifferences_other": "{{count}} transfer differences are not included in this file; export them with the journal entries CSV.",
       "multiFile": "One ZIP was downloaded with {{count}} capped CSV files.",
       "exportError": "The Siigo archive could not be created. No partial download was produced."
     },
     "journal": {
       "title": "Journal entries (Alegra)",
-      "description": "One balanced entry per sale or refund event, dated in its accounting period, over editable default PUC accounts. Import via the column-mapping importer.",
+      "description": "One balanced entry per sale, refund or transfer difference, dated in its accounting period, over editable default PUC accounts. Import via the column-mapping importer.",
       "cta": "Download journal CSV",
       "voucher": "Voucher",
       "date": "Date",
@@ -395,7 +397,9 @@
         "storeCredit": "Customer store credit liability",
         "loyalty": "Loyalty points liability",
         "refunds": "Sales returns",
-        "rounding": "Rounding adjustment"
+        "rounding": "Rounding adjustment",
+        "transferShortfall": "Transfer shortfall",
+        "transferSurplus": "Transfer surplus"
       }
     },
     "generic": {

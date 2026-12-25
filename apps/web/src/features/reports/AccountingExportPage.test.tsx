@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@/test/utils';
 
@@ -35,6 +35,8 @@ const pucAccounts = {
   loyalty: '280505',
   refunds: '417595',
   rounding: '429581',
+  transferShortfall: '539595',
+  transferSurplus: '429505',
 };
 
 vi.mock('@/lib/trpc', () => ({
@@ -165,6 +167,28 @@ describe('AccountingExportPage date range', () => {
     });
   });
 
+  it('permite editar las cuentas de faltante y sobrante en transferencias', async () => {
+    render(<AccountingExportPage />);
+    fireEvent.click(screen.getByText(/PUC account configuration|Configuración de cuentas PUC/));
+
+    fireEvent.change(
+      await screen.findByLabelText(/Transfer shortfall|Faltante en transferencias/),
+      {
+        target: { value: '530596' },
+      }
+    );
+    fireEvent.change(screen.getByLabelText(/Transfer surplus|Sobrante en transferencias/), {
+      target: { value: '238096' },
+    });
+    fireEvent.click(screen.getByTestId('accounting-save-puc'));
+
+    expect(updateAccountsMutateMock).toHaveBeenCalledWith({
+      ...pucAccounts,
+      transferShortfall: '530596',
+      transferSurplus: '238096',
+    });
+  });
+
   it('rejects a zero-prefixed PUC account before submitting', async () => {
     render(<AccountingExportPage />);
     fireEvent.click(screen.getByText(/PUC account configuration|Configuración de cuentas PUC/));
@@ -277,6 +301,7 @@ describe('AccountingExportPage date range', () => {
     mockVouchers([voucher('sale', 's1', 100_000)]);
     const { unmount } = render(<AccountingExportPage />);
     expect(screen.queryByTestId('accounting-siigo-exclusions')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('accounting-siigo-transfer-differences')).not.toBeInTheDocument();
     unmount();
 
     mockVouchers([
@@ -288,5 +313,18 @@ describe('AccountingExportPage date range', () => {
     const notice = screen.getByTestId('accounting-siigo-exclusions');
     expect(notice).toHaveTextContent(/2 (events|eventos)/i);
     expect(notice).toHaveTextContent(/45[.,]000/);
+    cleanup();
+
+    mockVouchers([
+      voucher('sale', 's1', 100_000),
+      voucher('transfer_shortfall', 'd1', 0),
+      voucher('transfer_surplus', 'd2', 0),
+      voucher('transfer_shortfall_void', 'd3', 0),
+    ]);
+    render(<AccountingExportPage />);
+    expect(screen.getByTestId('accounting-siigo-transfer-differences')).toHaveTextContent(
+      /3 (transfer differences|diferencias de transferencia)/i
+    );
+    expect(screen.queryByTestId('accounting-siigo-exclusions')).not.toBeInTheDocument();
   });
 });

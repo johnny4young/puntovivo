@@ -10,7 +10,8 @@
  * - Balanced journal entries (comprobante contable): one entry per
  *   sale, refund or void event — sales book tender debits, refunds reverse
  *   the source accounts and a void mirrors its sale, each on its own event
- *   date, over editable default PUC accounts. Designed for Alegra's
+ *   date, over editable default PUC accounts. A resolved transfer
+ *   difference moves the bank to the money received. Designed for Alegra's
  *   column-mapping import; debits always equal credits by construction.
  * - Generic voucher lines: every field flat, for World Office or any
  *   template-mapping import.
@@ -130,6 +131,22 @@ export function findSiigoConsecutiveCollisions(vouchers: AccountingVoucher[]): s
 /** -1 for events that hand value back (refunds and voids of an earlier sale). */
 export function accountingVoucherSign(voucher: AccountingVoucher): 1 | -1 {
   return voucher.kind === 'refund' || voucher.kind === 'void' ? -1 : 1;
+}
+
+/**
+ * Bank direction of a transfer difference: a shortfall takes money out of the
+ * nominal tender, a surplus or a reversed shortfall puts it in. Null otherwise.
+ */
+export function transferDifferenceBankSign(voucher: AccountingVoucher): 1 | -1 | null {
+  switch (voucher.kind) {
+    case 'transfer_shortfall':
+      return -1;
+    case 'transfer_surplus':
+    case 'transfer_shortfall_void':
+      return 1;
+    default:
+      return null;
+  }
 }
 
 /** Signed period totals for the page summary. */
@@ -324,6 +341,10 @@ export interface AccountingPucAccounts {
   refunds: string;
   /** Currency rounding adjustment account (e.g. COP ajuste al peso). */
   rounding?: string;
+  /** Part of a confirmed transfer the store accepted not to receive. */
+  transferShortfall?: string;
+  /** Transfer money received above the tender and kept by the store. */
+  transferSurplus?: string;
 }
 
 export interface JournalEntryRow {
@@ -350,6 +371,15 @@ function paymentAccount(accounts: AccountingPucAccounts, method: string): string
     : accounts.paymentMethods.other;
 }
 
+/** Amount of an event that only moves money between accounts; fails closed on bad evidence. */
+function requireMovementAmount(voucher: AccountingVoucher): number {
+  const amount = round2(voucher.payments.reduce((sum, payment) => sum + round2(payment.amount), 0));
+  if (!voucher.paymentReconciled || !Number.isFinite(amount) || amount <= 0) {
+    throw new Error('ACCOUNTING_REFUND_PAYMENT_UNRECONCILED');
+  }
+  return amount;
+}
+
 /**
  * One balanced entry per accounting event. A sale debits its tenders
  * (plus any receivable) and credits IVA, INC, tips and net income. A
@@ -359,7 +389,8 @@ function paymentAccount(accounts: AccountingPucAccounts, method: string): string
  * instead of pretending cash or card funds left the business. A void of a
  * sale from an earlier range is that sale's entry with debits and credits
  * swapped; store credit issued by a void moves the already-paid receivable
- * into that liability. Remainders
+ * into that liability. A transfer difference moves its amount between the
+ * bank and the shortfall or surplus account. Remainders
  * keep each voucher balanced to the cent regardless of component rounding.
  */
 export function buildJournalEntries(
@@ -379,7 +410,11 @@ export function buildJournalEntries(
             ? `${voucher.saleNumber}-ANU-${voucher.eventId.slice(-8)}`
             : voucher.kind === 'void'
               ? `${voucher.saleNumber}-ANU`
-              : voucher.saleNumber,
+              : voucher.kind === 'transfer_shortfall_void'
+                ? `${voucher.saleNumber}-ANU-DIF-${voucher.eventId.slice(-8)}`
+                : voucher.kind === 'transfer_shortfall' || voucher.kind === 'transfer_surplus'
+                  ? `${voucher.saleNumber}-DIF-${voucher.eventId.slice(-8)}`
+                  : voucher.saleNumber,
       date,
       thirdPartyId,
       thirdPartyName,
@@ -388,12 +423,7 @@ export function buildJournalEntries(
     if (voucher.kind === 'void_store_credit') {
       // The amount already paid on the voided sale moves from receivable into
       // the store-credit liability; the sale nets out through its own reversal.
-      const amount = round2(
-        voucher.payments.reduce((sum, payment) => sum + round2(payment.amount), 0)
-      );
-      if (!voucher.paymentReconciled || !Number.isFinite(amount) || amount <= 0) {
-        throw new Error('ACCOUNTING_REFUND_PAYMENT_UNRECONCILED');
-      }
+      const amount = requireMovementAmount(voucher);
       rows.push(
         {
           ...base,
@@ -409,6 +439,25 @@ export function buildJournalEntries(
           debit: 0,
           credit: amount,
         }
+      );
+      continue;
+    }
+
+    const bankSign = transferDifferenceBankSign(voucher);
+    if (bankSign !== null) {
+      const amount = requireMovementAmount(voucher);
+      const isSurplus = voucher.kind === 'transfer_surplus';
+      const description = isSurplus
+        ? `Sobrante conservado de transferencia venta ${voucher.saleNumber}`
+        : `${voucher.kind === 'transfer_shortfall_void' ? 'Anulación · ' : ''}Diferencia en recaudo por transferencia venta ${voucher.saleNumber}`;
+      const bank = accounts.paymentMethods.transfer;
+      const difference = isSurplus
+        ? (accounts.transferSurplus ?? '429505')
+        : (accounts.transferShortfall ?? '539595');
+      const [debited, credited] = bankSign === 1 ? [bank, difference] : [difference, bank];
+      rows.push(
+        { ...base, account: debited, description, debit: amount, credit: 0 },
+        { ...base, account: credited, description, debit: 0, credit: amount }
       );
       continue;
     }
@@ -666,6 +715,9 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
       }
     }
     const sign = accountingVoucherSign(voucher);
+    const bankSign = transferDifferenceBankSign(voucher);
+    // Value handed back to the customer (refund or void store credit) is negative.
+    const paymentSign = bankSign ?? (voucher.kind === 'sale' ? 1 : -1);
     const paymentMethods = voucher.payments
       .map(payment => {
         const method =
@@ -678,12 +730,12 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
                 : payment.destination === 'loyalty'
                   ? 'loyalty'
                   : payment.method;
-        // Value handed back to the customer (refund or void store credit) is negative.
-        return `${method}:${round2(payment.amount * (voucher.kind === 'sale' ? 1 : -1))}`;
+        return `${method}:${round2(payment.amount * paymentSign)}`;
       })
       .join(' | ');
-    // A void store-credit event has no lines or revenue: one blank-line row carries it.
-    const lines = voucher.kind === 'void_store_credit' ? [undefined] : voucher.lines;
+    // These events have no lines or revenue: one blank-line row carries them.
+    const lines =
+      voucher.kind === 'void_store_credit' || bankSign !== null ? [undefined] : voucher.lines;
     for (const line of lines) {
       rows.push({
         eventType: voucher.kind,

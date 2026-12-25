@@ -823,6 +823,12 @@ exponer deuda de fidelidad ya gastada, pero un canje posterior o ajuste negativo
 no puede aumentarla. Las exportaciones contables y el cierre diario clasifican
 ambos pagos como pasivos con clientes en lugar de efectivo externo.
 
+Una diferencia de transferencia resuelta nunca reescribe la venta en la
+exportación contable: un faltante aceptado o un sobrante conservado es un
+comprobante aparte, fechado en su resolución, así que un periodo ya entregado no
+cambia. Una anulación posterior revierte el faltante en la fecha de la anulación,
+y el archivo de facturas siempre conserva el valor de la factura.
+
 Los reembolsos parciales distribuyen cada nuevo importe frente a la capacidad
 restante de los pagos originales, usando límites acumulados exactos en centavos
 enteros. Nunca recalculan ni disminuyen una asignación de reembolso ya persistida.

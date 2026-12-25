@@ -6,7 +6,8 @@
  * checkout completion, returns by their own creation time, a void of a
  * sale from an earlier range by the void itself, and store credit issued
  * by a void by its movement time. A sale voided inside the same range is
- * omitted together with its void.
+ * omitted together with its void. A resolved transfer difference is its
+ * own voucher, dated by the resolution so a filed period never changes.
  * Each event carries the source sale's frozen lines and tenders plus the
  * event's emitted fiscal document reference when one exists. The client builds the vendor-specific
  * files (Siigo template, balanced journal entries, generic CSV) from
@@ -26,7 +27,7 @@
  */
 
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { router } from '../../init.js';
 import { adminProcedure } from '../../middleware/roles.js';
 import {
@@ -59,6 +60,10 @@ import {
   ensureTenantSite,
   resolveReportScopedSiteId,
 } from '../../middleware/tenantSite.js';
+import {
+  readTransferDifference,
+  RESOLUTION_AUDIT_ACTION,
+} from '../../../services/payments/transfer-reconciliation.js';
 import {
   ACCOUNTING_EXPORT_SETTINGS_VERSION,
   ACCOUNTING_PUC_DEFAULTS_VERSION,
@@ -103,9 +108,24 @@ export interface AccountingVoucherPayment {
 }
 
 export interface AccountingVoucher {
-  /** `void` reverses a sale of an earlier range (positive figures, exporters flip signs); `void_store_credit` is credit for its abonos. */
-  kind: 'sale' | 'refund' | 'void' | 'void_store_credit';
-  /** Sale id for sales and voids, sale-return id for refunds, movement id for void credit. */
+  /**
+   * `void` reverses a sale of an earlier range (positive figures, exporters flip signs);
+   * `void_store_credit` is credit for its abonos. `transfer_shortfall` and `transfer_surplus`
+   * are accepted differences between a transfer tender and the money received (also positive);
+   * `transfer_shortfall_void` reverses an earlier range's shortfall when its sale is voided.
+   */
+  kind:
+    | 'sale'
+    | 'refund'
+    | 'void'
+    | 'void_store_credit'
+    | 'transfer_shortfall'
+    | 'transfer_surplus'
+    | 'transfer_shortfall_void';
+  /**
+   * Sale id for sales and voids, sale-return id for refunds, movement id for void credit,
+   * resolution audit id for transfer differences.
+   */
   eventId: string;
   saleNumber: string;
   createdAt: string;
@@ -192,12 +212,13 @@ export const accountingReportsRouter = router({
   updateAccounts: adminProcedure
     .input(accountingPucAccountsInput)
     .mutation(async ({ ctx, input }) => {
+      // Older clients omit these accounts; keep the stored ones instead of resetting them.
+      const { accounts: stored } = await resolveAccountingExportSettings(ctx.db, ctx.tenantId);
       const settings = await writeAccountingPucAccounts(ctx.db, ctx.tenantId, {
         ...input,
-        // Older clients omit rounding; keep the stored account instead of resetting it.
-        rounding:
-          input.rounding ??
-          (await resolveAccountingExportSettings(ctx.db, ctx.tenantId)).accounts.rounding,
+        rounding: input.rounding ?? stored.rounding,
+        transferShortfall: input.transferShortfall ?? stored.transferShortfall,
+        transferSurplus: input.transferSurplus ?? stored.transferSurplus,
       });
       return {
         schemaVersion: settings.schemaVersion,
@@ -368,6 +389,60 @@ export const accountingReportsRouter = router({
       .orderBy(asc(storeCreditMovements.createdAt), asc(sales.saleNumber))
       .limit(input.limit + 1);
 
+    const selectTransferResolutions = (eventAt: SQL<string>, ...conditions: SQL[]) =>
+      ctx.db
+        .select({
+          ...saleHeaderColumns,
+          eventId: auditLogs.id,
+          after: auditLogs.after,
+          tenderId: salePayments.id,
+          status: sales.status,
+          voidedAt,
+          createdAt: eventAt,
+        })
+        .from(auditLogs)
+        .innerJoin(sales, and(eq(auditLogs.resourceId, sales.id), eq(sales.tenantId, ctx.tenantId)))
+        .innerJoin(
+          cashSessions,
+          and(eq(sales.cashSessionId, cashSessions.id), eq(cashSessions.tenantId, ctx.tenantId))
+        )
+        .innerJoin(
+          salePayments,
+          and(
+            eq(salePayments.saleId, sales.id),
+            eq(salePayments.tenantId, ctx.tenantId),
+            eq(salePayments.method, 'transfer')
+          )
+        )
+        .where(
+          and(
+            eq(auditLogs.tenantId, ctx.tenantId),
+            eq(auditLogs.action, RESOLUTION_AUDIT_ACTION),
+            eq(auditLogs.resourceType, 'sale'),
+            ...conditions,
+            ...(scopedSiteId ? [eq(cashSessions.siteId, scopedSiteId)] : [])
+          )
+        );
+    // No SQL limit: rows are dropped after parsing, so one could hide valid events.
+    const resolutionRows = await selectTransferResolutions(
+      sql<string>`${auditLogs.createdAt}`,
+      inArray(sales.status, ['completed', 'voided']),
+      gte(auditLogs.createdAt, startIso),
+      lt(auditLogs.createdAt, endExclusiveIso)
+    );
+    const voidedResolutionRows = await selectTransferResolutions(
+      voidedAt,
+      eq(sales.status, 'voided'),
+      lt(auditLogs.createdAt, startIso),
+      gte(voidedAt, startIso),
+      lt(voidedAt, endExclusiveIso)
+    );
+    // Completing a draft replaces its tenders: a resolution of one that is gone books nothing.
+    const readLiveDifference = (row: (typeof resolutionRows)[number]) => {
+      const difference = readTransferDifference(row.after, row.saleId);
+      return difference?.salePaymentId === row.tenderId ? difference : null;
+    };
+
     const zeroHeader = {
       subtotal: 0,
       discountAmount: 0,
@@ -378,38 +453,72 @@ export const accountingReportsRouter = router({
       total: 0,
       refundAmount: 0,
     };
+    const transferDifferenceEvents = [
+      ...resolutionRows.flatMap(row => {
+        const difference = readLiveDifference(row);
+        if (!difference) return [];
+        const kind =
+          difference.kind === 'shortfall'
+            ? ('transfer_shortfall' as const)
+            : ('transfer_surplus' as const);
+        // Resolved and voided inside this range: the shortfall and its reversal cancel out.
+        const cancelled = row.status === 'voided' && row.voidedAt < endExclusiveIso;
+        if (kind === 'transfer_shortfall' && cancelled) return [];
+        return [{ ...row, ...zeroHeader, kind, movementAmount: difference.amount }];
+      }),
+      // No record says a kept surplus was returned, so a void only reverses shortfalls.
+      ...voidedResolutionRows.flatMap(row => {
+        const difference = readLiveDifference(row);
+        if (difference?.kind !== 'shortfall') return [];
+        return [
+          {
+            ...row,
+            ...zeroHeader,
+            kind: 'transfer_shortfall_void' as const,
+            movementAmount: difference.amount,
+          },
+        ];
+      }),
+    ];
     const eventCandidates = [
       ...saleHeaderRows.map(row => ({
         ...row,
         kind: 'sale' as const,
         eventId: row.saleId,
         refundAmount: 0,
-        voidCreditAmount: 0,
+        movementAmount: 0,
       })),
       ...voidHeaderRows.map(row => ({
         ...row,
         kind: 'void' as const,
         eventId: row.saleId,
         refundAmount: 0,
-        voidCreditAmount: 0,
+        movementAmount: 0,
       })),
-      ...refundHeaderRows.map(row => ({ ...row, kind: 'refund' as const, voidCreditAmount: 0 })),
+      ...refundHeaderRows.map(row => ({ ...row, kind: 'refund' as const, movementAmount: 0 })),
       ...voidCreditRows.map(({ amount, ...row }) => ({
         ...row,
         ...zeroHeader,
         kind: 'void_store_credit' as const,
-        voidCreditAmount: roundMoney(amount),
+        movementAmount: roundMoney(amount),
       })),
+      ...transferDifferenceEvents,
     ].sort(
       (a, b) =>
         a.createdAt.localeCompare(b.createdAt) ||
         a.saleNumber.localeCompare(b.saleNumber) ||
-        a.kind.localeCompare(b.kind)
+        a.kind.localeCompare(b.kind) ||
+        // One void can reverse several tenders of the same sale.
+        a.eventId.localeCompare(b.eventId)
     );
     const truncated = eventCandidates.length > input.limit;
     const headers = eventCandidates.slice(0, input.limit);
     const saleIds = [
-      ...new Set(headers.filter(row => row.kind !== 'void_store_credit').map(row => row.saleId)),
+      ...new Set(
+        headers
+          .filter(row => row.kind === 'sale' || row.kind === 'void' || row.kind === 'refund')
+          .map(row => row.saleId)
+      ),
     ];
     const returnIds = headers.filter(row => row.kind === 'refund').map(row => row.eventId);
     const voidSaleIds = headers.filter(row => row.kind === 'void').map(row => row.saleId);
@@ -777,17 +886,19 @@ export const accountingReportsRouter = router({
         ? (paymentsBySale.get(row.saleId) ?? [])
         : row.kind === 'refund'
           ? resolveReturnPayments(row.eventId, row.refundAmount)
-          : [{ method: 'credit', destination: 'store_credit', amount: row.voidCreditAmount }];
+          : row.kind === 'void_store_credit'
+            ? [{ method: 'credit', destination: 'store_credit', amount: row.movementAmount }]
+            : [{ method: 'transfer', destination: null, amount: row.movementAmount }];
       const allocatedRefundAmount = payments.reduce(
         (sum, payment) => roundMoney(sum + payment.amount),
         0
       );
       const paymentReconciled =
         saleLike ||
-        (row.kind === 'void_store_credit'
-          ? Number.isFinite(row.voidCreditAmount) && row.voidCreditAmount > 0
-          : payments.every(payment => Number.isFinite(payment.amount) && payment.amount >= 0) &&
-            allocatedRefundAmount === roundMoney(row.refundAmount));
+        (row.kind === 'refund'
+          ? payments.every(payment => Number.isFinite(payment.amount) && payment.amount >= 0) &&
+            allocatedRefundAmount === roundMoney(row.refundAmount)
+          : Number.isFinite(row.movementAmount) && row.movementAmount > 0);
       return {
         kind: row.kind,
         eventId: row.eventId,

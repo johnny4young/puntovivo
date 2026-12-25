@@ -105,6 +105,8 @@ export const accountingPucAccountsInput = z
     loyalty: accountingPucCode,
     refunds: accountingPucCode,
     rounding: accountingPucCode.optional(),
+    transferShortfall: accountingPucCode.optional(),
+    transferSurplus: accountingPucCode.optional(),
   })
   .strict();
 

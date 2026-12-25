@@ -17,6 +17,7 @@ import {
   findSiigoConsecutiveCollisions,
   SIIGO_INVOICE_COLUMNS,
   summarizeAccountingVouchers,
+  transferDifferenceBankSign,
   type AccountingPucAccounts,
   type GenericVoucherRow,
   type JournalEntryRow,
@@ -36,6 +37,8 @@ const LEDGER_ACCOUNT_KEYS = [
   'loyalty',
   'refunds',
   'rounding',
+  'transferShortfall',
+  'transferSurplus',
 ] as const;
 const PUC_CODE_PATTERN = /^[1-9]\d{3,11}$/;
 
@@ -172,6 +175,9 @@ export function AccountingExportPage() {
   const paymentUnreconciled = vouchers.filter(voucher => !voucher.paymentReconciled);
   const saleVoucherCount = vouchers.filter(voucher => voucher.kind === 'sale').length;
   const invoiceExclusions = useMemo(() => countInvoiceExportExclusions(vouchers), [vouchers]);
+  const transferDifferenceCount = vouchers.filter(
+    voucher => transferDifferenceBankSign(voucher) !== null
+  ).length;
   const siigoCollisions = useMemo(() => findSiigoConsecutiveCollisions(vouchers), [vouchers]);
   // While a new range loads, `vouchers` still holds the previous period.
   const stale = vouchersQuery.isPlaceholderData;
@@ -619,6 +625,15 @@ export function AccountingExportPage() {
                   count: invoiceExclusions.count,
                   amount: formatCurrency(Math.abs(invoiceExclusions.signedAmount)),
                 })}
+              </p>
+            ) : null}
+            {transferDifferenceCount > 0 ? (
+              <p
+                className="rounded-xl border border-warning-300/70 bg-warning-50 px-3 py-2 text-xs text-warning-900"
+                role="status"
+                data-testid="accounting-siigo-transfer-differences"
+              >
+                {t('accounting.siigo.transferDifferences', { count: transferDifferenceCount })}
               </p>
             ) : null}
             <Button

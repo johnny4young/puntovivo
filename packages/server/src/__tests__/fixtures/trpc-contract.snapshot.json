@@ -2720,7 +2720,7 @@
   {
     "path": "reports.accounting.updateAccounts",
     "kind": "mutation",
-    "input": "object{inc:string,income:string,iva:string,loyalty:string,paymentMethods:object{card:string,cash:string,credit:string,other:string,transfer:string},receivable:string,refunds:string,rounding?:string,storeCredit:string,tips:string}",
+    "input": "object{inc:string,income:string,iva:string,loyalty:string,paymentMethods:object{card:string,cash:string,credit:string,other:string,transfer:string},receivable:string,refunds:string,rounding?:string,storeCredit:string,tips:string,transferShortfall?:string,transferSurplus?:string}",
     "output": "inferred"
   },
   {

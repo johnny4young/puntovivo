@@ -354,12 +354,14 @@
       "cta": "Descargar CSV Siigo",
       "exclusions_one": "1 evento (devolución o anulación) por {{amount}} no se incluye en este archivo; expórtelo con el comprobante contable.",
       "exclusions_other": "{{count}} eventos (devoluciones y anulaciones) por {{amount}} no se incluyen en este archivo; expórtelos con el comprobante contable.",
+      "transferDifferences_one": "1 diferencia de transferencia no se incluye en este archivo; expórtela con el comprobante contable.",
+      "transferDifferences_other": "{{count}} diferencias de transferencia no se incluyen en este archivo; expórtelas con el comprobante contable.",
       "multiFile": "Se descargó un ZIP con {{count}} archivos CSV limitados.",
       "exportError": "No se pudo crear el archivo de Siigo. No se produjo una descarga parcial."
     },
     "journal": {
       "title": "Comprobantes contables (Alegra)",
-      "description": "Un asiento balanceado por cada venta o devolución, fechado en su periodo contable y sobre cuentas PUC editables. Impórtelo con el mapeo de columnas.",
+      "description": "Un asiento balanceado por cada venta, devolución o diferencia de transferencia, fechado en su periodo contable y sobre cuentas PUC editables. Impórtelo con el mapeo de columnas.",
       "cta": "Descargar CSV de comprobantes",
       "voucher": "Comprobante",
       "date": "Fecha",
@@ -395,7 +397,9 @@
         "storeCredit": "Crédito a favor de clientes por pagar",
         "loyalty": "Puntos de fidelidad por pagar",
         "refunds": "Devoluciones en ventas",
-        "rounding": "Ajuste al peso (redondeo)"
+        "rounding": "Ajuste al peso (redondeo)",
+        "transferShortfall": "Faltante en transferencias",
+        "transferSurplus": "Sobrante en transferencias"
       }
     },
     "generic": {
