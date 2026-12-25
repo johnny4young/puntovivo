@@ -29,6 +29,7 @@ import {
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   fiscalDocuments,
+  fiscalNumberingResolutions,
   fiscalOutbox,
   tenants,
   type FiscalOutboxStatus,
@@ -76,6 +77,7 @@ import {
 } from './packs/co/clock-skew.js';
 import { DIAN_SOAP_ENDPOINTS, probeDianServerClock } from './packs/co/dian-soap-client.js';
 import { getFiscalAdapter } from './registry.js';
+import { validityBoundaryMs } from './numbering/day-boundary.js';
 import { firstFreeFiscalNumber, fiscalDocumentNumberTaken } from './numbering/select.js';
 import { resolveFiscalHashEnvironment, withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
@@ -578,6 +580,29 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     return { documentNumber, consecutive };
   }
 
+  /**
+   * Whether the stored issue date beats the local time: it is at least as close to
+   * the DIAN time, or the numbering range of the document expired after it.
+   */
+  function keepsIssueDate(row: FiscalRow, clockSkewMs: number): boolean {
+    const { issueDate, issueTime, resolution } = row.payload.adapterInput;
+    const issuedAtMs = Date.parse(`${issueDate}T${issueTime}`);
+    const nowMs = now();
+    if (Math.abs(issuedAtMs - (nowMs - clockSkewMs)) <= Math.abs(clockSkewMs)) return true;
+    const range = db
+      .select({ validUntil: fiscalNumberingResolutions.validUntil })
+      .from(fiscalNumberingResolutions)
+      .where(
+        and(
+          eq(fiscalNumberingResolutions.id, resolution.id),
+          eq(fiscalNumberingResolutions.tenantId, row.tenantId)
+        )
+      )
+      .get();
+    const validUntilMs = range ? validityBoundaryMs(range.validUntil, 'end') : Number.NaN;
+    return issuedAtMs <= validUntilMs && nowMs > validUntilMs;
+  }
+
   /** Store a document signed in contingency; it waits for the provider without spending retries. */
   /**
    * Moves the contingency cursor past numbers another document already prints,
@@ -778,7 +803,8 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       // Past the gate the clock is good enough to sign, so it is good enough to date the document.
       restampAfterClockSkew =
         !submissionUnconfirmed &&
-        row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED';
+        row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED' &&
+        !keepsIssueDate(row, coSettings.lastClockSkewMs ?? 0);
     }
 
     try {
