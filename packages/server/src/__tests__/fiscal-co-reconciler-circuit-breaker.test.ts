@@ -1252,6 +1252,27 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     expect((await readBoth(failing)).row.nextRetryAt).toBeNull();
   });
 
+  it('levantar una caída revive el último intento, el mismo que toma retryDocument', async () => {
+    const db = getDatabase();
+    const { outboxId } = await seedSigned({ outboxStatus: 'dead_letter' });
+    const first = db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outboxId)).get()!;
+    const latestId = `${outboxId}-2`;
+    db.insert(fiscalOutbox)
+      .values({ ...first, id: latestId })
+      .run();
+    // The first attempt was dated by a clock that was ahead.
+    db.update(fiscalOutbox)
+      .set({ createdAt: new Date(Date.now() + 86_400_000).toISOString() })
+      .where(eq(fiscalOutbox.id, outboxId))
+      .run();
+    db.transaction(tx =>
+      restoreContingencyDocuments(tx, tenantId, new Date().toISOString(), { liftedByAdmin: true })
+    );
+    const status = (id: string) =>
+      db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, id)).get()!.status;
+    expect([status(outboxId), status(latestId)]).toEqual(['dead_letter', 'contingency']);
+  });
+
   it('stores the number that went out when a rejected type 03 is issued again', async () => {
     const worker = createFiscalWorker({
       db: getDatabase(),

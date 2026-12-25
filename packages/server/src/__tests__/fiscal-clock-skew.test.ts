@@ -1397,6 +1397,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       let elapsedMs = 0;
       let aheadMs = 0;
       let probes = 0;
+      let online = true;
       const sync = () => vi.setSystemTime(realStartMs + elapsedMs + aheadMs);
       const adapter: FiscalAdapter = {
         providerId: 'mock-co',
@@ -1414,9 +1415,16 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
           throw new Error('not used');
         },
         fetchStatus: fetchStatus ?? (async () => 'accepted'),
+        // Lets a declared outage sign offline instead of only waiting for the provider.
+        transmitSignedContingencyXml: async () => {
+          throw new Error('not used');
+        },
       };
       return {
         probes: () => probes,
+        setOnline(value: boolean) {
+          online = value;
+        },
         setAhead(ms: number) {
           aheadMs = ms;
           sync();
@@ -1431,6 +1439,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
             resolveAdapter: () => adapter,
             probeClock: async () => {
               probes += 1;
+              if (!online) return null;
               return {
                 serverDateIso: new Date(realStartMs + elapsedMs).toISOString(),
                 clockSkewMs: aheadMs,
@@ -1573,6 +1582,117 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       await pc.cycles(worker, h.tenantId, 2);
       expect(issuedAt(inputs[1]!)).toBeGreaterThanOrEqual(issuedAt(inputs[0]!));
       expect(documentStatus(documentId)).toBe('accepted');
+    });
+
+    it.each(
+      (
+        [
+          ['equipo en 2020', () => Date.UTC(2020, 0, 1) - Date.now()],
+          ['equipo 12 h atrasado', () => -12 * HOUR],
+        ] as const
+      ).flatMap(([clock, offset]) =>
+        (['no responde', 'no toca todavía', 'no se hace por una caída declarada'] as const).map(
+          probe => ({ clock, offset, probe })
+        )
+      )
+    )(
+      'un documento bien fechado conserva su fecha si la medición $probe ($clock)',
+      async ({ offset, probe }) => {
+        const inputs: FiscalAdapterIssueInput[] = [];
+        const pc = computer(async input => {
+          inputs.push(input);
+          return accepted(input);
+        });
+        const h = await seedTenant({ dianOutageDeclared: probe.includes('caída') });
+        const documentId = await enqueueSale(h, 'CS-STEP-KEEP');
+        const emittedAt = () =>
+          getDatabase()
+            .select({ emittedAt: fiscalDocuments.emittedAt })
+            .from(fiscalDocuments)
+            .where(eq(fiscalDocuments.id, documentId))
+            .get()!.emittedAt;
+        const before = { emittedAt: emittedAt(), payload: outboxRow(documentId).payload };
+
+        pc.setAhead(offset());
+        pc.setOnline(probe !== 'no responde');
+        const worker = pc.start();
+        if (probe === 'no toca todavía') worker.noteClockProbed(h.tenantId);
+        await pc.cycles(worker, h.tenantId, 1);
+        expect(inputs).toHaveLength(0);
+        expect(pc.probes()).toBe(probe === 'no responde' ? 1 : 0);
+        expect(outboxRow(documentId)).toMatchObject({
+          status: 'retrying',
+          attempts: 0,
+          payload: before.payload,
+          lastError: { details: { providerCode: 'CLOCK_UNCONFIRMED' } },
+        });
+
+        pc.setAhead(0);
+        await pc.cycles(worker, h.tenantId, 1);
+        expect(inputs).toHaveLength(1);
+        expect(inputs[0]!.submissionUnconfirmed).toBe(false);
+        expect(documentStatus(documentId)).toBe('accepted');
+        expect({ emittedAt: emittedAt(), payload: outboxRow(documentId).payload }).toEqual(before);
+      }
+    );
+
+    it.each([
+      { name: 'reciente y de antes de un retroceso de 40 s', daysAgo: 0, aheadMs: -40_000 },
+      { name: 'de hace tres días', daysAgo: 3, aheadMs: -12 * HOUR },
+    ])('una medición guardada no confirma el reloj ($name)', async ({ daysAgo, aheadMs }) => {
+      const pc = computer(async input => accepted(input));
+      const h = await seedTenant();
+      measureSkew(h.tenantId, 0, Date.now() - daysAgo * 24 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-STORED');
+      const { payload } = outboxRow(documentId);
+      pc.setOnline(false);
+      pc.setAhead(aheadMs);
+      await pc.cycles(pc.start(), h.tenantId, 1);
+      expect(outboxRow(documentId)).toMatchObject({ status: 'retrying', payload });
+    });
+
+    it('sin conexión, un documento con fecha futura sale cuando llega esa fecha', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = failingOnce(inputs, 'ISSUER_NETWORK_UNAVAILABLE');
+      const h = await seedTenant();
+      pc.setAhead(12 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-OFFLINE');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+
+      pc.setAhead(0);
+      pc.setOnline(false);
+      await pc.cycles(worker, h.tenantId, 10);
+      expect(inputs).toHaveLength(1);
+      expect(outboxRow(documentId).lastError).toMatchObject({
+        details: { providerCode: 'ISSUER_NETWORK_UNAVAILABLE' },
+      });
+
+      pc.skip(12 * HOUR);
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(inputs).toHaveLength(2);
+      expect(issuedAt(inputs[1]!)).toBe(issuedAt(inputs[0]!));
+      expect(documentStatus(documentId)).toBe('accepted');
+    });
+
+    it('una sola medición reanuda todos los documentos con fecha futura', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = computer(async input => {
+        inputs.push(input);
+        return accepted(input);
+      });
+      const h = await seedTenant();
+      pc.setAhead(24 * HOUR);
+      const documentIds = [
+        await enqueueSale(h, 'CS-STEP-MANY-1'),
+        await enqueueSale(h, 'CS-STEP-MANY-2'),
+        await enqueueSale(h, 'CS-STEP-MANY-3'),
+      ];
+      pc.setAhead(0);
+      await pc.cycles(pc.start(), h.tenantId, 1);
+      expect(documentIds.map(documentStatus)).toEqual(['accepted', 'accepted', 'accepted']);
+      expect(pc.probes()).toBe(1);
+      for (const input of inputs) expect(issuedAt(input)).toBeLessThanOrEqual(Date.now());
     });
 
     it.each([

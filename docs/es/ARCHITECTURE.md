@@ -189,8 +189,9 @@ conserva la pantalla activa.
   opcionales de aceptación fiscal y salud usan puntos de guardado de mejor esfuerzo.
   Una fila de cola en espera fechada por un reloj local que después retrocedió
   vuelve a esperar su propio plazo, contado desde la hora corregida. Un documento
-  colombiano con fecha posterior a esa hora toma una fecha nueva si nunca se
-  envió; uno sin confirmar espera hasta la fecha que ya lleva.
+  colombiano con fecha posterior a la hora local toma una fecha nueva solo si
+  nunca se envió y una medición de la DIAN del último minuto confirma el reloj;
+  si no, conserva su fecha y espera, como máximo hasta ella.
 - Las mutaciones de stock de compras y órdenes de inventario completan sus
   filas comerciales por negocio/sede, evidencia de auditoría, filas de outbox
   de sincronización, resultado canónico de repetición y éxito de idempotencia

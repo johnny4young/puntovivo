@@ -116,6 +116,7 @@ const NEVER_SUBMITTED_CODES = new Set<unknown>([
   'ISSUER_NETWORK_UNAVAILABLE',
   'CIRCUIT_OPEN',
   'FISCAL_CLOCK_SKEW_EXCEEDED',
+  'CLOCK_UNCONFIRMED',
 ]);
 
 type FiscalRow = OutboxRow<FiscalOutboxPayload, FiscalOutboxStatus>;
@@ -723,7 +724,8 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     const submissionUnconfirmed =
       row.lastError !== null && !NEVER_SUBMITTED_CODES.has(row.lastError.details?.providerCode);
 
-    // Dated by a clock that has since moved back: signed now, its two dates would not match.
+    // Dated by a clock that has since moved back, or read by one that is wrong now: signed now,
+    // its two dates would not match.
     // A malformed payload has no input here; the attempt below rejects it.
     const issuedAtMs = Date.parse(
       `${payload.adapterInput?.issueDate}T${payload.adapterInput?.issueTime}`
@@ -769,7 +771,6 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     if (payload.countryCode === 'CO' && !signedContingency) {
       let coSettings = readCoFiscalSettings(effectiveLiveSettings);
       let clockEval = evaluateCoClockSkew(coSettings, now());
-      // Measured before a new date too: the clock that is wrong may be the current one.
       const measureFirst = clockEval.state === 'blocked' || datedAhead;
       if (measureFirst && !offline && clockProbeDue(row.tenantId)) {
         const measured = await probeTenantClock(row.tenantId, effectiveLiveSettings);
@@ -778,6 +779,23 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
           coSettings = readCoFiscalSettings(effectiveLiveSettings);
           clockEval = evaluateCoClockSkew(coSettings, now());
         }
+      }
+      // Only a measurement made just now tells a corrected clock from one that is wrong now.
+      // Without it the document keeps its date and waits, at most until that date.
+      const measuredAgoMs = now() - Date.parse(coSettings.lastClockSkewMeasuredAt ?? '');
+      const clockConfirmed = measuredAgoMs >= 0 && measuredAgoMs < CLOCK_PROBE_INTERVAL_MS;
+      if (datedAhead && clockEval.state !== 'blocked' && !clockConfirmed) {
+        return {
+          ok: 'defer',
+          status: 'retrying',
+          nextRetryAt: laterIso(sentPollIntervalMs),
+          error:
+            row.lastError ??
+            waitingError(
+              'CLOCK_UNCONFIRMED',
+              'The document is dated after the local clock, which could not be measured'
+            ),
+        };
       }
       if (clockEval.state === 'blocked') {
         return {
