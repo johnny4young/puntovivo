@@ -90,6 +90,7 @@ export function buildPreviewData(kind: ReceiptTemplateKind): RenderData {
       status: 'Status',
       maturity: 'Fiscal mode',
       resolution: 'Resolution',
+      dueDate: 'Due date',
       identifier: 'Local fiscal identifier',
     },
   };

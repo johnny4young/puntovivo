@@ -1,10 +1,135 @@
-import { describe, expect, it } from 'vitest';
+import { generateObject, generateText, tool } from 'ai';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { openaiProvider } from './openai.js';
 
+/** Stub the network with one Responses API answer and record what was sent. */
+async function stubResponses(modelId: string, text: string) {
+  vi.stubEnv('OPENAI_API_KEY', 'test-key');
+  const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+    Response.json({
+      id: 'resp_test',
+      object: 'response',
+      created_at: 1_798_000_000,
+      status: 'completed',
+      model: modelId,
+      output: [
+        {
+          type: 'message',
+          id: 'msg_test',
+          role: 'assistant',
+          status: 'completed',
+          content: [{ type: 'output_text', text, annotations: [] }],
+        },
+      ],
+      usage: {
+        input_tokens: 2000,
+        input_tokens_details: { cached_tokens: 500, cache_write_tokens: 1000 },
+        output_tokens: 2,
+        output_tokens_details: { reasoning_tokens: 0 },
+      },
+    })
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  await openaiProvider.ensureReady!();
+  return () => {
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toMatch(/\/v1\/responses$/);
+    return JSON.parse(String(init!.body)) as Record<string, unknown>;
+  };
+}
+
 describe('ai/providers/openai', () => {
+  describe('razonamiento', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    const callWithTool = (modelId: string) =>
+      generateText({
+        model: openaiProvider.languageModel(modelId),
+        prompt: 'ping',
+        maxOutputTokens: 32,
+        maxRetries: 0,
+        tools: {
+          lookup: tool({ description: 'lookup', inputSchema: z.object({ q: z.string() }) }),
+        },
+      });
+
+    it('apaga el razonamiento de gpt-6-luna y conserva las herramientas', async () => {
+      const sentBody = await stubResponses('gpt-6-luna', 'pong');
+      const { usage, warnings } = await callWithTool('gpt-6-luna');
+      expect(sentBody()).toMatchObject({
+        model: 'gpt-6-luna',
+        max_output_tokens: 32,
+        reasoning: { effort: 'none' },
+        tools: [{ type: 'function', name: 'lookup' }],
+      });
+      expect(warnings ?? []).toEqual([]);
+      expect(usage.inputTokenDetails).toMatchObject({
+        noCacheTokens: 500,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 1000,
+      });
+    });
+
+    it('lee una imagen con gpt-6-luna sin razonamiento y con el esquema pedido', async () => {
+      const sentBody = await stubResponses('gpt-6-luna', '{"total":12}');
+      const { object, warnings } = await generateObject({
+        model: openaiProvider.visionModel!('gpt-6-luna'),
+        schema: z.object({ total: z.number() }),
+        maxRetries: 0,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'total?' },
+              { type: 'file', data: new Uint8Array([137, 80, 78, 71]), mediaType: 'image/png' },
+            ],
+          },
+        ],
+      });
+      expect(object).toEqual({ total: 12 });
+      expect(warnings ?? []).toEqual([]);
+      const body = sentBody();
+      expect(body).toMatchObject({
+        reasoning: { effort: 'none' },
+        text: { format: { type: 'json_schema' } },
+      });
+      expect(JSON.stringify(body.input)).toContain('data:image/png;base64,');
+    });
+
+    // The SDK warns when a model without reasoning receives the option.
+    it('no envía la opción a gpt-4.1, que no razona', async () => {
+      const sentBody = await stubResponses('gpt-4.1', 'pong');
+      const { warnings } = await callWithTool('gpt-4.1');
+      expect(sentBody()).not.toHaveProperty('reasoning');
+      expect(warnings ?? []).toEqual([]);
+    });
+  });
+
   describe('pricing.calculateCostUsd', () => {
-    it('computes gpt-4.1-mini cost from input + output tokens (default model)', () => {
+    it.each([
+      // [input, output, cacheRead, cacheWrite], USD.
+      ['tramo corto', [100_000, 10_000, 20_000, 10_000], 0.01 + 0.005 + 0.0002 + 0.00125],
+      ['límite exacto de 272.000', [200_000, 0, 60_000, 12_000], 0.02 + 0.0006 + 0.0015],
+      ['un token sobre el límite', [200_001, 0, 60_000, 12_000], 0.0400002 + 0.0012 + 0.003],
+      ['tramo largo', [300_000, 10_000, 20_000, 10_000], 0.06 + 0.0075 + 0.0004 + 0.0025],
+    ] as const)('cobra gpt-6-luna según el tamaño del prompt: %s', (_name, tokens, expected) => {
+      const [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens] = tokens;
+      const cost = openaiProvider.pricing.calculateCostUsd('gpt-6-luna', {
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+      });
+      expect(cost).toBeCloseTo(expected, 9);
+    });
+
+    it('computes gpt-4.1-mini cost from input + output tokens', () => {
       // 1M input → 1M/1e6 * $0.40 = $0.40
       // 0.5M output → 0.5M/1e6 * $1.60 = $0.80
       // Total = $1.20
@@ -80,6 +205,7 @@ describe('ai/providers/openai', () => {
     });
 
     it('advertises only chat models in supportedModelIds (excluding embeddings)', () => {
+      expect(openaiProvider.supportedModelIds).toContain('gpt-6-luna');
       expect(openaiProvider.supportedModelIds).toContain('gpt-4.1-mini');
       expect(openaiProvider.supportedModelIds).toContain('gpt-4o');
       expect(openaiProvider.supportedModelIds).not.toContain('text-embedding-3-small');
@@ -114,8 +240,8 @@ describe('ai/providers/openai', () => {
   });
 
   describe('defaultModelId', () => {
-    it('is gpt-4.1-mini', () => {
-      expect(openaiProvider.defaultModelId).toBe('gpt-4.1-mini');
+    it('es gpt-6-luna', () => {
+      expect(openaiProvider.defaultModelId).toBe('gpt-6-luna');
     });
   });
 

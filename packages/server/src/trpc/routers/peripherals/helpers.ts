@@ -77,6 +77,7 @@ export function toSaleReceiptFiscalDocuments(
     maturity: document.maturity,
     identifier: document.cufe,
     resolution: document.resolution,
+    creditDueDate: document.creditDueDate,
     qrPayload: document.qrPayload,
     countryCode: document.countryCode,
   }));
