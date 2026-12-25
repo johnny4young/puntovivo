@@ -25,6 +25,7 @@ updates:
       # Electron bumps frequently break native rebuilds + signed
       # installer flows. Keep them as manual bumps so each one can be
       # smoke-tested (packaged build + dev launch) before merge.
+      # electron-freshness.yml opens an issue when the pin falls behind.
       - dependency-name: electron
       - dependency-name: '@electron/*'
       - dependency-name: '@electron-forge/*'
