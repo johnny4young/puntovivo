@@ -754,6 +754,12 @@
       "success": "Venta a crédito registrada"
     }
   },
+  "discardDialog": {
+    "checking": "Revisando la cuenta…",
+    "prepared": "Estos platos ya se prepararon y se registran como merma. Lo demás vuelve al inventario.",
+    "precheckOnly": "La precuenta ya se imprimió. La cuenta se cancela y sus productos vuelven al inventario.",
+    "reason": "Motivo"
+  },
   "approval": {
     "title": "Se requiere aprobación",
     "help": "La aprobación solo cubre esta acción exacta y sus datos.",
@@ -787,6 +793,7 @@
       "credit_sale": "Venta a crédito del cliente",
       "credit_override": "Sobregiro del cupo de crédito",
       "sale_void": "Anular venta",
+      "sale_discard": "Descartar cuenta",
       "sale_refund": "Reembolsar venta",
       "cash_drawer_open": "Abrir cajón monedero"
     },

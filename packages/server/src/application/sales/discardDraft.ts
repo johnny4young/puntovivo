@@ -1,36 +1,40 @@
 import { cancelExternalSale } from '../external-orders/sale-binding.js';
 /**
- * `discardDraft` use-case service.
- *
- * Discards a parked or actively claimed draft sale: validates state +
- * ownership, restores the stock that was debited at draft creation
- * time, flips `status` to `cancelled`, clears the suspension columns,
- * and writes a `sale.park` audit row marked `discarded:true`.
- *
- * Drafts debit stock at create-time (see `completeSale` fresh path,
- * which writes inventory_movements regardless of `status`). Discarding
- * a draft must therefore credit the same quantities back to
- * `inventory_balances` (the single source of truth). Without the reversal,
- * cancelled drafts would permanently leak inventory. The extracted service
- * preserves that exact reversal invariant.
- *
- * No fiscal emission and no cash movement: drafts never produce a
- * fiscal document, and they never move cash either.
+ * Cancels a parked or claimed draft. Drafts debit stock at creation, so the
+ * same quantities go back to `inventory_balances`; prepared lines are then
+ * written off as waste. No fiscal document or cash movement is involved.
  *
  * @module application/sales/discardDraft
  */
 
+import { adoptLegacyKitchenSale } from '../kds/legacy.js';
 import { reconcileKitchenSaleInTransaction } from '../kds/sale-lifecycle.js';
 import { tickDefaultHardwareWorker } from '../../services/peripherals/hardware-worker.js';
 import { and, eq } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
-import { operationEvents, saleItems, sales } from '../../db/schema.js';
+import { operationEvents, products, saleItems, sales } from '../../db/schema.js';
 import { getProductStockTotals } from '../../services/inventory-balances.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import { roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { createModuleLogger } from '../../logging/logger.js';
-import { reverseSaleItemsStock } from './inventory-policy.js';
+import {
+  claimShiftLossPreventionApproval,
+  recordShiftLossPreventionTrigger,
+} from '../../services/loss-prevention/index.js';
+import {
+  consumeManagerApprovalGrant,
+  enqueueConsumedManagerApprovalBestEffort,
+  type ManagerApprovalClaim,
+} from '../../services/manager-approvals.js';
+import { reverseSaleItemsStock, writeOffReversedMovements } from './inventory-policy.js';
+import { readDiscardEvidence } from './discard-evidence.js';
+import {
+  assertDiscardApprovalSite,
+  evaluateDiscardPolicy,
+  type DiscardPolicy,
+} from './discard-policy.js';
 import { reverseBundleComponentsInTransaction } from '../../services/product-bundles.js';
 import { reverseModifierBomInTransaction } from '../../services/restaurant/modifier-bom.js';
 import {
@@ -68,8 +72,13 @@ async function lookupJournalEventId(
   return row?.id ?? null;
 }
 
+const MIN_REASON_LENGTH = 3;
+
 export interface DiscardDraftInput {
   saleId: string;
+  /** Required when the draft is controlled and no grant carries one. */
+  reason?: string | undefined;
+  approvalRequestId?: string | undefined;
 }
 
 export interface DiscardDraftResult {
@@ -82,9 +91,58 @@ export interface DiscardDraftResult {
   journalEventId: string | null;
 }
 
+/** What the writer decided, kept outside it so a rollback does not lose the trigger. */
+interface DiscardApprovalState {
+  policy: DiscardPolicy | null;
+  claim: ManagerApprovalClaim | null;
+}
+
+function recordDiscardTrigger(
+  ctx: CompleteSaleContext,
+  input: DiscardDraftInput,
+  db: DatabaseInstance,
+  policy: DiscardPolicy
+): void {
+  recordShiftLossPreventionTrigger({
+    db,
+    tenantId: ctx.tenantId,
+    actorId: ctx.user.id,
+    siteId: policy.siteId,
+    resourceType: 'sale',
+    resourceId: input.saleId,
+    evaluation: policy.evaluation,
+    approvalRequestId: input.approvalRequestId,
+    operationId: ctx.envelope?.operationId,
+  });
+}
+
 export async function discardDraft(
   ctx: CompleteSaleContext,
   input: DiscardDraftInput
+): Promise<DiscardDraftResult> {
+  const approval: DiscardApprovalState = { policy: null, claim: null };
+  try {
+    return await runDiscardDraft(ctx, input, approval);
+  } catch (error) {
+    // The rollback also removed the trigger; a denied attempt must still leave it.
+    if (approval.policy) {
+      try {
+        recordDiscardTrigger(ctx, input, ctx.db, approval.policy);
+      } catch (triggerError) {
+        (ctx.log ?? fallbackLog).warn(
+          { err: triggerError, saleId: input.saleId },
+          'loss prevention trigger could not be recorded after a rejected discard'
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+async function runDiscardDraft(
+  ctx: CompleteSaleContext,
+  input: DiscardDraftInput,
+  approval: DiscardApprovalState
 ): Promise<DiscardDraftResult> {
   const log = ctx.log ?? fallbackLog;
   const businessClock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
@@ -186,6 +244,8 @@ export async function discardDraft(
         .select({
           id: saleItems.id,
           productId: saleItems.productId,
+          frozenName: saleItems.productNameSnapshot,
+          catalogName: products.name,
           quantity: saleItems.quantity,
           unitEquivalence: saleItems.unitEquivalence,
           // Read the sale-time snapshot, never the live product flag: the
@@ -196,6 +256,10 @@ export async function discardDraft(
           cogsCostCents: saleItems.cogsCostCents,
         })
         .from(saleItems)
+        .leftJoin(
+          products,
+          and(eq(products.id, saleItems.productId), eq(products.tenantId, ctx.tenantId))
+        )
         .where(eq(saleItems.saleId, input.saleId))
         .all()
         .map(row => ({ ...row, tracksStock: row.tracksStock ?? true }));
@@ -208,59 +272,136 @@ export async function discardDraft(
           details: { saleId: input.saleId },
         });
       }
+
+      // Everything below voids the kitchen lines, so the evidence is read first.
+      if (authoritativeSaleSiteId) {
+        adoptLegacyKitchenSale(
+          tx,
+          { tenantId: ctx.tenantId, siteId: authoritativeSaleSiteId, actorId: ctx.user.id },
+          input.saleId
+        );
+      }
+      const evidence = readDiscardEvidence(tx, {
+        tenantId: ctx.tenantId,
+        saleId: input.saleId,
+        items: saleLineItems,
+      });
+      const controlled = evidence.preparedSaleItemIds.size > 0 || evidence.precheckPrinted;
+      let reason = input.reason?.trim() || null;
+      if (controlled) {
+        const policy = evaluateDiscardPolicy(
+          tx,
+          {
+            tenantId: ctx.tenantId,
+            siteId: ctx.siteId || null,
+            userId: ctx.user.id,
+            role: ctx.user.role,
+          },
+          { siteId: authoritativeSaleSiteId, total: current.total }
+        );
+        approval.policy = policy;
+        assertDiscardApprovalSite(policy, ctx.siteId || null);
+        // Claimed on this writer: a rollback releases the grant by itself.
+        const claim = claimShiftLossPreventionApproval({
+          db: tx,
+          tenantId: ctx.tenantId,
+          siteId: policy.siteId,
+          requesterId: ctx.user.id,
+          requesterRole: ctx.user.role,
+          action: 'sale_discard',
+          resourceType: 'sale',
+          resourceId: input.saleId,
+          requestId: input.approvalRequestId,
+          evaluation: policy.evaluation,
+        });
+        // Unlike a completed sale, a draft can grow after the manager approved it.
+        if (
+          claim &&
+          (claim.approvedAmount === undefined ||
+            roundMoney(claim.approvedAmount) !== roundMoney(current.total))
+        ) {
+          throwServerError({
+            trpcCode: 'FORBIDDEN',
+            errorCode: 'MANAGER_APPROVAL_MISMATCH',
+            message: 'The draft total changed after it was approved',
+          });
+        }
+        reason ??= claim?.reason ?? null;
+        if (!reason || reason.length < MIN_REASON_LENGTH) {
+          throwServerError({
+            trpcCode: 'BAD_REQUEST',
+            errorCode: 'SALE_DISCARD_REASON_REQUIRED',
+            message: 'A reason is required to discard a prepared draft',
+          });
+        }
+        if (claim) {
+          consumeManagerApprovalGrant({
+            tx,
+            tenantId: ctx.tenantId,
+            requesterId: ctx.user.id,
+            claim,
+            consumedResourceType: 'sale',
+            consumedResourceId: input.saleId,
+          });
+          approval.claim = claim;
+        }
+      }
+      const isPrepared = (item: { id: string }) => evidence.preparedSaleItemIds.has(item.id);
+      const restorable = saleLineItems.filter(item => !isPrepared(item));
+      const prepared = saleLineItems.filter(isPrepared);
+
       const productStockState =
         saleLineItems.length === 0
           ? new Map<string, number>()
-          : getProductStockTotals(tx as unknown as typeof ctx.db, ctx.tenantId, [
+          : getProductStockTotals(tx, ctx.tenantId, [
               ...new Set(saleLineItems.map(item => item.productId)),
             ]);
 
       assertTenantBusinessClockCurrent(tx, ctx.tenantId, businessClock);
       if (saleLineItems.length > 0) {
-        inventoryMovementIds = reverseSaleItemsStock({
+        const reverseLines = (items: typeof saleLineItems): string[] => {
+          const reversal = {
+            tx,
+            tenantId: ctx.tenantId,
+            siteId: authoritativeSaleSiteId,
+            userId: ctx.user.id,
+            saleId: input.saleId,
+            saleNumber: current.saleNumber,
+            reversalKind: 'discard' as const,
+            productStockState,
+            now,
+          };
+          const itemFractions = items.map(item => ({ saleItemId: item.id, fraction: 1 }));
+          return [
+            ...reverseSaleItemsStock({ ...reversal, items }),
+            ...reverseBundleComponentsInTransaction({ ...reversal, itemFractions }),
+            ...reverseModifierBomInTransaction({ ...reversal, itemFractions }),
+          ];
+        };
+        const restoredMovementIds = reverseLines(restorable);
+        const wastedMovementIds = reverseLines(prepared);
+        const writeOffMovementIds = writeOffReversedMovements({
           tx,
           tenantId: ctx.tenantId,
-          siteId: authoritativeSaleSiteId,
+          movementIds: wastedMovementIds,
+          reference: `sale-discard:${input.saleId}`,
+          notes: `Discarded prepared order ${current.saleNumber}: ${reason}`,
           userId: ctx.user.id,
-          saleId: input.saleId,
-          saleNumber: current.saleNumber,
-          reversalKind: 'discard',
-          items: saleLineItems,
-          productStockState,
           now,
+          productStockState,
         });
-        inventoryMovementIds.push(
-          ...reverseBundleComponentsInTransaction({
-            tx,
-            tenantId: ctx.tenantId,
-            siteId: authoritativeSaleSiteId,
-            saleId: input.saleId,
-            saleNumber: current.saleNumber,
-            reversalKind: 'discard',
-            userId: ctx.user.id,
-            now,
-            itemFractions: saleLineItems.map(item => ({ saleItemId: item.id, fraction: 1 })),
-            productStockState,
-          }),
-          ...reverseModifierBomInTransaction({
-            tx,
-            tenantId: ctx.tenantId,
-            siteId: authoritativeSaleSiteId,
-            saleId: input.saleId,
-            saleNumber: current.saleNumber,
-            reversalKind: 'discard',
-            userId: ctx.user.id,
-            now,
-            itemFractions: saleLineItems.map(item => ({ saleItemId: item.id, fraction: 1 })),
-            productStockState,
-          })
-        );
+        inventoryMovementIds = [
+          ...restoredMovementIds,
+          ...wastedMovementIds,
+          ...writeOffMovementIds,
+        ];
         // Auditoría 2026-07 — restore consumed lots on draft discard.
         restoredLotIds = restoreLotsForSale(tx, {
           tenantId: ctx.tenantId,
           saleId: input.saleId,
           now,
           businessDate: businessClock.businessDate,
+          saleItemIds: restorable.map(item => item.id),
         }).lotIds;
         transitionSaleSerials(tx as unknown as typeof ctx.db, {
           tenantId: ctx.tenantId,
@@ -319,10 +460,12 @@ export async function discardDraft(
         tx,
         tenantId: ctx.tenantId,
         actorId: ctx.user.id,
-        action: 'sale.park',
+        action: 'sale.discard',
         resourceType: 'sale',
         resourceId: input.saleId,
         before: {
+          saleNumber: current.saleNumber,
+          total: current.total,
           status: current.status,
           suspendedAt: current.suspendedAt,
           suspendedBy: current.suspendedBy,
@@ -337,8 +480,24 @@ export async function discardDraft(
           resumedDeviceId: null,
         },
         metadata: {
-          discarded: true,
-          reversedItems: saleLineItems.length,
+          controlled,
+          reason,
+          precheckPrinted: evidence.precheckPrinted,
+          reversedItems: restorable.length,
+          writtenOffItems: prepared.length,
+          ...(controlled
+            ? {
+                kitchen: saleLineItems.map(item => ({
+                  saleItemId: item.id,
+                  productName: item.frozenName ?? item.catalogName,
+                  quantity: item.quantity,
+                  prepared: isPrepared(item),
+                })),
+                approverId: approval.claim?.approverId ?? null,
+                approvalRequestId: approval.claim?.requestId ?? null,
+                lossPreventionCashSessionId: approval.policy?.evaluation.cashSessionId ?? null,
+              }
+            : {}),
         },
       });
 
@@ -373,6 +532,9 @@ export async function discardDraft(
         'discard'
       );
       cancelExternalSale(tx as unknown as typeof ctx.db, ctx, input.saleId);
+      if (approval.policy) {
+        recordDiscardTrigger(ctx, input, tx, approval.policy);
+      }
       ctx.completeInTransaction?.(tx as unknown as typeof ctx.db, {
         id: input.saleId,
         status: 'cancelled',
@@ -380,6 +542,12 @@ export async function discardDraft(
     },
     { behavior: 'immediate' }
   );
+  const { claim } = approval;
+  // Committed: the trigger is already stored with the discard.
+  approval.policy = null;
+  if (claim) {
+    await enqueueConsumedManagerApprovalBestEffort(ctx, claim);
+  }
   if (journalEventId) {
     const effects: JournalEffectInput[] = [];
     effects.push({
@@ -404,7 +572,7 @@ export async function discardDraft(
         kind: 'audit_log',
         resourceType: 'audit_logs',
         resourceId: auditLogId,
-        effectData: { action: 'sale.park', discarded: true },
+        effectData: { action: 'sale.discard' },
       });
     }
     for (const outboxId of syncOutboxIds) {

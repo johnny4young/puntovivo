@@ -191,6 +191,7 @@
       "actions": {
         "credit_override": "Credit override",
         "sale_void": "Void sale",
+        "sale_discard": "Discard check",
         "sale_discount": "Sale discount",
         "sale_price_override": "Sale price override",
         "sale_after_hours": "Checkout during blocked hours",

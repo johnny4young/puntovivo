@@ -115,13 +115,15 @@ export const requestManagerApprovalInput = z
       });
     }
     if (
-      (value.action === 'sale_void' || value.action === 'sale_refund') &&
+      (value.action === 'sale_void' ||
+        value.action === 'sale_refund' ||
+        value.action === 'sale_discard') &&
       (value.resourceType !== 'sale' || !value.resourceId)
     ) {
       ctx.addIssue({
         code: 'custom',
         path: ['resourceId'],
-        message: 'Post-sale approvals require a sale resource ID',
+        message: 'Sale approvals require a sale resource ID',
       });
     }
     if (

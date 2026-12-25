@@ -435,7 +435,8 @@ describe('Band 6A — Restaurant operational closure', () => {
     expect(orderPayload.escposBytes.slice(-3)).toEqual(Array.from(ESCPOS_BYTES.CUT_FULL));
 
     // Discarding the draft enqueues a kitchen void ticket to the same station printer.
-    await manager().sales.discardDraft({ saleId: opened.id });
+    // The worker may already hold the comanda, which counts as prepared.
+    await manager().sales.discardDraft({ saleId: opened.id, reason: 'Customer left' });
     const voidJobs = db
       .select()
       .from(hardwareOutbox)

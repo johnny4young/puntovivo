@@ -3,9 +3,9 @@ import {
   canRolePerformApprovalActionDirectly,
   type ManagerApprovalAction,
 } from '@puntovivo/shared/manager-approval';
-import { and, eq, gte } from 'drizzle-orm';
+import { and, eq, gte, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
-import { auditLogs } from '../../db/schema.js';
+import { auditLogs, type AuditLogAction } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
 import { writeAuditLog } from '../audit-logs.js';
@@ -26,7 +26,7 @@ import {
 
 export type ShiftLossPreventionAction = Extract<
   ManagerApprovalAction,
-  'sale_refund' | 'sale_void' | 'cash_drawer_open'
+  'sale_refund' | 'sale_void' | 'sale_discard' | 'cash_drawer_open'
 >;
 
 type ShiftLimitPolicy =
@@ -48,7 +48,7 @@ type ShiftLimitViolation = {
 
 type ShiftDualApprovalViolation = {
   kind: 'dual_approval_threshold';
-  action: Extract<ShiftLossPreventionAction, 'sale_refund' | 'sale_void'>;
+  action: Extract<ShiftLossPreventionAction, 'sale_refund' | 'sale_void' | 'sale_discard'>;
   reason: 'dual_approval_threshold';
   observedAmount: number;
   thresholdAmount: number;
@@ -78,14 +78,17 @@ function policyForAction(
 ): ShiftLimitPolicy {
   const shift = settings.roles[role].shift;
   if (action === 'sale_refund') return { kind: 'value', value: shift.refunds };
-  if (action === 'sale_void') return { kind: 'value', value: shift.voids };
+  if (action === 'sale_void' || action === 'sale_discard') {
+    return { kind: 'value', value: shift.voids };
+  }
   return { kind: 'count', value: shift.noSale };
 }
 
-function completedAuditAction(action: ShiftLossPreventionAction): string {
-  if (action === 'sale_refund') return 'sale.return';
-  if (action === 'sale_void') return 'sale.void';
-  return 'cash_drawer.open';
+/** Voids and controlled discards spend the same shift limit. */
+function completedAuditActions(action: ShiftLossPreventionAction): AuditLogAction[] {
+  if (action === 'sale_refund') return ['sale.return'];
+  if (action === 'cash_drawer_open') return ['cash_drawer.open'];
+  return ['sale.void', 'sale.discard'];
 }
 
 function completedAmount(
@@ -95,7 +98,7 @@ function completedAmount(
   const raw =
     action === 'sale_refund'
       ? row.after?.refundAmount
-      : action === 'sale_void'
+      : action === 'sale_void' || action === 'sale_discard'
         ? row.before?.total
         : 0;
   return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : 0;
@@ -103,7 +106,7 @@ function completedAmount(
 
 function violationKind(action: ShiftLossPreventionAction): ShiftLimitViolation['kind'] {
   if (action === 'sale_refund') return 'shift_refund_limit';
-  if (action === 'sale_void') return 'shift_void_limit';
+  if (action === 'sale_void' || action === 'sale_discard') return 'shift_void_limit';
   return 'no_sale_limit';
 }
 
@@ -203,6 +206,7 @@ export function evaluateShiftLossPrevention(args: {
 
   const completed = args.db
     .select({
+      action: auditLogs.action,
       resourceId: auditLogs.resourceId,
       before: auditLogs.before,
       after: auditLogs.after,
@@ -213,13 +217,15 @@ export function evaluateShiftLossPrevention(args: {
       and(
         eq(auditLogs.tenantId, args.tenantId),
         eq(auditLogs.actorId, args.actorId),
-        eq(auditLogs.action, completedAuditAction(args.action)),
+        inArray(auditLogs.action, completedAuditActions(args.action)),
         gte(auditLogs.createdAt, activeSession.openedAt)
       )
     )
     .all()
     .filter(row => {
       if (args.action === 'cash_drawer_open') return row.resourceId === args.siteId;
+      // Dropping an unprepared cart is routine and never spends the void limit.
+      if (row.action === 'sale.discard' && row.metadata?.controlled !== true) return false;
       const recordedSessionId = row.metadata?.lossPreventionCashSessionId;
       return typeof recordedSessionId !== 'string' || recordedSessionId === activeSession.id;
     });

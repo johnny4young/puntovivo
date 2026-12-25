@@ -191,6 +191,7 @@
       "actions": {
         "credit_override": "Excepción de crédito",
         "sale_void": "Anular venta",
+        "sale_discard": "Descartar cuenta",
         "sale_discount": "Descuento de venta",
         "sale_price_override": "Modificación de precio de venta",
         "sale_after_hours": "Cobro durante el horario bloqueado",

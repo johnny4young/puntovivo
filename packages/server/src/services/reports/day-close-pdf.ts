@@ -86,6 +86,7 @@ const COPY = {
     fiscalAmount: 'Net fiscal amount',
     voids: 'Voids',
     refunds: 'Refunds',
+    discards: 'Discarded checks',
     anomalyTotal: 'Total signals',
     highAnomalies: 'High severity',
     mediumAnomalies: 'Medium severity',
@@ -164,6 +165,7 @@ const COPY = {
     fiscalAmount: 'Monto fiscal neto',
     voids: 'Anulaciones',
     refunds: 'Devoluciones',
+    discards: 'Cuentas descartadas',
     anomalyTotal: 'Señales totales',
     highAnomalies: 'Severidad alta',
     mediumAnomalies: 'Severidad media',
@@ -471,6 +473,12 @@ export async function renderDayClosePdf(input: RenderDayClosePdfInput): Promise<
     copy.refunds,
     eventSummary(report.adjustments.refunds.count, report.adjustments.refunds.amount)
   );
+  if (report.adjustments.discards) {
+    row(
+      copy.discards,
+      eventSummary(report.adjustments.discards.count, report.adjustments.discards.amount)
+    );
+  }
 
   section(copy.anomalies);
   row(copy.anomalyTotal, String(report.anomalies.total));

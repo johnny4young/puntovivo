@@ -158,3 +158,29 @@ describe('Shift exchange audit summary privacy', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 });
+
+describe('Resumen de un descarte', () => {
+  const discard = (patch: Partial<AuditLogEntry>): AuditLogEntry => ({
+    ...entry(null),
+    action: 'sale.discard',
+    resourceType: 'sale',
+    resourceId: 'sale-1',
+    before: { saleNumber: 'VTA-1', total: 100 },
+    metadata: { controlled: true, reason: 'El cliente se fue' },
+    ...patch,
+  });
+
+  it.each([
+    ['con motivo', discard({}), 'VTA-1 descartada — El cliente se fue'],
+    ['sin motivo', discard({ metadata: { controlled: false, reason: null } }), 'VTA-1 descartada'],
+    [
+      'guardado antes de tener su propia acción',
+      discard({ action: 'sale.park', metadata: { discarded: true } }),
+      'VTA-1 borrador suspendido descartado',
+    ],
+  ])('muestra el descarte %s', async (_name, row, expected) => {
+    await i18next.changeLanguage('es');
+    render(<AuditLogSummary entry={row} />);
+    expect(screen.getByText(expected)).toBeVisible();
+  });
+});

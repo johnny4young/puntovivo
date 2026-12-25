@@ -129,12 +129,30 @@ vi.mock('@/lib/useCriticalMutation', () => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    managerApprovals: {
+      mine: { useQuery: () => ({ data: [], isLoading: false, error: null, refetch: vi.fn() }) },
+    },
     sales: {
       listDrafts: {
         useQuery: (...args: unknown[]) => listDraftsMock(...args),
       },
       getById: {
         useQuery: (...args: unknown[]) => salesGetByIdMock(...args),
+      },
+      previewDiscard: {
+        useQuery: () => ({
+          data: {
+            controlled: false,
+            preparedLines: [],
+            precheckPrinted: false,
+            amount: 100,
+            currencyCode: 'COP',
+            approval: { required: false, reason: null, limitAmount: null },
+          },
+          error: null,
+          isError: false,
+          refetch: vi.fn(),
+        }),
       },
     },
     restaurantTables: {

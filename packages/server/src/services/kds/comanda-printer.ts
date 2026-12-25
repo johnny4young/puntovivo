@@ -239,6 +239,17 @@ function resolveSitePrinterPeripheral(
   };
 }
 
+const MAX_TICKET_COPIES = 3;
+const comandaKeyBase = (orderId: string): string => `kds-comanda:${orderId}`;
+const ticketCopyKey = (base: string, copy: number): string => `${base}:c${copy}`;
+
+/** Every outbox key the comanda of one kitchen order can have; void tickets use another base. */
+export function stationComandaKeys(orderId: string): string[] {
+  return Array.from({ length: MAX_TICKET_COPIES }, (_, index) =>
+    ticketCopyKey(comandaKeyBase(orderId), index + 1)
+  );
+}
+
 function insertComandaOutboxJob(
   tx: DatabaseInstance,
   args: {
@@ -262,13 +273,16 @@ function insertComandaOutboxJob(
   const paperWidth = sitePeripheral?.paperWidth ?? args.printerConfig.paperWidth ?? '80mm';
   const characterSet: EscPosCharset =
     sitePeripheral?.characterSet ?? args.printerConfig.characterSet ?? 'cp858';
-  const copies = Math.max(1, Math.min(3, Math.trunc(args.printerConfig.copies ?? 1)));
+  const copies = Math.max(
+    1,
+    Math.min(MAX_TICKET_COPIES, Math.trunc(args.printerConfig.copies ?? 1))
+  );
   const bytes = buildEscPosBytes(args.document, { paperWidth, characterSet });
   const peripheralId = sitePeripheral?.id ?? null;
 
   const insertedIds: string[] = [];
   for (let copy = 1; copy <= copies; copy += 1) {
-    const idempotencyKey = `${args.idempotencyBase}:c${copy}`;
+    const idempotencyKey = ticketCopyKey(args.idempotencyBase, copy);
     const existing = tx
       .select({ id: hardwareOutbox.id })
       .from(hardwareOutbox)
@@ -367,7 +381,7 @@ export function enqueueStationComandaInTransaction(
     ticketKind: 'order',
     printerConfig: args.printerConfig,
     document,
-    idempotencyBase: `kds-comanda:${args.orderId}`,
+    idempotencyBase: comandaKeyBase(args.orderId),
     now: args.now,
   });
 }

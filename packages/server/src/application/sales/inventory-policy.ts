@@ -186,3 +186,85 @@ export function reverseSaleItemsStock(args: ReverseSaleItemsStockArgs): string[]
 
   return inventoryMovementIds;
 }
+
+/**
+ * Book as waste what the given `return` movements just credited, at the same
+ * frozen cost. Keeping the credit and its write-off as a pair leaves the
+ * movement ledger additive and lets the shrinkage report read the loss.
+ */
+export function writeOffReversedMovements(args: {
+  tx: DatabaseInstance;
+  tenantId: string;
+  movementIds: readonly string[];
+  reference: string;
+  notes: string;
+  userId: string;
+  now: string;
+  /** Same running map the reversals used, so repeated products stay continuous. */
+  productStockState: Map<string, number>;
+}): string[] {
+  return args.movementIds.map(sourceId => {
+    const source = args.tx
+      .select()
+      .from(inventoryMovements)
+      .where(
+        and(eq(inventoryMovements.id, sourceId), eq(inventoryMovements.tenantId, args.tenantId))
+      )
+      .get()!;
+    const previousStock = args.productStockState.get(source.productId) ?? source.newStock;
+    const newStock = roundQuantity(previousStock - source.quantity, 12);
+    args.productStockState.set(source.productId, newStock);
+    // Lot products keep no value pool, so their loss stays the negated frozen credit.
+    const loss = {
+      inventoryValueDeltaCents: negated(source.inventoryValueDeltaCents),
+      cogsValueDeltaCents: negated(source.cogsValueDeltaCents),
+    };
+    applyInventoryBalanceDelta(args.tx, {
+      tenantId: args.tenantId,
+      siteId: source.siteId,
+      productId: source.productId,
+      delta: -source.quantity,
+      ...(loss.inventoryValueDeltaCents === null || loss.cogsValueDeltaCents === null
+        ? {}
+        : {
+            valueDelta: {
+              inventoryValue: fromInventoryCents(loss.inventoryValueDeltaCents),
+              cogsValue: fromInventoryCents(loss.cogsValueDeltaCents),
+            },
+          }),
+      onValueDelta: value => {
+        if (!value) return;
+        loss.inventoryValueDeltaCents = toInventoryCents(value.inventoryValue);
+        loss.cogsValueDeltaCents = toInventoryCents(value.cogsValue);
+      },
+      serviceReversal: true,
+      now: args.now,
+    });
+    const id = nanoid();
+    args.tx
+      .insert(inventoryMovements)
+      .values({
+        id,
+        tenantId: args.tenantId,
+        productId: source.productId,
+        siteId: source.siteId,
+        type: 'adjustment',
+        quantity: source.quantity,
+        previousStock,
+        newStock,
+        ...loss,
+        reference: args.reference,
+        notes: args.notes,
+        createdBy: args.userId,
+        syncStatus: 'pending',
+        syncVersion: 1,
+        createdAt: args.now,
+      })
+      .run();
+    return id;
+  });
+}
+
+function negated(cents: number | null): number | null {
+  return cents === null ? null : -cents;
+}

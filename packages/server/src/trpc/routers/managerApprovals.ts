@@ -1,5 +1,9 @@
 import { and, desc, eq, gt, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
+import {
+  managerApprovalActionEnum,
+  requiredApprovalRole,
+} from '@puntovivo/shared/manager-approval';
 import type { UserRole } from '@puntovivo/shared/roles';
 import {
   checkoutApprovalActionEnum,
@@ -36,6 +40,9 @@ import {
 import { requiredLossPreventionApprovalCount } from '../../services/loss-prevention/settings.js';
 import { buildCheckoutApprovalDecisionContext } from '../../services/manager-approval-context.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
+import { assertCanViewSaleDraft } from '../../application/sales/draft-ownership.js';
+import { resolveDraftSiteEvidence } from '../../application/sales/draft-site.js';
+import { roundMoney } from '../../lib/money.js';
 import { enqueueSync } from '../../services/sync/enqueue.js';
 import { router } from '../init.js';
 import { asCriticalCommandContext } from '../middleware/commandEnvelope.js';
@@ -53,14 +60,9 @@ import {
   requestManagerApprovalInput,
 } from '../schemas/managerApprovals.js';
 
-const MANAGER_ACTIONS: readonly ManagerApprovalAction[] = [
-  'sale_discount',
-  'sale_price_override',
-  'sale_after_hours',
-  'cash_drawer_open',
-  'sale_refund',
-  'credit_sale',
-];
+const MANAGER_ACTIONS: readonly ManagerApprovalAction[] = managerApprovalActionEnum.filter(
+  action => requiredApprovalRole(action) === 'manager'
+);
 
 function resolveCheckoutApprovalCurrency(
   db: Parameters<typeof resolveTenantCurrency>[0],
@@ -115,6 +117,14 @@ function withCustomerName(
     ...context,
     customer: context.customer && name !== undefined ? { ...context.customer, name } : null,
   };
+}
+
+function throwDraftNotDiscardable(): never {
+  throwServerError({
+    trpcCode: 'BAD_REQUEST',
+    errorCode: 'MANAGER_APPROVAL_MISMATCH',
+    message: 'The target draft is not eligible for this approval',
+  });
 }
 
 function throwApprovalNotFound(): never {
@@ -420,6 +430,39 @@ export const managerApprovalsRouter = router({
           amount: targetSale.total,
           currencyCode: targetSale.currencyCode,
         };
+      } else if (input.action === 'sale_discard') {
+        const draft = resourceId
+          ? criticalCtx.db
+              .select()
+              .from(sales)
+              .where(and(eq(sales.id, resourceId), eq(sales.tenantId, criticalCtx.tenantId)))
+              .get()
+          : null;
+        if (!draft || draft.status !== 'draft') throwDraftNotDiscardable();
+        // The queue shows the number and total, so the requester must be able to see them.
+        assertCanViewSaleDraft(
+          criticalCtx.db,
+          {
+            tenantId: criticalCtx.tenantId,
+            siteId: site.id,
+            userId: criticalCtx.user.id,
+            role: criticalCtx.user.role,
+          },
+          draft
+        );
+        const draftSiteId = resolveDraftSiteEvidence(criticalCtx.db, criticalCtx.tenantId, {
+          saleId: draft.id,
+          cashSessionId: draft.cashSessionId,
+          tableId: draft.tableId,
+        }).siteId;
+        if (draftSiteId && draftSiteId !== site.id) throwDraftNotDiscardable();
+        resourceType = 'sale';
+        resourceId = draft.id;
+        summary = {
+          label: draft.saleNumber,
+          amount: draft.total,
+          currencyCode: draft.currencyCode,
+        };
       } else if (input.action === 'cash_drawer_open') {
         if (resourceId !== site.id) {
           throwServerError({
@@ -435,24 +478,28 @@ export const managerApprovalsRouter = router({
       const resourceIdCondition = resourceId
         ? eq(managerApprovalRequests.resourceId, resourceId)
         : isNull(managerApprovalRequests.resourceId);
+      const samePendingRequest = and(
+        eq(managerApprovalRequests.tenantId, criticalCtx.tenantId),
+        eq(managerApprovalRequests.siteId, site.id),
+        eq(managerApprovalRequests.requesterId, criticalCtx.user.id),
+        eq(managerApprovalRequests.action, input.action),
+        eq(managerApprovalRequests.resourceType, resourceType),
+        resourceIdCondition,
+        eq(managerApprovalRequests.status, 'pending'),
+        gt(managerApprovalRequests.expiresAt, now)
+      );
       const existing = await criticalCtx.db
         .select()
         .from(managerApprovalRequests)
-        .where(
-          and(
-            eq(managerApprovalRequests.tenantId, criticalCtx.tenantId),
-            eq(managerApprovalRequests.siteId, site.id),
-            eq(managerApprovalRequests.requesterId, criticalCtx.user.id),
-            eq(managerApprovalRequests.action, input.action),
-            eq(managerApprovalRequests.resourceType, resourceType),
-            resourceIdCondition,
-            eq(managerApprovalRequests.status, 'pending'),
-            gt(managerApprovalRequests.expiresAt, now)
-          )
-        )
+        .where(samePendingRequest)
         .orderBy(desc(managerApprovalRequests.requestedAt))
         .get();
-      if (existing) return presentRequest(existing, now);
+      // A draft can grow while its request waits; a grant for the old total would be useless.
+      const isOutdated =
+        input.action === 'sale_discard' &&
+        existing !== undefined &&
+        roundMoney(existing.summary.amount ?? 0) !== roundMoney(summary.amount ?? 0);
+      if (existing && !isOutdated) return presentRequest(existing, now);
 
       const id = nanoid();
       const decisionContext = checkoutContext
@@ -490,34 +537,68 @@ export const managerApprovalsRouter = router({
         createdAt: now,
         updatedAt: now,
       };
-      criticalCtx.db.transaction(tx => {
-        tx.insert(managerApprovalRequests).values(row).run();
-        writeAuditLog({
-          tx,
-          tenantId: criticalCtx.tenantId,
-          actorId: criticalCtx.user.id,
-          action: 'manager_approval.request',
-          resourceType: 'manager_approval',
-          resourceId: id,
-          before: null,
-          after: {
-            action: input.action,
-            status: 'pending',
-            requesterId: criticalCtx.user.id,
-            siteId: site.id,
-            expiresAt,
-            requiredApprovals,
-          },
-          metadata: {
-            reason: input.reason,
-            resourceType,
-            resourceId: resourceId ?? null,
-            summary,
-            requiredApproverRole: requiredApproverLabel(input.action),
-            requiredApprovals,
-          },
+      const superseded = criticalCtx.db.transaction(
+        tx => {
+          const outdated = isOutdated
+            ? tx
+                .update(managerApprovalRequests)
+                .set({ status: 'cancelled', updatedAt: now })
+                .where(samePendingRequest)
+                .returning()
+                .all()
+            : [];
+          for (const request of outdated) {
+            writeAuditLog({
+              tx,
+              tenantId: criticalCtx.tenantId,
+              actorId: criticalCtx.user.id,
+              action: 'manager_approval.cancel',
+              resourceType: 'manager_approval',
+              resourceId: request.id,
+              before: { status: 'pending', action: request.action },
+              after: { status: 'cancelled' },
+              metadata: { supersededBy: id },
+            });
+          }
+          tx.insert(managerApprovalRequests).values(row).run();
+          writeAuditLog({
+            tx,
+            tenantId: criticalCtx.tenantId,
+            actorId: criticalCtx.user.id,
+            action: 'manager_approval.request',
+            resourceType: 'manager_approval',
+            resourceId: id,
+            before: null,
+            after: {
+              action: input.action,
+              status: 'pending',
+              requesterId: criticalCtx.user.id,
+              siteId: site.id,
+              expiresAt,
+              requiredApprovals,
+            },
+            metadata: {
+              reason: input.reason,
+              resourceType,
+              resourceId: resourceId ?? null,
+              summary,
+              requiredApproverRole: requiredApproverLabel(input.action),
+              requiredApprovals,
+            },
+          });
+          return outdated;
+        },
+        { behavior: 'immediate' }
+      );
+      for (const request of superseded) {
+        await enqueueSync(criticalCtx, {
+          entityType: 'manager_approval_requests',
+          entityId: request.id,
+          operation: 'update',
+          data: publicManagerApprovalRequest(request),
+          priority: 10,
         });
-      });
+      }
       await enqueueSync(criticalCtx, {
         entityType: 'manager_approval_requests',
         entityId: id,

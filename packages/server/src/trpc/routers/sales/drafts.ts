@@ -16,12 +16,14 @@ import {
   criticalCommandCashierManagerOrAdminProcedure,
   criticalCommandManagerOrAdminProcedure,
 } from '../../middleware/criticalCommand.js';
+import { cashierManagerOrAdminProcedure } from '../../middleware/roles.js';
 import { restaurantTables, sales } from '../../../db/schema.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
   carryDraftOverInput,
   changeSaleTableInput,
   discardDraftInput,
+  previewDiscardInput,
   resumeSaleInput,
   suspendSaleInput,
 } from '../../schemas/sales.js';
@@ -29,6 +31,7 @@ import { writeAuditLog } from '../../../services/audit-logs.js';
 import { createSaleResourceCommandResultRef } from '../../../services/idempotency/commandResultRef.js';
 import { enqueueSyncInTransaction } from '../../../services/sync/enqueue.js';
 import { discardDraft as discardDraftService } from '../../../application/sales/discardDraft.js';
+import { previewDraftDiscard } from '../../../application/sales/discard-policy.js';
 import { carryDraftOver } from '../../../application/sales/carryDraftOver.js';
 import { asCriticalCommandContext } from '../../middleware/commandEnvelope.js';
 import { getSaleRecord } from '../../../application/sales/sale-read.js';
@@ -505,9 +508,27 @@ export const salesDraftProcedures = {
     .mutation(async ({ ctx, input }) => {
       const result = await discardDraftService(buildLifecycleContext(ctx), {
         saleId: input.saleId,
+        reason: input.reason,
+        approvalRequestId: input.approvalRequestId,
       });
       return { id: result.id, status: result.status };
     }),
+
+  /** Whether this discard is controlled, what was prepared and which approval it needs. */
+  previewDiscard: cashierManagerOrAdminProcedure
+    .input(previewDiscardInput)
+    .query(({ ctx, input }) =>
+      previewDraftDiscard(
+        ctx.db,
+        {
+          tenantId: ctx.tenantId,
+          siteId: ctx.siteId,
+          userId: ctx.user!.id,
+          role: ctx.user!.role,
+        },
+        input.saleId
+      )
+    ),
 
   /** Mark a parked draft as left for the next business day. */
   carryOver: criticalCommandManagerOrAdminProcedure
