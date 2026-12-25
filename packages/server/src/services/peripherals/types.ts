@@ -17,8 +17,9 @@ export type { PeripheralKind };
 /** Closed list of normalized hardware error kinds. */
 export type NormalizedHardwareErrorKind =
   | 'DRIVER_NOT_IMPLEMENTED' //  stubbed driver (escpos / bold / wompi etc.)
+  // The next two promise that nothing was written: a discard reads them as no paper.
   | 'DEVICE_OFFLINE' // USB unplugged, network host unreachable, Bluetooth out of range
-  | 'DEVICE_TIMEOUT' // device responded slowly
+  | 'DEVICE_TIMEOUT' // the connection did not open in time
   | 'INVALID_CONFIG' // driver-side validation failed
   | 'PROTOCOL_ERROR' // ESC/POS sequence rejected, malformed payload, etc.
   | 'PERMISSION_DENIED' // OS-level access blocked

@@ -172,6 +172,55 @@ afterEach(async () => {
   await getDatabase().delete(sitePeripherals).where(eq(sitePeripherals.tenantId, tenantId));
 });
 
+describe('trabajo en cola con una configuración inválida', () => {
+  it('se detiene sin escribir y sale completo cuando el administrador corrige la impresora', async () => {
+    const db = getDatabase();
+    const admin = appRouter.createCaller(buildContext('admin'));
+    const printer = await admin.peripherals.register({
+      siteId,
+      kind: 'printer',
+      driver: 'escpos',
+      config: { channel: 'mock' },
+    });
+    const bytes = [0x1b, 0x40, 0x0a];
+    const job = await hardwareEnqueue.enqueueHardware(
+      { db, tenantId },
+      {
+        kind: 'print-receipt',
+        peripheralId: printer.id,
+        payload: {
+          kind: 'print-receipt',
+          siteId,
+          saleId,
+          document: { lines: [{ text: 'Synthetic queued receipt' }] },
+          escposBytes: bytes,
+        },
+        idempotencyKey: 'printer-invalid-config',
+      }
+    );
+    await db
+      .update(sitePeripherals)
+      .set({ config: { channel: 'tcp', host: '8.8.8.8', port: 9100 } })
+      .where(eq(sitePeripherals.id, printer.id));
+    const transport = new MockEscPosTransport();
+    __setEscPosTransportForTest(transport);
+    const worker = createHardwareWorker({ db });
+    expect(await worker.tickOnce(tenantId)).toMatchObject({ outcome: 'dead_letter' });
+    const stopped = await db
+      .select()
+      .from(hardwareOutbox)
+      .where(eq(hardwareOutbox.id, job.id))
+      .get();
+    expect(stopped?.lastError).toMatchObject({ errorCode: 'INVALID_CONFIG' });
+    expect(transport.buffer()).toHaveLength(0);
+
+    await admin.peripherals.update({ id: printer.id, config: { channel: 'mock' } });
+    await admin.peripherals.retryHardwareOutbox({ id: job.id });
+    expect(await worker.tickOnce(tenantId)).toMatchObject({ outcome: 'completed' });
+    expect(Array.from(transport.buffer())).toEqual(bytes);
+  });
+});
+
 describe('peripherals.printReceipt', () => {
   it('returns system-fallback when no printer is registered', async () => {
     const caller = appRouter.createCaller(buildContext('cashier'));
