@@ -54,7 +54,11 @@ import {
   escposReceiptPrinterConfigSchema,
 } from './drivers/escpos-receipt-printer.js';
 import type { CashDrawerAdapter, ReceiptPrinterAdapter } from './index.js';
-import type { ReceiptDocument } from './escpos/byte-builder.js';
+import {
+  buildEscPosBytes,
+  type BuildEscPosBytesOptions,
+  type ReceiptDocument,
+} from './escpos/byte-builder.js';
 import type { KdsStationPrinterConfig } from '../../db/schema.js';
 import { resolveQueuedComanda } from '../kds/comanda-printer.js';
 import type { NormalizedHardwareError } from './types.js';
@@ -89,6 +93,8 @@ export type HardwareOutboxPayload =
       orderId?: string;
       ticketKind?: 'order' | 'void';
       stationPrinterConfig?: KdsStationPrinterConfig;
+      /** Layout of `escposBytes`, so a rebuilt comanda keeps it. Absent on older jobs. */
+      ticketFormat?: BuildEscPosBytesOptions;
       isPrecheck?: boolean;
       /** Kitchen tickets only: an attempt may have reached the paper. Never cleared. */
       mayHavePrinted?: boolean;
@@ -262,6 +268,12 @@ export function createHardwareWorker(opts: CreateHardwareWorkerOptions): Hardwar
       if (current.action === 'rebuild') {
         payload = { ...payload, document: current.document };
         delete payload.escposBytes;
+        // The adapter only knows the site printer, which may leave these to the station.
+        if (payload.ticketFormat) {
+          payload.escposBytes = Array.from(
+            buildEscPosBytes(payload.document, payload.ticketFormat)
+          );
+        }
       }
     }
 

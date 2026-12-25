@@ -85,8 +85,10 @@ polling/reconnect remains necessary. This is not a hardware delivery guarantee.
 Paper is checked against the same persisted state. Just before a queued comanda
 prints, the hardware worker rereads its lines: voided lines are left out, a fully
 voided comanda ends as `cancelled`, and one that prints ten minutes or more after
-the order says so. A void ticket is skipped only when every copy is known not to
-have reached the paper; any doubt keeps it.
+the order says so. A shared dish stays on the comanda while any open or paid
+check keeps a share of it, even if the check holding its kitchen line was
+discarded. A void ticket is skipped only when every copy is known not to have
+reached the paper; any doubt keeps it.
 
 ### Historical evidence
 

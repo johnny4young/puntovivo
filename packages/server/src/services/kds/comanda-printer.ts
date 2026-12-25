@@ -28,6 +28,7 @@ import {
 } from '../peripherals/escpos/byte-builder.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { comandaMayHavePrinted } from './comanda-paper.js';
+import { itemsWithLiveShare } from './shared-dish.js';
 
 const log = createModuleLogger('services/kds/comanda-printer');
 
@@ -332,6 +333,7 @@ function insertComandaOutboxJob(
           orderId: args.orderId,
           ticketKind: args.ticketKind,
           stationPrinterConfig: args.printerConfig,
+          ticketFormat: { paperWidth, characterSet },
         },
         payloadVersion: PAPER_MARK_VERSION,
         attempts: 0,
@@ -422,20 +424,34 @@ export function enqueueStationComandaInTransaction(
 const linesOf = (args: { tenantId: string; orderId: string }) =>
   and(eq(kdsOrderLines.tenantId, args.tenantId), eq(kdsOrderLines.orderId, args.orderId));
 
-const lineStatuses = (db: DatabaseInstance, args: { tenantId: string; orderId: string }) =>
-  db
-    .select({ status: kdsOrderLines.status })
+/** Lines of an order; `dropped` when no check waits for the dish any more. */
+function readLineDemand(
+  db: DatabaseInstance,
+  args: { tenantId: string; orderId: string }
+): Array<{ id: string; dropped: boolean }> {
+  const lines = db
+    .select({
+      id: kdsOrderLines.id,
+      status: kdsOrderLines.status,
+      saleItemId: kdsOrderLines.sourceSaleItemId,
+    })
     .from(kdsOrderLines)
     .where(linesOf(args))
-    .all()
-    .map(line => line.status);
+    .all();
+  const voided = lines.filter(line => line.status === 'voided').map(line => line.saleItemId);
+  const shared = itemsWithLiveShare(db, args.tenantId, voided);
+  return lines.map(line => ({
+    id: line.id,
+    dropped: line.status === 'voided' && !shared.has(line.saleItemId),
+  }));
+}
 
 export type QueuedComandaAction =
   { action: 'print' | 'cancel' } | { action: 'rebuild'; document: ReceiptDocument };
 
 /**
  * What a queued comanda must do now, since its lines may have been voided while it waited.
- * `print` keeps the stored bytes; `rebuild` lists only the lines that are still live.
+ * `print` keeps the stored bytes; `rebuild` lists only the dishes still wanted.
  */
 export function resolveQueuedComanda(
   db: DatabaseInstance,
@@ -453,13 +469,13 @@ export function resolveQueuedComanda(
     )
     .get();
   if (!order) return { action: 'print' };
-  const statuses = lineStatuses(db, args);
-  if (statuses.length === 0) return { action: 'print' };
-  if (statuses.every(status => status === 'voided')) return { action: 'cancel' };
+  const demand = readLineDemand(db, args);
+  if (demand.length === 0) return { action: 'print' };
+  if (demand.every(line => line.dropped)) return { action: 'cancel' };
 
   const isLate = args.nowMs - Date.parse(order.createdAt) >= LATE_COMANDA_MS;
-  const hasVoided = statuses.includes('voided');
-  if (!hasVoided && !isLate) return { action: 'print' };
+  const droppedIds = new Set(demand.filter(line => line.dropped).map(line => line.id));
+  if (droppedIds.size === 0 && !isLate) return { action: 'print' };
   try {
     const lines = db
       .select()
@@ -491,14 +507,14 @@ export function resolveQueuedComanda(
         saleNumber: order.saleNumber,
         roundLabel: lines[0]?.roundLabel ?? null,
         timestampIso: order.createdAt,
-        lines: lines.filter(line => line.status !== 'voided'),
+        lines: lines.filter(line => !droppedIds.has(line.id)),
         orderNotes: order.notes,
         isLate,
       }),
     };
   } catch (err) {
-    // Without the notice the stored paper is still right; with a voided line it is not.
-    if (hasVoided) throw err;
+    // Without the notice the stored paper is still right; with a dropped dish it is not.
+    if (droppedIds.size > 0) throw err;
     log.warn({ err, orderId: args.orderId }, 'late kitchen comanda printed without its notice');
     return { action: 'print' };
   }
@@ -518,8 +534,8 @@ function settleComandaJobsForVoid(
     inArray(hardwareOutbox.idempotencyKey, stationComandaKeys(args.orderId))
   );
   const jobs = tx.select().from(hardwareOutbox).where(ownJobs).all();
-  const statuses = lineStatuses(tx, args);
-  if (statuses.length > 0 && statuses.every(status => status === 'voided')) {
+  const demand = readLineDemand(tx, args);
+  if (demand.length > 0 && demand.every(line => line.dropped)) {
     tx.update(hardwareOutbox)
       .set({ status: 'cancelled', nextRetryAt: null, updatedAt: args.now })
       .where(

@@ -18,6 +18,7 @@ import {
   products,
   restaurantTables,
   saleItems,
+  sales,
   sites,
   tenants,
   unitXProduct,
@@ -38,6 +39,7 @@ import {
   EscPosTransportError,
   type EscPosTransport,
 } from '../services/peripherals/escpos/transport.js';
+import { buildEscPosBytes } from '../services/peripherals/escpos/byte-builder.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 
 type PrintPayload = Exclude<HardwareOutboxPayload, { kind: 'kick-drawer' }>;
@@ -127,9 +129,19 @@ async function createDish(name: string): Promise<string> {
 async function openCheck(options: {
   mode?: StationMode | 'none';
   copies?: number;
-}): Promise<{ saleId: string; stationId: string; steak: string; trout: string; orderId: string }> {
+  paperWidth?: '58mm' | '80mm';
+  characterSet?: 'cp437' | 'cp858';
+  note?: string;
+}): Promise<{
+  saleId: string;
+  stationId: string;
+  tableId: string;
+  steak: string;
+  trout: string;
+  orderId: string;
+}> {
   sequence += 1;
-  const { mode = 'tcp', copies = 1 } = options;
+  const { mode = 'tcp', copies = 1, paperWidth = '80mm', characterSet = 'cp858' } = options;
   const steak = `Churrasco ${sequence}`;
   const trout = `Trucha ${sequence}`;
   const station = await as('manager').kds.saveStation({
@@ -145,8 +157,8 @@ async function openCheck(options: {
           printerConfig: {
             mode,
             ...(mode === 'tcp' ? { host: '192.168.1.55', port: 9100 } : {}),
-            paperWidth: '80mm' as const,
-            characterSet: 'cp858' as const,
+            paperWidth,
+            characterSet,
             copies,
           },
         }),
@@ -172,7 +184,7 @@ async function openCheck(options: {
       taxRate: 0,
       dinerClientId: 'seat-1',
       courseKey: 'main' as const,
-      notes: `Nota de ${name}`,
+      notes: options.note ?? `Nota de ${name}`,
       modifiers: [],
     });
   }
@@ -193,7 +205,7 @@ async function openCheck(options: {
     items,
   });
   const order = db.select().from(kdsOrders).where(eq(kdsOrders.saleId, opened.id)).get()!;
-  return { saleId: opened.id, stationId: station.id, steak, trout, orderId: order.id };
+  return { saleId: opened.id, stationId: station.id, tableId, steak, trout, orderId: order.id };
 }
 
 const payloadOf = (row: typeof hardwareOutbox.$inferSelect) =>
@@ -251,6 +263,38 @@ async function voidDish(saleId: string, name: string): Promise<void> {
   });
   voidSale(split.created.id);
 }
+
+const tableChecks = async (tableId: string) =>
+  (await as('cashier').restaurantServices.getTableState({ tableId })).checks;
+
+/** Splits every dish of the only check; the first share keeps the kitchen lines. */
+async function splitInTwo(tableId: string): Promise<string[]> {
+  const [check] = await tableChecks(tableId);
+  const split = await as('cashier').restaurantServices.splitEqual({
+    tableId,
+    checkId: check!.id,
+    expectedCheckVersion: check!.version,
+    parts: 2,
+  });
+  return split.checks.map(share => share.saleId);
+}
+
+/** Shares one dish between two checks; `keep` leaves the first half where it was. */
+async function shareDish(tableId: string, saleId: string, name: string, keep: boolean) {
+  const checks = await tableChecks(tableId);
+  const source = checks.find(check => check.saleId === saleId)!;
+  const line = source.lines.find(candidate => candidate.productName === name)!;
+  const split = await as('cashier').restaurantServices.splitSharedLine({
+    tableId,
+    checks: checks.map(check => ({ checkId: check.id, version: check.version })),
+    saleItemId: line.saleItemId,
+    targetCheckIds: [keep ? source.id : null, null],
+  });
+  const known = new Set(checks.map(check => check.saleId));
+  return split.checks.map(share => share.saleId).filter(id => !known.has(id));
+}
+
+const discard = (saleId: string) => as('manager').sales.discardDraft({ saleId });
 
 async function drain(): Promise<void> {
   const worker = createHardwareWorker({ db });
@@ -440,6 +484,51 @@ describe.each<StationMode>(['tcp', 'site_printer'])('comanda de una estación %s
   });
 });
 
+describe('plato compartido entre cuentas', () => {
+  it.each([
+    ['abierta', 'draft'],
+    ['pagada', 'completed'],
+  ] as const)('sale completo si queda otra parte %s', async (_, status) => {
+    const check = await openCheck({});
+    await attempt('offline');
+    const [first, second] = await splitInTwo(check.tableId);
+    db.update(sales).set({ status }).where(eq(sales.id, second!)).run();
+
+    await discard(first!);
+
+    expect(statuses(check.orderId, 'order')).toEqual(['retrying']);
+    expect(statuses(check.orderId, 'void')).toEqual([]);
+    await reconnect();
+    expect(printer.papers).toHaveLength(1);
+    expect(printer.comandas()[0]).toContain(`1 UND x ${check.steak}`);
+    expect(printer.comandas()[0]).toContain(`1 UND x ${check.trout}`);
+  });
+
+  it('no sale si se descartan todas las partes', async () => {
+    const check = await openCheck({});
+    await attempt('offline');
+    for (const saleId of await splitInTwo(check.tableId)) await discard(saleId);
+    await reconnect();
+    expect(printer.papers).toHaveLength(0);
+    expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+  });
+
+  it('sigue a una parte que se volvió a dividir y omite el plato que nadie comparte', async () => {
+    const check = await openCheck({});
+    await attempt('offline');
+    const [holder, share] = await shareDish(check.tableId, check.saleId, check.steak, false);
+    const [last] = await shareDish(check.tableId, share!, check.steak, true);
+    expect(last).toBeDefined();
+
+    for (const saleId of [holder!, share!, check.saleId]) await discard(saleId);
+
+    await reconnect();
+    expect(printer.papers).toHaveLength(1);
+    expect(printer.comandas()[0]).toContain(`1 UND x ${check.steak}`);
+    expect(printer.comandas()[0]).not.toContain(check.trout);
+  });
+});
+
 describe('aviso de anulación', () => {
   it('sale cuando la comanda ya se imprimió', async () => {
     const check = await openCheck({});
@@ -555,7 +644,68 @@ describe('reintento manual de una comanda detenida', () => {
   });
 });
 
+describe('reintento manual que coincide con el proceso de impresión', () => {
+  it('no devuelve a la cola una comanda que ya se está imprimiendo', async () => {
+    const check = await openCheck({});
+    await attempt('offline');
+    advance(2 * MINUTE_MS);
+    printer.mode = 'ok';
+    const [job] = jobs(check.orderId, 'order');
+
+    await Promise.all([
+      as('admin').peripherals.retryHardwareOutbox({ id: job!.id }),
+      createHardwareWorker({ db }).tickOnce(tenantId),
+    ]);
+
+    expect(printer.comandas()).toHaveLength(1);
+    expect(statuses(check.orderId, 'order')).toEqual(['printed']);
+    voidSale(check.saleId);
+    await drain();
+    expect(printer.voidTickets()).toHaveLength(1);
+  });
+});
+
 describe('comprobación antes de imprimir', () => {
+  it.each<StationMode>(['tcp', 'site_printer'])(
+    'rehace la comanda con el papel y los caracteres de la estación %s',
+    async mode => {
+      const check = await openCheck({
+        mode,
+        paperWidth: '58mm',
+        characterSet: 'cp437',
+        note: 'Término medio, sin sal y con la salsa aparte',
+      });
+      const [stored] = jobs(check.orderId, 'order');
+      const { document } = payloadOf(stored!);
+      advance(11 * MINUTE_MS);
+      await attempt('ok');
+
+      const late = [...document.lines];
+      late.splice(
+        2,
+        0,
+        { text: 'IMPRESION TARDIA', align: 'center', bold: true },
+        { text: 'VERIFIQUE ANTES DE PREPARAR', align: 'center', bold: true }
+      );
+      expect(printer.papers).toEqual([
+        buildEscPosBytes(
+          { ...document, lines: late },
+          { paperWidth: '58mm', characterSet: 'cp437' }
+        ),
+      ]);
+    }
+  );
+
+  it('rehace también una comanda anterior que no guardó el formato del papel', async () => {
+    const check = await openCheck({});
+    db.run(sql`UPDATE hardware_outbox SET payload = json_remove(payload, '$.ticketFormat')`);
+    advance(11 * MINUTE_MS);
+    await attempt('ok');
+    expect(printer.comandas()).toHaveLength(1);
+    expect(printer.comandas()[0]).toContain('IMPRESION TARDIA');
+    expect(printer.comandas()[0]).toContain(check.steak);
+  });
+
   it('imprime los bytes guardados si no puede armar el aviso de tardanza', async () => {
     const check = await openCheck({});
     const stored = payloadOf(jobs(check.orderId, 'order')[0]!).escposBytes;
