@@ -14,7 +14,7 @@ dependency.
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-16a34a.svg)](./LICENSE)
 [![CI](https://github.com/johnny4young/puntovivo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/johnny4young/puntovivo/actions/workflows/ci.yml)
-[![Node](https://img.shields.io/badge/node-%3E%3D26.13.1-339933.svg?logo=node.js&logoColor=white)](./package.json)
+[![Node](https://img.shields.io/badge/node-%3E%3D26.15.1-339933.svg?logo=node.js&logoColor=white)](./package.json)
 [![Electron](https://img.shields.io/badge/Electron-45-47848F.svg?logo=electron&logoColor=white)](./apps/desktop)
 [![React](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react&logoColor=black)](./apps/web)
 [![tRPC](https://img.shields.io/badge/tRPC-11-2596BE.svg?logo=trpc&logoColor=white)](./packages/server)
@@ -163,7 +163,7 @@ Electron — it is not a spawned child server process.
 
 ### Prerequisites
 
-- Node.js `>=26.13.1`
+- Node.js `>=26.15.1`
 - pnpm `11.29.1` through Corepack (Node 25+ no longer bundles it: `npm install --global corepack`) or a matching local install
 
 ```bash

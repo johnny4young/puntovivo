@@ -201,9 +201,10 @@ export const profitMarginInput = z
     paymentMethod: z.enum(paymentMethodEnum).optional(),
     /**
      * Maximum product rows returned in the breakdown, ordered by gross
-     * profit descending. The summary tiles always cover the full range;
-     * this clamp only trims the per-product tail so a deep catalog does
-     * not balloon the payload.
+     * profit descending, and in the separate list of products below cost,
+     * worst first. The summary tiles and the product counts always cover the
+     * full range; this clamp only keeps a deep catalog from ballooning the
+     * payload.
      */
     limit: z.number().int().min(1).max(500).default(50),
   })

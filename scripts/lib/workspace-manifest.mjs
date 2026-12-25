@@ -56,3 +56,23 @@ export function parseWorkspacePackageExtensionSelectors(source) {
   }
   return selectors;
 }
+
+/**
+ * List the scalar values nested under packageExtensions. Flow mappings, block
+ * scalars, anchors and lists throw, so no version can hide in a spelling this
+ * reader does not understand.
+ */
+export function parseWorkspacePackageExtensionTargets(source) {
+  const targets = [];
+  for (const line of readWorkspaceSection(source, 'packageExtensions')) {
+    if (!/^\s{4}/u.test(line)) continue;
+
+    const match = line.match(/^\s{4,}(?:'[^']+'|"[^"]+"|[^\s'":#][^:#]*):(?:\s+(.*))?$/u);
+    const value = match?.[1]?.replace(/(?:^|\s+)#.*$/u, '') ?? '';
+    if (!match || /^[{[&*|>!]/u.test(value)) {
+      throw new Error(`Unsupported packageExtensions syntax: ${line.trim()}`);
+    }
+    if (value) targets.push(unquoteYamlScalar(value));
+  }
+  return targets;
+}

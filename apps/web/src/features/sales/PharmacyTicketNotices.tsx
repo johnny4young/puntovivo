@@ -91,7 +91,7 @@ export function PharmacyTicketNotices({
           >
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-danger-700" aria-hidden="true" />
             <span>
-              {t('safety.customerAllergy', {
+              {t(alert.match === 'family' ? 'safety.familyAllergy' : 'safety.customerAllergy', {
                 severity: t(`safety.severity.${alert.severity}`),
                 ingredient: alert.activeIngredient,
                 product: alert.productName,

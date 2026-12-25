@@ -290,6 +290,9 @@ beforeEach(() => {
       lineCount: 18,
     },
     products: [],
+    productCount: 0,
+    losingProducts: [],
+    losingProductCount: 0,
     byPaymentMethod: [
       {
         method: 'cash',

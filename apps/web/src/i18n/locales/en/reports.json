@@ -54,6 +54,9 @@
     "byProduct": {
       "title": "By product",
       "exportCsv": "Export CSV",
+      "showingTop": "The {{shown}} most profitable of {{total}} products sold.",
+      "showingLosses": "The {{shown}} with the largest losses, of {{total}} products sold at a loss.",
+      "onlyLosses": "At a loss ({{total}})",
       "filename": "profitability-by-product",
       "skuHeader": "SKU",
       "emptyTitle": "No sales in this range",

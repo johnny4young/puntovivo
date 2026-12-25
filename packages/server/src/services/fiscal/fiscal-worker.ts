@@ -493,7 +493,6 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       !(err instanceof FiscalProviderError) ||
       !CIRCUIT_TRIPPING_ERROR_KINDS.has(failure.normalizedKind)
     ) {
-      circuitBreaker.releaseProbe(row.tenantId, providerId);
       return null;
     }
     const cause = failure.details?.contingencyCause;
@@ -658,6 +657,20 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   }
 
   async function processFiscalRow(row: FiscalRow): Promise<FiscalResult> {
+    const reservation = { isProbe: false };
+    try {
+      return await attemptFiscalRow(row, reservation);
+    } finally {
+      // An attempt can end without an answer from the provider, as the clock gate does; a kept
+      // reservation would refuse every later probe until a restart.
+      if (reservation.isProbe) circuitBreaker.releaseProbe(row.tenantId, row.payload.providerId);
+    }
+  }
+
+  async function attemptFiscalRow(
+    row: FiscalRow,
+    reservation: { isProbe: boolean }
+  ): Promise<FiscalResult> {
     const { payload } = row;
     const adapter = resolveAdapter(payload.countryCode);
     const doc = readDocument(row.tenantId, payload.fiscalDocumentId);
@@ -710,6 +723,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     const circuit = outageDeclared
       ? null
       : circuitBreaker.check(row.tenantId, payload.providerId, now());
+    reservation.isProbe = circuit?.allowRequest === true && circuit.isProbe;
     const blocked = circuit && !circuit.allowRequest ? circuit : null;
     const offline = outageDeclared || blocked !== null;
     const knownOutage =

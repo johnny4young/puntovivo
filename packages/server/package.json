@@ -91,7 +91,7 @@
     "better-sqlite3": "npm:better-sqlite3-multiple-ciphers@^13.0.3",
     "drizzle-orm": "^0.45.4",
     "fast-xml-parser": "^5.12.1",
-    "fastify": "^5.12.8",
+    "fastify": "^5.12.10",
     "fastify-plugin": "^6.0.1",
     "jspdf": "^4.2.1",
     "nanoid": "^6.0.2",
@@ -128,7 +128,7 @@
     }
   },
   "engines": {
-    "node": ">=26.13.1"
+    "node": ">=26.15.1"
   },
   "keywords": [
     "pos",

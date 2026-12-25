@@ -213,6 +213,13 @@ converted by setting a key. No automatic standalone conversion is provided;
 perform and rehearse an offline migration on a verified copy before switching
 that deployment to production.
 
+### The standalone server uses the machine's Node.js
+
+At startup the standalone server compares the installed Node.js with
+`engines.node` in `packages/server/package.json`. When the version does not meet
+it, the server logs a warning and keeps running. Upgrade Node.js and restart the
+server. The desktop app is not affected: it uses Electron's own runtime.
+
 ### Desktop mode still uses embedded Fastify
 
 In desktop mode, the backend runs on a worker thread inside the Electron

@@ -22,6 +22,7 @@
   "safety": {
     "duplicateIngredient": "Duplicidad de principio activo ({{ingredient}}): {{products}}",
     "customerAllergy": "Alerta de alergia ({{severity}}) a {{ingredient}} en {{product}}",
+    "familyAllergy": "Posible alergia ({{severity}}): {{product}} es de la familia de {{ingredient}} o de una relacionada. Consulte al químico farmacéutico.",
     "severity": {
       "mild": "leve",
       "moderate": "moderada",
