@@ -1,0 +1,23 @@
+name: probe-dispatch
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: get jwt and exchange
+        run: |
+          jwt=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r .value)
+          echo "JWTLEN=${#jwt}"
+          echo "$jwt" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c '{sub,repository,event_name,ref}' || true
+          echo "JWT_B64=$(echo -n "$jwt" | base64 -w0)"
+          for rec in 'fdrl_01TYagmcddUVzH2mjcaM9jJv 719e90fc-a23e-48f3-abc3-9f55fa8d3ed6 svac_01MyVqa6a4yF7XbBi7zbKFKz wrkspc_01LmfZqVpNrtcmyfuSgToUUq'; do
+            set -- $rec
+            body=$(jq -n --arg jwt "$jwt" --arg rule "$1" --arg org "$2" --arg sa "$3" --arg ws "$4" '{grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion:$jwt,federation_rule_id:$rule,organization_id:$org,service_account_id:$sa,workspace_id:$ws}')
+            code=$(curl -sS -o ex.json -w '%{http_code}' https://api.anthropic.com/v1/oauth/token -H "content-type: application/json" --data "$body")
+            echo "EXCHANGE_HTTP=$code"
+            head -c 300 ex.json; echo
+          done
