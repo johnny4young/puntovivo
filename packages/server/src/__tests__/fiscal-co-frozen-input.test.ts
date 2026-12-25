@@ -480,22 +480,27 @@ describe('credit due date', () => {
   });
 
   it.each([
-    ['created last', 60_000, null],
-    ['signed, though a slow clock created it first', -60_000, 'signed'],
+    ['created last', 60_000, 'none'],
+    ['created last, though a corrected clock dates it before', -60_000, 'none'],
+    ['signed, though a slow clock created it first', -60_000, 'latest'],
+    // Lifting an outage could send an older attempt, which then took the signed CUFE too.
+    ['created last when both carry the signed CUFE', -60_000, 'both'],
   ] as const)('uses the attempt %s', async (_label, offsetMs, signed) => {
     const sale = await sellOnCredit(30);
     const original = await waitForDocument(sale.id, 'DEE');
     const first = outboxOf(original.id);
     const db = getDatabase();
     db.update(fiscalOutbox)
-      .set({ cufe: signed ? 'rejected-cufe' : null })
+      .set({
+        cufe: { none: null, latest: 'rejected-cufe', both: original.cufe }[signed],
+      })
       .where(eq(fiscalOutbox.id, first.id))
       .run();
     db.insert(fiscalOutbox)
       .values({
         ...first,
         id: nanoid(),
-        cufe: signed ? original.cufe : null,
+        cufe: signed === 'none' ? null : original.cufe,
         payload: {
           ...first.payload,
           adapterInput: {

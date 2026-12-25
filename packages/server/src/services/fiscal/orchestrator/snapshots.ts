@@ -31,10 +31,10 @@ import {
 } from '../../../db/schema.js';
 import { roundMoney } from '../../../lib/money.js';
 import { CONSUMIDOR_FINAL } from '../cufe.js';
-import type { FiscalBuyerProfile, FiscalPosRegister } from '../adapter.js';
+import type { FiscalAdapterIssueInput, FiscalBuyerProfile, FiscalPosRegister } from '../adapter.js';
 import type { ResolvedBuyer, ResolvedLine } from './types.js';
 import type { FiscalDocumentSource } from '../../../db/schema.js';
-import { abbrToDianCode } from './helpers.js';
+import { abbrToDianCode, splitIssueTimestamp } from './helpers.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 
 /** The customer form stores the catalog code and older rows the id, so a lookup accepts both. */
@@ -227,8 +227,36 @@ export function resolveCreditDueDate(
     )
     .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
     .get()?.dueDate;
-  if (!dueDate) return undefined;
-  return dueDate < issueDate ? issueDate : dueDate;
+  return dueDate ? notBefore(dueDate, issueDate) : undefined;
+}
+
+/** Later of two `YYYY-MM-DD` days. */
+const notBefore = (day: string, floor: string) => (day < floor ? floor : day);
+
+/**
+ * Moves an unsent input to the time it is really issued. A sale's due date comes
+ * from its receivable again, because an earlier restamp by a wrong clock may have
+ * raised it; a note repeats its original's.
+ */
+export function restampIssueInput<
+  T extends Pick<FiscalAdapterIssueInput, 'source' | 'sourceId' | 'creditDueDate'>,
+>(
+  tx: DatabaseInstance,
+  tenantId: string,
+  input: T,
+  now: Date,
+  timeZone: string
+): T & { issueDate: string; issueTime: string } {
+  const stamp = splitIssueTimestamp(now, timeZone);
+  const { source, sourceId, creditDueDate } = input;
+  if (source !== 'sale' || creditDueDate === undefined) return { ...input, ...stamp };
+  return {
+    ...input,
+    ...stamp,
+    creditDueDate:
+      resolveCreditDueDate(tx, tenantId, sourceId, stamp.issueDate) ??
+      notBefore(creditDueDate, stamp.issueDate),
+  };
 }
 
 /** Drawer, cashier and site that rang the sale, or undefined for a sale without a drawer. */

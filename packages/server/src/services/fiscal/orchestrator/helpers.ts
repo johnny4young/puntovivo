@@ -61,20 +61,6 @@ export function splitIssueTimestamp(
 }
 
 /**
- * Moves an unsent input to the time it is really issued. A sale's due date is
- * the agreed one and only rises to the issue date; a note repeats its original's.
- */
-export function restampIssueInput<
-  T extends Pick<FiscalAdapterIssueInput, 'source' | 'creditDueDate'>,
->(input: T, now: Date, timeZone: string): T & { issueDate: string; issueTime: string } {
-  const stamp = splitIssueTimestamp(now, timeZone);
-  const { source, creditDueDate } = input;
-  return source === 'sale' && creditDueDate !== undefined && creditDueDate < stamp.issueDate
-    ? { ...input, ...stamp, creditDueDate: stamp.issueDate }
-    : { ...input, ...stamp };
-}
-
-/**
  * Maps an identification-type abbreviation to the DIAN 2-digit code.
  * Used when the tenant's own catalog does not carry a DIAN code
  * mapping (estado actual limitation —  wires the mapping explicitly).
