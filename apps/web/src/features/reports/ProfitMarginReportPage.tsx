@@ -31,6 +31,9 @@ import { ProfitMarginShrinkageSection } from './ProfitMarginShrinkageSection';
 type ProfitMarginReport = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
 type PaymentMethodFilter = ProfitMarginReport['byPaymentMethod'][number]['method'];
 
+/** Rows drawn in the product table; the CSV carries every row the server returns. */
+const VISIBLE_PRODUCT_ROWS = 50;
+
 function profitTone(value: number): 'success' | 'danger' {
   return value >= 0 ? 'success' : 'danger';
 }
@@ -74,6 +77,7 @@ export function ProfitMarginReportPage() {
   const [selectedToDate, setSelectedToDate] = useState<string | null>(null);
   const [selectedSiteId, setSelectedSiteId] = useState<string>('');
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodFilter | null>(null);
+  const [onlyLosses, setOnlyLosses] = useState(false);
   const fromDate = selectedFromDate ?? defaultFromDate;
   const toDate = selectedToDate ?? today;
 
@@ -89,7 +93,7 @@ export function ProfitMarginReportPage() {
       toDay: toDate,
       ...(selectedSiteId ? { siteId: selectedSiteId } : {}),
       ...(selectedMethod ? { paymentMethod: selectedMethod } : {}),
-      limit: 50,
+      limit: 500,
     }),
     [fromDate, toDate, selectedSiteId, selectedMethod]
   );
@@ -107,7 +111,18 @@ export function ProfitMarginReportPage() {
   const stale = marginQuery.isPlaceholderData;
   const data: ProfitMarginReport | undefined = rangeTooLarge ? undefined : marginQuery.data;
   const summary = data?.summary;
-  const products = data?.products ?? [];
+  const losingProductCount = data?.losingProductCount ?? 0;
+  const showingLosses = onlyLosses && losingProductCount > 0;
+  const products = useMemo(() => {
+    if (!data) return [];
+    if (showingLosses) return data.losingProducts;
+    // The server trims the least profitable rows first, so put the losses it cut back at the end.
+    const listed = new Set(data.products.map(row => row.productId));
+    const trimmed = data.losingProducts.filter(row => !listed.has(row.productId));
+    return [...data.products, ...trimmed.reverse()];
+  }, [data, showingLosses]);
+  const visibleProducts = products.slice(0, VISIBLE_PRODUCT_ROWS);
+  const matchingProductCount = showingLosses ? losingProductCount : (data?.productCount ?? 0);
   const byPaymentMethod = data?.byPaymentMethod ?? [];
   const byPaymentChannel = data?.byPaymentChannel ?? [];
   const inventoryShrinkage = data?.inventoryShrinkage;
@@ -403,19 +418,48 @@ export function ProfitMarginReportPage() {
 
           <section className="card space-y-4 p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="pv-title text-lg">{t('margin.byProduct.title')}</h2>
+              <div className="space-y-1">
+                <h2 className="pv-title text-lg">{t('margin.byProduct.title')}</h2>
+                {visibleProducts.length < matchingProductCount && (
+                  <p
+                    className="text-xs leading-5 text-secondary-500"
+                    data-testid="margin-products-range"
+                  >
+                    {t(
+                      showingLosses
+                        ? 'margin.byProduct.showingLosses'
+                        : 'margin.byProduct.showingTop',
+                      { shown: visibleProducts.length, total: matchingProductCount }
+                    )}
+                  </p>
+                )}
+              </div>
               {products.length > 0 && (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="outline"
-                  data-testid="margin-export-products-csv"
-                  disabled={stale}
-                  onClick={handleExportProducts}
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  {t('margin.byProduct.exportCsv')}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  {losingProductCount > 0 && (
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant={showingLosses ? 'primary' : 'outline'}
+                      aria-pressed={showingLosses}
+                      data-testid="margin-only-losses"
+                      onClick={() => setOnlyLosses(current => !current)}
+                    >
+                      {t('margin.byProduct.onlyLosses', { total: losingProductCount })}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="outline"
+                    data-testid="margin-export-products-csv"
+                    disabled={stale}
+                    onClick={handleExportProducts}
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t('margin.byProduct.exportCsv')}
+                  </Button>
+                </div>
               )}
             </div>
             {products.length === 0 ? (
@@ -438,7 +482,7 @@ export function ProfitMarginReportPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {products.map(row => (
+                    {visibleProducts.map(row => (
                       <tr key={row.productId}>
                         <td className="pname">
                           {row.name}

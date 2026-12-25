@@ -68,7 +68,7 @@ export interface ProfitMarginReportInput {
   siteId?: string;
   /** Optional payment-method cross-filter applied to `summary` and `products`. */
   paymentMethod?: PaymentMethod;
-  /** Max product rows returned, ordered by gross profit descending. */
+  /** Max rows in `products` (gross profit descending) and in `losingProducts` (worst first). */
   limit: number;
   /**
    * Report sales as they stood at this instant: a sale voided later still
@@ -128,6 +128,11 @@ export interface ProfitMarginReportSummary {
 export interface ProfitMarginReport {
   summary: ProfitMarginReportSummary;
   products: ProfitMarginProductRow[];
+  /** Every product in the range, before `limit`. */
+  productCount: number;
+  /** Products below cost, worst first; `limit` cuts them from `products` before any other. */
+  losingProducts: ProfitMarginProductRow[];
+  losingProductCount: number;
   byPaymentMethod: ProfitMarginPaymentMethodRow[];
   byPaymentChannel: ProfitMarginPaymentChannelRow[];
   inventoryShrinkage: ProfitMarginInventoryShrinkage;
@@ -1213,6 +1218,9 @@ function finalizeCommercialProfitMarginReport(
       return { ...row, grossProfit, grossMarginPct: marginPct(grossProfit, row.revenue) };
     });
   productRows.sort((a, b) => b.grossProfit - a.grossProfit || a.name.localeCompare(b.name));
+  const losingRows = productRows
+    .filter(row => row.grossProfit < 0)
+    .sort((a, b) => a.grossProfit - b.grossProfit || a.name.localeCompare(b.name));
 
   // Build channel rows and roll them up into `byPaymentMethod` so both views conserve every cent.
   const byPaymentChannel: ProfitMarginPaymentChannelRow[] = [];
@@ -1317,6 +1325,9 @@ function finalizeCommercialProfitMarginReport(
       lineCount: remainingLineCount,
     },
     products: productRows.slice(0, limit),
+    productCount: productRows.length,
+    losingProducts: losingRows.slice(0, limit),
+    losingProductCount: losingRows.length,
     byPaymentMethod,
     byPaymentChannel,
   };

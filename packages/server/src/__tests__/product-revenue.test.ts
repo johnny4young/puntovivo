@@ -241,6 +241,17 @@ describe('frozen product revenue allocation', () => {
     );
   });
 
+  it('reports the products sold at a loss even when the limit leaves them out', async () => {
+    // Every line costs 4, so 1 and 2 lose money.
+    await seedTicket({ gross: [30, 20, 10, 2, 1], discount: 0 });
+    const limited = report(2);
+    expect(limited.products.map(row => row.grossProfit)).toEqual([26, 16]);
+    expect(limited.productCount).toBe(5);
+    expect(limited.losingProductCount).toBe(2);
+    expect(limited.losingProducts.map(row => row.grossProfit)).toEqual([-3, -2]);
+    expect(report(1).losingProducts.map(row => row.grossProfit)).toEqual([-3]);
+  });
+
   it('keeps gross day totals distinct and owner/cashier product revenue identical without COGS leakage', async () => {
     await seedTicket({
       gross: [119, 119, 119, 119],

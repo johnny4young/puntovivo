@@ -64,18 +64,23 @@ interface MockShrinkage {
   }>;
 }
 
+interface MockProductRow {
+  productId: string;
+  name: string;
+  sku: string;
+  quantity: number;
+  revenue: number;
+  cogs: number;
+  grossProfit: number;
+  grossMarginPct: number;
+}
+
 interface MockData {
   summary: MockSummary;
-  products: Array<{
-    productId: string;
-    name: string;
-    sku: string;
-    quantity: number;
-    revenue: number;
-    cogs: number;
-    grossProfit: number;
-    grossMarginPct: number;
-  }>;
+  products: MockProductRow[];
+  productCount: number;
+  losingProducts: MockProductRow[];
+  losingProductCount: number;
   byPaymentMethod: MockPaymentRow[];
   byPaymentChannel: MockChannelRow[];
   inventoryShrinkage: MockShrinkage;
@@ -171,6 +176,9 @@ function makeData(overrides: Partial<MockData> = {}): MockData {
       lineCount: 0,
     },
     products: [],
+    productCount: overrides.products?.length ?? 0,
+    losingProducts: [],
+    losingProductCount: overrides.losingProducts?.length ?? 0,
     byPaymentMethod: [],
     byPaymentChannel: [],
     inventoryShrinkage: {
@@ -271,6 +279,41 @@ describe('ProfitMarginReportPage', () => {
     expect(screen.getByText('Lotted Widget')).toBeInTheDocument();
     expect(screen.getByText('Plain Gadget')).toBeInTheDocument();
     expect(screen.getByText(/LOT-1/)).toBeInTheDocument();
+  });
+
+  it('reaches the products sold at a loss behind the most profitable ones, on screen and in the CSV', () => {
+    const row = (id: string, grossProfit: number): MockProductRow => ({
+      productId: id,
+      name: `Producto ${id}`,
+      sku: id,
+      quantity: 1,
+      revenue: 10_000,
+      cogs: 10_000 - grossProfit,
+      grossProfit,
+      grossMarginPct: grossProfit / 100,
+    });
+    const winners = Array.from({ length: 55 }, (_, index) => row(`W-${index}`, 5_000 - index));
+    mockData = makeData({
+      products: winners,
+      productCount: 57,
+      losingProducts: [row('L-worst', -3_000), row('L-mild', -1_000)],
+    });
+    render(<ProfitMarginReportPage />);
+
+    expect(screen.getByTestId('margin-products-range')).toHaveTextContent(/50.*57/);
+    expect(screen.queryByText('Producto L-worst')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('margin-export-products-csv'));
+    const exported = exportToCSVMock.mock.calls.at(-1)?.[0] as MockProductRow[];
+    expect(exported).toHaveLength(57);
+    expect(exported.slice(-2).map(item => item.productId)).toEqual(['L-mild', 'L-worst']);
+
+    const toggle = screen.getByTestId('margin-only-losses');
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Producto L-worst')).toBeInTheDocument();
+    expect(screen.queryByText('Producto W-0')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('margin-products-range')).not.toBeInTheDocument();
   });
 
   it('renders the empty state when there are no products', () => {
@@ -375,7 +418,7 @@ describe('ProfitMarginReportPage', () => {
     expect(lastMarginInput).toMatchObject({
       fromDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       toDay: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-      limit: 50,
+      limit: 500,
     });
     expect(lastMarginInput).not.toHaveProperty('fromDate');
 
