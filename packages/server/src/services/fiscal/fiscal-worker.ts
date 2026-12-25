@@ -84,6 +84,7 @@ import { projectFiscalDocumentAccepted } from '../events/projector.js';
 import { isModuleActiveInSettings } from '../modules/manifest.js';
 import {
   hydrateLegacyHeaderCharges,
+  moveReceivableDueDate,
   readLiveTenantSettings,
   restampIssueInput,
 } from './orchestrator/helpers.js';
@@ -805,6 +806,12 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
               .set({ payload: restampedPayload as unknown as Record<string, unknown> })
               .where(and(eq(fiscalOutbox.id, row.id), eq(fiscalOutbox.tenantId, row.tenantId)))
               .run();
+            moveReceivableDueDate(
+              tx,
+              row.tenantId,
+              payload.adapterInput,
+              restampedPayload.adapterInput
+            );
             saveDocument(tx, row, { emittedAt: restampedAt.toISOString() });
           },
           { behavior: 'immediate' }

@@ -6,9 +6,10 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
+  customerLedgerEntries,
   fiscalDocuments,
   fiscalEmissionIntents,
   fiscalOutbox,
@@ -19,7 +20,9 @@ import {
 } from '../../../db/schema.js';
 import type { FiscalAdapterIssueInput, FiscalBuyerProfile } from '../adapter.js';
 import { colombianDay, validityBoundaryMs } from '../numbering/day-boundary.js';
-import { contingencyType } from '../ordinary-number.js';
+import { addCalendarDays } from '../../reports/day-window.js';
+import { calendarDaysBetween } from '../../customers/receivables-aging.js';
+import { contingencyType, signedAttemptFirst } from '../ordinary-number.js';
 
 /**
  * Wall-clock `YYYY-MM-DD` + `HH:mm:ss±HH:MM` pair for the emission
@@ -60,20 +63,54 @@ export function splitIssueTimestamp(
   return { issueDate: date, issueTime: `${time}${offset}` };
 }
 
+type RestampedFields = Pick<
+  FiscalAdapterIssueInput,
+  'source' | 'sourceId' | 'issueDate' | 'creditDueDate'
+>;
+
 /**
  * Moves an unsent input to the time it is really issued. A sale's due date came
- * from the same wrong clock, so it never stays before the new issue date; a
- * note repeats its original's, which may already be past.
+ * from the same wrong clock, so it moves the same days and keeps the credit
+ * term; a note repeats its original's.
  */
-export function restampIssueInput<
-  T extends Pick<FiscalAdapterIssueInput, 'source' | 'creditDueDate'>,
->(input: T, now: Date, timeZone: string): T & { issueDate: string; issueTime: string } {
+export function restampIssueInput<T extends RestampedFields>(
+  input: T,
+  now: Date,
+  timeZone: string
+): T & { issueDate: string; issueTime: string } {
   const stamp = splitIssueTimestamp(now, timeZone);
-  const fallsBehind =
-    input.source === 'sale' &&
-    input.creditDueDate !== undefined &&
-    input.creditDueDate < stamp.issueDate;
-  return { ...input, ...stamp, ...(fallsBehind ? { creditDueDate: stamp.issueDate } : {}) };
+  if (input.source !== 'sale' || input.creditDueDate === undefined) return { ...input, ...stamp };
+  const days = calendarDaysBetween(input.issueDate, stamp.issueDate);
+  return { ...input, ...stamp, creditDueDate: addCalendarDays(input.creditDueDate, days) };
+}
+
+/** Moves the sale's receivable with its restamped document, so both keep the same due date. */
+export function moveReceivableDueDate(
+  tx: DatabaseInstance,
+  tenantId: string,
+  before: RestampedFields,
+  after: RestampedFields
+): void {
+  if (before.source !== 'sale' || before.creditDueDate === undefined) return;
+  const days = calendarDaysBetween(before.issueDate, after.issueDate);
+  if (days === 0) return;
+  const customerId = tx
+    .select({ customerId: sales.customerId })
+    .from(sales)
+    .where(and(eq(sales.id, before.sourceId), eq(sales.tenantId, tenantId)));
+  tx.update(customerLedgerEntries)
+    .set({ dueDate: sql`date(${customerLedgerEntries.dueDate}, ${`${days} days`})` })
+    .where(
+      and(
+        eq(customerLedgerEntries.tenantId, tenantId),
+        eq(customerLedgerEntries.customerId, customerId),
+        eq(customerLedgerEntries.referenceSaleId, before.sourceId),
+        // The unary plus keeps SQLite on the customer index, with or without statistics.
+        sql`+${customerLedgerEntries.kind} = 'sale'`,
+        isNotNull(customerLedgerEntries.dueDate)
+      )
+    )
+    .run();
 }
 
 /**
@@ -353,7 +390,7 @@ export function resolveOriginalSaleFiscalDocument(
   };
 }
 
-/** Issue input of the newest attempt: a requeued document leaves older rows with dates never signed. */
+/** Issue input of the signed attempt: a requeued document leaves rows with dates never signed. */
 function readFrozenIssueInput(
   tx: DatabaseInstance,
   tenantId: string,
@@ -362,10 +399,17 @@ function readFrozenIssueInput(
   const row = tx
     .select({ payload: fiscalOutbox.payload })
     .from(fiscalOutbox)
+    .innerJoin(
+      fiscalDocuments,
+      and(
+        eq(fiscalDocuments.id, fiscalOutbox.fiscalDocumentId),
+        eq(fiscalDocuments.tenantId, fiscalOutbox.tenantId)
+      )
+    )
     .where(
       and(eq(fiscalOutbox.tenantId, tenantId), eq(fiscalOutbox.fiscalDocumentId, fiscalDocumentId))
     )
-    .orderBy(desc(fiscalOutbox.createdAt), desc(fiscalOutbox.id))
+    .orderBy(...signedAttemptFirst)
     .get();
   const input = isPlainRecord(row?.payload) ? row.payload.adapterInput : undefined;
   return isPlainRecord(input) ? input : undefined;

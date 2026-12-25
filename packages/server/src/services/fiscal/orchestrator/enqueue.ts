@@ -322,7 +322,7 @@ export async function enqueueFiscalEmission(args: {
       ? undefined
       : originalDocument
         ? originalDocument.creditDueDate
-        : resolveCreditDueDate(db, tenantId, saleId),
+        : resolveCreditDueDate(db, tenantId, saleId, issueDate),
     posRegister: kind === 'DEE' ? resolvePosRegister(db, tenantId, saleId) : undefined,
     buyer: originalDocument
       ? {

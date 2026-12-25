@@ -453,6 +453,18 @@ describe('credit due date', () => {
     expect(await receiptDueDates(sale.id)).toEqual([['sale', issueDateOf(xml)]]);
   });
 
+  it('never falls due before a document issued after the term passed', async () => {
+    const sale = await sellWithoutIntent(0);
+    getDatabase()
+      .update(customerLedgerEntries)
+      .set({ dueDate: '2026-01-31' })
+      .where(eq(customerLedgerEntries.referenceSaleId, sale.id))
+      .run();
+    const xml = await enqueueDirectly(sale.id);
+    expect(dueDates(xml)).toEqual([issueDateOf(xml)]);
+    expect(await receiptDueDates(sale.id)).toEqual([['sale', issueDateOf(xml)]]);
+  });
+
   it('prints no due date for a customer without a term', async () => {
     const sale = await sellOnCredit(null);
     const xml = await saleXml(sale.id);
@@ -467,19 +479,34 @@ describe('credit due date', () => {
     expect(dueDates(await voidXml(sale.id))).toEqual(['2026-01-31']);
   });
 
-  it('uses the newest attempt of a document sent more than once', async () => {
+  it.each([
+    ['created last', 60_000, null],
+    ['signed, though a slow clock created it first', -60_000, 'signed'],
+  ] as const)('uses the attempt %s', async (_label, offsetMs, signed) => {
     const sale = await sellOnCredit(30);
     const original = await waitForDocument(sale.id, 'DEE');
     const first = outboxOf(original.id);
-    getDatabase()
-      .insert(fiscalOutbox)
+    const db = getDatabase();
+    db.update(fiscalOutbox)
+      .set({ cufe: signed ? 'rejected-cufe' : null })
+      .where(eq(fiscalOutbox.id, first.id))
+      .run();
+    db.insert(fiscalOutbox)
       .values({
         ...first,
         id: nanoid(),
-        createdAt: new Date(Date.parse(first.createdAt) + 60_000).toISOString(),
+        cufe: signed ? original.cufe : null,
+        payload: {
+          ...first.payload,
+          adapterInput: {
+            ...(first.payload.adapterInput as object),
+            creditDueDate: '2027-03-15',
+            issueDate: '2027-02-13',
+          },
+        },
+        createdAt: new Date(Date.parse(first.createdAt) + offsetMs).toISOString(),
       })
       .run();
-    patchFrozenInput(original.id, { creditDueDate: '2027-03-15', issueDate: '2027-02-13' });
 
     expect(await receiptDueDates(sale.id)).toEqual([['sale', '2027-03-15']]);
     const note = await voidXml(sale.id);

@@ -7,7 +7,7 @@
  *
  * @module services/fiscal/orchestrator/snapshots
  */
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   cashSessions,
@@ -202,29 +202,33 @@ export function resolvePaymentMethods(
   );
 }
 
-/** Due date the sale's receivable took, or undefined when the customer had no credit term. */
+/**
+ * Due date the sale's receivable took, or undefined when the customer had no
+ * credit term. A document issued after that day falls due when it is issued.
+ */
 export function resolveCreditDueDate(
   tx: DatabaseInstance,
   tenantId: string,
-  saleId: string
+  saleId: string,
+  issueDate: string
 ): string | undefined {
-  return (
-    tx
-      .select({ dueDate: customerLedgerEntries.dueDate })
-      .from(sales)
-      .innerJoin(
-        customerLedgerEntries,
-        and(
-          eq(customerLedgerEntries.tenantId, tenantId),
-          // The customer lets SQLite use the ledger index inside the write transaction.
-          eq(customerLedgerEntries.customerId, sales.customerId),
-          eq(customerLedgerEntries.referenceSaleId, sales.id),
-          eq(customerLedgerEntries.kind, 'sale')
-        )
+  const dueDate = tx
+    .select({ dueDate: customerLedgerEntries.dueDate })
+    .from(sales)
+    .innerJoin(
+      customerLedgerEntries,
+      and(
+        eq(customerLedgerEntries.tenantId, tenantId),
+        eq(customerLedgerEntries.customerId, sales.customerId),
+        eq(customerLedgerEntries.referenceSaleId, sales.id),
+        // The unary plus keeps SQLite on the customer index, with or without statistics.
+        sql`+${customerLedgerEntries.kind} = 'sale'`
       )
-      .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
-      .get()?.dueDate ?? undefined
-  );
+    )
+    .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
+    .get()?.dueDate;
+  if (!dueDate) return undefined;
+  return dueDate < issueDate ? issueDate : dueDate;
 }
 
 /** Drawer, cashier and site that rang the sale, or undefined for a sale without a drawer. */

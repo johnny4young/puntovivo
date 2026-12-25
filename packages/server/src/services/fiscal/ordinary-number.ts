@@ -18,7 +18,17 @@ export const ordinaryDocumentNumber = sql<string | null>`NULLIF((
 ), ${fiscalDocuments.documentNumber})`;
 
 /**
- * Due date the newest attempt of the document declares for its credit part, null
+ * Orders the attempts of a document, signed one first. A retry made with a slow
+ * clock sorts before the attempt it replaces, so the date alone cannot tell.
+ */
+export const signedAttemptFirst = [
+  sql`${fiscalOutbox.cufe} IS ${fiscalDocuments.cufe} DESC`,
+  desc(fiscalOutbox.createdAt),
+  desc(fiscalOutbox.id),
+];
+
+/**
+ * Due date the signed attempt of the document declares for its credit part, null
  * when it froze none. Select it from `fiscal_documents`.
  */
 export const creditDueDate = sql<string | null>`(
@@ -28,7 +38,7 @@ export const creditDueDate = sql<string | null>`(
     eq(fiscalOutbox.fiscalDocumentId, fiscalDocuments.id),
     eq(fiscalOutbox.tenantId, fiscalDocuments.tenantId)
   )}
-  ORDER BY ${desc(fiscalOutbox.createdAt)}, ${desc(fiscalOutbox.id)}
+  ORDER BY ${sql.join(signedAttemptFirst, sql`, `)}
   LIMIT 1
 )`;
 

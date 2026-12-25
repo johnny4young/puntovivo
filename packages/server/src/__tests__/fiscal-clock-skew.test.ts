@@ -7,6 +7,7 @@ import {
   auditLogs,
   cashSessions,
   companies,
+  customerLedgerEntries,
   customers,
   fiscalDocuments,
   fiscalEmissionIntents,
@@ -1121,55 +1122,103 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     expect(doc?.emittedAt).toBe(new Date(clock.nowMs - 120_000).toISOString());
   });
 
-  it.each([
-    ['raises an earlier due date to the new issue date', '2020-02-14', 'issueDate'],
-    ['keeps a later due date', '2099-12-31', '2099-12-31'],
-  ])('re-arming a sale intent %s', async (_label, creditDueDate, expected) => {
-    const h = await seedTenant({
-      lastClockSkewMs: 600_000,
-      lastClockSkewMeasuredAt: new Date().toISOString(),
-    });
-    const intentId = await seedClockBlockedIntent(h, 'CS-DUE-INTENT');
-    const adapterInput = () =>
-      (
+  /** Receivable of a sale on credit, as the sale's own transaction records it. */
+  function seedReceivable(
+    h: Awaited<ReturnType<typeof seedTenant>>,
+    saleId: string,
+    dueDate: string | null
+  ) {
+    const id = nanoid();
+    getDatabase()
+      .insert(customerLedgerEntries)
+      .values({
+        id,
+        tenantId: h.tenantId,
+        customerId: h.customerId,
+        kind: 'sale',
+        amount: 119,
+        dueDate,
+        referenceSaleId: saleId,
+        createdBy: h.userId,
+      })
+      .run();
+    return () =>
+      getDatabase()
+        .select({ dueDate: customerLedgerEntries.dueDate })
+        .from(customerLedgerEntries)
+        .where(eq(customerLedgerEntries.id, id))
+        .get()!.dueDate;
+  }
+
+  const plusDays = (day: string, days: number) =>
+    new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+  // Issue date, due date and the credit term between both.
+  const WRONG_CLOCKS = [
+    ['a clock reset to the past', '2020-01-15', '2020-02-14', 30],
+    ['a clock ahead', '2099-12-01', '2099-12-31', 30],
+    ['a term of zero days', '2020-01-15', '2020-01-15', 0],
+  ] as const;
+
+  it.each(WRONG_CLOCKS)(
+    're-arming a sale intent keeps the credit term after %s',
+    async (_label, issueDate, creditDueDate, termDays) => {
+      const h = await seedTenant({
+        lastClockSkewMs: 600_000,
+        lastClockSkewMeasuredAt: new Date().toISOString(),
+      });
+      const intentId = await seedClockBlockedIntent(h, 'CS-DUE-INTENT');
+      const readRow = () =>
         getDatabase()
-          .select({ payload: fiscalEmissionIntents.payload })
+          .select({ payload: fiscalEmissionIntents.payload, saleId: fiscalEmissionIntents.saleId })
           .from(fiscalEmissionIntents)
           .where(eq(fiscalEmissionIntents.id, intentId))
-          .get()!.payload as { adapterInput: FiscalAdapterIssueInput }
-      ).adapterInput;
-    patchIntentPayload(intentId, {
-      adapterInput: { ...adapterInput(), issueDate: '2020-01-15', creditDueDate },
-    });
-    getDatabase().transaction(
-      tx => rearmClockSkewBlockedIntents(tx, { tenantId: h.tenantId, countryCode: 'CO' }),
-      { behavior: 'immediate' }
-    );
-    const restamped = adapterInput();
-    expect(restamped.issueDate).not.toBe('2020-01-15');
-    expect(restamped.creditDueDate).toBe(expected === 'issueDate' ? restamped.issueDate : expected);
-  });
+          .get()!;
+      const adapterInput = () => readRow().payload.adapterInput as FiscalAdapterIssueInput;
+      const receivable = seedReceivable(h, readRow().saleId, creditDueDate);
+      const otherReceivable = seedReceivable(h, await h.seedSale('CS-DUE-OTHER'), creditDueDate);
+      patchIntentPayload(intentId, {
+        adapterInput: { ...adapterInput(), issueDate, creditDueDate },
+      });
+      getDatabase().transaction(
+        tx => rearmClockSkewBlockedIntents(tx, { tenantId: h.tenantId, countryCode: 'CO' }),
+        { behavior: 'immediate' }
+      );
+      const restamped = adapterInput();
+      expect(restamped.issueDate).not.toBe(issueDate);
+      expect(restamped.creditDueDate).toBe(plusDays(restamped.issueDate, termDays));
+      expect(receivable()).toBe(restamped.creditDueDate);
+      expect(otherReceivable()).toBe(creditDueDate);
+      const audit = getDatabase()
+        .select({ before: auditLogs.before, after: auditLogs.after })
+        .from(auditLogs)
+        .where(eq(auditLogs.resourceId, intentId))
+        .get()!;
+      expect(audit.before).toMatchObject({ creditDueDate });
+      expect(audit.after).toMatchObject({ creditDueDate: restamped.creditDueDate });
+    }
+  );
 
   it.each([
-    ['raises the earlier due date of a sale', 'sale', '2020-02-14', 'issueDate'],
-    ['keeps the later due date of a sale', 'sale', '2099-12-31', '2099-12-31'],
-    // A note often leaves after its invoice fell due, and repeats that date.
-    ['keeps the earlier due date of a note', 'void', '2020-02-14', '2020-02-14'],
-  ] as const)(
-    'restamping a queued document %s',
-    async (_label, source, creditDueDate, expected) => {
+    ...WRONG_CLOCKS.map(([label, ...dates]) => [`of a sale after ${label}`, 'sale', ...dates]),
+    // A note repeats the date of its invoice, which has often passed already.
+    ['of a note', 'void', '2020-01-15', '2020-02-14', null],
+  ] as Array<[string, 'sale' | 'void', string, string, number | null]>)(
+    'restamping a queued document keeps the credit term %s',
+    async (_label, source, issueDate, creditDueDate, termDays) => {
       const h = await seedTenant({
         lastClockSkewMs: 0,
         lastClockSkewMeasuredAt: new Date().toISOString(),
       });
       const documentId = await enqueueSale(h, 'CS-DUE-OUTBOX');
       const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
+      const receivable = seedReceivable(h, payload.adapterInput.sourceId, creditDueDate);
       getDatabase()
         .update(fiscalOutbox)
         .set({
           payload: {
             ...payload,
-            adapterInput: { ...payload.adapterInput, source, creditDueDate },
+            adapterInput: { ...payload.adapterInput, source, issueDate, creditDueDate },
           },
         })
         .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
@@ -1193,12 +1242,13 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       await worker.tickOnce(h.tenantId);
 
       expect(inputs).toHaveLength(1);
-      expect(inputs[0]!.issueTime).not.toBe(payload.adapterInput.issueTime);
-      const dueDate = expected === 'issueDate' ? inputs[0]!.issueDate : expected;
+      expect(inputs[0]!.issueDate).not.toBe(issueDate);
+      const dueDate = termDays === null ? creditDueDate : plusDays(inputs[0]!.issueDate, termDays);
       expect(inputs[0]!.creditDueDate).toBe(dueDate);
       expect(readOutbox(documentId)!.payload).toMatchObject({
         adapterInput: { creditDueDate: dueDate },
       });
+      expect(receivable()).toBe(dueDate);
     }
   );
 
