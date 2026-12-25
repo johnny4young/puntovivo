@@ -10,6 +10,7 @@ import {
   type PayrollResultSourceKind,
 } from '../../db/schema.js';
 import { hashCanonicalInput } from '../idempotency/keyHasher.js';
+import { calendarDayInTimeZone } from '../reports/day-window.js';
 import type { ColombiaPrePayrollBlockerCode } from './calculator.js';
 
 /** One immutable source waiting for the employee-result identity. */
@@ -24,6 +25,7 @@ export interface PayrollPreparedSource {
 /** Effective attendance rows and provenance for one employee and period. */
 export interface PayrollPreparedAttendance {
   workedSeconds: number;
+  attendedDays: number;
   attendanceIds: string[];
   correctionVersions: Record<string, number>;
   reconciliationIds: string[];
@@ -87,6 +89,7 @@ export interface PayrollAttendanceWindow {
   userId: string;
   from: string;
   until: string;
+  timeZone: string;
 }
 
 const MAX_EMPLOYEES = 500;
@@ -286,6 +289,7 @@ export function loadPayrollAttendanceForUsers(
     const effectiveIntervals: Array<{ start: string; end: string }> = [];
     if (evidenceLimitExceeded) blockers.add('attendance_evidence_limit_exceeded');
     let workedSeconds = 0;
+    const attendedDates = new Set<string>();
     for (const row of rowsByUser.get(window.userId) ?? []) {
       const correction = latestCorrection.get(row.id);
       const effectiveStart = correction?.clockedInAt ?? row.clockedInAt;
@@ -352,6 +356,10 @@ export function loadPayrollAttendanceForUsers(
         continue;
       }
       workedSeconds = next;
+      // A shift belongs to the day it started, so one crossing the cut is not counted twice.
+      if (clipped.seconds > 0 && effectiveStart >= window.from) {
+        attendedDates.add(calendarDayInTimeZone(new Date(effectiveStart), window.timeZone));
+      }
     }
     effectiveIntervals.sort((left, right) => left.start.localeCompare(right.start));
     for (let index = 1; index < effectiveIntervals.length; index += 1) {
@@ -382,6 +390,7 @@ export function loadPayrollAttendanceForUsers(
     }
     result.set(window.userId, {
       workedSeconds,
+      attendedDays: attendedDates.size,
       attendanceIds,
       correctionVersions,
       reconciliationIds: employeeReconciliations.map(row => row.id),
@@ -398,7 +407,10 @@ export function loadPayrollAttendance(
   tenantId: string,
   userId: string,
   from: string,
-  until: string
+  until: string,
+  timeZone: string
 ): PayrollPreparedAttendance {
-  return loadPayrollAttendanceForUsers(db, tenantId, [{ userId, from, until }]).get(userId)!;
+  return loadPayrollAttendanceForUsers(db, tenantId, [{ userId, from, until, timeZone }]).get(
+    userId
+  )!;
 }

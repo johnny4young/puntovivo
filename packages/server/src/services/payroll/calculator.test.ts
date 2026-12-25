@@ -28,6 +28,7 @@ function input(overrides: Partial<ColombiaPrePayrollInput> = {}): ColombiaPrePay
       contributionExemption: 'does_not_apply',
       contributionBaseAmount: 2_000_000,
       transportAssistance: 'applies',
+      transportAssistanceDays: null,
       transportAssistanceEligible: true,
       withholding: {
         status: 'complete',
@@ -228,6 +229,57 @@ describe('Colombia reviewed pre-payroll calculator', () => {
     expect(result).toMatchObject({
       status: 'blocked',
       blockers: ['integral_salary_ibc_mismatch', 'integral_salary_minimum_not_met'],
+    });
+  });
+
+  it('paga el auxilio de transporte por hora solo por los días revisados', () => {
+    const base = input();
+    const run = (transportAssistanceDays: number | null) =>
+      calculateColombiaPrePayroll({
+        ...base,
+        contract: { ...base.contract, payBasis: 'hourly', payAmount: 10_000 },
+        settlement: {
+          ...base.settlement,
+          payrollDays: null,
+          ordinaryWorkedSeconds: 8 * 3_600,
+          contributionBaseAmount: 80_000,
+          transportAssistanceDays,
+        },
+      });
+    const result = run(15);
+    if (result.status !== 'complete') throw new Error('expected complete result');
+    expect(result.concepts.find(line => line.code === 'transport_assistance')).toMatchObject({
+      unit: 'days',
+      quantity: 15,
+      rate: 249_095,
+      amount: 124_547.5,
+    });
+    expect(run(null)).toMatchObject({
+      status: 'blocked',
+      blockers: ['transport_days_required'],
+    });
+  });
+
+  it('exige la base del salario integral en proporción a los días de nómina', () => {
+    const base = input();
+    const run = (payrollDays: number, contributionBaseAmount: number) =>
+      calculateColombiaPrePayroll({
+        ...base,
+        contract: { ...base.contract, payAmount: 25_000_000, integralSalary: true },
+        settlement: {
+          ...base.settlement,
+          payrollDays,
+          contributionBaseAmount,
+          transportAssistance: 'does_not_apply',
+        },
+      });
+    expect(run(30, 17_500_000).status).toBe('complete');
+    expect(run(15, 8_750_000).status).toBe('complete');
+    expect(run(7, 4_083_333.33).status).toBe('complete');
+    expect(run(0, 0).status).toBe('complete');
+    expect(run(15, 17_500_000)).toMatchObject({
+      status: 'blocked',
+      blockers: ['integral_salary_ibc_mismatch'],
     });
   });
 

@@ -41,6 +41,20 @@ Monthly amounts, reviewed contribution bases, withholding, benefit review, and
 manual concepts remain explicit operator inputs. Monetary intermediates use the
 shared two-decimal `roundMoney` contract.
 
+Payable days follow a commercial 30-day month: every calendar month adds up to
+exactly 30 days, whether it is settled monthly, by fortnight, or weekly. Day 31
+adds nothing, except for someone whose contract starts on it. Preparation gives
+each employee a maximum for salary and another for transport assistance: the days
+of the common active interval, capped at 30 per run and per calendar month after
+subtracting what other reviewed or approved regular runs already settled. The
+form proposes that maximum for monthly salaries and, for hourly transport
+assistance, the days on which an attended shift started. An administrator can
+lower or correct the proposal; anything above the maximum blocks the revision.
+The check runs again when a run is marked as reviewed, not at approval, because a
+reviewed run cannot return to draft. Approved runs are never recalculated. How
+transport assistance accrues for part-time hourly work still needs accounting
+review.
+
 Preparation returns a deterministic authority token over the exact run,
 employee, profile, contract, attendance, correction, reconciliation, and policy
 evidence shown to the administrator. Recalculation recomputes that token inside

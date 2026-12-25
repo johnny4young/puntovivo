@@ -43,12 +43,15 @@ export const colombiaPrePayrollBlockerCodes = [
   'benefits_review_required',
   'contribution_exemption_review_required',
   'transport_assistance_review_required',
+  'transport_days_required',
   'monthly_payable_days_required',
   'hourly_attendance_required',
   'attendance_evidence_incomplete',
   'attendance_evidence_overlaps',
   'attendance_evidence_limit_exceeded',
   'attendance_seconds_mismatch',
+  'payroll_days_exceed_available',
+  'transport_days_exceed_available',
   'adjustment_requires_zero_automatic_base',
   'adjustment_manual_concept_required',
   'run_contains_blocked_employee',
@@ -110,6 +113,7 @@ export const colombiaPrePayrollInputSchema = z
         contributionExemption: z.enum(['applies', 'does_not_apply', 'review_required']),
         contributionBaseAmount: moneySchema.nullable(),
         transportAssistance: z.enum(['applies', 'does_not_apply', 'review_required']),
+        transportAssistanceDays: z.number().int().min(0).max(30).nullable(),
         transportAssistanceEligible: z.boolean(),
         withholding: z.discriminatedUnion('status', [
           z.object({ status: z.literal('review_required') }).strict(),
@@ -341,6 +345,14 @@ function automaticConcept(
   };
 }
 
+/** Days of transport assistance: a monthly salary carries its own, hourly work reviews them. */
+export function transportPayrollDays(
+  payBasis: 'monthly' | 'hourly',
+  settlement: { payrollDays: number | null; transportAssistanceDays: number | null }
+): number | null {
+  return payBasis === 'monthly' ? settlement.payrollDays : settlement.transportAssistanceDays;
+}
+
 /**
  * Calculate one employee's reviewed pre-payroll result.
  *
@@ -381,6 +393,13 @@ export function calculateColombiaPrePayroll(
     blockers.push('monthly_payable_days_required');
   if (contract.payBasis === 'hourly' && settlement.ordinaryWorkedSeconds === null)
     blockers.push('hourly_attendance_required');
+  const transportDays = transportPayrollDays(contract.payBasis, settlement);
+  if (
+    contract.payBasis === 'hourly' &&
+    settlement.transportAssistance === 'applies' &&
+    transportDays === null
+  )
+    blockers.push('transport_days_required');
   if (settlement.contributionBaseAmount === null) blockers.push('contribution_base_required');
 
   const minimumWage = policy.minimumMonthlyWage;
@@ -405,14 +424,14 @@ export function calculateColombiaPrePayroll(
     minimumWage !== null &&
     contributionBase !== null &&
     contract.integralSalary &&
-    contract.payBasis === 'monthly'
+    contract.payBasis === 'monthly' &&
+    settlement.payrollDays !== null
   ) {
-    const expectedIbc = safeMoney(
-      Math.min(
-        contract.payAmount * policy.integralSalaryIbcRate,
-        minimumWage * policy.maximumIbcMinimumWageMultiples
-      )
+    const monthlyIbc = Math.min(
+      contract.payAmount * policy.integralSalaryIbcRate,
+      minimumWage * policy.maximumIbcMinimumWageMultiples
     );
+    const expectedIbc = safeMoney((monthlyIbc * settlement.payrollDays) / 30);
     if (expectedIbc === null || contributionBase !== expectedIbc) {
       blockers.push('integral_salary_ibc_mismatch');
     }
@@ -454,18 +473,17 @@ export function calculateColombiaPrePayroll(
   );
 
   if (settlement.transportAssistance === 'applies') {
-    const transport = safeMoney(
-      (policy.transportAssistance! *
-        (contract.payBasis === 'monthly' ? settlement.payrollDays! : 30)) /
-        30
-    );
+    const transport = safeMoney((policy.transportAssistance! * transportDays!) / 30);
     if (transport === null) return blocked(policy.policyVersion, ['money_range_exceeded']);
     concepts.push(
-      automaticConcept('earning', 'transport_assistance', 'Transport assistance', transport, [
-        policyRef,
-        contractRef,
-        ...settlement.reviewSourceRefs.transportAssistance,
-      ])
+      automaticConcept(
+        'earning',
+        'transport_assistance',
+        'Transport assistance',
+        transport,
+        [policyRef, contractRef, ...settlement.reviewSourceRefs.transportAssistance],
+        { unit: 'days', quantity: transportDays, rate: policy.transportAssistance }
+      )
     );
   }
 

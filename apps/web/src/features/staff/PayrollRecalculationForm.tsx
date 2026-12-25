@@ -32,6 +32,7 @@ interface EmployeeDraft {
   contributionExemption: ReviewChoice;
   contributionBaseAmount: string;
   transportAssistance: ReviewChoice;
+  transportDays: string;
   withholdingStatus: 'review_required' | 'complete';
   withholdingAmount: string;
   benefitsReviewed: boolean;
@@ -53,7 +54,11 @@ function initialDraft(run: PayrollRun, employee: PayrollPreparationEmployee): Em
   const adjustment = run.kind === 'adjustment';
   return {
     selected: true,
-    payrollDays: adjustment ? '0' : employee.payBasis === 'monthly' ? '30' : '',
+    payrollDays: adjustment
+      ? '0'
+      : employee.payBasis === 'monthly'
+        ? String(employee.payableDays?.maxPayrollDays ?? '')
+        : '',
     workedHours: adjustment ? '0' : '',
     employeeClassification: adjustment ? 'private_cst' : 'review_required',
     holidayCalendarReviewed: adjustment,
@@ -61,6 +66,7 @@ function initialDraft(run: PayrollRun, employee: PayrollPreparationEmployee): Em
     contributionExemption: adjustment ? 'does_not_apply' : 'review_required',
     contributionBaseAmount: adjustment ? '0' : '',
     transportAssistance: adjustment ? 'does_not_apply' : 'review_required',
+    transportDays: String(employee.payableDays?.proposedTransportDays ?? ''),
     withholdingStatus: adjustment ? 'complete' : 'review_required',
     withholdingAmount: adjustment ? '0' : '',
     benefitsReviewed: adjustment,
@@ -69,13 +75,46 @@ function initialDraft(run: PayrollRun, employee: PayrollPreparationEmployee): Em
   };
 }
 
+function wholeDays(value: string): number | null {
+  return /^\d+$/.test(value.trim()) ? Number(value) : null;
+}
+
+/** Days typed above the server's limit, with the limit and the field that exceeds it. */
+function daysAboveLimit(
+  employee: PayrollPreparationEmployee,
+  draft: EmployeeDraft
+): { field: 'payrollDaysAboveMax' | 'transportDaysAboveMax'; max: number } | null {
+  if (!employee.payableDays) return null;
+  const { maxPayrollDays, maxTransportDays } = employee.payableDays;
+  const monthly = employee.payBasis === 'monthly';
+  if (monthly && (wholeDays(draft.payrollDays) ?? 0) > maxPayrollDays)
+    return { field: 'payrollDaysAboveMax', max: maxPayrollDays };
+  const transportDays = wholeDays(monthly ? draft.payrollDays : draft.transportDays) ?? 0;
+  if (draft.transportAssistance === 'applies' && transportDays > maxTransportDays)
+    return { field: 'transportDaysAboveMax', max: maxTransportDays };
+  return null;
+}
+
+/** Whether other runs of the month already took days this employee would otherwise have. */
+function daysAlreadySettled(employee: PayrollPreparationEmployee, draft: EmployeeDraft): boolean {
+  if (!employee.payableDays) return false;
+  const { periodDays, maxPayrollDays, maxTransportDays } = employee.payableDays;
+  const monthly = employee.payBasis === 'monthly';
+  return (
+    (monthly && maxPayrollDays < periodDays) ||
+    ((!monthly || draft.transportAssistance === 'applies') && maxTransportDays < periodDays)
+  );
+}
+
 function buildSettlement(
   employee: PayrollPreparationEmployee,
   draft: EmployeeDraft
 ): PayrollSettlementInput | null {
   if (employee.payBasis === null || employee.configurationBlockers.length > 0) return null;
   const monthly = employee.payBasis === 'monthly';
-  const payrollDays = monthly && /^\d+$/.test(draft.payrollDays) ? Number(draft.payrollDays) : null;
+  const payrollDays = monthly ? wholeDays(draft.payrollDays) : null;
+  const reviewsTransportDays = !monthly && draft.transportAssistance === 'applies';
+  const transportAssistanceDays = reviewsTransportDays ? wholeDays(draft.transportDays) : null;
   const ordinaryWorkedSeconds = monthly
     ? null
     : (employee.derivedWorkedSeconds ?? payrollHoursToSeconds(draft.workedHours));
@@ -106,6 +145,7 @@ function buildSettlement(
   if (
     (monthly && (payrollDays === null || payrollDays < 0 || payrollDays > 30)) ||
     (!monthly && ordinaryWorkedSeconds === null) ||
+    (reviewsTransportDays && transportAssistanceDays === null) ||
     draft.employeeClassification === 'review_required' ||
     draft.contributionExemption === 'review_required' ||
     draft.transportAssistance === 'review_required' ||
@@ -126,6 +166,7 @@ function buildSettlement(
     contributionExemption: draft.contributionExemption,
     contributionBaseAmount,
     transportAssistance: draft.transportAssistance,
+    transportAssistanceDays,
     withholding:
       draft.withholdingStatus === 'complete'
         ? {
@@ -190,6 +231,18 @@ export function PayrollRecalculationForm({
   }
   function submit() {
     const selected = eligible.filter(employee => draftFor(employee).selected);
+    for (const employee of selected) {
+      const above = daysAboveLimit(employee, draftFor(employee));
+      if (above) {
+        setValidationError(
+          t(`runs.recalculate.${above.field}`, {
+            employee: employee.userName ?? t('runs.recalculate.unknownEmployee'),
+            max: above.max,
+          })
+        );
+        return;
+      }
+    }
     const rows = selected.map(employee => buildSettlement(employee, draftFor(employee)));
     if (
       !policyAcknowledged ||
@@ -335,11 +388,20 @@ export function PayrollRecalculationForm({
                   })}
                 </p>
               )}
+              {daysAlreadySettled(employee, draft) && (
+                <p role="alert" className="text-sm text-warning-700">
+                  {t('runs.recalculate.daysAlreadySettled')}
+                </p>
+              )}
               {draft.selected && configured && (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="block">
                     <span className="label">
-                      {t(monthly ? 'runs.recalculate.payrollDays' : 'runs.recalculate.workedHours')}
+                      {monthly
+                        ? t('runs.recalculate.payrollDays', {
+                            max: employee.payableDays?.maxPayrollDays ?? 30,
+                          })
+                        : t('runs.recalculate.workedHours')}
                     </span>
                     <input
                       className="input mt-1"
@@ -415,6 +477,24 @@ export function PayrollRecalculationForm({
                     }
                     t={t}
                   />
+                  {!monthly && draft.transportAssistance === 'applies' && (
+                    <label className="block">
+                      <span className="label">
+                        {t('runs.recalculate.transportDays', {
+                          max: employee.payableDays?.maxTransportDays ?? 30,
+                        })}
+                      </span>
+                      <input
+                        className="input mt-1"
+                        inputMode="numeric"
+                        value={draft.transportDays}
+                        disabled={saving}
+                        onChange={event =>
+                          update(employee.userId, employee, { transportDays: event.target.value })
+                        }
+                      />
+                    </label>
+                  )}
                   <label className="block">
                     <span className="label">{t('runs.recalculate.withholding')}</span>
                     <select

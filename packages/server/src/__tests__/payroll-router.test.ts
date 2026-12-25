@@ -81,6 +81,7 @@ function settlement(userId: string): PayrollEmployeeSettlementInput {
     contributionExemption: 'does_not_apply',
     contributionBaseAmount: 2_000_000,
     transportAssistance: 'does_not_apply',
+    transportAssistanceDays: null,
     withholding: {
       status: 'complete',
       amount: 0,

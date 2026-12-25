@@ -35,6 +35,7 @@ import {
 } from '../../services/payroll/contract-evidence.js';
 import {
   calculateColombiaPrePayroll,
+  transportPayrollDays,
   type ColombiaPrePayrollBlockerCode,
   type ColombiaPrePayrollResult,
 } from '../../services/payroll/calculator.js';
@@ -44,6 +45,13 @@ import {
 } from '../../services/payroll/policy.js';
 import { readTenantPayrollAnnualOverrides } from '../../services/payroll/annual-overrides.js';
 import {
+  availableDaysByKind,
+  loadRevisionPayrollDays,
+  loadSettledPayrollDays,
+  payrollActiveWindow,
+} from '../../services/payroll/payable-days.js';
+import {
+  emptyAttendance,
   getAdjustmentPayrollRunPreparation,
   prepareRegularPayrollRunAuthority,
   type RegularPayrollEmployeeAuthority,
@@ -421,6 +429,7 @@ function settlementSnapshot(
     contributionExemption: employee.contributionExemption,
     contributionBaseAmount: employee.contributionBaseAmount,
     transportAssistance: employee.transportAssistance,
+    transportAssistanceDays: employee.transportAssistanceDays,
     withholding:
       employee.withholding.status === 'complete'
         ? {
@@ -488,14 +497,7 @@ function prepareEmployee(
   let profileEvidence: PayrollEmployeeProfileSnapshot;
   let contract: EmploymentContractRow;
   let contractEvidence: PayrollContractEvidence;
-  let attendance: PayrollPreparedAttendance = {
-    workedSeconds: 0,
-    attendanceIds: [],
-    correctionVersions: {},
-    reconciliationIds: [],
-    sources: [],
-    blockers: [],
-  };
+  let attendance: PayrollPreparedAttendance = emptyAttendance();
   let authoritySources: PayrollPreparedSource[];
   let adjustmentSource: PayrollEmployeeSourceSnapshot['adjustmentSource'] = null;
   if (run.kind === 'regular') {
@@ -553,6 +555,7 @@ function prepareEmployee(
         contributionExemption: employee.contributionExemption,
         contributionBaseAmount: employee.contributionBaseAmount,
         transportAssistance: employee.transportAssistance,
+        transportAssistanceDays: employee.transportAssistanceDays,
         transportAssistanceEligible: profileEvidence.transportAssistanceEligible,
         withholding:
           employee.withholding.status === 'complete'
@@ -580,6 +583,17 @@ function prepareEmployee(
     employee.ordinaryWorkedSeconds !== attendance.workedSeconds
   ) {
     additionalBlockers.add('attendance_seconds_mismatch');
+  }
+  if (regularAuthority !== null) {
+    const { maxPayrollDays, maxTransportDays } = regularAuthority.payableDays;
+    const payBasis = contractEvidence.terms.pay.basis;
+    if (payBasis === 'monthly' && (employee.payrollDays ?? 0) > maxPayrollDays)
+      additionalBlockers.add('payroll_days_exceed_available');
+    if (
+      employee.transportAssistance === 'applies' &&
+      (transportPayrollDays(payBasis, employee) ?? 0) > maxTransportDays
+    )
+      additionalBlockers.add('transport_days_exceed_available');
   }
   if (run.kind === 'adjustment') {
     const automaticBaseIsZero =
@@ -893,6 +907,65 @@ export async function recalculatePayrollRun(
   );
 }
 
+/**
+ * Reject a draft whose frozen days no longer fit: it may predate the day limits,
+ * or another run of the same month may have been reviewed after it was calculated.
+ */
+function requireAvailableDays(
+  tx: DatabaseInstance,
+  tenantId: string,
+  runId: string,
+  period: typeof payrollPeriods.$inferSelect,
+  revisionId: string
+): void {
+  const employees = tx
+    .select({
+      userId: payrollEmployeeResults.userId,
+      sourceSnapshot: payrollEmployeeResults.sourceSnapshot,
+      contract: payrollResultSources.sourceSnapshot,
+    })
+    .from(payrollEmployeeResults)
+    .leftJoin(
+      payrollResultSources,
+      and(
+        eq(payrollResultSources.tenantId, tenantId),
+        eq(payrollResultSources.employeeResultId, payrollEmployeeResults.id),
+        eq(payrollResultSources.kind, 'employment_contract')
+      )
+    )
+    .where(
+      and(
+        eq(payrollEmployeeResults.tenantId, tenantId),
+        eq(payrollEmployeeResults.revisionId, revisionId)
+      )
+    )
+    .all();
+  const userIds = employees.map(employee => employee.userId);
+  const settled = loadSettledPayrollDays(tx, tenantId, {
+    excludeRunId: runId,
+    fromDate: period.fromDate,
+    untilDate: period.untilDate,
+    userIds,
+  });
+  const paidDays = new Map(
+    loadRevisionPayrollDays(tx, tenantId, [revisionId], userIds).map(row => [row.userId, row])
+  );
+  for (const employee of employees) {
+    const profile = employee.sourceSnapshot.payrollProfile;
+    const contract = parsePayrollContractEvidence(employee.contract)?.terms;
+    const paid = paidDays.get(employee.userId);
+    if (!profile || !contract || !paid) denyPayroll('blocked');
+    const { activeFrom, activeUntil } = payrollActiveWindow(period, profile, contract);
+    if (!(activeFrom < activeUntil)) denyPayroll('blocked');
+    const limits = availableDaysByKind(
+      { activeFrom, activeUntil, contractFrom: contract.effectiveFrom },
+      settled.get(employee.userId) ?? []
+    );
+    if (paid.salaryDays > limits.maxPayrollDays || paid.transportDays > limits.maxTransportDays)
+      denyPayroll('blocked');
+  }
+}
+
 async function advancePayrollRun(
   ctx: WorkforceCommandContext,
   input: AdvanceRunInput,
@@ -961,6 +1034,10 @@ async function advancePayrollRun(
         )
         .get();
       if (incomplete || !anyEmployee) denyPayroll('blocked');
+      // Only at review: a reviewed run cannot go back to draft, so approval must stay reachable.
+      if (before.kind === 'regular' && transition === 'reviewed') {
+        requireAvailableDays(tx, ctx.tenantId, before.id, period, revision.id);
+      }
       const row = tx
         .update(payrollRuns)
         .set(
