@@ -996,7 +996,11 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     return { worker, probes: () => probes };
   }
 
-  async function enqueueSale(h: Awaited<ReturnType<typeof seedTenant>>, ref: string) {
+  async function enqueueSale(
+    h: Awaited<ReturnType<typeof seedTenant>>,
+    ref: string,
+    kind: 'DEE' | 'FEV' = 'DEE'
+  ) {
     const saleId = await h.seedSale(ref);
     const queued = await enqueueFiscalEmission({
       db: getDatabase(),
@@ -1005,7 +1009,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       source: 'sale',
       sourceId: saleId,
       saleId,
-      kind: 'DEE',
+      kind,
       log: silentLog,
     });
     return queued!.id;
@@ -1101,7 +1105,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     expect(inputs).toHaveLength(0);
 
     probe.value = 90_000;
-    clock.nowMs += 600_000;
+    clock.nowMs += 120_000;
     makeDue(documentId);
     await worker.tickOnce(h.tenantId);
     expect(inputs).toHaveLength(1);
@@ -1345,16 +1349,22 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     }
   );
 
-  it('no vuelve a fechar un documento enviado cuyo número de contingencia ya estaba tomado', async () => {
+  it('un documento sin enviar cuyo número de contingencia estaba tomado se fecha el día en que se firma', async () => {
     const h = await seedTenant({
       lastClockSkewMs: 0,
       lastClockSkewMeasuredAt: new Date().toISOString(),
     });
-    const documentId = await enqueueSale(h, 'CS-TAKEN-1');
-    const takenId = await enqueueSale(h, 'CS-TAKEN-2');
+    // Only sales invoices have type 03, the contingency that takes another number.
+    getDatabase()
+      .update(fiscalNumberingResolutions)
+      .set({ kind: 'FEV', technicalKey: 'test-technical-key' })
+      .where(eq(fiscalNumberingResolutions.tenantId, h.tenantId))
+      .run();
+    const documentId = await enqueueSale(h, 'CS-TAKEN-1', 'FEV');
+    const takenId = await enqueueSale(h, 'CS-TAKEN-2', 'FEV');
     getDatabase()
       .update(fiscalOutbox)
-      .set({ nextRetryAt: new Date(Date.now() + 86_400_000).toISOString() })
+      .set({ nextRetryAt: new Date(Date.now() + 7 * 86_400_000).toISOString() })
       .where(eq(fiscalOutbox.fiscalDocumentId, takenId))
       .run();
     const taken = getDatabase()
@@ -1373,7 +1383,9 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
           ...accepted(input),
           status: 'contingency',
           providerResponse: {
-            contingencyCause: 'dian_outage',
+            transmitted: false,
+            contingencyType: '03',
+            contingencyCause: 'issuer_outage',
             contingencyDocumentNumber: taken.documentNumber,
           },
         };
@@ -1391,15 +1403,13 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     await worker.tickOnce(h.tenantId);
     expect(inputs).toHaveLength(1);
 
-    clock.nowMs += 600_000;
+    clock.nowMs += 86_400_000;
     makeDue(documentId);
     await worker.tickOnce(h.tenantId);
     expect(inputs).toHaveLength(2);
-    expect(inputs[1]).toMatchObject({
-      submissionUnconfirmed: true,
-      issueDate: inputs[0]!.issueDate,
-      issueTime: inputs[0]!.issueTime,
-    });
+    const signed = splitIssueTimestamp(new Date(clock.nowMs), 'America/Bogota');
+    expect(signed.issueDate).not.toBe(inputs[0]!.issueDate);
+    expect(inputs[1]).toMatchObject({ ...signed, submissionUnconfirmed: false });
   });
 
   it('resumes clock-skew intents by itself once a worker probe finds the clock in sync', async () => {

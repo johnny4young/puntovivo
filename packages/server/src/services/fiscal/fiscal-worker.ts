@@ -682,16 +682,12 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         : null;
     const sent = doc?.status === 'sent' ? doc : null;
 
-    const waitUntil = (
-      nextRetryAt: string,
-      error: NormalizedOutboxError,
-      lastError = row.lastError
-    ): FiscalResult => ({
+    const waitUntil = (nextRetryAt: string, error: NormalizedOutboxError): FiscalResult => ({
       ok: 'defer',
       status: sent ? 'awaiting_confirmation' : 'contingency',
       nextRetryAt,
       // The last real answer decides whether the next attempt may take another number.
-      error: lastError ?? error,
+      error: row.lastError ?? error,
       persist: tx => {
         if (doc?.status === 'pending') saveDocument(tx, row, { status: 'contingency' });
       },
@@ -779,7 +775,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
                 ),
         };
       }
-      // DIAN rejects an issue date from another day than the signature, which uses the local clock.
+      // Past the gate the clock is good enough to sign, so it is good enough to date the document.
       restampAfterClockSkew =
         !submissionUnconfirmed &&
         row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED';
@@ -863,9 +859,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
             waitingError(
               'CONTINGENCY_NUMBER_TAKEN',
               'Another fiscal document already carries the contingency number'
-            ),
-            // DIAN may hold this attempt: the old clock error would date the document again.
-            restampAfterClockSkew && cause !== 'issuer_outage' ? null : row.lastError
+            )
           );
         }
         // The adapter only knows about this attempt, not when the outage began.
