@@ -119,14 +119,30 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
 
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent) => {
-        if (disabled) return;
+        // A claimed key, such as the Enter that ends a scan, is not for this field.
+        if (disabled || e.defaultPrevented) return;
         const last = filteredOptions.length - 1;
+
+        // Keys typed in quick succession build one search, spaces included.
+        const now = Date.now();
+        const typed = now - typeahead.current.at < 600 ? typeahead.current.text : '';
+        const search = () => {
+          e.preventDefault();
+          const text = typed + e.key;
+          typeahead.current = { text, at: now };
+          const matchIndex = filteredOptions.findIndex(
+            opt => !opt.disabled && opt.label.toLowerCase().startsWith(text.toLowerCase())
+          );
+          if (matchIndex !== -1) setHighlightedIndex(matchIndex);
+        };
+        if (/^(Arrow|Home$|End$)/.test(e.key)) typeahead.current = { text: '', at: 0 };
 
         switch (e.key) {
           case 'Enter':
           case ' ':
             // Space belongs to the search box while the user is typing a filter.
             if (e.key === ' ' && isOpen && searchable) return;
+            if (e.key === ' ' && isOpen && typed) return search();
             e.preventDefault();
             if (isOpen && filteredOptions[highlightedIndex]) {
               handleSelect(filteredOptions[highlightedIndex]);
@@ -152,21 +168,11 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
             e.preventDefault();
             setHighlightedIndex(e.key === 'Home' ? 0 : last);
             break;
-          default: {
-            if (searchable || e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
-            // Type-ahead: letters typed in quick succession jump to the matching option.
-            const now = Date.now();
-            const text = (now - typeahead.current.at < 600 ? typeahead.current.text : '') + e.key;
-            typeahead.current = { text, at: now };
-            const matchIndex = filteredOptions.findIndex(
-              opt => !opt.disabled && opt.label.toLowerCase().startsWith(text.toLowerCase())
-            );
-            if (matchIndex === -1) return;
-            e.preventDefault();
-            // Only Enter commits: a stray key or a scanner must not change a closed field.
-            setHighlightedIndex(matchIndex);
-            if (!isOpen) setIsOpen(true);
-          }
+          default:
+            // A closed field ignores letters, so a stray key or a scan never changes it.
+            if (!isOpen || searchable || e.key.length !== 1) return;
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            search();
         }
       },
       [disabled, isOpen, searchable, filteredOptions, highlightedIndex, handleSelect, open, close]

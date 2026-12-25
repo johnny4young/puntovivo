@@ -78,7 +78,20 @@ describe('Select listbox', () => {
     expect(onChange).toHaveBeenCalledWith('bodega');
   });
 
-  it('opens on the match without committing when letters reach a closed select', async () => {
+  it('takes the spaces of a name as part of the search', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Select aria-label="Sede" options={sites} value="bodega" onChange={onChange} />);
+
+    screen.getByRole('button', { name: 'Sede: Bodega' }).focus();
+    await user.keyboard('{ArrowDown}sede c');
+    expect(onChange).not.toHaveBeenCalled();
+
+    await user.keyboard('{Enter}');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('centro');
+  });
+
+  it('ignores letters while closed and a key that something else claimed', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(<Select aria-label="Sede" options={sites} value="norte" onChange={onChange} />);
@@ -86,12 +99,27 @@ describe('Select listbox', () => {
     const trigger = screen.getByRole('button', { name: 'Sede: Sede Norte' });
     trigger.focus();
     await user.keyboard('b');
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
 
-    expect(onChange).not.toHaveBeenCalled();
-    expect(trigger).toHaveAttribute(
-      'aria-activedescendant',
-      screen.getByRole('option', { name: 'Bodega' }).id
+    // The register's scanner listener claims the Enter that ends a scan.
+    const claimEnter = (event: KeyboardEvent) => event.preventDefault();
+    await user.keyboard('{ArrowDown}b');
+    document.addEventListener('keydown', claimEnter, true);
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
     );
+    document.removeEventListener('keydown', claimEnter, true);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('closes from its label instead of reopening', async () => {
+    const user = userEvent.setup();
+    render(<Select label="Sede" options={sites} value="norte" />);
+
+    await user.click(screen.getByRole('button', { name: 'Sede' }));
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    await user.click(screen.getByText('Sede'));
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 
   it('closes on Escape and on a press outside', async () => {

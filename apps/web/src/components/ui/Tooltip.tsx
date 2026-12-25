@@ -54,6 +54,20 @@ if (typeof document !== 'undefined') {
   document.addEventListener('keydown', onKeyDown, true);
 }
 
+function isInSight(control: HTMLElement, scroller: Node) {
+  const box = control.getBoundingClientRect();
+  const view =
+    scroller instanceof Element && scroller !== document.documentElement
+      ? scroller.getBoundingClientRect()
+      : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+  return (
+    box.bottom >= view.top &&
+    box.top <= view.bottom &&
+    box.right >= view.left &&
+    box.left <= view.right
+  );
+}
+
 /**
  * Hover and keyboard-focus hint for a control. It replaces the native title
  * attribute: it appears on focus, stays while the pointer rests on it and
@@ -93,9 +107,17 @@ export function Tooltip({ content, shortcut, side = 'top', children }: TooltipPr
 
   useEffect(() => {
     if (!open) return;
-    const close = () => hide();
-    window.addEventListener('scroll', close, true);
-    return () => window.removeEventListener('scroll', close, true);
+    // The bubble follows its control, so only a control scrolled out of sight closes it.
+    // Tab can open it before a smooth scroll has revealed the control.
+    let seen = anchorRef.current !== null && isInSight(anchorRef.current, document);
+    const onScroll = (event: Event) => {
+      const anchor = anchorRef.current;
+      if (!anchor || !(event.target instanceof Node) || !event.target.contains(anchor)) return;
+      if (isInSight(anchor, event.target)) seen = true;
+      else if (seen) hide();
+    };
+    window.addEventListener('scroll', onScroll, true);
+    return () => window.removeEventListener('scroll', onScroll, true);
   }, [open, hide]);
 
   const setRef = useCallback(

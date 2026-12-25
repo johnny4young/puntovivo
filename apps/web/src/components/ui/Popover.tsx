@@ -175,6 +175,9 @@ export function Popover({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target || ref.current?.contains(target) || anchorRef.current?.contains(target)) return;
+      // A label presses its control next, and that press toggles the popover itself.
+      const label = target instanceof Element ? target.closest('label') : null;
+      if (label?.control && anchorRef.current?.contains(label.control)) return;
       onOpenChange(false);
     };
     document.addEventListener('keydown', onKeyDown, true);

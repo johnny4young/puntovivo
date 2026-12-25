@@ -33,7 +33,9 @@ function NavigationLink({
   const showBadge = visibleBadgeCount > 0;
   const accessibleName = showBadge
     ? `${name} (${visibleBadgeCount} ${t('badges.unreadAlertsSr', { defaultValue: 'unread alerts' })})`
-    : undefined;
+    : collapsed
+      ? name
+      : undefined;
   return (
     <Tooltip content={collapsed ? name : null} side="right">
       <NavLink
@@ -338,7 +340,9 @@ function PrimaryTaskLink({
   const showBadge = visibleBadgeCount > 0;
   const accessibleName = showBadge
     ? `${label} (${visibleBadgeCount} ${t('nav:badges.unreadAlertsSr')})`
-    : undefined;
+    : collapsed
+      ? label
+      : undefined;
 
   return (
     <Tooltip content={collapsed ? label : null} side="right">

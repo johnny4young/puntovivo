@@ -1,6 +1,6 @@
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@/test/utils';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@/test/utils';
 import { Tooltip } from './Tooltip';
 
 describe('Tooltip', () => {
@@ -78,6 +78,30 @@ describe('Tooltip', () => {
     await user.tab();
     expect(seen).toEqual(['enter', 'focus']);
     expect(node).toBeInstanceOf(HTMLButtonElement);
+  });
+
+  it('survives the scroll that reveals its control and closes once it is out of sight', async () => {
+    const user = userEvent.setup();
+    render(
+      <Tooltip content="Siguiente">
+        <button type="button">Página</button>
+      </Tooltip>
+    );
+
+    const box = vi.spyOn(screen.getByRole('button'), 'getBoundingClientRect');
+    const placeAt = (top: number) => box.mockReturnValue(new DOMRect(0, top, 40, 40));
+
+    placeAt(window.innerHeight + 200);
+    await user.tab();
+    placeAt(window.innerHeight + 100);
+    fireEvent.scroll(document);
+    placeAt(100);
+    fireEvent.scroll(document);
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+
+    placeAt(-80);
+    fireEvent.scroll(document);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
 
   it('renders only the control when there is nothing to say', async () => {
