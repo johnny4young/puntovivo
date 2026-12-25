@@ -1121,6 +1121,62 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     expect(doc?.emittedAt).toBe(new Date(clock.nowMs - 120_000).toISOString());
   });
 
+  it('frees the circuit probe when the clock defers it, so sending resumes without a restart', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 0,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const documentIds = [
+      await enqueueSale(h, 'CS-CIRCUIT-1'),
+      await enqueueSale(h, 'CS-CIRCUIT-2'),
+    ];
+    const probe = { value: 600_000 };
+    const clock = { nowMs: Date.now() };
+    let sends = 0;
+    const { worker } = workerHarness(
+      async input => {
+        sends += 1;
+        if (sends === 1) {
+          throw new FiscalProviderError('PROVIDER_5XX', {
+            message: 'HTTP 503',
+            providerCode: 'HTTP_503',
+          });
+        }
+        return accepted(input);
+      },
+      probe,
+      clock
+    );
+    const circuit = () => worker.getCircuitSnapshot(h.tenantId, 'mock-co');
+
+    await worker.tickOnce(h.tenantId);
+    expect(circuit().state).toBe('open');
+
+    // The cooldown is over, but the probe finds the clock ten minutes off.
+    clock.nowMs += 61_000;
+    measureSkew(h.tenantId, 600_000, clock.nowMs);
+    documentIds.forEach(makeDue);
+    await worker.tickOnce(h.tenantId);
+    expect(sends).toBe(1);
+    expect(circuit()).toMatchObject({ state: 'half_open', probeInFlight: false });
+
+    probe.value = 0;
+    clock.nowMs += 120_000;
+    documentIds.forEach(makeDue);
+    await worker.tickOnce(h.tenantId);
+    await worker.tickOnce(h.tenantId);
+    expect(sends).toBe(3);
+    expect(circuit().state).toBe('closed');
+    for (const documentId of documentIds) {
+      const doc = getDatabase()
+        .select({ status: fiscalDocuments.status })
+        .from(fiscalDocuments)
+        .where(eq(fiscalDocuments.id, documentId))
+        .get();
+      expect(doc?.status).toBe('accepted');
+    }
+  });
+
   it('probes the DIAN clock once per tenant while several documents wait on skew', async () => {
     const h = await seedTenant({
       lastClockSkewMs: 0,
