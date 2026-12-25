@@ -283,7 +283,9 @@ blocked until a device-aware chain design exists.
 ## Dependency and release controls
 
 pnpm build scripts are allowlisted. Production dependency audit is part of every
-workspace CI gate. Desktop artifacts require cross-platform validation, signing
+workspace CI gate. The same gate checks the pnpm version pinned in
+`packageManager` against the registry and fails closed on any advisory or
+unverifiable answer. Desktop artifacts require cross-platform validation, signing
 and notarization where applicable, update-feed verification, and backup/restore
 rehearsal before release.
 

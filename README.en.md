@@ -164,7 +164,7 @@ Electron — it is not a spawned child server process.
 ### Prerequisites
 
 - Node.js `>=26.13.1`
-- pnpm `11.7.0` through Corepack (Node 25+ no longer bundles it: `npm install --global corepack`) or a matching local install
+- pnpm `11.29.1` through Corepack (Node 25+ no longer bundles it: `npm install --global corepack`) or a matching local install
 
 ```bash
 git clone https://github.com/johnny4young/puntovivo.git

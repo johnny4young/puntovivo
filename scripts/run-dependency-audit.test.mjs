@@ -13,10 +13,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  auditPinnedPnpm,
+  queryPnpmAdvisories,
+  readPinnedPnpmVersion,
+} from './lib/package-manager-advisories.mjs';
 import { extractRunnerAuditAdvisories } from './run-dependency-audit.mjs';
 
 import {
@@ -255,4 +268,256 @@ test('CLI does not retry an envelope it cannot interpret, and never echoes it', 
   assert.doesNotMatch(result.stderr, /npm_secret_token_value/, 'registry text must never be echoed');
   assert.doesNotMatch(result.stderr, /attempt \d+\/3/, 'an uninterpretable envelope is not retried');
   assert.match(result.stderr, /unsupported error report\. The gate stays fail-closed\./);
+});
+
+/**
+ * Pinned package manager contract.
+ *
+ * `pnpm audit` never looks at pnpm itself. The registry answers `{}` for a
+ * clean version and also for a query it did not understand, so these tests pin
+ * that an empty answer only counts after a known vulnerable release was reported.
+ */
+const PINNED = '11.29.1';
+const GHSA = 'GHSA-aaaa-bbbb-cccc';
+const VULNERABLE_BODY = {
+  pnpm: [{ url: `https://github.com/advisories/${GHSA}`, severity: 'high', title: 'secret' }],
+};
+
+test('el pin de pnpm acepta solo una versión exacta', () => {
+  assert.equal(readPinnedPnpmVersion({ packageManager: `pnpm@${PINNED}` }), PINNED);
+  for (const packageManager of [
+    undefined,
+    'npm@11.0.0',
+    'pnpm@^11.29.1',
+    'pnpm@latest-11',
+    `pnpm@${PINNED}+sha512.abc123`,
+    `pnpm@${PINNED}-rc.1`,
+  ]) {
+    assert.throws(
+      () => readPinnedPnpmVersion({ packageManager }),
+      /must pin packageManager to an exact pnpm version/,
+      `${packageManager} debe rechazarse`
+    );
+  }
+});
+
+test('un pin vulnerable falla con su GHSA y un pin limpio pasa', async () => {
+  const known = [{ id: GHSA, severity: 'high' }];
+  const vulnerable = await auditPinnedPnpm({ version: PINNED, query: async () => known });
+  assert.equal(vulnerable.exitCode, 1);
+  assert.ok(vulnerable.err[0].startsWith(`[high] pnpm@${PINNED} ${GHSA}`));
+
+  const clean = await auditPinnedPnpm({
+    version: PINNED,
+    query: async version => (version === PINNED ? [] : known),
+  });
+  assert.equal(clean.exitCode, 0);
+  assert.deepEqual(clean.err, []);
+});
+
+test('una respuesta vacía para la versión vulnerable conocida no prueba que el pin esté limpio', async () => {
+  await assert.rejects(
+    auditPinnedPnpm({ version: PINNED, query: async () => [] }),
+    /its answer proves nothing\. The gate stays fail-closed\./
+  );
+});
+
+/** Drive the real query through the retry policy the runner uses. */
+function driveQuery(respond) {
+  const requests = [];
+  const slept = [];
+  const logged = [];
+  const promise = runAuditWithRetries({
+    label: 'pnpm pin audit',
+    describeFailure: report => report.error ?? null,
+    runAudit: () =>
+      queryPnpmAdvisories(PINNED, {
+        fetchImpl: async (url, init) => {
+          requests.push({ url, init });
+          return respond();
+        },
+      }),
+    sleep: async ms => {
+      slept.push(ms);
+    },
+    log: line => logged.push(line),
+  });
+  return { promise, requests, slept, logged };
+}
+
+test('la consulta del pin pregunta por pnpm y no sigue redirecciones', async () => {
+  const run = driveQuery(() => Response.json(VULNERABLE_BODY));
+  const { report } = await run.promise;
+  assert.deepEqual(report.advisories, [{ id: GHSA, severity: 'high' }]);
+  assert.equal(run.requests.length, 1);
+  const [{ url, init }] = run.requests;
+  assert.equal(url, 'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk');
+  assert.equal(init.redirect, 'manual');
+  assert.deepEqual(JSON.parse(init.body), { pnpm: [PINNED] });
+});
+
+test('los fallos transitorios del registro se reintentan y luego fallan cerrados', async () => {
+  for (const [respond, summary] of [
+    [() => new Response('secret', { status: 503 }), /HTTP 503/],
+    [() => new Response('secret', { status: 429 }), /HTTP 429/],
+    [() => Promise.reject(new TypeError('secret')), /could not be reached/],
+  ]) {
+    const run = driveQuery(respond);
+    await assert.rejects(run.promise, error => {
+      assert.match(error.message, /after 3 attempts/);
+      assert.match(error.message, summary);
+      assert.doesNotMatch(error.message, /secret/);
+      return true;
+    });
+    assert.equal(run.requests.length, AUDIT_ATTEMPTS);
+    assert.deepEqual(run.slept, AUDIT_BACKOFF_MS);
+    assert.doesNotMatch(run.logged.join('\n'), /secret/);
+  }
+});
+
+test('un rechazo o una redirección del registro no se reintenta y muestra su estado', async () => {
+  for (const status of [302, 400]) {
+    const run = driveQuery(() => new Response('secret', { status }));
+    await assert.rejects(run.promise, error => {
+      assert.match(error.message, new RegExp(`HTTP ${status}\\. The gate stays fail-closed`));
+      assert.doesNotMatch(error.message, /secret/);
+      return true;
+    });
+    assert.equal(run.requests.length, 1);
+  }
+});
+
+test('una respuesta 200 que no es un informe válido falla sin reproducir su texto', async () => {
+  const entry = VULNERABLE_BODY.pnpm[0];
+  for (const body of [
+    '<html>secret</html>',
+    'null',
+    '[]',
+    '{"error":"secret"}',
+    '{"pnpm":[]}',
+    JSON.stringify({ pnpm: [{ ...entry, url: 'https://example.com/secret' }] }),
+    JSON.stringify({ pnpm: [{ ...entry, severity: 'secret' }] }),
+    JSON.stringify({ ...VULNERABLE_BODY, secret: [] }),
+  ]) {
+    const run = driveQuery(() => new Response(body));
+    await assert.rejects(run.promise, error => {
+      assert.match(error.message, /the registry returned an (unsupported )?advisory report/);
+      assert.doesNotMatch(error.message, /secret/);
+      return true;
+    });
+    assert.equal(run.requests.length, 1);
+  }
+});
+
+const CLEAN_AUDIT = { advisories: {}, metadata: {} };
+const LOCKFILE_ADVISORY = {
+  advisories: {
+    1: {
+      id: 1,
+      module_name: 'js-yaml',
+      severity: 'high',
+      title: 'fixture',
+      findings: [{ version: '4.0.0', paths: ['.>js-yaml'] }],
+    },
+  },
+  metadata: {},
+};
+const PRODUCTION_GRAPH = [
+  { name: '@puntovivo/web', version: '1.0.0' },
+  { name: '@puntovivo/server', version: '1.0.0' },
+  {
+    name: '@puntovivo/desktop',
+    version: '1.0.0',
+    dependencies: {
+      'electron-updater': {
+        version: '6.0.0',
+        dependencies: { 'js-yaml': { version: '4.0.0' } },
+      },
+    },
+  },
+];
+
+/**
+ * Spawn a copy of the runner with its own manifest and dispositions, so the
+ * result never depends on the live pin, a stub pnpm and a stub registry.
+ */
+function runCliWithPin({ audit, pinResponse }) {
+  const dir = mkdtempSync(join(tmpdir(), 'puntovivo-audit-pin-'));
+  try {
+    mkdirSync(join(dir, 'config'));
+    cpSync(fileURLToPath(new URL('./lib/', import.meta.url)), join(dir, 'scripts', 'lib'), {
+      recursive: true,
+    });
+    const runner = join(dir, 'scripts', 'run-dependency-audit.mjs');
+    cpSync(RUNNER, runner);
+    cpSync(
+      fileURLToPath(new URL('../config/runtime-dependency-reachability.json', import.meta.url)),
+      join(dir, 'config', 'runtime-dependency-reachability.json')
+    );
+    const dispositions = JSON.parse(
+      readFileSync(new URL('../config/audit-dispositions.json', import.meta.url), 'utf8')
+    );
+    writeFileSync(
+      join(dir, 'config', 'audit-dispositions.json'),
+      JSON.stringify({ ...dispositions, dispositions: [] })
+    );
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ packageManager: `pnpm@${PINNED}` }));
+
+    const pnpmEntry = join(dir, 'pnpm.cjs');
+    writeFileSync(
+      pnpmEntry,
+      `const audit = ${JSON.stringify(audit)};
+      const isAudit = process.argv[2] === 'audit';
+      console.log(JSON.stringify(isAudit ? audit : ${JSON.stringify(PRODUCTION_GRAPH)}));
+      if (isAudit && Object.keys(audit.advisories).length > 0) process.exitCode = 1;`
+    );
+    const registry = join(dir, 'registry.mjs');
+    writeFileSync(
+      registry,
+      `const vulnerable = ${JSON.stringify(JSON.stringify(VULNERABLE_BODY))};
+      globalThis.fetch = async (_url, { body }) =>
+        body.includes('"${PINNED}"') ? ${pinResponse} : new Response(vulnerable);`
+    );
+    return spawnSync(process.execPath, ['--import', pathToFileURL(registry).href, runner], {
+      encoding: 'utf8',
+      env: { ...process.env, npm_execpath: pnpmEntry, PUNTOVIVO_AUDIT_BACKOFF_MS: '0,0' },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('CLI pasa cuando el lockfile y el pin están limpios', () => {
+  const result = runCliWithPin({ audit: CLEAN_AUDIT, pinResponse: `new Response('{}')` });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /No known vulnerabilities found/);
+  assert.match(result.stdout, /No known vulnerabilities in the pinned pnpm 11\.29\.1/);
+});
+
+test('CLI falla por un pin vulnerable aunque el lockfile esté limpio', () => {
+  const result = runCliWithPin({ audit: CLEAN_AUDIT, pinResponse: 'new Response(vulnerable)' });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /No known vulnerabilities found/);
+  assert.match(result.stderr, new RegExp(`pnpm@11\\.29\\.1 ${GHSA}`));
+});
+
+test('CLI falla cerrado cuando el registro no responde sobre el pin', () => {
+  const result = runCliWithPin({
+    audit: CLEAN_AUDIT,
+    pinResponse: `new Response('secret', { status: 503 })`,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /No known vulnerabilities found/);
+  assert.match(
+    result.stderr,
+    /pnpm pin audit could not reach the advisory registry after 3 attempts/
+  );
+  assert.doesNotMatch(result.stderr, /secret/);
+});
+
+test('CLI conserva el fallo del lockfile cuando el pin está limpio', () => {
+  const result = runCliWithPin({ audit: LOCKFILE_ADVISORY, pinResponse: `new Response('{}')` });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /js-yaml/);
+  assert.match(result.stdout, /No known vulnerabilities in the pinned pnpm 11\.29\.1/);
 });

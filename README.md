@@ -168,7 +168,7 @@ La aplicación de escritorio ejecuta `@puntovivo/server` en un hilo
 ### Requisitos
 
 - Node.js `>=26.13.1`
-- pnpm `11.7.0` mediante Corepack (Node 25+ ya no lo incluye: `npm install --global corepack`) o una instalación local compatible
+- pnpm `11.29.1` mediante Corepack (Node 25+ ya no lo incluye: `npm install --global corepack`) o una instalación local compatible
 
 ```bash
 git clone https://github.com/johnny4young/puntovivo.git

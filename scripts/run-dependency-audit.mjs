@@ -15,6 +15,11 @@ import {
   applyAuditDispositions,
   validateAuditDispositions,
 } from './lib/audit-disposition-policy.mjs';
+import {
+  auditPinnedPnpm,
+  queryPnpmAdvisories,
+  readPinnedPnpmVersion,
+} from './lib/package-manager-advisories.mjs';
 import { resolvePnpmInvocation } from './lib/pnpm-command.mjs';
 
 /**
@@ -204,39 +209,42 @@ function parseBackoffOverride(raw) {
  *
  * A report that parses but carries a transport error is a failed attempt, not
  * a result: only a report with no transport error is returned. Exhausting the
- * attempts throws, so the caller fails closed.
+ * attempts throws, so the caller fails closed. `label` and `describeFailure`
+ * let the pinned pnpm check share this policy with its own envelope.
  *
- * @param {{runAudit: () => {result: object, report: unknown},
+ * @param {{runAudit: () => {result: object, report: unknown} | Promise<{result?: object, report: unknown}>,
+ *   label?: string,
+ *   describeFailure?: (report: unknown) => {retryable: boolean, summary: string} | null,
  *   sleep?: (ms: number) => Promise<void>,
  *   log?: (line: string) => void}} args
- * @returns {Promise<{result: object, report: unknown}>}
+ * @returns {Promise<{result?: object, report: unknown}>}
  */
 export async function runAuditWithRetries({
   runAudit,
+  label = 'pnpm audit',
+  describeFailure = describeAuditTransportError,
   sleep = ms => new Promise(done => setTimeout(done, ms)),
   log = line => console.error(line),
 }) {
   let lastSummary = '';
   for (let attempt = 1; attempt <= AUDIT_ATTEMPTS; attempt += 1) {
-    const { result, report } = runAudit();
-    const transport = describeAuditTransportError(report);
+    const { result, report } = await runAudit();
+    const transport = describeFailure(report);
     if (!transport) return { result, report };
     if (!transport.retryable) {
-      throw new Error(
-        `pnpm audit returned an unsupported error report. The gate stays fail-closed.`
-      );
+      throw new Error(`${label} failed - ${transport.summary}. The gate stays fail-closed.`);
     }
     lastSummary = transport.summary;
     if (attempt < AUDIT_ATTEMPTS) {
       const waitMs = AUDIT_BACKOFF_MS[attempt - 1];
       log(
-        `pnpm audit attempt ${attempt}/${AUDIT_ATTEMPTS} could not reach the advisory registry - ${transport.summary}; retrying in ${waitMs / 1000}s`
+        `${label} attempt ${attempt}/${AUDIT_ATTEMPTS} could not reach the advisory registry - ${transport.summary}; retrying in ${waitMs / 1000}s`
       );
       await sleep(waitMs);
     }
   }
   throw new Error(
-    `pnpm audit could not reach the advisory registry after ${AUDIT_ATTEMPTS} attempts - ${lastSummary}. The gate stays fail-closed.`
+    `${label} could not reach the advisory registry after ${AUDIT_ATTEMPTS} attempts - ${lastSummary}. The gate stays fail-closed.`
   );
 }
 
@@ -317,6 +325,23 @@ if (isDirectInvocation) {
     for (const line of outcome.out) console.log(line);
     for (const line of outcome.err) console.error(line);
     process.exitCode = outcome.exitCode;
+
+    const pin = await auditPinnedPnpm({
+      version: readPinnedPnpmVersion(
+        JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+      ),
+      query: async version => {
+        const { report } = await runAuditWithRetries({
+          label: 'pnpm pin audit',
+          describeFailure: answer => answer.error ?? null,
+          runAudit: () => queryPnpmAdvisories(version),
+        });
+        return report.advisories;
+      },
+    });
+    for (const line of pin.out) console.log(line);
+    for (const line of pin.err) console.error(line);
+    if (pin.exitCode !== 0) process.exitCode = pin.exitCode;
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
