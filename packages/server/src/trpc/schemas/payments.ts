@@ -215,7 +215,11 @@ export const transferReconciliationResolutionEnum = z.enum([
 ]);
 export type TransferReconciliationResolution = z.infer<typeof transferReconciliationResolutionEnum>;
 
-/** Manager/admin decision to resolve a transfer tender parked in `needs_reconciliation`. */
+/**
+ * Manager/admin decision to resolve a transfer tender in `needs_reconciliation`,
+ * or to reject an unconfirmed (`pending` / `customer_reported`) tender with no
+ * active deposits.
+ */
 export const resolveTransferReconciliationInput = z
   .object({
     siteId: z.string().trim().min(1).max(64),

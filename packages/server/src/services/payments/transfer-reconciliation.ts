@@ -31,6 +31,7 @@ import {
 } from '../../application/sales/transfer-adjustment.js';
 import {
   canTransition,
+  isTransferAwaitingConfirmation,
   isTransferConfirmed,
 } from '../../application/sales/transfer-confirmation.js';
 import { throwServerError } from '../../lib/errorCodes.js';
@@ -1199,10 +1200,11 @@ export interface ResolveTransferReconciliationResult {
 }
 
 /**
- * Resolves a transfer tender parked in `needs_reconciliation` with a full
- * immutable audit trail. Never mutates `sales.total` or prior `audit_logs` rows:
- * `void_deposit` appends a compensating resolution row referencing the original
- * deposit's idempotency key or audit log id.
+ * Resolves a transfer tender in `needs_reconciliation` (or rejects an
+ * unconfirmed `pending` / `customer_reported` tender with no active deposits)
+ * with a full immutable audit trail. Never mutates `sales.total` or prior
+ * `audit_logs` rows: `void_deposit` appends a compensating resolution row
+ * referencing the original deposit's idempotency key or audit log id.
  */
 export function resolveTransferReconciliation(
   db: DatabaseInstance,
@@ -1269,7 +1271,11 @@ export function resolveTransferReconciliation(
         });
       }
 
-      if (target.confirmationStatus !== 'needs_reconciliation') {
+      const canResolveStatus =
+        args.resolution === 'reject'
+          ? isTransferAwaitingConfirmation(target.confirmationStatus)
+          : target.confirmationStatus === 'needs_reconciliation';
+      if (!canResolveStatus) {
         throwServerError({
           trpcCode: 'CONFLICT',
           errorCode: 'TRANSFER_RECONCILIATION_INVALID_STATE',

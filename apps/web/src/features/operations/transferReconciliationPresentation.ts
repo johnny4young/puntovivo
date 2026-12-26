@@ -6,6 +6,31 @@ import type { ManualDepositTender } from '@/features/sales/useManualDeposit';
 export type TransferReconciliationRow =
   inferRouterOutputs<AppRouter>['payments']['transferReconciliation']['rows'][number];
 
+export type TransferResolution =
+  'surplus_refunded' | 'surplus_kept' | 'accept_shortfall' | 'void_deposit' | 'reject';
+
+/** Resolutions the server allows for this transfer row given its status and active deposits. */
+export function availableTransferResolutions(row: TransferReconciliationRow): TransferResolution[] {
+  const hasActiveDeposits = (row.deposits?.length ?? 0) > 0;
+  if (row.confirmationStatus === 'pending' || row.confirmationStatus === 'customer_reported') {
+    return hasActiveDeposits ? [] : ['reject'];
+  }
+  if (row.confirmationStatus !== 'needs_reconciliation') {
+    return [];
+  }
+  const options: TransferResolution[] = [];
+  if (row.surplusAmount > 0) {
+    options.push('surplus_refunded', 'surplus_kept');
+  }
+  if (row.appliedAmount > 0 && row.amount - row.appliedAmount > 0) {
+    options.push('accept_shortfall');
+  }
+  // Received money is voided, never rejected away.
+  if (hasActiveDeposits) options.push('void_deposit');
+  else options.push('reject');
+  return options;
+}
+
 /** Server cap of `pendingTransfersInput.limit`; the table shows at most this many rows. */
 export const TRANSFER_ROW_LIMIT = 200;
 

@@ -6,10 +6,16 @@ import {
   auditLogs,
   cashSessions,
   companies,
+  inventoryBalances,
+  products,
   salePayments,
   sales,
+  sequentials,
   sites,
+  tenantLocaleSettings,
   tenants,
+  units,
+  unitXProduct,
   users,
 } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
@@ -21,6 +27,7 @@ import {
   registerManualDeposit,
   transferDepositMetrics,
 } from '../services/payments/transfer-reconciliation.js';
+import { createCriticalCommandFixture } from './utils/criticalCommandFixture.js';
 import { assertTenantDbConsistency } from './utils/tenantDbConsistency.js';
 
 function errorCodeOf(error: unknown): string | undefined {
@@ -68,7 +75,14 @@ describe('payments.resolveTransferReconciliation', () => {
   function seedTransferSale(
     id: string,
     amount: number,
-    status: 'pending' | 'manual_confirmed' = 'pending'
+    status:
+      | 'pending'
+      | 'customer_reported'
+      | 'manual_confirmed'
+      | 'provider_confirmed'
+      | 'rejected'
+      | 'cancelled'
+      | null = 'pending'
   ) {
     const db = getDatabase();
     const now = new Date().toISOString();
@@ -98,15 +112,149 @@ describe('payments.resolveTransferReconciliation', () => {
         saleId,
         method: 'transfer',
         amount,
-        reference: `REF-${id}`,
+        reference: status === 'pending' ? null : `REF-${id}`,
         confirmationStatus: status,
         ...(status === 'manual_confirmed'
           ? { confirmationSource: 'operator' as const, confirmedBy: managerId, confirmedAt: now }
-          : {}),
+          : status === 'provider_confirmed'
+            ? { confirmationSource: 'provider_api' as const, confirmedBy: null, confirmedAt: now }
+            : {}),
         createdAt: now,
       })
       .run();
     return { saleId, paymentId };
+  }
+
+  async function createTransferSaleViaRouter(args: {
+    price: number;
+    reference?: string;
+    productSuffix: string;
+  }) {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const unitId = `unit-${args.productSuffix}`;
+    const productId = `prod-${args.productSuffix}`;
+
+    db.insert(tenantLocaleSettings)
+      .values({ tenantId, countryCode: 'CO' })
+      .onConflictDoNothing()
+      .run();
+    db.insert(sequentials)
+      .values({
+        id: `seq-sale-${siteA}`,
+        tenantId,
+        siteId: siteA,
+        documentType: 'sale',
+        prefix: 'VTA-A-',
+        currentValue: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing()
+      .run();
+    db.insert(units)
+      .values({
+        id: unitId,
+        tenantId,
+        name: 'Unidad',
+        abbreviation: `U${args.productSuffix}`,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(products)
+      .values({
+        id: productId,
+        tenantId,
+        name: `Producto ${args.productSuffix}`,
+        sku: `sku-${args.productSuffix}`,
+        price: args.price,
+        price2: args.price,
+        price3: args.price,
+        cost: Math.round(args.price / 2),
+        marginPercent1: 0,
+        marginPercent2: 0,
+        marginPercent3: 0,
+        marginAmount1: 0,
+        marginAmount2: 0,
+        marginAmount3: 0,
+        taxRate: 0,
+        initialCost: Math.round(args.price / 2),
+        minStock: 0,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(unitXProduct)
+      .values({
+        id: `uxp-${args.productSuffix}`,
+        productId,
+        unitId,
+        equivalence: 1,
+        price: args.price,
+        isBase: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(inventoryBalances)
+      .values({
+        id: `inv-${args.productSuffix}`,
+        tenantId,
+        siteId: siteA,
+        productId,
+        onHand: 10,
+        reserved: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    const fixture = await createCriticalCommandFixture({
+      db,
+      serverApp: server.app,
+      tenantId,
+      userId: managerId,
+      email: 'mgr@resolve.test',
+      role: 'manager',
+      siteId: siteA,
+    });
+    const criticalCaller = appRouter.createCaller(fixture.context);
+    const created = await criticalCaller.sales.create({
+      items: [
+        {
+          productId,
+          unitId,
+          quantity: 1,
+          unitPrice: args.price,
+          discount: 0,
+          taxRate: 0,
+        },
+      ],
+      paymentMethod: 'transfer',
+      paymentStatus: 'paid',
+      status: 'completed',
+      discountAmount: 0,
+      payments: [
+        {
+          method: 'transfer',
+          amount: args.price,
+          ...(args.reference ? { reference: args.reference } : {}),
+        },
+      ],
+    });
+    const paymentRow = db
+      .select()
+      .from(salePayments)
+      .where(and(eq(salePayments.tenantId, tenantId), eq(salePayments.saleId, created.id)))
+      .get();
+    if (!paymentRow) throw new Error('Expected created transfer payment');
+    return { saleId: created.id, paymentId: paymentRow.id, productId };
+  }
+
+  function todayBogotaDate(): string {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
   }
 
   beforeEach(async () => {
@@ -648,5 +796,324 @@ describe('payments.resolveTransferReconciliation', () => {
     }
     expect(caught).toMatchObject({ code: 'CONFLICT' });
     expect(errorCodeOf(caught)).toBe('TRANSFER_RECONCILIATION_INVALID_STATE');
+  });
+
+  it('rechaza directamente una transferencia pendiente creada por sales.create sin alterar total, stock ni caja y la refleja en cierre del día', async () => {
+    const db = getDatabase();
+    const amount = 50_000;
+    const { saleId, paymentId, productId } = await createTransferSaleViaRouter({
+      price: amount,
+      productSuffix: 'pend-rej',
+    });
+
+    const mgr = caller({ userId: managerId, role: 'manager' });
+    const stockBefore = db
+      .select({ onHand: inventoryBalances.onHand })
+      .from(inventoryBalances)
+      .where(
+        and(eq(inventoryBalances.tenantId, tenantId), eq(inventoryBalances.productId, productId))
+      )
+      .get()?.onHand;
+    const cashBefore = db
+      .select({ expectedBalance: cashSessions.expectedBalance })
+      .from(cashSessions)
+      .where(eq(cashSessions.id, sessionA))
+      .get()?.expectedBalance;
+
+    const note = 'Transferencia nunca acreditada en extracto bancario';
+    const result = await mgr.payments.resolveTransferReconciliation({
+      siteId: siteA,
+      saleId,
+      salePaymentId: paymentId,
+      resolution: 'reject',
+      note,
+      idempotencyKey: 'rechazo-directo-pendiente',
+    });
+
+    expect(result).toEqual({
+      salePaymentId: paymentId,
+      resolution: 'reject',
+      status: 'rejected',
+      appliedAmount: 0,
+      remainingAmount: amount,
+      surplusAmount: 0,
+      replayed: false,
+    });
+
+    // Reintento idempotente con la misma clave devuelve replayed=true sin duplicar auditoría.
+    const replay = await mgr.payments.resolveTransferReconciliation({
+      siteId: siteA,
+      saleId,
+      salePaymentId: paymentId,
+      resolution: 'reject',
+      note,
+      idempotencyKey: 'rechazo-directo-pendiente',
+    });
+    expect(replay).toEqual({ ...result, replayed: true });
+
+    const pendingAfter = await mgr.payments.pendingTransfers({ siteId: siteA });
+    expect(pendingAfter.map(row => row.salePaymentId)).not.toContain(paymentId);
+
+    const recon = await mgr.payments.transferReconciliation({ siteId: siteA });
+    expect(recon.counters.rejected).toBe(1);
+    expect(recon.counters.pending ?? 0).toBe(0);
+
+    const auditRows = db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.action, 'sale_payment.transfer_reconciliation_resolved')
+        )
+      )
+      .all();
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.after).toMatchObject({
+      salePaymentId: paymentId,
+      resolution: 'reject',
+      previousStatus: 'pending',
+      newStatus: 'rejected',
+      note,
+    });
+
+    const saleAfter = db.select().from(sales).where(eq(sales.id, saleId)).get();
+    const stockAfter = db
+      .select({ onHand: inventoryBalances.onHand })
+      .from(inventoryBalances)
+      .where(
+        and(eq(inventoryBalances.tenantId, tenantId), eq(inventoryBalances.productId, productId))
+      )
+      .get()?.onHand;
+    const cashAfter = db
+      .select({ expectedBalance: cashSessions.expectedBalance })
+      .from(cashSessions)
+      .where(eq(cashSessions.id, sessionA))
+      .get()?.expectedBalance;
+    expect(saleAfter?.total).toBe(amount);
+    expect(stockAfter).toBe(stockBefore);
+    expect(cashAfter).toBe(cashBefore);
+
+    const preview = await mgr.reports.dayClose.preview({ date: todayBogotaDate() });
+    expect(preview.transferConfirmations).toMatchObject({
+      rejected: amount,
+      pending: 0,
+      confirmed: 0,
+    });
+    expect(preview.transferConfirmations?.byStatus.rejected).toBe(1);
+    expect(preview.readiness.warnings).toContain('transfers_rejected');
+    expect(preview.readiness.warnings).not.toContain('transfers_pending');
+  });
+
+  it('rechaza directamente una transferencia reportada por el cliente sin abonos', async () => {
+    const db = getDatabase();
+    // Ningún procedimiento público mueve un cobro a customer_reported todavía; se siembra en ese estado inicial.
+    const { saleId, paymentId } = seedTransferSale(
+      'reportada-cliente',
+      35_000,
+      'customer_reported'
+    );
+    const mgr = caller({ userId: managerId, role: 'manager' });
+
+    const result = await mgr.payments.resolveTransferReconciliation({
+      siteId: siteA,
+      saleId,
+      salePaymentId: paymentId,
+      resolution: 'reject',
+      note: 'Comprobante enviado por el cliente no corresponde a la cuenta',
+      idempotencyKey: 'rechazo-directo-reportada',
+    });
+
+    expect(result).toMatchObject({
+      salePaymentId: paymentId,
+      resolution: 'reject',
+      status: 'rejected',
+      appliedAmount: 0,
+      remainingAmount: 35_000,
+      surplusAmount: 0,
+      replayed: false,
+    });
+
+    const auditRows = db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.action, 'sale_payment.transfer_reconciliation_resolved')
+        )
+      )
+      .all();
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.after).toMatchObject({
+      previousStatus: 'customer_reported',
+      newStatus: 'rejected',
+    });
+  });
+
+  it('permite rechazar tras anular un abono parcial registrado por comandos públicos y cuadra el cierre del día', async () => {
+    const amount = 60_000;
+    const { saleId, paymentId } = await createTransferSaleViaRouter({
+      price: amount,
+      productSuffix: 'abono-anula-rechaza',
+    });
+    const mgr = caller({ userId: managerId, role: 'manager' });
+
+    const partial = await mgr.payments.registerManualDeposit({
+      siteId: siteA,
+      saleId,
+      salePaymentId: paymentId,
+      verifiedAmount: 10_000,
+      reference: 'abono-parcial-error',
+      idempotencyKey: 'clave-abono-parcial',
+    });
+    expect(partial.status).toBe('needs_reconciliation');
+
+    await expect(
+      mgr.payments.resolveTransferReconciliation({
+        siteId: siteA,
+        saleId,
+        salePaymentId: paymentId,
+        resolution: 'reject',
+        note: 'Intento de rechazo mientras existe abono activo',
+        idempotencyKey: 'rechazo-con-abono-activo',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const voided = await mgr.payments.resolveTransferReconciliation({
+      siteId: siteA,
+      saleId,
+      salePaymentId: paymentId,
+      resolution: 'void_deposit',
+      voidDepositKey: 'clave-abono-parcial',
+      note: 'Abono registrado por error en la venta incorrecta',
+      idempotencyKey: 'anular-abono-parcial',
+    });
+    expect(voided).toMatchObject({
+      status: 'pending',
+      appliedAmount: 0,
+      remainingAmount: amount,
+      surplusAmount: 0,
+    });
+
+    const rejected = await mgr.payments.resolveTransferReconciliation({
+      siteId: siteA,
+      saleId,
+      salePaymentId: paymentId,
+      resolution: 'reject',
+      note: 'Transferencia confirmada como no recibida tras anular el abono erróneo',
+      idempotencyKey: 'rechazo-tras-anular-abono',
+    });
+    expect(rejected).toMatchObject({
+      status: 'rejected',
+      appliedAmount: 0,
+      remainingAmount: amount,
+      surplusAmount: 0,
+    });
+
+    const preview = await mgr.reports.dayClose.preview({ date: todayBogotaDate() });
+    expect(preview.transferConfirmations).toMatchObject({
+      rejected: amount,
+      pending: 0,
+      confirmed: 0,
+      unapplied: 0,
+    });
+    expect(preview.transferConfirmations?.notApplied?.count).toBe(0);
+  });
+
+  it('bloquea resoluciones no permitidas en pending/customer_reported, rechazo en estados cerrados o heredados y notas cortas', async () => {
+    const mgr = caller({ userId: managerId, role: 'manager' });
+
+    const { saleId: pendingSaleId, paymentId: pendingPayId } = seedTransferSale(
+      'matriz-pendiente',
+      45_000,
+      'pending'
+    );
+    const { saleId: reportedSaleId, paymentId: reportedPayId } = seedTransferSale(
+      'matriz-reportada',
+      45_000,
+      'customer_reported'
+    );
+
+    const nonRejectCases: Array<{
+      resolution: 'accept_shortfall' | 'surplus_refunded' | 'surplus_kept' | 'void_deposit';
+      voidDepositKey?: string;
+    }> = [
+      { resolution: 'accept_shortfall' },
+      { resolution: 'surplus_refunded' },
+      { resolution: 'surplus_kept' },
+      { resolution: 'void_deposit', voidDepositKey: 'clave-inexistente' },
+    ];
+
+    for (const [label, target] of [
+      ['pending', { saleId: pendingSaleId, paymentId: pendingPayId }],
+      ['customer_reported', { saleId: reportedSaleId, paymentId: reportedPayId }],
+    ] as const) {
+      for (const item of nonRejectCases) {
+        let caught: unknown;
+        try {
+          await mgr.payments.resolveTransferReconciliation({
+            siteId: siteA,
+            saleId: target.saleId,
+            salePaymentId: target.paymentId,
+            resolution: item.resolution,
+            ...(item.voidDepositKey ? { voidDepositKey: item.voidDepositKey } : {}),
+            note: 'Resolución improcedente para este estado',
+            idempotencyKey: `invalida-${label}-${item.resolution}`,
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toMatchObject({ code: 'CONFLICT' });
+        expect(errorCodeOf(caught)).toBe('TRANSFER_RECONCILIATION_INVALID_STATE');
+      }
+    }
+
+    // Nota menor a 3 caracteres -> BAD_REQUEST por esquema Zod.
+    await expect(
+      mgr.payments.resolveTransferReconciliation({
+        siteId: siteA,
+        saleId: pendingSaleId,
+        salePaymentId: pendingPayId,
+        resolution: 'reject',
+        note: 'no',
+        idempotencyKey: 'nota-muy-corta',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    // Confirmada manualmente por sales.create con referencia -> reject debe devolver CONFLICT.
+    const confirmedViaRouter = await createTransferSaleViaRouter({
+      price: 30_000,
+      reference: 'comprobante-confirmado-caja',
+      productSuffix: 'confirmada-caja',
+    });
+    const providerConfirmed = seedTransferSale('matriz-proveedor', 30_000, 'provider_confirmed');
+    const alreadyRejected = seedTransferSale('matriz-rechazada', 30_000, 'rejected');
+    const cancelled = seedTransferSale('matriz-cancelada', 30_000, 'cancelled');
+    const legacyNull = seedTransferSale('matriz-heredada', 30_000, null);
+
+    for (const [label, target] of [
+      ['manual_confirmed', confirmedViaRouter],
+      ['provider_confirmed', providerConfirmed],
+      ['rejected', alreadyRejected],
+      ['cancelled', cancelled],
+      ['null', legacyNull],
+    ] as const) {
+      let caught: unknown;
+      try {
+        await mgr.payments.resolveTransferReconciliation({
+          siteId: siteA,
+          saleId: target.saleId,
+          salePaymentId: target.paymentId,
+          resolution: 'reject',
+          note: 'No debe permitirse rechazar un cobro en este estado',
+          idempotencyKey: `rechazo-invalido-${label}`,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toMatchObject({ code: 'CONFLICT' });
+      expect(errorCodeOf(caught)).toBe('TRANSFER_RECONCILIATION_INVALID_STATE');
+    }
   });
 });
