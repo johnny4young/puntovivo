@@ -776,9 +776,8 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
         };
       }
       // Past the gate the clock is good enough to sign, so it is good enough to date the document.
-      restampAfterClockSkew =
-        !submissionUnconfirmed &&
-        row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED';
+      // This code never replaces an unconfirmed send, so a row carrying it never left.
+      restampAfterClockSkew = row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED';
     }
 
     try {
