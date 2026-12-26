@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useLocation } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 import {
@@ -303,6 +303,7 @@ export function TeamAttendancePanel({
 }: TeamAttendancePanelProps) {
   const { t, i18n } = useTranslation(['schedule', 'common', 'errors']);
   const location = useLocation();
+  const navigate = useNavigate();
   const sectionRef = useRef<HTMLElement | null>(null);
   const { user: currentUser } = useAuth();
   const locale = useResolvedLocale();
@@ -315,8 +316,9 @@ export function TeamAttendancePanel({
   useEffect(() => {
     if (location.hash === '#attendance') {
       sectionRef.current?.scrollIntoView?.({ block: 'start' });
+      void navigate(`${location.pathname}${location.search}`, { replace: true });
     }
-  }, [location.hash, location.key]);
+  }, [location.hash, location.key, location.pathname, location.search, navigate]);
   const query = trpc.employeeShifts.attendance.list.useQuery(
     {
       fromDate,
