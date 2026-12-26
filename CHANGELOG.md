@@ -4,6 +4,91 @@ All notable product changes to Puntovivo are documented here.
 
 ---
 
+## [1.25.0](https://github.com/johnny4young/puntovivo/compare/v1.24.0...v1.25.0) (2026-12-26)
+
+
+### Funcionalidades
+
+* **kds:** remember whether a kitchen comanda may be on paper ([4fd4fd8](https://github.com/johnny4young/puntovivo/commit/4fd4fd8c1922a00b2919d9ce1197534e226dc3b2))
+* **ui:** add popover, tooltip and menu primitives ([ab5fbdb](https://github.com/johnny4young/puntovivo/commit/ab5fbdb019c9c949c83504c6e1baaca1fbf6aa50))
+* **ui:** agregar primitivos de popover, tooltip y menú ([2ea7c2e](https://github.com/johnny4young/puntovivo/commit/2ea7c2edb789bdde20e22c58cb494ffaa9623444))
+
+
+### Correcciones
+
+* **ai:** harden ollama cloud parser, url check and error unwrapping ([9bba783](https://github.com/johnny4young/puntovivo/commit/9bba7836197f7cfb6ef046cf63b950cc008a87b9))
+* **ai:** rechazar modelos cloud de Ollama detrás de loopback ([3c00bdf](https://github.com/johnny4young/puntovivo/commit/3c00bdfafec8dd62d9ca33e6e413974768da53d9))
+* **ai:** reemplazar los modelos de texto de OpenAI antes de su retiro ([f13345f](https://github.com/johnny4young/puntovivo/commit/f13345f0fe440c07ae6dd258bc9b807d104142f1))
+* **ai:** refuse Ollama cloud models behind loopback ([a142366](https://github.com/johnny4young/puntovivo/commit/a142366b5a92504c8d48f7d7014fb7f1081ab218))
+* **ai:** replace the retiring OpenAI chat models and apply retirement dates ([c8e8915](https://github.com/johnny4young/puntovivo/commit/c8e8915ed4061ca096b8f5d1469996647d21b51b))
+* **ai:** retry brief Ollama outages and audit refused model checks ([250f4d4](https://github.com/johnny4young/puntovivo/commit/250f4d41bf1c4bb307ea045b5683ccd44094928f))
+* **auth:** stop the request lifecycle after a csrf rejection ([3e578e4](https://github.com/johnny4young/puntovivo/commit/3e578e40c904010f12b4ce35e9b50e06f366fe1b))
+* **deps:** retry the network failures pnpm 11.29.1 reports ([96c1baa](https://github.com/johnny4young/puntovivo/commit/96c1baa51947a0cdb5feb1e7fd0b1437a8437040))
+* **deps:** update fastify to 5.12.10 ([f2cdbc5](https://github.com/johnny4young/puntovivo/commit/f2cdbc529a922e766279fa69da6098661348df4b))
+* **desktop:** keep the 5 s wait before replacing a stuck server worker ([279141a](https://github.com/johnny4young/puntovivo/commit/279141a21cf7f6fd97914a7e7b7e230f984599e3))
+* **desktop:** stop passing the sandbox switch to the Electron budget kit ([e510f17](https://github.com/johnny4young/puntovivo/commit/e510f171807d3d4fe99bdbadeb4f6d8b260abd6b))
+* **fiscal:** agree on the latest attempt and recover the agreed due date ([6f89235](https://github.com/johnny4young/puntovivo/commit/6f8923512c464f6d1ba1d0f1131ee348343ce06f))
+* **fiscal:** date a released document on the day it is signed ([89f6082](https://github.com/johnny4young/puntovivo/commit/89f6082c8b8e5ecc3f50b135f87c618c5f962ab9))
+* **fiscal:** declarar el vencimiento acordado en las ventas a crédito ([b589a26](https://github.com/johnny4young/puntovivo/commit/b589a2613a3b011a5d86e5d4e7505ede8de648f7))
+* **fiscal:** declare the agreed due date of credit sales ([e2be793](https://github.com/johnny4young/puntovivo/commit/e2be793a93182493dc4d66dcca3ed45979f6e320))
+* **fiscal:** drop the unreachable already-sent contingency case ([f1d4b66](https://github.com/johnny4young/puntovivo/commit/f1d4b665352b865259366a382ace407e4912bbff))
+* **fiscal:** fechar de nuevo el documento cuando el reloj ya permite firmar ([9369f06](https://github.com/johnny4young/puntovivo/commit/9369f06222353cc09bd0ea9e77efdebe6fa8710b))
+* **fiscal:** keep a waiting document's date when the new one is worse ([ffc716a](https://github.com/johnny4young/puntovivo/commit/ffc716a7067d8b9ecf6f3a4d626e58ca85690af4))
+* **fiscal:** keep dates consistent when a corrected clock wakes the queues ([4d627c5](https://github.com/johnny4young/puntovivo/commit/4d627c52f4780b503b7e77444487f9014da338c0))
+* **fiscal:** keep the credit term when a wrong clock is corrected ([9e208ec](https://github.com/johnny4young/puntovivo/commit/9e208ec146e50ccfa9134335f8bc4aca736e4dd0))
+* **fiscal:** leave the receivable alone when a document is restamped ([0e1365f](https://github.com/johnny4young/puntovivo/commit/0e1365f7fc33ef17d8a76ac8f3897887f1d720f3))
+* **fiscal:** liberar la prueba del circuito cuando el reloj aplaza el documento ([d50237f](https://github.com/johnny4young/puntovivo/commit/d50237ffdfd6ba21df9452eb93323375c6000c60))
+* **fiscal:** re-date a document only when the clock is confirmed ([6910140](https://github.com/johnny4young/puntovivo/commit/6910140daca6d0a35d0e996ef64f97aa8f8a151a))
+* **fiscal:** re-date only what was never sent and has a number in force ([b31b7c9](https://github.com/johnny4young/puntovivo/commit/b31b7c9bee2e9651255c300392940d1017cf6875))
+* **fiscal:** reanudar la emisión al corregir un reloj adelantado ([d2bb9b1](https://github.com/johnny4young/puntovivo/commit/d2bb9b13d35a2fdc8a935dcdb275c7e9094ffe79))
+* **fiscal:** release the circuit probe on every attempt exit ([ad69d07](https://github.com/johnny4young/puntovivo/commit/ad69d071fb7dc86fcc196093eddc436d778d1b59))
+* **fiscal:** restamp a clock-blocked document once the gate opens ([3866518](https://github.com/johnny4young/puntovivo/commit/3866518d37058d794e49c5c1aef7b1dcc99858f4))
+* **fiscal:** resume queued work after a fast clock is corrected ([42ee7dd](https://github.com/johnny4young/puntovivo/commit/42ee7dde9ab3fedfcfb1ac0051e6b891102ab19e))
+* **kds:** keep shared dishes and paper layout on waiting comandas ([394580d](https://github.com/johnny4young/puntovivo/commit/394580d0cccf085b9d7bf8bbdff60f4bc4d1fe53))
+* **kds:** no imprimir comandas de platos ya anulados ([d2180fe](https://github.com/johnny4young/puntovivo/commit/d2180fe83badb85d4e4956e507a0c74a45e157ac))
+* **kds:** stop counting a returned share as a dish still wanted ([f8e2bea](https://github.com/johnny4young/puntovivo/commit/f8e2bea6cc62121d6c9038b5902d87a1609bb462))
+* **kds:** stop printing kitchen comandas after their void ([abef404](https://github.com/johnny4young/puntovivo/commit/abef404ffd321cd3acb89ba5e0c10f28870de57a))
+* **kds:** treat a dish as split without links only with proof of the split ([bfdc818](https://github.com/johnny4young/puntovivo/commit/bfdc818091011981814c49354461f805c151b72f))
+* **kds:** void a shared dish on paper only when its last share is gone ([aaa70c3](https://github.com/johnny4young/puntovivo/commit/aaa70c34158849570f209b98a25734ff1727a20d))
+* **pharmacy:** alert on allergy synonyms and drug families ([33f430b](https://github.com/johnny4young/puntovivo/commit/33f430ba31aa29a30099966ea8b0b32c806eee7b))
+* **pharmacy:** avisar alergias por sinónimos y familias de medicamentos ([78a48d8](https://github.com/johnny4young/puntovivo/commit/78a48d8207d2c4b29a72953fa407c28211471b1f))
+* **reports:** contabilizar los faltantes y sobrantes de transferencias ([de9d94a](https://github.com/johnny4young/puntovivo/commit/de9d94aef67f0e8a36202a07e8e018a8555b5dc3))
+* **reports:** mostrar los productos vendidos a pérdida en Rentabilidad ([77a0246](https://github.com/johnny4young/puntovivo/commit/77a02460396ad92f32037b234cfef558fed92247))
+* **reports:** post resolved transfer differences in the accounting export ([b478644](https://github.com/johnny4young/puntovivo/commit/b478644412ab077365f651cd92fda68054c4c7f4))
+* **reports:** surface products sold at a loss beyond the profit limit ([99b22a0](https://github.com/johnny4young/puntovivo/commit/99b22a03e3f0c5c4c620d76522a14e16d1476113))
+* **reports:** warn when audit retention erased a transfer resolution ([73346d2](https://github.com/johnny4young/puntovivo/commit/73346d21d38814be0b2301c7b6e403d5ee53d424))
+* **sales:** carry print doubts across retries of older jobs ([adb3a5d](https://github.com/johnny4young/puntovivo/commit/adb3a5d992851a4ea06865c9ca46c2a2ac7cfe22))
+* **sales:** check who can discard before asking for approval ([c0c1f3c](https://github.com/johnny4young/puntovivo/commit/c0c1f3c8735dcd8f5b246e66b1ac83a2b737a507))
+* **sales:** exigir aprobación para descartar una cuenta ya preparada ([2a1e9d3](https://github.com/johnny4young/puntovivo/commit/2a1e9d35e0687b8ae239d21ab18fa84c9212a626))
+* **sales:** keep evidence of possible prints and approved reasons ([98464ef](https://github.com/johnny4young/puntovivo/commit/98464ef5c3211f8f9d1bdea94c2db580ecb8490f))
+* **sales:** require approval to discard prepared drafts ([578bdaa](https://github.com/johnny4young/puntovivo/commit/578bdaa636d90c0c393a08205b10ef865f868732))
+* **security:** exigir Node.js 26.15.1 y avisar cuando no se cumple ([ced4cbe](https://github.com/johnny4young/puntovivo/commit/ced4cbec3d7e1ef71bead6506002f21596fa0392))
+* **security:** require Node.js 26.15.1 ([5869e68](https://github.com/johnny4young/puntovivo/commit/5869e68d31f41621b45c141421f376a7db0e7592))
+* **server:** actualizar fastify a 5.12.10 y detener la petición tras un rechazo CSRF ([a46931e](https://github.com/johnny4young/puntovivo/commit/a46931e972c09967d11c59c35d646dbf88470fe3))
+* **sync:** finish long drains and keep settled rows out of the way ([c06ce70](https://github.com/johnny4young/puntovivo/commit/c06ce705b6830f8455d23e7249885503a8ef32e6))
+* **sync:** hide the offline retry when every queued row failed for good ([4ef38bd](https://github.com/johnny4young/puntovivo/commit/4ef38bd3ebfbbe44ec396d60efc3f3997f993ec1))
+* **sync:** procesa la cola del escritorio con el mismo servicio y cierra las filas no soportadas ([3a0b6df](https://github.com/johnny4young/puntovivo/commit/3a0b6dfbcb304a8887e8cc0fbab3a2bb112c8e0e))
+* **sync:** share outbox processing and settle unsupported rows ([6ce3277](https://github.com/johnny4young/puntovivo/commit/6ce3277149716cc44d020f02712bc89992142169))
+* **sync:** stop a desktop drain when its session or server changes ([be76075](https://github.com/johnny4young/puntovivo/commit/be7607500baf633a9fd3cef5cd564cf4268b24c8))
+* **tables:** abrir los menús de la barra desde el borde izquierdo del botón ([4119f27](https://github.com/johnny4young/puntovivo/commit/4119f276aa92a1207e46827b247b9a1ac39824f4))
+* **tables:** open toolbar menus from the left edge of their button ([9ff2702](https://github.com/johnny4young/puntovivo/commit/9ff27025a76cbc2e9948bcfebb3a928be26cd03a))
+* **ui:** keep closed selects and hovered buttons still ([1c3fdb3](https://github.com/johnny4young/puntovivo/commit/1c3fdb3745b64eae4bca6a6ab3eb22d05be10261))
+* **ui:** name collapsed links and keep typing from committing a select ([25e7d74](https://github.com/johnny4young/puntovivo/commit/25e7d744eb4c7af3e38ffc4a3002724129807328))
+
+
+### Rendimiento
+
+* **kds:** look up old split checks by id when voiding a dish ([36ce6a5](https://github.com/johnny4young/puntovivo/commit/36ce6a5289d167d91ddffead730dadce95625670))
+* **reports:** load the accounting export copy in its own namespace ([44b3b1e](https://github.com/johnny4young/puntovivo/commit/44b3b1ee67d0b3fdfb5cec0f50a7c7d3855b8948))
+* **web:** drop two unused startup translations ([7755afa](https://github.com/johnny4young/puntovivo/commit/7755afac3722a7f5cc45d5b3b07ebf6a023973f5))
+
+
+### Refactorizaciones
+
+* **ai:** simplify the Ollama local-only guard and its tests ([53dbca2](https://github.com/johnny4young/puntovivo/commit/53dbca2284a1e5cee18e6a385c1c4ba355ffced3))
+* **fiscal:** resolve the declared due date on read ([8b135d3](https://github.com/johnny4young/puntovivo/commit/8b135d3c4bd42afa6b14ffc92e5daf7d57aee45f))
+* **fiscal:** simplify the restamp condition and trim its tests ([89f8fb9](https://github.com/johnny4young/puntovivo/commit/89f8fb9ae83e338b30256517870c51fbc9a36c17))
+
 ## [1.24.0](https://github.com/johnny4young/puntovivo/compare/v1.23.0...v1.24.0) (2026-12-23)
 
 
