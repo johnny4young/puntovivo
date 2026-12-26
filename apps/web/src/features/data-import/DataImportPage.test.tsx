@@ -1117,4 +1117,38 @@ describe(' through  DataImportPage', () => {
       })
     );
   });
+
+  it('invalida la lista de formatos guardados cuando actualizar desde el flujo falla con PRODUCT_IMPORT_FORMAT_NOT_FOUND', async () => {
+    const user = userEvent.setup();
+    mocks.savedFormats = [
+      {
+        id: 'fmt-deleted-remote',
+        name: 'Sucursal Norte',
+        signature: ['Artículo', 'Ref', 'Precio'],
+        mapping: { name: 'Artículo', sku: 'Ref', price: 'Precio' },
+        decimalFormat: 'auto',
+        version: 1,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+    ];
+    mocks.updateFormatHandler = (_input, options) => {
+      options.onError?.({
+        data: { errorCode: 'PRODUCT_IMPORT_FORMAT_NOT_FOUND' },
+        message: 'Not found',
+      });
+    };
+
+    render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Demo data/ }));
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File(['Artículo;Ref;Precio\nCafé;N-1;5000\n'], 'norte.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('norte.csv')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Number format'), 'dot');
+    await user.click(screen.getByRole('button', { name: 'Update format' }));
+    expect(mocks.invalidateSavedFormats).toHaveBeenCalledTimes(1);
+  });
 });

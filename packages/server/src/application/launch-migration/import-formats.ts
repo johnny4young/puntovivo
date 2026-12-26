@@ -70,87 +70,92 @@ export async function createProductImportFormat(
   signatureConflicts: ProductImportSignatureConflict[];
 }> {
   // Keep count, duplicate/conflict checks, and insert atomic in one synchronous transaction.
-  return ctx.db.transaction(tx => {
-    const existingRows = tx
-      .select()
-      .from(productImportFormats)
-      .where(eq(productImportFormats.tenantId, ctx.tenantId))
-      .orderBy(asc(productImportFormats.normalizedName))
-      .all();
+  return ctx.db.transaction(
+    tx => {
+      const existingRows = tx
+        .select()
+        .from(productImportFormats)
+        .where(eq(productImportFormats.tenantId, ctx.tenantId))
+        .orderBy(asc(productImportFormats.normalizedName))
+        .all();
 
-    if (existingRows.length >= MAX_PRODUCT_IMPORT_FORMATS_PER_TENANT) {
-      throwServerError({
-        trpcCode: 'BAD_REQUEST',
-        errorCode: 'PRODUCT_IMPORT_FORMAT_LIMIT_REACHED',
-        message: `Maximum of ${MAX_PRODUCT_IMPORT_FORMATS_PER_TENANT} saved import formats reached`,
-        details: { limit: MAX_PRODUCT_IMPORT_FORMATS_PER_TENANT },
-      });
-    }
+      if (existingRows.length >= MAX_PRODUCT_IMPORT_FORMATS_PER_TENANT) {
+        throwServerError({
+          trpcCode: 'BAD_REQUEST',
+          errorCode: 'PRODUCT_IMPORT_FORMAT_LIMIT_REACHED',
+          message: `Maximum of ${MAX_PRODUCT_IMPORT_FORMATS_PER_TENANT} saved import formats reached`,
+          details: { limit: MAX_PRODUCT_IMPORT_FORMATS_PER_TENANT },
+        });
+      }
 
-    const normalizedName = normalizeProductImportFormatName(input.name);
-    if (existingRows.some(row => row.normalizedName === normalizedName)) {
-      throwServerError({
-        trpcCode: 'CONFLICT',
-        errorCode: 'PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE',
-        message: `Import format "${input.name}" already exists`,
-      });
-    }
-
-    const id = nanoid();
-    const timestamp = nowIso();
-    const mapping = sanitizeProductImportMapping(input.mapping);
-    const signature = [...input.headers];
-
-    try {
-      tx.insert(productImportFormats)
-        .values({
-          id,
-          tenantId: ctx.tenantId,
-          name: input.name,
-          normalizedName,
-          mapping,
-          signature,
-          decimalFormat: input.decimalFormat,
-          version: 0,
-          createdBy: ctx.user.id,
-          updatedBy: null,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        })
-        .run();
-    } catch (error) {
-      if (isUniqueNameConstraintError(error)) {
+      const normalizedName = normalizeProductImportFormatName(input.name);
+      if (existingRows.some(row => row.normalizedName === normalizedName)) {
         throwServerError({
           trpcCode: 'CONFLICT',
           errorCode: 'PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE',
           message: `Import format "${input.name}" already exists`,
         });
       }
-      throw error;
-    }
 
-    const inserted = tx
-      .select()
-      .from(productImportFormats)
-      .where(and(eq(productImportFormats.id, id), eq(productImportFormats.tenantId, ctx.tenantId)))
-      .get();
+      const id = nanoid();
+      const timestamp = nowIso();
+      const mapping = sanitizeProductImportMapping(input.mapping);
+      const signature = [...input.headers];
 
-    if (!inserted) {
-      throwServerError({
-        trpcCode: 'NOT_FOUND',
-        errorCode: 'PRODUCT_IMPORT_FORMAT_NOT_FOUND',
-        message: 'Saved import format could not be loaded after creation',
-      });
-    }
+      try {
+        tx.insert(productImportFormats)
+          .values({
+            id,
+            tenantId: ctx.tenantId,
+            name: input.name,
+            normalizedName,
+            mapping,
+            signature,
+            decimalFormat: input.decimalFormat,
+            version: 0,
+            createdBy: ctx.user.id,
+            updatedBy: null,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          })
+          .run();
+      } catch (error) {
+        if (isUniqueNameConstraintError(error)) {
+          throwServerError({
+            trpcCode: 'CONFLICT',
+            errorCode: 'PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE',
+            message: `Import format "${input.name}" already exists`,
+          });
+        }
+        throw error;
+      }
 
-    const format = toSavedFormat(inserted);
-    const signatureConflicts = findProductImportSignatureConflicts(
-      format.signature,
-      existingRows.map(toSavedFormat)
-    );
+      const inserted = tx
+        .select()
+        .from(productImportFormats)
+        .where(
+          and(eq(productImportFormats.id, id), eq(productImportFormats.tenantId, ctx.tenantId))
+        )
+        .get();
 
-    return { format, signatureConflicts };
-  });
+      if (!inserted) {
+        throwServerError({
+          trpcCode: 'NOT_FOUND',
+          errorCode: 'PRODUCT_IMPORT_FORMAT_NOT_FOUND',
+          message: 'Saved import format could not be loaded after creation',
+        });
+      }
+
+      const format = toSavedFormat(inserted);
+      const signatureConflicts = findProductImportSignatureConflicts(
+        format.signature,
+        existingRows.map(toSavedFormat)
+      );
+
+      return { format, signatureConflicts };
+    },
+    { behavior: 'immediate' }
+  );
 }
 
 export async function updateProductImportFormat(

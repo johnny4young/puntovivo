@@ -339,7 +339,8 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
     },
     onError: error => {
       setMissingUpdateColumns(null);
-      if (extractServerErrorCode(error) === 'STALE_VERSION') {
+      const code = extractServerErrorCode(error);
+      if (code === 'STALE_VERSION' || code === 'PRODUCT_IMPORT_FORMAT_NOT_FOUND') {
         void utils.launchMigration.listProductImportFormats.invalidate();
       }
       onErrorToast(toast, t, {
