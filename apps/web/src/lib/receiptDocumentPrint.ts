@@ -33,6 +33,52 @@ export function escapeHtml(value: string): string {
   });
 }
 
+export interface PrintableBusinessIdentity {
+  companyName?: string | null | undefined;
+  companyTaxId?: string | null | undefined;
+  companyAddress?: string | null | undefined;
+  companyPhone?: string | null | undefined;
+  companyEmail?: string | null | undefined;
+}
+
+export function buildBusinessHeaderHtml(
+  identity: PrintableBusinessIdentity,
+  options: { fallbackBrand?: string | null | undefined; formatTaxId: (value: string) => string }
+): string {
+  const brand = identity.companyName?.trim() || options.fallbackBrand?.trim() || '';
+  const taxId = identity.companyTaxId?.trim() || '';
+  const address = identity.companyAddress?.trim() || '';
+  const phone = identity.companyPhone?.trim() || '';
+  const email = identity.companyEmail?.trim() || '';
+
+  const lines: string[] = [];
+  if (brand) {
+    lines.push(`<div class="brand">${escapeHtml(brand)}</div>`);
+  }
+  if (taxId) {
+    lines.push(`<div class="muted company-detail">${escapeHtml(options.formatTaxId(taxId))}</div>`);
+  }
+  if (address) {
+    lines.push(`<div class="muted company-detail">${escapeHtml(address)}</div>`);
+  }
+  if (phone) {
+    lines.push(`<div class="muted company-detail">${escapeHtml(phone)}</div>`);
+  }
+  if (email) {
+    lines.push(`<div class="muted company-detail">${escapeHtml(email)}</div>`);
+  }
+  return lines.join('\n            ');
+}
+
+/**
+ * Pin 2 decimals across an entire totals summary whenever any row carries
+ * fractional cents, preventing 0-decimal currencies like COP from showing
+ * rounded components that fail to add up to the printed total.
+ */
+export function resolveSummaryFractionDigits(amounts: readonly number[]): number | undefined {
+  return amounts.some(amount => Math.round(amount * 100) % 100 !== 0) ? 2 : undefined;
+}
+
 /**
  * `<style>` tag shared by the narrow receipt documents.
  *
@@ -80,6 +126,7 @@ export function buildReceiptStyleTag(itemColumnRules: string): string {
             font-weight: 700;
           }
           .muted, .section-label { color: #475569; }
+          .company-detail { margin-top: 2px; }
           .section-label {
             display: block;
             margin-bottom: 4px;

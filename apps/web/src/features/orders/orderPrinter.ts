@@ -2,6 +2,7 @@ import i18next from 'i18next';
 import { formatCurrency, formatDateTime, formatNumber } from '@/lib/utils';
 import {
   AUTO_PRINT_SCRIPT,
+  buildBusinessHeaderHtml,
   buildReceiptStyleTag,
   escapeHtml,
   printHtmlDocument,
@@ -20,8 +21,7 @@ import type { Order } from '@/types';
  *     provider, the requesting site and the receipt progress lead.
  *   - Received / pending columns appear only once something has arrived
  *     (`partial_received`), which is when "still to receive" is meaningful.
- *   - Copy is translated through the `orders` namespace; the sale/quotation
- *     receipts are intentionally English-only today, this document is not.
+ *   - Copy is translated through the `orders` namespace.
  *
  * There is no letter/A4 paginated variant: the document stays on the shared
  * receipt shell (no `@page` rule), widened slightly so 5- or 7-column order
@@ -36,6 +36,11 @@ type PrintableOrder = Pick<
   | 'orderNumber'
   | 'providerName'
   | 'siteName'
+  | 'companyName'
+  | 'companyTaxId'
+  | 'companyAddress'
+  | 'companyPhone'
+  | 'companyEmail'
   | 'status'
   | 'notes'
   | 'subtotal'
@@ -110,18 +115,18 @@ function buildOrderRows(order: PrintableOrder, showReceiptProgress: boolean): st
     .join('');
 }
 
-export async function buildOrderDocumentHtml(
+export function buildOrderDocumentHtmlSync(
   order: PrintableOrder,
   { autoPrint }: OrderHtmlOptions = { autoPrint: false }
-): Promise<string> {
-  // `orders` is a lazy namespace: load it before `getFixedT` reads it so a
-  // document printed from a screen that never mounted the namespace renders
-  // real copy instead of raw keys.
-  await i18next.loadNamespaces(['orders', 'common']);
+): string {
   const t = i18next.getFixedT(null, ['orders', 'common']);
   const language = i18next.resolvedLanguage ?? i18next.language ?? 'en';
   const items = order.items ?? [];
   const showReceiptProgress = order.status === 'partial_received';
+  const businessHeader = buildBusinessHeaderHtml(order, {
+    fallbackBrand: order.siteName,
+    formatTaxId: value => t('orders:print.taxId', { value }),
+  });
   const notesSection = order.notes
     ? `
       <section class="notes">
@@ -157,7 +162,7 @@ export async function buildOrderDocumentHtml(
         <main class="receipt">
           <header class="header">
             <div class="kicker">${escapeHtml(t('orders:print.kicker'))}</div>
-            <div class="brand">Puntovivo</div>
+            ${businessHeader}
             <div class="receipt-number">${escapeHtml(order.orderNumber)}</div>
             <div class="muted">${escapeHtml(formatDateTime(order.createdAt))}</div>
           </header>
@@ -236,6 +241,16 @@ ${autoPrint ? AUTO_PRINT_SCRIPT : ''}
   `;
 }
 
+export async function buildOrderDocumentHtml(
+  order: PrintableOrder,
+  options: OrderHtmlOptions = { autoPrint: false }
+): Promise<string> {
+  if (!i18next.hasLoadedNamespace('orders')) {
+    await i18next.loadNamespaces(['orders', 'common']);
+  }
+  return buildOrderDocumentHtmlSync(order, options);
+}
+
 export async function printOrderDocument(order: PrintableOrder): Promise<void> {
   if (!canPrintOrder(order)) {
     throw new OrderPrintError(
@@ -244,8 +259,12 @@ export async function printOrderDocument(order: PrintableOrder): Promise<void> {
     );
   }
 
+  const hasNamespace = i18next.hasLoadedNamespace('orders');
   await printHtmlDocument({
-    buildHtml: options => buildOrderDocumentHtml(order, options),
+    buildHtml: options =>
+      hasNamespace
+        ? buildOrderDocumentHtmlSync(order, options)
+        : buildOrderDocumentHtml(order, options),
     createError: (code, message) => new OrderPrintError(code, message),
     desktopBridgeFailedMessage: 'Unable to print the purchase order',
     unknownErrorMessage: 'Unable to print the purchase order',

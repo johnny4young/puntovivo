@@ -179,5 +179,35 @@
     "unitSnapshotMissing": "Una línea histórica no tiene una unidad autorizada. Cree de nuevo la cotización antes de venderla.",
     "readyTitle": "Cotización lista para cobrar",
     "readyDescription": "{{number}} se abrió en un carrito bloqueado del POS."
+  },
+  "print": {
+    "kicker": "Cotización",
+    "title": "Cotización {{quotationNumber}}",
+    "taxId": "Identificación tributaria {{value}}",
+    "info": "Datos de la cotización",
+    "customer": "Cliente",
+    "walkIn": "Mostrador",
+    "site": "Sede",
+    "validity": "Vigencia",
+    "status": "Estado",
+    "columns": {
+      "item": "Producto",
+      "quantity": "Cant.",
+      "unitPrice": "Precio",
+      "discount": "Desc.",
+      "tax": "Impuesto",
+      "total": "Total"
+    },
+    "totalsLabel": "Totales",
+    "totals": {
+      "subtotal": "Subtotal",
+      "tax": "Impuestos",
+      "total": "Total"
+    },
+    "itemCount_one": "{{count}} artículo",
+    "itemCount_other": "{{count}} artículos",
+    "validUntilFooter": "Válida hasta {{date}}.",
+    "openValidityFooter": "Por favor confirme la vigencia con el vendedor.",
+    "nonFiscalFooter": "Cotización informativa; no es un documento fiscal."
   }
 }

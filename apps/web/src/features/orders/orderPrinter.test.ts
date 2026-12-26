@@ -33,6 +33,11 @@ function makeOrder(overrides: Partial<Order> = {}): Order {
     providerName: 'Distribuidora & Co',
     siteId: 'site-1',
     siteName: 'Main <Store>',
+    companyName: 'Ferretería <Andina> & Co',
+    companyTaxId: '901.234.567-8',
+    companyAddress: 'Cra 15 # 93-47, Bogotá',
+    companyPhone: '+57 601 555 0199',
+    companyEmail: 'compras@andina.co',
     status: 'submitted',
     subtotal: 28,
     total: 28,
@@ -78,6 +83,12 @@ describe('orderPrinter', () => {
     const html = await buildOrderDocumentHtml(order);
 
     expect(html).toContain('PED-000010');
+    expect(html).toContain('Ferretería &lt;Andina&gt; &amp; Co');
+    expect(html).toContain('Tax ID 901.234.567-8');
+    expect(html).toContain('Cra 15 # 93-47, Bogotá');
+    expect(html).toContain('+57 601 555 0199');
+    expect(html).toContain('compras@andina.co');
+    expect(html).not.toContain('Puntovivo');
     expect(html).toContain('Distribuidora &amp; Co');
     expect(html).toContain('Main &lt;Store&gt;');
     expect(html).toContain('Deliver to &lt;front desk&gt;');
@@ -175,6 +186,8 @@ describe('orderPrinter', () => {
     const html = await buildOrderDocumentHtml(makeOrder({ status: 'partial_received' }));
 
     expect(html).toContain('Orden de compra PED-000010');
+    expect(html).toContain('Identificación tributaria 901.234.567-8');
+    expect(html).not.toContain('Puntovivo');
     // The module calls this document an "orden" everywhere; "pedido" would be
     // a second name for the same thing on a single printed page.
     expect(html).toContain('Datos de la orden');
@@ -230,5 +243,43 @@ describe('orderPrinter', () => {
     } as unknown as typeof window.electron;
 
     await expect(printOrderDocument(makeOrder())).resolves.toBeUndefined();
+  });
+
+  it('usa el nombre de la sede como marca cuando no hay empresa y conserva notas al proveedor', async () => {
+    const html = await buildOrderDocumentHtml(
+      makeOrder({
+        companyName: null,
+        companyTaxId: '   ',
+        companyAddress: null,
+        companyPhone: null,
+        companyEmail: null,
+      })
+    );
+
+    expect(html).toContain('<div class="brand">Main &lt;Store&gt;</div>');
+    expect(html).not.toContain('Puntovivo');
+    expect(html).not.toContain('Tax ID');
+    expect(html).toContain('Deliver to &lt;front desk&gt;');
+  });
+
+  it('abre window.open de forma síncrona cuando orders está cargado y carga namespaces en frío cuando no', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue({
+      opener: null,
+      location: { replace: vi.fn() },
+      close: vi.fn(),
+    } as unknown as Window);
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:order');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    const syncPromise = printOrderDocument(makeOrder());
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    await syncPromise;
+
+    openSpy.mockClear();
+    vi.spyOn(i18next, 'hasLoadedNamespace').mockReturnValue(false);
+    const loadSpy = vi.spyOn(i18next, 'loadNamespaces').mockResolvedValue(undefined);
+    await printOrderDocument(makeOrder());
+    expect(loadSpy).toHaveBeenCalledWith(['orders', 'common']);
+    expect(openSpy).toHaveBeenCalledTimes(1);
   });
 });

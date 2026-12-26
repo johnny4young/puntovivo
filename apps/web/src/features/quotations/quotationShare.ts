@@ -5,6 +5,7 @@ import {
   formatDate,
   formatNumber,
 } from '@/lib/utils';
+import { resolveSummaryFractionDigits } from '@/lib/receiptDocumentPrint';
 import type { QuotationDetail, QuotationStatus } from '@/types';
 
 // Windows shell.openExternal enforces a 2,081-character total URL limit ('https://wa.me/?text=' is 20 chars).
@@ -79,6 +80,7 @@ export type ShareableQuotation = Pick<
   QuotationDetail,
   | 'quotationNumber'
   | 'status'
+  | 'companyName'
   | 'siteName'
   | 'customerName'
   | 'subtotal'
@@ -94,7 +96,6 @@ export interface QuotationShareLabels {
   customer: string;
   unnamedItem: string;
   subtotal: string;
-  discount: string;
   tax: string;
   total: string;
   validity: string;
@@ -126,8 +127,13 @@ function composeQuotationShareText(
   visibleItemsCount: number
 ): string {
   const headerParts = [`${labels.header} ${quotation.quotationNumber}`];
-  if (quotation.siteName.trim()) {
-    headerParts.push(quotation.siteName.trim());
+  const companyName = quotation.companyName?.trim() ?? '';
+  const siteName = quotation.siteName.trim();
+  if (companyName) {
+    headerParts.push(companyName);
+  }
+  if (siteName && siteName.toLowerCase() !== companyName.toLowerCase()) {
+    headerParts.push(siteName);
   }
   const lines: string[] = [headerParts.join(' · ')];
   const validity = resolveQuotationValidity(quotation.validUntil, context);
@@ -151,16 +157,27 @@ function composeQuotationShareText(
   }
 
   lines.push('');
-  if (quotation.discountAmount > 0 || quotation.taxAmount > 0) {
-    lines.push(`${labels.subtotal}: ${formatCurrency(quotation.subtotal)}`);
-    if (quotation.discountAmount > 0) {
-      lines.push(`${labels.discount}: -${formatCurrency(quotation.discountAmount)}`);
-    }
-    if (quotation.taxAmount > 0) {
-      lines.push(`${labels.tax}: ${formatCurrency(quotation.taxAmount)}`);
-    }
+  if (quotation.taxAmount > 0) {
+    const summaryFractionDigits = resolveSummaryFractionDigits([
+      quotation.subtotal,
+      quotation.taxAmount,
+      quotation.total,
+    ]);
+    lines.push(
+      `${labels.subtotal}: ${formatCurrency(quotation.subtotal, undefined, undefined, summaryFractionDigits)}`
+    );
+    lines.push(
+      `${labels.tax}: ${formatCurrency(quotation.taxAmount, undefined, undefined, summaryFractionDigits)}`
+    );
+    lines.push(
+      `${labels.total}: ${formatCurrency(quotation.total, undefined, undefined, summaryFractionDigits)}`
+    );
+  } else {
+    const summaryFractionDigits = resolveSummaryFractionDigits([quotation.total]);
+    lines.push(
+      `${labels.total}: ${formatCurrency(quotation.total, undefined, undefined, summaryFractionDigits)}`
+    );
   }
-  lines.push(`${labels.total}: ${formatCurrency(quotation.total)}`);
   const validityText =
     validity.kind === 'none'
       ? labels.openValidity
@@ -236,7 +253,7 @@ export function buildQuotationWhatsAppUrl(
   // optional customer/site metadata first. Only if the fixed lines alone still overflow
   // does the tail (Total, Validity, Disclaimer) get truncated.
   const minimal = composeQuotationShareText(
-    { ...quotation, customerName: null, siteName: '' },
+    { ...quotation, companyName: null, customerName: null, siteName: '' },
     labels,
     context,
     0

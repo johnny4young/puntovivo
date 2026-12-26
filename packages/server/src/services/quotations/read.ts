@@ -8,6 +8,7 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
+  companies,
   customers,
   inventoryBalances,
   products,
@@ -122,6 +123,11 @@ export function getQuotationById(
       customerCreditLimit: customers.creditLimit,
       siteId: quotations.siteId,
       siteName: sites.name,
+      companyName: companies.name,
+      companyTaxId: companies.taxId,
+      companyAddress: companies.address,
+      companyPhone: companies.phone,
+      companyEmail: companies.email,
       subtotal: quotations.subtotal,
       taxAmount: quotations.taxAmount,
       discountAmount: quotations.discountAmount,
@@ -138,6 +144,7 @@ export function getQuotationById(
     .from(quotations)
     .leftJoin(customers, eq(quotations.customerId, customers.id))
     .innerJoin(sites, eq(quotations.siteId, sites.id))
+    .leftJoin(companies, and(eq(companies.id, sites.companyId), eq(companies.tenantId, tenantId)))
     .leftJoin(users, eq(quotations.createdBy, users.id))
     .where(and(eq(quotations.id, quotationId), eq(quotations.tenantId, tenantId)))
     .get();

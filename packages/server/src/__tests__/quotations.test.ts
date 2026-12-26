@@ -15,6 +15,7 @@ import {
   cashMovements,
   cashSessions,
   categories,
+  companies,
   customers,
   idempotencyKeys,
   inventoryBalances,
@@ -33,6 +34,7 @@ import {
   sequentials,
   sites,
   syncOutbox,
+  tenants,
   unitXProduct,
   units,
   users,
@@ -1195,6 +1197,105 @@ describe('Quotations tRPC Router', () => {
         throw new Error('Expected getById to throw');
       } catch (error) {
         expectErrorCode(error, 'QUOTATION_NOT_FOUND');
+      }
+    });
+
+    it('devuelve los datos fiscales y de contacto de la empresa del tenant y los anula si la sede apunta a otro tenant', async () => {
+      const db = getDatabase();
+      const caller = appRouter.createCaller(createTestContext());
+      const site = db.select().from(sites).where(eq(sites.id, primarySiteId)).get();
+      if (!site) throw new Error('Expected primary site');
+
+      const originalCompany = db
+        .select()
+        .from(companies)
+        .where(and(eq(companies.id, site.companyId), eq(companies.tenantId, tenantId)))
+        .get();
+      if (!originalCompany) throw new Error('Expected tenant company');
+
+      const product = await createProduct({
+        name: `Quote Company ${nanoid(6)}`,
+        sku: `Q-COMP-${nanoid(6)}`,
+        barcode: `Q-COMP-${nanoid(6)}`,
+      });
+      const created = await caller.quotations.create({
+        items: [{ productId: product.id, quantity: 1, unitPrice: 100, discount: 0, taxRate: 0 }],
+      });
+
+      const otherTenantId = nanoid();
+      const otherCompanyId = nanoid();
+      const now = new Date().toISOString();
+
+      try {
+        db.update(companies)
+          .set({
+            name: 'Ferretería Andina S.A.S.',
+            taxId: '901.234.567-8',
+            address: 'Cra 15 # 93-47',
+            phone: '+57 601 555 0199',
+            email: 'ventas@andina.co',
+          })
+          .where(and(eq(companies.id, site.companyId), eq(companies.tenantId, tenantId)))
+          .run();
+
+        const detail = await caller.quotations.getById({ id: created.id });
+        expect(detail.companyName).toBe('Ferretería Andina S.A.S.');
+        expect(detail.companyTaxId).toBe('901.234.567-8');
+        expect(detail.companyAddress).toBe('Cra 15 # 93-47');
+        expect(detail.companyPhone).toBe('+57 601 555 0199');
+        expect(detail.companyEmail).toBe('ventas@andina.co');
+
+        db.insert(tenants)
+          .values({
+            id: otherTenantId,
+            name: 'Other Tenant',
+            slug: `other-tenant-${nanoid(6)}`,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+        db.insert(companies)
+          .values({
+            id: otherCompanyId,
+            tenantId: otherTenantId,
+            name: 'Empresa Secreta Otro Tenant',
+            taxId: '999.999.999-9',
+            address: 'Calle Privada 1',
+            phone: '+57 300 000 0000',
+            email: 'privado@otro.co',
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+        db.update(sites)
+          .set({ companyId: otherCompanyId })
+          .where(and(eq(sites.id, primarySiteId), eq(sites.tenantId, tenantId)))
+          .run();
+
+        const isolated = await caller.quotations.getById({ id: created.id });
+        expect(isolated.id).toBe(created.id);
+        expect(isolated.companyName).toBeNull();
+        expect(isolated.companyTaxId).toBeNull();
+        expect(isolated.companyAddress).toBeNull();
+        expect(isolated.companyPhone).toBeNull();
+        expect(isolated.companyEmail).toBeNull();
+      } finally {
+        db.update(sites)
+          .set({ companyId: originalCompany.id })
+          .where(and(eq(sites.id, primarySiteId), eq(sites.tenantId, tenantId)))
+          .run();
+        db.update(companies)
+          .set({
+            name: originalCompany.name,
+            taxId: originalCompany.taxId,
+            address: originalCompany.address,
+            phone: originalCompany.phone,
+            email: originalCompany.email,
+          })
+          .where(and(eq(companies.id, originalCompany.id), eq(companies.tenantId, tenantId)))
+          .run();
+        db.delete(companies).where(eq(companies.id, otherCompanyId)).run();
+        db.delete(tenants).where(eq(tenants.id, otherTenantId)).run();
       }
     });
   });

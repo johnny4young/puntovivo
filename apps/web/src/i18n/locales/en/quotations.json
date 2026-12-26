@@ -179,5 +179,35 @@
     "unitSnapshotMissing": "A historical line has no authoritative unit. Recreate the quotation before selling it.",
     "readyTitle": "Quotation ready to charge",
     "readyDescription": "{{number}} opened in a locked POS ticket."
+  },
+  "print": {
+    "kicker": "Quotation",
+    "title": "Quotation {{quotationNumber}}",
+    "taxId": "Tax ID {{value}}",
+    "info": "Quotation Info",
+    "customer": "Customer",
+    "walkIn": "Walk-in",
+    "site": "Site",
+    "validity": "Validity",
+    "status": "Status",
+    "columns": {
+      "item": "Item",
+      "quantity": "Qty",
+      "unitPrice": "Price",
+      "discount": "Disc.",
+      "tax": "Tax",
+      "total": "Total"
+    },
+    "totalsLabel": "Totals",
+    "totals": {
+      "subtotal": "Subtotal",
+      "tax": "Tax",
+      "total": "Total"
+    },
+    "itemCount_one": "{{count}} item",
+    "itemCount_other": "{{count}} items",
+    "validUntilFooter": "Valid until {{date}}.",
+    "openValidityFooter": "Please confirm validity with the vendor.",
+    "nonFiscalFooter": "Informational quotation; not a tax document."
   }
 }
