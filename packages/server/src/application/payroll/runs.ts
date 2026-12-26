@@ -498,6 +498,8 @@ function prepareEmployee(
     workedSeconds: 0,
     attendanceIds: [],
     correctionVersions: {},
+    contextAttendanceIds: [],
+    contextAttendanceCorrectionVersions: {},
     reconciliationIds: [],
     sources: [],
     blockers: [],
@@ -993,10 +995,16 @@ async function advancePayrollRun(
             clock.firstDayOfWeek
           );
           if (!authority.preparation.ready) denyPayroll('authority_changed');
-          for (const row of revisionResults) {
-            const employeeAuthority = authority.employeesByUser.get(row.userId);
+          const revisionUserIds = new Set(revisionResults.map(row => row.userId));
+          if (
+            revisionResults.length !== authority.employeesByUser.size ||
+            revisionUserIds.size !== authority.employeesByUser.size
+          ) {
+            denyPayroll('authority_changed');
+          }
+          for (const [userId, employeeAuthority] of authority.employeesByUser) {
             if (
-              !employeeAuthority ||
+              !revisionUserIds.has(userId) ||
               employeeAuthority.attendance.requiresOvertimeReview ||
               employeeAuthority.attendance.blockers.length > 0
             ) {

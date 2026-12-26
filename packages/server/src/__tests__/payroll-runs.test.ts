@@ -23,7 +23,10 @@ import {
 } from '../db/schema.js';
 import type { PayrollEmployeeSettlementInput } from '../trpc/schemas/payroll.js';
 import { listEmployeeAttendance } from '../services/labor/attendance-report.js';
-import { getPayrollRunPreparation } from '../services/payroll/preparation.js';
+import {
+  getPayrollRunPreparation,
+  prepareRegularPayrollRunAuthority,
+} from '../services/payroll/preparation.js';
 
 function sqlite() {
   return (getDatabase() as unknown as { $client: Database.Database }).$client;
@@ -948,7 +951,7 @@ describe('payroll run application service', () => {
       },
     });
 
-    const secretReason = 'MOTIVO_PRIVADO_EXENCION_CONFIANZA_998877';
+    const privateReason = 'Exención por cargo de dirección y confianza revisada en nómina';
     await recalculatePayrollRun(context(), {
       runId: run.id,
       expectedVersion: run.version,
@@ -959,7 +962,7 @@ describe('payroll run application service', () => {
           payrollDays: null,
           ordinaryWorkedSeconds: 40 * 3_600,
           contributionBaseAmount: 400_000,
-          overtimeReview: { status: 'not_applicable', reason: secretReason },
+          overtimeReview: { status: 'not_applicable', reason: privateReason },
         }),
       ],
       reason: 'Liquidacion con motivo privado de no aplica recargos',
@@ -969,15 +972,15 @@ describe('payroll run application service', () => {
     expect(result.status).toBe('complete');
     expect(result.sourceSnapshot.settlementReview.overtimeReview).toEqual({
       status: 'not_applicable',
-      reason: secretReason,
+      reason: privateReason,
       reviewedByUserId: 'admin',
       reviewedAt: expect.any(String),
     });
 
     const auditDump = JSON.stringify(getDatabase().select().from(auditLogs).all());
     const outboxDump = JSON.stringify(getDatabase().select().from(syncOutbox).all());
-    expect(auditDump).not.toContain(secretReason);
-    expect(outboxDump).not.toContain(secretReason);
+    expect(auditDump).not.toContain(privateReason);
+    expect(outboxDump).not.toContain(privateReason);
   });
 
   it('clasifica el cruce de semana laboral al iniciar en sabado e invalida el token si corrigen la semana previa', async () => {
@@ -1334,6 +1337,157 @@ describe('payroll run application service', () => {
     ).rejects.toMatchObject({ reason: 'authority_changed' });
   });
 
+  it('impide avanzar a reviewed un borrador legado cuando se agrega un empleado nuevo elegible', async () => {
+    seedWorker('hourly-legacy-clean', 'hourly', 10_000);
+    sqlite().exec(`
+      INSERT INTO employee_shifts(id,tenant_id,user_id,site_id,clocked_in_at,clocked_out_at)
+      VALUES ('leg-clean-1','tenant','hourly-legacy-clean','site','2026-08-04T13:00:00.000Z','2026-08-04T21:00:00.000Z');
+    `);
+    const payrollPeriod = await period();
+    const run = await regularRun(payrollPeriod.id);
+    const prep = await getPayrollRunPreparation(getDatabase(), 'tenant', run.id);
+    const calc = await recalculatePayrollRun(context(), {
+      runId: run.id,
+      expectedVersion: run.version,
+      authorityToken: prep.authorityToken,
+      policyAcknowledged: true,
+      employees: [
+        settlement('hourly-legacy-clean', {
+          payrollDays: null,
+          ordinaryWorkedSeconds: 8 * 3_600,
+          contributionBaseAmount: 80_000,
+        }),
+      ],
+      reason: 'Revision base limpia para clonar borrador legado',
+    });
+    const existingRev = getDatabase().select().from(payrollRunRevisions).get()!;
+    const existingRes = getDatabase().select().from(payrollEmployeeResults).get()!;
+    const legacySnapshot = { ...existingRes.sourceSnapshot };
+    delete legacySnapshot.attendanceClassification;
+
+    sqlite()
+      .prepare(
+        `INSERT INTO payroll_run_revisions(
+          id,tenant_id,run_id,revision,status,policy_version,policy_snapshot_json,
+          source_cutoff,currency_code,gross_amount,deduction_amount,net_amount,
+          employer_contribution_amount,blockers_json,generated_by_user_id,created_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        'rev-legacy-added',
+        'tenant',
+        run.id,
+        2,
+        'complete',
+        existingRev.policyVersion,
+        JSON.stringify(existingRev.policySnapshot),
+        existingRev.sourceCutoff,
+        'COP',
+        existingRev.grossAmount,
+        existingRev.deductionAmount,
+        existingRev.netAmount,
+        existingRev.employerContributionAmount,
+        '[]',
+        'admin',
+        existingRev.createdAt
+      );
+    sqlite()
+      .prepare(
+        `INSERT INTO payroll_employee_results(
+          id,tenant_id,revision_id,user_id,payroll_profile_id,employment_contract_id,
+          source_snapshot_json,status,currency_code,gross_amount,deduction_amount,
+          net_amount,employer_contribution_amount,blockers_json,created_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        'res-legacy-added',
+        'tenant',
+        'rev-legacy-added',
+        'hourly-legacy-clean',
+        existingRes.payrollProfileId,
+        existingRes.employmentContractId,
+        JSON.stringify(legacySnapshot),
+        'complete',
+        'COP',
+        existingRes.grossAmount,
+        existingRes.deductionAmount,
+        existingRes.netAmount,
+        existingRes.employerContributionAmount,
+        '[]',
+        existingRes.createdAt
+      );
+    sqlite()
+      .prepare(`UPDATE payroll_runs SET current_revision = 2, version = ? WHERE id = ?`)
+      .run(calc.version + 1, run.id);
+
+    // Agregar segundo empleado valido con turno nocturno despues del borrador legado.
+    seedWorker('hourly-added-night', 'hourly', 10_000);
+    sqlite().exec(`
+      INSERT INTO employee_shifts(id,tenant_id,user_id,site_id,clocked_in_at,clocked_out_at)
+      VALUES ('added-night-1','tenant','hourly-added-night','site','2026-08-04T01:00:00.000Z','2026-08-04T09:00:00.000Z');
+    `);
+
+    await expect(
+      reviewPayrollRun(context(), {
+        runId: run.id,
+        expectedVersion: calc.version + 1,
+        expectedRevision: 2,
+        reason: 'Intento de revisar borrador legado omitiendo empleado recien agregado',
+      })
+    ).rejects.toMatchObject({ reason: 'authority_changed' });
+  });
+
+  it('invalida authorityToken al corregir un turno de contexto superpuesto en empleado mensual no clasificable', async () => {
+    seedWorker('monthly-ctx-overlap', 'monthly', 2_000_000);
+    sqlite().exec(`
+      INSERT INTO employee_shifts(id,tenant_id,user_id,site_id,clocked_in_at,clocked_out_at)
+      VALUES
+        ('m-jul-27a','tenant','monthly-ctx-overlap','site','2026-07-27T13:00:00.000Z','2026-07-27T21:00:00.000Z'),
+        ('m-jul-27b','tenant','monthly-ctx-overlap','site','2026-07-27T17:00:00.000Z','2026-07-28T01:00:00.000Z'),
+        ('m-aug-01','tenant','monthly-ctx-overlap','site','2026-08-01T13:00:00.000Z','2026-08-01T21:00:00.000Z');
+    `);
+    const payrollPeriod = await period('2026-08-01', '2026-09-01', '2026-09-05');
+    const run = await regularRun(payrollPeriod.id);
+    const prepBefore = await getPayrollRunPreparation(getDatabase(), 'tenant', run.id);
+    expect(prepBefore.employees[0]).toMatchObject({
+      attendanceClassification: null,
+      requiresOvertimeReview: true,
+      attendanceReviewReasons: ['attendance_evidence_overlaps'],
+    });
+
+    // Corregir el turno de contexto manteniendo superposicion: sigue sin clasificar, pero cambia la evidencia de contexto.
+    sqlite().exec(`
+      INSERT INTO employee_shift_corrections(
+        id,tenant_id,employee_shift_id,version,clocked_in_at,clocked_out_at,breaks_json,
+        reason,created_by_user_id
+      ) VALUES (
+        'corr-m-jul-27b','tenant','m-jul-27b',1,
+        '2026-07-27T18:00:00.000Z','2026-07-28T01:00:00.000Z','[]',
+        'Ajuste parcial sobre turno previo superpuesto','admin'
+      );
+    `);
+
+    const prepAfter = await getPayrollRunPreparation(getDatabase(), 'tenant', run.id);
+    expect(prepAfter.authorityToken).not.toBe(prepBefore.authorityToken);
+    await expect(
+      recalculatePayrollRun(context(), {
+        runId: run.id,
+        expectedVersion: run.version,
+        authorityToken: prepBefore.authorityToken,
+        policyAcknowledged: true,
+        employees: [
+          settlement('monthly-ctx-overlap', {
+            overtimeReview: {
+              status: 'not_applicable',
+              reason: 'Revision manual mensual sobre contexto previo modificado',
+            },
+          }),
+        ],
+        reason: 'Intento con token obsoleto tras corregir contexto superpuesto',
+      })
+    ).rejects.toMatchObject({ reason: 'authority_changed' });
+  });
+
   it('bloquea toda la corrida multiempleado cuando uno tiene recargos sin revisar', async () => {
     seedWorker('monthly-clean', 'monthly', 2_000_000);
     seedWorker('hourly-unreviewed', 'hourly', 10_000);
@@ -1364,5 +1518,54 @@ describe('payroll run application service', () => {
       status: 'blocked',
       blockers: ['overtime_review_required', 'run_contains_blocked_employee'],
     });
+  });
+
+  it('descarta fuentes truncadas y mantiene authorityToken determinista cuando un mensual excede el limite de evidencia', async () => {
+    seedWorker('monthly-cap', 'monthly', 2_000_000);
+    sqlite().exec(`
+      INSERT INTO employee_shifts(id,tenant_id,user_id,site_id,clocked_in_at,clocked_out_at)
+      VALUES
+        ('m-cap-1','tenant','monthly-cap','site','2026-08-03T13:00:00.000Z','2026-08-03T21:00:00.000Z'),
+        ('m-cap-2','tenant','monthly-cap','site','2026-08-04T13:00:00.000Z','2026-08-04T21:00:00.000Z'),
+        ('m-cap-3','tenant','monthly-cap','site','2026-08-05T13:00:00.000Z','2026-08-05T21:00:00.000Z');
+    `);
+    const payrollPeriod = await period();
+    await regularRun(payrollPeriod.id);
+    const runRow = getDatabase().select().from(payrollRuns).get()!;
+
+    const periodWindow = { fromDate: '2026-08-01', untilDate: '2026-09-01', currencyCode: 'COP' };
+    const first = prepareRegularPayrollRunAuthority(
+      getDatabase(),
+      'tenant',
+      runRow,
+      periodWindow,
+      'America/Bogota',
+      1,
+      { maxEvidenceRows: 2 }
+    );
+    const second = prepareRegularPayrollRunAuthority(
+      getDatabase(),
+      'tenant',
+      runRow,
+      periodWindow,
+      'America/Bogota',
+      1,
+      { maxEvidenceRows: 2 }
+    );
+
+    const empAuthority = first.employeesByUser.get('monthly-cap')!;
+    expect(empAuthority.attendance).toMatchObject({
+      sources: [],
+      attendanceIds: [],
+      correctionVersions: {},
+      contextAttendanceIds: [],
+      contextAttendanceCorrectionVersions: {},
+      reconciliationIds: [],
+      blockers: [],
+      classification: null,
+      requiresOvertimeReview: true,
+      attendanceReviewReasons: ['attendance_evidence_limit_exceeded'],
+    });
+    expect(first.preparation.authorityToken).toBe(second.preparation.authorityToken);
   });
 });

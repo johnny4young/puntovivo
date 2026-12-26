@@ -35,6 +35,8 @@ export interface PayrollPreparedAttendance {
   workedSeconds: number;
   attendanceIds: string[];
   correctionVersions: Record<string, number>;
+  contextAttendanceIds: string[];
+  contextAttendanceCorrectionVersions: Record<string, number>;
   reconciliationIds: string[];
   sources: PayrollPreparedSource[];
   blockers: ColombiaPrePayrollBlockerCode[];
@@ -120,8 +122,13 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
 export function loadPayrollAttendanceForUsers(
   db: DatabaseInstance,
   tenantId: string,
-  windows: readonly PayrollAttendanceWindow[]
+  windows: readonly PayrollAttendanceWindow[],
+  options?: { maxEvidenceRows?: number }
 ): Map<string, PayrollPreparedAttendance> {
+  const maxEvidenceRows = Math.max(
+    1,
+    Math.min(options?.maxEvidenceRows ?? MAX_EVIDENCE_ROWS, MAX_EVIDENCE_ROWS)
+  );
   if (windows.length > MAX_EMPLOYEES) throw new RangeError('Payroll attendance employee limit');
   const windowsByUser = new Map<string, PayrollAttendanceWindow>();
   for (const window of windows) {
@@ -162,7 +169,8 @@ export function loadPayrollAttendanceForUsers(
         or(isNull(employeeShifts.clockedOutAt), gt(employeeShifts.clockedOutAt, minContextFrom))
       )
     )
-    .limit(MAX_EVIDENCE_ROWS + 1)
+    .orderBy(asc(employeeShifts.clockedInAt), asc(employeeShifts.id))
+    .limit(maxEvidenceRows + 1)
     .all();
   const correctionCandidates = db
     .select({ id: employeeShiftCorrections.employeeShiftId })
@@ -183,16 +191,21 @@ export function loadPayrollAttendanceForUsers(
         gt(employeeShiftCorrections.clockedOutAt, minContextFrom)
       )
     )
-    .limit(MAX_EVIDENCE_ROWS + 1)
+    .orderBy(
+      asc(employeeShiftCorrections.employeeShiftId),
+      desc(employeeShiftCorrections.version),
+      asc(employeeShiftCorrections.id)
+    )
+    .limit(maxEvidenceRows + 1)
     .all();
   let evidenceLimitExceeded =
-    rawCandidates.length > MAX_EVIDENCE_ROWS || correctionCandidates.length > MAX_EVIDENCE_ROWS;
+    rawCandidates.length > maxEvidenceRows || correctionCandidates.length > maxEvidenceRows;
   const candidateIds = new Set([
     ...rawCandidates.map(row => row.id),
     ...correctionCandidates.map(row => row.id),
   ]);
-  if (candidateIds.size > MAX_EVIDENCE_ROWS) evidenceLimitExceeded = true;
-  const ids = [...candidateIds].sort().slice(0, MAX_EVIDENCE_ROWS);
+  if (candidateIds.size > maxEvidenceRows) evidenceLimitExceeded = true;
+  const ids = [...candidateIds].sort().slice(0, maxEvidenceRows);
   const rows: Array<typeof employeeShifts.$inferSelect> = [];
   const corrections: Array<typeof employeeShiftCorrections.$inferSelect> = [];
   const rawBreaks: Array<typeof employeeShiftBreaks.$inferSelect> = [];
@@ -205,7 +218,7 @@ export function loadPayrollAttendanceForUsers(
         .orderBy(asc(employeeShifts.clockedInAt), asc(employeeShifts.id))
         .all()
     );
-    if (corrections.length <= MAX_EVIDENCE_ROWS) {
+    if (corrections.length <= maxEvidenceRows) {
       corrections.push(
         ...db
           .select()
@@ -220,11 +233,11 @@ export function loadPayrollAttendanceForUsers(
             asc(employeeShiftCorrections.employeeShiftId),
             desc(employeeShiftCorrections.version)
           )
-          .limit(MAX_EVIDENCE_ROWS - corrections.length + 1)
+          .limit(maxEvidenceRows - corrections.length + 1)
           .all()
       );
     }
-    if (rawBreaks.length <= MAX_EVIDENCE_ROWS) {
+    if (rawBreaks.length <= maxEvidenceRows) {
       rawBreaks.push(
         ...db
           .select()
@@ -236,15 +249,15 @@ export function loadPayrollAttendanceForUsers(
             )
           )
           .orderBy(asc(employeeShiftBreaks.startedAt), asc(employeeShiftBreaks.id))
-          .limit(MAX_EVIDENCE_ROWS - rawBreaks.length + 1)
+          .limit(maxEvidenceRows - rawBreaks.length + 1)
           .all()
       );
     }
   }
-  if (corrections.length > MAX_EVIDENCE_ROWS || rawBreaks.length > MAX_EVIDENCE_ROWS) {
+  if (corrections.length > maxEvidenceRows || rawBreaks.length > maxEvidenceRows) {
     evidenceLimitExceeded = true;
-    corrections.length = Math.min(corrections.length, MAX_EVIDENCE_ROWS);
-    rawBreaks.length = Math.min(rawBreaks.length, MAX_EVIDENCE_ROWS);
+    corrections.length = Math.min(corrections.length, maxEvidenceRows);
+    rawBreaks.length = Math.min(rawBreaks.length, maxEvidenceRows);
   }
   rows.sort(
     (left, right) =>
@@ -273,11 +286,15 @@ export function loadPayrollAttendanceForUsers(
         gt(employeeShiftReconciliations.plannedEndsAt, minWindowFrom)
       )
     )
-    .limit(MAX_EVIDENCE_ROWS + 1)
+    .orderBy(
+      asc(employeeShiftReconciliations.plannedStartsAt),
+      asc(employeeShiftReconciliations.id)
+    )
+    .limit(maxEvidenceRows + 1)
     .all();
-  if (reconciliationRows.length > MAX_EVIDENCE_ROWS) evidenceLimitExceeded = true;
+  if (reconciliationRows.length > maxEvidenceRows) evidenceLimitExceeded = true;
   const reconciliations = reconciliationRows
-    .slice(0, MAX_EVIDENCE_ROWS)
+    .slice(0, maxEvidenceRows)
     .map(row => row.employee_shift_reconciliations)
     .sort(
       (left, right) =>
@@ -448,6 +465,12 @@ export function loadPayrollAttendanceForUsers(
         };
       }
     } else {
+      for (const candidate of contextCandidates) {
+        contextAttendanceIds.push(candidate.row.id);
+        if (candidate.correction) {
+          contextAttendanceCorrectionVersions[candidate.row.id] = candidate.correction.version;
+        }
+      }
       // Validate pre-period context shifts and pre-period portions of crossing shifts.
       for (const candidate of [...contextCandidates, ...inWindowClosedCandidates]) {
         const contextCheck = clippedSeconds(
@@ -479,10 +502,6 @@ export function loadPayrollAttendanceForUsers(
 
       if (blockers.size === 0) {
         for (const candidate of contextCandidates) {
-          contextAttendanceIds.push(candidate.row.id);
-          if (candidate.correction) {
-            contextAttendanceCorrectionVersions[candidate.row.id] = candidate.correction.version;
-          }
           contextOnlyShifts.push({
             id: candidate.row.id,
             userId: candidate.row.userId,
@@ -555,6 +574,8 @@ export function loadPayrollAttendanceForUsers(
       workedSeconds,
       attendanceIds,
       correctionVersions,
+      contextAttendanceIds,
+      contextAttendanceCorrectionVersions,
       reconciliationIds: employeeReconciliations.map(row => row.id),
       sources,
       blockers: [...blockers].sort(),

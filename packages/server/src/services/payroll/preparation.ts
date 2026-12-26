@@ -121,6 +121,8 @@ function emptyAttendance(): PayrollPreparedAttendance {
     workedSeconds: 0,
     attendanceIds: [],
     correctionVersions: {},
+    contextAttendanceIds: [],
+    contextAttendanceCorrectionVersions: {},
     reconciliationIds: [],
     sources: [],
     blockers: [],
@@ -136,7 +138,8 @@ export function prepareRegularPayrollRunAuthority(
   run: typeof payrollRuns.$inferSelect,
   period: { fromDate: string; untilDate: string; currencyCode: string },
   timeZone: string,
-  firstDayOfWeek: number
+  firstDayOfWeek: number,
+  options?: { maxEvidenceRows?: number }
 ): RegularPayrollRunAuthority {
   const profiles = db
     .select()
@@ -249,7 +252,8 @@ export function prepareRegularPayrollRunAuthority(
             },
           ]
         : []
-    )
+    ),
+    options
   );
   // Load monthly attendance in an isolated bounded query so monthly rows never
   // consume hourly employees' MAX_EVIDENCE_ROWS budget.
@@ -271,7 +275,8 @@ export function prepareRegularPayrollRunAuthority(
             },
           ]
         : []
-    )
+    ),
+    options
   );
   const employeesByUser = new Map<string, RegularPayrollEmployeeAuthority>();
   const tokenEmployees: Array<Record<string, unknown>> = [];
@@ -284,10 +289,21 @@ export function prepareRegularPayrollRunAuthority(
     } else if (contract?.payBasis === 'monthly') {
       const rawMonthly = monthlyAttendanceByUser.get(userId) ?? null;
       if (rawMonthly !== null) {
+        const limitExceeded = rawMonthly.blockers.includes('attendance_evidence_limit_exceeded');
         attendance =
           rawMonthly.blockers.length > 0
             ? {
                 ...rawMonthly,
+                ...(limitExceeded
+                  ? {
+                      attendanceIds: [],
+                      correctionVersions: {},
+                      contextAttendanceIds: [],
+                      contextAttendanceCorrectionVersions: {},
+                      reconciliationIds: [],
+                      sources: [],
+                    }
+                  : {}),
                 workedSeconds: 0,
                 blockers: [],
                 classification: null,
@@ -326,6 +342,8 @@ export function prepareRegularPayrollRunAuthority(
               workedSeconds: contract?.payBasis === 'hourly' ? attendance.workedSeconds : null,
               blockers: attendance.blockers,
               classification: attendance.classification,
+              contextAttendanceIds: attendance.contextAttendanceIds,
+              contextAttendanceCorrectionVersions: attendance.contextAttendanceCorrectionVersions,
               requiresOvertimeReview: attendance.requiresOvertimeReview,
               attendanceReviewReasons: attendance.attendanceReviewReasons,
               sources: attendance.sources.map(source => ({

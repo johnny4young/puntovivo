@@ -54,6 +54,16 @@ function conceptDraft(): ConceptDraft {
   };
 }
 
+function isUntouchedBlankEarning(concept: ConceptDraft): boolean {
+  return (
+    concept.category === 'earning' &&
+    !concept.code.trim() &&
+    !concept.label.trim() &&
+    !concept.amount.trim() &&
+    !concept.reason.trim()
+  );
+}
+
 function initialDraft(run: PayrollRun, employee: PayrollPreparationEmployee): EmployeeDraft {
   const adjustment = run.kind === 'adjustment';
   return {
@@ -391,14 +401,15 @@ export function PayrollRecalculationForm({
                         disabled={saving}
                         onChange={event => {
                           const nextStatus = event.target.value as OvertimeReviewStatus;
-                          const needsBlankEarning =
-                            nextStatus === 'manual_concept_added' &&
-                            !draft.concepts.some(concept => concept.category === 'earning');
+                          const nextConcepts =
+                            nextStatus === 'manual_concept_added'
+                              ? draft.concepts.some(concept => concept.category === 'earning')
+                                ? draft.concepts
+                                : [...draft.concepts, conceptDraft()]
+                              : draft.concepts.filter(concept => !isUntouchedBlankEarning(concept));
                           update(employee.userId, employee, {
                             overtimeReviewStatus: nextStatus,
-                            ...(needsBlankEarning
-                              ? { concepts: [...draft.concepts, conceptDraft()] }
-                              : {}),
+                            concepts: nextConcepts,
                           });
                         }}
                       >
