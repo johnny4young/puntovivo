@@ -85,19 +85,19 @@ export function Modal({
   restoreFocusTo,
 }: ModalProps) {
   const { t } = useTranslation('common');
+  const dialogRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
-  // (review follow-up) — focus-trap, ESC close, focus restoration
-  // (incl. the restoreFocusTo override) and body-scroll-lock now
-  // live in the shared useDialogA11y hook (also consumed by Drawer). Modal
-  // keeps its historical single-dialog behaviour — it does not pass
-  // `requireTopmost`, so the topmost-dialog arbitration is off.
+  // Topmost arbitration keeps stacked modals (e.g. a ConfirmModal over a
+  // form Modal) from both closing on one Escape press or fighting over Tab.
   useDialogA11y({
     isOpen,
     onClose,
     closeOnEsc,
     containerRef: modalRef,
+    dialogRef,
+    requireTopmost: true,
     restoreFocusTo,
   });
 
@@ -111,6 +111,7 @@ export function Modal({
 
   const modalContent = (
     <div
+      ref={dialogRef}
       className="fixed inset-0 z-50 flex items-end justify-center p-3 sm:items-center sm:p-6"
       role="dialog"
       aria-modal="true"

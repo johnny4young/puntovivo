@@ -52,6 +52,15 @@
     background-size: 220% 100%;
     animation: var(--animate-shimmer);
   }
+
+  .dark .animate-shimmer {
+    background-image: linear-gradient(
+      90deg,
+      color-mix(in oklch, var(--surface-2) 88%, transparent) 0%,
+      color-mix(in oklch, var(--foreground) 12%, var(--surface-2)) 50%,
+      color-mix(in oklch, var(--surface-2) 88%, transparent) 100%
+    );
+  }
 }
 
 /* Modest hardware (lib/graphicsTier.ts) and reduced-transparency requests

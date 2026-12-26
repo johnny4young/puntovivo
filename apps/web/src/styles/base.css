@@ -22,7 +22,12 @@
   }
 
   ::selection {
-    background: color-mix(in oklch, var(--primary) 28%, white);
+    background: color-mix(in oklch, var(--primary) 28%, var(--surface));
+    color: var(--foreground);
+  }
+
+  .dark ::selection {
+    background: color-mix(in oklch, var(--primary) 38%, var(--background));
     color: var(--foreground);
   }
 

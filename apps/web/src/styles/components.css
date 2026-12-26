@@ -46,7 +46,7 @@
   .operator-canvas {
     min-height: calc(100dvh - 5rem);
     background-color: var(--operator-canvas);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.66);
+    box-shadow: inset 0 1px 0 var(--field-highlight);
   }
 
   .operator-header-deck {
@@ -72,7 +72,7 @@
   .operator-table-shell {
     background: color-mix(in oklch, var(--operator-panel) 96%, transparent);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.76),
+      inset 0 1px 0 var(--field-highlight),
       var(--shadow-card);
   }
 
@@ -451,6 +451,7 @@
   .modal-shell {
     @apply relative flex w-full flex-col overflow-hidden rounded-[18px] border border-line/80 bg-surface/96 text-secondary-950 backdrop-blur-xl;
     box-shadow: var(--shadow-panel);
+    overscroll-behavior: contain;
   }
 
   .modal-shell::before {
@@ -470,6 +471,20 @@
         color-mix(in oklch, var(--surface-2) 55%, transparent)
       );
     opacity: 0.9;
+  }
+
+  .dark .modal-shell::before {
+    background:
+      radial-gradient(
+        circle at 12% 10%,
+        color-mix(in oklch, var(--primary) 10%, transparent),
+        transparent 34%
+      ),
+      linear-gradient(
+        180deg,
+        color-mix(in oklch, var(--surface-2) 55%, transparent),
+        transparent 45%
+      );
   }
 
   .modal-header,
@@ -495,6 +510,7 @@
 
   .modal-body {
     @apply flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6;
+    overscroll-behavior: contain;
   }
 
   .modal-footer {
@@ -524,6 +540,7 @@
     @apply relative flex w-full flex-col overflow-hidden rounded-t-[18px] border border-line/80 bg-surface/96 text-secondary-950 backdrop-blur-xl;
     @apply max-h-[85vh] sm:h-full sm:max-h-none sm:rounded-l-[18px] sm:rounded-r-none;
     box-shadow: var(--shadow-panel);
+    overscroll-behavior: contain;
     animation: var(--animate-slide-up);
   }
 
@@ -6894,6 +6911,7 @@
   .btn-ghost:disabled,
   .btn-success:disabled,
   .btn-danger:disabled,
+  .btn-charge:disabled,
   .input:disabled,
   .select-trigger:disabled {
     border-color: GrayText;
@@ -6928,6 +6946,7 @@
     .btn-ghost,
     .btn-success,
     .btn-danger,
+    .btn-charge,
     .input,
     .select-trigger,
     .design-system-setting-row,
