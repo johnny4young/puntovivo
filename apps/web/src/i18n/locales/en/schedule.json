@@ -311,7 +311,10 @@
       "save": "Save correction",
       "saving": "Saving…",
       "saved": "Attendance corrected",
-      "saveError": "Attendance could not be corrected."
+      "saveError": "Attendance could not be corrected.",
+      "selfForbiddenNotice": "Another authorized person must correct your own shift.",
+      "soleAdminSelfNotice": "You are the only active administrator; this self-correction will be recorded in the audit log with your reason.",
+      "conflictWindow": "Conflicting shift: {{start}} – {{end}}."
     }
   }
 }

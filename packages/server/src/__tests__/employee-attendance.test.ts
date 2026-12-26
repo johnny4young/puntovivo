@@ -15,6 +15,7 @@ import {
 } from '../db/schema.js';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { registerDevice } from '../services/devices/devicesService.js';
+import { createEmployeeAttendanceCorrection } from '../services/labor/attendance-corrections.js';
 import { zonedWallTimeToIso } from '../services/labor/timezone.js';
 import { appRouter } from '../trpc/router.js';
 import {
@@ -617,7 +618,9 @@ describe('employee attendance and breaks', () => {
         toDate: '2026-07-15',
         userId: cashier.id,
       });
-    expect(exported.rows).toEqual(report.rows);
+    expect(exported.rows).toEqual(
+      report.rows.map(({ canCorrect: _c, soleAdminSelfCorrection: _s, ...row }) => row)
+    );
     const history = await appRouter
       .createCaller(manager.fresh())
       .employeeShifts.attendance.corrections.list({ employeeShiftId: shiftId });
@@ -732,7 +735,7 @@ describe('employee attendance and breaks', () => {
       .values({
         id: activeShiftId,
         tenantId,
-        userId: manager.id,
+        userId: cashier.id,
         siteId,
         clockedInAt: now,
         createdAt: now,
@@ -907,5 +910,684 @@ describe('employee attendance and breaks', () => {
     await expect(caller.list({ ...range, siteId: otherSiteId })).rejects.toMatchObject({
       cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_ATTENDANCE_SITE_NOT_FOUND' }),
     });
+  });
+
+  it('impide autocorrección de gerente o admin con otro admin activo y valida autorización primero', async () => {
+    const managerA = await createEmployee('manager');
+    const managerB = await createEmployee('manager');
+    const adminA = await createEmployee('admin');
+    const adminB = await createEmployee('admin');
+
+    const managerShiftId = insertClosedShift({
+      userId: managerA.id,
+      clockedInAt: '2026-07-18T13:00:00.000Z',
+      clockedOutAt: '2026-07-18T21:00:00.000Z',
+    });
+    const adminShiftId = insertClosedShift({
+      userId: adminA.id,
+      clockedInAt: '2026-07-18T13:00:00.000Z',
+      clockedOutAt: '2026-07-18T21:00:00.000Z',
+    });
+    const managerActiveShiftId = nanoid();
+    const activeStart = '2026-07-19T13:00:00.000Z';
+    db.insert(employeeShifts)
+      .values({
+        id: managerActiveShiftId,
+        tenantId,
+        userId: managerA.id,
+        siteId,
+        clockedInAt: activeStart,
+        createdAt: activeStart,
+        updatedAt: activeStart,
+      })
+      .run();
+
+    // Even with an invalid window (end before start), self-forbidden must trigger first.
+    await expect(
+      appRouter.createCaller(managerA.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: managerShiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-18',
+        startTime: '16:00',
+        endDate: '2026-07-18',
+        endTime: '08:00',
+        breaks: [],
+        reason: 'Intento de autocorrección con ventana inválida.',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_SELF_FORBIDDEN' }),
+    });
+
+    // Admin with another active admin in the same tenant cannot self-correct.
+    await expect(
+      appRouter.createCaller(adminA.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: adminShiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-18',
+        startTime: '08:00',
+        endDate: '2026-07-18',
+        endTime: '16:30',
+        breaks: [],
+        reason: 'Intento de autocorrección existiendo otro administrador activo.',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_SELF_FORBIDDEN' }),
+    });
+
+    // Another manager can correct managerA's shift, and another admin can correct adminA's shift.
+    await expect(
+      appRouter.createCaller(managerB.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: managerShiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-18',
+        startTime: '08:00',
+        endDate: '2026-07-18',
+        endTime: '16:30',
+        breaks: [],
+        reason: 'Corrección revisada por otro gerente autorizado.',
+      })
+    ).resolves.toMatchObject({ version: 1 });
+
+    await expect(
+      appRouter.createCaller(adminB.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: adminShiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-18',
+        startTime: '08:00',
+        endDate: '2026-07-18',
+        endTime: '16:30',
+        breaks: [],
+        reason: 'Corrección revisada por otro administrador activo.',
+      })
+    ).resolves.toMatchObject({ version: 1 });
+
+    // attendance.list emits canCorrect=false and soleAdminSelfCorrection=false on own closed and active shifts.
+    const managerList = await appRouter
+      .createCaller(managerA.fresh())
+      .employeeShifts.attendance.list({
+        fromDate: '2026-07-18',
+        toDate: '2026-07-20',
+        userId: managerA.id,
+      });
+    const closedRow = managerList.rows.find(row => row.id === managerShiftId);
+    const activeRow = managerList.rows.find(row => row.id === managerActiveShiftId);
+    expect(closedRow).toMatchObject({ canCorrect: false, soleAdminSelfCorrection: false });
+    expect(activeRow).toMatchObject({ canCorrect: false, soleAdminSelfCorrection: false });
+  });
+
+  it('permite autocorrección auditada al único administrador activo en un negocio aislado', async () => {
+    const isoTenantId = nanoid();
+    const isoCompanyId = nanoid();
+    const isoSiteId = nanoid();
+    const soleAdminId = nanoid();
+    const inactiveAdminId = nanoid();
+    const now = new Date().toISOString();
+    db.insert(tenants)
+      .values({
+        id: isoTenantId,
+        name: 'Sole Admin Tenant',
+        slug: `sole-admin-${nanoid(6).toLowerCase()}`,
+        defaultCurrencyCode: 'COP',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(companies)
+      .values({
+        id: isoCompanyId,
+        tenantId: isoTenantId,
+        name: 'Sole Admin Co',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(sites)
+      .values({
+        id: isoSiteId,
+        tenantId: isoTenantId,
+        companyId: isoCompanyId,
+        name: 'Sole Admin Site',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(tenantLocaleSettings)
+      .values({
+        tenantId: isoTenantId,
+        countryCode: 'CO',
+        version: 1,
+        updatedAt: now,
+      })
+      .run();
+    const soleEmail = `sole-admin-${soleAdminId}@example.test`;
+    db.insert(users)
+      .values([
+        {
+          id: soleAdminId,
+          tenantId: isoTenantId,
+          email: soleEmail,
+          name: 'Único Admin',
+          passwordHash: 'not-used',
+          role: 'admin',
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: inactiveAdminId,
+          tenantId: isoTenantId,
+          email: `inactive-admin-${inactiveAdminId}@example.test`,
+          name: 'Admin Inactivo',
+          passwordHash: 'not-used',
+          role: 'admin',
+          isActive: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ])
+      .run();
+    const registration = await registerDevice(db, {
+      tenantId: isoTenantId,
+      userId: soleAdminId,
+      kind: 'web',
+      name: 'sole-admin-device',
+    });
+    const soleAdminCtx = () =>
+      freshCriticalContext({
+        db,
+        serverApp: server.app,
+        tenantId: isoTenantId,
+        userId: soleAdminId,
+        email: soleEmail,
+        role: 'admin',
+        siteId: isoSiteId,
+        deviceId: registration.deviceId,
+      });
+
+    const closedShiftId = nanoid();
+    const activeShiftId = nanoid();
+    db.insert(employeeShifts)
+      .values([
+        {
+          id: closedShiftId,
+          tenantId: isoTenantId,
+          userId: soleAdminId,
+          siteId: isoSiteId,
+          clockedInAt: '2026-07-18T13:00:00.000Z',
+          clockedOutAt: '2026-07-18T21:00:00.000Z',
+          createdAt: '2026-07-18T13:00:00.000Z',
+          updatedAt: '2026-07-18T21:00:00.000Z',
+        },
+        {
+          id: activeShiftId,
+          tenantId: isoTenantId,
+          userId: soleAdminId,
+          siteId: isoSiteId,
+          clockedInAt: '2026-07-19T13:00:00.000Z',
+          clockedOutAt: null,
+          createdAt: '2026-07-19T13:00:00.000Z',
+          updatedAt: '2026-07-19T13:00:00.000Z',
+        },
+      ])
+      .run();
+
+    // Active admins exist in the default tenant, but tenant scoping must ignore them;
+    // inactiveAdminId in the same tenant is inactive and must not block the exception.
+    const listed = await appRouter.createCaller(soleAdminCtx()).employeeShifts.attendance.list({
+      fromDate: '2026-07-18',
+      toDate: '2026-07-20',
+    });
+    expect(listed.rows.find(row => row.id === closedShiftId)).toMatchObject({
+      canCorrect: true,
+      soleAdminSelfCorrection: true,
+    });
+    expect(listed.rows.find(row => row.id === activeShiftId)).toMatchObject({
+      canCorrect: false,
+      soleAdminSelfCorrection: false,
+    });
+
+    const created = await appRouter
+      .createCaller(soleAdminCtx())
+      .employeeShifts.attendance.corrections.create({
+        employeeShiftId: closedShiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-18',
+        startTime: '08:00',
+        endDate: '2026-07-18',
+        endTime: '16:30',
+        breaks: [],
+        reason: 'Ajuste de cierre propio como único administrador activo.',
+      });
+    expect(created.version).toBe(1);
+
+    const audit = db
+      .select({ metadata: auditLogs.metadata })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, isoTenantId),
+          eq(auditLogs.resourceId, closedShiftId),
+          eq(auditLogs.action, 'employee_shift.correct')
+        )
+      )
+      .get();
+    expect(audit?.metadata).toMatchObject({
+      selfCorrection: true,
+      soleAdminException: true,
+    });
+  });
+
+  it('rechaza correcciones con salida futura y acepta salida exacta igual a la hora actual', async () => {
+    const manager = await createEmployee('manager');
+    const cashier = await createEmployee('cashier');
+    const shiftId = insertClosedShift({
+      userId: cashier.id,
+      clockedInAt: '2026-07-20T13:00:00.000Z',
+      clockedOutAt: '2026-07-20T21:00:00.000Z',
+    });
+
+    // Router call rejects far future.
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: shiftId,
+        expectedVersion: 0,
+        startDate: '2030-11-15',
+        startTime: '08:00',
+        endDate: '2030-11-15',
+        endTime: '16:00',
+        breaks: [],
+        reason: 'Intento de registrar asistencia en fecha futura.',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_FUTURE' }),
+    });
+
+    // Direct service call with deterministic clock: +1 min rejected, exact === now accepted.
+    const timeZone = (
+      await appRouter.createCaller(manager.fresh()).employeeShifts.attendance.list({
+        fromDate: '2026-07-20',
+        toDate: '2026-07-21',
+        userId: cashier.id,
+      })
+    ).timeZone;
+    const fixedNow = new Date(zonedWallTimeToIso('2026-07-20', '16:00', timeZone));
+    await expect(
+      createEmployeeAttendanceCorrection(
+        {
+          db,
+          tenantId,
+          actor: { id: manager.id, role: 'manager' },
+          operationId: nanoid(),
+          now: () => fixedNow,
+        },
+        {
+          employeeShiftId: shiftId,
+          expectedVersion: 0,
+          startDate: '2026-07-20',
+          startTime: '08:00',
+          endDate: '2026-07-20',
+          endTime: '16:01',
+          breaks: [],
+          reason: 'Salida un minuto después del reloj del servidor.',
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_FUTURE' }),
+    });
+
+    const exactNow = await createEmployeeAttendanceCorrection(
+      {
+        db,
+        tenantId,
+        actor: { id: manager.id, role: 'manager' },
+        operationId: nanoid(),
+        now: () => fixedNow,
+      },
+      {
+        employeeShiftId: shiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-20',
+        startTime: '08:00',
+        endDate: '2026-07-20',
+        endTime: '16:00',
+        breaks: [],
+        reason: 'Salida exacta al momento actual del servidor.',
+      }
+    );
+    expect(exactNow.version).toBe(1);
+    expect(exactNow.createdAt).toBe(fixedNow.toISOString());
+  });
+
+  it('bloquea traslapes con turnos efectivos, activos o de otra sede y permite contiguos, nocturnos y sub-minuto', async () => {
+    const manager = await createEmployee('manager');
+    const cashier = await createEmployee('cashier');
+    const otherCashier = await createEmployee('cashier');
+    const timeZone = (
+      await appRouter.createCaller(manager.fresh()).employeeShifts.attendance.list({
+        fromDate: '2026-07-21',
+        toDate: '2026-07-22',
+        userId: cashier.id,
+      })
+    ).timeZone;
+    const at = (date: string, time: string, seconds = 0) =>
+      new Date(
+        Date.parse(zonedWallTimeToIso(date, time, timeZone)) + seconds * 1_000
+      ).toISOString();
+
+    // Second site in the same tenant for cross-site overlap coverage.
+    const secondSiteId = nanoid();
+    const companyRow = db
+      .select({ companyId: sites.companyId })
+      .from(sites)
+      .where(eq(sites.id, siteId))
+      .get();
+    const nowIso = new Date().toISOString();
+    db.insert(sites)
+      .values({
+        id: secondSiteId,
+        tenantId,
+        companyId: companyRow!.companyId,
+        name: 'Sede Norte Traslape',
+        isActive: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .run();
+
+    const shiftA = insertClosedShift({
+      userId: cashier.id,
+      clockedInAt: at('2026-07-21', '08:00'),
+      clockedOutAt: at('2026-07-21', '12:00'),
+    });
+    const shiftBIn = at('2026-07-21', '13:00');
+    const shiftBOut = at('2026-07-21', '17:00');
+    const shiftB = insertClosedShift({
+      userId: cashier.id,
+      clockedInAt: shiftBIn,
+      clockedOutAt: shiftBOut,
+    });
+    const shiftOtherSiteIn = at('2026-07-22', '08:00');
+    const shiftOtherSiteOut = at('2026-07-22', '12:00');
+    const shiftOtherSite = insertClosedShift({
+      userId: cashier.id,
+      siteId: secondSiteId,
+      clockedInAt: shiftOtherSiteIn,
+      clockedOutAt: shiftOtherSiteOut,
+    });
+    // Another employee's shift in the same window must never conflict.
+    insertClosedShift({
+      userId: otherCashier.id,
+      clockedInAt: at('2026-07-21', '08:00'),
+      clockedOutAt: at('2026-07-21', '17:00'),
+    });
+
+    // (a) Overlap against uncorrected closed shiftB.
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: shiftA,
+        expectedVersion: 0,
+        startDate: '2026-07-21',
+        startTime: '08:00',
+        endDate: '2026-07-21',
+        endTime: '14:00',
+        breaks: [],
+        reason: 'Intento de extender turno A sobre turno B.',
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      cause: expect.objectContaining({
+        errorCode: 'EMPLOYEE_SHIFT_CORRECTION_OVERLAP',
+        details: {
+          conflictingShiftId: shiftB,
+          conflictingClockedInAt: shiftBIn,
+          conflictingClockedOutAt: shiftBOut,
+        },
+      }),
+    });
+
+    // Contiguous end === next start (13:00 === 13:00) is valid.
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: shiftA,
+        expectedVersion: 0,
+        startDate: '2026-07-21',
+        startTime: '08:00',
+        endDate: '2026-07-21',
+        endTime: '13:00',
+        breaks: [],
+        reason: 'Turno A contiguo exacto al inicio del turno B.',
+      })
+    ).resolves.toMatchObject({ version: 1 });
+
+    // (b) Move shiftB to 14:00-18:00 (v1) then to 15:00-19:00 (v2):
+    // neither raw (13:00-17:00) nor superseded v1 (14:00-18:00) should cause false positives on 13:00-15:00,
+    // while overlapping effective v2 (15:00-19:00) must reject.
+    await appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+      employeeShiftId: shiftB,
+      expectedVersion: 0,
+      startDate: '2026-07-21',
+      startTime: '14:00',
+      endDate: '2026-07-21',
+      endTime: '18:00',
+      breaks: [],
+      reason: 'Primera corrección del turno B para mover su horario.',
+    });
+    await appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+      employeeShiftId: shiftB,
+      expectedVersion: 1,
+      startDate: '2026-07-21',
+      startTime: '15:00',
+      endDate: '2026-07-21',
+      endTime: '19:00',
+      breaks: [],
+      reason: 'Segunda corrección del turno B que reemplaza la versión 1.',
+    });
+
+    // Extending shiftA into 08:00-15:00 touches v2 boundary (valid; raw and v1 must not false-positive).
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: shiftA,
+        expectedVersion: 1,
+        startDate: '2026-07-21',
+        startTime: '08:00',
+        endDate: '2026-07-21',
+        endTime: '15:00',
+        breaks: [],
+        reason: 'Ampliación contigua al nuevo horario efectivo v2 de B.',
+      })
+    ).resolves.toMatchObject({ version: 2 });
+
+    // Extending shiftA into 15:30 overlaps shiftB's effective v2 window.
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: shiftA,
+        expectedVersion: 2,
+        startDate: '2026-07-21',
+        startTime: '08:00',
+        endDate: '2026-07-21',
+        endTime: '15:30',
+        breaks: [],
+        reason: 'Intento de traslape contra versión efectiva v2 de B.',
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      cause: expect.objectContaining({
+        errorCode: 'EMPLOYEE_SHIFT_CORRECTION_OVERLAP',
+        details: {
+          conflictingShiftId: shiftB,
+          conflictingClockedInAt: at('2026-07-21', '15:00'),
+          conflictingClockedOutAt: at('2026-07-21', '19:00'),
+        },
+      }),
+    });
+
+    // (d) Cross-site overlap on the next day (shiftOtherSite is 08:00-12:00 on 2026-07-22).
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: shiftB,
+        expectedVersion: 2,
+        startDate: '2026-07-22',
+        startTime: '07:00',
+        endDate: '2026-07-22',
+        endTime: '09:00',
+        breaks: [],
+        reason: 'Intento de traslape con turno en otra sede del negocio.',
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      cause: expect.objectContaining({
+        errorCode: 'EMPLOYEE_SHIFT_CORRECTION_OVERLAP',
+        details: {
+          conflictingShiftId: shiftOtherSite,
+          conflictingClockedInAt: shiftOtherSiteIn,
+          conflictingClockedOutAt: shiftOtherSiteOut,
+        },
+      }),
+    });
+
+    // Overnight shift crossing midnight succeeds when non-overlapping (2026-07-22 22:00 -> 2026-07-23 06:00).
+    const overnightShift = insertClosedShift({
+      userId: cashier.id,
+      clockedInAt: at('2026-07-23', '00:00'),
+      clockedOutAt: at('2026-07-23', '06:00'),
+    });
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: overnightShift,
+        expectedVersion: 0,
+        startDate: '2026-07-22',
+        startTime: '22:00',
+        endDate: '2026-07-23',
+        endTime: '06:00',
+        breaks: [],
+        reason: 'Ajuste de turno nocturno que cruza medianoche sin traslape.',
+      })
+    ).resolves.toMatchObject({ version: 1 });
+
+    // (c) Active/open shift overlap (clockedOutAt === null).
+    const openShiftId = nanoid();
+    const openStart = at('2026-07-24', '08:00');
+    db.insert(employeeShifts)
+      .values({
+        id: openShiftId,
+        tenantId,
+        userId: cashier.id,
+        siteId,
+        clockedInAt: openStart,
+        clockedOutAt: null,
+        createdAt: openStart,
+        updatedAt: openStart,
+      })
+      .run();
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: overnightShift,
+        expectedVersion: 1,
+        startDate: '2026-07-24',
+        startTime: '07:00',
+        endDate: '2026-07-24',
+        endTime: '09:00',
+        breaks: [],
+        reason: 'Intento de traslape contra un turno actualmente abierto.',
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      cause: expect.objectContaining({
+        errorCode: 'EMPLOYEE_SHIFT_CORRECTION_OVERLAP',
+        details: {
+          conflictingShiftId: openShiftId,
+          conflictingClockedInAt: openStart,
+          conflictingClockedOutAt: null,
+        },
+      }),
+    });
+
+    // Sub-minute back-to-back punches + untouched sub-minute break must preserve instants.
+    const subMinCashier = await createEmployee('cashier');
+    insertClosedShift({
+      userId: subMinCashier.id,
+      clockedInAt: at('2026-07-25', '08:00'),
+      clockedOutAt: at('2026-07-25', '12:00', 32),
+    });
+    const subMinIn = at('2026-07-25', '12:00', 50);
+    const subMinOut = at('2026-07-25', '16:00', 10);
+    const subMinBreakStart = at('2026-07-25', '13:00', 5);
+    const subMinBreakEnd = at('2026-07-25', '13:00', 40);
+    const subMinShiftB = insertClosedShift({
+      userId: subMinCashier.id,
+      clockedInAt: subMinIn,
+      clockedOutAt: subMinOut,
+      breakStart: subMinBreakStart,
+      breakEnd: subMinBreakEnd,
+    });
+    const existingBreak = db
+      .select({ id: employeeShiftBreaks.id })
+      .from(employeeShiftBreaks)
+      .where(eq(employeeShiftBreaks.employeeShiftId, subMinShiftB))
+      .get();
+
+    const subMinCorrection = await appRouter
+      .createCaller(manager.fresh())
+      .employeeShifts.attendance.corrections.create({
+        employeeShiftId: subMinShiftB,
+        expectedVersion: 0,
+        startDate: '2026-07-25',
+        startTime: '12:00',
+        endDate: '2026-07-25',
+        endTime: '16:00',
+        breaks: [
+          {
+            id: existingBreak!.id,
+            startDate: '2026-07-25',
+            startTime: '13:00',
+            endDate: '2026-07-25',
+            endTime: '13:00',
+          },
+          {
+            startDate: '2026-07-25',
+            startTime: '14:00',
+            endDate: '2026-07-25',
+            endTime: '14:15',
+          },
+        ],
+        reason: 'Se agrega segunda pausa sin alterar los límites sub-minuto.',
+      });
+    expect(subMinCorrection.clockedInAt).toBe(subMinIn);
+    expect(subMinCorrection.clockedOutAt).toBe(subMinOut);
+    expect(subMinCorrection.breaks[0]).toEqual({
+      id: existingBreak!.id,
+      startedAt: subMinBreakStart,
+      endedAt: subMinBreakEnd,
+    });
+
+    // Legacy overlapping shifts can be repaired by moving one shift out of the other's window.
+    const legacyCashier = await createEmployee('cashier');
+    const legacyShift1 = insertClosedShift({
+      userId: legacyCashier.id,
+      clockedInAt: at('2026-07-26', '08:00'),
+      clockedOutAt: at('2026-07-26', '14:00'),
+    });
+    insertClosedShift({
+      userId: legacyCashier.id,
+      clockedInAt: at('2026-07-26', '12:00'),
+      clockedOutAt: at('2026-07-26', '17:00'),
+    });
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: legacyShift1,
+        expectedVersion: 0,
+        startDate: '2026-07-26',
+        startTime: '08:00',
+        endDate: '2026-07-26',
+        endTime: '12:00',
+        breaks: [],
+        reason: 'Reparación de traslape histórico dejando ambos turnos contiguos.',
+      })
+    ).resolves.toMatchObject({ version: 1 });
   });
 });

@@ -22,7 +22,11 @@ import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { onErrorToast } from '@/lib/mutationHelpers';
-import { translateServerError } from '@/lib/translateServerError';
+import {
+  extractServerErrorCode,
+  extractServerErrorDetails,
+  translateServerError,
+} from '@/lib/translateServerError';
 import {
   buildSemanticFilename,
   downloadFile,
@@ -39,6 +43,7 @@ import {
   formatDuration,
 } from './attendanceFormat';
 import { buildAttendanceAccountingWorkbook, buildAttendancePayrollCsv } from './attendanceExport';
+import { calendarDateAt } from './scheduleDate';
 export type AttendanceRow =
   inferRouterOutputs<AppRouter>['employeeShifts']['attendance']['list']['rows'][number];
 interface TeamAttendancePanelProps {
@@ -204,7 +209,16 @@ function AttendanceCard({
 
       <div className="mt-4 flex flex-wrap gap-2 border-t border-secondary-200 pt-3">
         {row.status === 'closed' && row.clockedOutAt && (
-          <Button type="button" onClick={() => onCorrect(row)} variant="outline" size="compact">
+          <Button
+            type="button"
+            disabled={row.canCorrect === false}
+            aria-describedby={
+              row.canCorrect === false ? `attendance-self-forbidden-${row.id}` : undefined
+            }
+            onClick={() => onCorrect(row)}
+            variant="outline"
+            size="compact"
+          >
             <PencilLine aria-hidden="true" />
             {t('attendance.correction.action')}
           </Button>
@@ -222,6 +236,12 @@ function AttendanceCard({
           </Button>
         )}
       </div>
+
+      {row.status === 'closed' && row.clockedOutAt && row.canCorrect === false && (
+        <p id={`attendance-self-forbidden-${row.id}`} className="mt-2 text-xs text-secondary-600">
+          {t('attendance.correction.selfForbiddenNotice')}
+        </p>
+      )}
 
       {row.correction && (
         <div className="mt-3 rounded-xl bg-warning-50 p-3 text-xs text-warning-950">
@@ -289,7 +309,9 @@ export function TeamAttendancePanel({
   const toast = useToast();
   const utils = trpc.useUtils();
   const [page, setPage] = useState(1);
-  const [correctingRow, setCorrectingRow] = useState<AttendanceRow | null>(null);
+  const [correcting, setCorrecting] = useState<{ row: AttendanceRow; maxDate: string } | null>(
+    null
+  );
   const [exporting, setExporting] = useState<AttendanceExportFormat | null>(null);
   const query = trpc.employeeShifts.attendance.list.useQuery(
     {
@@ -319,15 +341,52 @@ export function TeamAttendancePanel({
   const correctionMutation = useCriticalMutation('employeeShifts.attendance.corrections.create', {
     onSuccess: async () => {
       await utils.employeeShifts.attendance.list.invalidate();
-      setCorrectingRow(null);
+      correctionMutation.reset?.();
+      setCorrecting(null);
       toast.success({
         title: t('schedule:attendance.correction.saved'),
       });
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'schedule:attendance.correction.saveError',
-    }),
   });
+  const correctionError = (() => {
+    if (!correctionMutation.error) return null;
+    const base = translateServerError(
+      correctionMutation.error,
+      t,
+      t('schedule:attendance.correction.saveError')
+    );
+    if (extractServerErrorCode(correctionMutation.error) !== 'EMPLOYEE_SHIFT_CORRECTION_OVERLAP') {
+      return base;
+    }
+    const details = extractServerErrorDetails(correctionMutation.error);
+    if (typeof details?.conflictingClockedInAt !== 'string') return base;
+    const start = formatAttendanceDateTime(details.conflictingClockedInAt, timeZone, activeLocale);
+    let end: string;
+    if (typeof details.conflictingClockedOutAt === 'string') {
+      const endMs = Date.parse(details.conflictingClockedOutAt);
+      const roundedEndIso =
+        Number.isFinite(endMs) && endMs % 60_000 !== 0
+          ? new Date(Math.ceil(endMs / 60_000) * 60_000).toISOString()
+          : details.conflictingClockedOutAt;
+      end = formatAttendanceDateTime(roundedEndIso, timeZone, activeLocale);
+    } else {
+      end = t('schedule:attendance.labels.inProgress');
+    }
+    return `${base} ${t('schedule:attendance.correction.conflictWindow', { start, end })}`;
+  })();
+  const openCorrection = (row: AttendanceRow) => {
+    correctionMutation.reset?.();
+    const serverNowMs = result?.generatedAt ? Date.parse(result.generatedAt) : Number.NaN;
+    const maxDate = calendarDateAt(
+      new Date(Number.isFinite(serverNowMs) ? Math.max(Date.now(), serverNowMs) : Date.now()),
+      timeZone
+    );
+    setCorrecting({ row, maxDate });
+  };
+  const closeCorrection = () => {
+    correctionMutation.reset?.();
+    setCorrecting(null);
+  };
   const exportQuery = trpc.employeeShifts.attendance.export.useQuery(
     {
       fromDate,
@@ -395,10 +454,10 @@ export function TeamAttendancePanel({
     }
   };
   const submitCorrection = (values: AttendanceCorrectionFormValues) => {
-    if (!correctingRow) return;
+    if (!correcting) return;
     correctionMutation.mutate({
-      employeeShiftId: correctingRow.id,
-      expectedVersion: correctingRow.correction?.version ?? 0,
+      employeeShiftId: correcting.row.id,
+      expectedVersion: correcting.row.correction?.version ?? 0,
       ...values,
       reason: values.reason.trim(),
     });
@@ -571,7 +630,7 @@ export function TeamAttendancePanel({
                 timeZone={timeZone}
                 locale={activeLocale}
                 observedAt={result?.generatedAt ?? row.clockedOutAt ?? row.clockedInAt}
-                onCorrect={setCorrectingRow}
+                onCorrect={openCorrection}
               />
             ))}
           </div>
@@ -617,17 +676,20 @@ export function TeamAttendancePanel({
           </nav>
         )}
       </section>
-      {correctingRow?.clockedOutAt && (
+      {correcting?.row.clockedOutAt && (
         <AttendanceCorrectionModal
-          key={`${correctingRow.id}-${correctingRow.correction?.version ?? 0}`}
+          key={`${correcting.row.id}-${correcting.row.correction?.version ?? 0}`}
           isOpen
           isSaving={correctionMutation.isPending}
-          employeeName={correctingRow.userName}
-          clockedInAt={correctingRow.clockedInAt}
-          clockedOutAt={correctingRow.clockedOutAt}
-          breaks={correctingRow.breaks}
+          isSoleAdminSelfCorrection={Boolean(correcting.row.soleAdminSelfCorrection)}
+          error={correctionError}
+          maxDate={correcting.maxDate}
+          employeeName={correcting.row.userName}
+          clockedInAt={correcting.row.clockedInAt}
+          clockedOutAt={correcting.row.clockedOutAt}
+          breaks={correcting.row.breaks}
           timeZone={timeZone}
-          onClose={() => setCorrectingRow(null)}
+          onClose={closeCorrection}
           onSubmit={submitCorrection}
         />
       )}
