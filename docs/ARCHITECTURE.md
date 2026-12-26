@@ -747,6 +747,13 @@ already-spent loyalty debt, but a later redemption or negative adjustment
 cannot deepen it. Accounting exports and day close classify both tenders as
 customer liabilities rather than external cash.
 
+A resolved transfer difference never rewrites the sale in the accounting
+export: an accepted shortfall or a kept surplus is a separate voucher dated by
+its resolution, so resolving it later never changes a filed period. A later void
+reverses the shortfall on the void date, and the invoice file always keeps the
+invoice value. When audit retention has erased a resolution, its amount is gone:
+the export names the affected sales instead of omitting the difference silently.
+
 Partial refunds apportion each new amount against the remaining capacity of
 the original tenders, using exact integer-cent cumulative boundaries. They
 never recompute or decrease a previously persisted refund allocation. Each

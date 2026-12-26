@@ -63,6 +63,11 @@ export const accountingVouchersInput = z
     to: accountingCalendarDay,
     siteId: z.string().min(1).optional(),
     /**
+     * Opt-in for the `transfer_*` kinds: a page loaded before they existed
+     * books any unknown kind as a sale, which posts a shortfall backwards.
+     */
+    includeTransferDifferences: z.boolean().optional(),
+    /**
      * Hard cap on returned vouchers. The accounting export is a
      * month-at-a-time workflow; the UI blocks exporting when the cap is
      * hit rather than silently shipping a truncated period.
@@ -105,6 +110,8 @@ export const accountingPucAccountsInput = z
     loyalty: accountingPucCode,
     refunds: accountingPucCode,
     rounding: accountingPucCode.optional(),
+    transferShortfall: accountingPucCode.optional(),
+    transferSurplus: accountingPucCode.optional(),
   })
   .strict();
 

@@ -46,7 +46,7 @@ const PENDING_STATUSES = ['pending', 'customer_reported', 'needs_reconciliation'
 /** The immutable audit action that records one deposit movement. */
 const DEPOSIT_AUDIT_ACTION = 'sale_payment.transfer_manual_confirmed';
 /** The immutable audit action that records a manager/admin reconciliation resolution. */
-const RESOLUTION_AUDIT_ACTION = 'sale_payment.transfer_reconciliation_resolved';
+export const RESOLUTION_AUDIT_ACTION = 'sale_payment.transfer_reconciliation_resolved';
 
 /**
  * Why a recorded deposit was never applied to its tender.
@@ -130,6 +130,7 @@ interface RecordedResolution {
   remainingAmount: number;
   surplusAmount: number;
   shortfallAcceptedAmount: number;
+  surplusResolvedAmount: number;
   idempotencyKey: string | null;
   voidedDepositKey: string | null;
   voidedAuditLogId: string | null;
@@ -199,6 +200,7 @@ function readResolutionPayload(
   const remaining = after?.['remainingAmount'];
   const surplus = after?.['surplusAmount'];
   const shortfall = after?.['shortfallAcceptedAmount'];
+  const surplusResolved = after?.['surplusResolvedAmount'];
   const idempotencyKey = after?.['idempotencyKey'];
   const voidedDepositKey = after?.['voidedDepositKey'];
   const voidedAuditLogId = after?.['voidedAuditLogId'];
@@ -222,6 +224,10 @@ function readResolutionPayload(
     shortfallAcceptedAmount:
       typeof shortfall === 'number' && Number.isFinite(shortfall) && shortfall > 0
         ? roundMoney(shortfall)
+        : 0,
+    surplusResolvedAmount:
+      typeof surplusResolved === 'number' && Number.isFinite(surplusResolved) && surplusResolved > 0
+        ? roundMoney(surplusResolved)
         : 0,
     idempotencyKey:
       typeof idempotencyKey === 'string' && idempotencyKey.length > 0 ? idempotencyKey : null,
@@ -339,6 +345,39 @@ export function readResolutionEffects(
     }
   }
   return effects;
+}
+
+/** Money a resolution left between a tender and the bank; `amount` is always positive. */
+export interface TransferDifference {
+  salePaymentId: string;
+  kind: 'shortfall' | 'surplus_kept';
+  amount: number;
+}
+
+/**
+ * The difference one resolution row books, or null when it books none: a
+ * refunded surplus nets to zero, and the other resolutions confirm no money.
+ */
+export function readTransferDifference(
+  after: Record<string, unknown> | null,
+  saleId: string
+): TransferDifference | null {
+  const parsed = readResolutionPayload(after, saleId);
+  if (parsed?.resolution === 'accept_shortfall' && parsed.shortfallAcceptedAmount > 0) {
+    return {
+      salePaymentId: parsed.salePaymentId,
+      kind: 'shortfall',
+      amount: parsed.shortfallAcceptedAmount,
+    };
+  }
+  if (parsed?.resolution === 'surplus_kept' && parsed.surplusResolvedAmount > 0) {
+    return {
+      salePaymentId: parsed.salePaymentId,
+      kind: 'surplus_kept',
+      amount: parsed.surplusResolvedAmount,
+    };
+  }
+  return null;
 }
 
 function findRecordedResolutionByKey(

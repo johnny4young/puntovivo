@@ -37,6 +37,10 @@ export interface AccountingPucAccounts {
   refunds: string;
   /** Rounding adjustment account (e.g. COP ajuste al peso). */
   rounding: string;
+  /** Expense for the part of a confirmed transfer the store accepted not to receive. */
+  transferShortfall: string;
+  /** Income for transfer money received above the tender and kept by the store. */
+  transferSurplus: string;
 }
 
 export interface AccountingExportSettings {
@@ -70,6 +74,8 @@ export const DEFAULT_ACCOUNTING_PUC_ACCOUNTS: AccountingPucAccounts = {
   loyalty: '280505',
   refunds: '417595',
   rounding: '429581',
+  transferShortfall: '539595',
+  transferSurplus: '429505',
 };
 
 function cloneDefaultAccounts(): AccountingPucAccounts {
@@ -110,6 +116,8 @@ function parseAccounts(raw: unknown): AccountingPucAccounts {
     loyalty: validAccountCode(candidate.loyalty, defaults.loyalty),
     refunds: validAccountCode(candidate.refunds, defaults.refunds),
     rounding: validAccountCode(candidate.rounding, defaults.rounding),
+    transferShortfall: validAccountCode(candidate.transferShortfall, defaults.transferShortfall),
+    transferSurplus: validAccountCode(candidate.transferSurplus, defaults.transferSurplus),
   };
 }
 
