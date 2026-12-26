@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import i18next from '@/i18n';
-import { formatCurrency, formatDateTime, formatNumber } from '@/lib/utils';
+import { formatCurrency, formatDateTime, formatNumber, setActiveTenantLocale } from '@/lib/utils';
 import type { Order } from '@/types';
 import {
   buildOrderDocumentHtml,
@@ -75,6 +75,7 @@ describe('orderPrinter', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     delete window.electron;
+    setActiveTenantLocale(null);
     await i18next.changeLanguage('en');
   });
 
@@ -278,8 +279,50 @@ describe('orderPrinter', () => {
     openSpy.mockClear();
     vi.spyOn(i18next, 'hasLoadedNamespace').mockReturnValue(false);
     const loadSpy = vi.spyOn(i18next, 'loadNamespaces').mockResolvedValue(undefined);
-    await printOrderDocument(makeOrder());
+    const coldPromise = printOrderDocument(makeOrder());
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    await coldPromise;
     expect(loadSpy).toHaveBeenCalledWith(['orders', 'common']);
     expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('mantiene coherencia entre líneas y totales en COP cuando existen costos o totales con centavos', async () => {
+    await i18next.changeLanguage('es');
+    setActiveTenantLocale({
+      locale: 'es-CO',
+      currency: 'COP',
+      displayDecimals: 0,
+      timezone: 'America/Bogota',
+      dateFormatShort: 'dd/MM/yyyy',
+    });
+
+    const baseItem = makeOrder().items![0]!;
+    const html = await buildOrderDocumentHtml(
+      makeOrder({
+        subtotal: 20.8,
+        total: 20.8,
+        items: [
+          { ...baseItem, id: 'order-item-1', quantity: 1, costPerUnit: 10.4, total: 10.4 },
+          { ...baseItem, id: 'order-item-2', quantity: 1, costPerUnit: 10.4, total: 10.4 },
+        ],
+      })
+    );
+    const parsed = parseDocument(html);
+    const lineTotals = readCells(parsed, 'tbody td.item-total');
+    const summaryValues = Array.from(
+      parsed.querySelectorAll('section.summary .summary-row span:last-child'),
+      el => (el.textContent ?? '').trim()
+    );
+
+    expect(lineTotals.every(cell => /,\d{2}$/.test(cell))).toBe(true);
+    expect(summaryValues.every(value => /,\d{2}$/.test(value))).toBe(true);
+    expect(lineTotals).toEqual([
+      formatCurrency(10.4, undefined, undefined, 2),
+      formatCurrency(10.4, undefined, undefined, 2),
+    ]);
+    expect(summaryValues).toEqual([
+      formatCurrency(20.8, undefined, undefined, 2),
+      formatCurrency(20.8, undefined, undefined, 2),
+    ]);
   });
 });

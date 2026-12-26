@@ -106,18 +106,22 @@ export interface QuotationShareLabels {
   formatMoreLines: (count: number) => string;
 }
 
-function formatLineItem(item: ShareableQuotation['items'][number], unnamedItem: string): string {
+function formatLineItem(
+  item: ShareableQuotation['items'][number],
+  unnamedItem: string,
+  fractionDigits?: number
+): string {
   const name = item.productName.trim() || item.productSku.trim() || unnamedItem;
   const unit = item.unitAbbreviation?.trim() ? ` ${item.unitAbbreviation.trim()}` : '';
   const unitDetailParts: string[] = [];
   if (item.quantity !== 1 || item.discount > 0) {
-    unitDetailParts.push(formatCurrency(item.unitPrice));
+    unitDetailParts.push(formatCurrency(item.unitPrice, undefined, undefined, fractionDigits));
   }
   if (item.discount > 0) {
     unitDetailParts.push(`-${formatNumber(item.discount)}%`);
   }
   const detail = unitDetailParts.length > 0 ? ` (${unitDetailParts.join(', ')})` : '';
-  return `• ${name} × ${formatNumber(item.quantity)}${unit}${detail} — ${formatCurrency(item.total)}`;
+  return `• ${name} × ${formatNumber(item.quantity)}${unit}${detail} — ${formatCurrency(item.total, undefined, undefined, fractionDigits)}`;
 }
 
 function composeQuotationShareText(
@@ -145,9 +149,15 @@ function composeQuotationShareText(
     lines.push(`${labels.customer}: ${customer}`);
   }
 
+  const summaryFractionDigits = resolveSummaryFractionDigits([
+    ...quotation.items.flatMap(item => [item.unitPrice, item.total]),
+    ...(quotation.taxAmount > 0 ? [quotation.subtotal, quotation.taxAmount] : []),
+    quotation.total,
+  ]);
+
   const itemLines = quotation.items
     .slice(0, visibleItemsCount)
-    .map(item => formatLineItem(item, labels.unnamedItem));
+    .map(item => formatLineItem(item, labels.unnamedItem, summaryFractionDigits));
   const omittedCount = Math.max(0, quotation.items.length - visibleItemsCount);
   if (omittedCount > 0) {
     itemLines.push(labels.formatMoreLines(omittedCount));
@@ -158,11 +168,6 @@ function composeQuotationShareText(
 
   lines.push('');
   if (quotation.taxAmount > 0) {
-    const summaryFractionDigits = resolveSummaryFractionDigits([
-      quotation.subtotal,
-      quotation.taxAmount,
-      quotation.total,
-    ]);
     lines.push(
       `${labels.subtotal}: ${formatCurrency(quotation.subtotal, undefined, undefined, summaryFractionDigits)}`
     );
@@ -173,7 +178,6 @@ function composeQuotationShareText(
       `${labels.total}: ${formatCurrency(quotation.total, undefined, undefined, summaryFractionDigits)}`
     );
   } else {
-    const summaryFractionDigits = resolveSummaryFractionDigits([quotation.total]);
     lines.push(
       `${labels.total}: ${formatCurrency(quotation.total, undefined, undefined, summaryFractionDigits)}`
     );

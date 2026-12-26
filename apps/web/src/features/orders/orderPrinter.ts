@@ -6,6 +6,7 @@ import {
   buildReceiptStyleTag,
   escapeHtml,
   printHtmlDocument,
+  resolveSummaryFractionDigits,
 } from '@/lib/receiptDocumentPrint';
 import type { Order } from '@/types';
 
@@ -79,7 +80,11 @@ export function canPrintOrder(order: Pick<Order, 'status'> | null | undefined): 
   return !!order && PRINTABLE_ORDER_STATUSES.includes(order.status);
 }
 
-function buildOrderRows(order: PrintableOrder, showReceiptProgress: boolean): string {
+function buildOrderRows(
+  order: PrintableOrder,
+  showReceiptProgress: boolean,
+  fractionDigits?: number
+): string {
   return (order.items ?? [])
     .map(item => {
       const productLabel = item.productName || item.productSku || item.productId;
@@ -107,8 +112,8 @@ function buildOrderRows(order: PrintableOrder, showReceiptProgress: boolean): st
           <td class="item-code">${escapeHtml(item.productSku ?? '')}</td>
           <td class="item-qty">${escapeHtml(formatNumber(item.quantity))}${unitCell}</td>
           ${progressCells}
-          <td class="item-cost">${escapeHtml(formatCurrency(item.costPerUnit))}</td>
-          <td class="item-total">${escapeHtml(formatCurrency(item.total))}</td>
+          <td class="item-cost">${escapeHtml(formatCurrency(item.costPerUnit, undefined, undefined, fractionDigits))}</td>
+          <td class="item-total">${escapeHtml(formatCurrency(item.total, undefined, undefined, fractionDigits))}</td>
         </tr>
       `;
     })
@@ -123,6 +128,13 @@ export function buildOrderDocumentHtmlSync(
   const language = i18next.resolvedLanguage ?? i18next.language ?? 'en';
   const items = order.items ?? [];
   const showReceiptProgress = order.status === 'partial_received';
+  const summaryFractionDigits = resolveSummaryFractionDigits([
+    ...items.flatMap(item => [item.costPerUnit, item.total]),
+    order.subtotal,
+    order.total,
+  ]);
+  const formatSummaryMoney = (amount: number) =>
+    escapeHtml(formatCurrency(amount, undefined, undefined, summaryFractionDigits));
   const businessHeader = buildBusinessHeaderHtml(order, {
     fallbackBrand: order.siteName,
     formatTaxId: value => t('orders:print.taxId', { value }),
@@ -210,7 +222,7 @@ export function buildOrderDocumentHtmlSync(
               </tr>
             </thead>
             <tbody>
-              ${buildOrderRows(order, showReceiptProgress)}
+              ${buildOrderRows(order, showReceiptProgress, summaryFractionDigits)}
             </tbody>
           </table>
 
@@ -219,11 +231,11 @@ export function buildOrderDocumentHtmlSync(
             <div class="summary-grid">
               <div class="summary-row">
                 <span class="muted">${escapeHtml(t('orders:print.totals.subtotal'))}</span>
-                <span>${escapeHtml(formatCurrency(order.subtotal))}</span>
+                <span>${formatSummaryMoney(order.subtotal)}</span>
               </div>
               <div class="summary-row total-row">
                 <span>${escapeHtml(t('orders:print.totals.total'))}</span>
-                <span>${escapeHtml(formatCurrency(order.total))}</span>
+                <span>${formatSummaryMoney(order.total)}</span>
               </div>
             </div>
           </section>

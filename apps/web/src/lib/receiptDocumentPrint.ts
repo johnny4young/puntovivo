@@ -1,4 +1,4 @@
-import { openHtmlInPrintWindow } from './printWindow';
+import { openBlankPrintWindow, openHtmlInPrintWindow } from './printWindow';
 
 /** Popup features for printable documents; `openHtmlInPrintWindow` strips the
  *  opener-hardening flags because they would hide a blocked popup from us. */
@@ -221,15 +221,33 @@ export async function printHtmlDocument({
     return;
   }
 
-  let printWindow: Window | null;
+  let printWindow: Window | null = null;
   try {
-    // Keep synchronous HTML builders on the click handler's user-activation
-    // stack so browsers do not treat window.open as an unsolicited popup.
+    // Open the popup synchronously before any await so browsers keep the
+    // click's user activation even when cold i18n namespaces must load first.
     const htmlOrPromise = buildHtml({ autoPrint: true });
-    const html = typeof htmlOrPromise === 'string' ? htmlOrPromise : await htmlOrPromise;
-    printWindow = openHtmlInPrintWindow(html, {
-      features: windowFeatures,
-    });
+    if (typeof htmlOrPromise === 'string') {
+      printWindow = openHtmlInPrintWindow(htmlOrPromise, {
+        features: windowFeatures,
+      });
+    } else {
+      const reservedWindow = openBlankPrintWindow({ features: windowFeatures });
+      if (!reservedWindow) {
+        void htmlOrPromise.catch(() => undefined);
+      } else {
+        let html: string;
+        try {
+          html = await htmlOrPromise;
+        } catch (error) {
+          reservedWindow.close();
+          throw error;
+        }
+        printWindow = openHtmlInPrintWindow(html, {
+          features: windowFeatures,
+          targetWindow: reservedWindow,
+        });
+      }
+    }
   } catch {
     throw createError('unknown', unknownErrorMessage);
   }

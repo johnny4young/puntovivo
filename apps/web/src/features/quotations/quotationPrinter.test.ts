@@ -259,6 +259,52 @@ describe('quotationPrinter', () => {
     expect(wholeTotal).toBe(107_100);
   });
 
+  it('mantiene coherencia entre totales de línea y total general en COP cuando las líneas tienen centavos', async () => {
+    await i18next.changeLanguage('es');
+    setActiveTenantLocale({
+      locale: 'es-CO',
+      currency: 'COP',
+      displayDecimals: 0,
+      timezone: 'America/Bogota',
+      dateFormatShort: 'dd/MM/yyyy',
+    });
+
+    const base = buildSplitQuotation({
+      priceIncludesTax: false,
+      quantity: 1,
+      unitPrice: 1_130.5,
+      discount: 0,
+      taxRate: 0,
+    });
+    const twoLineQuote: QuotationDetail = {
+      ...base,
+      subtotal: 2_261,
+      taxAmount: 0,
+      total: 2_261,
+      items: [
+        base.items[0]!,
+        {
+          ...base.items[0]!,
+          id: 'line-2',
+          productName: 'Tea Leaves',
+        },
+      ],
+    };
+
+    const html = await buildQuotationReceiptHtml(twoLineQuote);
+    const parsed = parseDocument(html);
+    const lineTotals = readCells(parsed, 'tbody td.item-total');
+    const summaryRows = readSummaryRows(parsed);
+    const totalRow = summaryRows.find(row => row.isTotal)!;
+
+    expect(lineTotals.every(cell => /,\d{2}$/.test(cell))).toBe(true);
+    expect(/,\d{2}$/.test(totalRow.value)).toBe(true);
+    const sumOfLines = lineTotals.reduce((acc, cell) => acc + parseLocaleMoney(cell, ','), 0);
+    expect(Math.round(sumOfLines * 100)).toBe(
+      Math.round(parseLocaleMoney(totalRow.value, ',') * 100)
+    );
+  });
+
   it('omite la columna de descuento cuando ninguna línea tiene descuento', async () => {
     const html = await buildQuotationReceiptHtml(buildSplitQuotation({ discount: 0 }));
     const parsed = parseDocument(html);
@@ -451,7 +497,9 @@ describe('quotationPrinter', () => {
     openSpy.mockClear();
     vi.spyOn(i18next, 'hasLoadedNamespace').mockReturnValue(false);
     const loadSpy = vi.spyOn(i18next, 'loadNamespaces').mockResolvedValue(undefined);
-    await printQuotationReceipt(buildSplitQuotation());
+    const coldPromise = printQuotationReceipt(buildSplitQuotation());
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    await coldPromise;
     expect(loadSpy).toHaveBeenCalledWith(['quotations', 'common']);
     expect(openSpy).toHaveBeenCalledTimes(1);
   });

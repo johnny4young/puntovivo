@@ -1,7 +1,15 @@
-import { describe, expect, it, vi } from 'vitest';
-import { buildBusinessHeaderHtml, resolveSummaryFractionDigits } from './receiptDocumentPrint';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildBusinessHeaderHtml,
+  printHtmlDocument,
+  resolveSummaryFractionDigits,
+} from './receiptDocumentPrint';
 
 describe('receiptDocumentPrint', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete window.electron;
+  });
   describe('buildBusinessHeaderHtml', () => {
     it('renderiza los datos del negocio escapados en HTML sin emitir Puntovivo', () => {
       const formatTaxId = vi.fn((value: string) => `Identificación tributaria ${value}`);
@@ -72,6 +80,58 @@ describe('receiptDocumentPrint', () => {
       expect(resolveSummaryFractionDigits([100.00000000000001, 200])).toBeUndefined();
       expect(resolveSummaryFractionDigits([8_460.5, 1_607.5, 10_068])).toBe(2);
       expect(resolveSummaryFractionDigits([75_630.25, 14_369.75, 90_000])).toBe(2);
+    });
+  });
+
+  describe('printHtmlDocument', () => {
+    it('abre la ventana emergente de forma síncrona antes de resolver buildHtml asíncrono y la cierra si falla', async () => {
+      const replace = vi.fn();
+      const close = vi.fn();
+      const popup = {
+        opener: window,
+        location: { replace },
+        close,
+      } as unknown as Window;
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(popup);
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:async-doc');
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+      let resolveHtml!: (html: string) => void;
+      const pendingHtml = new Promise<string>(resolve => {
+        resolveHtml = resolve;
+      });
+
+      const printPromise = printHtmlDocument({
+        buildHtml: () => pendingHtml,
+        createError: (code, message) => Object.assign(new Error(message), { code }),
+        desktopBridgeFailedMessage: 'desktop failed',
+        unknownErrorMessage: 'unknown failed',
+      });
+
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(replace).not.toHaveBeenCalled();
+
+      resolveHtml('<html><head></head><body>ok</body></html>');
+      await printPromise;
+
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(popup.opener).toBeNull();
+      expect(replace).toHaveBeenCalledWith('blob:async-doc');
+      expect(close).not.toHaveBeenCalled();
+
+      openSpy.mockClear();
+      close.mockClear();
+      await expect(
+        printHtmlDocument({
+          buildHtml: () => Promise.reject(new Error('namespace failed')),
+          createError: (code, message) => Object.assign(new Error(message), { code }),
+          desktopBridgeFailedMessage: 'desktop failed',
+          unknownErrorMessage: 'unknown failed',
+        })
+      ).rejects.toMatchObject({ code: 'unknown', message: 'unknown failed' });
+
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
     });
   });
 });

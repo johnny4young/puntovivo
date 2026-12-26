@@ -56,20 +56,26 @@ export class QuotationPrintError extends Error {
   }
 }
 
-function buildQuotationRows(items: PrintableQuotation['items'], hasLineDiscounts: boolean): string {
+function buildQuotationRows(
+  items: PrintableQuotation['items'],
+  hasLineDiscounts: boolean,
+  fractionDigits?: number
+): string {
   return items
     .map(item => {
       const productLabel = item.productName || item.productSku || item.productId;
       const description = escapeHtml(productLabel);
       const quantity = escapeHtml(formatNumber(item.quantity));
-      const unitPrice = escapeHtml(formatCurrency(item.unitPrice));
+      const unitPrice = escapeHtml(
+        formatCurrency(item.unitPrice, undefined, undefined, fractionDigits)
+      );
       const discountCell = hasLineDiscounts
         ? `\n          <td class="item-discount">${escapeHtml(
             item.discount > 0 ? `${formatNumber(item.discount)}%` : '—'
           )}</td>`
         : '';
       const taxLabel = formatQuotationTaxLabel(item);
-      const total = escapeHtml(formatCurrency(item.total));
+      const total = escapeHtml(formatCurrency(item.total, undefined, undefined, fractionDigits));
 
       return `
         <tr>
@@ -137,6 +143,7 @@ export function buildQuotationReceiptHtmlSync(
 
   const taxRows = buildTaxSummaryRows(quotation, t('quotations:print.totals.tax'));
   const summaryFractionDigits = resolveSummaryFractionDigits([
+    ...items.flatMap(item => [item.unitPrice, item.total]),
     quotation.subtotal,
     ...taxRows.map(row => row.amount),
     quotation.total,
@@ -225,7 +232,7 @@ export function buildQuotationReceiptHtmlSync(
               </tr>
             </thead>
             <tbody>
-              ${buildQuotationRows(items, hasLineDiscounts)}
+              ${buildQuotationRows(items, hasLineDiscounts, summaryFractionDigits)}
             </tbody>
           </table>
 

@@ -195,6 +195,47 @@ describe('quotationShare', () => {
     }
   });
 
+  it('mantiene coherencia entre líneas con centavos y Total en COP incluso cuando el impuesto es cero', () => {
+    setActiveTenantLocale({
+      locale: 'es-CO',
+      currency: 'COP',
+      displayDecimals: 0,
+      timezone: 'America/Bogota',
+      dateFormatShort: 'dd/MM/yyyy',
+    });
+
+    const base = makeQuotation({}, { quantity: 1, unitPrice: 1_130.5, discount: 0, taxRate: 0 });
+    const quote: ShareableQuotation = {
+      ...base,
+      subtotal: 2_261,
+      taxAmount: 0,
+      total: 2_261,
+      items: [
+        base.items[0]!,
+        {
+          ...base.items[0]!,
+          id: 'item-2',
+          productName: 'Broca 1/2"',
+        },
+      ],
+    };
+
+    const text = buildQuotationShareText(quote, ES_LABELS, CONTEXT);
+    const itemTotals = text
+      .split('\n')
+      .filter(line => line.startsWith('• '))
+      .map(line => line.split(' — ')[1]!);
+    const totalValue = text
+      .split('\n')
+      .find(line => line.startsWith('Total: '))!
+      .slice('Total: '.length);
+
+    expect(itemTotals.every(amount => /,\d{2}$/.test(amount))).toBe(true);
+    expect(/,\d{2}$/.test(totalValue)).toBe(true);
+    const sumOfLines = itemTotals.reduce((acc, amount) => acc + parseLocaleMoney(amount, ','), 0);
+    expect(Math.round(sumOfLines * 100)).toBe(Math.round(parseLocaleMoney(totalValue, ',') * 100));
+  });
+
   it('omite Subtotal e Impuestos redundantes cuando el impuesto es cero pero conserva el descuento en la línea', () => {
     const text = buildQuotationShareText(
       makeQuotation({}, { taxRate: 0, discount: 10 }),
