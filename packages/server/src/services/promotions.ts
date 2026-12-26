@@ -25,6 +25,7 @@ import { assertTenantBusinessClockCurrent } from './pharmacy/business-clock.js';
 import { enqueueSyncInTransaction, type EnqueueSyncContext } from './sync/enqueue.js';
 import {
   calculateTaxComponentSnapshots,
+  distributeTaxComponentRemainder,
   type TaxComponentDefinition,
   type TaxComponentSnapshot,
 } from './tax-components.js';
@@ -1024,46 +1025,14 @@ function scaleLineToTargetTotal(
   const totalRate = components.reduce((sum, component) => sum + component.taxRate, 0);
   const lineBase = totalRate > 0 ? roundMoney(safeTotal / (1 + totalRate / 100)) : safeTotal;
   const lineTax = roundMoney(safeTotal - lineBase);
-  const snapshots: TaxComponentSnapshot[] = components.map(component => ({
-    ...component,
-    taxableAmount: lineBase,
-    taxAmount: totalRate > 0 ? roundMoney(lineBase * (component.taxRate / 100)) : 0,
-  }));
-  const allocated = snapshots.reduce((sum, component) => roundMoney(sum + component.taxAmount), 0);
-  const remainder = roundMoney(lineTax - allocated);
-  if (remainder > 0 && snapshots.length > 0) {
-    let target = 0;
-    for (let index = 1; index < snapshots.length; index += 1) {
-      if (snapshots[index]!.taxRate > snapshots[target]!.taxRate) target = index;
-    }
-    snapshots[target] = {
-      ...snapshots[target]!,
-      taxAmount: roundMoney(snapshots[target]!.taxAmount + remainder),
-    };
-  } else if (remainder < 0 && snapshots.length > 0) {
-    // Subtract negative remainders in 1-cent steps only from positive components so
-    // multi-component rounding never produces a negative tax_amount row.
-    const order = snapshots
-      .map((snapshot, index) => ({ index, taxRate: snapshot.taxRate }))
-      .sort((a, b) => b.taxRate - a.taxRate || a.index - b.index)
-      .map(entry => entry.index);
-    let centsToRemove = Math.round(Math.abs(remainder) * 100);
-    while (centsToRemove > 0) {
-      let progressed = false;
-      for (const index of order) {
-        if (centsToRemove <= 0) break;
-        const current = snapshots[index]!;
-        if (current.taxAmount <= 0) continue;
-        snapshots[index] = {
-          ...current,
-          taxAmount: roundMoney(current.taxAmount - 0.01),
-        };
-        centsToRemove -= 1;
-        progressed = true;
-      }
-      if (!progressed) break;
-    }
-  }
+  const snapshots = distributeTaxComponentRemainder(
+    components.map(component => ({
+      ...component,
+      taxableAmount: lineBase,
+      taxAmount: totalRate > 0 ? roundMoney(lineBase * (component.taxRate / 100)) : 0,
+    })),
+    lineTax
+  );
   return {
     lineBase,
     lineTax,

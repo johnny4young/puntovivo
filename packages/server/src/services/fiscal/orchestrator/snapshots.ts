@@ -349,17 +349,24 @@ export async function resolveLines(
       roundMoney((promoDiscountByLine.get(promoRow.saleItemId) ?? 0) + promoRow.discountAmount)
     );
   }
-  const priceIncludesTax = inferHistoricalPriceIncludesTax(
-    rows.map(row => ({
-      unitPrice: row.unitPrice,
-      quantity: row.quantity,
-      discountPercent: row.discount ?? 0,
-      lineTotal: row.total,
-      taxAmount: row.taxAmount ?? 0,
-      hasPromotions: promoDiscountByLine.has(row.id),
-      promotionDiscountAmount: promoDiscountByLine.get(row.id),
-    }))
-  );
+  const salePricingRow = tx
+    .select({ priceIncludesTax: sales.priceIncludesTax })
+    .from(sales)
+    .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
+    .get();
+  const priceIncludesTax =
+    salePricingRow?.priceIncludesTax ??
+    inferHistoricalPriceIncludesTax(
+      rows.map(row => ({
+        unitPrice: row.unitPrice,
+        quantity: row.quantity,
+        discountPercent: row.discount ?? 0,
+        lineTotal: row.total,
+        taxAmount: row.taxAmount ?? 0,
+        hasPromotions: promoDiscountByLine.has(row.id),
+        promotionDiscountAmount: promoDiscountByLine.get(row.id),
+      }))
+    );
 
   return rows.map((row, index) => {
     // Same gross-first rounding order as splitLineTax, so the frozen

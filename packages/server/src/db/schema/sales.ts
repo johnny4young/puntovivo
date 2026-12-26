@@ -59,6 +59,9 @@ export const sales = sqliteTable(
     // a customer is attached or changed. Legacy callers that omit the field
     // resolve to the customer's tier before this snapshot is written.
     priceTier: integer('price_tier').notNull().default(1),
+    // Sale-time pricing mode frozen so fiscal retries, voids, and returns
+    // stay immutable if tenant settings change later. Null marks legacy rows.
+    priceIncludesTax: integer('price_includes_tax', { mode: 'boolean' }),
     // Sale-time receipt labels and legal/contact identity. The version marker
     // distinguishes a deliberately empty field on a new receipt from a
     // historical row that predates snapshots and therefore needs current-row

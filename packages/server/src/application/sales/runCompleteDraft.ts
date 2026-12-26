@@ -487,9 +487,10 @@ export async function runCompleteDraft(
     group.push(component);
     persistedTaxComponentsByItem.set(component.saleItemId, group);
   }
+  const checkoutPricingSettings = await resolvePricingSettings(ctx.db, ctx.tenantId);
   const priceIncludesTax = appliedPromotionQuote
-    ? (await resolvePricingSettings(ctx.db, ctx.tenantId)).priceIncludesTax
-    : true;
+    ? checkoutPricingSettings.priceIncludesTax
+    : (existing.priceIncludesTax ?? checkoutPricingSettings.priceIncludesTax);
   const fiscalLines: ResolvedLine[] = draftApprovalItems.map((item, index) => {
     const promotionLine = promotionLineByItemId.get(item.id);
     const taxComponents =
@@ -867,6 +868,7 @@ export async function runCompleteDraft(
             taxAmount: draftTaxAmount,
             total,
             roundingAdjustment,
+            priceIncludesTax,
             ...checkoutTiming,
             syncStatus: 'pending',
             syncVersion: nextSyncVersion,

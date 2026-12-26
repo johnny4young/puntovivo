@@ -6,7 +6,7 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "5c182e43-ba20-4ae5-9118-1067f43d0e5a",
+  "id": "0567ddb9-9abb-4ccc-878d-e1231bd7747b",
   "internal": {
     "indexes": {}
   },
@@ -35679,6 +35679,13 @@
           "notNull": true,
           "primaryKey": false,
           "type": "text"
+        },
+        "price_includes_tax": {
+          "autoincrement": false,
+          "name": "price_includes_tax",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "integer"
         },
         "price_tier": {
           "autoincrement": false,

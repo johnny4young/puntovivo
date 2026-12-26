@@ -116,6 +116,7 @@ export interface SaleSequentialContext {
 /** Output of {@link resolveSaleItems}: priced rows + running totals. */
 export interface ResolvedItemsBundle {
   productStocks: Map<string, number>;
+  priceIncludesTax: boolean;
   subtotal: number;
   taxAmount: number;
   rows: ResolvedSaleItem[];
@@ -589,6 +590,7 @@ export async function resolveSaleItems(
   return {
     // Tenant-wide stock is derived from Σ(inventory_balances.on_hand).
     productStocks: getProductStockTotals(db, tenantId, productIds),
+    priceIncludesTax: pricing.priceIncludesTax,
     subtotal,
     taxAmount,
     rows,

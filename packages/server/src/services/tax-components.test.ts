@@ -96,4 +96,46 @@ describe('normalized tax components', () => {
       )
     ).toThrow();
   });
+
+  it('distribuye remanentes negativos de 1 centavo sin generar componentes negativos en calculateTaxComponentSnapshots', () => {
+    const tripleHalfPct: TaxComponentDefinition[] = [0, 1, 2].map(position => ({
+      componentKey: `vat:iva-05-${position}`,
+      vatRateId: `iva-05-${position}`,
+      taxKind: 'iva',
+      taxRate: 0.5,
+      position,
+    }));
+
+    // 1.01 con 3x0.5% IVA => lineBase=1.00, lineTax=0.01; cada componente redondea a 0.01 (remanente -0.02).
+    const baseline = calculateTaxComponentSnapshots({
+      components: tripleHalfPct,
+      unitPrice: 1.01,
+      quantity: 1,
+      discountPercent: 0,
+      priceIncludesTax: true,
+    });
+    expect(baseline).toMatchObject({ lineBase: 1.0, lineTax: 0.01, lineTotal: 1.01 });
+    expect(baseline.components.every(component => component.taxAmount >= 0)).toBe(true);
+    expect(
+      Number(
+        baseline.components.reduce((sum, component) => sum + component.taxAmount, 0).toFixed(2)
+      )
+    ).toBe(0.01);
+
+    // 10.10 con 90% de descuento => mismo lineTotal=1.01, lineTax=0.01, sin componentes negativos.
+    const discounted90 = calculateTaxComponentSnapshots({
+      components: tripleHalfPct,
+      unitPrice: 10.1,
+      quantity: 1,
+      discountPercent: 90,
+      priceIncludesTax: true,
+    });
+    expect(discounted90).toMatchObject({ lineBase: 1.0, lineTax: 0.01, lineTotal: 1.01 });
+    expect(discounted90.components.every(component => component.taxAmount >= 0)).toBe(true);
+    expect(
+      Number(
+        discounted90.components.reduce((sum, component) => sum + component.taxAmount, 0).toFixed(2)
+      )
+    ).toBe(0.01);
+  });
 });

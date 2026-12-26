@@ -86,7 +86,8 @@ export function inferHistoricalPriceIncludesTax(
       return false;
     }
 
-    const expectedDiscounted = roundMoney(gross - roundMoney((gross * line.discountPercent) / 100));
+    // Match splitLineTax's `gross * (discountPercent / 100)` evaluation order.
+    const expectedDiscounted = roundMoney(gross - roundMoney(gross * (line.discountPercent / 100)));
     const errInc = Math.abs(lineTotal - expectedDiscounted);
     const errExc = Math.abs(lineBase - expectedDiscounted);
 

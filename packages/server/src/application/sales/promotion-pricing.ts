@@ -76,6 +76,7 @@ export function applyPromotionQuote(
   }
   return {
     productStocks: bundle.productStocks,
+    priceIncludesTax: bundle.priceIncludesTax,
     subtotal: quote.subtotal,
     taxAmount: quote.taxAmount,
     rows: bundle.rows.map((row, index) => {

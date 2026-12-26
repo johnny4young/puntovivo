@@ -50,7 +50,10 @@ import {
   resolveLines,
 } from '../services/fiscal/orchestrator/snapshots.js';
 import { buildColombiaUbl21DraftXml } from '../services/fiscal/packs/co/ubl21-xml.js';
-import { toAdapterLines } from '../services/fiscal/orchestrator/tax-lines.js';
+import {
+  inferHistoricalPriceIncludesTax,
+  toAdapterLines,
+} from '../services/fiscal/orchestrator/tax-lines.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 
 let server: PuntovivoServer;
@@ -3335,6 +3338,470 @@ describe('Promociones en mesas (rondas, horario por ronda, combinación por cate
       );
     } finally {
       pausePromo(promoFixed);
+    }
+  });
+
+  it('evita TAX_COMPONENTS_INVALID en 3x0.5% IVA para base 1.01, promo 90% sobre 10.10 y NxM 3x1 sobre 3x1.01', async () => {
+    const createTripleTaxProduct = async (name: string, price: number) => {
+      const prodId = await createProduct({ name, price, taxRate: 1.5 });
+      const now = new Date().toISOString();
+      for (let i = 0; i < 3; i += 1) {
+        const rateId = nanoid();
+        db.insert(vatRates)
+          .values({
+            id: rateId,
+            tenantId,
+            name: `IVA 0.5% ${name} #${i + 1}`,
+            rate: 0.5,
+            kind: 'iva',
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+        db.insert(productTaxComponents)
+          .values({
+            id: nanoid(),
+            tenantId,
+            productId: prodId,
+            componentKey: `vat:${rateId}`,
+            vatRateId: rateId,
+            taxKind: 'iva',
+            taxRate: 0.5,
+            position: i,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+      }
+      return prodId;
+    };
+
+    const prod1010 = await createTripleTaxProduct('Triple 10.10', 10.1);
+    const prod101 = await createTripleTaxProduct('Triple 1.01', 1.01);
+    const prodNxm = await createTripleTaxProduct('Triple NxM 1.01', 1.01);
+
+    const promo90 = activatePromo({
+      name: 'Descuento 90% Triple 0.5',
+      ruleKind: 'percentage',
+      discountPct: 90,
+      productId: prod1010,
+    });
+    const promo3x1 = activatePromo({
+      name: '3x1 Triple 0.5',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 3,
+      payQuantity: 1,
+      minQuantity: 3,
+      productId: prodNxm,
+    });
+
+    try {
+      // 1) 10.10 con 90% de descuento por promoción.
+      const q90 = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prod1010, unitId: baseUnitId, quantity: 1, unitPrice: 10.1, discount: 0 },
+        ],
+      });
+      expect(q90.lines[0]!.lineTotal).toBe(1.01);
+      expect(q90.lines[0]!.lineTax).toBe(0.01);
+      expect(q90.lines[0]!.taxComponents.every(c => c.taxAmount >= 0)).toBe(true);
+      expect(
+        Number(q90.lines[0]!.taxComponents.reduce((s, c) => s + c.taxAmount, 0).toFixed(2))
+      ).toBe(0.01);
+
+      const sale90 = await cashier().sales.create({
+        items: [
+          { productId: prod1010, unitId: baseUnitId, quantity: 1, unitPrice: 10.1, discount: 0 },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: Math.ceil(q90.total),
+        promotionFingerprint: q90.fingerprint,
+      });
+      const item90 = db.select().from(saleItems).where(eq(saleItems.saleId, sale90.id)).get()!;
+      const comps90 = db
+        .select()
+        .from(saleItemTaxComponents)
+        .where(eq(saleItemTaxComponents.saleItemId, item90.id))
+        .all();
+      expect(comps90.every(c => c.taxAmount >= 0)).toBe(true);
+      expect(Number(comps90.reduce((s, c) => s + c.taxAmount, 0).toFixed(2))).toBe(0.01);
+
+      // 2) Línea base 1.01 sin promoción.
+      const qBase = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prod101, unitId: baseUnitId, quantity: 1, unitPrice: 1.01, discount: 0 },
+        ],
+      });
+      expect(qBase.lines[0]!.lineTotal).toBe(1.01);
+      expect(qBase.lines[0]!.lineTax).toBe(0.01);
+      expect(qBase.lines[0]!.taxComponents.every(c => c.taxAmount >= 0)).toBe(true);
+      expect(
+        Number(qBase.lines[0]!.taxComponents.reduce((s, c) => s + c.taxAmount, 0).toFixed(2))
+      ).toBe(0.01);
+
+      // 3) 3x1.01 con promoción NxM 3x1 en una sola línea.
+      const q3x1 = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prodNxm, unitId: baseUnitId, quantity: 3, unitPrice: 1.01, discount: 0 },
+        ],
+      });
+      expect(q3x1.lines[0]!.lineTotal).toBe(1.01);
+      expect(q3x1.lines[0]!.lineTax).toBe(0.01);
+      expect(q3x1.lines[0]!.taxComponents.every(c => c.taxAmount >= 0)).toBe(true);
+      expect(
+        Number(q3x1.lines[0]!.taxComponents.reduce((s, c) => s + c.taxAmount, 0).toFixed(2))
+      ).toBe(0.01);
+    } finally {
+      pausePromo(promo90);
+      pausePromo(promo3x1);
+    }
+  });
+
+  it('congela price_includes_tax en sales para preservar paridad fiscal en splitEqual COP, descuentos altos y respaldo legado', async () => {
+    const prevSettings = db
+      .select({ settings: tenants.settings })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .get()?.settings;
+    const setPriceIncludesTax = (value: boolean) => {
+      const parsed =
+        prevSettings && typeof prevSettings === 'object'
+          ? (prevSettings as Record<string, unknown>)
+          : {};
+      db.update(tenants)
+        .set({
+          settings: {
+            ...parsed,
+            pricing: {
+              ...(parsed.pricing && typeof parsed.pricing === 'object'
+                ? (parsed.pricing as Record<string, unknown>)
+                : {}),
+              priceIncludesTax: value,
+            },
+          },
+        })
+        .where(eq(tenants.id, tenantId))
+        .run();
+    };
+
+    const prodSplit = await createProduct({ name: 'Plato Split COP', price: 10000, taxRate: 19 });
+    const prodHighInc1 = await createProduct({
+      name: 'Alto Descuento Inc 1',
+      price: 10000,
+      taxRate: 19,
+    });
+    const prodHighInc2 = await createProduct({
+      name: 'Alto Descuento Inc 2',
+      price: 100000,
+      taxRate: 19,
+    });
+    const prodHighExc = await createProduct({
+      name: 'Alto Descuento Exc',
+      price: 50000,
+      taxRate: 5,
+    });
+
+    const promoSplit10 = activatePromo({
+      name: 'Split COP 10%',
+      ruleKind: 'percentage',
+      discountPct: 10,
+      productId: prodSplit,
+    });
+    const promoFixedInc = activatePromo({
+      name: 'Fijo 9995.50',
+      ruleKind: 'fixed_amount',
+      discountPct: 0,
+      discountAmount: 9995.5,
+      productId: prodHighInc1,
+    });
+    const promo3x2Inc = activatePromo({
+      name: '3x2 Alto Manual',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 3,
+      payQuantity: 2,
+      minQuantity: 3,
+      productId: prodHighInc2,
+    });
+    const promoFixedExc = activatePromo({
+      name: 'Fijo Exc 47200',
+      ruleKind: 'fixed_amount',
+      discountPct: 0,
+      discountAmount: 47200,
+      productId: prodHighExc,
+    });
+
+    try {
+      // 1) splitEqual de 3 vías en COP (10,000 COP, IVA 19%, 10% promo, priceIncludesTax=true):
+      //    Cuenta 1 tiene qty=0.333334, gross=3333.34, prePromoTotal=3334.00 > gross.
+      setPriceIncludesTax(true);
+      const tableSplitCop = await createTable(`Mesa Split COP ${nanoid(4)}`);
+      const openedSplit = await cashier().restaurantServices.openCheck({
+        tableId: tableSplitCop,
+        guestCount: 3,
+        priceTier: 1,
+        diners: [],
+        items: [
+          {
+            productId: prodSplit,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 10000,
+            discount: 0,
+            taxRate: 19,
+            courseKey: 'main',
+            modifiers: [],
+          },
+        ],
+      });
+      const stCop = await cashier().restaurantServices.getTableState({ tableId: tableSplitCop });
+      const splitCop = await manager().restaurantServices.splitEqual({
+        tableId: tableSplitCop,
+        checkId: stCop.checks[0]!.id,
+        expectedCheckVersion: stCop.checks[0]!.version,
+        parts: 3,
+      });
+      const childSaleIds = splitCop.checks
+        .map(check => check.saleId)
+        .filter(id => id !== openedSplit.id);
+      for (const childId of childSaleIds) {
+        const childRow = db
+          .select({ priceIncludesTax: sales.priceIncludesTax })
+          .from(sales)
+          .where(eq(sales.id, childId))
+          .get();
+        expect(childRow?.priceIncludesTax).toBe(true);
+      }
+
+      await cashier().sales.resume({ saleId: openedSplit.id });
+      const qSplit1 = await cashier().sales.quotePromotions({
+        mode: 'fromDraft',
+        saleId: openedSplit.id,
+      });
+      await cashier().sales.completeDraft({
+        saleId: openedSplit.id,
+        paymentMethod: 'cash',
+        amountReceived: Math.ceil(qSplit1.total),
+        promotionFingerprint: qSplit1.fingerprint,
+      });
+      expect(
+        db
+          .select({ priceIncludesTax: sales.priceIncludesTax })
+          .from(sales)
+          .where(eq(sales.id, openedSplit.id))
+          .get()?.priceIncludesTax
+      ).toBe(true);
+
+      // Voltear configuración después del cobro no debe alterar el descuento fiscal.
+      setPriceIncludesTax(false);
+      const resolvedSplit1 = await resolveLines(db, tenantId, openedSplit.id);
+      expect(resolvedSplit1[0]!.discountAmount).toBe(332.74);
+
+      const retSplit1 = await manager().sales.returnSale({
+        id: openedSplit.id,
+        reason: 'Devolución splitEqual COP tras cambio de priceIncludesTax',
+      });
+      const retSplit1Row = db
+        .select()
+        .from(saleReturnItems)
+        .where(eq(saleReturnItems.saleReturnId, retSplit1.returnId!))
+        .get()!;
+      expect(retSplit1Row.discountAmount).toBe(332.74);
+
+      for (const childId of childSaleIds) {
+        await manager().sales.discardDraft({ saleId: childId });
+      }
+
+      // 2) Descuentos altos en modo inclusive (true -> no debe derivar como false).
+      setPriceIncludesTax(true);
+      const qHighInc1 = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          {
+            productId: prodHighInc1,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 10000,
+            discount: 0,
+          },
+        ],
+      });
+      const sHighInc1 = await cashier().sales.create({
+        items: [
+          {
+            productId: prodHighInc1,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 10000,
+            discount: 0,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: Math.ceil(qHighInc1.total),
+        promotionFingerprint: qHighInc1.fingerprint,
+      });
+
+      const qHighInc2 = await manager().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          {
+            productId: prodHighInc2,
+            unitId: baseUnitId,
+            quantity: 3,
+            unitPrice: 100000,
+            discount: 99.95,
+          },
+        ],
+      });
+      const sHighInc2 = await manager().sales.create({
+        items: [
+          {
+            productId: prodHighInc2,
+            unitId: baseUnitId,
+            quantity: 3,
+            unitPrice: 100000,
+            discount: 99.95,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: Math.ceil(qHighInc2.total),
+        promotionFingerprint: qHighInc2.fingerprint,
+      });
+
+      // 3) Descuento alto en modo exclusive (false -> no debe derivar como true).
+      setPriceIncludesTax(false);
+      const qHighExc = await manager().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          {
+            productId: prodHighExc,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 50000,
+            discount: 10,
+          },
+        ],
+      });
+      const sHighExc = await manager().sales.create({
+        items: [
+          {
+            productId: prodHighExc,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 50000,
+            discount: 10,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: Math.ceil(qHighExc.total),
+        promotionFingerprint: qHighExc.fingerprint,
+      });
+
+      // Verificar modo inclusive con configuración actual en false.
+      expect((await resolveLines(db, tenantId, sHighInc1.id))[0]!.discountAmount).toBe(9995.5);
+      const retHighInc1 = await manager().sales.returnSale({
+        id: sHighInc1.id,
+        reason: 'Alto descuento inclusive fijo',
+      });
+      expect(
+        db
+          .select()
+          .from(saleReturnItems)
+          .where(eq(saleReturnItems.saleReturnId, retHighInc1.returnId!))
+          .get()!.discountAmount
+      ).toBe(9995.5);
+
+      expect((await resolveLines(db, tenantId, sHighInc2.id))[0]!.discountAmount).toBe(299900);
+      const retHighInc2 = await manager().sales.returnSale({
+        id: sHighInc2.id,
+        reason: 'Alto descuento inclusive manual + 3x2',
+      });
+      expect(
+        db
+          .select()
+          .from(saleReturnItems)
+          .where(eq(saleReturnItems.saleReturnId, retHighInc2.returnId!))
+          .get()!.discountAmount
+      ).toBe(299900);
+
+      // Voltear configuración a true y verificar venta exclusive.
+      setPriceIncludesTax(true);
+      expect(
+        db
+          .select({ priceIncludesTax: sales.priceIncludesTax })
+          .from(sales)
+          .where(eq(sales.id, sHighExc.id))
+          .get()?.priceIncludesTax
+      ).toBe(false);
+      expect((await resolveLines(db, tenantId, sHighExc.id))[0]!.discountAmount).toBe(49952.38);
+      const retHighExc = await manager().sales.returnSale({
+        id: sHighExc.id,
+        reason: 'Alto descuento exclusive manual + fijo',
+      });
+      expect(
+        db
+          .select()
+          .from(saleReturnItems)
+          .where(eq(saleReturnItems.saleReturnId, retHighExc.returnId!))
+          .get()!.discountAmount
+      ).toBe(49952.38);
+
+      // 4) Respaldo legado (pre-0128 NULL): 145 * 99.9% sin promo con 5% IVA exclusive
+      //    debe inferir false con el mismo orden de redondeo que splitLineTax.
+      expect(
+        inferHistoricalPriceIncludesTax([
+          {
+            unitPrice: 145,
+            quantity: 1,
+            discountPercent: 99.9,
+            lineTotal: 0.15,
+            taxAmount: 0.01,
+            hasPromotions: false,
+          },
+        ])
+      ).toBe(false);
+
+      // Simular fila legada pre-0128 (price_includes_tax = NULL) en resolveLines y returnSale.
+      setPriceIncludesTax(false);
+      const prodLegacy = await createProduct({ name: 'Legado Pre-0128', price: 145, taxRate: 5 });
+      const sLegacy = await manager().sales.create({
+        items: [
+          {
+            productId: prodLegacy,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 145,
+            discount: 99.9,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: 1,
+      });
+      db.update(sales).set({ priceIncludesTax: null }).where(eq(sales.id, sLegacy.id)).run();
+      setPriceIncludesTax(true);
+      expect((await resolveLines(db, tenantId, sLegacy.id))[0]!.discountAmount).toBe(144.85);
+      const retLegacy = await manager().sales.returnSale({
+        id: sLegacy.id,
+        reason: 'Respaldo legado pre-0128',
+      });
+      expect(
+        db
+          .select()
+          .from(saleReturnItems)
+          .where(eq(saleReturnItems.saleReturnId, retLegacy.returnId!))
+          .get()!.discountAmount
+      ).toBe(144.85);
+    } finally {
+      pausePromo(promoSplit10);
+      pausePromo(promoFixedInc);
+      pausePromo(promo3x2Inc);
+      pausePromo(promoFixedExc);
+      db.update(tenants).set({ settings: prevSettings }).where(eq(tenants.id, tenantId)).run();
     }
   });
 });

@@ -208,7 +208,7 @@ export async function runFreshSale(
   ]);
   let resolvedItems = manualResolvedItems;
   let appliedPromotionQuote: PromotionCheckoutQuote | null = null;
-  let priceIncludesTax = true;
+  let priceIncludesTax = manualResolvedItems.priceIncludesTax;
   if (input.promotionFingerprint) {
     if (input.status !== 'completed' || input.sourceQuotationId) {
       throwServerError({
@@ -651,6 +651,7 @@ export async function runFreshSale(
           saleNumber,
           customerId: resolvedCustomer.customerId,
           priceTier: appliedPriceTier,
+          priceIncludesTax,
           customerNameSnapshot: headerReceiptSnapshots.customerNameSnapshot,
           siteNameSnapshot: headerReceiptSnapshots.siteNameSnapshot,
           cashierNameSnapshot: headerReceiptSnapshots.cashierNameSnapshot,

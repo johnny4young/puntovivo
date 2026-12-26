@@ -765,17 +765,19 @@ export function buildReturnPlan(
       roundMoney((promoDiscountByLine.get(promoRow.saleItemId) ?? 0) + promoRow.discountAmount)
     );
   }
-  const historicalPriceIncludesTax = inferHistoricalPriceIncludesTax(
-    lineRows.map(line => ({
-      unitPrice: line.unitPrice,
-      quantity: line.quantity,
-      discountPercent: line.discount,
-      lineTotal: line.total,
-      taxAmount: line.taxAmount,
-      hasPromotions: promoDiscountByLine.has(line.id),
-      promotionDiscountAmount: promoDiscountByLine.get(line.id),
-    }))
-  );
+  const historicalPriceIncludesTax =
+    sale.priceIncludesTax ??
+    inferHistoricalPriceIncludesTax(
+      lineRows.map(line => ({
+        unitPrice: line.unitPrice,
+        quantity: line.quantity,
+        discountPercent: line.discount,
+        lineTotal: line.total,
+        taxAmount: line.taxAmount,
+        hasPromotions: promoDiscountByLine.has(line.id),
+        promotionDiscountAmount: promoDiscountByLine.get(line.id),
+      }))
+    );
 
   const lines: PlannedReturnLine[] = [];
   for (const line of lineRows) {
