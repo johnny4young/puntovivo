@@ -48,6 +48,8 @@ export const updateLoyaltySettingsInput = z.object({
   // else entirely. pointsPerUnit is NOT bounded this way: it is a ratio, not
   // money, and legitimately defaults to 0.001.
   valuePerPoint: z.number().min(MIN_VALUE_PER_POINT).max(MAX_VALUE_PER_POINT).optional(),
+  confirmHighReturn: z.boolean().optional(),
+  confirmLegacyValue: z.boolean().optional(),
 });
 
 export const adjustLoyaltyInput = z.object({
@@ -88,7 +90,7 @@ export const loyaltyRouter = router({
         // This is the effective checkout capability, not the raw owner
         // toggle. The sale transaction requires both program accrual and
         // redemption to be enabled, so the cashier projection must match.
-        enabled: settings.enabled && settings.redemptionEnabled,
+        enabled: settings.enabled && settings.redemptionEnabled && settings.valuePerPoint !== null,
         valuePerPoint: settings.valuePerPoint,
       },
     };
@@ -112,7 +114,15 @@ export const loyaltyRouter = router({
           : {}),
         ...(input.valuePerPoint !== undefined ? { valuePerPoint: input.valuePerPoint } : {}),
       };
-      return writeLoyaltySettings(ctx.db, ctx.tenantId, patch);
+      const options = {
+        ...(input.confirmHighReturn !== undefined
+          ? { confirmHighReturn: input.confirmHighReturn }
+          : {}),
+        ...(input.confirmLegacyValue !== undefined
+          ? { confirmLegacyValue: input.confirmLegacyValue }
+          : {}),
+      };
+      return writeLoyaltySettings(ctx.db, ctx.tenantId, patch, options);
     }),
 
   adjust: adminProcedure.input(adjustLoyaltyInput).mutation(async ({ ctx, input }) =>

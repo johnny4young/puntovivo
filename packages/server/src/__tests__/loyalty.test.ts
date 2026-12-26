@@ -26,6 +26,7 @@ import {
   loyaltyMovements,
   products,
   sites,
+  tenants,
   unitXProduct,
   units,
   users,
@@ -195,8 +196,13 @@ describe('loyalty', () => {
   });
 
   beforeEach(async () => {
-    // Each test states its own program config; default is OFF.
-    await writeLoyaltySettings(getDatabase(), tenantId, { enabled: false, pointsPerUnit: 0.001 });
+    // Each test states its own program config; default is OFF and unconfigured.
+    await writeLoyaltySettings(getDatabase(), tenantId, {
+      enabled: false,
+      pointsPerUnit: 0.001,
+      redemptionEnabled: false,
+      valuePerPoint: null,
+    });
   });
 
   describe('pointsForTotal', () => {
@@ -497,11 +503,16 @@ describe('loyalty', () => {
   });
 
   it('gates settings and adjustments by role', async () => {
-    await writeLoyaltySettings(getDatabase(), tenantId, {
-      enabled: true,
-      redemptionEnabled: true,
-      valuePerPoint: 750,
-    });
+    await writeLoyaltySettings(
+      getDatabase(),
+      tenantId,
+      {
+        enabled: true,
+        redemptionEnabled: true,
+        valuePerPoint: 750,
+      },
+      { confirmHighReturn: true }
+    );
     const cashier = appRouter.createCaller(fresh({ role: 'cashier' }));
     // The cashier tells the customer their balance — that read stays open.
     await expect(cashier.loyalty.forCustomer({ customerId })).resolves.toMatchObject({
@@ -541,5 +552,249 @@ describe('loyalty', () => {
       movements: [],
       storeCredit: { balance: 0, movements: [] },
     });
+  });
+
+  it('inicia sin valor de redención configurado y bloquea activar el canje hasta definirlo', async () => {
+    const db = getDatabase();
+    db.update(tenants).set({ settings: {} }).where(eq(tenants.id, tenantId)).run();
+
+    const admin = appRouter.createCaller(fresh());
+    const initial = await admin.loyalty.settings();
+    expect(initial).toMatchObject({
+      enabled: false,
+      pointsPerUnit: 0.001,
+      redemptionEnabled: false,
+      valuePerPoint: null,
+      defaults: {
+        enabled: false,
+        pointsPerUnit: 0.001,
+        redemptionEnabled: false,
+        valuePerPoint: null,
+      },
+    });
+
+    await expect(admin.loyalty.updateSettings({ redemptionEnabled: true })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'LOYALTY_REDEMPTION_VALUE_REQUIRED' }),
+    });
+
+    // Rechaza parches numéricos inválidos en el servicio en lugar de borrar silenciosamente a null
+    await expect(writeLoyaltySettings(db, tenantId, { valuePerPoint: 0 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'LOYALTY_REDEMPTION_VALUE_REQUIRED' }),
+    });
+    await expect(
+      writeLoyaltySettings(db, tenantId, { valuePerPoint: 0.001 })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'LOYALTY_REDEMPTION_VALUE_REQUIRED' }),
+    });
+  });
+
+  it('trata valores de redención corruptos como null y permite desactivar sin bloqueo', async () => {
+    const db = getDatabase();
+    const admin = appRouter.createCaller(fresh());
+    const cashier = appRouter.createCaller(fresh({ role: 'cashier' }));
+
+    for (const badValue of [0, -5, 0.001, '1000', Number.NaN]) {
+      db.update(tenants)
+        .set({
+          settings: {
+            loyalty: {
+              enabled: true,
+              pointsPerUnit: 0.001,
+              redemptionEnabled: true,
+              valuePerPoint: badValue,
+            },
+          },
+        })
+        .where(eq(tenants.id, tenantId))
+        .run();
+
+      await expect(admin.loyalty.settings()).resolves.toMatchObject({
+        enabled: true,
+        redemptionEnabled: true,
+        valuePerPoint: null,
+      });
+      await expect(cashier.loyalty.forCustomer({ customerId })).resolves.toMatchObject({
+        redemption: { enabled: false, valuePerPoint: null },
+      });
+
+      // Desactivar el canje o el programa debe funcionar incluso sobre un blob corrupto
+      await expect(
+        admin.loyalty.updateSettings({ redemptionEnabled: false })
+      ).resolves.toMatchObject({ redemptionEnabled: false, valuePerPoint: null });
+      await expect(admin.loyalty.updateSettings({ enabled: false })).resolves.toMatchObject({
+        enabled: false,
+        valuePerPoint: null,
+      });
+    }
+  });
+
+  it('permite configurar retorno hasta el 10 % sin confirmación y exige confirmación por encima del 10 %', async () => {
+    const admin = appRouter.createCaller(fresh());
+
+    // 1 % (1000 / 10) sin confirmación
+    await expect(
+      admin.loyalty.updateSettings({ enabled: true, valuePerPoint: 10, redemptionEnabled: true })
+    ).resolves.toMatchObject({ enabled: true, redemptionEnabled: true, valuePerPoint: 10 });
+
+    // Exacto 10 % (1000 / 100) y borde IEEE 754 (300 / 30) sin confirmación
+    await expect(admin.loyalty.updateSettings({ valuePerPoint: 100 })).resolves.toMatchObject({
+      valuePerPoint: 100,
+    });
+    await expect(
+      admin.loyalty.updateSettings({ pointsPerUnit: 1 / 300, valuePerPoint: 30 })
+    ).resolves.toMatchObject({ valuePerPoint: 30 });
+
+    // Por encima del 10 % exige confirmHighReturn con detalles completos
+    await expect(
+      admin.loyalty.updateSettings({ pointsPerUnit: 0.001, valuePerPoint: 200 })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({
+        errorCode: 'LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED',
+        details: expect.objectContaining({
+          returnPercent: 20,
+          thresholdPercent: 10,
+          pointsPerUnit: 0.001,
+          valuePerPoint: 200,
+        }),
+      }),
+    });
+
+    // Con confirmación explícita persiste
+    await expect(
+      admin.loyalty.updateSettings({
+        pointsPerUnit: 0.001,
+        valuePerPoint: 200,
+        confirmHighReturn: true,
+      })
+    ).resolves.toMatchObject({ pointsPerUnit: 0.001, valuePerPoint: 200 });
+  });
+
+  it('exige confirmación al activar canje con valor 1000 heredado o guardado previamente a <= 10 %', async () => {
+    const db = getDatabase();
+    const admin = appRouter.createCaller(fresh());
+
+    // Tenant solo acumulación con valor heredado 1000 y tasa 0.0001 (10 % exacto)
+    db.update(tenants)
+      .set({
+        settings: {
+          loyalty: {
+            enabled: true,
+            pointsPerUnit: 0.0001,
+            redemptionEnabled: false,
+            valuePerPoint: 1000,
+          },
+        },
+      })
+      .where(eq(tenants.id, tenantId))
+      .run();
+
+    // Editar tasa de acumulación con redención apagada no exige confirmación
+    await expect(admin.loyalty.updateSettings({ pointsPerUnit: 0.0001 })).resolves.toMatchObject({
+      pointsPerUnit: 0.0001,
+      redemptionEnabled: false,
+      valuePerPoint: 1000,
+    });
+
+    // Activar redención heredando 1000 exige confirmLegacyValue
+    await expect(admin.loyalty.updateSettings({ redemptionEnabled: true })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({
+        errorCode: 'LOYALTY_LEGACY_VALUE_CONFIRMATION_REQUIRED',
+        details: expect.objectContaining({
+          pointsPerUnit: 0.0001,
+          valuePerPoint: 1000,
+          returnPercent: 10,
+        }),
+      }),
+    });
+
+    await expect(
+      admin.loyalty.updateSettings({ redemptionEnabled: true, confirmLegacyValue: true })
+    ).resolves.toMatchObject({ redemptionEnabled: true, valuePerPoint: 1000 });
+
+    // Caso 2: guardado explícito de 1000 a 5 % (20000 / 1000) con redención apagada y luego activación
+    await writeLoyaltySettings(db, tenantId, {
+      enabled: true,
+      pointsPerUnit: 0.00005,
+      redemptionEnabled: false,
+      valuePerPoint: 1000,
+    });
+    await expect(admin.loyalty.updateSettings({ redemptionEnabled: true })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({
+        errorCode: 'LOYALTY_LEGACY_VALUE_CONFIRMATION_REQUIRED',
+        details: expect.objectContaining({
+          pointsPerUnit: 0.00005,
+          valuePerPoint: 1000,
+          returnPercent: 5,
+        }),
+      }),
+    });
+    await expect(
+      admin.loyalty.updateSettings({ redemptionEnabled: true, confirmLegacyValue: true })
+    ).resolves.toMatchObject({ redemptionEnabled: true, valuePerPoint: 1000 });
+  });
+
+  it('conserva intacto un tenant activo con el 100 % heredado y permite bajar o apagar sin confirmación', async () => {
+    const db = getDatabase();
+    const admin = appRouter.createCaller(fresh());
+    db.update(tenants)
+      .set({
+        settings: {
+          loyalty: {
+            enabled: true,
+            pointsPerUnit: 0.001,
+            redemptionEnabled: true,
+            valuePerPoint: 1000,
+          },
+        },
+      })
+      .where(eq(tenants.id, tenantId))
+      .run();
+
+    await expect(admin.loyalty.settings()).resolves.toMatchObject({
+      enabled: true,
+      pointsPerUnit: 0.001,
+      redemptionEnabled: true,
+      valuePerPoint: 1000,
+    });
+
+    // Bajar a 1 % sin confirmación
+    await expect(admin.loyalty.updateSettings({ valuePerPoint: 10 })).resolves.toMatchObject({
+      valuePerPoint: 10,
+      redemptionEnabled: true,
+    });
+
+    // Restaurar 100 % heredado y apagar sin confirmación
+    db.update(tenants)
+      .set({
+        settings: {
+          loyalty: {
+            enabled: true,
+            pointsPerUnit: 0.001,
+            redemptionEnabled: true,
+            valuePerPoint: 1000,
+          },
+        },
+      })
+      .where(eq(tenants.id, tenantId))
+      .run();
+
+    await expect(admin.loyalty.updateSettings({ enabled: false })).resolves.toMatchObject({
+      enabled: false,
+      redemptionEnabled: true,
+      valuePerPoint: 1000,
+    });
+    await expect(admin.loyalty.updateSettings({ redemptionEnabled: false })).resolves.toMatchObject(
+      {
+        enabled: false,
+        redemptionEnabled: false,
+        valuePerPoint: 1000,
+      }
+    );
   });
 });

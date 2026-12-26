@@ -841,6 +841,15 @@ export function seedPromotionCustomerValueScenario(
     const initialStoreCredit = 2_500;
 
     db.transaction(() => {
+      // Clear any persisted loyalty config left in the shared E2E database so
+      // configureCustomerValue always exercises the unconfigured tenant flow.
+      db.prepare(
+        `update tenants
+         set settings = json_remove(coalesce(settings, '{}'), '$.loyalty'),
+             updated_at = ?
+         where id = ?`
+      ).run(now, scenario.tenantId);
+
       db.prepare(
         `insert into customers (
           id, tenant_id, name, is_active, created_at, updated_at

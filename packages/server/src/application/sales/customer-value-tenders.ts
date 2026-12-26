@@ -7,6 +7,7 @@ import {
   storeCreditAccounts,
   storeCreditMovements,
 } from '../../db/schema.js';
+import { isValidValuePerPoint } from '@puntovivo/shared/loyalty-bounds';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
 import { redeemPointsForPayment, type LoyaltySettings } from '../../services/loyalty.js';
@@ -66,7 +67,12 @@ export function assertCustomerValueTenderInputs(args: {
   }
   for (const payment of args.payments ?? []) {
     if (payment.method === 'loyalty') {
-      if (!args.loyaltySettings.enabled || !args.loyaltySettings.redemptionEnabled) {
+      if (
+        !args.loyaltySettings.enabled ||
+        !args.loyaltySettings.redemptionEnabled ||
+        args.loyaltySettings.valuePerPoint === null ||
+        !isValidValuePerPoint(args.loyaltySettings.valuePerPoint)
+      ) {
         throwServerError({
           trpcCode: 'BAD_REQUEST',
           errorCode: 'LOYALTY_REDEMPTION_DISABLED',

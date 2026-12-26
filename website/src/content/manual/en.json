@@ -485,6 +485,29 @@
           "source": "packages/server/src/services/product-bundles.ts"
         },
         {
+          "id": "loyalty-program",
+          "title": "Configure the loyalty program and return percentage",
+          "where": "Company → General → Loyalty program · admin",
+          "intro": "Set how much a customer must spend to earn one point and how much each point covers at checkout, checking the live return percentage before turning redemption on.",
+          "steps": [
+            "Open Company → General and locate the Loyalty program card. The program starts off with no redemption value so the business never gives away unintended cashback.",
+            "Under Purchase needed to earn one point, enter how much a customer must spend per point earned (for example 1,000 to award 1 point per 1,000 spent) and click Save earning rate.",
+            "Under Checkout value of one point, enter how much each whole point pays when redeemed (for example 10 for a 1% return) and review the live return percentage before clicking Save redemption value.",
+            "Once a valid redemption value is saved, turn on Award points on sales and Accept points at checkout. If the configured pair returns more than 10% of each purchase, Puntovivo asks for explicit confirmation before saving.",
+            "To verify the setup in operation, attach a customer in Sell and check both the points balance and the checkout value covered per point inside the payment panel."
+          ],
+          "check": "Point redemption stays locked until a checkout point value is saved. If a business already had an active 100% rate from an earlier version, the card displays a visible warning without modifying points customers already earned.",
+          "related": [
+            { "route": "/docs/operacion", "hash": "sales", "label": "Charge at checkout" },
+            {
+              "route": "/docs/operacion",
+              "hash": "promotions-combos",
+              "label": "Promotions, combos, and shelf labels"
+            }
+          ],
+          "source": "packages/server/src/services/loyalty.ts"
+        },
+        {
           "id": "returns",
           "title": "Return, exchange, or void a sale",
           "where": "Sell → Return · Sale details · subject to role and approval",

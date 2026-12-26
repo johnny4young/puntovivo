@@ -1586,7 +1586,7 @@
   {
     "path": "loyalty.updateSettings",
     "kind": "mutation",
-    "input": "object{enabled?:boolean,pointsPerUnit?:number[max=100,min>0],redemptionEnabled?:boolean,valuePerPoint?:number[min=0.01,max=1000000000]}",
+    "input": "object{confirmHighReturn?:boolean,confirmLegacyValue?:boolean,enabled?:boolean,pointsPerUnit?:number[max=100,min>0],redemptionEnabled?:boolean,valuePerPoint?:number[min=0.01,max=1000000000]}",
     "output": "inferred"
   },
   {

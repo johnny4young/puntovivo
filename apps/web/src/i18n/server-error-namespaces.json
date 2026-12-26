@@ -30,8 +30,21 @@
       "prefixes": ["PROMOTION_"]
     },
     {
+      "namespace": "loyaltySettings",
+      "prefixes": [
+        "LOYALTY_REDEMPTION_VALUE_REQUIRED",
+        "LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED",
+        "LOYALTY_LEGACY_VALUE_CONFIRMATION_REQUIRED"
+      ]
+    },
+    {
       "namespace": "customers",
-      "prefixes": ["LOYALTY_"]
+      "prefixes": [
+        "LOYALTY_CUSTOMER_",
+        "LOYALTY_INSUFFICIENT_",
+        "LOYALTY_REDEMPTION_DISABLED",
+        "LOYALTY_TENDER_"
+      ]
     },
     {
       "namespace": "scannerErrors",
