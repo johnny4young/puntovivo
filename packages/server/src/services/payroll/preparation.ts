@@ -308,7 +308,9 @@ export function prepareRegularPayrollRunAuthority(
                 blockers: [],
                 classification: null,
                 requiresOvertimeReview: true,
-                attendanceReviewReasons: rawMonthly.blockers,
+                attendanceReviewReasons: limitExceeded
+                  ? ['attendance_evidence_limit_exceeded']
+                  : rawMonthly.blockers,
               }
             : {
                 ...rawMonthly,

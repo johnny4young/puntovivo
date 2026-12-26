@@ -1568,4 +1568,39 @@ describe('payroll run application service', () => {
     });
     expect(first.preparation.authorityToken).toBe(second.preparation.authorityToken);
   });
+
+  it('no filtra bloqueos espurios en attendanceReviewReasons cuando se truncan correcciones de un mensual', async () => {
+    seedWorker('monthly-cap-corr', 'monthly', 2_000_000);
+    sqlite().exec(`
+      INSERT INTO employee_shifts(id,tenant_id,user_id,site_id,clocked_in_at,clocked_out_at)
+      VALUES
+        ('m-cc-1','tenant','monthly-cap-corr','site','2026-08-03T13:00:00.000Z','2026-08-03T21:00:00.000Z'),
+        ('m-cc-2','tenant','monthly-cap-corr','site','2026-08-03T15:00:00.000Z','2026-08-03T23:00:00.000Z');
+      INSERT INTO employee_shift_corrections(
+        id,tenant_id,employee_shift_id,version,clocked_in_at,clocked_out_at,breaks_json,
+        reason,created_by_user_id
+      ) VALUES
+        ('corr-cc-1a','tenant','m-cc-1',1,'2026-08-03T13:00:00.000Z','2026-08-03T21:00:00.000Z','[]','Ajuste inicial verificado','admin'),
+        ('corr-cc-1b','tenant','m-cc-1',2,'2026-08-03T13:00:00.000Z','2026-08-03T21:30:00.000Z','[]','Segundo ajuste verificado','admin'),
+        ('corr-cc-2a','tenant','m-cc-2',1,'2026-08-04T13:00:00.000Z','2026-08-04T21:00:00.000Z','[]','Correccion que separa el solapamiento','admin');
+    `);
+    const payrollPeriod = await period();
+    await regularRun(payrollPeriod.id);
+    const runRow = getDatabase().select().from(payrollRuns).get()!;
+
+    const authority = prepareRegularPayrollRunAuthority(
+      getDatabase(),
+      'tenant',
+      runRow,
+      { fromDate: '2026-08-01', untilDate: '2026-09-01', currencyCode: 'COP' },
+      'America/Bogota',
+      1,
+      { maxEvidenceRows: 2 }
+    );
+
+    const empAuthority = authority.employeesByUser.get('monthly-cap-corr')!;
+    expect(empAuthority.attendance.attendanceReviewReasons).toEqual([
+      'attendance_evidence_limit_exceeded',
+    ]);
+  });
 });
