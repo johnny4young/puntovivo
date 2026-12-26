@@ -1272,5 +1272,27 @@ describe('employee attendance and breaks', () => {
         });
       });
     });
+
+    it('alinea workedSeconds entre attendance.export y attendance.costs en turnos con milisegundos', async () => {
+      await withColombiaLocale(async () => {
+        const admin = await createEmployee('admin');
+        const cashier = await createEmployee('cashier');
+        insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: '2026-08-12T13:00:00.800Z',
+          clockedOutAt: '2026-08-12T14:00:00.200Z',
+        });
+
+        const caller = appRouter.createCaller(admin.fresh()).employeeShifts.attendance;
+        const range = { fromDate: '2026-08-10', toDate: '2026-08-17', userId: cashier.id };
+        const exported = await caller.export(range);
+        const costs = await caller.costs(range);
+
+        expect(exported.rows).toHaveLength(1);
+        expect(costs.rows).toHaveLength(1);
+        expect(exported.rows[0]!.workedSeconds).toBe(3_600);
+        expect(costs.rows[0]!.workedSeconds).toBe(exported.rows[0]!.workedSeconds);
+      });
+    });
   });
 });

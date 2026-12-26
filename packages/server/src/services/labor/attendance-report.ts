@@ -9,7 +9,7 @@ import type {
 } from '../../trpc/schemas/employeeShifts.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import { loadEffectiveAttendanceRows } from './attendance-evidence.js';
-import { measureAttendanceForWindow } from './attendance-window.js';
+import { measureAttendanceForWindow, truncateToWholeSecond } from './attendance-window.js';
 import { managerCanTarget, MAX_LIST_DAYS } from './scheduled-shift-policy.js';
 import {
   calculateOvertime,
@@ -79,10 +79,6 @@ async function assertAttendanceFilters(
       });
     }
   }
-}
-
-function truncateToWholeSecond(iso: string): string {
-  return new Date(Math.floor(Date.parse(iso) / 1_000) * 1_000).toISOString();
 }
 
 function profilesInRange(

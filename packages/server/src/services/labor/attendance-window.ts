@@ -27,6 +27,11 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
 }
 
+/** Truncate an ISO timestamp down to whole seconds so report and costing math share identical boundaries. */
+export function truncateToWholeSecond(iso: string): string {
+  return new Date(Math.floor(Date.parse(iso) / 1_000) * 1_000).toISOString();
+}
+
 function mergeBreakIntervals(
   breaks: readonly AttendanceBreakInterval[],
   defaultEndMs: number,

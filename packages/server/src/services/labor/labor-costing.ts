@@ -5,7 +5,7 @@ import { employmentContracts } from '../../db/schema.js';
 import { roundMoney, tryRoundMoneyToSafeCents } from '../../lib/money.js';
 import type { ListLaborCostInput } from '../../trpc/schemas/employeeShifts.js';
 import { exportEmployeeAttendance } from './attendance-report.js';
-import { clipIntervalToWindow } from './attendance-window.js';
+import { clipIntervalToWindow, truncateToWholeSecond } from './attendance-window.js';
 import { estimateRegularLaborCost, type EmploymentContractTerms } from './employment-contract.js';
 import { zonedWallTimeToIso } from './timezone.js';
 
@@ -86,13 +86,18 @@ export function estimateOperationalShiftCost(
   contracts: OperationalCostContract[],
   window: OperationalCostWindow
 ) {
-  const observedEnd = row.clockedOutAt ?? window.observedAt;
+  const startedAt = truncateToWholeSecond(row.clockedInAt);
+  const observedEnd = truncateToWholeSecond(row.clockedOutAt ?? window.observedAt);
+  const normalizedBreaks = row.breaks.map(item => ({
+    startedAt: truncateToWholeSecond(item.startedAt),
+    endedAt: item.endedAt === null ? null : truncateToWholeSecond(item.endedAt),
+  }));
   const clippedWindow = clipIntervalToWindow({
-    startedAt: row.clockedInAt,
+    startedAt,
     endedAt: observedEnd,
-    breaks: row.breaks,
-    windowStart: window.startsAt,
-    windowEnd: window.endsAt,
+    breaks: normalizedBreaks,
+    windowStart: truncateToWholeSecond(window.startsAt),
+    windowEnd: truncateToWholeSecond(window.endsAt),
   });
   const effectiveStart = clippedWindow.effectiveStart;
   const effectiveEnd = clippedWindow.effectiveEnd;
@@ -159,9 +164,9 @@ export function estimateOperationalShiftCost(
 
   for (const { contract, startsAt: segmentStart, endsAt: segmentEnd } of windows) {
     const workedSeconds = clipIntervalToWindow({
-      startedAt: row.clockedInAt,
+      startedAt,
       endedAt: observedEnd,
-      breaks: row.breaks,
+      breaks: normalizedBreaks,
       windowStart: segmentStart,
       windowEnd: segmentEnd,
     }).workedSeconds;
