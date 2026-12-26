@@ -54,6 +54,7 @@ import { colombianDay } from '../../services/fiscal/numbering/day-boundary.js';
 import {
   contingencyResolutionNumber,
   contingencyType,
+  creditDueDate,
   ordinaryDocumentNumber,
 } from '../../services/fiscal/ordinary-number.js';
 import { detectPriceOverrides } from './item-resolution.js';
@@ -735,6 +736,8 @@ export interface SaleFiscalDocumentRow {
   qrPayload: string | null;
   xmlRef: string | null;
   resolution: string | null;
+  /** `YYYY-MM-DD` the XML of a Colombian sale document declares; null without a credit term. */
+  creditDueDate: string | null;
   emittedAt: string;
   countryCode: string;
 }
@@ -793,6 +796,7 @@ async function loadFiscalDocumentsForSale(
       ordinaryDocumentNumber,
       contingencyType,
       contingencyResolutionNumber,
+      creditDueDate,
       status: fiscalDocuments.status,
       xmlRef: fiscalDocuments.xmlRef,
       providerResponse: fiscalDocuments.providerResponse,
@@ -861,6 +865,7 @@ async function loadFiscalDocumentsForSale(
           validFrom: doc.resolutionValidFrom,
           validUntil: doc.resolutionValidUntil,
         }),
+      creditDueDate: doc.source === 'sale' && countryCode === 'CO' ? doc.creditDueDate : null,
       emittedAt: doc.emittedAt,
       countryCode,
       qrPayload: buildFiscalQrPayload({

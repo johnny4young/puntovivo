@@ -41,22 +41,35 @@ describe('TableToolbar', () => {
     const exportTrigger = screen.getByRole('button', { name: 'Export' });
     expect(exportTrigger).toHaveClass('btn-outline', 'min-h-9');
     await user.click(exportTrigger);
-    await user.click(screen.getByRole('button', { name: /Export as CSV/ }));
+    expect(exportTrigger).toHaveAttribute('aria-expanded', 'true');
+    await user.click(screen.getByRole('menuitem', { name: /Export as CSV/ }));
 
     expect(onExportCSV).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('button', { name: /Export as CSV/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Export as CSV/ })).not.toBeInTheDocument();
   });
 
-  it('keeps column recovery inside the shared compact action grammar', async () => {
+  it('toggles columns without closing the menu and recovers them all in one action', async () => {
     const user = userEvent.setup();
     const onShowAllColumns = vi.fn();
-    renderToolbar({ showSearch: false, onShowAllColumns });
+    const onToggleColumn = vi.fn();
+    renderToolbar({
+      showSearch: false,
+      onShowAllColumns,
+      onToggleColumn,
+      visibleColumns: new Set(['register']),
+    });
 
     await user.click(screen.getByRole('button', { name: 'Toggle Columns' }));
-    const showAll = screen.getByRole('button', { name: 'Show all columns' });
-    expect(showAll).toHaveClass('btn-ghost', 'min-h-9');
-    await user.click(showAll);
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Register' })).toBeChecked();
+    const operator = screen.getByRole('menuitemcheckbox', { name: 'Operator' });
+    expect(operator).not.toBeChecked();
 
+    await user.click(operator);
+    expect(onToggleColumn).toHaveBeenCalledWith('operator');
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('menuitem', { name: 'Show all columns' }));
     expect(onShowAllColumns).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
 });

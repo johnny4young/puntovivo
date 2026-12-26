@@ -144,6 +144,15 @@ describe('Sidebar workspaces', () => {
     expect(collapse).toHaveClass('btn-outline', 'btn-icon', 'h-11', 'w-11');
   });
 
+  it('names every link of the collapsed rail', () => {
+    render(<Sidebar {...sidebarProps} collapsed />);
+
+    const links = screen.getAllByTestId(/^sidebar-primary-task-/);
+    expect(links).toHaveLength(5);
+    links.forEach(link => expect(link).toHaveAccessibleName());
+    expect(screen.getByRole('link', { name: 'Make a sale' })).toBeInTheDocument();
+  });
+
   it('admin starts with five frequent tasks and can reveal eight tool groups', () => {
     render(<Sidebar {...sidebarProps} />);
     expect(screen.getAllByTestId(/^sidebar-primary-task-/)).toHaveLength(5);

@@ -12,7 +12,6 @@ import {
 } from './settings.js';
 
 export {
-  DEFAULT_CLOCK_SKEW_WARN_SECONDS,
   evaluateFiscalClockSkew,
   type ClockSkewEvaluation,
 } from '@puntovivo/shared/fiscal-clock-skew';

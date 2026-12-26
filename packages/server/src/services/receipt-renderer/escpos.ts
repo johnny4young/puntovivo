@@ -105,6 +105,7 @@ export function renderFiscalEvidenceEscPos(
       status: 'Status',
       maturity: 'Maturity',
       resolution: 'Resolution',
+      dueDate: 'Due date',
       identifier: document.identifierLabel ?? 'Fiscal identifier',
     };
     out.push(...bytesFromString('-'.repeat(24), characterSet), ...escposLine());
@@ -113,6 +114,7 @@ export function renderFiscalEvidenceEscPos(
       [evidenceLabels.status, document.statusLabel],
       [evidenceLabels.maturity, document.maturityLabel],
       [evidenceLabels.resolution, document.resolution],
+      [evidenceLabels.dueDate, document.creditDueDate],
       [evidenceLabels.identifier, document.cufe],
     ] as const) {
       if (!value) continue;
