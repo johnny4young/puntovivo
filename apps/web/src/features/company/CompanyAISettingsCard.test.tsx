@@ -534,9 +534,15 @@ describe('CompanyAISettingsCard ( slice 2 — Test transcription)', () => {
     fireEvent.change(screen.getByTestId('ai-model-input'), { target: { value: 'llama3.2' } });
     expect(screen.queryByTestId('ai-ollama-cloud-warning')).not.toBeInTheDocument();
 
-    // Escribir otra etiqueta cloud lo vuelve a mostrar.
-    fireEvent.change(screen.getByTestId('ai-model-input'), { target: { value: 'qwen3:cloud' } });
-    expect(screen.getByTestId('ai-ollama-cloud-warning')).toHaveTextContent('qwen3:cloud');
+    // Escribir otra etiqueta cloud (incluidos sufijos :local repetidos o parser differential) lo vuelve a mostrar.
+    for (const cloudVariant of [
+      'qwen3:cloud',
+      'qwen3:cloud:local:local',
+      'llama3.2:latest@-cloud',
+    ]) {
+      fireEvent.change(screen.getByTestId('ai-model-input'), { target: { value: cloudVariant } });
+      expect(screen.getByTestId('ai-ollama-cloud-warning')).toHaveTextContent(cloudVariant);
+    }
 
     // Cambiar a otro proveedor oculta el aviso de Ollama.
     fireEvent.change(screen.getByTestId('ai-provider-select'), { target: { value: 'openai' } });

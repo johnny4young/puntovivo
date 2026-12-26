@@ -138,7 +138,7 @@ export const ollamaProvider: AIProvider = {
   },
 
   languageModel(modelId: string): LanguageModelV4 {
-    return buildClient(modelId)(modelId);
+    return buildClient(modelId)(modelId.trim());
   },
 
   // vision capability advertised. The model id picks which
@@ -147,7 +147,7 @@ export const ollamaProvider: AIProvider = {
   // operator choices. Same factory as `languageModel` because Ollama
   // does not split chat and vision builders.
   visionModel(modelId: string): LanguageModelV4 {
-    return buildClient(modelId)(modelId);
+    return buildClient(modelId)(modelId.trim());
   },
 
   // slice 2 — embeddings capability advertised. Routes through
@@ -162,7 +162,7 @@ export const ollamaProvider: AIProvider = {
   // `FALLBACK_EMBEDDING_MODEL_ID` JSDoc for the dimension-drift
   // caveat).
   embeddingModel(modelId: string): EmbeddingModelV4 {
-    return buildClient(modelId).embedding(modelId);
+    return buildClient(modelId).embedding(modelId.trim());
   },
 
   cacheControlForSystemPrompt(): undefined {

@@ -20,7 +20,7 @@ import type { ProviderOptions } from '@ai-sdk/provider-utils';
 import { z } from 'zod';
 
 import type { DatabaseInstance } from '../../../db/index.js';
-import { throwServerError } from '../../../lib/errorCodes.js';
+import { throwServerError, type ServerErrorCode } from '../../../lib/errorCodes.js';
 
 import { reserveAiBudget } from '../budget.js';
 import { isDefinitiveProviderRejection } from '../provider-rejection.js';
@@ -31,7 +31,13 @@ import {
   tokenCount,
   toBillableTokenUsage,
 } from '../client.js';
-import { isCallerAbort, isDomainServerError, logProviderFailure } from '../provider-error.js';
+import {
+  extractDomainServerError,
+  isCallerAbort,
+  isDomainServerError,
+  logProviderFailure,
+  serverErrorCodeFrom,
+} from '../provider-error.js';
 import { getProvider } from '../providers/registry.js';
 import type { AIProvider } from '../providers/types.js';
 
@@ -259,7 +265,7 @@ export async function extractInvoiceFromImage(
     costState: 'estimated' | 'unknown' | 'not_incurred' | 'local_zero',
     costUsd: number,
     usage: LanguageModelUsage | undefined,
-    errorCode: 'AI_VISION_PARSE_FAILED' | 'AI_PROVIDER_ERROR' | null
+    errorCode: ServerErrorCode | null
   ) =>
     settleCompletion(
       ctx.db,
@@ -321,6 +327,12 @@ export async function extractInvoiceFromImage(
         : {}),
     });
   } catch (error) {
+    const domainError = extractDomainServerError(error);
+    if (domainError && serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED') {
+      settle('not_incurred', 0, undefined, 'AI_OLLAMA_CLOUD_MODEL_REFUSED');
+      throw domainError;
+    }
+
     // Identify schema-validation failures by SDK error class rather
     // than substring matching, which would misclassify provider HTTP
     // 4xx bodies containing the words "validation" / "parse" / etc as

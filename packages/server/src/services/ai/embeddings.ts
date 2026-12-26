@@ -40,7 +40,7 @@ import { products, type AIAuditCostState } from '../../db/schema.js';
 import { currentMonthSpend, recordCall } from './auditLog.js';
 import { AI_EMBEDDING_BATCH_DEADLINE_MS, AI_EMBEDDING_DEADLINE_MS } from './deadline.js';
 import { resolveAISettings } from './client.js';
-import { serverErrorCodeFrom } from './provider-error.js';
+import { extractDomainServerError, serverErrorCodeFrom } from './provider-error.js';
 import { getProvider } from './providers/registry.js';
 import type { AIProvider, AIProviderId } from './providers/types.js';
 import { SEMANTIC_CANDIDATE_LIMIT } from '../products/semantic-candidates.js';
@@ -292,16 +292,13 @@ async function resolveInvocation(
     return null;
   }
 
-  if (settings.monthlyBudgetUsd <= 0) {
-    await recordEmbeddingCall(ctx, {
+  if (
+    !(await embeddingBudgetAllows(ctx, {
       provider,
       modelId,
-      inputTokens: 0,
-      costUsd: 0,
-      costState: 'not_incurred',
-      durationMs: Date.now() - startedAt,
-      errorCode: 'AI_BUDGET_EXCEEDED',
-    });
+      monthlyBudgetUsd: settings.monthlyBudgetUsd,
+    }))
+  ) {
     return null;
   }
 
@@ -330,13 +327,13 @@ async function resolveInvocation(
 
 async function embeddingBudgetAllows(
   ctx: EmbeddingInvocationContext,
-  resolved: ResolvedEmbeddingInvocation
+  target: Pick<ResolvedEmbeddingInvocation, 'provider' | 'modelId' | 'monthlyBudgetUsd'>
 ): Promise<boolean> {
   const startedAt = Date.now();
-  if (resolved.monthlyBudgetUsd <= 0) {
+  if (target.monthlyBudgetUsd <= 0) {
     await recordEmbeddingCall(ctx, {
-      provider: resolved.provider,
-      modelId: resolved.modelId,
+      provider: target.provider,
+      modelId: target.modelId,
       inputTokens: 0,
       costUsd: 0,
       costState: 'not_incurred',
@@ -346,10 +343,10 @@ async function embeddingBudgetAllows(
     return false;
   }
   const spent = await currentMonthSpend(ctx.db, ctx.tenantId);
-  if (spent < resolved.monthlyBudgetUsd) return true;
+  if (spent < target.monthlyBudgetUsd) return true;
   await recordEmbeddingCall(ctx, {
-    provider: resolved.provider,
-    modelId: resolved.modelId,
+    provider: target.provider,
+    modelId: target.modelId,
     inputTokens: 0,
     costUsd: 0,
     costState: 'not_incurred',
@@ -395,7 +392,6 @@ export async function embedText(
 ): Promise<{ embedding: number[]; model: string } | null> {
   const resolved = await resolveInvocation(ctx, dependencies);
   if (!resolved) return null;
-  if (!(await embeddingBudgetAllows(ctx, resolved))) return null;
 
   const runtime = dependencies.runtime ?? defaultEmbeddingRuntime;
   const startedAt = Date.now();
@@ -415,15 +411,22 @@ export async function embedText(
       errorCode: null,
     });
     return { embedding: result.embedding, model: resolved.modelId };
-  } catch {
+  } catch (error) {
+    const domainError = extractDomainServerError(error);
+    const isOllamaCloudRefusal =
+      domainError !== null && serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
     await recordEmbeddingCall(ctx, {
       provider: resolved.provider,
       modelId: resolved.modelId,
       inputTokens: 0,
       costUsd: 0,
-      costState: resolved.provider.id === 'ollama' ? 'local_zero' : 'unknown',
+      costState: isOllamaCloudRefusal
+        ? 'not_incurred'
+        : resolved.provider.id === 'ollama'
+          ? 'local_zero'
+          : 'unknown',
       durationMs: Date.now() - startedAt,
-      errorCode: 'AI_PROVIDER_ERROR',
+      errorCode: isOllamaCloudRefusal ? 'AI_OLLAMA_CLOUD_MODEL_REFUSED' : 'AI_PROVIDER_ERROR',
     });
     return null;
   }
@@ -449,7 +452,7 @@ export async function embedTexts(
   const CHUNK = 256;
   for (let i = 0; i < values.length; i += CHUNK) {
     const slice = values.slice(i, i + CHUNK);
-    if (!(await embeddingBudgetAllows(ctx, resolved))) return null;
+    if (i > 0 && !(await embeddingBudgetAllows(ctx, resolved))) return null;
     const startedAt = Date.now();
     try {
       const result = await runtime.embedBatch(resolved.model, slice);
@@ -467,15 +470,23 @@ export async function embedTexts(
         errorCode: null,
       });
       embeddings.push(...result.embeddings);
-    } catch {
+    } catch (error) {
+      const domainError = extractDomainServerError(error);
+      const isOllamaCloudRefusal =
+        domainError !== null &&
+        serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
       await recordEmbeddingCall(ctx, {
         provider: resolved.provider,
         modelId: resolved.modelId,
         inputTokens: 0,
         costUsd: 0,
-        costState: resolved.provider.id === 'ollama' ? 'local_zero' : 'unknown',
+        costState: isOllamaCloudRefusal
+          ? 'not_incurred'
+          : resolved.provider.id === 'ollama'
+            ? 'local_zero'
+            : 'unknown',
         durationMs: Date.now() - startedAt,
-        errorCode: 'AI_PROVIDER_ERROR',
+        errorCode: isOllamaCloudRefusal ? 'AI_OLLAMA_CLOUD_MODEL_REFUSED' : 'AI_PROVIDER_ERROR',
       });
       return null;
     }

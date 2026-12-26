@@ -1,14 +1,4 @@
-/**
- * Local-only enforcement for the Ollama provider.
- *
- * Ollama proxies cloud-hosted models (`:cloud`, `:<tag>-cloud`, and renamed
- * local aliases carrying `remote_host` / `remote_model` in `/api/tags`) behind
- * the same local HTTP API as on-device models. Puntovivo treats `ollama` as
- * local and zero-external-cost, so this module fails closed before any tenant
- * payload is sent.
- *
- * @module services/ai/providers/ollama-locality
- */
+/** Local-only enforcement for Ollama: blocks cloud tags/hosts and verifies `/api/tags` fail-closed. */
 import {
   canonicalOllamaModelName,
   isOllamaCloudHost,
@@ -74,7 +64,13 @@ export function normalizeOllamaBaseUrl(rawBaseUrl: string): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Unsupported Ollama base URL protocol');
   }
-  return trimmed.replace(/\/+$/, '');
+  if (parsed.username || parsed.password) {
+    throw new Error('Ollama base URL must not contain credentials');
+  }
+  if (parsed.search || parsed.hash || trimmed.includes('?') || trimmed.includes('#')) {
+    throw new Error('Ollama base URL must not contain query or fragment');
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
 }
 
 /**
@@ -95,6 +91,15 @@ function nonEmptyTrimmedString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function stripTrailingLocalForRemoteLookup(canonical: string): string | null {
+  let stripped = canonical;
+  while (stripped.endsWith(':local') && stripped.length > ':local'.length) {
+    stripped = stripped.slice(0, -':local'.length);
+  }
+  if (stripped === canonical) return null;
+  return canonicalOllamaModelName(stripped);
+}
+
 /**
  * Classifies `modelId` against an Ollama `/api/tags` JSON payload.
  * Fails closed: any matching entry advertising `remote_host`, `remote_model`,
@@ -109,9 +114,14 @@ export function classifyOllamaModelInTags(modelId: string, payload: unknown): Ol
   ) {
     return 'invalid';
   }
+  if (isOllamaCloudModelName(modelId)) {
+    return 'remote';
+  }
 
   const target = canonicalOllamaModelName(modelId);
   if (target.length === 0) return 'absent';
+  const remoteAliasTarget = stripTrailingLocalForRemoteLookup(target);
+  const canApproveLocal = !target.includes('@') && !target.endsWith('/');
 
   let matchedLocal = false;
   for (const entry of (payload as { models: unknown[] }).models) {
@@ -125,8 +135,11 @@ export function classifyOllamaModelInTags(modelId: string, payload: unknown): Ol
     const model = nonEmptyTrimmedString(record.model);
     if (model !== null) candidates.push(model);
 
-    const matches = candidates.some(candidate => canonicalOllamaModelName(candidate) === target);
-    if (!matches) continue;
+    const exactMatch = candidates.some(candidate => canonicalOllamaModelName(candidate) === target);
+    const remoteAliasMatch =
+      remoteAliasTarget !== null &&
+      candidates.some(candidate => canonicalOllamaModelName(candidate) === remoteAliasTarget);
+    if (!exactMatch && !remoteAliasMatch) continue;
 
     const hasRemoteHost = nonEmptyTrimmedString(record.remote_host) !== null;
     const hasRemoteModel = nonEmptyTrimmedString(record.remote_model) !== null;
@@ -134,7 +147,9 @@ export function classifyOllamaModelInTags(modelId: string, payload: unknown): Ol
     if (hasRemoteHost || hasRemoteModel || hasCloudCandidate) {
       return 'remote';
     }
-    matchedLocal = true;
+    if (exactMatch && canApproveLocal) {
+      matchedLocal = true;
+    }
   }
 
   return matchedLocal ? 'local' : 'absent';
@@ -196,7 +211,7 @@ export async function verifyOllamaModelLocality(
   const now = options.nowMs ?? Date.now();
 
   const cached = tagsCache.get(normalizedBaseUrl);
-  if (cached && now - cached.fetchedAt < TAGS_CACHE_TTL_MS) {
+  if (cached && now >= cached.fetchedAt && now - cached.fetchedAt < TAGS_CACHE_TTL_MS) {
     const cachedClassification = classifyOllamaModelInTags(modelId, cached.payload);
     if (cachedClassification === 'local') {
       return;

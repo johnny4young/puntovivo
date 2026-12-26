@@ -27,7 +27,11 @@ import type { DatabaseInstance } from '../../db/index.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { currentMonthSpend, recordCall } from '../ai/auditLog.js';
 import { resolveAISettings, toBillableTokenUsage } from '../ai/client.js';
-import { serverErrorCodeFrom, summarizeProviderError } from '../ai/provider-error.js';
+import {
+  extractDomainServerError,
+  serverErrorCodeFrom,
+  summarizeProviderError,
+} from '../ai/provider-error.js';
 import { getProvider } from '../ai/providers/registry.js';
 
 const log = createModuleLogger('services/payments/ai-tiebreak');
@@ -198,21 +202,28 @@ export async function aiTiebreak(
     };
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    log.warn(
-      // Provider errors carry the prompt (statement and tender data) and the
-      // response body as enumerable fields; log only a bounded summary.
-      {
-        provider: summarizeProviderError(error),
-        tenantId: ctx.tenantId,
-        providerId: provider.id,
-        modelId,
-      },
-      'payment AI tie-break provider call failed'
-    );
+    const domainError = extractDomainServerError(error);
+    const isOllamaCloudRefusal =
+      domainError !== null && serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
+    if (!isOllamaCloudRefusal) {
+      log.warn(
+        // Provider errors carry the prompt (statement and tender data) and the
+        // response body as enumerable fields; log only a bounded summary.
+        {
+          provider: summarizeProviderError(error),
+          tenantId: ctx.tenantId,
+          providerId: provider.id,
+          modelId,
+        },
+        'payment AI tie-break provider call failed'
+      );
+    }
     let auditLogId: string | null = null;
-    const errorCode = dispatched
-      ? 'PAYMENT_RECONCILIATION_AI_DEGRADED'
-      : serverErrorCodeFrom(error, 'PAYMENT_RECONCILIATION_AI_DEGRADED');
+    const errorCode = isOllamaCloudRefusal
+      ? 'AI_OLLAMA_CLOUD_MODEL_REFUSED'
+      : dispatched
+        ? 'PAYMENT_RECONCILIATION_AI_DEGRADED'
+        : serverErrorCodeFrom(error, 'PAYMENT_RECONCILIATION_AI_DEGRADED');
     try {
       const recorded = await recordCall(ctx.db, {
         tenantId: ctx.tenantId,
@@ -226,7 +237,7 @@ export async function aiTiebreak(
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         costUsd: 0,
-        ...(dispatched ? {} : { costState: 'not_incurred' as const }),
+        ...(dispatched && !isOllamaCloudRefusal ? {} : { costState: 'not_incurred' as const }),
         durationMs,
         errorCode,
       });

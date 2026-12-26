@@ -23,7 +23,13 @@ import { writeAuditLog } from '../audit-logs.js';
 import { reserveAiBudget, settleAiBudget } from './budget.js';
 import { AI_CALL_DEADLINE_MS } from './deadline.js';
 import { isDefinitiveProviderRejection } from './provider-rejection.js';
-import { isCallerAbort, isDomainServerError, logProviderFailure } from './provider-error.js';
+import {
+  extractDomainServerError,
+  isCallerAbort,
+  isDomainServerError,
+  logProviderFailure,
+  serverErrorCodeFrom,
+} from './provider-error.js';
 import { clearOllamaTagsCache, throwOllamaCloudModelRefused } from './providers/ollama-locality.js';
 import { availableModelIds, getProvider, isRetiredModel } from './providers/registry.js';
 import type { AIProvider, TokenUsage } from './providers/types.js';
@@ -629,18 +635,23 @@ export async function completeAI(
     });
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    logProviderFailure(error, {
-      tenantId: ctx.tenantId,
-      feature: input.feature,
-      providerId: provider.id,
-      modelId,
-      errorCode: 'AI_PROVIDER_ERROR',
-    });
+    const domainError = extractDomainServerError(error);
+    const errorCode = domainError ? serverErrorCodeFrom(domainError) : 'AI_PROVIDER_ERROR';
+    const isOllamaCloudRefusal = errorCode === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
+    if (!domainError) {
+      logProviderFailure(error, {
+        tenantId: ctx.tenantId,
+        feature: input.feature,
+        providerId: provider.id,
+        modelId,
+        errorCode: 'AI_PROVIDER_ERROR',
+      });
+    }
     // The SDK may have sent this request before failure or our deadline;
     // zero is not evidence of a free provider call. A definitive provider
     // rejection (pre-inference 4xx answer) or a connection that was never
     // established proves no billable work and releases the hold.
-    const notIncurred = isDefinitiveProviderRejection(error);
+    const notIncurred = isOllamaCloudRefusal || isDefinitiveProviderRejection(error);
     const uncertainRemoteCost = provider.id !== 'ollama' && !notIncurred;
     settleCompletion(
       ctx.db,
@@ -652,13 +663,21 @@ export async function completeAI(
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         costUsd: 0,
-        costState:
-          provider.id === 'ollama' ? 'local_zero' : notIncurred ? 'not_incurred' : 'unknown',
+        costState: isOllamaCloudRefusal
+          ? 'not_incurred'
+          : provider.id === 'ollama'
+            ? 'local_zero'
+            : notIncurred
+              ? 'not_incurred'
+              : 'unknown',
         durationMs,
-        errorCode: 'AI_PROVIDER_ERROR',
+        errorCode,
       },
       uncertainRemoteCost
     );
+    if (domainError) {
+      throw domainError;
+    }
     throwServerError({
       trpcCode: 'BAD_GATEWAY',
       errorCode: 'AI_PROVIDER_ERROR',

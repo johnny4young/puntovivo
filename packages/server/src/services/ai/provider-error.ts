@@ -88,15 +88,31 @@ export function isDomainServerError(error: unknown): error is TRPCError {
   return error instanceof TRPCError && error.cause instanceof ServerErrorWithCode;
 }
 
+/** Walks `cause`/`lastError` up to `MAX_DEPTH` to unwrap domain TRPCErrors wrapped by AI SDK errors. */
+export function extractDomainServerError(error: unknown): TRPCError | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_DEPTH && current && typeof current === 'object'; depth += 1) {
+    if (isDomainServerError(current)) {
+      return current;
+    }
+    current = nextInChain(current as Record<string, unknown>);
+  }
+  return null;
+}
+
 export function serverErrorCodeFrom(
   error: unknown,
   fallback: ServerErrorCode = 'AI_PROVIDER_ERROR'
 ): ServerErrorCode {
-  if (error instanceof TRPCError && error.cause instanceof ServerErrorWithCode) {
-    return error.cause.errorCode;
-  }
-  if (error instanceof Error && error.cause instanceof ServerErrorWithCode) {
-    return error.cause.errorCode;
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_DEPTH && current && typeof current === 'object'; depth += 1) {
+    if (current instanceof ServerErrorWithCode) {
+      return current.errorCode;
+    }
+    if (isDomainServerError(current)) {
+      return (current.cause as ServerErrorWithCode).errorCode;
+    }
+    current = nextInChain(current as Record<string, unknown>);
   }
   return fallback;
 }

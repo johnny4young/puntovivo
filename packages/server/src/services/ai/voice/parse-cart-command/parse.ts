@@ -26,7 +26,7 @@ import { currentMonthSpend, recordCall } from '../../auditLog.js';
 import { toBillableTokenUsage } from '../../client.js';
 import { resolveAISettings } from '../../client.js';
 import {
-  isDomainServerError,
+  extractDomainServerError,
   logProviderFailure,
   serverErrorCodeFrom,
 } from '../../provider-error.js';
@@ -143,8 +143,14 @@ export async function parseVoiceCartCommand(
     costUsd = provider.pricing.calculateCostUsd(modelId, billable);
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    const domainError = isDomainServerError(error);
-    const errorCode = dispatched ? 'AI_PROVIDER_ERROR' : serverErrorCodeFrom(error);
+    const domainError = extractDomainServerError(error);
+    const isOllamaCloudRefusal =
+      domainError !== null && serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
+    const errorCode = isOllamaCloudRefusal
+      ? 'AI_OLLAMA_CLOUD_MODEL_REFUSED'
+      : dispatched
+        ? 'AI_PROVIDER_ERROR'
+        : serverErrorCodeFrom(error);
     if (!domainError) {
       logProviderFailure(error, {
         tenantId: ctx.tenantId,
@@ -166,12 +172,12 @@ export async function parseVoiceCartCommand(
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       costUsd: 0,
-      ...(dispatched ? {} : { costState: 'not_incurred' as const }),
+      ...(dispatched && !isOllamaCloudRefusal ? {} : { costState: 'not_incurred' as const }),
       durationMs,
       errorCode,
     });
     if (domainError) {
-      throw error;
+      throw domainError;
     }
     throwServerError({
       trpcCode: 'BAD_GATEWAY',

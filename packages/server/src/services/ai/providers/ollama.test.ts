@@ -241,9 +241,14 @@ describe('ai/providers/ollama ( slice 1)', () => {
       }
     });
 
-    it('rechaza OLLAMA_BASE_URL apuntando a ollama.com con o sin punto final', async () => {
+    it('rechaza OLLAMA_BASE_URL apuntando a ollama.com o ollama.ai con o sin punto final', async () => {
       await ollamaProvider.ensureReady?.();
-      for (const baseUrl of ['https://ollama.com', 'https://api.ollama.com.']) {
+      for (const baseUrl of [
+        'https://ollama.com',
+        'https://api.ollama.com.',
+        'https://ollama.ai',
+        'https://registry.ollama.ai',
+      ]) {
         process.env.OLLAMA_BASE_URL = baseUrl;
         for (const factory of [
           () => ollamaProvider.languageModel('llama3.2'),
@@ -264,12 +269,22 @@ describe('ai/providers/ollama ( slice 1)', () => {
       }
     });
 
-    it('rechaza esquemas no HTTP(S) y URLs inválidas con fallo cerrado', async () => {
+    it('rechaza esquemas no HTTP(S), credenciales, query, fragmentos y URLs inválidas con fallo cerrado', async () => {
       await ollamaProvider.ensureReady?.();
-      for (const badUrl of ['file:///etc/passwd', 'ftp://localhost:11434', 'not-a-url']) {
+      for (const badUrl of [
+        'file:///etc/passwd',
+        'ftp://localhost:11434',
+        'not-a-url',
+        'http://localhost:11434?x=1',
+        'http://localhost:11434?',
+        'http://localhost:11434#frag',
+        'http://user:pass@localhost:11434',
+        'http://user@localhost:11434',
+        'http://:pass@localhost:11434',
+      ]) {
         process.env.OLLAMA_BASE_URL = badUrl;
-        expect(() => ollamaProvider.languageModel('llama3.2')).toThrow(Error);
-        await expect(ollamaProvider.verifyModel?.('llama3.2')).rejects.toThrow(Error);
+        expect(() => ollamaProvider.languageModel('llama3.2'), badUrl).toThrow(Error);
+        await expect(ollamaProvider.verifyModel?.('llama3.2'), badUrl).rejects.toThrow(Error);
       }
     });
 
@@ -494,9 +509,9 @@ describe('ai/providers/ollama ( slice 1)', () => {
         fetchFn: fetchMock,
         nowMs: 1_000,
       });
-      // Dentro de la ventana de 5s se reutiliza la caché para modelos presentes (:local y embeddinggemma).
-      await __ollamaInternals.verifyOllamaModelLocality('llama3.2:local', {
-        baseUrl: 'http://localhost:11434',
+      // Dentro de la ventana de 5s se reutiliza la caché para variantes locales equivalentes y host normalizado.
+      await __ollamaInternals.verifyOllamaModelLocality('library/llama3.2', {
+        baseUrl: 'http://LOCALHOST:11434/',
         fetchFn: fetchMock,
         nowMs: 4_000,
       });
@@ -547,6 +562,87 @@ describe('ai/providers/ollama ( slice 1)', () => {
         nowMs: 10_100,
       });
       expect(tagsCalls).toBe(4);
+    });
+
+    it('invalida la caché de /api/tags cuando el reloj del sistema retrocede', async () => {
+      let tagsCalls = 0;
+      const fetchMock = vi.fn(async () => {
+        tagsCalls += 1;
+        return tagsJsonResponse([{ name: 'llama3.2:latest' }]);
+      });
+
+      await __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+        baseUrl: 'http://localhost:11434',
+        fetchFn: fetchMock,
+        nowMs: 100_000,
+      });
+      await __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+        baseUrl: 'http://localhost:11434',
+        fetchFn: fetchMock,
+        nowMs: 50_000,
+      });
+      expect(tagsCalls).toBe(2);
+    });
+
+    it('impide parser differentials en /api/tags y permite modelos locales legítimos', async () => {
+      await ollamaProvider.ensureReady?.();
+      const postCalls: string[] = [];
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('/api/tags')) {
+          return tagsJsonResponse([
+            { name: 'llama3.2:latest', model: 'llama3.2:latest' },
+            { name: 'qwen2.5:7b-instruct', model: 'qwen2.5:7b-instruct' },
+            { name: 'user/model:tag', model: 'user/model:tag' },
+          ]);
+        }
+        postCalls.push(`${init?.method ?? 'GET'} ${url}`);
+        return new Response('{}', { status: 200 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      for (const validLocal of [
+        'llama3.2',
+        'llama3.2:latest',
+        'qwen2.5:7b-instruct',
+        'user/model:tag',
+        'library/llama3.2',
+        'registry.ollama.ai/library/llama3.2',
+      ]) {
+        await expect(ollamaProvider.verifyModel?.(validLocal), validLocal).resolves.toBeUndefined();
+      }
+
+      for (const cloudBypass of [
+        'llama3.2:latest@-cloud',
+        'llama3.2:latest@sha256:deadbeef-cloud',
+        'ollama.com/library/llama3.2:latest',
+      ]) {
+        let verifyErr: unknown;
+        try {
+          await ollamaProvider.verifyModel?.(cloudBypass);
+        } catch (error) {
+          verifyErr = error;
+        }
+        expectCloudRefused(verifyErr, cloudBypass);
+        expect(() => ollamaProvider.languageModel(cloudBypass), cloudBypass).toThrow(TRPCError);
+        expect(() => ollamaProvider.embeddingModel!(cloudBypass), cloudBypass).toThrow(TRPCError);
+      }
+
+      // llama3.2:local no coincide con llama3.2:latest en /api/tags y falla cerrado antes de POST.
+      await expect(ollamaProvider.verifyModel?.('llama3.2:local')).rejects.toThrow(/not installed/);
+      await expect(
+        ollamaProvider.languageModel('llama3.2:local').doGenerate({
+          prompt: [{ role: 'user', content: [{ type: 'text', text: 'venta confidencial' }] }],
+        })
+      ).rejects.toThrow();
+      await expect(
+        ollamaProvider.embeddingModel!('llama3.2:local').doEmbed({
+          values: ['producto confidencial'],
+        })
+      ).rejects.toThrow();
+
+      expect(postCalls).toEqual([]);
     });
   });
 });

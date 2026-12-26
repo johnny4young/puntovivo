@@ -1,14 +1,4 @@
-/**
- * Pure helpers to classify Ollama model references and hosts without network I/O.
- *
- * Ollama serves cloud-hosted models (`:cloud`, `:<tag>-cloud`) through the same
- * local API as on-device models. Puntovivo treats the `ollama` provider as local
- * and zero-external-cost, so both server and web share these rules.
- *
- * @module ollama-model
- */
-
-const DEFAULT_REGISTRY_PREFIXES = ['registry.ollama.ai/', 'ollama.com/', 'library/'] as const;
+/** Pure helpers to classify Ollama model references and hosts without network I/O. */
 
 function splitLastSegment(normalized: string): { prefix: string; component: string } {
   const slashIdx = normalized.lastIndexOf('/');
@@ -21,60 +11,77 @@ function splitLastSegment(normalized: string): { prefix: string; component: stri
   };
 }
 
-function stripDigest(component: string): string {
-  const atIdx = component.indexOf('@');
-  return atIdx === -1 ? component : component.slice(0, atIdx);
-}
-
-/**
- * Returns true when an Ollama model reference explicitly targets a cloud tag
- * (`:cloud` or `:<variant>-cloud`), accounting for registry host:port prefixes,
- * `@<digest>` suffixes, and trailing `:local` source markers.
- */
-export function isOllamaCloudModelName(modelId: string): boolean {
-  const normalized = modelId.trim().toLowerCase();
-  if (normalized.length === 0) return false;
-
-  let { component } = splitLastSegment(normalized);
-  component = stripDigest(component);
-
-  if (component.endsWith(':local')) {
-    const withoutLocal = component.slice(0, -':local'.length);
-    if (withoutLocal.includes(':')) {
-      component = withoutLocal;
-    }
-  }
-
-  const colonIdx = component.lastIndexOf(':');
-  if (colonIdx === -1) return false;
-
-  const tag = component.slice(colonIdx + 1);
+function isCloudTag(tag: string): boolean {
   return tag === 'cloud' || tag.endsWith('-cloud');
 }
 
-/**
- * Canonicalizes an Ollama model reference so aliases from `/api/tags` compare
- * consistently against user-supplied model ids.
- */
-export function canonicalOllamaModelName(modelId: string): string {
-  const normalized = modelId.trim().toLowerCase();
-  if (normalized.length === 0) return '';
+function isCloudRegistryHost(firstSegment: string): boolean {
+  const colonIdx = firstSegment.lastIndexOf(':');
+  const host = (colonIdx === -1 ? firstSegment : firstSegment.slice(0, colonIdx)).replace(
+    /\.+$/,
+    ''
+  );
+  return (
+    host === 'ollama.com' ||
+    host.endsWith('.ollama.com') ||
+    host === 'ollama.ai' ||
+    (host.endsWith('.ollama.ai') && host !== 'registry.ollama.ai')
+  );
+}
 
-  const { prefix, component: rawComponent } = splitLastSegment(normalized);
-  let component = stripDigest(rawComponent);
-  if (component.endsWith(':local') && component.length > ':local'.length) {
-    component = component.slice(0, -':local'.length);
+/**
+ * Returns true when an Ollama model reference targets a cloud registry or cloud tag
+ * (`:cloud`, `:<variant>-cloud`), checking raw and `@`-delimited tag segments.
+ */
+export function isOllamaCloudModelName(modelId: string): boolean {
+  const normalized = modelId.trim().toLowerCase().replace(/\/+$/, '');
+  if (normalized.length === 0) return false;
+
+  const firstSlash = normalized.indexOf('/');
+  if (firstSlash !== -1 && isCloudRegistryHost(normalized.slice(0, firstSlash))) {
+    return true;
   }
 
-  let full = `${prefix}${component}`;
-  for (const registryPrefix of DEFAULT_REGISTRY_PREFIXES) {
-    if (full.startsWith(registryPrefix)) {
-      full = full.slice(registryPrefix.length);
+  const { component } = splitLastSegment(normalized);
+  if (component.length === 0) return false;
+
+  const firstAt = component.indexOf('@');
+  if (firstAt !== -1 && isCloudTag(component.slice(firstAt + 1))) {
+    return true;
+  }
+
+  const parts = component.split(':');
+  for (let i = 1; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (isCloudTag(part)) return true;
+    const atIdx = part.indexOf('@');
+    if (atIdx !== -1) {
+      if (isCloudTag(part.slice(0, atIdx)) || isCloudTag(part.slice(atIdx + 1))) {
+        return true;
+      }
     }
   }
 
-  const { component: finalComponent } = splitLastSegment(full);
-  if (finalComponent.length > 0 && !finalComponent.includes(':')) {
+  return false;
+}
+
+/**
+ * Canonicalizes lossless Ollama default local prefixes (`registry.ollama.ai/`,
+ * `library/`) and implicit `:latest` without stripping `@` or `:local` suffixes.
+ */
+export function canonicalOllamaModelName(modelId: string): string {
+  let full = modelId.trim().toLowerCase();
+  if (full.length === 0) return '';
+
+  if (full.startsWith('registry.ollama.ai/')) {
+    full = full.slice('registry.ollama.ai/'.length);
+  }
+  if (full.startsWith('library/') && !full.slice('library/'.length).includes('/')) {
+    full = full.slice('library/'.length);
+  }
+
+  const { component } = splitLastSegment(full);
+  if (component.length > 0 && !component.includes(':') && !component.includes('@')) {
     return `${full}:latest`;
   }
   return full;
@@ -83,8 +90,8 @@ export function canonicalOllamaModelName(modelId: string): string {
 type UrlConstructor = new (input: string) => { readonly hostname: string };
 
 /**
- * Returns true when a base URL points at `ollama.com` or any of its subdomains,
- * including trailing-dot FQDNs (e.g. `https://ollama.com.`).
+ * Returns true when a base URL points at `ollama.com`, `ollama.ai`, or any
+ * subdomain, including trailing-dot FQDNs (e.g. `https://ollama.com.`).
  */
 export function isOllamaCloudHost(baseUrl: string): boolean {
   const UrlCtor = (globalThis as { URL?: UrlConstructor }).URL;
@@ -96,5 +103,10 @@ export function isOllamaCloudHost(baseUrl: string): boolean {
     return false;
   }
   const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-  return host === 'ollama.com' || host.endsWith('.ollama.com');
+  return (
+    host === 'ollama.com' ||
+    host.endsWith('.ollama.com') ||
+    host === 'ollama.ai' ||
+    host.endsWith('.ollama.ai')
+  );
 }

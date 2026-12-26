@@ -1,7 +1,13 @@
 import { APICallError, RetryError } from 'ai';
+import { TRPCError } from '@trpc/server';
 import { describe, expect, it } from 'vitest';
 
-import { summarizeProviderError } from './provider-error.js';
+import { ServerErrorWithCode } from '../../lib/errorCodes.js';
+import {
+  extractDomainServerError,
+  serverErrorCodeFrom,
+  summarizeProviderError,
+} from './provider-error.js';
 
 describe('summarizeProviderError', () => {
   it('keeps only the error class and HTTP status of a provider answer', () => {
@@ -68,5 +74,37 @@ describe('summarizeProviderError', () => {
 
     expect(summarizeProviderError(hostile)).toEqual({ name: 'UnknownError' });
     expect(summarizeProviderError('raw provider string')).toEqual({ name: 'UnknownError' });
+  });
+});
+
+describe('serverErrorCodeFrom', () => {
+  it('desenvuelve ServerErrorWithCode anidado dentro de APICallError y RetryError', () => {
+    const domain = new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'refused',
+      cause: new ServerErrorWithCode('AI_OLLAMA_CLOUD_MODEL_REFUSED', 'refused', {
+        model: 'llama3.2',
+      }),
+    });
+    const apiErr = new APICallError({
+      message: 'fetch failed',
+      url: 'http://localhost:11434/api/chat',
+      requestBodyValues: {},
+      cause: domain,
+      isRetryable: false,
+    });
+    const retryErr = new RetryError({
+      message: 'Failed after retries',
+      reason: 'maxRetriesExceeded',
+      errors: [apiErr],
+    });
+
+    expect(serverErrorCodeFrom(apiErr)).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
+    expect(serverErrorCodeFrom(retryErr)).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
+    expect(extractDomainServerError(apiErr)).toBe(domain);
+    expect(extractDomainServerError(retryErr)).toBe(domain);
+    expect(
+      extractDomainServerError(new TRPCError({ code: 'BAD_REQUEST', message: 'raw' }))
+    ).toBeNull();
   });
 });
