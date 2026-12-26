@@ -1931,4 +1931,144 @@ describe('blind inventory counts and retail replenishment', () => {
       reason: 'Limpieza final tras rollback',
     });
   });
+
+  it('limpia a null las cinco columnas de valoración cuando la instantánea falla al guardar o al recontar', async () => {
+    // 1. Drift valuation pool before first save so trySnapshotCountValue fails
+    const driftOnSaveProd = await seedProduct({
+      name: 'Producto valor desviado al guardar',
+      onHand: 10,
+    });
+    const sessionA = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [driftOnSaveProd.id],
+    });
+    const lineA = sessionA.lines[0]!;
+
+    db.update(inventoryBalances)
+      .set({ onHand: 12, version: 3 })
+      .where(
+        and(
+          eq(inventoryBalances.tenantId, tenantId),
+          eq(inventoryBalances.siteId, siteId),
+          eq(inventoryBalances.productId, driftOnSaveProd.id)
+        )
+      )
+      .run();
+    db.update(products)
+      .set({ inventoryValueCents: 4000, cogsValueCents: 4000, valuationQuantity: 99 })
+      .where(and(eq(products.id, driftOnSaveProd.id), eq(products.tenantId, tenantId)))
+      .run();
+
+    const savedA = await caller().inventory.saveCountSession({
+      id: sessionA.id,
+      version: sessionA.version,
+      lines: [{ lineId: lineA.id, version: lineA.version, countedQuantity: 12 }],
+    });
+    const storedAfterSave = db
+      .select({
+        expectedQuantity: inventoryCountLines.expectedQuantity,
+        expectedBalanceVersion: inventoryCountLines.expectedBalanceVersion,
+        expectedValuationVersion: inventoryCountLines.expectedValuationVersion,
+        expectedValuationQuantity: inventoryCountLines.expectedValuationQuantity,
+        expectedInventoryValueCents: inventoryCountLines.expectedInventoryValueCents,
+        expectedCogsValueCents: inventoryCountLines.expectedCogsValueCents,
+        cogsUnitCostSnapshot: inventoryCountLines.cogsUnitCostSnapshot,
+      })
+      .from(inventoryCountLines)
+      .where(eq(inventoryCountLines.id, lineA.id))
+      .get();
+    expect(storedAfterSave).toEqual({
+      expectedQuantity: 12,
+      expectedBalanceVersion: 3,
+      expectedValuationVersion: null,
+      expectedValuationQuantity: null,
+      expectedInventoryValueCents: null,
+      expectedCogsValueCents: null,
+      cogsUnitCostSnapshot: null,
+    });
+    await caller().inventory.cancelCountSession({
+      id: savedA.id,
+      version: savedA.version,
+      reason: 'Limpieza tras verificación de guardado',
+    });
+
+    // 2. Drift valuation pool before approval so recount refresh nulls all 5 valuation columns
+    const healthyProd = await seedProduct({ name: 'Producto sano para reconteo', onHand: 10 });
+    const driftOnRecountProd = await seedProduct({
+      name: 'Producto valor desviado al aprobar',
+      onHand: 10,
+    });
+    const sessionB = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [healthyProd.id, driftOnRecountProd.id],
+    });
+    const savedB = await caller().inventory.saveCountSession({
+      id: sessionB.id,
+      version: sessionB.version,
+      lines: sessionB.lines.map(line => ({
+        lineId: line.id,
+        version: line.version,
+        countedQuantity: 9,
+      })),
+    });
+    const submittedB = await caller().inventory.submitCountSession({
+      id: savedB.id,
+      version: savedB.version,
+    });
+
+    db.update(inventoryBalances)
+      .set({ onHand: 11, version: 4 })
+      .where(
+        and(
+          eq(inventoryBalances.tenantId, tenantId),
+          eq(inventoryBalances.siteId, siteId),
+          eq(inventoryBalances.productId, driftOnRecountProd.id)
+        )
+      )
+      .run();
+    db.update(products)
+      .set({ inventoryValueCents: 4000, cogsValueCents: 4000, valuationQuantity: 77 })
+      .where(and(eq(products.id, driftOnRecountProd.id), eq(products.tenantId, tenantId)))
+      .run();
+
+    const partialB = await caller().inventory.approveCountSession({
+      id: submittedB.id,
+      version: submittedB.version,
+    });
+    expect(partialB).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 1,
+      recountLineCount: 1,
+    });
+    const recountLineB = partialB.lines.find(l => l.productId === driftOnRecountProd.id)!;
+    const storedAfterRecount = db
+      .select({
+        status: inventoryCountLines.status,
+        expectedQuantity: inventoryCountLines.expectedQuantity,
+        expectedBalanceVersion: inventoryCountLines.expectedBalanceVersion,
+        expectedValuationVersion: inventoryCountLines.expectedValuationVersion,
+        expectedValuationQuantity: inventoryCountLines.expectedValuationQuantity,
+        expectedInventoryValueCents: inventoryCountLines.expectedInventoryValueCents,
+        expectedCogsValueCents: inventoryCountLines.expectedCogsValueCents,
+        cogsUnitCostSnapshot: inventoryCountLines.cogsUnitCostSnapshot,
+      })
+      .from(inventoryCountLines)
+      .where(eq(inventoryCountLines.id, recountLineB.id))
+      .get();
+    expect(storedAfterRecount).toEqual({
+      status: 'recount_required',
+      expectedQuantity: 11,
+      expectedBalanceVersion: 4,
+      expectedValuationVersion: null,
+      expectedValuationQuantity: null,
+      expectedInventoryValueCents: null,
+      expectedCogsValueCents: null,
+      cogsUnitCostSnapshot: null,
+    });
+    await caller().inventory.cancelCountSession({
+      id: partialB.id,
+      version: partialB.version,
+      reason: 'Limpieza tras verificación de reconteo',
+    });
+  });
 });

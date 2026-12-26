@@ -9,6 +9,7 @@ import {
   inventoryLots,
   inventoryBalances,
   inventoryCountIdentities,
+  inventoryCountLines,
   inventoryMovements,
   inventoryCountSessions,
   inventoryLotEvents,
@@ -767,5 +768,54 @@ describe('exact identity physical counts', () => {
       [lotA.lotNumber, lotB.lotNumber].sort()
     );
     expect(recountLine.identities.every(row => row.expectedQuantity === null)).toBe(true);
+  });
+
+  it('conserva la instantánea del encabezado en líneas serializadas cuando el refresco de identidades no se aplica por desajuste', async () => {
+    const prodId = await product('serials', 1);
+    const serA = await serial(prodId);
+
+    const created = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [prodId],
+    });
+    const line = created.lines[0]!;
+
+    // Drift live site balance without a matching serial so refreshCountIdentitiesForSave declines.
+    db.update(inventoryBalances)
+      .set({ onHand: 2, version: 5 })
+      .where(
+        and(
+          eq(inventoryBalances.tenantId, tenantId),
+          eq(inventoryBalances.productId, prodId),
+          eq(inventoryBalances.siteId, siteId)
+        )
+      )
+      .run();
+
+    await caller().inventory.saveCountSession({
+      id: created.id,
+      version: created.version,
+      lines: [
+        {
+          lineId: line.id,
+          version: line.version,
+          countedQuantity: 1,
+          identities: [{ code: serA.serialNumber, quantity: 1 }],
+        },
+      ],
+    });
+
+    const storedLine = db
+      .select({
+        expectedQuantity: inventoryCountLines.expectedQuantity,
+        expectedBalanceVersion: inventoryCountLines.expectedBalanceVersion,
+      })
+      .from(inventoryCountLines)
+      .where(eq(inventoryCountLines.id, line.id))
+      .get();
+    expect(storedLine).toEqual({
+      expectedQuantity: 1,
+      expectedBalanceVersion: 0,
+    });
   });
 });

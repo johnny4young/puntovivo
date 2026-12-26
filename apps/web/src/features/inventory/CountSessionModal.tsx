@@ -99,20 +99,23 @@ export function CountSessionModal({
   const { t } = useTranslation(['inventoryControls', 'errors']);
   const toast = useToast();
   const utils = trpc.useUtils();
-  const [quantities, setQuantities] = useState<Record<string, string>>({});
-  const [lotQuantities, setLotQuantities] = useState<Record<string, Record<string, string>>>({});
-  const [serialText, setSerialText] = useState<Record<string, string>>({});
-  const [emptySerialConfirmed, setEmptySerialConfirmed] = useState<Record<string, boolean>>({});
+  const [drafts, setDrafts] = useState<DraftState>({
+    quantities: {},
+    lotQuantities: {},
+    serialText: {},
+    emptySerialConfirmed: {},
+  });
   const [rejectReason, setRejectReason] = useState('');
   const [cancelReason, setCancelReason] = useState('');
   const [failedFirstSaveIds, setFailedFirstSaveIds] = useState<Set<string>>(() => new Set());
-  const [isSubmitQueued, setIsSubmitQueued] = useState(false);
+  const [isActionQueued, setIsActionQueued] = useState(false);
 
   const hydratedLineKeysRef = useRef<Map<string, string>>(new Map());
   const dirtyLineIdsRef = useRef<Set<string>>(new Set());
   const pendingLineIdsRef = useRef<Set<string>>(new Set());
   const savedOnceLineIdsRef = useRef<Set<string>>(new Set());
   const failedFirstSaveRef = useRef<Set<string>>(new Set());
+  const actionQueuedRef = useRef(false);
   const workerRunningRef = useRef(false);
   const queuePromiseRef = useRef<Promise<void>>(Promise.resolve());
   const versionStateRef = useRef<{
@@ -120,12 +123,11 @@ export function CountSessionModal({
     sessionVersion: number;
     lineVersions: Map<string, number>;
   }>({ sessionId: '', sessionVersion: 0, lineVersions: new Map() });
-  const draftsRef = useRef<DraftState>({
-    quantities,
-    lotQuantities,
-    serialText,
-    emptySerialConfirmed,
-  });
+  const draftsRef = useRef<DraftState>(drafts);
+  const updateDrafts = (next: DraftState) => {
+    draftsRef.current = next;
+    setDrafts(next);
+  };
 
   const query = trpc.inventory.getCountSession.useQuery({ id: sessionId });
   const session = query.data as CountSession | undefined;
@@ -196,16 +198,12 @@ export function CountSessionModal({
       nextEmpty[line.id] = line.trackingMode === 'serials' && line.countedQuantity === 0;
       nextQuantities[line.id] = line.countedQuantity === null ? '' : String(line.countedQuantity);
     }
-    draftsRef.current = {
+    updateDrafts({
       quantities: nextQuantities,
       lotQuantities: nextLots,
       serialText: nextSerials,
       emptySerialConfirmed: nextEmpty,
-    };
-    setLotQuantities(nextLots);
-    setSerialText(nextSerials);
-    setEmptySerialConfirmed(nextEmpty);
-    setQuantities(nextQuantities);
+    });
   }, [session]);
 
   const invalidate = async (id: string) => {
@@ -287,7 +285,7 @@ export function CountSessionModal({
   });
 
   const isBlockingAction =
-    isSubmitQueued ||
+    isActionQueued ||
     submitMutation.isPending ||
     approveMutation.isPending ||
     rejectMutation.isPending ||
@@ -375,8 +373,15 @@ export function CountSessionModal({
                 if (failedChanged) {
                   setFailedFirstSaveIds(new Set(failedFirstSaveRef.current));
                 }
+                sessionRef.current = saved;
                 utils.inventory.getCountSession.setData?.({ id: saved.id }, saved);
+                void utils.inventory.listCountSessions.invalidate();
               } catch {
+                // Keep failed lines awaiting explicit reconfirmation, but continue
+                // draining any unrelated pending lines queued while this batch ran.
+                for (const id of batchIds) {
+                  pendingLineIdsRef.current.delete(id);
+                }
                 let failedChanged = false;
                 for (const id of firstSaveIds) {
                   if (!failedFirstSaveRef.current.has(id)) {
@@ -387,7 +392,6 @@ export function CountSessionModal({
                 if (failedChanged) {
                   setFailedFirstSaveIds(new Set(failedFirstSaveRef.current));
                 }
-                break;
               }
             }
           } finally {
@@ -397,8 +401,19 @@ export function CountSessionModal({
       }
       return queuePromiseRef.current;
     },
-    [saveMutation, utils.inventory.getCountSession]
+    [saveMutation, utils.inventory.getCountSession, utils.inventory.listCountSessions]
   );
+
+  const collectUnsavedSavableLineIds = (current: CountSession): string[] =>
+    current.lines
+      .filter(
+        line =>
+          isEditableLine(line) &&
+          (line.countedQuantity === null || line.status === 'recount_required') &&
+          !savedOnceLineIdsRef.current.has(line.id) &&
+          buildLinePayload(line, draftsRef.current, versionStateRef.current.lineVersions) !== null
+      )
+      .map(line => line.id);
 
   const markLineDirty = (lineId: string) => {
     dirtyLineIdsRef.current.add(lineId);
@@ -409,64 +424,73 @@ export function CountSessionModal({
     void enqueueLinesForSave([lineId]);
   };
 
+  const runQueuedAction = async (fn: () => Promise<void>) => {
+    if (actionQueuedRef.current) return;
+    actionQueuedRef.current = true;
+    setIsActionQueued(true);
+    try {
+      await queuePromiseRef.current;
+      await fn();
+    } catch {
+      // Mutation handlers already surface the exact localized failure.
+    } finally {
+      actionQueuedRef.current = false;
+      setIsActionQueued(false);
+    }
+  };
+
   const handleSave = async () => {
     if (!session || session.status !== 'counting') return;
     await queuePromiseRef.current;
-    const toFlush = [...new Set([...dirtyLineIdsRef.current, ...failedFirstSaveRef.current])];
-    if (toFlush.length > 0) {
-      await enqueueLinesForSave(toFlush);
-    }
+    const toFlush = [
+      ...new Set([
+        ...dirtyLineIdsRef.current,
+        ...failedFirstSaveRef.current,
+        ...collectUnsavedSavableLineIds(sessionRef.current ?? session),
+      ]),
+    ];
+    if (toFlush.length > 0) await enqueueLinesForSave(toFlush);
     if (failedFirstSaveRef.current.size > 0 || dirtyLineIdsRef.current.size > 0) return;
     await invalidate(session.id);
     toast.success({ title: t('inventoryControls:count.toast.saveSuccess') });
   };
 
-  const handleSubmit = async () => {
-    if (!session || session.status !== 'counting' || isSubmitQueued) return;
-    setIsSubmitQueued(true);
-    try {
-      await queuePromiseRef.current;
+  const handleSubmit = () => {
+    if (!session || session.status !== 'counting') return;
+    return runQueuedAction(async () => {
       // Never let Submit silently flush a line whose first autosave failed;
       // the operator must explicitly reconfirm it first.
       if (failedFirstSaveRef.current.size > 0) return;
-      const dirtyToFlush = [...dirtyLineIdsRef.current].filter(
-        id => !failedFirstSaveRef.current.has(id)
-      );
-      if (dirtyToFlush.length > 0) {
-        await enqueueLinesForSave(dirtyToFlush);
-      }
+      const linesToFlush = [
+        ...new Set([
+          ...dirtyLineIdsRef.current,
+          ...collectUnsavedSavableLineIds(sessionRef.current ?? session),
+        ]),
+      ].filter(id => !failedFirstSaveRef.current.has(id));
+      if (linesToFlush.length > 0) await enqueueLinesForSave(linesToFlush);
       if (failedFirstSaveRef.current.size > 0 || dirtyLineIdsRef.current.size > 0) return;
       await submitMutation.mutateAsync({
         id: session.id,
         version: versionStateRef.current.sessionVersion,
       });
-    } catch {
-      // The mutation handlers already surface the exact localized failure.
-    } finally {
-      setIsSubmitQueued(false);
-    }
-  };
-
-  const handleCancel = async () => {
-    if (!session || cancelReason.trim().length < 3) return;
-    await queuePromiseRef.current;
-    cancelMutation.mutate({
-      id: session.id,
-      version: versionStateRef.current.sessionVersion,
-      reason: cancelReason.trim(),
     });
   };
 
-  const renderDrafts: DraftState = {
-    quantities,
-    lotQuantities,
-    serialText,
-    emptySerialConfirmed,
+  const handleCancel = () => {
+    if (!session || cancelReason.trim().length < 3) return;
+    return runQueuedAction(async () => {
+      await cancelMutation.mutateAsync({
+        id: session.id,
+        version: versionStateRef.current.sessionVersion,
+        reason: cancelReason.trim(),
+      });
+    });
   };
+
   const activeLines = session ? session.lines.filter(isEditableLine) : [];
   const savableActiveLines =
     session?.status === 'counting'
-      ? activeLines.filter(line => buildLinePayload(line, renderDrafts) !== null)
+      ? activeLines.filter(line => buildLinePayload(line, drafts) !== null)
       : [];
   const allCounted =
     session?.status === 'counting' &&
@@ -681,51 +705,43 @@ export function CountSessionModal({
                             name={line.productName}
                             mode={line.trackingMode}
                             identities={line.identities ?? []}
-                            lotQuantities={lotQuantities[line.id] ?? {}}
-                            serialText={serialText[line.id] ?? ''}
-                            emptyConfirmed={emptySerialConfirmed[line.id] ?? false}
+                            lotQuantities={drafts.lotQuantities[line.id] ?? {}}
+                            serialText={drafts.serialText[line.id] ?? ''}
+                            emptyConfirmed={drafts.emptySerialConfirmed[line.id] ?? false}
                             disabled={isBlockingAction}
                             onLotChange={(code, value) => {
                               markLineDirty(line.id);
-                              const nextLots = {
-                                ...draftsRef.current.lotQuantities,
-                                [line.id]: {
-                                  ...draftsRef.current.lotQuantities[line.id],
-                                  [code]: value,
+                              updateDrafts({
+                                ...draftsRef.current,
+                                lotQuantities: {
+                                  ...draftsRef.current.lotQuantities,
+                                  [line.id]: {
+                                    ...draftsRef.current.lotQuantities[line.id],
+                                    [code]: value,
+                                  },
                                 },
-                              };
-                              draftsRef.current = { ...draftsRef.current, lotQuantities: nextLots };
-                              setLotQuantities(nextLots);
+                              });
                             }}
                             onSerialChange={value => {
                               markLineDirty(line.id);
-                              const nextSerials = {
-                                ...draftsRef.current.serialText,
-                                [line.id]: value,
-                              };
-                              const nextEmpty = {
-                                ...draftsRef.current.emptySerialConfirmed,
-                                [line.id]: false,
-                              };
-                              draftsRef.current = {
+                              updateDrafts({
                                 ...draftsRef.current,
-                                serialText: nextSerials,
-                                emptySerialConfirmed: nextEmpty,
-                              };
-                              setSerialText(nextSerials);
-                              setEmptySerialConfirmed(nextEmpty);
+                                serialText: { ...draftsRef.current.serialText, [line.id]: value },
+                                emptySerialConfirmed: {
+                                  ...draftsRef.current.emptySerialConfirmed,
+                                  [line.id]: false,
+                                },
+                              });
                             }}
                             onEmptyConfirmed={value => {
                               markLineDirty(line.id);
-                              const nextEmpty = {
-                                ...draftsRef.current.emptySerialConfirmed,
-                                [line.id]: value,
-                              };
-                              draftsRef.current = {
+                              updateDrafts({
                                 ...draftsRef.current,
-                                emptySerialConfirmed: nextEmpty,
-                              };
-                              setEmptySerialConfirmed(nextEmpty);
+                                emptySerialConfirmed: {
+                                  ...draftsRef.current.emptySerialConfirmed,
+                                  [line.id]: value,
+                                },
+                              });
                             }}
                             onCommit={() => commitLine(line.id)}
                           />
@@ -736,18 +752,16 @@ export function CountSessionModal({
                             min="0"
                             step="0.001"
                             disabled={isBlockingAction}
-                            value={quantities[line.id] ?? ''}
+                            value={drafts.quantities[line.id] ?? ''}
                             onChange={event => {
                               markLineDirty(line.id);
-                              const nextQuantities = {
-                                ...draftsRef.current.quantities,
-                                [line.id]: event.target.value,
-                              };
-                              draftsRef.current = {
+                              updateDrafts({
                                 ...draftsRef.current,
-                                quantities: nextQuantities,
-                              };
-                              setQuantities(nextQuantities);
+                                quantities: {
+                                  ...draftsRef.current.quantities,
+                                  [line.id]: event.target.value,
+                                },
+                              });
                             }}
                             onBlur={() => commitLine(line.id)}
                             onKeyDown={event => {

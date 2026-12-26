@@ -117,16 +117,24 @@ function quantityDifference(left: number, right: number): number {
   return Object.is(difference, -0) ? 0 : difference;
 }
 
+const NULL_COUNT_VALUE_SNAPSHOT: CountValueSnapshot = {
+  expectedValuationVersion: null,
+  expectedValuationQuantity: null,
+  expectedInventoryValueCents: null,
+  expectedCogsValueCents: null,
+  cogsUnitCostSnapshot: null,
+};
+
 function trySnapshotCountValue(
   db: DatabaseInstance,
   tenantId: string,
   productId: string
-): CountValueSnapshot | null {
+): CountValueSnapshot {
   try {
     return snapshotCountValue(db, tenantId, productId);
   } catch (error) {
     if (error instanceof TRPCError && error.cause instanceof ServerErrorWithCode) {
-      return null;
+      return NULL_COUNT_VALUE_SNAPSHOT;
     }
     throw error;
   }
@@ -597,9 +605,9 @@ export function saveInventoryCount(
           );
           newlyInsertedIds = identityRefresh.newlyInsertedIds;
 
-          // Keep a lot line's snapshot consistent with its stored lot rows when
-          // a new lot arrived before first save; approval will flag and resnapshot it.
-          if (stored.trackingMode !== 'lots' || identityRefresh.refreshed) {
+          // Keep an identity line's header snapshot aligned with its stored rows
+          // whenever refresh declines; approval will flag and resnapshot it.
+          if (stored.trackingMode === 'aggregate' || identityRefresh.refreshed) {
             nextExpectedQuantity = liveOnHand;
             nextExpectedBalanceVersion = liveBalanceVersion;
             const liveProduct = tx

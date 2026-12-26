@@ -1,11 +1,13 @@
 import { inventoryValueChecks } from '../value-checks.js';
 /**
- * Blind physical-count sessions and their immutable stock snapshots.
+ * Blind physical-count sessions and their per-line stock snapshots.
  *
- * A count line snapshots the authoritative site balance when the session is
- * opened. While the session is `counting`, read models redact that snapshot;
- * it only becomes reviewable after submission. Approval re-checks every
- * balance under the SQLite writer reservation before applying discrepancies.
+ * Each line initializes its site-balance snapshot at session opening and
+ * refreshes it when first counted or recounted, freezing it once saved as
+ * `pending`. Read models redact each line independently while blind and reveal
+ * it on submission or approval. Approval validates pending lines under the
+ * SQLite writer reservation, applies valid lines in per-line savepoints using
+ * live global valuation, and returns affected lines to `recount_required`.
  *
  * @module db/schema/inventory/counts
  */
@@ -100,7 +102,7 @@ export const inventoryCountLines = sqliteTable(
     countedQuantity: real('counted_quantity'),
     discrepancy: real('discrepancy'),
     unitCostSnapshot: real('unit_cost_snapshot').notNull().default(0),
-    /** Exact global basis observed at opening; null for historical and identity-owned counts. */
+    /** Global valuation basis observed at count snapshot or approval; null for historical, identity-owned, or drifted counts. */
     expectedValuationVersion: integer('expected_valuation_version'),
     expectedValuationQuantity: real('expected_valuation_quantity'),
     expectedInventoryValueCents: integer('expected_inventory_value_cents'),

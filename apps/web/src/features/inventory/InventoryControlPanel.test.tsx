@@ -7,6 +7,7 @@ import { InventoryControlPanel } from './InventoryControlPanel';
 
 const {
   invalidate,
+  invalidateCountSessions,
   mutationCalls,
   mutationStates,
   pagination,
@@ -15,6 +16,7 @@ const {
   useCriticalMutationMock,
 } = vi.hoisted(() => ({
   invalidate: vi.fn().mockResolvedValue(undefined),
+  invalidateCountSessions: vi.fn().mockResolvedValue(undefined),
   mutationCalls: {} as Record<string, unknown[]>,
   pagination: {
     countTotalItems: 0,
@@ -296,7 +298,7 @@ vi.mock('@/lib/trpc', () => ({
       inventoryLots: { list: { invalidate }, expiring: { invalidate } },
       inventory: {
         getCountSession: { invalidate },
-        listCountSessions: { invalidate },
+        listCountSessions: { invalidate: invalidateCountSessions },
         listMovements: { invalidate },
         listEntries: { invalidate },
         listStock: { invalidate },
@@ -392,6 +394,7 @@ describe('InventoryControlPanel', () => {
     pagination.suggestionTotalItems = suggestions.length;
     pagination.suggestionTotalPages = 1;
     invalidate.mockClear();
+    invalidateCountSessions.mockClear();
     useCriticalMutationMock.mockImplementation(
       (key: string, options?: { onSuccess?: (data: unknown) => void | Promise<void> }) => {
         const existing = mutationStates[key];
@@ -799,5 +802,137 @@ describe('InventoryControlPanel', () => {
         { id: 'count-1', version: 3, reason: 'Pendiente para mañana' },
       ])
     );
+  });
+
+  it('guarda y envía líneas de lotes vacíos (0 lotes) sin quedar bloqueado', async () => {
+    activeCountSession = {
+      ...structuredClone(baseCountingSession),
+      lineCount: 1,
+      lines: [
+        {
+          ...structuredClone(baseCountingSession.lines[0]!),
+          id: 'line-zero-lot',
+          productId: 'product-lot',
+          productName: 'Lot medicine',
+          productSku: 'LOT-1',
+          trackingMode: 'lots' as unknown as 'aggregate',
+          countedQuantity: null,
+          identities: [],
+        },
+      ],
+    };
+    const user = userEvent.setup();
+    render(<InventoryControlPanel currentSite={{ id: 'site-1', name: 'Main Store' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'New count' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Lot medicine' }));
+    await user.click(screen.getByRole('button', { name: 'Start count' }));
+
+    const submitButton = await screen.findByRole('button', { name: 'Submit for review' });
+    expect(submitButton).toBeEnabled();
+    await user.click(submitButton);
+
+    await waitFor(() =>
+      expect(mutationCalls['inventory.saveCountSession']).toEqual([
+        {
+          id: 'count-1',
+          version: 0,
+          lines: [{ lineId: 'line-zero-lot', countedQuantity: 0, version: 0, identities: [] }],
+        },
+      ])
+    );
+    await waitFor(() =>
+      expect(mutationCalls['inventory.submitCountSession']).toEqual([{ id: 'count-1', version: 1 }])
+    );
+  });
+
+  it('bloquea acciones concurrentes al encolar cancelación durante un autoguardado en vuelo', async () => {
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>(resolve => {
+      releaseSave = resolve;
+    });
+    customSaveHandler = async input => {
+      await saveGate;
+      return mutationResult('inventory.saveCountSession', input);
+    };
+    const user = userEvent.setup();
+    render(<InventoryControlPanel currentSite={{ id: 'site-1', name: 'Main Store' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'New count' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Rice' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Blue shirt M' }));
+    await user.click(screen.getByRole('button', { name: 'Start count' }));
+
+    const riceInput = await screen.findByLabelText('Counted quantity for Rice');
+    const cancelReasonInput = screen.getByLabelText('Cancellation reason');
+    await user.type(riceInput, '5');
+    // Blur Rice into Cancel reason input -> triggers in-flight autosave for Rice
+    await user.type(cancelReasonInput, 'Conteo interrumpido');
+
+    const cancelButton = screen.getByRole('button', { name: 'Cancel count' });
+    await user.click(cancelButton);
+    // While autosave is still in flight, cancel is queued and must block duplicate cancel/submit
+    expect(cancelButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Submit for review' })).toBeDisabled();
+
+    releaseSave();
+    await waitFor(() =>
+      expect(mutationCalls['inventory.cancelCountSession']).toEqual([
+        { id: 'count-1', version: 1, reason: 'Conteo interrumpido' },
+      ])
+    );
+    expect(mutationCalls['inventory.submitCountSession'] ?? []).toHaveLength(0);
+  });
+
+  it('drena líneas pendientes no relacionadas cuando falla un autoguardado en vuelo e invalida el listado al autoguardar', async () => {
+    let rejectFirstSave!: (reason?: unknown) => void;
+    const firstSaveGate = new Promise<void>((_, reject) => {
+      rejectFirstSave = reject;
+    });
+    let callCount = 0;
+    customSaveHandler = async input => {
+      callCount += 1;
+      if (callCount === 1) {
+        await firstSaveGate;
+      }
+      return mutationResult('inventory.saveCountSession', input);
+    };
+    const user = userEvent.setup();
+    render(<InventoryControlPanel currentSite={{ id: 'site-1', name: 'Main Store' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'New count' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Rice' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Blue shirt M' }));
+    await user.click(screen.getByRole('button', { name: 'Start count' }));
+
+    const riceInput = await screen.findByLabelText('Counted quantity for Rice');
+    const shirtInput = screen.getByLabelText('Counted quantity for Blue shirt M');
+    await user.type(riceInput, '8');
+    // Moving focus to shirt triggers Rice autosave (call #1, in flight)
+    await user.click(shirtInput);
+    await user.type(shirtInput, '6');
+    // Blurring shirt queues line-variant while call #1 is still in flight
+    await user.tab();
+
+    // Reject call #1 (line-standard); line-variant must still drain automatically without stranding
+    rejectFirstSave(new Error('Fallo temporal línea A'));
+
+    await waitFor(() => expect(mutationCalls['inventory.saveCountSession']).toHaveLength(2));
+    expect(mutationCalls['inventory.saveCountSession']?.[1]).toEqual({
+      id: 'count-1',
+      version: 0,
+      lines: [{ lineId: 'line-variant', countedQuantity: 6, version: 0 }],
+    });
+    // Autosave must invalidate listCountSessions so panel badges stay fresh
+    expect(invalidateCountSessions).toHaveBeenCalled();
+
+    // Reconfirming Rice sends only line-standard with updated session version 1
+    await user.click(await screen.findByRole('button', { name: 'Reconfirm' }));
+    await waitFor(() => expect(mutationCalls['inventory.saveCountSession']).toHaveLength(3));
+    expect(mutationCalls['inventory.saveCountSession']?.[2]).toEqual({
+      id: 'count-1',
+      version: 1,
+      lines: [{ lineId: 'line-standard', countedQuantity: 8, version: 0 }],
+    });
   });
 });
