@@ -357,6 +357,8 @@ export const auditLogActionEnum = [
   // employee whose shift is targeted; schedule edits remain in .
   'employee_shift.clock_in',
   'employee_shift.clock_out',
+  // manager/admin administrative close of another employee's open shift.
+  'employee_shift.admin_close',
   // manager-authored effective snapshot; the raw shift remains.
   'employee_shift.correct',
   // self-service rest boundaries remain independent evidence.

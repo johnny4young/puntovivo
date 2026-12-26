@@ -158,3 +158,42 @@ describe('Shift exchange audit summary privacy', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 });
+
+describe('Administrative employee shift close audit summary', () => {
+  it('muestra empleado y motivo en ingles y espanol', async () => {
+    const value: AuditLogEntry = {
+      ...entry({ clockedOutAt: '2026-08-10T21:00:00.000Z' }),
+      action: 'employee_shift.admin_close',
+      resourceType: 'employee_shift',
+      metadata: {
+        employeeName: 'Ana Torres',
+        reason: 'Forgot to clock out before deactivation',
+      },
+    };
+    await act(async () => {
+      await i18next.changeLanguage('en');
+    });
+    const { rerender, container } = render(<AuditLogSummary entry={value} />);
+    expect(container).toHaveTextContent('Ana Torres — Forgot to clock out before deactivation');
+
+    await act(async () => {
+      await i18next.changeLanguage('es');
+    });
+    rerender(<AuditLogSummary entry={value} />);
+    expect(container).toHaveTextContent('Ana Torres — Forgot to clock out before deactivation');
+  });
+
+  it('falla cerrado con guion cuando los metadatos estan malformados', () => {
+    const { container } = render(
+      <AuditLogSummary
+        entry={{
+          ...entry(null),
+          action: 'employee_shift.admin_close',
+          resourceType: 'employee_shift',
+          metadata: { employeeName: 123, reason: null },
+        }}
+      />
+    );
+    expect(container.textContent).toBe('—');
+  });
+});

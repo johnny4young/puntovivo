@@ -297,6 +297,7 @@ histórica. Transportes genéricos nunca llevan nombres, cuerpos de reglas ni no
 
 - `employeeShifts.clockIn` (iniciar turno del empleado autenticado)
 - `employeeShifts.clockOut` (cerrar turno abierto del empleado autenticado)
+- `employeeShifts.closeForEmployee` (cerrar administrativamente el turno abierto y la pausa activa de otro empleado)
 - `employeeShifts.breaks.start` (iniciar descanso explícito)
 - `employeeShifts.breaks.end` (cerrar descanso activo del empleado autenticado)
 - `employeeShifts.schedule.create` (crear turno persistente de efecto inmediato)

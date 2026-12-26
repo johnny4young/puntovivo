@@ -312,6 +312,31 @@
       "saving": "Guardando…",
       "saved": "Asistencia corregida",
       "saveError": "No se pudo corregir la asistencia."
+    },
+    "adminClose": {
+      "action": "Cerrar turno",
+      "title": "Cerrar turno · {{employee}}",
+      "shiftContext": "{{site}} · Entrada: {{clockedIn}}",
+      "openBreakNotice": "La pausa abierta iniciada a las {{startedAt}} se cerrará automáticamente con esta hora de salida.",
+      "openCashSessionNotice": "Este empleado tiene una caja abierta. Debe cerrar o relevar la caja antes de cerrar el turno.",
+      "overlongEscapeNotice": "Este turno tiene evidencia posterior a 24 horas. Se cerrará en la hora mínima legal y deberá corregirlo antes de recalcular nómina.",
+      "endDate": "Fecha de salida",
+      "endTime": "Hora de salida",
+      "reason": "Motivo del cierre",
+      "reasonPlaceholder": "Indique por qué se cierra administrativamente este turno.",
+      "reasonMinimum": "Ingrese al menos 10 caracteres.",
+      "required": "Este campo es obligatorio.",
+      "cancel": "Cancelar",
+      "submit": "Cerrar turno",
+      "saving": "Cerrando…",
+      "saved": "Turno cerrado administrativamente",
+      "savedNeedsCorrection": "Turno cerrado. Corrija la jornada en Asistencia antes de recalcular nómina.",
+      "saveError": "No se pudo cerrar el turno.",
+      "usersDeactivateWarning": "Este usuario tiene un turno abierto en {{site}}. Si desactiva la cuenta sin cerrarlo, la nómina del periodo quedará bloqueada.",
+      "usersCashSessionWarning": "Este usuario tiene un turno abierto con caja abierta en {{site}}. Puede desactivar la cuenta, pero el cajero deberá cerrar o relevar la caja antes de poder cerrar el turno.",
+      "usersDeactivatedOpenShift": "Cuenta desactivada con un turno abierto pendiente de cierre.",
+      "usersDeactivatedCashSession": "Cuenta desactivada. El cajero tiene una caja abierta; debe cerrarla o relevarla antes de cerrar el turno.",
+      "usersCloseBlocked": "Caja abierta: cierre o releve la caja antes de cerrar el turno"
     }
   }
 }

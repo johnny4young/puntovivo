@@ -68,5 +68,8 @@ export const SEARCH_SYNONYMS = {
   'configure-commissions': 'datafono comision comisiones porcentaje gerente tarjeta',
   printing: 'impresora termica usb tcp ticket recibo factura',
   'printer-not-printing': 'impresora termica usb tcp ticket recibo factura',
-  'sync-change-failed': 'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
+  'sync-change-failed':
+    'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
+  'close-employee-shift':
+    'cerrar turno empleado olvidado inactivo desactivar pausa abierta asistencia nomina prenomina bloqueada clock out shift',
 };

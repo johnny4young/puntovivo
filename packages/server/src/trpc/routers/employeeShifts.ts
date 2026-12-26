@@ -15,12 +15,17 @@ import {
 } from '../../services/labor/attendance-state.js';
 import { router } from '../init.js';
 import { asCriticalCommandContext } from '../middleware/commandEnvelope.js';
-import { criticalCommandCashierManagerOrAdminProcedure } from '../middleware/criticalCommand.js';
+import {
+  criticalCommandCashierManagerOrAdminProcedure,
+  criticalCommandManagerOrAdminProcedure,
+} from '../middleware/criticalCommand.js';
 import { cashierManagerOrAdminProcedure } from '../middleware/roles.js';
 import { ensureTenantSite } from '../middleware/tenantSite.js';
+import { closeEmployeeShiftForEmployee } from '../../services/labor/close-employee-shift.js';
 import {
   clockInEmployeeShiftInput,
   clockOutEmployeeShiftInput,
+  closeEmployeeShiftForEmployeeInput,
 } from '../schemas/employeeShifts.js';
 import { employeeAttendanceRouter } from './employeeAttendance.js';
 import { employeeBreaksRouter } from './employeeBreaks.js';
@@ -226,5 +231,20 @@ export const employeeShiftsRouter = router({
         });
       }
       return closed;
+    }),
+
+  closeForEmployee: criticalCommandManagerOrAdminProcedure
+    .input(closeEmployeeShiftForEmployeeInput)
+    .mutation(async ({ ctx, input }) => {
+      const criticalCtx = asCriticalCommandContext(ctx);
+      return closeEmployeeShiftForEmployee(
+        {
+          db: criticalCtx.db,
+          tenantId: criticalCtx.tenantId,
+          actor: { id: criticalCtx.user.id, role: criticalCtx.user.role },
+          operationId: criticalCtx.envelope.operationId,
+        },
+        input
+      );
     }),
 });

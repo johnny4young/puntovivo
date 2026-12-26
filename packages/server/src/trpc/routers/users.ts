@@ -15,6 +15,7 @@ import {
   updateUserInput,
 } from '../schemas/users.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
+import { getOpenShiftSummariesForUsers } from '../../services/labor/attendance-state.js';
 import {
   assertRecoveryCodesBeforeMultiUser,
   assertSingleAdminHasRecoveryCodesAfterUpdate,
@@ -68,9 +69,17 @@ export const usersRouter = router({
     ]);
 
     const totalItems = countResult?.count ?? 0;
+    const openShiftsByUser = getOpenShiftSummariesForUsers(
+      ctx.db,
+      ctx.tenantId,
+      items.map(item => item.id)
+    );
 
     return {
-      items,
+      items: items.map(item => ({
+        ...item,
+        openShift: openShiftsByUser.get(item.id) ?? null,
+      })),
       page,
       perPage,
       totalItems,
@@ -291,7 +300,7 @@ export const usersRouter = router({
       data: { id, ...updateData },
     });
 
-    return (await ctx.db
+    const updated = (await ctx.db
       .select({
         id: users.id,
         tenantId: users.tenantId,
@@ -306,6 +315,11 @@ export const usersRouter = router({
       .from(users)
       .where(eq(users.id, id))
       .get())!;
+
+    return {
+      ...updated,
+      openShift: getOpenShiftSummariesForUsers(ctx.db, ctx.tenantId, [id]).get(id) ?? null,
+    };
   }),
 
   resetPassword: adminProcedure

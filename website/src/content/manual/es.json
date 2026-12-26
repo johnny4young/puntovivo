@@ -848,6 +848,33 @@
           "source": "docs/LOGIN_GUIDE.md"
         },
         {
+          "id": "close-employee-shift",
+          "title": "Cerrar el turno abierto de otro empleado",
+          "where": "Horarios → Asistencia real, Usuarios o Pre-nómina · gerente o administrador",
+          "intro": "Cuando un empleado olvida marcar su salida o su cuenta se desactiva con un turno abierto, un gerente o administrador puede cerrarlo de forma auditada para desbloquear la pre-nómina del periodo.",
+          "steps": [
+            "Desde Horarios → Asistencia real, ubique la tarjeta del turno activo de otro empleado y pulse Cerrar turno.",
+            "También puede abrir el mismo formulario al desactivar una cuenta en Usuarios (o desde el botón junto al estado en la tabla) y directamente junto al bloqueo de asistencia en Pre-nómina.",
+            "Verifique la fecha y hora de salida en la zona horaria del negocio (máximo 24 horas desde la entrada y nunca en el futuro). Si el empleado tenía una pausa abierta, se cerrará automáticamente con la misma hora de salida.",
+            "Escriba un motivo claro (mínimo 10 caracteres) y confirme con Cerrar turno. La acción queda registrada en la auditoría indicando quién cerró el turno y qué empleado resultó afectado.",
+            "Si el empleado tenía pausas registradas más allá de las 24 horas desde su entrada, el sistema permite un cierre mínimo legal de rescate y marca el turno para corrección obligatoria: entre a Asistencia real y use Corregir asistencia antes de recalcular la pre-nómina."
+          ],
+          "check": "No es posible cerrar su propio turno por esta vía (use su control de salida habitual), ni cerrar un turno mientras el cajero tenga una caja abierta: primero debe cerrar o relevar la caja. Un gerente no puede cerrar el turno de un administrador.",
+          "related": [
+            {
+              "route": "/docs/administracion",
+              "hash": "users",
+              "label": "Crear usuarios, roles y cambio rápido por PIN"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "cash-handoff",
+              "label": "Relevo de caja entre cajeros"
+            }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
           "id": "password-policy",
           "title": "Configurar la política de contraseñas del negocio",
           "where": "Configurar el negocio → Controles · administrador",

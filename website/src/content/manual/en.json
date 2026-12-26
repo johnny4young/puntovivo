@@ -832,6 +832,33 @@
           "source": "docs/LOGIN_GUIDE.md"
         },
         {
+          "id": "close-employee-shift",
+          "title": "Close another employee's open shift",
+          "where": "Schedules → Actual attendance, Users, or Pre-payroll · manager or admin",
+          "intro": "When an employee forgets to clock out or an account is deactivated with an open shift, a manager or administrator can close it with an audited reason so period pre-payroll is no longer blocked.",
+          "steps": [
+            "Open Schedules → Actual attendance, locate the active shift card for another employee, and click Close shift.",
+            "You can also launch the same dialog when deactivating an account in Users (or from the button beside the status badge) and directly beside the attendance blocker in Pre-payroll.",
+            "Confirm the clock-out date and time in the business time zone (within 24 hours of clock-in and never in the future). Any active break on that shift closes automatically at the same clock-out time.",
+            "Enter a clear reason (at least 10 characters) and click Close shift. The audit log records both the responsible manager or administrator and the affected employee.",
+            "If the shift has break evidence beyond 24 hours from clock-in, the system allows a rescue close at the earliest legal instant and flags the shift as requiring correction: open Actual attendance and use Correct attendance before recalculating pre-payroll."
+          ],
+          "check": "You cannot administratively close your own shift (use your normal clock-out control), nor close a shift while the cashier still has an open register: the register must be closed or handed off first. Managers cannot close an administrator's shift.",
+          "related": [
+            {
+              "route": "/docs/administracion",
+              "hash": "users",
+              "label": "Create users and roles"
+            },
+            {
+              "route": "/docs/operacion",
+              "hash": "cash-handoff",
+              "label": "Hand off a register between cashiers"
+            }
+          ],
+          "source": "docs/LOGIN_GUIDE.md"
+        },
+        {
           "id": "password-policy",
           "title": "Configure your business password policy",
           "where": "Manage business → Controls · admin",

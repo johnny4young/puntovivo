@@ -334,6 +334,9 @@ describe('AuditLogsPage', () => {
     expect(within(actionFilter).getByRole('option', { name: 'Employee clocked out' })).toHaveValue(
       'employee_shift.clock_out'
     );
+    expect(
+      within(actionFilter).getByRole('option', { name: 'Employee shift closed administratively' })
+    ).toHaveValue('employee_shift.admin_close');
 
     const resourceFilter = screen.getByRole('combobox', { name: 'Resource type' });
     expect(within(resourceFilter).getByRole('option', { name: 'Employee shift' })).toHaveValue(

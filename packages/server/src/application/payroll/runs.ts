@@ -24,6 +24,7 @@ import { tryRoundMoneyToSafeCents } from '../../lib/money.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { hashCanonicalInput } from '../../services/idempotency/keyHasher.js';
 import {
+  emptyAttendance,
   payrollPreparedSource,
   type PayrollPreparedAttendance,
   type PayrollPreparedSource,
@@ -488,14 +489,7 @@ function prepareEmployee(
   let profileEvidence: PayrollEmployeeProfileSnapshot;
   let contract: EmploymentContractRow;
   let contractEvidence: PayrollContractEvidence;
-  let attendance: PayrollPreparedAttendance = {
-    workedSeconds: 0,
-    attendanceIds: [],
-    correctionVersions: {},
-    reconciliationIds: [],
-    sources: [],
-    blockers: [],
-  };
+  let attendance: PayrollPreparedAttendance = emptyAttendance();
   let authoritySources: PayrollPreparedSource[];
   let adjustmentSource: PayrollEmployeeSourceSnapshot['adjustmentSource'] = null;
   if (run.kind === 'regular') {

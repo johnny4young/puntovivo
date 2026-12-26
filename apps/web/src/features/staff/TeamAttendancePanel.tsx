@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   FileSpreadsheet,
   History,
@@ -18,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { EmptyState } from '@/components/feedback/EmptyState';
 import { StatusStrip, Button } from '@/components/ui';
+import { useAuth } from '@/features/auth/AuthProvider';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
@@ -32,6 +34,10 @@ import {
   AttendanceCorrectionModal,
   type AttendanceCorrectionFormValues,
 } from './AttendanceCorrectionModal';
+import {
+  CloseEmployeeShiftModal,
+  type CloseEmployeeShiftFormValues,
+} from './CloseEmployeeShiftModal';
 import {
   formatAttendanceDate,
   formatAttendanceDateTime,
@@ -54,13 +60,17 @@ function AttendanceCard({
   timeZone,
   locale,
   observedAt,
+  canAdminClose,
   onCorrect,
+  onAdminClose,
 }: {
   row: AttendanceRow;
   timeZone: string;
   locale: string;
   observedAt: string;
+  canAdminClose: boolean;
   onCorrect: (row: AttendanceRow) => void;
+  onAdminClose: (row: AttendanceRow) => void;
 }) {
   const { t } = useTranslation('schedule');
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -203,6 +213,12 @@ function AttendanceCard({
       )}
 
       <div className="mt-4 flex flex-wrap gap-2 border-t border-secondary-200 pt-3">
+        {row.status === 'active' && canAdminClose && (
+          <Button type="button" onClick={() => onAdminClose(row)} variant="outline" size="compact">
+            <Clock aria-hidden="true" />
+            {t('attendance.adminClose.action')}
+          </Button>
+        )}
         {row.status === 'closed' && row.clockedOutAt && (
           <Button type="button" onClick={() => onCorrect(row)} variant="outline" size="compact">
             <PencilLine aria-hidden="true" />
@@ -285,11 +301,13 @@ export function TeamAttendancePanel({
   enabled,
 }: TeamAttendancePanelProps) {
   const { t, i18n } = useTranslation(['schedule', 'common', 'errors']);
+  const { user: currentUser } = useAuth();
   const locale = useResolvedLocale();
   const toast = useToast();
   const utils = trpc.useUtils();
   const [page, setPage] = useState(1);
   const [correctingRow, setCorrectingRow] = useState<AttendanceRow | null>(null);
+  const [closingRow, setClosingRow] = useState<AttendanceRow | null>(null);
   const [exporting, setExporting] = useState<AttendanceExportFormat | null>(null);
   const query = trpc.employeeShifts.attendance.list.useQuery(
     {
@@ -326,6 +344,28 @@ export function TeamAttendancePanel({
     },
     onError: onErrorToast(toast, t, {
       titleKey: 'schedule:attendance.correction.saveError',
+    }),
+  });
+  const closeShiftMutation = useCriticalMutation('employeeShifts.closeForEmployee', {
+    onSuccess: async result => {
+      await Promise.all([
+        utils.employeeShifts.attendance.list.invalidate(),
+        utils.users.list.invalidate(),
+        utils.workforce.payroll.runs.preparation.invalidate(),
+      ]);
+      setClosingRow(null);
+      if (result.requiresCorrection) {
+        toast.warning({
+          title: t('schedule:attendance.adminClose.savedNeedsCorrection'),
+        });
+      } else {
+        toast.success({
+          title: t('schedule:attendance.adminClose.saved'),
+        });
+      }
+    },
+    onError: onErrorToast(toast, t, {
+      titleKey: 'schedule:attendance.adminClose.saveError',
     }),
   });
   const exportQuery = trpc.employeeShifts.attendance.export.useQuery(
@@ -401,6 +441,15 @@ export function TeamAttendancePanel({
       expectedVersion: correctingRow.correction?.version ?? 0,
       ...values,
       reason: values.reason.trim(),
+    });
+  };
+  const submitAdminClose = (values: CloseEmployeeShiftFormValues) => {
+    if (!closingRow) return;
+    closeShiftMutation.mutate({
+      employeeShiftId: closingRow.id,
+      endDate: values.endDate,
+      endTime: values.endTime,
+      reason: values.reason,
     });
   };
   return (
@@ -571,7 +620,12 @@ export function TeamAttendancePanel({
                 timeZone={timeZone}
                 locale={activeLocale}
                 observedAt={result?.generatedAt ?? row.clockedOutAt ?? row.clockedInAt}
+                canAdminClose={row.userId !== currentUser?.id}
                 onCorrect={setCorrectingRow}
+                onAdminClose={target => {
+                  closeShiftMutation.reset();
+                  setClosingRow(target);
+                }}
               />
             ))}
           </div>
@@ -629,6 +683,34 @@ export function TeamAttendancePanel({
           timeZone={timeZone}
           onClose={() => setCorrectingRow(null)}
           onSubmit={submitCorrection}
+        />
+      )}
+      {closingRow && (
+        <CloseEmployeeShiftModal
+          key={closingRow.id}
+          isOpen
+          isSaving={closeShiftMutation.isPending}
+          employeeName={closingRow.userName}
+          siteName={closingRow.siteName}
+          clockedInAt={closingRow.clockedInAt}
+          hasOpenBreak={closingRow.breaks.some(item => item.endedAt === null)}
+          openBreakStartedAt={
+            closingRow.breaks.find(item => item.endedAt === null)?.startedAt ?? null
+          }
+          hasOpenCashSession={closingRow.hasOpenCashSession}
+          earliestLegalCloseAt={closingRow.earliestLegalCloseAt}
+          timeZone={timeZone}
+          error={
+            closeShiftMutation.error
+              ? translateServerError(
+                  closeShiftMutation.error,
+                  t,
+                  t('schedule:attendance.adminClose.saveError')
+                )
+              : null
+          }
+          onClose={() => setClosingRow(null)}
+          onSubmit={submitAdminClose}
         />
       )}
     </>

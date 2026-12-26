@@ -9,6 +9,7 @@ import type {
 } from '../../trpc/schemas/employeeShifts.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import { loadEffectiveAttendanceRows } from './attendance-evidence.js';
+import { getShiftCloseBoundsByShiftIds } from './attendance-state.js';
 import { managerCanTarget, MAX_LIST_DAYS } from './scheduled-shift-policy.js';
 import {
   calculateOvertime,
@@ -174,6 +175,8 @@ async function buildEmployeeAttendanceReport(
     calculationFromDate,
     calculationToDate
   );
+  const activeShifts = rows.filter(row => row.clockedOutAt === null);
+  const activeCloseBounds = getShiftCloseBoundsByShiftIds(db, tenantId, activeShifts);
   return {
     timeZone: locale.timezone,
     generatedAt,
@@ -201,6 +204,7 @@ async function buildEmployeeAttendanceReport(
         0
       );
       const elapsedSeconds = durationSeconds(row.clockedInAt, observedEnd);
+      const activeBounds = row.clockedOutAt === null ? activeCloseBounds.get(row.id) : undefined;
       return {
         ...row,
         status: row.clockedOutAt ? ('closed' as const) : ('active' as const),
@@ -208,6 +212,8 @@ async function buildEmployeeAttendanceReport(
         breakSeconds,
         workedSeconds: Math.max(0, elapsedSeconds - breakSeconds),
         overtime: overtimeByShift.get(row.id) ?? null,
+        hasOpenCashSession: activeBounds?.hasOpenCashSession ?? false,
+        earliestLegalCloseAt: activeBounds?.earliestLegalCloseAt ?? null,
       };
     }),
   };

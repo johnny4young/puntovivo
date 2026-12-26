@@ -10,7 +10,24 @@ import {
   type PayrollResultSourceKind,
 } from '../../db/schema.js';
 import { hashCanonicalInput } from '../idempotency/keyHasher.js';
+import {
+  computeEarliestLegalCloseMs,
+  getShiftCloseBoundsByShiftIds,
+} from '../labor/attendance-state.js';
+import { MAX_SHIFT_DURATION_MS } from '../labor/scheduled-shift-policy.js';
 import type { ColombiaPrePayrollBlockerCode } from './calculator.js';
+
+/** Reference to an open shift blocking payroll calculation for an employee. */
+export interface PayrollOpenShiftRef {
+  id: string;
+  siteId: string;
+  siteName: string;
+  clockedInAt: string;
+  hasOpenBreak: boolean;
+  openBreakStartedAt: string | null;
+  hasOpenCashSession: boolean;
+  earliestLegalCloseAt: string;
+}
 
 /** One immutable source waiting for the employee-result identity. */
 export interface PayrollPreparedSource {
@@ -29,6 +46,21 @@ export interface PayrollPreparedAttendance {
   reconciliationIds: string[];
   sources: PayrollPreparedSource[];
   blockers: ColombiaPrePayrollBlockerCode[];
+  openShifts: PayrollOpenShiftRef[];
+  uncorrectedOverlongShiftIds: string[];
+}
+
+export function emptyAttendance(): PayrollPreparedAttendance {
+  return {
+    workedSeconds: 0,
+    attendanceIds: [],
+    correctionVersions: {},
+    reconciliationIds: [],
+    sources: [],
+    blockers: [],
+    openShifts: [],
+    uncorrectedOverlongShiftIds: [],
+  };
 }
 
 export function payrollPreparedSource(
@@ -277,12 +309,29 @@ export function loadPayrollAttendanceForUsers(
     reconciliationsByUser.set(row.userId, [...(reconciliationsByUser.get(row.userId) ?? []), row]);
   }
 
+  const openShiftRows = rows.filter(
+    row => (latestCorrection.get(row.id)?.clockedOutAt ?? row.clockedOutAt) === null
+  );
+  const openShiftBounds = getShiftCloseBoundsByShiftIds(db, tenantId, openShiftRows);
+  const openShiftSiteIds = [...new Set(openShiftRows.map(row => row.siteId))];
+  const siteNameById = new Map<string, string>();
+  for (const siteChunk of chunks(openShiftSiteIds, SQL_CHUNK_SIZE)) {
+    const siteRows = db
+      .select({ id: sites.id, name: sites.name })
+      .from(sites)
+      .where(and(eq(sites.tenantId, tenantId), inArray(sites.id, siteChunk)))
+      .all();
+    for (const site of siteRows) siteNameById.set(site.id, site.name);
+  }
+
   const result = new Map<string, PayrollPreparedAttendance>();
   for (const window of windows) {
     const sources: PayrollPreparedSource[] = [];
     const attendanceIds: string[] = [];
     const correctionVersions: Record<string, number> = {};
     const blockers = new Set<ColombiaPrePayrollBlockerCode>();
+    const openShifts: PayrollOpenShiftRef[] = [];
+    const uncorrectedOverlongShiftIds: string[] = [];
     const effectiveIntervals: Array<{ start: string; end: string }> = [];
     if (evidenceLimitExceeded) blockers.add('attendance_evidence_limit_exceeded');
     let workedSeconds = 0;
@@ -329,7 +378,32 @@ export function loadPayrollAttendanceForUsers(
       }
       if (effectiveEnd === null) {
         blockers.add('attendance_evidence_incomplete');
+        const openBreak = rawBreakRows.find(item => item.endedAt === null) ?? null;
+        const bounds = openShiftBounds.get(row.id);
+        openShifts.push({
+          id: row.id,
+          siteId: row.siteId,
+          siteName: siteNameById.get(row.siteId) ?? '',
+          clockedInAt: row.clockedInAt,
+          hasOpenBreak: openBreak !== null,
+          openBreakStartedAt: openBreak?.startedAt ?? null,
+          hasOpenCashSession: bounds?.hasOpenCashSession ?? false,
+          earliestLegalCloseAt:
+            bounds?.earliestLegalCloseAt ??
+            new Date(
+              computeEarliestLegalCloseMs({
+                clockedInAt: row.clockedInAt,
+                openBreakStartedAt: openBreak?.startedAt ?? null,
+              })
+            ).toISOString(),
+        });
         continue;
+      }
+      if (
+        correction === undefined &&
+        Date.parse(effectiveEnd) - Date.parse(effectiveStart) > MAX_SHIFT_DURATION_MS
+      ) {
+        uncorrectedOverlongShiftIds.push(row.id);
       }
       const clipped = clippedSeconds(
         effectiveStart,
@@ -387,6 +461,8 @@ export function loadPayrollAttendanceForUsers(
       reconciliationIds: employeeReconciliations.map(row => row.id),
       sources,
       blockers: [...blockers].sort(),
+      openShifts,
+      uncorrectedOverlongShiftIds,
     });
   }
   return result;

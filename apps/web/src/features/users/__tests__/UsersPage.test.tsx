@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 
@@ -6,7 +6,27 @@ const policyError = Object.assign(
   new Error('Password does not meet security requirements: Password must be at least 8 characters'),
   { data: { errorCode: 'AUTH_PASSWORD_POLICY' } }
 );
-const idleMutation = { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, error: null };
+const toastMocks = {
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+};
+const idleMutation = {
+  mutate: vi.fn(),
+  mutateAsync: vi.fn(),
+  isPending: false,
+  error: null,
+  reset: vi.fn(),
+};
+let updateOptions: {
+  onSuccess?: (
+    data: { openShift: Record<string, unknown> | null },
+    variables: { id: string; isActive?: boolean }
+  ) => Promise<void> | void;
+} | null = null;
+const closeShiftMutate = vi.fn();
+let usersItems: Array<Record<string, unknown>> = [];
 let recoveryStatusData = {
   configured: true,
   confirmed: true,
@@ -19,7 +39,11 @@ let recoveryStatusData = {
 };
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
-  useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }),
+  useToast: () => toastMocks,
+}));
+
+vi.mock('@/features/locale/LocaleProvider', () => ({
+  useResolvedLocale: () => ({ timezone: 'America/Bogota' }),
 }));
 
 vi.mock('@/features/auth/AuthProvider', () => ({
@@ -31,7 +55,24 @@ vi.mock('@/features/auth/AuthProvider', () => ({
 }));
 
 vi.mock('@/lib/useCriticalMutation', () => ({
-  useCriticalMutation: () => idleMutation,
+  useCriticalMutation: (
+    path: string,
+    options?: {
+      onSuccess?: (
+        data: { openShift: Record<string, unknown> | null },
+        variables: { id: string; isActive?: boolean }
+      ) => Promise<void> | void;
+    }
+  ) => {
+    if (path === 'users.update') {
+      updateOptions = options ?? null;
+      return idleMutation;
+    }
+    if (path === 'employeeShifts.closeForEmployee') {
+      return { ...idleMutation, mutate: closeShiftMutate };
+    }
+    return idleMutation;
+  },
 }));
 
 vi.mock('../RolePermissionAudit', () => ({ RolePermissionAudit: () => null }));
@@ -41,6 +82,8 @@ vi.mock('@/lib/trpc', () => ({
     useUtils: () => ({
       users: { list: { invalidate: vi.fn() } },
       auth: { recoveryCodeStatus: { invalidate: vi.fn() } },
+      employeeShifts: { attendance: { list: { invalidate: vi.fn() } } },
+      workforce: { payroll: { runs: { preparation: { invalidate: vi.fn() } } } },
     }),
     auth: {
       recoveryCodeStatus: {
@@ -57,16 +100,7 @@ vi.mock('@/lib/trpc', () => ({
       list: {
         useQuery: () => ({
           data: {
-            items: [
-              {
-                id: 'cashier-1',
-                name: 'Ana Caja',
-                email: 'ana@example.com',
-                role: 'cashier',
-                isActive: true,
-                hasPin: false,
-              },
-            ],
+            items: usersItems,
           },
           isLoading: false,
           error: null,
@@ -84,6 +118,19 @@ import { UsersPage } from '../UsersPage';
 describe('UsersPage', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('es');
+    vi.clearAllMocks();
+    updateOptions = null;
+    usersItems = [
+      {
+        id: 'cashier-1',
+        name: 'Ana Caja',
+        email: 'ana@example.com',
+        role: 'cashier',
+        isActive: true,
+        hasPin: false,
+        openShift: null,
+      },
+    ];
     recoveryStatusData = {
       configured: true,
       confirmed: true,
@@ -161,5 +208,86 @@ describe('UsersPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
 
     expect(await screen.findByLabelText('Nombre')).toHaveValue('Nueva Cajera');
+  });
+
+  it('avisa sobre un turno abierto al desactivar un usuario y abre el modal de cierre solo cuando no hay caja abierta', async () => {
+    usersItems = [
+      {
+        id: 'cashier-1',
+        name: 'Ana Caja',
+        email: 'ana@example.com',
+        role: 'cashier',
+        isActive: true,
+        hasPin: false,
+        openShift: {
+          id: 'shift-1',
+          siteId: 'site-1',
+          siteName: 'Sede Centro',
+          clockedInAt: '2026-08-10T13:00:00.000Z',
+          hasOpenBreak: false,
+          openBreakStartedAt: null,
+          hasOpenCashSession: false,
+          earliestLegalCloseAt: '2026-08-10T13:00:00.001Z',
+        },
+      },
+    ];
+
+    render(<UsersPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Editar a Ana Caja' }));
+    fireEvent.click(await screen.findByLabelText('Usuario activo'));
+
+    expect(await screen.findByTestId('users-open-shift-warning')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar turno' })).toBeEnabled();
+
+    // onSuccess con openShift sin caja abierta -> toast de advertencia y abre modal de cierre
+    await act(async () => {
+      await updateOptions?.onSuccess?.(
+        { openShift: usersItems[0]!.openShift as Record<string, unknown> },
+        { id: 'cashier-1', isActive: false }
+      );
+    });
+    expect(toastMocks.warning).toHaveBeenCalled();
+    expect(await screen.findByText(/Cerrar turno · Ana Caja/)).toBeInTheDocument();
+  });
+
+  it('avisa antes de guardar y solo emite toast cuando el usuario desactivado tiene caja abierta', async () => {
+    usersItems = [
+      {
+        id: 'cashier-1',
+        name: 'Ana Caja',
+        email: 'ana@example.com',
+        role: 'cashier',
+        isActive: true,
+        hasPin: false,
+        openShift: {
+          id: 'shift-1',
+          siteId: 'site-1',
+          siteName: 'Sede Centro',
+          clockedInAt: '2026-08-10T13:00:00.000Z',
+          hasOpenBreak: false,
+          openBreakStartedAt: null,
+          hasOpenCashSession: true,
+          earliestLegalCloseAt: '2026-08-10T13:00:00.001Z',
+        },
+      },
+    ];
+
+    render(<UsersPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Editar a Ana Caja' }));
+    fireEvent.click(await screen.findByLabelText('Usuario activo'));
+
+    expect(await screen.findByTestId('users-open-shift-warning')).toHaveTextContent(
+      /caja abierta/i
+    );
+    expect(screen.queryByRole('button', { name: 'Cerrar turno' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      await updateOptions?.onSuccess?.(
+        { openShift: usersItems[0]!.openShift as Record<string, unknown> },
+        { id: 'cashier-1', isActive: false }
+      );
+    });
+    expect(toastMocks.warning).toHaveBeenCalled();
+    expect(screen.queryByText(/Cerrar turno · Ana Caja/)).not.toBeInTheDocument();
   });
 });

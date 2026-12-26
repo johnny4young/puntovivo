@@ -118,6 +118,7 @@
     "account_recovery.policy_update": "Política de recuperación de cuentas actualizada",
     "employee_shift.clock_in": "Entrada de empleado registrada",
     "employee_shift.clock_out": "Salida de empleado registrada",
+    "employee_shift.admin_close": "Turno de empleado cerrado administrativamente",
     "scheduled_shift.create": "Turno programado creado",
     "scheduled_shift.update": "Turno programado actualizado",
     "scheduled_shift.cancel": "Turno programado cancelado",
@@ -425,7 +426,9 @@
     "aiAnomaly": "{{kind}} · {{severity}} · distancia {{distance}}",
     "deviceRevoke": "{{name}} revocado",
     "discountSuggested": "-{{pct}}% para {{product}} (lote {{lot}})",
-    "discountSuggestionDismissed": "Descartado -{{pct}}% para {{product}} (lote {{lot}})"
+    "discountSuggestionDismissed": "Descartado -{{pct}}% para {{product}} (lote {{lot}})",
+    "employeeShiftAdminClose": "{{employeeName}} — {{reason}}",
+    "employeeShiftAdminCloseNoReason": "{{employeeName}}"
   },
   "chain": {
     "verify": "Verificar integridad",

@@ -5,6 +5,17 @@ import { render, screen, within } from '@/test/utils';
 import type { PayrollRun } from './payrollTypes';
 
 const mocks = vi.hoisted(() => ({
+  currentUser: { id: 'admin-1', role: 'admin' as const, email: 'admin@example.com' },
+  closeShiftMutate: vi.fn(),
+  closeShiftOptions: null as {
+    onSuccess?: (result: { requiresCorrection: boolean }) => Promise<void> | void;
+  } | null,
+  invalidatePrep: vi.fn(),
+  invalidateAttendance: vi.fn(),
+  invalidateUsers: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
+  toastError: vi.fn(),
   preparation: {
     runId: 'run-1',
     runVersion: 1,
@@ -23,14 +34,63 @@ const mocks = vi.hoisted(() => ({
         payBasis: 'monthly' as 'hourly' | 'monthly',
         derivedWorkedSeconds: null as number | null,
         attendanceBlockers: [] as string[],
+        openShifts: [] as Array<{
+          id: string;
+          siteId: string;
+          siteName: string;
+          clockedInAt: string;
+          hasOpenBreak: boolean;
+          openBreakStartedAt: string | null;
+          hasOpenCashSession: boolean;
+          earliestLegalCloseAt: string;
+        }>,
+        uncorrectedOverlongShiftIds: [] as string[],
         configurationBlockers: [] as string[],
       },
     ],
   },
 }));
 
+vi.mock('@/features/auth/AuthProvider', () => ({
+  useAuth: () => ({ user: mocks.currentUser }),
+}));
+
+vi.mock('@/features/locale/LocaleProvider', () => ({
+  useResolvedLocale: () => ({ timezone: 'America/Bogota' }),
+}));
+
+vi.mock('@/components/feedback/ToastProvider', () => ({
+  useToast: () => ({
+    success: mocks.toastSuccess,
+    warning: mocks.toastWarning,
+    error: mocks.toastError,
+  }),
+}));
+
+vi.mock('@/lib/useCriticalMutation', () => ({
+  useCriticalMutation: (
+    _path: string,
+    options?: {
+      onSuccess?: (result: { requiresCorrection: boolean }) => Promise<void> | void;
+    }
+  ) => {
+    mocks.closeShiftOptions = options ?? null;
+    return {
+      mutate: mocks.closeShiftMutate,
+      isPending: false,
+      error: null,
+      reset: vi.fn(),
+    };
+  },
+}));
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
+    useUtils: () => ({
+      workforce: { payroll: { runs: { preparation: { invalidate: mocks.invalidatePrep } } } },
+      employeeShifts: { attendance: { list: { invalidate: mocks.invalidateAttendance } } },
+      users: { list: { invalidate: mocks.invalidateUsers } },
+    }),
     workforce: {
       payroll: {
         runs: {
@@ -56,12 +116,24 @@ const run = {
 
 beforeEach(async () => {
   await i18next.changeLanguage('en');
+  mocks.currentUser = { id: 'admin-1', role: 'admin', email: 'admin@example.com' };
+  mocks.closeShiftMutate.mockReset();
+  mocks.closeShiftOptions = null;
+  mocks.invalidatePrep.mockReset();
+  mocks.invalidateAttendance.mockReset();
+  mocks.invalidateUsers.mockReset();
+  mocks.toastSuccess.mockReset();
+  mocks.toastWarning.mockReset();
+  mocks.toastError.mockReset();
   mocks.preparation.runVersion = 1;
   mocks.preparation.ready = true;
   mocks.preparation.blockers = [];
+  mocks.preparation.employees[0]!.userId = 'worker-1';
   mocks.preparation.employees[0]!.payBasis = 'monthly';
   mocks.preparation.employees[0]!.derivedWorkedSeconds = null;
   mocks.preparation.employees[0]!.attendanceBlockers = [];
+  mocks.preparation.employees[0]!.openShifts = [];
+  mocks.preparation.employees[0]!.uncorrectedOverlongShiftIds = [];
   mocks.preparation.employees[0]!.configurationBlockers = [];
 });
 
@@ -230,5 +302,103 @@ describe('PayrollRecalculationForm', () => {
       'Select at least one employee and complete every displayed value with a private review reason.'
     );
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('ofrece cerrar el turno abierto desde el bloqueo de nomina y preserva los borradores al presionar Escape', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    mocks.preparation.employees[0]!.payBasis = 'hourly';
+    mocks.preparation.employees[0]!.derivedWorkedSeconds = 0;
+    mocks.preparation.employees[0]!.attendanceBlockers = ['attendance_evidence_incomplete'];
+    mocks.preparation.employees[0]!.openShifts = [
+      {
+        id: 'shift-open-1',
+        siteId: 'site-1',
+        siteName: 'Central',
+        clockedInAt: '2026-08-10T13:00:00.000Z',
+        hasOpenBreak: false,
+        openBreakStartedAt: null,
+        hasOpenCashSession: false,
+        earliestLegalCloseAt: '2026-08-10T13:00:00.001Z',
+      },
+    ];
+
+    render(
+      <PayrollRecalculationForm
+        run={run}
+        saving={false}
+        error={null}
+        onClose={onClose}
+        onSubmit={vi.fn()}
+      />
+    );
+
+    const reviewInput = screen.getByLabelText('Private review reason');
+    await user.type(reviewInput, 'Borrador de revision conservado');
+
+    await user.click(screen.getByRole('button', { name: 'Close open shift' }));
+    const childDialog = await screen.findByRole('dialog');
+    expect(childDialog).toHaveTextContent('Close shift · Ana Worker');
+
+    // Escape cierra solo el modal hijo, no llama onClose del padre y preserva el borrador
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await screen.findByLabelText('Private review reason')).toHaveValue(
+      'Borrador de revision conservado'
+    );
+  });
+
+  it('muestra advertencia persistente y deshabilita el recalculo cuando hay turnos mayores a 24 horas sin corregir', () => {
+    mocks.preparation.employees[0]!.payBasis = 'hourly';
+    mocks.preparation.employees[0]!.derivedWorkedSeconds = 30 * 3600;
+    mocks.preparation.employees[0]!.uncorrectedOverlongShiftIds = ['shift-overlong-1'];
+
+    render(
+      <PayrollRecalculationForm
+        run={run}
+        saving={false}
+        error={null}
+        onClose={vi.fn()}
+        onSubmit={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('payroll-overlong-warning-worker-1')).toHaveTextContent('Ana Worker');
+    expect(screen.getByRole('link', { name: /Correct attendance/i })).toHaveAttribute(
+      'href',
+      '/schedule#attendance'
+    );
+    expect(screen.getByRole('button', { name: 'Calculate new revision' })).toBeDisabled();
+  });
+
+  it('muestra aviso de autocierre en vez del boton cuando el turno abierto pertenece al usuario actual', () => {
+    mocks.currentUser = { id: 'worker-1', role: 'admin', email: 'worker@example.com' };
+    mocks.preparation.employees[0]!.payBasis = 'hourly';
+    mocks.preparation.employees[0]!.attendanceBlockers = ['attendance_evidence_incomplete'];
+    mocks.preparation.employees[0]!.openShifts = [
+      {
+        id: 'shift-self-1',
+        siteId: 'site-1',
+        siteName: 'Central',
+        clockedInAt: '2026-08-10T13:00:00.000Z',
+        hasOpenBreak: false,
+        openBreakStartedAt: null,
+        hasOpenCashSession: false,
+        earliestLegalCloseAt: '2026-08-10T13:00:00.001Z',
+      },
+    ];
+
+    render(
+      <PayrollRecalculationForm
+        run={run}
+        saving={false}
+        error={null}
+        onClose={vi.fn()}
+        onSubmit={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: 'Close open shift' })).not.toBeInTheDocument();
+    expect(screen.getByText(/own clock-out control/i)).toBeInTheDocument();
   });
 });
