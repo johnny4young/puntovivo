@@ -1,0 +1,24 @@
+{
+  "equivalencePreview": "1 {{unit}} = {{equivalence}}",
+  "referenceFactor": {
+    "label": "Equivalencia de referencia",
+    "labelWithUnit": "Equivalencia de referencia ({{unit}})",
+    "placeholder": "Automática",
+    "hint": "Cantidad en la unidad base (g para masa, ml para volumen, m para longitud). Se usa en básculas y etiquetas de peso.",
+    "invalid": "Ingrese un número positivo válido."
+  },
+  "legacyPound": {
+    "bannerTitle": "{{name}} ({{abbreviation}}) está configurada con la libra inglesa de 453,592 g.",
+    "bannerBody": "En Colombia la libra comercial equivale a 500 g. Confirme si desea actualizarla a 500 g o conservarla como Libra inglesa (LBI).",
+    "updateAction": "Actualizar a 500 g",
+    "keepAction": "Mantener en 453,592 g",
+    "englishPoundName": "Libra inglesa",
+    "updateModalTitle": "¿Actualizar Libra a 500 g?",
+    "updateModalBody": "Las básculas y etiquetas de peso calcularán 1 libra = 500 g y las facturas electrónicas declararán KGM (0,5 KGM por libra). Confirme sin ventas abiertas en el carrito y revise precios, existencias y equivalencias por producto (por ejemplo, 0,5 para LB en productos cuya unidad base es KG).",
+    "keepModalTitle": "¿Mantener esta unidad en 453,592 g?",
+    "keepModalBody": "La unidad conservará 453,592 g (LBR) y se renombrará a Libra inglesa con abreviatura LBI. La abreviatura LB quedará libre para crear una libra de 500 g más adelante; las importaciones CSV que usen \"libra\" requerirán crear esa unidad LB.",
+    "formTitle": "Esta unidad usa la libra inglesa (453,592 g).",
+    "formBody": "En Colombia la libra comercial es de 500 g. Puede rellenar el factor de 500 g y guardar cuando esté listo.",
+    "formFillAction": "Usar 500 g"
+  }
+}

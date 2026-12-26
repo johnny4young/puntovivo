@@ -1,35 +1,47 @@
 import { lazy, Suspense, useState } from 'react';
 import type { DataTableColumnDef } from '@/components/tables/DataTable';
-import { LoaderCircle, Pencil, Plus, Ruler, Trash2 } from 'lucide-react';
+import { AlertTriangle, LoaderCircle, Pencil, Plus, Ruler, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import {
+  AVOIRDUPOIS_POUND_GRAMS,
+  METRIC_POUND_GRAMS,
+  isLegacyAvoirdupoisPoundUnit,
+} from '@puntovivo/shared/units';
 import { ConfirmModal, Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { ResourcePage } from '@/components/resources/ResourcePage';
+import { Badge, Button, StatusStrip } from '@/components/ui';
 import type { Unit, UserRole } from '@/types';
 import { trpc } from '@/lib/trpc';
 import { CATALOG_METADATA_INVALIDATIONS, invalidateGroups } from '@/lib/invalidateGroups';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { translateServerError } from '@/lib/translateServerError';
-import type { UnitFormValues } from './unitForm.types';
-
-import { Badge } from '@/components/ui';
+import { formatReferenceEquivalence, type UnitFormValues } from './unitForm.types';
 
 const UnitFormModal = lazy(() =>
   import('@/features/units/UnitFormModal').then(module => ({ default: module.UnitFormModal }))
 );
+
 function canManageUnits(role: UserRole | undefined): boolean {
   return role === 'admin';
 }
+
+type LegacyPoundDialogMode = 'update-500' | 'keep-453' | null;
+
 export function UnitsPage() {
-  const { t } = useTranslation(['settings', 'unitErrors', 'errors']);
+  const { t } = useTranslation(['settings', 'units', 'unitErrors', 'errors']);
   const { user } = useAuth();
+  const localeContext = useResolvedLocale();
   const toast = useToast();
   const utils = trpc.useUtils();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalInstanceKey, setModalInstanceKey] = useState(0);
   const [editingUnit, setEditingUnit] = useState<Unit | null>(null);
   const [unitToDelete, setUnitToDelete] = useState<Unit | null>(null);
+  const [legacyPoundDialog, setLegacyPoundDialog] = useState<LegacyPoundDialogMode>(null);
+  const [legacyActionError, setLegacyActionError] = useState<string | null>(null);
   const { data, isLoading, error, refetch } = trpc.units.list.useQuery({
     page: 1,
     perPage: 50,
@@ -80,10 +92,18 @@ export function UnitsPage() {
     ...unit,
     isActive: unit.isActive ?? false,
   })) as Unit[];
+  const legacyPoundUnit =
+    units.find(unit => isLegacyAvoirdupoisPoundUnit(unit, localeContext)) ?? null;
+
   const handleCloseModal = () => {
     setIsModalOpen(false);
     setEditingUnit(null);
     createMutation.reset();
+    updateMutation.reset();
+  };
+  const handleCloseLegacyDialog = () => {
+    setLegacyPoundDialog(null);
+    setLegacyActionError(null);
     updateMutation.reset();
   };
   const handleOpenCreate = () => {
@@ -98,6 +118,8 @@ export function UnitsPage() {
   };
   const handleSubmit = async (values: UnitFormValues) => {
     const trimmedCode = values.standardCode.trim();
+    const trimmedFactor = values.referenceFactor.trim();
+    const parsedFactor = trimmedFactor === '' ? null : Number(trimmedFactor);
     if (editingUnit) {
       await updateMutation.mutateAsync({
         id: editingUnit.id,
@@ -106,6 +128,7 @@ export function UnitsPage() {
         // On edit, '' clears the field (null); a value sets it.
         dimension: values.dimension === '' ? null : values.dimension,
         standardCode: trimmedCode === '' ? null : trimmedCode,
+        referenceFactor: parsedFactor,
         isActive: values.isActive,
       });
       return;
@@ -127,8 +150,41 @@ export function UnitsPage() {
             standardCode: trimmedCode,
           }
         : {}),
+      ...(parsedFactor !== null
+        ? {
+            referenceFactor: parsedFactor,
+          }
+        : {}),
     });
   };
+
+  const handleConfirmLegacyPound = async () => {
+    if (!legacyPoundUnit || !legacyPoundDialog) return;
+    setLegacyActionError(null);
+    try {
+      if (legacyPoundDialog === 'update-500') {
+        await updateMutation.mutateAsync({
+          id: legacyPoundUnit.id,
+          dimension: 'mass',
+          referenceFactor: METRIC_POUND_GRAMS,
+          standardCode: null,
+        });
+      } else {
+        await updateMutation.mutateAsync({
+          id: legacyPoundUnit.id,
+          name: t('units:legacyPound.englishPoundName'),
+          abbreviation: 'LBI',
+          dimension: 'mass',
+          referenceFactor: AVOIRDUPOIS_POUND_GRAMS,
+          standardCode: 'LBR',
+        });
+      }
+      handleCloseLegacyDialog();
+    } catch (caughtError) {
+      setLegacyActionError(translateServerError(caughtError, t, t('errors:server.unknown')));
+    }
+  };
+
   const columns: DataTableColumnDef<Unit>[] = [
     {
       accessorKey: 'name',
@@ -156,19 +212,29 @@ export function UnitsPage() {
     {
       id: 'dimension',
       header: t('units.columns.dimension'),
-      size: 160,
-      cell: ({ row }) => (
-        <div className="flex flex-col">
-          <span className="text-sm text-secondary-700">
-            {row.original.dimension ? t(`units.dimensions.${row.original.dimension}`) : '—'}
-          </span>
-          {row.original.standardCode && (
-            <span className="font-mono text-[11px] text-secondary-500">
-              {row.original.standardCode}
+      size: 190,
+      cell: ({ row }) => {
+        const equivalence = formatReferenceEquivalence(
+          row.original.dimension,
+          row.original.referenceFactor,
+          localeContext.locale
+        );
+        return (
+          <div className="flex flex-col">
+            <span className="text-sm text-secondary-700">
+              {row.original.dimension ? t(`units.dimensions.${row.original.dimension}`) : '—'}
+              {equivalence ? (
+                <span className="ml-1.5 font-mono text-xs text-secondary-500">({equivalence})</span>
+              ) : null}
             </span>
-          )}
-        </div>
-      ),
+            {row.original.standardCode && (
+              <span className="font-mono text-[11px] text-secondary-500">
+                {row.original.standardCode}
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       accessorKey: 'isActive',
@@ -208,10 +274,56 @@ export function UnitsPage() {
       ),
     },
   ];
+
+  const legacyPoundNotice = legacyPoundUnit ? (
+    <StatusStrip
+      tone="warning"
+      icon={AlertTriangle}
+      className="flex-wrap items-start sm:items-center [&_.msg]:min-w-[16rem] [&_.msg]:flex-1 [&_.act]:shrink-0"
+      title={t('units:legacyPound.bannerTitle', {
+        name: legacyPoundUnit.name,
+        abbreviation: legacyPoundUnit.abbreviation,
+      })}
+      action={
+        canManage ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="compact"
+              variant="primary"
+              className="whitespace-nowrap"
+              onClick={() => {
+                setLegacyActionError(null);
+                setLegacyPoundDialog('update-500');
+              }}
+            >
+              {t('units:legacyPound.updateAction')}
+            </Button>
+            <Button
+              type="button"
+              size="compact"
+              variant="secondary"
+              className="whitespace-nowrap"
+              onClick={() => {
+                setLegacyActionError(null);
+                setLegacyPoundDialog('keep-453');
+              }}
+            >
+              {t('units:legacyPound.keepAction')}
+            </Button>
+          </div>
+        ) : undefined
+      }
+    >
+      {t('units:legacyPound.bannerBody')}
+    </StatusStrip>
+  ) : undefined;
+
   return (
     <>
       <ResourcePage
         title={t('units.title')}
+        notice={legacyPoundNotice}
         action={
           <button
             className="btn-primary flex items-center gap-2"
@@ -272,6 +384,38 @@ export function UnitsPage() {
           />
         </Suspense>
       ) : null}
+
+      <ConfirmModal
+        isOpen={legacyPoundDialog !== null}
+        onClose={handleCloseLegacyDialog}
+        onConfirm={() => {
+          void handleConfirmLegacyPound();
+        }}
+        variant="primary"
+        title={
+          legacyPoundDialog === 'update-500'
+            ? t('units:legacyPound.updateModalTitle')
+            : t('units:legacyPound.keepModalTitle')
+        }
+        message={
+          legacyPoundDialog === 'update-500'
+            ? t('units:legacyPound.updateModalBody')
+            : t('units:legacyPound.keepModalBody')
+        }
+        confirmText={
+          legacyPoundDialog === 'update-500'
+            ? t('units:legacyPound.updateAction')
+            : t('units:legacyPound.keepAction')
+        }
+        cancelText={t('units.form.cancel')}
+        loading={updateMutation.isPending}
+      >
+        {legacyActionError ? (
+          <p className="mt-3 text-sm font-medium text-danger-600" role="alert">
+            {legacyActionError}
+          </p>
+        ) : null}
+      </ConfirmModal>
 
       <ConfirmModal
         isOpen={!!unitToDelete}

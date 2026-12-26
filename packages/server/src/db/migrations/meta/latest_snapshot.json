@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
+  "id": "ebb55172-bb6b-404f-beba-b37fa4b03743",
   "internal": {
     "indexes": {}
   },
-  "prevId": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
+  "prevId": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -33598,6 +33598,10 @@
           "name": "chk_sale_items_total_nonneg",
           "value": "\"sale_items\".\"total\" >= 0"
         },
+        "chk_sale_items_unit_fiscal_factor_positive": {
+          "name": "chk_sale_items_unit_fiscal_factor_positive",
+          "value": "\"sale_items\".\"unit_fiscal_factor\" IS NULL OR \"sale_items\".\"unit_fiscal_factor\" > 0"
+        },
         "chk_sale_items_unit_price_2dec": {
           "name": "chk_sale_items_unit_price_2dec",
           "value": "round(\"sale_items\".\"unit_price\", 2) = \"sale_items\".\"unit_price\""
@@ -33795,6 +33799,13 @@
           "default": 1,
           "name": "unit_equivalence",
           "notNull": true,
+          "primaryKey": false,
+          "type": "real"
+        },
+        "unit_fiscal_factor": {
+          "autoincrement": false,
+          "name": "unit_fiscal_factor",
+          "notNull": false,
           "primaryKey": false,
           "type": "real"
         },
@@ -34717,6 +34728,10 @@
         "chk_sale_return_items_total_nonneg": {
           "name": "chk_sale_return_items_total_nonneg",
           "value": "\"sale_return_items\".\"total\" >= 0"
+        },
+        "chk_sale_return_items_unit_fiscal_factor_positive": {
+          "name": "chk_sale_return_items_unit_fiscal_factor_positive",
+          "value": "\"sale_return_items\".\"unit_fiscal_factor\" IS NULL OR \"sale_return_items\".\"unit_fiscal_factor\" > 0"
         }
       },
       "columns": {
@@ -34874,6 +34889,13 @@
           "autoincrement": false,
           "name": "unit_equivalence",
           "notNull": true,
+          "primaryKey": false,
+          "type": "real"
+        },
+        "unit_fiscal_factor": {
+          "autoincrement": false,
+          "name": "unit_fiscal_factor",
+          "notNull": false,
           "primaryKey": false,
           "type": "real"
         },

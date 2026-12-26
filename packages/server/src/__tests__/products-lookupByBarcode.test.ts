@@ -796,4 +796,145 @@ describe('products.lookupByBarcode', () => {
       expect(event?.payload).toMatchObject({ barcode: stored });
     }
   });
+
+  it('ajusta etiquetas GS1 de peso al paso fraccionario para libras de 500 g, 453.59237 g y unidades personalizadas', async () => {
+    const db = getDatabase();
+    const caller = appRouter.createCaller(makeContext('cashier'));
+
+    const buildWeightEan13 = (sku5: string, grams5: string): string => {
+      const body = `20${sku5}${grams5}`;
+      let sum = 0;
+      for (let i = 0; i < 12; i += 1) {
+        sum += Number(body[i]) * (i % 2 === 0 ? 1 : 3);
+      }
+      const checkDigit = (10 - (sum % 10)) % 10;
+      return `${body}${checkDigit}`;
+    };
+
+    const insertMassUnit = async (abbreviation: string, referenceFactor: number) => {
+      const id = nanoid();
+      await db.insert(units).values({
+        id,
+        tenantId,
+        name: `Unidad ${abbreviation}`,
+        abbreviation,
+        dimension: 'mass',
+        standardCode: null,
+        referenceFactor,
+        isActive: true,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+      return id;
+    };
+
+    const pound500Id = await insertMassUnit(`LB5_${nanoid(4)}`, 500);
+    const poundIntlId = await insertMassUnit(`LBI_${nanoid(4)}`, 453.59237);
+    const custom300Id = await insertMassUnit(`U300_${nanoid(4)}`, 300);
+
+    try {
+      // 1.000 kg en libra de 500 g -> 2 lb
+      const p500 = await insertProduct({
+        tenantId,
+        barcode: '51001',
+        name: 'Carne 500 g',
+        sellByFraction: true,
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      });
+      await assignBaseUnit(p500, pound500Id);
+      const r500 = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51001', '01000'),
+      });
+      expect(r500?.suggestedQuantity).toBe(2);
+
+      // 1.000 kg en libra internacional 453.59237 g -> 2.205 lb
+      const pIntl = await insertProduct({
+        tenantId,
+        barcode: '51002',
+        name: 'Carne inglesa',
+        sellByFraction: true,
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      });
+      await assignBaseUnit(pIntl, poundIntlId);
+      const rIntl = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51002', '01000'),
+      });
+      expect(rIntl?.suggestedQuantity).toBe(2.205);
+
+      // 0.500 kg en unidad de 300 g -> 1.667
+      const p300 = await insertProduct({
+        tenantId,
+        barcode: '51003',
+        name: 'Queso 300 g',
+        sellByFraction: true,
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      });
+      await assignBaseUnit(p300, custom300Id);
+      const r300 = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51003', '00500'),
+      });
+      expect(r300?.suggestedQuantity).toBe(1.667);
+
+      // Peso diminuto debajo de medio paso -> SALE_QUANTITY_BELOW_MINIMUM
+      const pMin = await insertProduct({
+        tenantId,
+        barcode: '51004',
+        name: 'Azafrán paso grande',
+        sellByFraction: true,
+        fractionStep: 0.5,
+        fractionMinimum: 0.5,
+      });
+      await assignBaseUnit(pMin, pound500Id);
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51004', '00001') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_QUANTITY_BELOW_MINIMUM' },
+      });
+
+      // Producto no fraccionable -> SALE_QUANTITY_NOT_WHOLE
+      const pWhole = await insertProduct({
+        tenantId,
+        barcode: '51005',
+        name: 'Paquete entero',
+        sellByFraction: false,
+      });
+      await assignBaseUnit(pWhole, pound500Id);
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51005', '00250') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_QUANTITY_NOT_WHOLE' },
+      });
+
+      // Política de fracción ausente -> SALE_FRACTION_POLICY_MISSING
+      const pMissingPolicy = await insertProduct({
+        tenantId,
+        barcode: '51006',
+        name: 'Sin paso fraccionario',
+        sellByFraction: true,
+        fractionStep: null,
+        fractionMinimum: null,
+      });
+      await assignBaseUnit(pMissingPolicy, pound500Id);
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51006', '01000') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_FRACTION_POLICY_MISSING' },
+      });
+    } finally {
+      for (const productId of createdProductIds) {
+        await db.delete(unitXProduct).where(eq(unitXProduct.productId, productId));
+        await db.delete(products).where(eq(products.id, productId));
+      }
+      createdProductIds.clear();
+      await db.delete(units).where(eq(units.id, pound500Id));
+      await db.delete(units).where(eq(units.id, poundIntlId));
+      await db.delete(units).where(eq(units.id, custom300Id));
+    }
+  });
 });

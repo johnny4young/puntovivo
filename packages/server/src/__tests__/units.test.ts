@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
-import { users } from '../db/schema.js';
+import { tenantLocaleSettings, units, users } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
+import { previewLaunchProductImport } from '../application/launch-migration/products.js';
 
 let server: PuntovivoServer;
 let tenantId: string;
@@ -183,5 +184,192 @@ describe('Units tRPC Router', () => {
         details: { abbreviation: 'UCF' },
       },
     });
+  });
+
+  it('asigna 500 g sin código LBR al crear LIBRA en Colombia y en respaldo COP, y 453.59237 g en MX/CL/US explícito', async () => {
+    const db = getDatabase();
+    const caller = appRouter.createCaller(createTestContext());
+    const now = new Date().toISOString();
+
+    // Respaldo COP sin fila en tenant_locale_settings
+    await db.delete(tenantLocaleSettings).where(eq(tenantLocaleSettings.tenantId, tenantId));
+    const fallbackLibra = await caller.units.create({
+      name: 'Libra respaldo',
+      abbreviation: 'LIBRA',
+      isActive: true,
+    });
+    expect(fallbackLibra.dimension).toBe('mass');
+    expect(fallbackLibra.standardCode).toBeNull();
+    expect(fallbackLibra.referenceFactor).toBe(500);
+    await caller.units.delete({ id: fallbackLibra.id });
+
+    // Colombia explícito
+    db.insert(tenantLocaleSettings)
+      .values({
+        tenantId,
+        countryCode: 'CO',
+        currencyOverride: 'COP',
+        updatedAt: now,
+      })
+      .run();
+    const coLibra = await caller.units.create({
+      name: 'Libra CO',
+      abbreviation: 'LIBRA',
+      isActive: true,
+    });
+    expect(coLibra.standardCode).toBeNull();
+    expect(coLibra.referenceFactor).toBe(500);
+    await caller.units.delete({ id: coLibra.id });
+
+    const coEnglish = await caller.units.create({
+      name: 'Libra inglesa',
+      abbreviation: 'LBI',
+      isActive: true,
+    });
+    expect(coEnglish.standardCode).toBe('LBR');
+    expect(coEnglish.referenceFactor).toBe(453.59237);
+    await caller.units.delete({ id: coEnglish.id });
+
+    // México, Chile y US+COP explícitos conservan 453.59237 g + LBR
+    for (const [countryCode, currencyOverride] of [
+      ['MX', 'MXN'],
+      ['CL', 'CLP'],
+      ['US', 'COP'],
+    ] as const) {
+      db.update(tenantLocaleSettings)
+        .set({ countryCode, currencyOverride, updatedAt: now })
+        .where(eq(tenantLocaleSettings.tenantId, tenantId))
+        .run();
+      const intlLibra = await caller.units.create({
+        name: `Libra ${countryCode}`,
+        abbreviation: 'LIBRA',
+        isActive: true,
+      });
+      expect(intlLibra.standardCode).toBe('LBR');
+      expect(intlLibra.referenceFactor).toBe(453.59237);
+      await caller.units.delete({ id: intlLibra.id });
+    }
+
+    // Factor explícito de 500 g en MX no estampa código LBR
+    db.update(tenantLocaleSettings)
+      .set({ countryCode: 'MX', currencyOverride: 'MXN', updatedAt: now })
+      .where(eq(tenantLocaleSettings.tenantId, tenantId))
+      .run();
+    const mxMetricLibra = await caller.units.create({
+      name: 'Libra métrica MX',
+      abbreviation: 'LIBRA',
+      referenceFactor: 500,
+      isActive: true,
+    });
+    expect(mxMetricLibra.standardCode).toBeNull();
+    expect(mxMetricLibra.referenceFactor).toBe(500);
+    await caller.units.delete({ id: mxMetricLibra.id });
+    await db.delete(tenantLocaleSettings).where(eq(tenantLocaleSettings.tenantId, tenantId));
+  });
+
+  it('limpia el código LBR obsoleto al actualizar referenceFactor a 500 g desde un formulario', async () => {
+    const caller = appRouter.createCaller(createTestContext());
+    const legacy = await caller.units.create({
+      name: 'Libra previa',
+      abbreviation: 'LBP',
+      dimension: 'mass',
+      standardCode: 'LBR',
+      referenceFactor: 453.59237,
+      isActive: true,
+    });
+
+    // El formulario envía el standardCode previo junto al nuevo factor 500
+    const updated = await caller.units.update({
+      id: legacy.id,
+      referenceFactor: 500,
+      standardCode: 'LBR',
+    });
+    expect(updated.referenceFactor).toBe(500);
+    expect(updated.standardCode).toBeNull();
+    await caller.units.delete({ id: legacy.id });
+  });
+
+  it('requiere una unidad LB tras renombrar la libra heredada a LBI al importar productos con libra', async () => {
+    const db = getDatabase();
+    const caller = appRouter.createCaller(createTestContext());
+    const seededLb = db
+      .select()
+      .from(units)
+      .where(and(eq(units.tenantId, tenantId), eq(units.abbreviation, 'LB')))
+      .get();
+    expect(seededLb).toBeDefined();
+
+    await caller.units.update({
+      id: seededLb!.id,
+      name: 'Libra inglesa',
+      abbreviation: 'LBI',
+      dimension: 'mass',
+      referenceFactor: 453.59237,
+      standardCode: 'LBR',
+    });
+
+    try {
+      const missingPreview = await previewLaunchProductImport(
+        { db, tenantId, siteId: null, user: { id: userId, role: 'admin' } },
+        {
+          dataMode: 'real',
+          sourceName: 'test.csv',
+          decimalFormat: 'auto',
+          rows: [
+            {
+              rowNumber: 2,
+              values: {
+                sku: 'CARNE-LB-IMP-1',
+                name: 'Carne molida',
+                unit: 'libra',
+                price: '15000',
+                cost: '10000',
+              },
+            },
+          ],
+        }
+      );
+      expect(missingPreview.rows[0]?.issues.some(issue => issue.code === 'unit_not_found')).toBe(
+        true
+      );
+
+      const newLb = await caller.units.create({
+        name: 'Libra',
+        abbreviation: 'LB',
+        isActive: true,
+      });
+      const resolvedPreview = await previewLaunchProductImport(
+        { db, tenantId, siteId: null, user: { id: userId, role: 'admin' } },
+        {
+          dataMode: 'real',
+          sourceName: 'test.csv',
+          decimalFormat: 'auto',
+          rows: [
+            {
+              rowNumber: 2,
+              values: {
+                sku: 'CARNE-LB-IMP-1',
+                name: 'Carne molida',
+                unit: 'libra',
+                price: '15000',
+                cost: '10000',
+              },
+            },
+          ],
+        }
+      );
+      expect(resolvedPreview.rows[0]?.issues).toEqual([]);
+      expect(resolvedPreview.rows[0]?.normalized?.unitId).toBe(newLb.id);
+      await caller.units.delete({ id: newLb.id });
+    } finally {
+      await caller.units.update({
+        id: seededLb!.id,
+        name: seededLb!.name,
+        abbreviation: seededLb!.abbreviation,
+        dimension: seededLb!.dimension,
+        referenceFactor: seededLb!.referenceFactor,
+        standardCode: seededLb!.standardCode,
+      });
+    }
   });
 });

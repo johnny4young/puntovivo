@@ -23,7 +23,11 @@ import { adminProcedure } from '../middleware/roles.js';
 import { units } from '../../db/schema.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
-import { lookupUnitStandard } from '../../services/units/unit-standards.js';
+import {
+  isAvoirdupoisPoundFactor,
+  lookupUnitStandard,
+} from '../../services/units/unit-standards.js';
+import { resolveTenantLocale } from '../../services/tenant-locale.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { paginatedList } from '../lib/paginatedList.js';
 import {
@@ -98,12 +102,30 @@ export const unitsRouter = router({
     const id = nanoid();
 
     // Backfill dimension / standard code / reference factor from the
-    // standards catalog when the operator did not supply them, so a plain
-    // "KG" create still lands fiscal-ready. Explicit input always wins.
-    const standard = lookupUnitStandard(input.abbreviation);
+    // standards catalog when the operator did not supply them, respecting the
+    // tenant's country convention and avoiding mismatched LBR codes.
+    const tenantLocale = await resolveTenantLocale(ctx.db, ctx.tenantId);
+    const standard = lookupUnitStandard(input.abbreviation, {
+      countryCode: tenantLocale.countryCode,
+      currency: tenantLocale.currency,
+      isFallback: tenantLocale.isFallback,
+    });
     const dimension = input.dimension ?? standard?.dimension ?? null;
-    const standardCode = input.standardCode ?? standard?.standardCode ?? null;
-    const referenceFactor = input.referenceFactor ?? standard?.referenceFactor ?? null;
+    const canBackfillStandard =
+      standard !== null &&
+      (input.dimension === undefined || input.dimension === standard.dimension);
+    const referenceFactor =
+      input.referenceFactor ?? (canBackfillStandard ? standard.referenceFactor : null);
+    const fallbackStandardCode =
+      canBackfillStandard &&
+      !(
+        standard.standardCode?.toUpperCase() === 'LBR' &&
+        input.referenceFactor !== undefined &&
+        !isAvoirdupoisPoundFactor(input.referenceFactor)
+      )
+        ? standard.standardCode
+        : null;
+    const standardCode = input.standardCode ?? fallbackStandardCode;
 
     try {
       return ctx.db.transaction(
@@ -176,6 +198,23 @@ export const unitsRouter = router({
     if (updates.standardCode !== undefined) updateData.standardCode = updates.standardCode;
     if (updates.referenceFactor !== undefined) updateData.referenceFactor = updates.referenceFactor;
     if (updates.isActive !== undefined) updateData.isActive = updates.isActive;
+
+    const effectiveReferenceFactor =
+      updates.referenceFactor !== undefined ? updates.referenceFactor : existing.referenceFactor;
+    const existingCodeUpper = existing.standardCode?.trim().toUpperCase() ?? null;
+    const incomingCodeUnchanged =
+      updates.standardCode === undefined ||
+      updates.standardCode?.trim().toUpperCase() === existingCodeUpper;
+    if (
+      typeof effectiveReferenceFactor === 'number' &&
+      Number.isFinite(effectiveReferenceFactor) &&
+      effectiveReferenceFactor > 0 &&
+      !isAvoirdupoisPoundFactor(effectiveReferenceFactor) &&
+      existingCodeUpper === 'LBR' &&
+      incomingCodeUnchanged
+    ) {
+      updateData.standardCode = null;
+    }
 
     try {
       return ctx.db.transaction(

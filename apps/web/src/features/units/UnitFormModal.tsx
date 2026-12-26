@@ -139,7 +139,7 @@ export function UnitFormModal({
           </p>
         ) : null}
 
-        <UnitEssentialSection form={form} />
+        <UnitEssentialSection form={form} editingUnit={unit} />
 
         <AdvancedDisclosure
           icon={Settings2}

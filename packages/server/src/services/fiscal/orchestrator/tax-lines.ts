@@ -15,6 +15,7 @@
  * @module services/fiscal/orchestrator/tax-lines
  */
 
+import { roundQuantity } from '@puntovivo/shared/unit-math';
 import { roundMoney } from '../../../lib/money.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import type { TaxKind } from '../../../db/schema.js';
@@ -80,18 +81,57 @@ function requireSaleTimeName(line: ResolvedLine): string {
  * either blocks the intent or refuses the read before getting here; this is the
  * backstop that keeps a new caller from quietly bypassing both.
  */
+/**
+ * Convert a sale/return line into its fiscal unit measure, quantity, and unit
+ * price. When `unitFiscalFactor` is set and not 1 (e.g. 0.5 for a 500 g pound
+ * emitted as `KGM`), quantity and unit price scale inversely while totals,
+ * discounts, and taxes stay verbatim.
+ */
+export function toFiscalLineUnitValues(line: ResolvedLine): {
+  unitMeasureCode: string;
+  quantity: number;
+  unitPrice: number;
+} {
+  const factor = line.unitFiscalFactor;
+  if (factor != null && factor !== 1) {
+    const fiscalQuantity = roundQuantity(line.quantity * factor, 6);
+    if (!Number.isFinite(fiscalQuantity) || fiscalQuantity <= 0) {
+      throwServerError({
+        trpcCode: 'CONFLICT',
+        errorCode: 'FISCAL_LINE_QUANTITY_UNDERFLOW',
+        message: 'Converted fiscal quantity rounded to zero',
+        details: {
+          lineNumber: line.lineNumber,
+          productId: line.productId,
+          quantity: line.quantity,
+          unitFiscalFactor: factor,
+        },
+      });
+    }
+    return {
+      unitMeasureCode: line.unitStandardCode ?? 'KGM',
+      quantity: fiscalQuantity,
+      unitPrice: roundMoney(line.unitPrice / factor),
+    };
+  }
+
+  return {
+    unitMeasureCode: line.unitStandardCode ?? 'EA',
+    quantity: line.quantity,
+    unitPrice: line.unitPrice,
+  };
+}
+
 export function toAdapterLines(lines: readonly ResolvedLine[]): FiscalAdapterLine[] {
   return lines.map(line => {
+    const fiscalUnit = toFiscalLineUnitValues(line);
     return {
       lineNumber: line.lineNumber,
       productName: requireSaleTimeName(line),
       productSku: line.productSku ?? null,
-      // The unit catalog's UN/ECE code (KGM, LTR, H87...) so a
-      // weighed kilogram line serializes as KGM in the UBL unitCode /
-      // CFDI ClaveUnidad; EA remains the fallback for legacy units.
-      unitMeasureCode: line.unitStandardCode ?? 'EA',
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
+      unitMeasureCode: fiscalUnit.unitMeasureCode,
+      quantity: fiscalUnit.quantity,
+      unitPrice: fiscalUnit.unitPrice,
       discountAmount: line.discountAmount,
       taxRate: line.taxRate,
       taxAmount: line.taxAmount,
@@ -117,15 +157,16 @@ export function toAdapterLines(lines: readonly ResolvedLine[]): FiscalAdapterLin
  * bug existed precisely because this mapping was duplicated.
  */
 export function toDocumentItemValues(fiscalDocumentId: string, line: ResolvedLine) {
+  const fiscalUnit = toFiscalLineUnitValues(line);
   return {
     fiscalDocumentId,
     lineNumber: line.lineNumber,
     productId: line.productId,
     productName: requireSaleTimeName(line),
     productSku: line.productSku,
-    unitMeasureCode: line.unitStandardCode ?? 'EA',
-    quantity: line.quantity,
-    unitPrice: line.unitPrice,
+    unitMeasureCode: fiscalUnit.unitMeasureCode,
+    quantity: fiscalUnit.quantity,
+    unitPrice: fiscalUnit.unitPrice,
     discountAmount: line.discountAmount,
     taxRate: line.taxRate,
     taxAmount: line.taxAmount,
