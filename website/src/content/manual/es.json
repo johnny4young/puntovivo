@@ -495,10 +495,10 @@
         {
           "id": "loyalty-program",
           "title": "Configurar el programa de lealtad y el porcentaje de retorno",
-          "where": "Empresa → General → Programa de lealtad · administrador",
+          "where": "Configurar el negocio → General → Programa de lealtad · administrador",
           "intro": "Defina cuánto debe gastar un cliente para ganar un punto y cuánto cubre cada punto al cobrar, revisando siempre el porcentaje real de retorno antes de activar el canje.",
           "steps": [
-            "Abra Empresa → General y ubique la tarjeta Programa de lealtad. El programa inicia apagado y sin valor de redención para evitar devolver dinero sin configuración explícita.",
+            "Abra Configurar el negocio → General y ubique la tarjeta Programa de lealtad. El programa inicia apagado y sin valor de redención para evitar devolver dinero sin configuración explícita.",
             "En Compra necesaria para ganar un punto, ingrese cuánto debe gastar el cliente por cada punto acumulado (por ejemplo 1.000 para otorgar 1 punto por cada 1.000 de venta) y pulse Guardar tasa de acumulación.",
             "En Valor de un punto al cobrar, ingrese cuánto descuenta cada punto entero al redimirlo (por ejemplo 10 para devolver el 1 % de cada compra) y verifique la línea de porcentaje de retorno en vivo antes de pulsar Guardar valor de redención.",
             "Cuando ya tenga guardado un valor de redención válido, active Otorgar puntos en las ventas y Aceptar puntos al cobrar. Si la combinación devuelve más del 10 % de cada compra, Puntovivo le pedirá una confirmación explícita antes de guardar.",

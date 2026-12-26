@@ -41,11 +41,16 @@ import { roundMoney } from '../lib/money.js';
 import {
   calculateLoyaltyReturnPercent,
   HIGH_RETURN_CONFIRMATION_THRESHOLD_PERCENT,
+  isValidPointsPerUnit,
   isValidValuePerPoint,
+  LOYALTY_MAX_POINTS_PER_UNIT,
+  LOYALTY_MIN_POINTS_PER_UNIT,
+  matchesConfirmedLoyaltyRates,
   MAX_VALUE_PER_POINT,
   MIN_VALUE_PER_POINT,
   requiresHighLoyaltyReturnConfirmation,
   requiresLegacyRedemptionValueConfirmation,
+  type ConfirmedLoyaltyRates,
 } from '@puntovivo/shared/loyalty-bounds';
 import { readTenantSettingsRow } from './tenant-settings-read.js';
 
@@ -73,21 +78,22 @@ export const DEFAULT_LOYALTY_SETTINGS: LoyaltySettings = {
   valuePerPoint: null,
 };
 
-/** Confirmation flags accepted alongside a settings patch. */
+/** Confirmation payloads accepted alongside a settings patch. */
 export interface WriteLoyaltySettingsOptions {
-  confirmHighReturn?: boolean;
+  confirmHighReturn?: ConfirmedLoyaltyRates;
   confirmLegacyValue?: boolean;
 }
 
 /** Bounds mirrored by the Zod input; enforced here because the blob is
  * free-form JSON a bad edit could corrupt. */
-export const MAX_POINTS_PER_UNIT = 100;
+export const MIN_POINTS_PER_UNIT = LOYALTY_MIN_POINTS_PER_UNIT;
+export const MAX_POINTS_PER_UNIT = LOYALTY_MAX_POINTS_PER_UNIT;
 // Re-exported so existing server imports keep working; the values themselves
 // live in the shared package because the settings form has to agree with them.
 export { MAX_VALUE_PER_POINT, MIN_VALUE_PER_POINT };
 
 function normalizePointsPerUnit(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > MAX_POINTS_PER_UNIT) {
+  if (typeof raw !== 'number' || !isValidPointsPerUnit(raw)) {
     return DEFAULT_LOYALTY_SETTINGS.pointsPerUnit;
   }
   return raw;
@@ -189,7 +195,7 @@ export async function writeLoyaltySettings(
       }
 
       if (requiresHighLoyaltyReturnConfirmation(next, patch)) {
-        if (options?.confirmHighReturn !== true) {
+        if (!matchesConfirmedLoyaltyRates(next, options?.confirmHighReturn)) {
           const returnPercent = calculateLoyaltyReturnPercent(
             next.pointsPerUnit,
             next.valuePerPoint

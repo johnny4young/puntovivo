@@ -203,13 +203,16 @@ describe('CompanyLoyaltySettingsCard', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(updateMock).not.toHaveBeenCalled();
 
-    // Confirmar envía confirmHighReturn: true
+    // Confirmar envía confirmHighReturn vinculado al par efectivo confirmado
     await user.click(screen.getByTestId('loyalty-save-redemption-value'));
     const reopened = screen.getByRole('dialog', { name: /Confirmar retorno superior al 10 %/i });
     await user.click(within(reopened).getByRole('button', { name: /Guardar de todas formas/i }));
 
     await waitFor(() =>
-      expect(updateMock).toHaveBeenCalledWith({ valuePerPoint: 200, confirmHighReturn: true })
+      expect(updateMock).toHaveBeenCalledWith({
+        valuePerPoint: 200,
+        confirmHighReturn: { pointsPerUnit: 0.001, valuePerPoint: 200 },
+      })
     );
   });
 
@@ -273,7 +276,10 @@ describe('CompanyLoyaltySettingsCard', () => {
     await user.click(within(dialog).getByRole('button', { name: /Guardar de todas formas/i }));
 
     await waitFor(() =>
-      expect(updateMock).toHaveBeenCalledWith({ valuePerPoint: 100, confirmHighReturn: true })
+      expect(updateMock).toHaveBeenCalledWith({
+        valuePerPoint: 100,
+        confirmHighReturn: { pointsPerUnit: 0.0025, valuePerPoint: 100 },
+      })
     );
   });
 
@@ -304,5 +310,61 @@ describe('CompanyLoyaltySettingsCard', () => {
     };
     rerender(<CompanyLoyaltySettingsCard />);
     expect(screen.queryByTestId('loyalty-legacy-default-warning')).not.toBeInTheDocument();
+  });
+
+  it('usa roundMoney en el estado modificado, la vista previa de 10 puntos y el modal para valores subcéntimo', async () => {
+    const user = userEvent.setup();
+    mockSettings = {
+      enabled: true,
+      pointsPerUnit: 1 / 1.05,
+      redemptionEnabled: true,
+      valuePerPoint: 10,
+    };
+    render(<CompanyLoyaltySettingsCard />);
+
+    const redemptionInput = screen.getByTestId('loyalty-redemption-value-input');
+    const saveButton = screen.getByTestId('loyalty-save-redemption-value');
+
+    // 10.004 redondea monetariamente a 10 (igual al valor guardado): no debe habilitar Guardar
+    await user.clear(redemptionInput);
+    await user.type(redemptionInput, '10.004');
+    expect(saveButton).toBeDisabled();
+
+    // 0.105 redondea a 0.11 → 10 puntos cubren 1.10 (no 1.05) y el modal muestra 0.11 (no 0.105)
+    await user.clear(redemptionInput);
+    await user.type(redemptionInput, '0.105');
+    expect(saveButton).toBeEnabled();
+    expect(screen.getByText(/10 puntos cubren .*1[.,]10/)).toBeInTheDocument();
+
+    await user.click(saveButton);
+    const dialog = screen.getByRole('dialog', { name: /Confirmar retorno superior al 10 %/i });
+    expect(dialog).toHaveTextContent(/0[.,]11/);
+    expect(dialog).not.toHaveTextContent(/0[.,]105/);
+    await user.click(within(dialog).getByRole('button', { name: /Guardar de todas formas/i }));
+
+    await waitFor(() =>
+      expect(updateMock).toHaveBeenCalledWith({
+        valuePerPoint: 0.11,
+        confirmHighReturn: { pointsPerUnit: 1 / 1.05, valuePerPoint: 0.11 },
+      })
+    );
+  });
+
+  it('acepta tasas válidas del servidor con pointsPerUnit > 1 y mantiene la vista previa y alerta de retorno alto', () => {
+    mockSettings = {
+      enabled: true,
+      pointsPerUnit: 2, // 0.50 por punto ganado
+      redemptionEnabled: true,
+      valuePerPoint: 0.1, // 20 % de retorno
+    };
+    render(<CompanyLoyaltySettingsCard />);
+
+    const rateInput = screen.getByTestId('loyalty-rate-input');
+    expect(rateInput).toHaveValue(0.5);
+    expect(rateInput).toHaveAttribute('aria-invalid', 'false');
+
+    const preview = screen.getByTestId('loyalty-return-preview');
+    expect(preview).toHaveTextContent('Devuelve el 20 % de cada compra.');
+    expect(preview.className).toContain('bg-warning-50');
   });
 });

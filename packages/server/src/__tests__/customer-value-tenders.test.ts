@@ -263,12 +263,12 @@ describe('customer-value tenders', () => {
       admin.loyalty.updateSettings({
         enabled: true,
         pointsPerUnit: 0.5,
-        confirmHighReturn: true,
+        confirmHighReturn: { pointsPerUnit: 0.5, valuePerPoint: 10 },
       }),
       appRouter.createCaller(fresh()).loyalty.updateSettings({
         redemptionEnabled: true,
         valuePerPoint: 10,
-        confirmHighReturn: true,
+        confirmHighReturn: { pointsPerUnit: 0.5, valuePerPoint: 10 },
       }),
     ]);
     await expect(admin.loyalty.settings()).resolves.toMatchObject({
@@ -293,21 +293,22 @@ describe('customer-value tenders', () => {
       valuePerPoint: 10,
     });
 
+    // Cada escritura por separado produce exactamente 10 % (<= 10 %), pero juntas producen 100 %
     const results = await Promise.allSettled([
-      admin.loyalty.updateSettings({ pointsPerUnit: 0.5 }),
+      admin.loyalty.updateSettings({ pointsPerUnit: 0.01 }),
       appRouter.createCaller(fresh()).loyalty.updateSettings({ valuePerPoint: 100 }),
     ]);
 
+    const fulfilled = results.filter(r => r.status === 'fulfilled');
     const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-    expect(rejected.length).toBeGreaterThanOrEqual(1);
-    for (const failure of rejected) {
-      expect(failure.reason).toMatchObject({
-        code: 'BAD_REQUEST',
-        cause: expect.objectContaining({
-          errorCode: 'LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED',
-        }),
-      });
-    }
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({
+        errorCode: 'LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED',
+      }),
+    });
     const finalSettings = await admin.loyalty.settings();
     expect(
       finalSettings.pointsPerUnit * (finalSettings.valuePerPoint ?? 0) * 100
@@ -453,7 +454,7 @@ describe('customer-value tenders', () => {
         redemptionEnabled: true,
         valuePerPoint: 10,
       },
-      { confirmHighReturn: true }
+      { confirmHighReturn: { pointsPerUnit: 1, valuePerPoint: 10 } }
     );
 
     const completed = await sale({
@@ -596,7 +597,7 @@ describe('customer-value tenders', () => {
         redemptionEnabled: true,
         valuePerPoint: 10,
       },
-      { confirmHighReturn: true }
+      { confirmHighReturn: { pointsPerUnit: 0.1, valuePerPoint: 10 } }
     );
     const draft = await sale({ customerId, status: 'draft' });
     const completed = await appRouter.createCaller(fresh()).sales.completeDraft({
@@ -669,7 +670,7 @@ describe('customer-value tenders', () => {
         redemptionEnabled: true,
         valuePerPoint: 10,
       },
-      { confirmHighReturn: true }
+      { confirmHighReturn: { pointsPerUnit: 0.1, valuePerPoint: 10 } }
     );
     const completed = await sale({
       customerId,

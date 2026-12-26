@@ -511,7 +511,7 @@ describe('loyalty', () => {
         redemptionEnabled: true,
         valuePerPoint: 750,
       },
-      { confirmHighReturn: true }
+      { confirmHighReturn: { pointsPerUnit: 0.001, valuePerPoint: 750 } }
     );
     const cashier = appRouter.createCaller(fresh({ role: 'cashier' }));
     // The cashier tells the customer their balance — that read stays open.
@@ -663,12 +663,12 @@ describe('loyalty', () => {
       }),
     });
 
-    // Con confirmación explícita persiste
+    // Con confirmación explícita vinculada al par efectivo persiste
     await expect(
       admin.loyalty.updateSettings({
         pointsPerUnit: 0.001,
         valuePerPoint: 200,
-        confirmHighReturn: true,
+        confirmHighReturn: { pointsPerUnit: 0.001, valuePerPoint: 200 },
       })
     ).resolves.toMatchObject({ pointsPerUnit: 0.001, valuePerPoint: 200 });
   });
@@ -796,5 +796,82 @@ describe('loyalty', () => {
         valuePerPoint: 1000,
       }
     );
+  });
+
+  it('rechaza confirmación de retorno alto si un cambio concurrente escaló la contraparte antes de confirmar', async () => {
+    const admin = appRouter.createCaller(fresh());
+
+    // Caso 1: redención activa, pestaña B sube pointsPerUnit a 1 (10 % sin confirmación) antes de que pestaña A confirme 10.1 %
+    await admin.loyalty.updateSettings({
+      enabled: true,
+      redemptionEnabled: true,
+      pointsPerUnit: 0.001,
+      valuePerPoint: 0.1,
+    });
+    await admin.loyalty.updateSettings({ pointsPerUnit: 1 });
+
+    await expect(
+      admin.loyalty.updateSettings({
+        valuePerPoint: 101,
+        confirmHighReturn: { pointsPerUnit: 0.001, valuePerPoint: 101 },
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({
+        errorCode: 'LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED',
+        details: expect.objectContaining({
+          returnPercent: 10_100,
+          pointsPerUnit: 1,
+          valuePerPoint: 101,
+        }),
+      }),
+    });
+
+    // Solo persiste si confirma explícitamente el par real resultante (1, 101)
+    await expect(
+      admin.loyalty.updateSettings({
+        valuePerPoint: 101,
+        confirmHighReturn: { pointsPerUnit: 1, valuePerPoint: 101 },
+      })
+    ).resolves.toMatchObject({ pointsPerUnit: 1, valuePerPoint: 101 });
+
+    // Caso 2: redención apagada, pestaña B sube valuePerPoint a 10000 sin confirmación antes de que pestaña A active canje
+    await admin.loyalty.updateSettings({
+      redemptionEnabled: false,
+      pointsPerUnit: 0.001,
+      valuePerPoint: 150,
+    });
+    await admin.loyalty.updateSettings({ valuePerPoint: 10_000 });
+
+    await expect(
+      admin.loyalty.updateSettings({
+        redemptionEnabled: true,
+        confirmHighReturn: { pointsPerUnit: 0.001, valuePerPoint: 150 },
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({
+        errorCode: 'LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED',
+        details: expect.objectContaining({
+          returnPercent: 1_000,
+          pointsPerUnit: 0.001,
+          valuePerPoint: 10_000,
+        }),
+      }),
+    });
+  });
+
+  it('rechaza pointsPerUnit subnormales por debajo del mínimo compartido y acepta tasas válidas > 1', async () => {
+    const admin = appRouter.createCaller(fresh());
+
+    await expect(admin.loyalty.updateSettings({ pointsPerUnit: 5e-324 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(admin.loyalty.updateSettings({ pointsPerUnit: 2 })).resolves.toMatchObject({
+      pointsPerUnit: 2,
+    });
+    await expect(admin.loyalty.updateSettings({ pointsPerUnit: 1e-9 })).resolves.toMatchObject({
+      pointsPerUnit: 1e-9,
+    });
   });
 });

@@ -6,10 +6,17 @@ import {
   HIGH_RETURN_CONFIRMATION_THRESHOLD_PERCENT,
   isHighLoyaltyReturn,
   isLegacyHundredPercentDefault,
+  isValidCurrencyPerPoint,
+  isValidPointsPerUnit,
   isValidValuePerPoint,
   LEGACY_DEFAULT_POINTS_PER_UNIT,
   LEGACY_DEFAULT_VALUE_PER_POINT,
+  LOYALTY_MAX_POINTS_PER_UNIT,
+  LOYALTY_MIN_POINTS_PER_UNIT,
+  matchesConfirmedLoyaltyRates,
+  MAX_CURRENCY_PER_POINT,
   MAX_VALUE_PER_POINT,
+  MIN_CURRENCY_PER_POINT,
   MIN_VALUE_PER_POINT,
   requiresHighLoyaltyReturnConfirmation,
   requiresLegacyRedemptionValueConfirmation,
@@ -165,6 +172,72 @@ test('exige confirmación al activar redención con valor heredado de 1000 no mo
       { redemptionEnabled: false },
       { redemptionEnabled: true, valuePerPoint: 50 },
       { redemptionEnabled: true }
+    ),
+    false
+  );
+});
+
+test('alinea los límites compartidos de pointsPerUnit y compra por punto rechazando subnormales', () => {
+  assert.equal(MIN_CURRENCY_PER_POINT, 0.01);
+  assert.equal(MAX_CURRENCY_PER_POINT, 1_000_000_000);
+  assert.equal(LOYALTY_MIN_POINTS_PER_UNIT, 1e-9);
+  assert.equal(LOYALTY_MAX_POINTS_PER_UNIT, 100);
+
+  assert.equal(isValidPointsPerUnit(LOYALTY_MIN_POINTS_PER_UNIT), true);
+  assert.equal(isValidPointsPerUnit(2), true);
+  assert.equal(isValidPointsPerUnit(LOYALTY_MAX_POINTS_PER_UNIT), true);
+  assert.equal(isValidPointsPerUnit(5e-324), false);
+  assert.equal(isValidPointsPerUnit(0), false);
+  assert.equal(isValidPointsPerUnit(LOYALTY_MAX_POINTS_PER_UNIT + 1), false);
+
+  assert.equal(isValidCurrencyPerPoint(MIN_CURRENCY_PER_POINT), true);
+  assert.equal(isValidCurrencyPerPoint(0.5), true);
+  assert.equal(isValidCurrencyPerPoint(MAX_CURRENCY_PER_POINT), true);
+  assert.equal(isValidCurrencyPerPoint(0.005), false);
+  assert.equal(isValidCurrencyPerPoint(MAX_CURRENCY_PER_POINT + 1), false);
+  assert.equal(isValidCurrencyPerPoint(Number.POSITIVE_INFINITY), false);
+
+  assert.equal(calculateLoyaltyReturnPercent(5e-324, 10), null);
+});
+
+test('valida que la confirmación de retorno alto coincida con el par efectivo exacto', () => {
+  assert.equal(
+    matchesConfirmedLoyaltyRates(
+      { pointsPerUnit: 0.001, valuePerPoint: 101 },
+      { pointsPerUnit: 0.001, valuePerPoint: 101 }
+    ),
+    true
+  );
+  assert.equal(
+    matchesConfirmedLoyaltyRates(
+      { pointsPerUnit: 1 / 1.05, valuePerPoint: 0.11 },
+      { pointsPerUnit: 1 / 1.05, valuePerPoint: 0.105 }
+    ),
+    true
+  );
+  // Escalamiento concurrente en pointsPerUnit o valuePerPoint debe rechazarse
+  assert.equal(
+    matchesConfirmedLoyaltyRates(
+      { pointsPerUnit: 1, valuePerPoint: 101 },
+      { pointsPerUnit: 0.001, valuePerPoint: 101 }
+    ),
+    false
+  );
+  assert.equal(
+    matchesConfirmedLoyaltyRates(
+      { pointsPerUnit: 0.001, valuePerPoint: 10_000 },
+      { pointsPerUnit: 0.001, valuePerPoint: 150 }
+    ),
+    false
+  );
+  assert.equal(
+    matchesConfirmedLoyaltyRates({ pointsPerUnit: 0.001, valuePerPoint: 101 }, undefined),
+    false
+  );
+  assert.equal(
+    matchesConfirmedLoyaltyRates(
+      { pointsPerUnit: 0.001, valuePerPoint: null },
+      { pointsPerUnit: 0.001, valuePerPoint: 101 }
     ),
     false
   );

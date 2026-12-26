@@ -6,6 +6,18 @@ import { roundMoney } from './money.ts';
  * monetary rounding and confirmation thresholds.
  */
 
+/** Smallest purchase amount per earned point accepted by the form and API. */
+export const MIN_CURRENCY_PER_POINT = 0.01;
+
+/** Largest purchase amount per earned point accepted by the form and API. */
+export const MAX_CURRENCY_PER_POINT = 1_000_000_000;
+
+/** Smallest earning multiplier (`1 / MAX_CURRENCY_PER_POINT`), rejecting subnormals that invert to Infinity. */
+export const LOYALTY_MIN_POINTS_PER_UNIT = 1 / MAX_CURRENCY_PER_POINT;
+
+/** Largest earning multiplier (`1 / MIN_CURRENCY_PER_POINT`). */
+export const LOYALTY_MAX_POINTS_PER_UNIT = 1 / MIN_CURRENCY_PER_POINT;
+
 /** Smallest redemption value a point may carry, in tenant currency. */
 export const MIN_VALUE_PER_POINT = 0.01;
 
@@ -24,6 +36,28 @@ export const LEGACY_DEFAULT_VALUE_PER_POINT = 1_000;
 const RETURN_EPSILON = 1e-9;
 const RATE_EPSILON = 1e-12;
 
+/** Exact earning/redemption pair confirmed by the administrator for a high-return write. */
+export interface ConfirmedLoyaltyRates {
+  pointsPerUnit: number;
+  valuePerPoint: number;
+}
+
+/** True when `value` is an earning multiplier both the form and the API accept. */
+export function isValidPointsPerUnit(value: number): boolean {
+  return (
+    Number.isFinite(value) &&
+    value >= LOYALTY_MIN_POINTS_PER_UNIT &&
+    value <= LOYALTY_MAX_POINTS_PER_UNIT
+  );
+}
+
+/** True when `value` is a currency-per-point earning threshold accepted by the form and API. */
+export function isValidCurrencyPerPoint(value: number): boolean {
+  return (
+    Number.isFinite(value) && value >= MIN_CURRENCY_PER_POINT && value <= MAX_CURRENCY_PER_POINT
+  );
+}
+
 /** True when `value` is a redemption rate both the form and the API accept. */
 export function isValidValuePerPoint(value: number): boolean {
   return Number.isFinite(value) && value >= MIN_VALUE_PER_POINT && value <= MAX_VALUE_PER_POINT;
@@ -40,12 +74,34 @@ export function calculateLoyaltyReturnPercent(
   if (
     valuePerPoint === null ||
     !isValidValuePerPoint(valuePerPoint) ||
-    !Number.isFinite(pointsPerUnit) ||
-    pointsPerUnit <= 0
+    !isValidPointsPerUnit(pointsPerUnit)
   ) {
     return null;
   }
   return pointsPerUnit * roundMoney(valuePerPoint) * 100;
+}
+
+/**
+ * True when `confirmed` matches the effective `(pointsPerUnit, valuePerPoint)` pair
+ * being persisted, preventing a concurrent edit from escalating cashback past what was confirmed.
+ */
+export function matchesConfirmedLoyaltyRates(
+  next: { pointsPerUnit: number; valuePerPoint: number | null },
+  confirmed: ConfirmedLoyaltyRates | undefined
+): boolean {
+  if (
+    !confirmed ||
+    next.valuePerPoint === null ||
+    !isValidPointsPerUnit(confirmed.pointsPerUnit) ||
+    !isValidValuePerPoint(confirmed.valuePerPoint)
+  ) {
+    return false;
+  }
+  const rateTolerance = Math.max(1e-15, Math.abs(next.pointsPerUnit) * 1e-9);
+  return (
+    Math.abs(confirmed.pointsPerUnit - next.pointsPerUnit) <= rateTolerance &&
+    roundMoney(confirmed.valuePerPoint) === roundMoney(next.valuePerPoint)
+  );
 }
 
 /** True when the effective return exceeds the confirmation threshold (with IEEE 754 tolerance). */

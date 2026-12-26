@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 
 import { useToast } from '@/components/feedback/ToastProvider';
 import { ConfirmModal } from '@/components/form-controls/Modal';
+import { roundMoney } from '@/lib/money';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { extractServerErrorCode, extractServerErrorDetails } from '@/lib/translateServerError';
 import { trpc } from '@/lib/trpc';
@@ -26,15 +27,18 @@ import {
   HIGH_RETURN_CONFIRMATION_THRESHOLD_PERCENT,
   isHighLoyaltyReturn,
   isLegacyHundredPercentDefault,
+  isValidCurrencyPerPoint,
+  isValidPointsPerUnit,
   isValidValuePerPoint,
+  MAX_CURRENCY_PER_POINT,
   MAX_VALUE_PER_POINT,
+  MIN_CURRENCY_PER_POINT,
   MIN_VALUE_PER_POINT,
   requiresHighLoyaltyReturnConfirmation,
   requiresLegacyRedemptionValueConfirmation,
 } from '@puntovivo/shared/loyalty-bounds';
 
 const PREVIEW_SALE_TOTAL = 50_000;
-const MIN_CURRENCY_PER_POINT = 1;
 
 interface LoyaltyPatch {
   enabled?: boolean;
@@ -46,6 +50,7 @@ interface LoyaltyPatch {
 interface PendingConfirmation {
   kind: 'high-return' | 'legacy-value';
   patch: LoyaltyPatch;
+  pointsPerUnit: number;
   returnPercent: number;
   valuePerPoint: number;
   counterpartNote: string | null;
@@ -53,7 +58,7 @@ interface PendingConfirmation {
 
 /** Server rate (points per currency unit) → operator rate (currency per point). */
 function toCurrencyPerPoint(pointsPerUnit: number): number {
-  if (!Number.isFinite(pointsPerUnit) || pointsPerUnit <= 0) return 1000;
+  if (!isValidPointsPerUnit(pointsPerUnit)) return 1000;
   return Number((1 / pointsPerUnit).toFixed(2));
 }
 
@@ -148,8 +153,9 @@ export function CompanyLoyaltySettingsCard() {
           kind:
             code === 'LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED' ? 'high-return' : 'legacy-value',
           patch: retryPatch,
+          pointsPerUnit: serverPointsPerUnit,
           returnPercent: serverReturnPercent,
-          valuePerPoint: serverValuePerPoint,
+          valuePerPoint: roundMoney(serverValuePerPoint),
           counterpartNote: null,
         });
         void utils.loyalty.settings.invalidate();
@@ -164,7 +170,7 @@ export function CompanyLoyaltySettingsCard() {
   const redemptionEnabled = persisted?.redemptionEnabled ?? false;
   const disabled = settingsQuery.isLoading || updateMutation.isPending;
 
-  const rateIsValid = Number.isFinite(draftRate) && draftRate >= MIN_CURRENCY_PER_POINT;
+  const rateIsValid = isValidCurrencyPerPoint(draftRate);
   const rateIsDirty = lastPersistedRate !== null && draftRate !== lastPersistedRate;
   const canSaveRate = rateIsValid && rateIsDirty && !disabled;
   const previewPoints = rateIsValid ? Math.floor(PREVIEW_SALE_TOTAL / draftRate) : 0;
@@ -174,22 +180,30 @@ export function CompanyLoyaltySettingsCard() {
   const parsedRedemptionValue = redemptionValueHasInput ? Number(trimmedRedemptionValue) : null;
   const redemptionValueIsValid =
     parsedRedemptionValue !== null && isValidValuePerPoint(parsedRedemptionValue);
+  const normalizedRedemptionValue = redemptionValueIsValid
+    ? roundMoney(parsedRedemptionValue)
+    : null;
   const redemptionValueIsDirty =
-    redemptionValueIsValid && parsedRedemptionValue !== lastPersistedRedemptionValue;
+    normalizedRedemptionValue !== null &&
+    normalizedRedemptionValue !== lastPersistedRedemptionValue;
 
   const redemptionRequiresValue =
     persisted !== undefined && !redemptionEnabled && persisted.valuePerPoint === null;
   const redemptionToggleDisabled = disabled || redemptionRequiresValue;
 
-  const draftPointsPerUnit = rateIsValid ? toPointsPerUnit(draftRate) : Number.NaN;
+  const draftPointsPerUnit = rateIsValid
+    ? !rateIsDirty && persisted !== undefined
+      ? persisted.pointsPerUnit
+      : toPointsPerUnit(draftRate)
+    : Number.NaN;
   const draftReturnPercent =
-    rateIsValid && redemptionValueIsValid
-      ? calculateLoyaltyReturnPercent(draftPointsPerUnit, parsedRedemptionValue)
+    rateIsValid && normalizedRedemptionValue !== null
+      ? calculateLoyaltyReturnPercent(draftPointsPerUnit, normalizedRedemptionValue)
       : null;
   const draftIsHighReturn =
     rateIsValid &&
-    redemptionValueIsValid &&
-    isHighLoyaltyReturn(draftPointsPerUnit, parsedRedemptionValue);
+    normalizedRedemptionValue !== null &&
+    isHighLoyaltyReturn(draftPointsPerUnit, normalizedRedemptionValue);
 
   const showLegacyDefaultWarning =
     persisted !== undefined &&
@@ -203,20 +217,25 @@ export function CompanyLoyaltySettingsCard() {
       return;
     }
 
+    const normalizedPatch: LoyaltyPatch =
+      patch.valuePerPoint !== undefined
+        ? { ...patch, valuePerPoint: roundMoney(patch.valuePerPoint) }
+        : patch;
+
     const mergedNext = {
-      enabled: patch.enabled ?? persisted.enabled,
-      pointsPerUnit: patch.pointsPerUnit ?? persisted.pointsPerUnit,
-      redemptionEnabled: patch.redemptionEnabled ?? persisted.redemptionEnabled,
-      valuePerPoint: patch.valuePerPoint ?? persisted.valuePerPoint,
+      enabled: normalizedPatch.enabled ?? persisted.enabled,
+      pointsPerUnit: normalizedPatch.pointsPerUnit ?? persisted.pointsPerUnit,
+      redemptionEnabled: normalizedPatch.redemptionEnabled ?? persisted.redemptionEnabled,
+      valuePerPoint: normalizedPatch.valuePerPoint ?? persisted.valuePerPoint,
     };
 
-    if (requiresHighLoyaltyReturnConfirmation(mergedNext, patch)) {
+    if (requiresHighLoyaltyReturnConfirmation(mergedNext, normalizedPatch)) {
       const returnPercent =
         calculateLoyaltyReturnPercent(mergedNext.pointsPerUnit, mergedNext.valuePerPoint) ?? 0;
       let counterpartNote: string | null = null;
       if (
-        patch.pointsPerUnit !== undefined &&
-        patch.valuePerPoint === undefined &&
+        normalizedPatch.pointsPerUnit !== undefined &&
+        normalizedPatch.valuePerPoint === undefined &&
         redemptionValueIsDirty &&
         persisted.valuePerPoint !== null
       ) {
@@ -224,8 +243,8 @@ export function CompanyLoyaltySettingsCard() {
           amount: formatCurrency(persisted.valuePerPoint),
         });
       } else if (
-        patch.valuePerPoint !== undefined &&
-        patch.pointsPerUnit === undefined &&
+        normalizedPatch.valuePerPoint !== undefined &&
+        normalizedPatch.pointsPerUnit === undefined &&
         rateIsDirty
       ) {
         counterpartNote = t('loyaltySettings:highReturnConfirm.counterpartNoteValue', {
@@ -235,7 +254,8 @@ export function CompanyLoyaltySettingsCard() {
 
       setPendingConfirmation({
         kind: 'high-return',
-        patch,
+        patch: normalizedPatch,
+        pointsPerUnit: mergedNext.pointsPerUnit,
         returnPercent,
         valuePerPoint: mergedNext.valuePerPoint ?? 0,
         counterpartNote,
@@ -243,12 +263,13 @@ export function CompanyLoyaltySettingsCard() {
       return;
     }
 
-    if (requiresLegacyRedemptionValueConfirmation(persisted, mergedNext, patch)) {
+    if (requiresLegacyRedemptionValueConfirmation(persisted, mergedNext, normalizedPatch)) {
       const returnPercent =
         calculateLoyaltyReturnPercent(mergedNext.pointsPerUnit, mergedNext.valuePerPoint) ?? 0;
       setPendingConfirmation({
         kind: 'legacy-value',
-        patch,
+        patch: normalizedPatch,
+        pointsPerUnit: mergedNext.pointsPerUnit,
         returnPercent,
         valuePerPoint: mergedNext.valuePerPoint ?? 0,
         counterpartNote: null,
@@ -256,15 +277,15 @@ export function CompanyLoyaltySettingsCard() {
       return;
     }
 
-    updateMutation.mutate(patch);
+    updateMutation.mutate(normalizedPatch);
   };
 
   const handleConfirmPending = () => {
     if (!pendingConfirmation) return;
-    const { kind, patch } = pendingConfirmation;
+    const { kind, patch, pointsPerUnit, valuePerPoint } = pendingConfirmation;
     updateMutation.mutate(
       kind === 'high-return'
-        ? { ...patch, confirmHighReturn: true }
+        ? { ...patch, confirmHighReturn: { pointsPerUnit, valuePerPoint } }
         : { ...patch, confirmLegacyValue: true }
     );
   };
@@ -323,7 +344,8 @@ export function CompanyLoyaltySettingsCard() {
             id="loyalty-rate"
             type="number"
             min={MIN_CURRENCY_PER_POINT}
-            step={100}
+            max={MAX_CURRENCY_PER_POINT}
+            step="any"
             className="input mt-1.5 w-40"
             value={draftRate}
             disabled={disabled}
@@ -396,11 +418,11 @@ export function CompanyLoyaltySettingsCard() {
           />
         </label>
 
-        {redemptionValueIsValid ? (
+        {normalizedRedemptionValue !== null ? (
           <p className="mt-2 text-[12.5px] text-fg3">
             {t('loyaltySettings:redemptionPreview', {
               count: 10,
-              amount: formatCurrency(parsedRedemptionValue * 10),
+              amount: formatCurrency(roundMoney(normalizedRedemptionValue * 10)),
             })}
           </p>
         ) : redemptionValueHasInput ? (
@@ -432,8 +454,8 @@ export function CompanyLoyaltySettingsCard() {
           disabled={!redemptionValueIsValid || !redemptionValueIsDirty || disabled}
           data-testid="loyalty-save-redemption-value"
           onClick={() => {
-            if (parsedRedemptionValue !== null) {
-              submitPatch({ valuePerPoint: parsedRedemptionValue });
+            if (normalizedRedemptionValue !== null) {
+              submitPatch({ valuePerPoint: normalizedRedemptionValue });
             }
           }}
         >

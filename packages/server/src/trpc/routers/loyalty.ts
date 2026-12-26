@@ -24,6 +24,7 @@ import {
   DEFAULT_LOYALTY_SETTINGS,
   MAX_POINTS_PER_UNIT,
   MAX_VALUE_PER_POINT,
+  MIN_POINTS_PER_UNIT,
   MIN_VALUE_PER_POINT,
   adjustPoints,
   getLoyaltyForCustomer,
@@ -38,17 +39,19 @@ export const loyaltyForCustomerInput = z.object({
   limit: z.number().int().min(1).max(50).default(20),
 });
 
+const confirmedHighReturnInput = z.object({
+  pointsPerUnit: z.number().min(MIN_POINTS_PER_UNIT).max(MAX_POINTS_PER_UNIT),
+  valuePerPoint: z.number().min(MIN_VALUE_PER_POINT).max(MAX_VALUE_PER_POINT),
+});
+
 export const updateLoyaltySettingsInput = z.object({
   enabled: z.boolean().optional(),
-  pointsPerUnit: z.number().positive().max(MAX_POINTS_PER_UNIT).optional(),
+  pointsPerUnit: z.number().min(MIN_POINTS_PER_UNIT).max(MAX_POINTS_PER_UNIT).optional(),
   redemptionEnabled: z.boolean().optional(),
-  // At least one cent. Anything smaller is rounded to zero on write, and the
-  // next read treats zero as invalid and silently substitutes the default —
-  // so a sub-cent value looks accepted and then quietly becomes something
-  // else entirely. pointsPerUnit is NOT bounded this way: it is a ratio, not
-  // money, and legitimately defaults to 0.001.
+  // At least one cent. Anything smaller rounds to zero on write and becomes
+  // null on read; both bounds stay shared with the settings form.
   valuePerPoint: z.number().min(MIN_VALUE_PER_POINT).max(MAX_VALUE_PER_POINT).optional(),
-  confirmHighReturn: z.boolean().optional(),
+  confirmHighReturn: confirmedHighReturnInput.optional(),
   confirmLegacyValue: z.boolean().optional(),
 });
 
