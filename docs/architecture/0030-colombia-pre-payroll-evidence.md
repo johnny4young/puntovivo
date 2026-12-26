@@ -53,6 +53,14 @@ revision freezes `attendanceClassification`, `attendanceReviewReasons`, and
 `settlementReview.overtimeReview` (actor, timestamp, and private reason) inside
 `source_snapshot_json` without leaking private reasons to audit logs or sync.
 
+The classifier also reports hours worked on Sundays and national holidays
+(`sundaySeconds` and `holidaySeconds`) next to the rest-day and holiday-calendar
+checkboxes. They are notices: on their own they neither block nor compute
+surcharges, and the administrator's confirmation stays mandatory. Holidays come
+from rules (Ley 51 of 1983 and, from 2026, Ley 2578 of 2026), so a legal change
+requires a code change. A holiday that falls on a Sunday counts only as Sunday
+hours, so the same hours are never counted twice.
+
 Preparation returns a deterministic authority token over the exact run,
 employee, profile, contract, attendance, correction, reconciliation, and policy
 evidence shown to the administrator. Recalculation recomputes that token inside

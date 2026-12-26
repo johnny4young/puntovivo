@@ -280,6 +280,7 @@
       "hoursSubsets": "Included in total: {{items}}",
       "hoursOrdinaryNight": "{{hours}} ordinary night",
       "hoursSunday": "{{hours}} Sunday",
+      "hoursHoliday": "{{hours}} on holidays",
       "restDaySundayHint": "{{hours}} Sunday logged",
       "overtimeBaseNotice": "Base salary covers all hours at 1× ordinary rate; add manual concepts only for surcharges.",
       "overtimeUnclassifiable": "Attendance could not be classified; review manually:",

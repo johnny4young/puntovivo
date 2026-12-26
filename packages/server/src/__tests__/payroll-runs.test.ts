@@ -798,6 +798,7 @@ describe('payroll run application service', () => {
         nightOvertimeSeconds: 22 * 3_600,
         ordinaryNightSeconds: 41 * 3_600,
         sundaySeconds: 10 * 3_600,
+        holidaySeconds: 10 * 3_600,
         overtimePolicyIds: ['CO-2026-42H'],
       },
     });
@@ -1171,6 +1172,57 @@ describe('payroll run application service', () => {
       status: 'complete',
       blockers: [],
     });
+  });
+
+  it('informa las horas en festivo por hora y mensual, sin bloquear, y las congela en la revision', async () => {
+    seedWorker('hourly-fest', 'hourly', 10_000);
+    seedWorker('monthly-fest', 'monthly', 2_000_000);
+    // Viernes 7 de agosto, festivo, de 08:00 a 16:00.
+    sqlite().exec(`
+      INSERT INTO employee_shifts(id,tenant_id,user_id,site_id,clocked_in_at,clocked_out_at)
+      VALUES
+        ('fest-h','tenant','hourly-fest','site','2026-08-07T13:00:00.000Z','2026-08-07T21:00:00.000Z'),
+        ('fest-m','tenant','monthly-fest','site','2026-08-07T13:00:00.000Z','2026-08-07T21:00:00.000Z');
+    `);
+    const payrollPeriod = await period();
+    const run = await regularRun(payrollPeriod.id);
+    const prep = await getPayrollRunPreparation(getDatabase(), 'tenant', run.id);
+    for (const userId of ['hourly-fest', 'monthly-fest']) {
+      expect(prep.employees.find(employee => employee.userId === userId)).toMatchObject({
+        requiresOvertimeReview: false,
+        attendanceClassification: {
+          regularSeconds: 8 * 3_600,
+          overtimeSeconds: 0,
+          ordinaryNightSeconds: 0,
+          sundaySeconds: 0,
+          holidaySeconds: 8 * 3_600,
+        },
+      });
+    }
+    await recalculatePayrollRun(context(), {
+      runId: run.id,
+      expectedVersion: run.version,
+      authorityToken: prep.authorityToken,
+      policyAcknowledged: true,
+      employees: [
+        settlement('hourly-fest', {
+          payrollDays: null,
+          ordinaryWorkedSeconds: 8 * 3_600,
+          contributionBaseAmount: 80_000,
+        }),
+        settlement('monthly-fest'),
+      ],
+      reason: 'Liquidacion con turnos diurnos en festivo',
+    });
+    expect(getDatabase().select().from(payrollRunRevisions).get()).toMatchObject({
+      status: 'complete',
+      blockers: [],
+    });
+    const frozen = getDatabase().select().from(payrollEmployeeResults).all();
+    expect(frozen.map(row => row.sourceSnapshot.attendanceClassification?.holidaySeconds)).toEqual([
+      8 * 3_600,
+      8 * 3_600,
+    ]);
   });
 
   it('evalua empleados mensuales con asistencia nocturna o abierta sin bloquear toda la corrida por asistencia', async () => {

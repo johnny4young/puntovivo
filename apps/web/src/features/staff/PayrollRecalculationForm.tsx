@@ -576,6 +576,20 @@ export function PayrollRecalculationForm({
                       />
                       <span>
                         {t(label)}
+                        {field === 'holidayCalendarReviewed' &&
+                          run.kind === 'regular' &&
+                          employee.attendanceClassification &&
+                          employee.attendanceClassification.holidaySeconds > 0 && (
+                            <span className="ml-1 text-xs text-secondary-500">
+                              (
+                              {t('runs.recalculate.hoursHoliday', {
+                                hours: formatPayrollDuration(
+                                  employee.attendanceClassification.holidaySeconds
+                                ),
+                              })}
+                              )
+                            </span>
+                          )}
                         {field === 'employeeRestDayReviewed' &&
                           run.kind === 'regular' &&
                           employee.attendanceClassification &&

@@ -8,6 +8,7 @@ export interface PayrollHoursClassification {
   nightOvertimeSeconds: number;
   ordinaryNightSeconds: number;
   sundaySeconds: number;
+  holidaySeconds: number;
 }
 
 export function PayrollHoursBreakdown({
@@ -44,6 +45,11 @@ export function PayrollHoursBreakdown({
     classification.sundaySeconds > 0
       ? t('runs.recalculate.hoursSunday', {
           hours: formatPayrollDuration(classification.sundaySeconds),
+        })
+      : null,
+    classification.holidaySeconds > 0
+      ? t('runs.recalculate.hoursHoliday', {
+          hours: formatPayrollDuration(classification.holidaySeconds),
         })
       : null,
   ].filter(Boolean);

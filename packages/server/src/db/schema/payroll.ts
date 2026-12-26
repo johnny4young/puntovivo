@@ -526,6 +526,7 @@ export interface PayrollAttendanceClassificationSnapshot {
   nightOvertimeSeconds: number;
   ordinaryNightSeconds: number;
   sundaySeconds: number;
+  holidaySeconds: number;
   contextAttendanceIds: string[];
   contextAttendanceCorrectionVersions: Record<string, number>;
   overtimePolicyIds: string[];

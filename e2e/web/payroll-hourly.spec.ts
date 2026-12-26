@@ -161,7 +161,9 @@ test('bloquea siete turnos nocturnos hasta revisar horas extra y persiste el des
   await payroll.getByRole('button', { name: 'Calculate new revision', exact: true }).click();
   dialog = page.getByRole('dialog', { name: 'Calculate immutable revision', exact: true });
   await expect(dialog).toContainText('Breakdown: 46h regular · 24h overtime (2h day, 22h night)');
-  await expect(dialog).toContainText('Included in total: 41h ordinary night · 10h Sunday');
+  await expect(dialog).toContainText(
+    'Included in total: 41h ordinary night · 10h Sunday · 10h on holidays'
+  );
 
   await dialog
     .getByRole('combobox', { name: 'Employee classification', exact: true })
@@ -177,7 +179,7 @@ test('bloquea siete turnos nocturnos hasta revisar horas extra y persiste el des
     .getByRole('combobox', { name: 'Withholding review', exact: true })
     .selectOption('complete');
   await dialog.getByLabel('Withholding amount (COP)', { exact: true }).fill('0');
-  await dialog.getByLabel('Holiday calendar reviewed', { exact: true }).check();
+  await dialog.getByLabel(/Holiday calendar reviewed/).check();
   await dialog.getByLabel(/Employee rest day reviewed/).check();
   await dialog.getByLabel('Benefits and provisions reviewed', { exact: true }).check();
   await dialog
@@ -237,6 +239,7 @@ test('bloquea siete turnos nocturnos hasta revisar horas extra y persiste el des
         overtimeSeconds: number;
         ordinaryNightSeconds: number;
         sundaySeconds: number;
+        holidaySeconds: number;
       };
       settlementReview: {
         overtimeReview: { status: string; reviewedByUserId: string; reviewedAt: string };
@@ -247,6 +250,7 @@ test('bloquea siete turnos nocturnos hasta revisar horas extra y persiste el des
       overtimeSeconds: 24 * 3600,
       ordinaryNightSeconds: 41 * 3600,
       sundaySeconds: 10 * 3600,
+      holidaySeconds: 10 * 3600,
     });
     expect(snapshot.settlementReview.overtimeReview).toMatchObject({
       status: 'manual_concept_added',
