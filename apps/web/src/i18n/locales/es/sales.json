@@ -473,7 +473,9 @@
     "startExchange": "Iniciar venta de cambio",
     "legacyFullReturn": "Devolución histórica del ticket completo",
     "returnedQuantity": "{{quantity}} devuelta",
-    "paymentReturned": "{{amount}} devuelto"
+    "paymentReturned": "{{amount}} devuelto",
+    "paymentCancelled": "{{amount}} cancelado",
+    "cancelledTransferSummary": "{{amount}} transferencia pendiente cancelada"
   },
   "refund": {
     "kicker": "Devolución",
@@ -481,6 +483,9 @@
     "description": "Seleccione los productos, las cantidades y el destino del reembolso.",
     "descriptionWithNumber": "Seleccione los productos, las cantidades y el destino del reembolso para el ticket {{number}}.",
     "totalLabel": "Total a devolver",
+    "refundableLabel": "A reembolsar",
+    "transferReceived": "Recibido",
+    "transferToCancel": "Pendiente por cancelar",
     "reasonLabel": "Motivo",
     "cancel": "Cancelar",
     "confirm": "Confirmar devolución",
@@ -522,7 +527,8 @@
     "externalReferencesLabel": "Evidencia del reembolso externo",
     "externalReferencesHint": "Registre la referencia del proveedor para cada tarjeta, transferencia u otro medio externo.",
     "externalReferenceFor": "{{method}} · {{amount}}",
-    "previewBreakdown": "Impuestos {{tax}} · Efectivo {{cash}} · Externo {{external}} · Crédito a favor {{credit}} · Cartera {{receivable}}"
+    "previewBreakdown": "Impuestos {{tax}} · Efectivo {{cash}} · Externo {{external}} · Crédito a favor {{credit}} · Cartera {{receivable}}",
+    "previewBreakdownCancelled": " · Cancelado {{cancelled}}"
   },
   "confirm": {
     "refund": {

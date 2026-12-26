@@ -11,6 +11,8 @@ describe('invalidateAfterReturn', () => {
     const returnableTodayInvalidate = vi.fn().mockResolvedValue(undefined);
     const lotsListInvalidate = vi.fn().mockResolvedValue(undefined);
     const lotsExpiringInvalidate = vi.fn().mockResolvedValue(undefined);
+    const pendingTransfersInvalidate = vi.fn().mockResolvedValue(undefined);
+    const transferReconciliationInvalidate = vi.fn().mockResolvedValue(undefined);
     const stub = () => ({ invalidate: vi.fn().mockResolvedValue(undefined) });
     const utils = {
       cashSessions: { getActive: stub(), movements: stub(), report: stub() },
@@ -34,6 +36,10 @@ describe('invalidateAfterReturn', () => {
       },
       loyalty: { forCustomer: { invalidate: loyaltyInvalidate } },
       managerApprovals: { mine: stub() },
+      payments: {
+        pendingTransfers: { invalidate: pendingTransfersInvalidate },
+        transferReconciliation: { invalidate: transferReconciliationInvalidate },
+      },
       productSerials: { list: stub(), lookup: stub() },
     } as unknown as ReturnType<typeof trpc.useUtils>;
 
@@ -46,5 +52,7 @@ describe('invalidateAfterReturn', () => {
     expect(returnableTodayInvalidate).toHaveBeenCalledOnce();
     expect(lotsListInvalidate).toHaveBeenCalledOnce();
     expect(lotsExpiringInvalidate).toHaveBeenCalledOnce();
+    expect(pendingTransfersInvalidate).toHaveBeenCalledOnce();
+    expect(transferReconciliationInvalidate).toHaveBeenCalledOnce();
   });
 });

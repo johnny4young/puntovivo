@@ -17,6 +17,10 @@ const mocks = vi.hoisted(() => ({
       externalAmount: 0,
       storeCreditAmount: 0,
       receivableAmount: 0,
+      customerLedgerReceivableAmount: undefined as number | undefined,
+      storeCreditIssueAmount: undefined as number | undefined,
+      cancelledTransferAmount: undefined as number | undefined,
+      transferReceivedAmount: undefined as number | undefined,
       allocations: [
         {
           salePaymentId: 'payment-1' as string | null,
@@ -115,6 +119,10 @@ describe('RefundConfirmOverlay', () => {
       externalAmount: 0,
       storeCreditAmount: 0,
       receivableAmount: 0,
+      customerLedgerReceivableAmount: undefined,
+      storeCreditIssueAmount: undefined,
+      cancelledTransferAmount: undefined,
+      transferReceivedAmount: undefined,
       allocations: [
         { salePaymentId: 'payment-1', originalMethod: 'cash', destination: 'cash', amount: 50 },
       ],
@@ -380,6 +388,69 @@ describe('RefundConfirmOverlay', () => {
           serialIds: ['serial-a', 'serial-b'],
         },
       ],
+    });
+  });
+
+  it('muestra desglose de transferencia pendiente y envía expectedSettlement al confirmar', async () => {
+    const onConfirm = vi.fn();
+    const user = userEvent.setup();
+    mocks.preview.data = {
+      refundAmount: 100,
+      taxAmount: 0,
+      cashAmount: 40,
+      externalAmount: 0,
+      storeCreditAmount: 0,
+      receivableAmount: 0,
+      customerLedgerReceivableAmount: 0,
+      storeCreditIssueAmount: 0,
+      cancelledTransferAmount: 60,
+      transferReceivedAmount: 0,
+      allocations: [
+        {
+          salePaymentId: 'pay-transfer',
+          originalMethod: 'transfer',
+          destination: 'cancelled_transfer',
+          amount: 60,
+        },
+        {
+          salePaymentId: 'pay-cash',
+          originalMethod: 'cash',
+          destination: 'cash',
+          amount: 40,
+        },
+      ],
+    };
+
+    render(
+      <RefundConfirmOverlay
+        isOpen
+        isPending={false}
+        sale={saleFixture()}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />
+    );
+
+    await user.click(screen.getByRole('checkbox', { name: 'Return Coffee' }));
+
+    const breakdown = screen.getByTestId('refund-transfer-breakdown');
+    expect(breakdown).toHaveTextContent(/Received/i);
+    expect(breakdown).toHaveTextContent(/Pending to cancel/i);
+    expect(breakdown).toHaveTextContent(/To refund/i);
+    expect(breakdown).toHaveTextContent(/\$60\.00/);
+    expect(breakdown).toHaveTextContent(/\$40\.00/);
+    expect(screen.getByText(/Cancelled \$60\.00/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Confirm return' }));
+    expect(onConfirm).toHaveBeenCalledWith({
+      destination: 'original',
+      items: [{ saleItemId: 'line-1', quantity: 2 }],
+      expectedSettlement: {
+        customerLedgerReceivableAmount: 0,
+        storeCreditIssueAmount: 0,
+        cancelledTransferAmount: 60,
+        externalAmount: 0,
+      },
     });
   });
 });

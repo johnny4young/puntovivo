@@ -8,7 +8,7 @@
  *
  * @module services/payments/transfer-reconciliation
  */
-import { and, desc, eq, gte, inArray, lt, lte, notInArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lt, lte, ne, notInArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 import type { DatabaseInstance } from '../../db/index.js';
@@ -17,6 +17,8 @@ import {
   cashSessions,
   paymentOutbox,
   salePayments,
+  saleReturnPaymentAllocations,
+  saleReturns,
   sales,
   siteTransferDestinations,
 } from '../../db/schema.js';
@@ -79,6 +81,8 @@ export interface PendingTransferRow {
   saleNumber: string | null;
   siteId: string | null;
   amount: number;
+  /** Portion of the tender cancelled by returns of unreceived transfer amounts. */
+  cancelledAmount: number;
   reference: string | null;
   confirmationStatus: string | null;
   confirmationSource: string | null;
@@ -270,6 +274,156 @@ function readRecordedDeposits(
 
 /** Keeps `IN (...)` reads well below SQLite's bind-variable ceiling. */
 const SALE_ID_CHUNK_SIZE = 500;
+
+/**
+ * Unreceived transfer amounts cancelled by prior returns, keyed by `salePaymentId`.
+ * Unbounded in time so day close and reconciliation always match `sale_payments.confirmationStatus`.
+ */
+export function readCancelledTransferAmountsByPayment(
+  db: DatabaseInstance,
+  args: { tenantId: string; saleIds: readonly string[] }
+): Map<string, number> {
+  const cancelledByPayment = new Map<string, number>();
+  for (let offset = 0; offset < args.saleIds.length; offset += SALE_ID_CHUNK_SIZE) {
+    const rows = db
+      .select({
+        salePaymentId: saleReturnPaymentAllocations.salePaymentId,
+        amount: saleReturnPaymentAllocations.amount,
+      })
+      .from(saleReturnPaymentAllocations)
+      .innerJoin(
+        saleReturns,
+        and(
+          eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id),
+          eq(saleReturns.tenantId, args.tenantId)
+        )
+      )
+      .where(
+        and(
+          eq(saleReturnPaymentAllocations.tenantId, args.tenantId),
+          eq(saleReturnPaymentAllocations.destination, 'cancelled_transfer'),
+          inArray(saleReturns.saleId, args.saleIds.slice(offset, offset + SALE_ID_CHUNK_SIZE))
+        )
+      )
+      .all();
+
+    for (const row of rows) {
+      if (!row.salePaymentId) continue;
+      cancelledByPayment.set(
+        row.salePaymentId,
+        roundMoney((cancelledByPayment.get(row.salePaymentId) ?? 0) + row.amount)
+      );
+    }
+  }
+  return cancelledByPayment;
+}
+
+/**
+ * Actually refunded amounts (excluding `cancelled_transfer`), keyed by `salePaymentId`.
+ * Guards `void_deposit` so voiding a deposit can never leave a completed return unfunded.
+ */
+export function readRefundedTransferAmountsByPayment(
+  db: DatabaseInstance,
+  args: { tenantId: string; saleIds: readonly string[] }
+): Map<string, number> {
+  const refundedByPayment = new Map<string, number>();
+  for (let offset = 0; offset < args.saleIds.length; offset += SALE_ID_CHUNK_SIZE) {
+    const rows = db
+      .select({
+        salePaymentId: saleReturnPaymentAllocations.salePaymentId,
+        amount: saleReturnPaymentAllocations.amount,
+      })
+      .from(saleReturnPaymentAllocations)
+      .innerJoin(
+        saleReturns,
+        and(
+          eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id),
+          eq(saleReturns.tenantId, args.tenantId)
+        )
+      )
+      .where(
+        and(
+          eq(saleReturnPaymentAllocations.tenantId, args.tenantId),
+          ne(saleReturnPaymentAllocations.destination, 'cancelled_transfer'),
+          inArray(saleReturns.saleId, args.saleIds.slice(offset, offset + SALE_ID_CHUNK_SIZE))
+        )
+      )
+      .all();
+
+    for (const row of rows) {
+      if (!row.salePaymentId) continue;
+      refundedByPayment.set(
+        row.salePaymentId,
+        roundMoney((refundedByPayment.get(row.salePaymentId) ?? 0) + row.amount)
+      );
+    }
+  }
+  return refundedByPayment;
+}
+
+export interface TransferReceiptState {
+  receivedAmount: number;
+  effectiveExpected: number;
+  activeDeposits: number[];
+  confirmationStatus: TransferConfirmationStatus | null;
+}
+
+/**
+ * Effective expected amount, received money, and active deposit chain per transfer tender.
+ * Shared by return planning and post-return status transitions so both use identical math.
+ */
+export function readSaleTransferReceiptStates(
+  db: DatabaseInstance,
+  args: {
+    tenantId: string;
+    saleId: string;
+    tenders: readonly {
+      id: string;
+      amount: number;
+      confirmationStatus: TransferConfirmationStatus | null;
+    }[];
+  }
+): Map<string, TransferReceiptState> {
+  const states = new Map<string, TransferReceiptState>();
+  if (args.tenders.length === 0) return states;
+
+  const saleScope = { tenantId: args.tenantId, saleIds: [args.saleId] };
+  const effects = readResolutionEffects(db, saleScope);
+  const cancelledByPayment = readCancelledTransferAmountsByPayment(db, saleScope);
+  const depositsByTender = appliedDepositsByTender(
+    readRecordedDeposits(db, saleScope),
+    effects.voidedDepositIds
+  );
+
+  for (const tender of args.tenders) {
+    const cancelled = cancelledByPayment.get(tender.id) ?? 0;
+    const effectiveExpected = roundMoney(Math.max(0, roundMoney(tender.amount - cancelled)));
+    const activeDeposits = depositsByTender.get(tender.id) ?? [];
+    const status = tender.confirmationStatus;
+
+    let receivedAmount: number;
+    if (status === null || status === 'provider_confirmed') {
+      receivedAmount = roundMoney(tender.amount);
+    } else if (status === 'manual_confirmed') {
+      receivedAmount = receivedTransferAmount(
+        { id: tender.id, amount: effectiveExpected },
+        effects.acceptedShortfallReceived
+      );
+    } else if (status === 'rejected' || status === 'cancelled') {
+      receivedAmount = 0;
+    } else {
+      receivedAmount = summarizeDeposits(effectiveExpected, activeDeposits).appliedAmount;
+    }
+
+    states.set(tender.id, {
+      receivedAmount,
+      effectiveExpected,
+      activeDeposits,
+      confirmationStatus: status,
+    });
+  }
+  return states;
+}
 
 export interface ResolutionEffects {
   /** Deposit movements a `void_deposit` compensated, by audit row id. */
@@ -478,6 +632,7 @@ export function accumulateSaleDeposits(
 
   const saleScope = { tenantId: args.tenantId, saleIds: [args.saleId] };
   const effects = readResolutionEffects(db, saleScope);
+  const cancelledByPayment = readCancelledTransferAmountsByPayment(db, saleScope);
   const amountsByTender = appliedDepositsByTender(
     readRecordedDeposits(db, saleScope),
     effects.voidedDepositIds
@@ -487,13 +642,18 @@ export function accumulateSaleDeposits(
     if (notAppliedReasonFor(tender.confirmationStatus) !== null) continue;
     const deposits = amountsByTender.get(tender.id);
     if (!deposits) continue;
-    const accumulation = summarizeDeposits(tender.amount, deposits);
+    const cancelled = cancelledByPayment.get(tender.id) ?? 0;
+    const effectiveAmount = roundMoney(Math.max(0, roundMoney(tender.amount - cancelled)));
+    const accumulation = summarizeDeposits(effectiveAmount, deposits);
     // Stay aligned with listPendingTransfers when a tender with prior manual
     // deposits later settles via provider or manual confirmation.
     if (isTransferConfirmed(tender.confirmationStatus)) {
       accumulationByTender.set(tender.id, {
         receivedAmount: accumulation.receivedAmount,
-        appliedAmount: receivedTransferAmount(tender, effects.acceptedShortfallReceived),
+        appliedAmount: receivedTransferAmount(
+          { id: tender.id, amount: effectiveAmount },
+          effects.acceptedShortfallReceived
+        ),
         remainingAmount: 0,
         surplusAmount: 0,
         status: 'manual_confirmed',
@@ -580,6 +740,7 @@ export function listPendingTransfers(
   const saleScope = { tenantId: args.tenantId, saleIds: [...new Set(rows.map(row => row.saleId))] };
   const recordedDeposits = readRecordedDeposits(db, saleScope);
   const effects = readResolutionEffects(db, saleScope);
+  const cancelledByPayment = readCancelledTransferAmountsByPayment(db, saleScope);
   const voidedIds = effects.voidedDepositIds;
   const depositsByTender = appliedDepositsByTender(recordedDeposits, voidedIds);
   const depositDetailsByTender = activeDepositsByTender(recordedDeposits, voidedIds);
@@ -613,17 +774,20 @@ export function listPendingTransfers(
 
   return rows.map(row => {
     const presentationId = presentationByTender.get(row.salePaymentId) ?? null;
+    const cancelledAmount = cancelledByPayment.get(row.salePaymentId) ?? 0;
+    const effectiveAmount = roundMoney(Math.max(0, roundMoney(row.amount - cancelledAmount)));
     const dead = notAppliedReasonFor(row.confirmationStatus) !== null;
     if (dead) {
       return {
         ...row,
+        cancelledAmount,
         presentationId,
         appliedAmount: 0,
         surplusAmount: 0,
       };
     }
     const accumulation = summarizeDeposits(
-      row.amount,
+      effectiveAmount,
       depositsByTender.get(row.salePaymentId) ?? []
     );
     // A tender confirmed without a manual deposit chain (a reference typed at
@@ -632,10 +796,12 @@ export function listPendingTransfers(
     const settled = isTransferConfirmed(row.confirmationStatus);
     return {
       ...row,
+      amount: effectiveAmount,
+      cancelledAmount,
       presentationId,
       appliedAmount: settled
         ? receivedTransferAmount(
-            { id: row.salePaymentId, amount: row.amount },
+            { id: row.salePaymentId, amount: effectiveAmount },
             effects.acceptedShortfallReceived
           )
         : accumulation.appliedAmount,
@@ -880,13 +1046,26 @@ export function registerManualDeposit(
       // must not make the tender look paid while the customer still owes the
       // rest. Movements that were never applied stay out of the sum, so a tender
       // reopened for review does not count money it never absorbed.
+      const cancelled =
+        readCancelledTransferAmountsByPayment(tx, {
+          tenantId: args.tenantId,
+          saleIds: [args.saleId],
+        }).get(args.salePaymentId) ?? 0;
+      const effectiveTarget = roundMoney(Math.max(0, roundMoney(target.amount - cancelled)));
+      if (effectiveTarget <= 0) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This transfer tender was fully cancelled by returns',
+        });
+      }
+
       const voidedIds = readResolutionEffects(tx, {
         tenantId: args.tenantId,
         saleIds: [args.saleId],
       }).voidedDepositIds;
       const appliedAmounts =
         appliedDepositsByTender(recorded, voidedIds).get(args.salePaymentId) ?? [];
-      const accumulation = summarizeDeposits(target.amount, [...appliedAmounts, verifiedAmount]);
+      const accumulation = summarizeDeposits(effectiveTarget, [...appliedAmounts, verifiedAmount]);
       const status = accumulation.status;
 
       tx.update(salePayments)
@@ -1133,6 +1312,7 @@ export function transferDepositMetrics(
     db,
     saleScope
   );
+  const cancelledByPayment = readCancelledTransferAmountsByPayment(db, saleScope);
   const appliedByTender = appliedDepositsByTender(deposits, voidedIds);
   const touchedInWindow = new Set(
     deposits
@@ -1167,8 +1347,10 @@ export function transferDepositMetrics(
     const applied = appliedByTender.get(tender.id);
     if (!applied || applied.length === 0) continue;
 
-    const accumulation = summarizeDeposits(tender.amount, applied);
-    const expected = roundMoney(tender.amount);
+    const cancelled = cancelledByPayment.get(tender.id) ?? 0;
+    const effectiveAmount = roundMoney(Math.max(0, roundMoney(tender.amount - cancelled)));
+    const accumulation = summarizeDeposits(effectiveAmount, applied);
+    const expected = effectiveAmount;
     if (
       applied.length >= 2 ||
       (accumulation.appliedAmount > 0 && accumulation.appliedAmount < expected)
@@ -1278,6 +1460,25 @@ export function resolveTransferReconciliation(
         });
       }
 
+      const cancelled =
+        readCancelledTransferAmountsByPayment(tx, {
+          tenantId: args.tenantId,
+          saleIds: [args.saleId],
+        }).get(args.salePaymentId) ?? 0;
+      const effectiveTarget = roundMoney(Math.max(0, roundMoney(target.amount - cancelled)));
+      if (
+        effectiveTarget <= 0 &&
+        args.resolution !== 'surplus_refunded' &&
+        args.resolution !== 'surplus_kept' &&
+        args.resolution !== 'void_deposit'
+      ) {
+        throwServerError({
+          trpcCode: 'CONFLICT',
+          errorCode: 'TRANSFER_RECONCILIATION_INVALID_STATE',
+          message: 'This transfer tender was fully cancelled by returns',
+        });
+      }
+
       const recorded = readRecordedDeposits(tx, {
         tenantId: args.tenantId,
         saleIds: [args.saleId],
@@ -1288,7 +1489,7 @@ export function resolveTransferReconciliation(
       }).voidedDepositIds;
       const activeDeposits = recorded.filter(entry => isActiveDeposit(entry, voidedIds));
       const currentAccumulation = summarizeDeposits(
-        target.amount,
+        effectiveTarget,
         activeDeposits.map(entry => entry.verifiedAmount)
       );
 
@@ -1330,7 +1531,7 @@ export function resolveTransferReconciliation(
         }
         nextStatus = 'rejected';
         nextApplied = 0;
-        nextRemaining = roundMoney(target.amount);
+        nextRemaining = effectiveTarget;
         nextSurplus = 0;
       } else {
         const key = args.voidDepositKey?.trim() ?? '';
@@ -1349,17 +1550,28 @@ export function resolveTransferReconciliation(
         if (remainingDeposits.length === 0) {
           nextStatus = 'pending';
           nextApplied = 0;
-          nextRemaining = roundMoney(target.amount);
+          nextRemaining = effectiveTarget;
           nextSurplus = 0;
         } else {
           const recalculated = summarizeDeposits(
-            target.amount,
+            effectiveTarget,
             remainingDeposits.map(entry => entry.verifiedAmount)
           );
           nextStatus = recalculated.status;
           nextApplied = recalculated.appliedAmount;
           nextRemaining = recalculated.remainingAmount;
           nextSurplus = recalculated.surplusAmount;
+        }
+        const priorRefunded =
+          readRefundedTransferAmountsByPayment(tx, {
+            tenantId: args.tenantId,
+            saleIds: [args.saleId],
+          }).get(args.salePaymentId) ?? 0;
+        if (nextApplied < priorRefunded) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Cannot void a deposit that backs an already refunded return',
+          });
         }
       }
 
@@ -1404,7 +1616,7 @@ export function resolveTransferReconciliation(
         before: {
           salePaymentId: args.salePaymentId,
           confirmationStatus: target.confirmationStatus,
-          expectedAmount: roundMoney(target.amount),
+          expectedAmount: effectiveTarget,
           appliedAmount: currentAccumulation.appliedAmount,
           remainingAmount: currentAccumulation.remainingAmount,
           surplusAmount: currentAccumulation.surplusAmount,
@@ -1416,7 +1628,7 @@ export function resolveTransferReconciliation(
           idempotencyKey: args.idempotencyKey,
           previousStatus: target.confirmationStatus,
           newStatus: nextStatus,
-          expectedAmount: roundMoney(target.amount),
+          expectedAmount: effectiveTarget,
           appliedAmount: nextApplied,
           remainingAmount: nextRemaining,
           surplusAmount: nextSurplus,

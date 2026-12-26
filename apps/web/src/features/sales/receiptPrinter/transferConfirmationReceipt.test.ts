@@ -323,4 +323,24 @@ describe('receipt transfer confirmation', () => {
       await i18next.changeLanguage('en');
     }
   });
+
+  it('descuenta el monto cancelado por devoluciones al calcular pendiente y confirmado en la reimpresión', async () => {
+    const html = await buildSaleReceiptHtml({
+      ...baseSale,
+      total: 100,
+      payments: [
+        transferPayment({
+          id: 'pay_partial_cancel',
+          amount: 100,
+          cancelledAmount: 40,
+          appliedAmount: 20,
+          confirmationStatus: 'needs_reconciliation',
+          destinationSnapshot: frozenDestination,
+        }),
+      ],
+    });
+
+    expect(html).toContain('<span class="muted">Confirmed total</span><span>$20.00</span>');
+    expect(html).toContain('<span class="muted">Pending confirmation</span><span>$40.00</span>');
+  });
 });

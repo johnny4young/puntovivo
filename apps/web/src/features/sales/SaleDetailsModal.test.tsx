@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   receiptHtmlFetch: vi.fn(),
   printSaleReceipt: vi.fn(),
   reprintSuccess: vi.fn(),
+  returnErrorHandler: null as null | ((error: unknown) => void),
+  previewReturnInvalidate: vi.fn(),
   toastSuccess: vi.fn(),
   toastInfo: vi.fn(),
   saleQueryError: null as Error | null,
@@ -92,10 +94,14 @@ vi.mock('@/components/feedback/ToastProvider', () => ({
 vi.mock('@/lib/useCriticalMutation', () => ({
   useCriticalMutation: (
     name: string,
-    options: { onSuccess?: (sale: typeof mocks.sale) => Promise<void> }
+    options: {
+      onSuccess?: (sale: typeof mocks.sale) => Promise<void>;
+      onError?: (error: unknown) => void;
+    }
   ) => {
     if (name === 'sales.getForReprint' && options.onSuccess)
       mocks.reprintSuccess.mockImplementation(options.onSuccess);
+    if (name === 'sales.returnSale' && options.onError) mocks.returnErrorHandler = options.onError;
     return { mutateAsync: vi.fn(), isPending: false };
   },
 }));
@@ -112,7 +118,10 @@ vi.mock('@/lib/trpc', () => ({
         buildReceiptBytes: { fetch: vi.fn() },
         renderReceiptHtml: { fetch: mocks.receiptHtmlFetch },
       },
-      sales: { getById: { invalidate: vi.fn() } },
+      sales: {
+        getById: { invalidate: vi.fn() },
+        previewReturn: { invalidate: mocks.previewReturnInvalidate },
+      },
       productSerials: {
         list: { invalidate: vi.fn() },
         lookup: { invalidate: vi.fn() },
@@ -585,5 +594,24 @@ describe('SaleDetailsModal shift policy', () => {
     expect(
       screen.getByRole('region', { name: 'Void Sale' }).querySelector('button')
     ).toBeDisabled();
+  });
+
+  it('invalida sales.previewReturn cuando falla la devolución por cambio de saldo', () => {
+    mocks.previewReturnInvalidate.mockClear();
+    mocks.returnErrorHandler = null;
+    render(
+      <SaleDetailsModal
+        saleId="sale-1"
+        isOpen
+        onClose={vi.fn()}
+        receiptShareSection={receiptShareSection}
+      />
+    );
+
+    act(() => {
+      mocks.returnErrorHandler?.(new Error('SALE_RETURN_CHANGED'));
+    });
+
+    expect(mocks.previewReturnInvalidate).toHaveBeenCalled();
   });
 });

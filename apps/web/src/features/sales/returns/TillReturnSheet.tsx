@@ -29,6 +29,7 @@ import {
   RETRYABLE_APPROVAL_STATUSES,
   type ApprovalRequestView,
 } from '@/features/sales/useCheckoutApprovals';
+import { roundMoney } from '@/lib/money';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
@@ -355,6 +356,9 @@ function LoadedReturnForm({
   const previewState = useReturnPreview({ saleId: sale.id, selection, destination });
   const { preview } = previewState;
   const refundAmount = preview?.refundAmount ?? 0;
+  const cancelledTransferAmount = preview?.cancelledTransferAmount ?? 0;
+  const refundableTotal = roundMoney(Math.max(0, refundAmount - cancelledTransferAmount));
+  const cancelOnlyReturn = cancelledTransferAmount > 0 && refundableTotal === 0;
   const approvalRule = preview?.approval;
   const approvalRequired = approvalRule?.required === true;
   const approval = useManagerApproval({
@@ -385,7 +389,9 @@ function LoadedReturnForm({
     onSuccess: async result => {
       await invalidateAfterReturn(utils);
       toast.success({
-        title: t('done', { amount: formatCurrency(refundAmount, sale.currencyCode) }),
+        title: cancelOnlyReturn
+          ? t('doneCancelledOnly')
+          : t('done', { amount: formatCurrency(refundableTotal, sale.currencyCode) }),
       });
       const saleReturn = (result as Sale).returns?.at(-1);
       if (reason === EXCHANGE_REASON && saleReturn) {
@@ -438,6 +444,12 @@ function LoadedReturnForm({
             expectedSettlement: {
               customerLedgerReceivableAmount: preview.customerLedgerReceivableAmount,
               storeCreditIssueAmount: preview.storeCreditIssueAmount,
+              ...(typeof preview.cancelledTransferAmount === 'number'
+                ? { cancelledTransferAmount: preview.cancelledTransferAmount }
+                : {}),
+              ...(typeof preview.externalAmount === 'number'
+                ? { externalAmount: preview.externalAmount }
+                : {}),
             },
           }
         : {}),
@@ -459,7 +471,9 @@ function LoadedReturnForm({
       : t('approval.request')
     : returnMutation.isPending
       ? t('processing')
-      : t('confirm', { amount: formatCurrency(refundAmount, sale.currencyCode) });
+      : cancelOnlyReturn
+        ? t('confirmCancelOnly')
+        : t('confirm', { amount: formatCurrency(refundableTotal, sale.currencyCode) });
   const primaryDisabled =
     !ready || returnMutation.isPending || (needsApproval && (isPending || !canRequest));
 
@@ -705,6 +719,9 @@ function RefundAmount({
   const { t } = useTranslation(['tillReturns', 'sales']);
   const plan = preview.preview;
   const amount = plan?.refundAmount ?? 0;
+  const cancelledTransfer = plan?.cancelledTransferAmount ?? 0;
+  const receivedTransfer = plan?.transferReceivedAmount ?? 0;
+  const refundableTotal = roundMoney(Math.max(0, amount - cancelledTransfer));
   const rawParts = (plan?.allocations ?? []).filter(row => row.amount > 0);
   const parts: typeof rawParts = [];
   for (const row of rawParts) {
@@ -725,6 +742,7 @@ function RefundAmount({
   if (only?.destination === 'cash') label = t('amount.cash');
   else if (only?.destination === 'store_credit') label = t('amount.storeCredit');
   else if (only?.destination === 'receivable') label = t('amount.receivable');
+  else if (only?.destination === 'cancelled_transfer') label = t('amount.cancelledTransfer');
   else if (only?.destination === 'external') {
     label = t('amount.external', { method: t(`sales:payment.${only.originalMethod}`) });
   }
@@ -740,21 +758,48 @@ function RefundAmount({
           .join(' · ')
       : null;
   return (
-    <div className="till-return-amount" data-testid="till-return-amount">
-      <div className="min-w-0">
-        <p className="sales-cap">{label}</p>
-        <p className="text-sm text-fg2">
-          {breakdown ?? (destination === 'original' ? t('amount.asPaid') : null)}
+    <div className="space-y-2.5">
+      <div className="till-return-amount" data-testid="till-return-amount">
+        <div className="min-w-0">
+          <p className="sales-cap">{label}</p>
+          <p className="text-sm text-fg2">
+            {breakdown ?? (destination === 'original' ? t('amount.asPaid') : null)}
+          </p>
+        </div>
+        <p
+          className="till-return-total"
+          aria-live="polite"
+          aria-busy={preview.isFetching}
+          data-testid="till-return-total"
+        >
+          {formatCurrency(refundableTotal, currencyCode)}
         </p>
       </div>
-      <p
-        className="till-return-total"
-        aria-live="polite"
-        aria-busy={preview.isFetching}
-        data-testid="till-return-total"
-      >
-        {formatCurrency(amount, currencyCode)}
-      </p>
+      {cancelledTransfer > 0 && (
+        <dl
+          className="grid grid-cols-3 gap-2 rounded-xl border border-line/70 bg-surface-2 px-3 py-2 text-xs"
+          data-testid="till-return-transfer-breakdown"
+        >
+          <div>
+            <dt className="text-fg2">{t('amount.transferReceived')}</dt>
+            <dd className="mt-0.5 font-numeric font-semibold text-fg1">
+              {formatCurrency(receivedTransfer, currencyCode)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-fg2">{t('amount.transferToCancel')}</dt>
+            <dd className="mt-0.5 font-numeric font-semibold text-fg1">
+              {formatCurrency(cancelledTransfer, currencyCode)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-fg2">{t('amount.transferToRefund')}</dt>
+            <dd className="mt-0.5 font-numeric font-semibold text-fg1">
+              {formatCurrency(refundableTotal, currencyCode)}
+            </dd>
+          </div>
+        </dl>
+      )}
     </div>
   );
 }

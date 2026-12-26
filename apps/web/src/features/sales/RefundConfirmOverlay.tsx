@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle } from 'lucide-react';
 import { ModalButton } from '@/components/form-controls/Modal';
 import { Overlay } from '@/components/overlay/Overlay';
+import { roundMoney } from '@/lib/money';
 import { cn, formatCurrency } from '@/lib/utils';
 import type { Sale } from '@/types';
 import {
@@ -26,6 +27,14 @@ export interface RefundSubmission {
   items: ReturnItemSubmission[];
   destination: ReturnDestination;
   externalReferences?: Array<{ salePaymentId: string | null; reference: string }> | undefined;
+  expectedSettlement?:
+    | {
+        customerLedgerReceivableAmount: number;
+        storeCreditIssueAmount: number;
+        cancelledTransferAmount?: number | undefined;
+        externalAmount?: number | undefined;
+      }
+    | undefined;
 }
 
 interface RefundConfirmOverlayProps {
@@ -59,6 +68,26 @@ function RefundConfirmOverlayContent({
   const [reason, setReason] = useState<RefundReason | ''>('');
   const previewState = useReturnPreview({ saleId: sale.id, selection, destination });
   const { preview, error: previewError } = previewState;
+  const cancelledTransferAmount = preview?.cancelledTransferAmount ?? 0;
+  const transferReceivedAmount = preview?.transferReceivedAmount ?? 0;
+  const refundableTotal = preview
+    ? roundMoney(Math.max(0, preview.refundAmount - cancelledTransferAmount))
+    : 0;
+  const expectedSettlement =
+    preview !== undefined &&
+    typeof preview.customerLedgerReceivableAmount === 'number' &&
+    typeof preview.storeCreditIssueAmount === 'number'
+      ? {
+          customerLedgerReceivableAmount: preview.customerLedgerReceivableAmount,
+          storeCreditIssueAmount: preview.storeCreditIssueAmount,
+          ...(typeof preview.cancelledTransferAmount === 'number'
+            ? { cancelledTransferAmount: preview.cancelledTransferAmount }
+            : {}),
+          ...(typeof preview.externalAmount === 'number'
+            ? { externalAmount: preview.externalAmount }
+            : {}),
+        }
+      : undefined;
   const submission: RefundSubmission = {
     items: selection.selectedItems,
     destination,
@@ -66,6 +95,7 @@ function RefundConfirmOverlayContent({
     ...(previewState.referenceRows.length > 0
       ? { externalReferences: previewState.referenceRows }
       : {}),
+    ...(expectedSettlement ? { expectedSettlement } : {}),
   };
   const cannotConfirm =
     isPending ||
@@ -273,18 +303,47 @@ function RefundConfirmOverlayContent({
 
         <div
           className="relative overflow-hidden rounded-2xl border border-warning-500/30 bg-warning-50/70 px-5 py-4"
-          aria-label={t('sales:refund.totalLabel')}
+          aria-label={
+            cancelledTransferAmount > 0
+              ? t('sales:refund.refundableLabel')
+              : t('sales:refund.totalLabel')
+          }
         >
           <div className="relative flex items-start justify-between gap-4">
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="text-[0.62rem] font-semibold uppercase tracking-[0.3em] text-warning-700">
-                {t('sales:refund.totalLabel')}
+                {cancelledTransferAmount > 0
+                  ? t('sales:refund.refundableLabel')
+                  : t('sales:refund.totalLabel')}
               </p>
               <p className="mt-2 text-3xl font-bold tabular-nums tracking-[-0.02em] text-warning-700">
-                {preview
-                  ? formatCurrency(preview.refundAmount, sale.currencyCode)
-                  : formatCurrency(0, sale.currencyCode)}
+                {formatCurrency(refundableTotal, sale.currencyCode)}
               </p>
+              {cancelledTransferAmount > 0 && (
+                <dl
+                  className="mt-3 grid grid-cols-3 gap-2 rounded-xl border border-line/70 bg-surface px-3 py-2 text-xs"
+                  data-testid="refund-transfer-breakdown"
+                >
+                  <div>
+                    <dt className="text-secondary-600">{t('sales:refund.transferReceived')}</dt>
+                    <dd className="mt-0.5 font-semibold tabular-nums text-secondary-950">
+                      {formatCurrency(transferReceivedAmount, sale.currencyCode)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-secondary-600">{t('sales:refund.transferToCancel')}</dt>
+                    <dd className="mt-0.5 font-semibold tabular-nums text-secondary-950">
+                      {formatCurrency(cancelledTransferAmount, sale.currencyCode)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-secondary-600">{t('sales:refund.refundableLabel')}</dt>
+                    <dd className="mt-0.5 font-semibold tabular-nums text-secondary-950">
+                      {formatCurrency(refundableTotal, sale.currencyCode)}
+                    </dd>
+                  </div>
+                </dl>
+              )}
               {preview && (
                 <p className="mt-2 text-xs text-warning-800">
                   {t('sales:refund.previewBreakdown', {
@@ -294,6 +353,11 @@ function RefundConfirmOverlayContent({
                     credit: formatCurrency(preview.storeCreditAmount, sale.currencyCode),
                     receivable: formatCurrency(preview.receivableAmount, sale.currencyCode),
                   })}
+                  {cancelledTransferAmount > 0
+                    ? t('sales:refund.previewBreakdownCancelled', {
+                        cancelled: formatCurrency(cancelledTransferAmount, sale.currencyCode),
+                      })
+                    : ''}
                 </p>
               )}
             </div>

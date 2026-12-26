@@ -36,13 +36,18 @@
     "external": "Devuelve por {{method}}",
     "storeCredit": "Queda como saldo a favor",
     "receivable": "Baja la deuda del cliente",
+    "cancelledTransfer": "Cancela transferencia pendiente",
     "asPaid": "como se pagó",
+    "transferReceived": "Recibido",
+    "transferToCancel": "Pendiente por cancelar",
+    "transferToRefund": "A reembolsar",
     "part": {
       "cash": "Efectivo {{amount}}",
       "external": "{{method}} {{amount}}",
       "store_credit": "Saldo a favor {{amount}}",
       "receivable": "Deuda {{amount}}",
-      "loyalty": "Puntos {{amount}}"
+      "loyalty": "Puntos {{amount}}",
+      "cancelled_transfer": "Transferencia cancelada {{amount}}"
     }
   },
   "approval": {
@@ -62,6 +67,8 @@
     "pin": "PIN aquí"
   },
   "confirm": "Devolver {{amount}}",
+  "confirmCancelOnly": "Confirmar cancelación",
   "processing": "Devolviendo…",
-  "done": "Devolución registrada: {{amount}}"
+  "done": "Devolución registrada: {{amount}}",
+  "doneCancelledOnly": "Devolución registrada sin reembolso"
 }

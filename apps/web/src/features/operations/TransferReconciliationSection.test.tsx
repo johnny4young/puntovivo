@@ -142,6 +142,7 @@ function transferRow(
     saleNumber: 'V-000123',
     siteId: 'site-1',
     amount: 100_000,
+    cancelledAmount: 0,
     reference: 'REF-77',
     confirmationStatus: 'customer_reported',
     confirmationSource: null,

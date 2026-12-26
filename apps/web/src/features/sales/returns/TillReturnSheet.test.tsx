@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
     destination: string;
     amount: number;
   }>,
+  customTransferReceived: null as null | number,
 }));
 const refetchApproval = vi.hoisted(() => vi.fn());
 const returnSale = vi.hoisted(() => vi.fn());
@@ -53,6 +54,13 @@ vi.mock('@/lib/trpc', () => ({
               storeCreditIssueAmount: (state.customAllocations ?? [])
                 .filter(row => row.destination === 'store_credit')
                 .reduce((sum, row) => sum + row.amount, 0),
+              cancelledTransferAmount: (state.customAllocations ?? [])
+                .filter(row => row.destination === 'cancelled_transfer')
+                .reduce((sum, row) => sum + row.amount, 0),
+              externalAmount: (state.customAllocations ?? [])
+                .filter(row => row.destination === 'external')
+                .reduce((sum, row) => sum + row.amount, 0),
+              transferReceivedAmount: state.customTransferReceived ?? 0,
               allocations: state.customAllocations ?? [
                 {
                   salePaymentId: 'pay-1',
@@ -271,7 +279,12 @@ describe('TillReturnSheet', () => {
       items: [{ saleItemId: 'l-rice', quantity: 1 }],
       destination: 'original',
       reason: 'charge_error',
-      expectedSettlement: { customerLedgerReceivableAmount: 0, storeCreditIssueAmount: 0 },
+      expectedSettlement: {
+        customerLedgerReceivableAmount: 0,
+        storeCreditIssueAmount: 0,
+        cancelledTransferAmount: 0,
+        externalAmount: 0,
+      },
     });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(hydrateFromReturn).not.toHaveBeenCalled();
@@ -482,14 +495,67 @@ describe('TillReturnSheet', () => {
       await user.click(screen.getByTestId('till-return-submit'));
       expect(returnSale).toHaveBeenCalledWith(
         expect.objectContaining({
-          expectedSettlement: {
+          expectedSettlement: expect.objectContaining({
             customerLedgerReceivableAmount: 5_000,
             storeCreditIssueAmount: 15_000,
-          },
+          }),
         })
       );
     } finally {
       state.customAllocations = null;
+    }
+  });
+
+  it('muestra recibido, pendiente por cancelar y a reembolsar en transferencia no recibida, sin pedir referencia externa ni mostrar monto cancelado como reembolso', async () => {
+    const user = userEvent.setup();
+    state.customAllocations = [
+      {
+        salePaymentId: 'pay-transfer',
+        originalMethod: 'transfer',
+        destination: 'cancelled_transfer',
+        amount: 60_000,
+      },
+    ];
+    state.customTransferReceived = 0;
+    try {
+      render(<TillReturnSheet onClose={vi.fn()} />);
+      await scan(user);
+      await user.click(await screen.findByTestId('till-return-check-l-oil'));
+
+      const amountBox = screen.getByTestId('till-return-amount');
+      expect(amountBox).toHaveTextContent(/Cancels pending transfer/i);
+      expect(screen.getByTestId('till-return-total')).toHaveTextContent(/(?:COP|\$)\s*0/);
+      expect(screen.getByTestId('till-return-transfer-breakdown')).toHaveTextContent(/Received/i);
+      expect(screen.getByTestId('till-return-transfer-breakdown')).toHaveTextContent(
+        /Pending to cancel/i
+      );
+      expect(screen.getByTestId('till-return-transfer-breakdown')).toHaveTextContent(/To refund/i);
+      expect(screen.getByTestId('till-return-transfer-breakdown')).toHaveTextContent(/60[.,]000/);
+
+      await user.click(screen.getByTestId('till-return-reason-other'));
+      const submitBtn = screen.getByTestId('till-return-submit');
+      expect(submitBtn).toBeEnabled();
+      expect(submitBtn).toHaveTextContent(/Confirm cancellation/i);
+
+      await user.click(submitBtn);
+      expect(returnSale).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expectedSettlement: {
+            customerLedgerReceivableAmount: 0,
+            storeCreditIssueAmount: 0,
+            cancelledTransferAmount: 60_000,
+            externalAmount: 0,
+          },
+        })
+      );
+      expect(toast.success).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: expect.stringMatching(/no refund issued/i),
+        })
+      );
+    } finally {
+      state.customAllocations = null;
+      state.customTransferReceived = null;
     }
   });
 });

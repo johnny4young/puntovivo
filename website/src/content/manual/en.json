@@ -496,7 +496,7 @@
             "For an exchange, use the linked replacement sale flow or issue store credit after confirming the attached customer.",
             "Use Void only to reverse a complete eligible transaction when permitted by your role, then verify sale status, stock, and cash movements."
           ],
-          "check": "Returning or voiding a sale made on credit first lowers what the customer owes (never below zero); any part already paid comes back as store credit, not cash. Returning an expired or blocked lot never makes it sellable again. If a connection error occurs during a refund, check the saved sale status before retrying to avoid double refunds.",
+          "check": "Returning or voiding a sale made on credit first lowers what the customer owes (never below zero); any part already paid comes back as store credit, not cash. When a sale includes a pending or partially received transfer, the return cancels the unreceived balance first and refunds only up to the confirmed amount. Returning an expired or blocked lot never makes it sellable again. If a connection error occurs during a refund, check the saved sale status before retrying to avoid double refunds.",
           "related": [
             { "route": "/docs/operacion", "hash": "cash", "label": "Open, move, and close cash" },
             {

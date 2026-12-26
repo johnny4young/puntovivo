@@ -156,6 +156,7 @@
     "payment.mark_settled": "Payment marked settled",
     "payment.proposal_approved": "Proposal approved",
     "payment.proposal_rejected": "Proposal rejected",
+    "sale_payment.transfer_cancelled": "Pending transfer cancelled",
     "sale_payment.transfer_reconciliation_resolved": "Transfer reconciliation resolved",
     "kds.order.ready": "KDS order marked ready",
     "kds.order.recalled": "KDS order recalled to pending",

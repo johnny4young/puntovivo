@@ -737,4 +737,48 @@ describe('countInvoiceExportExclusions', () => {
       summarizeAccountingVouchers(mixed).total
     );
   });
+
+  it('contabiliza cancelled_transfer en la cuenta de transferencia con glosa de reversión y cuadra débitos y créditos', () => {
+    const voucher = makeVoucher({
+      kind: 'refund',
+      eventId: 'ret-cancel-tfr-1',
+      subtotal: 100,
+      taxAmount: 0,
+      ivaAmount: 0,
+      incAmount: 0,
+      tipAmount: 0,
+      serviceChargeAmount: 0,
+      total: 100,
+      refundAmount: 100,
+      payments: [
+        { method: 'transfer', destination: 'cancelled_transfer', amount: 60 },
+        { method: 'cash', destination: 'store_credit', amount: 40 },
+      ],
+    });
+
+    const journal = buildJournalEntries([voucher]);
+    expect(journal.reduce((s, r) => s + r.debit, 0)).toBeCloseTo(
+      journal.reduce((s, r) => s + r.credit, 0),
+      2
+    );
+    expect(journal).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          account: '111005',
+          description: `Reversión transferencia no recibida venta ${voucher.saleNumber}`,
+          debit: 0,
+          credit: 60,
+        }),
+        expect.objectContaining({
+          account: '280505',
+          debit: 0,
+          credit: 40,
+        }),
+      ])
+    );
+
+    const generic = buildGenericVoucherRows([voucher]);
+    expect(generic[0]?.paymentMethods).toContain('cancelled_transfer:-60');
+    expect(generic[0]?.paymentMethods).toContain('store_credit:-40');
+  });
 });

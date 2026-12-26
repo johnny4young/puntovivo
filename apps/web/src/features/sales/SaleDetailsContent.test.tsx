@@ -372,4 +372,66 @@ describe('SaleDetailsContent — split payments breakdown', () => {
       screen.queryByRole('button', { name: 'Start replacement sale' })
     ).not.toBeInTheDocument();
   });
+
+  it('separa el monto cancelado de transferencia pendiente del monto devuelto al cliente', () => {
+    const sale = buildSale({
+      paymentMethod: 'transfer',
+      paymentStatus: 'paid',
+      returnState: 'refunded',
+      returnedAmount: 100,
+      returnableAmount: 0,
+      returnedAt: '2026-04-18T15:00:00.000Z',
+      payments: [
+        {
+          id: 'pay-transfer',
+          method: 'transfer',
+          amount: 60,
+          returnedAmount: 0,
+          cancelledAmount: 60,
+          remainingAmount: 0,
+          createdAt: '2026-04-17T15:00:00.000Z',
+        },
+        {
+          id: 'pay-cash',
+          method: 'cash',
+          amount: 40,
+          returnedAmount: 40,
+          cancelledAmount: 0,
+          remainingAmount: 0,
+          createdAt: '2026-04-17T15:00:00.000Z',
+        },
+      ],
+      returns: [
+        {
+          id: 'ret-transfer-1',
+          saleId: 'sale_1',
+          destination: 'store_credit',
+          subtotal: 100,
+          tipAmount: 0,
+          serviceChargeAmount: 0,
+          discountAmount: 0,
+          taxAmount: 0,
+          refundAmount: 100,
+          cancelledTransferAmount: 60,
+          currencyCode: 'USD',
+          reason: 'other',
+          createdAt: '2026-04-18T15:00:00.000Z',
+          legacyFullTicket: false,
+          items: [],
+          paymentAllocations: [],
+          exchange: null,
+        },
+      ],
+    });
+
+    render(
+      <SaleDetailsContent sale={sale} returnError={null} voidError={null} printError={null} />
+    );
+
+    expect(screen.getByText('$60.00 cancelled')).toBeVisible();
+    expect(screen.getByText('$40.00 returned')).toBeVisible();
+    expect(
+      screen.getAllByText(/\$60\.00 pending transfer cancelled/i).length
+    ).toBeGreaterThanOrEqual(1);
+  });
 });

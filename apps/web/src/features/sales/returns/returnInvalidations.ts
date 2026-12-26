@@ -23,6 +23,8 @@ export function invalidateAfterReturn(utils: ReturnType<typeof trpc.useUtils>) {
     u => u.customerLedger.list,
     u => u.loyalty.forCustomer,
     u => u.managerApprovals.mine,
+    u => u.payments.pendingTransfers,
+    u => u.payments.transferReconciliation,
     ...SERIAL_INVENTORY_INVALIDATIONS,
   ]);
 }

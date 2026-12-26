@@ -1,6 +1,10 @@
 import { resolveSerialReturnValue } from './serial-return-value.js';
 import { allocateReturnTenderCents } from './return-tender-allocation.js';
 import { readCustomerBalance } from '../../services/credit-limit.js';
+import {
+  readSaleTransferReceiptStates,
+  type TransferReceiptState,
+} from '../../services/payments/transfer-reconciliation.js';
 /**
  * Pure, tenant-scoped planning for partial returns.
  *
@@ -128,7 +132,8 @@ export interface PlannedReturnLine {
 export interface PlannedReturnPaymentAllocation {
   salePaymentId: string | null;
   originalMethod: 'cash' | 'card' | 'transfer' | 'credit' | 'loyalty' | 'store_credit' | 'other';
-  destination: 'cash' | 'receivable' | 'external' | 'loyalty' | 'store_credit';
+  destination:
+    'cash' | 'receivable' | 'external' | 'loyalty' | 'store_credit' | 'cancelled_transfer';
   amount: number;
   loyaltyPoints: number | null;
   externalReference: string | null;
@@ -164,6 +169,10 @@ export interface ReturnPlan {
   storeCreditRestoreAmount: number;
   /** Compatibility total shown by existing preview consumers. */
   storeCreditAmount: number;
+  /** Portion of the return that cancels unreceived transfer amounts instead of refunding money. */
+  cancelledTransferAmount: number;
+  /** Sum of actually received amounts across the sale's transfer tenders. */
+  transferReceivedAmount: number;
   fullyReturned: boolean;
   /**
    * The RETURN axis only. It used to be called nextPaymentStatus and was
@@ -1063,6 +1072,7 @@ export function buildReturnPlan(
           method: payment.method,
           amount: payment.amount,
           loyaltyPoints: payment.loyaltyPoints,
+          confirmationStatus: payment.confirmationStatus,
           affectsCustomerLedger: payment.method === 'credit' && hasSaleCustomerLedgerBooking,
         }))
       : [
@@ -1071,6 +1081,7 @@ export function buildReturnPlan(
             method: sale.paymentMethod,
             amount: sale.total,
             loyaltyPoints: null,
+            confirmationStatus: null,
             affectsCustomerLedger: sale.paymentMethod === 'credit' && hasSaleCustomerLedgerBooking,
           },
         ];
@@ -1113,15 +1124,39 @@ export function buildReturnPlan(
             method: 'credit' as const,
             amount: untenderedAmount,
             loyaltyPoints: null,
+            confirmationStatus: null,
             affectsCustomerLedger: false,
           },
         ]
       : []),
   ];
+  const lifecycleTransferTenders = persistedPaymentSources.filter(
+    (
+      source
+    ): source is (typeof persistedPaymentSources)[number] & {
+      id: string;
+      confirmationStatus: NonNullable<
+        (typeof persistedPaymentSources)[number]['confirmationStatus']
+      >;
+    } => source.method === 'transfer' && source.id !== null && source.confirmationStatus !== null
+  );
+  const transferReceiptStates: Map<string, TransferReceiptState> =
+    lifecycleTransferTenders.length > 0
+      ? readSaleTransferReceiptStates(db, {
+          tenantId,
+          saleId: sale.id,
+          tenders: lifecycleTransferTenders.map(source => ({
+            id: source.id,
+            amount: source.amount,
+            confirmationStatus: source.confirmationStatus,
+          })),
+        })
+      : new Map<string, TransferReceiptState>();
   const priorPaymentRows = db
     .select({
       salePaymentId: saleReturnPaymentAllocations.salePaymentId,
       originalMethod: saleReturnPaymentAllocations.originalMethod,
+      destination: saleReturnPaymentAllocations.destination,
       amount: saleReturnPaymentAllocations.amount,
     })
     .from(saleReturnPaymentAllocations)
@@ -1136,9 +1171,16 @@ export function buildReturnPlan(
     .where(eq(saleReturnPaymentAllocations.tenantId, tenantId))
     .all();
   const priorByPayment = new Map<string, number>();
+  const priorCancelledByPayment = new Map<string, number>();
   for (const row of priorPaymentRows) {
     const key = row.salePaymentId ?? `legacy:${row.originalMethod}`;
     priorByPayment.set(key, roundMoney((priorByPayment.get(key) ?? 0) + row.amount));
+    if (row.destination === 'cancelled_transfer' && row.salePaymentId) {
+      priorCancelledByPayment.set(
+        row.salePaymentId,
+        roundMoney((priorCancelledByPayment.get(row.salePaymentId) ?? 0) + row.amount)
+      );
+    }
   }
   const referenceKey = (salePaymentId: string | null, method: string) =>
     salePaymentId ?? `legacy:${method}`;
@@ -1225,6 +1267,58 @@ export function buildReturnPlan(
         });
       }
       continue;
+    }
+    // Cancel unreceived transfer balance first; only actually received money can
+    // be refunded to the customer as external or store credit.
+    if (source.method === 'transfer' && source.id !== null) {
+      const receiptState = transferReceiptStates.get(source.id);
+      if (receiptState) {
+        const priorCancelled = priorCancelledByPayment.get(source.id) ?? 0;
+        const remainingUnreceived = roundMoney(
+          Math.max(0, roundMoney(source.amount - receiptState.receivedAmount) - priorCancelled)
+        );
+        const cancelledPart = roundMoney(Math.min(amount, remainingUnreceived));
+        const refundablePart = roundMoney(amount - cancelledPart);
+        if (cancelledPart > 0) {
+          allocations.push({
+            salePaymentId: source.id,
+            originalMethod: 'transfer',
+            destination: 'cancelled_transfer',
+            amount: cancelledPart,
+            loyaltyPoints: null,
+            externalReference: null,
+            affectsCustomerLedger: false,
+          });
+        }
+        if (refundablePart > 0) {
+          const refundDestination =
+            input.destination === 'store_credit'
+              ? ('store_credit' as const)
+              : ('external' as const);
+          const externalReference = references.get(referenceKey(source.id, source.method)) ?? null;
+          if (
+            refundDestination === 'external' &&
+            !externalReference &&
+            input.requireExternalReferences !== false
+          ) {
+            returnError(
+              'SALE_RETURN_EXTERNAL_REFERENCE_REQUIRED',
+              'An external refund reference is required for card, transfer and other tenders',
+              { salePaymentId: source.id, method: source.method }
+            );
+          }
+          allocations.push({
+            salePaymentId: source.id,
+            originalMethod: 'transfer',
+            destination: refundDestination,
+            amount: refundablePart,
+            loyaltyPoints: null,
+            externalReference: refundDestination === 'external' ? externalReference : null,
+            affectsCustomerLedger: false,
+          });
+        }
+        continue;
+      }
     }
     const allocationDestination =
       source.method === 'credit'
@@ -1334,6 +1428,19 @@ export function buildReturnPlan(
       allocations
         .filter(allocation => allocation.destination === 'store_credit')
         .map(row => row.amount)
+    ),
+    cancelledTransferAmount: sumMoney(
+      allocations
+        .filter(allocation => allocation.destination === 'cancelled_transfer')
+        .map(row => row.amount)
+    ),
+    transferReceivedAmount: sumMoney(
+      persistedPaymentSources
+        .filter(source => source.method === 'transfer')
+        .map(source => {
+          const state = source.id ? transferReceiptStates.get(source.id) : undefined;
+          return state ? state.receivedAmount : roundMoney(source.amount);
+        })
     ),
     fullyReturned,
     nextReturnState: fullyReturned ? 'refunded' : 'partially_refunded',

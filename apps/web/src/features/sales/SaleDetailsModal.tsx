@@ -134,11 +134,14 @@ export function SaleDetailsModal({
       setPrintError(null);
       setReturnError(null);
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'sales:details.toast.refundErrorTitle',
-      fallbackKey: 'sales:details.toast.refundErrorFallback',
-      extra: description => setReturnError(description),
-    }),
+    onError: error => {
+      void utils.sales.previewReturn.invalidate();
+      onErrorToast(toast, t, {
+        titleKey: 'sales:details.toast.refundErrorTitle',
+        fallbackKey: 'sales:details.toast.refundErrorFallback',
+        extra: description => setReturnError(description),
+      })(error);
+    },
   });
   const reprintMutation = useCriticalMutation('sales.getForReprint', {
     onSuccess: async refreshed => {
