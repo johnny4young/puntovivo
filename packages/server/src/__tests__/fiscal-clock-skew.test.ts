@@ -1556,6 +1556,55 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     }
   );
 
+  it('un documento que vuelve a esperar sin haberse enviado toma la fecha del día en que se firma', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 0,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const documentId = await enqueueSale(h, 'CS-TAKEN-1');
+    const takenId = await enqueueSale(h, 'CS-TAKEN-2');
+    getDatabase()
+      .update(fiscalOutbox)
+      .set({ nextRetryAt: new Date(Date.now() + 7 * 86_400_000).toISOString() })
+      .where(eq(fiscalOutbox.fiscalDocumentId, takenId))
+      .run();
+    const taken = getDatabase()
+      .select({ documentNumber: fiscalDocuments.documentNumber })
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, takenId))
+      .get()!;
+    const inputs: FiscalAdapterIssueInput[] = [];
+    const probe = { value: 600_000 };
+    const clock = { nowMs: Date.now() };
+    const { worker } = workerHarness(
+      async input => {
+        inputs.push(input);
+        if (inputs.length > 1) return accepted(input);
+        // Its contingency number is already taken, so it waits without being sent.
+        return {
+          ...accepted(input),
+          status: 'contingency',
+          providerResponse: { contingencyDocumentNumber: taken.documentNumber },
+        };
+      },
+      probe,
+      clock
+    );
+    measureSkew(h.tenantId, probe.value, clock.nowMs);
+    await worker.tickOnce(h.tenantId);
+
+    probe.value = 90_000;
+    clock.nowMs += 120_000;
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+
+    clock.nowMs += 86_400_000;
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).toMatchObject(splitIssueTimestamp(new Date(clock.nowMs), 'America/Bogota'));
+  });
+
   it('resumes clock-skew intents by itself once a worker probe finds the clock in sync', async () => {
     const h = await seedTenant({
       lastClockSkewMs: 600_000,
