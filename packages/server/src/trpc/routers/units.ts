@@ -24,8 +24,8 @@ import { units } from '../../db/schema.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import {
-  isAvoirdupoisPoundFactor,
   lookupUnitStandard,
+  matchesStandardCodeFactor,
 } from '../../services/units/unit-standards.js';
 import { resolveTenantLocale } from '../../services/tenant-locale.js';
 import { throwServerError } from '../../lib/errorCodes.js';
@@ -119,9 +119,9 @@ export const unitsRouter = router({
     const fallbackStandardCode =
       canBackfillStandard &&
       !(
-        standard.standardCode?.toUpperCase() === 'LBR' &&
+        standard.standardCode !== null &&
         input.referenceFactor !== undefined &&
-        !isAvoirdupoisPoundFactor(input.referenceFactor)
+        !matchesStandardCodeFactor(standard.standardCode, input.referenceFactor)
       )
         ? standard.standardCode
         : null;
@@ -209,8 +209,8 @@ export const unitsRouter = router({
       typeof effectiveReferenceFactor === 'number' &&
       Number.isFinite(effectiveReferenceFactor) &&
       effectiveReferenceFactor > 0 &&
-      !isAvoirdupoisPoundFactor(effectiveReferenceFactor) &&
-      existingCodeUpper === 'LBR' &&
+      existingCodeUpper !== null &&
+      !matchesStandardCodeFactor(existingCodeUpper, effectiveReferenceFactor) &&
       incomingCodeUnchanged
     ) {
       updateData.standardCode = null;

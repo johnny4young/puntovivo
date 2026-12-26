@@ -128,6 +128,25 @@ describe('resolveFiscalUnitForLine', () => {
       { standardCode: 'LBR', fiscalFactor: 1 }
     );
   });
+
+  it('convierte códigos de masa estándar inconsistentes (KGM/GRM/TNE) cuyo factor diverge', () => {
+    assert.deepEqual(
+      resolveFiscalUnitForLine({ dimension: 'mass', standardCode: 'KGM', referenceFactor: 500 }),
+      { standardCode: 'KGM', fiscalFactor: 0.5 }
+    );
+    assert.deepEqual(
+      resolveFiscalUnitForLine({ dimension: 'mass', standardCode: 'GRM', referenceFactor: 250 }),
+      { standardCode: 'KGM', fiscalFactor: 0.25 }
+    );
+    assert.deepEqual(
+      resolveFiscalUnitForLine({ dimension: 'mass', standardCode: 'TNE', referenceFactor: 50 }),
+      { standardCode: 'GRM', fiscalFactor: 50 }
+    );
+    assert.deepEqual(
+      resolveFiscalUnitForLine({ dimension: 'mass', standardCode: 'KGM', referenceFactor: 1000 }),
+      { standardCode: 'KGM', fiscalFactor: 1 }
+    );
+  });
 });
 
 describe('isLegacyAvoirdupoisPoundUnit', () => {

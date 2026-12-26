@@ -12,6 +12,7 @@ import {
   cashSessions,
   fiscalDocumentItems,
   fiscalDocuments,
+  fiscalEmissionIntents,
   fiscalNumberingResolutions,
   inventoryBalances,
   products,
@@ -32,6 +33,7 @@ import { roundMoney } from '../lib/money.js';
 import { registerDevice } from '../services/devices/devicesService.js';
 import { toAdapterLines } from '../services/fiscal/orchestrator/tax-lines.js';
 import { resolveFiscalDocumentSnapshot } from '../services/fiscal/orchestrator/snapshots.js';
+import { resolveLegacyFiscalUnitMeasureCodes } from '../services/fiscal/orchestrator/legacy-unit-code.js';
 import { buildColombiaUbl21DraftXml } from '../services/fiscal/packs/co/ubl21-xml.js';
 import { buildConcepto } from '../services/fiscal/packs/mx/cfdi40-xml/concepto.js';
 import { buildDetalleItem } from '../services/fiscal/packs/cl/dte10-xml/nodes.js';
@@ -804,6 +806,333 @@ describe('conversión fiscal KGM/GRM de la libra de 500 g, notas crédito y reci
       expect(surface).toContain('1.00');
       expect(surface).not.toContain('1.00 C62');
     }
+  });
+
+  it('registra intento fiscal bloqueado sin abortar sales.create ni voidSale cuando la cantidad escalada redondea a cero', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const tinyUnitId = nanoid();
+    db.insert(units)
+      .values({
+        id: tinyUnitId,
+        tenantId,
+        name: 'Microgramo prueba',
+        abbreviation: `UG_${nanoid(4)}`,
+        dimension: 'mass',
+        standardCode: null,
+        referenceFactor: 0.0001,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    const prodId = nanoid();
+    db.insert(products)
+      .values({
+        id: prodId,
+        tenantId,
+        sku: `SKU-UF-${nanoid(4)}`,
+        name: 'Reactivo micro',
+        price: 10000,
+        cost: 5000,
+        vatRateId: vat0Id,
+        sellByFraction: true,
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+        tracksStock: false,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(unitXProduct)
+      .values({
+        id: nanoid(),
+        productId: prodId,
+        unitId: tinyUnitId,
+        price: 10000,
+        equivalence: 1,
+        isBase: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    // 0.001 * 0.0001 = 1e-7 -> redondea a 0 en 6 decimales: la venta DEBE completarse con intento bloqueado
+    const created = await appRouter.createCaller(makeContext()).sales.create({
+      status: 'completed',
+      items: [
+        { productId: prodId, quantity: 0.001, unitPrice: 10000, unitId: tinyUnitId, discount: 0 },
+      ],
+      payments: [{ method: 'cash', amount: 10 }],
+    });
+    expect(created.id).toBeTruthy();
+
+    const saleIntent = db
+      .select()
+      .from(fiscalEmissionIntents)
+      .where(
+        and(
+          eq(fiscalEmissionIntents.tenantId, tenantId),
+          eq(fiscalEmissionIntents.source, 'sale'),
+          eq(fiscalEmissionIntents.sourceId, created.id)
+        )
+      )
+      .get();
+    expect(saleIntent?.status).toBe('blocked');
+    expect(saleIntent?.lastError).toMatchObject({
+      code: 'FISCAL_INTENT_BLOCKED',
+      details: expect.objectContaining({ errorCode: 'FISCAL_LINE_QUANTITY_UNDERFLOW' }),
+    });
+
+    // Anular esa venta también DEBE completarse y registrar intento bloqueado en vez de abortar
+    await expect(
+      appRouter.createCaller(makeContext()).sales.void({
+        id: created.id,
+        reason: 'Anulación prueba underflow',
+      })
+    ).resolves.toBeTruthy();
+
+    const voidIntent = db
+      .select()
+      .from(fiscalEmissionIntents)
+      .where(
+        and(
+          eq(fiscalEmissionIntents.tenantId, tenantId),
+          eq(fiscalEmissionIntents.source, 'void'),
+          eq(fiscalEmissionIntents.sourceId, created.id)
+        )
+      )
+      .get();
+    expect(voidIntent?.status).toBe('blocked');
+    expect(voidIntent?.lastError).toMatchObject({
+      code: 'FISCAL_INTENT_BLOCKED',
+      details: expect.objectContaining({ errorCode: 'FISCAL_LINE_QUANTITY_UNDERFLOW' }),
+    });
+  });
+
+  it('conserva precisión de PriceAmount en DIAN UBL 2.1 para factores periódicos (300 g) sin deriva de $1', () => {
+    const adapterLines = toAdapterLines([
+      {
+        lineNumber: 1,
+        productId: 'prod-300g',
+        productName: 'Queso 300 g',
+        productSku: 'Q300',
+        unitStandardCode: 'KGM',
+        unitFiscalFactor: 0.3,
+        quantity: 1000,
+        unitPrice: 1000,
+        discountAmount: 0,
+        taxRate: 0,
+        taxKind: 'iva',
+        taxAmount: 0,
+        lineTotal: 1000000,
+      },
+    ]);
+
+    const xml = buildColombiaUbl21DraftXml(
+      {
+        tenantId,
+        source: 'sale',
+        sourceId: 'sale-ubl-300g',
+        kind: 'DEE',
+        environment: '2',
+        issueDate: '2026-12-26',
+        issueTime: '10:00:00-05:00',
+        issuerNit: '900373115-3',
+        issuerName: 'Quesería Demo',
+        currencyCode: 'COP',
+        localeCode: 'es-CO',
+        resolution: {
+          id: resolutionId,
+          resolutionNumber: '18764000001234',
+          prefix: 'SETP',
+          technicalKey: 'tech-key-pound-test',
+          consecutive: 990000101,
+          documentNumber: 'SETP990000101',
+        },
+        buyer: {
+          taxId: '222222222222',
+          taxIdTypeCode: '13',
+          name: 'Consumidor final',
+          email: null,
+          address: null,
+          city: null,
+          department: null,
+          country: 'CO',
+        },
+        lines: adapterLines,
+        subtotal: 1000000,
+        ivaAmount: 0,
+        incAmount: 0,
+        icaAmount: 0,
+        discountAmount: 0,
+        totalAmount: 1000000,
+      },
+      'b'.repeat(96),
+      { mode: 'dian' }
+    );
+
+    const priceMatch = xml.match(/<cbc:PriceAmount currencyID="COP">([^<]+)<\/cbc:PriceAmount>/);
+    expect(priceMatch?.[1]).toBe('3333.333333');
+    const qtyMatch = xml.match(
+      /<cbc:InvoicedQuantity unitCode="KGM">([^<]+)<\/cbc:InvoicedQuantity>/
+    );
+    expect(qtyMatch?.[1]).toBe('300');
+    expect(Math.abs(Number(qtyMatch![1]) * Number(priceMatch![1]) - 1000000)).toBeLessThan(0.01);
+  });
+
+  it('ignora intentos rechazados y documentos no originarios al resolver unit_measure_code heredado', () => {
+    const db = getDatabase();
+    const saleId = nanoid();
+    const prodId = nanoid();
+    const lineId = nanoid();
+    const t0 = '2026-12-20T10:00:00.000Z';
+    const t1 = '2026-12-20T10:05:00.000Z';
+    const t2 = '2026-12-20T10:10:00.000Z';
+
+    const rejectedDocId = nanoid();
+    const ncDocId = nanoid();
+    const acceptedDocId = nanoid();
+
+    db.insert(fiscalDocuments)
+      .values([
+        {
+          id: rejectedDocId,
+          tenantId,
+          resolutionId,
+          source: 'sale',
+          sourceId: saleId,
+          kind: 'DEE',
+          providerId: 'colombia-mock',
+          consecutive: 990000201,
+          documentNumber: 'SETP990000201',
+          cufe: 'cufe-rejected-legacy',
+          status: 'rejected',
+          buyerCountryCode: 'CO',
+          buyerTaxId: '222222222222',
+          buyerTaxIdTypeCode: '13',
+          buyerName: 'Consumidor final',
+          subtotal: 15000,
+          taxAmount: 0,
+          discountAmount: 0,
+          totalAmount: 15000,
+          currencyCode: 'COP',
+          localeCode: 'es-CO',
+          emittedByUserId: userId,
+          emittedAt: t0,
+        },
+        {
+          id: ncDocId,
+          tenantId,
+          resolutionId,
+          source: 'sale',
+          sourceId: saleId,
+          kind: 'NC',
+          providerId: 'colombia-mock',
+          consecutive: 990000202,
+          documentNumber: 'SETP990000202',
+          cufe: 'cufe-nc-legacy',
+          status: 'accepted',
+          buyerCountryCode: 'CO',
+          buyerTaxId: '222222222222',
+          buyerTaxIdTypeCode: '13',
+          buyerName: 'Consumidor final',
+          subtotal: 15000,
+          taxAmount: 0,
+          discountAmount: 0,
+          totalAmount: 15000,
+          currencyCode: 'COP',
+          localeCode: 'es-CO',
+          emittedByUserId: userId,
+          emittedAt: t1,
+        },
+        {
+          id: acceptedDocId,
+          tenantId,
+          resolutionId,
+          source: 'sale',
+          sourceId: saleId,
+          kind: 'DEE',
+          providerId: 'colombia-mock',
+          consecutive: 990000203,
+          documentNumber: 'SETP990000203',
+          cufe: 'cufe-accepted-legacy',
+          status: 'accepted',
+          buyerCountryCode: 'CO',
+          buyerTaxId: '222222222222',
+          buyerTaxIdTypeCode: '13',
+          buyerName: 'Consumidor final',
+          subtotal: 15000,
+          taxAmount: 0,
+          discountAmount: 0,
+          totalAmount: 15000,
+          currencyCode: 'COP',
+          localeCode: 'es-CO',
+          emittedByUserId: userId,
+          emittedAt: t2,
+        },
+      ])
+      .run();
+
+    db.insert(fiscalDocumentItems)
+      .values([
+        {
+          id: nanoid(),
+          fiscalDocumentId: rejectedDocId,
+          lineNumber: 1,
+          productId: prodId,
+          productName: 'Carne',
+          productSku: 'SKU-1',
+          unitMeasureCode: 'EA',
+          quantity: 1,
+          unitPrice: 15000,
+          discountAmount: 0,
+          taxRate: 0,
+          taxAmount: 0,
+          taxCategoryCode: '01',
+          lineTotal: 15000,
+        },
+        {
+          id: nanoid(),
+          fiscalDocumentId: ncDocId,
+          lineNumber: 1,
+          productId: prodId,
+          productName: 'Carne',
+          productSku: 'SKU-1',
+          unitMeasureCode: 'EA',
+          quantity: 1,
+          unitPrice: 15000,
+          discountAmount: 0,
+          taxRate: 0,
+          taxAmount: 0,
+          taxCategoryCode: '01',
+          lineTotal: 15000,
+        },
+        {
+          id: nanoid(),
+          fiscalDocumentId: acceptedDocId,
+          lineNumber: 1,
+          productId: prodId,
+          productName: 'Carne',
+          productSku: 'SKU-1',
+          unitMeasureCode: 'LBR',
+          quantity: 1,
+          unitPrice: 15000,
+          discountAmount: 0,
+          taxRate: 0,
+          taxAmount: 0,
+          taxCategoryCode: '01',
+          lineTotal: 15000,
+        },
+      ])
+      .run();
+
+    const resolved = resolveLegacyFiscalUnitMeasureCodes(db, tenantId, saleId, [
+      { id: lineId, productId: prodId, quantity: 1, unitPrice: 15000, total: 15000 },
+    ]);
+    expect(resolved.get(lineId)).toBe('LBR');
   });
 });
 

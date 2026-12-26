@@ -3,9 +3,10 @@
  * Recovers the original emitted `unit_measure_code` only when every matching fiscal line agrees.
  */
 
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import { fiscalDocumentItems, fiscalDocuments } from '../../../db/schema.js';
+import { SALE_ORIGIN_DOCUMENT_KINDS } from './helpers.js';
 
 export interface LegacySaleLineMatchInput {
   id: string;
@@ -34,10 +35,16 @@ export function resolveLegacyFiscalUnitMeasureCodes(
       and(
         eq(fiscalDocuments.tenantId, tenantId),
         eq(fiscalDocuments.source, 'sale'),
-        eq(fiscalDocuments.sourceId, saleId)
+        eq(fiscalDocuments.sourceId, saleId),
+        inArray(fiscalDocuments.kind, SALE_ORIGIN_DOCUMENT_KINDS),
+        ne(fiscalDocuments.status, 'rejected')
       )
     )
-    .orderBy(asc(fiscalDocuments.emittedAt), asc(fiscalDocuments.id))
+    .orderBy(
+      sql`CASE WHEN ${fiscalDocuments.status} = 'accepted' THEN 0 ELSE 1 END`,
+      asc(fiscalDocuments.emittedAt),
+      asc(fiscalDocuments.id)
+    )
     .get();
 
   if (!originalDoc) return result;

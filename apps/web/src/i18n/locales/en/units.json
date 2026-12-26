@@ -9,15 +9,17 @@
   },
   "legacyPound": {
     "bannerTitle": "{{name}} ({{abbreviation}}) is set to the 453.592 g avoirdupois pound.",
+    "bannerTitleUnset": "{{name}} ({{abbreviation}}) has no 500 g equivalence set yet.",
     "bannerBody": "In Colombia the commercial pound is 500 g. Confirm whether to update it to 500 g or keep it as English pound (LBI).",
     "updateAction": "Update to 500 g",
     "keepAction": "Keep at 453.592 g",
-    "englishPoundName": "Libra inglesa",
+    "englishPoundName": "English pound",
     "updateModalTitle": "Update Pound to 500 g?",
     "updateModalBody": "Scales and weight labels will calculate 1 pound = 500 g and electronic invoices will declare KGM (0.5 KGM per pound). Confirm with no open sales in the cart and review prices, stock, and per-product unit equivalences (for example, 0.5 for LB on KG-based products).",
     "keepModalTitle": "Keep this unit at 453.592 g?",
-    "keepModalBody": "This unit will remain at 453.592 g (LBR) and will be renamed to Libra inglesa with abbreviation LBI. The LB abbreviation will be freed to create a 500 g pound later; CSV imports using \"libra\" will require creating that LB unit.",
+    "keepModalBody": "This unit will remain at 453.592 g (LBR) and will be renamed to English pound with abbreviation LBI. The LB abbreviation will be freed to create a 500 g pound later; CSV imports using \"libra\" will require creating that LB unit.",
     "formTitle": "This unit uses the avoirdupois pound (453.592 g).",
+    "formTitleUnset": "This unit has no 500 g equivalence set yet.",
     "formBody": "In Colombia the commercial pound is 500 g. You can fill 500 g and save when ready.",
     "formFillAction": "Set to 500 g"
   }

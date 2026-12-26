@@ -3,6 +3,8 @@ import type { UseFormReturn } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import {
   METRIC_POUND_GRAMS,
+  REFERENCE_FACTOR_MAX,
+  REFERENCE_FACTOR_MIN,
   UNIT_DIMENSIONS,
   isLegacyAvoirdupoisPoundUnit,
   lookupUnitStandard,
@@ -15,7 +17,6 @@ import type { Unit, UnitDimension } from '@/types';
 import {
   REFERENCE_SYMBOL_BY_DIMENSION,
   formatReferenceEquivalence,
-  formatReferenceFactor,
   type UnitFormValues,
 } from './unitForm.types';
 
@@ -41,7 +42,10 @@ export function UnitEssentialSection({
   const parsedFactor =
     watchedReferenceFactor.trim() !== '' ? Number(watchedReferenceFactor.trim()) : null;
   const hasExplicitValidFactor =
-    parsedFactor !== null && Number.isFinite(parsedFactor) && parsedFactor > 0;
+    parsedFactor !== null &&
+    Number.isFinite(parsedFactor) &&
+    parsedFactor >= REFERENCE_FACTOR_MIN &&
+    parsedFactor <= REFERENCE_FACTOR_MAX;
   const canUseInferredFactor =
     inferredStandard !== null &&
     (watchedDimension === '' || watchedDimension === inferredStandard.dimension);
@@ -134,7 +138,11 @@ export function UnitEssentialSection({
         <StatusStrip
           tone="warning"
           icon={AlertTriangle}
-          title={t('units:legacyPound.formTitle')}
+          title={
+            editingUnit.referenceFactor == null
+              ? t('units:legacyPound.formTitleUnset')
+              : t('units:legacyPound.formTitle')
+          }
           action={
             <Button
               type="button"
@@ -172,7 +180,7 @@ export function UnitAdvancedFields({ form }: UnitAdvancedFieldsProps): React.Rea
     : undefined;
   const autoFactorPlaceholder =
     inferredStandard && (watchedDimension === '' || watchedDimension === inferredStandard.dimension)
-      ? formatReferenceFactor(inferredStandard.referenceFactor, localeContext.locale)
+      ? String(inferredStandard.referenceFactor)
       : t('units:referenceFactor.placeholder');
 
   return (
@@ -209,7 +217,8 @@ export function UnitAdvancedFields({ form }: UnitAdvancedFieldsProps): React.Rea
             id="unit-reference-factor"
             type="number"
             step="any"
-            min="0"
+            min={REFERENCE_FACTOR_MIN}
+            max={REFERENCE_FACTOR_MAX}
             className="input mt-1"
             placeholder={autoFactorPlaceholder}
             autoComplete="off"
@@ -218,7 +227,11 @@ export function UnitAdvancedFields({ form }: UnitAdvancedFieldsProps): React.Rea
                 const trimmed = value.trim();
                 if (trimmed === '') return true;
                 const parsed = Number(trimmed);
-                if (!Number.isFinite(parsed) || parsed <= 0) {
+                if (
+                  !Number.isFinite(parsed) ||
+                  parsed < REFERENCE_FACTOR_MIN ||
+                  parsed > REFERENCE_FACTOR_MAX
+                ) {
                   return t('units:referenceFactor.invalid');
                 }
                 return true;

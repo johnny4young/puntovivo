@@ -797,7 +797,7 @@ describe('products.lookupByBarcode', () => {
     }
   });
 
-  it('ajusta etiquetas GS1 de peso al paso fraccionario para libras de 500 g, 453.59237 g y unidades personalizadas', async () => {
+  it('valida etiquetas GS1 de peso sin alterar la masa pesada ni omitir mínimos o múltiplos', async () => {
     const db = getDatabase();
     const caller = appRouter.createCaller(makeContext('cashier'));
 
@@ -830,69 +830,73 @@ describe('products.lookupByBarcode', () => {
 
     const pound500Id = await insertMassUnit(`LB5_${nanoid(4)}`, 500);
     const poundIntlId = await insertMassUnit(`LBI_${nanoid(4)}`, 453.59237);
-    const custom300Id = await insertMassUnit(`U300_${nanoid(4)}`, 300);
 
     try {
-      // 1.000 kg en libra de 500 g -> 2 lb
+      // Múltiplos exactos en libra de 500 g: 0.500 kg -> 1 lb, 0.250 kg -> 0.5 lb, 1.000 kg -> 2 lb
       const p500 = await insertProduct({
         tenantId,
         barcode: '51001',
         name: 'Carne 500 g',
         sellByFraction: true,
-        fractionStep: 0.001,
-        fractionMinimum: 0.001,
+        fractionStep: 0.5,
+        fractionMinimum: 0.5,
       });
       await assignBaseUnit(p500, pound500Id);
       const r500 = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51001', '00500'),
+      });
+      expect(r500?.suggestedQuantity).toBe(1);
+
+      const r250 = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51001', '00250'),
+      });
+      expect(r250?.suggestedQuantity).toBe(0.5);
+
+      const r1000 = await caller.products.lookupByBarcode({
         barcode: buildWeightEan13('51001', '01000'),
       });
-      expect(r500?.suggestedQuantity).toBe(2);
+      expect(r1000?.suggestedQuantity).toBe(2);
 
-      // 1.000 kg en libra internacional 453.59237 g -> 2.205 lb
-      const pIntl = await insertProduct({
+      // 0.125 kg (0.25 lb) con mínimo 0.5 lb NO puede subir silenciosamente a 0.5 lb
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51001', '00125') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_QUANTITY_BELOW_MINIMUM' },
+      });
+
+      // 0.300 kg (0.6 lb) con paso 0.25 lb NO puede reducirse silenciosamente a 0.5 lb
+      const pStepQuarter = await insertProduct({
         tenantId,
         barcode: '51002',
+        name: 'Carne cuarto de libra',
+        sellByFraction: true,
+        fractionStep: 0.25,
+        fractionMinimum: 0.25,
+      });
+      await assignBaseUnit(pStepQuarter, pound500Id);
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51002', '00300') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_QUANTITY_NOT_ALIGNED' },
+      });
+
+      // 0.454 kg en libra internacional 453.59237 g (1.000898... lb) falla cerrado sin redondear peso
+      const pIntl = await insertProduct({
+        tenantId,
+        barcode: '51003',
         name: 'Carne inglesa',
         sellByFraction: true,
         fractionStep: 0.001,
         fractionMinimum: 0.001,
       });
       await assignBaseUnit(pIntl, poundIntlId);
-      const rIntl = await caller.products.lookupByBarcode({
-        barcode: buildWeightEan13('51002', '01000'),
-      });
-      expect(rIntl?.suggestedQuantity).toBe(2.205);
-
-      // 0.500 kg en unidad de 300 g -> 1.667
-      const p300 = await insertProduct({
-        tenantId,
-        barcode: '51003',
-        name: 'Queso 300 g',
-        sellByFraction: true,
-        fractionStep: 0.001,
-        fractionMinimum: 0.001,
-      });
-      await assignBaseUnit(p300, custom300Id);
-      const r300 = await caller.products.lookupByBarcode({
-        barcode: buildWeightEan13('51003', '00500'),
-      });
-      expect(r300?.suggestedQuantity).toBe(1.667);
-
-      // Peso diminuto debajo de medio paso -> SALE_QUANTITY_BELOW_MINIMUM
-      const pMin = await insertProduct({
-        tenantId,
-        barcode: '51004',
-        name: 'Azafrán paso grande',
-        sellByFraction: true,
-        fractionStep: 0.5,
-        fractionMinimum: 0.5,
-      });
-      await assignBaseUnit(pMin, pound500Id);
       await expect(
-        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51004', '00001') })
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51003', '00454') })
       ).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        cause: { errorCode: 'SALE_QUANTITY_BELOW_MINIMUM' },
+        cause: { errorCode: 'SALE_QUANTITY_NOT_ALIGNED' },
       });
 
       // Producto no fraccionable -> SALE_QUANTITY_NOT_WHOLE
@@ -934,7 +938,6 @@ describe('products.lookupByBarcode', () => {
       createdProductIds.clear();
       await db.delete(units).where(eq(units.id, pound500Id));
       await db.delete(units).where(eq(units.id, poundIntlId));
-      await db.delete(units).where(eq(units.id, custom300Id));
     }
   });
 });

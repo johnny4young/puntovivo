@@ -121,7 +121,7 @@ describe('fiscal header tax parity', () => {
     });
   });
 
-  it('lanza conflicto si la cantidad fiscal escalada se redondea a cero', () => {
+  it('lanza FISCAL_LINE_QUANTITY_UNDERFLOW si la cantidad escalada se redondea a cero o el precio escalado queda inválido', () => {
     const tinyLine: ResolvedLine = {
       lineNumber: 1,
       productId: 'prod-tiny',
@@ -138,6 +138,61 @@ describe('fiscal header tax parity', () => {
       lineTotal: 0.1,
     };
 
-    expect(() => toFiscalLineUnitValues(tinyLine)).toThrow();
+    try {
+      toFiscalLineUnitValues(tinyLine);
+      throw new Error('Expected underflow to throw');
+    } catch (error) {
+      expect((error as { cause?: { errorCode?: string } }).cause?.errorCode).toBe(
+        'FISCAL_LINE_QUANTITY_UNDERFLOW'
+      );
+    }
+
+    const hugeFactorLine: ResolvedLine = {
+      ...tinyLine,
+      quantity: 1,
+      unitFiscalFactor: 1e6,
+      unitPrice: 1000,
+      lineTotal: 1000,
+    };
+    try {
+      toFiscalLineUnitValues(hugeFactorLine);
+      throw new Error('Expected zeroed unitPrice to throw');
+    } catch (error) {
+      expect((error as { cause?: { errorCode?: string } }).cause?.errorCode).toBe(
+        'FISCAL_LINE_QUANTITY_UNDERFLOW'
+      );
+    }
+  });
+
+  it('conserva precisión de 6 decimales en unitPrice del adaptador para factores periódicos y 2 decimales en fiscal_document_items', () => {
+    const custom300gLine: ResolvedLine = {
+      lineNumber: 1,
+      productId: 'prod-300g',
+      productName: 'Queso 300 g',
+      productSku: 'Q300',
+      unitStandardCode: 'KGM',
+      unitFiscalFactor: 0.3,
+      quantity: 1000,
+      unitPrice: 1000,
+      discountAmount: 0,
+      taxRate: 0,
+      taxKind: 'iva',
+      taxAmount: 0,
+      lineTotal: 1000000,
+    };
+
+    const fiscalUnit = toFiscalLineUnitValues(custom300gLine);
+    expect(fiscalUnit).toEqual({
+      unitMeasureCode: 'KGM',
+      quantity: 300,
+      unitPrice: 3333.333333,
+    });
+    expect(Math.abs(fiscalUnit.quantity * fiscalUnit.unitPrice - 1000000)).toBeLessThan(0.01);
+
+    const [adapterLine] = toAdapterLines([custom300gLine]);
+    expect(adapterLine?.unitPrice).toBe(3333.333333);
+
+    const docItem = toDocumentItemValues('doc-1', custom300gLine);
+    expect(docItem.unitPrice).toBe(3333.33);
   });
 });

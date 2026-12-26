@@ -11,6 +11,12 @@ export const UNIT_DIMENSIONS = [
 
 export type UnitDimension = (typeof UNIT_DIMENSIONS)[number];
 
+/** Minimum allowed unit reference factor (e.g. 1e-6 g = 1 microgram). */
+export const REFERENCE_FACTOR_MIN = 1e-6;
+
+/** Maximum allowed unit reference factor (e.g. 1e9 g = 1,000 tonnes). */
+export const REFERENCE_FACTOR_MAX = 1e9;
+
 /** Commercial metric pound in Colombia (500 g). */
 export const METRIC_POUND_GRAMS = 500;
 
@@ -186,12 +192,48 @@ export function dimensionsAreCoherent(
   return meaningful.every(d => d === meaningful[0]);
 }
 
+const CATALOG_MASS_STANDARD_CODES: ReadonlySet<string> = new Set(['GRM', 'KGM', 'LBR', 'TNE']);
+
+const STANDARD_CODE_CANONICAL_FACTORS: Readonly<
+  Record<string, { factor: number; tolerance?: number }>
+> = {
+  // Exact count standards (packaging codes XPK/XBX/XBG have variable counts).
+  C62: { factor: 1 },
+  H87: { factor: 1 },
+  DZN: { factor: 12 },
+  PR: { factor: 2 },
+  // Mass (reference: gram)
+  GRM: { factor: 1 },
+  KGM: { factor: 1000 },
+  LBR: { factor: AVOIRDUPOIS_POUND_GRAMS, tolerance: AVOIRDUPOIS_POUND_TOLERANCE_GRAMS },
+  TNE: { factor: 1_000_000 },
+  // Volume (reference: millilitre)
+  MLT: { factor: 1 },
+  LTR: { factor: 1000 },
+  GLL: { factor: 3785.41, tolerance: 0.05 },
+  // Length (reference: metre)
+  MTR: { factor: 1 },
+  CMT: { factor: 0.01 },
+  MMT: { factor: 0.001 },
+  // Area (reference: square metre)
+  MTK: { factor: 1 },
+};
+
+/**
+ * True when `referenceFactor` matches the canonical factor of a catalog
+ * UN/ECE Rec 20 standard code. Unknown or variable-pack codes return true.
+ */
+export function matchesStandardCodeFactor(standardCode: string, referenceFactor: number): boolean {
+  if (!Number.isFinite(referenceFactor) || referenceFactor <= 0) return false;
+  const entry = STANDARD_CODE_CANONICAL_FACTORS[standardCode.trim().toUpperCase()];
+  if (!entry) return true;
+  const tolerance = entry.tolerance ?? Math.max(1e-9, entry.factor * 1e-6);
+  return Math.abs(referenceFactor - entry.factor) <= tolerance;
+}
+
 /** True when a gram factor matches the international avoirdupois pound within tolerance. */
 export function isAvoirdupoisPoundFactor(referenceFactor: number): boolean {
-  return (
-    Number.isFinite(referenceFactor) &&
-    Math.abs(referenceFactor - AVOIRDUPOIS_POUND_GRAMS) <= AVOIRDUPOIS_POUND_TOLERANCE_GRAMS
-  );
+  return matchesStandardCodeFactor('LBR', referenceFactor);
 }
 
 /**
@@ -237,11 +279,14 @@ export function resolveFiscalUnitForLine(input: {
       ? input.referenceFactor
       : null;
 
-  const isMismatchedLbr =
-    upperCode === 'LBR' && factor !== null && !isAvoirdupoisPoundFactor(factor);
+  const isMismatchedMassCode =
+    upperCode !== null &&
+    factor !== null &&
+    CATALOG_MASS_STANDARD_CODES.has(upperCode) &&
+    !matchesStandardCodeFactor(upperCode, factor);
   const isUncodedCustomMass = input.dimension === 'mass' && upperCode === null && factor !== null;
 
-  if (isMismatchedLbr || isUncodedCustomMass) {
+  if (isMismatchedMassCode || isUncodedCustomMass) {
     if (factor >= 100) {
       return { standardCode: 'KGM', fiscalFactor: factor / 1000 };
     }

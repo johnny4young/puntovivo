@@ -297,4 +297,39 @@ describe('UnitFormModal', () => {
       expect.anything()
     );
   });
+
+  it('usa placeholder numérico sin separadores locales en es-CO y aviso neutro cuando referenceFactor es nulo', async () => {
+    const user = userEvent.setup();
+    act(() => {
+      __localeStoreForTests.setState({
+        resolved: {
+          ...defaultLocaleState.resolved,
+          locale: 'es-CO',
+          countryCode: 'CO',
+          currency: 'COP',
+          isFallback: false,
+        },
+      });
+    });
+
+    const { unmount } = renderModal();
+    await user.type(await screen.findByLabelText('Abbreviation'), 'GAL');
+    await user.click(screen.getByRole('button', { name: /Classification and e-invoicing/ }));
+    const factorInput = screen.getByLabelText(/Reference equivalence/i);
+    expect(factorInput).toHaveAttribute('placeholder', '3785.41');
+    unmount();
+
+    const nullFactorPound: Unit = {
+      ...existingUnit,
+      id: 'unit-lb-null',
+      name: 'Libra',
+      abbreviation: 'LB',
+      dimension: null,
+      standardCode: null,
+      referenceFactor: null,
+    };
+    renderModal({ unit: nullFactorPound });
+    expect(await screen.findByText(/has no 500 g equivalence set yet/i)).toBeVisible();
+    expect(screen.queryByText(/453\.592 g/)).not.toBeInTheDocument();
+  });
 });

@@ -81,6 +81,124 @@ function requireSaleTimeName(line: ResolvedLine): string {
  * either blocks the intent or refuses the read before getting here; this is the
  * backstop that keeps a new caller from quietly bypassing both.
  */
+export interface FiscalLineUnitValues {
+  unitMeasureCode: string;
+  quantity: number;
+  unitPrice: number;
+  /** 2-decimal unit price satisfying `fiscal_document_items.unit_price` CHECK. */
+  documentUnitPrice: number;
+}
+
+export interface FiscalLineUnitDefect {
+  reason: 'line_quantity_underflow' | 'line_unit_price_invalid';
+  errorCode: 'FISCAL_LINE_QUANTITY_UNDERFLOW';
+  message: string;
+  details: Record<string, unknown>;
+}
+
+/**
+ * Non-throwing evaluator for fiscal unit conversion so `prepareSaleFiscalIntent`
+ * can record a durable blocked intent instead of aborting checkout/void/return.
+ */
+export function evaluateFiscalLineUnitValues(
+  line: ResolvedLine
+): { ok: true; value: FiscalLineUnitValues } | { ok: false; defect: FiscalLineUnitDefect } {
+  const factor = line.unitFiscalFactor;
+  if (factor != null && factor !== 1) {
+    if (!Number.isFinite(factor) || factor <= 0) {
+      return {
+        ok: false,
+        defect: {
+          reason: 'line_quantity_underflow',
+          errorCode: 'FISCAL_LINE_QUANTITY_UNDERFLOW',
+          message: 'Converted fiscal quantity rounded to zero',
+          details: {
+            lineNumber: line.lineNumber,
+            productId: line.productId,
+            quantity: line.quantity,
+            unitFiscalFactor: factor,
+          },
+        },
+      };
+    }
+
+    const fiscalQuantity = roundQuantity(line.quantity * factor, 6);
+    if (!Number.isFinite(fiscalQuantity) || fiscalQuantity <= 0) {
+      return {
+        ok: false,
+        defect: {
+          reason: 'line_quantity_underflow',
+          errorCode: 'FISCAL_LINE_QUANTITY_UNDERFLOW',
+          message: 'Converted fiscal quantity rounded to zero',
+          details: {
+            lineNumber: line.lineNumber,
+            productId: line.productId,
+            quantity: line.quantity,
+            unitFiscalFactor: factor,
+          },
+        },
+      };
+    }
+
+    const rawUnitPrice = line.unitPrice / factor;
+    const adapterUnitPrice = roundQuantity(rawUnitPrice, 6);
+    const documentUnitPrice = roundMoney(rawUnitPrice);
+    if (
+      !Number.isFinite(rawUnitPrice) ||
+      rawUnitPrice < 0 ||
+      !Number.isFinite(adapterUnitPrice) ||
+      !Number.isFinite(documentUnitPrice) ||
+      (line.unitPrice > 0 && (adapterUnitPrice <= 0 || documentUnitPrice <= 0))
+    ) {
+      return {
+        ok: false,
+        defect: {
+          reason: 'line_unit_price_invalid',
+          errorCode: 'FISCAL_LINE_QUANTITY_UNDERFLOW',
+          message: 'Converted fiscal unit price is invalid or rounded to zero',
+          details: {
+            lineNumber: line.lineNumber,
+            productId: line.productId,
+            unitPrice: line.unitPrice,
+            unitFiscalFactor: factor,
+          },
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      value: {
+        unitMeasureCode: line.unitStandardCode ?? 'KGM',
+        quantity: fiscalQuantity,
+        unitPrice: adapterUnitPrice,
+        documentUnitPrice,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      unitMeasureCode: line.unitStandardCode ?? 'EA',
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      documentUnitPrice: roundMoney(line.unitPrice),
+    },
+  };
+}
+
+/** Return the first fiscal unit-conversion defect across `lines`, or null. */
+export function findFiscalLineUnitDefect(
+  lines: readonly ResolvedLine[]
+): FiscalLineUnitDefect | null {
+  for (const line of lines) {
+    const result = evaluateFiscalLineUnitValues(line);
+    if (!result.ok) return result.defect;
+  }
+  return null;
+}
+
 /**
  * Convert a sale/return line into its fiscal unit measure, quantity, and unit
  * price. When `unitFiscalFactor` is set and not 1 (e.g. 0.5 for a 500 g pound
@@ -92,33 +210,19 @@ export function toFiscalLineUnitValues(line: ResolvedLine): {
   quantity: number;
   unitPrice: number;
 } {
-  const factor = line.unitFiscalFactor;
-  if (factor != null && factor !== 1) {
-    const fiscalQuantity = roundQuantity(line.quantity * factor, 6);
-    if (!Number.isFinite(fiscalQuantity) || fiscalQuantity <= 0) {
-      throwServerError({
-        trpcCode: 'CONFLICT',
-        errorCode: 'FISCAL_LINE_QUANTITY_UNDERFLOW',
-        message: 'Converted fiscal quantity rounded to zero',
-        details: {
-          lineNumber: line.lineNumber,
-          productId: line.productId,
-          quantity: line.quantity,
-          unitFiscalFactor: factor,
-        },
-      });
-    }
-    return {
-      unitMeasureCode: line.unitStandardCode ?? 'KGM',
-      quantity: fiscalQuantity,
-      unitPrice: roundMoney(line.unitPrice / factor),
-    };
+  const result = evaluateFiscalLineUnitValues(line);
+  if (!result.ok) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: result.defect.errorCode,
+      message: result.defect.message,
+      details: result.defect.details,
+    });
   }
-
   return {
-    unitMeasureCode: line.unitStandardCode ?? 'EA',
-    quantity: line.quantity,
-    unitPrice: line.unitPrice,
+    unitMeasureCode: result.value.unitMeasureCode,
+    quantity: result.value.quantity,
+    unitPrice: result.value.unitPrice,
   };
 }
 
@@ -157,7 +261,16 @@ export function toAdapterLines(lines: readonly ResolvedLine[]): FiscalAdapterLin
  * bug existed precisely because this mapping was duplicated.
  */
 export function toDocumentItemValues(fiscalDocumentId: string, line: ResolvedLine) {
-  const fiscalUnit = toFiscalLineUnitValues(line);
+  const evaluated = evaluateFiscalLineUnitValues(line);
+  if (!evaluated.ok) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: evaluated.defect.errorCode,
+      message: evaluated.defect.message,
+      details: evaluated.defect.details,
+    });
+  }
+  const fiscalUnit = evaluated.value;
   return {
     fiscalDocumentId,
     lineNumber: line.lineNumber,
@@ -166,7 +279,7 @@ export function toDocumentItemValues(fiscalDocumentId: string, line: ResolvedLin
     productSku: line.productSku,
     unitMeasureCode: fiscalUnit.unitMeasureCode,
     quantity: fiscalUnit.quantity,
-    unitPrice: fiscalUnit.unitPrice,
+    unitPrice: fiscalUnit.documentUnitPrice,
     discountAmount: line.discountAmount,
     taxRate: line.taxRate,
     taxAmount: line.taxAmount,

@@ -248,4 +248,63 @@ describe('UnitsPage mutation errors', () => {
     expect(screen.getByText(/500 g/)).toBeVisible();
     expect(screen.queryByRole('button', { name: /Actualizar a 500 g/i })).not.toBeInTheDocument();
   });
+
+  it('usa título neutro cuando referenceFactor es nulo y usa English pound al mantener en inglés', async () => {
+    const user = userEvent.setup();
+    const nullFactorLb: Unit = {
+      ...legacyPoundUnit,
+      id: 'unit-lb-null',
+      dimension: null,
+      standardCode: null,
+      referenceFactor: null,
+    };
+    listItemsRef.current = [nullFactorLb];
+    act(() => {
+      __localeStoreForTests.setState({
+        resolved: {
+          ...defaultLocaleState.resolved,
+          locale: 'es-CO',
+          countryCode: 'CO',
+          currency: 'COP',
+          isFallback: false,
+        },
+      });
+    });
+
+    const { unmount } = render(<UnitsPage />);
+    expect(screen.getByText(/aún no tiene equivalencia de 500 g/i)).toBeVisible();
+    expect(
+      screen.queryByText(/está configurada con la libra inglesa de 453,592 g/i)
+    ).not.toBeInTheDocument();
+    unmount();
+
+    await i18next.changeLanguage('en');
+    let unmountEn: (() => void) | undefined;
+    try {
+      listItemsRef.current = [legacyPoundUnit];
+      updateMutateAsyncMock.mockResolvedValue({
+        ...legacyPoundUnit,
+        name: 'English pound',
+        abbreviation: 'LBI',
+      });
+      const rendered = render(<UnitsPage />);
+      unmountEn = rendered.unmount;
+      await user.click(screen.getByRole('button', { name: /Keep at 453\.592 g/i }));
+      const dialog = screen.getByRole('dialog');
+      await user.click(within(dialog).getByRole('button', { name: /Keep at 453\.592 g/i }));
+      await waitFor(() =>
+        expect(updateMutateAsyncMock).toHaveBeenCalledWith({
+          id: legacyPoundUnit.id,
+          name: 'English pound',
+          abbreviation: 'LBI',
+          dimension: 'mass',
+          referenceFactor: 453.59237,
+          standardCode: 'LBR',
+        })
+      );
+    } finally {
+      unmountEn?.();
+      await i18next.changeLanguage('es');
+    }
+  });
 });

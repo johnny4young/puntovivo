@@ -289,6 +289,57 @@ describe('Units tRPC Router', () => {
     await caller.units.delete({ id: legacy.id });
   });
 
+  it('limpia cualquier código estándar del catálogo (como KGM) cuando referenceFactor diverge y rechaza factores fuera de rango', async () => {
+    const caller = appRouter.createCaller(createTestContext());
+
+    // Crear con abreviatura de catálogo KILO pero factor 500 g no estampa KGM
+    const halfKilo = await caller.units.create({
+      name: 'Medio kilo',
+      abbreviation: 'KILO',
+      referenceFactor: 500,
+      isActive: true,
+    });
+    expect(halfKilo.standardCode).toBeNull();
+    expect(halfKilo.referenceFactor).toBe(500);
+    await caller.units.delete({ id: halfKilo.id });
+
+    // Actualizar una unidad KGM existente a 500 g limpia el standardCode KGM
+    const customKg = await caller.units.create({
+      name: 'Kilo prueba',
+      abbreviation: 'KGP',
+      dimension: 'mass',
+      standardCode: 'KGM',
+      referenceFactor: 1000,
+      isActive: true,
+    });
+    const divergedKg = await caller.units.update({
+      id: customKg.id,
+      referenceFactor: 500,
+      standardCode: 'KGM',
+    });
+    expect(divergedKg.standardCode).toBeNull();
+    expect(divergedKg.referenceFactor).toBe(500);
+
+    // Rechaza factores fuera del rango seguro [1e-6, 1e9]
+    await expect(
+      caller.units.create({
+        name: 'Micro inválida',
+        abbreviation: 'MICX',
+        referenceFactor: 1e-9,
+        isActive: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.units.update({
+        id: customKg.id,
+        referenceFactor: 1e12,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await caller.units.delete({ id: customKg.id });
+  });
+
   it('requiere una unidad LB tras renombrar la libra heredada a LBI al importar productos con libra', async () => {
     const db = getDatabase();
     const caller = appRouter.createCaller(createTestContext());

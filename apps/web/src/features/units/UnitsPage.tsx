@@ -280,10 +280,15 @@ export function UnitsPage() {
       tone="warning"
       icon={AlertTriangle}
       className="flex-wrap items-start sm:items-center [&_.msg]:min-w-[16rem] [&_.msg]:flex-1 [&_.act]:shrink-0"
-      title={t('units:legacyPound.bannerTitle', {
-        name: legacyPoundUnit.name,
-        abbreviation: legacyPoundUnit.abbreviation,
-      })}
+      title={t(
+        legacyPoundUnit.referenceFactor == null
+          ? 'units:legacyPound.bannerTitleUnset'
+          : 'units:legacyPound.bannerTitle',
+        {
+          name: legacyPoundUnit.name,
+          abbreviation: legacyPoundUnit.abbreviation,
+        }
+      )}
       action={
         canManage ? (
           <div className="flex flex-wrap items-center gap-2">

@@ -3374,7 +3374,7 @@
   {
     "path": "units.create",
     "kind": "mutation",
-    "input": "object{abbreviation:string[minLength=1,maxLength=20],dimension?:enum(\"count\"|\"mass\"|\"volume\"|\"length\"|\"area\"|\"time\"|\"other\"),isActive?:boolean=true,name:string[minLength=1,maxLength=255],referenceFactor?:number[min>0],standardCode?:string[minLength=1,maxLength=12]}",
+    "input": "object{abbreviation:string[minLength=1,maxLength=20],dimension?:enum(\"count\"|\"mass\"|\"volume\"|\"length\"|\"area\"|\"time\"|\"other\"),isActive?:boolean=true,name:string[minLength=1,maxLength=255],referenceFactor?:number[min=0.000001,max=1000000000],standardCode?:string[minLength=1,maxLength=12]}",
     "output": "inferred"
   },
   {
@@ -3404,7 +3404,7 @@
   {
     "path": "units.update",
     "kind": "mutation",
-    "input": "object{abbreviation?:string[minLength=1,maxLength=20],dimension?:enum(\"count\"|\"mass\"|\"volume\"|\"length\"|\"area\"|\"time\"|\"other\")|null,id:string[minLength=1],isActive?:boolean,name?:string[minLength=1,maxLength=255],referenceFactor?:number[min>0]|null,standardCode?:string[minLength=1,maxLength=12]|null}",
+    "input": "object{abbreviation?:string[minLength=1,maxLength=20],dimension?:enum(\"count\"|\"mass\"|\"volume\"|\"length\"|\"area\"|\"time\"|\"other\")|null,id:string[minLength=1],isActive?:boolean,name?:string[minLength=1,maxLength=255],referenceFactor?:number[min=0.000001,max=1000000000]|null,standardCode?:string[minLength=1,maxLength=12]|null}",
     "output": "inferred"
   },
   {
