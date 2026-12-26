@@ -193,13 +193,6 @@ export function recordPasswordChangedAt(
     .run();
 }
 
-export async function resolvePasswordPolicy(
-  db: DatabaseInstance,
-  tenantId: string
-): Promise<PasswordPolicy> {
-  return resolvePasswordPolicySync(db, tenantId);
-}
-
 export function writePasswordPolicySync(
   db: DatabaseInstance,
   tenantId: string,
