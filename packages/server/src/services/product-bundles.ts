@@ -435,12 +435,18 @@ export function deductBundleComponentsInTransaction(args: {
 
   const movementIds: string[] = [];
   const lineValue = new Map<string, { inventoryCents: number; cogsCents: number }>();
+  const missingCostRows = new Set<string>();
   for (const row of args.rows) {
     const comps = defsByBundle.get(row.productId);
     if (!comps) continue;
     for (const comp of comps) {
       // A snapshot row is the proof of a debit; reversal credits exactly these.
-      if (!comp.tracksStock) continue;
+      if (!comp.tracksStock) {
+        if (roundMoney(comp.unitCost) === 0 && !comp.zeroCostConfirmed) {
+          missingCostRows.add(row.id);
+        }
+        continue;
+      }
       const totalDeducted = roundQuantity(comp.quantity * row.normalizedQuantity, 12);
       const snapshotId = nanoid();
       args.tx
@@ -483,6 +489,7 @@ export function deductBundleComponentsInTransaction(args: {
         .run();
       movementIds.push(movementId);
 
+      let compCogsCents = 0;
       applyInventoryBalanceDelta(args.tx, {
         tenantId: args.tenantId,
         siteId: args.siteId,
@@ -492,6 +499,7 @@ export function deductBundleComponentsInTransaction(args: {
           if (!value) return;
           const inventoryCents = toInventoryCents(-value.inventoryValue);
           const cogsCents = toInventoryCents(-value.cogsValue);
+          compCogsCents = cogsCents;
           args.tx
             .update(saleItemBundleComponents)
             .set({ inventoryCostCents: inventoryCents, cogsCostCents: cogsCents })
@@ -517,6 +525,9 @@ export function deductBundleComponentsInTransaction(args: {
         },
         now: args.now,
       });
+      if (roundMoney(comp.unitCost) === 0 && compCogsCents === 0 && !comp.zeroCostConfirmed) {
+        missingCostRows.add(row.id);
+      }
     }
   }
 
@@ -526,17 +537,25 @@ export function deductBundleComponentsInTransaction(args: {
     const comps = defsByBundle.get(row.productId);
     if (!comps || comps.length === 0) continue;
     const value = lineValue.get(row.id);
+    if (missingCostRows.has(row.id)) {
+      args.tx
+        .update(saleItems)
+        .set({
+          ...(value ? { inventoryCostCents: value.inventoryCents } : {}),
+          cogsCostCents: 0,
+          costAtSale: 0,
+          zeroCostConfirmed: false,
+        })
+        .where(eq(saleItems.id, row.id))
+        .run();
+      continue;
+    }
     const hasConfirmedZeroComponent = comps.some(
       comp => roundMoney(comp.unitCost) === 0 && Boolean(comp.zeroCostConfirmed)
     );
-    const hasUnconfirmedZeroComponent = comps.some(
-      comp => roundMoney(comp.unitCost) === 0 && !comp.zeroCostConfirmed
-    );
     const allZeroComponents = comps.every(comp => roundMoney(comp.unitCost) === 0);
     const zeroCostConfirmed =
-      hasConfirmedZeroComponent &&
-      !hasUnconfirmedZeroComponent &&
-      (allZeroComponents || !value || value.cogsCents > 0);
+      hasConfirmedZeroComponent && (allZeroComponents || !value || value.cogsCents > 0);
     args.tx
       .update(saleItems)
       .set({

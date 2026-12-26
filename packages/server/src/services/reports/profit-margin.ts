@@ -100,6 +100,7 @@ export interface ProfitMarginPaymentMethodRow {
   revenue: number;
   costedRevenue: number;
   uncostedRevenue: number;
+  uncostedLineCount: number;
   cogs: number;
   grossProfit: number;
   grossMarginPct: number;
@@ -402,6 +403,7 @@ interface ProfitMarginAccumulator {
     string,
     ChannelMeta & {
       salesIds: Set<string>;
+      uncostedLineIds: Set<string>;
       revenue: number;
       costedRevenue: number;
       uncostedRevenue: number;
@@ -961,6 +963,7 @@ function accumulateSales(
       bucket = {
         ...meta,
         salesIds: new Set<string>(),
+        uncostedLineIds: new Set<string>(),
         revenue: 0,
         costedRevenue: 0,
         uncostedRevenue: 0,
@@ -1107,6 +1110,7 @@ function accumulateSales(
     let ticketMethodCostedFeesDelta = 0;
     let ticketAllFeesDelta = 0;
     let ticketAllCostedFeesDelta = 0;
+    const uncostedLines = ticket.lines.filter(line => isUncostedByItem.get(line.saleItemId));
 
     for (const channelKey of touchedKeys) {
       const meta = metaByKey.get(channelKey);
@@ -1152,6 +1156,25 @@ function accumulateSales(
         bucket.cogs = roundMoney(bucket.cogs + cogsDelta);
         bucket.fees = roundMoney(bucket.fees + feeDelta);
         bucket.costedFees = roundMoney(bucket.costedFees + costedFeeDelta);
+        if (uncostedRevDelta !== 0 && uncostedLines.length > 0) {
+          const chOpeningLineUncosted = allocateAmount(
+            oUncostedRev,
+            lineSplitWeights(uncostedLines, line => positions.get(line.saleItemId)?.opening.revenue)
+          );
+          const chClosingLineUncosted = allocateAmount(
+            cUncostedRev,
+            lineSplitWeights(uncostedLines, line => positions.get(line.saleItemId)?.closing.revenue)
+          );
+          for (const line of uncostedLines) {
+            const chLineDelta = roundMoney(
+              (chClosingLineUncosted.get(line.saleItemId) ?? 0) -
+                (chOpeningLineUncosted.get(line.saleItemId) ?? 0)
+            );
+            if (chLineDelta !== 0) {
+              bucket.uncostedLineIds.add(line.saleItemId);
+            }
+          }
+        }
       }
 
       if (paymentMethod && meta.method === paymentMethod) {
@@ -1236,7 +1259,6 @@ function accumulateSales(
       acc.totalFees = roundMoney(acc.totalFees + ticketMethodFeesDelta);
       acc.totalCostedFees = roundMoney(acc.totalCostedFees + ticketMethodCostedFeesDelta);
       const costedLines = ticket.lines.filter(line => !isUncostedByItem.get(line.saleItemId));
-      const uncostedLines = ticket.lines.filter(line => isUncostedByItem.get(line.saleItemId));
       const openingLineCostedRev = allocateAmount(
         ticketMethodOpeningCostedRev,
         lineSplitWeights(costedLines, line => positions.get(line.saleItemId)?.opening.revenue)
@@ -1335,12 +1357,13 @@ function accumulateSales(
           summarySaleIds.add(line.saleId);
           acc.remainingLineCount += 1;
         }
+        const closingAllocatedUncostedRev = closingLineUncostedRev.get(line.saleItemId) ?? 0;
         const lineUncostedCount =
           isUncosted &&
           closingHasFilteredMethod &&
           line.completedAt >= fromDate &&
           position.closing.quantity > 0 &&
-          position.closing.revenue > 0
+          closingAllocatedUncostedRev > 0
             ? 1
             : 0;
         if (lineRevenue === 0 && lineCogs === 0 && baseQuantity === 0 && lineUncostedCount === 0) {
@@ -1444,6 +1467,7 @@ function finalizeCommercialProfitMarginReport(
     PaymentMethod,
     {
       salesIds: Set<string>;
+      uncostedLineIds: Set<string>;
       revenue: number;
       costedRevenue: number;
       uncostedRevenue: number;
@@ -1456,6 +1480,7 @@ function finalizeCommercialProfitMarginReport(
   for (const bucket of perChannel.values()) {
     if (
       bucket.salesIds.size === 0 &&
+      bucket.uncostedLineIds.size === 0 &&
       bucket.revenue === 0 &&
       bucket.costedRevenue === 0 &&
       bucket.uncostedRevenue === 0 &&
@@ -1476,6 +1501,7 @@ function finalizeCommercialProfitMarginReport(
       revenue: bucket.revenue,
       costedRevenue: bucket.costedRevenue,
       uncostedRevenue: bucket.uncostedRevenue,
+      uncostedLineCount: bucket.uncostedLineIds.size,
       cogs: bucket.cogs,
       grossProfit,
       grossMarginPct: marginPct(grossProfit, bucket.costedRevenue),
@@ -1489,6 +1515,7 @@ function finalizeCommercialProfitMarginReport(
     if (!rollup) {
       rollup = {
         salesIds: new Set<string>(),
+        uncostedLineIds: new Set<string>(),
         revenue: 0,
         costedRevenue: 0,
         uncostedRevenue: 0,
@@ -1499,6 +1526,7 @@ function finalizeCommercialProfitMarginReport(
       methodRollup.set(bucket.method, rollup);
     }
     for (const id of bucket.salesIds) rollup.salesIds.add(id);
+    for (const id of bucket.uncostedLineIds) rollup.uncostedLineIds.add(id);
     rollup.revenue = roundMoney(rollup.revenue + bucket.revenue);
     rollup.costedRevenue = roundMoney(rollup.costedRevenue + bucket.costedRevenue);
     rollup.uncostedRevenue = roundMoney(rollup.uncostedRevenue + bucket.uncostedRevenue);
@@ -1519,6 +1547,7 @@ function finalizeCommercialProfitMarginReport(
   for (const [method, rollup] of methodRollup) {
     if (
       rollup.salesIds.size === 0 &&
+      rollup.uncostedLineIds.size === 0 &&
       rollup.revenue === 0 &&
       rollup.costedRevenue === 0 &&
       rollup.uncostedRevenue === 0 &&
@@ -1536,6 +1565,7 @@ function finalizeCommercialProfitMarginReport(
       revenue: rollup.revenue,
       costedRevenue: rollup.costedRevenue,
       uncostedRevenue: rollup.uncostedRevenue,
+      uncostedLineCount: rollup.uncostedLineIds.size,
       cogs: rollup.cogs,
       grossProfit,
       grossMarginPct: marginPct(grossProfit, rollup.costedRevenue),

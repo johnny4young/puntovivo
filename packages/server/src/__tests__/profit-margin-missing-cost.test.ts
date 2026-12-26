@@ -8,6 +8,7 @@ import {
   cashSessions,
   inventoryMovements,
   productBundleComponents,
+  saleItemBundleComponents,
   saleItems,
   salePayments,
   saleReturnItems,
@@ -18,6 +19,8 @@ import {
   units,
   users,
 } from '../db/schema.js';
+import { getProductStockTotal } from '../services/inventory-balances/derive.js';
+import { isPurelyUncostedRow } from '../services/reports/profit-margin.js';
 import { registerDevice } from '../services/devices/devicesService.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 import { computeDayCloseSummary } from '../services/reports/day-close.js';
@@ -1492,6 +1495,27 @@ describe('rentabilidad y productos sin costo registrado', () => {
       grossMarginPct: null,
       uncostedLineCount: 1,
     });
+    expect(day2Report.byPaymentMethod[0]).toMatchObject({
+      method: 'cash',
+      revenue: 0,
+      costedRevenue: 0,
+      uncostedRevenue: 0,
+      uncostedLineCount: 2,
+      cogs: 0,
+      grossProfit: 0,
+    });
+    expect(day2Report.byPaymentChannel[0]).toMatchObject({
+      channelKey: 'cash',
+      method: 'cash',
+      revenue: 0,
+      costedRevenue: 0,
+      uncostedRevenue: 0,
+      uncostedLineCount: 2,
+      cogs: 0,
+      grossProfit: 0,
+    });
+    expect(isPurelyUncostedRow(day2Report.byPaymentMethod[0]!)).toBe(true);
+    expect(isPurelyUncostedRow(day2Report.byPaymentChannel[0]!)).toBe(true);
 
     const dayClose = computeDayCloseSummary(db, {
       tenantId,
@@ -1510,5 +1534,352 @@ describe('rentabilidad y productos sin costo registrado', () => {
       grossProfit: null,
       grossMarginPct: null,
     });
+  });
+
+  it('clasifica como sin costo un combo mixto con componente de stock costeado y servicio sin costo no confirmado', async () => {
+    const db = getDatabase();
+    const admin = appRouter.createCaller(buildContext('admin'));
+
+    const stockComp = await criticalCaller().products.create({
+      name: 'Componente Stock 1000',
+      sku: 'sku-mix-ns-stock',
+      price: 1500,
+      cost: 1000,
+      initialCost: 1000,
+      stock: 10,
+      tracksStock: true,
+      taxRate: 0,
+      unitAssignments: [{ unitId, equivalence: 1, price: 1500, isBase: true }],
+    });
+    const uncostedService = await criticalCaller().products.create({
+      name: 'Servicio Sin Costo No Confirmado',
+      sku: 'sku-mix-ns-0-nc',
+      price: 1500,
+      cost: 0,
+      zeroCostConfirmed: false,
+      tracksStock: false,
+      stock: 0,
+      taxRate: 0,
+      unitAssignments: [{ unitId, equivalence: 1, price: 1500, isBase: true }],
+    });
+    const confirmedZeroService = await criticalCaller().products.create({
+      name: 'Servicio Cero Confirmado',
+      sku: 'sku-mix-ns-0-ok',
+      price: 1500,
+      cost: 0,
+      zeroCostConfirmed: true,
+      tracksStock: false,
+      stock: 0,
+      taxRate: 0,
+      unitAssignments: [{ unitId, equivalence: 1, price: 1500, isBase: true }],
+    });
+    const uncostedCombo = await criticalCaller().products.create({
+      name: 'Combo Stock + Servicio Sin Costo',
+      sku: 'sku-combo-stock-ns-nc',
+      price: 3000,
+      cost: 0,
+      tracksStock: false,
+      stock: 0,
+      taxRate: 0,
+      unitAssignments: [{ unitId, equivalence: 1, price: 3000, isBase: true }],
+    });
+    const costedCombo = await criticalCaller().products.create({
+      name: 'Combo Stock + Servicio Cero Confirmado',
+      sku: 'sku-combo-stock-ns-ok',
+      price: 3000,
+      cost: 0,
+      tracksStock: false,
+      stock: 0,
+      taxRate: 0,
+      unitAssignments: [{ unitId, equivalence: 1, price: 3000, isBase: true }],
+    });
+
+    await criticalCaller().products.setBundleComponents({
+      productId: uncostedCombo.id,
+      components: [
+        { componentProductId: stockComp.id, quantity: 1 },
+        { componentProductId: uncostedService.id, quantity: 1 },
+      ],
+    });
+    await criticalCaller().products.setBundleComponents({
+      productId: costedCombo.id,
+      components: [
+        { componentProductId: stockComp.id, quantity: 1 },
+        { componentProductId: confirmedZeroService.id, quantity: 1 },
+      ],
+    });
+
+    await criticalCaller().cashSessions.open({
+      registerName: 'Caja Combo Servicio Mixto',
+      openingFloat: 0,
+      denominations: [],
+    });
+    const sale = await criticalCaller().sales.create({
+      paymentMethod: 'cash',
+      items: [
+        { productId: uncostedCombo.id, unitId, quantity: 1, unitPrice: 3000, discount: 0 },
+        { productId: costedCombo.id, unitId, quantity: 1, unitPrice: 3000, discount: 0 },
+      ],
+    });
+    const day1 = '2026-07-15T14:00:00.000Z';
+    db.update(sales)
+      .set({ createdAt: day1, checkoutCompletedAt: day1 })
+      .where(eq(sales.id, sale.id))
+      .run();
+
+    const uncostedSaleItem = db
+      .select()
+      .from(saleItems)
+      .where(and(eq(saleItems.saleId, sale.id), eq(saleItems.productId, uncostedCombo.id)))
+      .get()!;
+    expect(uncostedSaleItem.cogsCostCents).toBe(0);
+    expect(uncostedSaleItem.costAtSale).toBe(0);
+    expect(uncostedSaleItem.zeroCostConfirmed).toBe(false);
+
+    // Solo el componente de stock queda en sale_item_bundle_components para reponer inventario en devoluciones.
+    const uncostedSnaps = db
+      .select()
+      .from(saleItemBundleComponents)
+      .where(eq(saleItemBundleComponents.saleItemId, uncostedSaleItem.id))
+      .all();
+    expect(uncostedSnaps).toHaveLength(1);
+    expect(uncostedSnaps[0]?.componentProductId).toBe(stockComp.id);
+    expect(uncostedSnaps[0]?.cogsCostCents).toBe(100_000);
+    expect(getProductStockTotal(db, tenantId, stockComp.id)).toBe(8);
+
+    const reportDay1 = await admin.reports.profit.margin({
+      fromDate: '2026-07-15T00:00:00.000Z',
+      toDate: '2026-07-15T23:59:59.999Z',
+      limit: 50,
+    });
+    expect(reportDay1.summary).toMatchObject({
+      revenue: 6000,
+      costedRevenue: 3000,
+      uncostedRevenue: 3000,
+      cogs: 1000,
+      grossProfit: 2000,
+      grossMarginPct: 66.67,
+      uncostedLineCount: 1,
+      uncostedProductCount: 1,
+    });
+    expect(reportDay1.products.find(p => p.productId === uncostedCombo.id)).toMatchObject({
+      revenue: 3000,
+      costedRevenue: 0,
+      uncostedRevenue: 3000,
+      cogs: 0,
+      grossProfit: 0,
+      grossMarginPct: null,
+    });
+    expect(reportDay1.products.find(p => p.productId === costedCombo.id)).toMatchObject({
+      revenue: 3000,
+      costedRevenue: 3000,
+      uncostedRevenue: 0,
+      cogs: 1000,
+      grossProfit: 2000,
+      grossMarginPct: 66.67,
+    });
+
+    // Devolver el combo sin costo repone el stock del componente sin restar COGS al reporte.
+    await criticalCaller().sales.returnSale({
+      id: sale.id,
+      reason: 'Devolución combo servicio sin costo',
+      items: [{ saleItemId: uncostedSaleItem.id, quantity: 1 }],
+    });
+    expect(getProductStockTotal(db, tenantId, stockComp.id)).toBe(9);
+    const saleReturnRow = db
+      .select()
+      .from(saleReturns)
+      .where(eq(saleReturns.saleId, sale.id))
+      .get()!;
+    const day2 = '2026-07-16T14:00:00.000Z';
+    db.update(saleReturns)
+      .set({ createdAt: day2 })
+      .where(eq(saleReturns.id, saleReturnRow.id))
+      .run();
+    db.update(saleReturnPaymentAllocations)
+      .set({ createdAt: day2 })
+      .where(eq(saleReturnPaymentAllocations.saleReturnId, saleReturnRow.id))
+      .run();
+
+    await criticalCaller().cashSessions.close({
+      actualCount: 3000,
+      denominations: [{ value: 1000, count: 3 }],
+    });
+
+    const reportDay2 = await admin.reports.profit.margin({
+      fromDate: '2026-07-16T00:00:00.000Z',
+      toDate: '2026-07-16T23:59:59.999Z',
+      limit: 50,
+    });
+    expect(reportDay2.summary).toMatchObject({
+      revenue: -3000,
+      costedRevenue: 0,
+      uncostedRevenue: -3000,
+      cogs: 0,
+      grossProfit: 0,
+    });
+    expect(reportDay2.byPaymentMethod[0]).toMatchObject({
+      method: 'cash',
+      revenue: -3000,
+      costedRevenue: 0,
+      uncostedRevenue: -3000,
+      uncostedLineCount: 1,
+      cogs: 0,
+    });
+  });
+
+  it('no cuenta uncostedLineCount al filtrar por medio de pago cuya participación sin costo redondea a $0 en pago mixto', async () => {
+    const db = getDatabase();
+    const admin = appRouter.createCaller(buildContext('admin'));
+
+    const costed = await criticalCaller().products.create({
+      name: 'Costeado 99.99',
+      sku: 'sku-split-9999',
+      price: 99.99,
+      cost: 50,
+      initialCost: 50,
+      stock: 5,
+      tracksStock: true,
+      taxRate: 0,
+      unitAssignments: [{ unitId, equivalence: 1, price: 99.99, isBase: true }],
+    });
+    const uncosted = await criticalCaller().products.create({
+      name: 'Sin Costo 0.01',
+      sku: 'sku-split-0001',
+      price: 0.01,
+      cost: 0,
+      zeroCostConfirmed: false,
+      stock: 5,
+      tracksStock: true,
+      taxRate: 0,
+      unitAssignments: [{ unitId, equivalence: 1, price: 0.01, isBase: true }],
+    });
+
+    const day = '2026-07-20T14:00:00.000Z';
+    const sessionId = nanoid();
+    db.insert(cashSessions)
+      .values({
+        id: sessionId,
+        tenantId,
+        siteId,
+        cashierId: userId,
+        registerName: 'Caja Split 0.01',
+        openingFloat: 0,
+        openingCountDenominations: [],
+        status: 'closed',
+        openedAt: day,
+        closedAt: '2026-07-20T22:00:00.000Z',
+        expectedBalance: 99.99,
+        actualCount: 99.99,
+        overShort: 0,
+        createdAt: day,
+        updatedAt: day,
+      })
+      .run();
+
+    const saleId = nanoid();
+    db.insert(sales)
+      .values({
+        id: saleId,
+        tenantId,
+        cashSessionId: sessionId,
+        createdBy: userId,
+        saleNumber: 'vta-split-0001',
+        subtotal: 100,
+        taxAmount: 0,
+        discountAmount: 0,
+        total: 100,
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        status: 'completed',
+        createdAt: day,
+        checkoutCompletedAt: day,
+      })
+      .run();
+    db.insert(saleItems)
+      .values([
+        {
+          id: nanoid(),
+          saleId,
+          productId: costed.id,
+          quantity: 1,
+          unitPrice: 99.99,
+          unitId,
+          unitEquivalence: 1,
+          costAtSale: 50,
+          zeroCostConfirmed: false,
+          total: 99.99,
+          taxAmount: 0,
+        },
+        {
+          id: nanoid(),
+          saleId,
+          productId: uncosted.id,
+          quantity: 1,
+          unitPrice: 0.01,
+          unitId,
+          unitEquivalence: 1,
+          costAtSale: 0,
+          zeroCostConfirmed: false,
+          total: 0.01,
+          taxAmount: 0,
+        },
+      ])
+      .run();
+    db.insert(salePayments)
+      .values([
+        {
+          id: nanoid(),
+          tenantId,
+          saleId,
+          method: 'cash',
+          amount: 99.99,
+          feeAmount: 0,
+          createdAt: day,
+        },
+        {
+          id: nanoid(),
+          tenantId,
+          saleId,
+          method: 'card',
+          amount: 0.01,
+          feeAmount: 0,
+          createdAt: day,
+        },
+      ])
+      .run();
+
+    const cardReport = await admin.reports.profit.margin({
+      fromDate: '2026-07-20T00:00:00.000Z',
+      toDate: '2026-07-20T23:59:59.999Z',
+      paymentMethod: 'card',
+      limit: 50,
+    });
+    expect(cardReport.summary).toMatchObject({
+      revenue: 0.01,
+      costedRevenue: 0.01,
+      uncostedRevenue: 0,
+      uncostedLineCount: 0,
+      uncostedProductCount: 0,
+    });
+    expect(cardReport.uncostedProducts).toEqual([]);
+    expect(cardReport.products.some(p => p.productId === uncosted.id)).toBe(false);
+    expect(cardReport.byPaymentMethod.find(r => r.method === 'card')?.uncostedLineCount).toBe(0);
+    expect(cardReport.byPaymentMethod.find(r => r.method === 'cash')?.uncostedLineCount).toBe(1);
+
+    const cashReport = await admin.reports.profit.margin({
+      fromDate: '2026-07-20T00:00:00.000Z',
+      toDate: '2026-07-20T23:59:59.999Z',
+      paymentMethod: 'cash',
+      limit: 50,
+    });
+    expect(cashReport.summary).toMatchObject({
+      revenue: 99.99,
+      costedRevenue: 99.98,
+      uncostedRevenue: 0.01,
+      uncostedLineCount: 1,
+      uncostedProductCount: 1,
+    });
+    expect(cashReport.uncostedProducts.map(p => p.productId)).toEqual([uncosted.id]);
   });
 });

@@ -14,6 +14,7 @@ export type PaymentMethodProfitSummary = Pick<
 > & {
   costedRevenue?: number;
   uncostedRevenue?: number;
+  uncostedLineCount?: number;
   costedFees?: number;
 };
 

@@ -794,6 +794,76 @@ describe('ProfitMarginReportPage', () => {
       productCount: 1,
       uncostedProducts: [zeroNetRow],
       uncostedProductCount: 1,
+      byPaymentMethod: [
+        {
+          method: 'cash',
+          salesCount: 1,
+          revenue: 0,
+          costedRevenue: 0,
+          uncostedRevenue: 0,
+          uncostedLineCount: 2,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+        {
+          method: 'transfer',
+          salesCount: 1,
+          revenue: 0,
+          costedRevenue: 0,
+          uncostedRevenue: 0,
+          uncostedLineCount: 2,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+      ] as never,
+      byPaymentChannel: [
+        {
+          channelKey: 'cash',
+          method: 'cash',
+          channelLabel: null,
+          transferDestinationId: null,
+          salesCount: 1,
+          revenue: 0,
+          costedRevenue: 0,
+          uncostedRevenue: 0,
+          uncostedLineCount: 2,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+        {
+          channelKey: 'transfer:dest:nequi',
+          method: 'transfer',
+          channelLabel: 'Nequi',
+          transferDestinationId: 'dest-nequi',
+          salesCount: 1,
+          revenue: 0,
+          costedRevenue: 0,
+          uncostedRevenue: 0,
+          uncostedLineCount: 2,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+      ] as never,
     } as never);
 
     const view = render(<ProfitMarginReportPage />);
@@ -806,6 +876,30 @@ describe('ProfitMarginReportPage', () => {
     expect(notice).toBeInTheDocument();
     expect(notice).not.toHaveTextContent(/\$0\b|0\s+vendidos sin costo registrado/i);
     expect(notice).toHaveTextContent(/se compensan/i);
+
+    for (const testId of [
+      'payment-method-row-cash',
+      'payment-method-row-transfer',
+      'payment-channel-row-transfer:dest:nequi',
+    ]) {
+      const row = screen.getByTestId(testId);
+      expect(row).toHaveTextContent('—');
+      expect(row).toHaveTextContent('Sin costo');
+      expect(row).not.toHaveTextContent(/0[.,]0\s*%/);
+    }
+
+    fireEvent.click(screen.getByTestId('margin-export-methods-csv'));
+    const exportedMethods = exportToCSVMock.mock.calls.at(-1)?.[0] as Array<
+      Record<string, unknown>
+    >;
+    expect(exportedMethods).toHaveLength(3);
+    for (const exported of exportedMethods) {
+      expect(exported).toMatchObject({
+        grossProfit: '—',
+        netProfit: '—',
+        marginPct: 'Sin costo',
+      });
+    }
 
     view.unmount();
     await i18n.changeLanguage('en');
