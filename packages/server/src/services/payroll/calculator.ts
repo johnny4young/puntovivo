@@ -353,6 +353,24 @@ export function transportPayrollDays(
   return payBasis === 'monthly' ? settlement.payrollDays : settlement.transportAssistanceDays;
 }
 
+/** Contribution base an integral salary requires for some days; null when the rule does not apply. */
+export function integralContributionBase(
+  contract: { payBasis: 'monthly' | 'hourly'; payAmount: number; integralSalary: boolean },
+  policy: ColombiaPayrollPolicy,
+  payrollDays = 30
+): number | null {
+  const minimumWage = policy.minimumMonthlyWage;
+  if (minimumWage === null || !contract.integralSalary || contract.payBasis !== 'monthly')
+    return null;
+  const month = safeMoney(
+    Math.min(
+      contract.payAmount * policy.integralSalaryIbcRate,
+      minimumWage * policy.maximumIbcMinimumWageMultiples
+    )
+  );
+  return month === null ? null : safeMoney((month * payrollDays) / 30);
+}
+
 /**
  * Calculate one employee's reviewed pre-payroll result.
  *
@@ -412,15 +430,7 @@ export function calculateColombiaPrePayroll(
     blockers.push('integral_salary_minimum_not_met');
   }
 
-  const monthlyIntegralIbc =
-    minimumWage !== null && contract.integralSalary && contract.payBasis === 'monthly'
-      ? safeMoney(
-          Math.min(
-            contract.payAmount * policy.integralSalaryIbcRate,
-            minimumWage * policy.maximumIbcMinimumWageMultiples
-          )
-        )
-      : null;
+  const monthlyIntegralIbc = integralContributionBase(contract, policy);
   const contributionBase = settlement.contributionBaseAmount;
   if (
     minimumWage !== null &&
@@ -430,8 +440,7 @@ export function calculateColombiaPrePayroll(
     blockers.push('contribution_base_above_cap');
   }
   if (monthlyIntegralIbc !== null && contributionBase !== null && settlement.payrollDays !== null) {
-    const expectedIbc = safeMoney((monthlyIntegralIbc * settlement.payrollDays) / 30);
-    if (expectedIbc === null || contributionBase !== expectedIbc) {
+    if (contributionBase !== integralContributionBase(contract, policy, settlement.payrollDays)) {
       blockers.push('integral_salary_ibc_mismatch');
     }
   }

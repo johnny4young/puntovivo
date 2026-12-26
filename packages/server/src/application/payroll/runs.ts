@@ -35,6 +35,7 @@ import {
 } from '../../services/payroll/contract-evidence.js';
 import {
   calculateColombiaPrePayroll,
+  integralContributionBase,
   transportPayrollDays,
   type ColombiaPrePayrollBlockerCode,
   type ColombiaPrePayrollResult,
@@ -47,6 +48,7 @@ import { readTenantPayrollAnnualOverrides } from '../../services/payroll/annual-
 import {
   availableDaysByKind,
   loadDay31Hires,
+  loadRevisionEvidence,
   loadRevisionPayrollDays,
   loadSettledPayrollDays,
   payrollActiveWindow,
@@ -909,38 +911,18 @@ export async function recalculatePayrollRun(
 }
 
 /**
- * Reject a draft whose frozen days no longer fit: it may predate the day limits,
- * or another run of the same month may have been reviewed after it was calculated.
+ * Reject a draft whose frozen days or integral-salary base no longer fit: it may predate
+ * those rules, or another run of the month may have been reviewed after it was calculated.
  */
-function requireAvailableDays(
+function requirePayableDraft(
   tx: DatabaseInstance,
   tenantId: string,
   runId: string,
   period: typeof payrollPeriods.$inferSelect,
-  revisionId: string
+  revisionId: string,
+  policy: ColombiaPayrollPolicy
 ): void {
-  const employees = tx
-    .select({
-      userId: payrollEmployeeResults.userId,
-      sourceSnapshot: payrollEmployeeResults.sourceSnapshot,
-      contract: payrollResultSources.sourceSnapshot,
-    })
-    .from(payrollEmployeeResults)
-    .leftJoin(
-      payrollResultSources,
-      and(
-        eq(payrollResultSources.tenantId, tenantId),
-        eq(payrollResultSources.employeeResultId, payrollEmployeeResults.id),
-        eq(payrollResultSources.kind, 'employment_contract')
-      )
-    )
-    .where(
-      and(
-        eq(payrollEmployeeResults.tenantId, tenantId),
-        eq(payrollEmployeeResults.revisionId, revisionId)
-      )
-    )
-    .all();
+  const employees = loadRevisionEvidence(tx, tenantId, [revisionId]);
   const userIds = employees.map(employee => employee.userId);
   const settled = loadSettledPayrollDays(tx, tenantId, {
     excludeRunId: runId,
@@ -953,8 +935,7 @@ function requireAvailableDays(
     loadRevisionPayrollDays(tx, tenantId, [revisionId], userIds).map(row => [row.userId, row])
   );
   for (const employee of employees) {
-    const profile = employee.sourceSnapshot.payrollProfile;
-    const contract = parsePayrollContractEvidence(employee.contract)?.terms;
+    const { profile, contract, review } = employee;
     const paid = paidDays.get(employee.userId);
     if (!profile || !contract || !paid) denyPayroll('blocked');
     const { activeFrom, activeUntil } = payrollActiveWindow(period, profile, contract);
@@ -965,6 +946,17 @@ function requireAvailableDays(
       day31Hires.get(employee.userId)
     );
     if (paid.salaryDays > limits.maxPayrollDays || paid.transportDays > limits.maxTransportDays)
+      denyPayroll('blocked');
+    const integralBase = integralContributionBase(
+      {
+        payBasis: contract.pay.basis,
+        payAmount: contract.pay.amount,
+        integralSalary: profile.integralSalary,
+      },
+      policy,
+      paid.salaryDays
+    );
+    if (integralBase !== null && review.contributionBaseAmount !== integralBase)
       denyPayroll('blocked');
   }
 }
@@ -1039,7 +1031,14 @@ async function advancePayrollRun(
       if (incomplete || !anyEmployee) denyPayroll('blocked');
       // Only at review: a reviewed run cannot go back to draft, so approval must stay reachable.
       if (before.kind === 'regular' && transition === 'reviewed') {
-        requireAvailableDays(tx, ctx.tenantId, before.id, period, revision.id);
+        requirePayableDraft(
+          tx,
+          ctx.tenantId,
+          before.id,
+          period,
+          revision.id,
+          revision.policySnapshot as ColombiaPayrollPolicy
+        );
       }
       const row = tx
         .update(payrollRuns)

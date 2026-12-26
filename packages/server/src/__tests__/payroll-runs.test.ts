@@ -49,7 +49,7 @@ function seedWorker(
   userId: string,
   basis: 'monthly' | 'hourly',
   amount: number,
-  window: { from?: string; until?: string | null; transport?: boolean } = {}
+  window: { from?: string; until?: string | null; transport?: boolean; integral?: boolean } = {}
 ): void {
   const effectiveFrom = window.from ?? '2026-01-01';
   const effectiveUntil = window.until ?? null;
@@ -75,13 +75,14 @@ function seedWorker(
         identification_number,contributor_type,contract_kind,integral_salary,
         arl_risk_class,transport_assistance_eligible,payment_method,
         effective_from,effective_until,created_by_user_id,updated_by_user_id
-      ) VALUES (?, 'tenant', ?, 'site', 'CO', 'CC', ?, '01', 'indefinite', 0,
+      ) VALUES (?, 'tenant', ?, 'site', 'CO', 'CC', ?, '01', 'indefinite', ?,
         1, ?, 'cash', ?, ?, 'admin', 'admin')`
     )
     .run(
       `profile-${userId}`,
       userId,
       `1000${userId}`,
+      window.integral ? 1 : 0,
       window.transport ? 1 : 0,
       effectiveFrom,
       effectiveUntil
@@ -172,7 +173,7 @@ type ConceptLine = typeof payrollConceptLines.$inferSelect;
 function appendLegacyRevision(
   runId: string,
   editLine: (line: ConceptLine) => ConceptLine,
-  options: { dropContractSource?: boolean } = {}
+  options: { dropContractSource?: boolean; contributionBaseAmount?: number } = {}
 ): void {
   const db = getDatabase();
   const run = db.select().from(payrollRuns).where(eq(payrollRuns.id, runId)).get()!;
@@ -198,7 +199,20 @@ function appendLegacyRevision(
   for (const row of results) {
     const employeeResultId = randomUUID();
     db.insert(payrollEmployeeResults)
-      .values({ ...row, id: employeeResultId, revisionId })
+      .values({
+        ...row,
+        id: employeeResultId,
+        revisionId,
+        sourceSnapshot: {
+          ...row.sourceSnapshot,
+          settlementReview: {
+            ...row.sourceSnapshot.settlementReview,
+            ...(options.contributionBaseAmount !== undefined && {
+              contributionBaseAmount: options.contributionBaseAmount,
+            }),
+          },
+        },
+      })
       .run();
     for (const source of db
       .select()
@@ -1118,6 +1132,20 @@ describe('límite de días pagables por periodo', () => {
     expect(lastRevision()).toMatchObject({ status: 'complete', grossAmount: 0 });
   });
 
+  it('carga al mes de ingreso los días de una corrida anterior que cruza dos meses', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000, { from: '2026-08-01' });
+    const first = await regularRun((await period('2026-07-16', '2026-08-16', '2026-08-20')).id);
+    await calculate(first, [
+      settlement('monthly-a', { payrollDays: 15, contributionBaseAmount: 1_000_000 }),
+    ]);
+    appendLegacyRevision(first.id, fullMonthSalary);
+    advanceStored(first.id, 'reviewed');
+    const next = await regularRun((await period('2026-08-16', '2026-09-16', '2026-09-20')).id);
+    // August is already paid in full, so only the 15 days of September are left.
+    const { employee } = await preparedEmployee(next.id);
+    expect(employee.payableDays).toMatchObject({ periodDays: 30, maxPayrollDays: 15 });
+  });
+
   it('descuenta el auxilio mensual pagado por una quincena por hora sin cantidad de días', async () => {
     seedWorker('hourly-a', 'hourly', 10_000, { until: '2026-08-16', transport: true });
     insertShift('s1', 'hourly-a', '2026-08-03T13:00:00.000Z', '2026-08-03T21:00:00.000Z');
@@ -1172,6 +1200,19 @@ describe('límite de días pagables por periodo', () => {
     await calculate(run, [hourly('hourly-a', 28_800, 1)]);
     appendLegacyRevision(run.id, fullMonthTransport);
     await expect(review(run.id)).rejects.toMatchObject({ reason: 'blocked' });
+  });
+
+  it('no deja revisar un salario integral con la base del mes completo en una quincena', async () => {
+    seedWorker('monthly-a', 'monthly', 25_000_000, { integral: true });
+    const run = await regularRun((await period(...FIRST)).id);
+    await calculate(run, [
+      settlement('monthly-a', { payrollDays: 15, contributionBaseAmount: 8_750_000 }),
+    ]);
+    expect(lastRevision().status).toBe('complete');
+    appendLegacyRevision(run.id, line => line, { contributionBaseAmount: 17_500_000 });
+    await expect(review(run.id)).rejects.toMatchObject({ reason: 'blocked' });
+    appendLegacyRevision(run.id, line => line, { contributionBaseAmount: 8_750_000 });
+    await expect(review(run.id)).resolves.toMatchObject({ status: 'reviewed' });
   });
 
   it('no deja revisar un borrador si otra corrida del mes cubrió sus días después', async () => {

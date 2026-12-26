@@ -7,10 +7,12 @@ import {
   payrollConceptLines,
   payrollEmployeeResults,
   payrollPeriods,
+  payrollResultSources,
   payrollRunRevisions,
   payrollRuns,
   type PayrollConceptLine,
 } from '../../db/schema.js';
+import { parsePayrollContractEvidence } from './contract-evidence.js';
 import { addCalendarDays } from '../reports/day-window.js';
 
 const COMMERCIAL_MONTH_DAYS = 30;
@@ -44,7 +46,7 @@ export function payrollActiveWindow(
   };
 }
 
-/** Days another regular run already settled over its own half-open period. */
+/** Days another regular run already settled over the employee's active window in it. */
 export interface PriorPayrollDays {
   fromDate: string;
   untilDate: string;
@@ -188,6 +190,44 @@ export function loadRevisionPayrollDays(
   }));
 }
 
+/** Frozen profile, contract and review of each employee result in the given revisions. */
+export function loadRevisionEvidence(
+  db: DatabaseInstance,
+  tenantId: string,
+  revisionIds: readonly string[]
+) {
+  if (revisionIds.length === 0) return [];
+  return db
+    .select({
+      revisionId: payrollEmployeeResults.revisionId,
+      userId: payrollEmployeeResults.userId,
+      sourceSnapshot: payrollEmployeeResults.sourceSnapshot,
+      contract: payrollResultSources.sourceSnapshot,
+    })
+    .from(payrollEmployeeResults)
+    .leftJoin(
+      payrollResultSources,
+      and(
+        eq(payrollResultSources.tenantId, tenantId),
+        eq(payrollResultSources.employeeResultId, payrollEmployeeResults.id),
+        eq(payrollResultSources.kind, 'employment_contract')
+      )
+    )
+    .where(
+      and(
+        eq(payrollEmployeeResults.tenantId, tenantId),
+        inArray(payrollEmployeeResults.revisionId, [...revisionIds])
+      )
+    )
+    .all()
+    .map(({ sourceSnapshot, contract, ...row }) => ({
+      ...row,
+      profile: sourceSnapshot.payrollProfile,
+      review: sourceSnapshot.settlementReview,
+      contract: parsePayrollContractEvidence(contract)?.terms ?? null,
+    }));
+}
+
 /** Days other reviewed or approved regular runs already settled in the months the period touches. */
 export function loadSettledPayrollDays(
   db: DatabaseInstance,
@@ -228,9 +268,21 @@ export function loadSettledPayrollDays(
     )
     .all();
   const periods = new Map(revisions.map(({ id, ...period }) => [id, period]));
+  // A run may start before the hire, so its days belong to the employee's window, not the period.
+  const windows = new Map<string, { fromDate: string; untilDate: string }>();
+  for (const row of loadRevisionEvidence(db, tenantId, [...periods.keys()])) {
+    if (!row.profile || !row.contract) continue;
+    const window = payrollActiveWindow(periods.get(row.revisionId)!, row.profile, row.contract);
+    if (window.activeFrom < window.activeUntil)
+      windows.set(`${row.revisionId}/${row.userId}`, {
+        fromDate: window.activeFrom,
+        untilDate: window.activeUntil,
+      });
+  }
   for (const row of loadRevisionPayrollDays(db, tenantId, [...periods.keys()], scope.userIds)) {
     const { revisionId, userId, ...days } = row;
-    settled.set(userId, [...(settled.get(userId) ?? []), { ...periods.get(revisionId)!, ...days }]);
+    const window = windows.get(`${revisionId}/${userId}`) ?? periods.get(revisionId)!;
+    settled.set(userId, [...(settled.get(userId) ?? []), { ...window, ...days }]);
   }
   return settled;
 }

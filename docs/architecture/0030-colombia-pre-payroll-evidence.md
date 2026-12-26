@@ -52,7 +52,7 @@ day 31 as manual concepts.
 Preparation gives each employee a maximum for salary and another for transport
 assistance: the days of the common active interval, capped at 30 per run and per
 calendar month after subtracting what other reviewed or approved regular runs
-already settled. The form proposes that maximum for monthly salaries and, for
+already settled in the employee's active interval of each run. The form proposes that maximum for monthly salaries and, for
 hourly transport assistance, the days on which an attended shift started. An
 administrator can lower or correct the proposal; anything above the maximum
 blocks the revision. The check runs again when a run is marked as reviewed, not
@@ -71,6 +71,8 @@ was typed before calculating.
 For an integral salary, the contribution base is prorated by the payroll days,
 while the solidarity pension bracket and the 25-minimum-wage cap come from the
 full monthly base. Fortnightly and weekly runs therefore keep the monthly rate.
+Marking a run as reviewed checks that base again, so a draft calculated with the
+full-month base for a shorter period must be recalculated.
 
 Preparation returns a deterministic authority token over the exact run,
 employee, profile, contract, attendance, correction, reconciliation, and policy
