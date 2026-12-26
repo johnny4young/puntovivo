@@ -287,7 +287,7 @@ export interface CustomerValueEvidence {
   storeCreditLedger: number;
 }
 
-function openDb() {
+export function openDb() {
   const db = new Database(DB_PATH);
   db.pragma(`busy_timeout = ${getSqliteBusyTimeoutMs()}`);
   return db;

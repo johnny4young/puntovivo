@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import Database from 'better-sqlite3';
 import { expect, test, type Page } from '@playwright/test';
 import {
   attachClientIssueTracker,
@@ -9,13 +8,7 @@ import {
   expectNoClientIssues,
   login,
 } from './support/app';
-import { seedSurfaceGateScenario } from './support/db';
-
-function openDb() {
-  const db = new Database(path.join(process.cwd(), 'packages/server/data/local.db'));
-  db.pragma('busy_timeout = 5000');
-  return db;
-}
+import { openDb, seedSurfaceGateScenario } from './support/db';
 
 async function capture(page: Page, name: string) {
   if (!process.env.PUNTOVIVO_AUDIT_DIR) return;
@@ -107,7 +100,7 @@ function seedPharmacy(seed: string) {
         `insert into customers (id, tenant_id, name, tax_id, is_active, privacy_status,
           created_at, updated_at) values (?, ?, ?, '1020304050', 1, 'active', ?, ?)`
       ).run(customer.id, scenario.tenantId, customer.name, now, now);
-    })();
+    }).immediate();
   } finally {
     db.close();
   }
@@ -238,7 +231,7 @@ function seedLosses(seed: string) {
         `insert into sale_payments (id, tenant_id, sale_id, method, amount, created_at)
          values (?, ?, ?, 'cash', ?, ?)`
       ).run(`pay-${saleId}`, scenario.tenantId, saleId, total, now);
-    })();
+    }).immediate();
   } finally {
     db.close();
   }
