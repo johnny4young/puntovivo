@@ -5,7 +5,7 @@
  *
  * Procedures (implemented):
  * - sync.status          (tenant) - Get current sync status
- * - sync.listQueue       (tenant, manager/admin) - List pending sync_outbox items
+ * - sync.listQueue       (tenant, manager/admin) - List pending and failed sync_outbox items
  * - sync.addToQueue      (tenant, manager/admin) - Add an operation to the sync_outbox
  * - sync.removeFromQueue (tenant, manager/admin) - Remove an item from the sync_outbox
  * - sync.listConflicts   (tenant, manager/admin) - List unresolved sync conflicts

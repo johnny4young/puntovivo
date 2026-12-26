@@ -1139,6 +1139,23 @@ contener trabajo asíncrono. El marcador no retrocede aunque lo haga el reloj.
 Es atomicidad por fila, no un lote de todo o nada ni reconocimiento de un
 servidor remoto, y no reactiva reclamaciones duraderas `submitting`.
 
+`sync.push` y el disparo de escritorio comparten `processSyncOutbox` y un solo
+registro de entidades. Un envío procesa un lote; el escritorio vacía la cola por
+lotes, vuelve al bucle de eventos cada 25 filas para atender otras solicitudes y
+termina cada pasada a los 30 segundos; el proceso principal inicia otra mientras
+queden filas sanas, aunque haya un conflicto pendiente. Antes de cada pasada
+comprueba la empresa y el rol de la sesión, y se detiene si cambiaron o si el
+servidor se reinició. Las filas retenidas por un conflicto pendiente van al final:
+un envío informa las que alcanza y el vaciado de escritorio las deja hasta que el
+conflicto se resuelva. No se vuelve a intentar una fila que otro proceso
+simultáneo acaba de marcar como fallida. Una fila de tipo `local_only`, o cuyo
+producto tiene perfil de farmacia, termina en `local_only`; un tipo sin tabla
+registrada termina en `dead_letter`. Ninguna se vuelve a seleccionar: `sync.pull`
+y `sync.listQueue` listan las fallidas y `sync.retry` las reactiva. Las filas
+`synced` y `local_only` son historial hasta que la retención las elimina: no
+influyen al resolver conflictos, y la exportación de diagnóstico las pone al
+final y sin contenido.
+
 El contrato v4 expone por separado restricciones de recuperación del operador:
 los agregados de inventario no pueden sustituirse ni descartarse mediante JSON
 arbitrario, y recuperar productos acepta solo metadatos permitidos para un

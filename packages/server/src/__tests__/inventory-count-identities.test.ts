@@ -24,7 +24,7 @@ import {
   freshCriticalContext,
 } from './utils/criticalCommandFixture.js';
 import { __withExpectedTestLogs } from '../logging/logger.js';
-import { markEntityAsSynced, syncEntityConfig } from '../trpc/routers/sync/helpers.js';
+import { markEntityAsSynced, syncEntityConfig } from '../services/sync/entities.js';
 
 let server: PuntovivoServer;
 let db: DatabaseInstance;

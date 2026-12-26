@@ -41,11 +41,11 @@ interface UseSyncSnapshotOptions {
 }
 
 /**
- * Read the sync snapshot and expose the derived queue + conflict lists.
+ * Read the sync snapshot and expose the derived queue, failed-row and conflict lists.
  *
  * Returns the raw TanStack query (for `isLoading` / `error` / `isRefetching`
  * and on-demand refetch / cache writes by the caller) plus the resolved
- * `snapshot`, `queueItems` and `conflicts` with the same `?? []` fallbacks
+ * `snapshot`, `queueItems`, `deadLetters` and `conflicts` with the same `?? []` fallbacks
  * both surfaces applied inline before the dedup.
  */
 export function useSyncSnapshot({
@@ -69,7 +69,8 @@ export function useSyncSnapshot({
 
   const snapshot = snapshotQuery.data;
   const queueItems = snapshot?.queue ?? [];
+  const deadLetters = snapshot?.deadLetters ?? [];
   const conflicts = snapshot?.conflicts ?? [];
 
-  return { snapshotQuery, queryKey, snapshot, queueItems, conflicts };
+  return { snapshotQuery, queryKey, snapshot, queueItems, deadLetters, conflicts };
 }

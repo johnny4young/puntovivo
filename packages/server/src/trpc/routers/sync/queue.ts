@@ -1,5 +1,5 @@
 import { throwServerError } from '../../../lib/errorCodes.js';
-import { findEntity, getSyncEntityConfiguration } from './helpers.js';
+import { findEntity, getSyncEntityConfiguration, PENDING_STATUSES } from './helpers.js';
 import { assertOperatorSyncPayload } from '../../../services/sync/operator-policy.js';
 /**
  * Sync router — outbox queue operations ( split).
@@ -17,11 +17,11 @@ import { managerOrAdminProcedure } from '../../middleware/roles.js';
 import { syncOutbox } from '../../../db/schema.js';
 import { listQueueInput, addToQueueInput, removeFromQueueInput } from '../../schemas/sync.js';
 import { enqueueSync } from '../../../services/sync/enqueue.js';
-import { PENDING_STATUSES, type PendingStatus, type SyncEntityType } from './helpers.js';
 
 export const syncQueueProcedures = {
   /**
-   * List pending operations from the sync_outbox.
+   * List pending operations from the sync_outbox, then the ones that failed
+   * for good (`dead_letter`), so an admin can find and retry them.
    *
    * The legacy response shape mapped one-to-one to `sync_queue`
    * columns (`data`, `localVersion`). Post-cutover the projection
@@ -32,13 +32,14 @@ export const syncQueueProcedures = {
   listQueue: managerOrAdminProcedure.input(listQueueInput).query(async ({ ctx, input }) => {
     const where = and(
       eq(syncOutbox.tenantId, ctx.tenantId),
-      inArray(syncOutbox.status, PENDING_STATUSES as unknown as PendingStatus[])
+      inArray(syncOutbox.status, [...PENDING_STATUSES, 'dead_letter'])
     );
     const [rows, countRow] = await Promise.all([
       ctx.db
         .select({
           id: syncOutbox.id,
           tenantId: syncOutbox.tenantId,
+          status: syncOutbox.status,
           entityType: syncOutbox.entityType,
           entityId: syncOutbox.entityId,
           operation: syncOutbox.operation,
@@ -50,7 +51,7 @@ export const syncQueueProcedures = {
         })
         .from(syncOutbox)
         .where(where)
-        .orderBy(syncOutbox.createdAt)
+        .orderBy(sql`${syncOutbox.status} = 'dead_letter'`, syncOutbox.createdAt)
         .limit(input.limit)
         .all(),
       ctx.db
@@ -86,7 +87,7 @@ export const syncQueueProcedures = {
       data: input.data,
     });
     const result = await enqueueSync(ctx, {
-      entityType: input.entityType as SyncEntityType,
+      entityType: input.entityType,
       entityId: input.entityId,
       operation: input.operation,
       data: input.data ?? {},

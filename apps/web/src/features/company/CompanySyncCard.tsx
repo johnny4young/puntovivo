@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState, type ElementType } from 'react';
+import { useContext, useState, type ElementType } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Clock, CloudUpload, RefreshCw, RotateCw, XCircle } from 'lucide-react';
 import { useToast } from '@/components/feedback/ToastProvider';
+import { AuthContext } from '@/features/auth/AuthContext';
 import { CompanySyncActions } from '@/features/company/CompanySyncActions';
 import {
   CompanySyncConflictModal,
@@ -14,6 +15,7 @@ import {
   CompanySyncQueuePreview,
 } from '@/features/company/CompanySyncPreviewSections';
 import { CompanySyncMergeModal } from '@/features/company/CompanySyncMergeModal';
+import { getSyncQueueIssueMessage } from '@/features/company/companySyncDisplay';
 import { useSyncSnapshot } from '@/features/company/useSyncSnapshot';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { trpc, vanillaClient } from '@/lib/trpc';
@@ -66,6 +68,8 @@ export function CompanySyncCard() {
   const { t } = useTranslation('settings');
   const toast = useToast();
   const queryClient = useQueryClient();
+  // `sync.retry` is admin only, and managers can open this card.
+  const canRetry = useContext(AuthContext)?.user?.role === 'admin';
   const trpcUtils = trpc.useUtils();
   const [pendingResolution, setPendingResolution] = useState<PendingResolution | null>(null);
   const {
@@ -73,6 +77,7 @@ export function CompanySyncCard() {
     queryKey: syncSnapshotQueryKey,
     snapshot,
     queueItems,
+    deadLetters,
     conflicts,
   } = useSyncSnapshot({
     queueLimit: syncPreviewLimit,
@@ -91,11 +96,9 @@ export function CompanySyncCard() {
     onSuccess: async result => {
       await refreshSyncSnapshot();
 
-      if (result.errors.length > 0) {
-        toast.error({
-          title: t('company.sync.toast.syncWithIssues'),
-          description: result.errors[0],
-        });
+      const issue = getSyncQueueIssueMessage(t, result.errors[0] ?? result.deadLettered[0]);
+      if (issue) {
+        toast.error({ title: t('company.sync.toast.syncWithIssues'), description: issue });
         return;
       }
 
@@ -158,6 +161,12 @@ export function CompanySyncCard() {
         titleKey: 'settings:company.sync.toast.conflictError',
       })(error);
     },
+  });
+
+  const retryMutation = useMutation({
+    mutationFn: (id: string) => vanillaClient.sync.retry.mutate({ id }),
+    onSettled: refreshSyncSnapshot,
+    onError: onErrorToast(toast, t, { titleKey: 'settings:company.sync.toast.queueError' }),
   });
 
   const isRefreshing = snapshotQuery.isRefetching || pullMutation.isPending;
@@ -246,7 +255,13 @@ export function CompanySyncCard() {
         }}
       />
 
-      <CompanySyncQueuePreview isLoading={snapshotQuery.isLoading} items={queueItems} />
+      <CompanySyncQueuePreview
+        isLoading={snapshotQuery.isLoading}
+        items={queueItems}
+        deadLetters={deadLetters}
+        isRetrying={retryMutation.isPending}
+        onRetry={canRetry ? id => retryMutation.mutate(id) : undefined}
+      />
       <CompanySyncConflictPreview
         isLoading={snapshotQuery.isLoading}
         conflicts={conflicts}
