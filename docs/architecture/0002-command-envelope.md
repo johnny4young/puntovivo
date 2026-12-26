@@ -175,6 +175,7 @@ Adding to this list requires a superseding ADR or a documented amendment here.
 - `inventory.createMovement` (compatibility-only positive manual adjustment;
   domain sale/purchase/transfer/return types are rejected)
 - `inventoryLots.receive`
+- `productSerials.markDefective`
 - `inventory.createCountSession`
 - `inventory.saveCountSession`
 - `inventory.submitCountSession`

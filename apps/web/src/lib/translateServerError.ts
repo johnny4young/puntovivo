@@ -921,7 +921,7 @@ export function translateServerError(error: unknown, t: TFunction, fallback: str
           return `${conflict.serialNumber} (${statusLabel})`;
         });
       if (formattedConflicts.length > 0) {
-        const conflictKey = 'errors:server.PRODUCT_SERIAL_DUPLICATE_WITH_STATUS';
+        const conflictKey = 'errors:serialDuplicateWithStatus';
         const translated = t(conflictKey, { conflicts: formattedConflicts.join(', ') });
         if (
           typeof translated === 'string' &&

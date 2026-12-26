@@ -1,4 +1,5 @@
 /** serialized-unit receipt, checkout and reversal lifecycle. */
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
@@ -12,6 +13,8 @@ import { getDatabase } from '../db/index.js';
 import {
   auditLogs,
   companies,
+  devices,
+  idempotencyKeys,
   inventoryBalances,
   inventoryMovements,
   productSerials,
@@ -36,11 +39,15 @@ import { receiveProductSerialUnits } from '../services/product-serials.js';
 import { computeProfitInventoryShrinkage } from '../services/reports/profit-shrinkage.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
 import { appRouter } from '../trpc/router.js';
-import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
+import { TRANSACTIONAL_COMPLETION_REQUIRED_KINDS } from '../trpc/middleware/commandEnvelope.js';
+import { hashCommandRequest } from '../services/idempotency/keyHasher.js';
+import { freshCriticalContext, makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 
 let server: PuntovivoServer;
 let tenantId: string;
 let userId: string;
+let userEmail: string;
+let deviceId: string;
 let siteId: string;
 let baseUnitId: string;
 let boxUnitId: string;
@@ -121,6 +128,7 @@ beforeAll(async () => {
   if (!seededUser) throw new Error('Expected seeded admin user');
   tenantId = seededUser.tenantId;
   userId = seededUser.id;
+  userEmail = seededUser.email;
 
   const seededSite = await db
     .select()
@@ -143,6 +151,7 @@ beforeAll(async () => {
     kind: 'web',
     name: 'product-serials.test',
   });
+  deviceId = registration.deviceId;
   fresh = makeFreshContextFactory({
     db,
     serverApp: server.app,
@@ -1234,5 +1243,193 @@ describe('reactivación de series devueltas al proveedor y marcación como defec
         .prepare("UPDATE product_serial_events SET reason = 'alterado' WHERE product_serial_id = ?")
         .run(serialOne.id)
     ).toThrow(/product_serial_events is immutable/);
+  });
+
+  it('protege productSerials.markDefective con sobre de comando crítico, repetición idempotente y cerco de identidad', async () => {
+    expect(TRANSACTIONAL_COMPLETION_REQUIRED_KINDS.has('productSerials.markDefective')).toBe(true);
+    const product = await createTrackedProduct('sobre-critico');
+    const received = await receiveSerials(product.id, ['Serie-Sobre-Uno', 'Serie-Sobre-Dos'], 50);
+    const firstSerialId = received.items[0]!.id;
+    const secondSerialId = received.items[1]!.id;
+
+    // 1. Sin sobre de comando rechaza con MISSING_COMMAND_ENVELOPE
+    const noEnvelopeCtx = fresh();
+    delete (noEnvelopeCtx.req.headers as Record<string, string>)['x-puntovivo-envelope'];
+    await expect(
+      appRouter.createCaller(noEnvelopeCtx).productSerials.markDefective({
+        serialId: firstSerialId,
+        reason: 'Sin sobre de comando',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'MISSING_COMMAND_ENVELOPE' } });
+
+    // 2. Reintento con el mismo sobre devuelve el resultado en caché sin descontar stock dos veces
+    const replayEnvelope = {
+      operationId: randomUUID(),
+      idempotencyKey: randomUUID(),
+      clientCreatedAt: new Date().toISOString(),
+    };
+    const replayCtxA = freshCriticalContext({
+      db: getDatabase(),
+      serverApp: server.app,
+      tenantId,
+      userId,
+      email: userEmail,
+      role: 'admin',
+      siteId,
+      deviceId,
+      envelope: replayEnvelope,
+    });
+    const replayCtxB = freshCriticalContext({
+      db: getDatabase(),
+      serverApp: server.app,
+      tenantId,
+      userId,
+      email: userEmail,
+      role: 'admin',
+      siteId,
+      deviceId,
+      envelope: replayEnvelope,
+    });
+    const firstResult = await appRouter.createCaller(replayCtxA).productSerials.markDefective({
+      serialId: firstSerialId,
+      reason: 'Reintento tras corte de red',
+    });
+    const replayedResult = await appRouter.createCaller(replayCtxB).productSerials.markDefective({
+      serialId: firstSerialId,
+      reason: 'Reintento tras corte de red',
+    });
+    expect(replayedResult).toEqual(firstResult);
+    expect(getProductStockTotal(getDatabase(), tenantId, product.id)).toBe(1);
+
+    // Auditoría y outbox llevan operationId e idempotencyKey del sobre
+    const audit = getDatabase()
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.action, 'inventory.serial.mark_defective'),
+          eq(auditLogs.operationId, replayEnvelope.operationId)
+        )
+      )
+      .get();
+    expect(audit).toBeDefined();
+    const outboxRows = getDatabase()
+      .select()
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, tenantId),
+          eq(syncOutbox.idempotencyKey, replayEnvelope.idempotencyKey)
+        )
+      )
+      .all();
+    expect(outboxRows.length).toBeGreaterThanOrEqual(3);
+
+    // 3. Una reserva activa en processing con el mismo hash bloquea con COMMAND_IN_PROGRESS
+    const busyKey = randomUUID();
+    const nowIso = new Date().toISOString();
+    const currentDevice = getDatabase()
+      .select()
+      .from(devices)
+      .where(eq(devices.id, deviceId))
+      .get()!;
+    expect(currentDevice.activeUserId).toBe(userId);
+    const busyInput = {
+      serialId: secondSerialId,
+      reason: 'Solicitud mientras otra está en curso',
+    };
+    const busyRequestHash = hashCommandRequest({
+      input: busyInput,
+      siteId,
+      actor: {
+        userId,
+        role: 'admin',
+        sessionVersion: null,
+        deviceIdentityVersion: currentDevice.identityVersion,
+      },
+    });
+    getDatabase()
+      .insert(idempotencyKeys)
+      .values({
+        id: nanoid(),
+        tenantId,
+        deviceId,
+        idempotencyKey: busyKey,
+        operationKind: 'productSerials.markDefective',
+        requestHash: busyRequestHash,
+        status: 'processing',
+        lockedAt: nowIso,
+        createdAt: nowIso,
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      })
+      .run();
+    const busyCtx = freshCriticalContext({
+      db: getDatabase(),
+      serverApp: server.app,
+      tenantId,
+      userId,
+      email: userEmail,
+      role: 'admin',
+      siteId,
+      deviceId,
+      envelope: {
+        operationId: randomUUID(),
+        idempotencyKey: busyKey,
+        clientCreatedAt: nowIso,
+      },
+    });
+    await expect(
+      appRouter.createCaller(busyCtx).productSerials.markDefective(busyInput)
+    ).rejects.toMatchObject({ cause: { errorCode: 'COMMAND_IN_PROGRESS' } });
+
+    // 4. Un sessionVersion obsoleto rechaza con AUTH_IDENTITY_CHANGED dentro de la transacción y revierte cambios
+    const currentUser = getDatabase().select().from(users).where(eq(users.id, userId)).get()!;
+    const staleCtx = freshCriticalContext({
+      db: getDatabase(),
+      serverApp: server.app,
+      tenantId,
+      userId,
+      email: userEmail,
+      role: 'admin',
+      sessionVersion: currentUser.sessionVersion + 99,
+      siteId,
+      deviceId,
+    });
+    await expect(
+      appRouter.createCaller(staleCtx).productSerials.markDefective({
+        serialId: secondSerialId,
+        reason: 'Sesión desactualizada',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'AUTH_IDENTITY_CHANGED' } });
+    expect(getProductStockTotal(getDatabase(), tenantId, product.id)).toBe(1);
+    const stillInStock = getDatabase()
+      .select({ status: productSerials.status })
+      .from(productSerials)
+      .where(eq(productSerials.id, secondSerialId))
+      .get()!;
+    expect(stillInStock.status).toBe('in_stock');
+  });
+
+  it('registra nota del sistema traducible al anular compra sin motivo personalizado', async () => {
+    const { providerId } = await createProviderAndSecondSite();
+    const product = await createTrackedProduct('nota-anulacion');
+    const purchase = await caller().purchases.create({
+      providerId,
+      items: [
+        {
+          productId: product.id,
+          unitId: baseUnitId,
+          quantity: 1,
+          costPerUnit: 30,
+          serialNumbers: ['Serie-Anul-Nota'],
+        },
+      ],
+    });
+    await caller().purchases.void({ id: purchase.id });
+
+    const lookup = await caller().productSerials.lookup({ serialNumber: 'Serie-Anul-Nota' });
+    const voidEvent = lookup.items[0]!.events.find(e => e.eventType === 'returned_to_supplier');
+    expect(voidEvent?.reason).toBe(`Voided purchase ${purchase.purchaseNumber}`);
   });
 });

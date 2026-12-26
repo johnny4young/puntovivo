@@ -84,7 +84,6 @@
     "PRODUCT_SERIAL_TRACKING_CONFLICT": "Serial tracking cannot be combined with lot or fractional tracking.",
     "PRODUCT_SERIAL_UNIT_EQUIVALENCE_REQUIRED": "Every sale unit for a serialized product must represent exactly one base unit.",
     "PRODUCT_SERIAL_DUPLICATE": "One or more serial numbers already exist.",
-    "PRODUCT_SERIAL_DUPLICATE_WITH_STATUS": "Serial numbers already exist: {{conflicts}}.",
     "PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED": "Serialized products must use whole base-unit quantities.",
     "PRODUCT_SERIAL_SELECTION_REQUIRED": "Select exactly one serial number for every serialized unit.",
     "PRODUCT_SERIAL_UNAVAILABLE": "A selected serial is no longer available at this site.",
@@ -353,6 +352,7 @@
     "VAT_RATE_NAME_DUPLICATE": "A tax rate with that name already exists.",
     "PROFIT_REPORT_FORBIDDEN": "Only administrators can see profitability unless managers are enabled in Company settings."
   },
+  "serialDuplicateWithStatus": "Serial numbers already exist: {{conflicts}}.",
   "serialStatuses": {
     "in_stock": "In stock",
     "in_transit": "In transit",

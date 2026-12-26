@@ -745,6 +745,7 @@ export function markProductSerialDefective(
     serialId: string;
     reason: string;
     actorId: string;
+    operationId?: string | undefined;
     now: string;
     syncContext?: EnqueueSyncContext | undefined;
   }
@@ -940,6 +941,7 @@ export function markProductSerialDefective(
       movementId,
       unitCost: serial.unitCost,
     },
+    ...(input.operationId ? { operationId: input.operationId } : {}),
   });
 
   return updated;

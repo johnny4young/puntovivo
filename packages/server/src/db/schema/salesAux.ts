@@ -252,8 +252,8 @@ export const productSerials = sqliteTable(
     productId: text('product_id')
       .notNull()
       .references(() => products.id, { onDelete: 'restrict' }),
-    // immutable receiving provenance when the unit entered through
-    // procurement. Legacy/manual inventory receipts remain null.
+    // Active procurement provenance for the current receipt cycle; updated or
+    // cleared on reactivation while product_serial_events keeps immutable history.
     sourcePurchaseItemId: text('source_purchase_item_id').references(() => purchaseItems.id, {
       onDelete: 'restrict',
     }),

@@ -22,6 +22,8 @@ import { canViewProductCost } from '../../services/products/product-read.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import { assertTenantSite } from '../../services/devices/authority/helpers.js';
 import { router } from '../init.js';
+import { asCriticalCommandContext } from '../middleware/commandEnvelope.js';
+import { criticalCommandManagerOrAdminProcedure } from '../middleware/criticalCommand.js';
 import { tenantProcedure } from '../middleware/tenant.js';
 import { managerOrAdminProcedure } from '../middleware/roles.js';
 import {
@@ -155,21 +157,30 @@ export const productSerialsRouter = router({
       return { ...result, count: result.items.length };
     }),
 
-  markDefective: managerOrAdminProcedure
+  markDefective: criticalCommandManagerOrAdminProcedure
     .input(markProductSerialDefectiveInput)
     .mutation(({ ctx, input }) => {
+      const criticalCtx = asCriticalCommandContext(ctx);
       const now = new Date().toISOString();
-      return ctx.db.transaction(
+      return criticalCtx.db.transaction(
         tx => {
-          const syncContext = { ...ctx, db: tx as unknown as typeof ctx.db };
-          return markProductSerialDefective(tx as unknown as typeof ctx.db, {
-            tenantId: ctx.tenantId,
+          const syncContext = {
+            db: tx as unknown as typeof criticalCtx.db,
+            tenantId: criticalCtx.tenantId,
+            envelope: criticalCtx.envelope,
+            deviceId: criticalCtx.deviceId,
+          };
+          const updated = markProductSerialDefective(tx as unknown as typeof criticalCtx.db, {
+            tenantId: criticalCtx.tenantId,
             serialId: input.serialId,
             reason: input.reason,
-            actorId: ctx.user!.id,
+            actorId: criticalCtx.user.id,
+            operationId: criticalCtx.envelope.operationId,
             now,
             syncContext,
           });
+          criticalCtx.completeInTransaction(tx as unknown as typeof criticalCtx.db, updated);
+          return updated;
         },
         { behavior: 'immediate' }
       );
@@ -208,8 +219,16 @@ export const productSerialsRouter = router({
         ? []
         : item.events.map(event =>
             ctx.pairedSiteId && event.siteId !== ctx.pairedSiteId
-              ? { ...event, purchaseId: null, purchaseNumber: null, reason: null }
-              : event
+              ? {
+                  ...event,
+                  unitCost: null as number | null,
+                  purchaseId: null,
+                  purchaseNumber: null,
+                  reason: null,
+                  actorId: null,
+                  actorName: null,
+                }
+              : { ...event, unitCost: event.unitCost as number | null }
           ),
       canMarkDefective:
         canManageSerials &&

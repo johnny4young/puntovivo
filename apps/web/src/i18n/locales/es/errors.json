@@ -84,7 +84,6 @@
     "PRODUCT_SERIAL_TRACKING_CONFLICT": "El control de series no puede combinarse con lotes ni venta fraccionada.",
     "PRODUCT_SERIAL_UNIT_EQUIVALENCE_REQUIRED": "Cada unidad de venta de un producto con series debe representar exactamente una unidad base.",
     "PRODUCT_SERIAL_DUPLICATE": "Uno o más números de serie ya existen.",
-    "PRODUCT_SERIAL_DUPLICATE_WITH_STATUS": "Series ya existentes: {{conflicts}}.",
     "PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED": "Los productos con serie deben usar cantidades enteras de la unidad base.",
     "PRODUCT_SERIAL_SELECTION_REQUIRED": "Seleccione exactamente una serie por cada unidad con serie.",
     "PRODUCT_SERIAL_UNAVAILABLE": "Una serie seleccionada ya no está disponible en esta sede.",
@@ -353,6 +352,7 @@
     "VAT_RATE_NAME_DUPLICATE": "Ya existe una tarifa de impuesto con ese nombre.",
     "PROFIT_REPORT_FORBIDDEN": "Solo los administradores pueden ver la rentabilidad, salvo que se habilite para gerentes en la configuración de la empresa."
   },
+  "serialDuplicateWithStatus": "Series ya existentes: {{conflicts}}.",
   "serialStatuses": {
     "in_stock": "En stock",
     "in_transit": "En tránsito",

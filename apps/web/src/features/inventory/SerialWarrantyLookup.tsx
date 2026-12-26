@@ -8,12 +8,14 @@ import {
   invalidateCommittedGroups,
 } from '@/lib/invalidateGroups';
 import { onErrorToast } from '@/lib/mutationHelpers';
+import { formatSystemNote } from '@/lib/systemNotes';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
+import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatCurrency } from '@/lib/utils';
 
 export function SerialWarrantyLookup() {
-  const { t } = useTranslation(['inventory', 'errors']);
+  const { t } = useTranslation(['inventory', 'errors', 'common']);
   const utils = trpc.useUtils();
   const toast = useToast();
   const [draft, setDraft] = useState('');
@@ -31,7 +33,7 @@ export function SerialWarrantyLookup() {
     }
   );
 
-  const markDefectiveMutation = trpc.productSerials.markDefective.useMutation({
+  const markDefectiveMutation = useCriticalMutation('productSerials.markDefective', {
     onSuccess: async () => {
       setDefectiveTargetId(null);
       setDefectiveReason('');
@@ -272,7 +274,9 @@ export function SerialWarrantyLookup() {
                         )}
                         {event.reason &&
                           event.reason !== `Purchase ${event.purchaseNumber ?? ''}` && (
-                            <span className="text-xs text-secondary-600">· {event.reason}</span>
+                            <span className="text-xs text-secondary-600">
+                              · {formatSystemNote(event.reason, t)}
+                            </span>
                           )}
                       </div>
                       <div className="flex items-baseline gap-3 text-xs text-secondary-600">

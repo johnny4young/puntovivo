@@ -74,18 +74,61 @@ describe('resetTenantBySlug', () => {
       .get(seeded.tenantId) as
       { sale_item_id: string; product_id: string; site_id: string } | undefined;
     expect(serializedSaleLine).toBeDefined();
+    const seededPurchaseLine = sqlite
+      .prepare(
+        `SELECT pi.id AS purchase_item_id, pi.product_id, p.site_id
+         FROM purchase_items pi
+         JOIN purchases p ON p.id = pi.purchase_id
+         WHERE p.tenant_id = ?
+         LIMIT 1`
+      )
+      .get(seeded.tenantId) as
+      { purchase_item_id: string; product_id: string; site_id: string } | undefined;
+    let purchaseLine = seededPurchaseLine;
+    if (!purchaseLine) {
+      const unitRow = sqlite
+        .prepare('SELECT id FROM units WHERE tenant_id = ? LIMIT 1')
+        .get(seeded.tenantId) as { id: string };
+      sqlite
+        .prepare(
+          `INSERT INTO providers (id, tenant_id, name, created_at, updated_at)
+           VALUES (?, ?, 'Reset Provider', '2026-07-14T00:00:00.000Z', '2026-07-14T00:00:00.000Z')`
+        )
+        .run('reset-provider', seeded.tenantId);
+      sqlite
+        .prepare(
+          `INSERT INTO purchases
+            (id, tenant_id, site_id, purchase_number, provider_id, status, subtotal, total, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, 'Reset-Pur-One', 'reset-provider', 'completed', 10, 10, ?, '2026-07-14T00:00:00.000Z', '2026-07-14T00:00:00.000Z')`
+        )
+        .run('reset-purchase', seeded.tenantId, serializedSaleLine!.site_id, user.id);
+      sqlite
+        .prepare(
+          `INSERT INTO purchase_items
+            (id, purchase_id, product_id, unit_id, quantity, cost_per_unit, total)
+           VALUES (?, 'reset-purchase', ?, ?, 1, 10, 10)`
+        )
+        .run('reset-purchase-item', serializedSaleLine!.product_id, unitRow.id);
+      purchaseLine = {
+        purchase_item_id: 'reset-purchase-item',
+        product_id: serializedSaleLine!.product_id,
+        site_id: serializedSaleLine!.site_id,
+      };
+    }
+
     sqlite
       .prepare(
         `INSERT INTO product_serials
-          (id, tenant_id, current_site_id, product_id, serial_number, status, sale_item_id)
-         VALUES (?, ?, ?, ?, ?, 'sold', ?)`
+          (id, tenant_id, current_site_id, product_id, source_purchase_item_id, serial_number, status, sale_item_id)
+         VALUES (?, ?, ?, ?, ?, ?, 'sold', ?)`
       )
       .run(
         'reset-product-serial',
         seeded.tenantId,
         serializedSaleLine!.site_id,
         serializedSaleLine!.product_id,
-        'RESET-SERIAL-1',
+        purchaseLine.purchase_item_id,
+        'Reset-Serial-One',
         serializedSaleLine!.sale_item_id
       );
     sqlite
@@ -99,21 +142,22 @@ describe('resetTenantBySlug', () => {
         seeded.tenantId,
         serializedSaleLine!.sale_item_id,
         'reset-product-serial',
-        'RESET-SERIAL-1'
+        'Reset-Serial-One'
       );
     sqlite
       .prepare(
         `INSERT INTO product_serial_events
-          (id, tenant_id, product_serial_id, product_id, site_id, serial_number, event_type, next_status, unit_cost, occurred_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'received', 'in_stock', 10, ?, ?)`
+          (id, tenant_id, product_serial_id, product_id, site_id, serial_number, event_type, next_status, unit_cost, purchase_item_id, occurred_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'received', 'in_stock', 10, ?, ?, ?)`
       )
       .run(
         'reset-serial-event',
         seeded.tenantId,
         'reset-product-serial',
-        serializedSaleLine!.product_id,
-        serializedSaleLine!.site_id,
-        'RESET-SERIAL-1',
+        purchaseLine.product_id,
+        purchaseLine.site_id,
+        'Reset-Serial-One',
+        purchaseLine.purchase_item_id,
         '2026-07-14T00:00:00.000Z',
         '2026-07-14T00:00:00.000Z'
       );

@@ -1379,9 +1379,18 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     });
     const serialId = purchase.items[0]!.serials[0]!.id;
 
-    const pairedSiteA = appRouter.createCaller(
-      await makeContext({ siteIdHeader: siteAId, deviceIdHeader: pairedDeviceAId })
+    const pairedSiteACtx = await makeContext({
+      siteIdHeader: siteAId,
+      deviceIdHeader: pairedDeviceAId,
+    });
+    (pairedSiteACtx.req.headers as Record<string, string>)['x-puntovivo-envelope'] = JSON.stringify(
+      {
+        operationId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        clientCreatedAt: new Date().toISOString(),
+      }
     );
+    const pairedSiteA = appRouter.createCaller(pairedSiteACtx);
 
     // Terminal emparejada en sede A no puede marcar defectuosa una serie de sede B
     await expect(
@@ -1392,23 +1401,36 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     // Serie inexistente sigue devolviendo PRODUCT_SERIAL_NOT_FOUND
+    const pairedSiteAMissingCtx = await makeContext({
+      siteIdHeader: siteAId,
+      deviceIdHeader: pairedDeviceAId,
+    });
+    (pairedSiteAMissingCtx.req.headers as Record<string, string>)['x-puntovivo-envelope'] =
+      JSON.stringify({
+        operationId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        clientCreatedAt: new Date().toISOString(),
+      });
     await expect(
-      pairedSiteA.productSerials.markDefective({
+      appRouter.createCaller(pairedSiteAMissingCtx).productSerials.markDefective({
         serialId: 'serial-inexistente-id',
         reason: 'Serie que no existe',
       })
     ).rejects.toMatchObject({ cause: { errorCode: 'PRODUCT_SERIAL_NOT_FOUND' } });
 
-    // Lookup desde terminal emparejada en sede A enmascara compra y motivo de sede B y deshabilita acción
+    // Lookup desde terminal emparejada en sede A enmascara compra, motivo, costo y actor de sede B
     const lookup = await pairedSiteA.productSerials.lookup({ serialNumber: 'Norte-Serie-Uno' });
     expect(lookup.items).toHaveLength(1);
     const entry = lookup.items[0]!;
     expect(entry.canMarkDefective).toBe(false);
     expect(entry.events.length).toBeGreaterThanOrEqual(1);
     for (const event of entry.events) {
+      expect(event.unitCost).toBeNull();
       expect(event.purchaseId).toBeNull();
       expect(event.purchaseNumber).toBeNull();
       expect(event.reason).toBeNull();
+      expect(event.actorId).toBeNull();
+      expect(event.actorName).toBeNull();
     }
     expect(JSON.stringify(lookup)).not.toContain(purchase.purchaseNumber);
   });

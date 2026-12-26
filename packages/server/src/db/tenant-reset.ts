@@ -42,16 +42,26 @@ function getTenantTablesInDeleteOrder(sqlite: Database.Database): string[] {
       return columns.some(column => column.name === 'tenant_id');
     });
   const tenantTableSet = new Set(tenantTables);
+  const bridgeTables = tableNames
+    .map(row => row.name)
+    .filter(name => !tenantTableSet.has(name) && name !== 'tenants');
+  const bridgeTableSet = new Set(bridgeTables);
   const childrenByParent = new Map<string, Set<string>>();
+  const foreignKeysByTable = new Map<string, SqliteForeignKeyRow[]>();
 
+  for (const table of [...tenantTables, ...bridgeTables]) {
+    foreignKeysByTable.set(
+      table,
+      sqlite
+        .prepare(`PRAGMA foreign_key_list(${quoteIdentifier(table)})`)
+        .all() as SqliteForeignKeyRow[]
+    );
+  }
   for (const table of tenantTables) {
     childrenByParent.set(table, new Set());
   }
   for (const child of tenantTables) {
-    const foreignKeys = sqlite
-      .prepare(`PRAGMA foreign_key_list(${quoteIdentifier(child)})`)
-      .all() as SqliteForeignKeyRow[];
-    for (const foreignKey of foreignKeys) {
+    for (const foreignKey of foreignKeysByTable.get(child) ?? []) {
       // self-references are cleared inside the reset transaction
       // before deletion. They therefore do not create a cross-table ordering
       // edge (which would only manufacture a cycle here).
@@ -61,25 +71,54 @@ function getTenantTablesInDeleteOrder(sqlite: Database.Database): string[] {
     }
   }
 
-  // Join/detail tables often omit tenant_id and are removed by a CASCADE
-  // from their tenant-owned parent. If they also hold NO ACTION references
-  // to another tenant table, the cascading parent must be deleted first.
-  // Example: transfer_order_items cascades from transfer_orders but points to
-  // products with NO ACTION, so transfer_orders must precede products.
-  for (const { name: bridgeTable } of tableNames) {
-    if (tenantTableSet.has(bridgeTable) || bridgeTable === 'tenants') continue;
-    const foreignKeys = sqlite
-      .prepare(`PRAGMA foreign_key_list(${quoteIdentifier(bridgeTable)})`)
-      .all() as SqliteForeignKeyRow[];
-    const cascadingParents = foreignKeys
-      .filter(key => key.on_delete.toUpperCase() === 'CASCADE' && tenantTableSet.has(key.table))
-      .map(key => key.table);
-    const blockingParents = foreignKeys
+  // Join/detail tables often omit tenant_id and are removed by a CASCADE from
+  // their tenant-owned parent. Resolve each bridge's cascading tenant ancestors
+  // so both bridge->tenant blocking FKs and tenant->bridge FKs are deleted first.
+  const cascadingParentsByBridge = new Map<string, Set<string>>();
+  const resolveCascadingTenantParents = (
+    bridgeTable: string,
+    seen = new Set<string>()
+  ): Set<string> => {
+    const cached = cascadingParentsByBridge.get(bridgeTable);
+    if (cached) return cached;
+    const parents = new Set<string>();
+    if (seen.has(bridgeTable)) return parents;
+    seen.add(bridgeTable);
+    for (const key of foreignKeysByTable.get(bridgeTable) ?? []) {
+      if (key.on_delete.toUpperCase() !== 'CASCADE') continue;
+      if (tenantTableSet.has(key.table)) {
+        parents.add(key.table);
+      } else if (bridgeTableSet.has(key.table)) {
+        for (const ancestor of resolveCascadingTenantParents(key.table, seen)) {
+          parents.add(ancestor);
+        }
+      }
+    }
+    cascadingParentsByBridge.set(bridgeTable, parents);
+    return parents;
+  };
+
+  for (const bridgeTable of bridgeTables) {
+    const cascadingParents = resolveCascadingTenantParents(bridgeTable);
+    const blockingParents = (foreignKeysByTable.get(bridgeTable) ?? [])
       .filter(key => key.on_delete.toUpperCase() !== 'CASCADE' && tenantTableSet.has(key.table))
       .map(key => key.table);
     for (const blockingParent of blockingParents) {
       for (const cascadingParent of cascadingParents) {
-        childrenByParent.get(blockingParent)?.add(cascadingParent);
+        if (blockingParent !== cascadingParent) {
+          childrenByParent.get(blockingParent)?.add(cascadingParent);
+        }
+      }
+    }
+  }
+
+  for (const child of tenantTables) {
+    for (const foreignKey of foreignKeysByTable.get(child) ?? []) {
+      if (!bridgeTableSet.has(foreignKey.table)) continue;
+      for (const cascadingParent of resolveCascadingTenantParents(foreignKey.table)) {
+        if (child !== cascadingParent) {
+          childrenByParent.get(cascadingParent)?.add(child);
+        }
       }
     }
   }
