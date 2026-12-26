@@ -478,6 +478,8 @@ export const comprehensiveDayCloseReportOutput = z.object({
   adjustments: z.object({
     voids: z.object({ count: z.number().int().nonnegative(), amount: money }),
     refunds: z.object({ count: z.number().int().nonnegative(), amount: money }),
+    /** Optional so snapshots signed before discards were counted stay hash-valid. */
+    discards: z.object({ count: z.number().int().nonnegative(), amount: money }).optional(),
   }),
   anomalies: z.object({
     total: z.number().int().nonnegative(),

@@ -103,6 +103,8 @@ export interface ManagerApprovalClaim {
   approverId: string;
   approvedResourceType: string;
   approvedResourceId: string;
+  reason: string;
+  approvedAmount: number | undefined;
 }
 
 interface ClaimManagerApprovalArgs {
@@ -256,6 +258,8 @@ export function claimManagerApprovalGrant(args: ClaimManagerApprovalArgs): Manag
     approverId: request.decidedBy,
     approvedResourceType: args.resourceType,
     approvedResourceId: args.resourceId,
+    reason: request.reason,
+    approvedAmount: request.summary.amount,
   };
 }
 

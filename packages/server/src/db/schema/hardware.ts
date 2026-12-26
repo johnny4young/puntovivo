@@ -142,7 +142,8 @@ export type NewSitePeripheralRow = typeof sitePeripherals.$inferInsert;
  * Closed list of hardware outbox lifecycle states. Mirror of the fiscal
  * outbox enum but with `printed` / `failed` instead of accepted / rejected
  * because the printer doesn't issue a verdict — it either flushed bytes
- * to the device or it didn't.
+ * to the device or it didn't. `cancelled` closes a kitchen comanda whose
+ * lines were all voided, so it must not print.
  */
 export const hardwareOutboxStatusEnum = [
   'queued',
@@ -151,6 +152,7 @@ export const hardwareOutboxStatusEnum = [
   'failed',
   'retrying',
   'dead_letter',
+  'cancelled',
 ] as const;
 export type HardwareOutboxStatus = (typeof hardwareOutboxStatusEnum)[number];
 

@@ -136,8 +136,9 @@ export type AuditLogAction =
   | 'loss_prevention.alert.acknowledged'
   | 'cash_drawer.open'
   | 'sale.price_override'
-  // park-and-resume (including discard metadata flag).
+  // park-and-resume (older discards were stored as a sale.park flag).
   | 'sale.park'
+  | 'sale.discard'
   | 'sale.resume'
   | 'sale.carry_over'
   // receipt reprint.

@@ -139,6 +139,28 @@ describe('DeviceHealthPanel', () => {
     expect(screen.getByText(/print-receipt/)).toBeInTheDocument();
   });
 
+  it('muestra una comanda cancelada solo en la lista completa, sin contarla como problema', () => {
+    mockOutboxRows = [
+      {
+        id: 'h-3',
+        kind: 'print-kitchen-ticket',
+        status: 'cancelled',
+        attempts: 1,
+        peripheralId: 'p-1',
+        lastError: null,
+        createdAt: '2026-05-05T11:00:00.000Z',
+        updatedAt: '2026-05-05T11:00:00.000Z',
+      },
+    ];
+
+    render(<DeviceHealthPanel />);
+    expect(screen.getByText(/No hardware jobs are currently failing/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('device-outbox-toggle'));
+
+    expect(screen.getByText('Cancelled')).toBeInTheDocument();
+  });
+
   it('fires the admin retry mutation and refreshes the attention queue', async () => {
     mockOutboxRows = [
       {

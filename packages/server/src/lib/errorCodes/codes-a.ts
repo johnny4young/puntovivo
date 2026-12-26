@@ -674,6 +674,10 @@ export const SERVER_ERROR_CODES_A = {
   // ---  park-and-resume ---
   /** Suspend/discard target is not in status='draft'. */
   SALE_DRAFT_REQUIRED: 'SALE_DRAFT_REQUIRED',
+  /** Discarding a prepared or prechecked draft needs a written reason. */
+  SALE_DISCARD_REASON_REQUIRED: 'SALE_DISCARD_REASON_REQUIRED',
+  /** The approval for a discard must be asked for and used at the draft's site. */
+  SALE_DISCARD_SITE_MISMATCH: 'SALE_DISCARD_SITE_MISMATCH',
   /** Resume target has no suspension metadata. */
   SALE_NOT_SUSPENDED: 'SALE_NOT_SUSPENDED',
   /** Resume/discard attempted by a non-owner cashier without manager override. */

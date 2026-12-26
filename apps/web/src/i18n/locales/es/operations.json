@@ -346,7 +346,8 @@
         "printed": "Impreso",
         "failed": "Falló",
         "retrying": "Reintentando",
-        "dead_letter": "Dead letter"
+        "dead_letter": "Dead letter",
+        "cancelled": "Cancelado"
       },
       "emptyState": {
         "all": "No hay filas en la cola de hardware.",

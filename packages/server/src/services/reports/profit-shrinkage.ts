@@ -79,6 +79,8 @@ function classifyShrinkageReason(
 ): InventoryShrinkageReason {
   // References carry generated ids, so only the server-owned prefix is read from them.
   if (reference?.startsWith('inventory-count:')) return 'shrinkage';
+  // The notes hold why the check was dropped, not what happened to the food.
+  if (reference?.startsWith('sale-discard:')) return 'shrinkage';
   const text = notes ?? '';
   if (EXPIRY_PATTERN.test(text)) return 'expiry';
   if (DAMAGE_PATTERN.test(text)) return 'damage';

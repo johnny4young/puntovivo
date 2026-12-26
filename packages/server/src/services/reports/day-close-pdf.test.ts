@@ -195,6 +195,29 @@ describe('day-close PDF renderer', () => {
     expect(textEn).not.toContain('Transfer confirmations');
   });
 
+  it('imprime las cuentas descartadas solo cuando el cierre las trae', async () => {
+    const withDiscards = {
+      ...report,
+      adjustments: { ...report.adjustments, discards: { count: 2, amount: 43_210 } },
+    };
+    const print = async (source: ComprehensiveDayCloseReport) =>
+      extractPdfText(
+        await renderDayClosePdf({
+          tenantName: 'Puntovivo Test Store',
+          report: source,
+          reportHash: 'c'.repeat(64),
+          signedByName: 'María Manager',
+          signedAt: '2026-07-15T03:00:00.000Z',
+          signatureMethod: 'pin',
+          locale: locale('es'),
+        })
+      );
+    expect(await print(report)).not.toContain('Cuentas descartadas');
+    const text = await print(withDiscards);
+    expect(text).toContain('Cuentas descartadas');
+    expect(text).toContain('43.210');
+  });
+
   it('prints transfer confirmations, destination breakdown, and transfer warnings in ES and EN', async () => {
     const reportWithTransfers: ComprehensiveDayCloseReport = {
       ...report,

@@ -5,7 +5,7 @@
  *
  * @module trpc/routers/peripherals/actions
  */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { hardwareOutbox, sitePeripherals, tenants } from '../../../db/schema.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
@@ -14,6 +14,7 @@ import {
   buildSaleReceiptDocument,
 } from '../../../services/peripherals/index.js';
 import { enqueueHardware } from '../../../services/peripherals/enqueue-hardware.js';
+import { leavesPaperInDoubt, markedPayload } from '../../../services/kds/comanda-paper.js';
 import type {
   CashDrawerAdapter,
   ReceiptPrinterAdapter,
@@ -346,7 +347,7 @@ export const peripheralsActionProcedures = {
    * (`retrying` / `dead_letter` / `failed`) reset `attempts=0`,
    * clear `lastError`, move status back to `queued`, and clear
    * `nextRetryAt`/`claimToken`/`lockedAt`.
-   * `queued` / `submitting` / `printed` are no-ops so a drained
+   * `queued` / `submitting` / `printed` / `cancelled` are no-ops so a drained
    * row cannot be accidentally replayed. Admin-only — mirrors
    * `sync.retry` and `reports.fiscal.retryDocument`.
    */
@@ -354,7 +355,12 @@ export const peripheralsActionProcedures = {
     .input(retryHardwareOutboxInput)
     .mutation(async ({ ctx, input }) => {
       const existing = await ctx.db
-        .select({ id: hardwareOutbox.id, status: hardwareOutbox.status })
+        .select({
+          id: hardwareOutbox.id,
+          status: hardwareOutbox.status,
+          kind: hardwareOutbox.kind,
+          lastError: hardwareOutbox.lastError,
+        })
         .from(hardwareOutbox)
         .where(and(eq(hardwareOutbox.id, input.id), eq(hardwareOutbox.tenantId, ctx.tenantId)))
         .get();
@@ -378,11 +384,22 @@ export const peripheralsActionProcedures = {
           attempts: 0,
           nextRetryAt: null,
           lastError: null,
+          // The error cleared here may be the only trace that the comanda printed.
+          ...(existing.kind === 'print-kitchen-ticket' && leavesPaperInDoubt(existing.lastError)
+            ? { payload: markedPayload }
+            : {}),
           claimToken: null,
           lockedAt: null,
           updatedAt: now,
         })
-        .where(and(eq(hardwareOutbox.id, input.id), eq(hardwareOutbox.tenantId, ctx.tenantId)));
+        .where(
+          and(
+            eq(hardwareOutbox.id, input.id),
+            eq(hardwareOutbox.tenantId, ctx.tenantId),
+            // The worker may have claimed the row since the read; its result must stand.
+            inArray(hardwareOutbox.status, RETRYABLE)
+          )
+        );
       // Mirror of `sync.retry`: no fire-and-forget tick —
       // the next periodic worker tick (30s default) drains the
       // requeued row. Avoids re-failing the row immediately when

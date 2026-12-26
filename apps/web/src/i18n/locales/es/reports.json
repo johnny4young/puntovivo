@@ -199,6 +199,7 @@
       "balancedSessions": "Sesiones cuadradas",
       "openSessions": "Abiertas al terminar el día",
       "voids": "Anulaciones",
+      "discards": "Cuentas descartadas",
       "events_one": "{{count}} evento",
       "events_other": "{{count}} eventos"
     },

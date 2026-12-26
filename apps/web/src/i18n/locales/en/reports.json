@@ -199,6 +199,7 @@
       "balancedSessions": "Balanced sessions",
       "openSessions": "Open at day end",
       "voids": "Voids",
+      "discards": "Discarded checks",
       "events_one": "{{count}} event",
       "events_other": "{{count}} events"
     },

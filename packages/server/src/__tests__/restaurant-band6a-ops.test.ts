@@ -429,13 +429,19 @@ describe('Band 6A — Restaurant operational closure', () => {
     };
     expect(orderPayload.stationCode).toBe('grill');
     expect(orderPayload.ticketKind).toBe('order');
+    // Only a comanda that may be on paper needs a void ticket.
+    await db
+      .update(hardwareOutbox)
+      .set({ status: 'printed', nextRetryAt: null })
+      .where(eq(hardwareOutbox.id, outboxOrders[0]!.id));
     expect(orderPayload.stationPrinterConfig.host).toBe('192.168.1.55');
     // Starts with ESC @ init and ends with GS V 0 cut.
     expect(orderPayload.escposBytes.slice(0, 2)).toEqual(Array.from(ESCPOS_BYTES.INIT));
     expect(orderPayload.escposBytes.slice(-3)).toEqual(Array.from(ESCPOS_BYTES.CUT_FULL));
 
     // Discarding the draft enqueues a kitchen void ticket to the same station printer.
-    await manager().sales.discardDraft({ saleId: opened.id });
+    // The worker may already hold the comanda, which counts as prepared.
+    await manager().sales.discardDraft({ saleId: opened.id, reason: 'Customer left' });
     const voidJobs = db
       .select()
       .from(hardwareOutbox)

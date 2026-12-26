@@ -1265,6 +1265,7 @@
           "steps": [
             "El equipo de cocina visualiza las rondas entrantes por estación y avanza su estado de preparación en pantalla.",
             "Para clientes sin mesa use el canal Para llevar en POS Táctil sin ocupar una mesa física del salón.",
+            "Si descarta una cuenta con platos ya preparados o con la precuenta impresa, indique el motivo; el cajero necesita además la aprobación de un gerente. Los platos preparados se registran como merma y lo demás vuelve al inventario.",
             "Al final de la jornada verifique que no queden cuentas de mesa abiertas ni pedidos suspendidos antes de firmar el Cierre del día."
           ]
         }
@@ -1288,7 +1289,7 @@
         {
           "id": "restaurante-faq-kds-impresora",
           "q": "¿Que una comanda aparezca en KDS garantiza que se imprimió en la ticketera de cocina?",
-          "a": "No. La pantalla KDS lleva el estado local de preparación en pantalla, pero no certifica la salida física de papel en una impresora térmica. Pruebe siempre su impresora física aparte."
+          "a": "No. La pantalla KDS lleva el estado local de preparación en pantalla, pero no certifica la salida física de papel en una impresora térmica. Pruebe siempre su impresora física aparte. Si la impresora estuvo apagada, al volver imprime las comandas pendientes sin los platos anulados, y las que salen diez minutos o más después del pedido dicen IMPRESION TARDIA: verifique con el salón antes de prepararlas. El aviso de anulación sale solo si la comanda pudo haberse impreso y, si el plato se dividió entre cuentas, cuando ya ninguna cuenta conserva una parte."
         },
         {
           "id": "restaurante-faq-propinas",

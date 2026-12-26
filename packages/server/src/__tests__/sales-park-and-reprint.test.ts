@@ -944,14 +944,15 @@ describe('Sales park-and-resume + reprint ( / )', () => {
           and(
             eq(auditLogs.tenantId, tenantId),
             eq(auditLogs.resourceId, draft.id),
-            eq(auditLogs.action, 'sale.park')
+            eq(auditLogs.action, 'sale.discard')
           )
         )
         .orderBy(desc(auditLogs.createdAt))
         .get();
       expect(audit?.metadata).toMatchObject({
-        discarded: true,
+        controlled: false,
         reversedItems: 1,
+        writtenOffItems: 0,
       });
     });
 

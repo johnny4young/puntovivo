@@ -15,6 +15,10 @@ const RULES: ReadonlyArray<readonly [RegExp, Render]> = [
   [/^Return of sale (\S+)$/, (m, t) => t('common:systemNotes.refundedSale', { number: m[1] })],
   [/^Return \S+ for sale (\S+)$/, (m, t) => t('common:systemNotes.refundedSale', { number: m[1] })],
   [/^Voided sale (\S+)$/, (m, t) => t('common:systemNotes.voidedSale', { number: m[1] })],
+  [
+    /^Discarded prepared order (\S+): ([\s\S]+)$/,
+    (m, t) => t('common:systemNotes.discardedPrepared', { number: m[1], reason: m[2] }),
+  ],
   [/^Discarded draft (\S+)$/, (m, t) => t('common:systemNotes.discardedDraft', { number: m[1] })],
   [
     /^Purchase (\S+) · received from order (\S+)$/,

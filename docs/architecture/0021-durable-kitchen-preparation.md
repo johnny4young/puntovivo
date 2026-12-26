@@ -70,7 +70,8 @@ records atomically. Concurrent or repeated actions cannot silently overwrite
 later preparation. Whole-ticket ready is derived from non-voided line state.
 
 Recall reopens existing preparation; resend creates a notification event for the
-same ticket, not new food. The outbox uses the shared claim kernel with KDS-local
+same ticket, not new food. A recall does not erase the evidence that food was
+prepared, which a later discard of the check still reads. The outbox uses the shared claim kernel with KDS-local
 claim-token fencing around delivery/completion. A bounded worker recovers stale
 claims, isolates malformed payloads, yields between tenant batches and drains
 on shutdown. It starts only when the server listens, including the backend
@@ -81,6 +82,20 @@ repeat an invalidation, which is safe because clients reread persisted state.
 Delivery acknowledgement means the local realtime broadcaster accepted the
 invalidation, not that a physical kitchen screen or printer received it. Board
 polling/reconnect remains necessary. This is not a hardware delivery guarantee.
+
+Paper is checked against the same persisted state. Just before a queued comanda
+prints, the hardware worker rereads its lines: voided lines are left out, a
+fully voided comanda ends as `cancelled`, and one that prints ten minutes or
+more after the order says so. A shared dish stays on the comanda while any open
+or paid check keeps a share of it, even if the check holding its kitchen line
+was discarded. A share returned in full no longer counts, but a return never
+prints a void ticket by itself. The void ticket for that dish waits until its
+last share is discarded or voided. It is then skipped only when every copy is
+known not to have reached the paper; any doubt keeps it. A dish counts as split
+without links only when the audit log proves such a split at its table service,
+never because the same product was sold elsewhere. While one of those
+untraceable shares may be open or paid, both the void ticket and the comanda
+print.
 
 ### Historical evidence
 

@@ -161,6 +161,8 @@
     "SALE_WITHOUT_ITEMS": "The sale has no line items to process.",
     "SALE_REVERSAL_PRODUCT_MISSING": "A product from the sale could not be found while reversing stock.",
     "SALE_DRAFT_REQUIRED": "This action is only available for draft sales.",
+    "SALE_DISCARD_REASON_REQUIRED": "Enter a reason of at least 3 characters to discard this check.",
+    "SALE_DISCARD_SITE_MISMATCH": "This check belongs to another site. Switch to that site to discard it.",
     "SALE_NOT_SUSPENDED": "This sale is not suspended.",
     "SALE_SUSPEND_OWNERSHIP_REQUIRED": "Only the cashier who created or suspended this sale can park, resume, or discard it.",
     "SALE_PRICE_TIER_MISMATCH": "The selected price tier no longer matches this saved sale. Resume it again before charging.",

@@ -47,7 +47,7 @@ import {
   toInventoryCents,
 } from '../../services/inventory-valuation.js';
 
-const EPSILON = 1e-8;
+export const EPSILON = 1e-8;
 
 export type ReturnDestination = 'original' | 'store_credit';
 

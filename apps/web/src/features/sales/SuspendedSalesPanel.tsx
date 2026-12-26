@@ -9,7 +9,7 @@
  * - Resume: calls `sales.resume` and lets the parent (SalesPage)
  * hydrate the returned items into a fresh workspace via
  * `useCartWorkspaceStore.hydrateFromResumed`.
- * - Discard: opens a ConfirmModal, then calls `sales.discardDraft`.
+ * - Discard: opens a DiscardDraftDialog, which calls `sales.discardDraft`.
  * makes that server-side procedure reverse stock so
  * cancelling a parked sale no longer leaks inventory.
  *
@@ -30,7 +30,6 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { ConfirmModal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { useAuth } from '@/features/auth/AuthProvider';
 import { useRegisterZone } from '@/features/modules/useRegisterZone';
@@ -40,12 +39,11 @@ import {
   INVENTORY_RESERVATION_INVALIDATIONS,
   RESTAURANT_TABLE_INVALIDATIONS,
 } from '@/lib/invalidateGroups';
-import { onErrorToast } from '@/lib/mutationHelpers';
 import { translateServerError } from '@/lib/translateServerError';
 import { trpc } from '@/lib/trpc';
-import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatDateTime } from '@/lib/utils';
 import { getCachedDeviceIdSync } from '@/lib/deviceId';
+import { DiscardDraftDialog } from './DiscardDraftDialog';
 import { SplitBillModal } from './SplitBillModal';
 import type { ResumeDraftSelection, ResumeOptions } from './useSalesFlows';
 import { TransferTableModal } from './TransferTableModal';
@@ -161,31 +159,26 @@ function OpenSuspendedSalesPanel({ isOpen, onClose, onResume }: SuspendedSalesPa
     !tableCatalogQuery.isError &&
     (tableCatalogQuery.data?.items.length ?? 0) > 0;
 
-  const discardMutation = useCriticalMutation('sales.discardDraft', {
-    onSuccess: async () => {
-      // The server already cancelled the draft and restored stock. Close the
-      // confirmation before refreshing projections so a cache failure cannot
-      // present the destructive command as retryable.
-      setDiscardTarget(null);
-      setDraftPage(1);
-      const refreshed = await invalidateCommittedGroups(utils, [
-        u => u.sales.listDrafts,
-        ...RESTAURANT_TABLE_INVALIDATIONS,
-        ...INVENTORY_RESERVATION_INVALIDATIONS,
-      ]);
-      if (refreshed) {
-        toast.success({ title: t('sales:park.toastDiscardTitle') });
-      } else {
-        toast.warning({
-          title: t('sales:park.toastDiscardTitle'),
-          description: t('common:toast.committedRefreshWarning'),
-        });
-      }
-    },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'sales:park.toastErrorTitle',
-    }),
-  });
+  const handleDiscarded = async () => {
+    // The server already cancelled the draft. Close the confirmation before
+    // refreshing projections so a cache failure cannot present the
+    // destructive command as retryable.
+    setDiscardTarget(null);
+    setDraftPage(1);
+    const refreshed = await invalidateCommittedGroups(utils, [
+      u => u.sales.listDrafts,
+      ...RESTAURANT_TABLE_INVALIDATIONS,
+      ...INVENTORY_RESERVATION_INVALIDATIONS,
+    ]);
+    if (refreshed) {
+      toast.success({ title: t('sales:park.toastDiscardTitle') });
+    } else {
+      toast.warning({
+        title: t('sales:park.toastDiscardTitle'),
+        description: t('common:toast.committedRefreshWarning'),
+      });
+    }
+  };
 
   // A concurrent settlement can make the requested page cease to exist.
   // React discards this render and immediately retries with the bounded page;
@@ -445,22 +438,14 @@ function OpenSuspendedSalesPanel({ isOpen, onClose, onResume }: SuspendedSalesPa
         )}
       </aside>
 
-      <ConfirmModal
-        isOpen={discardTarget !== null}
-        onClose={() => {
-          if (discardMutation.isPending) return;
-          setDiscardTarget(null);
-        }}
-        onConfirm={() => {
-          if (!discardTarget) return;
-          discardMutation.mutate({ saleId: discardTarget.id });
-        }}
+      <DiscardDraftDialog
+        draft={discardTarget}
+        onClose={() => setDiscardTarget(null)}
+        onDiscarded={handleDiscarded}
         title={t('sales:park.confirmDiscardTitle')}
         message={t('sales:park.confirmDiscardMessage')}
         confirmText={t('sales:park.discard')}
-        cancelText={t('common:actions.cancel')}
-        variant="danger"
-        loading={discardMutation.isPending}
+        errorTitleKey="sales:park.toastErrorTitle"
       />
 
       {/* Transfer-to-table modal. The `key` forces a

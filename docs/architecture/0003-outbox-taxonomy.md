@@ -45,7 +45,7 @@ interface OutboxRow<TPayload, TStatus extends string = string> {
 | `fiscal_outbox`   | Provider communication for an immutable fiscal document; local mock/draft operation does not establish authority certification.                                                | `queued`, `submitting`, `awaiting_confirmation`, `accepted`, `rejected`, `contingency`, `retrying`, `dead_letter`.                |
 | `payment_outbox`  | Payment-rail intent and reconciliation. The software contract does not certify a live terminal or provider.                                                                    | `queued`, `submitting`, `approved`, `declined`, `timeout`, `retrying`, `settled`, `dead_letter`.                                  |
 | `webhook_outbox`  | Signed outbound events to a provisioned HTTPS receiver; the HTTP delivery worker is implemented.                                                                               | `queued`, `submitting`, `delivered`, `failed`, `retrying`, `dead_letter`.                                                         |
-| `hardware_outbox` | Recoverable receipt/drawer effects after the business transaction; direct USB/serial support is not implied.                                                                   | `queued`, `submitting`, `printed`, `failed`, `retrying`, `dead_letter`.                                                           |
+| `hardware_outbox` | Recoverable receipt/drawer effects after the business transaction; direct USB/serial support is not implied.                                                                   | `queued`, `submitting`, `printed`, `failed`, `retrying`, `dead_letter`, plus terminal `cancelled` for a voided kitchen comanda.   |
 | `kds_outbox`      | Kitchen invalidation for an already persisted preparation event, never a second sale or preparation.                                                                           | `queued`, `submitting`, `delivered`, `retrying`, `dead_letter`.                                                                   |
 
 KDS has its own claim-fenced worker and does not add a kind to the generic
@@ -133,7 +133,8 @@ displays; it does not create another preparation. See [ADR-0021](./0021-durable-
   `{deduped: true}` for same-envelope retries; null-keyed legacy work remains
   independent. `peripherals.printReceipt` and `peripherals.kickCashDrawer` use
   this boundary where they enqueue server-side work.
-- `services/peripherals/hardware-worker.ts` preserves queued bytes across retry.
+- `services/peripherals/hardware-worker.ts` preserves queued bytes across retry,
+  except for a kitchen comanda whose lines were voided or that prints late.
   A route change cannot silently complete an ESC/POS job as a System print.
 - `operation_events`, `operation_effects` and `operation_errors` provide
   observability in `packages/server/src/services/operation-journal/`; they do

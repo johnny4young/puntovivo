@@ -251,6 +251,7 @@ const DUAL_APPROVAL_ACTIONS = new Set([
   'sale_after_hours',
   'sale_refund',
   'sale_void',
+  'sale_discard',
 ]);
 
 /** derive the distinct-approver count from server-owned request evidence. */

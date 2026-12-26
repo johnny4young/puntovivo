@@ -553,6 +553,20 @@ export function AuditLogSummary({ entry }: { entry: AuditLogEntry }) {
     );
   }
 
+  if (entry.action === 'sale.discard') {
+    const saleNumber =
+      (typeof entry.before?.saleNumber === 'string' ? entry.before.saleNumber : null) ??
+      entry.resourceId;
+    const reason = typeof entry.metadata?.reason === 'string' ? entry.metadata.reason : null;
+    return (
+      <span className="text-sm text-secondary-700">
+        {reason
+          ? t('summary.saleDiscard_reason', { saleNumber, reason })
+          : t('summary.saleDiscard', { saleNumber })}
+      </span>
+    );
+  }
+
   if (entry.action === 'sale.resume') {
     const saleNumber =
       (entry.before && typeof entry.before.saleNumber === 'string'

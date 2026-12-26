@@ -100,6 +100,8 @@ describe('requiredCheckoutApprovalActions', () => {
           approverId: 'manager-1',
           approvedResourceType: 'sale_checkout',
           approvedResourceId: 'checkout:sha256:test',
+          reason: 'Price match',
+          approvedAmount: 10,
         },
       ])
     ).resolves.toBeUndefined();

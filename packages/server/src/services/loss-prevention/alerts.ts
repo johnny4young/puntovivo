@@ -24,6 +24,7 @@ export const LOSS_PREVENTION_ALERT_ACTIONS = [
   'sale_after_hours',
   'sale_refund',
   'sale_void',
+  'sale_discard',
   'cash_drawer_open',
 ] as const;
 export type LossPreventionAlertAction = (typeof LOSS_PREVENTION_ALERT_ACTIONS)[number];

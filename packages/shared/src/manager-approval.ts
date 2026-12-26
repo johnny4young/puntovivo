@@ -11,6 +11,8 @@ export const managerApprovalActionEnum = [
   'credit_sale',
   // deterministic local blocked-window checkout escalation.
   'sale_after_hours',
+  // draft whose food is prepared or whose precheck was printed.
+  'sale_discard',
 ] as const;
 
 export type ManagerApprovalAction = (typeof managerApprovalActionEnum)[number];

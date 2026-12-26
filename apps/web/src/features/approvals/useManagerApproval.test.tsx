@@ -1,9 +1,14 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { invalidate, mutation, query } = vi.hoisted(() => ({
+const { invalidate, mutation, query, queryOptions } = vi.hoisted(() => ({
   invalidate: vi.fn(),
   mutation: { mutate: vi.fn(), isPending: false },
+  queryOptions: {
+    current: null as null | {
+      refetchInterval: (query: { state: { data: unknown } }) => number | false;
+    },
+  },
   query: {
     data: [] as Array<{
       id: string;
@@ -14,6 +19,7 @@ const { invalidate, mutation, query } = vi.hoisted(() => ({
       decisionReason: string | null;
       approvalsCollected: number;
       requiredApprovals: number;
+      summary?: { amount: number };
     }>,
     isLoading: false,
     error: null as Error | null,
@@ -24,7 +30,14 @@ const { invalidate, mutation, query } = vi.hoisted(() => ({
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({ managerApprovals: { mine: { invalidate } } }),
-    managerApprovals: { mine: { useQuery: () => query } },
+    managerApprovals: {
+      mine: {
+        useQuery: (_input: unknown, options: typeof queryOptions.current) => {
+          queryOptions.current = options;
+          return query;
+        },
+      },
+    },
   },
 }));
 
@@ -101,6 +114,43 @@ describe('useManagerApproval', () => {
       approvalsCollected: 2,
       requiredApprovals: 2,
     });
+  });
+
+  it('ignores a grant for another amount only when the caller asks for it', () => {
+    query.data = [
+      {
+        id: 'stale-grant',
+        action: 'sale_refund',
+        resourceType: 'sale',
+        resourceId: 'sale-1',
+        status: 'approved',
+        decisionReason: null,
+        approvalsCollected: 1,
+        requiredApprovals: 1,
+        summary: { amount: 100 },
+      },
+    ];
+    const input = {
+      action: 'sale_refund' as const,
+      resourceType: 'sale',
+      resourceId: 'sale-1',
+      summary: { label: 'VTA-1', amount: 100 },
+      enabled: true,
+    };
+    const poll = () => queryOptions.current!.refetchInterval({ state: { data: query.data } });
+    const { result, rerender } = renderHook(useManagerApproval<'sale_refund'>, {
+      initialProps: { ...input, matchAmount: true },
+    });
+    expect(result.current.approvalRequestId).toBe('stale-grant');
+    expect(poll()).toBe(2_000);
+
+    rerender({ ...input, summary: { label: 'VTA-1', amount: 125 }, matchAmount: true });
+    expect(result.current.approvalRequestId).toBeNull();
+    expect(result.current.views[0]?.status).toBe('not_requested');
+    expect(poll()).toBe(false);
+
+    rerender({ ...input, summary: { label: 'VTA-1', amount: 125 }, matchAmount: false });
+    expect(result.current.approvalRequestId).toBe('stale-grant');
   });
 
   it('requests the exact server-owned resource with a trimmed reason', () => {

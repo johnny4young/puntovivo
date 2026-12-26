@@ -359,6 +359,22 @@ describe('DayCloseReportPage (-141b)', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
+  it('muestra las cuentas descartadas solo cuando el cierre las trae', () => {
+    const report = reportFixture();
+    mockData = report;
+    const { rerender } = render(<DayCloseReportPage />);
+    const adjustments = () => screen.getByTestId('day-close-adjustments-section');
+    expect(adjustments()).not.toHaveTextContent(/Cuentas descartadas|Discarded checks/);
+
+    const discards = { count: 2, amount: 43_210 };
+    mockData = Object.assign(reportFixture(), {
+      adjustments: { ...report.adjustments, discards },
+    });
+    rerender(<DayCloseReportPage />);
+    expect(adjustments()).toHaveTextContent(/Cuentas descartadas|Discarded checks/);
+    expect(adjustments()).toHaveTextContent(/43[.,]?210/);
+  });
+
   it('renders the complete report, blockers, payment methods, and honest coverage gaps', () => {
     mockData = reportFixture();
     render(<DayCloseReportPage />);

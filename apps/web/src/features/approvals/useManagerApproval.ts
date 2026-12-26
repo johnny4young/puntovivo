@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ManagerApprovalAction } from '@puntovivo/shared/manager-approval';
 import { useToast } from '@/components/feedback/ToastProvider';
@@ -13,7 +13,17 @@ export interface UseManagerApprovalInput<Action extends ManagerApprovalAction> {
   resourceId: string | null;
   summary: { label: string; amount?: number | undefined; currencyCode?: string | undefined };
   enabled: boolean;
+  /** Ignore requests for another amount: a draft can change after it was approved. */
+  matchAmount?: boolean | undefined;
+  onRequested?: (() => void) | undefined;
 }
+
+type OwnApprovalRow = {
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  summary: { amount?: number | undefined };
+};
 
 /** one exact non-checkout resource approval for the current actor. */
 export function useManagerApproval<Action extends ManagerApprovalAction>(
@@ -23,10 +33,16 @@ export function useManagerApproval<Action extends ManagerApprovalAction>(
   const toast = useToast();
   const utils = trpc.useUtils();
   const enabled = input.enabled && input.resourceId !== null;
-  const isOwnRequest = (row: { action: string; resourceType: string; resourceId: string | null }) =>
-    row.action === input.action &&
-    row.resourceType === input.resourceType &&
-    row.resourceId === input.resourceId;
+  const { action, resourceType, resourceId, matchAmount } = input;
+  const { amount } = input.summary;
+  const isOwnRequest = useCallback(
+    (row: OwnApprovalRow) =>
+      row.action === action &&
+      row.resourceType === resourceType &&
+      row.resourceId === resourceId &&
+      (!matchAmount || row.summary.amount === amount),
+    [action, resourceType, resourceId, matchAmount, amount]
+  );
   const ownQuery = trpc.managerApprovals.mine.useQuery(
     { limit: 20 },
     {
@@ -44,6 +60,7 @@ export function useManagerApproval<Action extends ManagerApprovalAction>(
   );
   const requestMutation = useCriticalMutation('managerApprovals.request', {
     onSuccess: async () => {
+      input.onRequested?.();
       await utils.managerApprovals.mine.invalidate();
       toast.success({ title: t('sales:approval.requested') });
     },
@@ -51,28 +68,21 @@ export function useManagerApproval<Action extends ManagerApprovalAction>(
   });
 
   const view = useMemo<ApprovalRequestView<Action>>(() => {
-    const request = input.resourceId
-      ? (ownQuery.data ?? []).find(
-          row =>
-            row.action === input.action &&
-            row.resourceType === input.resourceType &&
-            row.resourceId === input.resourceId
-        )
-      : undefined;
+    const request = resourceId ? (ownQuery.data ?? []).find(isOwnRequest) : undefined;
     return {
-      action: input.action,
+      action,
       requestId: request?.id ?? null,
       status: request?.status ?? 'not_requested',
       decisionReason: request?.decisionReason ?? null,
       approvalsCollected: request?.approvalsCollected ?? 0,
       requiredApprovals: request?.requiredApprovals ?? 1,
     };
-  }, [input.action, input.resourceId, input.resourceType, ownQuery.data]);
+  }, [action, resourceId, isOwnRequest, ownQuery.data]);
 
-  const requestApproval = (action: Action, reason: string) => {
-    if (!input.resourceId || action !== input.action || requestMutation.isPending) return;
+  const requestApproval = (requested: Action, reason: string) => {
+    if (!input.resourceId || requested !== input.action || requestMutation.isPending) return;
     requestMutation.mutate({
-      action,
+      action: requested,
       reason: reason.trim(),
       resourceType: input.resourceType,
       resourceId: input.resourceId,

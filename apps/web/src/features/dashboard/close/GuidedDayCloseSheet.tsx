@@ -1,10 +1,11 @@
 import { memo, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, MessageCircle, PenLine } from 'lucide-react';
-import { ConfirmModal, Modal } from '@/components/form-controls/Modal';
+import { Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { Button, StatusStrip } from '@/components/ui';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { DiscardDraftDialog } from '@/features/sales/DiscardDraftDialog';
 import { HandoffStepper } from '@/features/sales/handoff/HandoffFrame';
 import { invalidateGroups } from '@/lib/invalidateGroups';
 import { onErrorToast } from '@/lib/mutationHelpers';
@@ -76,14 +77,6 @@ export function GuidedDayCloseSheet({
     onSuccess: refreshChecklist,
     onError: onErrorToast(toast, t, { titleKey: 'dayCloseGuide:errors.carry' }),
   });
-  const discardMutation = useCriticalMutation('sales.discardDraft', {
-    onSuccess: async () => {
-      setDiscardTarget(null);
-      await refreshChecklist();
-      await invalidateGroups(utils, [u => u.sales.listDrafts]);
-    },
-    onError: onErrorToast(toast, t, { titleKey: 'dayCloseGuide:errors.discard' }),
-  });
   const signMutation = useCriticalMutation('reports.dayClose.signOff', {
     onSuccess: async () => {
       signature.clearPin();
@@ -135,7 +128,7 @@ export function GuidedDayCloseSheet({
   const hasPin = signerQuery.data?.hasPin ?? false;
   const canSign =
     !signed && !!report?.readiness.readyToSign && signature.ready && !signMutation.isPending;
-  const busy = explainMutation.isPending || carryMutation.isPending || discardMutation.isPending;
+  const busy = explainMutation.isPending || carryMutation.isPending;
 
   const sign = () => {
     signature.setInvalid(false);
@@ -358,10 +351,14 @@ export function GuidedDayCloseSheet({
           )}
         </div>
       </div>
-      <ConfirmModal
-        isOpen={discardTarget !== null}
+      <DiscardDraftDialog
+        draft={discardTarget}
         onClose={() => setDiscardTarget(null)}
-        onConfirm={() => discardTarget && discardMutation.mutate({ saleId: discardTarget.id })}
+        onDiscarded={async () => {
+          setDiscardTarget(null);
+          await refreshChecklist();
+          await invalidateGroups(utils, [u => u.sales.listDrafts]);
+        }}
         title={t('dayCloseGuide:drafts.discardTitle')}
         message={
           discardTarget
@@ -372,8 +369,7 @@ export function GuidedDayCloseSheet({
             : ''
         }
         confirmText={t('dayCloseGuide:drafts.discard')}
-        variant="danger"
-        loading={discardMutation.isPending}
+        errorTitleKey="dayCloseGuide:errors.discard"
       />
     </Modal>
   );

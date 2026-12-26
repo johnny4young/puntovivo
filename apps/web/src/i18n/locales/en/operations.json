@@ -346,7 +346,8 @@
         "printed": "Printed",
         "failed": "Failed",
         "retrying": "Retrying",
-        "dead_letter": "Dead letter"
+        "dead_letter": "Dead letter",
+        "cancelled": "Cancelled"
       },
       "emptyState": {
         "all": "No jobs in the hardware queue.",

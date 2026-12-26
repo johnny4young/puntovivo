@@ -40,6 +40,26 @@ vi.mock('@/lib/trpc', () => ({
         checklist: { useQuery: () => ({ data: state.checklist, error: null }) },
       },
     },
+    managerApprovals: {
+      mine: { useQuery: () => ({ data: [], isLoading: false, error: null, refetch: vi.fn() }) },
+    },
+    sales: {
+      previewDiscard: {
+        useQuery: () => ({
+          data: {
+            controlled: false,
+            preparedLines: [],
+            precheckPrinted: false,
+            amount: 100,
+            currencyCode: 'COP',
+            approval: { required: false, reason: null, limitAmount: null },
+          },
+          error: null,
+          isError: false,
+          refetch: vi.fn(),
+        }),
+      },
+    },
     cashSessions: {
       mySigner: { useQuery: () => ({ data: { hasPin: state.hasPin } }) },
     },

@@ -1249,6 +1249,7 @@
           "steps": [
             "Kitchen staff view incoming rounds per station and advance preparation status on screen.",
             "Use the Takeaway channel on POS Touch for walk-in takeout without occupying a physical dining table.",
+            "To discard a check whose dishes were already prepared or whose precheck was printed, enter the reason; a cashier also needs a manager approval. Prepared dishes are recorded as waste and everything else returns to stock.",
             "At shift end verify no table checks or parked orders remain open before signing Day close."
           ]
         }
@@ -1272,7 +1273,7 @@
         {
           "id": "restaurante-faq-kds-impresora",
           "q": "Does an order showing on KDS prove it printed on a physical kitchen printer?",
-          "a": "No. KDS maintains local preparation state on screen and does not verify physical paper output on a thermal printer. Test kitchen printers separately."
+          "a": "No. KDS maintains local preparation state on screen and does not verify physical paper output on a thermal printer. Test kitchen printers separately. If the printer was off, it prints the pending orders without the voided dishes when it comes back, and those printed ten minutes or more after the order say IMPRESION TARDIA (late print): check with the floor before preparing them. A void ticket prints only if the order may have reached the paper and, for a dish split between checks, only when no check keeps a share of it."
         },
         {
           "id": "restaurante-faq-propinas",
