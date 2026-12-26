@@ -41,7 +41,7 @@ export function openHtmlInPrintWindow(
   const url = URL.createObjectURL(blob);
   const printWindow = options.targetWindow ?? openBlankPrintWindow(options);
 
-  if (!printWindow) {
+  if (!printWindow || printWindow.closed) {
     URL.revokeObjectURL(url);
     return null;
   }

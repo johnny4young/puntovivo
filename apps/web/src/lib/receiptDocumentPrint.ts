@@ -231,21 +231,25 @@ export async function printHtmlDocument({
         features: windowFeatures,
       });
     } else {
+      void htmlOrPromise.catch(() => undefined);
       const reservedWindow = openBlankPrintWindow({ features: windowFeatures });
-      if (!reservedWindow) {
-        void htmlOrPromise.catch(() => undefined);
-      } else {
-        let html: string;
+      if (reservedWindow) {
         try {
-          html = await htmlOrPromise;
+          const html = await htmlOrPromise;
+          if (reservedWindow.closed) {
+            if (cancelledDialogIsSuccess) return;
+            throw new Error('Print window closed before document loaded');
+          }
+          printWindow = openHtmlInPrintWindow(html, {
+            features: windowFeatures,
+            targetWindow: reservedWindow,
+          });
         } catch (error) {
-          reservedWindow.close();
+          if (!reservedWindow.closed) {
+            reservedWindow.close();
+          }
           throw error;
         }
-        printWindow = openHtmlInPrintWindow(html, {
-          features: windowFeatures,
-          targetWindow: reservedWindow,
-        });
       }
     }
   } catch {

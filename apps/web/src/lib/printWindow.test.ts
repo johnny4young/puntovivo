@@ -56,4 +56,20 @@ describe('isolated print popup', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(revoke).toHaveBeenCalledWith('blob:failed');
   });
+
+  it('revoca el blob y devuelve null si la ventana reservada ya fue cerrada', () => {
+    const replace = vi.fn();
+    const closedPopup = {
+      closed: true,
+      opener: window,
+      location: { replace },
+      close: vi.fn(),
+    } as unknown as Window;
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:closed');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    expect(openHtmlInPrintWindow('<p>receipt</p>', { targetWindow: closedPopup })).toBeNull();
+    expect(replace).not.toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledWith('blob:closed');
+  });
 });

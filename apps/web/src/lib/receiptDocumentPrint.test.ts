@@ -133,5 +133,85 @@ describe('receiptDocumentPrint', () => {
       expect(openSpy).toHaveBeenCalledTimes(1);
       expect(close).toHaveBeenCalledTimes(1);
     });
+
+    it('respeta el cierre manual de la ventana reservada y la cierra si falla la creación del blob', async () => {
+      const replace = vi.fn();
+      const close = vi.fn();
+      const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:unused');
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+      let resolveFirst!: (html: string) => void;
+      const closedPopup = {
+        closed: false,
+        opener: window,
+        location: { replace },
+        close,
+      } as unknown as Window & { closed: boolean };
+      vi.spyOn(window, 'open').mockReturnValue(closedPopup);
+
+      const cancelledPromise = printHtmlDocument({
+        buildHtml: () =>
+          new Promise<string>(resolve => {
+            resolveFirst = resolve;
+          }),
+        createError: (code, message) => Object.assign(new Error(message), { code }),
+        desktopBridgeFailedMessage: 'desktop failed',
+        unknownErrorMessage: 'unknown failed',
+        cancelledDialogIsSuccess: true,
+      });
+
+      closedPopup.closed = true;
+      resolveFirst('<html><head></head><body>ok</body></html>');
+      await expect(cancelledPromise).resolves.toBeUndefined();
+      expect(createUrlSpy).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
+
+      let resolveSecond!: (html: string) => void;
+      const closedPopupStrict = {
+        closed: false,
+        opener: window,
+        location: { replace },
+        close,
+      } as unknown as Window & { closed: boolean };
+      vi.spyOn(window, 'open').mockReturnValue(closedPopupStrict);
+
+      const strictPromise = printHtmlDocument({
+        buildHtml: () =>
+          new Promise<string>(resolve => {
+            resolveSecond = resolve;
+          }),
+        createError: (code, message) => Object.assign(new Error(message), { code }),
+        desktopBridgeFailedMessage: 'desktop failed',
+        unknownErrorMessage: 'unknown failed',
+        cancelledDialogIsSuccess: false,
+      });
+      closedPopupStrict.closed = true;
+      resolveSecond('<html><head></head><body>ok</body></html>');
+      await expect(strictPromise).rejects.toMatchObject({
+        code: 'unknown',
+        message: 'unknown failed',
+      });
+
+      const livePopup = {
+        closed: false,
+        opener: window,
+        location: { replace },
+        close: vi.fn(),
+      } as unknown as Window;
+      vi.spyOn(window, 'open').mockReturnValue(livePopup);
+      createUrlSpy.mockImplementation(() => {
+        throw new Error('blob boom');
+      });
+
+      await expect(
+        printHtmlDocument({
+          buildHtml: async () => '<html><head></head><body>ok</body></html>',
+          createError: (code, message) => Object.assign(new Error(message), { code }),
+          desktopBridgeFailedMessage: 'desktop failed',
+          unknownErrorMessage: 'unknown failed',
+        })
+      ).rejects.toMatchObject({ code: 'unknown', message: 'unknown failed' });
+      expect(livePopup.close).toHaveBeenCalledTimes(1);
+    });
   });
 });
