@@ -18,7 +18,7 @@ import type {
 import { writeAuditLog } from '../audit-logs.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import { managerCanTarget, MAX_SHIFT_DURATION_MS } from './scheduled-shift-policy.js';
-import { wallTimeInTimeZone, zonedWallTimeToIso } from './timezone.js';
+import { wallTimeInTimeZone, zonedWallTimeCandidatesToIso } from './timezone.js';
 
 interface CorrectionActor {
   id: string;
@@ -159,12 +159,71 @@ function throwStaleCorrection(suppliedVersion: number): never {
   });
 }
 
+const ONE_DAY_MS = 24 * 60 * 60_000;
+
 function sameUtcMinute(leftMs: number, rightMs: number): boolean {
   return (
     Number.isFinite(leftMs) &&
     Number.isFinite(rightMs) &&
     Math.floor(leftMs / 60_000) === Math.floor(rightMs / 60_000)
   );
+}
+
+function matchesExistingWallTime(
+  existingIso: string | undefined,
+  date: string,
+  time: string,
+  timeZone: string
+): existingIso is string {
+  if (!existingIso || !Number.isFinite(Date.parse(existingIso))) return false;
+  const existingWall = wallTimeInTimeZone(existingIso, timeZone);
+  return existingWall.date === date && existingWall.time === time;
+}
+
+function utcOffsetMsAt(instantMs: number, timeZone: string): number {
+  const wall = wallTimeInTimeZone(new Date(instantMs).toISOString(), timeZone);
+  const [year, month, day] = wall.date.split('-').map(Number);
+  const [hour, minute] = wall.time.split(':').map(Number);
+  const wallMinuteMs = Date.UTC(year!, month! - 1, day!, hour!, minute!);
+  return wallMinuteMs - Math.floor(instantMs / 60_000) * 60_000;
+}
+
+/**
+ * When a repeated DST fall-back minute yields multiple valid UTC candidates, keep
+ * the existing endpoint's offset if the edit stays within 24 hours.
+ */
+function pickMatchingOffsetCandidate(
+  candidates: ReadonlyArray<string>,
+  timeZone: string,
+  existingIso: string | undefined
+): string | undefined {
+  if (candidates.length <= 1 || !existingIso) return undefined;
+  const existingMs = Date.parse(existingIso);
+  if (!Number.isFinite(existingMs)) return undefined;
+  const existingOffset = utcOffsetMsAt(existingMs, timeZone);
+  return candidates.find(candidate => {
+    const candidateMs = Date.parse(candidate);
+    return (
+      Math.abs(candidateMs - existingMs) <= ONE_DAY_MS &&
+      utcOffsetMsAt(candidateMs, timeZone) === existingOffset
+    );
+  });
+}
+
+function pickStartCandidate(
+  candidates: ReadonlyArray<string>,
+  timeZone: string,
+  existingStartIso: string | undefined,
+  endDate: string,
+  endTime: string,
+  existingEndIso: string | undefined
+): string | undefined {
+  const matched = pickMatchingOffsetCandidate(candidates, timeZone, existingStartIso);
+  if (!matched) return candidates[0];
+  if (matchesExistingWallTime(existingEndIso, endDate, endTime, timeZone)) return matched;
+  const endCandidates = zonedWallTimeCandidatesToIso(endDate, endTime, timeZone);
+  const maxEndMs = Math.max(...endCandidates.map(candidate => Date.parse(candidate)));
+  return Date.parse(matched) < maxEndMs ? matched : candidates[0];
 }
 
 /**
@@ -175,15 +234,14 @@ function resolveEndpointInstant(
   date: string,
   time: string,
   timeZone: string,
-  existingIso: string | undefined
+  existingIso: string | undefined,
+  pickCandidate?: (candidates: ReadonlyArray<string>) => string | undefined
 ): { iso: string; preserved: boolean } {
-  if (existingIso && Number.isFinite(Date.parse(existingIso))) {
-    const existingWall = wallTimeInTimeZone(existingIso, timeZone);
-    if (existingWall.date === date && existingWall.time === time) {
-      return { iso: existingIso, preserved: true };
-    }
+  if (matchesExistingWallTime(existingIso, date, time, timeZone)) {
+    return { iso: existingIso, preserved: true };
   }
-  return { iso: zonedWallTimeToIso(date, time, timeZone), preserved: false };
+  const candidates = zonedWallTimeCandidatesToIso(date, time, timeZone);
+  return { iso: pickCandidate?.(candidates) ?? candidates[0]!, preserved: false };
 }
 
 function resolveWindow(
@@ -195,21 +253,45 @@ function resolveWindow(
   existingWindow: { clockedInAt: string; clockedOutAt: string }
 ) {
   try {
-    const clockedInAt = resolveEndpointInstant(
+    const start = resolveEndpointInstant(
       input.startDate,
       input.startTime,
       timeZone,
-      existingWindow.clockedInAt
-    ).iso;
-    const clockedOutAt = resolveEndpointInstant(
+      existingWindow.clockedInAt,
+      candidates =>
+        pickStartCandidate(
+          candidates,
+          timeZone,
+          existingWindow.clockedInAt,
+          input.endDate,
+          input.endTime,
+          existingWindow.clockedOutAt
+        )
+    );
+    const startMs = Date.parse(start.iso);
+    const end = resolveEndpointInstant(
       input.endDate,
       input.endTime,
       timeZone,
-      existingWindow.clockedOutAt
-    ).iso;
-    const duration = Date.parse(clockedOutAt) - Date.parse(clockedInAt);
-    if (duration <= 0 || duration > MAX_SHIFT_DURATION_MS) throw new Error('Invalid duration');
-    return { clockedInAt, clockedOutAt };
+      existingWindow.clockedOutAt,
+      candidates => {
+        const afterStart = candidates.filter(candidate => Date.parse(candidate) > startMs);
+        return (
+          pickMatchingOffsetCandidate(afterStart, timeZone, existingWindow.clockedOutAt) ??
+          afterStart[0]
+        );
+      }
+    );
+    const endMs = Date.parse(end.iso);
+    const duration = endMs - startMs;
+    if (
+      duration <= 0 ||
+      duration > MAX_SHIFT_DURATION_MS ||
+      ((!start.preserved || !end.preserved) && sameUtcMinute(startMs, endMs))
+    ) {
+      throw new Error('Invalid duration');
+    }
+    return { clockedInAt: start.iso, clockedOutAt: end.iso };
   } catch {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
@@ -235,24 +317,59 @@ function resolveBreaks(
         item.startDate,
         item.startTime,
         timeZone,
-        existing?.startedAt
+        existing?.startedAt,
+        candidates => {
+          const valid = candidates.filter(candidate => {
+            const candidateMs = Date.parse(candidate);
+            return (
+              (candidateMs >= windowStartMs || sameUtcMinute(candidateMs, windowStartMs)) &&
+              candidateMs < windowEndMs
+            );
+          });
+          return pickStartCandidate(
+            valid,
+            timeZone,
+            existing?.startedAt,
+            item.endDate,
+            item.endTime,
+            existing?.endedAt
+          );
+        }
       );
-      const end = resolveEndpointInstant(item.endDate, item.endTime, timeZone, existing?.endedAt);
       let startedAt = start.iso;
-      let endedAt = end.iso;
       let startMs = Date.parse(startedAt);
-      let endMs = Date.parse(endedAt);
 
       // Align same-minute sub-minute collisions to the shift window without mutating the window.
       if (!start.preserved && startMs < windowStartMs && sameUtcMinute(startMs, windowStartMs)) {
         startedAt = window.clockedInAt;
         startMs = windowStartMs;
       }
+      const end = resolveEndpointInstant(
+        item.endDate,
+        item.endTime,
+        timeZone,
+        existing?.endedAt,
+        candidates => {
+          const valid = candidates.filter(candidate => {
+            const candidateMs = Date.parse(candidate);
+            return candidateMs > startMs && candidateMs <= windowEndMs;
+          });
+          return pickMatchingOffsetCandidate(valid, timeZone, existing?.endedAt) ?? valid[0];
+        }
+      );
+      let endedAt = end.iso;
+      let endMs = Date.parse(endedAt);
+
       if (endMs > windowEndMs && sameUtcMinute(endMs, windowEndMs)) {
         endedAt = window.clockedOutAt;
         endMs = windowEndMs;
       }
-      if (startMs < windowStartMs || endMs > windowEndMs || endMs <= startMs) {
+      if (
+        startMs < windowStartMs ||
+        endMs > windowEndMs ||
+        endMs <= startMs ||
+        ((!start.preserved || !end.preserved) && sameUtcMinute(startMs, endMs))
+      ) {
         throw new Error('Break outside shift');
       }
       return {

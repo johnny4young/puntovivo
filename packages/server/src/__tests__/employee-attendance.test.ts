@@ -2091,4 +2091,447 @@ describe('employee attendance and breaks', () => {
       cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_BREAKS_INVALID' }),
     });
   });
+
+  it('rechaza turnos y pausas editados al mismo minuto aunque el cierre preserve segundos', async () => {
+    const manager = await createEmployee('manager');
+    const cashier = await createEmployee('cashier');
+    const timeZone = (
+      await appRouter.createCaller(manager.fresh()).employeeShifts.attendance.list({
+        fromDate: '2026-07-30',
+        toDate: '2026-07-31',
+        userId: cashier.id,
+      })
+    ).timeZone;
+    const at = (date: string, time: string, seconds = 0) =>
+      new Date(
+        Date.parse(zonedWallTimeToIso(date, time, timeZone)) + seconds * 1_000
+      ).toISOString();
+
+    const shiftId = insertClosedShift({
+      userId: cashier.id,
+      clockedInAt: at('2026-07-30', '08:00', 10),
+      clockedOutAt: at('2026-07-30', '16:00', 45),
+      breakStart: at('2026-07-30', '12:00', 10),
+      breakEnd: at('2026-07-30', '12:30', 45),
+    });
+    const breakRow = db
+      .select({ id: employeeShiftBreaks.id })
+      .from(employeeShiftBreaks)
+      .where(eq(employeeShiftBreaks.employeeShiftId, shiftId))
+      .get();
+
+    // Moving shift start to the same HH:mm as preserved end (:45s) must fail.
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: shiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-30',
+        startTime: '16:00',
+        endDate: '2026-07-30',
+        endTime: '16:00',
+        breaks: [],
+        reason: 'Intento de turno de cero minutos aprovechando segundos preservados.',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_WINDOW_INVALID' }),
+    });
+
+    // Moving break start to the same HH:mm as preserved break end (:45s) must fail.
+    await expect(
+      appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+        employeeShiftId: shiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-30',
+        startTime: '08:00',
+        endDate: '2026-07-30',
+        endTime: '16:00',
+        breaks: [
+          {
+            id: breakRow!.id,
+            startDate: '2026-07-30',
+            startTime: '12:30',
+            endDate: '2026-07-30',
+            endTime: '12:30',
+          },
+        ],
+        reason: 'Intento de pausa de cero minutos aprovechando segundos preservados.',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_BREAKS_INVALID' }),
+    });
+
+    // Untouched sub-minute shift and untouched sub-minute break remain valid when both ends are preserved.
+    const subMinuteShiftId = insertClosedShift({
+      userId: cashier.id,
+      clockedInAt: at('2026-07-31', '08:00', 10),
+      clockedOutAt: at('2026-07-31', '08:00', 45),
+      breakStart: at('2026-07-31', '08:00', 15),
+      breakEnd: at('2026-07-31', '08:00', 35),
+    });
+    const subMinuteBreak = db
+      .select({ id: employeeShiftBreaks.id })
+      .from(employeeShiftBreaks)
+      .where(eq(employeeShiftBreaks.employeeShiftId, subMinuteShiftId))
+      .get();
+    const preserved = await appRouter
+      .createCaller(manager.fresh())
+      .employeeShifts.attendance.corrections.create({
+        employeeShiftId: subMinuteShiftId,
+        expectedVersion: 0,
+        startDate: '2026-07-31',
+        startTime: '08:00',
+        endDate: '2026-07-31',
+        endTime: '08:00',
+        breaks: [
+          {
+            id: subMinuteBreak!.id,
+            startDate: '2026-07-31',
+            startTime: '08:00',
+            endDate: '2026-07-31',
+            endTime: '08:00',
+          },
+        ],
+        reason: 'Confirmación de turno y pausa sub-minuto sin modificar extremos.',
+      });
+    expect(preserved.clockedInAt).toBe(at('2026-07-31', '08:00', 10));
+    expect(preserved.clockedOutAt).toBe(at('2026-07-31', '08:00', 45));
+    expect(preserved.breaks).toEqual([
+      {
+        id: subMinuteBreak!.id,
+        startedAt: at('2026-07-31', '08:00', 15),
+        endedAt: at('2026-07-31', '08:00', 35),
+      },
+    ]);
+  });
+
+  it('resuelve extremos editados y pausas nuevas en la segunda hora repetida del retroceso DST', async () => {
+    const dstTenantId = nanoid();
+    const dstCompanyId = nanoid();
+    const dstSiteId = nanoid();
+    const dstManagerId = nanoid();
+    const dstCashier1Id = nanoid();
+    const dstCashier2Id = nanoid();
+    const dstCashier3Id = nanoid();
+    const nowIso = new Date().toISOString();
+
+    db.insert(tenants)
+      .values({
+        id: dstTenantId,
+        name: 'DST Fold-1 Edits Santiago',
+        slug: `dst-fold1-${nanoid(6).toLowerCase()}`,
+        defaultCurrencyCode: 'COP',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .run();
+    db.insert(companies)
+      .values({
+        id: dstCompanyId,
+        tenantId: dstTenantId,
+        name: 'DST Fold-1 Co',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .run();
+    db.insert(sites)
+      .values({
+        id: dstSiteId,
+        tenantId: dstTenantId,
+        companyId: dstCompanyId,
+        name: 'Sede Santiago Fold-1',
+        isActive: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .run();
+    db.insert(tenantLocaleSettings)
+      .values({
+        tenantId: dstTenantId,
+        countryCode: 'CO',
+        timezoneOverride: 'America/Santiago',
+        version: 1,
+        updatedAt: nowIso,
+      })
+      .run();
+    db.insert(users)
+      .values([
+        {
+          id: dstManagerId,
+          tenantId: dstTenantId,
+          email: `dst2-manager-${dstManagerId}@example.test`,
+          name: 'Gerente DST 2',
+          passwordHash: 'not-used',
+          role: 'manager',
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: dstCashier1Id,
+          tenantId: dstTenantId,
+          email: `dst2-c1-${dstCashier1Id}@example.test`,
+          name: 'Cajero DST 1',
+          passwordHash: 'not-used',
+          role: 'cashier',
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: dstCashier2Id,
+          tenantId: dstTenantId,
+          email: `dst2-c2-${dstCashier2Id}@example.test`,
+          name: 'Cajero DST 2',
+          passwordHash: 'not-used',
+          role: 'cashier',
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: dstCashier3Id,
+          tenantId: dstTenantId,
+          email: `dst2-c3-${dstCashier3Id}@example.test`,
+          name: 'Cajero DST 3',
+          passwordHash: 'not-used',
+          role: 'cashier',
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ])
+      .run();
+
+    const fixedNow = new Date('2026-04-06T00:00:00.000Z');
+    const dstCtx = () => ({
+      db,
+      tenantId: dstTenantId,
+      actor: { id: dstManagerId, role: 'manager' as const },
+      operationId: nanoid(),
+      now: () => fixedNow,
+    });
+
+    // (a) Fold-1 shift 03:10Z..03:30:45Z (23:10..23:30 -04): extend end to 23:45,
+    // move start to 23:05, reject end before start, and reject zero-minute start=end edit.
+    const fold1ShiftId = nanoid();
+    db.insert(employeeShifts)
+      .values({
+        id: fold1ShiftId,
+        tenantId: dstTenantId,
+        userId: dstCashier1Id,
+        siteId: dstSiteId,
+        clockedInAt: '2026-04-05T03:10:00.000Z',
+        clockedOutAt: '2026-04-05T03:30:45.000Z',
+        createdAt: '2026-04-05T03:10:00.000Z',
+        updatedAt: '2026-04-05T03:30:45.000Z',
+      })
+      .run();
+
+    await expect(
+      createEmployeeAttendanceCorrection(dstCtx(), {
+        employeeShiftId: fold1ShiftId,
+        expectedVersion: 0,
+        startDate: '2026-04-04',
+        startTime: '23:30',
+        endDate: '2026-04-04',
+        endTime: '23:30',
+        breaks: [],
+        reason: 'Intento de turno cero minutos sobre segundos preservados en fold 1.',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_WINDOW_INVALID' }),
+    });
+
+    await expect(
+      createEmployeeAttendanceCorrection(dstCtx(), {
+        employeeShiftId: fold1ShiftId,
+        expectedVersion: 0,
+        startDate: '2026-04-04',
+        startTime: '23:10',
+        endDate: '2026-04-04',
+        endTime: '23:00',
+        breaks: [],
+        reason: 'Intento de cierre anterior a la entrada dentro de fold 1.',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_CORRECTION_WINDOW_INVALID' }),
+    });
+
+    const extended = await createEmployeeAttendanceCorrection(dstCtx(), {
+      employeeShiftId: fold1ShiftId,
+      expectedVersion: 0,
+      startDate: '2026-04-04',
+      startTime: '23:10',
+      endDate: '2026-04-04',
+      endTime: '23:45',
+      breaks: [],
+      reason: 'Extensión de salida dentro de la segunda hora repetida.',
+    });
+    expect(extended.clockedInAt).toBe('2026-04-05T03:10:00.000Z');
+    expect(extended.clockedOutAt).toBe('2026-04-05T03:45:00.000Z');
+
+    const adjustedStart = await createEmployeeAttendanceCorrection(dstCtx(), {
+      employeeShiftId: fold1ShiftId,
+      expectedVersion: 1,
+      startDate: '2026-04-04',
+      startTime: '23:05',
+      endDate: '2026-04-04',
+      endTime: '23:45',
+      breaks: [],
+      reason: 'Ajuste de entrada manteniendo el turno en la segunda hora repetida.',
+    });
+    expect(adjustedStart.clockedInAt).toBe('2026-04-05T03:05:00.000Z');
+    expect(adjustedStart.clockedOutAt).toBe('2026-04-05T03:45:00.000Z');
+
+    // (b) Fold-1 shift 03:10:45Z..05:00Z with earlier fold-0 shift ending 02:15Z:
+    // add new breaks at 23:10..23:15 (same-minute start alignment) and 23:20..23:40.
+    const earlierShiftId = nanoid();
+    const fold1ShiftBId = nanoid();
+    db.insert(employeeShifts)
+      .values([
+        {
+          id: earlierShiftId,
+          tenantId: dstTenantId,
+          userId: dstCashier2Id,
+          siteId: dstSiteId,
+          clockedInAt: '2026-04-04T22:00:00.000Z',
+          clockedOutAt: '2026-04-05T02:15:00.000Z',
+          createdAt: '2026-04-04T22:00:00.000Z',
+          updatedAt: '2026-04-05T02:15:00.000Z',
+        },
+        {
+          id: fold1ShiftBId,
+          tenantId: dstTenantId,
+          userId: dstCashier2Id,
+          siteId: dstSiteId,
+          clockedInAt: '2026-04-05T03:10:45.000Z',
+          clockedOutAt: '2026-04-05T05:00:00.000Z',
+          createdAt: '2026-04-05T03:10:45.000Z',
+          updatedAt: '2026-04-05T05:00:00.000Z',
+        },
+      ])
+      .run();
+
+    const withFold1Breaks = await createEmployeeAttendanceCorrection(dstCtx(), {
+      employeeShiftId: fold1ShiftBId,
+      expectedVersion: 0,
+      startDate: '2026-04-04',
+      startTime: '23:10',
+      endDate: '2026-04-05',
+      endTime: '01:00',
+      breaks: [
+        {
+          startDate: '2026-04-04',
+          startTime: '23:10',
+          endDate: '2026-04-04',
+          endTime: '23:15',
+        },
+        {
+          startDate: '2026-04-04',
+          startTime: '23:20',
+          endDate: '2026-04-04',
+          endTime: '23:40',
+        },
+      ],
+      reason: 'Pausas nuevas dentro de un turno que inicia en la segunda hora repetida.',
+    });
+    expect(withFold1Breaks.clockedInAt).toBe('2026-04-05T03:10:45.000Z');
+    expect(withFold1Breaks.breaks).toHaveLength(2);
+    expect(withFold1Breaks.breaks[0]).toMatchObject({
+      startedAt: '2026-04-05T03:10:45.000Z',
+      endedAt: '2026-04-05T03:15:00.000Z',
+    });
+    expect(withFold1Breaks.breaks[1]).toMatchObject({
+      startedAt: '2026-04-05T03:20:00.000Z',
+      endedAt: '2026-04-05T03:40:00.000Z',
+    });
+
+    // (c) DST-spanning shift 20:00 -03 (23:00Z) to 23:30:15 -04 (03:30:15Z) with fold-1 break
+    // 03:10:05Z..03:20:45Z: extending both shift end (23:45) and break end (23:25) stays in fold 1.
+    const spanShiftId = nanoid();
+    const spanBreakId = nanoid();
+    db.insert(employeeShifts)
+      .values({
+        id: spanShiftId,
+        tenantId: dstTenantId,
+        userId: dstCashier3Id,
+        siteId: dstSiteId,
+        clockedInAt: '2026-04-04T23:00:00.000Z',
+        clockedOutAt: '2026-04-05T03:30:15.000Z',
+        createdAt: '2026-04-04T23:00:00.000Z',
+        updatedAt: '2026-04-05T03:30:15.000Z',
+      })
+      .run();
+    db.insert(employeeShiftBreaks)
+      .values({
+        id: spanBreakId,
+        tenantId: dstTenantId,
+        employeeShiftId: spanShiftId,
+        userId: dstCashier3Id,
+        startedAt: '2026-04-05T03:10:05.000Z',
+        endedAt: '2026-04-05T03:20:45.000Z',
+        startedByUserId: dstCashier3Id,
+        endedByUserId: dstCashier3Id,
+        createdAt: '2026-04-05T03:10:05.000Z',
+        updatedAt: '2026-04-05T03:20:45.000Z',
+      })
+      .run();
+
+    const editedSpan = await createEmployeeAttendanceCorrection(dstCtx(), {
+      employeeShiftId: spanShiftId,
+      expectedVersion: 0,
+      startDate: '2026-04-04',
+      startTime: '20:00',
+      endDate: '2026-04-04',
+      endTime: '23:45',
+      breaks: [
+        {
+          id: spanBreakId,
+          startDate: '2026-04-04',
+          startTime: '23:10',
+          endDate: '2026-04-04',
+          endTime: '23:25',
+        },
+      ],
+      reason: 'Extensión de salida y pausa de la segunda hora repetida.',
+    });
+    expect(editedSpan.clockedOutAt).toBe('2026-04-05T03:45:00.000Z');
+    expect(editedSpan.breaks).toEqual([
+      {
+        id: spanBreakId,
+        startedAt: '2026-04-05T03:10:05.000Z',
+        endedAt: '2026-04-05T03:25:00.000Z',
+      },
+    ]);
+
+    const editedSpanBreakStart = await createEmployeeAttendanceCorrection(dstCtx(), {
+      employeeShiftId: spanShiftId,
+      expectedVersion: 1,
+      startDate: '2026-04-04',
+      startTime: '20:00',
+      endDate: '2026-04-04',
+      endTime: '23:45',
+      breaks: [
+        {
+          id: spanBreakId,
+          startDate: '2026-04-04',
+          startTime: '23:15',
+          endDate: '2026-04-04',
+          endTime: '23:25',
+        },
+      ],
+      reason: 'Ajuste del inicio de pausa manteniéndola en la segunda hora repetida.',
+    });
+    expect(editedSpanBreakStart.breaks).toEqual([
+      {
+        id: spanBreakId,
+        startedAt: '2026-04-05T03:15:00.000Z',
+        endedAt: '2026-04-05T03:25:00.000Z',
+      },
+    ]);
+  });
 });

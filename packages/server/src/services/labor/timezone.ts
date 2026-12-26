@@ -92,6 +92,39 @@ function sameWallTime(left: WallTimeParts, right: WallTimeParts): boolean {
 /** Reusable converter for one frozen zone. It retains a formatter, never inputs or results. */
 export type ScheduleWallTimeResolver = (date: string, time: string) => string;
 
+function resolveWallTimeMatchTimestamps(
+  date: string,
+  time: string,
+  timeZone: string,
+  formatter: Intl.DateTimeFormat
+): number[] {
+  const desired = parseWallTime(date, time);
+  const desiredEpoch = wallEpoch(desired);
+
+  // Iterate the observed zone offset to a fixed point. Two passes are enough
+  // for ordinary offsets; four keep transitions and historical offsets safe.
+  let candidate = desiredEpoch;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const observed = partsAt(candidate, formatter);
+    const delta = desiredEpoch - wallEpoch(observed);
+    if (delta === 0) break;
+    candidate += delta;
+  }
+
+  // Around a fall-back transition the same wall minute has multiple valid UTC
+  // instants. Search a bounded window in ascending order so callers get every
+  // valid instant deterministically.
+  const matches: number[] = [];
+  for (let offsetMinutes = -180; offsetMinutes <= 180; offsetMinutes += 15) {
+    const possible = candidate + offsetMinutes * 60_000;
+    if (sameWallTime(partsAt(possible, formatter), desired)) matches.push(possible);
+  }
+  if (matches.length === 0) {
+    throw new Error(`The local time ${date} ${time} does not exist in ${timeZone}`);
+  }
+  return matches;
+}
+
 /**
  * Reuse ICU formatting state within a bounded operation. This is deliberately a
  * factory, not a process-wide timezone/result cache: recurrence can release all
@@ -100,33 +133,20 @@ export type ScheduleWallTimeResolver = (date: string, time: string) => string;
  */
 export function createScheduleWallTimeResolver(timeZone: string): ScheduleWallTimeResolver {
   const formatter = createWallTimeFormatter(timeZone);
-  return (date, time) => {
-    const desired = parseWallTime(date, time);
-    const desiredEpoch = wallEpoch(desired);
+  return (date, time) =>
+    new Date(resolveWallTimeMatchTimestamps(date, time, timeZone, formatter)[0]!).toISOString();
+}
 
-    // Iterate the observed zone offset to a fixed point. Two passes are enough
-    // for ordinary offsets; four keep transitions and historical offsets safe.
-    let candidate = desiredEpoch;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const observed = partsAt(candidate, formatter);
-      const delta = desiredEpoch - wallEpoch(observed);
-      if (delta === 0) break;
-      candidate += delta;
-    }
-
-    // Around a fall-back transition the same wall minute has two valid UTC
-    // instants. Search a bounded window and choose the earliest one so retries,
-    // tests, and audit snapshots always produce the same value.
-    const matches: number[] = [];
-    for (let offsetMinutes = -180; offsetMinutes <= 180; offsetMinutes += 15) {
-      const possible = candidate + offsetMinutes * 60_000;
-      if (sameWallTime(partsAt(possible, formatter), desired)) matches.push(possible);
-    }
-    if (matches.length === 0) {
-      throw new Error(`The local time ${date} ${time} does not exist in ${timeZone}`);
-    }
-    return new Date(Math.min(...matches)).toISOString();
-  };
+/** Return every matching UTC ISO timestamp for a tenant-local minute, sorted earliest first. */
+export function zonedWallTimeCandidatesToIso(
+  date: string,
+  time: string,
+  timeZone: string
+): string[] {
+  const formatter = createWallTimeFormatter(timeZone);
+  return resolveWallTimeMatchTimestamps(date, time, timeZone, formatter).map(ms =>
+    new Date(ms).toISOString()
+  );
 }
 
 /** Convert one tenant-local minute to a canonical UTC ISO timestamp. */
