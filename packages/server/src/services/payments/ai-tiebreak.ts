@@ -28,7 +28,7 @@ import { createModuleLogger } from '../../logging/logger.js';
 import { currentMonthSpend, recordCall } from '../ai/auditLog.js';
 import { resolveAISettings, toBillableTokenUsage } from '../ai/client.js';
 import {
-  extractDomainServerError,
+  isOllamaCloudRefusal,
   serverErrorCodeFrom,
   summarizeProviderError,
 } from '../ai/provider-error.js';
@@ -202,10 +202,8 @@ export async function aiTiebreak(
     };
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    const domainError = extractDomainServerError(error);
-    const isOllamaCloudRefusal =
-      domainError !== null && serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
-    if (!isOllamaCloudRefusal) {
+    const cloudRefused = isOllamaCloudRefusal(error);
+    if (!cloudRefused) {
       log.warn(
         // Provider errors carry the prompt (statement and tender data) and the
         // response body as enumerable fields; log only a bounded summary.
@@ -219,11 +217,6 @@ export async function aiTiebreak(
       );
     }
     let auditLogId: string | null = null;
-    const errorCode = isOllamaCloudRefusal
-      ? 'AI_OLLAMA_CLOUD_MODEL_REFUSED'
-      : dispatched
-        ? 'PAYMENT_RECONCILIATION_AI_DEGRADED'
-        : serverErrorCodeFrom(error, 'PAYMENT_RECONCILIATION_AI_DEGRADED');
     try {
       const recorded = await recordCall(ctx.db, {
         tenantId: ctx.tenantId,
@@ -237,9 +230,9 @@ export async function aiTiebreak(
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         costUsd: 0,
-        ...(dispatched && !isOllamaCloudRefusal ? {} : { costState: 'not_incurred' as const }),
+        ...(dispatched && !cloudRefused ? {} : { costState: 'not_incurred' as const }),
         durationMs,
-        errorCode,
+        errorCode: serverErrorCodeFrom(error, 'PAYMENT_RECONCILIATION_AI_DEGRADED'),
       });
       auditLogId = recorded.id;
     } catch (recordErr) {

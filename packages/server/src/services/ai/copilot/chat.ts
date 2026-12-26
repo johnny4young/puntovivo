@@ -25,6 +25,7 @@ import type { AIInvocationContext, ProviderFactory } from '../client.js';
 import {
   extractDomainServerError,
   isCallerAbort,
+  isOllamaCloudRefusal,
   logProviderFailure,
   serverErrorCodeFrom,
 } from '../provider-error.js';
@@ -412,7 +413,7 @@ export async function runCopilotChat(
     }
     const domainError = extractDomainServerError(error);
     const errorCode = serverErrorCodeFrom(error);
-    const isOllamaCloudRefusal = errorCode === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
+    const cloudRefused = isOllamaCloudRefusal(error);
     // A pre-inference provider rejection (4xx) or a connection that was never
     // established proves no billable work; any other post-dispatch failure
     // without priced usage keeps an unknown-cost hold.
@@ -420,11 +421,11 @@ export async function runCopilotChat(
       reservation !== null &&
       consumedUsage === null &&
       completedModelCalls === 0 &&
-      (isOllamaCloudRefusal || isDefinitiveProviderRejection(error));
+      (cloudRefused || isDefinitiveProviderRejection(error));
     const uncertainRemoteCost =
       reservation !== null && consumedUsage === null && provider.id !== 'ollama' && !notIncurred;
     const costState: 'local_zero' | 'estimated' | 'unknown' | 'not_incurred' =
-      isOllamaCloudRefusal && completedModelCalls === 0
+      cloudRefused && completedModelCalls === 0
         ? 'not_incurred'
         : provider.id === 'ollama'
           ? 'local_zero'

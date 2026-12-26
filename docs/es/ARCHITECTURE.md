@@ -666,7 +666,8 @@ lo que demuestra:
 - un rechazo definitivo del proveedor (HTTP 400/401/403/404/422/429) o una
   conexión nunca establecida (rechazo, fallo DNS, tiempo agotado al conectar,
   rechazo de negociación TLS) es `not_incurred` y libera la retención;
-- un fallo de llamada al modelo Ollama es `local_zero` y libera la retención;
+- un modelo cloud de Ollama rechazado no envía nada, así que es `not_incurred` y libera la retención;
+- cualquier otro fallo de llamada al modelo Ollama es `local_zero` y libera la retención;
 - cualquier otro fallo remoto (5xx, reinicio tras enviar la solicitud, nuestro
   límite de 60 s, resultado sin precio calculable o malformado) es `unknown`
   y conserva una retención de obligación limitada al mes.

@@ -15,18 +15,16 @@ function isCloudTag(tag: string): boolean {
   return tag === 'cloud' || tag.endsWith('-cloud');
 }
 
+function isOllamaDomain(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  return ['ollama.com', 'ollama.ai'].some(domain => host === domain || host.endsWith(`.${domain}`));
+}
+
 function isCloudRegistryHost(firstSegment: string): boolean {
   const colonIdx = firstSegment.lastIndexOf(':');
-  const host = (colonIdx === -1 ? firstSegment : firstSegment.slice(0, colonIdx)).replace(
-    /\.+$/,
-    ''
-  );
-  return (
-    host === 'ollama.com' ||
-    host.endsWith('.ollama.com') ||
-    host === 'ollama.ai' ||
-    (host.endsWith('.ollama.ai') && host !== 'registry.ollama.ai')
-  );
+  const host = colonIdx === -1 ? firstSegment : firstSegment.slice(0, colonIdx);
+  // `registry.ollama.ai/` is the default prefix of locally pulled models.
+  return isOllamaDomain(host) && host.replace(/\.+$/, '') !== 'registry.ollama.ai';
 }
 
 /**
@@ -102,11 +100,5 @@ export function isOllamaCloudHost(baseUrl: string): boolean {
   } catch {
     return false;
   }
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-  return (
-    host === 'ollama.com' ||
-    host.endsWith('.ollama.com') ||
-    host === 'ollama.ai' ||
-    host.endsWith('.ollama.ai')
-  );
+  return isOllamaDomain(parsed.hostname);
 }

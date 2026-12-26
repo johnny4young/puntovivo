@@ -37,6 +37,31 @@ let server: PuntovivoServer;
 const ONE_PIXEL_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
+const TIEBREAK_INPUT = {
+  statementReference: 'REF-100',
+  statementAmount: 50000,
+  statementCurrency: 'COP',
+  statementCreatedAt: '2026-12-20T10:00:00.000Z',
+  candidates: [
+    {
+      salePaymentId: 'sp-1',
+      reference: 'REF-100',
+      providerTransactionId: null,
+      amount: 50000,
+      currencyCode: 'COP',
+      createdAt: '2026-12-20T10:00:00.000Z',
+    },
+    {
+      salePaymentId: 'sp-2',
+      reference: 'REF-101',
+      providerTransactionId: null,
+      amount: 50000,
+      currencyCode: 'COP',
+      createdAt: '2026-12-20T10:01:00.000Z',
+    },
+  ],
+};
+
 async function expectServerError(
   promise: Promise<unknown>,
   expectedCode: ServerErrorCode
@@ -127,6 +152,20 @@ function seedOllamaTenant(options: {
     .run();
 
   return { db, tenantId, siteId, userId };
+}
+
+type SeededTenant = ReturnType<typeof seedOllamaTenant>;
+
+function auditRows({ db, tenantId }: SeededTenant) {
+  return db.select().from(aiAuditLog).where(eq(aiAuditLog.tenantId, tenantId)).all();
+}
+
+function reservationRows({ db, tenantId }: SeededTenant) {
+  return db
+    .select()
+    .from(aiBudgetReservations)
+    .where(eq(aiBudgetReservations.tenantId, tenantId))
+    .all();
 }
 
 function createAdminCaller(tenantId: string, userId: string, siteId: string) {
@@ -286,39 +325,17 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
 
     const cloudTenant = seedOllamaTenant({ modelId: 'gpt-oss:120b-cloud' });
     await expectServerError(
-      completeAI(
-        {
-          db: cloudTenant.db,
-          tenantId: cloudTenant.tenantId,
-          siteId: cloudTenant.siteId,
-          userId: cloudTenant.userId,
-        },
-        { feature: 'completeTest', prompt: 'hola' }
-      ),
+      completeAI(cloudTenant, { feature: 'completeTest', prompt: 'hola' }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
 
     const aliasTenant = seedOllamaTenant({ modelId: 'alias-remoto' });
     await expectServerError(
-      completeAI(
-        {
-          db: aliasTenant.db,
-          tenantId: aliasTenant.tenantId,
-          siteId: aliasTenant.siteId,
-          userId: aliasTenant.userId,
-        },
-        { feature: 'completeTest', prompt: 'hola' }
-      ),
+      completeAI(aliasTenant, { feature: 'completeTest', prompt: 'hola' }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
 
-    expect(
-      aliasTenant.db
-        .select()
-        .from(aiBudgetReservations)
-        .where(eq(aiBudgetReservations.tenantId, aliasTenant.tenantId))
-        .all()
-    ).toEqual([]);
+    expect(reservationRows(aliasTenant)).toEqual([]);
     expect(postCalls).toEqual([]);
 
     // Abort del cliente durante /api/tags se propaga sin envolver en AI_PROVIDER_ERROR.
@@ -327,13 +344,7 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     abortController.abort(abortReason);
     await expect(
       completeAI(
-        {
-          db: aliasTenant.db,
-          tenantId: aliasTenant.tenantId,
-          siteId: aliasTenant.siteId,
-          userId: aliasTenant.userId,
-          abortSignal: abortController.signal,
-        },
+        { ...aliasTenant, abortSignal: abortController.signal },
         { feature: 'completeTest', prompt: 'hola' }
       )
     ).rejects.toBe(abortReason);
@@ -343,15 +354,7 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     stubTagsFetch(new Error('ECONNREFUSED'), postCalls);
     await withProviderFailureLog(async () => {
       await expectServerError(
-        completeAI(
-          {
-            db: aliasTenant.db,
-            tenantId: aliasTenant.tenantId,
-            siteId: aliasTenant.siteId,
-            userId: aliasTenant.userId,
-          },
-          { feature: 'completeTest', prompt: 'hola' }
-        ),
+        completeAI(aliasTenant, { feature: 'completeTest', prompt: 'hola' }),
         'AI_PROVIDER_ERROR'
       );
     });
@@ -365,62 +368,28 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
 
     const cloudTenant = seedOllamaTenant({ modelId: 'qwen3:cloud' });
     await expectServerError(
-      runCopilotChat(
-        {
-          db: cloudTenant.db,
-          tenantId: cloudTenant.tenantId,
-          siteId: cloudTenant.siteId,
-          userId: cloudTenant.userId,
-        },
-        { messages: [{ role: 'user', content: 'ventas de hoy' }] }
-      ),
+      runCopilotChat(cloudTenant, { messages: [{ role: 'user', content: 'ventas de hoy' }] }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
 
     const aliasTenant = seedOllamaTenant({ modelId: 'alias-copilot' });
     await expectServerError(
-      runCopilotChat(
-        {
-          db: aliasTenant.db,
-          tenantId: aliasTenant.tenantId,
-          siteId: aliasTenant.siteId,
-          userId: aliasTenant.userId,
-        },
-        { messages: [{ role: 'user', content: 'ventas de hoy' }] }
-      ),
+      runCopilotChat(aliasTenant, { messages: [{ role: 'user', content: 'ventas de hoy' }] }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
 
     expect(snapshotSpy).not.toHaveBeenCalled();
-    const aliasAudit = aliasTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, aliasTenant.tenantId))
-      .all();
+    const aliasAudit = auditRows(aliasTenant);
     expect(aliasAudit).toHaveLength(1);
     expect(aliasAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(aliasAudit[0]?.costState).toBe('not_incurred');
-    expect(
-      aliasTenant.db
-        .select()
-        .from(aiBudgetReservations)
-        .where(eq(aiBudgetReservations.tenantId, aliasTenant.tenantId))
-        .all()
-    ).toEqual([]);
+    expect(reservationRows(aliasTenant)).toEqual([]);
 
     __ollamaInternals.clearOllamaTagsCache();
     stubTagsFetch(new Error('daemon caído'), postCalls);
     await withProviderFailureLog(async () => {
       await expectServerError(
-        runCopilotChat(
-          {
-            db: aliasTenant.db,
-            tenantId: aliasTenant.tenantId,
-            siteId: aliasTenant.siteId,
-            userId: aliasTenant.userId,
-          },
-          { messages: [{ role: 'user', content: 'ventas de hoy' }] }
-        ),
+        runCopilotChat(aliasTenant, { messages: [{ role: 'user', content: 'ventas de hoy' }] }),
         'AI_PROVIDER_ERROR'
       );
     });
@@ -437,29 +406,19 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
 
     const cloudTenant = seedOllamaTenant({ modelId: 'qwen3-vl:cloud' });
     await expectServerError(
-      extractInvoiceFromImage(
-        {
-          db: cloudTenant.db,
-          tenantId: cloudTenant.tenantId,
-          siteId: cloudTenant.siteId,
-          userId: cloudTenant.userId,
-        },
-        { imageBase64: ONE_PIXEL_PNG_BASE64, mimeType: 'image/png' }
-      ),
+      extractInvoiceFromImage(cloudTenant, {
+        imageBase64: ONE_PIXEL_PNG_BASE64,
+        mimeType: 'image/png',
+      }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
 
     const aliasTenant = seedOllamaTenant({ modelId: 'vision-remoto' });
     await expectServerError(
-      extractInvoiceFromImage(
-        {
-          db: aliasTenant.db,
-          tenantId: aliasTenant.tenantId,
-          siteId: aliasTenant.siteId,
-          userId: aliasTenant.userId,
-        },
-        { imageBase64: ONE_PIXEL_PNG_BASE64, mimeType: 'image/png' }
-      ),
+      extractInvoiceFromImage(aliasTenant, {
+        imageBase64: ONE_PIXEL_PNG_BASE64,
+        mimeType: 'image/png',
+      }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
 
@@ -468,13 +427,7 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     abortController.abort(abortReason);
     await expect(
       extractInvoiceFromImage(
-        {
-          db: aliasTenant.db,
-          tenantId: aliasTenant.tenantId,
-          siteId: aliasTenant.siteId,
-          userId: aliasTenant.userId,
-          abortSignal: abortController.signal,
-        },
+        { ...aliasTenant, abortSignal: abortController.signal },
         { imageBase64: ONE_PIXEL_PNG_BASE64, mimeType: 'image/png' }
       )
     ).rejects.toBe(abortReason);
@@ -483,15 +436,10 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     stubTagsFetch(new Error('timeout'), postCalls);
     await withProviderFailureLog(async () => {
       await expectServerError(
-        extractInvoiceFromImage(
-          {
-            db: aliasTenant.db,
-            tenantId: aliasTenant.tenantId,
-            siteId: aliasTenant.siteId,
-            userId: aliasTenant.userId,
-          },
-          { imageBase64: ONE_PIXEL_PNG_BASE64, mimeType: 'image/png' }
-        ),
+        extractInvoiceFromImage(aliasTenant, {
+          imageBase64: ONE_PIXEL_PNG_BASE64,
+          mimeType: 'image/png',
+        }),
         'AI_PROVIDER_ERROR'
       );
     });
@@ -518,22 +466,12 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     // Presupuesto 0 debe cortar antes de consultar /api/tags.
     const zeroBudgetTenant = seedOllamaTenant({ monthlyBudgetUsd: 0 });
     const zeroRes = await embedText(
-      {
-        db: zeroBudgetTenant.db,
-        tenantId: zeroBudgetTenant.tenantId,
-        siteId: zeroBudgetTenant.siteId,
-        userId: zeroBudgetTenant.userId,
-        capability: 'semanticSearch',
-      },
+      { ...zeroBudgetTenant, capability: 'semanticSearch' },
       'café molido'
     );
     expect(zeroRes).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
-    const zeroAudit = zeroBudgetTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, zeroBudgetTenant.tenantId))
-      .all();
+    const zeroAudit = auditRows(zeroBudgetTenant);
     expect(zeroAudit[0]?.errorCode).toBe('AI_BUDGET_EXCEEDED');
     expect(zeroAudit[0]?.costState).toBe('not_incurred');
 
@@ -565,36 +503,13 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     });
     vi.stubGlobal('fetch', offlineFetch);
     expect(
-      await embedText(
-        {
-          db: exhaustedTenant.db,
-          tenantId: exhaustedTenant.tenantId,
-          siteId: exhaustedTenant.siteId,
-          userId: exhaustedTenant.userId,
-          capability: 'semanticSearch',
-        },
-        'café molido'
-      )
+      await embedText({ ...exhaustedTenant, capability: 'semanticSearch' }, 'café molido')
     ).toBeNull();
     expect(
-      await embedTexts(
-        {
-          db: exhaustedTenant.db,
-          tenantId: exhaustedTenant.tenantId,
-          siteId: exhaustedTenant.siteId,
-          userId: exhaustedTenant.userId,
-          capability: 'catalogEmbeddings',
-        },
-        ['café', 'azúcar']
-      )
+      await embedTexts({ ...exhaustedTenant, capability: 'catalogEmbeddings' }, ['café', 'azúcar'])
     ).toBeNull();
     expect(offlineFetch).not.toHaveBeenCalled();
-    const exhaustedAudits = exhaustedTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, exhaustedTenant.tenantId))
-      .all()
-      .filter(row => row.errorCode !== null);
+    const exhaustedAudits = auditRows(exhaustedTenant).filter(row => row.errorCode !== null);
     expect(exhaustedAudits).toHaveLength(2);
     for (const row of exhaustedAudits) {
       expect(row.errorCode).toBe('AI_BUDGET_EXCEEDED');
@@ -606,35 +521,13 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     // embeddinggemma marcado remoto en /api/tags retorna null y registra AI_OLLAMA_CLOUD_MODEL_REFUSED.
     const embedTenant = seedOllamaTenant({ monthlyBudgetUsd: 25 });
     expect(
-      await embedText(
-        {
-          db: embedTenant.db,
-          tenantId: embedTenant.tenantId,
-          siteId: embedTenant.siteId,
-          userId: embedTenant.userId,
-          capability: 'semanticSearch',
-        },
-        'café molido'
-      )
+      await embedText({ ...embedTenant, capability: 'semanticSearch' }, 'café molido')
     ).toBeNull();
     expect(
-      await embedTexts(
-        {
-          db: embedTenant.db,
-          tenantId: embedTenant.tenantId,
-          siteId: embedTenant.siteId,
-          userId: embedTenant.userId,
-          capability: 'catalogEmbeddings',
-        },
-        ['café', 'azúcar']
-      )
+      await embedTexts({ ...embedTenant, capability: 'catalogEmbeddings' }, ['café', 'azúcar'])
     ).toBeNull();
 
-    const embedAudits = embedTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, embedTenant.tenantId))
-      .all();
+    const embedAudits = auditRows(embedTenant);
     expect(embedAudits).toHaveLength(2);
     for (const row of embedAudits) {
       expect(row.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
@@ -671,59 +564,27 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
 
     const cloudTenant = seedOllamaTenant({ modelId: 'gpt-oss:120b-cloud' });
     await expectServerError(
-      parseVoiceCartCommand(
-        {
-          db: cloudTenant.db,
-          tenantId: cloudTenant.tenantId,
-          siteId: cloudTenant.siteId,
-          userId: cloudTenant.userId,
-        },
-        { transcript: 'agrega dos leches' }
-      ),
+      parseVoiceCartCommand(cloudTenant, { transcript: 'agrega dos leches' }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
-    const cloudAudit = cloudTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, cloudTenant.tenantId))
-      .all();
+    const cloudAudit = auditRows(cloudTenant);
     expect(cloudAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(cloudAudit[0]?.costState).toBe('not_incurred');
 
     const aliasTenant = seedOllamaTenant({ modelId: 'voz-remoto' });
     await expectServerError(
-      parseVoiceCartCommand(
-        {
-          db: aliasTenant.db,
-          tenantId: aliasTenant.tenantId,
-          siteId: aliasTenant.siteId,
-          userId: aliasTenant.userId,
-        },
-        { transcript: 'agrega dos leches' }
-      ),
+      parseVoiceCartCommand(aliasTenant, { transcript: 'agrega dos leches' }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
 
     const absentTenant = seedOllamaTenant({ modelId: 'no-instalado' });
     await withProviderFailureLog(async () => {
       await expectServerError(
-        parseVoiceCartCommand(
-          {
-            db: absentTenant.db,
-            tenantId: absentTenant.tenantId,
-            siteId: absentTenant.siteId,
-            userId: absentTenant.userId,
-          },
-          { transcript: 'agrega dos leches' }
-        ),
+        parseVoiceCartCommand(absentTenant, { transcript: 'agrega dos leches' }),
         'AI_PROVIDER_ERROR'
       );
     });
-    const absentAudit = absentTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, absentTenant.tenantId))
-      .all();
+    const absentAudit = auditRows(absentTenant);
     expect(absentAudit[0]?.errorCode).toBe('AI_PROVIDER_ERROR');
     expect(absentAudit[0]?.costState).toBe('not_incurred');
     expect(postCalls).toEqual([]);
@@ -736,89 +597,28 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
       postCalls
     );
 
-    const sampleInput = {
-      statementReference: 'REF-100',
-      statementAmount: 50000,
-      statementCurrency: 'COP',
-      statementCreatedAt: '2026-12-20T10:00:00.000Z',
-      candidates: [
-        {
-          salePaymentId: 'sp-1',
-          reference: 'REF-100',
-          providerTransactionId: null,
-          amount: 50000,
-          currencyCode: 'COP',
-          createdAt: '2026-12-20T10:00:00.000Z',
-        },
-        {
-          salePaymentId: 'sp-2',
-          reference: 'REF-101',
-          providerTransactionId: null,
-          amount: 50000,
-          currencyCode: 'COP',
-          createdAt: '2026-12-20T10:01:00.000Z',
-        },
-      ],
-    };
-
     const cloudTenant = seedOllamaTenant({ modelId: 'gpt-oss:120b-cloud' });
-    const cloudRes = await aiTiebreak(
-      {
-        db: cloudTenant.db,
-        tenantId: cloudTenant.tenantId,
-        siteId: cloudTenant.siteId,
-        userId: cloudTenant.userId,
-      },
-      sampleInput
-    );
+    const cloudRes = await aiTiebreak(cloudTenant, TIEBREAK_INPUT);
     expect(cloudRes.ok).toBe(false);
     if (!cloudRes.ok) expect(cloudRes.reason).toBe('ai-provider-error');
-    const cloudAudit = cloudTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, cloudTenant.tenantId))
-      .all();
+    const cloudAudit = auditRows(cloudTenant);
     expect(cloudAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(cloudAudit[0]?.costState).toBe('not_incurred');
 
     const aliasTenant = seedOllamaTenant({ modelId: 'tie-remoto' });
-    const aliasRes = await aiTiebreak(
-      {
-        db: aliasTenant.db,
-        tenantId: aliasTenant.tenantId,
-        siteId: aliasTenant.siteId,
-        userId: aliasTenant.userId,
-      },
-      sampleInput
-    );
+    const aliasRes = await aiTiebreak(aliasTenant, TIEBREAK_INPUT);
     expect(aliasRes.ok).toBe(false);
-    const aliasAudit = aliasTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, aliasTenant.tenantId))
-      .all();
+    const aliasAudit = auditRows(aliasTenant);
     expect(aliasAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(aliasAudit[0]?.costState).toBe('not_incurred');
 
     __ollamaInternals.clearOllamaTagsCache();
     stubTagsFetch(new Error('sin conexión'), postCalls);
     const errorTenant = seedOllamaTenant({ modelId: 'llama3.2' });
-    const errRes = await aiTiebreak(
-      {
-        db: errorTenant.db,
-        tenantId: errorTenant.tenantId,
-        siteId: errorTenant.siteId,
-        userId: errorTenant.userId,
-      },
-      sampleInput
-    );
+    const errRes = await aiTiebreak(errorTenant, TIEBREAK_INPUT);
     expect(errRes.ok).toBe(false);
     if (!errRes.ok) expect(errRes.reason).toBe('ai-provider-error');
-    const errAudit = errorTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, errorTenant.tenantId))
-      .all();
+    const errAudit = auditRows(errorTenant);
     expect(errAudit[0]?.errorCode).toBe('PAYMENT_RECONCILIATION_AI_DEGRADED');
     expect(errAudit[0]?.costState).toBe('not_incurred');
     expect(postCalls).toEqual([]);
@@ -830,18 +630,10 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     const tenant = seedOllamaTenant({ modelId: 'gpt-oss:120b-cloud' });
 
     await expectServerError(
-      transcribeAudio(
-        {
-          db: tenant.db,
-          tenantId: tenant.tenantId,
-          siteId: tenant.siteId,
-          userId: tenant.userId,
-        },
-        {
-          audioBase64: Buffer.from('fake-audio').toString('base64'),
-          mimeType: 'audio/webm',
-        }
-      ),
+      transcribeAudio(tenant, {
+        audioBase64: Buffer.from('fake-audio').toString('base64'),
+        mimeType: 'audio/webm',
+      }),
       'AI_VOICE_NOT_AVAILABLE'
     );
     expect(fetchMock).not.toHaveBeenCalled();
@@ -887,53 +679,23 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     stubExpiringLocalToRemote('llama3.2:latest', postCalls);
     const completeTenant = seedOllamaTenant({ modelId: 'llama3.2' });
     await expectServerError(
-      completeAI(
-        {
-          db: completeTenant.db,
-          tenantId: completeTenant.tenantId,
-          siteId: completeTenant.siteId,
-          userId: completeTenant.userId,
-        },
-        { feature: 'completeTest', prompt: 'hola' }
-      ),
+      completeAI(completeTenant, { feature: 'completeTest', prompt: 'hola' }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
-    const completeAudit = completeTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, completeTenant.tenantId))
-      .all();
+    const completeAudit = auditRows(completeTenant);
     expect(completeAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(completeAudit[0]?.costState).toBe('not_incurred');
-    expect(
-      completeTenant.db
-        .select()
-        .from(aiBudgetReservations)
-        .where(eq(aiBudgetReservations.tenantId, completeTenant.tenantId))
-        .all()
-    ).toHaveLength(0);
+    expect(reservationRows(completeTenant)).toHaveLength(0);
 
     // 2. runCopilotChat
     __ollamaInternals.clearOllamaTagsCache();
     stubExpiringLocalToRemote('llama3.2:latest', postCalls);
     const copilotTenant = seedOllamaTenant({ modelId: 'llama3.2' });
     await expectServerError(
-      runCopilotChat(
-        {
-          db: copilotTenant.db,
-          tenantId: copilotTenant.tenantId,
-          siteId: copilotTenant.siteId,
-          userId: copilotTenant.userId,
-        },
-        { messages: [{ role: 'user', content: 'ventas de hoy' }] }
-      ),
+      runCopilotChat(copilotTenant, { messages: [{ role: 'user', content: 'ventas de hoy' }] }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
-    const copilotAudit = copilotTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, copilotTenant.tenantId))
-      .all();
+    const copilotAudit = auditRows(copilotTenant);
     expect(copilotAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(copilotAudit[0]?.costState).toBe('not_incurred');
 
@@ -942,22 +704,13 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     stubExpiringLocalToRemote('llava:latest', postCalls);
     const ocrTenant = seedOllamaTenant({ modelId: 'llava' });
     await expectServerError(
-      extractInvoiceFromImage(
-        {
-          db: ocrTenant.db,
-          tenantId: ocrTenant.tenantId,
-          siteId: ocrTenant.siteId,
-          userId: ocrTenant.userId,
-        },
-        { imageBase64: ONE_PIXEL_PNG_BASE64, mimeType: 'image/png' }
-      ),
+      extractInvoiceFromImage(ocrTenant, {
+        imageBase64: ONE_PIXEL_PNG_BASE64,
+        mimeType: 'image/png',
+      }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
-    const ocrAudit = ocrTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, ocrTenant.tenantId))
-      .all();
+    const ocrAudit = auditRows(ocrTenant);
     expect(ocrAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(ocrAudit[0]?.costState).toBe('not_incurred');
 
@@ -966,36 +719,14 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     stubExpiringLocalToRemote('embeddinggemma:latest', postCalls);
     const embedTenant = seedOllamaTenant({ monthlyBudgetUsd: 25 });
     expect(
-      await embedText(
-        {
-          db: embedTenant.db,
-          tenantId: embedTenant.tenantId,
-          siteId: embedTenant.siteId,
-          userId: embedTenant.userId,
-          capability: 'semanticSearch',
-        },
-        'café molido'
-      )
+      await embedText({ ...embedTenant, capability: 'semanticSearch' }, 'café molido')
     ).toBeNull();
     __ollamaInternals.clearOllamaTagsCache();
     stubExpiringLocalToRemote('embeddinggemma:latest', postCalls);
     expect(
-      await embedTexts(
-        {
-          db: embedTenant.db,
-          tenantId: embedTenant.tenantId,
-          siteId: embedTenant.siteId,
-          userId: embedTenant.userId,
-          capability: 'catalogEmbeddings',
-        },
-        ['café', 'azúcar']
-      )
+      await embedTexts({ ...embedTenant, capability: 'catalogEmbeddings' }, ['café', 'azúcar'])
     ).toBeNull();
-    const embedAudits = embedTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, embedTenant.tenantId))
-      .all();
+    const embedAudits = auditRows(embedTenant);
     expect(embedAudits).toHaveLength(2);
     for (const row of embedAudits) {
       expect(row.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
@@ -1007,22 +738,10 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     stubExpiringLocalToRemote('llama3.2:latest', postCalls);
     const voiceTenant = seedOllamaTenant({ modelId: 'llama3.2' });
     await expectServerError(
-      parseVoiceCartCommand(
-        {
-          db: voiceTenant.db,
-          tenantId: voiceTenant.tenantId,
-          siteId: voiceTenant.siteId,
-          userId: voiceTenant.userId,
-        },
-        { transcript: 'agrega dos leches' }
-      ),
+      parseVoiceCartCommand(voiceTenant, { transcript: 'agrega dos leches' }),
       'AI_OLLAMA_CLOUD_MODEL_REFUSED'
     );
-    const voiceAudit = voiceTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, voiceTenant.tenantId))
-      .all();
+    const voiceAudit = auditRows(voiceTenant);
     expect(voiceAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(voiceAudit[0]?.costState).toBe('not_incurred');
 
@@ -1030,44 +749,9 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     __ollamaInternals.clearOllamaTagsCache();
     stubExpiringLocalToRemote('llama3.2:latest', postCalls);
     const tieTenant = seedOllamaTenant({ modelId: 'llama3.2' });
-    const tieRes = await aiTiebreak(
-      {
-        db: tieTenant.db,
-        tenantId: tieTenant.tenantId,
-        siteId: tieTenant.siteId,
-        userId: tieTenant.userId,
-      },
-      {
-        statementReference: 'REF-100',
-        statementAmount: 50000,
-        statementCurrency: 'COP',
-        statementCreatedAt: '2026-12-20T10:00:00.000Z',
-        candidates: [
-          {
-            salePaymentId: 'sp-1',
-            reference: 'REF-100',
-            providerTransactionId: null,
-            amount: 50000,
-            currencyCode: 'COP',
-            createdAt: '2026-12-20T10:00:00.000Z',
-          },
-          {
-            salePaymentId: 'sp-2',
-            reference: 'REF-101',
-            providerTransactionId: null,
-            amount: 50000,
-            currencyCode: 'COP',
-            createdAt: '2026-12-20T10:01:00.000Z',
-          },
-        ],
-      }
-    );
+    const tieRes = await aiTiebreak(tieTenant, TIEBREAK_INPUT);
     expect(tieRes.ok).toBe(false);
-    const tieAudit = tieTenant.db
-      .select()
-      .from(aiAuditLog)
-      .where(eq(aiAuditLog.tenantId, tieTenant.tenantId))
-      .all();
+    const tieAudit = auditRows(tieTenant);
     expect(tieAudit[0]?.errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
     expect(tieAudit[0]?.costState).toBe('not_incurred');
 

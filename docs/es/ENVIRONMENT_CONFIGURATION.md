@@ -78,13 +78,17 @@ valor conserva el predeterminado.
 
 ### Proveedores de IA
 
-| Variable                                        | Valor predeterminado     | Propósito                                                                                                                                                                                                                                                                |
-| ----------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ANTHROPIC_API_KEY`                             | Sin definir              | Activa el proveedor Anthropic.                                                                                                                                                                                                                                           |
-| `OPENAI_API_KEY`                                | Sin definir              | Activa el proveedor OpenAI.                                                                                                                                                                                                                                              |
-| `OLLAMA_BASE_URL`                               | `http://localhost:11434` | URL base del servidor Ollama. Puntovivo solo permite modelos locales de Ollama (rechaza etiquetas `:cloud`/`-cloud`, alias remotos en `/api/tags` y modelos ausentes en `/api/tags`); considere definir `OLLAMA_NO_CLOUD=1` en el servicio de Ollama cuando corresponda. |
-| `AWS_REGION`                                    | `us-east-1`              | Región con la que se calcula el precio del OCR de facturas con Textract. Si no está definida, se lee `AWS_DEFAULT_REGION`.                                                                                                                                               |
-| `PUNTOVIVO_TEXTRACT_ANALYZE_EXPENSE_PRICES_USD` | Sin definir              | Mapa JSON de región de AWS a USD por página. El OCR de facturas con Textract se rechaza hasta que la región actual tenga un precio positivo.                                                                                                                             |
+| Variable                                        | Valor predeterminado     | Propósito                                                                                                                                    |
+| ----------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`                             | Sin definir              | Activa el proveedor Anthropic.                                                                                                               |
+| `OPENAI_API_KEY`                                | Sin definir              | Activa el proveedor OpenAI.                                                                                                                  |
+| `OLLAMA_BASE_URL`                               | `http://localhost:11434` | URL base del servidor Ollama.                                                                                                                |
+| `AWS_REGION`                                    | `us-east-1`              | Región con la que se calcula el precio del OCR de facturas con Textract. Si no está definida, se lee `AWS_DEFAULT_REGION`.                   |
+| `PUNTOVIVO_TEXTRACT_ANALYZE_EXPENSE_PRICES_USD` | Sin definir              | Mapa JSON de región de AWS a USD por página. El OCR de facturas con Textract se rechaza hasta que la región actual tenga un precio positivo. |
+
+Puntovivo solo ejecuta modelos locales de Ollama. Rechaza las etiquetas `:cloud` y `-cloud`, y
+cualquier modelo que `/api/tags` marque como remoto o no incluya. Definir `OLLAMA_NO_CLOUD=1` en el
+servicio de Ollama bloquea también allí sus modelos en la nube.
 
 ### Telemetría
 

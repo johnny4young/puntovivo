@@ -27,6 +27,7 @@ import {
   extractDomainServerError,
   isCallerAbort,
   isDomainServerError,
+  isOllamaCloudRefusal,
   logProviderFailure,
   serverErrorCodeFrom,
 } from './provider-error.js';
@@ -636,8 +637,8 @@ export async function completeAI(
   } catch (error) {
     const durationMs = Date.now() - startedAt;
     const domainError = extractDomainServerError(error);
-    const errorCode = domainError ? serverErrorCodeFrom(domainError) : 'AI_PROVIDER_ERROR';
-    const isOllamaCloudRefusal = errorCode === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
+    const errorCode = serverErrorCodeFrom(error);
+    const cloudRefused = isOllamaCloudRefusal(error);
     if (!domainError) {
       logProviderFailure(error, {
         tenantId: ctx.tenantId,
@@ -651,7 +652,7 @@ export async function completeAI(
     // zero is not evidence of a free provider call. A definitive provider
     // rejection (pre-inference 4xx answer) or a connection that was never
     // established proves no billable work and releases the hold.
-    const notIncurred = isOllamaCloudRefusal || isDefinitiveProviderRejection(error);
+    const notIncurred = cloudRefused || isDefinitiveProviderRejection(error);
     const uncertainRemoteCost = provider.id !== 'ollama' && !notIncurred;
     settleCompletion(
       ctx.db,
@@ -663,7 +664,7 @@ export async function completeAI(
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         costUsd: 0,
-        costState: isOllamaCloudRefusal
+        costState: cloudRefused
           ? 'not_incurred'
           : provider.id === 'ollama'
             ? 'local_zero'

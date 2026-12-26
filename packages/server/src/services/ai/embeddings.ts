@@ -40,7 +40,7 @@ import { products, type AIAuditCostState } from '../../db/schema.js';
 import { currentMonthSpend, recordCall } from './auditLog.js';
 import { AI_EMBEDDING_BATCH_DEADLINE_MS, AI_EMBEDDING_DEADLINE_MS } from './deadline.js';
 import { resolveAISettings } from './client.js';
-import { extractDomainServerError, serverErrorCodeFrom } from './provider-error.js';
+import { isOllamaCloudRefusal, serverErrorCodeFrom } from './provider-error.js';
 import { getProvider } from './providers/registry.js';
 import type { AIProvider, AIProviderId } from './providers/types.js';
 import { SEMANTIC_CANDIDATE_LIMIT } from '../products/semantic-candidates.js';
@@ -325,6 +325,11 @@ async function resolveInvocation(
   }
 }
 
+function failedCallCostState(provider: AIProvider, error: unknown): AIAuditCostState {
+  if (isOllamaCloudRefusal(error)) return 'not_incurred';
+  return provider.id === 'ollama' ? 'local_zero' : 'unknown';
+}
+
 async function embeddingBudgetAllows(
   ctx: EmbeddingInvocationContext,
   target: Pick<ResolvedEmbeddingInvocation, 'provider' | 'modelId' | 'monthlyBudgetUsd'>
@@ -412,21 +417,14 @@ export async function embedText(
     });
     return { embedding: result.embedding, model: resolved.modelId };
   } catch (error) {
-    const domainError = extractDomainServerError(error);
-    const isOllamaCloudRefusal =
-      domainError !== null && serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
     await recordEmbeddingCall(ctx, {
       provider: resolved.provider,
       modelId: resolved.modelId,
       inputTokens: 0,
       costUsd: 0,
-      costState: isOllamaCloudRefusal
-        ? 'not_incurred'
-        : resolved.provider.id === 'ollama'
-          ? 'local_zero'
-          : 'unknown',
+      costState: failedCallCostState(resolved.provider, error),
       durationMs: Date.now() - startedAt,
-      errorCode: isOllamaCloudRefusal ? 'AI_OLLAMA_CLOUD_MODEL_REFUSED' : 'AI_PROVIDER_ERROR',
+      errorCode: serverErrorCodeFrom(error),
     });
     return null;
   }
@@ -471,22 +469,14 @@ export async function embedTexts(
       });
       embeddings.push(...result.embeddings);
     } catch (error) {
-      const domainError = extractDomainServerError(error);
-      const isOllamaCloudRefusal =
-        domainError !== null &&
-        serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
       await recordEmbeddingCall(ctx, {
         provider: resolved.provider,
         modelId: resolved.modelId,
         inputTokens: 0,
         costUsd: 0,
-        costState: isOllamaCloudRefusal
-          ? 'not_incurred'
-          : resolved.provider.id === 'ollama'
-            ? 'local_zero'
-            : 'unknown',
+        costState: failedCallCostState(resolved.provider, error),
         durationMs: Date.now() - startedAt,
-        errorCode: isOllamaCloudRefusal ? 'AI_OLLAMA_CLOUD_MODEL_REFUSED' : 'AI_PROVIDER_ERROR',
+        errorCode: serverErrorCodeFrom(error),
       });
       return null;
     }

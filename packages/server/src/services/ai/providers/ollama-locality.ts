@@ -17,27 +17,12 @@ export type OllamaFetchFn = (
 const MAX_TAGS_RESPONSE_BYTES = 5 * 1024 * 1024;
 const TAGS_FETCH_TIMEOUT_MS = 5_000;
 const TAGS_CACHE_TTL_MS = 5_000;
-const MAX_CACHED_BASE_URLS = 8;
 
-interface CachedTagsSnapshot {
-  fetchedAt: number;
-  payload: { models: unknown[] };
-}
-
-const tagsCache = new Map<string, CachedTagsSnapshot>();
-
-function setCachedTags(baseUrl: string, fetchedAt: number, payload: { models: unknown[] }): void {
-  tagsCache.delete(baseUrl);
-  while (tagsCache.size >= MAX_CACHED_BASE_URLS) {
-    const oldestKey = tagsCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    tagsCache.delete(oldestKey);
-  }
-  tagsCache.set(baseUrl, { fetchedAt, payload });
-}
+/** Last verified snapshot; the process talks to a single Ollama base URL. */
+let tagsCache: { baseUrl: string; fetchedAt: number; payload: unknown } | null = null;
 
 export function clearOllamaTagsCache(): void {
-  tagsCache.clear();
+  tagsCache = null;
 }
 
 export function throwOllamaCloudModelRefused(modelId: string): never {
@@ -156,43 +141,25 @@ export function classifyOllamaModelInTags(modelId: string, payload: unknown): Ol
 }
 
 async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
-  const contentLengthHeader = response.headers?.get?.('content-length');
-  if (contentLengthHeader) {
-    const declaredBytes = Number(contentLengthHeader);
-    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-      await response.body?.cancel().catch(() => {});
-      throw new Error('Ollama /api/tags response exceeded size limit');
-    }
-  }
-
-  if (response.body) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let totalBytes = 0;
-    let text = '';
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new Error('Ollama /api/tags response exceeded size limit');
-        }
-        text += decoder.decode(value, { stream: true });
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('Ollama /api/tags returned an empty body');
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        throw new Error('Ollama /api/tags response exceeded size limit');
       }
-      text += decoder.decode();
-      return text;
-    } finally {
-      reader.releaseLock();
+      chunks.push(value);
     }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
-
-  const text = await response.text();
-  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-    throw new Error('Ollama /api/tags response exceeded size limit');
-  }
-  return text;
+  return Buffer.concat(chunks, totalBytes).toString('utf8');
 }
 
 export async function verifyOllamaModelLocality(
@@ -210,7 +177,7 @@ export async function verifyOllamaModelLocality(
   const normalizedBaseUrl = assertOllamaLocalConfig(modelId, options.baseUrl);
   const now = options.nowMs ?? Date.now();
 
-  const cached = tagsCache.get(normalizedBaseUrl);
+  const cached = tagsCache?.baseUrl === normalizedBaseUrl ? tagsCache : null;
   if (cached && now >= cached.fetchedAt && now - cached.fetchedAt < TAGS_CACHE_TTL_MS) {
     const cachedClassification = classifyOllamaModelInTags(modelId, cached.payload);
     if (cachedClassification === 'local') {
@@ -270,9 +237,7 @@ export async function verifyOllamaModelLocality(
     throw new Error('Ollama /api/tags returned invalid payload');
   }
 
-  setCachedTags(normalizedBaseUrl, now, {
-    models: (parsed as { models: unknown[] }).models,
-  });
+  tagsCache = { baseUrl: normalizedBaseUrl, fetchedAt: now, payload: parsed };
 
   if (classification === 'remote') {
     throwOllamaCloudModelRefused(modelId);
@@ -305,10 +270,3 @@ export function createGuardedOllamaFetch(
     return delegate(input, { ...init, redirect: 'error' });
   };
 }
-
-export const __ollamaLocalityInternals = {
-  MAX_TAGS_RESPONSE_BYTES,
-  TAGS_FETCH_TIMEOUT_MS,
-  TAGS_CACHE_TTL_MS,
-  MAX_CACHED_BASE_URLS,
-};

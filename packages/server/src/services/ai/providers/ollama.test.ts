@@ -26,7 +26,7 @@ import { TRPCError } from '@trpc/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ServerErrorWithCode } from '../../../lib/errorCodes.js';
-import { __ollamaLocalityInternals, createGuardedOllamaFetch } from './ollama-locality.js';
+import { createGuardedOllamaFetch } from './ollama-locality.js';
 import { __ollamaInternals, ollamaProvider } from './ollama.js';
 
 describe('ai/providers/ollama ( slice 1)', () => {
@@ -358,23 +358,27 @@ describe('ai/providers/ollama ( slice 1)', () => {
     });
 
     it('falla cerrado ante modelos ausentes, respuestas 500, redirecciones, JSON inválido, payloads grandes y errores de red', async () => {
-      const cases: Array<{ label: string; impl: () => Promise<Response> }> = [
+      const cases: Array<{ label: string; error: RegExp; impl: () => Promise<Response> }> = [
         {
           label: 'modelo ausente en /api/tags',
+          error: /not installed/,
           impl: async () => tagsJsonResponse([{ name: 'otro-modelo:latest' }]),
         },
         {
           label: 'estado HTTP 500',
+          error: /non-200/,
           impl: async () => new Response('internal error', { status: 500 }),
         },
         {
           label: 'redirección rechazada por redirect:error',
+          error: /request failed/,
           impl: async () => {
             throw new TypeError('Failed to fetch: redirect not allowed');
           },
         },
         {
           label: 'JSON inválido',
+          error: /invalid JSON/,
           impl: async () =>
             new Response('{not-json', {
               status: 200,
@@ -383,6 +387,7 @@ describe('ai/providers/ollama ( slice 1)', () => {
         },
         {
           label: 'payload sin arreglo models',
+          error: /invalid payload/,
           impl: async () =>
             new Response(JSON.stringify({ ok: true }), {
               status: 200,
@@ -390,17 +395,8 @@ describe('ai/providers/ollama ( slice 1)', () => {
             }),
         },
         {
-          label: 'Content-Length superior a 5 MB',
-          impl: async () =>
-            new Response('{"models":[]}', {
-              status: 200,
-              headers: {
-                'content-length': String(__ollamaLocalityInternals.MAX_TAGS_RESPONSE_BYTES + 1),
-              },
-            }),
-        },
-        {
           label: 'stream chunked superior a 5 MB sin Content-Length',
+          error: /size limit/,
           impl: async () => {
             const chunk = new Uint8Array(1024 * 1024);
             let sent = 0;
@@ -419,6 +415,7 @@ describe('ai/providers/ollama ( slice 1)', () => {
         },
         {
           label: 'error de conexión',
+          error: /request failed/,
           impl: async () => {
             throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
           },
@@ -449,6 +446,7 @@ describe('ai/providers/ollama ( slice 1)', () => {
           caught = error;
         }
         expect(caught, testCase.label).toBeInstanceOf(Error);
+        expect((caught as Error).message, testCase.label).toMatch(testCase.error);
         expect(caught, testCase.label).not.toBeInstanceOf(TRPCError);
         expect(postCalls, testCase.label).toEqual([]);
       }
@@ -562,6 +560,17 @@ describe('ai/providers/ollama ( slice 1)', () => {
         nowMs: 10_100,
       });
       expect(tagsCalls).toBe(4);
+
+      // La verificación de un servidor no aprueba el mismo modelo en otro.
+      currentModels = [{ name: 'llama3.2:latest', remote_host: 'https://ollama.com:443' }];
+      await expect(
+        __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+          baseUrl: 'http://gpu.lan:11434',
+          fetchFn: fetchMock,
+          nowMs: 10_200,
+        })
+      ).rejects.toThrow(/is refused/);
+      expect(tagsCalls).toBe(5);
     });
 
     it('invalida la caché de /api/tags cuando el reloj del sistema retrocede', async () => {

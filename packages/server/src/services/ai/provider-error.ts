@@ -117,6 +117,11 @@ export function serverErrorCodeFrom(
   return fallback;
 }
 
+/** The local-only guard refused the model, so no request left the process. */
+export function isOllamaCloudRefusal(error: unknown): boolean {
+  return serverErrorCodeFrom(error) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED';
+}
+
 export function isCallerAbort(signal: AbortSignal | undefined, error: unknown): boolean {
   return Boolean(signal?.aborted && error === signal.reason);
 }

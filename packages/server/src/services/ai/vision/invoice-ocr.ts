@@ -35,8 +35,8 @@ import {
   extractDomainServerError,
   isCallerAbort,
   isDomainServerError,
+  isOllamaCloudRefusal,
   logProviderFailure,
-  serverErrorCodeFrom,
 } from '../provider-error.js';
 import { getProvider } from '../providers/registry.js';
 import type { AIProvider } from '../providers/types.js';
@@ -328,7 +328,7 @@ export async function extractInvoiceFromImage(
     });
   } catch (error) {
     const domainError = extractDomainServerError(error);
-    if (domainError && serverErrorCodeFrom(domainError) === 'AI_OLLAMA_CLOUD_MODEL_REFUSED') {
+    if (domainError && isOllamaCloudRefusal(domainError)) {
       settle('not_incurred', 0, undefined, 'AI_OLLAMA_CLOUD_MODEL_REFUSED');
       throw domainError;
     }
