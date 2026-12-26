@@ -321,6 +321,22 @@ async function voidPaid(saleId: string) {
   return as('admin').sales.void({ id: saleId, reason: 'Error de cobro' });
 }
 
+async function pay(saleId: string) {
+  await as('cashier').sales.resume({ saleId });
+  await as('cashier').sales.completeDraft({ saleId, paymentMethod: 'cash', amountReceived: 60000 });
+}
+
+const itemOf = (saleId: string, name: string) =>
+  db
+    .select()
+    .from(saleItems)
+    .where(and(eq(saleItems.saleId, saleId), eq(saleItems.productId, productNamed(name))))
+    .get()!;
+
+/** Returns part of a paid sale, or all of it without `items`. */
+const refund = (saleId: string, items?: Array<{ saleItemId: string; quantity: number }>) =>
+  as('manager').sales.returnSale({ id: saleId, reason: 'Pedido errado', items });
+
 const productNamed = (name: string) =>
   db.select().from(products).where(eq(products.name, name)).get()!.id;
 
@@ -541,6 +557,9 @@ beforeAll(async () => {
 
 beforeEach(() => {
   db.delete(hardwareOutbox).run();
+  // Each check adds a station, and a site accepts 64.
+  db.delete(kdsRoutingRules).run();
+  db.delete(kdsStations).run();
   printer = new FakePrinter();
   __setEscPosTransportForTest(printer);
 });
@@ -741,6 +760,50 @@ describe('plato compartido entre cuentas', () => {
     await reconnect();
     expect(papers()).toEqual(['COMANDA', 'ANULACION']);
     expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+  });
+
+  describe('con la otra parte pagada y devuelta', () => {
+    it('no imprime nada si la comanda nunca salió', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder, paid] = await splitInTwo(check.tableId);
+      await pay(paid!);
+      await refund(paid!);
+      await discard(holder!);
+      expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+      await reconnect();
+      expect(papers()).toEqual([]);
+    });
+
+    it('no imprime nada si se devuelve después de descartar la primera parte', async () => {
+      const check = await openCheck({});
+      await attempt('offline');
+      const [holder, paid] = await splitInTwo(check.tableId);
+      await pay(paid!);
+      await discard(holder!);
+      await refund(paid!);
+      await reconnect();
+      expect(papers()).toEqual([]);
+      expect(statuses(check.orderId, 'order')).toEqual(['cancelled']);
+    });
+
+    it('avisa solo del plato devuelto por completo cuando la comanda ya estaba impresa', async () => {
+      const check = await openCheck({});
+      await attempt('ok');
+      const [holder, paid] = await splitInTwo(check.tableId);
+      await pay(paid!);
+      const steak = itemOf(paid!, check.steak);
+      const trout = itemOf(paid!, check.trout);
+      await refund(paid!, [
+        { saleItemId: steak.id, quantity: steak.quantity },
+        { saleItemId: trout.id, quantity: trout.quantity / 2 },
+      ]);
+      await cancelCheck(holder!);
+      await drain();
+      expect(papers()).toEqual(['COMANDA', 'ANULACION']);
+      expect(printer.voidTickets()[0]).toContain(`ANULAR 1 x ${check.steak}`);
+      expect(printer.voidTickets()[0]).not.toContain(check.trout);
+    });
   });
 
   it('imprime la segunda copia sin avisar mientras quede una parte', async () => {
@@ -1005,7 +1068,7 @@ describe('plato compartido entre cuentas', () => {
           ['audit_logs', 'idx_audit_logs_tenant_action_created', '91 91 19 1'],
         ],
       ],
-    ])('busca cada cuenta por su id al leer divisiones antiguas, %s', async (_case, stats) => {
+    ])('busca por id las divisiones antiguas y las partes vigentes, %s', async (_case, stats) => {
       const check = await openCheck({});
       await splitInTwo(check.tableId);
       forgetLinks();
@@ -1021,7 +1084,6 @@ describe('plato compartido entre cuentas', () => {
       const queries = prepare.mock.calls.map(([query]) => query);
       prepare.mockRestore();
       expect([...demand.values()]).toEqual(['unknown', 'unknown']);
-      const query = queries.find(candidate => candidate.includes('listed_check'))!;
 
       // A copy, so the statistics never reach the other tests.
       const copy = new Database(sqlite.serialize());
@@ -1030,12 +1092,19 @@ describe('plato compartido entre cuentas', () => {
         const insert = copy.prepare('INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)');
         for (const row of stats) insert.run(...row);
         copy.exec('ANALYZE sqlite_schema');
-        const plan = copy
-          .prepare(`EXPLAIN QUERY PLAN ${query}`)
-          .all(...Array.from(query.matchAll(/\?/g), () => null)) as Array<{ detail: string }>;
-        expect(plan.map(step => step.detail).filter(step => step.includes('listed_check'))).toEqual(
-          ['SEARCH listed_check USING INDEX sqlite_autoindex_restaurant_checks_1 (id=?)']
-        );
+        const stepsOf = (part: string, table: string) => {
+          const query = queries.find(candidate => candidate.includes(part))!;
+          const plan = copy
+            .prepare(`EXPLAIN QUERY PLAN ${query}`)
+            .all(...Array.from(query.matchAll(/\?/g), () => null)) as Array<{ detail: string }>;
+          return plan.map(step => step.detail).filter(step => step.includes(` ${table} `));
+        };
+        expect(stepsOf('listed_check', 'listed_check')).toEqual([
+          'SEARCH listed_check USING INDEX sqlite_autoindex_restaurant_checks_1 (id=?)',
+        ]);
+        expect(stepsOf('sale_return_items', 'sales')).toEqual([
+          'SEARCH sales USING INDEX sqlite_autoindex_sales_1 (id=?)',
+        ]);
       } finally {
         copy.close();
       }

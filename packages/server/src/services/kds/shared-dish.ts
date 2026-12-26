@@ -15,8 +15,10 @@ import {
   restaurantCheckLines,
   restaurantChecks,
   saleItems,
+  saleReturnItems,
   sales,
 } from '../../db/schema.js';
+import { EPSILON as RETURN_EPSILON } from '../../application/sales/return-planner.js';
 import type { SplitFragment } from '../../application/restaurant/split-equal.js';
 
 /** One bound value whatever the length, so a long list never fails the void that asks. */
@@ -70,7 +72,7 @@ function followSplits(
   return startOf;
 }
 
-/** Which of these items an open or paid check still has. */
+/** Which of these items an open or paid check still has; one returned in full no longer counts. */
 function liveItems(
   db: DatabaseInstance,
   tenantId: string,
@@ -80,8 +82,17 @@ function liveItems(
     db
       .select({ id: saleItems.id })
       .from(saleItems)
-      .innerJoin(sales, and(eq(sales.id, saleItems.saleId), eq(sales.tenantId, tenantId)))
-      .where(and(isOneOf(saleItems.id, saleItemIds), inArray(sales.status, ['draft', 'completed'])))
+      // CROSS JOIN starts from the few listed items instead of every sale of the business.
+      .crossJoin(sales)
+      .where(
+        and(
+          isOneOf(saleItems.id, saleItemIds),
+          eq(sales.id, saleItems.saleId),
+          eq(sales.tenantId, tenantId),
+          inArray(sales.status, ['draft', 'completed']),
+          sql`${saleItems.quantity} - (SELECT COALESCE(SUM(${saleReturnItems.quantity}), 0) FROM ${saleReturnItems} WHERE ${saleReturnItems.saleItemId} = ${saleItems.id} AND ${saleReturnItems.tenantId} = ${tenantId}) > ${RETURN_EPSILON}`
+        )
+      )
       .all()
       .map(item => item.id)
   );
