@@ -15,7 +15,8 @@
     "refresh": "Refresh",
     "retry": "Retry",
     "loading": "Loading",
-    "closeModal": "Close modal"
+    "closeModal": "Close modal",
+    "skipToContent": "Skip to main content"
   },
   "status": {
     "online": "Online",

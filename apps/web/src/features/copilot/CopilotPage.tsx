@@ -420,7 +420,7 @@ function ResultsPanel({
                 {t('results.sqlDisclosure')}
               </p>
             </div>
-            <pre className="overflow-x-auto bg-secondary-950 px-5 py-4 text-xs leading-6 text-secondary-50">
+            <pre className="overflow-x-auto bg-rail px-5 py-4 text-xs leading-6 text-rail-foreground">
               <code>{query.sql}</code>
             </pre>
           </section>

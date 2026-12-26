@@ -137,16 +137,16 @@ export function CustomerDisplayHome() {
           </section>
 
           <aside
-            className="flex h-fit flex-col gap-5 rounded-3xl bg-secondary-950 p-7 text-secondary-50 shadow-soft"
+            className="flex h-fit flex-col gap-5 rounded-3xl bg-rail p-7 text-rail-foreground shadow-soft dark:border dark:border-line-strong"
             aria-label={t('summary.ariaLabel')}
           >
             <div>
-              <p className="text-sm text-secondary-300">{t('summary.items')}</p>
+              <p className="text-sm text-[var(--rail-muted)]">{t('summary.items')}</p>
               <p className="mt-1 font-display text-3xl font-semibold">
                 {projection.summary.itemCount}
               </p>
             </div>
-            <dl className="space-y-4 border-t border-secondary-50/15 pt-5">
+            <dl className="space-y-4 border-t border-rail-foreground/15 pt-5">
               <SummaryRow
                 label={t('summary.subtotal')}
                 value={formatCurrency(
@@ -164,8 +164,8 @@ export function CustomerDisplayHome() {
                 )}
               />
             </dl>
-            <div className="border-t border-secondary-50/15 pt-5">
-              <p className="text-sm text-secondary-300">{t('summary.total')}</p>
+            <div className="border-t border-rail-foreground/15 pt-5">
+              <p className="text-sm text-[var(--rail-muted)]">{t('summary.total')}</p>
               <p
                 className="mt-1 break-words font-display text-5xl font-semibold"
                 data-testid="customer-display-total"
@@ -178,7 +178,7 @@ export function CustomerDisplayHome() {
               </p>
             </div>
             {projection.transfer ? (
-              <div className="flex flex-col items-center gap-3 border-t border-secondary-50/15 pt-5 text-center">
+              <div className="flex flex-col items-center gap-3 border-t border-rail-foreground/15 pt-5 text-center">
                 <p className="font-display text-xl font-semibold">{t('transfer.title')}</p>
                 <TransferQrCode
                   payload={projection.transfer.qrPayload}
@@ -196,7 +196,7 @@ export function CustomerDisplayHome() {
                 </p>
                 {!projection.transfer.amountIncluded && (
                   <p
-                    className="text-xs text-secondary-300"
+                    className="text-xs text-[var(--rail-muted)]"
                     data-testid="customer-display-transfer-static-note"
                   >
                     {t('transfer.staticNote')}
@@ -204,7 +204,7 @@ export function CustomerDisplayHome() {
                 )}
               </div>
             ) : (
-              <p className="text-sm text-secondary-300">{t('summary.checkoutHint')}</p>
+              <p className="text-sm text-[var(--rail-muted)]">{t('summary.checkoutHint')}</p>
             )}
           </aside>
         </div>
@@ -217,7 +217,7 @@ export function CustomerDisplayHome() {
 function SummaryRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <dt className="text-secondary-300">{label}</dt>
+      <dt className="text-[var(--rail-muted)]">{label}</dt>
       <dd className="font-semibold">{value}</dd>
     </div>
   );

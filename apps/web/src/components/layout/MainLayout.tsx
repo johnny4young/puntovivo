@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { Outlet, useLocation } from 'react-router';
+import { useTranslation } from 'react-i18next';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { GlobalStatusStrip } from './GlobalStatusStrip';
@@ -17,6 +18,7 @@ const RecoveryCodesBanner = lazy(() =>
 );
 
 export function MainLayout() {
+  const { t } = useTranslation('common');
   const { user } = useAuth();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -27,6 +29,12 @@ export function MainLayout() {
 
   return (
     <div className="app-shell">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-lg focus:border focus:border-line-strong focus:bg-surface focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-foreground focus:shadow-panel"
+      >
+        {t('actions.skipToContent')}
+      </a>
       <Sidebar
         collapsed={sidebarCollapsed}
         drawerOnly={tillShell}
@@ -59,8 +67,10 @@ export function MainLayout() {
         />
 
         <main
+          id="main-content"
+          tabIndex={-1}
           className={cn(
-            'operator-canvas min-w-0',
+            'operator-canvas min-w-0 outline-none',
             tillShell ? 'px-3 py-2' : 'px-4 py-4 sm:px-6 sm:py-6 xl:px-8'
           )}
         >

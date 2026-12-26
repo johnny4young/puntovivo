@@ -15,7 +15,8 @@
     "refresh": "Actualizar",
     "retry": "Reintentar",
     "loading": "Cargando",
-    "closeModal": "Cerrar modal"
+    "closeModal": "Cerrar modal",
+    "skipToContent": "Ir al contenido principal"
   },
   "status": {
     "online": "En línea",
