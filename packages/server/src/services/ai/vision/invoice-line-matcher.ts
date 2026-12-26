@@ -253,9 +253,3 @@ async function hydrateProductSummaries(
   }
   return out;
 }
-
-/** Test seam — exported so unit tests can reach the cosine winner
- * picker without spinning up the provider mocks. */
-export const __matcherInternals = {
-  hydrateProductSummaries,
-};

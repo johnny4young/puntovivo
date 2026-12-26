@@ -1,4 +1,5 @@
 import { formatRecoveryCodesFile } from '@puntovivo/shared/account-recovery';
+import { escapeHtml } from '@/lib/escapeHtml';
 import { downloadFile } from '@/services/export/exportService/filename';
 
 export interface RecoveryBackupMeta {
@@ -19,15 +20,6 @@ export function downloadRecoveryCodes(codes: readonly string[], meta: RecoveryBa
     note: meta.note,
   });
   downloadFile(new Blob([content], { type: 'text/plain;charset=utf-8' }), RECOVERY_CODES_FILENAME);
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
 }
 
 const PRINT_STYLES = [

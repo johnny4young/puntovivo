@@ -1,7 +1,6 @@
 import {
   isPurchaseDocumentMimeType,
   PURCHASE_DOCUMENT_MAX_BYTES,
-  PURCHASE_DOCUMENT_MIME_TYPES,
   type PurchaseDocumentMimeType,
 } from '@puntovivo/shared/purchase-documents';
 
@@ -16,10 +15,6 @@ export function isAcceptedPurchaseDocumentMime(
   mimeType: string
 ): mimeType is AcceptedPurchaseDocumentMime {
   return isPurchaseDocumentMimeType(mimeType);
-}
-
-export function getAcceptedPurchaseDocumentMimes(): readonly AcceptedPurchaseDocumentMime[] {
-  return PURCHASE_DOCUMENT_MIME_TYPES;
 }
 
 function replaceExtension(fileName: string, mimeType: 'image/webp' | 'image/jpeg'): string {

@@ -66,10 +66,6 @@ export function hasAuditAnchorKey(): boolean {
   return anchorKey !== null;
 }
 
-export function hasAuditAnchorStore(): boolean {
-  return anchorStore !== null;
-}
-
 function canonicalMacPayload(tenantId: string, headHash: string, counter: number): string {
   return `audit-head-v2\n${tenantId}\n${counter}\n${headHash}`;
 }
@@ -272,15 +268,4 @@ export function reserveAuditAnchor(
   const baseMatches = samePoint(databasePoint, envelope.pending.at(-1) ?? envelope.confirmed);
   if (!baseMatches) throw new Error('AUDIT_ANCHOR_DIVERGENCE');
   anchorStore.write(tenantId, { ...envelope, pending: [...envelope.pending, nextPoint] });
-}
-
-/** Trusted restore/adoption boundary. Never call during ordinary writes. */
-export function adoptAuditAnchorPoint(tenantId: string, point: AuditAnchorPoint): void {
-  if (!anchorStore) return;
-  assertPoint(point);
-  anchorStore.write(tenantId, {
-    version: AUDIT_ANCHOR_ENVELOPE_VERSION,
-    confirmed: point,
-    pending: [],
-  });
 }

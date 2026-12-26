@@ -632,25 +632,3 @@ export function enqueueStationVoidTicketInTransaction(
     now: args.now,
   });
 }
-
-/** Helper to look up station printer configs in bulk for a list of station codes. */
-export function loadStationPrinterConfigs(
-  tx: DatabaseInstance,
-  tenantId: string,
-  siteId: string,
-  stationCodes: readonly string[]
-): Map<string, KdsStationPrinterConfig | null> {
-  if (stationCodes.length === 0) return new Map();
-  const rows = tx
-    .select({ code: kdsStations.code, printerConfig: kdsStations.printerConfig })
-    .from(kdsStations)
-    .where(
-      and(
-        eq(kdsStations.tenantId, tenantId),
-        eq(kdsStations.siteId, siteId),
-        inArray(kdsStations.code, [...stationCodes])
-      )
-    )
-    .all();
-  return new Map(rows.map(row => [row.code, row.printerConfig ?? null]));
-}

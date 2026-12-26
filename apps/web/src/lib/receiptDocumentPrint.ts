@@ -1,4 +1,7 @@
+import { escapeHtml } from './escapeHtml';
 import { openHtmlInPrintWindow } from './printWindow';
+
+export { escapeHtml };
 
 /** Popup features for printable documents; `openHtmlInPrintWindow` strips the
  *  opener-hardening flags because they would hide a blocked popup from us. */
@@ -7,31 +10,6 @@ export const PRINT_WINDOW_FEATURES = 'noopener,noreferrer,width=480,height=720';
 /** Every printer reports a blocked print window with this exact copy. */
 export const PRINT_WINDOW_BLOCKED_MESSAGE =
   'Unable to open the print window. Check the browser popup settings.';
-
-/**
- * Escape a value before interpolating it into a printable HTML document.
- *
- * Single-sourced for the receipt printers (`orders`, `quotations`) so an
- * escaping fix cannot drift between documents.
- */
-export function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, char => {
-    switch (char) {
-      case '&':
-        return '&amp;';
-      case '<':
-        return '&lt;';
-      case '>':
-        return '&gt;';
-      case '"':
-        return '&quot;';
-      case "'":
-        return '&#39;';
-      default:
-        return char;
-    }
-  });
-}
 
 /**
  * `<style>` tag shared by the narrow receipt documents.
