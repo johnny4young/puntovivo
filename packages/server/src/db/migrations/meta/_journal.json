@@ -897,6 +897,13 @@
       "when": 1797966530999,
       "tag": "0127_cash_session_cashier_note",
       "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "6",
+      "when": 1798290616655,
+      "tag": "0128_promotion_combine_category_products",
+      "breakpoints": true
     }
   ]
 }

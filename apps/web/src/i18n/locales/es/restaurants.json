@@ -257,6 +257,8 @@
     "nonFiscalBadge": "No es factura de venta",
     "subtotal": "Subtotal",
     "taxes": "Impuestos",
+    "promotionSavings": "Ahorro por promociones (ya incluido)",
+    "itemPromo": "Promo: {{name}} (-{{amount}} incluido)",
     "discount": "Descuento",
     "serviceCharge": "Servicio",
     "baseTotal": "Total consumo",

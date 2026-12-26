@@ -1,7 +1,7 @@
 {
   "kicker": "Pricing",
   "title": "Promotions",
-  "description": "Create explicit discount rules, review their scope, and activate them only when they are ready. Checkout always revalidates the current version.",
+  "description": "Discount rules revalidated at checkout.",
   "create": "Create promotion",
   "edit": "Edit promotion",
   "loading": "Loading promotions…",
@@ -12,6 +12,7 @@
   "scheduleSummary": "{{days}}{{time}}",
   "scheduleEveryDay": "Every day",
   "window": "From {{start}} to {{end}}",
+  "combineCategoryBadge": "Combines category",
   "filter": {
     "label": "Filter promotions by status",
     "all": "All",
@@ -31,7 +32,7 @@
   },
   "empty": {
     "title": "No promotions in this view",
-    "description": "Create a draft or choose another status. Drafts never change checkout prices until you activate them."
+    "description": "Create a draft or choose another status."
   },
   "targets": {
     "allProducts": "All products",
@@ -57,6 +58,7 @@
     "target": "Product scope",
     "product": "Product",
     "category": "Category",
+    "combineCategoryProducts": "Combine products in category",
     "customer": "Customer scope",
     "startsAt": "Starts at",
     "endsAt": "Ends at",
@@ -75,7 +77,7 @@
     },
     "priority": "Priority",
     "combinable": "Can combine",
-    "combinableHelp": "Combine only with other eligible combinable rules. Priority still decides the order."
+    "combinableHelp": "Combines with other combinable rules by priority."
   },
   "form": {
     "createTitle": "Create promotion draft",
@@ -84,7 +86,7 @@
     "chooseCategory": "Choose a category",
     "selectCustomerOrClear": "Pick a customer from the list, or clear the box to target all customers.",
     "allCustomers": "Leave empty for all customers or search for one",
-    "expiryReadOnly": "Expiry offers are created from manager-approved radar suggestions and cannot be edited here."
+    "expiryReadOnly": "Expiry offers cannot be edited here."
   },
   "actions": {
     "activate": "Activate",

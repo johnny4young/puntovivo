@@ -918,7 +918,7 @@ export async function runCompleteDraft(
               ...(promotionLine
                 ? {
                     manualDiscountRate: promotionLine.manualDiscountRate,
-                    discount: promotionLine.effectiveDiscountRate,
+                    discount: roundMoney(promotionLine.effectiveDiscountRate),
                     taxAmount: promotionLine.lineTax,
                     total: promotionLine.lineTotal,
                   }

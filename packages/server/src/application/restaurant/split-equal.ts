@@ -549,7 +549,7 @@ function splitOneSaleItemAcrossTargets(
         roundId: ensureRoundOnTarget(target.checkId),
         courseId: ensureCourseOnTarget(target.checkId),
         dinerId: args.sourceCheckLine.dinerId,
-        createdAt: args.now,
+        createdAt: args.sourceCheckLine.createdAt,
       })
       .run();
 

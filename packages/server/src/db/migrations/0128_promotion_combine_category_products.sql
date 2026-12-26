@@ -1,0 +1,1 @@
+ALTER TABLE `promotions` ADD `combine_category_products` integer DEFAULT false NOT NULL;
