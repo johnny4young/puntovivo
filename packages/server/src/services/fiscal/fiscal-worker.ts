@@ -29,6 +29,7 @@ import {
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   fiscalDocuments,
+  fiscalNumberingResolutions,
   fiscalOutbox,
   tenants,
   type FiscalOutboxStatus,
@@ -76,6 +77,7 @@ import {
 } from './packs/co/clock-skew.js';
 import { DIAN_SOAP_ENDPOINTS, probeDianServerClock } from './packs/co/dian-soap-client.js';
 import { getFiscalAdapter } from './registry.js';
+import { validityBoundaryMs } from './numbering/day-boundary.js';
 import { firstFreeFiscalNumber, fiscalDocumentNumberTaken } from './numbering/select.js';
 import { resolveFiscalHashEnvironment, withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
@@ -115,6 +117,15 @@ const NEVER_SUBMITTED_CODES = new Set<unknown>([
   'ISSUER_NETWORK_UNAVAILABLE',
   'CIRCUIT_OPEN',
   'FISCAL_CLOCK_SKEW_EXCEEDED',
+  'CLOCK_UNCONFIRMED',
+  'CONTINGENCY_NUMBER_TAKEN',
+  'NUMBERING_NOT_EFFECTIVE',
+]);
+/** The adapter raises these before signing, so that attempt sent nothing; an earlier one may have. */
+const PRE_SEND_CODES = new Set<unknown>([
+  'MISSING_CERTIFICATE',
+  'MISSING_SOFTWARE',
+  'INCOMPLETE_ISSUER_FISCAL_PROFILE',
 ]);
 
 type FiscalRow = OutboxRow<FiscalOutboxPayload, FiscalOutboxStatus>;
@@ -250,7 +261,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
   const lastClockProbeAt = new Map<string, number>();
   const clockProbeDue = (tenantId: string) => {
     const last = lastClockProbeAt.get(tenantId);
-    return last === undefined || now() - last >= CLOCK_PROBE_INTERVAL_MS;
+    // A last probe later than now was dated by a clock that has since moved back.
+    const elapsed = last === undefined ? Infinity : now() - last;
+    return elapsed < 0 || elapsed >= CLOCK_PROBE_INTERVAL_MS;
   };
   /** Measures the DIAN clock and returns the live settings it wrote, or null without a sample. */
   async function probeTenantClock(
@@ -401,6 +414,28 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     }
   }
 
+  /** First instant the range that numbered the document is in force, NaN when unknown. */
+  function numberingStartMs(row: FiscalRow): number {
+    const range = db
+      .select({ validFrom: fiscalNumberingResolutions.validFrom })
+      .from(fiscalDocuments)
+      .innerJoin(
+        fiscalNumberingResolutions,
+        and(
+          eq(fiscalNumberingResolutions.id, fiscalDocuments.resolutionId),
+          eq(fiscalNumberingResolutions.tenantId, row.tenantId)
+        )
+      )
+      .where(
+        and(
+          eq(fiscalDocuments.id, row.payload.fiscalDocumentId),
+          eq(fiscalDocuments.tenantId, row.tenantId)
+        )
+      )
+      .get();
+    return range ? validityBoundaryMs(range.validFrom, 'start') : Number.NaN;
+  }
+
   function readDocument(tenantId: string, fiscalDocumentId: string) {
     return db
       .select({
@@ -516,7 +551,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       statusPollCount: polls + 1,
       lastStatusCheckedAt: new Date(now()).toISOString(),
     };
-    const nextPollAt = new Date(now() + nextPollDelayMs(sentPollIntervalMs, polls)).toISOString();
+    // Read after the answer: the clock can be corrected while the request is in flight.
+    const nextPollAt = () =>
+      new Date(now() + nextPollDelayMs(sentPollIntervalMs, polls)).toISOString();
 
     try {
       const status = await withAdapterTimeout(
@@ -553,7 +590,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       return {
         ok: 'defer',
         status: 'awaiting_confirmation',
-        nextRetryAt: nextPollAt,
+        nextRetryAt: nextPollAt(),
         persist: tx => saveDocument(tx, row, { providerResponse: evidence }),
       };
     } catch (err) {
@@ -565,7 +602,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       return {
         ok: 'defer',
         status: 'awaiting_confirmation',
-        nextRetryAt: nextProbeAt ?? nextPollAt,
+        nextRetryAt: nextProbeAt ?? nextPollAt(),
         error: toOutboxError(failure),
         persist,
       };
@@ -716,7 +753,22 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     const outageDeclared =
       payload.countryCode === 'CO' && readCoFiscalSettings(liveTenantSettings).dianOutageDeclared;
     const submissionUnconfirmed =
-      row.lastError !== null && !NEVER_SUBMITTED_CODES.has(row.lastError.details?.providerCode);
+      row.lastError !== null &&
+      row.lastError.details?.neverSubmitted !== true &&
+      !NEVER_SUBMITTED_CODES.has(row.lastError.details?.providerCode);
+
+    // Dated by a clock that has since moved back, or read by one that is wrong now: signed now,
+    // its two dates would not match.
+    // A malformed payload has no input here; the attempt below rejects it.
+    const issuedAtMs = Date.parse(
+      `${payload.adapterInput?.issueDate}T${payload.adapterInput?.issueTime}`
+    );
+    const datedAhead =
+      payload.countryCode === 'CO' && !sent && !signedContingency && issuedAtMs > now();
+    if (datedAhead && submissionUnconfirmed && row.lastError) {
+      // The authority may already hold it with that date, so it cannot take another one.
+      return waitUntil(new Date(issuedAtMs).toISOString(), row.lastError);
+    }
 
     // While the provider is known to be down nothing is sent; a new sale is signed right away.
     const circuit = outageDeclared
@@ -752,13 +804,32 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     if (payload.countryCode === 'CO' && !signedContingency) {
       let coSettings = readCoFiscalSettings(effectiveLiveSettings);
       let clockEval = evaluateCoClockSkew(coSettings, now());
-      if (clockEval.state === 'blocked' && !offline && clockProbeDue(row.tenantId)) {
+      const measureFirst = clockEval.state === 'blocked' || datedAhead;
+      if (measureFirst && !offline && clockProbeDue(row.tenantId)) {
         const measured = await probeTenantClock(row.tenantId, effectiveLiveSettings);
         if (measured) {
           effectiveLiveSettings = measured;
           coSettings = readCoFiscalSettings(effectiveLiveSettings);
           clockEval = evaluateCoClockSkew(coSettings, now());
         }
+      }
+      // Only a measurement made just now tells a corrected clock from one that is wrong now.
+      // Without it the document keeps its date and waits until then, or longer while a stored
+      // measurement blocks the clock.
+      const measuredAgoMs = now() - Date.parse(coSettings.lastClockSkewMeasuredAt ?? '');
+      const clockConfirmed = measuredAgoMs >= 0 && measuredAgoMs < CLOCK_PROBE_INTERVAL_MS;
+      if (datedAhead && clockEval.state !== 'blocked' && !clockConfirmed) {
+        return {
+          ok: 'defer',
+          status: 'retrying',
+          nextRetryAt: laterIso(sentPollIntervalMs),
+          error:
+            row.lastError ??
+            waitingError(
+              'CLOCK_UNCONFIRMED',
+              'The document is dated after the local clock, which could not be measured'
+            ),
+        };
       }
       if (clockEval.state === 'blocked') {
         return {
@@ -775,6 +846,21 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
                 ),
         };
       }
+      const rangeStartMs = datedAhead ? numberingStartMs(row) : Number.NaN;
+      if (rangeStartMs > now()) {
+        // Its number is not authorized on the corrected date.
+        return {
+          ok: 'defer',
+          status: 'retrying',
+          nextRetryAt: new Date(rangeStartMs).toISOString(),
+          error:
+            row.lastError ??
+            waitingError(
+              'NUMBERING_NOT_EFFECTIVE',
+              'The numbering range of the document is not in force yet'
+            ),
+        };
+      }
       // Past the gate the clock is good enough to sign, so it is good enough to date the document.
       // This code never replaces an unconfirmed send, so a row carrying it never left.
       restampAfterClockSkew = row.lastError?.details?.providerCode === 'FISCAL_CLOCK_SKEW_EXCEEDED';
@@ -787,7 +873,7 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       const onClockSkewMeasured =
         payload.countryCode === 'CO' ? onClockSkewForTenant(row.tenantId) : undefined;
       let adapterInput = payload.adapterInput;
-      if (restampAfterClockSkew) {
+      if (restampAfterClockSkew || datedAhead) {
         // Stored before signing, so every later attempt signs the same issue time.
         const restampedAt = new Date(now());
         const locale = await resolveTenantLocale(db, row.tenantId);
@@ -906,6 +992,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       return { ok: true, persist };
     } catch (err) {
       const failure = normalizeFiscalError(err, adapter.providerId);
+      if (!submissionUnconfirmed && PRE_SEND_CODES.has(failure.providerCode)) {
+        failure.details = { ...failure.details, neverSubmitted: true };
+      }
       // Nothing was sent, so this is not a new failure of the provider.
       if (offline && failure.recoverable) return waitForProvider();
       const nextProbeAt = offline ? null : noteFailure(row, adapter, err, failure);

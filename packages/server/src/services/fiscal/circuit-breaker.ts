@@ -94,7 +94,8 @@ export class FiscalCircuitBreaker {
     const reason = entry.lastFailureReason ?? 'PROVIDER_UNAVAILABLE';
 
     if (entry.state === 'open') {
-      if (nowMs < nextProbeMs) {
+      // A failure dated after now came from a clock that has since moved back: probe again.
+      if (nowMs >= openedAt && nowMs < nextProbeMs) {
         return {
           allowRequest: false,
           state: 'open',
@@ -173,7 +174,7 @@ export class FiscalCircuitBreaker {
     }
 
     existing.state = 'open';
-    existing.openedAtMs = Math.max(existing.openedAtMs ?? 0, nowMs);
+    existing.openedAtMs = nowMs;
     existing.outageStartedAt = earliest(existing.outageStartedAt ?? nowIso);
     existing.outageEndedAt = null;
     existing.lastFailureReason = reason;
@@ -183,7 +184,7 @@ export class FiscalCircuitBreaker {
     return {
       transitionedToOpen: false,
       outageStartedAt: existing.outageStartedAt,
-      nextProbeAtIso: new Date(existing.openedAtMs + this.cooldownMs).toISOString(),
+      nextProbeAtIso,
       failureCount: existing.failureCount,
     };
   }

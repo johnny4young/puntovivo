@@ -12,6 +12,7 @@
 import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../../db/index.js';
+import { createClockStepRealigner } from '../../../lib/outbox/clock-step.js';
 import {
   companies,
   fiscalDocumentItems,
@@ -1259,6 +1260,8 @@ export async function materializeFiscalEmissionIntent(args: {
   }
 }
 
+const realignIntentsAfterClockStep = createClockStepRealigner(fiscalEmissionIntents);
+
 /** Materialize the oldest eligible intent for a tenant, if any. */
 export async function materializeNextFiscalEmissionIntent(args: {
   db: DatabaseInstance;
@@ -1266,6 +1269,7 @@ export async function materializeNextFiscalEmissionIntent(args: {
   log: Pick<PuntovivoLogger, 'warn' | 'debug'>;
 }): Promise<boolean> {
   const now = new Date().toISOString();
+  realignIntentsAfterClockStep(args.db, now);
   const candidate = await args.db
     .select({ id: fiscalEmissionIntents.id })
     .from(fiscalEmissionIntents)

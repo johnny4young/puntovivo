@@ -144,6 +144,23 @@ it('reclaims a stale crashed claim but never steals a recent claim', async () =>
   ).toBe('submitting');
 });
 
+it('entrega un aviso cuyo reintento quedó en el futuro tras corregir el reloj', async () => {
+  const { eventId } = pendingTicket();
+  const ahead = Date.now() + 86_400_000;
+  getDatabase()
+    .update(kdsOutbox)
+    .set({
+      status: 'retrying',
+      nextRetryAt: new Date(ahead).toISOString(),
+      updatedAt: new Date(ahead).toISOString(),
+    })
+    .where(eq(kdsOutbox.eventId, eventId))
+    .run();
+  const { result, broadcast } = worker();
+  await result.drainOnce();
+  expect(broadcast).toHaveBeenCalledTimes(1);
+});
+
 it('checks persisted event scope before broadcasting a tampered payload', async () => {
   const { eventId } = pendingTicket();
   const db = getDatabase();

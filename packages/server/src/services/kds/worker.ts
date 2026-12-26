@@ -284,6 +284,8 @@ export function createKitchenWorker({
   function drainOnce(): Promise<void> {
     if (cycle) return cycle;
     const running = activity.tryRun(async signal => {
+      // Discovery only lists tenants with due rows, so it runs before any claim could realign them.
+      kernel.realignAfterClockStep(db);
       const now = new Date().toISOString();
       const cutoff = new Date(Date.now() - STALE_CLAIM_MS).toISOString();
       const due = or(
