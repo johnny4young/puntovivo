@@ -15,6 +15,7 @@ export interface UseManagerApprovalInput<Action extends ManagerApprovalAction> {
   enabled: boolean;
   /** Ignore requests for another amount: a draft can change after it was approved. */
   matchAmount?: boolean | undefined;
+  onRequested?: (() => void) | undefined;
 }
 
 type OwnApprovalRow = {
@@ -59,6 +60,7 @@ export function useManagerApproval<Action extends ManagerApprovalAction>(
   );
   const requestMutation = useCriticalMutation('managerApprovals.request', {
     onSuccess: async () => {
+      input.onRequested?.();
       await utils.managerApprovals.mine.invalidate();
       toast.success({ title: t('sales:approval.requested') });
     },

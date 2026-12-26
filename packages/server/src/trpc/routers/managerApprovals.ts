@@ -40,7 +40,7 @@ import {
 import { requiredLossPreventionApprovalCount } from '../../services/loss-prevention/settings.js';
 import { buildCheckoutApprovalDecisionContext } from '../../services/manager-approval-context.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
-import { assertCanViewSaleDraft } from '../../application/sales/draft-ownership.js';
+import { assertCanDiscardDraft } from '../../application/sales/draft-ownership.js';
 import { resolveDraftSiteEvidence } from '../../application/sales/draft-site.js';
 import { roundMoney } from '../../lib/money.js';
 import { enqueueSync } from '../../services/sync/enqueue.js';
@@ -439,14 +439,12 @@ export const managerApprovalsRouter = router({
               .get()
           : null;
         if (!draft || draft.status !== 'draft') throwDraftNotDiscardable();
-        // The queue shows the number and total, so the requester must be able to see them.
-        assertCanViewSaleDraft(
-          criticalCtx.db,
+        // A grant the requester could never use would waste the approval.
+        assertCanDiscardDraft(
           {
-            tenantId: criticalCtx.tenantId,
-            siteId: site.id,
             userId: criticalCtx.user.id,
             role: criticalCtx.user.role,
+            deviceId: criticalCtx.deviceId,
           },
           draft
         );

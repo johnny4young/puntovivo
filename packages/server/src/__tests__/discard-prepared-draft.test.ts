@@ -81,8 +81,12 @@ let secondManager: Person;
 let cashier: Person;
 let otherCashier: Person;
 
-const as = (person: Person, atSite = siteId) =>
-  appRouter.createCaller(person.fresh({ siteId: atSite }));
+const as = (person: Person, atSite = siteId) => {
+  const context = person.fresh({ siteId: atSite });
+  // Queries read the device from the context; the command envelope reads the header.
+  const requestDeviceId = context.req.headers['x-device-id'] as string;
+  return appRouter.createCaller({ ...context, requestDeviceId });
+};
 
 async function person(role: Role, existingId?: string): Promise<Person> {
   const id = existingId ?? nanoid();
@@ -1367,6 +1371,32 @@ describe('la aprobación queda atada a la cuenta', () => {
     await expect(as(cashier).sales.discardDraft({ saleId: a.saleId })).rejects.toMatchObject(
       errorCode('MANAGER_APPROVAL_REQUIRED')
     );
+  });
+
+  it('avisa antes de pedir la aprobación a quien no podría descartar la cuenta', async () => {
+    const a = await seat([line(await dish())]);
+    await cook(a.itemIds[0]!, 'ready');
+    const previewAs = (who: Person) => as(who).sales.previewDiscard({ saleId: a.saleId });
+    const denied = errorCode('SALE_SUSPEND_OWNERSHIP_REQUIRED');
+
+    // Created by one cashier and parked again by another: only the second one owns it.
+    await as(otherCashier).sales.resume({ saleId: a.saleId });
+    await as(otherCashier).sales.suspend({ saleId: a.saleId });
+    await expect(previewAs(cashier)).rejects.toMatchObject(denied);
+    await expect(requestDiscard(a.saleId)).rejects.toMatchObject(denied);
+    await expect(as(cashier).sales.discardDraft({ saleId: a.saleId })).rejects.toMatchObject(
+      denied
+    );
+    await expect(previewAs(otherCashier)).resolves.toMatchObject({ controlled: true });
+
+    // An active claim belongs to one till, so the same cashier at another one cannot discard it.
+    await as(otherCashier).sales.resume({ saleId: a.saleId });
+    const otherTill = await person('cashier', otherCashier.id);
+    await expect(previewAs(otherTill)).rejects.toMatchObject(denied);
+    await expect(requestDiscard(a.saleId, otherTill)).rejects.toMatchObject(denied);
+    await expect(requestDiscard(a.saleId, otherCashier)).resolves.toMatchObject({
+      status: 'pending',
+    });
   });
 
   it('la solicitud toma los datos de la cuenta y respeta su privacidad y su sede', async () => {

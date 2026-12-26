@@ -72,6 +72,8 @@ function OpenDiscardDraftDialog({
     },
     enabled: needsApproval,
     matchAmount: true,
+    // The request is filed for the current total, which may no longer be the previewed one.
+    onRequested: () => void previewQuery.refetch(),
   });
 
   const discardMutation = useCriticalMutation('sales.discardDraft', {
@@ -178,6 +180,7 @@ function OpenDiscardDraftDialog({
           hasError={approval.error !== null}
           onRequest={approval.requestApproval}
           onRefresh={() => {
+            void previewQuery.refetch();
             void approval.refetch();
           }}
         />

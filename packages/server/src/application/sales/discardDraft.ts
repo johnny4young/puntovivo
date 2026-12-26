@@ -50,7 +50,7 @@ import {
 } from '../../services/pharmacy/business-clock.js';
 import { closeRestaurantCheckForSale } from '../restaurant/service-lifecycle.js';
 import { resolveDraftSiteEvidence } from './draft-site.js';
-import { ownsActiveDraftClaim, ownsParkedDraft } from './draft-ownership.js';
+import { assertCanDiscardDraft } from './draft-ownership.js';
 
 const fallbackLog = createModuleLogger('application/sales/discardDraft');
 
@@ -175,17 +175,8 @@ async function runDiscardDraft(
     });
   }
 
-  const actorRole = ctx.user.role;
-  const canOverride = actorRole === 'manager' || actorRole === 'admin';
-  const ownsActiveClaim = ownsActiveDraftClaim(existing, ctx.user.id, ctx.deviceId);
-  if (!ownsActiveClaim && !ownsParkedDraft(existing, ctx.user.id) && !canOverride) {
-    throwServerError({
-      trpcCode: 'FORBIDDEN',
-      errorCode: 'SALE_SUSPEND_OWNERSHIP_REQUIRED',
-      message: 'Only the cashier who owns this draft can discard it',
-      details: { operation: 'discard' },
-    });
-  }
+  const owner = { userId: ctx.user.id, role: ctx.user.role, deviceId: ctx.deviceId };
+  assertCanDiscardDraft(owner, existing);
 
   const now = businessClock.nowIso;
 
@@ -220,15 +211,7 @@ async function runDiscardDraft(
           details: { operation: 'discard', actualStatus: current.status },
         });
       }
-      const currentOwnsActiveClaim = ownsActiveDraftClaim(current, ctx.user.id, ctx.deviceId);
-      if (!currentOwnsActiveClaim && !ownsParkedDraft(current, ctx.user.id) && !canOverride) {
-        throwServerError({
-          trpcCode: 'FORBIDDEN',
-          errorCode: 'SALE_SUSPEND_OWNERSHIP_REQUIRED',
-          message: 'Only the cashier who owns this draft can discard it',
-          details: { operation: 'discard' },
-        });
-      }
+      assertCanDiscardDraft(owner, current);
 
       // Re-derive provenance from the aggregate owned by this writer. Neither
       // the operator's selected site nor a future destination can prove where

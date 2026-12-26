@@ -525,6 +525,7 @@ export const salesDraftProcedures = {
           siteId: ctx.siteId,
           userId: ctx.user!.id,
           role: ctx.user!.role,
+          deviceId: ctx.requestDeviceId,
         },
         input.saleId
       )

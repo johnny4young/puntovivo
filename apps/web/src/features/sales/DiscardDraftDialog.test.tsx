@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
     onSuccess?: () => Promise<void>;
     onError?: (error: unknown) => void;
   },
+  requestHandlers: {} as { onSuccess?: () => Promise<void> },
   toastError: vi.fn(),
 }));
 
@@ -32,7 +33,10 @@ vi.mock('@/components/feedback/ToastProvider', () => ({
 }));
 vi.mock('@/lib/useCriticalMutation', () => ({
   useCriticalMutation: (path: string, options: typeof h.handlers) => {
-    if (path !== 'sales.discardDraft') return { mutate: h.request, isPending: false };
+    if (path !== 'sales.discardDraft') {
+      h.requestHandlers = options;
+      return { mutate: h.request, isPending: false };
+    }
     h.handlers = options;
     return { mutate: h.mutate, isPending: false };
   },
@@ -199,6 +203,17 @@ describe('DiscardDraftDialog', () => {
     show();
     expect(confirmButton()).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Solicitar aprobación' })).toBeInTheDocument();
+  });
+
+  it('vuelve a leer la cuenta al pedir la aprobación y al actualizar', async () => {
+    // The request is filed for the current total, which may have grown since the dialog opened.
+    h.preview.data = NEEDS_APPROVAL;
+    show();
+    await act(async () => h.requestHandlers.onSuccess?.());
+    expect(h.preview.refetch).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+    expect(h.preview.refetch).toHaveBeenCalledTimes(2);
+    expect(h.mine.refetch).toHaveBeenCalledTimes(1);
   });
 
   it.each([

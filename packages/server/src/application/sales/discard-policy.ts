@@ -17,7 +17,7 @@ import {
   type ShiftLossPreventionEvaluation,
 } from '../../services/loss-prevention/index.js';
 import { readDiscardEvidence } from './discard-evidence.js';
-import { assertCanViewSaleDraft } from './draft-ownership.js';
+import { assertCanDiscardDraft } from './draft-ownership.js';
 import { resolveDraftSiteEvidence } from './draft-site.js';
 
 export interface DiscardActor {
@@ -90,7 +90,7 @@ export interface DiscardPreview {
 /** What discarding this draft will demand, read without adopting tickets or claiming a grant. */
 export function previewDraftDiscard(
   db: DatabaseInstance,
-  actor: DiscardActor,
+  actor: DiscardActor & { deviceId: string | null | undefined },
   saleId: string
 ): DiscardPreview {
   const sale = db
@@ -113,7 +113,7 @@ export function previewDraftDiscard(
       details: { operation: 'discard', actualStatus: sale.status },
     });
   }
-  assertCanViewSaleDraft(db, actor, sale);
+  assertCanDiscardDraft(actor, sale);
 
   const items = db
     .select({
