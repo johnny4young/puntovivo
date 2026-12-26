@@ -27,23 +27,43 @@ describe(' product import report rows', () => {
     const preview = {
       dataMode: 'real',
       previewHash: 'hash',
-      summary: { total: 5, ready: 3, duplicates: 1, invalid: 1 },
+      summary: { total: 5, ready: 3, duplicates: 1, invalid: 1, missingCost: 0 },
       rows: [
-        { rowNumber: 2, status: 'ready', normalized: { ...normalized, sku: 'OK' }, issues: [] },
-        { rowNumber: 3, status: 'ready', normalized: { ...normalized, sku: 'WARN' }, issues: [] },
+        {
+          rowNumber: 2,
+          status: 'ready',
+          normalized: { ...normalized, sku: 'OK' },
+          issues: [],
+          warnings: [],
+        },
+        {
+          rowNumber: 3,
+          status: 'ready',
+          normalized: { ...normalized, sku: 'WARN' },
+          issues: [],
+          warnings: [],
+        },
         {
           rowNumber: 4,
           status: 'duplicate',
           normalized: { ...normalized, sku: 'DUP' },
           issues: [{ code: 'duplicate_existing_sku', field: 'sku' }],
+          warnings: [],
         },
         {
           rowNumber: 5,
           status: 'invalid',
           normalized: { ...normalized, sku: '' },
           issues: [{ code: 'required', field: 'sku' }],
+          warnings: [],
         },
-        { rowNumber: 6, status: 'ready', normalized: { ...normalized, sku: 'FAIL' }, issues: [] },
+        {
+          rowNumber: 6,
+          status: 'ready',
+          normalized: { ...normalized, sku: 'FAIL' },
+          issues: [],
+          warnings: [],
+        },
       ],
     } satisfies ProductImportPreview;
     const report = {

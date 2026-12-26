@@ -21,6 +21,7 @@ import {
   saleReturnItems,
 } from '../db/schema.js';
 import { throwServerError } from '../lib/errorCodes.js';
+import { roundMoney } from '../lib/money.js';
 import { QUANTITY_EPSILON } from '../lib/quantity.js';
 import { writeAuditLog } from './audit-logs.js';
 import { applyInventoryBalanceDelta, getProductStockTotals } from './inventory-balances.js';
@@ -110,6 +111,7 @@ export function getBundleComponents(
       quantity: productBundleComponents.quantity,
       tracksStock: products.tracksStock,
       unitCost: products.cost,
+      zeroCostConfirmed: products.zeroCostConfirmed,
     })
     .from(productBundleComponents)
     .innerJoin(
@@ -351,6 +353,7 @@ export function deductBundleComponentsInTransaction(args: {
       componentName: products.name,
       tracksStock: products.tracksStock,
       unitCost: products.cost,
+      zeroCostConfirmed: products.zeroCostConfirmed,
     })
     .from(productBundleComponents)
     .innerJoin(
@@ -516,12 +519,24 @@ export function deductBundleComponentsInTransaction(args: {
     }
   }
 
-  // The combo line carries no stock of its own; its COGS is what its components cost.
-  for (const [saleItemId, value] of lineValue) {
+  // The combo line carries no stock of its own; its COGS and zero-cost confirmation
+  // come from its components (including service-only combos without stock movements).
+  for (const row of args.rows) {
+    const comps = defsByBundle.get(row.productId);
+    if (!comps || comps.length === 0) continue;
+    const allZeroConfirmed = comps.every(
+      comp => roundMoney(comp.unitCost) === 0 && Boolean(comp.zeroCostConfirmed)
+    );
+    const value = lineValue.get(row.id);
     args.tx
       .update(saleItems)
-      .set({ inventoryCostCents: value.inventoryCents, cogsCostCents: value.cogsCents })
-      .where(eq(saleItems.id, saleItemId))
+      .set({
+        ...(value
+          ? { inventoryCostCents: value.inventoryCents, cogsCostCents: value.cogsCents }
+          : {}),
+        zeroCostConfirmed: allZeroConfirmed,
+      })
+      .where(eq(saleItems.id, row.id))
       .run();
   }
 

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import i18next from '@/i18n';
 import { AlertTriangle, FileUp, Plus, Search, Sparkles, TrendingUp } from 'lucide-react';
 import { isProductTemplateVerticalId } from '@puntovivo/shared/vertical-presets';
@@ -99,28 +99,43 @@ export function ProductsPage() {
   });
   const marginByProduct = useMemo(() => {
     if (!isAdmin || !showMarginColumn || !marginQuery.data) return null;
-    const { products, losingProducts } = marginQuery.data;
-    return new Map(
-      [...products, ...losingProducts].map(row => [row.productId, row.grossMarginPct])
+    const { products, losingProducts, uncostedProducts } = marginQuery.data;
+    return new Map<string, number | null>(
+      [...products, ...losingProducts, ...(uncostedProducts ?? [])].map(row => [
+        row.productId,
+        row.grossMarginPct,
+      ])
     );
   }, [isAdmin, showMarginColumn, marginQuery.data]);
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlMissingCost = canManage && searchParams.get('missingCost') === '1';
 
   // the semantic-search toggle/state machine + module gate lives in
   // its own hook; the page keeps the literal `products.list` query (fed by the
   // hook's debounced `literalFallbackSearch`) and the trivial displayProducts merge.
   const semantic = useProductsSemanticSearch({ canManage });
   const search = semantic.literalFallbackSearch ?? '';
-  const mode = semantic.semanticIsActive
-    ? 'semantic'
-    : semantic.semanticModeEnabled
-      ? 'fallback'
-      : 'literal';
-  const [filters, setFilters] = useState(NO_PRODUCT_FILTERS);
+  const [localFilters, setLocalFilters] = useState(NO_PRODUCT_FILTERS);
+  const filters = useMemo(
+    () => ({ ...localFilters, missingCost: urlMissingCost }),
+    [localFilters, urlMissingCost]
+  );
+  const semanticActive = semantic.semanticIsActive && !filters.missingCost;
+  const mode = semanticActive ? 'semantic' : semantic.semanticModeEnabled ? 'fallback' : 'literal';
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
-  const [pageSelection, setPageSelection] = useState({ search, mode, page: 1 });
-  const contextChanged = pageSelection.search !== search || pageSelection.mode !== mode;
+  const [pageSelection, setPageSelection] = useState({
+    search,
+    mode,
+    missingCost: urlMissingCost,
+    page: 1,
+  });
+  const contextChanged =
+    pageSelection.search !== search ||
+    pageSelection.mode !== mode ||
+    pageSelection.missingCost !== urlMissingCost;
   if (contextChanged) {
-    setPageSelection({ search, mode, page: 1 });
+    setPageSelection({ search, mode, missingCost: urlMissingCost, page: 1 });
     setSelectedIds(new Set());
   }
   const page = contextChanged ? 1 : pageSelection.page;
@@ -135,6 +150,7 @@ export function ProductsPage() {
       ...(filters.status === 'all' ? {} : { isActive: filters.status === 'active' }),
       ...(filters.lowStock ? { lowStock: true } : {}),
       ...(filters.lowMargin ? { maxMarginPercent: LOW_MARGIN_PERCENT } : {}),
+      ...(filters.missingCost ? { missingCost: true } : {}),
     },
     // Keep the rows mounted while a debounced search refetches, so an open
     // dialog's opener survives the request.
@@ -149,7 +165,7 @@ export function ProductsPage() {
     !productsQuery.isPlaceholderData &&
     page > lastPage
   ) {
-    setPageSelection({ search, mode, page: lastPage });
+    setPageSelection({ search, mode, missingCost: urlMissingCost, page: lastPage });
   }
 
   const categoriesQuery = trpc.categories.tree.useQuery();
@@ -256,9 +272,7 @@ export function ProductsPage() {
 
   // when semantic mode is active and the server returned results, the
   // hook hands back the ranked + normalized rows; otherwise render the literal list.
-  const displayProducts: DisplayProduct[] = semantic.semanticIsActive
-    ? semantic.semanticResults
-    : products;
+  const displayProducts: DisplayProduct[] = semanticActive ? semantic.semanticResults : products;
   const categories: LookupOption[] = (categoriesQuery.data?.items ?? []).map(category => ({
     id: category.id,
     name: category.name,
@@ -385,7 +399,7 @@ export function ProductsPage() {
         handleRequestDelete,
         canManage,
         canDelete,
-        semantic.semanticIsActive,
+        semanticActive,
         marginByProduct,
         canManage ? { selectedIds, onToggle: toggleSelected } : null
       ),
@@ -395,7 +409,7 @@ export function ProductsPage() {
       handleRequestDelete,
       canManage,
       canDelete,
-      semantic.semanticIsActive,
+      semanticActive,
       marginByProduct,
       selectedIds,
       toggleSelected,
@@ -504,15 +518,21 @@ export function ProductsPage() {
         )}
         {!productsQuery.isLoading && !productsQuery.error && (
           <div className="space-y-4">
-            {!semantic.semanticIsActive && (
+            {!semanticActive && (
               <ProductListFilters
                 filters={filters}
                 categories={categoriesQuery.data?.items ?? []}
                 canSeeMargin={canManage}
                 onChange={next => {
-                  setFilters(next);
+                  setLocalFilters({ ...next, missingCost: false });
                   setSelectedIds(new Set());
-                  setPageSelection({ search, mode, page: 1 });
+                  setPageSelection({ search, mode, missingCost: next.missingCost, page: 1 });
+                  if (next.missingCost !== urlMissingCost) {
+                    const nextParams = new URLSearchParams(searchParams);
+                    if (next.missingCost) nextParams.set('missingCost', '1');
+                    else nextParams.delete('missingCost');
+                    setSearchParams(nextParams, { replace: true });
+                  }
                 }}
               />
             )}
@@ -672,7 +692,12 @@ export function ProductsPage() {
                 rangeEnd={Math.min(page * PRODUCTS_PAGE_SIZE, totalItems)}
                 onPageChange={nextPage => {
                   setSelectedIds(new Set());
-                  setPageSelection({ search, mode, page: nextPage + 1 });
+                  setPageSelection({
+                    search,
+                    mode,
+                    missingCost: urlMissingCost,
+                    page: nextPage + 1,
+                  });
                 }}
               />
             )}

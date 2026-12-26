@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
 import { keepPreviousData } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
@@ -22,10 +23,11 @@ import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { calendarDayAt, formatCurrency, formatPercent } from '@/lib/utils';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
-import { Button, KpiTile, StatusStrip } from '@/components/ui';
+import { Badge, Button, KpiTile, StatusStrip } from '@/components/ui';
 import { EmptyState } from '@/components/feedback/EmptyState';
 import { exportToCSV } from '@/services/export/exportService';
 import { PaymentMethodProfitTable } from './PaymentMethodProfitTable';
+import { isPurelyUncostedRow } from './profitMarginHelpers';
 import { ProfitMarginShrinkageSection } from './ProfitMarginShrinkageSection';
 
 type ProfitMarginReport = inferRouterOutputs<AppRouter>['reports']['profit']['margin'];
@@ -78,6 +80,7 @@ export function ProfitMarginReportPage() {
   const [selectedSiteId, setSelectedSiteId] = useState<string>('');
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodFilter | null>(null);
   const [onlyLosses, setOnlyLosses] = useState(false);
+  const [onlyUncosted, setOnlyUncosted] = useState(false);
   const fromDate = selectedFromDate ?? defaultFromDate;
   const toDate = selectedToDate ?? today;
 
@@ -112,20 +115,31 @@ export function ProfitMarginReportPage() {
   const data: ProfitMarginReport | undefined = rangeTooLarge ? undefined : marginQuery.data;
   const summary = data?.summary;
   const losingProductCount = data?.losingProductCount ?? 0;
+  const uncostedProductCount = data?.uncostedProductCount ?? 0;
   const showingLosses = onlyLosses && losingProductCount > 0;
+  const showingUncosted = !showingLosses && onlyUncosted && uncostedProductCount > 0;
   const products = useMemo(() => {
     if (!data) return [];
     if (showingLosses) return data.losingProducts;
+    if (showingUncosted) return data.uncostedProducts;
     // The server trims the least profitable rows first, so put the losses it cut back at the end.
     const listed = new Set(data.products.map(row => row.productId));
     const trimmed = data.losingProducts.filter(row => !listed.has(row.productId));
     return [...data.products, ...trimmed.reverse()];
-  }, [data, showingLosses]);
+  }, [data, showingLosses, showingUncosted]);
   const visibleProducts = products.slice(0, VISIBLE_PRODUCT_ROWS);
-  const matchingProductCount = showingLosses ? losingProductCount : (data?.productCount ?? 0);
+  const matchingProductCount = showingLosses
+    ? losingProductCount
+    : showingUncosted
+      ? uncostedProductCount
+      : (data?.productCount ?? 0);
   const byPaymentMethod = data?.byPaymentMethod ?? [];
   const byPaymentChannel = data?.byPaymentChannel ?? [];
   const inventoryShrinkage = data?.inventoryShrinkage;
+  const summaryPurelyUncosted = summary ? isPurelyUncostedRow(summary) : false;
+  const hasUncostedActivity = Boolean(
+    summary && ((summary.uncostedRevenue ?? 0) !== 0 || (summary.uncostedLineCount ?? 0) > 0)
+  );
 
   const applyPreset = (preset: 'today' | 'thisWeek' | 'thisMonth' | 'lastMonth') => {
     const range = presetRange(preset, today);
@@ -135,40 +149,38 @@ export function ProfitMarginReportPage() {
 
   const handleExportPaymentMethods = () => {
     if (byPaymentMethod.length === 0) return;
-    const rows: Array<{
-      label: string;
-      salesCount: number;
-      revenue: number;
-      cogs: number;
-      grossProfit: number;
-      fees: number;
-      netProfit: number;
-      marginPct: number;
-    }> = [];
-    for (const row of byPaymentMethod) {
-      rows.push({
-        label: t(`dayClose.paymentMethods.${row.method}`),
+    const noCostLabel = t('margin.byProduct.noCost');
+    const formatMethodRow = (label: string, row: ProfitMarginReport['byPaymentMethod'][number]) => {
+      const purelyUncosted = isPurelyUncostedRow(row);
+      return {
+        label,
         salesCount: row.salesCount,
         revenue: row.revenue,
+        uncostedRevenue: row.uncostedRevenue ?? 0,
         cogs: row.cogs,
-        grossProfit: row.grossProfit,
+        grossProfit: purelyUncosted ? '—' : row.grossProfit,
         fees: row.fees,
-        netProfit: row.netProfit,
-        marginPct: row.fees !== 0 ? row.netMarginPct : row.grossMarginPct,
-      });
+        costedFees: row.costedFees ?? row.fees,
+        netProfit: purelyUncosted ? '—' : row.netProfit,
+        marginPct: purelyUncosted
+          ? noCostLabel
+          : row.fees !== 0
+            ? row.netMarginPct
+            : row.grossMarginPct,
+      };
+    };
+    const rows: Array<ReturnType<typeof formatMethodRow>> = [];
+    for (const row of byPaymentMethod) {
+      rows.push(formatMethodRow(t(`dayClose.paymentMethods.${row.method}`), row));
       const subChannels = byPaymentChannel.filter(ch => ch.method === row.method);
       if (subChannels.some(ch => ch.channelLabel !== null)) {
         for (const ch of subChannels) {
-          rows.push({
-            label: `  ${ch.channelLabel ?? t('margin.byPaymentMethod.unassignedChannel')}`,
-            salesCount: ch.salesCount,
-            revenue: ch.revenue,
-            cogs: ch.cogs,
-            grossProfit: ch.grossProfit,
-            fees: ch.fees,
-            netProfit: ch.netProfit,
-            marginPct: ch.fees !== 0 ? ch.netMarginPct : ch.grossMarginPct,
-          });
+          rows.push(
+            formatMethodRow(
+              `  ${ch.channelLabel ?? t('margin.byPaymentMethod.unassignedChannel')}`,
+              ch
+            )
+          );
         }
       }
     }
@@ -178,9 +190,11 @@ export function ProfitMarginReportPage() {
         { key: 'label', header: t('margin.byPaymentMethod.columns.method') },
         { key: 'salesCount', header: t('margin.byPaymentMethod.columns.sales') },
         { key: 'revenue', header: t('margin.byPaymentMethod.columns.revenue') },
+        { key: 'uncostedRevenue', header: t('margin.byPaymentMethod.columns.uncostedRevenue') },
         { key: 'cogs', header: t('margin.byPaymentMethod.columns.cogs') },
         { key: 'grossProfit', header: t('margin.byPaymentMethod.columns.grossProfit') },
         { key: 'fees', header: t('margin.byPaymentMethod.columns.fees') },
+        { key: 'costedFees', header: t('margin.byPaymentMethod.columns.costedFees') },
         { key: 'netProfit', header: t('margin.byPaymentMethod.columns.netProfit') },
         { key: 'marginPct', header: t('margin.byPaymentMethod.columns.margin') },
       ],
@@ -191,13 +205,21 @@ export function ProfitMarginReportPage() {
 
   const handleExportProducts = () => {
     if (products.length === 0) return;
+    const noCostLabel = t('margin.byProduct.noCost');
+    const exportedRows = products.map(row => ({
+      ...row,
+      uncostedRevenue: row.uncostedRevenue ?? 0,
+      grossProfit: row.grossMarginPct === null ? '—' : row.grossProfit,
+      grossMarginPct: row.grossMarginPct === null ? noCostLabel : row.grossMarginPct,
+    }));
     exportToCSV(
-      products,
+      exportedRows,
       [
         { key: 'name', header: t('margin.byProduct.columns.product') },
         { key: 'sku', header: t('margin.byProduct.skuHeader') },
         { key: 'quantity', header: t('margin.byProduct.columns.quantity') },
         { key: 'revenue', header: t('margin.byProduct.columns.revenue') },
+        { key: 'uncostedRevenue', header: t('margin.byProduct.columns.uncostedRevenue') },
         { key: 'cogs', header: t('margin.byProduct.columns.cogs') },
         { key: 'grossProfit', header: t('margin.byProduct.columns.grossProfit') },
         { key: 'grossMarginPct', header: t('margin.byProduct.columns.margin') },
@@ -353,30 +375,103 @@ export function ProfitMarginReportPage() {
             <KpiTile
               icon={TrendingUp}
               label={t('margin.summary.grossProfit')}
-              value={formatCurrency(summary.grossProfit)}
+              value={summaryPurelyUncosted ? '—' : formatCurrency(summary.grossProfit)}
               context={
-                summary.fees !== 0
-                  ? t('margin.summary.netProfitContext', {
-                      fees: formatCurrency(summary.fees),
-                      net: formatCurrency(summary.netProfit),
-                      margin: formatPercent(summary.netMarginPct),
-                    })
-                  : t('margin.summary.salesLines', {
-                      sales: summary.salesCount,
-                      lines: summary.lineCount,
-                    })
+                summaryPurelyUncosted
+                  ? summary.fees !== 0
+                    ? t('margin.summary.feesOnlyContext', {
+                        fees: formatCurrency(summary.fees),
+                      })
+                    : t('margin.summary.salesLines', {
+                        sales: summary.salesCount,
+                        lines: summary.lineCount,
+                      })
+                  : summary.fees !== 0
+                    ? summary.costedFees !== undefined && summary.fees !== summary.costedFees
+                      ? `${t('margin.summary.netProfitContext', {
+                          fees: formatCurrency(summary.fees),
+                          net: formatCurrency(summary.netProfit),
+                          margin: formatPercent(summary.netMarginPct),
+                        })} · ${t('margin.summary.costedFeesContext', {
+                          costedFees: formatCurrency(summary.costedFees),
+                        })}`
+                      : t('margin.summary.netProfitContext', {
+                          fees: formatCurrency(summary.fees),
+                          net: formatCurrency(summary.netProfit),
+                          margin: formatPercent(summary.netMarginPct),
+                        })
+                    : t('margin.summary.salesLines', {
+                        sales: summary.salesCount,
+                        lines: summary.lineCount,
+                      })
               }
-              tone={profitTone(summary.fees !== 0 ? summary.netProfit : summary.grossProfit)}
+              tone={
+                summaryPurelyUncosted
+                  ? 'ink'
+                  : profitTone(summary.fees !== 0 ? summary.netProfit : summary.grossProfit)
+              }
               mono
             />
             <KpiTile
               icon={BadgePercent}
               label={t('margin.summary.grossMargin')}
-              value={formatPercent(summary.grossMarginPct)}
-              tone={profitTone(summary.grossProfit)}
+              value={
+                summaryPurelyUncosted
+                  ? t('margin.byProduct.noCost')
+                  : formatPercent(summary.grossMarginPct)
+              }
+              context={
+                !summaryPurelyUncosted && (summary.uncostedRevenue ?? 0) !== 0
+                  ? t('margin.summary.costedBase', {
+                      costed: formatCurrency(summary.costedRevenue ?? 0),
+                    })
+                  : undefined
+              }
+              tone={summaryPurelyUncosted ? 'ink' : profitTone(summary.grossProfit)}
               mono
             />
           </div>
+
+          {hasUncostedActivity && (
+            <div data-testid="margin-uncosted-notice">
+              <StatusStrip
+                tone="warning"
+                icon={AlertTriangle}
+                title={t(
+                  (summary.uncostedRevenue ?? 0) < 0
+                    ? 'margin.uncostedNotice.returnsOnly'
+                    : 'margin.uncostedNotice.title',
+                  {
+                    amount: formatCurrency(Math.abs(summary.uncostedRevenue ?? 0)),
+                    count: uncostedProductCount || summary.uncostedProductCount || 1,
+                  }
+                )}
+                action={
+                  <div className="flex flex-wrap items-center gap-2">
+                    {uncostedProductCount > 0 && (
+                      <Button
+                        type="button"
+                        size="compact"
+                        variant={showingUncosted ? 'primary' : 'outline'}
+                        onClick={() => {
+                          setOnlyLosses(false);
+                          setOnlyUncosted(current => !current);
+                        }}
+                      >
+                        {t('margin.uncostedNotice.viewInReport', { count: uncostedProductCount })}
+                      </Button>
+                    )}
+                    <Link
+                      to="/products?missingCost=1"
+                      className="btn-outline inline-flex items-center rounded-lg px-3 py-1.5 text-xs font-semibold"
+                    >
+                      {t('margin.uncostedNotice.viewInCatalog')}
+                    </Link>
+                  </div>
+                }
+              />
+            </div>
+          )}
 
           <section className="card space-y-4 p-6" data-testid="margin-by-payment-method">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -428,7 +523,9 @@ export function ProfitMarginReportPage() {
                     {t(
                       showingLosses
                         ? 'margin.byProduct.showingLosses'
-                        : 'margin.byProduct.showingTop',
+                        : showingUncosted
+                          ? 'margin.byProduct.showingUncosted'
+                          : 'margin.byProduct.showingTop',
                       { shown: visibleProducts.length, total: matchingProductCount }
                     )}
                   </p>
@@ -443,9 +540,27 @@ export function ProfitMarginReportPage() {
                       variant={showingLosses ? 'primary' : 'outline'}
                       aria-pressed={showingLosses}
                       data-testid="margin-only-losses"
-                      onClick={() => setOnlyLosses(current => !current)}
+                      onClick={() => {
+                        setOnlyUncosted(false);
+                        setOnlyLosses(current => !current);
+                      }}
                     >
                       {t('margin.byProduct.onlyLosses', { total: losingProductCount })}
+                    </Button>
+                  )}
+                  {uncostedProductCount > 0 && (
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant={showingUncosted ? 'primary' : 'outline'}
+                      aria-pressed={showingUncosted}
+                      data-testid="margin-only-uncosted"
+                      onClick={() => {
+                        setOnlyLosses(false);
+                        setOnlyUncosted(current => !current);
+                      }}
+                    >
+                      {t('margin.byProduct.onlyUncosted', { total: uncostedProductCount })}
                     </Button>
                   )}
                   <Button
@@ -491,8 +606,23 @@ export function ProfitMarginReportPage() {
                         <td className="num">{row.quantity}</td>
                         <td className="num">{formatCurrency(row.revenue)}</td>
                         <td className="num">{formatCurrency(row.cogs)}</td>
-                        <td className="num">{formatCurrency(row.grossProfit)}</td>
-                        <td className="num">{formatPercent(row.grossMarginPct)}</td>
+                        <td className="num">
+                          {row.grossMarginPct === null ? '—' : formatCurrency(row.grossProfit)}
+                        </td>
+                        <td className="num">
+                          {row.grossMarginPct === null ? (
+                            <Badge variant="warning">{t('margin.byProduct.noCost')}</Badge>
+                          ) : (
+                            <span className="inline-flex items-center justify-end gap-1.5">
+                              <span>{formatPercent(row.grossMarginPct)}</span>
+                              {(row.uncostedRevenue ?? 0) !== 0 && (
+                                <Badge variant="warning">
+                                  {t('margin.byProduct.partialNoCost')}
+                                </Badge>
+                              )}
+                            </span>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

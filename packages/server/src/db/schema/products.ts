@@ -54,6 +54,7 @@ export const products = sqliteTable(
     price2: real('price2').notNull().default(0),
     price3: real('price3').notNull().default(0),
     cost: real('cost').notNull().default(0),
+    zeroCostConfirmed: integer('zero_cost_confirmed', { mode: 'boolean' }).notNull().default(false),
     marginPercent1: real('margin_percent1').notNull().default(0),
     marginPercent2: real('margin_percent2').notNull().default(0),
     marginPercent3: real('margin_percent3').notNull().default(0),

@@ -284,6 +284,7 @@ export function syncCatalogCostFromPools(
     .set({
       cost,
       initialCost,
+      ...(cost > 0 ? { zeroCostConfirmed: false } : {}),
       // Catalog forms must reject prices read before the average moved.
       version: sql`${products.version} + 1`,
       syncStatus: 'pending',

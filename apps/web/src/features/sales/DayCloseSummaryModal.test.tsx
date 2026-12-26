@@ -496,4 +496,20 @@ describe('day pulse share', () => {
     const pulse = screen.getByTestId('day-close-pulse');
     expect(pulse).toHaveClass('bg-surface');
   });
+
+  it('muestra etiqueta sin costo en el cierre del día cuando no hay ventas con costo', () => {
+    mockQueryState = {
+      data: {
+        ...adminSummary,
+        margin: { grossProfit: null, grossMarginPct: null, uncostedRevenue: 10000 } as never,
+      },
+      isPending: false,
+      isError: false,
+    };
+    render(<DayCloseSummaryModal sessionId="cs-1" onClose={vi.fn()} />);
+
+    const marginTile = screen.getByTestId('day-close-margin');
+    expect(marginTile).toHaveTextContent(/no cost|sin costo/i);
+    expect(marginTile).not.toHaveTextContent('0.0%');
+  });
 });

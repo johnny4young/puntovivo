@@ -68,15 +68,26 @@ export function ProductListFilters({
         {t('filters.lowStock')}
       </button>
       {canSeeMargin && (
-        <button
-          type="button"
-          aria-pressed={filters.lowMargin}
-          className={chipClass(filters.lowMargin)}
-          onClick={() => onChange({ ...filters, lowMargin: !filters.lowMargin })}
-          data-testid="products-filter-low-margin"
-        >
-          {t('filters.lowMargin', { percent: LOW_MARGIN_PERCENT })}
-        </button>
+        <>
+          <button
+            type="button"
+            aria-pressed={filters.lowMargin}
+            className={chipClass(filters.lowMargin)}
+            onClick={() => onChange({ ...filters, lowMargin: !filters.lowMargin })}
+            data-testid="products-filter-low-margin"
+          >
+            {t('filters.lowMargin', { percent: LOW_MARGIN_PERCENT })}
+          </button>
+          <button
+            type="button"
+            aria-pressed={filters.missingCost}
+            className={chipClass(filters.missingCost)}
+            onClick={() => onChange({ ...filters, missingCost: !filters.missingCost })}
+            data-testid="products-filter-missing-cost"
+          >
+            {t('filters.missingCost')}
+          </button>
+        </>
       )}
     </div>
   );

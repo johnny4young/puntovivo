@@ -454,7 +454,7 @@ describe('day-close summary', () => {
       revenueChangePct: null,
     });
     expect(summary.topProducts).toEqual([]);
-    expect(summary.margin).toEqual({ grossProfit: 0, grossMarginPct: 0 });
+    expect(summary.margin).toEqual({ grossProfit: 0, grossMarginPct: 0, uncostedRevenue: 0 });
   });
 
   it('treats days without closed sessions as transparent', async () => {

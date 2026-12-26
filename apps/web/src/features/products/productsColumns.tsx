@@ -55,7 +55,7 @@ export const productsColumns = (
   // reports.profit.margin). Null hides the column entirely (non-admin
   // viewers); a map without the product renders an em dash (no sales in
   // the window).
-  marginByProduct: Map<string, number> | null = null,
+  marginByProduct: Map<string, number | null> | null = null,
   selection: { selectedIds: ReadonlySet<string>; onToggle: (id: string) => void } | null = null
 ): DataTableColumnDef<DisplayProduct>[] => [
   ...(selection
@@ -206,6 +206,17 @@ export const productsColumns = (
             };
           }) => {
             const pct = marginByProduct.get(row.original.id);
+            if (pct === null) {
+              return (
+                <Badge
+                  title={i18next.t('products:table.marginNoCostTooltip')}
+                  data-testid="product-margin-no-cost"
+                  variant="warning"
+                >
+                  {i18next.t('products:table.marginNoCost')}
+                </Badge>
+              );
+            }
             if (typeof pct !== 'number') {
               return (
                 <span

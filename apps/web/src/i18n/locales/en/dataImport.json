@@ -62,7 +62,9 @@
       "kicker": "Step 3",
       "title": "Review before importing",
       "description": "Puntovivo revalidates every row on the server and skips existing or repeated SKUs and barcodes.",
-      "onlyIssues": "Show only rows with problems ({{count}})"
+      "onlyIssues": "Show only rows with problems ({{count}})",
+      "missingCostNotice_one": "{{count}} product without cost (imports at 0).",
+      "missingCostNotice_other": "{{count}} products without cost (import at 0)."
     }
   },
   "fields": {
@@ -135,6 +137,9 @@
     "concurrent_duplicate": "Another import created this product while this import was running",
     "import_failed": "The product could not be imported",
     "stock_failed": "The product was imported but opening stock could not be recorded"
+  },
+  "warnings": {
+    "missing_cost": "No cost recorded"
   },
   "boolean": {
     "yes": "Yes",

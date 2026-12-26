@@ -332,6 +332,7 @@ export async function createProductVariantMatrix(
       price2: parent.price2,
       price3: parent.price3,
       cost: parent.cost,
+      zeroCostConfirmed: parent.cost === 0 ? Boolean(parent.zeroCostConfirmed) : false,
       marginPercent1: parent.marginPercent1,
       marginPercent2: parent.marginPercent2,
       marginPercent3: parent.marginPercent3,

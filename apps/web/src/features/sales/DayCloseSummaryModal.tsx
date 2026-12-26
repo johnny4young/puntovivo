@@ -14,7 +14,7 @@ import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { DayClosePulseCard } from './DayClosePulseCard';
-import { buildDayPulseText, buildWhatsAppShareUrl } from './dayPulse';
+import { buildDayPulseText, buildWhatsAppShareUrl, formatDayCloseMarginNote } from './dayPulse';
 
 /**
  * Props for {@link DayCloseSummaryModal}.
@@ -233,12 +233,16 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                     {t('cashSession.dayClose.marginTitle')}
                   </p>
                   <p className="mt-1.5 font-display text-2xl tabular-nums tracking-[-0.02em] text-ink">
-                    {formatCurrency(summary.margin.grossProfit)}
+                    {summary.margin.grossProfit === null || summary.margin.grossMarginPct === null
+                      ? t('cashSession.dayClose.marginNoCost')
+                      : formatCurrency(summary.margin.grossProfit)}
                   </p>
                   <p className="mt-0.5 text-[11.5px] text-muted-foreground">
-                    {t('cashSession.dayClose.marginDetail', {
-                      percent: summary.margin.grossMarginPct.toFixed(1),
-                    })}
+                    {summary.margin.grossMarginPct === null
+                      ? t('cashSession.dayClose.marginNoCostDetail')
+                      : `${t('cashSession.dayClose.marginDetail', {
+                          percent: summary.margin.grossMarginPct.toFixed(1),
+                        })}${formatDayCloseMarginNote(summary.margin.uncostedRevenue, t)}`}
                   </p>
                 </div>
               )}
@@ -378,6 +382,7 @@ export function DayCloseSummaryModal({ sessionId, onClose }: DayCloseSummaryModa
                 revenueChangePct={summary.pulse.revenueChangePct}
                 grossProfit={summary.margin.grossProfit}
                 grossMarginPct={summary.margin.grossMarginPct}
+                uncostedRevenue={summary.margin.uncostedRevenue}
               />
             )}
 

@@ -167,4 +167,12 @@ describe('shouldSendStock', () => {
     expect(shouldSendStock({ ...changed, tracksSerials: true }, { stock: 10 })).toBe(false);
     expect(shouldSendStock(changed, { stock: 10, catalogType: 'variant_parent' })).toBe(false);
   });
+
+  it('envía zeroCostConfirmed solo cuando el costo normalizado es cero', async () => {
+    const zeroConfirmed = { ...createDefaultValues(), cost: 0, zeroCostConfirmed: true } as never;
+    expect(await buildProductPayload(zeroConfirmed)).toHaveProperty('zeroCostConfirmed', true);
+
+    const positiveCost = { ...createDefaultValues(), cost: 500, zeroCostConfirmed: true } as never;
+    expect(await buildProductPayload(positiveCost)).toHaveProperty('zeroCostConfirmed', false);
+  });
 });

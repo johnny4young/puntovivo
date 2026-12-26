@@ -84,6 +84,7 @@ export interface ResolvedSaleItem {
   taxAmount: number;
   taxComponents: TaxComponentSnapshot[];
   costAtSale: number;
+  zeroCostConfirmed: boolean;
   total: number;
   normalizedQuantity: number;
   /**
@@ -568,6 +569,7 @@ export async function resolveSaleItems(
       taxAmount: lineTax,
       taxComponents: split.components,
       costAtSale: roundMoney(product.cost),
+      zeroCostConfirmed: roundMoney(product.cost) === 0 && Boolean(product.zeroCostConfirmed),
       total: lineTotal,
       normalizedQuantity,
       // empty / whitespace-only notes collapse to null so

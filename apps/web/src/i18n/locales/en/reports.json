@@ -27,8 +27,19 @@
       "cogsSplit": "Lots {{lots}} · Product cost {{snapshot}}",
       "grossProfit": "Gross profit",
       "grossMargin": "Gross margin",
+      "costedBase": "On {{costed}} costed",
       "netProfitContext": "Fees {{fees}} · Net {{net}} ({{margin}})",
+      "costedFeesContext": "Fees on costed sales: {{costedFees}}",
+      "feesOnlyContext": "Fees {{fees}}",
       "salesLines": "{{sales}} sales · {{lines}} lines"
+    },
+    "uncostedNotice": {
+      "title_one": "{{amount}} sold without a recorded cost ({{count}} product); margin cannot be calculated and is excluded from the percentage. Updating costs in Products applies only to new sales.",
+      "title_other": "{{amount}} sold without a recorded cost ({{count}} products); margin cannot be calculated and is excluded from the percentage. Updating costs in Products applies only to new sales.",
+      "returnsOnly_one": "Returns of {{amount}} in this period belong to sales without a recorded cost ({{count}} product) and are excluded from margin.",
+      "returnsOnly_other": "Returns of {{amount}} in this period belong to sales without a recorded cost ({{count}} products) and are excluded from margin.",
+      "viewInReport": "View in report ({{count}})",
+      "viewInCatalog": "View uncosted products in catalog"
     },
     "byPaymentMethod": {
       "title": "By payment method",
@@ -40,13 +51,16 @@
       "filterActive": "Filtered by {{method}}",
       "exportCsv": "Export CSV",
       "filename": "profitability-by-method",
+      "costedFeesShort": "Costed: {{amount}}",
       "columns": {
         "method": "Payment method",
         "sales": "Sales",
         "revenue": "Net revenue",
+        "uncostedRevenue": "Uncosted revenue",
         "cogs": "COGS",
         "grossProfit": "Gross profit",
         "fees": "Fees",
+        "costedFees": "Costed fees",
         "netProfit": "Net profit",
         "margin": "Margin"
       }
@@ -56,7 +70,11 @@
       "exportCsv": "Export CSV",
       "showingTop": "The {{shown}} most profitable of {{total}} products sold.",
       "showingLosses": "The {{shown}} with the largest losses, of {{total}} products sold at a loss.",
+      "showingUncosted": "Showing {{shown}} of {{total}} products with uncosted sales.",
       "onlyLosses": "At a loss ({{total}})",
+      "onlyUncosted": "No cost ({{total}})",
+      "noCost": "No cost",
+      "partialNoCost": "Part uncosted",
       "filename": "profitability-by-product",
       "skuHeader": "SKU",
       "emptyTitle": "No sales in this range",
@@ -65,6 +83,7 @@
         "product": "Product",
         "quantity": "Quantity",
         "revenue": "Net revenue",
+        "uncostedRevenue": "Uncosted revenue",
         "cogs": "COGS",
         "grossProfit": "Gross profit",
         "margin": "Margin"

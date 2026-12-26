@@ -74,6 +74,14 @@ describe('productsColumns margin column', () => {
     expect(badge.className).toContain(tone as string);
     expect(badge.textContent).toBe(`${(pct as number).toFixed(1)}%`);
   });
+
+  it('muestra la insignia Sin costo cuando el producto se vendió solo sin costo', async () => {
+    await i18n.changeLanguage('es');
+    renderMarginCell(new Map([[product.id, null as unknown as number]]));
+    const badge = screen.getByTestId('product-margin-no-cost');
+    expect(badge).toHaveTextContent('Sin costo');
+    await i18n.changeLanguage('en');
+  });
 });
 
 describe('productsColumns stock low-threshold parity', () => {

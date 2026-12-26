@@ -27,6 +27,7 @@ import type {
   NormalizedLaunchProduct,
   ProductImportIssue,
   ProductImportPreviewRow,
+  ProductImportWarning,
 } from './types.js';
 import {
   assertRealDataCommit,
@@ -214,7 +215,11 @@ function normalizeRow(
   row: LaunchProductImportRow,
   decimalFormat: ImportDecimalFormat,
   catalogs: ProductImportCatalogs
-): { normalized: NormalizedLaunchProduct; issues: ProductImportIssue[] } {
+): {
+  normalized: NormalizedLaunchProduct;
+  issues: ProductImportIssue[];
+  warnings: ProductImportWarning[];
+} {
   const name = row.values.name?.trim() ?? '';
   const sku = row.values.sku?.trim() ?? '';
   const description = row.values.description?.trim() || null;
@@ -280,6 +285,11 @@ function normalizeRow(
     issues.push({ code: 'lot_tracking_requires_zero_stock', field: 'stock' });
   }
 
+  const warnings: ProductImportWarning[] = [];
+  if (values.cost !== null && values.cost === 0) {
+    warnings.push({ code: 'missing_cost', field: 'cost' });
+  }
+
   return {
     normalized: {
       name,
@@ -301,6 +311,7 @@ function normalizeRow(
       tracksLots: tracksLots ?? false,
     },
     issues,
+    warnings,
   };
 }
 
@@ -431,7 +442,13 @@ export async function previewLaunchProductImport(
 
     const hasValidationIssue = issues.some(issue => !DUPLICATE_ISSUES.has(issue.code));
     const status = hasValidationIssue ? 'invalid' : issues.length > 0 ? 'duplicate' : 'ready';
-    return { rowNumber: row.rowNumber, status, normalized: row.normalized, issues };
+    return {
+      rowNumber: row.rowNumber,
+      status,
+      normalized: row.normalized,
+      issues,
+      warnings: row.warnings,
+    };
   });
 
   return {
@@ -442,6 +459,10 @@ export async function previewLaunchProductImport(
       ready: rows.filter(row => row.status === 'ready').length,
       duplicates: rows.filter(row => row.status === 'duplicate').length,
       invalid: rows.filter(row => row.status === 'invalid').length,
+      missingCost: rows.filter(
+        row =>
+          row.status === 'ready' && row.warnings.some(warning => warning.code === 'missing_cost')
+      ).length,
     },
     rows,
   };
@@ -520,6 +541,7 @@ export async function commitLaunchProductImport(
           price2: row.normalized.price2,
           price3: row.normalized.price3,
           cost: row.normalized.cost,
+          zeroCostConfirmed: false,
           marginPercent1: 0,
           marginPercent2: 0,
           marginPercent3: 0,

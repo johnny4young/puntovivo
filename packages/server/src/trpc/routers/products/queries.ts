@@ -9,7 +9,7 @@
  */
 import { TRPCError } from '@trpc/server';
 import { roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, desc, eq, gte, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, isNull, ne, notExists, or, sql } from 'drizzle-orm';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 
 import { tenantProcedure } from '../../middleware/tenant.js';
@@ -19,6 +19,7 @@ import {
   inventoryBalances,
   locations,
   pharmacyProductProfiles,
+  productBundleComponents,
   products,
   providers,
   unitXProduct,
@@ -87,6 +88,7 @@ export const productQueryProcedures = {
       siteId,
       lowStock,
       maxMarginPercent,
+      missingCost,
     } = input;
     const offset = (page - 1) * perPage;
     if (siteId) {
@@ -146,6 +148,24 @@ export const productQueryProcedures = {
     if (maxMarginPercent !== undefined && canViewProductCost(ctx.user?.role)) {
       conditions.push(
         sql`${products.price} > 0 and (${products.price} - ${products.cost}) * 100.0 / ${products.price} < ${maxMarginPercent}`
+      );
+    }
+    if (missingCost === true && canViewProductCost(ctx.user?.role)) {
+      conditions.push(
+        eq(products.cost, 0),
+        eq(products.zeroCostConfirmed, false),
+        ne(products.catalogType, 'variant_parent'),
+        notExists(
+          ctx.db
+            .select({ id: productBundleComponents.id })
+            .from(productBundleComponents)
+            .where(
+              and(
+                eq(productBundleComponents.tenantId, ctx.tenantId),
+                eq(productBundleComponents.bundleProductId, products.id)
+              )
+            )
+        )
       );
     }
 

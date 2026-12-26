@@ -8,6 +8,7 @@ const AUDITED_PRODUCT_FIELDS = [
   'price2',
   'price3',
   'cost',
+  'zeroCostConfirmed',
   'initialCost',
   'taxRate',
   'taxKind',

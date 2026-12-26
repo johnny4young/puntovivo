@@ -58,6 +58,13 @@ export interface ProductImportIssue {
   field: ProductImportField;
 }
 
+export type ProductImportWarningCode = 'missing_cost';
+
+export interface ProductImportWarning {
+  code: ProductImportWarningCode;
+  field: 'cost';
+}
+
 export interface NormalizedLaunchProduct {
   name: string;
   sku: string;
@@ -85,6 +92,7 @@ export interface ProductImportPreviewRow {
   status: ProductImportPreviewStatus;
   normalized: NormalizedLaunchProduct;
   issues: ProductImportIssue[];
+  warnings: ProductImportWarning[];
 }
 
 export const CUSTOMER_IMPORT_FIELDS = [

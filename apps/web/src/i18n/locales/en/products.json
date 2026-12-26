@@ -29,6 +29,8 @@
     "marginLoading": "Loading margin...",
     "marginTooltip": "Realized gross margin, last 30 days",
     "marginNoSales": "No sales in the last 30 days",
+    "marginNoCost": "No cost",
+    "marginNoCostTooltip": "Sold without a recorded cost in the last 30 days",
     "marginUnavailable": "Margin data could not be loaded. Product management remains available.",
     "matrixParent": "Variant matrix",
     "service": "Service"
@@ -193,6 +195,7 @@
       "imageUrl": "Image URL",
       "isActive": "Product is active",
       "cost": "Cost",
+      "zeroCostConfirmed": "This product has an intentional $0 cost (e.g. free sample or zero-cost service). Applies only to new sales.",
       "initialCost": "Initial Cost",
       "priceTier1": "Price Tier 1",
       "priceTier2": "Price Tier 2",
@@ -333,7 +336,8 @@
     "active": "Active",
     "inactive": "Inactive",
     "lowStock": "Low stock",
-    "lowMargin": "Margin under {{percent}}%"
+    "lowMargin": "Margin under {{percent}}%",
+    "missingCost": "Missing cost"
   },
   "bulk": {
     "label": "Bulk actions",

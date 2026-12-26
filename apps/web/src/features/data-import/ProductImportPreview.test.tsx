@@ -72,4 +72,41 @@ describe('ProductImportPreviewPanel', () => {
       'Price 2: Number format is not valid'
     );
   });
+
+  it('muestra la advertencia no bloqueante cuando hay filas listas sin costo registrado', () => {
+    const missingCostPreview = {
+      dataMode: 'real',
+      previewHash: 'b'.repeat(64),
+      summary: { total: 2, ready: 2, duplicates: 0, invalid: 0, missingCost: 1 },
+      rows: [
+        { rowNumber: 2, status: 'ready', normalized, issues: [], warnings: [] },
+        {
+          rowNumber: 3,
+          status: 'ready',
+          normalized: { ...normalized, sku: 'SIN-COSTO', cost: 0 },
+          issues: [],
+          warnings: [{ code: 'missing_cost', field: 'cost' }],
+        },
+      ],
+    } as unknown as ProductImportPreview;
+
+    render(
+      <ProductImportPreviewPanel
+        preview={missingCostPreview}
+        confirmedRealData
+        dataMode="real"
+        importing={false}
+        completed={false}
+        onImport={vi.fn()}
+        onDownloadIssues={vi.fn()}
+        onConfirmRealData={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('data-import-missing-cost-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('data-import-preview-row-3')).toHaveTextContent(
+      /Cost:.*No cost recorded|Costo:.*Sin costo registrado/i
+    );
+    expect(screen.getByRole('button', { name: /Import 2 ready rows/i })).toBeEnabled();
+  });
 });

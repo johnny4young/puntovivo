@@ -847,6 +847,7 @@ export async function runFreshSale(
             unitStandardCode: row.unitStandardCode,
             taxAmount: row.taxAmount,
             costAtSale: row.costAtSale,
+            zeroCostConfirmed: row.zeroCostConfirmed,
             total: row.total,
             // line inherits the header currency seam so a
             // future row-level join can answer "what currency was this

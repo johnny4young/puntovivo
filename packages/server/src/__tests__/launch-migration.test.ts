@@ -264,7 +264,13 @@ describe(' launch migration', () => {
         ],
       });
 
-    expect(preview.summary).toEqual({ total: 8, ready: 4, duplicates: 3, invalid: 1 });
+    expect(preview.summary).toEqual({
+      total: 8,
+      ready: 4,
+      duplicates: 3,
+      invalid: 1,
+      missingCost: 3,
+    });
     expect(preview.rows[0]).toMatchObject({
       rowNumber: 2,
       status: 'ready',

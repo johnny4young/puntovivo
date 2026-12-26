@@ -5,10 +5,10 @@ import { formatCurrency, formatDate, cn, formatPercent } from '@/lib/utils';
 import { downloadFile } from '@/services/export/exportService';
 import {
   buildDayCloseWhatsAppUrl,
-  createDayClosePulsePng,
   pulseComparisonDirection,
   type DayClosePulseCardModel,
 } from './dayClosePulse';
+import { formatDayCloseMarginNote } from './dayPulse';
 import { Button, buttonVariants } from '@/components/ui';
 interface DayClosePulseCardProps {
   /**
@@ -23,8 +23,9 @@ interface DayClosePulseCardProps {
   averageTicket: number;
   previousWeekRevenue: number;
   revenueChangePct: number | null;
-  grossProfit: number;
-  grossMarginPct: number;
+  grossProfit: number | null;
+  grossMarginPct: number | null;
+  uncostedRevenue?: number | undefined;
 }
 function PulseComparisonIcon({
   direction,
@@ -46,6 +47,7 @@ export function DayClosePulseCard({
   revenueChangePct,
   grossProfit,
   grossMarginPct,
+  uncostedRevenue = 0,
 }: DayClosePulseCardProps) {
   const { t, i18n } = useTranslation('sales');
   const [isGenerating, setIsGenerating] = useState(false);
@@ -58,6 +60,7 @@ export function DayClosePulseCard({
       amount: previousAmount,
       percent,
     });
+    const noCost = grossMarginPct === null || grossProfit === null;
     return {
       brand: t('cashSession.dayClose.pulse.brand'),
       title: t('cashSession.dayClose.pulse.cardTitle'),
@@ -75,10 +78,14 @@ export function DayClosePulseCard({
         count: salesCount,
       }),
       marginLabel: t('cashSession.dayClose.pulse.marginLabel'),
-      marginValue: formatPercent(grossMarginPct),
-      marginDetail: t('cashSession.dayClose.pulse.marginDetail', {
-        amount: formatCurrency(grossProfit),
-      }),
+      marginValue: noCost
+        ? t('cashSession.dayClose.pulse.marginNoCostShort')
+        : formatPercent(grossMarginPct),
+      marginDetail: noCost
+        ? t('cashSession.dayClose.marginNoCostDetail')
+        : `${t('cashSession.dayClose.pulse.marginDetail', {
+            amount: formatCurrency(grossProfit),
+          })}${formatDayCloseMarginNote(uncostedRevenue, t)}`,
       averageTicketLabel: t('cashSession.dayClose.pulse.averageTicket'),
       averageTicketValue: formatCurrency(averageTicket),
       comparisonLabel: t('cashSession.dayClose.pulse.comparisonLabel'),
@@ -98,12 +105,14 @@ export function DayClosePulseCard({
     revenueChangePct,
     salesCount,
     t,
+    uncostedRevenue,
   ]);
   const whatsappUrl = buildDayCloseWhatsAppUrl(model);
   async function handleDownload(): Promise<void> {
     setIsGenerating(true);
     setImageError(false);
     try {
+      const { createDayClosePulsePng } = await import('./dayClosePulseImage');
       const image = await createDayClosePulsePng(model);
       downloadFile(image, `puntovivo-pulso-${date}.png`);
     } catch {

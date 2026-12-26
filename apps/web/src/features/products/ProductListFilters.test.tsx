@@ -39,5 +39,21 @@ describe('ProductListFilters', () => {
     );
 
     expect(screen.queryByTestId('products-filter-low-margin')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('products-filter-missing-cost')).not.toBeInTheDocument();
+  });
+
+  it('muestra y alterna el filtro Sin costo para roles con visibilidad de costo', async () => {
+    const onChange = vi.fn();
+    render(
+      <ProductListFilters
+        filters={NO_PRODUCT_FILTERS}
+        categories={categories}
+        canSeeMargin
+        onChange={onChange}
+      />
+    );
+
+    await userEvent.click(screen.getByTestId('products-filter-missing-cost'));
+    expect(onChange).toHaveBeenLastCalledWith({ ...NO_PRODUCT_FILTERS, missingCost: true });
   });
 });

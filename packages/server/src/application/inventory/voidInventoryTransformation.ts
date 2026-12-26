@@ -416,6 +416,7 @@ export function voidInventoryTransformation(
           .set({
             cost: output.previousProductCost,
             initialCost: output.previousProductInitialCost,
+            zeroCostConfirmed: false,
             version: sql`${products.version} + CASE WHEN ${products.cost} IS NOT ${output.previousProductCost} OR ${products.initialCost} IS NOT ${output.previousProductInitialCost} THEN 1 ELSE 0 END`,
             syncStatus: 'pending',
             syncVersion: output.resultingProductSyncVersion + 1,
