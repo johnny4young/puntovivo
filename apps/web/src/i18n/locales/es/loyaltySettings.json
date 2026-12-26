@@ -1,0 +1,41 @@
+{
+  "title": "Programa de lealtad",
+  "enabledLabel": "Otorgar puntos en las ventas",
+  "rateLabel": "Compra necesaria para ganar un punto",
+  "ratePreview_one": "Una venta de {{total}} otorga {{count}} punto.",
+  "ratePreview_many": "Una venta de {{total}} otorga {{count}} puntos.",
+  "ratePreview_other": "Una venta de {{total}} otorga {{count}} puntos.",
+  "rateInvalid": "Ingrese un monto entre {{min}} y {{max}}.",
+  "save": "Guardar tasa de acumulación",
+  "redemptionEnabledLabel": "Aceptar puntos al cobrar",
+  "redemptionRequiresValue": "Guarde primero el valor de un punto al cobrar para activar el canje.",
+  "redemptionValueLabel": "Valor de un punto al cobrar",
+  "redemptionPreview": "{{count}} puntos cubren {{amount}}.",
+  "redemptionValueInvalid": "Ingrese un monto entre {{min}} y {{max}}.",
+  "saveRedemptionValue": "Guardar valor de redención",
+  "returnPreview": "Devuelve el {{percent}} % de cada compra.",
+  "returnPreviewPending": "Configure un valor de redención para ver el porcentaje de retorno.",
+  "returnPreviewInvalidRate": "Ingrese una compra válida para calcular el porcentaje de retorno.",
+  "legacyDefaultWarning": "Su programa devuelve actualmente el 100 % de cada compra con la configuración inicial. Ajuste el valor de un punto al cobrar si no desea ese retorno; los puntos ya ganados se conservan.",
+  "highReturnConfirm": {
+    "title": "Confirmar retorno superior al {{threshold}} %",
+    "message": "Esta configuración devuelve el {{percent}} % de cada compra ({{amount}} por punto al cobrar). Los puntos ya acumulados no se reducen retroactivamente. ¿Desea continuar?",
+    "counterpartNoteRate": "Se calcula usando el valor de redención guardado actualmente ({{amount}} por punto).",
+    "counterpartNoteValue": "Se calcula usando la compra por punto guardada actualmente ({{amount}} por punto).",
+    "confirm": "Guardar de todas formas"
+  },
+  "legacyValueConfirm": {
+    "title": "Confirmar valor de redención",
+    "message": "Cada punto pagará {{amount}} al cobrar ({{percent}} % de retorno). ¿Desea activar el canje con este valor?",
+    "confirm": "Activar canje"
+  },
+  "toast": {
+    "saved": "Programa de lealtad actualizado",
+    "saveError": "No se pudo actualizar el programa de lealtad"
+  },
+  "server": {
+    "LOYALTY_REDEMPTION_VALUE_REQUIRED": "Configure un valor de redención válido antes de habilitar el canje de puntos.",
+    "LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED": "Esta tasa devuelve más del 10 % de cada venta. Confirme el cambio antes de guardar.",
+    "LOYALTY_LEGACY_VALUE_CONFIRMATION_REQUIRED": "Confirme el valor de redención por punto antes de activar el canje."
+  }
+}

@@ -43,6 +43,8 @@ export const SEARCH_SYNONYMS = {
     'celular telefono movil camara escaner lector codigo barras linterna android iphone',
   'promotions-combos':
     'promocion promociones 2x1 3x2 nxm descuento horario combo kit ancheta retornable gondola etiqueta balanza gs1',
+  'loyalty-program':
+    'lealtad fidelizacion puntos redencion canje cashback retorno porcentaje cobrar acumular loyalty points',
   'owner-companion':
     'companion celular dueno gerente aprobacion aprobar descuento margen pin push notificaciones resumen matutino buenos dias',
   'owner-companion-how':
@@ -68,5 +70,6 @@ export const SEARCH_SYNONYMS = {
   'configure-commissions': 'datafono comision comisiones porcentaje gerente tarjeta',
   printing: 'impresora termica usb tcp ticket recibo factura',
   'printer-not-printing': 'impresora termica usb tcp ticket recibo factura',
-  'sync-change-failed': 'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
+  'sync-change-failed':
+    'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
 };

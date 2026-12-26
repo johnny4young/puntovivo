@@ -18,6 +18,7 @@ import {
   storeCreditAccounts,
   storeCreditMovements,
   syncOutbox,
+  tenants,
   unitXProduct,
   units,
   users,
@@ -252,17 +253,23 @@ describe('customer-value tenders', () => {
       enabled: false,
       pointsPerUnit: 0.001,
       redemptionEnabled: false,
-      valuePerPoint: 1_000,
+      valuePerPoint: null,
     });
   });
 
   it('merges independent settings changes and keeps redemption admin-owned', async () => {
     const admin = appRouter.createCaller(fresh());
     await Promise.all([
-      admin.loyalty.updateSettings({ enabled: true, pointsPerUnit: 0.5 }),
-      appRouter
-        .createCaller(fresh())
-        .loyalty.updateSettings({ redemptionEnabled: true, valuePerPoint: 10 }),
+      admin.loyalty.updateSettings({
+        enabled: true,
+        pointsPerUnit: 0.5,
+        confirmHighReturn: { pointsPerUnit: 0.5, valuePerPoint: 10 },
+      }),
+      appRouter.createCaller(fresh()).loyalty.updateSettings({
+        redemptionEnabled: true,
+        valuePerPoint: 10,
+        confirmHighReturn: { pointsPerUnit: 0.5, valuePerPoint: 10 },
+      }),
     ]);
     await expect(admin.loyalty.settings()).resolves.toMatchObject({
       enabled: true,
@@ -275,6 +282,69 @@ describe('customer-value tenders', () => {
         .createCaller(fresh({ role: 'manager' }))
         .loyalty.updateSettings({ redemptionEnabled: false })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('rechaza de forma atómica escrituras concurrentes que superan el 10 % sin confirmación', async () => {
+    const admin = appRouter.createCaller(fresh());
+    await admin.loyalty.updateSettings({
+      enabled: true,
+      pointsPerUnit: 0.001,
+      redemptionEnabled: true,
+      valuePerPoint: 10,
+    });
+
+    // Cada escritura por separado produce exactamente 10 % (<= 10 %), pero juntas producen 100 %
+    const results = await Promise.allSettled([
+      admin.loyalty.updateSettings({ pointsPerUnit: 0.01 }),
+      appRouter.createCaller(fresh()).loyalty.updateSettings({ valuePerPoint: 100 }),
+    ]);
+
+    const fulfilled = results.filter(r => r.status === 'fulfilled');
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({
+        errorCode: 'LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED',
+      }),
+    });
+    const finalSettings = await admin.loyalty.settings();
+    expect(
+      finalSettings.pointsPerUnit * (finalSettings.valuePerPoint ?? 0) * 100
+    ).toBeLessThanOrEqual(10 + 1e-9);
+  });
+
+  it('falla cerrado en caja cuando el valor de redención almacenado es nulo o corrupto', async () => {
+    const db = getDatabase();
+    const customerId = await createCustomer('Corrupt loyalty value customer');
+    await grantPoints(customerId, 5);
+    db.update(tenants)
+      .set({
+        settings: {
+          loyalty: {
+            enabled: true,
+            pointsPerUnit: 0.001,
+            redemptionEnabled: true,
+            valuePerPoint: 0,
+          },
+        },
+      })
+      .where(eq(tenants.id, tenantId))
+      .run();
+
+    await expect(
+      sale({
+        customerId,
+        payments: [
+          { method: 'loyalty', amount: 10, loyaltyPoints: 1 },
+          { method: 'cash', amount: 40 },
+        ],
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      cause: expect.objectContaining({ errorCode: 'LOYALTY_REDEMPTION_DISABLED' }),
+    });
   });
 
   it('fails closed on disabled, anonymous, mismatched and insufficient tenders without writes', async () => {
@@ -375,12 +445,17 @@ describe('customer-value tenders', () => {
     const customerId = await createCustomer('Partial customer value');
     await issueStoreCredit(customerId, 100);
     await grantPoints(customerId, 100);
-    await writeLoyaltySettings(getDatabase(), tenantId, {
-      enabled: true,
-      pointsPerUnit: 1,
-      redemptionEnabled: true,
-      valuePerPoint: 10,
-    });
+    await writeLoyaltySettings(
+      getDatabase(),
+      tenantId,
+      {
+        enabled: true,
+        pointsPerUnit: 1,
+        redemptionEnabled: true,
+        valuePerPoint: 10,
+      },
+      { confirmHighReturn: { pointsPerUnit: 1, valuePerPoint: 10 } }
+    );
 
     const completed = await sale({
       customerId,
@@ -513,12 +588,17 @@ describe('customer-value tenders', () => {
     const customerId = await createCustomer('Draft customer value');
     await issueStoreCredit(customerId, 50);
     await grantPoints(customerId, 5);
-    await writeLoyaltySettings(getDatabase(), tenantId, {
-      enabled: true,
-      pointsPerUnit: 0.1,
-      redemptionEnabled: true,
-      valuePerPoint: 10,
-    });
+    await writeLoyaltySettings(
+      getDatabase(),
+      tenantId,
+      {
+        enabled: true,
+        pointsPerUnit: 0.1,
+        redemptionEnabled: true,
+        valuePerPoint: 10,
+      },
+      { confirmHighReturn: { pointsPerUnit: 0.1, valuePerPoint: 10 } }
+    );
     const draft = await sale({ customerId, status: 'draft' });
     const completed = await appRouter.createCaller(fresh()).sales.completeDraft({
       saleId: draft.id,
@@ -581,12 +661,17 @@ describe('customer-value tenders', () => {
     const customerId = await createCustomer('Void customer value');
     await issueStoreCredit(customerId, 30);
     await grantPoints(customerId, 10);
-    await writeLoyaltySettings(getDatabase(), tenantId, {
-      enabled: true,
-      pointsPerUnit: 0.1,
-      redemptionEnabled: true,
-      valuePerPoint: 10,
-    });
+    await writeLoyaltySettings(
+      getDatabase(),
+      tenantId,
+      {
+        enabled: true,
+        pointsPerUnit: 0.1,
+        redemptionEnabled: true,
+        valuePerPoint: 10,
+      },
+      { confirmHighReturn: { pointsPerUnit: 0.1, valuePerPoint: 10 } }
+    );
     const completed = await sale({
       customerId,
       payments: [
