@@ -182,6 +182,13 @@ const manualPayrollConceptInput = z
   })
   .strict();
 
+const overtimeReviewInput = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('not_required') }).strict(),
+  z.object({ status: z.literal('review_required') }).strict(),
+  z.object({ status: z.literal('manual_concept_added') }).strict(),
+  z.object({ status: z.literal('not_applicable'), reason }).strict(),
+]);
+
 const payrollEmployeeSettlementInput = z
   .object({
     userId: identifier,
@@ -203,6 +210,7 @@ const payrollEmployeeSettlementInput = z
       z.object({ status: z.literal('complete'), amount: money, reason }).strict(),
     ]),
     benefitsReviewed: z.boolean(),
+    overtimeReview: overtimeReviewInput.optional(),
     reviewReason: reason,
     manualConcepts: z.array(manualPayrollConceptInput).max(100).default([]),
   })

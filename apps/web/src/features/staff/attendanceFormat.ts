@@ -30,3 +30,9 @@ export function formatDuration(seconds: number): string {
   if (minutes === 0) return `${hours}h`;
   return `${hours}h ${minutes}m`;
 }
+
+export function formatPayrollDuration(seconds: number): string {
+  const safeSeconds = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  if (safeSeconds > 0 && safeSeconds < 60) return '<1m';
+  return formatDuration(safeSeconds);
+}

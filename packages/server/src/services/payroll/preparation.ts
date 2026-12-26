@@ -16,7 +16,12 @@ import { denyPayroll } from '../../application/payroll/errors.js';
 import { hashCanonicalInput } from '../idempotency/keyHasher.js';
 import { zonedWallTimeToIso } from '../labor/timezone.js';
 import { resolveTenantBusinessClock } from '../pharmacy/business-clock.js';
-import { loadPayrollAttendanceForUsers, type PayrollPreparedAttendance } from './attendance.js';
+import {
+  loadPayrollAttendanceForUsers,
+  type PayrollAttendanceClassification,
+  type PayrollPreparedAttendance,
+} from './attendance.js';
+import type { ColombiaPrePayrollBlockerCode } from './calculator.js';
 import { readTenantPayrollAnnualOverrides } from './annual-overrides.js';
 import { parsePayrollContractEvidence } from './contract-evidence.js';
 import { resolveColombiaPayrollPolicySegments } from './policy.js';
@@ -47,6 +52,9 @@ export interface PayrollPreparationEmployee {
   payBasis: 'hourly' | 'monthly' | null;
   derivedWorkedSeconds: number | null;
   attendanceBlockers: string[];
+  attendanceClassification: PayrollAttendanceClassification | null;
+  requiresOvertimeReview: boolean;
+  attendanceReviewReasons: ColombiaPrePayrollBlockerCode[];
   configurationBlockers: PayrollPreparationBlocker[];
 }
 
@@ -113,9 +121,14 @@ function emptyAttendance(): PayrollPreparedAttendance {
     workedSeconds: 0,
     attendanceIds: [],
     correctionVersions: {},
+    contextAttendanceIds: [],
+    contextAttendanceCorrectionVersions: {},
     reconciliationIds: [],
     sources: [],
     blockers: [],
+    classification: null,
+    requiresOvertimeReview: false,
+    attendanceReviewReasons: [],
   };
 }
 
@@ -124,7 +137,9 @@ export function prepareRegularPayrollRunAuthority(
   tenantId: string,
   run: typeof payrollRuns.$inferSelect,
   period: { fromDate: string; untilDate: string; currencyCode: string },
-  timeZone: string
+  timeZone: string,
+  firstDayOfWeek: number,
+  options?: { maxEvidenceRows?: number }
 ): RegularPayrollRunAuthority {
   const profiles = db
     .select()
@@ -219,7 +234,7 @@ export function prepareRegularPayrollRunAuthority(
     for (const blocker of blockers) globalBlockers.add(blocker);
     return { userId, profile, contract, user, siteId, site, activeFrom, activeUntil, blockers };
   });
-  const attendanceByUser = loadPayrollAttendanceForUsers(
+  const hourlyAttendanceByUser = loadPayrollAttendanceForUsers(
     db,
     tenantId,
     baseEmployees.flatMap(employee =>
@@ -231,18 +246,80 @@ export function prepareRegularPayrollRunAuthority(
               userId: employee.userId,
               from: zonedWallTimeToIso(employee.activeFrom, '00:00', timeZone),
               until: zonedWallTimeToIso(employee.activeUntil, '00:00', timeZone),
+              activeFromDate: employee.activeFrom,
+              timeZone,
+              firstDayOfWeek,
             },
           ]
         : []
-    )
+    ),
+    options
+  );
+  // Load monthly attendance in an isolated bounded query so monthly rows never
+  // consume hourly employees' MAX_EVIDENCE_ROWS budget.
+  const monthlyAttendanceByUser = loadPayrollAttendanceForUsers(
+    db,
+    tenantId,
+    baseEmployees.flatMap(employee =>
+      employee.blockers.size === 0 &&
+      employee.contract?.payBasis === 'monthly' &&
+      employee.activeFrom < employee.activeUntil
+        ? [
+            {
+              userId: employee.userId,
+              from: zonedWallTimeToIso(employee.activeFrom, '00:00', timeZone),
+              until: zonedWallTimeToIso(employee.activeUntil, '00:00', timeZone),
+              activeFromDate: employee.activeFrom,
+              timeZone,
+              firstDayOfWeek,
+            },
+          ]
+        : []
+    ),
+    options
   );
   const employeesByUser = new Map<string, RegularPayrollEmployeeAuthority>();
   const tokenEmployees: Array<Record<string, unknown>> = [];
   const employees = baseEmployees.map(employee => {
     const { userId, profile, contract, user, siteId, site, activeFrom, activeUntil, blockers } =
       employee;
-    const attendance =
-      contract?.payBasis === 'hourly' ? (attendanceByUser.get(userId) ?? null) : null;
+    let attendance: PayrollPreparedAttendance | null = null;
+    if (contract?.payBasis === 'hourly') {
+      attendance = hourlyAttendanceByUser.get(userId) ?? null;
+    } else if (contract?.payBasis === 'monthly') {
+      const rawMonthly = monthlyAttendanceByUser.get(userId) ?? null;
+      if (rawMonthly !== null) {
+        const limitExceeded = rawMonthly.blockers.includes('attendance_evidence_limit_exceeded');
+        attendance =
+          rawMonthly.blockers.length > 0
+            ? {
+                ...rawMonthly,
+                ...(limitExceeded
+                  ? {
+                      attendanceIds: [],
+                      correctionVersions: {},
+                      contextAttendanceIds: [],
+                      contextAttendanceCorrectionVersions: {},
+                      reconciliationIds: [],
+                      sources: [],
+                    }
+                  : {}),
+                workedSeconds: 0,
+                blockers: [],
+                classification: null,
+                requiresOvertimeReview: true,
+                attendanceReviewReasons: limitExceeded
+                  ? ['attendance_evidence_limit_exceeded']
+                  : rawMonthly.blockers,
+              }
+            : {
+                ...rawMonthly,
+                workedSeconds: 0,
+                blockers: [],
+                attendanceReviewReasons: [],
+              };
+      }
+    }
     if (blockers.size === 0 && profile && contract) {
       employeesByUser.set(userId, {
         profile,
@@ -264,8 +341,13 @@ export function prepareRegularPayrollRunAuthority(
         attendance === null
           ? null
           : {
-              workedSeconds: attendance.workedSeconds,
+              workedSeconds: contract?.payBasis === 'hourly' ? attendance.workedSeconds : null,
               blockers: attendance.blockers,
+              classification: attendance.classification,
+              contextAttendanceIds: attendance.contextAttendanceIds,
+              contextAttendanceCorrectionVersions: attendance.contextAttendanceCorrectionVersions,
+              requiresOvertimeReview: attendance.requiresOvertimeReview,
+              attendanceReviewReasons: attendance.attendanceReviewReasons,
               sources: attendance.sources.map(source => ({
                 kind: source.kind,
                 sourceId: source.sourceId,
@@ -283,8 +365,12 @@ export function prepareRegularPayrollRunAuthority(
       siteName: site?.name ?? null,
       siteActive: site?.isActive ?? null,
       payBasis: contract?.payBasis ?? null,
-      derivedWorkedSeconds: attendance?.workedSeconds ?? null,
-      attendanceBlockers: attendance?.blockers ?? [],
+      derivedWorkedSeconds:
+        contract?.payBasis === 'hourly' ? (attendance?.workedSeconds ?? null) : null,
+      attendanceBlockers: contract?.payBasis === 'hourly' ? (attendance?.blockers ?? []) : [],
+      attendanceClassification: attendance?.classification ?? null,
+      requiresOvertimeReview: attendance?.requiresOvertimeReview ?? false,
+      attendanceReviewReasons: attendance?.attendanceReviewReasons ?? [],
       configurationBlockers: [...blockers].sort(),
     } satisfies PayrollPreparationEmployee;
   });
@@ -319,9 +405,11 @@ export function getRegularPayrollRunPreparation(
   tenantId: string,
   run: typeof payrollRuns.$inferSelect,
   period: { fromDate: string; untilDate: string; currencyCode: string },
-  timeZone: string
+  timeZone: string,
+  firstDayOfWeek: number
 ): PayrollRunPreparation {
-  return prepareRegularPayrollRunAuthority(db, tenantId, run, period, timeZone).preparation;
+  return prepareRegularPayrollRunAuthority(db, tenantId, run, period, timeZone, firstDayOfWeek)
+    .preparation;
 }
 
 export function getAdjustmentPayrollRunPreparation(
@@ -428,6 +516,9 @@ export function getAdjustmentPayrollRunPreparation(
         payBasis: contract?.terms.pay.basis ?? null,
         derivedWorkedSeconds: null,
         attendanceBlockers: [],
+        attendanceClassification: null,
+        requiresOvertimeReview: false,
+        attendanceReviewReasons: [],
         configurationBlockers: [...blockers].sort(),
       } satisfies PayrollPreparationEmployee;
     });
@@ -491,5 +582,12 @@ export async function getPayrollRunPreparation(
   if (clock.countryCode !== 'CO' || period.countryCode !== 'CO') denyPayroll('country');
   if (period.currencyCode !== 'COP') denyPayroll('currency');
   if (run.kind === 'adjustment') return getAdjustmentPayrollRunPreparation(db, tenantId, run);
-  return getRegularPayrollRunPreparation(db, tenantId, run, period, clock.timezone);
+  return getRegularPayrollRunPreparation(
+    db,
+    tenantId,
+    run,
+    period,
+    clock.timezone,
+    clock.firstDayOfWeek
+  );
 }

@@ -44,6 +44,10 @@ import {
 } from '../../services/payroll/policy.js';
 import { readTenantPayrollAnnualOverrides } from '../../services/payroll/annual-overrides.js';
 import {
+  resolveOvertimeReview,
+  type PayrollOvertimeReviewSnapshot,
+} from '../../services/payroll/overtime-review.js';
+import {
   getAdjustmentPayrollRunPreparation,
   prepareRegularPayrollRunAuthority,
   type RegularPayrollEmployeeAuthority,
@@ -408,7 +412,8 @@ function loadAdjustmentAuthority(
 function settlementSnapshot(
   ctx: WorkforceCommandContext,
   input: RecalculateRunInput,
-  employee: PayrollEmployeeSettlementInput
+  employee: PayrollEmployeeSettlementInput,
+  overtimeReview: PayrollOvertimeReviewSnapshot
 ): PayrollSettlementReviewSnapshot {
   return {
     operationId: ctx.envelope.operationId,
@@ -430,6 +435,7 @@ function settlementSnapshot(
           }
         : { status: 'review_required' },
     benefitsReviewed: employee.benefitsReviewed,
+    overtimeReview,
     reviewReason: employee.reviewReason,
     manualConcepts: employee.manualConcepts.map(concept => ({
       category: concept.category,
@@ -492,9 +498,14 @@ function prepareEmployee(
     workedSeconds: 0,
     attendanceIds: [],
     correctionVersions: {},
+    contextAttendanceIds: [],
+    contextAttendanceCorrectionVersions: {},
     reconciliationIds: [],
     sources: [],
     blockers: [],
+    classification: null,
+    requiresOvertimeReview: false,
+    attendanceReviewReasons: [],
   };
   let authoritySources: PayrollPreparedSource[];
   let adjustmentSource: PayrollEmployeeSourceSnapshot['adjustmentSource'] = null;
@@ -573,6 +584,16 @@ function prepareEmployee(
   );
 
   const additionalBlockers = new Set(attendance.blockers);
+  const overtimeReview = resolveOvertimeReview({
+    required: run.kind === 'regular' && attendance.requiresOvertimeReview,
+    input: employee.overtimeReview,
+    manualConcepts: employee.manualConcepts,
+    reviewedByUserId: ctx.user.id,
+    reviewedAt: sourceCutoff,
+  });
+  if (overtimeReview.blocked) {
+    additionalBlockers.add('overtime_review_required');
+  }
   if (
     run.kind === 'regular' &&
     contractEvidence.terms.pay.basis === 'hourly' &&
@@ -618,9 +639,13 @@ function prepareEmployee(
       employmentContractVersion: contractEvidence.version,
       attendanceIds: attendance.attendanceIds,
       attendanceCorrectionVersions: attendance.correctionVersions,
+      ...(run.kind === 'regular' ? { attendanceClassification: attendance.classification } : {}),
+      ...(attendance.attendanceReviewReasons.length > 0
+        ? { attendanceReviewReasons: attendance.attendanceReviewReasons }
+        : {}),
       reconciliationIds: attendance.reconciliationIds,
       policyIds,
-      settlementReview: settlementSnapshot(ctx, input, employee),
+      settlementReview: settlementSnapshot(ctx, input, employee, overtimeReview.snapshot),
       adjustmentSource,
       sourceCutoff,
     },
@@ -737,7 +762,14 @@ export async function recalculatePayrollRun(
           : requirePeriodPolicy(tx, ctx.tenantId, period.fromDate, period.untilDate);
       const regularAuthority =
         before.kind === 'regular'
-          ? prepareRegularPayrollRunAuthority(tx, ctx.tenantId, before, period, timeZone)
+          ? prepareRegularPayrollRunAuthority(
+              tx,
+              ctx.tenantId,
+              before,
+              period,
+              timeZone,
+              clock.firstDayOfWeek
+            )
           : null;
       const authority =
         regularAuthority?.preparation ??
@@ -902,7 +934,7 @@ async function advancePayrollRun(
   if (clock.countryCode !== 'CO') denyPayroll('country');
   return withPayrollWriter(
     ctx,
-    tx => {
+    (tx, timeZone) => {
       const before = requireRun(tx, ctx.tenantId, input.runId, input.expectedVersion);
       const period = requirePeriod(tx, ctx.tenantId, before.periodId);
       if (
@@ -937,6 +969,48 @@ async function advancePayrollRun(
         );
         if (hashCanonicalInput(revision.policySnapshot) !== hashCanonicalInput(currentPolicy)) {
           denyPayroll('authority_changed');
+        }
+        const revisionResults = tx
+          .select({
+            userId: payrollEmployeeResults.userId,
+            sourceSnapshot: payrollEmployeeResults.sourceSnapshot,
+          })
+          .from(payrollEmployeeResults)
+          .where(
+            and(
+              eq(payrollEmployeeResults.tenantId, ctx.tenantId),
+              eq(payrollEmployeeResults.revisionId, revision.id)
+            )
+          )
+          .all();
+        if (
+          revisionResults.some(row => row.sourceSnapshot.attendanceClassification === undefined)
+        ) {
+          const authority = prepareRegularPayrollRunAuthority(
+            tx,
+            ctx.tenantId,
+            before,
+            period,
+            timeZone,
+            clock.firstDayOfWeek
+          );
+          if (!authority.preparation.ready) denyPayroll('authority_changed');
+          const revisionUserIds = new Set(revisionResults.map(row => row.userId));
+          if (
+            revisionResults.length !== authority.employeesByUser.size ||
+            revisionUserIds.size !== authority.employeesByUser.size
+          ) {
+            denyPayroll('authority_changed');
+          }
+          for (const [userId, employeeAuthority] of authority.employeesByUser) {
+            if (
+              !revisionUserIds.has(userId) ||
+              employeeAuthority.attendance.requiresOvertimeReview ||
+              employeeAuthority.attendance.blockers.length > 0
+            ) {
+              denyPayroll('authority_changed');
+            }
+          }
         }
       }
       const incomplete = tx
