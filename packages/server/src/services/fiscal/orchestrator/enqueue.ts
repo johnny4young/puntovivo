@@ -45,7 +45,11 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { CONSUMIDOR_FINAL, type FiscalEnvironment } from '../cufe.js';
 import { allocateNextFolio } from '../packs/cl/caf-allocator.js';
 import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
-import { resolveDianDiscrepancyResponse, findColombiaTotalsDefect } from '../packs/co/ubl21-xml.js';
+import {
+  declaresCredit,
+  findColombiaTotalsDefect,
+  resolveDianDiscrepancyResponse,
+} from '../packs/co/ubl21-xml.js';
 import { readCoFiscalSettings } from '../packs/co/settings.js';
 import { clockSkewBlockDetails, evaluateCoClockSkew } from '../packs/co/clock-skew.js';
 import { getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
@@ -59,6 +63,7 @@ import {
 } from './helpers.js';
 import {
   resolveBuyer,
+  resolveCreditDueDate,
   resolveFiscalDocumentSnapshot,
   resolvePaymentMethods,
   resolvePosRegister,
@@ -292,6 +297,11 @@ export async function enqueueFiscalEmission(args: {
       ? resolveOriginalSaleFiscalDocument(db, tenantId, saleId)
       : undefined;
 
+  const tenders = {
+    paymentMethod: sale.paymentMethod,
+    paymentMethods: resolvePaymentMethods(db, tenantId, saleId),
+  };
+
   const adapterTemplate: Omit<FiscalAdapterIssueInput, 'resolution'> = {
     tenantId,
     source,
@@ -307,8 +317,12 @@ export async function enqueueFiscalEmission(args: {
     tenantSettings: freezeFiscalSettings(tenantSettings, adapter.countryCode),
     currencyCode: originalDocument?.currencyCode ?? locale.currency,
     localeCode: originalDocument?.localeCode ?? locale.locale,
-    paymentMethod: sale.paymentMethod,
-    paymentMethods: resolvePaymentMethods(db, tenantId, saleId),
+    ...tenders,
+    creditDueDate: !declaresCredit(tenders)
+      ? undefined
+      : originalDocument
+        ? originalDocument.creditDueDate
+        : resolveCreditDueDate(db, tenantId, saleId),
     posRegister: kind === 'DEE' ? resolvePosRegister(db, tenantId, saleId) : undefined,
     buyer: originalDocument
       ? {

@@ -296,7 +296,7 @@ describe('ai.settings.get', () => {
         userId: adminId,
         feature: 'completeTest',
         providerId: 'openai',
-        modelId: 'gpt-4.1-mini',
+        modelId: 'gpt-6-luna',
         inputTokens: 50,
         outputTokens: 10,
         cacheReadTokens: 0,

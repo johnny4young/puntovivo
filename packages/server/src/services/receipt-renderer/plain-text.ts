@@ -35,6 +35,7 @@ function renderFiscalEvidenceText(
       status: 'Status',
       maturity: 'Maturity',
       resolution: 'Resolution',
+      dueDate: 'Due date',
       identifier: document.identifierLabel ?? 'Fiscal identifier',
     };
     const qr = claimFiscalAppendixQr(document, emittedQrPayloads);
@@ -44,6 +45,7 @@ function renderFiscalEvidenceText(
       document.statusLabel ? `${labels.status}: ${document.statusLabel}` : '',
       document.maturityLabel ? `${labels.maturity}: ${document.maturityLabel}` : '',
       document.resolution ? `${labels.resolution}: ${document.resolution}` : '',
+      document.creditDueDate ? `${labels.dueDate}: ${document.creditDueDate}` : '',
       document.cufe ? `${labels.identifier}: ${document.cufe}` : '',
       document.nonCertifiedNotice ?? '',
       qr ?? '',

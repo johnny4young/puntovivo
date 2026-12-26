@@ -199,6 +199,7 @@ export const receiptTemplatesRouter = router({
             resolvedLocale.countryCode,
             previewData.fiscal?.resolution ?? null
           ),
+          creditDueDate: null,
           emittedAt: previewData.sale.createdAt,
           countryCode: resolvedLocale.countryCode,
         },

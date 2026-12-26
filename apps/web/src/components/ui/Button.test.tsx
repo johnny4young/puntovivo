@@ -47,4 +47,48 @@ describe('Button', () => {
     expect(onClick).toHaveBeenCalledOnce();
     expect(ref.current).toBeInstanceOf(HTMLButtonElement);
   });
+
+  it('ignores presses while loading and stays focusable', async () => {
+    const user = userEvent.setup();
+    const onClick = vi.fn();
+    render(
+      <Button loading onClick={onClick}>
+        Guardar
+      </Button>
+    );
+
+    const button = screen.getByRole('button', { name: 'Guardar' });
+    expect(button).toHaveAttribute('aria-busy', 'true');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).not.toBeDisabled();
+
+    await user.click(button);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('gives icon-only buttons a hint from their label instead of a native title', async () => {
+    const user = userEvent.setup();
+    render(
+      <Button size="icon" variant="ghost" title="Editar" shortcut="F2">
+        <svg aria-hidden="true" />
+      </Button>
+    );
+
+    const button = screen.getByRole('button', { name: 'Editar' });
+    expect(button).not.toHaveAttribute('title');
+
+    await user.hover(button);
+    const hint = await screen.findByRole('tooltip');
+    expect(hint).toHaveTextContent('Editar');
+    expect(hint).toHaveTextContent('F2');
+  });
+
+  it('keeps the native title on labelled buttons that ask for no hint', () => {
+    render(<Button title="Imprime el recibo">Imprimir</Button>);
+
+    expect(screen.getByRole('button', { name: 'Imprimir' })).toHaveAttribute(
+      'title',
+      'Imprime el recibo'
+    );
+  });
 });

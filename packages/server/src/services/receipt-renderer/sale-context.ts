@@ -182,6 +182,7 @@ export function localizeRenderFiscal(
           status: 'Estado',
           maturity: 'Modo fiscal',
           resolution: 'Resolución',
+          dueDate: 'Vencimiento',
           identifier: evidence.identifierLabel,
         }
       : {
@@ -189,6 +190,7 @@ export function localizeRenderFiscal(
           status: 'Status',
           maturity: 'Fiscal mode',
           resolution: 'Resolution',
+          dueDate: 'Due date',
           identifier: evidence.identifierLabel,
         };
 
@@ -198,6 +200,7 @@ export function localizeRenderFiscal(
     qrUrl: evidence.qrPayload,
     verificationLegend: evidence.verificationLegend,
     resolution: document.resolution,
+    creditDueDate: document.creditDueDate,
     documentNumber: document.documentNumber,
     status: document.status,
     statusLabel: STATUS_LABELS[lang][document.status],

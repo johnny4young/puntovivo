@@ -467,7 +467,7 @@ describe('ai.transcribeAudio ( slice 1)', () => {
     const { tenantId, managerId } = await seedTenant('lang-override', { aiEnabled: true });
     // Set a language-model override that is NOT a valid Whisper model.
     // A naive `settings.modelId ?? defaultTranscriptionModelId` would
-    // push `gpt-4.1` into `openai.transcription(...)` and crash. The
+    // push `gpt-6-luna` into `openai.transcription(...)` and crash. The
     // pipeline must skip this field for transcription.
     const db = getDatabase();
     const row = await db
@@ -479,7 +479,7 @@ describe('ai.transcribeAudio ( slice 1)', () => {
     await db
       .update(tenants)
       .set({
-        settings: { ...settings, ai: { ...(settings.ai as object), modelId: 'gpt-4.1' } },
+        settings: { ...settings, ai: { ...(settings.ai as object), modelId: 'gpt-6-luna' } },
       })
       .where(eq(tenants.id, tenantId));
 
