@@ -11,6 +11,7 @@ import {
   withAuthenticatedDesktopSession,
   type DesktopSessionAuthorizer,
 } from './session-authorization.ts';
+import type { DesktopSyncTriggerResult } from '../server-host/contract.ts';
 
 // Same roles the server allows on sync.push.
 const SYNC_PUSH_ROLES = ['admin', 'manager', 'cashier'] as const;
@@ -21,7 +22,7 @@ interface DataBridgeLogger {
 
 export interface DataBridgeOperations {
   getSyncStatus: (tenantId: string) => Promise<unknown>;
-  triggerSync: (tenantId: string) => Promise<unknown>;
+  triggerSync: (tenantId: string) => Promise<DesktopSyncTriggerResult>;
 }
 
 export interface DataBridgeHandlerDeps {
@@ -48,6 +49,25 @@ export function resolveActiveTenantId(
   return sessionTenantId;
 }
 
+/** Separate calls let a shutdown or a session change stop the drain between passes. */
+async function syncUntilDrained(
+  pass: () => Promise<DesktopSyncTriggerResult>,
+  assertStillAllowed: () => void
+): Promise<DesktopSyncTriggerResult> {
+  let total = await pass();
+  while (total.hasMore) {
+    assertStillAllowed();
+    const next = await pass();
+    total = {
+      ...next,
+      success: total.success && next.success,
+      synced: total.synced + next.synced,
+      errors: [...total.errors, ...next.errors],
+    };
+  }
+  return total;
+}
+
 /** Only sync status and trigger remain; domain data uses tRPC. */
 export function createDataBridgeHandlers(deps: DataBridgeHandlerDeps) {
   const { operations } = deps;
@@ -62,8 +82,19 @@ export function createDataBridgeHandlers(deps: DataBridgeHandlerDeps) {
     ),
     triggerSync: withAuthenticatedDesktopSession(
       deps.session,
-      async ({ tenantId }, rendererTenantId?: unknown) =>
-        operations.triggerSync(activeTenant(tenantId, rendererTenantId)),
+      async ({ tenantId }, rendererTenantId?: unknown) => {
+        const active = activeTenant(tenantId, rendererTenantId);
+        return syncUntilDrained(
+          () => operations.triggerSync(active),
+          () => {
+            // Compared by value: a token refresh registers the same operator again.
+            if (deps.session.requireTenantId() !== active) {
+              throw new Error('SESSION_NOT_REGISTERED');
+            }
+            deps.session.requireOneOfRoles(SYNC_PUSH_ROLES);
+          }
+        );
+      },
       SYNC_PUSH_ROLES
     ),
   };

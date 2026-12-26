@@ -16,6 +16,65 @@ function sqlite(): Sqlite {
   return (server.db as typeof server.db & { $client: Sqlite }).$client;
 }
 
+function clearSync(): void {
+  sqlite().exec('delete from sync_outbox; delete from sync_conflicts;');
+}
+
+function queueRows(
+  count: number,
+  row: (index: number) => { type: string; entityId: string; priority?: number }
+): void {
+  const insert = sqlite().prepare(
+    `insert into sync_outbox (id, tenant_id, status, entity_type, entity_id, operation,
+       conflict_policy, payload, payload_version, attempts, priority, created_at, updated_at)
+     values (?, ?, 'queued', ?, ?, 'update', 'manual', '{}', 4, 0, ?, ?, ?)`
+  );
+  const now = new Date().toISOString();
+  sqlite().transaction(() => {
+    for (let index = 0; index < count; index += 1) {
+      const { type, entityId, priority = 5 } = row(index);
+      insert.run(randomUUID(), tenantId, type, entityId, priority, now, now);
+    }
+  })();
+}
+
+function outboxSummary(): unknown[] {
+  return sqlite()
+    .prepare(
+      `select status, attempts, count(*) as total from sync_outbox
+       group by status, attempts order by status, attempts`
+    )
+    .all();
+}
+
+function insertPromotion(): string {
+  const id = randomUUID();
+  sqlite()
+    .prepare(
+      `insert into promotions (id, tenant_id, name, discount_pct, created_by, updated_by)
+       values (?, ?, 'Promoción', 10, ?, ?)`
+    )
+    .run(id, tenantId, actorId, actorId);
+  return id;
+}
+
+function insertLot(): string {
+  const id = randomUUID();
+  const site = sqlite().prepare('select id from sites where tenant_id = ?').get(tenantId) as {
+    id: string;
+  };
+  sqlite()
+    .prepare("insert into products (id, tenant_id, name, sku) values (?, ?, 'Producto', ?)")
+    .run(id, tenantId, id);
+  sqlite()
+    .prepare(
+      `insert into inventory_lots (id, tenant_id, site_id, product_id, lot_number, on_hand, unit_cost)
+       values (?, ?, ?, ?, 'LOTE-1', 1, 1)`
+    )
+    .run(id, tenantId, site.id, id);
+  return id;
+}
+
 before(async () => {
   const previous = process.env.PUNTOVIVO_DEV_ADMIN_PASSWORD;
   process.env.PUNTOVIVO_DEV_ADMIN_PASSWORD = `Aa!${randomUUID()}`;
@@ -136,6 +195,73 @@ describe('server host operations', () => {
     await assert.rejects(operations.getSyncStatus(undefined as never), /MAIN_TENANT_REQUIRED/);
     await assert.rejects(operations.triggerSync('' as never), /MAIN_TENANT_REQUIRED/);
     await assert.rejects(operations.readRestoreDrillCounts(''), /MAIN_TENANT_REQUIRED/);
+  });
+
+  it('un disparo sincroniza lotes y promociones, que el escritorio no reconocía', async () => {
+    clearSync();
+    const lotId = insertLot();
+    const promotionId = insertPromotion();
+    queueRows(1, () => ({ type: 'inventory_lots', entityId: lotId }));
+    queueRows(1, () => ({ type: 'promotions', entityId: promotionId }));
+
+    const result = await createServerOperations(server).triggerSync(tenantId);
+
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.success, true);
+    assert.equal(result.synced, 2);
+    assert.equal(result.pendingItems, 0);
+    assert.ok(result.lastSync);
+    assert.deepEqual(outboxSummary(), [{ status: 'synced', attempts: 0, total: 2 }]);
+  });
+
+  it('atiende otras solicitudes mientras vacía una cola de 10.000 filas', async () => {
+    clearSync();
+    const promotionId = insertPromotion();
+    queueRows(10_000, () => ({ type: 'promotions', entityId: promotionId }));
+
+    const order: string[] = [];
+    const trigger = createServerOperations(server)
+      .triggerSync(tenantId)
+      .then(result => {
+        order.push('trigger');
+        return result;
+      });
+    const health = server.app
+      .inject({ method: 'GET', url: '/api/health' })
+      .then(() => order.push('health'));
+    const timer = new Promise<void>(resolve => {
+      setTimeout(() => {
+        order.push('timer');
+        resolve();
+      }, 1);
+    });
+    const [result] = await Promise.all([trigger, health, timer]);
+
+    assert.equal(result.synced, 10_000);
+    assert.equal(order.at(-1), 'trigger');
+  });
+
+  it('un disparo procesa todo lo sano aunque cientos de registros falten', async () => {
+    clearSync();
+    const promotionId = insertPromotion();
+    // Two rows per missing record: the second meets the conflict the first one opens.
+    queueRows(600, index => ({
+      type: 'promotions',
+      entityId: `missing-${index >> 1}`,
+      priority: 9,
+    }));
+    queueRows(1_200, () => ({ type: 'promotions', entityId: promotionId }));
+
+    const result = await createServerOperations(server).triggerSync(tenantId);
+
+    assert.equal(result.success, false);
+    assert.equal(result.synced, 1_200);
+    assert.equal(result.pendingItems, 600);
+    assert.equal(result.conflicts, 300);
+    assert.deepEqual(outboxSummary(), [
+      { status: 'retrying', attempts: 1, total: 600 },
+      { status: 'synced', attempts: 0, total: 1_200 },
+    ]);
   });
 
   it('verifies access tokens through the server and rejects garbage', async () => {

@@ -8,7 +8,7 @@
  * @module main/runtime
  */
 
-import type { EmbeddedServerHost } from './server-host/contract.ts';
+import type { DesktopSyncTriggerResult, EmbeddedServerHost } from './server-host/contract.ts';
 
 let host: EmbeddedServerHost | null = null;
 let markReady!: () => void;
@@ -71,6 +71,16 @@ export async function readThroughRestart<T>(
     if (getServerHost() === first) throw error;
     return read(await awaitServerHost());
   }
+}
+
+/**
+ * One pass over the sync queue. It reports no more work once its host is
+ * replaced: a restore may have swapped the database under the caller.
+ */
+export async function runSyncPass(tenantId: string): Promise<DesktopSyncTriggerResult> {
+  const host = await awaitServerHost();
+  const result = await host.triggerSync(tenantId);
+  return { ...result, hasMore: result.hasMore && getServerHost() === host };
 }
 
 /** The live host for handlers that cannot run without it. */

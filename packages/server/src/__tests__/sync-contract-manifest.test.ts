@@ -12,6 +12,9 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { rawSqliteClient } from '../db/raw-client.js';
+import { createServer, getDatabase } from '../index.js';
+import { getSyncEntityConfiguration, syncEntityConfig } from '../services/sync/entities.js';
 import {
   SYNC_CONFLICT_POLICY,
   SYNC_ENTITY_TYPES,
@@ -194,6 +197,74 @@ describe('sync contract manifest', () => {
       missing,
       `entityType literals missing from SYNC_ENTITY_TYPES: ${missing.join(', ')}`
     ).toEqual([]);
+  });
+
+  it('cada tipo transportable tiene una entrada que coincide con el esquema migrado', async () => {
+    const outbound = SYNC_ENTITY_TYPES.filter(
+      type => resolveSyncTransportPolicy(type) === 'outbound'
+    );
+    expect(outbound.filter(type => !Object.hasOwn(syncEntityConfig, type))).toEqual([]);
+    expect(outbound.filter(type => !getSyncEntityConfiguration(type))).toEqual([
+      'stock_adjustments',
+      'customer_catalogs',
+    ]);
+    expect(getSyncEntityConfiguration('constructor')).toBeUndefined();
+
+    const server = await createServer({ dbPath: ':memory:', verbose: false });
+    try {
+      const sqlite = rawSqliteClient(getDatabase())!;
+      const columnsOf = (table: string) =>
+        (sqlite.pragma(`table_info(${table})`) as { name: string }[]).map(column => column.name);
+      const problems: string[] = [];
+      for (const type of Object.keys(syncEntityConfig)) {
+        const config = getSyncEntityConfiguration(type);
+        if (!config) continue;
+        const columns = columnsOf(config.tableName);
+        if (!columns.includes('id')) problems.push(`${type}: sin tabla o sin id`);
+        if (config.parent) {
+          const { table, foreignKey } = config.parent;
+          const keys = sqlite.pragma(`foreign_key_list(${config.tableName})`) as {
+            table: string;
+            from: string;
+          }[];
+          if (columns.includes('tenant_id')) problems.push(`${type}: tiene tenant_id propio`);
+          if (!keys.some(key => key.table === table && key.from === foreignKey)) {
+            problems.push(`${type}: ${foreignKey} no apunta a ${table}`);
+          }
+          if (!columnsOf(table).includes('tenant_id')) problems.push(`${type}: padre sin empresa`);
+        } else if (!columns.includes('tenant_id')) {
+          problems.push(`${type}: sin tenant_id ni padre`);
+        }
+        const hasMetadata = columns.includes('sync_status') && columns.includes('sync_version');
+        if (config.supportsSyncMetadata !== hasMetadata) problems.push(`${type}: metadatos`);
+        if (config.touchUpdatedAt !== (hasMetadata && columns.includes('updated_at'))) {
+          problems.push(`${type}: updated_at`);
+        }
+      }
+      expect(problems).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('el escritorio no tiene otra lista de entidades ni cambia filas de sync_outbox', async () => {
+    const mainDir = path.resolve(
+      path.dirname(new URL(import.meta.url).pathname),
+      '../../../../apps/desktop/src/main'
+    );
+    const copies: string[] = [];
+    for (const entry of await readdir(mainDir, { recursive: true })) {
+      if (!entry.endsWith('.ts') || entry.includes('__tests__')) continue;
+      const source = await readFile(path.join(mainDir, entry), 'utf-8');
+      if (
+        /supportsSyncMetadata|(update|delete)\(\s*syncOutbox\s*\)|(UPDATE|DELETE\s+FROM)\s+sync_outbox/i.test(
+          source
+        )
+      ) {
+        copies.push(entry);
+      }
+    }
+    expect(copies).toEqual([]);
   });
 
   it('keeps Electron main from inserting sync_outbox rows outside enqueueSync', async () => {

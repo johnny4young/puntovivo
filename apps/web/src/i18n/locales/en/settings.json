@@ -365,6 +365,7 @@
         "itemTitle": "{{entity}} change waiting to sync",
         "queued": "Queued {{date}}",
         "retryAttempt": "Retry attempt {{count}}",
+        "retry": "Retry",
         "errorLocalMissing": "The local record no longer exists. Discard the stale local change to continue syncing.",
         "errorConflictBlocked": "This change is waiting for a conflict to be resolved.",
         "errorUnsupportedEntity": "This kind of change cannot be synced yet.",
