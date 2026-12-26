@@ -122,6 +122,7 @@ export class MockEscPosTransport implements EscPosTransport {
  */
 export class TcpEscPosTransport implements EscPosTransport {
   private socket: Socket | null = null;
+  private lastSocketError: Error | null = null;
 
   constructor(
     private readonly host: string,
@@ -129,8 +130,19 @@ export class TcpEscPosTransport implements EscPosTransport {
     private readonly timeoutMs = 3000
   ) {}
 
+  private detachSocket(socket: Socket): void {
+    if (this.socket === socket) {
+      this.socket = null;
+    }
+    if (!socket.destroyed) {
+      socket.destroy();
+    }
+  }
+
   private async ensureConnected(): Promise<Socket> {
     if (this.socket && !this.socket.destroyed) return this.socket;
+    this.socket = null;
+    this.lastSocketError = null;
     let target: Awaited<ReturnType<typeof resolveEscPosTcpTarget>>;
     try {
       target = await resolveEscPosTcpTarget(this.host, this.port);
@@ -152,7 +164,11 @@ export class TcpEscPosTransport implements EscPosTransport {
     }
     return await new Promise<Socket>((resolve, reject) => {
       const socket = new Socket();
-      const onError = (err: Error) => {
+      let settled = false;
+      const onConnectError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         socket.destroy();
         reject(
           new EscPosTransportError(
@@ -166,6 +182,11 @@ export class TcpEscPosTransport implements EscPosTransport {
         );
       };
       const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        socket.removeListener('error', onConnectError);
+        // Keep a no-op error listener so destroy() errors never crash the worker.
+        socket.on('error', () => {});
         socket.destroy();
         reject(
           new EscPosTransportError(`TCP connect to ${this.host}:${this.port} timed out`, {
@@ -175,10 +196,26 @@ export class TcpEscPosTransport implements EscPosTransport {
           })
         );
       }, this.timeoutMs);
-      socket.once('error', onError);
+      socket.once('error', onConnectError);
       socket.connect({ host: target.host, port: this.port, family: target.family }, () => {
+        if (settled) {
+          socket.destroy();
+          return;
+        }
+        settled = true;
         clearTimeout(timer);
-        socket.removeListener('error', onError);
+        socket.removeListener('error', onConnectError);
+        // Always keep an error listener attached so a mid-session ECONNRESET/EPIPE
+        // never becomes an uncaught exception in the embedded server worker.
+        socket.on('error', (err: Error) => {
+          this.lastSocketError = err;
+          this.detachSocket(socket);
+        });
+        socket.once('close', () => {
+          if (this.socket === socket) {
+            this.socket = null;
+          }
+        });
         this.socket = socket;
         resolve(socket);
       });
@@ -188,28 +225,83 @@ export class TcpEscPosTransport implements EscPosTransport {
   async write(bytes: Uint8Array): Promise<void> {
     const socket = await this.ensureConnected();
     await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.removeListener('error', onWriteError);
+        socket.removeListener('close', onUnexpectedClose);
+      };
+      const fail = (error: EscPosTransportError) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        this.detachSocket(socket);
+        reject(error);
+      };
+      const onWriteError = (err: Error) => {
+        fail(
+          new EscPosTransportError(`TCP write failed: ${err.message}`, {
+            kind: 'PROTOCOL_ERROR',
+            message: err.message,
+          })
+        );
+      };
+      const onUnexpectedClose = () => {
+        const message = this.lastSocketError?.message ?? 'Socket closed during write';
+        fail(
+          new EscPosTransportError(`TCP write failed: ${message}`, {
+            kind: 'PROTOCOL_ERROR',
+            message,
+          })
+        );
+      };
+      const timer = setTimeout(() => {
+        fail(
+          new EscPosTransportError(`TCP write to ${this.host}:${this.port} timed out`, {
+            kind: 'DEVICE_TIMEOUT',
+            message: 'Write timed out',
+            details: { host: this.host, port: this.port, timeoutMs: this.timeoutMs },
+          })
+        );
+      }, this.timeoutMs);
+
+      socket.once('error', onWriteError);
+      socket.once('close', onUnexpectedClose);
       socket.write(Buffer.from(bytes), err => {
+        if (settled) return;
         if (err) {
-          reject(
-            new EscPosTransportError(`TCP write failed: ${err.message}`, {
-              kind: 'PROTOCOL_ERROR',
-              message: err.message,
-            })
-          );
+          onWriteError(err);
           return;
         }
+        settled = true;
+        cleanup();
         resolve();
       });
     });
   }
 
   async close(): Promise<void> {
-    if (this.socket && !this.socket.destroyed) {
-      await new Promise<void>(resolve => {
-        this.socket!.end(() => resolve());
-      });
-    }
+    const socket = this.socket;
     this.socket = null;
+    if (!socket || socket.destroyed) return;
+    await new Promise<void>(resolve => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(
+        () => {
+          socket.destroy();
+          finish();
+        },
+        Math.min(this.timeoutMs, 1000)
+      );
+      socket.once('close', finish);
+      socket.end(finish);
+    });
   }
 }
 

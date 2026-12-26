@@ -33,6 +33,7 @@ interface Bucket {
   deniedSignalled: boolean;
 }
 
+const MAX_BUCKETS = 10_000;
 const buckets = new Map<string, Bucket>();
 
 /** bucket key dimensions. `siteId` enables per-site sales buckets. */
@@ -154,6 +155,14 @@ export function consumeRateLimitBucket(options: RateLimitConsumeOptions): RateLi
 
   const existing = buckets.get(key);
   if (!existing || existing.expiresAt <= now) {
+    if (!existing && buckets.size >= MAX_BUCKETS) {
+      sweepExpiredBuckets(now);
+      while (buckets.size >= MAX_BUCKETS) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        buckets.delete(oldestKey);
+      }
+    }
     buckets.set(key, { count: 1, expiresAt: now + windowMs, deniedSignalled: false });
     return { outcome: 'allowed', firstDenial: false };
   }
@@ -216,6 +225,15 @@ export function rateLimitFor(options: ProcedureRateLimitOptions) {
  */
 export function __resetProcedureRateLimitForTest(): void {
   buckets.clear();
+  if (sweepTimer !== null) {
+    clearInterval(sweepTimer);
+    sweepTimer = null;
+  }
+  sweepRefCount = 0;
+}
+
+export function __getProcedureRateLimitBucketCountForTest(): number {
+  return buckets.size;
 }
 
 /**
@@ -237,26 +255,33 @@ export function sweepExpiredBuckets(now: number = Date.now()): number {
 
 const SWEEP_INTERVAL_MS = 5 * 60_000;
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
+let sweepRefCount = 0;
 
 /**
- * Start a periodic sweep. Idempotent — calling twice does not stack
- * timers. Returns a `stop()` function that the server's `onClose` hook
- * uses to release the timer handle. Skipped under `NODE_ENV=test` so
- * the test runner can exit cleanly without waiting on the next tick.
+ * Start a periodic sweep. Reference-counted across server instances so
+ * closing one instance never disables sweeping for a still-running sibling.
+ * Skipped under `NODE_ENV=test` so the test runner can exit cleanly.
  */
 export function startProcedureRateLimitSweeper(): () => void {
-  if (process.env.NODE_ENV === 'test' || sweepTimer !== null) {
+  if (process.env.NODE_ENV === 'test') {
     return () => {};
   }
-  sweepTimer = setInterval(() => {
-    sweepExpiredBuckets();
-  }, SWEEP_INTERVAL_MS);
-  // Allow the Node process to exit even if the sweeper is pending.
-  if (typeof sweepTimer.unref === 'function') {
-    sweepTimer.unref();
+  sweepRefCount += 1;
+  if (sweepTimer === null) {
+    sweepTimer = setInterval(() => {
+      sweepExpiredBuckets();
+    }, SWEEP_INTERVAL_MS);
+    // Allow the Node process to exit even if the sweeper is pending.
+    if (typeof sweepTimer.unref === 'function') {
+      sweepTimer.unref();
+    }
   }
+  let released = false;
   return () => {
-    if (sweepTimer !== null) {
+    if (released) return;
+    released = true;
+    sweepRefCount = Math.max(0, sweepRefCount - 1);
+    if (sweepRefCount === 0 && sweepTimer !== null) {
       clearInterval(sweepTimer);
       sweepTimer = null;
     }
