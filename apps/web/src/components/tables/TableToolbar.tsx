@@ -138,6 +138,7 @@ export function TableToolbar({
         {showColumnToggle && (
           <Menu
             className="max-h-72"
+            placement="bottom-start"
             trigger={
               <Button
                 variant="outline"
@@ -168,6 +169,7 @@ export function TableToolbar({
 
         {showExport && hasExportOptions && (
           <Menu
+            placement="bottom-start"
             trigger={
               <Button
                 variant="outline"
