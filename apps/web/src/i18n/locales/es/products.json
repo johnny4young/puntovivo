@@ -344,11 +344,30 @@
     "archive": "Archivar",
     "clear": "Limpiar",
     "selectRow": "Seleccionar {{name}}",
+    "selectAllPage": "Seleccionar todos los de esta página",
     "done_one": "{{count}} producto actualizado",
     "done_other": "{{count}} productos actualizados",
+    "doneWithSkipped_one": "{{count}} producto actualizado ({{skipped}} omitidos por ya tener venta fraccionada)",
+    "doneWithSkipped_other": "{{count}} productos actualizados ({{skipped}} omitidos por ya tener venta fraccionada)",
     "partial": "{{done}} actualizados, {{failed}} no se pudieron cambiar. Actualice e intente de nuevo.",
     "archiveTitle_one": "¿Archivar {{count}} producto?",
     "archiveTitle_other": "¿Archivar {{count}} productos?",
-    "archiveMessage": "Dejan de aparecer en ventas. Su historial se conserva."
+    "archiveMessage": "Dejan de aparecer en ventas. Su historial se conserva.",
+    "fraction": {
+      "button": "Venta fraccionada",
+      "modalTitle_one": "Venta fraccionada ({{count}} producto)",
+      "modalTitle_other": "Venta fraccionada ({{count}} productos)",
+      "modeLabel": "Modo de venta fraccionada",
+      "modeEnable": "Permitir fracciones",
+      "modeDisable": "Solo unidades enteras",
+      "confirm": "Aplicar",
+      "disableMessage": "Los productos seleccionados volverán a venderse solo en unidades enteras.",
+      "skippedExisting_one": "{{count}} producto ya permite venta fraccionada y se omitirá para conservar su configuración actual.",
+      "skippedExisting_other": "{{count}} productos ya permiten venta fraccionada y se omitirán para conservar su configuración actual.",
+      "allAlreadyFractional": "Todos los productos seleccionados ya permiten venta fraccionada.",
+      "errorStep": "El paso debe ser al menos {{min}}.",
+      "errorMinimumBelowStep": "El mínimo debe ser mayor o igual que el paso.",
+      "errorMinimumNotAligned": "El mínimo debe ser un múltiplo exacto del paso."
+    }
   }
 }

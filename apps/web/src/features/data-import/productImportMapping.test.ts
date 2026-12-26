@@ -146,4 +146,39 @@ describe(' product import mapping', () => {
       { rowNumber: 8, values: { name: 'Coffee', sku: 'COF-1' } },
     ]);
   });
+
+  it('mapea automáticamente encabezados de venta fraccionada y la columna exportada del catálogo', () => {
+    expect(autoMapProductHeaders(['Nombre', 'SKU', 'Se vende por peso']).sellByFraction).toBe(
+      'Se vende por peso'
+    );
+    expect(autoMapProductHeaders(['Name', 'SKU', 'Sold by weight']).sellByFraction).toBe(
+      'Sold by weight'
+    );
+    expect(autoMapProductHeaders(['Nombre', 'SKU', 'Venta fraccionada']).sellByFraction).toBe(
+      'Venta fraccionada'
+    );
+
+    const sellByFractionColumn = productExportColumns.find(
+      column => column.key === 'sellByFraction'
+    );
+    expect(sellByFractionColumn).toBeTruthy();
+
+    const file = {
+      sourceName: 'products.csv',
+      headers: ['Product', 'SKU', sellByFractionColumn!.header],
+      rows: [
+        {
+          rowNumber: 2,
+          values: {
+            Product: 'Tomate',
+            SKU: 'tom-kg',
+            [sellByFractionColumn!.header]: sellByFractionColumn!.formatter!(true, {} as never),
+          },
+        },
+      ],
+    };
+    const mapping = autoMapProductHeaders(file.headers);
+    expect(mapping.sellByFraction).toBe(sellByFractionColumn!.header);
+    expect(mapProductImportRows(file, mapping)[0]?.values.sellByFraction).toBe('Yes');
+  });
 });

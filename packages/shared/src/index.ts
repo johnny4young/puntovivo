@@ -42,8 +42,11 @@ export {
   type ManagerApprovalAction,
 } from './manager-approval.js';
 export {
+  FRACTION_EPSILON,
   MIN_OPERATIONAL_QUANTITY,
   formatQuantity,
+  isFractionStepAligned,
+  isWholeQuantity,
   normalizedQuantity,
   roundQuantity,
 } from './unit-math.js';

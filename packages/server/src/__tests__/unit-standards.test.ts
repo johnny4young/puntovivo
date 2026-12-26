@@ -53,6 +53,28 @@ describe('lookupUnitStandard / inferUnitDimension', () => {
     // 2 kg expressed in grams via reference factors.
     expect((2 * kg.referenceFactor) / gr.referenceFactor).toBe(2000);
   });
+
+  it('reconoce MT, plurales en español y códigos UN/ECE Rec 20', () => {
+    expect(lookupUnitStandard('MT')).toEqual({
+      dimension: 'length',
+      standardCode: 'MTR',
+      referenceFactor: 1,
+    });
+    expect(inferUnitDimension('GRAMOS')).toBe('mass');
+    expect(inferUnitDimension('KILOGRAMOS')).toBe('mass');
+    expect(inferUnitDimension('LIBRAS')).toBe('mass');
+    expect(inferUnitDimension('LITROS')).toBe('volume');
+    expect(inferUnitDimension('METROS')).toBe('length');
+    expect(inferUnitDimension('MILILITROS')).toBe('volume');
+    expect(inferUnitDimension('CENTÍMETROS')).toBe('length');
+
+    expect(lookupUnitStandard('GRM')).toEqual(lookupUnitStandard('GR'));
+    expect(lookupUnitStandard('KGM')).toEqual(lookupUnitStandard('KG'));
+    expect(lookupUnitStandard('LBR')).toEqual(lookupUnitStandard('LB'));
+    expect(lookupUnitStandard('LTR')).toEqual(lookupUnitStandard('LT'));
+    expect(lookupUnitStandard('MLT')).toEqual(lookupUnitStandard('ML'));
+    expect(lookupUnitStandard('CMT')).toEqual(lookupUnitStandard('CM'));
+  });
 });
 
 describe('resolveUnitStandardCode (fiscal hook)', () => {

@@ -11,4 +11,13 @@ describe('productExportColumns', () => {
     expect(column?.formatter?.(true, {} as never)).toBe('Yes');
     expect(column?.formatter?.(undefined, {} as never)).toBe('Yes');
   });
+
+  it('exporta la columna de venta fraccionada para preservarla al reimportar', () => {
+    const column = productExportColumns.find(candidate => candidate.key === 'sellByFraction');
+
+    expect(column?.header).toBe('Sell by weight');
+    expect(column?.formatter?.(true, {} as never)).toBe('Yes');
+    expect(column?.formatter?.(false, {} as never)).toBe('No');
+    expect(column?.formatter?.(undefined, {} as never)).toBe('No');
+  });
 });

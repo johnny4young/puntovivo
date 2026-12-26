@@ -20,6 +20,8 @@ import { createServer, type PuntovivoServer } from '../index.js';
 import { parseImportNumber } from '../application/launch-migration/index.js';
 import type { Context } from '../trpc/context.js';
 import { appRouter } from '../trpc/router.js';
+import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
+import { makeEnvelopeHeadersProxy } from './utils/criticalCommandFixture.js';
 import {
   MAX_PRODUCT_IMPORT_ROWS,
   previewLaunchProductImportInput,
@@ -30,14 +32,17 @@ let db: DatabaseInstance;
 let tenantId: string;
 let userId: string;
 let siteId: string;
+let deviceId: string;
 
 function createTestContext(
-  role: Context['user'] extends infer U ? NonNullable<U>['role'] : never = 'admin'
+  role: Context['user'] extends infer U ? NonNullable<U>['role'] : never = 'admin',
+  overrides?: { tenantId?: string; headers?: Record<string, string> }
 ): Context {
+  const effectiveTenantId = overrides?.tenantId ?? tenantId;
   return {
     req: {
       server: server.app,
-      headers: {},
+      headers: overrides?.headers ?? {},
     } as unknown as Context['req'],
     res: {} as Context['res'],
     db,
@@ -45,9 +50,9 @@ function createTestContext(
       id: userId,
       email: 'admin@localhost',
       role,
-      tenantId,
+      tenantId: effectiveTenantId,
     },
-    tenantId,
+    tenantId: effectiveTenantId,
     siteId,
   };
 }
@@ -70,6 +75,7 @@ function row(
     taxRate: string;
     tracksStock: string;
     tracksLots: string;
+    sellByFraction: string;
   }>
 ) {
   return { rowNumber, values };
@@ -94,6 +100,14 @@ describe(' launch migration', () => {
       .get();
     if (!site) throw new Error('Expected seeded site');
     siteId = site.id;
+
+    const registration = await registerDeviceService(db, {
+      tenantId,
+      userId,
+      kind: 'web',
+      name: 'launch-migration-test',
+    });
+    deviceId = registration.deviceId;
 
     await appRouter.createCaller(createTestContext()).products.create({
       name: 'Existing product',
@@ -933,5 +947,471 @@ describe(' launch migration', () => {
     await expect(manager.launchMigration.previewProducts(input)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
+  });
+
+  it('habilita venta fraccionada al importar productos por peso, volumen o longitud y permite vender decimales en caja', async () => {
+    const caller = appRouter.createCaller(createTestContext());
+    const suffix = nanoid(6);
+
+    const input = {
+      dataMode: 'real' as const,
+      sourceName: 'fraccionados.csv',
+      decimalFormat: 'comma' as const,
+      rows: [
+        row(2, {
+          name: 'Tomate chonto',
+          sku: `tomate-kg-${suffix}`,
+          unit: 'KG',
+          price: '4500',
+          cost: '3000',
+          stock: '12,5',
+        }),
+        row(3, {
+          name: 'Aceite a granel',
+          sku: `aceite-lt-${suffix}`,
+          unit: 'Litro',
+          price: '9200',
+          cost: '6800',
+          stock: '8,5',
+        }),
+        row(4, {
+          name: 'Cable calibre doce',
+          sku: `cable-mt-${suffix}`,
+          unit: 'Metro',
+          price: '3100',
+          cost: '2000',
+          stock: '25,5',
+        }),
+      ],
+    };
+
+    const preview = await caller.launchMigration.previewProducts(input);
+    expect(preview.summary).toEqual({ total: 3, ready: 3, duplicates: 0, invalid: 0 });
+    for (const previewRow of preview.rows) {
+      expect(previewRow.normalized).toMatchObject({
+        sellByFraction: true,
+        sellByFractionSource: 'inferred',
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      });
+      expect(previewRow.issues).toEqual([]);
+    }
+
+    const committed = await caller.launchMigration.importProducts({
+      ...input,
+      confirmedRealData: true,
+      previewHash: preview.previewHash,
+    });
+    expect(committed.summary.imported).toBe(3);
+
+    const tomateId = committed.importedRows.find(item => item.rowNumber === 2)!.productId;
+    const storedTomate = await db.select().from(products).where(eq(products.id, tomateId)).get();
+    expect(storedTomate).toMatchObject({
+      sellByFraction: true,
+      fractionStep: 0.001,
+      fractionMinimum: 0.001,
+    });
+
+    const baseUnit = await db
+      .select({ unitId: unitXProduct.unitId })
+      .from(unitXProduct)
+      .where(and(eq(unitXProduct.productId, tomateId), eq(unitXProduct.isBase, true)))
+      .get();
+
+    const salesCaller = appRouter.createCaller(
+      createTestContext('admin', {
+        headers: makeEnvelopeHeadersProxy({ getDeviceId: () => deviceId }),
+      })
+    );
+    await salesCaller.cashSessions.open({
+      registerName: `Caja fraccionada ${suffix}`,
+      openingFloat: 100,
+      denominations: [{ value: 100, count: 1 }],
+    });
+
+    const sale = await salesCaller.sales.create({
+      items: [
+        {
+          productId: tomateId,
+          unitId: baseUnit!.unitId,
+          quantity: 1.5,
+          unitPrice: 4500,
+          discount: 0,
+          taxRate: 0,
+        },
+      ],
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      amountReceived: 7000,
+      status: 'completed',
+    });
+    expect(sale.id).toBeTruthy();
+  });
+
+  it('respeta la columna explícita sellByFraction, permite no inventariables pesados y conserva advertencias en el reporte', async () => {
+    const caller = appRouter.createCaller(createTestContext());
+    const suffix = nanoid(6);
+    const input = {
+      dataMode: 'real' as const,
+      sourceName: 'loyverse-mix.csv',
+      decimalFormat: 'dot' as const,
+      rows: [
+        row(2, {
+          name: 'Carne a granel',
+          sku: `loy-peso-${suffix}`,
+          price: '18000',
+          cost: '12000',
+          stock: '5.5',
+          tracksStock: 'Y',
+          sellByFraction: 'Y',
+        }),
+        row(3, {
+          name: 'Arroz empacado',
+          sku: `loy-entero-${suffix}`,
+          unit: 'KG',
+          price: '4800',
+          cost: '3500',
+          stock: '12.5',
+          tracksStock: 'Y',
+          sellByFraction: 'N',
+        }),
+        row(4, {
+          name: 'Fruta sin inventario',
+          sku: `loy-no-stock-${suffix}`,
+          price: '6000',
+          cost: '3500',
+          stock: '0',
+          tracksStock: 'N',
+          sellByFraction: 'Y',
+        }),
+        row(5, {
+          name: 'Servicio por kilo sin columna explícita',
+          sku: `srv-kg-${suffix}`,
+          unit: 'KG',
+          price: '15000',
+          cost: '0',
+          stock: '0',
+          tracksStock: 'N',
+        }),
+        row(6, {
+          name: 'Booleano inválido',
+          sku: `bad-bool-${suffix}`,
+          unit: 'UND',
+          price: '2000',
+          cost: '1000',
+          stock: '2.5',
+          sellByFraction: 'maybe',
+        }),
+      ],
+    };
+
+    const preview = await caller.launchMigration.previewProducts(input);
+    expect(preview.summary).toEqual({ total: 5, ready: 4, duplicates: 0, invalid: 1 });
+
+    // Row 2: explicit Y without unit -> ready + fractional_without_unit warning
+    expect(preview.rows[0]).toMatchObject({
+      status: 'ready',
+      normalized: {
+        sellByFraction: true,
+        sellByFractionSource: 'explicit',
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      },
+      issues: [{ code: 'fractional_without_unit', field: 'unit' }],
+    });
+
+    // Row 3: KG + explicit N -> stays whole + decimal_stock_whole_unit warning
+    expect(preview.rows[1]).toMatchObject({
+      status: 'ready',
+      normalized: {
+        sellByFraction: false,
+        sellByFractionSource: 'explicit',
+        fractionStep: null,
+        fractionMinimum: null,
+      },
+      issues: [{ code: 'decimal_stock_whole_unit', field: 'stock' }],
+    });
+
+    // Row 4: tracksStock N + explicit Y -> accepted ready + fractional_without_unit warning
+    expect(preview.rows[2]).toMatchObject({
+      status: 'ready',
+      normalized: {
+        tracksStock: false,
+        sellByFraction: true,
+        sellByFractionSource: 'explicit',
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      },
+      issues: [{ code: 'fractional_without_unit', field: 'unit' }],
+    });
+
+    // Row 5: tracksStock N + unit KG + omitted sellByFraction -> never auto-inferred
+    expect(preview.rows[3]).toMatchObject({
+      status: 'ready',
+      normalized: {
+        tracksStock: false,
+        sellByFraction: false,
+        sellByFractionSource: 'default',
+        fractionStep: null,
+        fractionMinimum: null,
+      },
+      issues: [],
+    });
+
+    // Row 6: invalid boolean -> invalid, does NOT emit decimal_stock_whole_unit
+    expect(preview.rows[4]).toMatchObject({
+      status: 'invalid',
+      issues: [{ code: 'invalid_boolean', field: 'sellByFraction' }],
+    });
+
+    const committed = await caller.launchMigration.importProducts({
+      ...input,
+      confirmedRealData: true,
+      previewHash: preview.previewHash,
+    });
+    expect(committed.summary).toMatchObject({
+      imported: 4,
+      invalid: 1,
+      warnings: 3,
+    });
+    expect(committed.importedRows.find(r => r.rowNumber === 2)?.issues).toEqual([
+      { code: 'fractional_without_unit', field: 'unit' },
+    ]);
+    expect(committed.importedRows.find(r => r.rowNumber === 3)?.issues).toEqual([
+      { code: 'decimal_stock_whole_unit', field: 'stock' },
+    ]);
+    expect(committed.importedRows.find(r => r.rowNumber === 4)?.issues).toEqual([
+      { code: 'fractional_without_unit', field: 'unit' },
+    ]);
+
+    // Verify non-stock-tracked weighed product sells 1.5 at the register
+    const nonStockId = committed.importedRows.find(r => r.rowNumber === 4)!.productId;
+    const nonStockUnit = await db
+      .select({ unitId: unitXProduct.unitId })
+      .from(unitXProduct)
+      .where(and(eq(unitXProduct.productId, nonStockId), eq(unitXProduct.isBase, true)))
+      .get();
+    const nonStockSalesCaller = appRouter.createCaller(
+      createTestContext('admin', {
+        headers: makeEnvelopeHeadersProxy({ getDeviceId: () => deviceId }),
+      })
+    );
+    const nonStockSale = await nonStockSalesCaller.sales.create({
+      items: [
+        {
+          productId: nonStockId,
+          unitId: nonStockUnit!.unitId,
+          quantity: 1.5,
+          unitPrice: 6000,
+          discount: 0,
+          taxRate: 0,
+        },
+      ],
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      amountReceived: 9000,
+      status: 'completed',
+    });
+    expect(nonStockSale.id).toBeTruthy();
+  });
+
+  it('no emite decimal_stock_whole_unit cuando la unidad no existe o tracksStock es inválido', async () => {
+    const caller = appRouter.createCaller(createTestContext());
+    const preview = await caller.launchMigration.previewProducts({
+      dataMode: 'demo',
+      sourceName: 'guard-warnings.csv',
+      decimalFormat: 'dot',
+      rows: [
+        row(2, {
+          name: 'Unidad inexistente',
+          sku: 'no-unit-dec-a',
+          unit: 'INEXISTENTE',
+          stock: '4.5',
+        }),
+        row(3, {
+          name: 'Stock tracking inválido',
+          sku: 'bad-track-dec-b',
+          unit: 'UND',
+          tracksStock: 'talvez',
+          stock: '4.5',
+        }),
+      ],
+    });
+    expect(preview.rows[0]?.issues).toEqual([{ code: 'unit_not_found', field: 'unit' }]);
+    expect(preview.rows[1]?.issues).toEqual([{ code: 'invalid_boolean', field: 'tracksStock' }]);
+  });
+
+  it('clasifica unidades heredadas y alias extendidos sin confundir Lote o Granel ni romper L junto a LT', async () => {
+    const caller = appRouter.createCaller(createTestContext());
+    const customMassId = nanoid();
+    const legacyMetroId = nanoid();
+    const legacyLoteId = nanoid();
+    const legacyGranelId = nanoid();
+    const literLId = nanoid();
+
+    await db.insert(units).values([
+      {
+        id: customMassId,
+        tenantId,
+        name: 'Arroba',
+        abbreviation: 'ARR',
+        dimension: 'mass',
+        isActive: true,
+      },
+      {
+        id: legacyMetroId,
+        tenantId,
+        name: 'Metros',
+        abbreviation: 'MTRL',
+        dimension: null,
+        standardCode: null,
+        isActive: true,
+      },
+      {
+        id: legacyLoteId,
+        tenantId,
+        name: 'Lote',
+        abbreviation: 'LOT',
+        dimension: null,
+        standardCode: null,
+        isActive: true,
+      },
+      {
+        id: legacyGranelId,
+        tenantId,
+        name: 'Granel',
+        abbreviation: 'GRN',
+        dimension: null,
+        standardCode: null,
+        isActive: true,
+      },
+      {
+        id: literLId,
+        tenantId,
+        name: 'Litro corto',
+        abbreviation: 'L',
+        dimension: 'volume',
+        standardCode: 'LTR',
+        isActive: true,
+      },
+    ]);
+
+    try {
+      const preview = await caller.launchMigration.previewProducts({
+        dataMode: 'demo',
+        sourceName: 'unidades-heredadas.csv',
+        rows: [
+          row(2, { name: 'Papa por arroba', sku: 'u-arr-a', unit: 'ARR', stock: '2' }),
+          row(3, { name: 'Tela por metro', sku: 'u-mt-b', unit: 'MTRL', stock: '5' }),
+          row(4, { name: 'Caja estándar', sku: 'u-cj-c', unit: 'CJ', stock: '3' }),
+          row(5, { name: 'Unidad estándar', sku: 'u-und-d', unit: 'UND', stock: '4' }),
+          row(6, { name: 'Lote heredado', sku: 'u-lot-e', unit: 'LOT', stock: '2' }),
+          row(7, { name: 'Granel heredado', sku: 'u-grn-f', unit: 'GRN', stock: '2' }),
+          // Tenant has both L and LT; LT must still resolve cleanly via Pass 1
+          row(8, { name: 'Leche en litros', sku: 'u-lt-g', unit: 'LT', stock: '6' }),
+        ],
+      });
+
+      expect(preview.rows[0]).toMatchObject({
+        status: 'ready',
+        normalized: { sellByFraction: true, sellByFractionSource: 'inferred' },
+      });
+      expect(preview.rows[1]).toMatchObject({
+        status: 'ready',
+        normalized: { sellByFraction: true, sellByFractionSource: 'inferred' },
+      });
+      expect(preview.rows[2]).toMatchObject({
+        status: 'ready',
+        normalized: { sellByFraction: false, sellByFractionSource: 'default' },
+      });
+      expect(preview.rows[3]).toMatchObject({
+        status: 'ready',
+        normalized: { sellByFraction: false, sellByFractionSource: 'default' },
+      });
+      expect(preview.rows[4]).toMatchObject({
+        status: 'ready',
+        normalized: { sellByFraction: false, sellByFractionSource: 'default' },
+      });
+      expect(preview.rows[5]).toMatchObject({
+        status: 'ready',
+        normalized: { sellByFraction: false, sellByFractionSource: 'default' },
+      });
+      expect(preview.rows[6]).toMatchObject({
+        status: 'ready',
+        normalized: { sellByFraction: true, sellByFractionSource: 'inferred' },
+      });
+    } finally {
+      await db.delete(units).where(eq(units.id, customMassId)).run();
+      await db.delete(units).where(eq(units.id, legacyMetroId)).run();
+      await db.delete(units).where(eq(units.id, legacyLoteId)).run();
+      await db.delete(units).where(eq(units.id, legacyGranelId)).run();
+      await db.delete(units).where(eq(units.id, literLId)).run();
+    }
+  });
+
+  it('evita que Litro resuelva a una unidad heredada LT llamada Lote y no infiere fraccionada para LT=Lote ni GR=Granel', async () => {
+    const legacyTenantId = nanoid();
+    const loteLtId = nanoid();
+    const granelGrId = nanoid();
+    await db.insert(tenants).values({
+      id: legacyTenantId,
+      name: 'Tenant legado unidades',
+      slug: `legacy-units-${legacyTenantId}`,
+      defaultCurrencyCode: 'COP',
+      isActive: true,
+    });
+    await db.insert(units).values([
+      {
+        id: loteLtId,
+        tenantId: legacyTenantId,
+        name: 'Lote',
+        abbreviation: 'LT',
+        dimension: null,
+        standardCode: null,
+        isActive: true,
+      },
+      {
+        id: granelGrId,
+        tenantId: legacyTenantId,
+        name: 'Granel',
+        abbreviation: 'GR',
+        dimension: null,
+        standardCode: null,
+        isActive: true,
+      },
+    ]);
+
+    try {
+      const caller = appRouter.createCaller(
+        createTestContext('admin', { tenantId: legacyTenantId })
+      );
+      const preview = await caller.launchMigration.previewProducts({
+        dataMode: 'demo',
+        sourceName: 'legacy-lote-granel.csv',
+        rows: [
+          row(2, { name: 'Aceite', sku: 'leg-litro-a', unit: 'Litro', stock: '2' }),
+          row(3, { name: 'Lote de ropa', sku: 'leg-lt-b', unit: 'LT', stock: '2' }),
+          row(4, { name: 'Paquete granel', sku: 'leg-gr-c', unit: 'GR', stock: '2' }),
+        ],
+      });
+
+      // Litro must NOT match LT=Lote
+      expect(preview.rows[0]).toMatchObject({
+        status: 'invalid',
+        issues: [{ code: 'unit_not_found', field: 'unit' }],
+      });
+      // LT=Lote and GR=Granel match by exact Pass 1 abbreviation, but stay non-fractional because dimension is null and name is not mass/volume
+      expect(preview.rows[1]).toMatchObject({
+        status: 'ready',
+        normalized: { unitId: loteLtId, sellByFraction: false, sellByFractionSource: 'default' },
+      });
+      expect(preview.rows[2]).toMatchObject({
+        status: 'ready',
+        normalized: { unitId: granelGrId, sellByFraction: false, sellByFractionSource: 'default' },
+      });
+    } finally {
+      await db.delete(units).where(eq(units.tenantId, legacyTenantId)).run();
+      await db.delete(tenants).where(eq(tenants.id, legacyTenantId)).run();
+    }
   });
 });

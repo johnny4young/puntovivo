@@ -8,6 +8,8 @@ import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
+import { MIN_OPERATIONAL_QUANTITY, isWholeQuantity } from '@puntovivo/shared/unit-math';
+import type { UnitDimension } from '@puntovivo/shared/units';
 
 import { createProductForImport, type ProductImportCache } from '../products/index.js';
 import { recordInventoryEntryForImport } from '../inventory/index.js';
@@ -16,6 +18,7 @@ import { resolveTenantCurrency } from '../../lib/currency.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { getDefaultUnitAssignments } from '../../services/products/mutation-helpers.js';
+import { inferUnitDimension } from '../../services/units/unit-standards.js';
 import type {
   CommitLaunchProductImportInput,
   ImportDecimalFormat,
@@ -44,6 +47,13 @@ const DUPLICATE_ISSUES = new Set<ProductImportIssue['code']>([
   'duplicate_file_barcode',
   'duplicate_existing_barcode',
 ]);
+
+const WARNING_ISSUES = new Set<ProductImportIssue['code']>([
+  'decimal_stock_whole_unit',
+  'fractional_without_unit',
+]);
+
+const FRACTIONAL_UNIT_DIMENSIONS = new Set<UnitDimension>(['mass', 'volume', 'length']);
 
 function normalizeKey(value: string): string {
   return value.trim().toLocaleLowerCase('en-US');
@@ -86,6 +96,56 @@ const UNIT_ALIASES: Readonly<Record<string, string>> = {
   docena: 'doc',
 };
 
+const EXTENDED_UNIT_ALIASES: Readonly<Record<string, { key: string; dimension: UnitDimension }>> = {
+  gr: { key: 'gr', dimension: 'mass' },
+  g: { key: 'gr', dimension: 'mass' },
+  gram: { key: 'gr', dimension: 'mass' },
+  grams: { key: 'gr', dimension: 'mass' },
+  gramo: { key: 'gr', dimension: 'mass' },
+  gramos: { key: 'gr', dimension: 'mass' },
+  grm: { key: 'gr', dimension: 'mass' },
+  kg: { key: 'kg', dimension: 'mass' },
+  kgs: { key: 'kg', dimension: 'mass' },
+  kilo: { key: 'kg', dimension: 'mass' },
+  kilos: { key: 'kg', dimension: 'mass' },
+  kilogram: { key: 'kg', dimension: 'mass' },
+  kilogramo: { key: 'kg', dimension: 'mass' },
+  kilogramos: { key: 'kg', dimension: 'mass' },
+  kgm: { key: 'kg', dimension: 'mass' },
+  lb: { key: 'lb', dimension: 'mass' },
+  lbr: { key: 'lb', dimension: 'mass' },
+  pound: { key: 'lb', dimension: 'mass' },
+  pounds: { key: 'lb', dimension: 'mass' },
+  libra: { key: 'lb', dimension: 'mass' },
+  libras: { key: 'lb', dimension: 'mass' },
+  lt: { key: 'lt', dimension: 'volume' },
+  l: { key: 'lt', dimension: 'volume' },
+  liter: { key: 'lt', dimension: 'volume' },
+  liters: { key: 'lt', dimension: 'volume' },
+  litro: { key: 'lt', dimension: 'volume' },
+  litros: { key: 'lt', dimension: 'volume' },
+  ltr: { key: 'lt', dimension: 'volume' },
+  ml: { key: 'ml', dimension: 'volume' },
+  mlt: { key: 'ml', dimension: 'volume' },
+  milliliter: { key: 'ml', dimension: 'volume' },
+  milliliters: { key: 'ml', dimension: 'volume' },
+  mililitro: { key: 'ml', dimension: 'volume' },
+  mililitros: { key: 'ml', dimension: 'volume' },
+  mt: { key: 'mt', dimension: 'length' },
+  m: { key: 'mt', dimension: 'length' },
+  meter: { key: 'mt', dimension: 'length' },
+  meters: { key: 'mt', dimension: 'length' },
+  metro: { key: 'mt', dimension: 'length' },
+  metros: { key: 'mt', dimension: 'length' },
+  mtr: { key: 'mt', dimension: 'length' },
+  cm: { key: 'cm', dimension: 'length' },
+  cmt: { key: 'cm', dimension: 'length' },
+  centimeter: { key: 'cm', dimension: 'length' },
+  centimeters: { key: 'cm', dimension: 'length' },
+  centimetro: { key: 'cm', dimension: 'length' },
+  centimetros: { key: 'cm', dimension: 'length' },
+};
+
 const NO_TAX_NAMES = new Set(['none', 'ninguno', 'no tax', 'sin impuesto']);
 
 interface ProductImportCatalogs {
@@ -94,6 +154,7 @@ interface ProductImportCatalogs {
     name: string;
     abbreviation: string;
     standardCode: string | null;
+    dimension: UnitDimension | null;
   }>;
   vatRates: Array<{ id: string; name: string; rate: number }>;
 }
@@ -103,25 +164,73 @@ function canonicalUnitKey(value: string): string {
   return UNIT_ALIASES[key] ?? key;
 }
 
+function resolveCatalogUnitDimension(
+  unit: ProductImportCatalogs['units'][number]
+): UnitDimension | null {
+  if (unit.dimension) return unit.dimension;
+  if (unit.standardCode) {
+    const fromStandardCode = inferUnitDimension(unit.standardCode);
+    if (fromStandardCode) return fromStandardCode;
+  }
+  // Fall back to name only so legacy abbreviations like LT=Lote or GR=Granel
+  // without a persisted dimension are never misclassified as volume or mass.
+  return inferUnitDimension(unit.name);
+}
+
 function resolveImportUnit(
   raw: string | undefined,
   catalogs: ProductImportCatalogs
-): { unit: string | null; unitId: string | null; issue?: ProductImportIssue } {
+): {
+  unit: string | null;
+  unitId: string | null;
+  dimension: UnitDimension | null;
+  issue?: ProductImportIssue;
+} {
   const unit = raw?.trim() || null;
-  if (!unit) return { unit: null, unitId: null };
+  if (!unit) return { unit: null, unitId: null, dimension: null };
   const sourceKey = canonicalUnitKey(unit);
-  const matches = catalogs.units.filter(candidate =>
+  const pass1Matches = catalogs.units.filter(candidate =>
     [candidate.name, candidate.abbreviation, candidate.standardCode]
       .filter((value): value is string => Boolean(value))
       .some(value => canonicalUnitKey(value) === sourceKey)
   );
-  if (matches.length === 0) {
-    return { unit, unitId: null, issue: { code: 'unit_not_found', field: 'unit' } };
+  if (pass1Matches.length === 1) {
+    const match = pass1Matches[0]!;
+    return { unit, unitId: match.id, dimension: resolveCatalogUnitDimension(match) };
   }
-  if (matches.length > 1) {
-    return { unit, unitId: null, issue: { code: 'ambiguous_unit', field: 'unit' } };
+  if (pass1Matches.length > 1) {
+    return {
+      unit,
+      unitId: null,
+      dimension: null,
+      issue: { code: 'ambiguous_unit', field: 'unit' },
+    };
   }
-  return { unit, unitId: matches[0]!.id };
+
+  const extended = EXTENDED_UNIT_ALIASES[normalizeCatalogKey(unit)];
+  if (extended) {
+    const pass2Matches = catalogs.units.filter(candidate => {
+      const candidateDimension = resolveCatalogUnitDimension(candidate);
+      if (candidateDimension !== extended.dimension) return false;
+      return [candidate.name, candidate.abbreviation, candidate.standardCode]
+        .filter((value): value is string => Boolean(value))
+        .some(value => EXTENDED_UNIT_ALIASES[normalizeCatalogKey(value)]?.key === extended.key);
+    });
+    if (pass2Matches.length === 1) {
+      const match = pass2Matches[0]!;
+      return { unit, unitId: match.id, dimension: resolveCatalogUnitDimension(match) };
+    }
+    if (pass2Matches.length > 1) {
+      return {
+        unit,
+        unitId: null,
+        dimension: null,
+        issue: { code: 'ambiguous_unit', field: 'unit' },
+      };
+    }
+  }
+
+  return { unit, unitId: null, dimension: null, issue: { code: 'unit_not_found', field: 'unit' } };
 }
 
 function resolveImportTax(
@@ -195,6 +304,13 @@ function parseImportBoolean(value: string | undefined, defaultValue = false): bo
   return null;
 }
 
+function parseOptionalImportBoolean(
+  value: string | undefined
+): { provided: false; value: null } | { provided: true; value: boolean | null } {
+  if (!(value ?? '').trim()) return { provided: false, value: null };
+  return { provided: true, value: parseImportBoolean(value) };
+}
+
 function canonicalImportPayload(input: PreviewLaunchProductImportInput) {
   return {
     dataMode: input.dataMode,
@@ -222,6 +338,7 @@ function normalizeRow(
   const issues: ProductImportIssue[] = [];
   const tracksStock = parseImportBoolean(row.values.tracksStock, true);
   const tracksLots = parseImportBoolean(row.values.tracksLots);
+  const parsedSellByFraction = parseOptionalImportBoolean(row.values.sellByFraction);
   const resolvedUnit = resolveImportUnit(row.values.unit, catalogs);
 
   if (!name) issues.push({ code: 'required', field: 'name' });
@@ -280,6 +397,43 @@ function normalizeRow(
     issues.push({ code: 'lot_tracking_requires_zero_stock', field: 'stock' });
   }
 
+  let sellByFraction = false;
+  let sellByFractionSource: 'explicit' | 'inferred' | 'default' = 'default';
+  if (parsedSellByFraction.provided) {
+    sellByFractionSource = 'explicit';
+    if (parsedSellByFraction.value === null) {
+      issues.push({ code: 'invalid_boolean', field: 'sellByFraction' });
+    } else {
+      sellByFraction = parsedSellByFraction.value;
+    }
+  } else if (
+    tracksStock === true &&
+    resolvedUnit.dimension !== null &&
+    FRACTIONAL_UNIT_DIMENSIONS.has(resolvedUnit.dimension)
+  ) {
+    sellByFraction = true;
+    sellByFractionSource = 'inferred';
+  }
+
+  const fractionStep = sellByFraction ? MIN_OPERATIONAL_QUANTITY : null;
+  const fractionMinimum = sellByFraction ? MIN_OPERATIONAL_QUANTITY : null;
+  const stockValue = values.stock ?? 0;
+
+  if (
+    tracksStock === true &&
+    tracksLots === false &&
+    !resolvedUnit.issue &&
+    !sellByFraction &&
+    !(parsedSellByFraction.provided && parsedSellByFraction.value === null) &&
+    stockValue > 0 &&
+    !isWholeQuantity(stockValue)
+  ) {
+    issues.push({ code: 'decimal_stock_whole_unit', field: 'stock' });
+  }
+  if (!resolvedUnit.issue && sellByFraction && !resolvedUnit.unitId) {
+    issues.push({ code: 'fractional_without_unit', field: 'unit' });
+  }
+
   return {
     normalized: {
       name,
@@ -292,13 +446,17 @@ function normalizeRow(
       price2: values.price2 ?? 0,
       price3: values.price3 ?? 0,
       cost: values.cost ?? 0,
-      stock: values.stock ?? 0,
+      stock: stockValue,
       minStock: values.minStock ?? 0,
       taxName: resolvedTax.taxName,
       taxRate: resolvedTax.taxRate,
       vatRateId: resolvedTax.vatRateId,
       tracksStock: tracksStock ?? true,
       tracksLots: tracksLots ?? false,
+      sellByFraction,
+      sellByFractionSource,
+      fractionStep,
+      fractionMinimum,
     },
     issues,
   };
@@ -312,6 +470,7 @@ async function loadImportCatalogs(ctx: LaunchMigrationContext): Promise<ProductI
         name: units.name,
         abbreviation: units.abbreviation,
         standardCode: units.standardCode,
+        dimension: units.dimension,
       })
       .from(units)
       .where(and(eq(units.tenantId, ctx.tenantId), eq(units.isActive, true)))
@@ -429,8 +588,11 @@ export async function previewLaunchProductImport(
       seenBarcodes.add(barcodeKey);
     }
 
-    const hasValidationIssue = issues.some(issue => !DUPLICATE_ISSUES.has(issue.code));
-    const status = hasValidationIssue ? 'invalid' : issues.length > 0 ? 'duplicate' : 'ready';
+    const hasValidationIssue = issues.some(
+      issue => !DUPLICATE_ISSUES.has(issue.code) && !WARNING_ISSUES.has(issue.code)
+    );
+    const hasDuplicateIssue = issues.some(issue => DUPLICATE_ISSUES.has(issue.code));
+    const status = hasValidationIssue ? 'invalid' : hasDuplicateIssue ? 'duplicate' : 'ready';
     return { rowNumber: row.rowNumber, status, normalized: row.normalized, issues };
   });
 
@@ -531,7 +693,9 @@ export async function commitLaunchProductImport(
           initialCost: row.normalized.cost,
           stock: 0,
           minStock: row.normalized.minStock,
-          sellByFraction: false,
+          sellByFraction: row.normalized.sellByFraction,
+          fractionStep: row.normalized.fractionStep,
+          fractionMinimum: row.normalized.fractionMinimum,
           tracksStock: row.normalized.tracksStock,
           tracksLots: row.normalized.tracksLots,
           tracksSerials: false,
@@ -555,7 +719,7 @@ export async function commitLaunchProductImport(
         importCache
       );
 
-      const issues: ProductImportIssue[] = [];
+      const issues: ProductImportIssue[] = [...row.issues];
       // Count only durable opening-ledger entries. A product with zero (or
       // unmapped) opening stock needs no inventory mutation and must not make
       // the completion report claim that stock was recorded.

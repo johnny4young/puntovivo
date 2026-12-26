@@ -43,6 +43,11 @@ export const productExportColumns: ExportColumn<Product>[] = [
     formatter: value => (value === false ? 'No' : 'Yes'),
   },
   {
+    key: 'sellByFraction',
+    header: 'Sell by weight',
+    formatter: value => (value === true ? 'Yes' : 'No'),
+  },
+  {
     key: 'isActive',
     header: 'Status',
     formatter: value => (value ? 'Active' : 'Inactive'),

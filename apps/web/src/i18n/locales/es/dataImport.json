@@ -1,7 +1,7 @@
 {
   "kicker": "Migración de lanzamiento",
   "title": "Importar datos",
-  "description": "Lleve a Puntovivo productos, clientes, proveedores, cartera, bases iniciales de caja y perfiles fiscales mediante importaciones revisables y aisladas para su negocio.",
+  "description": "Importe productos, clientes, proveedores, cartera, bases de caja y perfiles fiscales con vista previa y aislamiento por negocio.",
   "safety": {
     "kicker": "Seguridad de la importación",
     "title": "Elija cómo se usará este archivo",
@@ -25,7 +25,7 @@
     "realConfirmation": "Confirmo que este archivo contiene datos reales del negocio y que tengo un punto de restauración vigente.",
     "rollback": {
       "title": "Cree un punto de restauración antes de importar",
-      "description": "En la aplicación de escritorio, cree un respaldo cifrado de la base de datos antes de confirmar datos reales. Conserve el reporte final y el ID de importación para mantener la trazabilidad en la auditoría.",
+      "description": "En escritorio, cree un respaldo cifrado antes de confirmar datos reales y conserve el reporte y su ID para auditoría.",
       "scopeWarning": "No existe una reversión del lote con un solo clic. Restaurar el respaldo reemplaza toda la base de datos local y también elimina cada venta, configuración u otro cambio realizado después de ese punto.",
       "openBackup": "Abrir configuración de respaldos",
       "openAudit": "Abrir registro de auditoría"
@@ -62,7 +62,10 @@
       "kicker": "Paso 3",
       "title": "Revise antes de importar",
       "description": "Puntovivo vuelve a validar cada fila en el servidor y omite los SKU y códigos existentes o repetidos.",
-      "onlyIssues": "Ver solo filas con problemas ({{count}})"
+      "onlyIssues": "Ver solo filas con problemas ({{count}})",
+      "onlyInferredFractions": "Solo propuestos ({{count}})",
+      "fractionProposalBanner": "Propuesto (0,001): {{count}}. Deje en enteras productos empacados o con código de barras por precio.",
+      "disableInferredFractions": "Dejar enteras"
     }
   },
   "fields": {
@@ -80,7 +83,8 @@
     "taxName": "Nombre del impuesto",
     "taxRate": "Tasa de impuesto",
     "tracksStock": "Maneja inventario",
-    "tracksLots": "Controlar lotes y vencimientos"
+    "tracksLots": "Controlar lotes y vencimientos",
+    "sellByFraction": "Se vende por peso"
   },
   "decimalFormats": {
     "auto": "Detectar automáticamente",
@@ -127,6 +131,8 @@
     "service_requires_zero_stock": "Un ítem de servicio no puede tener stock de apertura",
     "service_tracking_conflict": "Un ítem de servicio no puede controlar lotes ni vencimientos",
     "lot_tracking_requires_zero_stock": "El stock de apertura debe estar en cero cuando controla lotes; reciba el primer lote después de importar",
+    "decimal_stock_whole_unit": "Stock decimal en unidades enteras",
+    "fractional_without_unit": "Sin unidad de medida; asigne peso para báscula o código de barras por peso",
     "duplicate_file_sku": "El SKU está repetido en este archivo",
     "duplicate_existing_sku": "El SKU ya existe en esta empresa",
     "duplicate_file_barcode": "El código de barras está repetido en este archivo",
@@ -149,7 +155,9 @@
     "noIssues": "Sin novedades",
     "emptyValue": "—",
     "issueFormat": "{{field}}: {{issue}}",
-    "previewLimit": "Se muestran las primeras 100 de {{count}} filas. El resumen y la importación incluyen todas las filas."
+    "previewLimit": "Se muestran las primeras 100 de {{count}} filas. El resumen y la importación incluyen todas las filas.",
+    "fractionProposed": "Propuesto",
+    "fractionWhole": "Enteras"
   },
   "report": {
     "kicker": "Completada",
@@ -441,7 +449,7 @@
     "label": "Formato de origen",
     "detected": "Perfil de encabezados probado detectado",
     "reviewRequired": "Revisión manual obligatoria",
-    "boundary": "Los ejemplos anonimizados incluidos son archivos CSV UTF-8. Los archivos CSV o XLSX con los mismos encabezados probados usan la misma asignación. Los perfiles no conectan, sincronizan ni certifican ninguna plataforma externa. Si cambian los encabezados obligatorios, use la asignación genérica y revise cada columna.",
+    "boundary": "Los perfiles solo asignan encabezados conocidos (no conectan ni sincronizan sistemas externos). Si cambian, use la asignación genérica.",
     "options": {
       "generic": "CSV o Excel genérico — asignación manual",
       "loyverse-items-en-v1": "CSV de artículos de Loyverse — encabezados en inglés v1",

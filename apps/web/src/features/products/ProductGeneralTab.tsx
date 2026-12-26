@@ -523,7 +523,7 @@ export function ProductGeneralTab({
           )}
         </div>
 
-        {tracksStock && (
+        {(tracksStock || sellByFraction) && (
           <div className="rounded-2xl border border-line/80 bg-surface-2/50 p-4">
             <label className="flex items-center gap-3 text-sm font-medium text-secondary-900">
               <input

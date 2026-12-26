@@ -45,6 +45,7 @@ export const launchProductImportRowSchema = z
         taxRate: importCell,
         tracksStock: importCell,
         tracksLots: importCell,
+        sellByFraction: importCell,
       })
       .strict(),
   })

@@ -27,6 +27,7 @@ export const PRODUCT_IMPORT_FIELDS = [
   'taxRate',
   'tracksStock',
   'tracksLots',
+  'sellByFraction',
 ] as const;
 
 export type ProductImportField = (typeof PRODUCT_IMPORT_FIELDS)[number];
@@ -44,6 +45,8 @@ export type ProductImportIssueCode =
   | 'service_requires_zero_stock'
   | 'service_tracking_conflict'
   | 'lot_tracking_requires_zero_stock'
+  | 'decimal_stock_whole_unit'
+  | 'fractional_without_unit'
   | 'duplicate_file_sku'
   | 'duplicate_existing_sku'
   | 'duplicate_file_barcode'
@@ -76,6 +79,10 @@ export interface NormalizedLaunchProduct {
   vatRateId: string | null;
   tracksStock: boolean;
   tracksLots: boolean;
+  sellByFraction: boolean;
+  sellByFractionSource: 'explicit' | 'inferred' | 'default';
+  fractionStep: number | null;
+  fractionMinimum: number | null;
 }
 
 export type ProductImportPreviewStatus = 'ready' | 'invalid' | 'duplicate';

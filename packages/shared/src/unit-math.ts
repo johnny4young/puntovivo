@@ -10,6 +10,27 @@ const DEFAULT_QUANTITY_DECIMALS = 3;
 export const MIN_OPERATIONAL_QUANTITY = 0.001;
 
 /**
+ * Epsilon used to compare floating-point fraction alignment. Chosen so that
+ * `0.1 + 0.2` style drift (~1e-16) compares equal while genuinely out-of-step
+ * values (>= 1e-6 of a unit) are rejected.
+ */
+export const FRACTION_EPSILON = 1e-9;
+
+/** True when a finite quantity represents a whole number within floating-point tolerance. */
+export function isWholeQuantity(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value - Math.round(value)) < FRACTION_EPSILON;
+}
+
+/** True when a finite quantity is an integer multiple of a finite positive step. */
+export function isFractionStepAligned(value: number, step: number): boolean {
+  if (!Number.isFinite(value) || !Number.isFinite(step) || step <= 0) {
+    return false;
+  }
+  const ratio = value / step;
+  return Number.isFinite(ratio) && Math.abs(ratio - Math.round(ratio)) < FRACTION_EPSILON;
+}
+
+/**
  * Resolve a sold/received quantity into its base-unit stock quantity.
  * Domain callers translate the RangeError into their transport-specific code.
  */

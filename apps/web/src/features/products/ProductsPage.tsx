@@ -377,6 +377,32 @@ export function ProductsPage() {
       return next;
     });
   }, []);
+  const selectableProducts = useMemo(
+    () => products.filter(product => product.catalogType !== 'variant_parent'),
+    [products]
+  );
+  const selectedSelectableCount = useMemo(
+    () => selectableProducts.filter(product => selectedIds.has(product.id)).length,
+    [selectableProducts, selectedIds]
+  );
+  const allPageSelected =
+    selectableProducts.length > 0 && selectedSelectableCount === selectableProducts.length;
+  const somePageSelected = selectedSelectableCount > 0 && !allPageSelected;
+  const toggleAllPage = useCallback(() => {
+    setSelectedIds(current => {
+      const next = new Set(current);
+      if (allPageSelected) {
+        for (const product of selectableProducts) {
+          next.delete(product.id);
+        }
+      } else {
+        for (const product of selectableProducts) {
+          next.add(product.id);
+        }
+      }
+      return next;
+    });
+  }, [allPageSelected, selectableProducts]);
   const columns = useMemo(
     () =>
       productsColumns(
@@ -387,7 +413,20 @@ export function ProductsPage() {
         canDelete,
         semantic.semanticIsActive,
         marginByProduct,
-        canManage ? { selectedIds, onToggle: toggleSelected } : null
+        canManage
+          ? {
+              selectedIds,
+              onToggle: toggleSelected,
+              ...(semantic.semanticIsActive
+                ? {}
+                : {
+                    allPageSelected,
+                    somePageSelected,
+                    selectAllDisabled: selectableProducts.length === 0,
+                    onToggleAllPage: toggleAllPage,
+                  }),
+            }
+          : null
       ),
     [
       handleOpenDetails,
@@ -399,6 +438,10 @@ export function ProductsPage() {
       marginByProduct,
       selectedIds,
       toggleSelected,
+      allPageSelected,
+      somePageSelected,
+      selectableProducts.length,
+      toggleAllPage,
     ]
   );
   const handleCloseDetails = () => setDetailsProduct(null);

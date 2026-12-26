@@ -56,13 +56,41 @@ export const productsColumns = (
   // viewers); a map without the product renders an em dash (no sales in
   // the window).
   marginByProduct: Map<string, number> | null = null,
-  selection: { selectedIds: ReadonlySet<string>; onToggle: (id: string) => void } | null = null
+  selection: {
+    selectedIds: ReadonlySet<string>;
+    onToggle: (id: string) => void;
+    allPageSelected?: boolean;
+    somePageSelected?: boolean;
+    selectAllDisabled?: boolean;
+    onToggleAllPage?: () => void;
+  } | null = null
 ): DataTableColumnDef<DisplayProduct>[] => [
   ...(selection
     ? ([
         {
           id: 'select',
-          header: () => <span className="sr-only">{i18next.t('products:bulk.label')}</span>,
+          header: () =>
+            selection.onToggleAllPage ? (
+              <input
+                type="checkbox"
+                className="h-5 w-5"
+                ref={input => {
+                  if (input) {
+                    input.indeterminate = Boolean(
+                      selection.somePageSelected && !selection.allPageSelected
+                    );
+                  }
+                }}
+                checked={Boolean(selection.allPageSelected)}
+                disabled={Boolean(selection.selectAllDisabled)}
+                aria-label={i18next.t('products:bulk.selectAllPage')}
+                onClick={event => event.stopPropagation()}
+                onChange={() => selection.onToggleAllPage?.()}
+                data-testid="products-select-all-page"
+              />
+            ) : (
+              <span className="sr-only">{i18next.t('products:bulk.label')}</span>
+            ),
           size: 44,
           enableSorting: false,
           // Parents have no stock of their own, so a bulk change would miss their variants.
