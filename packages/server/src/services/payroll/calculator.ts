@@ -49,6 +49,7 @@ export const colombiaPrePayrollBlockerCodes = [
   'attendance_evidence_overlaps',
   'attendance_evidence_limit_exceeded',
   'attendance_seconds_mismatch',
+  'overtime_review_required',
   'adjustment_requires_zero_automatic_base',
   'adjustment_manual_concept_required',
   'run_contains_blocked_employee',

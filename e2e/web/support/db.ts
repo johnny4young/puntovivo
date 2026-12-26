@@ -1302,11 +1302,20 @@ export function seedVerticalReadinessScenario(seed: string): SeededFiscalProfile
   }
 }
 
+export interface SeedHourlyPayrollOptions {
+  payAmount?: number;
+  shifts?: readonly { clockedInAt: string; clockedOutAt: string | null }[];
+}
+
 /**
- * Seed exact one-second attendance so the live payroll UI cannot hide a lossy
- * decimal-hours round trip. Period, run and revision remain UI-owned.
+ * Seed exact one-second attendance (or custom shifts) so the live payroll UI
+ * cannot hide a lossy decimal-hours round trip or unreviewed overtime/night hours.
+ * Period, run and revision remain UI-owned.
  */
-export function seedHourlyPayrollScenario(seed: string): SeededHourlyPayrollScenario {
+export function seedHourlyPayrollScenario(
+  seed: string,
+  options: SeedHourlyPayrollOptions = {}
+): SeededHourlyPayrollScenario {
   const scenario = seedSurfaceGateScenario(seed, {});
   const db = openDb();
   try {
@@ -1320,6 +1329,21 @@ export function seedHourlyPayrollScenario(seed: string): SeededHourlyPayrollScen
       seed: suffix,
       openCashSessions: false,
     });
+    const payAmount = options.payAmount ?? 36000;
+    const shifts = options.shifts ?? [
+      { clockedInAt: '2026-08-03T12:00:00.000Z', clockedOutAt: '2026-08-03T12:00:01.000Z' },
+    ];
+    const expectedWorkedSeconds = shifts.reduce(
+      (sum, item) =>
+        item.clockedOutAt
+          ? sum +
+            Math.max(
+              0,
+              Math.floor((Date.parse(item.clockedOutAt) - Date.parse(item.clockedInAt)) / 1000)
+            )
+          : sum,
+      0
+    );
     const now = nowIso();
     db.transaction(() => {
       db.prepare(
@@ -1328,12 +1352,13 @@ export function seedHourlyPayrollScenario(seed: string): SeededHourlyPayrollScen
           currency_code, pay_basis, pay_amount, version, created_by_user_id,
           updated_by_user_id, created_at, updated_at
         ) values (?, ?, ?, ?, 'Hourly payroll probe', '2026-01-01', 'America/Bogota',
-          'COP', 'hourly', 36000, 1, ?, ?, ?, ?)`
+          'COP', 'hourly', ?, 1, ?, ?, ?, ?)`
       ).run(
         makeId('e2e_hourly_contract'),
         scenario.tenantId,
         worker.id,
         scenario.site.id,
+        payAmount,
         scenario.admin.id,
         scenario.admin.id,
         now,
@@ -1359,15 +1384,26 @@ export function seedHourlyPayrollScenario(seed: string): SeededHourlyPayrollScen
         now,
         now
       );
-      db.prepare(
+      const insertShift = db.prepare(
         `insert into employee_shifts (
           id, tenant_id, user_id, site_id, clocked_in_at, clocked_out_at,
           created_at, updated_at
-        ) values (?, ?, ?, ?, '2026-08-03T12:00:00.000Z',
-          '2026-08-03T12:00:01.000Z', ?, ?)`
-      ).run(makeId('e2e_hourly_shift'), scenario.tenantId, worker.id, scenario.site.id, now, now);
+        ) values (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const item of shifts) {
+        insertShift.run(
+          makeId('e2e_hourly_shift'),
+          scenario.tenantId,
+          worker.id,
+          scenario.site.id,
+          item.clockedInAt,
+          item.clockedOutAt,
+          now,
+          now
+        );
+      }
     }).immediate();
-    return { ...scenario, worker, workerName, expectedWorkedSeconds: 1 };
+    return { ...scenario, worker, workerName, expectedWorkedSeconds };
   } finally {
     db.close();
   }

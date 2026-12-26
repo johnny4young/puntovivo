@@ -4,6 +4,8 @@ import { Modal, ModalButton } from '@/components/form-controls/Modal';
 import { Button } from '@/components/ui';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
+import { formatPayrollDuration } from './attendanceFormat';
+import { PayrollHoursBreakdown } from './PayrollHoursBreakdown';
 import {
   parsePayrollMoney,
   payrollHoursToSeconds,
@@ -14,6 +16,7 @@ import {
 } from './payrollTypes';
 
 type ReviewChoice = 'review_required' | 'applies' | 'does_not_apply';
+type OvertimeReviewStatus = 'review_required' | 'manual_concept_added' | 'not_applicable';
 interface ConceptDraft {
   key: string;
   category: PayrollManualConcept['category'];
@@ -35,6 +38,8 @@ interface EmployeeDraft {
   withholdingStatus: 'review_required' | 'complete';
   withholdingAmount: string;
   benefitsReviewed: boolean;
+  overtimeReviewStatus: OvertimeReviewStatus;
+  overtimeReviewReason: string;
   reviewReason: string;
   concepts: ConceptDraft[];
 }
@@ -64,12 +69,15 @@ function initialDraft(run: PayrollRun, employee: PayrollPreparationEmployee): Em
     withholdingStatus: adjustment ? 'complete' : 'review_required',
     withholdingAmount: adjustment ? '0' : '',
     benefitsReviewed: adjustment,
+    overtimeReviewStatus: 'review_required',
+    overtimeReviewReason: '',
     reviewReason: '',
     concepts: adjustment ? [conceptDraft()] : [],
   };
 }
 
 function buildSettlement(
+  run: PayrollRun,
   employee: PayrollPreparationEmployee,
   draft: EmployeeDraft
 ): PayrollSettlementInput | null {
@@ -103,6 +111,23 @@ function buildSettlement(
       reason: concept.reason.trim(),
     });
   }
+  const requiresOvertimeReview = run.kind === 'regular' && employee.requiresOvertimeReview;
+  let overtimeReview: NonNullable<PayrollSettlementInput['overtimeReview']>;
+  if (!requiresOvertimeReview) {
+    overtimeReview = { status: 'not_required' };
+  } else if (draft.overtimeReviewStatus === 'manual_concept_added') {
+    if (!concepts.some(concept => concept.category === 'earning' && concept.amount > 0)) {
+      return null;
+    }
+    overtimeReview = { status: 'manual_concept_added' };
+  } else if (draft.overtimeReviewStatus === 'not_applicable') {
+    const trimmed = draft.overtimeReviewReason.trim();
+    if (trimmed.length < 10 || trimmed.length > 500) return null;
+    overtimeReview = { status: 'not_applicable', reason: trimmed };
+  } else {
+    return null;
+  }
+
   if (
     (monthly && (payrollDays === null || payrollDays < 0 || payrollDays > 30)) ||
     (!monthly && ordinaryWorkedSeconds === null) ||
@@ -135,6 +160,7 @@ function buildSettlement(
           }
         : { status: 'review_required' },
     benefitsReviewed: draft.benefitsReviewed,
+    overtimeReview,
     reviewReason: draft.reviewReason.trim(),
     manualConcepts: concepts,
   };
@@ -190,7 +216,7 @@ export function PayrollRecalculationForm({
   }
   function submit() {
     const selected = eligible.filter(employee => draftFor(employee).selected);
-    const rows = selected.map(employee => buildSettlement(employee, draftFor(employee)));
+    const rows = selected.map(employee => buildSettlement(run, employee, draftFor(employee)));
     if (
       !policyAcknowledged ||
       !preparation.data?.ready ||
@@ -335,6 +361,75 @@ export function PayrollRecalculationForm({
                   })}
                 </p>
               )}
+              {run.kind === 'regular' && (
+                <PayrollHoursBreakdown classification={employee.attendanceClassification} />
+              )}
+              {run.kind === 'regular' && employee.requiresOvertimeReview && (
+                <div className="space-y-3 rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-900">
+                  {employee.attendanceClassification === null &&
+                    employee.attendanceReviewReasons.length > 0 && (
+                      <div>
+                        <p className="font-medium">
+                          {t('runs.recalculate.overtimeUnclassifiable')}
+                        </p>
+                        <ul className="mt-1 list-disc pl-5 text-xs">
+                          {employee.attendanceReviewReasons.map(reasonCode => (
+                            <li key={reasonCode}>{t(`runs.blockerLabels.${reasonCode}`)}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  {employee.payBasis === 'hourly' && (
+                    <p className="text-xs">{t('runs.recalculate.overtimeBaseNotice')}</p>
+                  )}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="label">{t('runs.recalculate.overtimeReview')}</span>
+                      <select
+                        className="input mt-1"
+                        value={draft.overtimeReviewStatus}
+                        disabled={saving}
+                        onChange={event => {
+                          const nextStatus = event.target.value as OvertimeReviewStatus;
+                          const needsBlankEarning =
+                            nextStatus === 'manual_concept_added' &&
+                            !draft.concepts.some(concept => concept.category === 'earning');
+                          update(employee.userId, employee, {
+                            overtimeReviewStatus: nextStatus,
+                            ...(needsBlankEarning
+                              ? { concepts: [...draft.concepts, conceptDraft()] }
+                              : {}),
+                          });
+                        }}
+                      >
+                        {(
+                          ['review_required', 'manual_concept_added', 'not_applicable'] as const
+                        ).map(status => (
+                          <option key={status} value={status}>
+                            {t(`runs.recalculate.overtimeReviewChoices.${status}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {draft.overtimeReviewStatus === 'not_applicable' && (
+                      <label className="block">
+                        <span className="label">{t('runs.recalculate.overtimeReviewReason')}</span>
+                        <textarea
+                          className="input mt-1 min-h-16"
+                          maxLength={500}
+                          value={draft.overtimeReviewReason}
+                          disabled={saving}
+                          onChange={event =>
+                            update(employee.userId, employee, {
+                              overtimeReviewReason: event.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              )}
               {draft.selected && configured && (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="block">
@@ -468,7 +563,23 @@ export function PayrollRecalculationForm({
                           })
                         }
                       />
-                      {t(label)}
+                      <span>
+                        {t(label)}
+                        {field === 'employeeRestDayReviewed' &&
+                          run.kind === 'regular' &&
+                          employee.attendanceClassification &&
+                          employee.attendanceClassification.sundaySeconds > 0 && (
+                            <span className="ml-1 text-xs text-secondary-500">
+                              (
+                              {t('runs.recalculate.restDaySundayHint', {
+                                hours: formatPayrollDuration(
+                                  employee.attendanceClassification.sundaySeconds
+                                ),
+                              })}
+                              )
+                            </span>
+                          )}
+                      </span>
                     </label>
                   ))}
                   <label className="block sm:col-span-2 lg:col-span-3">

@@ -139,4 +139,65 @@ describe('payroll transport contracts', () => {
       }).success
     ).toBe(false);
   });
+
+  it('valida los estados de overtimeReview y exige motivo suficiente en not_applicable', () => {
+    const base = {
+      runId: 'run-1',
+      expectedVersion: 1,
+      authorityToken: 'a'.repeat(64),
+      policyAcknowledged: true,
+      reason: 'Recalcular corrida con revision de recargos',
+    };
+    const employee = {
+      userId: 'employee-1',
+      payrollDays: 30,
+      ordinaryWorkedSeconds: null,
+      employeeClassification: 'private_cst',
+      holidayCalendarReviewed: true,
+      employeeRestDayReviewed: true,
+      contributionExemption: 'does_not_apply',
+      contributionBaseAmount: 2_000_000,
+      transportAssistance: 'does_not_apply',
+      withholding: {
+        status: 'complete',
+        amount: 0,
+        reason: 'Retencion revisada para el periodo',
+      },
+      benefitsReviewed: true,
+      reviewReason: 'Evidencia revisada del empleado',
+      manualConcepts: [],
+    } as const;
+
+    expect(
+      recalculatePayrollRunInput.safeParse({
+        ...base,
+        employees: [{ ...employee, overtimeReview: { status: 'manual_concept_added' } }],
+      }).success
+    ).toBe(true);
+    expect(
+      recalculatePayrollRunInput.safeParse({
+        ...base,
+        employees: [
+          {
+            ...employee,
+            overtimeReview: {
+              status: 'not_applicable',
+              reason: 'Cargo de direccion y confianza sin recargos',
+            },
+          },
+        ],
+      }).success
+    ).toBe(true);
+    expect(
+      recalculatePayrollRunInput.safeParse({
+        ...base,
+        employees: [
+          {
+            ...employee,
+            overtimeReview: { status: 'not_applicable', reason: 'corto' },
+          },
+        ],
+      }).success
+    ).toBe(false);
+  });
 });

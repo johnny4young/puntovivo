@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { calculateOvertime, type OvertimeShiftInput } from './overtime-calculator.js';
+import {
+  calculateOvertime,
+  classifyAttendanceInWindow,
+  type OvertimeShiftInput,
+} from './overtime-calculator.js';
 import type { OvertimeCountry } from './overtime-policy.js';
 
 const HOUR = 3_600;
@@ -156,5 +160,174 @@ describe('overtime calculator', () => {
     ).get('local-midnight');
 
     expect(result).toMatchObject({ regularSeconds: 10 * HOUR, overtimeSeconds: 0 });
+  });
+});
+
+describe('classifyAttendanceInWindow', () => {
+  it('clasifica siete turnos nocturnos 18:00-04:00 en Colombia con ordinarias, extras, nocturnas y dominicales', () => {
+    const shifts = [
+      shift('s1', '2026-08-03T23:00:00.000Z', '2026-08-04T09:00:00.000Z'),
+      shift('s2', '2026-08-04T23:00:00.000Z', '2026-08-05T09:00:00.000Z'),
+      shift('s3', '2026-08-05T23:00:00.000Z', '2026-08-06T09:00:00.000Z'),
+      shift('s4', '2026-08-06T23:00:00.000Z', '2026-08-07T09:00:00.000Z'),
+      shift('s5', '2026-08-07T23:00:00.000Z', '2026-08-08T09:00:00.000Z'),
+      shift('s6', '2026-08-08T23:00:00.000Z', '2026-08-09T09:00:00.000Z'),
+      shift('s7', '2026-08-09T23:00:00.000Z', '2026-08-10T09:00:00.000Z'),
+    ];
+    const result = classifyAttendanceInWindow({
+      countryCode: 'CO',
+      timeZone: 'America/Bogota',
+      firstDayOfWeek: 1,
+      windowFrom: '2026-08-01T05:00:00.000Z',
+      windowUntil: '2026-09-01T05:00:00.000Z',
+      shifts,
+    });
+
+    expect(result).toEqual({
+      regularSeconds: 46 * HOUR,
+      overtimeSeconds: 24 * HOUR,
+      dayOvertimeSeconds: 2 * HOUR,
+      nightOvertimeSeconds: 22 * HOUR,
+      ordinaryNightSeconds: 41 * HOUR,
+      sundaySeconds: 10 * HOUR,
+      policyIds: ['CO-2026-42H'],
+    });
+  });
+
+  it('suma solo regularMs a ordinaryNightSeconds en un segmento nocturno mixto con extra', () => {
+    // 5 turnos de 8h (40h) lunes-viernes + 1h diurna y 3h nocturnas (20:00-23:00 CO) el sabado:
+    // quedan 1h ordinaria nocturna y 2h extra nocturna en el mismo segmento nocturno.
+    const shifts = [
+      shift('mon', '2026-08-03T13:00:00.000Z', '2026-08-03T21:00:00.000Z'), // 8h
+      shift('tue', '2026-08-04T13:00:00.000Z', '2026-08-04T21:00:00.000Z'), // 8h
+      shift('wed', '2026-08-05T13:00:00.000Z', '2026-08-05T21:00:00.000Z'), // 8h
+      shift('thu', '2026-08-06T13:00:00.000Z', '2026-08-06T21:00:00.000Z'), // 8h
+      shift('fri', '2026-08-07T13:00:00.000Z', '2026-08-07T21:00:00.000Z'), // 8h (40h)
+      shift('sat-day', '2026-08-08T13:00:00.000Z', '2026-08-08T14:00:00.000Z'), // 1h (41h)
+      shift('sat-night', '2026-08-09T01:00:00.000Z', '2026-08-09T04:00:00.000Z'), // 20:00-23:00 CO (3h)
+    ];
+    const result = classifyAttendanceInWindow({
+      countryCode: 'CO',
+      timeZone: 'America/Bogota',
+      firstDayOfWeek: 1,
+      windowFrom: '2026-08-01T05:00:00.000Z',
+      windowUntil: '2026-09-01T05:00:00.000Z',
+      shifts,
+    });
+
+    expect(result).toEqual({
+      regularSeconds: 42 * HOUR,
+      overtimeSeconds: 2 * HOUR,
+      dayOvertimeSeconds: 0,
+      nightOvertimeSeconds: 2 * HOUR,
+      ordinaryNightSeconds: 1 * HOUR,
+      sundaySeconds: 0,
+      policyIds: ['CO-2026-42H'],
+    });
+  });
+
+  it('detecta horas nocturnas ordinarias aun cuando overtimeSeconds es cero', () => {
+    const shifts = [3, 4, 5, 6, 7].map(day =>
+      shift(
+        `night-${day}`,
+        `2026-08-0${day + 1}T01:00:00.000Z`,
+        `2026-08-0${day + 1}T09:00:00.000Z`
+      )
+    );
+    const result = classifyAttendanceInWindow({
+      countryCode: 'CO',
+      timeZone: 'America/Bogota',
+      firstDayOfWeek: 1,
+      windowFrom: '2026-08-01T05:00:00.000Z',
+      windowUntil: '2026-09-01T05:00:00.000Z',
+      shifts,
+    });
+
+    expect(result).toEqual({
+      regularSeconds: 40 * HOUR,
+      overtimeSeconds: 0,
+      dayOvertimeSeconds: 0,
+      nightOvertimeSeconds: 0,
+      ordinaryNightSeconds: 40 * HOUR,
+      sundaySeconds: 0,
+      policyIds: ['CO-2026-42H'],
+    });
+  });
+
+  it('reporta sundaySeconds en turno dominical diurno sin marcar extras ni nocturnas', () => {
+    const result = classifyAttendanceInWindow({
+      countryCode: 'CO',
+      timeZone: 'America/Bogota',
+      firstDayOfWeek: 1,
+      windowFrom: '2026-08-01T05:00:00.000Z',
+      windowUntil: '2026-09-01T05:00:00.000Z',
+      shifts: [shift('sun', '2026-08-09T13:00:00.000Z', '2026-08-09T21:00:00.000Z')],
+    });
+
+    expect(result).toEqual({
+      regularSeconds: 8 * HOUR,
+      overtimeSeconds: 0,
+      dayOvertimeSeconds: 0,
+      nightOvertimeSeconds: 0,
+      ordinaryNightSeconds: 0,
+      sundaySeconds: 8 * HOUR,
+      policyIds: ['CO-2026-42H'],
+    });
+  });
+
+  it('usa el contexto previo de la semana laboral cuando el periodo inicia en sabado', () => {
+    // 40h lunes-viernes 27-31 jul (fuera de ventana) + 8h sabado 1 ago (en ventana):
+    // 2h ordinarias + 6h extra diurna en ventana.
+    const shifts = [27, 28, 29, 30, 31].map(day =>
+      shift(`jul-${day}`, `2026-07-${day}T13:00:00.000Z`, `2026-07-${day}T21:00:00.000Z`)
+    );
+    shifts.push(shift('aug-01', '2026-08-01T13:00:00.000Z', '2026-08-01T21:00:00.000Z'));
+
+    const result = classifyAttendanceInWindow({
+      countryCode: 'CO',
+      timeZone: 'America/Bogota',
+      firstDayOfWeek: 1,
+      windowFrom: '2026-08-01T05:00:00.000Z',
+      windowUntil: '2026-09-01T05:00:00.000Z',
+      shifts,
+    });
+
+    expect(result).toEqual({
+      regularSeconds: 2 * HOUR,
+      overtimeSeconds: 6 * HOUR,
+      dayOvertimeSeconds: 6 * HOUR,
+      nightOvertimeSeconds: 0,
+      ordinaryNightSeconds: 0,
+      sundaySeconds: 0,
+      policyIds: ['CO-2026-42H'],
+    });
+  });
+
+  it('iguala el redondeo por turno de calculateOvertime con marcas de milisegundos', () => {
+    const shifts = [
+      shift('ms-1', '2026-08-03T13:00:00.200Z', '2026-08-03T13:00:01.900Z'),
+      shift('ms-2', '2026-08-04T13:00:00.100Z', '2026-08-04T13:00:01.800Z'),
+    ];
+    const fromCalculate = calculateOvertime({
+      countryCode: 'CO',
+      timeZone: 'America/Bogota',
+      firstDayOfWeek: 1,
+      shifts,
+    });
+    const expectedRegular = [...fromCalculate.values()].reduce(
+      (sum, item) => sum + item.regularSeconds,
+      0
+    );
+    const result = classifyAttendanceInWindow({
+      countryCode: 'CO',
+      timeZone: 'America/Bogota',
+      firstDayOfWeek: 1,
+      windowFrom: '2026-08-01T05:00:00.000Z',
+      windowUntil: '2026-09-01T05:00:00.000Z',
+      shifts,
+    });
+
+    expect(result.regularSeconds).toBe(expectedRegular);
+    expect(result.regularSeconds).toBe(2);
   });
 });

@@ -23,6 +23,20 @@ const mocks = vi.hoisted(() => ({
         payBasis: 'monthly' as 'hourly' | 'monthly',
         derivedWorkedSeconds: null as number | null,
         attendanceBlockers: [] as string[],
+        attendanceClassification: null as {
+          regularSeconds: number;
+          overtimeSeconds: number;
+          dayOvertimeSeconds: number;
+          nightOvertimeSeconds: number;
+          ordinaryNightSeconds: number;
+          sundaySeconds: number;
+          contextAttendanceIds: string[];
+          contextAttendanceCorrectionVersions: Record<string, number>;
+          overtimePolicyIds: string[];
+          firstDayOfWeek: number;
+        } | null,
+        requiresOvertimeReview: false,
+        attendanceReviewReasons: [] as string[],
         configurationBlockers: [] as string[],
       },
     ],
@@ -62,6 +76,9 @@ beforeEach(async () => {
   mocks.preparation.employees[0]!.payBasis = 'monthly';
   mocks.preparation.employees[0]!.derivedWorkedSeconds = null;
   mocks.preparation.employees[0]!.attendanceBlockers = [];
+  mocks.preparation.employees[0]!.attendanceClassification = null;
+  mocks.preparation.employees[0]!.requiresOvertimeReview = false;
+  mocks.preparation.employees[0]!.attendanceReviewReasons = [];
   mocks.preparation.employees[0]!.configurationBlockers = [];
 });
 
@@ -230,5 +247,190 @@ describe('PayrollRecalculationForm', () => {
       'Select at least one employee and complete every displayed value with a private review reason.'
     );
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('muestra desglose de horas con sub-minuto <1m, subconjuntos y bloquea hasta resolver revision de recargos', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    mocks.preparation.employees[0]!.payBasis = 'hourly';
+    mocks.preparation.employees[0]!.derivedWorkedSeconds = 70 * 3_600 + 30;
+    mocks.preparation.employees[0]!.requiresOvertimeReview = true;
+    mocks.preparation.employees[0]!.attendanceClassification = {
+      regularSeconds: 46 * 3_600,
+      overtimeSeconds: 24 * 3_600 + 30,
+      dayOvertimeSeconds: 30,
+      nightOvertimeSeconds: 24 * 3_600,
+      ordinaryNightSeconds: 41 * 3_600,
+      sundaySeconds: 10 * 3_600,
+      contextAttendanceIds: [],
+      contextAttendanceCorrectionVersions: {},
+      overtimePolicyIds: ['CO-2026-42H'],
+      firstDayOfWeek: 1,
+    };
+    render(
+      <PayrollRecalculationForm
+        run={run}
+        saving={false}
+        error={null}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />
+    );
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/46h regular/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/<1m day/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/41h ordinary night · 10h Sunday/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/10h Sunday logged/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/1× ordinary rate/)).toBeInTheDocument();
+
+    // Completar campos base sin resolver revision de recargos: debe bloquear envio.
+    await user.selectOptions(
+      within(dialog).getByLabelText('Employee classification'),
+      'private_cst'
+    );
+    await user.selectOptions(
+      within(dialog).getByLabelText('Employer contribution exemption'),
+      'does_not_apply'
+    );
+    await user.type(within(dialog).getByLabelText('Reviewed contribution base (COP)'), '870000');
+    await user.selectOptions(
+      within(dialog).getByLabelText('Transport assistance'),
+      'does_not_apply'
+    );
+    await user.selectOptions(within(dialog).getByLabelText('Withholding review'), 'complete');
+    await user.type(within(dialog).getByLabelText('Withholding amount (COP)'), '0');
+    await user.click(within(dialog).getByLabelText('Holiday calendar reviewed'));
+    await user.click(within(dialog).getByLabelText(/Employee rest day reviewed/));
+    await user.click(within(dialog).getByLabelText('Benefits and provisions reviewed'));
+    await user.type(
+      within(dialog).getByLabelText('Employee review reason'),
+      'Reviewed hourly overtime evidence'
+    );
+    await user.click(
+      within(dialog).getByLabelText(
+        'I reviewed the effective policy, its sources and documented limitations for this whole period.'
+      )
+    );
+    await user.type(
+      within(dialog).getByLabelText('Private review reason'),
+      'Calculated overtime reviewed revision'
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Calculate new revision' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Cambiar a manual_concept_added debe agregar automaticamente una fila de devengo en blanco.
+    await user.selectOptions(
+      within(dialog).getByLabelText('Overtime and night hours review'),
+      'manual_concept_added'
+    );
+    expect(within(dialog).getByLabelText('Stable code')).toBeInTheDocument();
+
+    // Sin monto positivo sigue bloqueado.
+    await user.type(within(dialog).getByLabelText('Stable code'), 'ot_surcharge');
+    await user.type(within(dialog).getByLabelText('Label'), 'Overtime surcharge');
+    await user.type(within(dialog).getByLabelText('Amount'), '0');
+    await user.type(
+      within(dialog).getByLabelText('Concept review reason'),
+      'Zero amount should not pass'
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Calculate new revision' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Con monto > 0 permite enviar con overtimeReview manual_concept_added.
+    await user.clear(within(dialog).getByLabelText('Amount'));
+    await user.type(within(dialog).getByLabelText('Amount'), '170000');
+    await user.click(within(dialog).getByRole('button', { name: 'Calculate new revision' }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          overtimeReview: { status: 'manual_concept_added' },
+          manualConcepts: [expect.objectContaining({ category: 'earning', amount: 170_000 })],
+        }),
+      ],
+      'a'.repeat(64),
+      true,
+      'Calculated overtime reviewed revision'
+    );
+  });
+
+  it('muestra motivos de asistencia no clasificable en empleados mensuales y exige motivo de 10+ caracteres en not_applicable', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    mocks.preparation.employees[0]!.payBasis = 'monthly';
+    mocks.preparation.employees[0]!.requiresOvertimeReview = true;
+    mocks.preparation.employees[0]!.attendanceClassification = null;
+    mocks.preparation.employees[0]!.attendanceReviewReasons = ['attendance_evidence_incomplete'];
+    render(
+      <PayrollRecalculationForm
+        run={run}
+        saving={false}
+        error={null}
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />
+    );
+    const dialog = screen.getByRole('dialog');
+    expect(
+      within(dialog).getByText(/Attendance contains an open, overlapping or incomplete record/)
+    ).toBeInTheDocument();
+
+    await user.selectOptions(
+      within(dialog).getByLabelText('Employee classification'),
+      'private_cst'
+    );
+    await user.selectOptions(
+      within(dialog).getByLabelText('Employer contribution exemption'),
+      'does_not_apply'
+    );
+    await user.type(within(dialog).getByLabelText('Reviewed contribution base (COP)'), '2000000');
+    await user.selectOptions(
+      within(dialog).getByLabelText('Transport assistance'),
+      'does_not_apply'
+    );
+    await user.selectOptions(within(dialog).getByLabelText('Withholding review'), 'complete');
+    await user.type(within(dialog).getByLabelText('Withholding amount (COP)'), '0');
+    await user.click(within(dialog).getByLabelText('Holiday calendar reviewed'));
+    await user.click(within(dialog).getByLabelText('Employee rest day reviewed'));
+    await user.click(within(dialog).getByLabelText('Benefits and provisions reviewed'));
+    await user.type(
+      within(dialog).getByLabelText('Employee review reason'),
+      'Reviewed monthly employee attendance'
+    );
+    await user.selectOptions(
+      within(dialog).getByLabelText('Overtime and night hours review'),
+      'not_applicable'
+    );
+    await user.type(within(dialog).getByLabelText('Reason not applicable'), 'short');
+    await user.click(
+      within(dialog).getByLabelText(
+        'I reviewed the effective policy, its sources and documented limitations for this whole period.'
+      )
+    );
+    await user.type(
+      within(dialog).getByLabelText('Private review reason'),
+      'Calculated monthly revision after manual check'
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Calculate new revision' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await user.clear(within(dialog).getByLabelText('Reason not applicable'));
+    await user.type(
+      within(dialog).getByLabelText('Reason not applicable'),
+      'Management role exempt from overtime surcharges'
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Calculate new revision' }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          overtimeReview: {
+            status: 'not_applicable',
+            reason: 'Management role exempt from overtime surcharges',
+          },
+        }),
+      ],
+      'a'.repeat(64),
+      true,
+      'Calculated monthly revision after manual check'
+    );
   });
 });

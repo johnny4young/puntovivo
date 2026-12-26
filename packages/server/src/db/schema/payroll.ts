@@ -518,6 +518,20 @@ export const payrollRunRevisions = sqliteTable(
   ]
 );
 
+/** Frozen classified attendance totals and context provenance for one employee revision. */
+export interface PayrollAttendanceClassificationSnapshot {
+  regularSeconds: number;
+  overtimeSeconds: number;
+  dayOvertimeSeconds: number;
+  nightOvertimeSeconds: number;
+  ordinaryNightSeconds: number;
+  sundaySeconds: number;
+  contextAttendanceIds: string[];
+  contextAttendanceCorrectionVersions: Record<string, number>;
+  overtimePolicyIds: string[];
+  firstDayOfWeek: number;
+}
+
 /** Administrator-reviewed facts frozen with one employee calculation. */
 export interface PayrollSettlementReviewSnapshot {
   operationId: string;
@@ -533,6 +547,11 @@ export interface PayrollSettlementReviewSnapshot {
   withholding:
     { status: 'review_required' } | { status: 'complete'; amount: number; reason: string };
   benefitsReviewed: boolean;
+  overtimeReview?:
+    | { status: 'not_required' }
+    | { status: 'review_required' }
+    | { status: 'manual_concept_added'; reviewedByUserId: string; reviewedAt: string }
+    | { status: 'not_applicable'; reason: string; reviewedByUserId: string; reviewedAt: string };
   reviewReason: string;
   manualConcepts: Array<{
     category: PayrollConceptCategory;
@@ -557,6 +576,8 @@ export interface PayrollEmployeeSourceSnapshot {
   employmentContractVersion: number;
   attendanceIds: string[];
   attendanceCorrectionVersions: Record<string, number>;
+  attendanceClassification?: PayrollAttendanceClassificationSnapshot | null;
+  attendanceReviewReasons?: string[];
   reconciliationIds: string[];
   policyIds: string[];
   settlementReview: PayrollSettlementReviewSnapshot;
