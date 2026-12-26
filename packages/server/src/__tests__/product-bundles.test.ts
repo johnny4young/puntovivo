@@ -594,4 +594,64 @@ describe('Product bundles (combos/kits) and returnable containers', () => {
       zeroCostConfirmed: null,
     });
   });
+
+  it('permite vender combos solo de servicios con un componente sin costo confirmado sin violar el CHECK de valuación', async () => {
+    const db = getDatabase();
+    const caller = appRouter.createCaller(fresh());
+    const costedService = await caller.products.create({
+      name: 'Servicio Costeado',
+      sku: `SVC-C-${nanoid(5)}`,
+      price: 2000,
+      cost: 800,
+      tracksStock: false,
+      stock: 0,
+    });
+    const uncostedService = await caller.products.create({
+      name: 'Servicio Sin Costo',
+      sku: `SVC-U-${nanoid(5)}`,
+      price: 1000,
+      cost: 0,
+      zeroCostConfirmed: false,
+      tracksStock: false,
+      stock: 0,
+    });
+    const serviceCombo = await caller.products.create({
+      name: 'Combo Servicios Mixto',
+      sku: `CBS-${nanoid(5)}`,
+      price: 3000,
+      cost: 0,
+      tracksStock: false,
+      stock: 0,
+    });
+    await caller.products.setBundleComponents({
+      productId: serviceCombo.id,
+      components: [
+        { componentProductId: costedService.id, quantity: 1 },
+        { componentProductId: uncostedService.id, quantity: 1 },
+      ],
+    });
+
+    const sale = await appRouter.createCaller(fresh()).sales.create({
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      status: 'completed',
+      amountReceived: 3000,
+      discountAmount: 0,
+      items: [
+        {
+          productId: serviceCombo.id,
+          unitId: baseUnitId,
+          quantity: 1,
+          unitPrice: 3000,
+          discount: 0,
+        },
+      ],
+    });
+
+    const saleItem = db.select().from(saleItems).where(eq(saleItems.saleId, sale.id)).get()!;
+    expect(saleItem.inventoryCostCents).toBeNull();
+    expect(saleItem.cogsCostCents).toBeNull();
+    expect(saleItem.costAtSale).toBe(0);
+    expect(saleItem.zeroCostConfirmed).toBe(false);
+  });
 });

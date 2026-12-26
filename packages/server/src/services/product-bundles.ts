@@ -541,8 +541,7 @@ export function deductBundleComponentsInTransaction(args: {
       args.tx
         .update(saleItems)
         .set({
-          ...(value ? { inventoryCostCents: value.inventoryCents } : {}),
-          cogsCostCents: 0,
+          ...(value ? { inventoryCostCents: value.inventoryCents, cogsCostCents: 0 } : {}),
           costAtSale: 0,
           zeroCostConfirmed: false,
         })
