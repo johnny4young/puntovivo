@@ -22,6 +22,20 @@ comprueba que el binario incluido cargue en Electron. Si falla, consulte
 [Solución de problemas](./docs/es/TROUBLESHOOTING.md#1-un-módulo-nativo-no-carga). El
 [README](./README.md) lista los comandos de desarrollo.
 
+## Dónde empezar
+
+Si es su primera contribución, revise los issues abiertos con las etiquetas
+[`good first issue`](https://github.com/johnny4young/puntovivo/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+o [`help wanted`](https://github.com/johnny4young/puntovivo/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+El monorepo se organiza en cuatro áreas principales:
+
+| Paquete | Responsabilidad |
+| --- | --- |
+| `packages/shared` | Contratos puros de dominio (dinero, unidades, fechas ISO, reglas fiscales y roles) |
+| `apps/web` | Interfaz React 19, traducciones `es`/`en` y flujos de caja, inventario y reportes |
+| `packages/server` | API Fastify + tRPC, migraciones Drizzle y persistencia SQLite |
+| `apps/desktop` | Empaquetado Electron, preload IPC seguro y ciclo de actualizaciones |
+
 ## Convenciones de commits
 
 Este repositorio usa [Conventional Commits](https://www.conventionalcommits.org/):
@@ -37,9 +51,11 @@ Ejecute la validación de CI del área modificada; son los mismos comandos que u
 
 | Área                                                    | Comando                      |
 | ------------------------------------------------------- | ---------------------------- |
+| `packages/shared` (contratos compartidos)               | `pnpm run ci:shared`         |
 | `apps/web` (React / TypeScript)                         | `pnpm run ci:web`            |
 | `packages/server` (backend)                             | `pnpm run ci:server`         |
 | `apps/desktop/src/main` (proceso principal de Electron) | `pnpm run ci:desktop`        |
+| Documentación (`README*`, `CONTRIBUTING*`, `docs/`)     | `pnpm run ci:docs`           |
 | `e2e/web` o los flujos de ingreso, ventas o inventario  | `pnpm run test:e2e:web`      |
 | `e2e/electron` o el arranque de Electron                | `pnpm run test:e2e:electron` |
 
