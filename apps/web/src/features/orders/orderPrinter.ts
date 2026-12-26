@@ -2,9 +2,11 @@ import i18next from 'i18next';
 import { formatCurrency, formatDateTime, formatNumber } from '@/lib/utils';
 import {
   AUTO_PRINT_SCRIPT,
+  buildBusinessHeaderHtml,
   buildReceiptStyleTag,
   escapeHtml,
   printHtmlDocument,
+  resolveSummaryFractionDigits,
 } from '@/lib/receiptDocumentPrint';
 import type { Order } from '@/types';
 
@@ -20,8 +22,7 @@ import type { Order } from '@/types';
  *     provider, the requesting site and the receipt progress lead.
  *   - Received / pending columns appear only once something has arrived
  *     (`partial_received`), which is when "still to receive" is meaningful.
- *   - Copy is translated through the `orders` namespace; the sale/quotation
- *     receipts are intentionally English-only today, this document is not.
+ *   - Copy is translated through the `orders` namespace.
  *
  * There is no letter/A4 paginated variant: the document stays on the shared
  * receipt shell (no `@page` rule), widened slightly so 5- or 7-column order
@@ -36,6 +37,11 @@ type PrintableOrder = Pick<
   | 'orderNumber'
   | 'providerName'
   | 'siteName'
+  | 'companyName'
+  | 'companyTaxId'
+  | 'companyAddress'
+  | 'companyPhone'
+  | 'companyEmail'
   | 'status'
   | 'notes'
   | 'subtotal'
@@ -74,7 +80,11 @@ export function canPrintOrder(order: Pick<Order, 'status'> | null | undefined): 
   return !!order && PRINTABLE_ORDER_STATUSES.includes(order.status);
 }
 
-function buildOrderRows(order: PrintableOrder, showReceiptProgress: boolean): string {
+function buildOrderRows(
+  order: PrintableOrder,
+  showReceiptProgress: boolean,
+  fractionDigits?: number
+): string {
   return (order.items ?? [])
     .map(item => {
       const productLabel = item.productName || item.productSku || item.productId;
@@ -102,26 +112,33 @@ function buildOrderRows(order: PrintableOrder, showReceiptProgress: boolean): st
           <td class="item-code">${escapeHtml(item.productSku ?? '')}</td>
           <td class="item-qty">${escapeHtml(formatNumber(item.quantity))}${unitCell}</td>
           ${progressCells}
-          <td class="item-cost">${escapeHtml(formatCurrency(item.costPerUnit))}</td>
-          <td class="item-total">${escapeHtml(formatCurrency(item.total))}</td>
+          <td class="item-cost">${escapeHtml(formatCurrency(item.costPerUnit, undefined, undefined, fractionDigits))}</td>
+          <td class="item-total">${escapeHtml(formatCurrency(item.total, undefined, undefined, fractionDigits))}</td>
         </tr>
       `;
     })
     .join('');
 }
 
-export async function buildOrderDocumentHtml(
+export function buildOrderDocumentHtmlSync(
   order: PrintableOrder,
   { autoPrint }: OrderHtmlOptions = { autoPrint: false }
-): Promise<string> {
-  // `orders` is a lazy namespace: load it before `getFixedT` reads it so a
-  // document printed from a screen that never mounted the namespace renders
-  // real copy instead of raw keys.
-  await i18next.loadNamespaces(['orders', 'common']);
+): string {
   const t = i18next.getFixedT(null, ['orders', 'common']);
   const language = i18next.resolvedLanguage ?? i18next.language ?? 'en';
   const items = order.items ?? [];
   const showReceiptProgress = order.status === 'partial_received';
+  const summaryFractionDigits = resolveSummaryFractionDigits([
+    ...items.flatMap(item => [item.costPerUnit, item.total]),
+    order.subtotal,
+    order.total,
+  ]);
+  const formatSummaryMoney = (amount: number) =>
+    escapeHtml(formatCurrency(amount, undefined, undefined, summaryFractionDigits));
+  const businessHeader = buildBusinessHeaderHtml(order, {
+    fallbackBrand: order.siteName,
+    formatTaxId: value => t('orders:print.taxId', { value }),
+  });
   const notesSection = order.notes
     ? `
       <section class="notes">
@@ -157,7 +174,7 @@ export async function buildOrderDocumentHtml(
         <main class="receipt">
           <header class="header">
             <div class="kicker">${escapeHtml(t('orders:print.kicker'))}</div>
-            <div class="brand">Puntovivo</div>
+            ${businessHeader}
             <div class="receipt-number">${escapeHtml(order.orderNumber)}</div>
             <div class="muted">${escapeHtml(formatDateTime(order.createdAt))}</div>
           </header>
@@ -205,7 +222,7 @@ export async function buildOrderDocumentHtml(
               </tr>
             </thead>
             <tbody>
-              ${buildOrderRows(order, showReceiptProgress)}
+              ${buildOrderRows(order, showReceiptProgress, summaryFractionDigits)}
             </tbody>
           </table>
 
@@ -214,11 +231,11 @@ export async function buildOrderDocumentHtml(
             <div class="summary-grid">
               <div class="summary-row">
                 <span class="muted">${escapeHtml(t('orders:print.totals.subtotal'))}</span>
-                <span>${escapeHtml(formatCurrency(order.subtotal))}</span>
+                <span>${formatSummaryMoney(order.subtotal)}</span>
               </div>
               <div class="summary-row total-row">
                 <span>${escapeHtml(t('orders:print.totals.total'))}</span>
-                <span>${escapeHtml(formatCurrency(order.total))}</span>
+                <span>${formatSummaryMoney(order.total)}</span>
               </div>
             </div>
           </section>
@@ -236,6 +253,16 @@ ${autoPrint ? AUTO_PRINT_SCRIPT : ''}
   `;
 }
 
+export async function buildOrderDocumentHtml(
+  order: PrintableOrder,
+  options: OrderHtmlOptions = { autoPrint: false }
+): Promise<string> {
+  if (!i18next.hasLoadedNamespace('orders')) {
+    await i18next.loadNamespaces(['orders', 'common']);
+  }
+  return buildOrderDocumentHtmlSync(order, options);
+}
+
 export async function printOrderDocument(order: PrintableOrder): Promise<void> {
   if (!canPrintOrder(order)) {
     throw new OrderPrintError(
@@ -244,8 +271,12 @@ export async function printOrderDocument(order: PrintableOrder): Promise<void> {
     );
   }
 
+  const hasNamespace = i18next.hasLoadedNamespace('orders');
   await printHtmlDocument({
-    buildHtml: options => buildOrderDocumentHtml(order, options),
+    buildHtml: options =>
+      hasNamespace
+        ? buildOrderDocumentHtmlSync(order, options)
+        : buildOrderDocumentHtml(order, options),
     createError: (code, message) => new OrderPrintError(code, message),
     desktopBridgeFailedMessage: 'Unable to print the purchase order',
     unknownErrorMessage: 'Unable to print the purchase order',

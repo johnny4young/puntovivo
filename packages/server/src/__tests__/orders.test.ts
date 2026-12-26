@@ -6,6 +6,7 @@ import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
 import {
   auditLogs,
+  companies,
   idempotencyKeys,
   inventoryBalances,
   orderItems,
@@ -15,6 +16,7 @@ import {
   sequentials,
   sites,
   syncOutbox,
+  tenants,
   unitXProduct,
   units,
   users,
@@ -792,5 +794,159 @@ describe('Orders tRPC Router', () => {
       });
     expect(receipt.status).toBe('completed');
     expect(getProductStockTotal(db, tenantId, productId)).toBe(3);
+  });
+
+  it('enriquece orders.getById con la empresa del tenant, aisla cruces entre tenants y mantiene mutaciones sin campos company*', async () => {
+    const db = getDatabase();
+    const providerId = nanoid();
+    const productId = nanoid();
+    const now = new Date().toISOString();
+
+    const site = db.select().from(sites).where(eq(sites.id, siteId)).get();
+    if (!site) throw new Error('Expected seeded site');
+    const originalCompany = db
+      .select()
+      .from(companies)
+      .where(and(eq(companies.id, site.companyId), eq(companies.tenantId, tenantId)))
+      .get();
+    if (!originalCompany) throw new Error('Expected tenant company');
+
+    db.insert(providers)
+      .values({
+        id: providerId,
+        tenantId,
+        name: 'Proveedor Empresa Test',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    db.insert(products)
+      .values({
+        id: productId,
+        tenantId,
+        name: 'Producto Empresa Orden',
+        sku: `ORD-COMP-${nanoid(6)}`,
+        price: 10,
+        price2: 10,
+        price3: 10,
+        cost: 5,
+        marginPercent1: 0,
+        marginPercent2: 0,
+        marginPercent3: 0,
+        marginAmount1: 0,
+        marginAmount2: 0,
+        marginAmount3: 0,
+        taxRate: 0,
+        initialCost: 5,
+        minStock: 0,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    db.insert(unitXProduct)
+      .values({
+        id: nanoid(),
+        productId,
+        unitId: baseUnitId,
+        equivalence: 1,
+        price: 10,
+        isBase: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    const otherTenantId = nanoid();
+    const otherCompanyId = nanoid();
+
+    try {
+      db.update(companies)
+        .set({
+          name: 'Ferretería Andina S.A.S.',
+          taxId: '901.234.567-8',
+          address: 'Cra 15 # 93-47',
+          phone: '+57 601 555 0199',
+          email: 'compras@andina.co',
+        })
+        .where(and(eq(companies.id, site.companyId), eq(companies.tenantId, tenantId)))
+        .run();
+
+      const caller = appRouter.createCaller(createTestContext('admin'));
+      const draft = await caller.orders.create({
+        providerId,
+        status: 'draft',
+        items: [{ productId, unitId: baseUnitId, quantity: 2, costPerUnit: 5 }],
+      });
+      expect('companyName' in draft).toBe(false);
+
+      const submitted = await caller.orders.submitDraft({ id: draft.id });
+      expect('companyName' in submitted).toBe(false);
+
+      const detail = await caller.orders.getById({ id: draft.id });
+      expect(detail.companyName).toBe('Ferretería Andina S.A.S.');
+      expect(detail.companyTaxId).toBe('901.234.567-8');
+      expect(detail.companyAddress).toBe('Cra 15 # 93-47');
+      expect(detail.companyPhone).toBe('+57 601 555 0199');
+      expect(detail.companyEmail).toBe('compras@andina.co');
+
+      const voided = await caller.orders.void({ id: draft.id });
+      expect('companyName' in voided).toBe(false);
+
+      db.insert(tenants)
+        .values({
+          id: otherTenantId,
+          name: 'Other Order Tenant',
+          slug: `other-order-tenant-${nanoid(6)}`,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+      db.insert(companies)
+        .values({
+          id: otherCompanyId,
+          tenantId: otherTenantId,
+          name: 'Empresa Otro Tenant Orden',
+          taxId: '888.888.888-8',
+          address: 'Calle Ajena 9',
+          phone: '+57 300 111 2222',
+          email: 'privado@orden.co',
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+      db.update(sites)
+        .set({ companyId: otherCompanyId })
+        .where(and(eq(sites.id, siteId), eq(sites.tenantId, tenantId)))
+        .run();
+
+      const isolated = await caller.orders.getById({ id: draft.id });
+      expect(isolated.id).toBe(draft.id);
+      expect(isolated.companyName).toBeNull();
+      expect(isolated.companyTaxId).toBeNull();
+      expect(isolated.companyAddress).toBeNull();
+      expect(isolated.companyPhone).toBeNull();
+      expect(isolated.companyEmail).toBeNull();
+    } finally {
+      db.update(sites)
+        .set({ companyId: originalCompany.id })
+        .where(and(eq(sites.id, siteId), eq(sites.tenantId, tenantId)))
+        .run();
+      db.update(companies)
+        .set({
+          name: originalCompany.name,
+          taxId: originalCompany.taxId,
+          address: originalCompany.address,
+          phone: originalCompany.phone,
+          email: originalCompany.email,
+        })
+        .where(and(eq(companies.id, originalCompany.id), eq(companies.tenantId, tenantId)))
+        .run();
+      db.delete(companies).where(eq(companies.id, otherCompanyId)).run();
+      db.delete(tenants).where(eq(tenants.id, otherTenantId)).run();
+    }
   });
 });

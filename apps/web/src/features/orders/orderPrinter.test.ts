@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import i18next from '@/i18n';
-import { formatCurrency, formatDateTime, formatNumber } from '@/lib/utils';
+import { formatCurrency, formatDateTime, formatNumber, setActiveTenantLocale } from '@/lib/utils';
 import type { Order } from '@/types';
 import {
   buildOrderDocumentHtml,
@@ -33,6 +33,11 @@ function makeOrder(overrides: Partial<Order> = {}): Order {
     providerName: 'Distribuidora & Co',
     siteId: 'site-1',
     siteName: 'Main <Store>',
+    companyName: 'Ferretería <Andina> & Co',
+    companyTaxId: '901.234.567-8',
+    companyAddress: 'Cra 15 # 93-47, Bogotá',
+    companyPhone: '+57 601 555 0199',
+    companyEmail: 'compras@andina.co',
     status: 'submitted',
     subtotal: 28,
     total: 28,
@@ -70,6 +75,7 @@ describe('orderPrinter', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     delete window.electron;
+    setActiveTenantLocale(null);
     await i18next.changeLanguage('en');
   });
 
@@ -78,6 +84,12 @@ describe('orderPrinter', () => {
     const html = await buildOrderDocumentHtml(order);
 
     expect(html).toContain('PED-000010');
+    expect(html).toContain('Ferretería &lt;Andina&gt; &amp; Co');
+    expect(html).toContain('Tax ID 901.234.567-8');
+    expect(html).toContain('Cra 15 # 93-47, Bogotá');
+    expect(html).toContain('+57 601 555 0199');
+    expect(html).toContain('compras@andina.co');
+    expect(html).not.toContain('Puntovivo');
     expect(html).toContain('Distribuidora &amp; Co');
     expect(html).toContain('Main &lt;Store&gt;');
     expect(html).toContain('Deliver to &lt;front desk&gt;');
@@ -175,6 +187,8 @@ describe('orderPrinter', () => {
     const html = await buildOrderDocumentHtml(makeOrder({ status: 'partial_received' }));
 
     expect(html).toContain('Orden de compra PED-000010');
+    expect(html).toContain('Identificación tributaria 901.234.567-8');
+    expect(html).not.toContain('Puntovivo');
     // The module calls this document an "orden" everywhere; "pedido" would be
     // a second name for the same thing on a single printed page.
     expect(html).toContain('Datos de la orden');
@@ -230,5 +244,85 @@ describe('orderPrinter', () => {
     } as unknown as typeof window.electron;
 
     await expect(printOrderDocument(makeOrder())).resolves.toBeUndefined();
+  });
+
+  it('usa el nombre de la sede como marca cuando no hay empresa y conserva notas al proveedor', async () => {
+    const html = await buildOrderDocumentHtml(
+      makeOrder({
+        companyName: null,
+        companyTaxId: '   ',
+        companyAddress: null,
+        companyPhone: null,
+        companyEmail: null,
+      })
+    );
+
+    expect(html).toContain('<div class="brand">Main &lt;Store&gt;</div>');
+    expect(html).not.toContain('Puntovivo');
+    expect(html).not.toContain('Tax ID');
+    expect(html).toContain('Deliver to &lt;front desk&gt;');
+  });
+
+  it('abre window.open de forma síncrona cuando orders está cargado y carga namespaces en frío cuando no', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue({
+      opener: null,
+      location: { replace: vi.fn() },
+      close: vi.fn(),
+    } as unknown as Window);
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:order');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    const syncPromise = printOrderDocument(makeOrder());
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    await syncPromise;
+
+    openSpy.mockClear();
+    vi.spyOn(i18next, 'hasLoadedNamespace').mockReturnValue(false);
+    const loadSpy = vi.spyOn(i18next, 'loadNamespaces').mockResolvedValue(undefined);
+    const coldPromise = printOrderDocument(makeOrder());
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    await coldPromise;
+    expect(loadSpy).toHaveBeenCalledWith(['orders', 'common']);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('mantiene coherencia entre líneas y totales en COP cuando existen costos o totales con centavos', async () => {
+    await i18next.changeLanguage('es');
+    setActiveTenantLocale({
+      locale: 'es-CO',
+      currency: 'COP',
+      displayDecimals: 0,
+      timezone: 'America/Bogota',
+      dateFormatShort: 'dd/MM/yyyy',
+    });
+
+    const baseItem = makeOrder().items![0]!;
+    const html = await buildOrderDocumentHtml(
+      makeOrder({
+        subtotal: 20.8,
+        total: 20.8,
+        items: [
+          { ...baseItem, id: 'order-item-1', quantity: 1, costPerUnit: 10.4, total: 10.4 },
+          { ...baseItem, id: 'order-item-2', quantity: 1, costPerUnit: 10.4, total: 10.4 },
+        ],
+      })
+    );
+    const parsed = parseDocument(html);
+    const lineTotals = readCells(parsed, 'tbody td.item-total');
+    const summaryValues = Array.from(
+      parsed.querySelectorAll('section.summary .summary-row span:last-child'),
+      el => (el.textContent ?? '').trim()
+    );
+
+    expect(lineTotals.every(cell => /,\d{2}$/.test(cell))).toBe(true);
+    expect(summaryValues.every(value => /,\d{2}$/.test(value))).toBe(true);
+    expect(lineTotals).toEqual([
+      formatCurrency(10.4, undefined, undefined, 2),
+      formatCurrency(10.4, undefined, undefined, 2),
+    ]);
+    expect(summaryValues).toEqual([
+      formatCurrency(20.8, undefined, undefined, 2),
+      formatCurrency(20.8, undefined, undefined, 2),
+    ]);
   });
 });

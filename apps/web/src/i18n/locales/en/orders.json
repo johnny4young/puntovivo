@@ -157,6 +157,7 @@
   "print": {
     "kicker": "Purchase Order",
     "title": "Purchase Order {{orderNumber}}",
+    "taxId": "Tax ID {{value}}",
     "info": "Order Info",
     "provider": "Provider",
     "site": "Site",

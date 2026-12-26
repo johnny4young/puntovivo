@@ -9,7 +9,7 @@ import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import { orders, purchases, providers, sites } from '../../../db/schema.js';
 import { managerOrAdminProcedure } from '../../middleware/roles.js';
 import { getOrderInput, listOrdersInput } from '../../schemas/orders.js';
-import { getOrderRecord } from './helpers.js';
+import { getOrderRecordWithCompany } from './helpers.js';
 
 export const ordersQueryProcedures = {
   list: managerOrAdminProcedure.input(listOrdersInput).query(async ({ ctx, input }) => {
@@ -111,6 +111,6 @@ export const ordersQueryProcedures = {
   }),
 
   getById: managerOrAdminProcedure.input(getOrderInput).query(async ({ ctx, input }) => {
-    return getOrderRecord(ctx.db, ctx.tenantId, input.id);
+    return getOrderRecordWithCompany(ctx.db, ctx.tenantId, input.id);
   }),
 };

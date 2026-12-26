@@ -144,6 +144,11 @@ export interface Order {
   receivedPurchaseNumber?: string | null;
   siteId: string;
   siteName?: string | null;
+  companyName?: string | null;
+  companyTaxId?: string | null;
+  companyAddress?: string | null;
+  companyPhone?: string | null;
+  companyEmail?: string | null;
   status: OrderStatus;
   items?: OrderItem[];
   subtotal: number;

@@ -4,6 +4,21 @@ export interface OpenHtmlPrintWindowOptions {
   target?: string;
   features?: string;
   revokeDelayMs?: number;
+  targetWindow?: Window;
+}
+
+/**
+ * Open an empty print popup synchronously inside a click's user-activation
+ * stack, stripping `noopener`/`noreferrer` so blocked popups still return null.
+ */
+export function openBlankPrintWindow(
+  options: Pick<OpenHtmlPrintWindowOptions, 'target' | 'features'> = {}
+): Window | null {
+  const features = (options.features ?? '')
+    .split(',')
+    .filter(feature => !/^\s*(noopener|noreferrer)(\s*=.*)?\s*$/i.test(feature))
+    .join(',');
+  return window.open('', options.target ?? '_blank', features);
 }
 
 /**
@@ -24,13 +39,9 @@ export function openHtmlInPrintWindow(
     : `${policy}${html}`;
   const blob = new Blob([privateHtml], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
-  const features = (options.features ?? '')
-    .split(',')
-    .filter(feature => !/^\s*(noopener|noreferrer)(\s*=.*)?\s*$/i.test(feature))
-    .join(',');
-  const printWindow = window.open('', options.target ?? '_blank', features);
+  const printWindow = options.targetWindow ?? openBlankPrintWindow(options);
 
-  if (!printWindow) {
+  if (!printWindow || printWindow.closed) {
     URL.revokeObjectURL(url);
     return null;
   }

@@ -1,31 +1,94 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { splitLineTax } from '@puntovivo/shared/tax-split';
+import i18next from '@/i18n';
+import { setActiveTenantLocale } from '@/lib/utils';
+import type { QuotationDetail } from '@/types';
 import {
   buildQuotationReceiptHtml,
   printQuotationReceipt,
   QuotationPrintError,
 } from './quotationPrinter';
-import type { QuotationDetail } from '@/types';
 
-function buildQuotation(overrides: Partial<QuotationDetail> = {}): QuotationDetail {
+function parseDocument(html: string): Document {
+  return new DOMParser().parseFromString(html, 'text/html');
+}
+
+function readCells(parsed: Document, selector: string): string[] {
+  return Array.from(parsed.querySelectorAll(selector), cell => (cell.textContent ?? '').trim());
+}
+
+function parseLocaleMoney(formatted: string, decimalSeparator: '.' | ','): number {
+  const cleaned = formatted.replace(/[^\d.,-]/g, '');
+  const normalized =
+    decimalSeparator === ','
+      ? cleaned.replaceAll('.', '').replace(',', '.')
+      : cleaned.replaceAll(',', '');
+  return Number.parseFloat(normalized);
+}
+
+function readSummaryRows(
+  parsed: Document
+): Array<{ label: string; value: string; isTotal: boolean }> {
+  return Array.from(parsed.querySelectorAll('section.summary .summary-row'), row => {
+    const spans = row.querySelectorAll('span');
+    return {
+      label: (spans[0]?.textContent ?? '').trim(),
+      value: (spans[1]?.textContent ?? '').trim(),
+      isTotal: row.classList.contains('total-row'),
+    };
+  });
+}
+
+function buildSplitQuotation(
+  options: {
+    priceIncludesTax?: boolean;
+    quantity?: number;
+    unitPrice?: number;
+    discount?: number;
+    taxRate?: number;
+    overrides?: Partial<QuotationDetail>;
+  } = {}
+): QuotationDetail {
+  const {
+    priceIncludesTax = true,
+    quantity = 2,
+    unitPrice = 50_000,
+    discount = 10,
+    taxRate = 19,
+    overrides = {},
+  } = options;
+  const split = splitLineTax({
+    unitPrice,
+    quantity,
+    discountPercent: discount,
+    taxRate,
+    priceIncludesTax,
+  });
+
   return {
     id: 'q-1',
     quotationNumber: 'COT-000042',
     status: 'sent',
     customerId: 'c-1',
     customerName: 'Ana & Co',
-    priceTier: 1,
+    priceTier: 2,
     customerTaxId: null,
     customerEmail: null,
     customerPhone: null,
     customerCreditLimit: 2_000,
     siteId: 'site-1',
     siteName: 'Main <Site>',
-    subtotal: 100,
-    taxAmount: 19,
-    discountAmount: 5,
-    total: 114,
+    companyName: 'Ferretería <Andina> & Co',
+    companyTaxId: '901.234.567-8',
+    companyAddress: 'Cra 15 # 93-47, Bogotá',
+    companyPhone: '+57 601 555 0199',
+    companyEmail: 'ventas@andina.co',
+    subtotal: split.lineBase,
+    taxAmount: split.lineTax,
+    discountAmount: split.discountAmount,
+    total: split.lineTotal,
     validUntil: '2026-05-15T23:59:59.000Z',
-    notes: 'Includes <free> shipping',
+    notes: 'NOTA INTERNA CONFIDENCIAL: margen mínimo 28%',
     createdAt: '2026-04-15T10:00:00.000Z',
     createdBy: 'user-1',
     createdByName: 'Administrator',
@@ -46,14 +109,27 @@ function buildQuotation(overrides: Partial<QuotationDetail> = {}): QuotationDeta
         unitEquivalence: 1,
         unitName: 'Unit',
         unitAbbreviation: 'u',
-        quantity: 2,
-        unitPrice: 59.5,
-        discount: 0,
-        taxRate: 19,
+        quantity,
+        unitPrice,
+        discount,
+        taxRate,
         taxKind: 'iva',
-        taxAmount: 19,
-        taxComponents: [],
-        total: 119,
+        taxAmount: split.lineTax,
+        taxComponents:
+          taxRate > 0
+            ? [
+                {
+                  componentKey: `iva:${taxRate}`,
+                  vatRateId: 'iva-rate',
+                  taxKind: 'iva',
+                  taxRate,
+                  taxableAmount: split.lineBase,
+                  taxAmount: split.lineTax,
+                  position: 0,
+                },
+              ]
+            : [],
+        total: split.lineTotal,
         availableStock: 50,
         tracksStock: true,
         tracksSerials: false,
@@ -67,132 +143,336 @@ function buildQuotation(overrides: Partial<QuotationDetail> = {}): QuotationDeta
 }
 
 describe('quotationPrinter', () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     delete window.electron;
+    setActiveTenantLocale(null);
+    await i18next.changeLanguage('en');
   });
 
-  it('renders escaped quotation details with price tier, validity and tax rate', () => {
-    const html = buildQuotationReceiptHtml(buildQuotation({ priceTier: 2 }));
+  it('oculta notas internas y tarifa, escapa la identidad del negocio y nunca muestra Puntovivo', async () => {
+    const html = await buildQuotationReceiptHtml(buildSplitQuotation());
 
     expect(html).toContain('COT-000042');
+    expect(html).toContain('Ferretería &lt;Andina&gt; &amp; Co');
+    expect(html).toContain('Tax ID 901.234.567-8');
+    expect(html).toContain('Cra 15 # 93-47, Bogotá');
+    expect(html).toContain('+57 601 555 0199');
+    expect(html).toContain('ventas@andina.co');
     expect(html).toContain('Ana &amp; Co');
     expect(html).toContain('Main &lt;Site&gt;');
-    expect(html).toContain('Includes &lt;free&gt; shipping');
-    expect(html).toContain('Price tier');
-    expect(html).toContain('Tier 2');
-    // Tax rate shown per line when > 0.
-    expect(html).toContain('19%');
-    // Validity line + footer both carry the formatted date.
-    expect(html).toContain('Valid until');
+    expect(html).not.toContain('Puntovivo');
+    expect(html).not.toContain('NOTA INTERNA');
+    expect(html).not.toContain('CONFIDENCIAL');
+    expect(html).not.toContain('Price tier');
+    expect(html).not.toContain('Tier 2');
+    expect(html).not.toContain('Tarifa 2');
   });
 
-  it('renders an em-dash for validity when validUntil is null', () => {
-    const html = buildQuotationReceiptHtml(buildQuotation({ validUntil: null, notes: null }));
-
-    // Validity row falls back to the em-dash placeholder.
-    expect(html).toContain('Validity</span>\n                <span>—');
-    // Footer omits the "Valid until" line and emits the neutral fallback.
-    expect(html).toContain('Please confirm validity with the vendor.');
-    // No "Valid until" copy when no date is set.
-    expect(html).not.toContain('Valid until ');
-  });
-
-  it('renders an em-dash for per-line tax when rate is zero', () => {
-    const html = buildQuotationReceiptHtml(
-      buildQuotation({
-        items: [
-          {
-            id: 'line-0',
-            productId: 'p',
-            productName: 'Free sample',
-            productSku: 'FREE',
-            unitId: 'unit-1',
-            unitEquivalence: 1,
-            unitName: 'Unit',
-            unitAbbreviation: 'u',
-            quantity: 1,
-            unitPrice: 0,
-            discount: 0,
-            taxRate: 0,
-            taxKind: 'iva',
-            taxAmount: 0,
-            taxComponents: [],
-            total: 0,
-            availableStock: 50,
-            tracksStock: false,
-            tracksSerials: false,
-            sellByFraction: false,
-            fractionStep: null,
-            fractionMinimum: null,
-          },
-        ],
-        taxAmount: 0,
-        subtotal: 0,
-        total: 0,
-        discountAmount: 0,
+  it('usa el nombre de la sede cuando la empresa está vacía sin recurrir a Puntovivo', async () => {
+    const html = await buildQuotationReceiptHtml(
+      buildSplitQuotation({
+        overrides: {
+          companyName: '   ',
+          companyTaxId: '   ',
+          companyAddress: null,
+          companyPhone: null,
+          companyEmail: null,
+        },
       })
     );
 
-    // The per-line tax column shows — when rate is 0; it does not emit a
-    // literal "0%" inside the item-tax cell.
+    expect(html).toContain('<div class="brand">Main &lt;Site&gt;</div>');
+    expect(html).not.toContain('Puntovivo');
+    expect(html).not.toContain('Tax ID');
+  });
+
+  it('mantiene suma exacta en los totales para precio con IVA incluido y sin IVA incluido con descuento por línea', async () => {
+    for (const priceIncludesTax of [true, false]) {
+      const quote = buildSplitQuotation({
+        priceIncludesTax,
+        quantity: 2,
+        unitPrice: 50_000,
+        discount: 10,
+        taxRate: 19,
+      });
+      const html = await buildQuotationReceiptHtml(quote);
+      const parsed = parseDocument(html);
+      const rows = readSummaryRows(parsed);
+      const totalRow = rows.find(row => row.isTotal);
+      const componentRows = rows.filter(row => !row.isTotal);
+
+      expect(rows.some(row => /discount|descuento/i.test(row.label))).toBe(false);
+      expect(readCells(parsed, 'thead th.item-discount')).toEqual(['Disc.']);
+      expect(readCells(parsed, 'tbody td.item-discount')).toEqual(['10%']);
+      expect(html).toContain('max-width: 560px');
+
+      const sum = componentRows.reduce((acc, row) => acc + parseLocaleMoney(row.value, '.'), 0);
+      const printedTotal = parseLocaleMoney(totalRow!.value, '.');
+      expect(Math.round(sum * 100)).toBe(Math.round(printedTotal * 100));
+      expect(Math.round(printedTotal * 100)).toBe(Math.round(quote.total * 100));
+    }
+  });
+
+  it('muestra 2 decimales en COP cuando el subtotal o impuesto tiene centavos y 0 decimales cuando todos son enteros', async () => {
+    await i18next.changeLanguage('es');
+    setActiveTenantLocale({
+      locale: 'es-CO',
+      currency: 'COP',
+      displayDecimals: 0,
+      timezone: 'America/Bogota',
+      dateFormatShort: 'dd/MM/yyyy',
+    });
+
+    const fractionalQuote = buildSplitQuotation({
+      priceIncludesTax: true,
+      quantity: 1,
+      unitPrice: 10_068,
+      discount: 0,
+      taxRate: 19,
+    });
+    const fractionalHtml = await buildQuotationReceiptHtml(fractionalQuote);
+    const fractionalRows = readSummaryRows(parseDocument(fractionalHtml));
+    const fractionalSum = fractionalRows
+      .filter(row => !row.isTotal)
+      .reduce((acc, row) => acc + parseLocaleMoney(row.value, ','), 0);
+    const fractionalTotal = parseLocaleMoney(fractionalRows.find(row => row.isTotal)!.value, ',');
+    expect(fractionalRows.every(row => /,\d{2}$/.test(row.value))).toBe(true);
+    expect(Math.round(fractionalSum * 100)).toBe(Math.round(fractionalTotal * 100));
+    expect(fractionalTotal).toBe(10_068);
+
+    const wholeQuote = buildSplitQuotation({
+      priceIncludesTax: false,
+      quantity: 2,
+      unitPrice: 50_000,
+      discount: 10,
+      taxRate: 19,
+    });
+    const wholeHtml = await buildQuotationReceiptHtml(wholeQuote);
+    const wholeRows = readSummaryRows(parseDocument(wholeHtml));
+    expect(wholeRows.every(row => !row.value.includes(','))).toBe(true);
+    const wholeSum = wholeRows
+      .filter(row => !row.isTotal)
+      .reduce((acc, row) => acc + parseLocaleMoney(row.value, ','), 0);
+    const wholeTotal = parseLocaleMoney(wholeRows.find(row => row.isTotal)!.value, ',');
+    expect(wholeSum).toBe(wholeTotal);
+    expect(wholeTotal).toBe(107_100);
+  });
+
+  it('mantiene coherencia entre totales de línea y total general en COP cuando las líneas tienen centavos', async () => {
+    await i18next.changeLanguage('es');
+    setActiveTenantLocale({
+      locale: 'es-CO',
+      currency: 'COP',
+      displayDecimals: 0,
+      timezone: 'America/Bogota',
+      dateFormatShort: 'dd/MM/yyyy',
+    });
+
+    const base = buildSplitQuotation({
+      priceIncludesTax: false,
+      quantity: 1,
+      unitPrice: 1_130.5,
+      discount: 0,
+      taxRate: 0,
+    });
+    const twoLineQuote: QuotationDetail = {
+      ...base,
+      subtotal: 2_261,
+      taxAmount: 0,
+      total: 2_261,
+      items: [
+        base.items[0]!,
+        {
+          ...base.items[0]!,
+          id: 'line-2',
+          productName: 'Tea Leaves',
+        },
+      ],
+    };
+
+    const html = await buildQuotationReceiptHtml(twoLineQuote);
+    const parsed = parseDocument(html);
+    const lineTotals = readCells(parsed, 'tbody td.item-total');
+    const summaryRows = readSummaryRows(parsed);
+    const totalRow = summaryRows.find(row => row.isTotal)!;
+
+    expect(lineTotals.every(cell => /,\d{2}$/.test(cell))).toBe(true);
+    expect(/,\d{2}$/.test(totalRow.value)).toBe(true);
+    const sumOfLines = lineTotals.reduce((acc, cell) => acc + parseLocaleMoney(cell, ','), 0);
+    expect(Math.round(sumOfLines * 100)).toBe(
+      Math.round(parseLocaleMoney(totalRow.value, ',') * 100)
+    );
+  });
+
+  it('omite la columna de descuento cuando ninguna línea tiene descuento', async () => {
+    const html = await buildQuotationReceiptHtml(buildSplitQuotation({ discount: 0 }));
+    const parsed = parseDocument(html);
+
+    expect(parsed.querySelector('th.item-discount')).toBeNull();
+    expect(parsed.querySelector('td.item-discount')).toBeNull();
+    expect(html).toContain('max-width: 480px');
+  });
+
+  it('muestra filas de IVA e INC en orden determinista y cae a fila única cuando hay desfase de 1 centavo', async () => {
+    const base = buildSplitQuotation({ discount: 0 });
+    const mixedHtml = await buildQuotationReceiptHtml({
+      ...base,
+      subtotal: 100,
+      taxAmount: 27,
+      total: 127,
+      items: [
+        {
+          ...base.items[0]!,
+          taxRate: 27,
+          taxAmount: 27,
+          total: 127,
+          taxComponents: [
+            {
+              componentKey: 'inc:8',
+              vatRateId: 'inc-rate',
+              taxKind: 'inc',
+              taxRate: 8,
+              taxableAmount: 100,
+              taxAmount: 8,
+              position: 1,
+            },
+            {
+              componentKey: 'iva:19',
+              vatRateId: 'iva-rate',
+              taxKind: 'iva',
+              taxRate: 19,
+              taxableAmount: 100,
+              taxAmount: 19,
+              position: 0,
+            },
+          ],
+        },
+      ],
+    });
+    const mixedParsed = parseDocument(mixedHtml);
+    expect(mixedHtml).toContain('IVA 19% + INC 8%');
+    expect(readSummaryRows(mixedParsed).map(row => row.label)).toEqual([
+      'Subtotal',
+      'IVA',
+      'INC',
+      'Total',
+    ]);
+
+    const legacyFallbackHtml = await buildQuotationReceiptHtml({
+      ...base,
+      subtotal: 100,
+      taxAmount: 8,
+      total: 108,
+      items: [
+        {
+          ...base.items[0]!,
+          taxKind: 'inc',
+          taxRate: 8,
+          taxAmount: 8,
+          taxComponents: [],
+          total: 108,
+        },
+      ],
+    });
+    expect(readSummaryRows(parseDocument(legacyFallbackHtml)).map(row => row.label)).toEqual([
+      'Subtotal',
+      'INC',
+      'Total',
+    ]);
+
+    const mismatchHtml = await buildQuotationReceiptHtml({
+      ...base,
+      subtotal: 100,
+      taxAmount: 27.01,
+      total: 127.01,
+      items: [
+        {
+          ...base.items[0]!,
+          taxRate: 27,
+          taxAmount: 27,
+          total: 127,
+          taxComponents: [
+            {
+              componentKey: 'iva:19',
+              vatRateId: 'iva-rate',
+              taxKind: 'iva',
+              taxRate: 19,
+              taxableAmount: 100,
+              taxAmount: 19,
+              position: 0,
+            },
+            {
+              componentKey: 'inc:8',
+              vatRateId: 'inc-rate',
+              taxKind: 'inc',
+              taxRate: 8,
+              taxableAmount: 100,
+              taxAmount: 8,
+              position: 1,
+            },
+          ],
+        },
+      ],
+    });
+    expect(readSummaryRows(parseDocument(mismatchHtml)).map(row => row.label)).toEqual([
+      'Subtotal',
+      'Tax',
+      'Total',
+    ]);
+  });
+
+  it('localiza etiquetas, estado, idioma HTML y pie de página en español con registro usted', async () => {
+    await i18next.changeLanguage('es');
+    const html = await buildQuotationReceiptHtml(
+      buildSplitQuotation({ overrides: { validUntil: null } })
+    );
+
+    expect(html).toContain('<html lang="es">');
+    expect(html).toContain('Cotización COT-000042');
+    expect(html).toContain('Datos de la cotización');
+    expect(html).toContain('Identificación tributaria 901.234.567-8');
+    expect(html).toContain('Enviada');
+    expect(html).toContain('Por favor confirme la vigencia con el vendedor.');
+    expect(html).toContain('Cotización informativa; no es un documento fiscal.');
+  });
+
+  it('distingue vigencia nula de vigencia ilegible sin desbordar fechas imposibles', async () => {
+    const nullValidityHtml = await buildQuotationReceiptHtml(
+      buildSplitQuotation({ overrides: { validUntil: null } })
+    );
+    expect(nullValidityHtml).toContain('Validity</span>\n                <span>—');
+    expect(nullValidityHtml).toContain('Please confirm validity with the vendor.');
+    expect(nullValidityHtml).not.toContain('Valid until ');
+
+    const impossibleValidityHtml = await buildQuotationReceiptHtml(
+      buildSplitQuotation({ overrides: { validUntil: '2026-02-30' } })
+    );
+    expect(impossibleValidityHtml).toContain('Validity date unavailable');
+    expect(impossibleValidityHtml).toContain('Please confirm validity with the vendor.');
+    expect(impossibleValidityHtml).not.toMatch(/Mar|03\/02\/2026|02\/03\/2026/);
+  });
+
+  it('muestra em-dash en impuesto por línea cuando la tasa es cero y Mostrador sin cliente', async () => {
+    const html = await buildQuotationReceiptHtml(
+      buildSplitQuotation({
+        unitPrice: 0,
+        discount: 0,
+        taxRate: 0,
+        overrides: { customerName: null },
+      })
+    );
+
     expect(html).toContain('<td class="item-tax">—</td>');
     expect(html).not.toContain('<td class="item-tax">0%</td>');
-  });
-
-  it('renders each frozen component instead of labeling a mixed rate as IVA', () => {
-    const line = buildQuotation().items[0]!;
-    const html = buildQuotationReceiptHtml(
-      buildQuotation({
-        items: [
-          {
-            ...line,
-            taxRate: 27,
-            taxAmount: 27,
-            taxComponents: [
-              {
-                componentKey: 'iva:19',
-                vatRateId: 'iva-rate',
-                taxKind: 'iva',
-                taxRate: 19,
-                taxableAmount: 100,
-                taxAmount: 19,
-                position: 0,
-              },
-              {
-                componentKey: 'inc:8',
-                vatRateId: 'inc-rate',
-                taxKind: 'inc',
-                taxRate: 8,
-                taxableAmount: 100,
-                taxAmount: 8,
-                position: 1,
-              },
-            ],
-          },
-        ],
-      })
-    );
-
-    expect(html).toContain('IVA 19% + INC 8%');
-    expect(html).not.toContain('IVA 27%');
-  });
-
-  it('omits the Discount row when the aggregate discount is zero', () => {
-    const html = buildQuotationReceiptHtml(buildQuotation({ discountAmount: 0 }));
-    expect(html).not.toContain('>Discount<');
-  });
-
-  it('falls back to Walk-in when no customer name is set', () => {
-    const html = buildQuotationReceiptHtml(buildQuotation({ customerName: null }));
     expect(html).toContain('Walk-in');
   });
 
-  it('includes the auto-print script only when autoPrint is true', () => {
-    const withAutoPrint = buildQuotationReceiptHtml(buildQuotation(), {
+  it('incluye el script de autoimpresión solo cuando autoPrint es verdadero', async () => {
+    const withAutoPrint = await buildQuotationReceiptHtml(buildSplitQuotation(), {
       autoPrint: true,
     });
-    const withoutAutoPrint = buildQuotationReceiptHtml(buildQuotation(), {
+    const withoutAutoPrint = await buildQuotationReceiptHtml(buildSplitQuotation(), {
       autoPrint: false,
     });
 
@@ -200,7 +480,7 @@ describe('quotationPrinter', () => {
     expect(withoutAutoPrint).not.toContain('window.print()');
   });
 
-  it('opens the browser print window synchronously to preserve user activation', async () => {
+  it('abre window.open de forma síncrona con ancho 700 cuando el namespace está cargado y carga namespaces en frío cuando no', async () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue({
       opener: null,
       location: { replace: vi.fn() },
@@ -209,23 +489,31 @@ describe('quotationPrinter', () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:quotation');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
 
-    const promise = printQuotationReceipt(buildQuotation());
+    const syncPromise = printQuotationReceipt(buildSplitQuotation());
     expect(openSpy).toHaveBeenCalledTimes(1);
-    await promise;
+    expect(openSpy.mock.calls[0]?.[2]).toContain('width=700');
+    await syncPromise;
+
+    openSpy.mockClear();
+    vi.spyOn(i18next, 'hasLoadedNamespace').mockReturnValue(false);
+    const loadSpy = vi.spyOn(i18next, 'loadNamespaces').mockResolvedValue(undefined);
+    const coldPromise = printQuotationReceipt(buildSplitQuotation());
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    await coldPromise;
+    expect(loadSpy).toHaveBeenCalledWith(['quotations', 'common']);
+    expect(openSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('throws a typed popupBlocked error when the browser blocks the print window', async () => {
+  it('maneja ventana bloqueada, error de escritorio y cancelación silenciosa del diálogo nativo', async () => {
     vi.spyOn(window, 'open').mockReturnValue(null);
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:quotation');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
 
-    await expect(printQuotationReceipt(buildQuotation())).rejects.toMatchObject({
+    await expect(printQuotationReceipt(buildSplitQuotation())).rejects.toMatchObject({
       name: 'QuotationPrintError',
       code: 'popupBlocked',
     } satisfies Partial<QuotationPrintError>);
-  });
 
-  it('throws a typed desktopBridgeFailed error when Electron printReceipt fails', async () => {
     window.electron = {
       printReceipt: vi.fn(async () => ({
         success: false,
@@ -233,9 +521,18 @@ describe('quotationPrinter', () => {
       })),
     } as unknown as typeof window.electron;
 
-    await expect(printQuotationReceipt(buildQuotation())).rejects.toMatchObject({
+    await expect(printQuotationReceipt(buildSplitQuotation())).rejects.toMatchObject({
       name: 'QuotationPrintError',
       code: 'desktopBridgeFailed',
     } satisfies Partial<QuotationPrintError>);
+
+    window.electron = {
+      printReceipt: vi.fn(async () => ({
+        success: false,
+        errorCode: 'PRINT_CANCELLED',
+      })),
+    } as unknown as typeof window.electron;
+
+    await expect(printQuotationReceipt(buildSplitQuotation())).resolves.toBeUndefined();
   });
 });

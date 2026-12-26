@@ -157,6 +157,7 @@
   "print": {
     "kicker": "Orden de compra",
     "title": "Orden de compra {{orderNumber}}",
+    "taxId": "Identificación tributaria {{value}}",
     "info": "Datos de la orden",
     "provider": "Proveedor",
     "site": "Sede",
