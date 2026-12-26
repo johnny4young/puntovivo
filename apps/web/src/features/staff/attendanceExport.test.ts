@@ -69,6 +69,8 @@ function reportFixture(): AttendanceExportReport {
           premiums: [{ code: 'co_day_overtime', multiplier: 1.25, seconds: 3_600 }],
           policyIds: ['CO-2026-42H'],
         },
+        hasOpenCashSession: false,
+        earliestLegalCloseAt: null,
       },
     ],
   };

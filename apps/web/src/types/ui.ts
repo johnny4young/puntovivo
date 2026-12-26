@@ -118,6 +118,7 @@ export type AuditLogAction =
   | 'account_recovery.policy_update'
   | 'employee_shift.clock_in'
   | 'employee_shift.clock_out'
+  | 'employee_shift.admin_close'
   | 'employee_shift.correct'
   // explicit employee break boundaries.
   | 'employee_shift_break.start'

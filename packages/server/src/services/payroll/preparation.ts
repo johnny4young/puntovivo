@@ -16,7 +16,12 @@ import { denyPayroll } from '../../application/payroll/errors.js';
 import { hashCanonicalInput } from '../idempotency/keyHasher.js';
 import { zonedWallTimeToIso } from '../labor/timezone.js';
 import { resolveTenantBusinessClock } from '../pharmacy/business-clock.js';
-import { loadPayrollAttendanceForUsers, type PayrollPreparedAttendance } from './attendance.js';
+import {
+  emptyAttendance,
+  loadPayrollAttendanceForUsers,
+  type PayrollOpenShiftRef,
+  type PayrollPreparedAttendance,
+} from './attendance.js';
 import { readTenantPayrollAnnualOverrides } from './annual-overrides.js';
 import { parsePayrollContractEvidence } from './contract-evidence.js';
 import { resolveColombiaPayrollPolicySegments } from './policy.js';
@@ -47,6 +52,8 @@ export interface PayrollPreparationEmployee {
   payBasis: 'hourly' | 'monthly' | null;
   derivedWorkedSeconds: number | null;
   attendanceBlockers: string[];
+  openShifts: PayrollOpenShiftRef[];
+  uncorrectedOverlongShiftIds: string[];
   configurationBlockers: PayrollPreparationBlocker[];
 }
 
@@ -105,17 +112,6 @@ function relatedLabels(
   return {
     users: new Map(userRows.map(row => [row.id, row])),
     sites: new Map(siteRows.map(row => [row.id, row])),
-  };
-}
-
-function emptyAttendance(): PayrollPreparedAttendance {
-  return {
-    workedSeconds: 0,
-    attendanceIds: [],
-    correctionVersions: {},
-    reconciliationIds: [],
-    sources: [],
-    blockers: [],
   };
 }
 
@@ -266,6 +262,7 @@ export function prepareRegularPayrollRunAuthority(
           : {
               workedSeconds: attendance.workedSeconds,
               blockers: attendance.blockers,
+              uncorrectedOverlongShiftIds: attendance.uncorrectedOverlongShiftIds,
               sources: attendance.sources.map(source => ({
                 kind: source.kind,
                 sourceId: source.sourceId,
@@ -285,6 +282,8 @@ export function prepareRegularPayrollRunAuthority(
       payBasis: contract?.payBasis ?? null,
       derivedWorkedSeconds: attendance?.workedSeconds ?? null,
       attendanceBlockers: attendance?.blockers ?? [],
+      openShifts: attendance?.openShifts ?? [],
+      uncorrectedOverlongShiftIds: attendance?.uncorrectedOverlongShiftIds ?? [],
       configurationBlockers: [...blockers].sort(),
     } satisfies PayrollPreparationEmployee;
   });
@@ -428,6 +427,8 @@ export function getAdjustmentPayrollRunPreparation(
         payBasis: contract?.terms.pay.basis ?? null,
         derivedWorkedSeconds: null,
         attendanceBlockers: [],
+        openShifts: [],
+        uncorrectedOverlongShiftIds: [],
         configurationBlockers: [...blockers].sort(),
       } satisfies PayrollPreparationEmployee;
     });

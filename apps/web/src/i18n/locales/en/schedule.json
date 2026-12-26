@@ -312,6 +312,31 @@
       "saving": "Saving…",
       "saved": "Attendance corrected",
       "saveError": "Attendance could not be corrected."
+    },
+    "adminClose": {
+      "action": "Close shift",
+      "title": "Close shift · {{employee}}",
+      "shiftContext": "{{site}} · Clocked in: {{clockedIn}}",
+      "openBreakNotice": "The active break started at {{startedAt}} will close automatically at this clock-out time.",
+      "openCashSessionNotice": "This employee has an open register. They must close or hand off the register before closing the shift.",
+      "overlongEscapeNotice": "This shift has evidence beyond 24 hours. It will close at the earliest legal instant and must be corrected before payroll recalculation.",
+      "endDate": "End date",
+      "endTime": "End time",
+      "reason": "Reason for closing",
+      "reasonPlaceholder": "Explain why this shift is being closed administratively.",
+      "reasonMinimum": "Enter at least 10 characters.",
+      "required": "This field is required.",
+      "cancel": "Cancel",
+      "submit": "Close shift",
+      "saving": "Closing…",
+      "saved": "Shift closed administratively",
+      "savedNeedsCorrection": "Shift closed. Correct the shift in Attendance before recalculating payroll.",
+      "saveError": "Shift could not be closed.",
+      "usersDeactivateWarning": "This user has an open shift at {{site}}. Deactivating without closing it will block payroll for the period.",
+      "usersCashSessionWarning": "This user has an open shift with an open register at {{site}}. You can deactivate the account, but the register must be closed or handed off before the shift can close.",
+      "usersDeactivatedOpenShift": "Account deactivated with an open shift still pending close.",
+      "usersDeactivatedCashSession": "Account deactivated. This cashier has an open register that must be closed or handed off before closing the shift.",
+      "usersCloseBlocked": "Open register: close or hand off the register before closing the shift"
     }
   }
 }

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
+import { useLocation } from 'react-router';
 import {
   AlertTriangle,
   CalendarCheck2,
@@ -65,7 +66,8 @@ const ScheduleShiftModal = lazy(() =>
 export function TeamSchedulePage() {
   const { t } = useTranslation('schedule');
   const { user } = useAuth();
-  const [view, setView] = useState<
+  const location = useLocation();
+  type ScheduleView =
     | 'schedule'
     | 'planActual'
     | 'employment'
@@ -73,8 +75,17 @@ export function TeamSchedulePage() {
     | 'timeOff'
     | 'availability'
     | 'plans'
-    | 'exchanges'
-  >('schedule');
+    | 'exchanges';
+  const [view, setView] = useState<ScheduleView>('schedule');
+  const [handledAttendanceKey, setHandledAttendanceKey] = useState<string | null>(
+    location.hash === '#attendance' ? location.key : null
+  );
+  if (location.hash === '#attendance' && handledAttendanceKey !== location.key) {
+    setHandledAttendanceKey(location.key);
+    if (view !== 'schedule') {
+      setView('schedule');
+    }
+  }
   return (
     <div className="space-y-5">
       <nav className="flex flex-wrap gap-2" aria-label={t('views.label')}>

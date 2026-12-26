@@ -1,9 +1,21 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
+import { AlertTriangle, Clock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
+import { useToast } from '@/components/feedback/ToastProvider';
 import { Button } from '@/components/ui';
+import { useAuth } from '@/features/auth/AuthProvider';
+import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { trpc } from '@/lib/trpc';
+import { useCriticalMutation } from '@/lib/useCriticalMutation';
+import { onErrorToast } from '@/lib/mutationHelpers';
 import { translateServerError } from '@/lib/translateServerError';
+import { formatAttendanceDateTime } from './attendanceFormat';
+import {
+  CloseEmployeeShiftModal,
+  type CloseEmployeeShiftFormValues,
+} from './CloseEmployeeShiftModal';
 import {
   parsePayrollMoney,
   payrollHoursToSeconds,
@@ -12,6 +24,8 @@ import {
   type PayrollRun,
   type PayrollSettlementInput,
 } from './payrollTypes';
+
+type PayrollOpenShiftRef = PayrollPreparationEmployee['openShifts'][number];
 
 type ReviewChoice = 'review_required' | 'applies' | 'does_not_apply';
 interface ConceptDraft {
@@ -159,7 +173,12 @@ export function PayrollRecalculationForm({
     reason: string
   ) => Promise<void>;
 }) {
-  const { t } = useTranslation(['payroll', 'errors', 'workforceErrors']);
+  const { t, i18n } = useTranslation(['payroll', 'errors', 'workforceErrors', 'schedule']);
+  const { user: currentUser } = useAuth();
+  const locale = useResolvedLocale();
+  const toast = useToast();
+  const utils = trpc.useUtils();
+  const activeLocale = i18n.resolvedLanguage ?? i18n.language;
   const preparation = trpc.workforce.payroll.runs.preparation.useQuery(
     { runId: run.id },
     { gcTime: 0, staleTime: 0 }
@@ -169,9 +188,38 @@ export function PayrollRecalculationForm({
   const [policyAcknowledged, setPolicyAcknowledged] = useState(false);
   const [reason, setReason] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [closingShift, setClosingShift] = useState<{
+    employeeName: string;
+    shift: PayrollOpenShiftRef;
+  } | null>(null);
+  const closeShiftMutation = useCriticalMutation('employeeShifts.closeForEmployee', {
+    onSuccess: async result => {
+      await Promise.all([
+        utils.workforce.payroll.runs.preparation.invalidate(),
+        utils.employeeShifts.attendance.list.invalidate(),
+        utils.users.list.invalidate(),
+      ]);
+      setClosingShift(null);
+      if (result.requiresCorrection) {
+        toast.warning({
+          title: t('schedule:attendance.adminClose.savedNeedsCorrection'),
+        });
+      } else {
+        toast.success({
+          title: t('schedule:attendance.adminClose.saved'),
+        });
+      }
+    },
+    onError: onErrorToast(toast, t, {
+      titleKey: 'schedule:attendance.adminClose.saveError',
+    }),
+  });
   const loading = preparation.isPending;
   const failure = preparation.error;
-  const attendanceBlocked = eligible.some(employee => employee.attendanceBlockers.length > 0);
+  const attendanceBlocked = eligible.some(
+    employee =>
+      employee.attendanceBlockers.length > 0 || employee.uncorrectedOverlongShiftIds.length > 0
+  );
   const preparationStale =
     preparation.data !== undefined && preparation.data.runVersion !== run.version;
 
@@ -213,345 +261,454 @@ export function PayrollRecalculationForm({
   }
 
   return (
-    <Modal
-      isOpen
-      title={t('runs.recalculate.title')}
-      size="xl"
-      onClose={onClose}
-      closeOnBackdrop={!saving}
-      closeOnEsc={!saving}
-      showCloseButton={!saving}
-      footer={
-        <>
-          <ModalButton disabled={saving} onClick={onClose}>
-            {t('actions.cancel')}
-          </ModalButton>
-          <ModalButton
-            disabled={
-              saving ||
-              loading ||
-              !!failure ||
-              !preparation.data?.ready ||
-              attendanceBlocked ||
-              preparationStale
-            }
-            onClick={submit}
-          >
-            {t(saving ? 'actions.saving' : 'runs.actions.recalculate')}
-          </ModalButton>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <div className="rounded-lg border border-warning-300 bg-warning-50 p-4 text-sm text-warning-900">
-          <p className="font-semibold">{t('runs.recalculate.noticeTitle')}</p>
-          <p className="mt-1">
-            {t(
-              run.kind === 'adjustment'
-                ? 'runs.recalculate.adjustmentNotice'
-                : 'runs.recalculate.notice'
-            )}
-          </p>
-        </div>
-        {loading && <p role="status">{t('actions.loading')}</p>}
-        {failure && (
-          <p role="alert" className="text-danger-700">
-            {translateServerError(failure, t, t('runs.loadError'))}
-          </p>
-        )}
-        {preparation.data && !preparation.data.ready && (
-          <p role="alert" className="text-warning-700">
-            {t('runs.recalculate.preparationBlocked')}
-          </p>
-        )}
-        {preparationStale && (
-          <p role="alert" className="text-warning-700">
-            {t('runs.recalculate.preparationStale')}
-          </p>
-        )}
-        {!loading && !failure && eligible.length === 0 && (
-          <p role="alert">{t('runs.recalculate.noEligible')}</p>
-        )}
-        {eligible.map(employee => {
-          const draft = draftFor(employee);
-          const monthly = employee.payBasis === 'monthly';
-          const configured = employee.configurationBlockers.length === 0;
-          const attendanceHoursAreAuthoritative =
-            !monthly && employee.derivedWorkedSeconds !== null;
-          return (
-            <article key={employee.userId} className="space-y-4 rounded-xl border border-line p-4">
-              <label className="flex items-start gap-3">
-                <input
-                  type="checkbox"
-                  checked={draft.selected}
-                  disabled={saving || run.kind === 'regular' || !configured}
-                  onChange={event =>
-                    update(employee.userId, employee, { selected: event.target.checked })
-                  }
-                />
-                <span>
-                  <span className="block font-semibold">
-                    {employee.userName ?? t('runs.recalculate.unknownEmployee')}
-                  </span>
-                  <span className="block text-xs text-secondary-500">
-                    {employee.siteName ?? t('runs.recalculate.unknownSite')}
-                    {employee.payBasis && (
-                      <> · {t(`runs.recalculate.basis.${employee.payBasis}`)}</>
+    <>
+      <Modal
+        isOpen={closingShift === null}
+        title={t('runs.recalculate.title')}
+        size="xl"
+        onClose={onClose}
+        closeOnBackdrop={!saving}
+        closeOnEsc={!saving}
+        showCloseButton={!saving}
+        footer={
+          <>
+            <ModalButton disabled={saving} onClick={onClose}>
+              {t('actions.cancel')}
+            </ModalButton>
+            <ModalButton
+              disabled={
+                saving ||
+                loading ||
+                !!failure ||
+                !preparation.data?.ready ||
+                attendanceBlocked ||
+                preparationStale
+              }
+              onClick={submit}
+            >
+              {t(saving ? 'actions.saving' : 'runs.actions.recalculate')}
+            </ModalButton>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="rounded-lg border border-warning-300 bg-warning-50 p-4 text-sm text-warning-900">
+            <p className="font-semibold">{t('runs.recalculate.noticeTitle')}</p>
+            <p className="mt-1">
+              {t(
+                run.kind === 'adjustment'
+                  ? 'runs.recalculate.adjustmentNotice'
+                  : 'runs.recalculate.notice'
+              )}
+            </p>
+          </div>
+          {loading && <p role="status">{t('actions.loading')}</p>}
+          {failure && (
+            <p role="alert" className="text-danger-700">
+              {translateServerError(failure, t, t('runs.loadError'))}
+            </p>
+          )}
+          {preparation.data && !preparation.data.ready && (
+            <p role="alert" className="text-warning-700">
+              {t('runs.recalculate.preparationBlocked')}
+            </p>
+          )}
+          {preparationStale && (
+            <p role="alert" className="text-warning-700">
+              {t('runs.recalculate.preparationStale')}
+            </p>
+          )}
+          {!loading && !failure && eligible.length === 0 && (
+            <p role="alert">{t('runs.recalculate.noEligible')}</p>
+          )}
+          {eligible.map(employee => {
+            const draft = draftFor(employee);
+            const monthly = employee.payBasis === 'monthly';
+            const configured = employee.configurationBlockers.length === 0;
+            const attendanceHoursAreAuthoritative =
+              !monthly && employee.derivedWorkedSeconds !== null;
+            return (
+              <article
+                key={employee.userId}
+                className="space-y-4 rounded-xl border border-line p-4"
+              >
+                <label className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={draft.selected}
+                    disabled={saving || run.kind === 'regular' || !configured}
+                    onChange={event =>
+                      update(employee.userId, employee, { selected: event.target.checked })
+                    }
+                  />
+                  <span>
+                    <span className="block font-semibold">
+                      {employee.userName ?? t('runs.recalculate.unknownEmployee')}
+                    </span>
+                    <span className="block text-xs text-secondary-500">
+                      {employee.siteName ?? t('runs.recalculate.unknownSite')}
+                      {employee.payBasis && (
+                        <> · {t(`runs.recalculate.basis.${employee.payBasis}`)}</>
+                      )}
+                    </span>
+                    {(employee.userActive === false || employee.siteActive === false) && (
+                      <span className="block text-xs text-warning-700">
+                        {t('runs.recalculate.historicalInactive')}
+                      </span>
                     )}
                   </span>
-                  {(employee.userActive === false || employee.siteActive === false) && (
-                    <span className="block text-xs text-warning-700">
-                      {t('runs.recalculate.historicalInactive')}
-                    </span>
-                  )}
-                </span>
-              </label>
-              {!configured && (
-                <div role="alert" className="text-sm text-danger-700">
-                  <p>{t('runs.recalculate.employeeConfigurationBlocked')}</p>
-                  <ul className="mt-1 list-disc pl-5">
-                    {employee.configurationBlockers.map(blocker => (
-                      <li key={blocker}>
-                        {t(`runs.recalculate.configurationBlockers.${blocker}`)}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {employee.attendanceBlockers.length > 0 && (
-                <div role="alert" className="text-sm text-danger-700">
-                  <p>{t('runs.recalculate.attendanceBlocked')}</p>
-                  <ul className="mt-1 list-disc pl-5">
-                    {employee.attendanceBlockers.map(blocker => (
-                      <li key={blocker}>{t(`runs.blockerLabels.${blocker}`)}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {employee.payBasis === 'hourly' && employee.derivedWorkedSeconds !== null && (
-                <p className="text-sm text-secondary-600">
-                  {t('runs.recalculate.derivedWorkedHours', {
-                    hours: employee.derivedWorkedSeconds / 3600,
-                  })}
-                </p>
-              )}
-              {draft.selected && configured && (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="block">
-                    <span className="label">
-                      {t(monthly ? 'runs.recalculate.payrollDays' : 'runs.recalculate.workedHours')}
-                    </span>
-                    <input
-                      className="input mt-1"
-                      inputMode="decimal"
-                      value={
-                        monthly
-                          ? draft.payrollDays
-                          : attendanceHoursAreAuthoritative
-                            ? String(employee.derivedWorkedSeconds! / 3600)
-                            : draft.workedHours
-                      }
-                      disabled={saving || attendanceHoursAreAuthoritative}
-                      onChange={event =>
-                        update(
-                          employee.userId,
-                          employee,
-                          monthly
-                            ? { payrollDays: event.target.value }
-                            : { workedHours: event.target.value }
-                        )
-                      }
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="label">{t('runs.recalculate.classification')}</span>
-                    <select
-                      className="input mt-1"
-                      value={draft.employeeClassification}
-                      disabled={saving}
-                      onChange={event =>
-                        update(employee.userId, employee, {
-                          employeeClassification: event.target
-                            .value as EmployeeDraft['employeeClassification'],
-                        })
-                      }
-                    >
-                      {(['review_required', 'private_cst', 'unsupported'] as const).map(value => (
-                        <option key={value} value={value}>
-                          {t(`runs.recalculate.classifications.${value}`)}
-                        </option>
+                </label>
+                {!configured && (
+                  <div role="alert" className="text-sm text-danger-700">
+                    <p>{t('runs.recalculate.employeeConfigurationBlocked')}</p>
+                    <ul className="mt-1 list-disc pl-5">
+                      {employee.configurationBlockers.map(blocker => (
+                        <li key={blocker}>
+                          {t(`runs.recalculate.configurationBlockers.${blocker}`)}
+                        </li>
                       ))}
-                    </select>
-                  </label>
-                  <ReviewSelect
-                    label={t('runs.recalculate.contributionExemption')}
-                    value={draft.contributionExemption}
-                    disabled={saving}
-                    onChange={value =>
-                      update(employee.userId, employee, { contributionExemption: value })
-                    }
-                    t={t}
-                  />
-                  <label className="block">
-                    <span className="label">{t('runs.recalculate.contributionBase')}</span>
-                    <input
-                      className="input mt-1"
-                      inputMode="decimal"
-                      value={draft.contributionBaseAmount}
-                      disabled={saving}
-                      onChange={event =>
-                        update(employee.userId, employee, {
-                          contributionBaseAmount: event.target.value,
-                        })
-                      }
-                    />
-                  </label>
-                  <ReviewSelect
-                    label={t('runs.recalculate.transportAssistance')}
-                    value={draft.transportAssistance}
-                    disabled={saving}
-                    onChange={value =>
-                      update(employee.userId, employee, { transportAssistance: value })
-                    }
-                    t={t}
-                  />
-                  <label className="block">
-                    <span className="label">{t('runs.recalculate.withholding')}</span>
-                    <select
-                      className="input mt-1"
-                      value={draft.withholdingStatus}
-                      disabled={saving}
-                      onChange={event =>
-                        update(employee.userId, employee, {
-                          withholdingStatus: event.target
-                            .value as EmployeeDraft['withholdingStatus'],
-                        })
-                      }
+                    </ul>
+                  </div>
+                )}
+                {employee.attendanceBlockers.length > 0 && (
+                  <div role="alert" className="space-y-2 text-sm text-danger-700">
+                    <p>{t('runs.recalculate.attendanceBlocked')}</p>
+                    <ul className="mt-1 list-disc pl-5">
+                      {employee.attendanceBlockers.map(blocker => (
+                        <li key={blocker}>{t(`runs.blockerLabels.${blocker}`)}</li>
+                      ))}
+                    </ul>
+                    {employee.openShifts.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        {employee.userId === currentUser?.id ? (
+                          <p className="text-xs font-medium text-warning-800">
+                            {t('runs.recalculate.selfCloseOpenShiftNotice')}
+                          </p>
+                        ) : (
+                          employee.openShifts.map(shift => (
+                            <div
+                              key={shift.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-300 bg-warning-50 px-3 py-2 text-xs text-warning-900"
+                            >
+                              <span>
+                                {t('runs.recalculate.openShiftSummary', {
+                                  site: shift.siteName || (employee.siteName ?? ''),
+                                  clockedIn: formatAttendanceDateTime(
+                                    shift.clockedInAt,
+                                    locale.timezone,
+                                    activeLocale
+                                  ),
+                                })}
+                              </span>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="compact"
+                                onClick={() => {
+                                  closeShiftMutation.reset();
+                                  setClosingShift({
+                                    employeeName:
+                                      employee.userName ?? t('runs.recalculate.unknownEmployee'),
+                                    shift,
+                                  });
+                                }}
+                              >
+                                <Clock aria-hidden="true" />
+                                {t('runs.recalculate.closeOpenShift')}
+                              </Button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {employee.uncorrectedOverlongShiftIds.length > 0 && (
+                  <div
+                    role="alert"
+                    data-testid={`payroll-overlong-warning-${employee.userId}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-300 bg-warning-50 p-3 text-sm text-warning-900"
+                  >
+                    <span className="flex items-start gap-2">
+                      <AlertTriangle
+                        className="mt-0.5 h-4 w-4 shrink-0 text-warning-700"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {t('runs.recalculate.overlongShiftWarning', {
+                          employee: employee.userName ?? t('runs.recalculate.unknownEmployee'),
+                        })}
+                      </span>
+                    </span>
+                    <Link
+                      to="/schedule#attendance"
+                      onClick={onClose}
+                      className="text-xs font-semibold text-warning-950 underline underline-offset-2"
                     >
-                      <option value="review_required">
-                        {t('runs.recalculate.reviewRequired')}
-                      </option>
-                      <option value="complete">{t('runs.recalculate.reviewComplete')}</option>
-                    </select>
-                  </label>
-                  {draft.withholdingStatus === 'complete' && (
+                      {t('runs.recalculate.correctAttendanceLink')}
+                    </Link>
+                  </div>
+                )}
+                {employee.payBasis === 'hourly' && employee.derivedWorkedSeconds !== null && (
+                  <p className="text-sm text-secondary-600">
+                    {t('runs.recalculate.derivedWorkedHours', {
+                      hours: employee.derivedWorkedSeconds / 3600,
+                    })}
+                  </p>
+                )}
+                {draft.selected && configured && (
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <label className="block">
-                      <span className="label">{t('runs.recalculate.withholdingAmount')}</span>
+                      <span className="label">
+                        {t(
+                          monthly ? 'runs.recalculate.payrollDays' : 'runs.recalculate.workedHours'
+                        )}
+                      </span>
                       <input
                         className="input mt-1"
                         inputMode="decimal"
-                        value={draft.withholdingAmount}
-                        disabled={saving}
+                        value={
+                          monthly
+                            ? draft.payrollDays
+                            : attendanceHoursAreAuthoritative
+                              ? String(employee.derivedWorkedSeconds! / 3600)
+                              : draft.workedHours
+                        }
+                        disabled={saving || attendanceHoursAreAuthoritative}
                         onChange={event =>
-                          update(employee.userId, employee, {
-                            withholdingAmount: event.target.value,
-                          })
+                          update(
+                            employee.userId,
+                            employee,
+                            monthly
+                              ? { payrollDays: event.target.value }
+                              : { workedHours: event.target.value }
+                          )
                         }
                       />
                     </label>
-                  )}
-                  {(
-                    [
-                      ['holidayCalendarReviewed', 'runs.recalculate.holidayReviewed'],
-                      ['employeeRestDayReviewed', 'runs.recalculate.restDayReviewed'],
-                      ['benefitsReviewed', 'runs.recalculate.benefitsReviewed'],
-                    ] as const
-                  ).map(([field, label]) => (
-                    <label key={field} className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        checked={draft[field]}
+                    <label className="block">
+                      <span className="label">{t('runs.recalculate.classification')}</span>
+                      <select
+                        className="input mt-1"
+                        value={draft.employeeClassification}
                         disabled={saving}
                         onChange={event =>
                           update(employee.userId, employee, {
-                            [field]: event.target.checked,
-                          })
-                        }
-                      />
-                      {t(label)}
-                    </label>
-                  ))}
-                  <label className="block sm:col-span-2 lg:col-span-3">
-                    <span className="label">{t('runs.recalculate.reviewReason')}</span>
-                    <textarea
-                      className="input mt-1 min-h-20"
-                      maxLength={500}
-                      value={draft.reviewReason}
-                      disabled={saving}
-                      onChange={event =>
-                        update(employee.userId, employee, {
-                          reviewReason: event.target.value,
-                        })
-                      }
-                    />
-                  </label>
-                  <div className="space-y-3 sm:col-span-2 lg:col-span-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <h4 className="font-medium">{t('runs.recalculate.manualConcepts')}</h4>
-                      <Button
-                        variant="outline"
-                        size="compact"
-                        disabled={saving || draft.concepts.length >= 100}
-                        onClick={() =>
-                          update(employee.userId, employee, {
-                            concepts: [...draft.concepts, conceptDraft()],
+                            employeeClassification: event.target
+                              .value as EmployeeDraft['employeeClassification'],
                           })
                         }
                       >
-                        {t('runs.recalculate.addConcept')}
-                      </Button>
-                    </div>
-                    {draft.concepts.map(concept => (
-                      <ConceptFields
-                        key={concept.key}
-                        concept={concept}
+                        {(['review_required', 'private_cst', 'unsupported'] as const).map(value => (
+                          <option key={value} value={value}>
+                            {t(`runs.recalculate.classifications.${value}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <ReviewSelect
+                      label={t('runs.recalculate.contributionExemption')}
+                      value={draft.contributionExemption}
+                      disabled={saving}
+                      onChange={value =>
+                        update(employee.userId, employee, { contributionExemption: value })
+                      }
+                      t={t}
+                    />
+                    <label className="block">
+                      <span className="label">{t('runs.recalculate.contributionBase')}</span>
+                      <input
+                        className="input mt-1"
+                        inputMode="decimal"
+                        value={draft.contributionBaseAmount}
                         disabled={saving}
-                        onChange={next =>
+                        onChange={event =>
                           update(employee.userId, employee, {
-                            concepts: draft.concepts.map(item =>
-                              item.key === concept.key ? next : item
-                            ),
-                          })
-                        }
-                        onRemove={() =>
-                          update(employee.userId, employee, {
-                            concepts: draft.concepts.filter(item => item.key !== concept.key),
+                            contributionBaseAmount: event.target.value,
                           })
                         }
                       />
+                    </label>
+                    <ReviewSelect
+                      label={t('runs.recalculate.transportAssistance')}
+                      value={draft.transportAssistance}
+                      disabled={saving}
+                      onChange={value =>
+                        update(employee.userId, employee, { transportAssistance: value })
+                      }
+                      t={t}
+                    />
+                    <label className="block">
+                      <span className="label">{t('runs.recalculate.withholding')}</span>
+                      <select
+                        className="input mt-1"
+                        value={draft.withholdingStatus}
+                        disabled={saving}
+                        onChange={event =>
+                          update(employee.userId, employee, {
+                            withholdingStatus: event.target
+                              .value as EmployeeDraft['withholdingStatus'],
+                          })
+                        }
+                      >
+                        <option value="review_required">
+                          {t('runs.recalculate.reviewRequired')}
+                        </option>
+                        <option value="complete">{t('runs.recalculate.reviewComplete')}</option>
+                      </select>
+                    </label>
+                    {draft.withholdingStatus === 'complete' && (
+                      <label className="block">
+                        <span className="label">{t('runs.recalculate.withholdingAmount')}</span>
+                        <input
+                          className="input mt-1"
+                          inputMode="decimal"
+                          value={draft.withholdingAmount}
+                          disabled={saving}
+                          onChange={event =>
+                            update(employee.userId, employee, {
+                              withholdingAmount: event.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                    {(
+                      [
+                        ['holidayCalendarReviewed', 'runs.recalculate.holidayReviewed'],
+                        ['employeeRestDayReviewed', 'runs.recalculate.restDayReviewed'],
+                        ['benefitsReviewed', 'runs.recalculate.benefitsReviewed'],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <label key={field} className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={draft[field]}
+                          disabled={saving}
+                          onChange={event =>
+                            update(employee.userId, employee, {
+                              [field]: event.target.checked,
+                            })
+                          }
+                        />
+                        {t(label)}
+                      </label>
                     ))}
+                    <label className="block sm:col-span-2 lg:col-span-3">
+                      <span className="label">{t('runs.recalculate.reviewReason')}</span>
+                      <textarea
+                        className="input mt-1 min-h-20"
+                        maxLength={500}
+                        value={draft.reviewReason}
+                        disabled={saving}
+                        onChange={event =>
+                          update(employee.userId, employee, {
+                            reviewReason: event.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                    <div className="space-y-3 sm:col-span-2 lg:col-span-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <h4 className="font-medium">{t('runs.recalculate.manualConcepts')}</h4>
+                        <Button
+                          variant="outline"
+                          size="compact"
+                          disabled={saving || draft.concepts.length >= 100}
+                          onClick={() =>
+                            update(employee.userId, employee, {
+                              concepts: [...draft.concepts, conceptDraft()],
+                            })
+                          }
+                        >
+                          {t('runs.recalculate.addConcept')}
+                        </Button>
+                      </div>
+                      {draft.concepts.map(concept => (
+                        <ConceptFields
+                          key={concept.key}
+                          concept={concept}
+                          disabled={saving}
+                          onChange={next =>
+                            update(employee.userId, employee, {
+                              concepts: draft.concepts.map(item =>
+                                item.key === concept.key ? next : item
+                              ),
+                            })
+                          }
+                          onRemove={() =>
+                            update(employee.userId, employee, {
+                              concepts: draft.concepts.filter(item => item.key !== concept.key),
+                            })
+                          }
+                        />
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
-            </article>
-          );
-        })}
-        <label className="flex items-start gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={policyAcknowledged}
-            disabled={saving}
-            onChange={event => setPolicyAcknowledged(event.target.checked)}
-          />
-          {t('runs.recalculate.policyAcknowledged')}
-        </label>
-        <label className="block">
-          <span className="label">{t('fields.reason')}</span>
-          <textarea
-            className="input mt-1 min-h-24"
-            maxLength={500}
-            value={reason}
-            disabled={saving}
-            onChange={event => setReason(event.target.value)}
-          />
-        </label>
-        {(validationError || error) && (
-          <p role="alert" className="text-danger-700">
-            {validationError ?? error}
-          </p>
-        )}
-      </div>
-    </Modal>
+                )}
+              </article>
+            );
+          })}
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={policyAcknowledged}
+              disabled={saving}
+              onChange={event => setPolicyAcknowledged(event.target.checked)}
+            />
+            {t('runs.recalculate.policyAcknowledged')}
+          </label>
+          <label className="block">
+            <span className="label">{t('fields.reason')}</span>
+            <textarea
+              className="input mt-1 min-h-24"
+              maxLength={500}
+              value={reason}
+              disabled={saving}
+              onChange={event => setReason(event.target.value)}
+            />
+          </label>
+          {(validationError || error) && (
+            <p role="alert" className="text-danger-700">
+              {validationError ?? error}
+            </p>
+          )}
+        </div>
+      </Modal>
+      {closingShift && (
+        <CloseEmployeeShiftModal
+          key={closingShift.shift.id}
+          isOpen
+          isSaving={closeShiftMutation.isPending}
+          employeeName={closingShift.employeeName}
+          siteName={closingShift.shift.siteName}
+          clockedInAt={closingShift.shift.clockedInAt}
+          hasOpenBreak={closingShift.shift.hasOpenBreak}
+          openBreakStartedAt={closingShift.shift.openBreakStartedAt}
+          hasOpenCashSession={closingShift.shift.hasOpenCashSession}
+          earliestLegalCloseAt={closingShift.shift.earliestLegalCloseAt}
+          timeZone={locale.timezone}
+          error={
+            closeShiftMutation.error
+              ? translateServerError(
+                  closeShiftMutation.error,
+                  t,
+                  t('schedule:attendance.adminClose.saveError')
+                )
+              : null
+          }
+          onClose={() => setClosingShift(null)}
+          onSubmit={(values: CloseEmployeeShiftFormValues) => {
+            closeShiftMutation.mutate({
+              employeeShiftId: closingShift.shift.id,
+              endDate: values.endDate,
+              endTime: values.endTime,
+              reason: values.reason,
+            });
+          }}
+        />
+      )}
+    </>
   );
 }
 

@@ -10,6 +10,15 @@ export const clockOutEmployeeShiftInput = z.object({}).strict();
 
 const localDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 const localTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a 24-hour HH:mm time');
+
+export const closeEmployeeShiftForEmployeeInput = z
+  .object({
+    employeeShiftId: z.string().trim().min(1),
+    endDate: localDate,
+    endTime: localTime,
+    reason: z.string().trim().min(10).max(500),
+  })
+  .strict();
 const scheduleNotes = z.string().trim().max(500).nullable().optional();
 
 const scheduleWindowFields = {
@@ -165,6 +174,7 @@ export const listLaborCostInput = exportEmployeeAttendanceInput;
 
 export type ClockInEmployeeShiftInput = z.infer<typeof clockInEmployeeShiftInput>;
 export type ClockOutEmployeeShiftInput = z.infer<typeof clockOutEmployeeShiftInput>;
+export type CloseEmployeeShiftForEmployeeInput = z.infer<typeof closeEmployeeShiftForEmployeeInput>;
 export type ListScheduledShiftsInput = z.infer<typeof listScheduledShiftsInput>;
 export type CreateScheduledShiftInput = z.infer<typeof createScheduledShiftInput>;
 export type UpdateScheduledShiftInput = z.infer<typeof updateScheduledShiftInput>;

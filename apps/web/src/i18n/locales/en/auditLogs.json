@@ -118,6 +118,7 @@
     "account_recovery.policy_update": "Account recovery policy updated",
     "employee_shift.clock_in": "Employee clocked in",
     "employee_shift.clock_out": "Employee clocked out",
+    "employee_shift.admin_close": "Employee shift closed administratively",
     "scheduled_shift.create": "Scheduled shift created",
     "scheduled_shift.update": "Scheduled shift updated",
     "scheduled_shift.cancel": "Scheduled shift cancelled",
@@ -425,7 +426,9 @@
     "aiAnomaly": "{{kind}} · {{severity}} · distance {{distance}}",
     "deviceRevoke": "{{name}} revoked",
     "discountSuggested": "-{{pct}}% for {{product}} (lot {{lot}})",
-    "discountSuggestionDismissed": "Dismissed -{{pct}}% for {{product}} (lot {{lot}})"
+    "discountSuggestionDismissed": "Dismissed -{{pct}}% for {{product}} (lot {{lot}})",
+    "employeeShiftAdminClose": "{{employeeName}} — {{reason}}",
+    "employeeShiftAdminCloseNoReason": "{{employeeName}}"
   },
   "chain": {
     "verify": "Verify integrity",

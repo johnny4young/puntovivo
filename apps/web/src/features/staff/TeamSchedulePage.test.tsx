@@ -1,10 +1,14 @@
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, useNavigate } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render as rtlRender } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within, act, fireEvent } from '@/test/utils';
 import { calendarDateAt, startOfWeek } from './scheduleDate';
 import i18next from '@/i18n';
 
 const mocks = vi.hoisted(() => ({
+  userRole: 'manager' as 'manager' | 'admin',
   create: vi.fn(),
   failure: null as unknown,
   toastError: vi.fn(),
@@ -120,7 +124,11 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/features/auth/AuthProvider', () => ({
-  useAuth: () => ({ user: { id: 'manager-1', tenantId: 'tenant-1', role: 'manager' } }),
+  useAuth: () => ({ user: { id: 'manager-1', tenantId: 'tenant-1', role: mocks.userRole } }),
+}));
+
+vi.mock('./PayrollPanel', () => ({
+  PayrollPanel: () => <div data-testid="payroll-panel-stub">Payroll stub</div>,
 }));
 
 vi.mock('@/lib/useCriticalMutation', () => ({
@@ -452,5 +460,127 @@ describe('TeamSchedulePage', () => {
 
     expect(screen.getByText(/Schedule setup is incomplete|Falta configurar/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Add shift|Agregar turno/ })).toBeDisabled();
+  });
+
+  it('mantiene la pestana de horarios con ancla #attendance al navegar desde nomina y al limpiar el hash', async () => {
+    mocks.userRole = 'admin';
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+
+    function Harness() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button type="button" onClick={() => void navigate('/schedule#attendance')}>
+            ir-asistencia
+          </button>
+          <button type="button" onClick={() => void navigate('/schedule')}>
+            limpiar-hash
+          </button>
+          <TeamSchedulePage />
+        </>
+      );
+    }
+
+    try {
+      rtlRender(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/schedule']}>
+            <Harness />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      const payrollTab = screen.getByRole('button', { name: /Pre-payroll|Pre-nómina/ });
+      const scheduleTab = screen.getByRole('button', {
+        name: /Schedule and attendance|Horario y asistencia/,
+      });
+
+      await user.click(payrollTab);
+      expect(await screen.findByTestId('payroll-panel-stub')).toBeInTheDocument();
+      expect(payrollTab).toHaveAttribute('aria-pressed', 'true');
+
+      // Navegar a /schedule#attendance cambia a horario y renderiza la seccion #attendance
+      await user.click(screen.getByRole('button', { name: 'ir-asistencia' }));
+      expect(scheduleTab).toHaveAttribute('aria-pressed', 'true');
+      const attendancePanel = await screen.findByTestId('team-attendance-panel');
+      expect(attendancePanel).toHaveAttribute('id', 'attendance');
+
+      // Limpiar el hash (/schedule) no debe revertir la pestana de vuelta a nomina
+      await user.click(screen.getByRole('button', { name: 'limpiar-hash' }));
+      expect(scheduleTab).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByTestId('payroll-panel-stub')).not.toBeInTheDocument();
+    } finally {
+      mocks.userRole = 'manager';
+    }
+  });
+
+  it('desplaza a #attendance una sola vez y no repite el scroll al cambiar de semana ni volver a la pestana', async () => {
+    mocks.userRole = 'admin';
+    const user = userEvent.setup();
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+
+    function Harness() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button type="button" onClick={() => void navigate('/schedule#attendance')}>
+            ir-asistencia
+          </button>
+          <TeamSchedulePage />
+        </>
+      );
+    }
+
+    try {
+      rtlRender(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/schedule']}>
+            <Harness />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      const payrollTab = screen.getByRole('button', { name: /Pre-payroll|Pre-nómina/ });
+      const scheduleTab = screen.getByRole('button', {
+        name: /Schedule and attendance|Horario y asistencia/,
+      });
+
+      await user.click(payrollTab);
+      expect(await screen.findByTestId('payroll-panel-stub')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'ir-asistencia' }));
+      expect(await screen.findByTestId('team-attendance-panel')).toBeInTheDocument();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // Cambiar de semana remonta TeamAttendancePanel pero no debe volver a desplazar la vista
+      await user.click(screen.getByRole('button', { name: /Previous|Anterior/ }));
+      expect(await screen.findByTestId('team-attendance-panel')).toBeInTheDocument();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // Cambiar a nomina y volver a horarios tampoco debe disparar scrollIntoView de nuevo
+      await user.click(payrollTab);
+      expect(await screen.findByTestId('payroll-panel-stub')).toBeInTheDocument();
+      await user.click(scheduleTab);
+      expect(await screen.findByTestId('team-attendance-panel')).toBeInTheDocument();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // Volver a pulsar el enlace #attendance desde nomina si desplaza de nuevo
+      await user.click(payrollTab);
+      expect(await screen.findByTestId('payroll-panel-stub')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'ir-asistencia' }));
+      expect(await screen.findByTestId('team-attendance-panel')).toBeInTheDocument();
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      mocks.userRole = 'manager';
+    }
   });
 });

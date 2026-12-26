@@ -345,6 +345,7 @@ historical intent. Generic transports never contain names, rule bodies or notes.
 
 - `employeeShifts.clockIn` (start the authenticated employee's shift)
 - `employeeShifts.clockOut` (close the authenticated employee's open shift)
+- `employeeShifts.closeForEmployee` (administratively close another employee's open shift and active break)
 - `employeeShifts.breaks.start` (start an explicit rest interval)
 - `employeeShifts.breaks.end` (close the authenticated employee's active rest interval)
 - `employeeShifts.schedule.create` (create an immediately effective durable shift)

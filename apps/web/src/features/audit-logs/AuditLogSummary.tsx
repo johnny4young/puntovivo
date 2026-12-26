@@ -30,6 +30,27 @@ export function AuditLogSummary({ entry }: { entry: AuditLogEntry }) {
     return <span className="text-sm text-secondary-700">{t('summary.migrationFinished')}</span>;
   }
 
+  if (entry.action === 'employee_shift.admin_close') {
+    const employeeName =
+      entry.metadata && typeof entry.metadata.employeeName === 'string'
+        ? entry.metadata.employeeName.trim()
+        : '';
+    const reason =
+      entry.metadata && typeof entry.metadata.reason === 'string'
+        ? entry.metadata.reason.trim()
+        : '';
+    if (!employeeName) {
+      return <span className="text-sm text-secondary-500">—</span>;
+    }
+    return (
+      <span className="text-sm text-secondary-700">
+        {reason
+          ? t('summary.employeeShiftAdminClose', { employeeName, reason })
+          : t('summary.employeeShiftAdminCloseNoReason', { employeeName })}
+      </span>
+    );
+  }
+
   if (isBarcodeMigrationEntry(entry)) {
     const barcode = entry.before?.barcode;
     return (

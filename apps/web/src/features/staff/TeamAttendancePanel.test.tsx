@@ -1,6 +1,6 @@
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@/test/utils';
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/utils';
 
 const mocks = vi.hoisted(() => ({
   input: null as unknown,
@@ -9,11 +9,22 @@ const mocks = vi.hoisted(() => ({
   refetch: vi.fn(),
   exportRefetch: vi.fn(),
   invalidate: vi.fn(),
+  usersInvalidate: vi.fn(),
+  payrollPrepInvalidate: vi.fn(),
   correctionMutate: vi.fn(),
+  closeShiftMutate: vi.fn(),
+  closeShiftOptions: null as {
+    onSuccess?: (result: { requiresCorrection: boolean }) => void;
+    onError?: (error: unknown) => void;
+  } | null,
+  closeShiftMutation: { isPending: false, error: null as unknown },
+  currentUser: { id: 'manager-1', role: 'manager' as const, email: 'manager@example.com' },
   buildCsv: vi.fn(() => '\uFEFFcsv-data'),
   buildWorkbook: vi.fn(async () => new Uint8Array([1, 2, 3])),
   downloadFile: vi.fn(),
   toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
+  toastError: vi.fn(),
   correctionMutation: { isPending: false },
   historyQuery: {
     data: [] as Array<{
@@ -109,6 +120,8 @@ const mocks = vi.hoisted(() => ({
               createdByName: string;
               createdAt: string;
             };
+            hasOpenCashSession: boolean;
+            earliestLegalCloseAt: string | null;
           }>;
         },
     isPending: false,
@@ -117,10 +130,18 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@/features/auth/AuthProvider', () => ({
+  useAuth: () => ({ user: mocks.currentUser }),
+}));
+
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({
       employeeShifts: { attendance: { list: { invalidate: mocks.invalidate } } },
+      users: { list: { invalidate: mocks.usersInvalidate } },
+      workforce: {
+        payroll: { runs: { preparation: { invalidate: mocks.payrollPrepInvalidate } } },
+      },
     }),
     employeeShifts: {
       attendance: {
@@ -165,14 +186,37 @@ vi.mock('./attendanceExport', () => ({
 }));
 
 vi.mock('@/lib/useCriticalMutation', () => ({
-  useCriticalMutation: () => ({
-    mutate: mocks.correctionMutate,
-    isPending: mocks.correctionMutation.isPending,
-  }),
+  useCriticalMutation: (
+    path: string,
+    options?: {
+      onSuccess?: (result: { requiresCorrection: boolean }) => void;
+      onError?: (error: unknown) => void;
+    }
+  ) => {
+    if (path === 'employeeShifts.closeForEmployee') {
+      mocks.closeShiftOptions = options ?? null;
+      return {
+        mutate: mocks.closeShiftMutate,
+        isPending: mocks.closeShiftMutation.isPending,
+        error: mocks.closeShiftMutation.error,
+        reset: vi.fn(),
+      };
+    }
+    return {
+      mutate: mocks.correctionMutate,
+      isPending: mocks.correctionMutation.isPending,
+      error: null,
+      reset: vi.fn(),
+    };
+  },
 }));
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
-  useToast: () => ({ success: mocks.toastSuccess, error: vi.fn() }),
+  useToast: () => ({
+    success: mocks.toastSuccess,
+    warning: mocks.toastWarning,
+    error: mocks.toastError,
+  }),
 }));
 
 import { TeamAttendancePanel } from './TeamAttendancePanel';
@@ -247,6 +291,8 @@ function attendanceResult(): NonNullable<typeof mocks.query.data> {
           ],
         },
         correction: null,
+        hasOpenCashSession: false,
+        earliestLegalCloseAt: null,
       },
     ],
   };
@@ -256,7 +302,16 @@ beforeEach(() => {
   mocks.refetch.mockReset();
   mocks.exportRefetch.mockReset();
   mocks.invalidate.mockReset();
+  mocks.usersInvalidate.mockReset();
+  mocks.payrollPrepInvalidate.mockReset();
   mocks.correctionMutate.mockReset();
+  mocks.closeShiftMutate.mockReset();
+  mocks.closeShiftOptions = null;
+  mocks.closeShiftMutation = { isPending: false, error: null };
+  mocks.currentUser = { id: 'manager-1', role: 'manager', email: 'manager@example.com' };
+  mocks.toastSuccess.mockReset();
+  mocks.toastWarning.mockReset();
+  mocks.toastError.mockReset();
   mocks.buildCsv.mockClear();
   mocks.buildWorkbook.mockClear();
   mocks.downloadFile.mockReset();
@@ -486,5 +541,101 @@ describe('TeamAttendancePanel', () => {
       'accounting-attendance-handoff-2026-07-13-2026-07-20.xlsx'
     );
     expect(mocks.exportRefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('permite cerrar administrativamente un turno activo de otro empleado y oculta el boton en el turno propio', async () => {
+    const user = userEvent.setup();
+    const data = attendanceResult();
+    data.rows = [
+      {
+        ...data.rows[0]!,
+        id: 'shift-active-other',
+        userId: 'cashier-1',
+        userName: 'Ana Torres',
+        clockedInAt: '2026-07-10T13:00:00.000Z',
+        clockedOutAt: null,
+        status: 'active',
+        breaks: [
+          {
+            id: 'break-late',
+            employeeShiftId: 'shift-active-other',
+            startedAt: '2026-07-11T18:30:00.000Z',
+            endedAt: '2026-07-11T19:00:00.000Z',
+          },
+        ],
+        hasOpenCashSession: false,
+        earliestLegalCloseAt: '2026-07-11T19:00:00.000Z',
+      },
+      {
+        ...data.rows[0]!,
+        id: 'shift-active-self',
+        userId: 'manager-1',
+        userName: 'María López',
+        clockedOutAt: null,
+        status: 'active',
+        hasOpenCashSession: false,
+        earliestLegalCloseAt: '2026-07-14T13:00:00.001Z',
+      },
+    ];
+    mocks.query.data = data;
+
+    render(<TeamAttendancePanel fromDate="2026-07-10" toDate="2026-07-15" siteId="" enabled />);
+
+    const selfCard = screen.getByTestId('attendance-shift-shift-active-self');
+    expect(within(selfCard).queryByRole('button', { name: 'Close shift' })).not.toBeInTheDocument();
+
+    const otherCard = screen.getByTestId('attendance-shift-shift-active-other');
+    await user.click(within(otherCard).getByRole('button', { name: 'Close shift' }));
+
+    const dialog = await screen.findByRole('dialog');
+    // Prellenado con earliestLegalCloseAt (+30 h -> 2026-07-11 14:00 America/Bogota)
+    expect(within(dialog).getByLabelText('End date')).toHaveValue('2026-07-11');
+    expect(within(dialog).getByLabelText('End time')).toHaveValue('14:00');
+    await user.type(
+      within(dialog).getByLabelText('Reason for closing'),
+      'Employee forgot to clock out after completing shift.'
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Close shift' }));
+
+    expect(mocks.closeShiftMutate).toHaveBeenCalledWith({
+      employeeShiftId: 'shift-active-other',
+      endDate: '2026-07-11',
+      endTime: '14:00',
+      reason: 'Employee forgot to clock out after completing shift.',
+    });
+
+    await act(async () => {
+      await mocks.closeShiftOptions?.onSuccess?.({ requiresCorrection: true });
+    });
+    expect(mocks.toastWarning).toHaveBeenCalled();
+    expect(mocks.invalidate).toHaveBeenCalled();
+    expect(mocks.usersInvalidate).toHaveBeenCalled();
+    expect(mocks.payrollPrepInvalidate).toHaveBeenCalled();
+  });
+
+  it('bloquea el envio en el modal si el empleado tiene caja abierta', async () => {
+    const user = userEvent.setup();
+    const data = attendanceResult();
+    data.rows = [
+      {
+        ...data.rows[0]!,
+        id: 'shift-cash-open',
+        userId: 'cashier-2',
+        userName: 'Luis Pérez',
+        clockedOutAt: null,
+        status: 'active',
+        hasOpenCashSession: true,
+        earliestLegalCloseAt: '2026-07-14T13:00:00.001Z',
+      },
+    ];
+    mocks.query.data = data;
+
+    render(<TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />);
+    const card = screen.getByTestId('attendance-shift-shift-cash-open');
+    await user.click(within(card).getByRole('button', { name: 'Close shift' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(/open register/i);
+    expect(within(dialog).getByRole('button', { name: 'Close shift' })).toBeDisabled();
   });
 });

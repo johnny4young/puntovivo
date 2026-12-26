@@ -270,7 +270,11 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
   [
     siteOf('employeeShifts'),
     'employeeShiftId',
-    ['employeeShifts.attendance.corrections.list', 'employeeShifts.attendance.corrections.create'],
+    [
+      'employeeShifts.closeForEmployee',
+      'employeeShifts.attendance.corrections.list',
+      'employeeShifts.attendance.corrections.create',
+    ],
   ],
   [
     siteOf('employeeSchedulePlans'),

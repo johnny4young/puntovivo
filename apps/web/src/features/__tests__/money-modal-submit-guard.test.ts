@@ -81,6 +81,7 @@ const UNGUARDED_NON_MONEY: Record<string, number> = {
   'features/sites/SiteFormModal.tsx': 1,
   'features/sites/SiteLocationAssignmentsModal.tsx': 1,
   'features/staff/AttendanceCorrectionModal.tsx': 2,
+  'features/staff/CloseEmployeeShiftModal.tsx': 1,
   'features/staff/ScheduleShiftModal.tsx': 2,
   'features/units/UnitFormModal.tsx': 1,
   'features/users/UsersPage.tsx': 2,
