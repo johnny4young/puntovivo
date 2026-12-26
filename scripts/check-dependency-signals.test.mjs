@@ -272,7 +272,7 @@ test('native install uses the bundled Node-API SQLite contract', () => {
 test('React 19 virtualizer batches lifecycle updates without flushSync', () => {
   const packageJson = require('@tanstack/react-virtual/package.json');
 
-  assert.equal(packageJson.version, '3.14.34');
+  assert.equal(packageJson.version, '3.15.4');
   assert.doesNotMatch(workspaceManifest, /^\s+'@tanstack\/react-virtual': '3\.14\.8'$/m);
   assert.match(dataTableSource, /useFlushSync:\s*false/);
 });
@@ -303,7 +303,7 @@ test('TypeScript 7 compiler stays isolated from the TypeScript 6 tooling API', (
   assert.equal(compatibilityPackage.name, '@typescript/typescript6');
   assert.equal(compatibilityPackage.version, '6.0.2');
   assert.equal(typeof require('typescript').createProgram, 'function');
-  assert.equal(typescriptEslintPackage.version, '8.74.0');
+  assert.equal(typescriptEslintPackage.version, '8.77.0');
   assert.equal(typescriptEslintPackage.peerDependencies.typescript, '>=4.8.4 <6.1.0');
 });
 
@@ -339,11 +339,11 @@ test('Vitest 5 and its coverage provider share the reviewed Vite and Node contra
     assert.equal(runner.version, '5.1.2');
     assert.equal(coverage.version, runner.version);
     assert.equal(coverage.peerDependencies.vitest, runner.version);
-    assert.equal(vite.version, '8.4.2');
+    assert.equal(vite.version, '8.4.5');
     // Node 24 remains a supported execution target, even with Node 26 declarations.
     assert.equal(runner.engines.node, '^22.12.0 || ^24.0.0 || >=26.0.0');
     assert.equal(runner.peerDependencies.vite, '^6.4.0 || ^7.0.0 || ^8.0.0');
-    assert.equal(ownerRequire('@types/node/package.json').version, '26.6.11');
+    assert.equal(ownerRequire('@types/node/package.json').version, '26.6.12');
   }
 });
 

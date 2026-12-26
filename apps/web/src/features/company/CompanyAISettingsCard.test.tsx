@@ -120,8 +120,8 @@ const defaultSettings: SettingsPayload = {
   monthlyBudgetUsd: 100,
   providerId: 'openai',
   modelId: null,
-  defaultModelId: 'gpt-4.1-mini',
-  effectiveModelId: 'gpt-4.1-mini',
+  defaultModelId: 'gpt-6-luna',
+  effectiveModelId: 'gpt-6-luna',
   providerConfigured: true,
   currentMonthSpendUsd: 0,
   currentMonthUnknownCostCalls: 0,
@@ -135,8 +135,8 @@ const defaultSettings: SettingsPayload = {
     },
     {
       id: 'openai',
-      defaultModelId: 'gpt-4.1-mini',
-      supportedModelIds: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o'],
+      defaultModelId: 'gpt-6-luna',
+      supportedModelIds: ['gpt-6-luna', 'gpt-4.1', 'gpt-4o'],
       isImplemented: true,
     },
     { id: 'ollama', defaultModelId: 'llama3.2', isImplemented: true },
@@ -491,5 +491,61 @@ describe('CompanyAISettingsCard ( slice 2 — Test transcription)', () => {
     expect(updateMutate).toHaveBeenCalledWith(
       expect.objectContaining({ providerId: 'ollama', modelId: null })
     );
+  });
+
+  it('muestra aviso de modelo cloud de Ollama guardado o escrito en EN y ES, y lo oculta para modelos locales u otros proveedores', async () => {
+    mockSettingsState = {
+      ...defaultSettings,
+      enabled: true,
+      providerId: 'ollama',
+      modelId: 'gpt-oss:120b-cloud',
+      defaultModelId: 'llama3.2',
+      effectiveModelId: 'gpt-oss:120b-cloud',
+    };
+    render(<CompanyAISettingsCard />);
+
+    const warning = screen.getByTestId('ai-ollama-cloud-warning');
+    expect(warning).toHaveAttribute('role', 'alert');
+    expect(warning).toHaveTextContent(
+      "Model gpt-oss:120b-cloud runs on Ollama's servers. Puntovivo refuses it in local mode and will not send data until you choose a local model."
+    );
+
+    // Apagar IA con el modelo cloud guardado permite enviar el payload de desactivación.
+    updateMutate.mockClear();
+    fireEvent.click(screen.getByTestId('ai-enabled-toggle'));
+    fireEvent.click(screen.getByTestId('ai-save-button'));
+    expect(updateMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enabled: false,
+        providerId: 'ollama',
+        modelId: 'gpt-oss:120b-cloud',
+      })
+    );
+
+    // Verificar copia en español neutro latinoamericano con usted.
+    await act(async () => {
+      await i18n.changeLanguage('es');
+    });
+    expect(screen.getByTestId('ai-ollama-cloud-warning')).toHaveTextContent(
+      'El modelo gpt-oss:120b-cloud se ejecuta en los servidores de Ollama. Puntovivo lo rechaza en modo local y no enviará datos hasta que elija un modelo local.'
+    );
+
+    // Escribir un modelo local oculta el aviso.
+    fireEvent.change(screen.getByTestId('ai-model-input'), { target: { value: 'llama3.2' } });
+    expect(screen.queryByTestId('ai-ollama-cloud-warning')).not.toBeInTheDocument();
+
+    // Escribir otra etiqueta cloud (incluidos sufijos :local repetidos o parser differential) lo vuelve a mostrar.
+    for (const cloudVariant of [
+      'qwen3:cloud',
+      'qwen3:cloud:local:local',
+      'llama3.2:latest@-cloud',
+    ]) {
+      fireEvent.change(screen.getByTestId('ai-model-input'), { target: { value: cloudVariant } });
+      expect(screen.getByTestId('ai-ollama-cloud-warning')).toHaveTextContent(cloudVariant);
+    }
+
+    // Cambiar a otro proveedor oculta el aviso de Ollama.
+    fireEvent.change(screen.getByTestId('ai-provider-select'), { target: { value: 'openai' } });
+    expect(screen.queryByTestId('ai-ollama-cloud-warning')).not.toBeInTheDocument();
   });
 });

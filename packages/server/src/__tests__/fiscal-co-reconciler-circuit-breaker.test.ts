@@ -44,7 +44,7 @@ function makeIssueInput(
     sourceId: `sale-${consecutive}`,
     kind: 'FEV',
     issueDate: '2026-12-01',
-    issueTime: '10:00:00-05:00',
+    issueTime: '05:00:00-05:00',
     environment: '2',
     issuerNit: '900373115-3',
     issuerName: 'Comercializadora Andina SAS',
@@ -1062,6 +1062,31 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
       reason: 'SUBMISSION_UNCONFIRMED',
       cause: null,
     });
+  });
+
+  it('una falla fechada en el futuro permite un sondeo y no deja el circuito abierto', () => {
+    const breaker = new FiscalCircuitBreaker({ cooldownMs: 60_000 });
+    const day = 86_400_000;
+    breaker.recordFailure('t', 'p', 'HTTP_503', day);
+    expect(breaker.check('t', 'p', 1_000)).toMatchObject({ allowRequest: true, isProbe: true });
+    // The failed probe starts a normal cooldown instead of keeping the later mark.
+    expect(breaker.recordFailure('t', 'p', 'HTTP_503', 1_000)).toMatchObject({
+      nextProbeAtIso: new Date(61_000).toISOString(),
+    });
+    expect(breaker.check('t', 'p', 60_999).allowRequest).toBe(false);
+    expect(breaker.check('t', 'p', 61_000).allowRequest).toBe(true);
+  });
+
+  it('un reloj atrasado por error no adelanta el inicio de una caída abierta', () => {
+    const breaker = new FiscalCircuitBreaker({ cooldownMs: 60_000 });
+    const start = Date.UTC(2026, 11, 25, 15);
+    breaker.recordFailure('t', 'p', 'HTTP_503', start);
+    for (const nowMs of [start - 12 * 3_600_000, start + 3_600_000]) {
+      expect(breaker.check('t', 'p', nowMs).allowRequest).toBe(true);
+      expect(breaker.recordFailure('t', 'p', 'HTTP_503', nowMs).outageStartedAt).toBe(
+        new Date(start).toISOString()
+      );
+    }
   });
 
   it('overlapping ticks never sign two sales with the same contingency number', async () => {

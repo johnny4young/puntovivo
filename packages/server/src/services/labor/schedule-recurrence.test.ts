@@ -1,5 +1,5 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import {
   expandScheduleRecurrence,
@@ -447,7 +447,7 @@ describe('recurrence temporal admission', () => {
 
   it('matches a calendar oracle and round-trips real endpoints for bounded random rules', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.uniqueArray(fc.integer({ min: 1, max: 7 }), { minLength: 1, maxLength: 7 }),
         fc.integer({ min: 1, max: 4 }),
         fc.integer({ min: 1, max: 31 }),

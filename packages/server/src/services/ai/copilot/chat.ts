@@ -11,14 +11,9 @@
  * @module services/ai/copilot/chat
  */
 import type { ProviderOptions } from '@ai-sdk/provider-utils';
-import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
-import {
-  ServerErrorWithCode,
-  throwServerError,
-  type ServerErrorCode,
-} from '../../../lib/errorCodes.js';
+import { throwServerError } from '../../../lib/errorCodes.js';
 
 import { recordCall } from '../auditLog.js';
 import { reserveAiBudget } from '../budget.js';
@@ -27,7 +22,13 @@ import { AI_CALL_DEADLINE_MS } from '../deadline.js';
 import { isDefinitiveProviderRejection } from '../provider-rejection.js';
 import { resolveAISettings, settleCompletion, toBillableTokenUsage } from '../client.js';
 import type { AIInvocationContext, ProviderFactory } from '../client.js';
-import { logProviderFailure } from '../provider-error.js';
+import {
+  extractDomainServerError,
+  isCallerAbort,
+  isOllamaCloudRefusal,
+  logProviderFailure,
+  serverErrorCodeFrom,
+} from '../provider-error.js';
 import { getProvider } from '../providers/registry.js';
 import type { AIProvider } from '../providers/types.js';
 import type { AISettings } from '../types.js';
@@ -104,16 +105,6 @@ function readUsageCounters(usage: UsageShape) {
     cacheWriteTokens,
     noCacheTokens,
   };
-}
-
-function serverErrorCodeFrom(error: unknown): ServerErrorCode {
-  if (error instanceof TRPCError && error.cause instanceof ServerErrorWithCode) {
-    return error.cause.errorCode;
-  }
-  if (error instanceof Error && error.cause instanceof ServerErrorWithCode) {
-    return error.cause.errorCode;
-  }
-  return 'AI_PROVIDER_ERROR';
 }
 
 async function resolveConfiguredProvider(
@@ -213,6 +204,8 @@ export async function runCopilotChat(
     auditSiteId = input.context?.siteId ?? null;
     // Skip the snapshot load entirely when the client has already gone.
     ctx.abortSignal?.throwIfAborted();
+    await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId, { signal: ctx.abortSignal });
     snapshot = await createCopilotSnapshot(ctx.db, ctx.tenantId, input.context, now, scopeSiteIds);
     const protectedSnapshot = snapshot;
     const providerOptions = provider.cacheControlForSystemPrompt();
@@ -224,7 +217,6 @@ export async function runCopilotChat(
       })),
       contextBlock
     );
-    await provider.ensureReady?.();
     const { generateText, hasToolCall, isStepCount, tool } = await import('ai');
     const model = provider.languageModel(modelId);
     const prompt = buildPrompt(messagesWithContext);
@@ -416,10 +408,12 @@ export async function runCopilotChat(
     // the provider; it must not create a usage row or unknown-cost hold. Only
     // the cancellation itself is rethrown: any other failure keeps the
     // sanitized path below even if the client has gone.
-    if (reservation === null && ctx.abortSignal?.aborted && error === ctx.abortSignal.reason) {
+    if (reservation === null && isCallerAbort(ctx.abortSignal, error)) {
       throw error;
     }
+    const domainError = extractDomainServerError(error);
     const errorCode = serverErrorCodeFrom(error);
+    const cloudRefused = isOllamaCloudRefusal(error);
     // A pre-inference provider rejection (4xx) or a connection that was never
     // established proves no billable work; any other post-dispatch failure
     // without priced usage keeps an unknown-cost hold.
@@ -427,17 +421,19 @@ export async function runCopilotChat(
       reservation !== null &&
       consumedUsage === null &&
       completedModelCalls === 0 &&
-      isDefinitiveProviderRejection(error);
+      (cloudRefused || isDefinitiveProviderRejection(error));
     const uncertainRemoteCost =
       reservation !== null && consumedUsage === null && provider.id !== 'ollama' && !notIncurred;
     const costState: 'local_zero' | 'estimated' | 'unknown' | 'not_incurred' =
-      provider.id === 'ollama'
-        ? 'local_zero'
-        : consumedUsage
-          ? 'estimated'
-          : notIncurred
-            ? 'not_incurred'
-            : 'unknown';
+      cloudRefused && completedModelCalls === 0
+        ? 'not_incurred'
+        : provider.id === 'ollama'
+          ? 'local_zero'
+          : consumedUsage
+            ? 'estimated'
+            : notIncurred
+              ? 'not_incurred'
+              : 'unknown';
     const audit = {
       tenantId: ctx.tenantId,
       siteId: auditSiteId,
@@ -456,10 +452,7 @@ export async function runCopilotChat(
       durationMs: Date.now() - startedAt,
       errorCode,
     };
-    // Only locally constructed domain errors carry our stable code. An SDK
-    // can also throw a TRPCError, whose message is untrusted provider data.
-    const isDomainError = error instanceof TRPCError && error.cause instanceof ServerErrorWithCode;
-    if (!isDomainError) {
+    if (!domainError) {
       // Log before settling: a settlement failure throws its own sanitized
       // error and must not hide the provider failure from operators.
       logProviderFailure(error, {
@@ -478,8 +471,8 @@ export async function runCopilotChat(
       await recordCall(ctx.db, { ...audit, costState: 'not_incurred' });
     }
 
-    if (isDomainError) {
-      throw error;
+    if (domainError) {
+      throw domainError;
     }
     return throwServerError({
       trpcCode: 'BAD_GATEWAY',

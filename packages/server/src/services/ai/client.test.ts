@@ -2,7 +2,7 @@ import {
   expectNoPublicDiagnostic,
   withProviderFailureLog,
 } from '../../__tests__/utils/ai-error-privacy.js';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { hash } from 'argon2';
 import { nanoid } from 'nanoid';
@@ -969,6 +969,43 @@ describe('settings round-trip', () => {
     // An unrelated save still works and does not dismiss the notice.
     const saved = await writeAISettings(db, tenantId, { monthlyBudgetUsd: 5 });
     expect(saved).toMatchObject({ monthlyBudgetUsd: 5, modelId: null, modelMigratedFrom: model });
+  });
+
+  describe('al llegar la fecha de retiro', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      ['openai', 'gpt-4.1', '2027-01-13T23:59:59.999Z', '2027-01-14T00:00:00.000Z'],
+      ['anthropic', 'claude-opus-4-5', '2027-01-21T23:59:59.999Z', '2027-01-22T00:00:00.000Z'],
+    ] as const)(
+      'pasa %s %s al modelo predeterminado sin actualizar la app',
+      async (providerId, modelId, dayBefore, onDate) => {
+        const db = getDatabase();
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(dayBefore) });
+        await writeAISettings(db, tenantId, { enabled: true, providerId, modelId });
+        expect(await resolveAISettings(db, tenantId)).toMatchObject({
+          modelId,
+          modelMigratedFrom: null,
+        });
+
+        vi.setSystemTime(new Date(onDate));
+        const migrated = { modelId: null, modelMigratedFrom: modelId };
+        expect(await resolveAISettings(db, tenantId)).toMatchObject(migrated);
+        // An unrelated save keeps the notice.
+        expect(await writeAISettings(db, tenantId, { monthlyBudgetUsd: 5 })).toMatchObject(
+          migrated
+        );
+        await expect(writeAISettings(db, tenantId, { modelId })).rejects.toMatchObject({
+          cause: { errorCode: 'AI_MODEL_RETIRED' },
+        });
+        // The unknown-model error suggests only models that still work.
+        await expect(
+          writeAISettings(db, tenantId, { modelId: 'does-not-exist' })
+        ).rejects.toSatisfy((error: TRPCError) => !error.message.split(/[\s,]+/).includes(modelId));
+      }
+    );
   });
 
   it('keeps any stored Ollama tag, because the operator pulls them', async () => {

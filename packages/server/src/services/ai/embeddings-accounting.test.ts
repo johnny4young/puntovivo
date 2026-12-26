@@ -40,7 +40,7 @@ function makeProvider(
   };
   return {
     id,
-    defaultModelId: id === 'ollama' ? 'llama3.2' : 'gpt-4.1-mini',
+    defaultModelId: id === 'ollama' ? 'llama3.2' : 'gpt-6-luna',
     defaultEmbeddingModelId: modelId,
     pricing: {
       models: pricing,

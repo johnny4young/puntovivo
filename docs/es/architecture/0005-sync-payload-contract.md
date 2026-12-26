@@ -77,6 +77,13 @@ no entrega ni aplicación atómica en otra base.
 - **`services/sync/contract.ts`:** manifiesto, `resolveConflictPolicy(entityType)`,
   `resolveSyncTransportPolicy(entityType)`, `resolveDefaultPriority(entityType)`
   y `buildSyncContractManifest()`.
+- **`services/sync/entities.ts`:** asocia cada tipo de salida con su tabla local.
+  Es exhaustivo: un tipo nuevo no compila sin su entrada; `null` marca un tipo
+  sin tabla.
+- **`services/sync/process-outbox.ts`:** único consumidor de filas pendientes,
+  para `sync.push` y el escritorio. Los tipos no soportados pasan a `dead_letter`
+  tras un intento y no se vuelven a seleccionar hasta que `sync.retry` los
+  reactiva.
 - **`services/sync/enqueue.ts`:** `enqueueSync(ctx, args)` sustituye
   `db.insert(syncQueue)`. Lee `ctx.envelope?.{operationId, idempotencyKey}` y
   `ctx.deviceId`, resuelve `operation_event_id` en el índice operation_events,

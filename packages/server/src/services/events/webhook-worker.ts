@@ -260,6 +260,8 @@ export function createWebhookWorker(options: CreateWebhookWorkerOptions): Webhoo
     if (active) return active;
     const run = activity.tryRun(async signal => {
       if (stopped) return;
+      // The sweep and the tenant list miss a lone claim dated in the future.
+      webhookKernel.realignAfterClockStep(db);
       await sweepStaleClaims();
       const rows = await db
         .selectDistinct({ tenantId: webhookOutbox.tenantId })

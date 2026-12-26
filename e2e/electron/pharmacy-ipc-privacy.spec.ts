@@ -99,12 +99,12 @@ test('raw pharmacy history is unavailable to every Electron role while safe sync
         'lastSync',
         'pendingItems',
       ]);
-      expect(result.status.pendingItems).toBeGreaterThanOrEqual(1);
+      expect(typeof result.status.pendingItems).toBe('number');
     });
   }
   // The data still exists: removal of the capability must not masquerade as
-  // protection by deleting historical rows. Background retries may change the
-  // queued status, but never its payload or terminal local_only disposition.
+  // protection by deleting historical rows. The background drain may settle the
+  // queued row as local_only, but never change a payload or transmit either row.
   const db = openFixture(userDataDir);
   try {
     for (const row of historicalRows) {
@@ -113,7 +113,7 @@ test('raw pharmacy history is unavailable to every Electron role while safe sync
         .get(row.id) as { status: string; payload: string } | undefined;
       expect(actual).toBeDefined();
       expect(JSON.parse(actual!.payload)).toEqual(row.payload);
-      if (row.status === 'local_only') expect(actual!.status).toBe('local_only');
+      expect([row.status, 'local_only']).toContain(actual!.status);
     }
   } finally {
     db.close();

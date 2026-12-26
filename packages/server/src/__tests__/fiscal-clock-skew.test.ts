@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { createServer, type PuntovivoServer } from '../index.js';
@@ -26,7 +26,7 @@ import type {
   FiscalAdapterIssueResult,
 } from '../services/fiscal/adapter.js';
 import { FiscalProviderError } from '../services/fiscal/errors.js';
-import { createFiscalWorker } from '../services/fiscal/fiscal-worker.js';
+import { createFiscalWorker, getDefaultFiscalWorker } from '../services/fiscal/fiscal-worker.js';
 import { withLiveFiscalSecrets } from '../services/fiscal/issuer-context.js';
 import {
   enqueueFiscalEmission,
@@ -35,6 +35,7 @@ import {
   prepareSaleFiscalIntent,
   rearmClockSkewBlockedIntents,
 } from '../services/fiscal/orchestrator.js';
+import { splitIssueTimestamp } from '../services/fiscal/orchestrator/helpers.js';
 import {
   evaluateFiscalClockSkew,
   recordCoClockSkewMeasurement,
@@ -44,10 +45,17 @@ import {
   DianSoapClient,
   probeDianServerClock,
 } from '../services/fiscal/packs/co/dian-soap-client.js';
+import { ColombiaDianAdapter } from '../services/fiscal/packs/co/dian-adapter.js';
 import { readCoFiscalSettings } from '../services/fiscal/packs/co/settings.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 import { generateKeyPairSync, createSign } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { resolveOriginalSaleFiscalDocument } from '../services/fiscal/orchestrator/helpers.js';
+import { declaredDueDate } from '../services/fiscal/packs/co/ubl21-xml.js';
 
 function derLen(len: number): Buffer {
   if (len < 0x80) return Buffer.from([len]);
@@ -437,7 +445,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       toNumber: 1000,
       currentNumber: 0,
       technicalKey: null,
-      validFrom: new Date(Date.now() - 86_400_000).toISOString(),
+      validFrom: new Date(Date.now() - 365 * 86_400_000).toISOString(),
       validUntil: new Date(Date.now() + 365 * 86_400_000).toISOString(),
       status: 'active',
       isActive: true,
@@ -952,7 +960,8 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
   function workerHarness(
     issue: (input: FiscalAdapterIssueInput) => Promise<FiscalAdapterIssueResult>,
     probeSkewMs: { value: number | null; delayMs?: number },
-    clock: { nowMs: number }
+    clock: { nowMs: number },
+    transmit?: FiscalAdapter['transmitSignedContingencyXml']
   ) {
     let probes = 0;
     const adapter: FiscalAdapter = {
@@ -975,6 +984,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
         xmlRef: null,
       }),
       fetchStatus: async () => 'accepted',
+      ...(transmit ? { transmitSignedContingencyXml: transmit } : {}),
     };
     const worker = createFiscalWorker({
       db: getDatabase(),
@@ -1066,7 +1076,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       details: { providerCode: 'SEND_UNCONFIRMED' },
     });
 
-    probe.value = 0;
+    probe.value = 90_000;
     clock.nowMs += 120_000;
     makeDue(documentId);
     await worker.tickOnce(h.tenantId);
@@ -1099,7 +1109,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     await worker.tickOnce(h.tenantId);
     expect(inputs).toHaveLength(0);
 
-    probe.value = 5_000;
+    probe.value = 90_000;
     clock.nowMs += 120_000;
     makeDue(documentId);
     await worker.tickOnce(h.tenantId);
@@ -1119,6 +1129,266 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       .where(eq(fiscalDocuments.id, documentId))
       .get();
     expect(doc?.emittedAt).toBe(new Date(clock.nowMs - 120_000).toISOString());
+  });
+
+  /** Merges fields into the frozen input of a document with a single attempt. */
+  function patchOutboxInput(documentId: string, patch: Partial<FiscalAdapterIssueInput>) {
+    const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
+    getDatabase()
+      .update(fiscalOutbox)
+      .set({ payload: { ...payload, adapterInput: { ...payload.adapterInput, ...patch } } })
+      .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+      .run();
+  }
+
+  /**
+   * A 30-day credit sale made at `soldAt`, sent once per scripted outcome by the
+   * real retry and worker. A retry with `skewMs` waits until the clock is fixed.
+   */
+  async function resendCreditSale(
+    soldAt: string,
+    creditDueDate: string,
+    outcomes: Array<'rejected' | 'failed' | 'accepted' | 'contingency'>,
+    retries: Array<{ at: string; skewMs: number }>,
+    andThen: (sent: {
+      h: Awaited<ReturnType<typeof seedTenant>>;
+      saleId: string;
+      documentId: string;
+      worker: ReturnType<typeof createFiscalWorker>;
+      advance: (ms: number) => void;
+    }) => Promise<void> = async () => undefined
+  ) {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(soldAt) });
+    // The harness worker sends, so the server's own one must not claim the row first.
+    const wake = vi.spyOn(getDefaultFiscalWorker()!, 'tickOnce').mockResolvedValue(false as never);
+    try {
+      const h = await seedTenant({
+        lastClockSkewMs: 0,
+        lastClockSkewMeasuredAt: new Date().toISOString(),
+      });
+      const documentId = await enqueueSale(h, 'CS-DUE-RESEND');
+      patchOutboxInput(documentId, { creditDueDate });
+      const payload = readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput };
+      const signed: Array<{ issueDate: string; dueDate: string }> = [];
+      // DIAN refuses the signed contingency document for good once, then takes it.
+      const transmit = vi
+        .fn<NonNullable<FiscalAdapter['transmitSignedContingencyXml']>>()
+        .mockRejectedValueOnce(
+          new FiscalProviderError('MALFORMED_REQUEST', { message: 'bad request' })
+        )
+        .mockImplementation(async ({ cufe, signedXml }) => ({
+          cufe,
+          status: 'accepted',
+          providerId: 'mock-co',
+          providerResponse: { isValid: true },
+          xmlRef: signedXml,
+        }));
+      const probe = { value: 0 };
+      const clock = { nowMs: Date.now() };
+      const { worker } = workerHarness(
+        async input => {
+          signed.push({ issueDate: input.issueDate, dueDate: declaredDueDate(input) });
+          const outcome = outcomes[signed.length - 1]!;
+          if (outcome === 'failed') {
+            throw new FiscalProviderError('MALFORMED_REQUEST', { message: 'bad request' });
+          }
+          const result = { ...accepted(input), status: outcome };
+          if (outcome !== 'contingency') return result;
+          const contingencyStartedAt = new Date(clock.nowMs).toISOString();
+          return {
+            ...result,
+            providerResponse: {
+              contingencyType: '04',
+              contingencyCause: 'dian_outage',
+              contingencyReason: 'DIAN_HTTP_503',
+              contingencyStartedAt,
+            },
+          };
+        },
+        probe,
+        clock,
+        transmit
+      );
+      const advance = (ms: number) => {
+        clock.nowMs += ms;
+        vi.setSystemTime(clock.nowMs);
+      };
+      await worker.tickOnce(h.tenantId);
+      for (const { at, skewMs } of retries) {
+        vi.setSystemTime(new Date(at));
+        clock.nowMs = Date.now();
+        probe.value = skewMs;
+        measureSkew(h.tenantId, skewMs, clock.nowMs);
+        const { requeuedAs } = await h.caller.reports.fiscal.retryDocument({
+          fiscalDocumentId: documentId,
+        });
+        expect(requeuedAs).toBeTruthy();
+        await worker.tickOnce(h.tenantId);
+        if (skewMs === 0) continue;
+        probe.value = 90_000;
+        advance(300_000);
+        makeDue(documentId);
+        await worker.tickOnce(h.tenantId);
+      }
+      expect(signed).toHaveLength(outcomes.length);
+      await andThen({ h, saleId: payload.adapterInput.sourceId, documentId, worker, advance });
+      return signed;
+    } finally {
+      wake.mockRestore();
+      vi.useRealTimers();
+    }
+  }
+
+  it('un documento reenviado después del plazo vence el día en que se emite', async () => {
+    const signed = await resendCreditSale(
+      '2026-12-01T15:00:00Z',
+      '2026-12-31',
+      ['rejected', 'accepted'],
+      [{ at: '2027-01-10T15:00:00Z', skewMs: 400_000 }]
+    );
+    expect(signed).toEqual([
+      { issueDate: '2026-12-01', dueDate: '2026-12-31' },
+      { issueDate: '2027-01-10', dueDate: '2027-01-10' },
+    ]);
+  });
+
+  // The first attempt was dated a month ahead, so every timestamp makes it look the newest.
+  it.each(['rejected', 'failed'] as const)(
+    'otro reintento copia el intento corregido cuando ese quedó %s',
+    async second => {
+      const signed = await resendCreditSale(
+        '2027-01-25T15:00:00Z',
+        '2027-02-24',
+        ['rejected', second, 'accepted'],
+        [
+          { at: '2026-12-25T15:00:00Z', skewMs: 600_000 },
+          { at: '2026-12-26T15:00:00Z', skewMs: 0 },
+        ]
+      );
+      const corrected = { issueDate: '2026-12-25', dueDate: '2027-02-24' };
+      expect(signed.slice(1)).toEqual([corrected, corrected]);
+    }
+  );
+
+  const sqliteOf = (db: ReturnType<typeof getDatabase>) =>
+    (db as typeof db & { $client: Database.Database }).$client;
+  /** Attempts of a document in the order they were inserted. */
+  const attemptsOf = (documentId: string, sqlite = sqliteOf(getDatabase())) =>
+    sqlite
+      .prepare<[string], { id: string; status: string }>(
+        'SELECT id, status FROM fiscal_outbox WHERE fiscal_document_id = ? ORDER BY rowid'
+      )
+      .all(documentId);
+
+  it('levantar la caída de la DIAN y reintentar usan el mismo intento, y la nota toma sus fechas', async () => {
+    await resendCreditSale(
+      '2027-01-25T15:00:00Z',
+      '2027-02-24',
+      ['rejected', 'contingency'],
+      [{ at: '2026-12-25T15:00:00Z', skewMs: 600_000 }],
+      async ({ h, saleId, documentId, worker, advance }) => {
+        const send = async () => {
+          advance(3_600_000);
+          makeDue(documentId);
+          worker.allowProbeNow(h.tenantId);
+          await worker.reconcileOnce(h.tenantId);
+          return attemptsOf(documentId).map(attempt => attempt.status);
+        };
+        expect(await send()).toEqual(['dead_letter', 'dead_letter']);
+
+        await h.caller.fiscalSettings.updateCo({ dianOutageDeclared: true });
+        await h.caller.fiscalSettings.updateCo({ dianOutageDeclared: false });
+        const [first, latest] = attemptsOf(documentId);
+        expect([first!.status, latest!.status]).toEqual(['dead_letter', 'contingency']);
+
+        const reconcile = vi
+          .spyOn(getDefaultFiscalWorker()!, 'reconcileOnce')
+          .mockResolvedValue({ processed: false });
+        try {
+          expect(
+            await h.caller.reports.fiscal.retryDocument({ fiscalDocumentId: documentId })
+          ).toEqual({ rearmed: true, outboxRowId: latest!.id });
+        } finally {
+          reconcile.mockRestore();
+        }
+
+        expect(await send()).toEqual(['dead_letter', 'accepted']);
+        expect(resolveOriginalSaleFiscalDocument(getDatabase(), h.tenantId, saleId)).toMatchObject({
+          status: 'accepted',
+          issueDate: '2026-12-25',
+          creditDueDate: '2027-02-24',
+        });
+      }
+    );
+  });
+
+  it('reintentar con el reloj todavía errado no pierde el vencimiento acordado', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 600_000,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const db = getDatabase();
+    const intentId = await seedClockBlockedIntent(h, 'CS-DUE-WRONG');
+    const thisIntent = eq(fiscalEmissionIntents.id, intentId);
+    const input = () =>
+      db
+        .select({ payload: fiscalEmissionIntents.payload })
+        .from(fiscalEmissionIntents)
+        .where(thisIntent)
+        .get()!.payload.adapterInput as FiscalAdapterIssueInput;
+    patchIntentPayload(intentId, { adapterInput: { ...input(), creditDueDate: '2027-01-24' } });
+    const rearmAt = (now: string) => {
+      db.update(fiscalEmissionIntents)
+        .set({ status: 'blocked', lastError: { reason: 'clock_skew_exceeded' } })
+        .where(thisIntent)
+        .run();
+      const args = { tenantId: h.tenantId, countryCode: 'CO', now: new Date(now) };
+      db.transaction(tx => rearmClockSkewBlockedIntents(tx, args), { behavior: 'immediate' });
+      return [input().issueDate, declaredDueDate(input())];
+    };
+    expect(rearmAt('2027-12-25T15:00:00Z')).toEqual(['2027-12-25', '2027-12-25']);
+    expect(rearmAt('2026-12-25T16:00:00Z')).toEqual(['2026-12-25', '2027-01-24']);
+  });
+
+  it('el orden de los intentos se conserva después de VACUUM y al restaurar un respaldo', async () => {
+    const h = await seedTenant();
+    const documentId = await enqueueSale(h, 'CS-DUE-VACUUM');
+    const db = getDatabase();
+    const first = db
+      .select()
+      .from(fiscalOutbox)
+      .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+      .get()!;
+    // Ids and dates run against the insertion order, and the deleted row leaves a gap.
+    const ids = ['c', 'gap', 'b', 'a'].map(suffix => `${suffix}-${nanoid()}`);
+    ids.forEach((id, index) => {
+      const createdAt = new Date(Date.now() - (index + 1) * 86_400_000).toISOString();
+      db.insert(fiscalOutbox)
+        .values({ ...first, id, createdAt, updatedAt: createdAt })
+        .run();
+    });
+    db.delete(fiscalOutbox).where(eq(fiscalOutbox.id, ids[1]!)).run();
+    const expected = [first.id, ids[0], ids[2], ids[3]];
+    const sqlite = sqliteOf(db);
+    const order = (source: Database.Database) =>
+      attemptsOf(documentId, source).map(attempt => attempt.id);
+    expect(order(sqlite)).toEqual(expected);
+    sqlite.exec('VACUUM');
+    expect(order(sqlite)).toEqual(expected);
+
+    const dir = await mkdtemp(join(tmpdir(), 'puntovivo-attempt-order-'));
+    let backup: Database.Database | undefined;
+    try {
+      const path = join(dir, 'backup.db');
+      sqlite.prepare('VACUUM INTO ?').run(path);
+      backup = new Database(path);
+      expect(order(backup)).toEqual(expected);
+      backup.exec('VACUUM');
+      expect(order(backup)).toEqual(expected);
+    } finally {
+      backup?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('frees the circuit probe when the clock defers it, so sending resumes without a restart', async () => {
@@ -1195,6 +1465,145 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
     await worker.tickOnce(h.tenantId);
     await worker.tickOnce(h.tenantId);
     expect(probes()).toBe(1);
+  });
+
+  it.each<[skewMs: number, thresholdSeconds: number, signs: boolean]>([
+    [90_000, 300, true],
+    [-90_000, 300, true],
+    [301_000, 300, false],
+    [45_000, 30, false],
+    [600_000, 3_600, true],
+  ])(
+    'fecha igual el documento y el intento que esperaban el reloj (desfase %i ms, umbral %i s, firma: %s)',
+    async (skewMs, thresholdSeconds, signs) => {
+      const db = getDatabase();
+      const h = await seedTenant({
+        clockSkewThresholdSeconds: thresholdSeconds,
+        lastClockSkewMs: 0,
+        lastClockSkewMeasuredAt: new Date().toISOString(),
+      });
+      const stale = splitIssueTimestamp(new Date(STALE_REQUESTED_AT), 'America/Bogota');
+      const documentId = await enqueueSale(h, 'CS-PARITY-DOC');
+      const readDocument = () =>
+        db.select().from(fiscalDocuments).where(eq(fiscalDocuments.id, documentId)).get()!;
+      const readInput = () =>
+        (readOutbox(documentId)!.payload as { adapterInput: FiscalAdapterIssueInput }).adapterInput;
+      const numbered = readDocument();
+      db.update(fiscalDocuments)
+        .set({ emittedAt: STALE_REQUESTED_AT })
+        .where(eq(fiscalDocuments.id, documentId))
+        .run();
+      db.update(fiscalOutbox)
+        .set({
+          payload: {
+            ...(readOutbox(documentId)!.payload as Record<string, unknown>),
+            adapterInput: { ...readInput(), ...stale },
+          },
+        })
+        .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+        .run();
+
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const probe = { value: 7_200_000 };
+      // Intents check the gate with the real clock, so the last measurement must not be ahead of it.
+      const clock = { nowMs: Date.now() - 120_000 };
+      const { worker } = workerHarness(
+        async input => {
+          inputs.push(input);
+          return accepted(input);
+        },
+        probe,
+        clock
+      );
+      measureSkew(h.tenantId, probe.value, clock.nowMs);
+      const intentId = await seedClockBlockedIntent(h, 'CS-PARITY-INTENT');
+      const readIntentInput = () =>
+        (
+          db
+            .select({ payload: fiscalEmissionIntents.payload })
+            .from(fiscalEmissionIntents)
+            .where(eq(fiscalEmissionIntents.id, intentId))
+            .get()!.payload as { adapterInput: FiscalAdapterIssueInput }
+        ).adapterInput;
+      patchIntentPayload(intentId, { adapterInput: { ...readIntentInput(), ...stale } });
+      await worker.tickOnce(h.tenantId);
+      expect(inputs).toHaveLength(0);
+      expect(readOutbox(documentId)?.lastError).toMatchObject({
+        details: { providerCode: 'FISCAL_CLOCK_SKEW_EXCEEDED' },
+      });
+
+      probe.value = skewMs;
+      clock.nowMs += 120_000;
+      makeDue(documentId);
+      // Each tick settles one row, and the intent needs one more to become a document.
+      for (let tick = 0; tick < 4; tick += 1) await worker.tickOnce(h.tenantId);
+
+      const expected = signs ? splitIssueTimestamp(new Date(clock.nowMs), 'America/Bogota') : stale;
+      const expectedAt = signs ? new Date(clock.nowMs).toISOString() : STALE_REQUESTED_AT;
+      const sources = [readInput().sourceId, readIntentInput().sourceId];
+      expect(inputs.map(input => input.sourceId).sort()).toEqual(signs ? sources.sort() : []);
+      for (const input of inputs) expect(input).toMatchObject(expected);
+      expect(readInput()).toMatchObject(expected);
+      expect(readIntentInput()).toMatchObject(expected);
+      expect(readDocument()).toMatchObject({
+        emittedAt: expectedAt,
+        consecutive: numbered.consecutive,
+        documentNumber: numbered.documentNumber,
+      });
+      expect(readIntent(intentId)).toMatchObject({
+        status: signs ? 'materialized' : 'blocked',
+        requestedAt: expectedAt,
+      });
+    }
+  );
+
+  it('un documento que vuelve a esperar sin haberse enviado toma la fecha del día en que se firma', async () => {
+    const h = await seedTenant({
+      lastClockSkewMs: 0,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const documentId = await enqueueSale(h, 'CS-TAKEN-1');
+    const takenId = await enqueueSale(h, 'CS-TAKEN-2');
+    getDatabase()
+      .update(fiscalOutbox)
+      .set({ nextRetryAt: new Date(Date.now() + 7 * 86_400_000).toISOString() })
+      .where(eq(fiscalOutbox.fiscalDocumentId, takenId))
+      .run();
+    const taken = getDatabase()
+      .select({ documentNumber: fiscalDocuments.documentNumber })
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.id, takenId))
+      .get()!;
+    const inputs: FiscalAdapterIssueInput[] = [];
+    const probe = { value: 600_000 };
+    const clock = { nowMs: Date.now() };
+    const { worker } = workerHarness(
+      async input => {
+        inputs.push(input);
+        if (inputs.length > 1) return accepted(input);
+        // Its contingency number is already taken, so it waits without being sent.
+        return {
+          ...accepted(input),
+          status: 'contingency',
+          providerResponse: { contingencyDocumentNumber: taken.documentNumber },
+        };
+      },
+      probe,
+      clock
+    );
+    measureSkew(h.tenantId, probe.value, clock.nowMs);
+    await worker.tickOnce(h.tenantId);
+
+    probe.value = 90_000;
+    clock.nowMs += 120_000;
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+
+    clock.nowMs += 86_400_000;
+    makeDue(documentId);
+    await worker.tickOnce(h.tenantId);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).toMatchObject(splitIssueTimestamp(new Date(clock.nowMs), 'America/Bogota'));
   });
 
   it('resumes clock-skew intents by itself once a worker probe finds the clock in sync', async () => {
@@ -1377,5 +1786,478 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       lastError: { reason: 'clock_skew_exceeded', details: { clockSkewMs: 600_000 } },
     });
     expect(reblocked.requestedAt).not.toBe(STALE_REQUESTED_AT);
+  });
+
+  describe('reloj adelantado que se corrige con la aplicación en uso', () => {
+    const HOUR = 3_600_000;
+    const CYCLE_MS = 30_000;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** One computer: database, worker and gate read the same clock, `aheadMs` off DIAN time. */
+    function computer(issue: FiscalAdapter['issue'], fetchStatus?: FiscalAdapter['fetchStatus']) {
+      const realStartMs = Date.now();
+      let elapsedMs = 0;
+      let aheadMs = 0;
+      let probes = 0;
+      let online = true;
+      const sync = () => vi.setSystemTime(realStartMs + elapsedMs + aheadMs);
+      const adapter: FiscalAdapter = {
+        providerId: 'mock-co',
+        countryCode: 'CO',
+        maturity: 'draft',
+        capabilities: {
+          transmits: true,
+          supportsFetchStatus: true,
+          supportsDebitNote: true,
+          supportsVoid: true,
+        },
+        validateConfig: async () => ({ ok: true, issues: [] }),
+        issue,
+        voidDocument: async () => {
+          throw new Error('not used');
+        },
+        fetchStatus: fetchStatus ?? (async () => 'accepted'),
+        // Lets a declared outage sign offline instead of only waiting for the provider.
+        transmitSignedContingencyXml: async () => {
+          throw new Error('not used');
+        },
+      };
+      return {
+        probes: () => probes,
+        setOnline(value: boolean) {
+          online = value;
+        },
+        setAhead(ms: number) {
+          aheadMs = ms;
+          sync();
+        },
+        skip(ms: number) {
+          elapsedMs += ms;
+          sync();
+        },
+        start: () =>
+          createFiscalWorker({
+            db: getDatabase(),
+            resolveAdapter: () => adapter,
+            probeClock: async () => {
+              probes += 1;
+              if (!online) return null;
+              return {
+                serverDateIso: new Date(realStartMs + elapsedMs).toISOString(),
+                clockSkewMs: aheadMs,
+                measuredAtIso: new Date().toISOString(),
+              };
+            },
+          }),
+        async cycles(
+          worker: ReturnType<typeof createFiscalWorker>,
+          tenantId: string,
+          count: number
+        ) {
+          for (let i = 0; i < count; i += 1) {
+            elapsedMs += CYCLE_MS;
+            sync();
+            for (let row = 0; row < 25; row += 1) {
+              if (!(await worker.tickOnce(tenantId)).processed) break;
+            }
+          }
+        },
+      };
+    }
+
+    const inSync = () => ({
+      lastClockSkewMs: 0,
+      lastClockSkewMeasuredAt: new Date().toISOString(),
+    });
+    const issuedAt = (input: FiscalAdapterIssueInput) =>
+      Date.parse(`${input.issueDate}T${input.issueTime}`);
+    const outboxRow = (documentId: string) =>
+      getDatabase()
+        .select()
+        .from(fiscalOutbox)
+        .where(eq(fiscalOutbox.fiscalDocumentId, documentId))
+        .get()!;
+    const documentStatus = (documentId: string) =>
+      getDatabase()
+        .select({ status: fiscalDocuments.status })
+        .from(fiscalDocuments)
+        .where(eq(fiscalDocuments.id, documentId))
+        .get()?.status;
+
+    it.each([
+      { aheadHours: 12, restart: false },
+      { aheadHours: 12, restart: true },
+      { aheadHours: 24, restart: false },
+      { aheadHours: 24, restart: true },
+      { aheadHours: -24, restart: false },
+    ])(
+      'reanuda el documento y el intento en dos ciclos ($aheadHours h, reinicio: $restart)',
+      async ({ aheadHours, restart }) => {
+        const pc = computer(async input => accepted(input));
+        const h = await seedTenant(inSync());
+        const documentId = await enqueueSale(h, 'CS-STEP-1');
+        pc.setAhead(aheadHours * HOUR);
+        measureSkew(h.tenantId, aheadHours * HOUR);
+        const intentId = await seedClockBlockedIntent(h, 'CS-STEP-2');
+        let worker = pc.start();
+        await pc.cycles(worker, h.tenantId, 3);
+        expect(outboxRow(documentId).lastError).toMatchObject({
+          details: { providerCode: 'FISCAL_CLOCK_SKEW_EXCEEDED' },
+        });
+        expect(readIntent(intentId).status).toBe('blocked');
+
+        pc.setAhead(0);
+        if (restart) worker = pc.start();
+        const probesBefore = pc.probes();
+        await pc.cycles(worker, h.tenantId, 2);
+        expect(documentStatus(documentId)).toBe('accepted');
+        expect(readIntent(intentId).status).toBe('materialized');
+        expect(pc.probes() - probesBefore).toBe(1);
+      }
+    );
+
+    const failingOnce = (inputs: FiscalAdapterIssueInput[], providerCode: string) =>
+      computer(async input => {
+        inputs.push(input);
+        if (inputs.length > 1) return accepted(input);
+        throw new FiscalProviderError('PROVIDER_5XX', { message: 'no answer', providerCode });
+      });
+
+    it('un documento que nunca salió conserva su espera y toma la fecha corregida', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = failingOnce(inputs, 'ISSUER_NETWORK_UNAVAILABLE');
+      const h = await seedTenant();
+      pc.setAhead(24 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-WAIT');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+
+      pc.setAhead(0);
+      await pc.cycles(worker, h.tenantId, 2);
+      expect(inputs).toHaveLength(1);
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(inputs).toHaveLength(2);
+      expect(inputs[1]!.submissionUnconfirmed).toBe(false);
+      expect(issuedAt(inputs[1]!)).toBe(Math.floor(Date.now() / 1_000) * 1_000);
+      expect(documentStatus(documentId)).toBe('accepted');
+      expect(worker.getCircuitSnapshot(h.tenantId, 'mock-co').state).toBe('closed');
+    });
+
+    it.each([
+      { first: 'INCOMPLETE_ISSUER_FISCAL_PROFILE', sentBefore: false },
+      { first: 'INCOMPLETE_ISSUER_FISCAL_PROFILE', sentBefore: true },
+      { first: 'CONTINGENCY_NUMBER_TAKEN', sentBefore: false },
+    ])(
+      'un fallo local ($first) solo permite otra fecha si no hubo un envío antes ($sentBefore)',
+      async ({ first, sentBefore }) => {
+        const codes = [...(sentBefore ? ['SUBMISSION_UNCONFIRMED'] : []), first];
+        const inputs: FiscalAdapterIssueInput[] = [];
+        const pc = computer(async input => {
+          inputs.push(input);
+          const providerCode = codes[inputs.length - 1];
+          if (!providerCode) return accepted(input);
+          throw new FiscalProviderError('UNKNOWN', { message: 'not now', providerCode });
+        });
+        const h = await seedTenant();
+        pc.setAhead(24 * HOUR);
+        const documentId = await enqueueSale(h, 'CS-STEP-LOCAL');
+        const worker = pc.start();
+        for (const _ of codes) {
+          makeDue(documentId);
+          await pc.cycles(worker, h.tenantId, 1);
+        }
+        expect(inputs).toHaveLength(codes.length);
+
+        pc.setAhead(0);
+        makeDue(documentId);
+        await pc.cycles(worker, h.tenantId, 1);
+        if (sentBefore) {
+          expect(inputs).toHaveLength(codes.length);
+          expect(Date.parse(outboxRow(documentId).nextRetryAt!)).toBe(issuedAt(inputs[0]!));
+          return;
+        }
+        expect(inputs[1]!.submissionUnconfirmed).toBe(false);
+        expect(issuedAt(inputs[1]!)).toBe(Math.floor(Date.now() / 1_000) * 1_000);
+        expect(documentStatus(documentId)).toBe('accepted');
+      }
+    );
+
+    it('un documento con número de un rango que aún no rige espera el inicio del rango', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = computer(async input => {
+        inputs.push(input);
+        return accepted(input);
+      });
+      const h = await seedTenant();
+      const validFrom = new Date(Date.now() + 10 * HOUR).toISOString();
+      getDatabase()
+        .update(fiscalNumberingResolutions)
+        .set({ validFrom })
+        .where(eq(fiscalNumberingResolutions.tenantId, h.tenantId))
+        .run();
+      pc.setAhead(12 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-RANGE');
+      const worker = pc.start();
+
+      pc.setAhead(0);
+      await pc.cycles(worker, h.tenantId, 3);
+      expect(inputs).toHaveLength(0);
+      expect(outboxRow(documentId)).toMatchObject({ status: 'retrying', nextRetryAt: validFrom });
+
+      pc.skip(10 * HOUR);
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(documentStatus(documentId)).toBe('accepted');
+      expect(issuedAt(inputs[0]!)).toBe(Math.floor(Date.now() / 1_000) * 1_000);
+    });
+
+    it('un envío sin confirmar espera la fecha que ya lleva y no la cambia', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = failingOnce(inputs, 'SUBMISSION_UNCONFIRMED');
+      const h = await seedTenant();
+      pc.setAhead(12 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-DOUBT');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+
+      pc.setAhead(0);
+      await pc.cycles(worker, h.tenantId, 4);
+      expect(inputs).toHaveLength(1);
+      const { nextRetryAt, lastError } = outboxRow(documentId);
+      expect(Date.parse(nextRetryAt!)).toBe(issuedAt(inputs[0]!));
+      expect(lastError).toMatchObject({ details: { providerCode: 'SUBMISSION_UNCONFIRMED' } });
+
+      pc.skip(12 * HOUR);
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(inputs[1]).toMatchObject({
+        submissionUnconfirmed: true,
+        issueDate: inputs[0]!.issueDate,
+        issueTime: inputs[0]!.issueTime,
+      });
+      expect(documentStatus(documentId)).toBe('accepted');
+    });
+
+    it('un reloj atrasado por error no le pone su fecha a un documento bien fechado', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = failingOnce(inputs, 'ISSUER_NETWORK_UNAVAILABLE');
+      const h = await seedTenant();
+      const documentId = await enqueueSale(h, 'CS-STEP-BEHIND');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+
+      pc.setAhead(-12 * HOUR);
+      await pc.cycles(worker, h.tenantId, 4);
+      expect(inputs).toHaveLength(1);
+      pc.setAhead(0);
+      await pc.cycles(worker, h.tenantId, 2);
+      expect(issuedAt(inputs[1]!)).toBeGreaterThanOrEqual(issuedAt(inputs[0]!));
+      expect(documentStatus(documentId)).toBe('accepted');
+    });
+
+    it.each(
+      (
+        [
+          ['equipo en 2020', () => Date.UTC(2020, 0, 1) - Date.now()],
+          ['equipo 12 h atrasado', () => -12 * HOUR],
+        ] as const
+      ).flatMap(([clock, offset]) =>
+        (['no responde', 'no toca todavía', 'no se hace por una caída declarada'] as const).map(
+          probe => ({ clock, offset, probe })
+        )
+      )
+    )(
+      'un documento bien fechado conserva su fecha si la medición $probe ($clock)',
+      async ({ offset, probe }) => {
+        const inputs: FiscalAdapterIssueInput[] = [];
+        const pc = computer(async input => {
+          inputs.push(input);
+          return accepted(input);
+        });
+        const h = await seedTenant({ dianOutageDeclared: probe.includes('caída') });
+        const documentId = await enqueueSale(h, 'CS-STEP-KEEP');
+        const emittedAt = () =>
+          getDatabase()
+            .select({ emittedAt: fiscalDocuments.emittedAt })
+            .from(fiscalDocuments)
+            .where(eq(fiscalDocuments.id, documentId))
+            .get()!.emittedAt;
+        const before = { emittedAt: emittedAt(), payload: outboxRow(documentId).payload };
+
+        pc.setAhead(offset());
+        pc.setOnline(probe !== 'no responde');
+        const worker = pc.start();
+        if (probe === 'no toca todavía') worker.noteClockProbed(h.tenantId);
+        await pc.cycles(worker, h.tenantId, 1);
+        expect(inputs).toHaveLength(0);
+        expect(pc.probes()).toBe(probe === 'no responde' ? 1 : 0);
+        expect(outboxRow(documentId)).toMatchObject({
+          status: 'retrying',
+          attempts: 0,
+          payload: before.payload,
+          lastError: { details: { providerCode: 'CLOCK_UNCONFIRMED' } },
+        });
+
+        pc.setAhead(0);
+        await pc.cycles(worker, h.tenantId, 1);
+        expect(inputs).toHaveLength(1);
+        expect(inputs[0]!.submissionUnconfirmed).toBe(false);
+        expect(documentStatus(documentId)).toBe('accepted');
+        expect({ emittedAt: emittedAt(), payload: outboxRow(documentId).payload }).toEqual(before);
+      }
+    );
+
+    it.each([
+      { name: 'reciente y de antes de un retroceso de 40 s', daysAgo: 0, aheadMs: -40_000 },
+      { name: 'de hace tres días', daysAgo: 3, aheadMs: -12 * HOUR },
+    ])('una medición guardada no confirma el reloj ($name)', async ({ daysAgo, aheadMs }) => {
+      const pc = computer(async input => accepted(input));
+      const h = await seedTenant();
+      measureSkew(h.tenantId, 0, Date.now() - daysAgo * 24 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-STORED');
+      const { payload } = outboxRow(documentId);
+      pc.setOnline(false);
+      pc.setAhead(aheadMs);
+      await pc.cycles(pc.start(), h.tenantId, 1);
+      expect(outboxRow(documentId)).toMatchObject({ status: 'retrying', payload });
+    });
+
+    it('sin conexión, un documento con fecha futura sale cuando llega esa fecha', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = failingOnce(inputs, 'ISSUER_NETWORK_UNAVAILABLE');
+      const h = await seedTenant();
+      pc.setAhead(12 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-OFFLINE');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+
+      pc.setAhead(0);
+      pc.setOnline(false);
+      await pc.cycles(worker, h.tenantId, 10);
+      expect(inputs).toHaveLength(1);
+      expect(outboxRow(documentId).lastError).toMatchObject({
+        details: { providerCode: 'ISSUER_NETWORK_UNAVAILABLE' },
+      });
+
+      pc.skip(12 * HOUR);
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(inputs).toHaveLength(2);
+      expect(issuedAt(inputs[1]!)).toBe(issuedAt(inputs[0]!));
+      expect(documentStatus(documentId)).toBe('accepted');
+    });
+
+    it('una sola medición reanuda todos los documentos con fecha futura', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = computer(async input => {
+        inputs.push(input);
+        return accepted(input);
+      });
+      const h = await seedTenant();
+      pc.setAhead(24 * HOUR);
+      const documentIds = [
+        await enqueueSale(h, 'CS-STEP-MANY-1'),
+        await enqueueSale(h, 'CS-STEP-MANY-2'),
+        await enqueueSale(h, 'CS-STEP-MANY-3'),
+      ];
+      pc.setAhead(0);
+      await pc.cycles(pc.start(), h.tenantId, 1);
+      expect(documentIds.map(documentStatus)).toEqual(['accepted', 'accepted', 'accepted']);
+      expect(pc.probes()).toBe(1);
+      for (const input of inputs) expect(issuedAt(input)).toBeLessThanOrEqual(Date.now());
+    });
+
+    it.each([
+      {
+        name: 'sin internet',
+        error: new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }),
+      },
+      { name: 'sin respuesta', error: new DOMException('timed out', 'TimeoutError') },
+    ])('el adaptador real firma con la fecha del documento ($name)', async ({ error }) => {
+      let answer: (() => Response) | null = null;
+      const real = new ColombiaDianAdapter({
+        credentials: makeSelfSignedTestCreds(),
+        fetchImpl: async () => {
+          if (!answer) throw error;
+          return answer();
+        },
+      });
+      const pc = computer(input => real.issue(input));
+      const h = await seedTenant();
+      pc.setAhead(24 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-REAL');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(documentStatus(documentId)).toBe('contingency');
+
+      pc.setAhead(0);
+      answer = () =>
+        new Response(
+          '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><SendBillSyncResponse><SendBillSyncResult><b:IsValid>true</b:IsValid><b:StatusCode>00</b:StatusCode></SendBillSyncResult></SendBillSyncResponse></s:Body></s:Envelope>',
+          { status: 200 }
+        );
+      await pc.cycles(worker, h.tenantId, 4);
+      if (documentStatus(documentId) !== 'accepted') {
+        pc.skip(24 * HOUR);
+        await pc.cycles(worker, h.tenantId, 1);
+      }
+      const doc = getDatabase()
+        .select()
+        .from(fiscalDocuments)
+        .where(eq(fiscalDocuments.id, documentId))
+        .get()!;
+      expect(doc.status).toBe('accepted');
+      const tag = (name: string) => doc.xmlRef!.match(new RegExp(`<${name}>([^<]+)`))![1]!;
+      const issued = Date.parse(`${tag('cbc:IssueDate')}T${tag('cbc:IssueTime')}`);
+      const signed = Date.parse(tag('xades:SigningTime'));
+      expect(Math.abs(signed - issued)).toBeLessThan(10 * CYCLE_MS);
+    });
+
+    it('reintenta un intento sin numerar que quedó aplazado en el futuro', async () => {
+      const pc = computer(async input => accepted(input));
+      const h = await seedTenant({ ...inSync(), lastClockSkewMs: 600_000 });
+      const intentId = await seedClockBlockedIntent(h, 'CS-STEP-INTENT');
+      patchIntentPayload(intentId, { requestedAt: new Date().toISOString() });
+      const worker = pc.start();
+      pc.setAhead(24 * HOUR);
+      measureSkew(h.tenantId, 24 * HOUR);
+      await pc.cycles(worker, h.tenantId, 1);
+      getDatabase()
+        .update(fiscalEmissionIntents)
+        .set({
+          status: 'retrying',
+          lastError: null,
+          nextRetryAt: new Date(Date.now() + CYCLE_MS).toISOString(),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(fiscalEmissionIntents.id, intentId))
+        .run();
+
+      pc.setAhead(0);
+      measureSkew(h.tenantId, 0);
+      await pc.cycles(worker, h.tenantId, 2);
+      expect(readIntent(intentId).status).toBe('materialized');
+    });
+
+    it('programa la próxima consulta con la hora corregida si el reloj cambia durante la consulta', async () => {
+      const pc = computer(
+        async input => ({ ...accepted(input), status: 'sent' }),
+        async () => {
+          pc.setAhead(0);
+          return 'sent';
+        }
+      );
+      const h = await seedTenant();
+      pc.setAhead(24 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-POLL');
+      const worker = pc.start();
+      await pc.cycles(worker, h.tenantId, 2);
+      expect(Date.parse(outboxRow(documentId).nextRetryAt!) - Date.now()).toBeLessThanOrEqual(
+        CYCLE_MS
+      );
+    });
   });
 });

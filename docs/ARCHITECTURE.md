@@ -172,6 +172,14 @@ display.
   one synchronous immediate transaction; superseded responses report lost
   ownership without modifying the winner. Remote effects remain at-least-once.
   Optional fiscal accepted-event and health metadata use best-effort savepoints.
+  A waiting queue row dated by a local clock that later moved back waits its own
+  delay again, counted from the corrected time. A Colombian document dated ahead
+  of the local clock takes a new date only if it was never submitted and a DIAN
+  measurement from the last minute confirms the clock; otherwise it keeps its
+  date and waits. That wait ends at that date at the latest, unless a stored
+  measurement blocks the clock: then it lasts until the block clears, which
+  after an excessive skew takes a new measurement. A document whose numbering
+  range starts after the corrected date waits for that start instead.
 - Purchase and inventory-order stock mutations finish their tenant/site-scoped
   business rows, audit evidence, sync outbox rows, canonical replay result, and
   idempotency success in one `BEGIN IMMEDIATE` transaction. A crash or replay
@@ -593,7 +601,9 @@ classified by what it proves:
 - a definitive provider rejection (HTTP 400/401/403/404/422/429) or a
   connection that was never established (refused, DNS failure, connect
   timeout, TLS handshake rejection) is `not_incurred` and releases the hold;
-- an Ollama model-call failure is `local_zero` and releases the hold;
+- an Ollama model refused as cloud, or not verified as local before dispatch, sends nothing: it is
+  `not_incurred` and holds no budget;
+- any other Ollama model-call failure is `local_zero` and releases the hold;
 - every other remote failure (5xx, a reset after the request was sent, our
   60 s deadline, an unpriceable or malformed result) is `unknown` and retains
   a month-scoped liability hold.
@@ -1035,6 +1045,21 @@ transaction must not contain asynchronous work. The last-sync marker does not
 move backward if the clock does. This is per-row atomicity, not an all-or-nothing
 batch or an acknowledgement from a remote server, and does not rearm durable
 `submitting` claims.
+
+`sync.push` and the desktop trigger share `processSyncOutbox` and one entity
+registry. A push processes one batch; the desktop drains the queue in batches,
+returns to the event loop every 25 rows so other requests are served, and ends a
+pass after 30 seconds; the main process starts another pass while healthy rows
+remain, even if a conflict is pending. It checks the session's tenant and role
+before each pass, and stops if they changed or the server restarted. Rows held by
+a pending conflict sort last: a push reports the ones it reaches, and the desktop
+drain leaves them until the conflict is resolved. A row that a concurrent run just
+failed is not attempted again. A row whose type is `local_only`, or whose product
+has a pharmacy profile, settles as `local_only`; a type with no registered table settles as
+`dead_letter`. Neither is selected again: `sync.pull` and `sync.listQueue` list
+dead letters, and `sync.retry` re-arms them. `synced` and `local_only` rows are
+history until retention removes them: they do not affect conflict resolution, and
+the diagnostic export lists them last and without payload.
 
 The v4 contract separately exposes operator recovery restrictions: inventory
 aggregates cannot be replaced or discarded through arbitrary JSON, and product

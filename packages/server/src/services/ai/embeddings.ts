@@ -40,6 +40,7 @@ import { products, type AIAuditCostState } from '../../db/schema.js';
 import { currentMonthSpend, recordCall } from './auditLog.js';
 import { AI_EMBEDDING_BATCH_DEADLINE_MS, AI_EMBEDDING_DEADLINE_MS } from './deadline.js';
 import { resolveAISettings } from './client.js';
+import { isOllamaCloudRefusal, serverErrorCodeFrom } from './provider-error.js';
 import { getProvider } from './providers/registry.js';
 import type { AIProvider, AIProviderId } from './providers/types.js';
 import { SEMANTIC_CANDIDATE_LIMIT } from '../products/semantic-candidates.js';
@@ -255,7 +256,8 @@ async function recordEmbeddingCall(
 
 async function resolveInvocation(
   ctx: EmbeddingInvocationContext,
-  dependencies: EmbeddingDependencies
+  dependencies: EmbeddingDependencies,
+  retryTransient: boolean
 ): Promise<ResolvedEmbeddingInvocation | null> {
   const startedAt = Date.now();
   const settings = await resolveAISettings(ctx.db, ctx.tenantId);
@@ -291,15 +293,26 @@ async function resolveInvocation(
     return null;
   }
 
+  if (
+    !(await embeddingBudgetAllows(ctx, {
+      provider,
+      modelId,
+      monthlyBudgetUsd: settings.monthlyBudgetUsd,
+    }))
+  ) {
+    return null;
+  }
+
   try {
     await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId, { retryTransient });
     return {
       provider,
       modelId,
       model: provider.embeddingModel(modelId),
       monthlyBudgetUsd: settings.monthlyBudgetUsd,
     };
-  } catch {
+  } catch (error) {
     await recordEmbeddingCall(ctx, {
       provider,
       modelId,
@@ -307,21 +320,26 @@ async function resolveInvocation(
       costUsd: 0,
       costState: 'not_incurred',
       durationMs: Date.now() - startedAt,
-      errorCode: 'AI_PROVIDER_ERROR',
+      errorCode: serverErrorCodeFrom(error),
     });
     return null;
   }
 }
 
+function failedCallCostState(provider: AIProvider, error: unknown): AIAuditCostState {
+  if (isOllamaCloudRefusal(error)) return 'not_incurred';
+  return provider.id === 'ollama' ? 'local_zero' : 'unknown';
+}
+
 async function embeddingBudgetAllows(
   ctx: EmbeddingInvocationContext,
-  resolved: ResolvedEmbeddingInvocation
+  target: Pick<ResolvedEmbeddingInvocation, 'provider' | 'modelId' | 'monthlyBudgetUsd'>
 ): Promise<boolean> {
   const startedAt = Date.now();
-  if (resolved.monthlyBudgetUsd <= 0) {
+  if (target.monthlyBudgetUsd <= 0) {
     await recordEmbeddingCall(ctx, {
-      provider: resolved.provider,
-      modelId: resolved.modelId,
+      provider: target.provider,
+      modelId: target.modelId,
       inputTokens: 0,
       costUsd: 0,
       costState: 'not_incurred',
@@ -331,10 +349,10 @@ async function embeddingBudgetAllows(
     return false;
   }
   const spent = await currentMonthSpend(ctx.db, ctx.tenantId);
-  if (spent < resolved.monthlyBudgetUsd) return true;
+  if (spent < target.monthlyBudgetUsd) return true;
   await recordEmbeddingCall(ctx, {
-    provider: resolved.provider,
-    modelId: resolved.modelId,
+    provider: target.provider,
+    modelId: target.modelId,
     inputTokens: 0,
     costUsd: 0,
     costState: 'not_incurred',
@@ -378,9 +396,9 @@ export async function embedText(
   text: string,
   dependencies: EmbeddingDependencies = {}
 ): Promise<{ embedding: number[]; model: string } | null> {
-  const resolved = await resolveInvocation(ctx, dependencies);
+  // Interactive search falls back to text search at once, as its embed call does.
+  const resolved = await resolveInvocation(ctx, dependencies, false);
   if (!resolved) return null;
-  if (!(await embeddingBudgetAllows(ctx, resolved))) return null;
 
   const runtime = dependencies.runtime ?? defaultEmbeddingRuntime;
   const startedAt = Date.now();
@@ -400,15 +418,15 @@ export async function embedText(
       errorCode: null,
     });
     return { embedding: result.embedding, model: resolved.modelId };
-  } catch {
+  } catch (error) {
     await recordEmbeddingCall(ctx, {
       provider: resolved.provider,
       modelId: resolved.modelId,
       inputTokens: 0,
       costUsd: 0,
-      costState: resolved.provider.id === 'ollama' ? 'local_zero' : 'unknown',
+      costState: failedCallCostState(resolved.provider, error),
       durationMs: Date.now() - startedAt,
-      errorCode: 'AI_PROVIDER_ERROR',
+      errorCode: serverErrorCodeFrom(error),
     });
     return null;
   }
@@ -427,14 +445,14 @@ export async function embedTexts(
   values: string[],
   dependencies: EmbeddingDependencies = {}
 ): Promise<{ embeddings: number[][]; model: string; providerId: string } | null> {
-  const resolved = await resolveInvocation(ctx, dependencies);
+  const resolved = await resolveInvocation(ctx, dependencies, true);
   if (!resolved) return null;
   const runtime = dependencies.runtime ?? defaultEmbeddingRuntime;
   const embeddings: number[][] = [];
   const CHUNK = 256;
   for (let i = 0; i < values.length; i += CHUNK) {
     const slice = values.slice(i, i + CHUNK);
-    if (!(await embeddingBudgetAllows(ctx, resolved))) return null;
+    if (i > 0 && !(await embeddingBudgetAllows(ctx, resolved))) return null;
     const startedAt = Date.now();
     try {
       const result = await runtime.embedBatch(resolved.model, slice);
@@ -452,15 +470,15 @@ export async function embedTexts(
         errorCode: null,
       });
       embeddings.push(...result.embeddings);
-    } catch {
+    } catch (error) {
       await recordEmbeddingCall(ctx, {
         provider: resolved.provider,
         modelId: resolved.modelId,
         inputTokens: 0,
         costUsd: 0,
-        costState: resolved.provider.id === 'ollama' ? 'local_zero' : 'unknown',
+        costState: failedCallCostState(resolved.provider, error),
         durationMs: Date.now() - startedAt,
-        errorCode: 'AI_PROVIDER_ERROR',
+        errorCode: serverErrorCodeFrom(error),
       });
       return null;
     }
@@ -667,6 +685,7 @@ export async function suggestProductCategory(
 
   try {
     await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId, { retryTransient: true });
     const { generateObject } = await import('ai');
     const result = await generateObject({
       model: provider.languageModel(modelId),

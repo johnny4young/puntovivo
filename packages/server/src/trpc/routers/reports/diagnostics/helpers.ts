@@ -1,6 +1,9 @@
 import { adminProcedureWithModule } from '../../../middleware/modules.js';
 import type { DiagnosticIncludeOutbox } from '../../../schemas/reports.js';
 import type { RuntimeConfig } from '../../../../config/runtime.js';
+import { inArray, sql } from 'drizzle-orm';
+import { syncOutbox } from '../../../../db/schema.js';
+import { SETTLED_STATUSES } from '../../../../services/sync/process-outbox.js';
 
 /**
  * Hard cap per table at export time. Empirically a 7-day window for a
@@ -20,6 +23,12 @@ export const ROW_LIMIT = 10_000;
 export const EVENT_AVG_SIZE_BYTES = 200;
 
 export const SCHEMA_VERSION = 1;
+
+/** Finished sync rows: exported last and without payload, which support does not need. */
+export const isSettledSyncRow = inArray(syncOutbox.status, [...SETTLED_STATUSES]);
+export const exportedSyncPayload = sql<Record<string, unknown> | null>`
+  CASE WHEN ${isSettledSyncRow} THEN NULL ELSE ${syncOutbox.payload} END
+`.mapWith(syncOutbox.payload);
 
 // `reports.diagnostics.*` exists only inside the Operations
 // Center, so it is module-gated. Cash / inventory / fiscal sub-routers

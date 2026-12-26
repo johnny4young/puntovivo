@@ -42,6 +42,12 @@ export interface ProviderPricing {
   calculateCostUsd(modelId: string, usage: TokenUsage): number;
 }
 
+export interface VerifyModelOptions {
+  signal?: AbortSignal | undefined;
+  /** Set by callers whose dispatch uses the AI SDK's default retries. */
+  retryTransient?: boolean;
+}
+
 export interface AIProvider {
   readonly id: AIProviderId;
   /** Default model id when the tenant has not picked an override. */
@@ -62,6 +68,12 @@ export interface AIProvider {
 
   /** Lazily loads the vendor SDK before model factories are invoked. */
   ensureReady?(): Promise<void>;
+
+  /**
+   * Optional pre-dispatch model check run before budget reservation or data
+   * serialization (e.g. Ollama `/api/tags` locality enforcement).
+   */
+  verifyModel?(modelId: string, options?: VerifyModelOptions): Promise<void>;
 
   /**
    * Vercel AI SDK language-model factory. Throws via `throwServerError`

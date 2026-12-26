@@ -144,6 +144,11 @@
       "types": "./src/account-recovery.ts",
       "import": "./dist/account-recovery.js",
       "default": "./dist/account-recovery.js"
+    },
+    "./ollama-model": {
+      "types": "./src/ollama-model.ts",
+      "import": "./dist/ollama-model.js",
+      "default": "./dist/ollama-model.js"
     }
   },
   "scripts": {

@@ -35,6 +35,7 @@ import { and, asc, desc, eq, isNull, lte, or } from 'drizzle-orm';
 import type { SQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
+import { createClockStepRealigner } from './clock-step.js';
 import type {
   ClaimedOutboxRow,
   NormalizedOutboxError,
@@ -135,6 +136,8 @@ export interface OutboxKernel<TStatus extends string, TPayload> {
     db: DatabaseInstance,
     args: { tenantId: string; payload: TPayload; priority?: number; payloadVersion?: number }
   ) => Promise<{ id: string }>;
+  /** Re-dates waiting and leased rows written by a clock that has since moved back; `claimNext` runs it. */
+  realignAfterClockStep: (db: DatabaseInstance, nowIso?: string) => void;
   claimNext: (
     db: DatabaseInstance,
     args: { tenantId: string; workerId: string; nowIso?: string }
@@ -181,6 +184,8 @@ export function createOutboxKernel<TStatus extends string, TPayload>(
   if (opts.terminalStatuses.includes(opts.processingStatus)) {
     throw new Error('Outbox processing status cannot be terminal');
   }
+
+  const realignAfterClockStep = createClockStepRealigner(table);
 
   function owned(claim: OutboxClaim) {
     return and(
@@ -265,6 +270,7 @@ export function createOutboxKernel<TStatus extends string, TPayload>(
 
     async claimNext(db, args) {
       const nowIso = args.nowIso ?? new Date().toISOString();
+      realignAfterClockStep(db, nowIso);
       let candidate = (await selectAll(db)
         .from(table)
         .where(
@@ -307,6 +313,8 @@ export function createOutboxKernel<TStatus extends string, TPayload>(
     },
 
     claimRow,
+
+    realignAfterClockStep,
 
     mutateIfOwned(db, claim, mutate) {
       // The immediate write lock covers both the ownership check and all local

@@ -710,7 +710,7 @@
           "intro": "El bloque Cartera por cobrar muestra cuánto le deben sus clientes, cuánto de eso ya venció y a quién cobrarle primero. Solo aparece cuando algún cliente tiene saldo pendiente.",
           "steps": [
             "Defina el plazo de cada cliente que compra a crédito: en Clientes, edite el cliente, abra Facturación, dirección y crédito e ingrese Plazo de crédito (días), por ejemplo 15 o 30. Deje el campo vacío si el cliente no tiene plazo.",
-            "Cada venta a crédito nueva de ese cliente vence ese número de días después de la fecha de la venta. Cambiar el plazo no mueve el vencimiento de las ventas ya registradas.",
+            "Cada venta a crédito nueva de ese cliente vence ese número de días después de la fecha de la venta. Cambiar el plazo no mueve el vencimiento de las ventas ya registradas. En Colombia, el documento electrónico y su recibo muestran esa misma fecha.",
             "En Hoy, revise Total por cobrar, Cartera vencida y Mayor saldo vencido. La tabla Prioridad de cobro hoy ordena hasta cinco clientes por monto vencido y muestra los días de mora de su cargo vencido más antiguo.",
             "Use Abonar para registrar un pago sin salir de Hoy; el bloque se actualiza al confirmar.",
             "Use WhatsApp para preparar un recordatorio: revise y edite el texto, cópielo o ábralo en WhatsApp. Puntovivo no envía mensajes por su cuenta."
@@ -988,7 +988,7 @@
             "Si el que se queda sin conexión es su negocio, los documentos POS y las notas crédito y débito esperan y se envían con su mismo número cuando vuelve el servicio: ninguno se pierde ni se repite un número. La factura solo sale como tipo 03 si registró ahí una resolución de contingencia; sin ella, también espera con su número normal.",
             "Una factura que sale como tipo 03 cambia de número. Si ya entregó el recibo impreso, reimprímalo: el detalle de la venta muestra el número definitivo y el que tenía antes de la contingencia.",
             "La DIAN no acepta una propina ni un cargo por servicio mayores que el total de la venta. En ese caso la venta queda registrada, pero su documento se bloquea sin gastar un número; anule la venta y regístrela de nuevo con un valor menor.",
-            "Puntovivo compara la hora del equipo con la de la DIAN cada vez que se comunica con ella. Si la diferencia supera el umbral de la tarjeta Colombia — DIAN (300 segundos por defecto) o si la hora del equipo retrocede, la venta queda registrada y su documento espera sin firmarse. Corrija la fecha y hora del equipo: con conexión, Puntovivo vuelve a medir la hora en el siguiente minuto y reanuda solo los documentos en espera con la hora corregida. Pulse Verificar reloj en esa tarjeta para hacerlo de inmediato. Sin conexión se usa la última medición, y un equipo que nunca se ha medido no se bloquea. La celda Reloj DIAN de Documentos fiscales muestra el desfase medido.",
+            "Puntovivo compara la hora del equipo con la de la DIAN cada vez que se comunica con ella. Si la diferencia supera el umbral de la tarjeta Colombia — DIAN (300 segundos por defecto) o si la hora del equipo retrocede, la venta queda registrada y su documento espera sin firmarse. Corrija la fecha y hora del equipo: con conexión, Puntovivo vuelve a medir la hora en el siguiente minuto y reanuda solo los documentos en espera con la hora corregida. Pulse Verificar reloj en esa tarjeta para hacerlo de inmediato. Sin conexión se usa la última medición, y un equipo que nunca se ha medido no se bloquea. Un documento con fecha posterior a la hora del equipo espera hasta que se mida el reloj. Sin conexión, sale al llegar esa fecha, salvo que la última medición lo mantenga bloqueado. La celda Reloj DIAN de Documentos fiscales muestra el desfase medido.",
             "La emisión electrónica para Colombia funciona hoy en modo de pruebas y no envía nada a la DIAN; el motor directo (UBL 2.1, XAdES-EPES, SOAP 1.2) está en desarrollo y la carga del certificado aún no está disponible en la aplicación."
           ],
           "check": "Registrar un rango en Puntovivo no crea ni tramita autorizaciones ante la DIAN: exige resolución, certificado digital y habilitación oficial vigente de su empresa. Un borrador local nunca sustituye una factura aceptada por la autoridad fiscal.",
@@ -1013,7 +1013,7 @@
           "intro": "Active únicamente las capacidades que realmente vaya a configurar. Este manual explica funciones implementadas en el software y no reemplaza habilitaciones legales ni fiscales.",
           "steps": [
             "Para restaurante, configure mapa de mesas, estaciones de cocina y modificadores después de habilitar los módulos; la pantalla KDS gestiona estados locales pero no certifica impresión en papel.",
-            "Para funciones de IA, configure proveedor y credenciales en Configurar el negocio antes de activarlas. Usar proveedores externos puede enviar datos del contexto configurado y generar costos en su cuenta del proveedor.",
+            "Para funciones de IA, configure proveedor y credenciales en Configurar el negocio antes de activarlas. Usar proveedores externos puede enviar datos del contexto configurado y generar costos en su cuenta del proveedor. Si el modelo de IA elegido llega a la fecha de retiro que conoce su versión de la app, se usa el predeterminado y aparece un aviso en Configuración de IA. Mantenga la app actualizada para recibir los retiros nuevos. Cuando selecciona Ollama, los datos van al servidor de Ollama configurado, en esta caja o en otro equipo, y Puntovivo rechaza los modelos en la nube de Ollama.",
             "Para Pantalla cliente, habilite el módulo y ábrala desde ventas: actúa como espejo local del carrito, no como controlador certificado de visor dedicado.",
             "Para Seguimiento en vivo (Companion), active el módulo y acceda con rol administrador, gerente o consulta; al quedar sin conexión oculta los datos para no mostrar saldos desactualizados.",
             "Para conectar una caja a un Store Hub con varias sedes, un administrador genera un código en Operaciones → Dispositivos conectados y usted lo escribe al iniciar sesión en esa caja: así queda emparejada con la sede del código. Para cambiarla de sede, ajuste la sede configurada en el equipo y use un código de la nueva. Desde entonces solo consulta y opera esa sede, aunque puede enviar traslados a las demás. El Cierre del día, la cartera, la nómina y los cambios de sede se hacen desde el equipo principal, y una sede no se puede desactivar mientras tenga cajas emparejadas activas.",
@@ -1859,6 +1859,12 @@
           "featured": false,
           "q": "No puedo restaurar un respaldo, ¿qué exige el sistema?",
           "a": "Confirme que está operando desde la app de escritorio con rol administrador, que el archivo pertenece al negocio correcto y que cuenta con la frase de protección o clave de origen. Si falla la verificación de integridad, no fuerce la restauración, conserve los archivos originales y contacte soporte con diagnósticos redactados."
+        },
+        {
+          "id": "sync-change-failed",
+          "featured": false,
+          "q": "Un cambio aparece como Falló en el Centro de sincronización, ¿perdí información?",
+          "a": "No. El registro sigue guardado en su equipo; solo dejó de reintentarse. Un administrador puede abrir Configurar el negocio → Datos y usar Reintentar. Si el mensaje dice que este tipo de cambio todavía no puede sincronizarse, volverá a fallar hasta que actualice a una versión que lo admita."
         }
       ]
     }

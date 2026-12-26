@@ -9,6 +9,7 @@
  *
  * @module services/ai/client
  */
+import { isOllamaCloudModelName } from '@puntovivo/shared/ollama-model';
 import type { ProviderOptions } from '@ai-sdk/provider-utils';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
@@ -19,11 +20,20 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { writeAuditLog } from '../audit-logs.js';
 
+import { recordCall } from './auditLog.js';
 import { reserveAiBudget, settleAiBudget } from './budget.js';
 import { AI_CALL_DEADLINE_MS } from './deadline.js';
 import { isDefinitiveProviderRejection } from './provider-rejection.js';
-import { logProviderFailure } from './provider-error.js';
-import { getProvider } from './providers/registry.js';
+import {
+  extractDomainServerError,
+  isCallerAbort,
+  isDomainServerError,
+  isOllamaCloudRefusal,
+  logProviderFailure,
+  serverErrorCodeFrom,
+} from './provider-error.js';
+import { clearOllamaTagsCache, throwOllamaCloudModelRefused } from './providers/ollama-locality.js';
+import { availableModelIds, getProvider, isRetiredModel } from './providers/registry.js';
 import type { AIProvider, TokenUsage } from './providers/types.js';
 import type {
   AICompletionInput,
@@ -60,7 +70,11 @@ function asPlainObject(value: unknown): Record<string, unknown> {
     : {};
 }
 
-export function resolveAISettingsInTransaction(db: DatabaseInstance, tenantId: string): AISettings {
+export function resolveAISettingsInTransaction(
+  db: DatabaseInstance,
+  tenantId: string,
+  now: Date = new Date()
+): AISettings {
   const tenant = db
     .select({ settings: tenants.settings })
     .from(tenants)
@@ -72,15 +86,13 @@ export function resolveAISettingsInTransaction(db: DatabaseInstance, tenantId: s
     ai.providerId === 'anthropic' || ai.providerId === 'openai' || ai.providerId === 'ollama'
       ? ai.providerId
       : DEFAULT_AI_SETTINGS.providerId;
-  const provider = getProvider(providerId);
+  const availableIds = availableModelIds(getProvider(providerId), now);
   const rawModelId =
     typeof ai.modelId === 'string' && ai.modelId.trim().length > 0 ? ai.modelId.trim() : null;
   // A stored id the provider no longer lists (retired or never supported)
   // resolves to the default; Ollama has no list, so its ids always pass.
   const isUnavailable =
-    rawModelId !== null &&
-    provider.supportedModelIds !== undefined &&
-    !provider.supportedModelIds.includes(rawModelId);
+    rawModelId !== null && availableIds !== undefined && !availableIds.includes(rawModelId);
   const storedMigrationFrom =
     typeof ai.modelMigratedFrom === 'string' && ai.modelMigratedFrom.trim().length > 0
       ? ai.modelMigratedFrom.trim()
@@ -102,9 +114,10 @@ export function resolveAISettingsInTransaction(db: DatabaseInstance, tenantId: s
 // Preserve the existing Promise API for callers outside a SQLite writer.
 export async function resolveAISettings(
   db: DatabaseInstance,
-  tenantId: string
+  tenantId: string,
+  now?: Date
 ): Promise<AISettings> {
-  return resolveAISettingsInTransaction(db, tenantId);
+  return resolveAISettingsInTransaction(db, tenantId, now);
 }
 
 function mergeFeatureFlags(raw: unknown): AIFeatureFlags {
@@ -248,7 +261,9 @@ export async function writeAISettings(
   tenantId: string,
   patch: WriteAISettingsPatch
 ): Promise<AISettings> {
-  const current = await resolveAISettings(db, tenantId);
+  // One clock for the whole save, so it cannot straddle a retirement date.
+  const now = new Date();
+  const current = await resolveAISettings(db, tenantId, now);
   const nextProviderId = patch.providerId !== undefined ? patch.providerId : current.providerId;
   const normalizedPatchModelId =
     patch.modelId === undefined
@@ -257,6 +272,7 @@ export async function writeAISettings(
         ? null
         : patch.modelId.trim() || null;
   const targetProvider = getProvider(nextProviderId);
+  const targetModelIds = availableModelIds(targetProvider, now);
 
   // If the admin switches providers without specifying a model override, drop
   // any override not supported by the target provider (including Ollama).
@@ -267,7 +283,7 @@ export async function writeAISettings(
     patch.providerId !== undefined &&
     targetProvider.id !== getProvider(current.providerId).id &&
     current.modelId !== null &&
-    !targetProvider.supportedModelIds?.includes(current.modelId)
+    !targetModelIds?.includes(current.modelId)
   ) {
     nextModelId = null;
   } else {
@@ -279,11 +295,10 @@ export async function writeAISettings(
   if (
     normalizedPatchModelId !== undefined &&
     nextModelId !== null &&
-    targetProvider.supportedModelIds !== undefined &&
-    !targetProvider.supportedModelIds.includes(nextModelId)
+    targetModelIds !== undefined &&
+    !targetModelIds.includes(nextModelId)
   ) {
-    const isRetired = targetProvider.retiredModelIds?.includes(nextModelId) ?? false;
-    if (isRetired) {
+    if (isRetiredModel(targetProvider, nextModelId, now)) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
         errorCode: 'AI_MODEL_RETIRED',
@@ -298,17 +313,36 @@ export async function writeAISettings(
     throwServerError({
       trpcCode: 'BAD_REQUEST',
       errorCode: 'AI_MODEL_UNKNOWN',
-      message: `Unknown model "${nextModelId}" for provider ${targetProvider.id}. Supported models: ${targetProvider.supportedModelIds.join(', ')}`,
+      message: `Unknown model "${nextModelId}" for provider ${targetProvider.id}. Supported models: ${targetModelIds.join(', ')}`,
       details: {
         model: nextModelId,
         provider: targetProvider.id,
-        supportedModels: targetProvider.supportedModelIds.join(', '),
+        supportedModels: targetModelIds.join(', '),
       },
     });
   }
 
+  const nextEnabled = patch.enabled ?? current.enabled;
+
+  // Refuse introducing, changing, or re-enabling AI with an Ollama cloud model,
+  // while still letting admins disable AI or adjust budget on a legacy stored id.
+  if (nextProviderId === 'ollama') {
+    const introducesOrEnablesOllamaCloud =
+      current.providerId !== 'ollama' ||
+      nextModelId !== current.modelId ||
+      (!current.enabled && nextEnabled);
+    if (
+      nextModelId !== null &&
+      isOllamaCloudModelName(nextModelId) &&
+      introducesOrEnablesOllamaCloud
+    ) {
+      throwOllamaCloudModelRefused(nextModelId);
+    }
+    clearOllamaTagsCache();
+  }
+
   const next: AISettings = {
-    enabled: patch.enabled ?? current.enabled,
+    enabled: nextEnabled,
     monthlyBudgetUsd:
       patch.monthlyBudgetUsd !== undefined ? patch.monthlyBudgetUsd : current.monthlyBudgetUsd,
     providerId: nextProviderId,
@@ -330,7 +364,7 @@ export async function writeAISettings(
   settings.ai = next;
   await db
     .update(tenants)
-    .set({ settings, updatedAt: new Date().toISOString() })
+    .set({ settings, updatedAt: now.toISOString() })
     .where(eq(tenants.id, tenantId));
   return next;
 }
@@ -499,6 +533,44 @@ export function toBillableTokenUsage(usage: UsageForPricing): TokenUsage {
 }
 
 /**
+ * Runs the provider's model check before admission. A failed check sent
+ * nothing, so it leaves one `not_incurred` audit row and no budget hold.
+ */
+export async function verifyModelOrRecord(
+  ctx: Pick<AIInvocationContext, 'db' | 'tenantId' | 'siteId' | 'userId'> & {
+    abortSignal?: AbortSignal | undefined;
+  },
+  provider: AIProvider,
+  modelId: string,
+  feature: string
+): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    await provider.verifyModel?.(modelId, { signal: ctx.abortSignal });
+  } catch (error) {
+    if (!isCallerAbort(ctx.abortSignal, error)) {
+      await recordCall(ctx.db, {
+        tenantId: ctx.tenantId,
+        siteId: ctx.siteId,
+        userId: ctx.userId,
+        feature,
+        providerId: provider.id,
+        modelId,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        costState: 'not_incurred',
+        durationMs: Date.now() - startedAt,
+        errorCode: serverErrorCodeFrom(error),
+      });
+    }
+    throw error;
+  }
+}
+
+/**
  * Run a single completion against the configured provider. Throws via
  * `throwServerError` for every gating failure (`AI_DISABLED`,
  * `AI_BUDGET_EXCEEDED`, `AI_PROVIDER_ERROR`); successful calls return
@@ -554,9 +626,13 @@ export async function completeAI(
   let providerOptions: ReturnType<AIProvider['cacheControlForSystemPrompt']>;
   try {
     await provider.ensureReady?.();
+    await verifyModelOrRecord(ctx, provider, modelId, input.feature);
     model = provider.languageModel(modelId);
     providerOptions = provider.cacheControlForSystemPrompt();
   } catch (error) {
+    if (isCallerAbort(ctx.abortSignal, error) || isDomainServerError(error)) {
+      throw error;
+    }
     logProviderFailure(error, {
       tenantId: ctx.tenantId,
       feature: input.feature,
@@ -599,18 +675,23 @@ export async function completeAI(
     });
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    logProviderFailure(error, {
-      tenantId: ctx.tenantId,
-      feature: input.feature,
-      providerId: provider.id,
-      modelId,
-      errorCode: 'AI_PROVIDER_ERROR',
-    });
+    const domainError = extractDomainServerError(error);
+    const errorCode = serverErrorCodeFrom(error);
+    const cloudRefused = isOllamaCloudRefusal(error);
+    if (!domainError) {
+      logProviderFailure(error, {
+        tenantId: ctx.tenantId,
+        feature: input.feature,
+        providerId: provider.id,
+        modelId,
+        errorCode: 'AI_PROVIDER_ERROR',
+      });
+    }
     // The SDK may have sent this request before failure or our deadline;
     // zero is not evidence of a free provider call. A definitive provider
     // rejection (pre-inference 4xx answer) or a connection that was never
     // established proves no billable work and releases the hold.
-    const notIncurred = isDefinitiveProviderRejection(error);
+    const notIncurred = cloudRefused || isDefinitiveProviderRejection(error);
     const uncertainRemoteCost = provider.id !== 'ollama' && !notIncurred;
     settleCompletion(
       ctx.db,
@@ -622,13 +703,21 @@ export async function completeAI(
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         costUsd: 0,
-        costState:
-          provider.id === 'ollama' ? 'local_zero' : notIncurred ? 'not_incurred' : 'unknown',
+        costState: cloudRefused
+          ? 'not_incurred'
+          : provider.id === 'ollama'
+            ? 'local_zero'
+            : notIncurred
+              ? 'not_incurred'
+              : 'unknown',
         durationMs,
-        errorCode: 'AI_PROVIDER_ERROR',
+        errorCode,
       },
       uncertainRemoteCost
     );
+    if (domainError) {
+      throw domainError;
+    }
     throwServerError({
       trpcCode: 'BAD_GATEWAY',
       errorCode: 'AI_PROVIDER_ERROR',

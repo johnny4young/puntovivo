@@ -187,6 +187,15 @@ conserva la pantalla activa.
   las respuestas sustituidas informan pérdida de propiedad sin modificar al
   ganador. Los efectos remotos siguen siendo al menos una vez. Los metadatos
   opcionales de aceptación fiscal y salud usan puntos de guardado de mejor esfuerzo.
+  Una fila de cola en espera fechada por un reloj local que después retrocedió
+  vuelve a esperar su propio plazo, contado desde la hora corregida. Un documento
+  colombiano con fecha posterior a la hora local toma una fecha nueva solo si
+  nunca se envió y una medición de la DIAN del último minuto confirma el reloj;
+  si no, conserva su fecha y espera. Esa espera termina a más tardar en esa
+  fecha, salvo que una medición guardada bloquee el reloj: entonces dura hasta
+  que termine el bloqueo, que tras un desfase excesivo exige una medición nueva. Un
+  documento cuyo rango de numeración empieza después de la fecha corregida espera
+  ese inicio.
 - Las mutaciones de stock de compras y órdenes de inventario completan sus
   filas comerciales por negocio/sede, evidencia de auditoría, filas de outbox
   de sincronización, resultado canónico de repetición y éxito de idempotencia
@@ -666,7 +675,9 @@ lo que demuestra:
 - un rechazo definitivo del proveedor (HTTP 400/401/403/404/422/429) o una
   conexión nunca establecida (rechazo, fallo DNS, tiempo agotado al conectar,
   rechazo de negociación TLS) es `not_incurred` y libera la retención;
-- un fallo de llamada al modelo Ollama es `local_zero` y libera la retención;
+- un modelo de Ollama rechazado por ser cloud, o no verificado como local antes del envío, no envía
+  nada: es `not_incurred` y no retiene presupuesto;
+- cualquier otro fallo de llamada al modelo Ollama es `local_zero` y libera la retención;
 - cualquier otro fallo remoto (5xx, reinicio tras enviar la solicitud, nuestro
   límite de 60 s, resultado sin precio calculable o malformado) es `unknown`
   y conserva una retención de obligación limitada al mes.
@@ -1147,6 +1158,23 @@ helpers usan sentencias síncronas en la misma conexión; la transacción no deb
 contener trabajo asíncrono. El marcador no retrocede aunque lo haga el reloj.
 Es atomicidad por fila, no un lote de todo o nada ni reconocimiento de un
 servidor remoto, y no reactiva reclamaciones duraderas `submitting`.
+
+`sync.push` y el disparo de escritorio comparten `processSyncOutbox` y un solo
+registro de entidades. Un envío procesa un lote; el escritorio vacía la cola por
+lotes, vuelve al bucle de eventos cada 25 filas para atender otras solicitudes y
+termina cada pasada a los 30 segundos; el proceso principal inicia otra mientras
+queden filas sanas, aunque haya un conflicto pendiente. Antes de cada pasada
+comprueba la empresa y el rol de la sesión, y se detiene si cambiaron o si el
+servidor se reinició. Las filas retenidas por un conflicto pendiente van al final:
+un envío informa las que alcanza y el vaciado de escritorio las deja hasta que el
+conflicto se resuelva. No se vuelve a intentar una fila que otro proceso
+simultáneo acaba de marcar como fallida. Una fila de tipo `local_only`, o cuyo
+producto tiene perfil de farmacia, termina en `local_only`; un tipo sin tabla
+registrada termina en `dead_letter`. Ninguna se vuelve a seleccionar: `sync.pull`
+y `sync.listQueue` listan las fallidas y `sync.retry` las reactiva. Las filas
+`synced` y `local_only` son historial hasta que la retención las elimina: no
+influyen al resolver conflictos, y la exportación de diagnóstico las pone al
+final y sin contenido.
 
 El contrato v4 expone por separado restricciones de recuperación del operador:
 los agregados de inventario no pueden sustituirse ni descartarse mediante JSON

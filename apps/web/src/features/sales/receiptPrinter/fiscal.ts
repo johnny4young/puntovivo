@@ -140,6 +140,14 @@ export async function buildFiscalSection(docs: ReceiptFiscalDocument[]): Promise
           </div>`
               : ''
           }
+          ${
+            doc.creditDueDate
+              ? `<div class="meta-row receipt-fiscal-due-date-row">
+            <span class="muted">${escapeHtml(t('receipts:fiscal.dueDate'))}</span>
+            <span>${escapeHtml(doc.creditDueDate)}</span>
+          </div>`
+              : ''
+          }
           <div class="meta-row receipt-fiscal-cufe-row">
             <span class="muted">${escapeHtml(identifierLabel)}</span>
             <span class="receipt-fiscal-cufe">${escapeHtml(identifierText)}</span>

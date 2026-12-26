@@ -16,6 +16,7 @@
     "modelHint": "Déjelo en blanco para usar el modelo por defecto del proveedor. Solo se aceptan modelos vigentes con tarifa conocida.",
     "modelRetiringWarning": "El modelo {{model}} tiene retiro programado el {{date}}. Considere migrar a una versión vigente.",
     "modelMigratedNotice": "El modelo {{model}} no está disponible. Se usa el modelo por defecto ({{defaultModelId}}). Guarde para descartar este aviso.",
+    "ollamaCloudModelWarning": "El modelo {{model}} se ejecuta en los servidores de Ollama. Puntovivo lo rechaza en modo local y no enviará datos hasta que elija un modelo local.",
     "budgetLabel": "Presupuesto mensual (USD)",
     "budgetHint": "Puntovivo bloquea nuevas llamadas externas cuando el gasto estimado conocido alcanza este límite. Use 0 para desactivar temporalmente.",
     "spentLabel": "Usado este mes",

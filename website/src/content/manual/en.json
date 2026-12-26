@@ -698,7 +698,7 @@
           "intro": "The Receivables block shows how much your customers owe, how much of it is already overdue and whom to collect from first. It appears only when some customer has an open balance.",
           "steps": [
             "Set a term for each customer who buys on credit: in Customers, edit the customer, open Billing, address, and credit and enter Credit term (days), for example 15 or 30. Leave the field empty when the customer has no term.",
-            "Each new credit sale for that customer falls due that many days after the sale date. Changing the term does not move the due date of sales already recorded.",
+            "Each new credit sale for that customer falls due that many days after the sale date. Changing the term does not move the due date of sales already recorded. In Colombia, the electronic document and its receipt show that same date.",
             "On Today, review Total receivable, Overdue and Largest overdue balance. The collection priority table lists up to five customers by overdue amount and shows the days overdue of their oldest overdue charge.",
             "Use Record payment to take a payment without leaving Today; the block refreshes when you confirm.",
             "Use WhatsApp to prepare a reminder: review and edit the text, copy it or open it in WhatsApp. Puntovivo never sends messages on its own."
@@ -976,7 +976,7 @@
             "If it is your business that loses its connection, POS documents and credit and debit notes wait and are sent with the same number when the service is back: none is lost and no number is repeated. An invoice only goes out as type 03 if you registered a contingency resolution there; without one, it also waits with its normal number.",
             "An invoice that goes out as type 03 changes its number. If you already handed over the printed receipt, reprint it: the sale details show the final number and the one it had before the contingency.",
             "DIAN does not accept a tip or a service charge larger than the sale total. The sale is still recorded, but its document is blocked without using a number; void the sale and record it again with a smaller amount.",
-            "Puntovivo compares the computer clock with DIAN's every time it talks to DIAN. If the difference exceeds the threshold in the Colombia — DIAN card (300 seconds by default) or the computer clock goes backwards, the sale is recorded and its document waits unsigned. Correct the computer date and time: when online, Puntovivo measures the time again within a minute and resumes the waiting documents on its own with the corrected time. Press Check clock in that card to do it right away. Offline, the last measurement is used, and a computer that has never been measured is not blocked. The DIAN clock cell in Fiscal documents shows the measured skew.",
+            "Puntovivo compares the computer clock with DIAN's every time it talks to DIAN. If the difference exceeds the threshold in the Colombia — DIAN card (300 seconds by default) or the computer clock goes backwards, the sale is recorded and its document waits unsigned. Correct the computer date and time: when online, Puntovivo measures the time again within a minute and resumes the waiting documents on its own with the corrected time. Press Check clock in that card to do it right away. Offline, the last measurement is used, and a computer that has never been measured is not blocked. A document dated later than the computer clock waits until the clock is measured. Offline, it goes out when that date arrives, unless the last measurement keeps it blocked. The DIAN clock cell in Fiscal documents shows the measured skew.",
             "Electronic emission for Colombia currently runs in test mode and sends nothing to DIAN; a direct engine (UBL 2.1, XAdES-EPES, SOAP 1.2) is in development, and certificate setup is not available in the app yet."
           ],
           "check": "Recording a numbering range in Puntovivo never creates or requests DIAN authorization on your behalf: you still need an active resolution, valid digital certificate, and official DIAN enablement. Local drafts never replace accepted tax invoices.",
@@ -997,7 +997,7 @@
           "intro": "Enable only the optional modules you intend to configure. This manual documents shipped software behavior and is not a legal or fiscal certification.",
           "steps": [
             "For restaurant service, configure tables, kitchen stations, and modifiers after turning on the modules; KDS tracks local prep status and does not certify physical paper output.",
-            "For AI features, configure provider and credentials in Manage business before enabling them. External providers may receive configured context data and incur charges on your provider account.",
+            "For AI features, configure provider and credentials in Manage business before enabling them. External providers may receive configured context data and incur charges on your provider account. If the chosen AI model reaches a retirement date that your app version knows, the default one is used and a notice appears in AI settings. Keep the app updated to receive new retirements. When Ollama is selected, data goes to the configured Ollama server, on this till or on another machine, and Puntovivo refuses Ollama cloud models.",
             "For Customer display, enable the module and open the second window from checkout: it mirrors the local cart and is not a certified pole-display hardware driver.",
             "For Live tracking (Companion), enable the module and sign in with admin, manager, or viewer; it hides operational data while offline so stale figures are never mistaken for live balances.",
             "To connect a till to a Store Hub with several sites, an admin creates a code in Operations → Connected devices and you type it when you sign in on that till: this pairs it with the site of the code. To move it to another site, change the site configured on the computer and use a code for the new one. From then on it only reads and operates that site, although it can ship transfers to the others. Day close, receivables, payroll, and site changes are done from the main computer, and a site cannot be deactivated while it has active paired tills.",
@@ -1843,6 +1843,12 @@
           "featured": false,
           "q": "I cannot restore a backup—what does Puntovivo require?",
           "a": "Confirm you are on the desktop app signed in as an admin, the package belongs to the target business, and you have the passphrase or original key. If integrity checks fail, never force the restore—keep the original files intact and contact support with redacted diagnostics."
+        },
+        {
+          "id": "sync-change-failed",
+          "featured": false,
+          "q": "A change shows as Failed in the sync center—did I lose data?",
+          "a": "No. The record is still saved on your computer; it just stopped retrying. An admin can open Manage business → Data and use Retry. If the message says this kind of change cannot be synced yet, it will fail again until you update to a version that supports it."
         }
       ]
     }
