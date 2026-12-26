@@ -6,6 +6,7 @@ import { useToast } from '@/components/feedback/ToastProvider';
 import { ConfirmModal, Modal, ModalButton } from '@/components/form-controls/Modal';
 import { Button } from '@/components/ui';
 import { onErrorToast } from '@/lib/mutationHelpers';
+import { extractServerErrorCode } from '@/lib/translateServerError';
 import { trpc } from '@/lib/trpc';
 import { PRODUCT_IMPORT_FIELDS } from './productImportMapping';
 import type { SavedProductImportFormat } from './productImportProfiles';
@@ -19,6 +20,9 @@ export function SavedImportFormatsPanel() {
   const [renameTarget, setRenameTarget] = useState<SavedProductImportFormat | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<SavedProductImportFormat | null>(null);
+  const [deletingName, setDeletingName] = useState('');
+
+  const formats = listQuery.data?.items ?? [];
 
   const renameMutation = trpc.launchMigration.updateProductImportFormat.useMutation({
     onSuccess: async result => {
@@ -31,12 +35,25 @@ export function SavedImportFormatsPanel() {
     },
     onError: onErrorToast(toast, t, {
       titleKey: 'dataImportFormats:toast.updateError',
+      extra: (_description, error) => {
+        const code = extractServerErrorCode(error);
+        if (code === 'STALE_VERSION' || code === 'PRODUCT_IMPORT_FORMAT_NOT_FOUND') {
+          setRenameTarget(null);
+          setRenameValue('');
+          void utils.launchMigration.listProductImportFormats.invalidate();
+        }
+      },
     }),
   });
 
   const deleteMutation = trpc.launchMigration.deleteProductImportFormat.useMutation({
-    onSuccess: async () => {
-      const removedName = deleteTarget?.name ?? '';
+    onSuccess: async (_result, variables) => {
+      const removedName =
+        deletingName ||
+        deleteTarget?.name ||
+        formats.find(item => item.id === variables?.id)?.name ||
+        '';
+      setDeletingName('');
       setDeleteTarget(null);
       await utils.launchMigration.listProductImportFormats.invalidate();
       toast.success({
@@ -45,10 +62,17 @@ export function SavedImportFormatsPanel() {
     },
     onError: onErrorToast(toast, t, {
       titleKey: 'dataImportFormats:toast.deleteError',
+      extra: (_description, error) => {
+        setDeletingName('');
+        const code = extractServerErrorCode(error);
+        if (code === 'PRODUCT_IMPORT_FORMAT_NOT_FOUND' || code === 'STALE_VERSION') {
+          setDeleteTarget(null);
+          void utils.launchMigration.listProductImportFormats.invalidate();
+        }
+      },
     }),
   });
 
-  const formats = listQuery.data?.items ?? [];
   const trimmedRename = renameValue.trim();
 
   const handleRenameSubmit = (event?: FormEvent) => {
@@ -209,9 +233,14 @@ export function SavedImportFormatsPanel() {
 
       <ConfirmModal
         isOpen={deleteTarget !== null}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          if (!deleteMutation.isPending) {
+            setDeleteTarget(null);
+          }
+        }}
         onConfirm={() => {
           if (deleteTarget && !deleteMutation.isPending) {
+            setDeletingName(deleteTarget.name);
             deleteMutation.mutate({ id: deleteTarget.id });
           }
         }}

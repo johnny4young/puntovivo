@@ -9,6 +9,7 @@ import {
   foldImportHeaderKey,
   matchesProductImportProfileSignature,
   MAX_IMPORT_COLUMNS,
+  MAX_IMPORT_HEADER_LENGTH,
   normalizeImportHeader,
   normalizeProductImportFormatName,
   parseSavedFormatSelection,
@@ -17,6 +18,7 @@ import {
   resolveSignatureHeaders,
   sanitizeProductImportMapping,
   toSavedFormatSelection,
+  validateProductImportFormatForSave,
   type SavedProductImportFormat,
 } from './product-import.ts';
 
@@ -293,5 +295,33 @@ test('findProductImportSignatureConflicts detecta conflictos bidireccionales con
   assert.deepEqual(
     findProductImportSignatureConflicts(['Artículo', 'Ref', 'Extra A'], [existing]),
     []
+  );
+});
+
+test('validateProductImportFormatForSave marca encabezados >500 caracteres y columnas asignadas solo de símbolos', () => {
+  // Unmapped symbol-only header '#' is allowed
+  assert.deepEqual(
+    validateProductImportFormatForSave(['#', 'Nombre', 'SKU'], { name: 'Nombre', sku: 'SKU' }),
+    []
+  );
+
+  // Mapped symbol-only header '%' is rejected
+  assert.deepEqual(
+    validateProductImportFormatForSave(['Nombre', 'SKU', '%'], {
+      name: 'Nombre',
+      sku: 'SKU',
+      taxRate: '%',
+    }),
+    [{ code: 'symbol_only_mapped_header', headers: ['%'] }]
+  );
+
+  // Any header over MAX_IMPORT_HEADER_LENGTH is rejected
+  const overLimit = 'A'.repeat(MAX_IMPORT_HEADER_LENGTH + 1);
+  assert.deepEqual(
+    validateProductImportFormatForSave(['Nombre', 'SKU', overLimit], {
+      name: 'Nombre',
+      sku: 'SKU',
+    }),
+    [{ code: 'header_too_long', headers: [overLimit] }]
   );
 });

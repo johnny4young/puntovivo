@@ -37,6 +37,10 @@
     "signatureLabel": "Encabezados guardados para la detección automática",
     "conflictWarning": "Estos encabezados se cruzan con {{formats}}. Si un archivo coincide con más de un formato, Puntovivo pedirá revisión manual."
   },
+  "saveValidation": {
+    "symbolOnlyMappedHeader": "Las columnas asignadas deben incluir al menos una letra o un número para guardar un formato ({{headers}}). Renombre o quite la asignación de esas columnas antes de guardar.",
+    "headerTooLong": "Los encabezados del archivo no pueden superar los {{max}} caracteres al guardar un formato."
+  },
   "updateConfirm": {
     "title": "Actualizar formato guardado",
     "message": "El archivo actual no incluye algunas columnas del formato guardado ({{columns}}). Si continúa, esas columnas se quitarán del formato."
@@ -56,6 +60,7 @@
     "saved": "Formato «{{name}}» guardado",
     "savedWithConflict": "Formato «{{name}}» guardado. Sus encabezados se cruzan con otro formato; revise los archivos que coincidan con ambos.",
     "updated": "Formato «{{name}}» actualizado",
+    "updatedWithConflict": "Formato «{{name}}» actualizado. Sus encabezados se cruzan con otro formato; revise los archivos que coincidan con ambos.",
     "renamed": "Formato renombrado a «{{name}}»",
     "deleted": "Formato «{{name}}» eliminado",
     "saveError": "No se pudo guardar el formato",

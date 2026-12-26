@@ -37,6 +37,10 @@
     "signatureLabel": "Headers saved for auto-detection",
     "conflictWarning": "These headers overlap with {{formats}}. When a file matches more than one format, Puntovivo requires manual review."
   },
+  "saveValidation": {
+    "symbolOnlyMappedHeader": "Mapped columns must include at least one letter or number to save a format ({{headers}}). Rename or unmap those columns before saving.",
+    "headerTooLong": "File headers cannot exceed {{max}} characters when saving a format."
+  },
   "updateConfirm": {
     "title": "Update saved format",
     "message": "The current file omits some columns from the saved format ({{columns}}). Continuing will remove them from the format."
@@ -56,6 +60,7 @@
     "saved": "Format “{{name}}” saved",
     "savedWithConflict": "Format “{{name}}” saved. Its headers overlap another format; review files matching both.",
     "updated": "Format “{{name}}” updated",
+    "updatedWithConflict": "Format “{{name}}” updated. Its headers overlap another format; review files matching both.",
     "renamed": "Format renamed to “{{name}}”",
     "deleted": "Format “{{name}}” deleted",
     "saveError": "Could not save format",

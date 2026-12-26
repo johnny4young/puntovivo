@@ -2,6 +2,7 @@
 import {
   foldImportHeaderKey,
   MAX_IMPORT_COLUMNS,
+  MAX_IMPORT_HEADER_LENGTH,
   normalizeImportHeader,
   PRODUCT_IMPORT_FIELDS,
 } from '@puntovivo/shared/product-import';
@@ -274,7 +275,7 @@ export const commitLaunchFiscalProfileImportInput = previewLaunchFiscalProfileIm
   previewHash: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
-const importHeaderSchema = z.string().trim().min(1).max(500);
+const importHeaderSchema = z.string().trim().min(1).max(MAX_IMPORT_HEADER_LENGTH);
 
 export const productImportHeadersSchema = z
   .array(importHeaderSchema)

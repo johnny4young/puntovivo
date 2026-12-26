@@ -1,6 +1,7 @@
 /** Shared product import profiles, header resolution, and fail-closed detection. */
 
 export const MAX_IMPORT_COLUMNS = 50;
+export const MAX_IMPORT_HEADER_LENGTH = 500;
 
 export const IMPORT_DECIMAL_FORMATS = ['auto', 'dot', 'comma'] as const;
 export type ImportDecimalFormat = (typeof IMPORT_DECIMAL_FORMATS)[number];
@@ -68,6 +69,11 @@ export interface ProductImportDetectionResult {
 export type ProductImportSignatureConflict =
   | { kind: 'builtin'; id: BuiltInProductImportProfileId }
   | { kind: 'saved'; id: string; name: string };
+
+export interface ProductImportFormatSaveValidationIssue {
+  code: 'header_too_long' | 'symbol_only_mapped_header';
+  headers: string[];
+}
 
 export const PRODUCT_IMPORT_PROFILES: readonly ProductImportProfile[] = [
   {
@@ -446,4 +452,31 @@ export function findProductImportSignatureConflicts(
   }
 
   return conflicts;
+}
+
+export function validateProductImportFormatForSave(
+  headers: readonly string[],
+  mapping: Partial<Record<ProductImportField, string | undefined>>
+): ProductImportFormatSaveValidationIssue[] {
+  const issues: ProductImportFormatSaveValidationIssue[] = [];
+  const tooLong = Array.from(
+    new Set(headers.filter(header => header.trim().length > MAX_IMPORT_HEADER_LENGTH))
+  );
+  if (tooLong.length > 0) {
+    issues.push({ code: 'header_too_long', headers: tooLong });
+  }
+
+  const symbolOnlyMapped = Array.from(
+    new Set(
+      PRODUCT_IMPORT_FIELDS.flatMap(field => {
+        const value = mapping[field]?.trim();
+        return value && normalizeImportHeader(value).length === 0 ? [value] : [];
+      })
+    )
+  );
+  if (symbolOnlyMapped.length > 0) {
+    issues.push({ code: 'symbol_only_mapped_header', headers: symbolOnlyMapped });
+  }
+
+  return issues;
 }

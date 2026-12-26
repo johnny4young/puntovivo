@@ -1,6 +1,8 @@
 import {
+  MAX_IMPORT_HEADER_LENGTH,
   normalizeProductImportFormatName,
   sanitizeProductImportMapping,
+  validateProductImportFormatForSave,
   type PartialProductImportMapping,
 } from '@puntovivo/shared/product-import';
 import { FileSpreadsheet, LoaderCircle } from 'lucide-react';
@@ -157,7 +159,8 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [missingUpdateColumns, setMissingUpdateColumns] = useState<string[] | null>(null);
 
-  // Derive fallback selection if the selected saved format was deleted from the management tab.
+  // Re-derive live detection from current saved formats so deletions or edits on the management tab
+  // never leave stale ambiguity IDs or suppress unknown-format warnings.
   const selectedSavedId = parseSavedFormatSelection(profileId);
   const selectedSavedFormat =
     selectedSavedId !== null
@@ -166,15 +169,38 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
   const selectedFormatDeleted =
     selectedSavedId !== null && listQuery.isSuccess && selectedSavedFormat === null;
 
+  const liveDetection = useMemo(
+    () =>
+      file && listQuery.isSuccess && !formatsLoadError
+        ? detectProductImportProfileDetailed(file.headers, savedFormats)
+        : null,
+    [file, listQuery.isSuccess, formatsLoadError, savedFormats]
+  );
+
   const effectiveProfileId: ProductImportFormatSelection = selectedFormatDeleted
     ? 'generic'
     : profileId;
-  const effectiveDetectedProfileId: ProductImportFormatSelection = selectedFormatDeleted
-    ? 'generic'
-    : detectedProfileId;
-  const effectiveDetectionStatus: 'matched' | 'none' | 'ambiguous' = selectedFormatDeleted
-    ? 'none'
-    : detectionStatus;
+  const effectiveDetectedProfileId: ProductImportFormatSelection = liveDetection
+    ? liveDetection.selection
+    : selectedFormatDeleted
+      ? 'generic'
+      : detectedProfileId;
+  const effectiveDetectionStatus: 'matched' | 'none' | 'ambiguous' = liveDetection
+    ? liveDetection.status
+    : selectedFormatDeleted
+      ? 'none'
+      : detectionStatus;
+  const effectiveAmbiguousMatchIds = useMemo(
+    () =>
+      liveDetection
+        ? liveDetection.status === 'ambiguous'
+          ? liveDetection.matchedIds
+          : []
+        : selectedFormatDeleted
+          ? []
+          : ambiguousMatchIds,
+    [liveDetection, selectedFormatDeleted, ambiguousMatchIds]
+  );
 
   const hasUnsavedChanges = Boolean(
     file &&
@@ -183,16 +209,30 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
     (!mappingsEqual(mapping, baseline.mapping) || decimalFormat !== baseline.decimalFormat)
   );
 
+  const saveValidationMessages = useMemo(() => {
+    if (!file || !mapping) return [];
+    return validateProductImportFormatForSave(file.headers, mapping).map(issue =>
+      issue.code === 'symbol_only_mapped_header'
+        ? t('dataImportFormats:saveValidation.symbolOnlyMappedHeader', {
+            headers: issue.headers.join(', '),
+          })
+        : t('dataImportFormats:saveValidation.headerTooLong', {
+            max: MAX_IMPORT_HEADER_LENGTH,
+          })
+    );
+  }, [file, mapping, t]);
+
   const ambiguousMatchNames = useMemo(
     () =>
-      ambiguousMatchIds.map(id => {
+      effectiveAmbiguousMatchIds.flatMap(id => {
         const savedId = parseSavedFormatSelection(id);
         if (savedId !== null) {
-          return savedFormats.find(item => item.id === savedId)?.name ?? id;
+          const found = savedFormats.find(item => item.id === savedId);
+          return found ? [found.name] : [];
         }
-        return t(`dataImport:profiles.options.${id}`);
+        return [t(`dataImport:profiles.options.${id}`)];
       }),
-    [ambiguousMatchIds, savedFormats, t]
+    [effectiveAmbiguousMatchIds, savedFormats, t]
   );
 
   const mappedRows = useMemo(
@@ -268,6 +308,10 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
     } else if (mode === 'create') {
       toast.success({
         title: t('dataImportFormats:toast.saved', { name: format.name }),
+      });
+    } else if (signatureConflictsCount > 0) {
+      toast.success({
+        title: t('dataImportFormats:toast.updatedWithConflict', { name: format.name }),
       });
     } else {
       toast.success({
@@ -417,6 +461,13 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
 
   const handleSaveAsFormat = (name: string) => {
     if (!file || !mapping || !hasRequiredProductMapping(mapping)) return;
+    if (saveValidationMessages.length > 0) {
+      toast.error({
+        title: t('dataImportFormats:toast.saveError'),
+        description: saveValidationMessages.join(' '),
+      });
+      return;
+    }
     createFormatMutation.mutate({
       name,
       headers: file.headers,
@@ -446,6 +497,13 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
 
   const handleRequestUpdateFormat = () => {
     if (!file || !mapping || !selectedSavedFormat || !hasRequiredProductMapping(mapping)) return;
+    if (saveValidationMessages.length > 0) {
+      toast.error({
+        title: t('dataImportFormats:toast.updateError'),
+        description: saveValidationMessages.join(' '),
+      });
+      return;
+    }
     const projected = buildProductImportProfileMapping(
       file.headers,
       toSavedFormatSelection(selectedSavedFormat.id),
@@ -712,6 +770,7 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
                 onClose={() => setSaveModalOpen(false)}
                 headers={file.headers}
                 savedFormats={savedFormats}
+                validationErrors={saveValidationMessages}
                 isSaving={createFormatMutation.isPending}
                 onSubmit={handleSaveAsFormat}
               />
@@ -720,7 +779,11 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
 
           <ConfirmModal
             isOpen={missingUpdateColumns !== null}
-            onClose={() => setMissingUpdateColumns(null)}
+            onClose={() => {
+              if (!updateFormatMutation.isPending) {
+                setMissingUpdateColumns(null);
+              }
+            }}
             onConfirm={executeUpdateSelectedFormat}
             title={t('dataImportFormats:updateConfirm.title')}
             message={t('dataImportFormats:updateConfirm.message', {

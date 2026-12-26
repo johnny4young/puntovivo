@@ -443,4 +443,52 @@ describe('formatos guardados de importación de productos', () => {
       status: 'ambiguous',
     });
   });
+
+  it('impide superar el tope de 100 formatos en creaciones concurrentes dentro de la transacción', async () => {
+    const caller = createCaller();
+
+    const bulkRows = Array.from({ length: 99 }, (_, index) => ({
+      id: nanoid(),
+      tenantId: tenantAId,
+      name: `Formato base ${index + 1}`,
+      normalizedName: `formato base ${index + 1}`,
+      mapping: { name: 'Artículo', sku: 'Ref' },
+      signature: ['Artículo', 'Ref'],
+      decimalFormat: 'auto' as const,
+      version: 0,
+      createdBy: userAId,
+    }));
+    await db.insert(productImportFormats).values(bulkRows);
+
+    const results = await Promise.allSettled([
+      caller.launchMigration.createProductImportFormat({
+        name: 'Concurrente A',
+        headers: ['Artículo', 'Ref', 'Precio A'],
+        mapping: { name: 'Artículo', sku: 'Ref', price: 'Precio A' },
+      }),
+      caller.launchMigration.createProductImportFormat({
+        name: 'Concurrente B',
+        headers: ['Artículo', 'Ref', 'Precio B'],
+        mapping: { name: 'Artículo', sku: 'Ref', price: 'Precio B' },
+      }),
+    ]);
+
+    const fulfilled = results.filter(result => result.status === 'fulfilled');
+    const rejected = results.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    const err = rejected[0]!.reason as { code?: string; cause?: { errorCode?: string } };
+    expect(err.code).toBe('BAD_REQUEST');
+    expect(err.cause?.errorCode).toBe('PRODUCT_IMPORT_FORMAT_LIMIT_REACHED');
+
+    const rows = await db
+      .select({ id: productImportFormats.id })
+      .from(productImportFormats)
+      .where(eq(productImportFormats.tenantId, tenantAId))
+      .all();
+    expect(rows).toHaveLength(100);
+  });
 });

@@ -13,6 +13,7 @@ interface SaveImportFormatModalProps {
   onClose: () => void;
   headers: readonly string[];
   savedFormats: readonly SavedProductImportFormat[];
+  validationErrors?: readonly string[] | undefined;
   isSaving: boolean;
   onSubmit: (name: string) => void;
 }
@@ -22,6 +23,7 @@ export function SaveImportFormatModal({
   onClose,
   headers,
   savedFormats,
+  validationErrors = [],
   isSaving,
   onSubmit,
 }: SaveImportFormatModalProps) {
@@ -29,6 +31,7 @@ export function SaveImportFormatModal({
   const [name, setName] = useState('');
 
   const trimmedName = name.trim();
+  const hasValidationErrors = validationErrors.length > 0;
   const conflictLabels = useMemo(() => {
     const conflicts = findProductImportSignatureConflicts(headers, savedFormats);
     return conflicts.map(conflict =>
@@ -44,7 +47,7 @@ export function SaveImportFormatModal({
 
   const handleSubmit = (event?: FormEvent) => {
     event?.preventDefault();
-    if (isSaving || trimmedName.length === 0) return;
+    if (isSaving || trimmedName.length === 0 || hasValidationErrors) return;
     onSubmit(trimmedName);
   };
 
@@ -62,7 +65,7 @@ export function SaveImportFormatModal({
           <ModalButton
             variant="primary"
             onClick={() => handleSubmit()}
-            disabled={trimmedName.length === 0}
+            disabled={trimmedName.length === 0 || hasValidationErrors}
             pending={isSaving}
           >
             {isSaving ? t('dataImportFormats:actions.saving') : t('dataImportFormats:actions.save')}
@@ -95,13 +98,27 @@ export function SaveImportFormatModal({
             {headers.map(header => (
               <li
                 key={header}
-                className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-xs text-secondary-700"
+                className="max-w-full break-all rounded-full border border-line bg-surface px-2.5 py-0.5 text-xs text-secondary-700"
               >
                 {header}
               </li>
             ))}
           </ul>
         </div>
+
+        {hasValidationErrors ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-3 text-sm text-danger-800"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <div className="space-y-1">
+              {validationErrors.map(message => (
+                <p key={message}>{message}</p>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         {conflictLabels.length > 0 ? (
           <div
