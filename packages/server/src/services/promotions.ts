@@ -1031,7 +1031,7 @@ function scaleLineToTargetTotal(
   }));
   const allocated = snapshots.reduce((sum, component) => roundMoney(sum + component.taxAmount), 0);
   const remainder = roundMoney(lineTax - allocated);
-  if (remainder !== 0 && snapshots.length > 0) {
+  if (remainder > 0 && snapshots.length > 0) {
     let target = 0;
     for (let index = 1; index < snapshots.length; index += 1) {
       if (snapshots[index]!.taxRate > snapshots[target]!.taxRate) target = index;
@@ -1040,6 +1040,29 @@ function scaleLineToTargetTotal(
       ...snapshots[target]!,
       taxAmount: roundMoney(snapshots[target]!.taxAmount + remainder),
     };
+  } else if (remainder < 0 && snapshots.length > 0) {
+    // Subtract negative remainders in 1-cent steps only from positive components so
+    // multi-component rounding never produces a negative tax_amount row.
+    const order = snapshots
+      .map((snapshot, index) => ({ index, taxRate: snapshot.taxRate }))
+      .sort((a, b) => b.taxRate - a.taxRate || a.index - b.index)
+      .map(entry => entry.index);
+    let centsToRemove = Math.round(Math.abs(remainder) * 100);
+    while (centsToRemove > 0) {
+      let progressed = false;
+      for (const index of order) {
+        if (centsToRemove <= 0) break;
+        const current = snapshots[index]!;
+        if (current.taxAmount <= 0) continue;
+        snapshots[index] = {
+          ...current,
+          taxAmount: roundMoney(current.taxAmount - 0.01),
+        };
+        centsToRemove -= 1;
+        progressed = true;
+      }
+      if (!progressed) break;
+    }
   }
   return {
     lineBase,
@@ -1228,6 +1251,16 @@ export function quotePromotions(
     return map;
   });
 
+  const computedBaselines = args.lines.map(line =>
+    calculateTaxComponentSnapshots({
+      components: line.taxComponents,
+      unitPrice: line.unitPrice,
+      quantity: line.quantity,
+      discountPercent: normalizeRate(line.manualDiscountRate),
+      priceIncludesTax: args.priceIncludesTax,
+    })
+  );
+
   const baseCandidates: PromotionRow[][] = args.lines.map(() => []);
   for (let i = 0; i < args.lines.length; i += 1) {
     const line = args.lines[i]!;
@@ -1252,7 +1285,7 @@ export function quotePromotions(
     const payableBase =
       line.frozenDraftTotals !== undefined
         ? line.frozenDraftTotals.lineTotal
-        : roundMoney(roundMoney(line.unitPrice * line.quantity) * (1 - manualRate / 100));
+        : computedBaselines[i]!.lineTotal;
     const isPayableLine =
       line.quantity > 0 && line.unitPrice > 0 && manualRate < 100 && payableBase > 0;
 
@@ -1415,13 +1448,7 @@ export function quotePromotions(
 
   const lineStates: LineState[] = args.lines.map((line, idx) => {
     const manualRate = normalizeRate(line.manualDiscountRate);
-    const computedBaseline = calculateTaxComponentSnapshots({
-      components: line.taxComponents,
-      unitPrice: line.unitPrice,
-      quantity: line.quantity,
-      discountPercent: manualRate,
-      priceIncludesTax: args.priceIncludesTax,
-    });
+    const computedBaseline = computedBaselines[idx]!;
     if (line.settled) {
       let virtualTotal =
         line.settledPrePromoTotal !== undefined

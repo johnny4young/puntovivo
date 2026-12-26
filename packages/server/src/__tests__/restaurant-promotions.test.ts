@@ -13,12 +13,15 @@ import {
   fiscalEmissionIntents,
   fiscalNumberingResolutions,
   inventoryBalances,
+  productTaxComponents,
   products,
   restaurantChecks,
   restaurantRounds,
   restaurantServices,
   restaurantTables,
+  saleItemTaxComponents,
   saleItems,
+  saleReturnItems,
   sales,
   sites,
   tenantLocaleSettings,
@@ -26,6 +29,7 @@ import {
   unitXProduct,
   units,
   users,
+  vatRates,
 } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
@@ -41,7 +45,10 @@ import {
 import { legacyComponent } from '../services/tax-components.js';
 import { quotePersistedDraftPromotions } from '../application/sales/promotion-quote.js';
 import { buildRestaurantPrecheck } from '../services/restaurant/precheck.js';
-import { resolveLines } from '../services/fiscal/orchestrator/snapshots.js';
+import {
+  resolveFiscalDocumentSnapshot,
+  resolveLines,
+} from '../services/fiscal/orchestrator/snapshots.js';
 import { buildColombiaUbl21DraftXml } from '../services/fiscal/packs/co/ubl21-xml.js';
 import { toAdapterLines } from '../services/fiscal/orchestrator/tax-lines.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
@@ -2794,6 +2801,540 @@ describe('Promociones en mesas (rondas, horario por ronda, combinación por cate
       pausePromo(promo1);
       pausePromo(promo2);
       await manager().sales.discardDraft({ saleId: opened.id });
+    }
+  });
+
+  it('mantiene paridad exacta del descuento en notas crédito de devolución total y parcial con tasas fraccionarias (3x2)', async () => {
+    const prod3x2 = await createProduct({ name: 'Devolucion 3x2', price: 10000, taxRate: 0 });
+    const promo3x2 = activatePromo({
+      name: '3x2 Devolucion Exacta',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 3,
+      payQuantity: 2,
+      productId: prod3x2,
+    });
+
+    try {
+      // 1. Devolución total: 3x 10,000 con 3x2 (discount = 33.33, total = 20,000) debe emitir 10,000.00 en la NC.
+      const fullQuote = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prod3x2, unitId: baseUnitId, quantity: 3, unitPrice: 10000, discount: 0 },
+        ],
+      });
+      const fullSale = await cashier().sales.create({
+        items: [
+          { productId: prod3x2, unitId: baseUnitId, quantity: 3, unitPrice: 10000, discount: 0 },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: fullQuote.total,
+        promotionFingerprint: fullQuote.fingerprint,
+      });
+      expect((await resolveLines(db, tenantId, fullSale.id))[0]?.discountAmount).toBe(10000);
+
+      const fullRet = await manager().sales.returnSale({
+        id: fullSale.id,
+        reason: 'Devolución total 3x2',
+      });
+      const fullRetId = fullRet.returnId!;
+      const fullRetRow = db
+        .select()
+        .from(saleReturnItems)
+        .where(eq(saleReturnItems.saleReturnId, fullRetId))
+        .get()!;
+      expect(fullRetRow.discountAmount).toBe(10000);
+
+      const fullRetSnap = await resolveFiscalDocumentSnapshot(db, {
+        tenantId,
+        source: 'return',
+        sourceId: fullRetId,
+        saleId: fullSale.id,
+        sale: { subtotal: 20000, taxAmount: 0, discountAmount: 0, total: 20000 },
+      });
+      expect(fullRetSnap.lines[0]?.discountAmount).toBe(10000);
+      const ncXml = buildColombiaUbl21DraftXml(
+        {
+          tenantId,
+          source: 'return',
+          sourceId: fullRetId,
+          kind: 'NC',
+          environment: '2',
+          issuerNit: '900373115',
+          issuerName: 'Empresa Prueba',
+          issueDate: '2026-12-26',
+          issueTime: '12:00:00-05:00',
+          currencyCode: 'COP',
+          localeCode: 'es-CO',
+          resolution: {
+            id: 'res-nc-test',
+            resolutionNumber: '18760000001',
+            prefix: 'NC',
+            consecutive: 1,
+            documentNumber: 'NC1',
+            technicalKey: null,
+          },
+          buyer: {
+            taxId: '222222222222',
+            taxIdTypeCode: '13',
+            name: 'Consumidor Final',
+            email: null,
+            address: null,
+            city: null,
+            department: null,
+            country: 'CO',
+          },
+          paymentMethod: 'cash',
+          subtotal: 20000,
+          ivaAmount: 0,
+          incAmount: 0,
+          icaAmount: 0,
+          discountAmount: 0,
+          totalAmount: 20000,
+          lines: toAdapterLines(fullRetSnap.lines),
+        },
+        '0'.repeat(96)
+      );
+      expect(ncXml).toContain('<cbc:Amount currencyID="COP">10000.00</cbc:Amount>');
+      expect(ncXml).toContain('<cbc:PriceAmount currencyID="COP">10000.00</cbc:PriceAmount>');
+
+      // 2. Devoluciones parciales (1 + 2 unidades): las cuotas deben sumar exactamente 10,000.00.
+      const partialQuote = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prod3x2, unitId: baseUnitId, quantity: 3, unitPrice: 10000, discount: 0 },
+        ],
+      });
+      const partialSale = await cashier().sales.create({
+        items: [
+          { productId: prod3x2, unitId: baseUnitId, quantity: 3, unitPrice: 10000, discount: 0 },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: partialQuote.total,
+        promotionFingerprint: partialQuote.fingerprint,
+      });
+      const partialItem = db
+        .select()
+        .from(saleItems)
+        .where(eq(saleItems.saleId, partialSale.id))
+        .get()!;
+      const part1 = await manager().sales.returnSale({
+        id: partialSale.id,
+        items: [{ saleItemId: partialItem.id, quantity: 1 }],
+        reason: 'Devolución parcial 1',
+      });
+      const part2 = await manager().sales.returnSale({
+        id: partialSale.id,
+        items: [{ saleItemId: partialItem.id, quantity: 2 }],
+        reason: 'Devolución parcial 2',
+      });
+      const disc1 = db
+        .select()
+        .from(saleReturnItems)
+        .where(eq(saleReturnItems.saleReturnId, part1.returnId!))
+        .get()!.discountAmount;
+      const disc2 = db
+        .select()
+        .from(saleReturnItems)
+        .where(eq(saleReturnItems.saleReturnId, part2.returnId!))
+        .get()!.discountAmount;
+      expect(disc1).toBe(3333.33);
+      expect(disc2).toBe(6666.67);
+    } finally {
+      pausePromo(promo3x2);
+    }
+  });
+
+  it('preserva inmutabilidad fiscal histórica al alternar priceIncludesTax en reintentos, anulaciones y devoluciones', async () => {
+    const prevSettings =
+      (db.select({ settings: tenants.settings }).from(tenants).where(eq(tenants.id, tenantId)).get()
+        ?.settings as Record<string, unknown> | null) ?? {};
+
+    const prodPct = await createProduct({ name: 'IVA Promo 10', price: 10000, taxRate: 19 });
+    const prod3x2 = await createProduct({ name: 'IVA Promo 3x2', price: 10000, taxRate: 19 });
+    const prodManual = await createProduct({ name: 'IVA Sin Promo', price: 10000, taxRate: 19 });
+
+    const promo10 = activatePromo({
+      name: '10% Inmutabilidad',
+      ruleKind: 'percentage',
+      discountPct: 10,
+      productId: prodPct,
+    });
+    const promo3x2 = activatePromo({
+      name: '3x2 Inmutabilidad',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 3,
+      payQuantity: 2,
+      productId: prod3x2,
+    });
+
+    const setPriceIncludesTax = (value: boolean) => {
+      db.update(tenants)
+        .set({ settings: { ...prevSettings, pricing: { priceIncludesTax: value } } })
+        .where(eq(tenants.id, tenantId))
+        .run();
+    };
+
+    try {
+      // --- A. Venta con priceIncludesTax: false, luego flip a true ---
+      setPriceIncludesTax(false);
+
+      // A1. Solo línea promocionada: 1x 10,000 con 19% IVA y 10% promo -> discountAmount = 1,000.00.
+      const qExclOnly = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prodPct, unitId: baseUnitId, quantity: 1, unitPrice: 10000, discount: 0 },
+        ],
+      });
+      const sExclOnly = await cashier().sales.create({
+        items: [
+          { productId: prodPct, unitId: baseUnitId, quantity: 1, unitPrice: 10000, discount: 0 },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: qExclOnly.total,
+        promotionFingerprint: qExclOnly.fingerprint,
+      });
+
+      // A2. Promocionada con descuento manual previo (prePromoTotal < gross), 3x2 fraccionaria y línea sin promo.
+      const qExclMixed = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prodPct, unitId: baseUnitId, quantity: 1, unitPrice: 10000, discount: 30 },
+          { productId: prod3x2, unitId: baseUnitId, quantity: 3, unitPrice: 10000, discount: 0 },
+          {
+            productId: prodManual,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 10000,
+            discount: 15,
+          },
+        ],
+      });
+      const sExclMixed = await manager().sales.create({
+        items: [
+          { productId: prodPct, unitId: baseUnitId, quantity: 1, unitPrice: 10000, discount: 30 },
+          { productId: prod3x2, unitId: baseUnitId, quantity: 3, unitPrice: 10000, discount: 0 },
+          {
+            productId: prodManual,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 10000,
+            discount: 15,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: qExclMixed.total,
+        promotionFingerprint: qExclMixed.fingerprint,
+      });
+
+      // A3. Solo línea con manual 30% + promo 10% (sin línea unpromoted acompañante ni total > gross).
+      const qExclComboOnly = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prodPct, unitId: baseUnitId, quantity: 1, unitPrice: 10000, discount: 30 },
+        ],
+      });
+      const sExclComboOnly = await manager().sales.create({
+        items: [
+          { productId: prodPct, unitId: baseUnitId, quantity: 1, unitPrice: 10000, discount: 30 },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: qExclComboOnly.total,
+        promotionFingerprint: qExclComboOnly.fingerprint,
+      });
+
+      // Flip de false -> true DESPUÉS de completadas las ventas.
+      setPriceIncludesTax(true);
+
+      expect((await resolveLines(db, tenantId, sExclOnly.id))[0]?.discountAmount).toBe(1000);
+      const retExclOnly = await manager().sales.returnSale({
+        id: sExclOnly.id,
+        reason: 'Flip false->true',
+      });
+      const retExclOnlyItem = db
+        .select()
+        .from(saleReturnItems)
+        .where(eq(saleReturnItems.saleReturnId, retExclOnly.returnId!))
+        .get()!;
+      expect(retExclOnlyItem.discountAmount).toBe(1000);
+
+      expect((await resolveLines(db, tenantId, sExclComboOnly.id))[0]?.discountAmount).toBe(3700);
+      const retExclCombo = await manager().sales.returnSale({
+        id: sExclComboOnly.id,
+        reason: 'Flip false->true manual+promo',
+      });
+      expect(
+        db
+          .select()
+          .from(saleReturnItems)
+          .where(eq(saleReturnItems.saleReturnId, retExclCombo.returnId!))
+          .get()!.discountAmount
+      ).toBe(3700);
+
+      const resolvedExclMixed = await resolveLines(db, tenantId, sExclMixed.id);
+      expect(resolvedExclMixed.find(l => l.productId === prodPct)?.discountAmount).toBe(3700);
+      expect(resolvedExclMixed.find(l => l.productId === prod3x2)?.discountAmount).toBe(10000);
+      expect(resolvedExclMixed.find(l => l.productId === prodManual)?.discountAmount).toBe(1500);
+
+      const retExclMixed = await manager().sales.returnSale({
+        id: sExclMixed.id,
+        reason: 'Flip false->true mixta',
+      });
+      const retExclMixedRows = db
+        .select()
+        .from(saleReturnItems)
+        .where(eq(saleReturnItems.saleReturnId, retExclMixed.returnId!))
+        .all();
+      expect(retExclMixedRows.find(r => r.productId === prodPct)?.discountAmount).toBe(3700);
+      expect(retExclMixedRows.find(r => r.productId === prod3x2)?.discountAmount).toBe(10000);
+      expect(retExclMixedRows.find(r => r.productId === prodManual)?.discountAmount).toBe(1500);
+
+      // --- B. Venta con priceIncludesTax: true, luego flip a false ---
+      setPriceIncludesTax(true);
+
+      const qIncl = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prodPct, unitId: baseUnitId, quantity: 1, unitPrice: 10000, discount: 0 },
+          { productId: prod3x2, unitId: baseUnitId, quantity: 3, unitPrice: 10000, discount: 0 },
+        ],
+      });
+      const sIncl = await cashier().sales.create({
+        items: [
+          { productId: prodPct, unitId: baseUnitId, quantity: 1, unitPrice: 10000, discount: 0 },
+          { productId: prod3x2, unitId: baseUnitId, quantity: 3, unitPrice: 10000, discount: 0 },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: qIncl.total,
+        promotionFingerprint: qIncl.fingerprint,
+      });
+
+      const sInclUnpromo = await manager().sales.create({
+        items: [
+          {
+            productId: prodManual,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 10000,
+            discount: 15,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: 8500,
+      });
+
+      // Flip de true -> false DESPUÉS de completadas las ventas.
+      setPriceIncludesTax(false);
+
+      const resolvedIncl = await resolveLines(db, tenantId, sIncl.id);
+      expect(resolvedIncl.find(l => l.productId === prodPct)?.discountAmount).toBe(1000);
+      expect(resolvedIncl.find(l => l.productId === prod3x2)?.discountAmount).toBe(10000);
+
+      const retIncl = await manager().sales.returnSale({
+        id: sIncl.id,
+        reason: 'Flip true->false',
+      });
+      const retInclRows = db
+        .select()
+        .from(saleReturnItems)
+        .where(eq(saleReturnItems.saleReturnId, retIncl.returnId!))
+        .all();
+      expect(retInclRows.find(r => r.productId === prodPct)?.discountAmount).toBe(1000);
+      expect(retInclRows.find(r => r.productId === prod3x2)?.discountAmount).toBe(10000);
+
+      expect((await resolveLines(db, tenantId, sInclUnpromo.id))[0]?.discountAmount).toBe(1500);
+      const retInclUnpromo = await manager().sales.returnSale({
+        id: sInclUnpromo.id,
+        reason: 'Flip true->false sin promo',
+      });
+      expect(
+        db
+          .select()
+          .from(saleReturnItems)
+          .where(eq(saleReturnItems.saleReturnId, retInclUnpromo.returnId!))
+          .get()!.discountAmount
+      ).toBe(1500);
+    } finally {
+      pausePromo(promo10);
+      pausePromo(promo3x2);
+      db.update(tenants).set({ settings: prevSettings }).where(eq(tenants.id, tenantId)).run();
+    }
+  });
+
+  it('excluye líneas con total cero por redondeo de medio centavo en splitLineTax de pools NxM y minQuantity', async () => {
+    const beerId = await createProduct({ name: 'Cerveza Medio Centavo', price: 10000 });
+    const promo2x1 = activatePromo({
+      name: '2x1 Medio Centavo',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 2,
+      payQuantity: 1,
+      productId: beerId,
+    });
+
+    try {
+      // Línea fresca 0.01 con 50% descuento manual => splitLineTax produce lineTotal = 0.00.
+      const qNxm = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: true,
+        lines: [
+          makePricingLine({ lineKey: 'paid:1', productId: beerId, unitPrice: 10000, quantity: 1 }),
+          makePricingLine({ lineKey: 'paid:2', productId: beerId, unitPrice: 10000, quantity: 1 }),
+          makePricingLine({
+            lineKey: 'zero-half-cent',
+            productId: beerId,
+            unitPrice: 0.01,
+            quantity: 1,
+            manualDiscountRate: 50,
+          }),
+        ],
+      });
+      expect(qNxm.promotionDiscountAmount).toBe(10000);
+      expect(qNxm.total).toBe(10000);
+    } finally {
+      pausePromo(promo2x1);
+    }
+
+    const promoMinQty = activatePromo({
+      name: '20% Min 2 Medio Centavo',
+      ruleKind: 'percentage',
+      discountPct: 20,
+      minQuantity: 2,
+      productId: beerId,
+    });
+    try {
+      const qMin = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: true,
+        lines: [
+          makePricingLine({ lineKey: 'paid:1', productId: beerId, unitPrice: 10000, quantity: 1 }),
+          makePricingLine({
+            lineKey: 'zero-half-cent',
+            productId: beerId,
+            unitPrice: 0.01,
+            quantity: 1,
+            manualDiscountRate: 50,
+          }),
+        ],
+      });
+      expect(qMin.promotionDiscountAmount).toBe(0);
+      expect(qMin.total).toBe(10000);
+    } finally {
+      pausePromo(promoMinQty);
+    }
+  });
+
+  it('mantiene componentes de impuesto no negativos al escalar líneas promocionadas con remanente negativo', async () => {
+    const prodId = await createProduct({ name: 'Triple Impuesto 0.5', price: 10.01, taxRate: 1.5 });
+    const now = new Date().toISOString();
+    const rateIds = [nanoid(), nanoid(), nanoid()];
+    for (let i = 0; i < rateIds.length; i += 1) {
+      db.insert(vatRates)
+        .values({
+          id: rateIds[i]!,
+          tenantId,
+          name: `Tasa 0.5% #${i + 1}`,
+          rate: 0.5,
+          kind: 'iva',
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+      db.insert(productTaxComponents)
+        .values({
+          id: nanoid(),
+          tenantId,
+          productId: prodId,
+          componentKey: `vat:${rateIds[i]!}`,
+          vatRateId: rateIds[i]!,
+          taxKind: 'iva',
+          taxRate: 0.5,
+          position: i,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+    }
+
+    const promoFixed = activatePromo({
+      name: 'Monto Fijo Remanente Negativo',
+      ruleKind: 'fixed_amount',
+      discountPct: 0,
+      discountAmount: 9,
+      productId: prodId,
+    });
+
+    try {
+      const components = rateIds.map((vatRateId, position) => ({
+        componentKey: `vat:${vatRateId}`,
+        vatRateId,
+        taxKind: 'iva' as const,
+        taxRate: 0.5,
+        position,
+      }));
+      // 10.01 - 9.00 = 1.01 -> lineBase = 1.00, lineTax = 0.01; 3 componentes a 0.5% redondean a 0.01 c/u (remanente -0.02).
+      const quote = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: true,
+        lines: [
+          makePricingLine({
+            lineKey: 'triple-tax',
+            productId: prodId,
+            unitPrice: 10.01,
+            quantity: 1,
+            taxComponents: components,
+          }),
+        ],
+      });
+      const quotedLine = quote.lines[0]!;
+      expect(quotedLine.lineTotal).toBe(1.01);
+      expect(quotedLine.lineBase).toBe(1.0);
+      expect(quotedLine.lineTax).toBe(0.01);
+      expect(quotedLine.taxComponents.every(c => c.taxAmount >= 0)).toBe(true);
+      expect(
+        Number(quotedLine.taxComponents.reduce((sum, c) => sum + c.taxAmount, 0).toFixed(2))
+      ).toBe(0.01);
+
+      // Persistencia real en sale_item_tax_components (debe respetar chk_sale_item_tax_components_tax_nonneg).
+      const rpcQuote = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          { productId: prodId, unitId: baseUnitId, quantity: 1, unitPrice: 10.01, discount: 0 },
+        ],
+      });
+      const createdSale = await cashier().sales.create({
+        items: [
+          { productId: prodId, unitId: baseUnitId, quantity: 1, unitPrice: 10.01, discount: 0 },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: Math.ceil(rpcQuote.total),
+        promotionFingerprint: rpcQuote.fingerprint,
+      });
+      const itemRow = db
+        .select()
+        .from(saleItems)
+        .where(eq(saleItems.saleId, createdSale.id))
+        .get()!;
+      const persistedComponents = db
+        .select()
+        .from(saleItemTaxComponents)
+        .where(eq(saleItemTaxComponents.saleItemId, itemRow.id))
+        .all();
+      expect(persistedComponents).toHaveLength(3);
+      expect(persistedComponents.every(c => c.taxAmount >= 0)).toBe(true);
+      expect(Number(persistedComponents.reduce((sum, c) => sum + c.taxAmount, 0).toFixed(2))).toBe(
+        0.01
+      );
+    } finally {
+      pausePromo(promoFixed);
     }
   });
 });

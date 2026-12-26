@@ -15,6 +15,7 @@ import {
   customerLedgerEntries,
   products,
   saleItemLots,
+  saleItemPromotions,
   saleItemSerials,
   saleItemTaxComponents,
   saleItems,
@@ -46,6 +47,10 @@ import {
   fromInventoryCents,
   toInventoryCents,
 } from '../../services/inventory-valuation.js';
+import {
+  inferHistoricalPriceIncludesTax,
+  resolveFiscalLineDiscountAmount,
+} from '../../services/fiscal/orchestrator/tax-lines.js';
 
 const EPSILON = 1e-8;
 
@@ -740,6 +745,38 @@ export function buildReturnPlan(
     returnedSerialRows.map(row => [row.saleItemSerialId, row.costCents])
   );
 
+  const promotionRows = db
+    .select({
+      saleItemId: saleItemPromotions.saleItemId,
+      discountAmount: saleItemPromotions.discountAmount,
+    })
+    .from(saleItemPromotions)
+    .where(
+      and(
+        eq(saleItemPromotions.tenantId, tenantId),
+        inArray(saleItemPromotions.saleItemId, lineIds)
+      )
+    )
+    .all();
+  const promoDiscountByLine = new Map<string, number>();
+  for (const promoRow of promotionRows) {
+    promoDiscountByLine.set(
+      promoRow.saleItemId,
+      roundMoney((promoDiscountByLine.get(promoRow.saleItemId) ?? 0) + promoRow.discountAmount)
+    );
+  }
+  const historicalPriceIncludesTax = inferHistoricalPriceIncludesTax(
+    lineRows.map(line => ({
+      unitPrice: line.unitPrice,
+      quantity: line.quantity,
+      discountPercent: line.discount,
+      lineTotal: line.total,
+      taxAmount: line.taxAmount,
+      hasPromotions: promoDiscountByLine.has(line.id),
+      promotionDiscountAmount: promoDiscountByLine.get(line.id),
+    }))
+  );
+
   const lines: PlannedReturnLine[] = [];
   for (const line of lineRows) {
     const alreadyReturned = returnedByLine.get(line.id) ?? 0;
@@ -784,8 +821,15 @@ export function buildReturnPlan(
     const taxAmount = cumulativeDelta(line.taxAmount, line.quantity, alreadyReturned, quantity);
     // Derive subtotal from total - tax so independent half-cent splits never create a 0.01 drift.
     const subtotal = roundMoney(total - taxAmount);
-    const grossOriginal = roundMoney(line.unitPrice * line.quantity);
-    const discountOriginal = roundMoney((grossOriginal * line.discount) / 100);
+    const discountOriginal = resolveFiscalLineDiscountAmount({
+      unitPrice: line.unitPrice,
+      quantity: line.quantity,
+      discountPercent: line.discount,
+      lineTotal: line.total,
+      taxAmount: line.taxAmount,
+      priceIncludesTax: historicalPriceIncludesTax,
+      hasPromotions: promoDiscountByLine.has(line.id),
+    });
     const discountAmount = cumulativeDelta(
       discountOriginal,
       line.quantity,
