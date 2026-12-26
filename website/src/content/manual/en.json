@@ -402,7 +402,7 @@
             "At checkout choose Cash, Card, Transfer (picking a configured destination such as Nequi or Bancolombia), or split across multiple tenders. When a destination has a static QR configured, Puntovivo shows it on screen and on the customer display; in a split payment, each transfer row can carry its own receipt reference. Single-tender cash sales store amount tendered and change on the receipt.",
             "Verify the sale completed and keep its sale number. Print or reprint from sale details (including the transfer destination and reference evidence); WhatsApp sharing prepares text and an optional local PNG for the operator to send manually."
           ],
-          "check": "Recording a manual card terminal tender logs the payment method but does not prove bank authorization. A transfer recorded without a receipt reference stays pending until a manager confirms it in System support; one with the reference typed at the register counts as manually confirmed. Day close lists confirmed and pending transfers separately. If printing fails after payment, open and reprint the saved sale instead of charging twice.",
+          "check": "Recording a manual card terminal tender logs the payment method but does not prove bank authorization. A transfer recorded without a receipt reference stays pending until a manager confirms or rejects it in System support; one with the reference typed at the register counts as manually confirmed. Day close lists confirmed and pending transfers separately. If printing fails after payment, open and reprint the saved sale instead of charging twice.",
           "screenshot": {
             "src": "/capturas/pos.webp",
             "width": 1280,
