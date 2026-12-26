@@ -60,6 +60,7 @@ export function ProductBulkBar({
     await Promise.all([
       utils.products.list.invalidate(),
       utils.products.getById.invalidate(),
+      utils.products.semanticSearch?.invalidate?.(),
       utils.setupReadiness.get.invalidate(),
     ]);
     setIsWorking(false);

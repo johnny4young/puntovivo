@@ -134,7 +134,7 @@ export function assertSaleQuantityAllowed(quantity: number, product: QuantityPol
     });
   }
 
-  const minEps = Math.min(FRACTION_EPSILON, fractionMinimum * 1e-6);
+  const minEps = Math.min(FRACTION_EPSILON, fractionMinimum * 1e-6, fractionStep * 1e-6);
   if (quantity + minEps < fractionMinimum) {
     throwServerError({
       trpcCode: 'BAD_REQUEST',

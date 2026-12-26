@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   remove: vi.fn(),
   invalidate: vi.fn(),
   invalidateById: vi.fn(),
+  invalidateSemanticSearch: vi.fn(),
   invalidateReadiness: vi.fn(),
   success: vi.fn(),
   warning: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('@/lib/trpc', () => ({
       products: {
         list: { invalidate: h.invalidate },
         getById: { invalidate: h.invalidateById },
+        semanticSearch: { invalidate: h.invalidateSemanticSearch },
       },
       setupReadiness: {
         get: { invalidate: h.invalidateReadiness },
@@ -207,6 +209,7 @@ describe('ProductBulkBar', () => {
     await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
     expect(h.invalidate).toHaveBeenCalledOnce();
     expect(h.invalidateById).toHaveBeenCalledOnce();
+    expect(h.invalidateSemanticSearch).toHaveBeenCalledOnce();
     expect(h.invalidateReadiness).toHaveBeenCalledOnce();
   });
 

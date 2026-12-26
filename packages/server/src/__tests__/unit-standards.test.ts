@@ -94,6 +94,20 @@ describe('lookupUnitStandard / inferUnitDimension', () => {
     expect(inferUnitDimension('Metre')).toBe('length');
     expect(inferUnitDimension('Centimeter')).toBe('length');
     expect(inferUnitDimension('Centimeters')).toBe('length');
+    expect(inferUnitDimension('LBS')).toBe('mass');
+    expect(inferUnitDimension('TNE')).toBe('mass');
+    expect(inferUnitDimension('TONS')).toBe('mass');
+    expect(inferUnitDimension('TONNE')).toBe('mass');
+    expect(inferUnitDimension('TONELADA')).toBe('mass');
+    expect(inferUnitDimension('GLL')).toBe('volume');
+    expect(inferUnitDimension('GALLON')).toBe('volume');
+    expect(inferUnitDimension('GALLONS')).toBe('volume');
+    expect(inferUnitDimension('GALONES')).toBe('volume');
+    expect(inferUnitDimension('MMT')).toBe('length');
+    expect(inferUnitDimension('MILLIMETER')).toBe('length');
+    expect(inferUnitDimension('MILLIMETERS')).toBe('length');
+    expect(inferUnitDimension('MILIMETRO')).toBe('length');
+    expect(inferUnitDimension('MILIMETROS')).toBe('length');
   });
 });
 

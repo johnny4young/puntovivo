@@ -23,7 +23,11 @@ export function isFractionStepAligned(value: number, step: number): boolean {
     return false;
   }
   const ratio = value / step;
-  return Number.isFinite(ratio) && Math.abs(ratio - Math.round(ratio)) < FRACTION_EPSILON;
+  if (!Number.isFinite(ratio)) {
+    return false;
+  }
+  const tolerance = Math.max(FRACTION_EPSILON, Math.abs(ratio) * 64 * Number.EPSILON);
+  return Math.abs(ratio - Math.round(ratio)) < tolerance;
 }
 
 /**
