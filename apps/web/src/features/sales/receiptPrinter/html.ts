@@ -112,6 +112,9 @@ function buildTransferConfirmationSection(sale: ReceiptSale, t: TFunction): stri
   let hasReportedUnapplied = false;
   for (const transfer of transfers) {
     const confirmedStatus = isConfirmedTransfer(transfer.confirmationStatus);
+    const effectiveAmount = roundMoney(
+      Math.max(0, roundMoney(transfer.amount - (transfer.cancelledAmount ?? 0)))
+    );
     const rawApplied =
       typeof transfer.appliedAmount === 'number' && Number.isFinite(transfer.appliedAmount)
         ? transfer.appliedAmount
@@ -119,13 +122,13 @@ function buildTransferConfirmationSection(sale: ReceiptSale, t: TFunction): stri
     if (confirmedStatus) {
       const applied =
         rawApplied !== null && rawApplied > 0
-          ? Math.min(rawApplied, transfer.amount)
-          : transfer.amount;
+          ? Math.min(rawApplied, effectiveAmount)
+          : effectiveAmount;
       confirmed = roundMoney(confirmed + applied);
     } else if (isPendingTransfer(transfer.confirmationStatus)) {
-      const applied = Math.min(Math.max(0, rawApplied ?? 0), transfer.amount);
+      const applied = Math.min(Math.max(0, rawApplied ?? 0), effectiveAmount);
       confirmed = roundMoney(confirmed + applied);
-      pending = roundMoney(pending + Math.max(0, roundMoney(transfer.amount - applied)));
+      pending = roundMoney(pending + Math.max(0, roundMoney(effectiveAmount - applied)));
     }
     if (typeof transfer.surplusAmount === 'number' && Number.isFinite(transfer.surplusAmount)) {
       hasReportedUnapplied = true;

@@ -1081,7 +1081,14 @@ export const saleReturnPaymentAllocations = sqliteTable(
     }),
     originalMethod: text('original_method', { enum: paymentMethodEnum }).notNull(),
     destination: text('destination', {
-      enum: ['cash', 'receivable', 'external', 'loyalty', 'store_credit'] as const,
+      enum: [
+        'cash',
+        'receivable',
+        'external',
+        'loyalty',
+        'store_credit',
+        'cancelled_transfer',
+      ] as const,
     }).notNull(),
     amount: real('amount').notNull(),
     /** Whole points restored for a loyalty allocation. Null otherwise. */

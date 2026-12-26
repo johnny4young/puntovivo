@@ -260,6 +260,8 @@ export const pendingTransferRowOutput = z
     saleNumber: z.string().nullable(),
     siteId: z.string().nullable(),
     amount: z.number(),
+    /** Portion of the tender cancelled by returns of unreceived transfer amounts. */
+    cancelledAmount: z.number().nonnegative(),
     reference: z.string().nullable(),
     confirmationStatus: z.string().nullable(),
     confirmationSource: z.string().nullable(),

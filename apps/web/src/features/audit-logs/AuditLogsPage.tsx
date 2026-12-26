@@ -206,6 +206,7 @@ const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'product.delete',
   'product.variant_matrix.create',
   'inventory.serial.receive',
+  'sale_payment.transfer_cancelled',
   'sale_payment.transfer_reconciliation_resolved',
   'sync.conflict.resolve',
 ];

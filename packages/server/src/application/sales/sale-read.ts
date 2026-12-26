@@ -488,11 +488,16 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
   );
   const returns = returnHeaders.map(header => {
     const returnLines = linesByReturn.get(header.id) ?? [];
+    const paymentAllocations = paymentsByReturn.get(header.id) ?? [];
+    const cancelledTransferAmount = paymentAllocations
+      .filter(allocation => allocation.destination === 'cancelled_transfer')
+      .reduce((sum, allocation) => roundMoney(sum + allocation.amount), 0);
     return {
       ...header,
       legacyFullTicket: returnLines.length === 0,
+      cancelledTransferAmount,
       items: returnLines,
-      paymentAllocations: paymentsByReturn.get(header.id) ?? [],
+      paymentAllocations,
       exchange: exchangeByReturn.get(header.id) ?? null,
     };
   });
@@ -626,12 +631,20 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
     .orderBy(salePayments.createdAt, salePayments.id)
     .all();
   const returnedByPayment = new Map<string, number>();
+  const cancelledByPayment = new Map<string, number>();
   for (const allocation of returnedPaymentRows) {
     if (!allocation.salePaymentId) continue;
-    returnedByPayment.set(
-      allocation.salePaymentId,
-      roundMoney((returnedByPayment.get(allocation.salePaymentId) ?? 0) + allocation.amount)
-    );
+    if (allocation.destination === 'cancelled_transfer') {
+      cancelledByPayment.set(
+        allocation.salePaymentId,
+        roundMoney((cancelledByPayment.get(allocation.salePaymentId) ?? 0) + allocation.amount)
+      );
+    } else {
+      returnedByPayment.set(
+        allocation.salePaymentId,
+        roundMoney((returnedByPayment.get(allocation.salePaymentId) ?? 0) + allocation.amount)
+      );
+    }
   }
   // Only tenders that carry a confirmation lifecycle ask for their recorded
   // deposits; a sale with no transfer, or with a transfer created before the
@@ -653,12 +666,13 @@ export async function getSaleRecord(db: DatabaseInstance, tenantId: string, sale
     // tender that carries a confirmation lifecycle is asked for its deposits;
     // every other sale pays no read cost for this.
     const accumulation = depositsByTender.get(payment.id);
+    const returnedAmount = returnedByPayment.get(payment.id) ?? 0;
+    const cancelledAmount = cancelledByPayment.get(payment.id) ?? 0;
     return {
       ...payment,
-      returnedAmount: returnedByPayment.get(payment.id) ?? 0,
-      remainingAmount: roundMoney(
-        Math.max(0, payment.amount - (returnedByPayment.get(payment.id) ?? 0))
-      ),
+      returnedAmount,
+      cancelledAmount,
+      remainingAmount: roundMoney(Math.max(0, payment.amount - returnedAmount - cancelledAmount)),
       ...(accumulation
         ? {
             appliedAmount: accumulation.appliedAmount,

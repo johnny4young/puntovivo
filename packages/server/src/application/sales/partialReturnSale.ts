@@ -15,6 +15,7 @@ import {
   loyaltyMovements,
   operationEvents,
   productSerials,
+  salePayments,
   saleReturnItemLots,
   saleReturnItemSerials,
   saleReturnItemTaxComponents,
@@ -24,6 +25,7 @@ import {
   sales,
   storeCreditAccounts,
   storeCreditMovements,
+  type TransferConfirmationStatus,
 } from '../../db/schema.js';
 import { getProductStockTotals } from '../../services/inventory-balances.js';
 import { restorePointsForReturn, revertPointsForReturn } from '../../services/loyalty.js';
@@ -56,6 +58,9 @@ import { resolveOriginalSaleDocumentKind } from '../../services/fiscal/orchestra
 import type { DianNcCorrectionConceptCode } from '../../services/fiscal/adapter.js';
 import { emitCompleteSaleEffects, type JournalEffectInput } from './journal-effects.js';
 import { getSaleRecord } from './sale-read.js';
+import { summarizeDeposits } from './transfer-adjustment.js';
+import { canTransition, isTransferAwaitingConfirmation } from './transfer-confirmation.js';
+import { readSaleTransferReceiptStates } from '../../services/payments/transfer-reconciliation.js';
 import { updateOperationSummary } from '../../services/operation-journal/journal.js';
 import type { CompleteSaleContext, CompleteSaleLogger, CompleteSaleResult } from './types.js';
 import type { CompleteSaleSaleRecord } from './completeSale.js';
@@ -70,6 +75,7 @@ import {
   recordShiftLossPreventionTrigger,
 } from '../../services/loss-prevention/index.js';
 import {
+  assertReturnExternalReferences,
   buildReturnPlan,
   type ReturnDestination,
   type ReturnExternalReferenceInput,
@@ -132,9 +138,15 @@ export interface ReturnSaleInput {
   items?: ReturnLineInput[] | undefined;
   destination?: ReturnDestination | undefined;
   externalReferences?: ReturnExternalReferenceInput[] | undefined;
-  /** Receivable/store-credit split the operator confirmed in the preview. */
+  /** Receivable/store-credit/transfer split the operator confirmed in the preview. */
   expectedSettlement?:
-    { customerLedgerReceivableAmount: number; storeCreditIssueAmount: number } | undefined;
+    | {
+        customerLedgerReceivableAmount: number;
+        storeCreditIssueAmount: number;
+        cancelledTransferAmount?: number | undefined;
+        externalAmount?: number | undefined;
+      }
+    | undefined;
 }
 
 /** The pre-commit fiscal payload is built from the same immutable return plan. */
@@ -809,6 +821,28 @@ function enqueueReturnStateInTransaction(
   };
 }
 
+function assertExpectedSettlementMatches(
+  expectedSettlement: ReturnSaleInput['expectedSettlement'],
+  plan: ReturnPlan
+): void {
+  if (!expectedSettlement) return;
+  if (
+    roundMoney(expectedSettlement.customerLedgerReceivableAmount) !==
+      plan.customerLedgerReceivableAmount ||
+    roundMoney(expectedSettlement.storeCreditIssueAmount) !== plan.storeCreditIssueAmount ||
+    (expectedSettlement.cancelledTransferAmount !== undefined &&
+      roundMoney(expectedSettlement.cancelledTransferAmount) !== plan.cancelledTransferAmount) ||
+    (expectedSettlement.externalAmount !== undefined &&
+      roundMoney(expectedSettlement.externalAmount) !== plan.externalAmount)
+  ) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'SALE_RETURN_CHANGED',
+      message: 'The customer balance changed since the return was previewed',
+    });
+  }
+}
+
 export async function returnSale(
   ctx: CompleteSaleContext,
   input: ReturnSaleInput
@@ -832,8 +866,13 @@ export async function returnSale(
     items: input.items,
     destination,
     externalReferences: input.externalReferences,
+    // Validate expectedSettlement before requiring external references so a deposit
+    // landing after preview surfaces SALE_RETURN_CHANGED instead of a missing-ref 400.
+    requireExternalReferences: false,
   };
   const previewPlan = buildReturnPlan(ctx.db, ctx.tenantId, existing, planInput);
+  assertExpectedSettlementMatches(input.expectedSettlement, previewPlan);
+  assertReturnExternalReferences(previewPlan);
   const originalSaleSession = existing.cashSessionId
     ? await ctx.db
         .select({ id: cashSessions.id, status: cashSessions.status, siteId: cashSessions.siteId })
@@ -997,7 +1036,9 @@ export async function returnSale(
           committedPlan.cashAmount !== previewPlan.cashAmount ||
           committedPlan.customerLedgerReceivableAmount !==
             previewPlan.customerLedgerReceivableAmount ||
-          committedPlan.storeCreditIssueAmount !== previewPlan.storeCreditIssueAmount
+          committedPlan.storeCreditIssueAmount !== previewPlan.storeCreditIssueAmount ||
+          committedPlan.cancelledTransferAmount !== previewPlan.cancelledTransferAmount ||
+          committedPlan.externalAmount !== previewPlan.externalAmount
         ) {
           throwServerError({
             trpcCode: 'CONFLICT',
@@ -1005,19 +1046,8 @@ export async function returnSale(
             message: 'The returnable balance changed while the return was being prepared',
           });
         }
-        if (
-          input.expectedSettlement &&
-          (roundMoney(input.expectedSettlement.customerLedgerReceivableAmount) !==
-            committedPlan.customerLedgerReceivableAmount ||
-            roundMoney(input.expectedSettlement.storeCreditIssueAmount) !==
-              committedPlan.storeCreditIssueAmount)
-        ) {
-          throwServerError({
-            trpcCode: 'CONFLICT',
-            errorCode: 'SALE_RETURN_CHANGED',
-            message: 'The customer balance changed since the return was previewed',
-          });
-        }
+        assertExpectedSettlementMatches(input.expectedSettlement, committedPlan);
+        assertReturnExternalReferences(committedPlan);
         if (committedPlan.cashAmount > 0) {
           if (!refundCashSession) {
             throwServerError({
@@ -1158,6 +1188,142 @@ export async function returnSale(
               createdAt: now,
             })
             .run();
+        }
+        // Transition awaiting transfer tenders after inserting allocations so
+        // `effectiveExpected` already reflects the newly cancelled portion.
+        const cancelledTransferByPayment = new Map<string, number>();
+        for (const allocation of committedPlan.allocations) {
+          if (
+            allocation.destination === 'cancelled_transfer' &&
+            allocation.salePaymentId !== null &&
+            allocation.amount > 0
+          ) {
+            cancelledTransferByPayment.set(
+              allocation.salePaymentId,
+              roundMoney(
+                (cancelledTransferByPayment.get(allocation.salePaymentId) ?? 0) + allocation.amount
+              )
+            );
+          }
+        }
+        if (cancelledTransferByPayment.size > 0) {
+          const cancelledPaymentIds = [...cancelledTransferByPayment.keys()];
+          const transferRows = tx
+            .select({
+              id: salePayments.id,
+              amount: salePayments.amount,
+              confirmationStatus: salePayments.confirmationStatus,
+            })
+            .from(salePayments)
+            .where(
+              and(
+                eq(salePayments.tenantId, ctx.tenantId),
+                eq(salePayments.saleId, input.id),
+                inArray(salePayments.id, cancelledPaymentIds)
+              )
+            )
+            .all();
+          const receiptStates = readSaleTransferReceiptStates(tx as unknown as DatabaseInstance, {
+            tenantId: ctx.tenantId,
+            saleId: input.id,
+            tenders: transferRows,
+          });
+          for (const tender of transferRows) {
+            const previousStatus = tender.confirmationStatus;
+            const cancelledPart = cancelledTransferByPayment.get(tender.id) ?? 0;
+            if (
+              cancelledPart <= 0 ||
+              previousStatus === null ||
+              !isTransferAwaitingConfirmation(previousStatus)
+            ) {
+              continue;
+            }
+            const state = receiptStates.get(tender.id);
+            if (!state) continue;
+            const effectiveAfter = state.effectiveExpected;
+            let newStatus: TransferConfirmationStatus;
+            let appliedAmount = 0;
+            if (effectiveAfter <= 0) {
+              newStatus = previousStatus === 'pending' ? 'cancelled' : 'rejected';
+            } else {
+              const recalc = summarizeDeposits(effectiveAfter, state.activeDeposits);
+              appliedAmount = recalc.appliedAmount;
+              if (
+                recalc.remainingAmount === 0 &&
+                recalc.surplusAmount === 0 &&
+                recalc.appliedAmount > 0
+              ) {
+                newStatus = 'manual_confirmed';
+              } else if (recalc.surplusAmount > 0) {
+                newStatus = 'needs_reconciliation';
+              } else {
+                newStatus = previousStatus;
+              }
+            }
+            if (newStatus !== previousStatus) {
+              const check = canTransition(previousStatus, newStatus);
+              if (!check.allowed) {
+                throwServerError({
+                  trpcCode: 'CONFLICT',
+                  errorCode: 'SALE_RETURN_CHANGED',
+                  message: 'The transfer confirmation status changed while preparing the return',
+                });
+              }
+              const updatedTender = tx
+                .update(salePayments)
+                .set({
+                  confirmationStatus: newStatus,
+                  ...(newStatus === 'manual_confirmed'
+                    ? {
+                        confirmationSource: 'operator' as const,
+                        confirmedBy: ctx.user.id,
+                        confirmedAt: now,
+                      }
+                    : {
+                        confirmationSource: null,
+                        confirmedBy: null,
+                        confirmedAt: null,
+                      }),
+                })
+                .where(
+                  and(
+                    eq(salePayments.id, tender.id),
+                    eq(salePayments.tenantId, ctx.tenantId),
+                    eq(salePayments.confirmationStatus, previousStatus)
+                  )
+                )
+                .run();
+              if (updatedTender.changes !== 1) {
+                throwServerError({
+                  trpcCode: 'CONFLICT',
+                  errorCode: 'SALE_RETURN_CHANGED',
+                  message: 'The transfer confirmation status changed while recording the return',
+                });
+              }
+            }
+            writeAuditLog({
+              tx,
+              tenantId: ctx.tenantId,
+              actorId: ctx.user.id,
+              action: 'sale_payment.transfer_cancelled',
+              resourceType: 'sale',
+              resourceId: input.id,
+              before: {
+                salePaymentId: tender.id,
+                confirmationStatus: previousStatus,
+                expectedAmount: roundMoney(effectiveAfter + cancelledPart),
+              },
+              after: {
+                salePaymentId: tender.id,
+                saleReturnId: returnId,
+                cancelledAmount: cancelledPart,
+                previousStatus,
+                newStatus,
+                remainingExpected: effectiveAfter,
+                appliedAmount,
+              },
+            });
+          }
         }
         if (committedPlan.customerLedgerReceivableAmount > 0) {
           if (!current.customerId) {

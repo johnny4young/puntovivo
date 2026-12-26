@@ -473,6 +473,8 @@ export const returnSaleInput = z
       .object({
         customerLedgerReceivableAmount: z.number().finite().min(0),
         storeCreditIssueAmount: z.number().finite().min(0),
+        cancelledTransferAmount: z.number().finite().min(0).optional(),
+        externalAmount: z.number().finite().min(0).optional(),
       })
       .strict()
       .optional(),

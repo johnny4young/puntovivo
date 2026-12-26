@@ -504,7 +504,7 @@
             "Para un cambio use el flujo de venta de reemplazo vinculada o emita saldo a favor (crédito en tienda) verificando el cliente asignado.",
             "Use Anular únicamente para revertir por completo una operación reciente cuando su rol lo permita. Verifique después existencias, estado de la venta y movimientos de caja."
           ],
-          "check": "Al devolver o anular una venta fiada, primero se reduce lo que el cliente debe (nunca por debajo de cero); la parte que ya había pagado vuelve como saldo a favor, no en efectivo. Devolver un lote vencido o bloqueado no lo habilita automáticamente para volver a venderse. Ante una desconexión durante el reembolso, consulte primero el estado de la venta antes de repetir la operación.",
+          "check": "Al devolver o anular una venta fiada, primero se reduce lo que el cliente debe (nunca por debajo de cero); la parte que ya había pagado vuelve como saldo a favor, no en efectivo. Si la venta incluye una transferencia pendiente o recibida de forma parcial, la devolución cancela primero el saldo no recibido y solo reembolsa hasta el monto efectivamente confirmado en cuenta. Devolver un lote vencido o bloqueado no lo habilita automáticamente para volver a venderse. Ante una desconexión durante el reembolso, consulte primero el estado de la venta antes de repetir la operación.",
           "related": [
             { "route": "/docs/operacion", "hash": "cash", "label": "Abrir, mover y cerrar caja" },
             {

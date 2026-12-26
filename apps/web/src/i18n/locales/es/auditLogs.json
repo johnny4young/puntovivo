@@ -156,6 +156,7 @@
     "payment.mark_settled": "Pago marcado como liquidado",
     "payment.proposal_approved": "Propuesta aprobada",
     "payment.proposal_rejected": "Propuesta rechazada",
+    "sale_payment.transfer_cancelled": "Transferencia pendiente cancelada",
     "sale_payment.transfer_reconciliation_resolved": "Conciliación de transferencia resuelta",
     "kds.order.ready": "Orden marcada como Listo en cocina",
     "kds.order.recalled": "Orden devuelta a pendiente en cocina",

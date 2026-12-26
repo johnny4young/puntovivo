@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { roundMoney } from '@/lib/money';
 import { formatSystemNote } from '@/lib/systemNotes';
 import { paymentsNeedBreakdown } from '@/features/sales/checkoutPayment';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
@@ -31,6 +32,13 @@ export function SaleDetailsContent({
   onStartExchange,
 }: SaleDetailsContentProps) {
   const { t } = useTranslation('sales');
+  const totalCancelledTransfer = (sale.returns ?? []).reduce(
+    (sum, item) => roundMoney(sum + Number(item.cancelledTransferAmount ?? 0)),
+    0
+  );
+  const totalRefundedToCustomer = roundMoney(
+    Math.max(0, Number(sale.returnedAmount ?? sale.refundAmount ?? 0) - totalCancelledTransfer)
+  );
 
   return (
     <div className="space-y-5">
@@ -85,11 +93,15 @@ export function SaleDetailsContent({
             {sale.returnState === 'refunded' ? t('details.refund') : t('details.partialRefund')}
           </p>
           <p className="mt-2 font-medium text-warning-900">
-            {formatCurrency(
-              Number(sale.returnedAmount ?? sale.refundAmount ?? 0),
-              sale.currencyCode
-            )}
+            {formatCurrency(totalRefundedToCustomer, sale.currencyCode)}
           </p>
+          {totalCancelledTransfer > 0 && (
+            <p className="mt-1 text-sm text-warning-800">
+              {t('details.cancelledTransferSummary', {
+                amount: formatCurrency(totalCancelledTransfer, sale.currencyCode),
+              })}
+            </p>
+          )}
           {sale.returnState !== 'refunded' && (
             <p className="text-sm text-warning-800">
               {t('details.returnableRemaining', {
@@ -113,70 +125,83 @@ export function SaleDetailsContent({
             </p>
           </div>
           <div className="divide-y divide-line/70">
-            {sale.returns?.map(saleReturn => (
-              <article key={saleReturn.id} className="space-y-3 px-4 py-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="font-medium text-secondary-950">
-                      {formatCurrency(saleReturn.refundAmount, saleReturn.currencyCode)}
-                    </p>
-                    <p className="text-xs text-secondary-500">
-                      {t(`refund.destination.${saleReturn.destination}.title`)}
-                      {' · '}
-                      {formatDateTime(saleReturn.createdAt)}
-                    </p>
-                    <p className="mt-1 text-sm text-secondary-700">
-                      {saleReturn.reason
-                        ? t(`refund.reasons.${saleReturn.reason}`, {
-                            defaultValue: saleReturn.reason,
-                          })
-                        : t('details.refundNoNote')}
-                    </p>
+            {sale.returns?.map(saleReturn => {
+              const returnCancelled = Number(saleReturn.cancelledTransferAmount ?? 0);
+              const returnRefunded = roundMoney(
+                Math.max(0, saleReturn.refundAmount - returnCancelled)
+              );
+              return (
+                <article key={saleReturn.id} className="space-y-3 px-4 py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="font-medium text-secondary-950">
+                        {formatCurrency(returnRefunded, saleReturn.currencyCode)}
+                      </p>
+                      {returnCancelled > 0 && (
+                        <p className="text-xs text-secondary-600">
+                          {t('details.cancelledTransferSummary', {
+                            amount: formatCurrency(returnCancelled, saleReturn.currencyCode),
+                          })}
+                        </p>
+                      )}
+                      <p className="text-xs text-secondary-500">
+                        {t(`refund.destination.${saleReturn.destination}.title`)}
+                        {' · '}
+                        {formatDateTime(saleReturn.createdAt)}
+                      </p>
+                      <p className="mt-1 text-sm text-secondary-700">
+                        {saleReturn.reason
+                          ? t(`refund.reasons.${saleReturn.reason}`, {
+                              defaultValue: saleReturn.reason,
+                            })
+                          : t('details.refundNoNote')}
+                      </p>
+                    </div>
+                    {saleReturn.exchange ? (
+                      <span className="rounded-full bg-success-50 px-2.5 py-1 text-xs font-semibold text-success-700">
+                        {saleReturn.exchange.replacementSaleNumber
+                          ? t('details.exchangeLinkedNumber', {
+                              number: saleReturn.exchange.replacementSaleNumber,
+                            })
+                          : t('details.exchangeLinked')}
+                      </span>
+                    ) : (
+                      onStartExchange && (
+                        <button
+                          type="button"
+                          className="btn-outline text-xs"
+                          onClick={() => onStartExchange(saleReturn)}
+                        >
+                          {t('details.startExchange')}
+                        </button>
+                      )
+                    )}
                   </div>
-                  {saleReturn.exchange ? (
-                    <span className="rounded-full bg-success-50 px-2.5 py-1 text-xs font-semibold text-success-700">
-                      {saleReturn.exchange.replacementSaleNumber
-                        ? t('details.exchangeLinkedNumber', {
-                            number: saleReturn.exchange.replacementSaleNumber,
-                          })
-                        : t('details.exchangeLinked')}
-                    </span>
+                  {saleReturn.legacyFullTicket ? (
+                    <p className="text-xs text-secondary-500">{t('details.legacyFullReturn')}</p>
                   ) : (
-                    onStartExchange && (
-                      <button
-                        type="button"
-                        className="btn-outline text-xs"
-                        onClick={() => onStartExchange(saleReturn)}
-                      >
-                        {t('details.startExchange')}
-                      </button>
-                    )
+                    <ul className="space-y-1.5">
+                      {saleReturn.items.map(item => (
+                        <li
+                          key={item.id}
+                          className="flex items-center justify-between gap-3 rounded-lg bg-surface-2/70 px-3 py-2 text-sm"
+                        >
+                          <span className="min-w-0 truncate text-secondary-800">
+                            {item.productNameSnapshot}
+                          </span>
+                          <span className="shrink-0 font-mono text-xs text-secondary-600">
+                            ×{item.quantity}
+                          </span>
+                          <span className="shrink-0 font-medium text-secondary-900">
+                            {formatCurrency(item.total, saleReturn.currencyCode)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   )}
-                </div>
-                {saleReturn.legacyFullTicket ? (
-                  <p className="text-xs text-secondary-500">{t('details.legacyFullReturn')}</p>
-                ) : (
-                  <ul className="space-y-1.5">
-                    {saleReturn.items.map(item => (
-                      <li
-                        key={item.id}
-                        className="flex items-center justify-between gap-3 rounded-lg bg-surface-2/70 px-3 py-2 text-sm"
-                      >
-                        <span className="min-w-0 truncate text-secondary-800">
-                          {item.productNameSnapshot}
-                        </span>
-                        <span className="shrink-0 font-mono text-xs text-secondary-600">
-                          ×{item.quantity}
-                        </span>
-                        <span className="shrink-0 font-medium text-secondary-900">
-                          {formatCurrency(item.total, saleReturn.currencyCode)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </div>
         </section>
       )}
@@ -290,6 +315,16 @@ export function SaleDetailsContent({
                           {t('details.paymentReturned', {
                             amount: formatCurrency(
                               Number(payment.returnedAmount),
+                              sale.currencyCode
+                            ),
+                          })}
+                        </span>
+                      )}
+                      {Number(payment.cancelledAmount ?? 0) > 0 && (
+                        <span className="mt-1 block text-xs font-normal text-secondary-600">
+                          {t('details.paymentCancelled', {
+                            amount: formatCurrency(
+                              Number(payment.cancelledAmount),
                               sale.currencyCode
                             ),
                           })}

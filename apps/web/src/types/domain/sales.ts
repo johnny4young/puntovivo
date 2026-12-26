@@ -142,6 +142,7 @@ export interface SalePayment {
   surplusAmount?: number | null;
   createdAt: string;
   returnedAmount?: number;
+  cancelledAmount?: number;
   remainingAmount?: number;
 }
 
@@ -192,7 +193,8 @@ export interface SaleReturnPaymentAllocation {
   saleReturnId: string;
   salePaymentId: string | null;
   originalMethod: PaymentMethod;
-  destination: 'cash' | 'receivable' | 'external' | 'loyalty' | 'store_credit';
+  destination:
+    'cash' | 'receivable' | 'external' | 'loyalty' | 'store_credit' | 'cancelled_transfer';
   amount: number;
   loyaltyPoints?: number | null;
   externalReference: string | null;
@@ -240,6 +242,7 @@ export interface SaleReturn {
   discountAmount: number;
   taxAmount: number;
   refundAmount: number;
+  cancelledTransferAmount?: number;
   currencyCode: string;
   reason: string | null;
   createdAt: string;

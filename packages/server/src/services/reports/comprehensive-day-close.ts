@@ -24,6 +24,7 @@ import { roundMoney, sumMoneySql } from '../../lib/money.js';
 import { PAYMENT_SUM_EPSILON } from '../../application/sales/policies.js';
 import { summarizeDeposits } from '../../application/sales/transfer-adjustment.js';
 import {
+  readCancelledTransferAmountsByPayment,
   readResolutionEffects,
   receivedTransferAmount,
 } from '../payments/transfer-reconciliation.js';
@@ -430,7 +431,8 @@ interface SaleDistribution {
 export function summarizeTransferConfirmations(
   tenders: readonly TransferTenderRow[],
   evidence: DepositEvidenceSummary,
-  acceptedShortfallReceived: ReadonlyMap<string, number> = new Map()
+  acceptedShortfallReceived: ReadonlyMap<string, number> = new Map(),
+  cancelledByPayment: ReadonlyMap<string, number> = new Map()
 ): TransferConfirmationSummary {
   const byStatus = zeroTransferStatusCounts();
   const saleTotals = new Map<string, number>();
@@ -513,6 +515,8 @@ export function summarizeTransferConfirmations(
     if (row.method !== 'transfer') continue;
 
     const amount = roundMoney(row.amount);
+    const cancelled = cancelledByPayment.get(row.id) ?? 0;
+    const effectiveAmount = roundMoney(Math.max(0, roundMoney(amount - cancelled)));
     const status = row.confirmationStatus;
     const knownStatus = status !== null && Object.hasOwn(byStatus, status);
     // Proven money on a voided sale did reach the bank; anything else is not owed.
@@ -528,7 +532,7 @@ export function summarizeTransferConfirmations(
     const applied =
       knownStatus && PENDING_TRANSFER_STATUSES.includes(status)
         ? roundMoney(
-            summarizeDeposits(amount, evidence.appliedDepositsByTender.get(row.id) ?? [])
+            summarizeDeposits(effectiveAmount, evidence.appliedDepositsByTender.get(row.id) ?? [])
               .appliedAmount
           )
         : 0;
@@ -541,22 +545,25 @@ export function summarizeTransferConfirmations(
       continue;
     }
 
-    reported = roundMoney(reported + amount);
-    const received = receivedTransferAmount(row, acceptedShortfallReceived);
+    reported = roundMoney(reported + effectiveAmount);
+    const received = receivedTransferAmount(
+      { ...row, amount: effectiveAmount },
+      acceptedShortfallReceived
+    );
 
     if (!knownStatus) {
-      legacy = roundMoney(legacy + amount);
+      legacy = roundMoney(legacy + effectiveAmount);
       byStatus.legacy += 1;
     } else {
       byStatus[status] += 1;
       if (CONFIRMED_TRANSFER_STATUSES.includes(status)) {
         confirmed = roundMoney(confirmed + received);
-        shortfallAccepted = roundMoney(shortfallAccepted + amount - received);
+        shortfallAccepted = roundMoney(shortfallAccepted + effectiveAmount - received);
       } else if (PENDING_TRANSFER_STATUSES.includes(status)) {
         confirmed = roundMoney(confirmed + applied);
-        pending = roundMoney(pending + amount - applied);
+        pending = roundMoney(pending + effectiveAmount - applied);
       } else if (REJECTED_TRANSFER_STATUSES.includes(status)) {
-        rejected = roundMoney(rejected + amount);
+        rejected = roundMoney(rejected + effectiveAmount);
       }
     }
 
@@ -591,7 +598,7 @@ export function summarizeTransferConfirmations(
       group.confirmed = roundMoney(group.confirmed + received);
     } else if (knownStatus && PENDING_TRANSFER_STATUSES.includes(status)) {
       group.confirmed = roundMoney(group.confirmed + applied);
-      group.pending = roundMoney(group.pending + amount - applied);
+      group.pending = roundMoney(group.pending + effectiveAmount - applied);
     }
     destinations.set(key, group);
 
@@ -937,6 +944,10 @@ export async function computeComprehensiveDayCloseReport(
     saleIds: historySaleIds,
     before: endExclusiveIso,
   });
+  const cancelledByPayment = readCancelledTransferAmountsByPayment(db, {
+    tenantId: input.tenantId,
+    saleIds: daySaleIds,
+  });
   const isLiveDeposit = (row: { id: string }) => !resolutionEffects.voidedDepositIds.has(row.id);
   const transferConfirmations = summarizeTransferConfirmations(
     tenderRows,
@@ -945,7 +956,8 @@ export async function computeComprehensiveDayCloseReport(
       tenderHistory: tenderHistoryRows.filter(isLiveDeposit),
       surplusResolvedTenderIds: resolutionEffects.surplusResolvedTenderIds,
     }),
-    resolutionEffects.acceptedShortfallReceived
+    resolutionEffects.acceptedShortfallReceived,
+    cancelledByPayment
   );
 
   const closedSessionRows = db

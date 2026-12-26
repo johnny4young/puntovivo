@@ -36,13 +36,18 @@
     "external": "Refund to {{method}}",
     "storeCredit": "Goes to store credit",
     "receivable": "Lowers the customer's debt",
+    "cancelledTransfer": "Cancels pending transfer",
     "asPaid": "as it was paid",
+    "transferReceived": "Received",
+    "transferToCancel": "Pending to cancel",
+    "transferToRefund": "To refund",
     "part": {
       "cash": "Cash {{amount}}",
       "external": "{{method}} {{amount}}",
       "store_credit": "Store credit {{amount}}",
       "receivable": "Debt {{amount}}",
-      "loyalty": "Points {{amount}}"
+      "loyalty": "Points {{amount}}",
+      "cancelled_transfer": "Cancelled transfer {{amount}}"
     }
   },
   "approval": {
@@ -62,6 +67,8 @@
     "pin": "PIN here"
   },
   "confirm": "Refund {{amount}}",
+  "confirmCancelOnly": "Confirm cancellation",
   "processing": "Refunding…",
-  "done": "Return recorded: {{amount}}"
+  "done": "Return recorded: {{amount}}",
+  "doneCancelledOnly": "Return recorded with no refund issued"
 }

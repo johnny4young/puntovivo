@@ -473,7 +473,9 @@
     "startExchange": "Start replacement sale",
     "legacyFullReturn": "Historical full-ticket return",
     "returnedQuantity": "{{quantity}} returned",
-    "paymentReturned": "{{amount}} returned"
+    "paymentReturned": "{{amount}} returned",
+    "paymentCancelled": "{{amount}} cancelled",
+    "cancelledTransferSummary": "{{amount}} pending transfer cancelled"
   },
   "refund": {
     "kicker": "Return",
@@ -481,6 +483,9 @@
     "description": "Select the items, quantities, and refund destination.",
     "descriptionWithNumber": "Select the items, quantities, and refund destination for ticket {{number}}.",
     "totalLabel": "Return total",
+    "refundableLabel": "To refund",
+    "transferReceived": "Received",
+    "transferToCancel": "Pending to cancel",
     "reasonLabel": "Reason",
     "cancel": "Cancel",
     "confirm": "Confirm return",
@@ -522,7 +527,8 @@
     "externalReferencesLabel": "External refund evidence",
     "externalReferencesHint": "Record the provider reference for each card, transfer, or other external tender.",
     "externalReferenceFor": "{{method}} · {{amount}}",
-    "previewBreakdown": "Tax {{tax}} · Cash {{cash}} · External {{external}} · Store credit {{credit}} · Receivable {{receivable}}"
+    "previewBreakdown": "Tax {{tax}} · Cash {{cash}} · External {{external}} · Store credit {{credit}} · Receivable {{receivable}}",
+    "previewBreakdownCancelled": " · Cancelled {{cancelled}}"
   },
   "confirm": {
     "refund": {

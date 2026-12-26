@@ -501,7 +501,10 @@ export function buildJournalEntries(
         rows.push({
           ...base,
           account,
-          description: `Reembolso venta ${voucher.saleNumber} · ${payment.method}`,
+          description:
+            payment.destination === 'cancelled_transfer'
+              ? `Reversión transferencia no recibida venta ${voucher.saleNumber}`
+              : `Reembolso venta ${voucher.saleNumber} · ${payment.method}`,
           debit: 0,
           credit: amount,
         });
@@ -669,15 +672,17 @@ export function buildGenericVoucherRows(vouchers: AccountingVoucher[]): GenericV
     const paymentMethods = voucher.payments
       .map(payment => {
         const method =
-          payment.destination === 'store_credit'
-            ? 'store_credit'
-            : payment.destination === 'receivable'
-              ? 'receivable'
-              : payment.destination === 'cash'
-                ? 'cash'
-                : payment.destination === 'loyalty'
-                  ? 'loyalty'
-                  : payment.method;
+          payment.destination === 'cancelled_transfer'
+            ? 'cancelled_transfer'
+            : payment.destination === 'store_credit'
+              ? 'store_credit'
+              : payment.destination === 'receivable'
+                ? 'receivable'
+                : payment.destination === 'cash'
+                  ? 'cash'
+                  : payment.destination === 'loyalty'
+                    ? 'loyalty'
+                    : payment.method;
         // Value handed back to the customer (refund or void store credit) is negative.
         return `${method}:${round2(payment.amount * (voucher.kind === 'sale' ? 1 : -1))}`;
       })

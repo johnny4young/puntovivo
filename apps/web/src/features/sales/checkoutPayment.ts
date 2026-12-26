@@ -16,6 +16,7 @@ export function paymentsNeedBreakdown(payments: Sale['payments']): boolean {
       payment =>
         payment.method === 'loyalty' ||
         payment.method === 'store_credit' ||
+        Number(payment.cancelledAmount ?? 0) > 0 ||
         Boolean(payment.reference?.trim())
     )
   );
