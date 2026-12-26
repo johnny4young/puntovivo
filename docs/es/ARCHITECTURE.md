@@ -1148,7 +1148,8 @@ comprueba la empresa y el rol de la sesión, y se detiene si cambiaron o si el
 servidor se reinició. Las filas retenidas por un conflicto pendiente van al final:
 un envío informa las que alcanza y el vaciado de escritorio las deja hasta que el
 conflicto se resuelva. No se vuelve a intentar una fila que otro proceso
-simultáneo acaba de marcar como fallida. Una fila de tipo `local_only`, o cuyo producto tiene perfil de farmacia, termina en `local_only`; un tipo sin tabla
+simultáneo acaba de marcar como fallida. Una fila de tipo `local_only`, o cuyo
+producto tiene perfil de farmacia, termina en `local_only`; un tipo sin tabla
 registrada termina en `dead_letter`. Ninguna se vuelve a seleccionar: `sync.pull`
 y `sync.listQueue` listan las fallidas y `sync.retry` las reactiva. Las filas
 `synced` y `local_only` son historial hasta que la retención las elimina: no

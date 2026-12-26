@@ -1,6 +1,10 @@
 import { __withExpectedTestLogs } from '../logging/logger.js';
 import { enqueueSync } from '../services/sync/enqueue.js';
-import { processSyncOutbox } from '../services/sync/process-outbox.js';
+import {
+  getLastSyncKey,
+  processSyncOutbox,
+  saveLastSyncAt,
+} from '../services/sync/process-outbox.js';
 /**
  * Sync tRPC Router Tests
  *
@@ -34,7 +38,6 @@ import { and, eq, sql } from 'drizzle-orm';
 import { hash } from 'argon2';
 import { nanoid } from 'nanoid';
 import { appRouter } from '../trpc/router.js';
-import { getLastSyncKey, saveLastSyncAt } from '../trpc/routers/sync/helpers.js';
 import type { Context } from '../trpc/context.js';
 
 let server: PuntovivoServer;

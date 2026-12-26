@@ -29,8 +29,6 @@ export {
   PENDING_STATUSES,
   SETTLED_STATUSES,
 };
-export { markEntityAsSynced, syncEntityConfig } from '../../../services/sync/entities.js';
-export { getLastSyncKey, saveLastSyncAt } from '../../../services/sync/process-outbox.js';
 
 function getSqliteClient(db: DatabaseInstance) {
   return (db as DatabaseInstance & { $client: Database.Database }).$client;
