@@ -125,7 +125,7 @@ export async function parseVoiceCartCommand(
   let dispatched = false;
   try {
     await provider.ensureReady?.();
-    await provider.verifyModel?.(modelId);
+    await provider.verifyModel?.(modelId, { retryTransient: true });
     const { generateObject } = await import('ai');
     const providerOptions = provider.cacheControlForSystemPrompt();
     const model = provider.languageModel(modelId);

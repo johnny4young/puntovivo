@@ -593,7 +593,8 @@ classified by what it proves:
 - a definitive provider rejection (HTTP 400/401/403/404/422/429) or a
   connection that was never established (refused, DNS failure, connect
   timeout, TLS handshake rejection) is `not_incurred` and releases the hold;
-- a refused Ollama cloud model sends nothing, so it is `not_incurred` and releases the hold;
+- an Ollama model refused as cloud, or not verified as local before dispatch, sends nothing: it is
+  `not_incurred` and holds no budget;
 - any other Ollama model-call failure is `local_zero` and releases the hold;
 - every other remote failure (5xx, a reset after the request was sent, our
   60 s deadline, an unpriceable or malformed result) is `unknown` and retains

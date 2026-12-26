@@ -42,9 +42,10 @@ import {
   classifyOllamaModelInTags,
   clearOllamaTagsCache,
   createGuardedOllamaFetch,
+  TAGS_RETRY_DELAYS_MS,
   verifyOllamaModelLocality,
 } from './ollama-locality.js';
-import type { AIProvider, ProviderPricing, TokenUsage } from './types.js';
+import type { AIProvider, ProviderPricing, TokenUsage, VerifyModelOptions } from './types.js';
 
 let loadedOllamaSdk: typeof import('ollama-ai-provider-v2') | null = null;
 let ollamaSdkPromise: Promise<typeof import('ollama-ai-provider-v2')> | null = null;
@@ -130,10 +131,11 @@ export const ollamaProvider: AIProvider = {
     return ensureOllamaSdk();
   },
 
-  verifyModel(modelId: string, signal?: AbortSignal): Promise<void> {
+  verifyModel(modelId: string, options: VerifyModelOptions = {}): Promise<void> {
     return verifyOllamaModelLocality(modelId, {
       baseUrl: resolveBaseUrl(),
-      signal,
+      signal: options.signal,
+      retryDelaysMs: options.retryTransient ? TAGS_RETRY_DELAYS_MS : undefined,
     });
   },
 

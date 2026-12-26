@@ -168,6 +168,14 @@ function reservationRows({ db, tenantId }: SeededTenant) {
     .all();
 }
 
+function expectPreDispatchAudit(tenant: SeededTenant, errorCodes: string[]) {
+  expect(
+    auditRows(tenant)
+      .map(row => `${row.costState}:${row.errorCode}`)
+      .sort()
+  ).toEqual(errorCodes.map(code => `not_incurred:${code}`).sort());
+}
+
 function createAdminCaller(tenantId: string, userId: string, siteId: string) {
   const db = getDatabase();
   const ctx: Context = {
@@ -359,6 +367,10 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
       );
     });
     expect(postCalls).toEqual([]);
+    expectPreDispatchAudit(cloudTenant, ['AI_OLLAMA_CLOUD_MODEL_REFUSED']);
+    // El abort del cliente no deja fila; el rechazo y el fallo de /api/tags sí.
+    expectPreDispatchAudit(aliasTenant, ['AI_OLLAMA_CLOUD_MODEL_REFUSED', 'AI_PROVIDER_ERROR']);
+    expect(reservationRows(aliasTenant)).toEqual([]);
   });
 
   it('runCopilotChat rechaza antes de materializar snapshot y registra logProviderFailure si /api/tags falla', async () => {
@@ -444,6 +456,10 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
       );
     });
     expect(postCalls).toEqual([]);
+    expectPreDispatchAudit(cloudTenant, ['AI_OLLAMA_CLOUD_MODEL_REFUSED']);
+    // El abort del cliente no deja fila; el rechazo y el fallo de /api/tags sí.
+    expectPreDispatchAudit(aliasTenant, ['AI_OLLAMA_CLOUD_MODEL_REFUSED', 'AI_PROVIDER_ERROR']);
+    expect(reservationRows(aliasTenant)).toEqual([]);
   });
 
   it('embedText, embedTexts y suggestProductCategory bloquean modelos remotos y presupuesto 0 no llama /api/tags', async () => {
@@ -613,7 +629,7 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     expect(aliasAudit[0]?.costState).toBe('not_incurred');
 
     __ollamaInternals.clearOllamaTagsCache();
-    stubTagsFetch(new Error('sin conexión'), postCalls);
+    vi.stubGlobal('fetch', async () => new Response('', { status: 404 }));
     const errorTenant = seedOllamaTenant({ modelId: 'llama3.2' });
     const errRes = await aiTiebreak(errorTenant, TIEBREAK_INPUT);
     expect(errRes.ok).toBe(false);
@@ -622,6 +638,63 @@ describe('rechazo previo al envío en los 7 puntos de ejecución con Ollama', ()
     expect(errAudit[0]?.errorCode).toBe('PAYMENT_RECONCILIATION_AI_DEGRADED');
     expect(errAudit[0]?.costState).toBe('not_incurred');
     expect(postCalls).toEqual([]);
+  });
+
+  it('un corte breve de Ollama no tumba la regeneración, la sugerencia, la voz ni la conciliación', async () => {
+    let tagsCalls = 0;
+    const embedPosts: string[] = [];
+    function stubRestartingDaemon(models: unknown[]) {
+      __ollamaInternals.clearOllamaTagsCache();
+      tagsCalls = 0;
+      vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+        if (!String(input).endsWith('/api/tags')) {
+          embedPosts.push(String(input));
+          return Response.json({
+            model: 'embeddinggemma',
+            embeddings: [[1, 0]],
+            total_duration: 1,
+            load_duration: 1,
+            prompt_eval_count: 1,
+          });
+        }
+        tagsCalls += 1;
+        if (tagsCalls === 1) {
+          throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+        }
+        return Response.json({ models });
+      });
+    }
+    const tenant = seedOllamaTenant({ modelId: 'llama3.2' });
+    const local = [{ name: 'embeddinggemma:latest' }];
+    const remote = [{ name: 'llama3.2:latest', remote_host: 'https://ollama.com:443' }];
+
+    stubRestartingDaemon(local);
+    const batch = await embedTexts({ ...tenant, capability: 'catalogEmbeddings' }, ['café']);
+    expect(batch?.embeddings).toEqual([[1, 0]]);
+    expect(embedPosts).toEqual(['http://localhost:11434/api/embed']);
+
+    // La búsqueda interactiva no espera: cae a la búsqueda de texto al primer fallo.
+    stubRestartingDaemon(local);
+    expect(await embedText({ ...tenant, capability: 'semanticSearch' }, 'café')).toBeNull();
+    expect(tagsCalls).toBe(1);
+
+    // Llegar a la segunda respuesta, que rechaza el modelo, demuestra el reintento.
+    stubRestartingDaemon(remote);
+    await suggestProductCategory(tenant.db, tenant.tenantId, { name: 'Pan' }, [
+      { id: 'cat-1', name: 'Panadería' },
+    ]);
+    expect(tagsCalls).toBe(2);
+
+    stubRestartingDaemon(remote);
+    await expectServerError(
+      parseVoiceCartCommand(tenant, { transcript: 'agrega dos leches' }),
+      'AI_OLLAMA_CLOUD_MODEL_REFUSED'
+    );
+
+    stubRestartingDaemon(remote);
+    expect((await aiTiebreak(tenant, TIEBREAK_INPUT)).ok).toBe(false);
+    expect(tagsCalls).toBe(2);
+    expect(embedPosts).toHaveLength(1);
   });
 
   it('transcribeAudio responde AI_VOICE_NOT_AVAILABLE para Ollama sin llamar a fetch', async () => {

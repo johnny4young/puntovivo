@@ -30,6 +30,7 @@ import {
   settleCompletion,
   tokenCount,
   toBillableTokenUsage,
+  verifyModelOrRecord,
 } from '../client.js';
 import {
   extractDomainServerError,
@@ -223,7 +224,7 @@ export async function extractInvoiceFromImage(
   let providerOptions: ReturnType<AIProvider['cacheControlForSystemPrompt']>;
   try {
     await provider.ensureReady?.();
-    await provider.verifyModel?.(modelId, ctx.abortSignal);
+    await verifyModelOrRecord(ctx, provider, modelId, 'invoiceOcr');
     model = provider.visionModel(modelId);
     providerOptions = provider.cacheControlForSystemPrompt();
   } catch (error) {

@@ -593,6 +593,132 @@ describe('ai/providers/ollama ( slice 1)', () => {
       expect(tagsCalls).toBe(2);
     });
 
+    const baseUrl = 'http://localhost:11434';
+    const connectionRefused = () =>
+      Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+      });
+
+    it('reintenta solo fallos transitorios de /api/tags cuando el llamador lo pide', async () => {
+      const answers: Array<() => Response> = [
+        () => {
+          throw connectionRefused();
+        },
+        () => new Response('', { status: 503 }),
+        () => tagsJsonResponse([{ name: 'llama3.2:latest' }]),
+      ];
+      const recovering = vi.fn(async () => answers[recovering.mock.calls.length - 1]!());
+      await __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+        baseUrl,
+        fetchFn: recovering,
+        retryDelaysMs: [0, 0],
+      });
+      expect(recovering).toHaveBeenCalledTimes(3);
+
+      const definitive: Array<[string, RegExp, () => Response]> = [
+        [
+          'remoto',
+          /is refused/,
+          () => tagsJsonResponse([{ name: 'llama3.2', remote_host: 'https://ollama.com' }]),
+        ],
+        ['ausente', /not installed/, () => tagsJsonResponse([])],
+        ['404', /non-200/, () => new Response('', { status: 404 })],
+        ['JSON inválido', /invalid JSON/, () => new Response('{', { status: 200 })],
+      ];
+      for (const [label, error, answer] of definitive) {
+        __ollamaInternals.clearOllamaTagsCache();
+        const fetchMock = vi.fn(async () => answer());
+        await expect(
+          __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+            baseUrl,
+            fetchFn: fetchMock,
+            retryDelaysMs: [0, 0],
+          }),
+          label
+        ).rejects.toThrow(error);
+        expect(fetchMock, label).toHaveBeenCalledTimes(1);
+      }
+
+      for (const [retryDelaysMs, attempts] of [
+        [undefined, 1],
+        [[0, 0], 3],
+      ] as const) {
+        const down = vi.fn(async () => {
+          throw connectionRefused();
+        });
+        await expect(
+          __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+            baseUrl,
+            fetchFn: down,
+            retryDelaysMs,
+          })
+        ).rejects.toThrow(/request failed/);
+        expect(down).toHaveBeenCalledTimes(attempts);
+      }
+    });
+
+    it('un abort durante la espera entre reintentos corta de inmediato con la razón del llamador', async () => {
+      const controller = new AbortController();
+      const reason = new Error('cliente desconectado');
+      const down = vi.fn(async () => {
+        setTimeout(() => controller.abort(reason), 0);
+        throw connectionRefused();
+      });
+      await expect(
+        __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+          baseUrl,
+          fetchFn: down,
+          signal: controller.signal,
+          retryDelaysMs: [60_000],
+        })
+      ).rejects.toBe(reason);
+      expect(down).toHaveBeenCalledTimes(1);
+    });
+
+    it('el fetch protegido entrega fallos transitorios como reintentables para el AI SDK', async () => {
+      const post = { method: 'POST', body: '{}' };
+      for (const [status, isRetryable] of [
+        [503, true],
+        [404, false],
+      ] as const) {
+        const fetchMock = vi.fn(async () => new Response('', { status }));
+        await expect(
+          createGuardedOllamaFetch(baseUrl, 'llama3.2', fetchMock)(`${baseUrl}/api/embed`, post)
+        ).rejects.toMatchObject({ name: 'AI_APICallError', isRetryable, statusCode: status });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('una respuesta vieja de /api/tags no pisa la más reciente ni rellena la caché limpiada', async () => {
+      const local = () => tagsJsonResponse([{ name: 'llama3.2:latest' }]);
+      const remote = () =>
+        tagsJsonResponse([{ name: 'llama3.2:latest', remote_host: 'https://ollama.com:443' }]);
+      const verify = (fetchFn: () => Promise<Response>) =>
+        __ollamaInternals.verifyOllamaModelLocality('llama3.2', { baseUrl, fetchFn });
+      const deferred = () => {
+        let resolve!: (response: Response) => void;
+        const promise = new Promise<Response>(done => {
+          resolve = done;
+        });
+        return { promise, resolve };
+      };
+
+      const slow = deferred();
+      const older = verify(() => slow.promise);
+      await expect(verify(async () => remote())).rejects.toThrow(/is refused/);
+      slow.resolve(local());
+      await older;
+      await expect(verify(async () => remote())).rejects.toThrow(/is refused/);
+
+      __ollamaInternals.clearOllamaTagsCache();
+      const inFlight = deferred();
+      const beforeClear = verify(() => inFlight.promise);
+      __ollamaInternals.clearOllamaTagsCache();
+      inFlight.resolve(local());
+      await beforeClear;
+      await expect(verify(async () => remote())).rejects.toThrow(/is refused/);
+    });
+
     it('impide parser differentials en /api/tags y permite modelos locales legítimos', async () => {
       await ollamaProvider.ensureReady?.();
       const postCalls: string[] = [];

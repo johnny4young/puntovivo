@@ -20,6 +20,7 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { writeAuditLog } from '../audit-logs.js';
 
+import { recordCall } from './auditLog.js';
 import { reserveAiBudget, settleAiBudget } from './budget.js';
 import { AI_CALL_DEADLINE_MS } from './deadline.js';
 import { isDefinitiveProviderRejection } from './provider-rejection.js';
@@ -532,6 +533,44 @@ export function toBillableTokenUsage(usage: UsageForPricing): TokenUsage {
 }
 
 /**
+ * Runs the provider's model check before admission. A failed check sent
+ * nothing, so it leaves one `not_incurred` audit row and no budget hold.
+ */
+export async function verifyModelOrRecord(
+  ctx: Pick<AIInvocationContext, 'db' | 'tenantId' | 'siteId' | 'userId'> & {
+    abortSignal?: AbortSignal | undefined;
+  },
+  provider: AIProvider,
+  modelId: string,
+  feature: string
+): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    await provider.verifyModel?.(modelId, { signal: ctx.abortSignal });
+  } catch (error) {
+    if (!isCallerAbort(ctx.abortSignal, error)) {
+      await recordCall(ctx.db, {
+        tenantId: ctx.tenantId,
+        siteId: ctx.siteId,
+        userId: ctx.userId,
+        feature,
+        providerId: provider.id,
+        modelId,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        costState: 'not_incurred',
+        durationMs: Date.now() - startedAt,
+        errorCode: serverErrorCodeFrom(error),
+      });
+    }
+    throw error;
+  }
+}
+
+/**
  * Run a single completion against the configured provider. Throws via
  * `throwServerError` for every gating failure (`AI_DISABLED`,
  * `AI_BUDGET_EXCEEDED`, `AI_PROVIDER_ERROR`); successful calls return
@@ -587,7 +626,7 @@ export async function completeAI(
   let providerOptions: ReturnType<AIProvider['cacheControlForSystemPrompt']>;
   try {
     await provider.ensureReady?.();
-    await provider.verifyModel?.(modelId, ctx.abortSignal);
+    await verifyModelOrRecord(ctx, provider, modelId, input.feature);
     model = provider.languageModel(modelId);
     providerOptions = provider.cacheControlForSystemPrompt();
   } catch (error) {

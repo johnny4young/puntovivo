@@ -205,7 +205,7 @@ export async function runCopilotChat(
     // Skip the snapshot load entirely when the client has already gone.
     ctx.abortSignal?.throwIfAborted();
     await provider.ensureReady?.();
-    await provider.verifyModel?.(modelId, ctx.abortSignal);
+    await provider.verifyModel?.(modelId, { signal: ctx.abortSignal });
     snapshot = await createCopilotSnapshot(ctx.db, ctx.tenantId, input.context, now, scopeSiteIds);
     const protectedSnapshot = snapshot;
     const providerOptions = provider.cacheControlForSystemPrompt();

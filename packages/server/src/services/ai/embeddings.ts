@@ -256,7 +256,8 @@ async function recordEmbeddingCall(
 
 async function resolveInvocation(
   ctx: EmbeddingInvocationContext,
-  dependencies: EmbeddingDependencies
+  dependencies: EmbeddingDependencies,
+  retryTransient: boolean
 ): Promise<ResolvedEmbeddingInvocation | null> {
   const startedAt = Date.now();
   const settings = await resolveAISettings(ctx.db, ctx.tenantId);
@@ -304,7 +305,7 @@ async function resolveInvocation(
 
   try {
     await provider.ensureReady?.();
-    await provider.verifyModel?.(modelId);
+    await provider.verifyModel?.(modelId, { retryTransient });
     return {
       provider,
       modelId,
@@ -395,7 +396,8 @@ export async function embedText(
   text: string,
   dependencies: EmbeddingDependencies = {}
 ): Promise<{ embedding: number[]; model: string } | null> {
-  const resolved = await resolveInvocation(ctx, dependencies);
+  // Interactive search falls back to text search at once, as its embed call does.
+  const resolved = await resolveInvocation(ctx, dependencies, false);
   if (!resolved) return null;
 
   const runtime = dependencies.runtime ?? defaultEmbeddingRuntime;
@@ -443,7 +445,7 @@ export async function embedTexts(
   values: string[],
   dependencies: EmbeddingDependencies = {}
 ): Promise<{ embeddings: number[][]; model: string; providerId: string } | null> {
-  const resolved = await resolveInvocation(ctx, dependencies);
+  const resolved = await resolveInvocation(ctx, dependencies, true);
   if (!resolved) return null;
   const runtime = dependencies.runtime ?? defaultEmbeddingRuntime;
   const embeddings: number[][] = [];
@@ -683,7 +685,7 @@ export async function suggestProductCategory(
 
   try {
     await provider.ensureReady?.();
-    await provider.verifyModel?.(modelId);
+    await provider.verifyModel?.(modelId, { retryTransient: true });
     const { generateObject } = await import('ai');
     const result = await generateObject({
       model: provider.languageModel(modelId),

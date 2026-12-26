@@ -85,8 +85,9 @@ positive integers; anything else keeps the default.
 | `AWS_REGION`                                    | `us-east-1`              | Region used to price Textract invoice OCR. `AWS_DEFAULT_REGION` is read when this is unset.                              |
 | `PUNTOVIVO_TEXTRACT_ANALYZE_EXPENSE_PRICES_USD` | unset                    | JSON map from AWS region to USD per page. Textract invoice OCR is refused until the current region has a positive price. |
 
-Puntovivo runs only local Ollama models. It refuses `:cloud` and `-cloud` tags, and any model that
-`/api/tags` reports as remote or does not list. Setting `OLLAMA_NO_CLOUD=1` on the Ollama daemon
+Puntovivo sends Ollama requests to the host in `OLLAMA_BASE_URL`, which can be another machine that
+you run. It does not check where that host is. It refuses `ollama.com` and `ollama.ai` hosts, `:cloud`
+and `-cloud` tags, and any model that `/api/tags` reports as remote or does not list. Setting `OLLAMA_NO_CLOUD=1` on the Ollama daemon
 blocks its cloud models there too.
 
 ### Telemetry
