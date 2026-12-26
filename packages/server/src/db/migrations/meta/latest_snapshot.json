@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
+  "id": "eb5ad3ae-2283-4c03-b921-7dff9dd5f1c4",
   "internal": {
     "indexes": {}
   },
-  "prevId": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
+  "prevId": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -24189,6 +24189,166 @@
         }
       },
       "name": "product_bundle_components",
+      "uniqueConstraints": {}
+    },
+    "product_import_formats": {
+      "checkConstraints": {
+        "chk_product_import_formats_decimal_format": {
+          "name": "chk_product_import_formats_decimal_format",
+          "value": "\"product_import_formats\".\"decimal_format\" IN ('auto', 'dot', 'comma')"
+        },
+        "chk_product_import_formats_name_nonempty": {
+          "name": "chk_product_import_formats_name_nonempty",
+          "value": "length(trim(\"product_import_formats\".\"name\")) > 0"
+        },
+        "chk_product_import_formats_version_nonneg": {
+          "name": "chk_product_import_formats_version_nonneg",
+          "value": "\"product_import_formats\".\"version\" >= 0"
+        }
+      },
+      "columns": {
+        "created_at": {
+          "autoincrement": false,
+          "default": "(datetime('now'))",
+          "name": "created_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "created_by": {
+          "autoincrement": false,
+          "name": "created_by",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "decimal_format": {
+          "autoincrement": false,
+          "default": "'auto'",
+          "name": "decimal_format",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "id": {
+          "autoincrement": false,
+          "name": "id",
+          "notNull": true,
+          "primaryKey": true,
+          "type": "text"
+        },
+        "mapping": {
+          "autoincrement": false,
+          "name": "mapping",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "name": {
+          "autoincrement": false,
+          "name": "name",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "normalized_name": {
+          "autoincrement": false,
+          "name": "normalized_name",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "signature": {
+          "autoincrement": false,
+          "name": "signature",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "tenant_id": {
+          "autoincrement": false,
+          "name": "tenant_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "updated_at": {
+          "autoincrement": false,
+          "default": "(datetime('now'))",
+          "name": "updated_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "updated_by": {
+          "autoincrement": false,
+          "name": "updated_by",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "version": {
+          "autoincrement": false,
+          "default": 0,
+          "name": "version",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "integer"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "product_import_formats_created_by_users_id_fk": {
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_import_formats_created_by_users_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "product_import_formats",
+          "tableTo": "users"
+        },
+        "product_import_formats_tenant_id_tenants_id_fk": {
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_import_formats_tenant_id_tenants_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "product_import_formats",
+          "tableTo": "tenants"
+        },
+        "product_import_formats_updated_by_users_id_fk": {
+          "columnsFrom": [
+            "updated_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_import_formats_updated_by_users_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "product_import_formats",
+          "tableTo": "users"
+        }
+      },
+      "indexes": {
+        "idx_product_import_formats_tenant_name": {
+          "columns": [
+            "tenant_id",
+            "normalized_name"
+          ],
+          "isUnique": true,
+          "name": "idx_product_import_formats_tenant_name"
+        }
+      },
+      "name": "product_import_formats",
       "uniqueConstraints": {}
     },
     "product_serial_transfers": {

@@ -29,6 +29,13 @@ export {
   previewLaunchFiscalProfileImport,
 } from './fiscal-profiles.js';
 export {
+  createProductImportFormat,
+  deleteProductImportFormat,
+  listProductImportFormats,
+  MAX_PRODUCT_IMPORT_FORMATS_PER_TENANT,
+  updateProductImportFormat,
+} from './import-formats.js';
+export {
   assertRealDataCommit,
   getImportSourceFormat,
   getSafeImportErrorMetadata,

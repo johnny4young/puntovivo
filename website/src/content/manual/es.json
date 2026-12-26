@@ -311,7 +311,8 @@
             "Defina precio de venta, costo de compra y el impuesto aplicable (verificando si sus precios ya incluyen impuesto en Configurar el negocio → General).",
             "Si vende por caja, docena, metro o kilogramo, agregue unidades alternativas con su factor de conversión (cada presentación puede llevar su propio código de barras) y active Permitir venta fraccionada si aplica; la lectura de báscula y de etiquetas GS1 se configura en Dispositivos.",
             "Si maneja listas para mayoristas o contratistas, complete hasta tres niveles de precio. En caja, el nivel de precio de un cliente se aplica expresamente al ticket para no alterar precios en silencio.",
-            "Para cargas masivas abra Importar datos (guía de migración): puede subir un archivo CSV o Excel (hasta 2.000 productos por archivo con hasta tres niveles de precio) o usar Pegar celdas directamente desde Excel, Google Sheets, LibreOffice o Numbers, mapear columnas, revisar la vista previa y confirmar."
+            "Para cargas masivas abra Importar datos (guía de migración): puede subir un archivo CSV o Excel (hasta 2.000 productos por archivo con hasta tres niveles de precio) o usar Pegar celdas directamente desde Excel, Google Sheets, LibreOffice o Numbers, mapear columnas, revisar la vista previa y confirmar.",
+            "Si importa archivos con encabezados propios de forma repetida, pulse Guardar como formato después de asignar las columnas y el formato numérico. Puntovivo detectará ese formato automáticamente en futuras cargas (hasta 100 formatos por negocio); si un archivo coincide con más de un formato, solicitará revisión manual. Puede renombrar o eliminar sus formatos en Administrar negocio → Importar datos → Formatos guardados."
           ],
           "check": "El costo del producto queda congelado en cada venta para calcular su rentabilidad real; cambiar el costo en el catálogo después no reescribe el historial pasado. No use cambios de precio para corregir diferencias de inventario.",
           "screenshot": {
@@ -1807,6 +1808,17 @@
           "featured": false,
           "q": "¿Tengo que exportar a CSV para importar datos o puedo pegar directo desde Excel?",
           "a": "Puede pegar directamente. En Importar datos, además de subir archivos CSV o Excel, tiene la opción Pegar celdas para copiar un rango desde Excel, Google Sheets, LibreOffice o Numbers y pegarlo en cualquiera de los flujos de importación (productos, clientes, proveedores, cartera inicial de clientes, bases iniciales de caja o perfil fiscal).",
+          "link": {
+            "route": "/docs/empezar",
+            "hash": "products",
+            "label": "Ver guía de carga de productos e importación"
+          }
+        },
+        {
+          "id": "saved-product-import-formats",
+          "featured": false,
+          "q": "¿Puedo guardar el mapeo de columnas de un proveedor o sistema propio para no repetirlo?",
+          "a": "Sí. En Administrar negocio → Importar datos → Productos e inventario, asigne las columnas obligatorias (nombre y SKU) y las opcionales que necesite, elija el formato numérico y pulse Guardar como formato. En las siguientes importaciones con los mismos encabezados, Puntovivo seleccionará ese formato automáticamente. Si un archivo coincide con más de un formato guardado o incluido, la detección se detiene y pide revisión manual. Puede renombrar o eliminar sus formatos desde la pestaña Formatos guardados (hasta 100 por negocio).",
           "link": {
             "route": "/docs/empezar",
             "hash": "products",

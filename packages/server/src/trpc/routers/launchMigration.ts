@@ -11,7 +11,11 @@ import {
   previewLaunchProviderImport,
   previewLaunchOpeningCashImport,
   commitLaunchFiscalProfileImport,
+  createProductImportFormat,
+  deleteProductImportFormat,
+  listProductImportFormats,
   previewLaunchFiscalProfileImport,
+  updateProductImportFormat,
 } from '../../application/launch-migration/index.js';
 import { router } from '../init.js';
 import { adminProcedure } from '../middleware/roles.js';
@@ -27,7 +31,10 @@ import {
   previewLaunchProviderImportInput,
   previewLaunchOpeningCashImportInput,
   commitLaunchFiscalProfileImportInput,
+  createProductImportFormatInput,
+  deleteProductImportFormatInput,
   previewLaunchFiscalProfileImportInput,
+  updateProductImportFormatInput,
 } from '../schemas/launchMigration.js';
 
 export const launchMigrationRouter = router({
@@ -79,4 +86,16 @@ export const launchMigrationRouter = router({
     .mutation(({ ctx, input }) =>
       commitLaunchFiscalProfileImport({ ...ctx, user: ctx.user! }, input)
     ),
+  listProductImportFormats: adminProcedure.query(({ ctx }) =>
+    listProductImportFormats({ ...ctx, user: ctx.user! })
+  ),
+  createProductImportFormat: adminProcedure
+    .input(createProductImportFormatInput)
+    .mutation(({ ctx, input }) => createProductImportFormat({ ...ctx, user: ctx.user! }, input)),
+  updateProductImportFormat: adminProcedure
+    .input(updateProductImportFormatInput)
+    .mutation(({ ctx, input }) => updateProductImportFormat({ ...ctx, user: ctx.user! }, input)),
+  deleteProductImportFormat: adminProcedure
+    .input(deleteProductImportFormatInput)
+    .mutation(({ ctx, input }) => deleteProductImportFormat({ ...ctx, user: ctx.user! }, input)),
 });

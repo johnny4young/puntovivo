@@ -53,9 +53,12 @@ export const SEARCH_SYNONYMS = {
   returns: 'devolucion devoluciones recibo f9 novedad cambio reembolso anular aprobacion',
   purchasing:
     'compra compras proveedor orden imprimir remision factura adjuntar foto consolidar pagar cotizacion whatsapp copiar',
-  products: 'producto importar pegar celdas excel google sheets csv empaque bascula gs1',
+  products:
+    'producto importar formatos guardados saved formats pegar celdas excel google sheets csv empaque bascula gs1',
   'customer-abono-register': 'abono abonar fiado fiar credito cartera deuda cuenta cliente caja',
   'paste-excel-import': 'pegar celdas portapapeles excel google sheets libreoffice csv importar',
+  'saved-product-import-formats':
+    'formatos guardados saved formats mapeo columnas plantilla csv excel importar productos monica alegra siigo',
   'payment-profitability':
     'ganancia utilidad nequi bancolombia daviplata transferencia tarjeta efectivo',
   'profitability-report': 'ganancia utilidad margen csv reporte productos nequi bancolombia',
@@ -68,5 +71,6 @@ export const SEARCH_SYNONYMS = {
   'configure-commissions': 'datafono comision comisiones porcentaje gerente tarjeta',
   printing: 'impresora termica usb tcp ticket recibo factura',
   'printer-not-printing': 'impresora termica usb tcp ticket recibo factura',
-  'sync-change-failed': 'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
+  'sync-change-failed':
+    'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
 };

@@ -8,6 +8,8 @@ import { autoMapProductHeaders } from './productImportMapping';
 import {
   buildProductImportProfileMapping,
   detectProductImportProfile,
+  toSavedFormatSelection,
+  type SavedProductImportFormat,
 } from './productImportProfiles';
 
 function renderPanel(headers: string[]) {
@@ -63,5 +65,90 @@ describe('ProductImportMappingPanel', () => {
     );
     expect(document.getElementById('data-import-mapping-fields')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Review mapping' })).toBeNull();
+  });
+
+  it('muestra grupo de formatos guardados, aviso de ambigüedad con campos expandidos y botones guardar/actualizar', () => {
+    const saved: SavedProductImportFormat = {
+      id: 'fmt-1',
+      name: 'Tienda centro',
+      signature: ['Artículo', 'Ref interna', 'Precio público'],
+      mapping: { name: 'Artículo', sku: 'Ref interna', price: 'Precio público' },
+      decimalFormat: 'comma',
+      version: 0,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    };
+    const headers = ['Artículo', 'Ref interna', 'Precio público'];
+    const selection = toSavedFormatSelection(saved.id);
+
+    const { rerender } = render(
+      <ProductImportMappingPanel
+        headers={headers}
+        mapping={buildProductImportProfileMapping(headers, selection, [saved])}
+        decimalFormat="comma"
+        profileId={selection}
+        detectedProfileId={selection}
+        detectionStatus="matched"
+        savedFormats={[saved]}
+        hasUnsavedChanges={true}
+        disabled={false}
+        onMappingChange={vi.fn()}
+        onDecimalFormatChange={vi.fn()}
+        onProfileChange={vi.fn()}
+        onSaveAsFormat={vi.fn()}
+        onUpdateFormat={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('option', { name: 'Tienda centro' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save as format' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Update format' })).toBeInTheDocument();
+
+    rerender(
+      <ProductImportMappingPanel
+        headers={headers}
+        mapping={buildProductImportProfileMapping(headers, 'generic', [saved])}
+        decimalFormat="auto"
+        profileId="generic"
+        detectedProfileId="generic"
+        detectionStatus="ambiguous"
+        ambiguousMatches={['Tienda centro', 'Otro formato']}
+        savedFormats={[saved]}
+        hasUnsavedChanges={false}
+        disabled={false}
+        onMappingChange={vi.fn()}
+        onDecimalFormatChange={vi.fn()}
+        onProfileChange={vi.fn()}
+        onSaveAsFormat={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('data-import-mapping-warnings')).toHaveTextContent(
+      'Tienda centro, Otro formato'
+    );
+    expect(document.getElementById('data-import-mapping-fields')).toBeVisible();
+
+    rerender(
+      <ProductImportMappingPanel
+        headers={headers}
+        mapping={buildProductImportProfileMapping(headers, 'generic', [])}
+        decimalFormat="auto"
+        profileId="generic"
+        detectedProfileId="generic"
+        detectionStatus="none"
+        formatsLoadError={true}
+        savedFormats={[]}
+        hasUnsavedChanges={false}
+        disabled={false}
+        onMappingChange={vi.fn()}
+        onDecimalFormatChange={vi.fn()}
+        onProfileChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('data-import-mapping-warnings')).toHaveTextContent(
+      'Saved formats could not be loaded'
+    );
+    expect(document.getElementById('data-import-mapping-fields')).toBeVisible();
   });
 });

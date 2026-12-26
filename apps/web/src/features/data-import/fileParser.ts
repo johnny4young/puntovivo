@@ -1,9 +1,10 @@
 /** Browser-only CSV/XLSX reader for the launch import workbench. */
+import { foldImportHeaderKey, MAX_IMPORT_COLUMNS } from '@puntovivo/shared/product-import';
 
+export { MAX_IMPORT_COLUMNS };
 export const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 500;
 export const MAX_PRODUCT_IMPORT_ROWS = 2_000;
-export const MAX_IMPORT_COLUMNS = 50;
 export const CLIPBOARD_IMPORT_MIME = 'application/x-puntovivo-clipboard-table';
 
 export type ImportFileErrorCode =
@@ -48,12 +49,7 @@ function validateHeaders(rawHeaders: string[]): string[] {
 
   const headers = rawHeaders.map(header => header.trim());
   if (headers.some(header => header.length === 0)) throw new ImportFileError('empty_header');
-  const keys = headers.map(header =>
-    header
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLocaleLowerCase('en-US')
-  );
+  const keys = headers.map(foldImportHeaderKey);
   if (new Set(keys).size !== keys.length) throw new ImportFileError('duplicate_header');
   return headers;
 }

@@ -75,6 +75,7 @@ import {
   syncConflicts,
   tenantLocaleSettings,
 } from './config.js';
+import { productImportFormats } from './importFormats.js';
 
 // ============================================================================
 // TYPE EXPORTS
@@ -226,6 +227,9 @@ export type NewCountryCatalogRow = typeof countryCatalog.$inferInsert;
 
 export type TenantLocaleSettingsRow = typeof tenantLocaleSettings.$inferSelect;
 export type NewTenantLocaleSettingsRow = typeof tenantLocaleSettings.$inferInsert;
+
+export type ProductImportFormatRow = typeof productImportFormats.$inferSelect;
+export type NewProductImportFormatRow = typeof productImportFormats.$inferInsert;
 
 // ============================================================================
 // FISCAL CAFS (Pack Chile DTE 1.0 — Códigos de Autorización

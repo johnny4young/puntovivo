@@ -7,7 +7,10 @@ import { mapProductImportRows } from './productImportMapping';
 import {
   buildProductImportProfileMapping,
   detectProductImportProfile,
+  detectProductImportProfileDetailed,
+  toSavedFormatSelection,
   type ProductImportProfileId,
+  type SavedProductImportFormat,
 } from './productImportProfiles';
 
 const CASES: Array<{
@@ -133,6 +136,88 @@ describe('product import source profiles', () => {
       name: 'Name',
       sku: 'SKU',
       price: 'Price',
+    });
+  });
+
+  it('detecta formatos guardados, falla en cerrado ante conflictos y protege columnas con puntuación o #', () => {
+    const custom: SavedProductImportFormat = {
+      id: 'fmt-custom',
+      name: 'Tienda centro',
+      signature: ['#', 'Artículo', 'Ref interna', 'Precio', 'Precio ($)'],
+      mapping: {
+        name: 'Artículo',
+        sku: 'Ref interna',
+        price: 'Precio',
+        price2: 'Precio ($)',
+      },
+      decimalFormat: 'comma',
+      version: 0,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    };
+
+    expect(
+      detectProductImportProfileDetailed(
+        ['#', 'Artículo', 'Ref interna', 'Precio', 'Precio ($)', 'Extra'],
+        [custom]
+      )
+    ).toEqual({
+      selection: toSavedFormatSelection('fmt-custom'),
+      status: 'matched',
+      matchedIds: [toSavedFormatSelection('fmt-custom')],
+    });
+
+    // Missing 'Precio ($)' -> must not silently map 'Precio ($)' to 'Precio'
+    expect(
+      detectProductImportProfileDetailed(['#', 'Artículo', 'Ref interna', 'Precio'], [custom])
+    ).toEqual({
+      selection: 'generic',
+      status: 'none',
+      matchedIds: [],
+    });
+
+    // '%' does not match '#'
+    expect(
+      detectProductImportProfileDetailed(
+        ['%', 'Artículo', 'Ref interna', 'Precio', 'Precio ($)'],
+        [custom]
+      ).status
+    ).toBe('none');
+
+    // Built-in + saved collision fails closed
+    const monicaSaved: SavedProductImportFormat = {
+      id: 'fmt-monica',
+      name: 'Mi Mónica',
+      signature: ['Código', 'Nombre del producto', 'Costo', 'Precio 1', 'Precio 2', 'Precio 3'],
+      mapping: { name: 'Nombre del producto', sku: 'Código', price: 'Precio 1' },
+      decimalFormat: 'comma',
+      version: 0,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    };
+    expect(
+      detectProductImportProfileDetailed(
+        ['Código', 'Nombre del producto', 'Costo', 'Precio 1', 'Precio 2', 'Precio 3'],
+        [monicaSaved]
+      )
+    ).toEqual({
+      selection: 'generic',
+      status: 'ambiguous',
+      matchedIds: ['monica-inventory-es-v1', toSavedFormatSelection('fmt-monica')],
+    });
+
+    // Explicit override on partial file maps only exact/unambiguous present columns
+    expect(
+      buildProductImportProfileMapping(
+        ['Artículo', 'Ref interna', 'Precio'],
+        toSavedFormatSelection('fmt-custom'),
+        [custom]
+      )
+    ).toMatchObject({
+      name: 'Artículo',
+      sku: 'Ref interna',
+      price: 'Precio',
+      price2: '',
     });
   });
 });

@@ -890,4 +890,93 @@ test.describe('launch data import', () => {
     await expect(page.getByText(fixtureSku, { exact: true })).toHaveCount(0);
     await expectNoClientIssues(tracker);
   });
+
+  test('el administrador guarda un formato personalizado, lo autodetecta, lo renombra y lo elimina', async ({
+    page,
+  }, testInfo) => {
+    const tracker = attachClientIssueTracker(page);
+    const runTag = `${testInfo.parallelIndex}-${Date.now()}`;
+    const formatName = `Tienda centro ${runTag}`;
+    const renamedFormatName = `Tienda centro v2 ${runTag}`;
+    const customHeader = `Precio mayorista ${runTag}`;
+    const headersLine = `Artículo;Ref interna;Precio público;${customHeader}`;
+
+    await loginAs(page, 'admin', { spanish: true });
+    await page.goto('/data-import');
+    await chooseRealData(page, true);
+
+    await page.locator('#data-import-file').setInputFiles({
+      name: `custom-a-${runTag}.csv`,
+      mimeType: 'text/csv',
+      buffer: Buffer.from(
+        [headersLine, `Café origen ${runTag};SKU-SAV-${runTag};18500,50;16000,00`].join('\r\n'),
+        'utf8'
+      ),
+    });
+
+    await expect(page.getByTestId('data-import-mapping-warnings')).toContainText(
+      'No reconocimos el formato del archivo'
+    );
+    await page.getByLabel(/^Nombre del producto/).selectOption('Artículo');
+    await page.getByLabel(/^SKU/).selectOption('Ref interna');
+    await page.getByLabel(/^Precio de venta/).selectOption('Precio público');
+    await page.getByLabel(/^Precio 2/).selectOption(customHeader);
+    await page.getByLabel('Formato numérico').selectOption('comma');
+
+    await page.getByRole('button', { name: 'Guardar como formato' }).click();
+    const saveDialog = page.getByRole('dialog');
+    await saveDialog.getByLabel('Nombre del formato').fill(formatName);
+    await saveDialog.getByRole('button', { name: 'Guardar formato' }).click();
+    await expect(saveDialog).toHaveCount(0);
+    await expect(page.getByLabel('Formato de origen')).toContainText(formatName);
+
+    // Start over and upload a second CSV with the same headers -> auto-detect saved format
+    await page.getByRole('button', { name: 'Comenzar de nuevo' }).click();
+    await page.locator('#data-import-file').setInputFiles({
+      name: `custom-b-${runTag}.csv`,
+      mimeType: 'text/csv',
+      buffer: Buffer.from(
+        [headersLine, `Té herbal ${runTag};SKU-SAV2-${runTag};9200,50;8100,00`].join('\r\n'),
+        'utf8'
+      ),
+    });
+
+    await expect(page.getByText('Formato guardado detectado')).toBeVisible();
+    await expect(page.getByTestId('data-import-mapping-summary')).toContainText(
+      '4 columnas reconocidas'
+    );
+    await expect(page.getByLabel('Formato numérico')).toHaveValue('comma');
+    await page.getByRole('button', { name: 'Validar y previsualizar' }).click();
+    await expect(page.getByTestId('data-import-summary-ready')).toContainText('1');
+    await expect(page.getByTestId('data-import-preview-row-2')).toContainText('9200.5');
+
+    // Open Saved formats tab, rename, verify persistence across reload, then delete
+    await page.getByTestId('data-import-tab-formats').click();
+    const formatsPanel = page.getByTestId('saved-import-formats-panel');
+    await expect(formatsPanel).toContainText(formatName);
+    const formatItem = formatsPanel.locator('li', { hasText: formatName }).first();
+    await formatItem.getByRole('button', { name: 'Renombrar' }).click();
+    const renameDialog = page.getByRole('dialog');
+    await renameDialog.getByLabel('Nombre del formato').fill(renamedFormatName);
+    await renameDialog.getByRole('button', { name: 'Guardar' }).click();
+    await expect(renameDialog).toHaveCount(0);
+    await expect(formatsPanel).toContainText(renamedFormatName);
+
+    await page.reload();
+    await page.getByTestId('data-import-tab-formats').click();
+    await expect(page.getByTestId('saved-import-formats-panel')).toContainText(renamedFormatName);
+
+    const renamedItem = page
+      .getByTestId('saved-import-formats-panel')
+      .locator('li', { hasText: renamedFormatName })
+      .first();
+    await renamedItem.getByRole('button', { name: 'Eliminar' }).click();
+    const deleteDialog = page.getByRole('dialog');
+    await deleteDialog.getByRole('button', { name: 'Eliminar' }).click();
+    await expect(deleteDialog).toHaveCount(0);
+    await expect(page.getByTestId('saved-import-formats-panel')).not.toContainText(
+      renamedFormatName
+    );
+    await expectNoClientIssues(tracker);
+  });
 });
