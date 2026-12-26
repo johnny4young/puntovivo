@@ -9,11 +9,7 @@ const DEFAULT_QUANTITY_DECIMALS = 3;
  */
 export const MIN_OPERATIONAL_QUANTITY = 0.001;
 
-/**
- * Epsilon used to compare floating-point fraction alignment. Chosen so that
- * `0.1 + 0.2` style drift (~1e-16) compares equal while genuinely out-of-step
- * values (>= 1e-6 of a unit) are rejected.
- */
+/** Floating-point alignment tolerance; accepts 0.1+0.2 drift while rejecting out-of-step quantities. */
 export const FRACTION_EPSILON = 1e-9;
 
 /** True when a finite quantity represents a whole number within floating-point tolerance. */
