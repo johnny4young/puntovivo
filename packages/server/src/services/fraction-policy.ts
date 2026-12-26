@@ -112,7 +112,7 @@ export function assertSaleQuantityAllowed(quantity: number, product: QuantityPol
   }
 
   if (!product.sellByFraction) {
-    if (!isWholeQuantity(quantity)) {
+    if (quantity < 1 - FRACTION_EPSILON || !isWholeQuantity(quantity)) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
         errorCode: 'SALE_QUANTITY_NOT_WHOLE',
@@ -134,7 +134,8 @@ export function assertSaleQuantityAllowed(quantity: number, product: QuantityPol
     });
   }
 
-  if (quantity + FRACTION_EPSILON < fractionMinimum) {
+  const minEps = Math.min(FRACTION_EPSILON, fractionMinimum * 1e-6);
+  if (quantity + minEps < fractionMinimum) {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
       errorCode: 'SALE_QUANTITY_BELOW_MINIMUM',

@@ -248,4 +248,26 @@ describe('assertSaleQuantityAllowed', () => {
       'SALE_FRACTION_POLICY_MISSING'
     );
   });
+
+  it('rechaza cantidades por debajo de fractionMinimum incluso cuando fractionStep es menor a FRACTION_EPSILON', () => {
+    const microProduct = {
+      name: 'Micro dosing',
+      sellByFraction: true,
+      fractionStep: 1e-10,
+      fractionMinimum: 1e-9,
+    };
+    expectCodedError(
+      () => assertSaleQuantityAllowed(1e-10, microProduct),
+      'SALE_QUANTITY_BELOW_MINIMUM'
+    );
+    expectCodedError(
+      () => assertSaleQuantityAllowed(9e-10, microProduct),
+      'SALE_QUANTITY_BELOW_MINIMUM'
+    );
+    expect(() => assertSaleQuantityAllowed(1e-9, microProduct)).not.toThrow();
+    expectCodedError(
+      () => assertSaleQuantityAllowed(1e-10, wholeProduct),
+      'SALE_QUANTITY_NOT_WHOLE'
+    );
+  });
 });

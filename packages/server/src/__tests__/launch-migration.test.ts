@@ -1414,4 +1414,85 @@ describe(' launch migration', () => {
       await db.delete(tenants).where(eq(tenants.id, legacyTenantId)).run();
     }
   });
+
+  it('no multiplica por 1000 existencias decimales menores a 1 con 3 decimales en formato auto y emite decimal_stock_whole_unit', async () => {
+    expect(parseImportNumber('0.250', 'auto')).toBe(0.25);
+    expect(parseImportNumber('0,125', 'auto')).toBe(0.125);
+    expect(parseImportNumber('0.001', 'auto')).toBe(0.001);
+    expect(parseImportNumber('0.500', 'auto')).toBe(0.5);
+    expect(parseImportNumber('1.000', 'auto')).toBe(1000);
+
+    const caller = appRouter.createCaller(createTestContext('admin'));
+    const preview = await caller.launchMigration.previewProducts({
+      dataMode: 'demo',
+      sourceName: 'auto-decimal-stock.csv',
+      decimalFormat: 'auto',
+      rows: [row(2, { name: 'Arroz bolsa', sku: 'ARR-AUTO-500', unit: 'UND', stock: '0.500' })],
+    });
+
+    expect(preview.rows[0]).toMatchObject({
+      status: 'ready',
+      normalized: { stock: 0.5, sellByFraction: false },
+      issues: [{ code: 'decimal_stock_whole_unit', field: 'stock' }],
+    });
+  });
+
+  it('infiere dimensión y venta fraccionada para unidades heredadas con nombres en inglés sin dimension ni standardCode', async () => {
+    const legacyEnTenantId = nanoid();
+    const kgEnId = nanoid();
+    const literEnId = nanoid();
+    await db.insert(tenants).values({
+      id: legacyEnTenantId,
+      name: 'Tenant legado EN',
+      slug: `legacy-en-${legacyEnTenantId}`,
+      defaultCurrencyCode: 'USD',
+      isActive: true,
+    });
+    await db.insert(units).values([
+      {
+        id: kgEnId,
+        tenantId: legacyEnTenantId,
+        name: 'Kilogram',
+        abbreviation: 'KG',
+        dimension: null,
+        standardCode: null,
+        isActive: true,
+      },
+      {
+        id: literEnId,
+        tenantId: legacyEnTenantId,
+        name: 'Liter',
+        abbreviation: 'LT',
+        dimension: null,
+        standardCode: null,
+        isActive: true,
+      },
+    ]);
+
+    try {
+      const caller = appRouter.createCaller(
+        createTestContext('admin', { tenantId: legacyEnTenantId })
+      );
+      const preview = await caller.launchMigration.previewProducts({
+        dataMode: 'demo',
+        sourceName: 'legacy-en-units.csv',
+        rows: [
+          row(2, { name: 'Bulk coffee', sku: 'EN-KG-1', unit: 'KG', stock: '2.5' }),
+          row(3, { name: 'Olive oil', sku: 'EN-LT-1', unit: 'Liter', stock: '1.5' }),
+        ],
+      });
+
+      expect(preview.rows[0]).toMatchObject({
+        status: 'ready',
+        normalized: { unitId: kgEnId, sellByFraction: true, sellByFractionSource: 'inferred' },
+      });
+      expect(preview.rows[1]).toMatchObject({
+        status: 'ready',
+        normalized: { unitId: literEnId, sellByFraction: true, sellByFractionSource: 'inferred' },
+      });
+    } finally {
+      await db.delete(units).where(eq(units.tenantId, legacyEnTenantId)).run();
+      await db.delete(tenants).where(eq(tenants.id, legacyEnTenantId)).run();
+    }
+  });
 });

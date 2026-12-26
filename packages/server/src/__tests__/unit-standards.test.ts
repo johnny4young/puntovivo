@@ -75,6 +75,26 @@ describe('lookupUnitStandard / inferUnitDimension', () => {
     expect(lookupUnitStandard('MLT')).toEqual(lookupUnitStandard('ML'));
     expect(lookupUnitStandard('CMT')).toEqual(lookupUnitStandard('CM'));
   });
+
+  it('reconoce nombres y plurales en inglés de unidades de masa, volumen y longitud', () => {
+    expect(inferUnitDimension('Kilogram')).toBe('mass');
+    expect(inferUnitDimension('Kilograms')).toBe('mass');
+    expect(inferUnitDimension('Kilos')).toBe('mass');
+    expect(inferUnitDimension('Gram')).toBe('mass');
+    expect(inferUnitDimension('Grams')).toBe('mass');
+    expect(inferUnitDimension('Pound')).toBe('mass');
+    expect(inferUnitDimension('Pounds')).toBe('mass');
+    expect(inferUnitDimension('Liter')).toBe('volume');
+    expect(inferUnitDimension('Liters')).toBe('volume');
+    expect(inferUnitDimension('Litre')).toBe('volume');
+    expect(inferUnitDimension('Milliliter')).toBe('volume');
+    expect(inferUnitDimension('Milliliters')).toBe('volume');
+    expect(inferUnitDimension('Meter')).toBe('length');
+    expect(inferUnitDimension('Meters')).toBe('length');
+    expect(inferUnitDimension('Metre')).toBe('length');
+    expect(inferUnitDimension('Centimeter')).toBe('length');
+    expect(inferUnitDimension('Centimeters')).toBe('length');
+  });
 });
 
 describe('resolveUnitStandardCode (fiscal hook)', () => {

@@ -57,7 +57,11 @@ export function ProductBulkBar({
         failed += 1;
       }
     }
-    await utils.products.list.invalidate();
+    await Promise.all([
+      utils.products.list.invalidate(),
+      utils.products.getById.invalidate(),
+      utils.setupReadiness.get.invalidate(),
+    ]);
     setIsWorking(false);
     const done = targets.length - failed;
     if (failed > 0) {

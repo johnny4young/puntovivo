@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
+import i18next from '@/i18n';
 import { render, screen, waitFor } from '@/test/utils';
 import { ProductBulkBar } from './ProductBulkBar';
 
@@ -7,6 +8,8 @@ const h = vi.hoisted(() => ({
   update: vi.fn(),
   remove: vi.fn(),
   invalidate: vi.fn(),
+  invalidateById: vi.fn(),
+  invalidateReadiness: vi.fn(),
   success: vi.fn(),
   warning: vi.fn(),
 }));
@@ -17,7 +20,15 @@ vi.mock('@/components/feedback/ToastProvider', () => ({
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
-    useUtils: () => ({ products: { list: { invalidate: h.invalidate } } }),
+    useUtils: () => ({
+      products: {
+        list: { invalidate: h.invalidate },
+        getById: { invalidate: h.invalidateById },
+      },
+      setupReadiness: {
+        get: { invalidate: h.invalidateReadiness },
+      },
+    }),
     products: {
       update: { useMutation: () => ({ mutateAsync: h.update }) },
       delete: { useMutation: () => ({ mutateAsync: h.remove }) },
@@ -177,5 +188,42 @@ describe('ProductBulkBar', () => {
 
     await waitFor(() => expect(h.warning).toHaveBeenCalledOnce());
     expect(h.warning.mock.calls[0]?.[0].title).toMatch(/1 updated, 1 could not change/);
+  });
+
+  it('invalida products.list, products.getById y setupReadiness.get tras una actualización masiva', async () => {
+    const onDone = vi.fn();
+    render(
+      <ProductBulkBar
+        selected={[{ id: 'p-1', version: 3, sellByFraction: false }]}
+        categories={categories}
+        canArchive
+        onDone={onDone}
+      />
+    );
+
+    await userEvent.click(screen.getByTestId('products-bulk-fraction'));
+    await userEvent.click(screen.getByTestId('products-bulk-fraction-confirm'));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+    expect(h.invalidate).toHaveBeenCalledOnce();
+    expect(h.invalidateById).toHaveBeenCalledOnce();
+    expect(h.invalidateReadiness).toHaveBeenCalledOnce();
+  });
+
+  it('formatea en español sin error de concordancia plural cuando se omite 1 producto ya fraccionado', () => {
+    const oneUpdatedOneSkipped = i18next.t('products:bulk.doneWithSkipped', {
+      lng: 'es',
+      count: 1,
+      skipped: 1,
+    });
+    const twoUpdatedOneSkipped = i18next.t('products:bulk.doneWithSkipped', {
+      lng: 'es',
+      count: 2,
+      skipped: 1,
+    });
+    expect(oneUpdatedOneSkipped).not.toMatch(/\b1 omitidos\b/);
+    expect(twoUpdatedOneSkipped).not.toMatch(/\b1 omitidos\b/);
+    expect(oneUpdatedOneSkipped).toMatch(/sin cambios.*1/);
+    expect(twoUpdatedOneSkipped).toMatch(/sin cambios.*1/);
   });
 });

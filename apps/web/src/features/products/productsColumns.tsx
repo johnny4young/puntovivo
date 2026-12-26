@@ -59,6 +59,7 @@ export const productsColumns = (
   selection: {
     selectedIds: ReadonlySet<string>;
     onToggle: (id: string) => void;
+    selectionDisabled?: boolean;
     allPageSelected?: boolean;
     somePageSelected?: boolean;
     selectAllDisabled?: boolean;
@@ -100,6 +101,7 @@ export const productsColumns = (
                 type="checkbox"
                 className="h-5 w-5"
                 checked={selection.selectedIds.has(row.original.id)}
+                disabled={Boolean(selection.selectionDisabled)}
                 aria-label={i18next.t('products:bulk.selectRow', { name: row.original.name })}
                 onClick={event => event.stopPropagation()}
                 onChange={() => selection.onToggle(row.original.id)}
