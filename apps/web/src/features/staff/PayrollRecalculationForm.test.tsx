@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
           nightOvertimeSeconds: number;
           ordinaryNightSeconds: number;
           sundaySeconds: number;
+          holidaySeconds: number;
           contextAttendanceIds: string[];
           contextAttendanceCorrectionVersions: Record<string, number>;
           overtimePolicyIds: string[];
@@ -262,6 +263,7 @@ describe('PayrollRecalculationForm', () => {
       nightOvertimeSeconds: 24 * 3_600,
       ordinaryNightSeconds: 41 * 3_600,
       sundaySeconds: 10 * 3_600,
+      holidaySeconds: 0,
       contextAttendanceIds: [],
       contextAttendanceCorrectionVersions: {},
       overtimePolicyIds: ['CO-2026-42H'],
@@ -434,6 +436,48 @@ describe('PayrollRecalculationForm', () => {
     );
   });
 
+  it.each([
+    { language: 'en', hint: '8h on holidays', reviewed: /^Holiday calendar reviewed/ },
+    { language: 'es', hint: '8h en festivos', reviewed: /^Calendario de festivos revisado/ },
+  ])(
+    'avisa las horas en festivo junto a la casilla del calendario ($language)',
+    async ({ language, hint, reviewed }) => {
+      await i18next.changeLanguage(language);
+      mocks.preparation.employees[0]!.attendanceClassification = {
+        regularSeconds: 8 * 3_600,
+        overtimeSeconds: 0,
+        dayOvertimeSeconds: 0,
+        nightOvertimeSeconds: 0,
+        ordinaryNightSeconds: 0,
+        sundaySeconds: 0,
+        holidaySeconds: 8 * 3_600,
+        contextAttendanceIds: [],
+        contextAttendanceCorrectionVersions: {},
+        overtimePolicyIds: ['CO-2026-42H'],
+        firstDayOfWeek: 1,
+      };
+      const form = (current: PayrollRun) => (
+        <PayrollRecalculationForm
+          run={current}
+          saving={false}
+          error={null}
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        />
+      );
+      const { unmount } = render(form(run));
+      const checkbox = screen.getByRole('checkbox', { name: reviewed });
+      expect(checkbox).toHaveAccessibleName(expect.stringContaining(hint));
+      expect(checkbox).not.toBeChecked();
+      expect(screen.getAllByText(new RegExp(hint))).toHaveLength(2);
+      unmount();
+
+      mocks.preparation.employees[0]!.attendanceClassification.holidaySeconds = 0;
+      render(form(run));
+      expect(screen.queryByText(new RegExp(hint.slice(3)))).not.toBeInTheDocument();
+    }
+  );
+
   it('limpia la fila de devengo vacia autoagregada al cambiar de manual_concept_added a not_applicable', async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
@@ -447,6 +491,7 @@ describe('PayrollRecalculationForm', () => {
       nightOvertimeSeconds: 0,
       ordinaryNightSeconds: 8 * 3_600,
       sundaySeconds: 0,
+      holidaySeconds: 0,
       contextAttendanceIds: [],
       contextAttendanceCorrectionVersions: {},
       overtimePolicyIds: ['CO-2026-42H'],

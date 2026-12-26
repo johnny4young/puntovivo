@@ -280,6 +280,7 @@
       "hoursSubsets": "Incluye en el total: {{items}}",
       "hoursOrdinaryNight": "{{hours}} nocturnas ordinarias",
       "hoursSunday": "{{hours}} dominicales",
+      "hoursHoliday": "{{hours}} en festivos",
       "restDaySundayHint": "{{hours}} dominicales registradas",
       "overtimeBaseNotice": "El salario base cubre todas las horas a tarifa ordinaria (1×); agregue conceptos manuales solo por recargos.",
       "overtimeUnclassifiable": "Asistencia no clasificable; revise manualmente:",

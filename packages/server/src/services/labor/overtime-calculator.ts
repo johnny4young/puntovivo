@@ -1,3 +1,4 @@
+import { isColombiaHoliday } from './colombia-holidays.js';
 import { addCalendarDays, calendarDateInTimeZone, zonedWallTimeToIso } from './timezone.js';
 import {
   resolveOvertimePolicy,
@@ -51,6 +52,8 @@ export interface AttendanceWindowClassification {
   nightOvertimeSeconds: number;
   ordinaryNightSeconds: number;
   sundaySeconds: number;
+  /** Colombian holidays other than Sundays, whose hours `sundaySeconds` already counts. */
+  holidaySeconds: number;
   policyIds: string[];
 }
 
@@ -402,6 +405,7 @@ interface WindowShiftAccumulator {
   nightOvertimeMs: number;
   ordinaryNightMs: number;
   sundayMs: number;
+  holidayMs: number;
 }
 
 /**
@@ -428,6 +432,7 @@ export function classifyAttendanceInWindow(
         nightOvertimeMs: 0,
         ordinaryNightMs: 0,
         sundayMs: 0,
+        holidayMs: 0,
       };
       byShift.set(segment.shiftId, acc);
     }
@@ -442,6 +447,8 @@ export function classifyAttendanceInWindow(
       }
       if (weekday(segment.localDate) === 0) {
         acc.sundayMs += durationMs;
+      } else if (isColombiaHoliday(segment.localDate)) {
+        acc.holidayMs += durationMs;
       }
     }
   });
@@ -452,6 +459,7 @@ export function classifyAttendanceInWindow(
   let nightOvertimeSeconds = 0;
   let ordinaryNightSeconds = 0;
   let sundaySeconds = 0;
+  let holidaySeconds = 0;
   for (const acc of byShift.values()) {
     regularSeconds += Math.floor(acc.regularMs / 1_000);
     overtimeSeconds += Math.floor(acc.overtimeMs / 1_000);
@@ -459,6 +467,7 @@ export function classifyAttendanceInWindow(
     nightOvertimeSeconds += Math.floor(acc.nightOvertimeMs / 1_000);
     ordinaryNightSeconds += Math.floor(acc.ordinaryNightMs / 1_000);
     sundaySeconds += Math.floor(acc.sundayMs / 1_000);
+    holidaySeconds += Math.floor(acc.holidayMs / 1_000);
   }
 
   return {
@@ -468,6 +477,7 @@ export function classifyAttendanceInWindow(
     nightOvertimeSeconds,
     ordinaryNightSeconds,
     sundaySeconds,
+    holidaySeconds,
     policyIds: [...policyIds].sort(),
   };
 }

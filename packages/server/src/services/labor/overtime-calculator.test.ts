@@ -190,6 +190,7 @@ describe('classifyAttendanceInWindow', () => {
       nightOvertimeSeconds: 22 * HOUR,
       ordinaryNightSeconds: 41 * HOUR,
       sundaySeconds: 10 * HOUR,
+      holidaySeconds: 10 * HOUR,
       policyIds: ['CO-2026-42H'],
     });
   });
@@ -222,6 +223,7 @@ describe('classifyAttendanceInWindow', () => {
       nightOvertimeSeconds: 2 * HOUR,
       ordinaryNightSeconds: 1 * HOUR,
       sundaySeconds: 0,
+      holidaySeconds: 8 * HOUR,
       policyIds: ['CO-2026-42H'],
     });
   });
@@ -250,6 +252,7 @@ describe('classifyAttendanceInWindow', () => {
       nightOvertimeSeconds: 0,
       ordinaryNightSeconds: 40 * HOUR,
       sundaySeconds: 0,
+      holidaySeconds: 8 * HOUR,
       policyIds: ['CO-2026-42H'],
     });
   });
@@ -271,7 +274,53 @@ describe('classifyAttendanceInWindow', () => {
       nightOvertimeSeconds: 0,
       ordinaryNightSeconds: 0,
       sundaySeconds: 8 * HOUR,
+      holidaySeconds: 0,
       policyIds: ['CO-2026-42H'],
+    });
+  });
+
+  describe('horas en festivo', () => {
+    const classify = (from: string, to: string, countryCode: 'CO' | 'MX' = 'CO') =>
+      classifyAttendanceInWindow({
+        countryCode,
+        timeZone: 'America/Bogota',
+        firstDayOfWeek: 1,
+        windowFrom: '2024-01-01T05:00:00.000Z',
+        windowUntil: '2028-01-01T05:00:00.000Z',
+        shifts: [shift('shift', from, to)],
+      });
+
+    it('reporta un turno diurno en festivo entre semana, que no trae extras ni nocturnas', () => {
+      // Viernes 7 de agosto de 2026, Batalla de Boyacá, 08:00-16:00.
+      expect(classify('2026-08-07T13:00:00.000Z', '2026-08-07T21:00:00.000Z')).toMatchObject({
+        regularSeconds: 8 * HOUR,
+        overtimeSeconds: 0,
+        ordinaryNightSeconds: 0,
+        sundaySeconds: 0,
+        holidaySeconds: 8 * HOUR,
+      });
+    });
+
+    it('separa a medianoche un turno que pasa de domingo a lunes festivo', () => {
+      // Domingo 11 de octubre de 2026 a las 22:00 hasta el lunes festivo a las 04:00.
+      expect(classify('2026-10-12T03:00:00.000Z', '2026-10-12T09:00:00.000Z')).toMatchObject({
+        sundaySeconds: 2 * HOUR,
+        holidaySeconds: 4 * HOUR,
+      });
+    });
+
+    it('cuenta una sola vez un festivo que cae en domingo', () => {
+      // Domingo 8 de diciembre de 2024, Inmaculada Concepción.
+      expect(classify('2024-12-08T13:00:00.000Z', '2024-12-08T21:00:00.000Z')).toMatchObject({
+        sundaySeconds: 8 * HOUR,
+        holidaySeconds: 0,
+      });
+    });
+
+    it('no aplica el calendario de Colombia a otro país', () => {
+      expect(
+        classify('2026-08-07T13:00:00.000Z', '2026-08-07T21:00:00.000Z', 'MX').holidaySeconds
+      ).toBe(0);
     });
   });
 
@@ -299,6 +348,7 @@ describe('classifyAttendanceInWindow', () => {
       nightOvertimeSeconds: 0,
       ordinaryNightSeconds: 0,
       sundaySeconds: 0,
+      holidaySeconds: 0,
       policyIds: ['CO-2026-42H'],
     });
   });

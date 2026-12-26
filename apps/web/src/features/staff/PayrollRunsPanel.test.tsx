@@ -219,6 +219,7 @@ describe('PayrollRunsPanel', () => {
               nightOvertimeSeconds: 22 * 3_600,
               ordinaryNightSeconds: 41 * 3_600,
               sundaySeconds: 10 * 3_600,
+              holidaySeconds: 8 * 3_600,
               contextAttendanceIds: [],
               contextAttendanceCorrectionVersions: {},
               overtimePolicyIds: ['CO-2026-42H'],
@@ -246,6 +247,7 @@ describe('PayrollRunsPanel', () => {
     expect(within(dialog).getByText(/46h regular/)).toBeInTheDocument();
     expect(within(dialog).getByText(/22h night/)).toBeInTheDocument();
     expect(within(dialog).getByText(/41h ordinary night/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/8h on holidays/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Not applicable/)).toBeInTheDocument();
     expect(
       within(dialog).getByText(/Exempt management role reviewed by accounting/)
