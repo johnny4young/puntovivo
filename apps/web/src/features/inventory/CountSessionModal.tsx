@@ -377,13 +377,11 @@ export function CountSessionModal({
                 utils.inventory.getCountSession.setData?.({ id: saved.id }, saved);
                 void utils.inventory.listCountSessions.invalidate();
               } catch {
-                // Keep failed lines awaiting explicit reconfirmation, but continue
-                // draining any unrelated pending lines queued while this batch ran.
-                for (const id of batchIds) {
-                  pendingLineIdsRef.current.delete(id);
-                }
+                // Keep failed first-save lines awaiting explicit reconfirmation, while
+                // draining any newer or unrelated pending lines queued while this batch ran.
                 let failedChanged = false;
                 for (const id of firstSaveIds) {
+                  pendingLineIdsRef.current.delete(id);
                   if (!failedFirstSaveRef.current.has(id)) {
                     failedFirstSaveRef.current.add(id);
                     failedChanged = true;
@@ -439,20 +437,21 @@ export function CountSessionModal({
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = () => {
     if (!session || session.status !== 'counting') return;
-    await queuePromiseRef.current;
-    const toFlush = [
-      ...new Set([
-        ...dirtyLineIdsRef.current,
-        ...failedFirstSaveRef.current,
-        ...collectUnsavedSavableLineIds(sessionRef.current ?? session),
-      ]),
-    ];
-    if (toFlush.length > 0) await enqueueLinesForSave(toFlush);
-    if (failedFirstSaveRef.current.size > 0 || dirtyLineIdsRef.current.size > 0) return;
-    await invalidate(session.id);
-    toast.success({ title: t('inventoryControls:count.toast.saveSuccess') });
+    return runQueuedAction(async () => {
+      const toFlush = [
+        ...new Set([
+          ...dirtyLineIdsRef.current,
+          ...failedFirstSaveRef.current,
+          ...collectUnsavedSavableLineIds(sessionRef.current ?? session),
+        ]),
+      ];
+      if (toFlush.length > 0) await enqueueLinesForSave(toFlush);
+      if (failedFirstSaveRef.current.size > 0 || dirtyLineIdsRef.current.size > 0) return;
+      await invalidate(session.id);
+      toast.success({ title: t('inventoryControls:count.toast.saveSuccess') });
+    });
   };
 
   const handleSubmit = () => {

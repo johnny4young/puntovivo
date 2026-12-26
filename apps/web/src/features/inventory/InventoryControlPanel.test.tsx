@@ -935,4 +935,85 @@ describe('InventoryControlPanel', () => {
       lines: [{ lineId: 'line-standard', countedQuantity: 8, version: 0 }],
     });
   });
+
+  it('encola Guardar progreso bajo el mismo bloqueo que Cancelar mientras hay un autoguardado en vuelo', async () => {
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>(resolve => {
+      releaseSave = resolve;
+    });
+    customSaveHandler = async input => {
+      await saveGate;
+      return mutationResult('inventory.saveCountSession', input);
+    };
+    const user = userEvent.setup();
+    render(<InventoryControlPanel currentSite={{ id: 'site-1', name: 'Main Store' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'New count' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Rice' }));
+    await user.click(screen.getByRole('button', { name: 'Start count' }));
+
+    const riceInput = await screen.findByLabelText('Counted quantity for Rice');
+    const cancelReasonInput = screen.getByLabelText('Cancellation reason');
+    await user.type(riceInput, '5');
+    await user.type(cancelReasonInput, 'Motivo de prueba');
+
+    const saveButton = screen.getByRole('button', { name: 'Save progress' });
+    const cancelButton = screen.getByRole('button', { name: 'Cancel count' });
+    await user.click(saveButton);
+
+    // Mientras Guardar espera el autoguardado en vuelo, Cancelar y Guardar deben quedar bloqueados
+    expect(saveButton).toBeDisabled();
+    expect(cancelButton).toBeDisabled();
+
+    releaseSave();
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    expect(mutationCalls['inventory.cancelCountSession'] ?? []).toHaveLength(0);
+  });
+
+  it('no descarta una edición más reciente en cola sobre una línea ya guardada si falla el guardado previo', async () => {
+    let rejectSecondSave!: (reason?: unknown) => void;
+    const secondSaveGate = new Promise<void>((_, reject) => {
+      rejectSecondSave = reject;
+    });
+    let callCount = 0;
+    customSaveHandler = async input => {
+      callCount += 1;
+      if (callCount === 2) {
+        await secondSaveGate;
+      }
+      return mutationResult('inventory.saveCountSession', input);
+    };
+    const user = userEvent.setup();
+    render(<InventoryControlPanel currentSite={{ id: 'site-1', name: 'Main Store' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'New count' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Rice' }));
+    await user.click(screen.getByRole('button', { name: 'Start count' }));
+
+    const riceInput = await screen.findByLabelText('Counted quantity for Rice');
+    await user.type(riceInput, '5');
+    await user.tab();
+    await waitFor(() => expect(mutationCalls['inventory.saveCountSession']).toHaveLength(1));
+
+    // Editar a 6 y disparar el segundo autoguardado (en vuelo)
+    await user.clear(riceInput);
+    await user.type(riceInput, '6');
+    await user.tab();
+    await waitFor(() => expect(callCount).toBe(2));
+
+    // Mientras 6 sigue en vuelo, el operador corrige a 7 y hace blur
+    await user.clear(riceInput);
+    await user.type(riceInput, '7');
+    await user.tab();
+
+    // Rechazar el guardado de 6 no debe borrar la edición más reciente (7) de la cola
+    rejectSecondSave(new Error('Fallo transitorio en 6'));
+
+    await waitFor(() => expect(mutationCalls['inventory.saveCountSession']).toHaveLength(3));
+    expect(mutationCalls['inventory.saveCountSession']?.[2]).toEqual({
+      id: 'count-1',
+      version: 1,
+      lines: [{ lineId: 'line-standard', countedQuantity: 7, version: 1 }],
+    });
+  });
 });
