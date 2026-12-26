@@ -23,6 +23,10 @@ dependency.
 
 <img src="./docs/assets/screenshots/01-dashboard.png" alt="Puntovivo dashboard — today's sales, 30-day revenue, and low-stock alerts" width="880" />
 
+<br />
+
+**[7-day store pilot](./docs/PILOT-7-DAYS.md)** · **[Community POS hardware](./docs/HARDWARE-POS.md#community-hardware-matrix)** · **[Manual & screenshots](https://johnny4young.github.io/puntovivo/#capturas)** · **[Discussions (Q&A)](https://github.com/johnny4young/puntovivo/discussions)**
+
 </div>
 
 ---
@@ -113,8 +117,8 @@ retail POS sellability.
 |                                                                     Point of sale                                                                      |                                                                          Inventory                                                                           |
 | :----------------------------------------------------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------------------------------: |
 |      <img src="./docs/assets/screenshots/02-pos.png" alt="Barcode-first POS with an active cart and IVA-inclusive payment summary" width="420" />      | <img src="./docs/assets/screenshots/03-inventory.png" alt="Inventory with total units, inventory value, movement ledger, and FEFO expiry tab" width="420" /> |
-|                                                           **Guided setup & fiscal profile**                                                            |                                                                                                                                                              |
-| <img src="./docs/assets/screenshots/04-company.png" alt="Company configuration with a ready-to-open readiness score and fiscal profile" width="420" /> |                                                                                                                                                              |
+|                                                           **Guided setup & fiscal profile**                                                            |                                                                        **Guided day close**                                                                        |
+| <img src="./docs/assets/screenshots/04-company.png" alt="Company configuration with a ready-to-open readiness score and fiscal profile" width="420" /> | <img src="./website/public/capturas/cierre-dia.webp" alt="Guided day close with cash count, expected balance, and WhatsApp summary" width="420" /> |
 
 </div>
 
@@ -232,6 +236,8 @@ see [Troubleshooting](./docs/TROUBLESHOOTING.md#1-native-module-fails-to-load).
 Start at [docs/README.md](./docs/README.md). The short version:
 
 - [docs/PROJECT-STATUS.md](./docs/PROJECT-STATUS.md) — shipped scope, remaining gaps, and release readiness.
+- [docs/PILOT-7-DAYS.md](./docs/PILOT-7-DAYS.md) — one-page guide to evaluate Puntovivo over 7 days in parallel.
+- [docs/HARDWARE-POS.md](./docs/HARDWARE-POS.md) — peripheral support boundary and community-tested hardware matrix.
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — current system shape.
 - [docs/TESTING.md](./docs/TESTING.md) — validation contract and release-candidate checks.
 - [docs/ENVIRONMENT_CONFIGURATION.md](./docs/ENVIRONMENT_CONFIGURATION.md) — env var reference.
@@ -247,7 +253,9 @@ the area you touched; the gates are listed under
 [Checks before opening a PR](./CONTRIBUTING.en.md#checks-before-opening-a-pr).
 
 Any user-facing UI change also needs a live web or Electron smoke in addition
-to tests. Security issues: see [docs/SECURITY.md](./docs/SECURITY.md) — please
+to tests. For usage questions, store pilots, or compatible hardware reports, use
+[GitHub Discussions](https://github.com/johnny4young/puntovivo/discussions).
+Security issues: see [docs/SECURITY.md](./docs/SECURITY.md) — please
 do not open a public issue for a vulnerability.
 
 ## Support

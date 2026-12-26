@@ -59,3 +59,31 @@ Un dispositivo solo tiene soporte validado cuando un candidato a release demuest
 Sigue las verificaciones de candidatos a release de [TESTING.md](TESTING.md).
 Los requisitos pendientes de hardware y pagos se resumen en
 [PROJECT-STATUS.md](PROJECT-STATUS.md).
+
+## Matriz comunitaria de hardware
+
+Los estados siguientes mantienen la separación entre reportes comunitarios y
+homologación física oficial:
+
+- **Homologado (candidato a release)**: cumplió los seis criterios anteriores
+  con evidencia reproducible. Ningún modelo tiene este estado todavía.
+- **Reportado por comunidad**: probado en una tienda o laboratorio por un
+  operador o técnico y documentado en
+  [GitHub Discussions #863](https://github.com/johnny4young/puntovivo/discussions/863).
+  No equivale a certificación comercial.
+- **Se buscan reportes**: modelos comunes en comercios latinoamericanos cuyo
+  transporte ya está implementado y donde los reportes de campo son bienvenidos.
+
+| Categoría | Modelos frecuentes de referencia | Transporte / protocolo | Estado | Notas |
+| --- | --- | --- | --- | --- |
+| Impresora térmica 80 mm | Epson TM-T20III, Epson TM-T88V | ESC/POS por TCP o impresora del sistema | Se buscan reportes | Validar corte automático, pulso RJ11 y reconexión de red. |
+| Impresora térmica económica 58/80 mm | Xprinter XP-58, Xprinter XP-80 / XP-N160II | Impresora del sistema o ESC/POS por TCP | Se buscan reportes | Verificar ancho imprimible (48 mm / 72 mm) y acentos en español. |
+| Cajón monedero | Cajón estándar RJ11 conectado a impresora ESC/POS | Pulso de cajón mediante impresora ESC/POS | Se buscan reportes | Confirmar apertura únicamente en cobros y aperturas autorizadas. |
+| Lector de código de barras | Lectores USB HID (teclado) 1D/2D genéricos y Honeywell / Zebra HID | Entrada de teclado USB HID | Se buscan reportes | Probar escaneo rápido consecutivo y restauración de foco en `/sales`. |
+| Báscula serial | Básculas con salida continua, protocolo Toledo 8217 o ENQ | Puerto serie en la app de escritorio | Se buscan reportes | Verificar estabilidad de lectura y peso manual de respaldo. |
+
+Para agregar o actualizar un modelo en esta tabla, responda en
+[GitHub Discussions #863](https://github.com/johnny4young/puntovivo/discussions/863)
+indicando marca, modelo exacto, firmware (si aplica), conexión, sistema
+operativo, versión de Puntovivo, funciones probadas y pasos de recuperación ante
+fallos.

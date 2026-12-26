@@ -1,8 +1,17 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Discusiones de la comunidad (Ayuda, pilotos e ideas) / Community Discussions
+    url: https://github.com/johnny4young/puntovivo/discussions
+    about: Pregunte sobre instalación, pilotos en tienda o comparta ideas antes de abrir un issue / Ask setup or pilot questions or discuss ideas before opening an issue.
+  - name: Hardware POS probado por la comunidad / Community-tested POS hardware
+    url: https://github.com/johnny4young/puntovivo/discussions/863
+    about: Reporte impresoras térmicas, lectores USB HID o básculas seriales probados con Puntovivo / Report thermal printers, USB HID scanners, or serial scales tested with Puntovivo.
+  - name: Guía de piloto en tienda (7 días) / 7-day store pilot guide
+    url: https://github.com/johnny4young/puntovivo/blob/main/docs/es/PILOT-7-DAYS.md
+    about: Evalúe Puntovivo en paralelo durante 7 días sin tocar su POS actual / Evaluate Puntovivo in parallel for 7 days without touching your current POS.
   - name: Manual de usuario y documentación / User manual and docs
     url: https://johnny4young.github.io/puntovivo/
-    about: Consulte guías de uso, configuración y preguntas frecuentes antes de abrir un issue / Check usage guides, setup, and FAQs before opening an issue.
+    about: Consulte guías de uso, configuración y preguntas frecuentes / Check usage guides, setup, and FAQs.
   - name: Solución de problemas / Troubleshooting
     url: https://github.com/johnny4young/puntovivo/blob/main/docs/es/TROUBLESHOOTING.md
     about: Errores frecuentes de instalación, módulos nativos, base local e impresión / Common setup, native module, local database, and printing issues.
