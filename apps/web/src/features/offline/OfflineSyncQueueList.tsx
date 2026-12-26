@@ -2,10 +2,11 @@
  * Offline V12 sync queue list.
  *
  * Right-side panel inside `OfflineModePanel` that surfaces every
- * row sitting in `sync_outbox` waiting to upload to the hub.
+ * row sitting in `sync_outbox` waiting to upload to the hub,
+ * then the ones that failed for good.
  * Each row carries: ticket-id tile, entity-type label, elapsed
  * time since `createdAt`, and a status badge driven by
- * `attempts` + `lastError`.
+ * `status` + `attempts`.
  *
  * Data source: `trpc.sync.listQueue`. The query is tenant-scoped and
  * manager/admin only server-side; the renderer does NOT pass any
@@ -14,7 +15,7 @@
  * Reuses:
  * - `useOfflineSync` for the retry CTA action — when the user
  * taps "Reintentar" we re-fire the same `triggerSync()` the
- * banner exposes.
+ * banner exposes. Hidden when every row failed for good.
  * - `formatRelativeElapsed` (below) for the localized
  * "Hace N min" / "N min ago" copy via i18next plurals.
  *
@@ -40,6 +41,7 @@ import { useCanViewSyncQueue } from './useCanViewSyncQueue';
  */
 interface QueueRow {
   id: string;
+  status: string;
   entityType: string;
   entityId: string;
   operation: string;
@@ -51,15 +53,12 @@ interface QueueRow {
 type DerivedStatus = 'pending' | 'retrying' | 'failed';
 
 /**
- * Derive the badge tone from the row's attempts. Live device
- * retries cap at 's MAX_RETRIES (3); once exceeded the
- * server flips the row to `failed` / `dead_letter`. Gate purely
- * on `attempts` so a dead-letter row whose `lastError` was
- * administratively cleared still surfaces as failed (not as a
- * misleading "Retrying" spinner).
+ * Derive the badge tone. A `dead_letter` row is final whatever its
+ * attempts say; a live row shows as failed after three. `lastError`
+ * is ignored because an admin retry clears it.
  */
 function deriveStatus(row: QueueRow): DerivedStatus {
-  if (row.attempts >= 3) return 'failed';
+  if (row.status === 'dead_letter' || row.attempts >= 3) return 'failed';
   if (row.attempts > 0) return 'retrying';
   return 'pending';
 }
@@ -218,26 +217,36 @@ export function OfflineSyncQueueList({ now }: OfflineSyncQueueListProps = {}) {
     );
   }
 
+  // A push never selects a dead letter; an admin re-arms it in Company → Data.
+  const canSend = rows.some(row => row.status !== 'dead_letter');
+
   return (
     <section data-testid="offline-sync-queue" className="card flex h-full flex-col gap-3 p-4">
       <header className="flex items-start justify-between gap-2">
         <div>
           <p className="page-kicker">{t('offlineGrid.syncQueue.title')}</p>
-          <p className="mt-1 text-xs text-secondary-600">{t('offlineGrid.syncQueue.subtitle')}</p>
+          {canSend && (
+            <p className="mt-1 text-xs text-secondary-600">{t('offlineGrid.syncQueue.subtitle')}</p>
+          )}
         </div>
-        <button
-          type="button"
-          data-testid="offline-sync-queue-retry"
-          onClick={() => {
-            // An attempt uploads rows or bumps their attempts; either way the list is stale.
-            void triggerSync().then(() => utils.sync.listQueue.invalidate());
-          }}
-          disabled={isSyncing}
-          className="btn-outline inline-flex min-h-[44px] items-center justify-center gap-2 disabled:opacity-60"
-        >
-          <RefreshCw className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-          {t('offlineGrid.syncQueue.retry')}
-        </button>
+        {canSend && (
+          <button
+            type="button"
+            data-testid="offline-sync-queue-retry"
+            onClick={() => {
+              // An attempt uploads rows or bumps their attempts; either way the list is stale.
+              void triggerSync().then(() => utils.sync.listQueue.invalidate());
+            }}
+            disabled={isSyncing}
+            className="btn-outline inline-flex min-h-[44px] items-center justify-center gap-2 disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            {t('offlineGrid.syncQueue.retry')}
+          </button>
+        )}
       </header>
       <ul className="flex flex-col gap-2 overflow-y-auto">
         {rows.map(row => {

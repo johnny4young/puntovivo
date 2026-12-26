@@ -10,7 +10,7 @@ import type { createModuleLogger } from '@puntovivo/server';
 import * as desktopSession from '../session/desktopSession.js';
 import { createDataBridgeHandlers, type DataBridgeOperations } from './data-bridge-handlers.js';
 import { captureDesktopIpcSessionResult } from './session-authorization.js';
-import { awaitServerHost, readThroughRestart } from '../runtime.js';
+import { readThroughRestart, runSyncPass } from '../runtime.js';
 import type { TrustedIpcRegistrar } from './trusted-ipc.ts';
 
 export interface DataBridgeIpcDeps {
@@ -21,7 +21,7 @@ export interface DataBridgeIpcDeps {
 
 const dataBridgeOperations: DataBridgeOperations = {
   getSyncStatus: tenantId => readThroughRestart(host => host.getSyncStatus(tenantId)),
-  triggerSync: tenantId => awaitServerHost().then(host => host.triggerSync(tenantId)),
+  triggerSync: runSyncPass,
 };
 
 export function registerDataBridgeIpc(deps: DataBridgeIpcDeps): void {

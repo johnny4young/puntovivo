@@ -1,5 +1,10 @@
 import { __withExpectedTestLogs } from '../logging/logger.js';
 import { enqueueSync } from '../services/sync/enqueue.js';
+import {
+  getLastSyncKey,
+  processSyncOutbox,
+  saveLastSyncAt,
+} from '../services/sync/process-outbox.js';
 /**
  * Sync tRPC Router Tests
  *
@@ -15,8 +20,14 @@ import { getDatabase } from '../db/index.js';
 import {
   appSettings,
   companies,
+  customers,
   inventoryLots,
+  loyaltyAccounts,
+  loyaltyMovements,
+  managerApprovalRequests,
+  pharmacyProductProfiles,
   products,
+  promotions,
   sites,
   syncConflicts,
   syncOutbox,
@@ -27,7 +38,6 @@ import { and, eq, sql } from 'drizzle-orm';
 import { hash } from 'argon2';
 import { nanoid } from 'nanoid';
 import { appRouter } from '../trpc/router.js';
-import { getLastSyncKey, saveLastSyncAt } from '../trpc/routers/sync/helpers.js';
 import type { Context } from '../trpc/context.js';
 
 let server: PuntovivoServer;
@@ -846,6 +856,484 @@ describe('Sync tRPC Router', () => {
 
       const listedConflicts = await caller.sync.listConflicts({ limit: 10 });
       expect(listedConflicts.items[0]?.localRecordExists).toBe(false);
+    });
+  });
+
+  describe('entidades sin transporte y filas bloqueadas', () => {
+    type OutboxInsert = typeof syncOutbox.$inferInsert;
+    const OLD = '2026-01-01T00:00:00.000Z';
+
+    async function insertOutboxRow(overrides: Partial<OutboxInsert>): Promise<string> {
+      const id = overrides.id ?? nanoid();
+      await getDatabase()
+        .insert(syncOutbox)
+        .values({
+          id,
+          tenantId: testTenantId,
+          status: 'queued',
+          entityType: 'products',
+          entityId: nanoid(),
+          operation: 'update',
+          conflictPolicy: 'manual',
+          payload: {},
+          payloadVersion: 4,
+          createdAt: OLD,
+          updatedAt: OLD,
+          ...overrides,
+        });
+      return id;
+    }
+
+    const outboxRow = (id: string) =>
+      getDatabase().select().from(syncOutbox).where(eq(syncOutbox.id, id)).get();
+
+    const push = (limit = 50) => appRouter.createCaller(userCtx()).sync.push({ limit });
+
+    async function insertSite(): Promise<string> {
+      const companyId = nanoid();
+      const siteId = nanoid();
+      await getDatabase()
+        .insert(companies)
+        .values({ id: companyId, tenantId: testTenantId, name: `Empresa ${companyId}` });
+      await getDatabase()
+        .insert(sites)
+        .values({ id: siteId, tenantId: testTenantId, companyId, name: `Sede ${siteId}` });
+      return siteId;
+    }
+
+    async function insertPromotion(): Promise<string> {
+      const id = nanoid();
+      await getDatabase().insert(promotions).values({
+        id,
+        tenantId: testTenantId,
+        name: 'Promoción',
+        discountPct: 10,
+        createdBy: testUserId,
+        updatedBy: testUserId,
+      });
+      return id;
+    }
+
+    async function insertLot(siteId: string, productId: string): Promise<string> {
+      const id = nanoid();
+      await getDatabase()
+        .insert(inventoryLots)
+        .values({
+          id,
+          tenantId: testTenantId,
+          siteId,
+          productId,
+          lotNumber: `LOTE-${id}`,
+          onHand: 1,
+          unitCost: 1,
+          syncStatus: 'pending',
+          syncVersion: 0,
+          receivedAt: OLD,
+        });
+      return id;
+    }
+
+    it('sincroniza cuentas y movimientos de lealtad y aprobaciones de gerencia', async () => {
+      const db = getDatabase();
+      const siteId = await insertSite();
+      const customerId = nanoid();
+      const accountId = nanoid();
+      const movementId = nanoid();
+      const approvalId = nanoid();
+      await db.insert(customers).values({ id: customerId, tenantId: testTenantId, name: 'Ana' });
+      await db
+        .insert(loyaltyAccounts)
+        .values({ id: accountId, tenantId: testTenantId, customerId, points: 5 });
+      await db
+        .insert(loyaltyMovements)
+        .values({ id: movementId, tenantId: testTenantId, accountId, kind: 'adjust', points: 5 });
+      await db.insert(managerApprovalRequests).values({
+        id: approvalId,
+        tenantId: testTenantId,
+        siteId,
+        requesterId: testUserId,
+        action: 'cash_drawer_open',
+        reason: 'Cambio',
+        resourceType: 'cash_session',
+        summary: { label: 'Apertura de cajón' },
+        requestedAt: OLD,
+        expiresAt: OLD,
+      });
+      const ids = await Promise.all([
+        insertOutboxRow({ entityType: 'loyalty_accounts', entityId: accountId }),
+        insertOutboxRow({ entityType: 'loyalty_movements', entityId: movementId }),
+        insertOutboxRow({ entityType: 'manager_approval_requests', entityId: approvalId }),
+      ]);
+
+      const result = await push();
+
+      expect(result.errors).toEqual([]);
+      for (const id of ids) expect((await outboxRow(id))?.status).toBe('synced');
+    });
+
+    it('cierra las entidades no soportadas sin que ocupen el lote ni se reintenten', async () => {
+      const unsupported: string[] = [];
+      for (let index = 0; index < 50; index += 1) {
+        unsupported.push(
+          await insertOutboxRow({
+            entityType: index % 2 === 0 ? 'purchase_items' : 'stock_adjustments',
+            priority: 9,
+          })
+        );
+      }
+      const productId = nanoid();
+      await insertSyncProduct(productId);
+      const productRow = await insertOutboxRow({ entityId: productId });
+
+      const first = await push(50);
+
+      expect((await outboxRow(productRow))?.status).toBe('synced');
+      expect(first).toMatchObject({ success: true, errors: [], pendingCount: 0, failedCount: 50 });
+      expect([...first.deadLettered].sort()).toEqual([
+        'Unsupported sync entity type: purchase_items',
+        'Unsupported sync entity type: stock_adjustments',
+      ]);
+      const settled = await Promise.all(unsupported.map(outboxRow));
+      expect(new Set(settled.map(row => `${row?.status}:${row?.attempts}`))).toEqual(
+        new Set(['dead_letter:1'])
+      );
+      expect(settled[0]?.lastError).toEqual({
+        kind: 'UNSUPPORTED_ENTITY',
+        message: 'Unsupported sync entity type: purchase_items',
+      });
+
+      const second = await push(50);
+
+      expect(second).toMatchObject({ success: true, deadLettered: [] });
+      expect(await Promise.all(unsupported.map(outboxRow))).toEqual(settled);
+    });
+
+    it('las filas bloqueadas por un conflicto no detienen los cambios sanos', async () => {
+      for (let index = 0; index < 50; index += 1) {
+        const entityId = nanoid();
+        await getDatabase().insert(syncConflicts).values({
+          id: nanoid(),
+          tenantId: testTenantId,
+          entityType: 'products',
+          entityId,
+          localData: {},
+          remoteData: {},
+          status: 'pending',
+          createdAt: OLD,
+        });
+        await insertOutboxRow({ entityId, priority: 9 });
+      }
+      const productId = nanoid();
+      await insertSyncProduct(productId);
+      const productRow = await insertOutboxRow({ entityId: productId });
+
+      await push(50);
+
+      expect((await outboxRow(productRow))?.status).toBe('synced');
+    });
+
+    it('deja como locales las filas antiguas de tipos que nunca se transmiten', async () => {
+      const ids = await Promise.all([
+        insertOutboxRow({
+          entityType: 'pharmacy_dispensations',
+          status: 'retrying',
+          attempts: 7,
+          lastError: { kind: 'UNKNOWN', message: 'Unsupported' },
+        }),
+        insertOutboxRow({ entityType: 'inventory_count_lines' }),
+      ]);
+
+      const result = await push();
+
+      expect(result.success).toBe(true);
+      expect(result.synced).toBe(0);
+      for (const id of ids) {
+        const row = await outboxRow(id);
+        expect(row).toMatchObject({ status: 'local_only', lastError: null });
+        expect(row!.updatedAt > OLD).toBe(true);
+      }
+      const caller = appRouter.createCaller(userCtx());
+      const snapshot = await caller.sync.pull({ queueLimit: 50, conflictLimit: 50 });
+      const listed = await caller.sync.listQueue({ limit: 50 });
+      expect([...snapshot.queue, ...snapshot.deadLetters, ...listed.items]).toEqual([]);
+    });
+
+    it('retiene productos y lotes regulados y transmite los ordinarios', async () => {
+      const db = getDatabase();
+      const siteId = await insertSite();
+      const regulatedId = nanoid();
+      const ordinaryId = nanoid();
+      await insertSyncProduct(regulatedId, 'Regulado');
+      await insertSyncProduct(ordinaryId, 'Ordinario');
+      await db
+        .insert(pharmacyProductProfiles)
+        .values({ productId: regulatedId, tenantId: testTenantId });
+      const regulatedLot = await insertLot(siteId, regulatedId);
+      const ordinaryLot = await insertLot(siteId, ordinaryId);
+      const lots = { entityType: 'inventory_lots', status: 'retrying' as const, attempts: 40 };
+      const held = await Promise.all([
+        insertOutboxRow({ entityId: regulatedId }),
+        insertOutboxRow({ entityId: regulatedId, operation: 'delete' }),
+        insertOutboxRow({
+          ...lots,
+          entityId: regulatedLot,
+          lastError: { kind: 'UNKNOWN', message: 'Unsupported' },
+        }),
+      ]);
+      const sent = await Promise.all([
+        insertOutboxRow({ entityId: ordinaryId }),
+        insertOutboxRow({ ...lots, entityId: ordinaryLot }),
+      ]);
+      const missingLot = await insertOutboxRow({ ...lots, entityId: nanoid() });
+
+      const result = await push();
+
+      expect([...result.processedIds].sort()).toEqual([...sent].sort());
+      for (const id of held) {
+        const row = await outboxRow(id);
+        expect(row).toMatchObject({ status: 'local_only', lastError: null });
+        expect(row!.updatedAt > OLD).toBe(true);
+      }
+      for (const id of sent) expect((await outboxRow(id))?.status).toBe('synced');
+      const lot = (id: string) =>
+        db.select().from(inventoryLots).where(eq(inventoryLots.id, id)).get();
+      const product = (id: string) => db.select().from(products).where(eq(products.id, id)).get();
+      expect(await lot(regulatedLot)).toMatchObject({ syncStatus: 'pending', syncVersion: 0 });
+      expect(await product(regulatedId)).toMatchObject({ syncStatus: 'pending', syncVersion: 0 });
+      expect(await lot(ordinaryLot)).toMatchObject({ syncStatus: 'synced', syncVersion: 1 });
+      expect(await product(ordinaryId)).toMatchObject({ syncStatus: 'synced', syncVersion: 1 });
+      expect((await outboxRow(missingLot))?.status).toBe('retrying');
+      expect(result.conflictIds).toHaveLength(1);
+    });
+
+    it('recupera una fila antigua con muchos intentos cuando su tipo ya se soporta', async () => {
+      const id = await insertOutboxRow({
+        entityType: 'promotions',
+        entityId: await insertPromotion(),
+        status: 'retrying',
+        attempts: 900,
+        lastError: { kind: 'UNKNOWN', message: 'Unsupported sync entity type: promotions' },
+      });
+
+      const result = await push();
+
+      expect(result.success).toBe(true);
+      expect(await outboxRow(id)).toMatchObject({ status: 'synced', lastError: null });
+    });
+
+    it('no toca las filas no soportadas de otra empresa', async () => {
+      const otherTenantId = nanoid();
+      await getDatabase()
+        .insert(tenants)
+        .values({ id: otherTenantId, name: 'Otra', slug: `otra-${otherTenantId}`, settings: {} });
+      const ids = await Promise.all([
+        insertOutboxRow({ tenantId: otherTenantId, entityType: 'purchase_items' }),
+        insertOutboxRow({ tenantId: otherTenantId, entityType: 'pharmacy_recalls' }),
+      ]);
+      const before = await Promise.all(ids.map(outboxRow));
+      const own = await insertOutboxRow({ entityType: 'purchase_items' });
+
+      await push();
+
+      expect((await outboxRow(own))?.status).toBe('dead_letter');
+      expect(await Promise.all(ids.map(outboxRow))).toEqual(before);
+    });
+
+    it('el vaciado cierra más filas no soportadas que las que caben en un lote', async () => {
+      const ids: string[] = [];
+      for (let index = 0; index < 501; index += 1) {
+        ids.push(await insertOutboxRow({ entityType: 'purchase_items' }));
+      }
+
+      const result = await processSyncOutbox(getDatabase(), testTenantId, {
+        limit: 10,
+        drain: true,
+      });
+
+      expect(result.deadLettered).toEqual(['Unsupported sync entity type: purchase_items']);
+      const statuses = await Promise.all(ids.map(async id => (await outboxRow(id))?.status));
+      expect(new Set(statuses)).toEqual(new Set(['dead_letter']));
+    });
+
+    it('el vaciado se detiene al agotar su tiempo y deja el resto pendiente', async () => {
+      const entityId = await insertPromotion();
+      for (let index = 0; index < 12; index += 1) {
+        await insertOutboxRow({ entityType: 'promotions', entityId });
+      }
+
+      const partial = await processSyncOutbox(getDatabase(), testTenantId, {
+        limit: 5,
+        drain: true,
+        budgetMs: 0,
+      });
+      const status = await appRouter.createCaller(userCtx()).sync.status();
+      const rest = await processSyncOutbox(getDatabase(), testTenantId, { limit: 5, drain: true });
+
+      expect(partial).toMatchObject({ success: true, synced: 5, hasMore: true });
+      expect(status.pendingCount).toBe(7);
+      expect(rest).toMatchObject({ synced: 7, hasMore: false });
+    });
+
+    it('avisa que quedan cambios sanos aunque se abran conflictos, pero no por filas bloqueadas', async () => {
+      const entityId = await insertPromotion();
+      for (let index = 0; index < 5; index += 1) {
+        await insertOutboxRow({ entityType: 'promotions', priority: 9 });
+      }
+      for (let index = 0; index < 5; index += 1) {
+        await insertOutboxRow({ entityType: 'promotions', entityId });
+      }
+      const pass = () =>
+        processSyncOutbox(getDatabase(), testTenantId, { limit: 5, drain: true, budgetMs: 0 });
+
+      expect(await pass()).toMatchObject({ synced: 0, hasMore: true });
+      expect(await pass()).toMatchObject({ synced: 5, hasMore: true });
+      expect(await pass()).toMatchObject({ synced: 0, hasMore: false });
+    });
+
+    it('varias pasadas intentan una sola vez la fila fallida y la retoman al resolver su conflicto', async () => {
+      const missingId = nanoid();
+      const failing = await insertOutboxRow({
+        entityType: 'promotions',
+        entityId: missingId,
+        priority: 9,
+      });
+      const entityId = await insertPromotion();
+      for (let index = 0; index < 7; index += 1) {
+        await insertOutboxRow({ entityType: 'promotions', entityId });
+      }
+      const drain = async () => {
+        const errors: string[] = [];
+        let hasMore = true;
+        while (hasMore) {
+          const pass = await processSyncOutbox(getDatabase(), testTenantId, {
+            limit: 3,
+            drain: true,
+            budgetMs: 0,
+          });
+          errors.push(...pass.errors);
+          hasMore = pass.hasMore;
+        }
+        return errors;
+      };
+
+      expect(await drain()).toHaveLength(1);
+      expect(await outboxRow(failing)).toMatchObject({ status: 'retrying', attempts: 1 });
+
+      await getDatabase()
+        .update(syncConflicts)
+        .set({ status: 'resolved' })
+        .where(eq(syncConflicts.entityId, missingId));
+      await getDatabase().insert(promotions).values({
+        id: missingId,
+        tenantId: testTenantId,
+        name: 'Recuperada',
+        discountPct: 10,
+        createdBy: testUserId,
+        updatedBy: testUserId,
+      });
+
+      expect(await drain()).toEqual([]);
+      expect((await outboxRow(failing))?.status).toBe('synced');
+    });
+
+    it('dos procesos simultáneos no intentan dos veces la misma fila fallida', async () => {
+      const ids: string[] = [];
+      for (let index = 0; index < 60; index += 1) {
+        ids.push(await insertOutboxRow({ entityType: 'promotions' }));
+      }
+
+      await Promise.all([
+        processSyncOutbox(getDatabase(), testTenantId, { limit: 500, drain: true }),
+        processSyncOutbox(getDatabase(), testTenantId, { limit: 50 }),
+      ]);
+
+      const rows = await Promise.all(ids.map(outboxRow));
+      expect(new Set(rows.map(row => `${row?.status}:${row?.attempts}`))).toEqual(
+        new Set(['retrying:1'])
+      );
+    });
+
+    it('una fila que vuelve a fallar deja ver las fallidas que ocultaba', async () => {
+      const dead = { entityType: 'purchase_items', status: 'dead_letter' as const, attempts: 1 };
+      const oldest: string[] = [];
+      for (let index = 0; index < 5; index += 1) oldest.push(await insertOutboxRow(dead));
+      const hidden = await insertOutboxRow({ ...dead, createdAt: '2026-02-01T00:00:00.000Z' });
+      const caller = appRouter.createCaller(userCtx());
+      const listed = async () =>
+        (await caller.sync.pull({ queueLimit: 5, conflictLimit: 5 })).deadLetters.map(
+          row => row.id
+        );
+      expect(await listed()).not.toContain(hidden);
+
+      for (const id of oldest) await caller.sync.retry({ id });
+      await push();
+
+      expect((await listed())[0]).toBe(hidden);
+    });
+
+    it('un costo ya sincronizado no impide resolver un conflicto posterior', async () => {
+      const entityId = nanoid();
+      await insertSyncProduct(entityId);
+      const settled = await Promise.all([
+        insertOutboxRow({ entityId, status: 'synced', payload: { id: entityId, cost: 10 } }),
+        insertOutboxRow({ entityId, status: 'local_only', payload: { id: entityId, cost: 11 } }),
+      ]);
+      const pending = await insertOutboxRow({ entityId, payload: { name: 'Local' } });
+      const id = nanoid();
+      await getDatabase()
+        .insert(syncConflicts)
+        .values({
+          id,
+          tenantId: testTenantId,
+          entityType: 'products',
+          entityId,
+          localData: { name: 'Local' },
+          remoteData: { name: 'Remoto' },
+          status: 'pending',
+        });
+      const caller = appRouter.createCaller(userCtx());
+
+      const snapshot = await caller.sync.pull({});
+      expect(snapshot.conflicts.find(row => row.id === id)?.resolutionAvailability).toEqual({
+        local: true,
+        remote: true,
+        merged: true,
+      });
+      await caller.sync.resolve({ id, resolution: 'remote_wins' });
+
+      expect(await outboxRow(pending)).toBeUndefined();
+      expect((await Promise.all(settled.map(outboxRow))).map(row => row?.status)).toEqual([
+        'synced',
+        'local_only',
+      ]);
+    });
+
+    it('muestra las filas fallidas aparte de las pendientes y permite reintentarlas', async () => {
+      const failed: string[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        failed.push(await insertOutboxRow({ entityType: 'purchase_items' }));
+      }
+      await push();
+      const pending = await insertOutboxRow({ createdAt: '2026-02-01T00:00:00.000Z' });
+      const caller = appRouter.createCaller(userCtx());
+
+      const snapshot = await caller.sync.pull({ queueLimit: 5, conflictLimit: 5 });
+      expect(snapshot.pendingCount).toBe(1);
+      expect(snapshot.failedCount).toBe(5);
+      expect(snapshot.queue.map(row => row.id)).toEqual([pending]);
+      expect(snapshot.deadLetters.map(row => row.id).sort()).toEqual([...failed].sort());
+
+      const listed = await caller.sync.listQueue({ limit: 50 });
+      expect(listed.count).toBe(6);
+      expect(listed.items[0]).toMatchObject({ id: pending, status: 'queued' });
+      expect(listed.items.slice(1).every(row => row.status === 'dead_letter')).toBe(true);
+
+      await caller.sync.retry({ id: failed[0]! });
+      expect(await outboxRow(failed[0]!)).toMatchObject({
+        status: 'queued',
+        attempts: 0,
+        lastError: null,
+      });
     });
   });
 

@@ -3,6 +3,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDataBridgeHandlers } from '../ipc/data-bridge-handlers.ts';
 
+const drained = {
+  success: true,
+  synced: 0,
+  errors: [],
+  hasMore: false,
+  isOnline: true,
+  lastSync: null,
+  pendingItems: 0,
+  conflicts: 0,
+};
+
 for (const role of ['admin', 'manager', 'cashier', 'viewer']) {
   test(`${role} has only authenticated sync operations, not raw data access`, async () => {
     const calls: string[] = [];
@@ -25,7 +36,7 @@ for (const role of ['admin', 'manager', 'cashier', 'viewer']) {
         },
         triggerSync: async tenant => {
           calls.push(tenant);
-          return { synced: 0 };
+          return drained;
         },
       },
     });
@@ -37,7 +48,7 @@ for (const role of ['admin', 'manager', 'cashier', 'viewer']) {
       assert.deepEqual(calls, ['session', 'tenant-main', 'session']);
       return;
     }
-    assert.deepEqual(await handlers.triggerSync(), { synced: 0 });
+    assert.deepEqual(await handlers.triggerSync(), drained);
     assert.deepEqual(calls, ['session', 'tenant-main', 'session', 'tenant-main']);
   });
 }

@@ -1843,6 +1843,12 @@
           "featured": false,
           "q": "I cannot restore a backup—what does Puntovivo require?",
           "a": "Confirm you are on the desktop app signed in as an admin, the package belongs to the target business, and you have the passphrase or original key. If integrity checks fail, never force the restore—keep the original files intact and contact support with redacted diagnostics."
+        },
+        {
+          "id": "sync-change-failed",
+          "featured": false,
+          "q": "A change shows as Failed in the sync center—did I lose data?",
+          "a": "No. The record is still saved on your computer; it just stopped retrying. An admin can open Manage business → Data and use Retry. If the message says this kind of change cannot be synced yet, it will fail again until you update to a version that supports it."
         }
       ]
     }

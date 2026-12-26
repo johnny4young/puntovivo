@@ -76,7 +76,8 @@ no algo demostrado solo por pruebas unitarias.
 `reports.diagnostics.export` sanea JSON `payload`, `summary` y `effectData` del
 diario y bandejas al exportar. `sanitizePayload`/`sanitizeRows` reemplazan
 recursivamente valores sensibles por `[REDACTED]` y registran nombres ocultos
-en `redactedKeysByTable`; el manifiesto indica `sanitized: true`.
+en `redactedKeysByTable`; el manifiesto indica `sanitized: true`. Las filas de
+sync terminadas (`synced`, `local_only`) se exportan sin contenido.
 
 `isSensitiveKey()` normaliza mayúsculas/separadores y consulta pertenencia exacta
 a `SENSITIVE_KEYS` en `packages/server/src/services/diagnostics/sanitize.ts`.

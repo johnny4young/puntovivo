@@ -63,7 +63,11 @@ coverage.
 3. For a conflict, compare the visible versions and choose the documented
    resolution in **Company → Data**. Confirm that the pending and conflict
    counts fall.
-4. Escalate when the conflict returns, the queue grows for 30 minutes, or the
+4. A row marked **Failed** no longer retries by itself. When it says this kind of
+   change cannot be synced yet, an administrator can use **Retry** after updating
+   to a version that supports it; until then it fails again. Its record stays
+   saved locally.
+5. Escalate when the conflict returns, the queue grows for 30 minutes, or the
    authority node cannot reconnect. Attach the redacted diagnostic bundle.
 
 <a id="fiscal-recovery"></a>

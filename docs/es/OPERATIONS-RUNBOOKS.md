@@ -61,7 +61,11 @@ respuesta garantizado. El comerciante es responsable del receptor y de la cobert
    y permite que se vacíe la cola acotada. No borres el estado local.
 3. Ante un conflicto, compara las versiones visibles y elige la resolución
    documentada en **Empresa → Datos**. Confirma que bajen los recuentos de pendientes y conflictos.
-4. Escala si vuelve el conflicto, la cola crece durante 30 minutos o el nodo
+4. Una fila marcada **Falló** ya no se reintenta sola. Si indica que este tipo de
+   cambio todavía no puede sincronizarse, un administrador puede usar
+   **Reintentar** después de actualizar a una versión que lo soporte; hasta
+   entonces vuelve a fallar. Su registro sigue guardado localmente.
+5. Escala si vuelve el conflicto, la cola crece durante 30 minutos o el nodo
    de autoridad no puede reconectarse. Adjunta el paquete de diagnóstico con datos ocultos.
 
 <a id="fiscal-recovery"></a>
