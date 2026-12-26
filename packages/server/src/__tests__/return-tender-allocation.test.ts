@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { allocateReturnTenderCents } from '../application/sales/return-tender-allocation.js';
 
 describe('partial-return tender cents', () => {
@@ -28,8 +28,8 @@ describe('partial-return tender cents', () => {
     expect(allocateReturnTenderCents(1, [Number.MAX_SAFE_INTEGER, 1])).toBeNull();
   });
 
-  it('conserves arbitrary partial refunds, never exceeds a source and exhausts exactly', () => {
-    fc.assert(
+  it('conserves arbitrary partial refunds, never exceeds a source and exhausts exactly', async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.integer({ min: 0, max: 100_000_000 }), { minLength: 1, maxLength: 12 }),
         fc.array(fc.nat(), { maxLength: 30 }),

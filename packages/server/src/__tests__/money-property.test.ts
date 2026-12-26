@@ -11,7 +11,7 @@
  * float noise at large magnitudes).
  */
 import { describe, expect, it } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { roundMoney } from '../lib/money.js';
 
 const finiteMoney = fc.double({
@@ -24,8 +24,8 @@ const finiteMoney = fc.double({
 const RUNS = { numRuns: 1000 };
 
 describe('roundMoney properties', () => {
-  it('is idempotent: roundMoney(roundMoney(x)) === roundMoney(x)', () => {
-    fc.assert(
+  it('is idempotent: roundMoney(roundMoney(x)) === roundMoney(x)', async () => {
+    await fc.assert(
       fc.property(finiteMoney, x => {
         const once = roundMoney(x);
         expect(roundMoney(once)).toBe(once);
@@ -34,8 +34,8 @@ describe('roundMoney properties', () => {
     );
   });
 
-  it('is sign-symmetric: roundMoney(-x) === -roundMoney(x)', () => {
-    fc.assert(
+  it('is sign-symmetric: roundMoney(-x) === -roundMoney(x)', async () => {
+    await fc.assert(
       fc.property(finiteMoney, x => {
         // `===` treats -0 and 0 as equal, which matches the documented
         // normalization (roundMoney never returns -0).
@@ -45,8 +45,8 @@ describe('roundMoney properties', () => {
     );
   });
 
-  it('never returns -0', () => {
-    fc.assert(
+  it('never returns -0', async () => {
+    await fc.assert(
       fc.property(finiteMoney, x => {
         expect(Object.is(roundMoney(x), -0)).toBe(false);
       }),
@@ -54,8 +54,8 @@ describe('roundMoney properties', () => {
     );
   });
 
-  it('rounds within half a cent: |x − roundMoney(x)| ≤ 0.005 (+ float noise)', () => {
-    fc.assert(
+  it('rounds within half a cent: |x − roundMoney(x)| ≤ 0.005 (+ float noise)', async () => {
+    await fc.assert(
       fc.property(finiteMoney, x => {
         const error = Math.abs(x - roundMoney(x));
         // ulp of a double near 1e9 is ~1.2e-7; the 1e-6 slack absorbs it.

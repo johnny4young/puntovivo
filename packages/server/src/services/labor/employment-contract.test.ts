@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   employmentContractTermsSchema,
@@ -91,7 +91,7 @@ describe('explicit effective employment terms', () => {
     expect(() => employmentIsEffective(first, '2026-02-30')).toThrow();
   });
 
-  it('makes overlap symmetric for finite and open-ended validated intervals', () => {
+  it('makes overlap symmetric for finite and open-ended validated intervals', async () => {
     const window = fc
       .tuple(
         fc.integer({ min: 1, max: 27 }),
@@ -102,7 +102,7 @@ describe('explicit effective employment terms', () => {
         effectiveUntil:
           length === null ? null : `2026-09-${String(start + length).padStart(2, '0')}`,
       }));
-    fc.assert(
+    await fc.assert(
       fc.property(window, window, (left, right) => {
         expect(employmentWindowsOverlap(left, right)).toBe(employmentWindowsOverlap(right, left));
         expect(employmentWindowsOverlap(left, left)).toBe(true);
@@ -169,8 +169,8 @@ describe('regular-time operational costing, not payroll', () => {
     expect(() => estimateRegularLaborCost(high, Number.MAX_SAFE_INTEGER)).toThrow(RangeError);
   });
 
-  it('retains currency and cent precision for bounded rates and durations', () => {
-    fc.assert(
+  it('retains currency and cent precision for bounded rates and durations', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 100_000_000 }),
         fc.integer({ min: 0, max: 31 * 86400 }),
