@@ -48,6 +48,21 @@ describe('TableToolbar', () => {
     expect(screen.queryByRole('menuitem', { name: /Export as CSV/ })).not.toBeInTheDocument();
   });
 
+  it.each(['Toggle Columns', 'Export'])(
+    'opens the %s menu from the left edge of its button',
+    async name => {
+      const user = userEvent.setup();
+      renderToolbar({ showSearch: false, onExportCSV: vi.fn() });
+
+      await user.click(screen.getByRole('button', { name }));
+
+      expect(screen.getByRole('menu').closest('.pv-popover')).toHaveAttribute(
+        'data-placement',
+        'bottom-start'
+      );
+    }
+  );
+
   it('toggles columns without closing the menu and recovers them all in one action', async () => {
     const user = userEvent.setup();
     const onShowAllColumns = vi.fn();
