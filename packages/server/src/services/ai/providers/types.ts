@@ -64,6 +64,12 @@ export interface AIProvider {
   ensureReady?(): Promise<void>;
 
   /**
+   * Optional pre-dispatch model check run before budget reservation or data
+   * serialization (e.g. Ollama `/api/tags` locality enforcement).
+   */
+  verifyModel?(modelId: string, signal?: AbortSignal): Promise<void>;
+
+  /**
    * Vercel AI SDK language-model factory. Throws via `throwServerError`
    * when the provider is `notImplemented`. Caller is expected to gate
    * on `isConfigured()` first.

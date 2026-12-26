@@ -77,13 +77,13 @@ positive integers; anything else keeps the default.
 
 ### AI providers
 
-| Variable                                        | Default                  | Purpose                                                                                                                  |
-| ----------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `ANTHROPIC_API_KEY`                             | unset                    | Enables the Anthropic provider.                                                                                          |
-| `OPENAI_API_KEY`                                | unset                    | Enables the OpenAI provider.                                                                                             |
-| `OLLAMA_BASE_URL`                               | `http://localhost:11434` | Base URL of the Ollama server.                                                                                           |
-| `AWS_REGION`                                    | `us-east-1`              | Region used to price Textract invoice OCR. `AWS_DEFAULT_REGION` is read when this is unset.                              |
-| `PUNTOVIVO_TEXTRACT_ANALYZE_EXPENSE_PRICES_USD` | unset                    | JSON map from AWS region to USD per page. Textract invoice OCR is refused until the current region has a positive price. |
+| Variable                                        | Default                  | Purpose                                                                                                                                                                                                                                                   |
+| ----------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`                             | unset                    | Enables the Anthropic provider.                                                                                                                                                                                                                           |
+| `OPENAI_API_KEY`                                | unset                    | Enables the OpenAI provider.                                                                                                                                                                                                                              |
+| `OLLAMA_BASE_URL`                               | `http://localhost:11434` | Base URL of the Ollama server. Puntovivo only permits local Ollama models (refuses `:cloud`/`-cloud` tags, remote aliases in `/api/tags`, and models absent from `/api/tags`); consider setting `OLLAMA_NO_CLOUD=1` on the Ollama daemon when applicable. |
+| `AWS_REGION`                                    | `us-east-1`              | Region used to price Textract invoice OCR. `AWS_DEFAULT_REGION` is read when this is unset.                                                                                                                                                               |
+| `PUNTOVIVO_TEXTRACT_ANALYZE_EXPENSE_PRICES_USD` | unset                    | JSON map from AWS region to USD per page. Textract invoice OCR is refused until the current region has a positive price.                                                                                                                                  |
 
 ### Telemetry
 

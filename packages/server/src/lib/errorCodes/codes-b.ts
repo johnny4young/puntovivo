@@ -97,6 +97,8 @@ export const SERVER_ERROR_CODES_B = {
   AI_MODEL_RETIRED: 'AI_MODEL_RETIRED',
   /** Admin attempted to save an AI model id not in the selected provider's allowlist. */
   AI_MODEL_UNKNOWN: 'AI_MODEL_UNKNOWN',
+  /** Ollama cloud model or cloud host refused because Ollama is local-only. */
+  AI_OLLAMA_CLOUD_MODEL_REFUSED: 'AI_OLLAMA_CLOUD_MODEL_REFUSED',
   /**
    * Another remote AI call for the tenant is still in flight. Admission is
    * one call at a time per tenant; the caller can retry in a moment. Not a

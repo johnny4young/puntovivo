@@ -9,8 +9,10 @@
  * @module services/ai/provider-error
  */
 
+import { TRPCError } from '@trpc/server';
+
 import { createModuleLogger } from '../../logging/logger.js';
-import type { ServerErrorCode } from '../../lib/errorCodes.js';
+import { ServerErrorWithCode, type ServerErrorCode } from '../../lib/errorCodes.js';
 
 export interface ProviderErrorSummary {
   /** Error class name, e.g. `AI_APICallError`, `TimeoutError`. */
@@ -80,4 +82,25 @@ export function logProviderFailure(
   }
 ): void {
   log.warn({ provider: summarizeProviderError(error), ...meta }, 'AI provider call failed');
+}
+
+export function isDomainServerError(error: unknown): error is TRPCError {
+  return error instanceof TRPCError && error.cause instanceof ServerErrorWithCode;
+}
+
+export function serverErrorCodeFrom(
+  error: unknown,
+  fallback: ServerErrorCode = 'AI_PROVIDER_ERROR'
+): ServerErrorCode {
+  if (error instanceof TRPCError && error.cause instanceof ServerErrorWithCode) {
+    return error.cause.errorCode;
+  }
+  if (error instanceof Error && error.cause instanceof ServerErrorWithCode) {
+    return error.cause.errorCode;
+  }
+  return fallback;
+}
+
+export function isCallerAbort(signal: AbortSignal | undefined, error: unknown): boolean {
+  return Boolean(signal?.aborted && error === signal.reason);
 }

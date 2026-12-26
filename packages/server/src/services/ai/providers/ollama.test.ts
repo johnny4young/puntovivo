@@ -22,8 +22,11 @@
  * - `embeddingModel` returns the Ollama embedding factory and
  * advertises `embeddinggemma` as the benchmark-selected provider default.
  */
-import { describe, expect, it } from 'vitest';
+import { TRPCError } from '@trpc/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ServerErrorWithCode } from '../../../lib/errorCodes.js';
+import { __ollamaLocalityInternals, createGuardedOllamaFetch } from './ollama-locality.js';
 import { __ollamaInternals, ollamaProvider } from './ollama.js';
 
 describe('ai/providers/ollama ( slice 1)', () => {
@@ -176,6 +179,374 @@ describe('ai/providers/ollama ( slice 1)', () => {
         __ollamaInternals.FALLBACK_EMBEDDING_MODEL_ID
       );
       expect(__ollamaInternals.FALLBACK_EMBEDDING_MODEL_ID).toBe('embeddinggemma');
+    });
+  });
+
+  describe('rechazo de modelos cloud y verificación de localidad en /api/tags', () => {
+    const originalBaseUrl = process.env.OLLAMA_BASE_URL;
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      __ollamaInternals.clearOllamaTagsCache();
+      if (originalBaseUrl === undefined) {
+        delete process.env.OLLAMA_BASE_URL;
+      } else {
+        process.env.OLLAMA_BASE_URL = originalBaseUrl;
+      }
+    });
+
+    function expectCloudRefused(error: unknown, expectedModel: string): void {
+      const candidate =
+        error instanceof TRPCError
+          ? error
+          : error instanceof Error && error.cause instanceof TRPCError
+            ? error.cause
+            : null;
+      expect(candidate).toBeInstanceOf(TRPCError);
+      const cause = candidate!.cause;
+      expect(cause).toBeInstanceOf(ServerErrorWithCode);
+      expect((cause as ServerErrorWithCode).errorCode).toBe('AI_OLLAMA_CLOUD_MODEL_REFUSED');
+      expect((cause as ServerErrorWithCode).details).toEqual({ model: expectedModel });
+    }
+
+    function tagsJsonResponse(models: unknown[]): Response {
+      return new Response(JSON.stringify({ models }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    it('rechaza sincrónicamente etiquetas cloud en languageModel, visionModel y embeddingModel', async () => {
+      await ollamaProvider.ensureReady?.();
+      const cloudModels = [
+        'gpt-oss:120b-cloud',
+        'qwen3:cloud',
+        'qwen3:cloud:local',
+        ' Qwen3-Coder:480B-Cloud ',
+      ];
+      for (const modelId of cloudModels) {
+        for (const factory of [
+          () => ollamaProvider.languageModel(modelId),
+          () => ollamaProvider.visionModel?.(modelId),
+          () => ollamaProvider.embeddingModel?.(modelId),
+        ]) {
+          let caught: unknown;
+          try {
+            factory();
+          } catch (error) {
+            caught = error;
+          }
+          expectCloudRefused(caught, modelId);
+        }
+      }
+    });
+
+    it('rechaza OLLAMA_BASE_URL apuntando a ollama.com con o sin punto final', async () => {
+      await ollamaProvider.ensureReady?.();
+      for (const baseUrl of ['https://ollama.com', 'https://api.ollama.com.']) {
+        process.env.OLLAMA_BASE_URL = baseUrl;
+        for (const factory of [
+          () => ollamaProvider.languageModel('llama3.2'),
+          () => ollamaProvider.visionModel?.('llava'),
+          () => ollamaProvider.embeddingModel?.('embeddinggemma'),
+        ]) {
+          let caught: unknown;
+          try {
+            factory();
+          } catch (error) {
+            caught = error;
+          }
+          expect(caught).toBeInstanceOf(TRPCError);
+          expect(((caught as TRPCError).cause as ServerErrorWithCode).errorCode).toBe(
+            'AI_OLLAMA_CLOUD_MODEL_REFUSED'
+          );
+        }
+      }
+    });
+
+    it('rechaza esquemas no HTTP(S) y URLs inválidas con fallo cerrado', async () => {
+      await ollamaProvider.ensureReady?.();
+      for (const badUrl of ['file:///etc/passwd', 'ftp://localhost:11434', 'not-a-url']) {
+        process.env.OLLAMA_BASE_URL = badUrl;
+        expect(() => ollamaProvider.languageModel('llama3.2')).toThrow(Error);
+        await expect(ollamaProvider.verifyModel?.('llama3.2')).rejects.toThrow(Error);
+      }
+    });
+
+    it('rechaza alias locales renombrados que exponen remote_host o remote_model en /api/tags sin enviar POST', async () => {
+      await ollamaProvider.ensureReady?.();
+      const postCalls: string[] = [];
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith('/api/tags')) {
+          return tagsJsonResponse([
+            {
+              name: 'mi-modelo:latest',
+              model: 'mi-modelo:latest',
+              remote_host: 'https://ollama.com:443',
+              remote_model: 'gpt-oss:120b',
+            },
+            {
+              name: 'solo-remote-model:latest',
+              remote_model: 'qwen3:32b',
+            },
+          ]);
+        }
+        postCalls.push(`${init?.method ?? 'GET'} ${url}`);
+        return new Response('{}', { status: 200 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      for (const alias of [
+        'mi-modelo',
+        'mi-modelo:latest',
+        'mi-modelo:local',
+        'library/mi-modelo',
+        'Mi-Modelo',
+        'solo-remote-model',
+      ]) {
+        __ollamaInternals.clearOllamaTagsCache();
+        let caught: unknown;
+        try {
+          await ollamaProvider.verifyModel?.(alias);
+        } catch (error) {
+          caught = error;
+        }
+        expectCloudRefused(caught, alias);
+      }
+
+      // Incluso invocando doGenerate y doEmbed directamente en el SDK, el fetch protegido bloquea antes del POST.
+      __ollamaInternals.clearOllamaTagsCache();
+      let chatError: unknown;
+      try {
+        const lm = ollamaProvider.languageModel('mi-modelo');
+        await lm.doGenerate({
+          prompt: [{ role: 'user', content: [{ type: 'text', text: 'venta confidencial' }] }],
+        });
+      } catch (error) {
+        chatError = error;
+      }
+      expectCloudRefused(chatError, 'mi-modelo');
+
+      __ollamaInternals.clearOllamaTagsCache();
+      let embedError: unknown;
+      try {
+        const em = ollamaProvider.embeddingModel!('mi-modelo');
+        await em.doEmbed({ values: ['producto confidencial'] });
+      } catch (error) {
+        embedError = error;
+      }
+      expectCloudRefused(embedError, 'mi-modelo');
+
+      expect(postCalls).toEqual([]);
+    });
+
+    it('falla cerrado ante modelos ausentes, respuestas 500, redirecciones, JSON inválido, payloads grandes y errores de red', async () => {
+      const cases: Array<{ label: string; impl: () => Promise<Response> }> = [
+        {
+          label: 'modelo ausente en /api/tags',
+          impl: async () => tagsJsonResponse([{ name: 'otro-modelo:latest' }]),
+        },
+        {
+          label: 'estado HTTP 500',
+          impl: async () => new Response('internal error', { status: 500 }),
+        },
+        {
+          label: 'redirección rechazada por redirect:error',
+          impl: async () => {
+            throw new TypeError('Failed to fetch: redirect not allowed');
+          },
+        },
+        {
+          label: 'JSON inválido',
+          impl: async () =>
+            new Response('{not-json', {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+        },
+        {
+          label: 'payload sin arreglo models',
+          impl: async () =>
+            new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+        },
+        {
+          label: 'Content-Length superior a 5 MB',
+          impl: async () =>
+            new Response('{"models":[]}', {
+              status: 200,
+              headers: {
+                'content-length': String(__ollamaLocalityInternals.MAX_TAGS_RESPONSE_BYTES + 1),
+              },
+            }),
+        },
+        {
+          label: 'stream chunked superior a 5 MB sin Content-Length',
+          impl: async () => {
+            const chunk = new Uint8Array(1024 * 1024);
+            let sent = 0;
+            const stream = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (sent < 6) {
+                  sent += 1;
+                  controller.enqueue(chunk);
+                } else {
+                  controller.close();
+                }
+              },
+            });
+            return new Response(stream, { status: 200 });
+          },
+        },
+        {
+          label: 'error de conexión',
+          impl: async () => {
+            throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+          },
+        },
+      ];
+
+      for (const testCase of cases) {
+        __ollamaInternals.clearOllamaTagsCache();
+        const postCalls: string[] = [];
+        const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url.endsWith('/api/tags')) {
+            expect(init?.redirect).toBe('error');
+            return testCase.impl();
+          }
+          postCalls.push(url);
+          return new Response('{}', { status: 200 });
+        });
+
+        let caught: unknown;
+        try {
+          await __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+            baseUrl: 'http://localhost:11434',
+            fetchFn: fetchMock,
+          });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, testCase.label).toBeInstanceOf(Error);
+        expect(caught, testCase.label).not.toBeInstanceOf(TRPCError);
+        expect(postCalls, testCase.label).toEqual([]);
+      }
+    });
+
+    it('propaga redirect:error en las solicitudes POST delegadas a /api/chat y /api/embed', async () => {
+      const seenRedirects: Array<{ url: string; redirect: RequestInit['redirect'] }> = [];
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        seenRedirects.push({ url, redirect: init?.redirect });
+        if (url.endsWith('/api/tags')) {
+          return tagsJsonResponse([
+            { name: 'llama3.2:latest', remote_host: '', remote_model: '' },
+            { name: 'embeddinggemma:latest' },
+          ]);
+        }
+        throw new TypeError('redirect blocked');
+      });
+
+      const guardedChat = createGuardedOllamaFetch('http://localhost:11434', 'llama3.2', fetchMock);
+      await expect(
+        guardedChat('http://localhost:11434/api/chat', { method: 'POST', body: '{}' })
+      ).rejects.toThrow('redirect blocked');
+
+      const guardedEmbed = createGuardedOllamaFetch(
+        'http://localhost:11434',
+        'embeddinggemma',
+        fetchMock
+      );
+      await expect(
+        guardedEmbed('http://localhost:11434/api/embed', { method: 'POST', body: '{}' })
+      ).rejects.toThrow('redirect blocked');
+
+      expect(seenRedirects).toContainEqual({
+        url: 'http://localhost:11434/api/chat',
+        redirect: 'error',
+      });
+      expect(seenRedirects).toContainEqual({
+        url: 'http://localhost:11434/api/embed',
+        redirect: 'error',
+      });
+    });
+
+    it('permite modelos locales limpios y deduplica /api/tags por 5s sin cachear ausentes', async () => {
+      let tagsCalls = 0;
+      let currentModels: unknown[] = [
+        { name: 'llama3.2:latest', remote_host: '', remote_model: '' },
+        { name: 'embeddinggemma:latest' },
+      ];
+      const fetchMock = vi.fn(async () => {
+        tagsCalls += 1;
+        return tagsJsonResponse(currentModels);
+      });
+
+      await __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+        baseUrl: 'http://localhost:11434',
+        fetchFn: fetchMock,
+        nowMs: 1_000,
+      });
+      // Dentro de la ventana de 5s se reutiliza la caché para modelos presentes (:local y embeddinggemma).
+      await __ollamaInternals.verifyOllamaModelLocality('llama3.2:local', {
+        baseUrl: 'http://localhost:11434',
+        fetchFn: fetchMock,
+        nowMs: 4_000,
+      });
+      await __ollamaInternals.verifyOllamaModelLocality('embeddinggemma', {
+        baseUrl: 'http://localhost:11434',
+        fetchFn: fetchMock,
+        nowMs: 4_500,
+      });
+      expect(tagsCalls).toBe(1);
+
+      // Un modelo ausente siempre fuerza una lectura fresca de /api/tags.
+      await expect(
+        __ollamaInternals.verifyOllamaModelLocality('recien-descargado', {
+          baseUrl: 'http://localhost:11434',
+          fetchFn: fetchMock,
+          nowMs: 4_600,
+        })
+      ).rejects.toThrow(/not installed/);
+      expect(tagsCalls).toBe(2);
+
+      // Si el alias local es sobreescrito con un modelo remoto, al vencer el TTL de 5s se rechaza.
+      currentModels = [
+        {
+          name: 'llama3.2:latest',
+          remote_host: 'https://ollama.com:443',
+          remote_model: 'gpt-oss:120b',
+        },
+      ];
+      let caughtAfterTtl: unknown;
+      try {
+        await __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+          baseUrl: 'http://localhost:11434',
+          fetchFn: fetchMock,
+          nowMs: 10_000,
+        });
+      } catch (error) {
+        caughtAfterTtl = error;
+      }
+      expectCloudRefused(caughtAfterTtl, 'llama3.2');
+      expect(tagsCalls).toBe(3);
+
+      // clearOllamaTagsCache fuerza nueva verificación de inmediato.
+      currentModels = [{ name: 'llama3.2:latest' }];
+      __ollamaInternals.clearOllamaTagsCache();
+      await __ollamaInternals.verifyOllamaModelLocality('llama3.2', {
+        baseUrl: 'http://localhost:11434',
+        fetchFn: fetchMock,
+        nowMs: 10_100,
+      });
+      expect(tagsCalls).toBe(4);
     });
   });
 });

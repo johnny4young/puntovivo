@@ -25,7 +25,11 @@ import { throwServerError } from '../../../../lib/errorCodes.js';
 import { currentMonthSpend, recordCall } from '../../auditLog.js';
 import { toBillableTokenUsage } from '../../client.js';
 import { resolveAISettings } from '../../client.js';
-import { logProviderFailure } from '../../provider-error.js';
+import {
+  isDomainServerError,
+  logProviderFailure,
+  serverErrorCodeFrom,
+} from '../../provider-error.js';
 import { getProvider } from '../../providers/registry.js';
 import {
   SEMANTIC_SIMILARITY_FLOOR,
@@ -117,12 +121,16 @@ export async function parseVoiceCartCommand(
 
   let parsed: VoiceCartCommand;
   let costUsd = 0;
+  let dispatched = false;
   try {
     await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId);
     const { generateObject } = await import('ai');
     const providerOptions = provider.cacheControlForSystemPrompt();
+    const model = provider.languageModel(modelId);
+    dispatched = true;
     const result = await generateObject({
-      model: provider.languageModel(modelId),
+      model,
       instructions: SYSTEM_PROMPT,
       schema: VoiceCartCommandSchema,
       prompt: `${USER_PROMPT_TEMPLATE}${JSON.stringify(transcript)}`,
@@ -135,13 +143,17 @@ export async function parseVoiceCartCommand(
     costUsd = provider.pricing.calculateCostUsd(modelId, billable);
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    logProviderFailure(error, {
-      tenantId: ctx.tenantId,
-      feature: 'voiceCartCommand',
-      providerId: provider.id,
-      modelId,
-      errorCode: 'AI_PROVIDER_ERROR',
-    });
+    const domainError = isDomainServerError(error);
+    const errorCode = dispatched ? 'AI_PROVIDER_ERROR' : serverErrorCodeFrom(error);
+    if (!domainError) {
+      logProviderFailure(error, {
+        tenantId: ctx.tenantId,
+        feature: 'voiceCartCommand',
+        providerId: provider.id,
+        modelId,
+        errorCode: 'AI_PROVIDER_ERROR',
+      });
+    }
     await recordCall(ctx.db, {
       tenantId: ctx.tenantId,
       siteId: ctx.siteId,
@@ -154,9 +166,13 @@ export async function parseVoiceCartCommand(
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       costUsd: 0,
+      ...(dispatched ? {} : { costState: 'not_incurred' as const }),
       durationMs,
-      errorCode: 'AI_PROVIDER_ERROR',
+      errorCode,
     });
+    if (domainError) {
+      throw error;
+    }
     throwServerError({
       trpcCode: 'BAD_GATEWAY',
       errorCode: 'AI_PROVIDER_ERROR',

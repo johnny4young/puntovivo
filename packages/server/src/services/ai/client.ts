@@ -9,6 +9,7 @@
  *
  * @module services/ai/client
  */
+import { isOllamaCloudModelName } from '@puntovivo/shared/ollama-model';
 import type { ProviderOptions } from '@ai-sdk/provider-utils';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
@@ -22,7 +23,8 @@ import { writeAuditLog } from '../audit-logs.js';
 import { reserveAiBudget, settleAiBudget } from './budget.js';
 import { AI_CALL_DEADLINE_MS } from './deadline.js';
 import { isDefinitiveProviderRejection } from './provider-rejection.js';
-import { logProviderFailure } from './provider-error.js';
+import { isCallerAbort, isDomainServerError, logProviderFailure } from './provider-error.js';
+import { clearOllamaTagsCache, throwOllamaCloudModelRefused } from './providers/ollama-locality.js';
 import { availableModelIds, getProvider, isRetiredModel } from './providers/registry.js';
 import type { AIProvider, TokenUsage } from './providers/types.js';
 import type {
@@ -312,8 +314,27 @@ export async function writeAISettings(
     });
   }
 
+  const nextEnabled = patch.enabled ?? current.enabled;
+
+  // Refuse introducing, changing, or re-enabling AI with an Ollama cloud model,
+  // while still letting admins disable AI or adjust budget on a legacy stored id.
+  if (nextProviderId === 'ollama') {
+    const introducesOrEnablesOllamaCloud =
+      current.providerId !== 'ollama' ||
+      nextModelId !== current.modelId ||
+      (!current.enabled && nextEnabled);
+    if (
+      nextModelId !== null &&
+      isOllamaCloudModelName(nextModelId) &&
+      introducesOrEnablesOllamaCloud
+    ) {
+      throwOllamaCloudModelRefused(nextModelId);
+    }
+    clearOllamaTagsCache();
+  }
+
   const next: AISettings = {
-    enabled: patch.enabled ?? current.enabled,
+    enabled: nextEnabled,
     monthlyBudgetUsd:
       patch.monthlyBudgetUsd !== undefined ? patch.monthlyBudgetUsd : current.monthlyBudgetUsd,
     providerId: nextProviderId,
@@ -559,9 +580,13 @@ export async function completeAI(
   let providerOptions: ReturnType<AIProvider['cacheControlForSystemPrompt']>;
   try {
     await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId, ctx.abortSignal);
     model = provider.languageModel(modelId);
     providerOptions = provider.cacheControlForSystemPrompt();
   } catch (error) {
+    if (isCallerAbort(ctx.abortSignal, error) || isDomainServerError(error)) {
+      throw error;
+    }
     logProviderFailure(error, {
       tenantId: ctx.tenantId,
       feature: input.feature,

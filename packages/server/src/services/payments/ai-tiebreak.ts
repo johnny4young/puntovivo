@@ -27,7 +27,7 @@ import type { DatabaseInstance } from '../../db/index.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { currentMonthSpend, recordCall } from '../ai/auditLog.js';
 import { resolveAISettings, toBillableTokenUsage } from '../ai/client.js';
-import { summarizeProviderError } from '../ai/provider-error.js';
+import { serverErrorCodeFrom, summarizeProviderError } from '../ai/provider-error.js';
 import { getProvider } from '../ai/providers/registry.js';
 
 const log = createModuleLogger('services/payments/ai-tiebreak');
@@ -137,12 +137,16 @@ export async function aiTiebreak(
   const startedAt = Date.now();
 
   const userPrompt = buildUserPrompt(input);
+  let dispatched = false;
   try {
     await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId);
     const { generateObject } = await import('ai');
     const providerOptions = provider.cacheControlForSystemPrompt();
+    const model = provider.languageModel(modelId);
+    dispatched = true;
     const result = await generateObject({
-      model: provider.languageModel(modelId),
+      model,
       instructions: SYSTEM_PROMPT,
       schema: TiebreakSchema,
       prompt: userPrompt,
@@ -206,6 +210,9 @@ export async function aiTiebreak(
       'payment AI tie-break provider call failed'
     );
     let auditLogId: string | null = null;
+    const errorCode = dispatched
+      ? 'PAYMENT_RECONCILIATION_AI_DEGRADED'
+      : serverErrorCodeFrom(error, 'PAYMENT_RECONCILIATION_AI_DEGRADED');
     try {
       const recorded = await recordCall(ctx.db, {
         tenantId: ctx.tenantId,
@@ -219,8 +226,9 @@ export async function aiTiebreak(
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         costUsd: 0,
+        ...(dispatched ? {} : { costState: 'not_incurred' as const }),
         durationMs,
-        errorCode: 'PAYMENT_RECONCILIATION_AI_DEGRADED',
+        errorCode,
       });
       auditLogId = recorded.id;
     } catch (recordErr) {

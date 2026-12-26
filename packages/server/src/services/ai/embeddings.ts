@@ -40,6 +40,7 @@ import { products, type AIAuditCostState } from '../../db/schema.js';
 import { currentMonthSpend, recordCall } from './auditLog.js';
 import { AI_EMBEDDING_BATCH_DEADLINE_MS, AI_EMBEDDING_DEADLINE_MS } from './deadline.js';
 import { resolveAISettings } from './client.js';
+import { serverErrorCodeFrom } from './provider-error.js';
 import { getProvider } from './providers/registry.js';
 import type { AIProvider, AIProviderId } from './providers/types.js';
 import { SEMANTIC_CANDIDATE_LIMIT } from '../products/semantic-candidates.js';
@@ -291,15 +292,7 @@ async function resolveInvocation(
     return null;
   }
 
-  try {
-    await provider.ensureReady?.();
-    return {
-      provider,
-      modelId,
-      model: provider.embeddingModel(modelId),
-      monthlyBudgetUsd: settings.monthlyBudgetUsd,
-    };
-  } catch {
+  if (settings.monthlyBudgetUsd <= 0) {
     await recordEmbeddingCall(ctx, {
       provider,
       modelId,
@@ -307,7 +300,29 @@ async function resolveInvocation(
       costUsd: 0,
       costState: 'not_incurred',
       durationMs: Date.now() - startedAt,
-      errorCode: 'AI_PROVIDER_ERROR',
+      errorCode: 'AI_BUDGET_EXCEEDED',
+    });
+    return null;
+  }
+
+  try {
+    await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId);
+    return {
+      provider,
+      modelId,
+      model: provider.embeddingModel(modelId),
+      monthlyBudgetUsd: settings.monthlyBudgetUsd,
+    };
+  } catch (error) {
+    await recordEmbeddingCall(ctx, {
+      provider,
+      modelId,
+      inputTokens: 0,
+      costUsd: 0,
+      costState: 'not_incurred',
+      durationMs: Date.now() - startedAt,
+      errorCode: serverErrorCodeFrom(error),
     });
     return null;
   }
@@ -667,6 +682,7 @@ export async function suggestProductCategory(
 
   try {
     await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId);
     const { generateObject } = await import('ai');
     const result = await generateObject({
       model: provider.languageModel(modelId),

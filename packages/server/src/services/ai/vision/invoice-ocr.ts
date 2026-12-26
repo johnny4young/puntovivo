@@ -31,7 +31,7 @@ import {
   tokenCount,
   toBillableTokenUsage,
 } from '../client.js';
-import { logProviderFailure } from '../provider-error.js';
+import { isCallerAbort, isDomainServerError, logProviderFailure } from '../provider-error.js';
 import { getProvider } from '../providers/registry.js';
 import type { AIProvider } from '../providers/types.js';
 
@@ -217,9 +217,13 @@ export async function extractInvoiceFromImage(
   let providerOptions: ReturnType<AIProvider['cacheControlForSystemPrompt']>;
   try {
     await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId, ctx.abortSignal);
     model = provider.visionModel(modelId);
     providerOptions = provider.cacheControlForSystemPrompt();
   } catch (error) {
+    if (isCallerAbort(ctx.abortSignal, error) || isDomainServerError(error)) {
+      throw error;
+    }
     logProviderFailure(error, {
       tenantId: ctx.tenantId,
       feature: 'invoiceOcr',

@@ -16,6 +16,7 @@
     "modelHint": "Leave blank to use the provider's default. Only active models with known pricing are accepted.",
     "modelRetiringWarning": "Model {{model}} is scheduled for retirement on {{date}}. Plan to switch to a current model.",
     "modelMigratedNotice": "Model {{model}} is not available. The default model ({{defaultModelId}}) is in use. Save to dismiss this notice.",
+    "ollamaCloudModelWarning": "Model {{model}} runs on Ollama's servers. Puntovivo refuses it in local mode and will not send data until you choose a local model.",
     "budgetLabel": "Monthly budget (USD)",
     "budgetHint": "Puntovivo blocks new external calls when known estimated spend reaches this limit. Set to 0 to disable temporarily.",
     "spentLabel": "Used this month",
