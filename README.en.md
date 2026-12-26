@@ -21,7 +21,7 @@ dependency.
 
 <br />
 
-<img src="./docs/assets/screenshots/01-dashboard.png" alt="Puntovivo dashboard — today's sales, 30-day revenue, and low-stock alerts" width="880" />
+<img src="./docs/assets/demo-pos.gif" alt="Live Puntovivo walkthrough: scanning items, cash checkout with suggested change, receipt and WhatsApp handoff options, and today's sales summary" width="880" />
 
 <br />
 

@@ -20,7 +20,7 @@ una base SQLite local, con operación sin conexión antes de depender de la nube
 
 <br />
 
-<img src="./docs/assets/screenshots/01-dashboard.png" alt="Panel de Puntovivo: ventas del día, ingresos de 30 días y alertas de inventario bajo" width="880" />
+<img src="./docs/assets/demo-pos.gif" alt="Recorrido real de Puntovivo: escanear productos, cobrar en efectivo con vueltas sugeridas, opciones de recibo y WhatsApp, y resumen de ventas del día" width="880" />
 
 <br />
 
