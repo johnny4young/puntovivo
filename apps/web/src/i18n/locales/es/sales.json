@@ -333,8 +333,8 @@
       "heading": "Propina voluntaria",
       "presetZero": "Sin propina",
       "presetPercentage": "{{percentage}} %",
-      "custom": "Otro valor",
-      "customLabel": "Valor de la propina"
+      "custom": "Indicado por el cliente",
+      "customLabel": "Propina indicada por el cliente"
     },
     "consumption": "Consumo {{amount}}",
     "consumptionTaxIncluded": "Impoconsumo incluido {{amount}}",

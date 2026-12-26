@@ -130,6 +130,11 @@
       "import": "./dist/restaurant-split.js",
       "default": "./dist/restaurant-split.js"
     },
+    "./restaurant-tip-policy": {
+      "types": "./src/restaurant-tip-policy.ts",
+      "import": "./dist/restaurant-tip-policy.js",
+      "default": "./dist/restaurant-tip-policy.js"
+    },
     "./purchase-documents": {
       "types": "./src/purchase-documents.ts",
       "import": "./dist/purchase-documents.js",

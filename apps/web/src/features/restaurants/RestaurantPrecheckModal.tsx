@@ -5,16 +5,17 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Printer, Receipt } from 'lucide-react';
+import { DEFAULT_PRECHECK_TIP_PERCENT, getRestaurantTipPolicy } from '@puntovivo/shared';
 import { Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
+import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { invalidateCommittedGroups, RESTAURANT_TABLE_INVALIDATIONS } from '@/lib/invalidateGroups';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { printHtmlDocument } from '@/lib/receiptDocumentPrint';
+import { translateServerError } from '@/lib/translateServerError';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatCurrency } from '@/lib/utils';
-
-const TIP_PRESETS = [0, 10, 15] as const;
 
 function escapeHtml(text: string): string {
   return text
@@ -94,10 +95,15 @@ export function RestaurantPrecheckModal({
   const { t, i18n } = useTranslation(['restaurants', 'common', 'errors']);
   const toast = useToast();
   const utils = trpc.useUtils();
-  const [tipPercent, setTipPercent] = useState<number>(10);
+  const resolvedLocale = useResolvedLocale();
+  const localePolicy = getRestaurantTipPolicy(resolvedLocale.countryCode);
+  const [tipPercent, setTipPercent] = useState<number>(DEFAULT_PRECHECK_TIP_PERCENT);
+  const effectiveTipPercent = Math.min(tipPercent, localePolicy.maxSuggestedTipPercent);
 
   const precheckQuery = trpc.restaurantServices.getPrecheck.useQuery(
-    tableId ? { tableId, ...(checkId ? { checkId } : {}), tipPercent } : (undefined as never),
+    tableId
+      ? { tableId, ...(checkId ? { checkId } : {}), tipPercent: effectiveTipPercent }
+      : (undefined as never),
     { enabled: tableId !== null }
   );
 
@@ -136,6 +142,10 @@ export function RestaurantPrecheckModal({
   });
 
   const data = precheckQuery.data;
+  const activePolicy = data?.countryCode ? getRestaurantTipPolicy(data.countryCode) : localePolicy;
+  const maxSuggestedTipPercent =
+    data?.maxSuggestedTipPercent ?? activePolicy.maxSuggestedTipPercent;
+  const clampedTipPercent = Math.min(tipPercent, maxSuggestedTipPercent);
   const isEnglish = i18n.language.startsWith('en');
 
   return (
@@ -164,12 +174,12 @@ export function RestaurantPrecheckModal({
               {t('restaurants:precheck.tipPercentLabel')}
             </label>
             <div className="flex items-center gap-1.5">
-              {TIP_PRESETS.map(preset => (
+              {activePolicy.presets.map(preset => (
                 <button
                   key={preset}
                   type="button"
                   className={
-                    tipPercent === preset
+                    clampedTipPercent === preset
                       ? 'btn-primary min-h-9 px-3 text-xs'
                       : 'btn-outline min-h-9 px-3 text-xs'
                   }
@@ -183,13 +193,15 @@ export function RestaurantPrecheckModal({
                 id="precheck-tip-percent"
                 type="number"
                 min={0}
-                max={100}
+                max={maxSuggestedTipPercent}
                 step={1}
                 className="input h-9 w-20 text-right text-sm tabular-nums"
-                value={Number.isFinite(tipPercent) ? tipPercent : 0}
+                value={Number.isFinite(clampedTipPercent) ? clampedTipPercent : 0}
                 onChange={event => {
                   const next = Number(event.target.value);
-                  setTipPercent(Number.isFinite(next) ? Math.max(0, Math.min(100, next)) : 0);
+                  setTipPercent(
+                    Number.isFinite(next) ? Math.max(0, Math.min(maxSuggestedTipPercent, next)) : 0
+                  );
                 }}
                 data-testid="precheck-tip-input"
               />
@@ -205,7 +217,7 @@ export function RestaurantPrecheckModal({
 
         {precheckQuery.isError && (
           <p className="text-sm text-danger-700" role="alert">
-            {t('restaurants:precheck.errorTitle')}
+            {translateServerError(precheckQuery.error, t, t('restaurants:precheck.errorTitle'))}
           </p>
         )}
 
@@ -312,7 +324,7 @@ export function RestaurantPrecheckModal({
               printMutation.mutate({
                 tableId,
                 ...(checkId ? { checkId } : {}),
-                tipPercent,
+                tipPercent: clampedTipPercent,
                 markBillRequested: true,
               });
             }}

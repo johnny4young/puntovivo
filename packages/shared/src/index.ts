@@ -64,6 +64,15 @@ export {
 } from './quick-keys.js';
 export { RESTAURANT_REGROUP_MAX_ACCOUNTS } from './restaurant-split.js';
 export {
+  COLOMBIA_MAX_SUGGESTED_TIP_PERCENT,
+  COLOMBIA_TIP_PRESETS,
+  DEFAULT_MAX_SUGGESTED_TIP_PERCENT,
+  DEFAULT_PRECHECK_TIP_PERCENT,
+  DEFAULT_TIP_PRESETS,
+  getRestaurantTipPolicy,
+  type RestaurantTipPolicy,
+} from './restaurant-tip-policy.js';
+export {
   BANK_ACCOUNT_TYPES,
   buildTransferQr,
   defaultTransferLabel,
