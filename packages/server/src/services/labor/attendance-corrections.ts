@@ -18,7 +18,7 @@ import type {
 import { writeAuditLog } from '../audit-logs.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import { managerCanTarget, MAX_SHIFT_DURATION_MS } from './scheduled-shift-policy.js';
-import { zonedWallTimeToIso } from './timezone.js';
+import { wallTimeInTimeZone, zonedWallTimeToIso } from './timezone.js';
 
 interface CorrectionActor {
   id: string;
@@ -159,21 +159,31 @@ function throwStaleCorrection(suppliedVersion: number): never {
   });
 }
 
-function preserveInstantIfSameMinute(
-  submittedIso: string,
+function sameUtcMinute(leftMs: number, rightMs: number): boolean {
+  return (
+    Number.isFinite(leftMs) &&
+    Number.isFinite(rightMs) &&
+    Math.floor(leftMs / 60_000) === Math.floor(rightMs / 60_000)
+  );
+}
+
+/**
+ * Match untouched HH:mm inputs against the stored instant in tenant local time
+ * before converting, so repeated DST fall-back hours and sub-minute seconds stay intact.
+ */
+function resolveEndpointInstant(
+  date: string,
+  time: string,
+  timeZone: string,
   existingIso: string | undefined
-): string {
-  if (!existingIso) return submittedIso;
-  const submittedMs = Date.parse(submittedIso);
-  const existingMs = Date.parse(existingIso);
-  if (
-    Number.isFinite(submittedMs) &&
-    Number.isFinite(existingMs) &&
-    Math.floor(submittedMs / 60_000) === Math.floor(existingMs / 60_000)
-  ) {
-    return existingIso;
+): { iso: string; preserved: boolean } {
+  if (existingIso && Number.isFinite(Date.parse(existingIso))) {
+    const existingWall = wallTimeInTimeZone(existingIso, timeZone);
+    if (existingWall.date === date && existingWall.time === time) {
+      return { iso: existingIso, preserved: true };
+    }
   }
-  return submittedIso;
+  return { iso: zonedWallTimeToIso(date, time, timeZone), preserved: false };
 }
 
 function resolveWindow(
@@ -185,14 +195,18 @@ function resolveWindow(
   existingWindow: { clockedInAt: string; clockedOutAt: string }
 ) {
   try {
-    const clockedInAt = preserveInstantIfSameMinute(
-      zonedWallTimeToIso(input.startDate, input.startTime, timeZone),
+    const clockedInAt = resolveEndpointInstant(
+      input.startDate,
+      input.startTime,
+      timeZone,
       existingWindow.clockedInAt
-    );
-    const clockedOutAt = preserveInstantIfSameMinute(
-      zonedWallTimeToIso(input.endDate, input.endTime, timeZone),
+    ).iso;
+    const clockedOutAt = resolveEndpointInstant(
+      input.endDate,
+      input.endTime,
+      timeZone,
       existingWindow.clockedOutAt
-    );
+    ).iso;
     const duration = Date.parse(clockedOutAt) - Date.parse(clockedInAt);
     if (duration <= 0 || duration > MAX_SHIFT_DURATION_MS) throw new Error('Invalid duration');
     return { clockedInAt, clockedOutAt };
@@ -212,39 +226,70 @@ function resolveBreaks(
   existingBreaks: ReadonlyArray<EmployeeShiftCorrectionBreak>
 ): EmployeeShiftCorrectionBreak[] {
   const existingById = new Map(existingBreaks.map(item => [item.id, item] as const));
+  const windowStartMs = Date.parse(window.clockedInAt);
+  const windowEndMs = Date.parse(window.clockedOutAt);
   try {
     const breaks = input.breaks.map(item => {
       const existing = item.id ? existingById.get(item.id) : undefined;
-      const startedAt = preserveInstantIfSameMinute(
-        zonedWallTimeToIso(item.startDate, item.startTime, timeZone),
+      const start = resolveEndpointInstant(
+        item.startDate,
+        item.startTime,
+        timeZone,
         existing?.startedAt
       );
-      const endedAt = preserveInstantIfSameMinute(
-        zonedWallTimeToIso(item.endDate, item.endTime, timeZone),
-        existing?.endedAt
-      );
-      if (startedAt < window.clockedInAt || endedAt > window.clockedOutAt || endedAt <= startedAt) {
+      const end = resolveEndpointInstant(item.endDate, item.endTime, timeZone, existing?.endedAt);
+      let startedAt = start.iso;
+      let endedAt = end.iso;
+      let startMs = Date.parse(startedAt);
+      let endMs = Date.parse(endedAt);
+
+      // Align same-minute sub-minute collisions to the shift window without mutating the window.
+      if (!start.preserved && startMs < windowStartMs && sameUtcMinute(startMs, windowStartMs)) {
+        startedAt = window.clockedInAt;
+        startMs = windowStartMs;
+      }
+      if (endMs > windowEndMs && sameUtcMinute(endMs, windowEndMs)) {
+        endedAt = window.clockedOutAt;
+        endMs = windowEndMs;
+      }
+      if (startMs < windowStartMs || endMs > windowEndMs || endMs <= startMs) {
         throw new Error('Break outside shift');
       }
       return {
         id: existing ? existing.id : nanoid(),
         startedAt,
         endedAt,
+        startMs,
+        endMs,
+        startedPreserved: start.preserved,
       };
     });
-    breaks.sort(
-      (left, right) =>
-        left.startedAt.localeCompare(right.startedAt) || left.id.localeCompare(right.id)
-    );
     if (new Set(breaks.map(item => item.id)).size !== breaks.length) {
       throw new Error('Duplicate break id');
     }
+    breaks.sort(
+      (left, right) =>
+        Math.floor(left.startMs / 60_000) - Math.floor(right.startMs / 60_000) ||
+        left.endMs - right.endMs ||
+        left.startMs - right.startMs ||
+        left.id.localeCompare(right.id)
+    );
     for (let index = 1; index < breaks.length; index += 1) {
-      if (breaks[index]!.startedAt < breaks[index - 1]!.endedAt) {
+      const previous = breaks[index - 1]!;
+      const current = breaks[index]!;
+      if (
+        !current.startedPreserved &&
+        current.startMs < previous.endMs &&
+        sameUtcMinute(current.startMs, previous.endMs)
+      ) {
+        current.startedAt = previous.endedAt;
+        current.startMs = previous.endMs;
+      }
+      if (current.endMs <= current.startMs || current.startMs < previous.endMs) {
         throw new Error('Overlapping breaks');
       }
     }
-    return breaks;
+    return breaks.map(({ id, startedAt, endedAt }) => ({ id, startedAt, endedAt }));
   } catch {
     throwServerError({
       trpcCode: 'BAD_REQUEST',

@@ -134,14 +134,22 @@ export function zonedWallTimeToIso(date: string, time: string, timeZone: string)
   return createScheduleWallTimeResolver(timeZone)(date, time);
 }
 
-/** Return YYYY-MM-DD for an instant in a frozen schedule timezone. */
-export function calendarDateInTimeZone(iso: string, timeZone: string): string {
+/** Return YYYY-MM-DD and HH:mm for an instant in a frozen schedule timezone. */
+export function wallTimeInTimeZone(iso: string, timeZone: string): { date: string; time: string } {
   const instant = Date.parse(iso);
   if (!Number.isFinite(instant)) throw new Error('Invalid schedule instant');
   const parts = partsAt(instant, createWallTimeFormatter(timeZone));
-  return `${String(parts.year).padStart(4, '0')}-${String(parts.month).padStart(2, '0')}-${String(
-    parts.day
-  ).padStart(2, '0')}`;
+  return {
+    date: `${String(parts.year).padStart(4, '0')}-${String(parts.month).padStart(2, '0')}-${String(
+      parts.day
+    ).padStart(2, '0')}`,
+    time: `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`,
+  };
+}
+
+/** Return YYYY-MM-DD for an instant in a frozen schedule timezone. */
+export function calendarDateInTimeZone(iso: string, timeZone: string): string {
+  return wallTimeInTimeZone(iso, timeZone).date;
 }
 
 /** Calendar-day arithmetic that never inherits the host machine timezone. */

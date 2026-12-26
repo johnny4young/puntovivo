@@ -3,6 +3,7 @@ import {
   addCalendarDays,
   calendarDateInTimeZone,
   createScheduleWallTimeResolver,
+  wallTimeInTimeZone,
   zonedWallTimeToIso,
 } from './timezone.js';
 
@@ -12,6 +13,10 @@ describe('labor timezone conversion', () => {
       '2026-07-20T13:30:00.000Z'
     );
     expect(calendarDateInTimeZone('2026-07-21T02:00:00.000Z', 'America/Bogota')).toBe('2026-07-20');
+    expect(wallTimeInTimeZone('2026-04-05T03:30:15.000Z', 'America/Santiago')).toEqual({
+      date: '2026-04-04',
+      time: '23:30',
+    });
   });
 
   it('rejects impossible calendar dates and DST gaps', () => {
