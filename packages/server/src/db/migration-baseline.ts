@@ -237,8 +237,9 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         // 0120 alters it, 0121 rebuilds account_recovery_codes for batches,
         // 0122 rebuilds it again with emergency columns and checks,
         // 0123 reindexes sale_return_payment_allocations and store_credit_movements,
-        // 0124 scrubs delivery_orders copies of anonymized customers, and 0126 alters
-        // customers and customer_ledger_entries.
+        // 0124 scrubs delivery_orders copies of anonymized customers, 0126 alters
+        // customers and customer_ledger_entries, 0127 alters cash_sessions, and
+        // 0128 alters inventory_count_sessions and inventory_count_lines.
         '0096_account_recovery_codes',
         '0097_fiscal_numbering_ranges',
         '0098_drop_desktop_sync_config',
@@ -271,6 +272,7 @@ export function ensureMigrationBaseline(sqlite: Database.Database, migrationsFol
         '0125_unique_product_barcodes',
         '0126_customer_credit_due_dates',
         '0127_cash_session_cashier_note',
+        '0128_inventory_count_partial_and_cancel',
       ].includes(entry.tag)
     ) {
       // A later marker skips every earlier entry in Drizzle. The exact

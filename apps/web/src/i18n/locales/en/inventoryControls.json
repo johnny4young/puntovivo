@@ -36,6 +36,31 @@
     "rejectReason": "Reason for rejection",
     "rejectPlaceholder": "Explain what must be recounted",
     "rejectedReason": "Rejection reason",
+    "cancel": "Cancel count",
+    "cancelRemaining": "Cancel remaining lines",
+    "cancelReason": "Cancellation reason",
+    "cancelPlaceholder": "Explain why remaining lines are being cancelled",
+    "cancelledReason": "Cancellation reason",
+    "recountPendingBadge_one": "{{count}} to recount",
+    "recountPendingBadge_other": "{{count}} to recount",
+    "recountBannerTitle_one": "{{count}} product requires recount",
+    "recountBannerTitle_other": "{{count}} products require recount",
+    "reconfirmRequired": "Initial save failed; reconfirm before submitting.",
+    "reconfirmAction": "Reconfirm",
+    "lineStatuses": {
+      "pending": "Pending",
+      "approved": "Approved",
+      "recount_required": "Recount",
+      "cancelled": "Cancelled"
+    },
+    "recountReason": {
+      "INVENTORY_COUNT_BALANCE_CHANGED": "Stock changed at this site; recount or cancel this line.",
+      "INVENTORY_COUNT_IDENTITY_CHANGED": "Lots or serials changed; recount or cancel this line.",
+      "INVENTORY_COUNT_CATALOG_CHANGED": "Product or base unit changed; review catalog or cancel this line.",
+      "INVENTORY_COUNT_VALUE_CHANGED": "Valuation basis does not match; review stock or cancel this line.",
+      "INVENTORY_COUNT_IDENTITY_TRACKING_REQUIRED": "Product tracking changed; cancel this line and start a new count.",
+      "default": "This line changed during the count; recount or cancel it."
+    },
     "loading": "Loading counts...",
     "empty": "No counts have been started for this site.",
     "open": "Open",
@@ -55,7 +80,8 @@
       "counting": "Counting",
       "submitted": "Awaiting approval",
       "approved": "Approved",
-      "rejected": "Rejected"
+      "rejected": "Rejected",
+      "cancelled": "Cancelled"
     },
     "toast": {
       "createSuccess": "Blind count started",
@@ -66,8 +92,13 @@
       "submitError": "Unable to submit count",
       "approveSuccess": "Count approved and stock reconciled",
       "approveError": "Unable to approve count",
+      "partialApproveTitle": "Partial approval applied",
+      "partialApproveDescription": "Approved: {{approved}} · To recount: {{recount}}.",
       "rejectSuccess": "Count rejected without changing stock",
-      "rejectError": "Unable to reject count"
+      "rejectError": "Unable to reject count",
+      "cancelSuccess": "Count cancelled without changing stock",
+      "cancelRemainingSuccess": "Remaining lines cancelled; approved lines were kept",
+      "cancelError": "Unable to cancel count"
     },
     "identities": {
       "serialHelp": "Scan or enter one serial number per line. Count only unreserved stock at this site. Unknown units require a receipt.",

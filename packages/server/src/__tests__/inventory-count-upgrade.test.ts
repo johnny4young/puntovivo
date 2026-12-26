@@ -52,7 +52,7 @@ describe('inventory count identity upgrade', () => {
           INSERT INTO users(id,tenant_id,name,email,password_hash,role) VALUES ('admin','tenant','Admin','count@example.test','unused','admin');
           INSERT INTO units(id,tenant_id,name,abbreviation) VALUES ('unit','tenant','Unit','UND');
           INSERT INTO products(id,tenant_id,name,sku,price,price2,price3,cost,initial_cost) VALUES ('product','tenant','Product','SKU',10,10,10,4,4);
-          INSERT INTO inventory_count_sessions(id,tenant_id,site_id,status,created_by) VALUES ('count','tenant','site','approved','admin');
+          INSERT INTO inventory_count_sessions(id,tenant_id,site_id,status,created_by,approved_by,approved_at) VALUES ('count','tenant','site','approved','admin','admin','2026-09-01T12:00:00.000Z');
           INSERT INTO inventory_count_lines(id,tenant_id,session_id,product_id,unit_id,expected_quantity,counted_quantity,discrepancy) VALUES ('line','tenant','count','product','unit',2,1,-1);
           INSERT INTO inventory_lots(id,tenant_id,site_id,product_id,lot_number,on_hand,unit_cost,status) VALUES ('lot','tenant','site','product','LOT',2,4,'recalled');
           INSERT INTO product_serials(id,tenant_id,current_site_id,product_id,serial_number,status,unit_cost) VALUES ('serial','tenant','site','product','SERIAL','returned',4);
@@ -94,11 +94,14 @@ describe('inventory count identity upgrade', () => {
         expect(
           sql
             .prepare(
-              'SELECT tracking_mode,expected_quantity,counted_quantity,discrepancy FROM inventory_count_lines'
+              'SELECT tracking_mode,status,approved_by,approved_at,expected_quantity,counted_quantity,discrepancy FROM inventory_count_lines'
             )
             .get()
         ).toEqual({
           tracking_mode: 'aggregate',
+          status: 'approved',
+          approved_by: 'admin',
+          approved_at: '2026-09-01T12:00:00.000Z',
           expected_quantity: 2,
           counted_quantity: 1,
           discrepancy: -1,

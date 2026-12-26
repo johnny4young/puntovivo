@@ -180,6 +180,7 @@ Adding to this list requires a superseding ADR or a documented amendment here.
 - `inventory.submitCountSession`
 - `inventory.approveCountSession`
 - `inventory.rejectCountSession`
+- `inventory.cancelCountSession`
 - `transfers.create`
 - `transfers.receive`
 - `transfers.void`

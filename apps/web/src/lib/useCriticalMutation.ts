@@ -105,6 +105,7 @@ export type CriticalCommandPath =
   | 'inventory.submitCountSession'
   | 'inventory.approveCountSession'
   | 'inventory.rejectCountSession'
+  | 'inventory.cancelCountSession'
   | 'transfers.create'
   | 'transfers.receive'
   | 'transfers.void'

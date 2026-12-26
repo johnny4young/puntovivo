@@ -6,6 +6,7 @@ import { nanoid } from 'nanoid';
 
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase, type DatabaseInstance } from '../db/index.js';
+import { rawSqliteClient } from '../db/raw-client.js';
 import { __withExpectedTestLogs } from '../logging/logger.js';
 import {
   auditLogs,
@@ -375,7 +376,7 @@ describe('blind inventory counts and retail replenishment', () => {
       .from(inventoryCountLines)
       .where(eq(inventoryCountLines.sessionId, created.id))
       .all();
-    expect(storedLines.every(line => line.syncVersion === 3)).toBe(true);
+    expect(storedLines.every(line => line.syncVersion === 4)).toBe(true);
     expect(
       await db
         .select()
@@ -441,11 +442,11 @@ describe('blind inventory counts and retail replenishment', () => {
   });
 
   it.each(['catalog cost', 'other-site activity'] as const)(
-    'rejects count approval after its global value basis changes (%s)',
+    'aprueba el conteo usando valoración en vivo aunque cambie la base global en otra sede (%s)',
     async change => {
       const product = await seedProduct({ onHand: 3.001 });
       db.insert(inventoryBalances)
-        .values({ id: nanoid(), tenantId, siteId: secondSiteId, productId: product.id, onHand: 0 })
+        .values({ id: nanoid(), tenantId, siteId: secondSiteId, productId: product.id, onHand: 2 })
         .run();
       const created = await caller().inventory.createCountSession({
         siteId,
@@ -464,38 +465,50 @@ describe('blind inventory counts and retail replenishment', () => {
       });
       if (change === 'catalog cost') {
         const row = db.select().from(products).where(eq(products.id, product.id)).get()!;
-        await caller().products.update({ id: product.id, version: row.version, cost: 1 });
+        await caller().products.update({ id: product.id, version: row.version, cost: 6 });
       } else {
-        for (const delta of [1, -1])
-          db.transaction(tx =>
-            applyInventoryBalanceDelta(tx as unknown as DatabaseInstance, {
-              tenantId,
-              siteId: secondSiteId,
-              productId: product.id,
-              delta,
-            })
-          );
+        db.transaction(tx =>
+          applyInventoryBalanceDelta(tx as unknown as DatabaseInstance, {
+            tenantId,
+            siteId: secondSiteId,
+            productId: product.id,
+            delta: -1,
+          })
+        );
       }
-      const before = db
-        .select()
-        .from(inventoryBalances)
-        .where(eq(inventoryBalances.productId, product.id))
-        .all();
-      await expect(
-        caller().inventory.approveCountSession({ id: submitted.id, version: submitted.version })
-      ).rejects.toMatchObject({
-        cause: { errorCode: 'INVENTORY_COUNT_VALUE_CHANGED' },
+      const approved = await caller().inventory.approveCountSession({
+        id: submitted.id,
+        version: submitted.version,
       });
-      expect(
-        db.select().from(inventoryBalances).where(eq(inventoryBalances.productId, product.id)).all()
-      ).toEqual(before);
-      expect(
-        db
-          .select()
-          .from(inventoryCountSessions)
-          .where(eq(inventoryCountSessions.id, submitted.id))
-          .get()?.status
-      ).toBe('submitted');
+      expect(approved.status).toBe('approved');
+      expect(approved.lines[0]?.status).toBe('approved');
+      const siteBalance = db
+        .select({ onHand: inventoryBalances.onHand })
+        .from(inventoryBalances)
+        .where(
+          and(
+            eq(inventoryBalances.tenantId, tenantId),
+            eq(inventoryBalances.siteId, siteId),
+            eq(inventoryBalances.productId, product.id)
+          )
+        )
+        .get();
+      const secondBalance = db
+        .select({ onHand: inventoryBalances.onHand })
+        .from(inventoryBalances)
+        .where(
+          and(
+            eq(inventoryBalances.tenantId, tenantId),
+            eq(inventoryBalances.siteId, secondSiteId),
+            eq(inventoryBalances.productId, product.id)
+          )
+        )
+        .get();
+      expect(siteBalance?.onHand).toBe(2);
+      const expectedTotal = change === 'catalog cost' ? 4 : 3;
+      expect((siteBalance?.onHand ?? 0) + (secondBalance?.onHand ?? 0)).toBe(expectedTotal);
+      const prodAfter = db.select().from(products).where(eq(products.id, product.id)).get()!;
+      expect(prodAfter.valuationQuantity).toBe(expectedTotal);
       expect(
         db
           .select()
@@ -507,12 +520,12 @@ describe('blind inventory counts and retail replenishment', () => {
             )
           )
           .all()
-      ).toEqual([]);
+      ).toHaveLength(1);
     }
   );
 
-  it.each(['external cents', 'missing legacy basis'] as const)(
-    'rejects a count with unverifiable frozen valuation (%s)',
+  it.each(['valuation mismatch', 'missing legacy basis'] as const)(
+    'devuelve a reconteo una línea con valoración global corrupta o sin base (%s)',
     async corruption => {
       const product = await seedProduct({ onHand: 3.001 });
       const created = await caller().inventory.createCountSession({
@@ -531,9 +544,9 @@ describe('blind inventory counts and retail replenishment', () => {
         id: saved.id,
         version: saved.version,
       });
-      if (corruption === 'external cents')
+      if (corruption === 'valuation mismatch')
         db.update(products)
-          .set({ inventoryValueCents: 1201, cogsValueCents: 1200, valuationQuantity: 3.001 })
+          .set({ inventoryValueCents: 1200, cogsValueCents: 1200, valuationQuantity: 9 })
           .where(eq(products.id, product.id))
           .run();
       else
@@ -547,16 +560,21 @@ describe('blind inventory counts and retail replenishment', () => {
           })
           .where(eq(inventoryCountLines.id, created.lines[0]!.id))
           .run();
-      await expect(
-        caller().inventory.approveCountSession({ id: submitted.id, version: submitted.version })
-      ).rejects.toMatchObject({ cause: { errorCode: 'INVENTORY_COUNT_VALUE_CHANGED' } });
-      expect(
-        db
-          .select()
-          .from(inventoryCountSessions)
-          .where(eq(inventoryCountSessions.id, submitted.id))
-          .get()?.status
-      ).toBe('submitted');
+      const returned = await caller().inventory.approveCountSession({
+        id: submitted.id,
+        version: submitted.version,
+      });
+      expect(returned).toMatchObject({
+        status: 'counting',
+        approvedLineCount: 0,
+        recountLineCount: 1,
+      });
+      expect(returned.lines[0]).toMatchObject({
+        status: 'recount_required',
+        recountReasonCode: 'INVENTORY_COUNT_VALUE_CHANGED',
+        countedQuantity: null,
+        expectedQuantity: null,
+      });
       expect(
         db.select().from(inventoryBalances).where(eq(inventoryBalances.productId, product.id)).get()
           ?.onHand
@@ -694,12 +712,20 @@ describe('blind inventory counts and retail replenishment', () => {
         )
       );
 
-    await expect(
-      caller().inventory.approveCountSession({ id: created.id, version: submitted.version })
-    ).rejects.toMatchObject({ cause: { errorCode: 'INVENTORY_COUNT_BALANCE_CHANGED' } });
-    expect(await caller().inventory.getCountSession({ id: created.id })).toMatchObject({
-      status: 'submitted',
+    const returned = await caller().inventory.approveCountSession({
+      id: created.id,
       version: submitted.version,
+    });
+    expect(returned).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 0,
+      recountLineCount: 1,
+    });
+    expect(returned.lines[0]).toMatchObject({
+      status: 'recount_required',
+      recountReasonCode: 'INVENTORY_COUNT_BALANCE_CHANGED',
+      countedQuantity: null,
+      expectedQuantity: null,
     });
     expect(
       await db
@@ -719,7 +745,7 @@ describe('blind inventory counts and retail replenishment', () => {
     ).toHaveLength(0);
   });
 
-  it('rejects net-zero stock activity that occurred while counting', async () => {
+  it('devuelve a reconteo una actividad con saldo neto cero ocurrida mientras se contaba', async () => {
     const product = await seedProduct({ name: 'Net-zero activity item', onHand: 5 });
     const created = await caller().inventory.createCountSession({
       siteId,
@@ -767,15 +793,22 @@ describe('blind inventory counts and retail replenishment', () => {
         )
         .get()
     ).toEqual({ onHand: 5, version: 2 });
-    await expect(
-      caller().inventory.approveCountSession({
-        id: submitted.id,
-        version: submitted.version,
-      })
-    ).rejects.toMatchObject({ cause: { errorCode: 'INVENTORY_COUNT_BALANCE_CHANGED' } });
+    const returned = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(returned).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 0,
+      recountLineCount: 1,
+    });
+    expect(returned.lines[0]).toMatchObject({
+      status: 'recount_required',
+      recountReasonCode: 'INVENTORY_COUNT_BALANCE_CHANGED',
+    });
   });
 
-  it('rejects approval when the counted base-unit identity changed', async () => {
+  it('devuelve a reconteo cuando cambia la unidad base del producto contado', async () => {
     const product = await seedProduct({ name: 'Unit drift item', onHand: 4 });
     const created = await caller().inventory.createCountSession({
       siteId,
@@ -802,19 +835,19 @@ describe('blind inventory counts and retail replenishment', () => {
       .set({ isBase: false, updatedAt: new Date().toISOString() })
       .where(eq(unitXProduct.productId, product.id));
 
-    await expect(
-      caller().inventory.approveCountSession({
-        id: submitted.id,
-        version: submitted.version,
-      })
-    ).rejects.toMatchObject({ cause: { errorCode: 'INVENTORY_COUNT_CATALOG_CHANGED' } });
-    expect(
-      await db
-        .select({ status: inventoryCountSessions.status })
-        .from(inventoryCountSessions)
-        .where(eq(inventoryCountSessions.id, submitted.id))
-        .get()
-    ).toEqual({ status: 'submitted' });
+    const returned = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(returned).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 0,
+      recountLineCount: 1,
+    });
+    expect(returned.lines[0]).toMatchObject({
+      status: 'recount_required',
+      recountReasonCode: 'INVENTORY_COUNT_CATALOG_CHANGED',
+    });
     expect(
       await db
         .select({ onHand: inventoryBalances.onHand })
@@ -1388,5 +1421,654 @@ describe('blind inventory counts and retail replenishment', () => {
     const suggestion = suggestions.items.find(item => item.productId === product.id);
     expect(suggestion).toBeDefined();
     expect(suggestion?.unitCost).toBe(11.5);
+  });
+
+  it('aprueba 19 productos válidos y devuelve solo el afectado a reconteo en un conteo de 20', async () => {
+    const seeded = await Promise.all(
+      Array.from({ length: 20 }, (_, idx) =>
+        seedProduct({ name: `Artículo parcial ${String(idx + 1).padStart(2, '0')}`, onHand: 10 })
+      )
+    );
+    const created = await caller().inventory.createCountSession({
+      siteId,
+      productIds: seeded.map(item => item.id),
+    });
+    const affectedProduct = seeded[19]!;
+    const zeroVarianceProduct = seeded[0]!;
+    const saved = await caller().inventory.saveCountSession({
+      id: created.id,
+      version: created.version,
+      lines: created.lines.map(line => ({
+        lineId: line.id,
+        version: line.version,
+        countedQuantity: line.productId === zeroVarianceProduct.id ? 10 : 8,
+      })),
+    });
+    const submitted = await caller().inventory.submitCountSession({
+      id: saved.id,
+      version: saved.version,
+    });
+
+    applyInventoryBalanceDelta(db, {
+      tenantId,
+      siteId,
+      productId: affectedProduct.id,
+      delta: -2,
+    });
+
+    const partial = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(partial).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 19,
+      recountLineCount: 1,
+      cancelledLineCount: 0,
+    });
+    const zeroLine = partial.lines.find(l => l.productId === zeroVarianceProduct.id)!;
+    expect(zeroLine).toMatchObject({ status: 'approved', expectedQuantity: 10, discrepancy: 0 });
+    const affectedLine = partial.lines.find(l => l.productId === affectedProduct.id)!;
+    expect(affectedLine).toMatchObject({
+      status: 'recount_required',
+      recountReasonCode: 'INVENTORY_COUNT_BALANCE_CHANGED',
+      countedQuantity: null,
+      expectedQuantity: null,
+      discrepancy: null,
+    });
+
+    // Blindness in sync_outbox for recount_required line
+    const recountOutbox = db
+      .select()
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, tenantId),
+          eq(syncOutbox.entityType, 'inventory_count_lines'),
+          eq(syncOutbox.entityId, affectedLine.id)
+        )
+      )
+      .all()
+      .at(-1);
+    expect(recountOutbox?.payload).not.toHaveProperty('expectedQuantity');
+    expect(recountOutbox?.payload).not.toHaveProperty('discrepancy');
+
+    // Prior-round audit evidence preserved
+    const round1Audit = db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.action, 'inventory.count.approve'),
+          eq(auditLogs.resourceId, created.id)
+        )
+      )
+      .all()
+      .at(-1);
+    expect(round1Audit?.after).toEqual({ status: 'counting' });
+    expect(round1Audit?.metadata).toMatchObject({
+      partial: true,
+      approvedLineCount: 19,
+      recountLineCount: 1,
+      recountLines: [
+        expect.objectContaining({
+          lineId: affectedLine.id,
+          productId: affectedProduct.id,
+          reasonCode: 'INVENTORY_COUNT_BALANCE_CHANGED',
+          previousExpectedQuantity: 10,
+          previousCountedQuantity: 8,
+        }),
+      ],
+    });
+
+    // Already-approved lines cannot be edited, and approved products are released for a new count
+    await expect(
+      caller().inventory.saveCountSession({
+        id: partial.id,
+        version: partial.version,
+        lines: [{ lineId: zeroLine.id, version: zeroLine.version, countedQuantity: 9 }],
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'INVENTORY_COUNT_INVALID_STATUS' } });
+
+    const newCountForApproved = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [zeroVarianceProduct.id],
+    });
+    expect(newCountForApproved.status).toBe('counting');
+    await caller().inventory.cancelCountSession({
+      id: newCountForApproved.id,
+      version: newCountForApproved.version,
+      reason: 'Limpieza de prueba de liberación',
+    });
+
+    // Round 2: recount only the affected line (live stock is 8, counted 7 -> -1)
+    const recounted = await caller().inventory.saveCountSession({
+      id: partial.id,
+      version: partial.version,
+      lines: [{ lineId: affectedLine.id, version: affectedLine.version, countedQuantity: 7 }],
+    });
+    const resubmitted = await caller().inventory.submitCountSession({
+      id: recounted.id,
+      version: recounted.version,
+    });
+    // Reject blocked once any line is already approved
+    await expect(
+      caller().inventory.rejectCountSession({
+        id: resubmitted.id,
+        version: resubmitted.version,
+        reason: 'Intento de rechazo bloqueado',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'INVENTORY_COUNT_INVALID_STATUS' } });
+
+    const completed = await caller().inventory.approveCountSession({
+      id: resubmitted.id,
+      version: resubmitted.version,
+    });
+    expect(completed).toMatchObject({
+      status: 'approved',
+      approvedLineCount: 20,
+      recountLineCount: 0,
+    });
+    expect(
+      db
+        .select({ onHand: inventoryBalances.onHand })
+        .from(inventoryBalances)
+        .where(
+          and(
+            eq(inventoryBalances.siteId, siteId),
+            eq(inventoryBalances.productId, affectedProduct.id)
+          )
+        )
+        .get()?.onHand
+    ).toBe(7);
+    // Exactly 19 movements (18 from round 1 + 1 from round 2; zero-variance had 0)
+    expect(
+      db
+        .select()
+        .from(inventoryMovements)
+        .where(eq(inventoryMovements.reference, `inventory-count:${created.id}`))
+        .all()
+    ).toHaveLength(19);
+  });
+
+  it('toma la instantánea al guardar por primera vez y no reescribe la base en ediciones posteriores', async () => {
+    const prodA = await seedProduct({ name: 'Producto instantánea A', onHand: 10 });
+    const prodB = await seedProduct({ name: 'Producto instantánea B', onHand: 10 });
+    const created = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [prodA.id, prodB.id],
+    });
+    const lineA = created.lines.find(l => l.productId === prodA.id)!;
+    const lineB = created.lines.find(l => l.productId === prodB.id)!;
+
+    // Count A first
+    const afterA = await caller().inventory.saveCountSession({
+      id: created.id,
+      version: created.version,
+      lines: [{ lineId: lineA.id, version: lineA.version, countedQuantity: 9 }],
+    });
+    // Mutate B BEFORE counting B -> should still approve cleanly when B is counted!
+    applyInventoryBalanceDelta(db, { tenantId, siteId, productId: prodB.id, delta: -3 });
+    const afterB = await caller().inventory.saveCountSession({
+      id: afterA.id,
+      version: afterA.version,
+      lines: [
+        {
+          lineId: lineB.id,
+          version: afterA.lines.find(l => l.id === lineB.id)!.version,
+          countedQuantity: 7,
+        },
+      ],
+    });
+    const submitted = await caller().inventory.submitCountSession({
+      id: afterB.id,
+      version: afterB.version,
+    });
+    const approved = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(approved.status).toBe('approved');
+    expect(approved.lines.find(l => l.productId === prodB.id)).toMatchObject({
+      expectedQuantity: 7,
+      countedQuantity: 7,
+      discrepancy: 0,
+    });
+
+    // Editing a typo on an already-saved line must NOT rebase its snapshot after a sale
+    const prodC = await seedProduct({ name: 'Producto sin rebasado C', onHand: 10 });
+    const c2 = await caller().inventory.createCountSession({ siteId, productIds: [prodC.id] });
+    const s1 = await caller().inventory.saveCountSession({
+      id: c2.id,
+      version: c2.version,
+      lines: [{ lineId: c2.lines[0]!.id, version: c2.lines[0]!.version, countedQuantity: 8 }],
+    });
+    // Sale happens AFTER C was saved
+    applyInventoryBalanceDelta(db, { tenantId, siteId, productId: prodC.id, delta: -1 });
+    // Operator fixes typo 8 -> 9 on already-saved pending line
+    const s2 = await caller().inventory.saveCountSession({
+      id: s1.id,
+      version: s1.version,
+      lines: [{ lineId: s1.lines[0]!.id, version: s1.lines[0]!.version, countedQuantity: 9 }],
+    });
+    const sub2 = await caller().inventory.submitCountSession({ id: s2.id, version: s2.version });
+    const res2 = await caller().inventory.approveCountSession({
+      id: sub2.id,
+      version: sub2.version,
+    });
+    expect(res2.status).toBe('counting');
+    expect(res2.lines[0]).toMatchObject({
+      status: 'recount_required',
+      recountReasonCode: 'INVENTORY_COUNT_BALANCE_CHANGED',
+    });
+  });
+
+  it('aisla fallos de valoración durante la aplicación mediante SAVEPOINT por línea', async () => {
+    const healthy = await seedProduct({ name: 'Producto sano savepoint', onHand: 5 });
+    const broken = await seedProduct({ name: 'Producto pozo inconsistente', onHand: -1 });
+    // Negative stock whose valuation pool does not zero out when counting 0 triggers
+    // an apply-time INVENTORY_VALUE_CHANGED inside applyProductValueDelta.
+    db.update(products)
+      .set({ inventoryValueCents: -1000, cogsValueCents: -1000, valuationQuantity: -1 })
+      .where(eq(products.id, broken.id))
+      .run();
+
+    const created = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [healthy.id, broken.id],
+    });
+    const saved = await caller().inventory.saveCountSession({
+      id: created.id,
+      version: created.version,
+      lines: created.lines.map(line => ({
+        lineId: line.id,
+        version: line.version,
+        countedQuantity: line.productId === broken.id ? 0 : 4,
+      })),
+    });
+    const submitted = await caller().inventory.submitCountSession({
+      id: saved.id,
+      version: saved.version,
+    });
+    const result = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(result).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 1,
+      recountLineCount: 1,
+    });
+    expect(result.lines.find(l => l.productId === healthy.id)?.status).toBe('approved');
+    expect(result.lines.find(l => l.productId === broken.id)).toMatchObject({
+      status: 'recount_required',
+      recountReasonCode: 'INVENTORY_COUNT_VALUE_CHANGED',
+    });
+    expect(
+      db
+        .select({ onHand: inventoryBalances.onHand })
+        .from(inventoryBalances)
+        .where(
+          and(eq(inventoryBalances.siteId, siteId), eq(inventoryBalances.productId, healthy.id))
+        )
+        .get()?.onHand
+    ).toBe(4);
+    expect(
+      db
+        .select({ onHand: inventoryBalances.onHand })
+        .from(inventoryBalances)
+        .where(
+          and(eq(inventoryBalances.siteId, siteId), eq(inventoryBalances.productId, broken.id))
+        )
+        .get()?.onHand
+    ).toBe(-1);
+  });
+
+  it('cancela un conteo incompleto desde counting preservando el modo ciego y liberando productos', async () => {
+    const prodA = await seedProduct({ name: 'Cancelable A', onHand: 10 });
+    const prodB = await seedProduct({ name: 'Cancelable B', onHand: 7 });
+    const created = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [prodA.id, prodB.id],
+    });
+    const saved = await caller().inventory.saveCountSession({
+      id: created.id,
+      version: created.version,
+      lines: [
+        { lineId: created.lines[0]!.id, version: created.lines[0]!.version, countedQuantity: 9 },
+      ],
+    });
+    const cancelled = await caller().inventory.cancelCountSession({
+      id: saved.id,
+      version: saved.version,
+      reason: 'Conteo interrumpido por recepción de camión',
+    });
+    expect(cancelled).toMatchObject({
+      status: 'cancelled',
+      cancellationReason: 'Conteo interrumpido por recepción de camión',
+      discrepancyLineCount: null,
+      cancelledLineCount: 2,
+    });
+    for (const line of cancelled.lines) {
+      expect(line.status).toBe('cancelled');
+      expect(line.expectedQuantity).toBeNull();
+      expect(line.discrepancy).toBeNull();
+    }
+    const listRow = (
+      await caller().inventory.listCountSessions({ page: 1, perPage: 25, siteId })
+    ).items.find(item => item.id === cancelled.id);
+    expect(listRow).toMatchObject({
+      status: 'cancelled',
+      discrepancyLineCount: null,
+      cancelledLineCount: 2,
+    });
+    // Audit log recorded
+    const cancelAudit = db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.action, 'inventory.count.cancel'),
+          eq(auditLogs.resourceId, cancelled.id)
+        )
+      )
+      .get();
+    expect(cancelAudit).toMatchObject({
+      before: { status: 'counting' },
+      after: { status: 'cancelled' },
+    });
+    // Products can immediately enter a fresh count
+    const reopened = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [prodA.id, prodB.id],
+    });
+    expect(reopened.status).toBe('counting');
+    await caller().inventory.cancelCountSession({
+      id: reopened.id,
+      version: reopened.version,
+      reason: 'Cierre de verificación',
+    });
+  });
+
+  it('cancela líneas pendientes tras aprobación parcial y cierra la sesión como aprobada', async () => {
+    const prodA = await seedProduct({ name: 'Parcial aprobado A', onHand: 10 });
+    const prodB = await seedProduct({ name: 'Parcial cancelado B', onHand: 10 });
+    const created = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [prodA.id, prodB.id],
+    });
+    const saved = await caller().inventory.saveCountSession({
+      id: created.id,
+      version: created.version,
+      lines: created.lines.map(line => ({
+        lineId: line.id,
+        version: line.version,
+        countedQuantity: 8,
+      })),
+    });
+    const submitted = await caller().inventory.submitCountSession({
+      id: saved.id,
+      version: saved.version,
+    });
+    applyInventoryBalanceDelta(db, { tenantId, siteId, productId: prodB.id, delta: -1 });
+    const partial = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(partial).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 1,
+      recountLineCount: 1,
+    });
+
+    const closed = await caller().inventory.cancelCountSession({
+      id: partial.id,
+      version: partial.version,
+      reason: 'Se recontará en el siguiente turno',
+    });
+    expect(closed).toMatchObject({
+      status: 'approved',
+      approvedLineCount: 1,
+      cancelledLineCount: 1,
+      recountLineCount: 0,
+      cancellationReason: 'Se recontará en el siguiente turno',
+      discrepancyLineCount: 1,
+    });
+    expect(closed.lines.find(l => l.productId === prodA.id)).toMatchObject({
+      status: 'approved',
+      expectedQuantity: 10,
+      discrepancy: -2,
+    });
+    expect(closed.lines.find(l => l.productId === prodB.id)).toMatchObject({
+      status: 'cancelled',
+      expectedQuantity: null,
+      discrepancy: null,
+    });
+  });
+
+  it('mantiene idempotencia, concurrencia y rollback transaccional al aprobar y cancelar conteos', async () => {
+    const prod = await seedProduct({ name: 'Producto idempotente', onHand: 5 });
+    const created = await caller().inventory.createCountSession({ siteId, productIds: [prod.id] });
+    const cancelEnvelope = {
+      operationId: randomUUID(),
+      idempotencyKey: randomUUID(),
+      clientCreatedAt: new Date().toISOString(),
+    };
+    const firstCancel = await appRouter
+      .createCaller(fresh({ envelope: cancelEnvelope }))
+      .inventory.cancelCountSession({
+        id: created.id,
+        version: created.version,
+        reason: 'Cancelación idempotente',
+      });
+    const replayCancel = await appRouter
+      .createCaller(fresh({ envelope: cancelEnvelope }))
+      .inventory.cancelCountSession({
+        id: created.id,
+        version: created.version,
+        reason: 'Cancelación idempotente',
+      });
+    expect(replayCancel).toEqual(firstCancel);
+
+    // Concurrent approve with distinct keys: one succeeds, one conflicts, zero duplicate adjustments
+    const prod2 = await seedProduct({ name: 'Producto concurrente', onHand: 10 });
+    const c2 = await caller().inventory.createCountSession({ siteId, productIds: [prod2.id] });
+    const s2 = await caller().inventory.saveCountSession({
+      id: c2.id,
+      version: c2.version,
+      lines: [{ lineId: c2.lines[0]!.id, version: c2.lines[0]!.version, countedQuantity: 7 }],
+    });
+    const sub2 = await caller().inventory.submitCountSession({ id: s2.id, version: s2.version });
+    const [r1, r2] = await Promise.allSettled([
+      caller().inventory.approveCountSession({ id: sub2.id, version: sub2.version }),
+      caller().inventory.approveCountSession({ id: sub2.id, version: sub2.version }),
+    ]);
+    expect([r1.status, r2.status].sort()).toEqual(['fulfilled', 'rejected']);
+    expect(
+      db
+        .select()
+        .from(inventoryMovements)
+        .where(eq(inventoryMovements.reference, `inventory-count:${sub2.id}`))
+        .all()
+    ).toHaveLength(1);
+
+    // Failed command-envelope completion on cancelCountSession rolls back cleanly
+    const prod3 = await seedProduct({ name: 'Producto rollback cancelar', onHand: 6 });
+    const c3 = await caller().inventory.createCountSession({ siteId, productIds: [prod3.id] });
+    rawSqliteClient(db)!.exec(
+      "CREATE TRIGGER cancel_idem_fail BEFORE UPDATE ON idempotency_keys WHEN NEW.operation_kind = 'inventory.cancelCountSession' AND NEW.status = 'succeeded' BEGIN SELECT RAISE(ABORT, 'fallo simulado al completar cancelación'); END"
+    );
+    try {
+      await __withExpectedTestLogs(
+        [
+          { level: 'error', module: 'trpc-tracing', message: 'trpc procedure error' },
+          { level: 'error', module: 'observability', message: 'captured exception' },
+        ],
+        () =>
+          expect(
+            caller().inventory.cancelCountSession({
+              id: c3.id,
+              version: c3.version,
+              reason: 'Prueba de rollback',
+            })
+          ).rejects.toThrow('fallo simulado al completar cancelación')
+      );
+    } finally {
+      rawSqliteClient(db)!.exec('DROP TRIGGER cancel_idem_fail');
+    }
+    expect(
+      db
+        .select({ status: inventoryCountSessions.status })
+        .from(inventoryCountSessions)
+        .where(eq(inventoryCountSessions.id, c3.id))
+        .get()?.status
+    ).toBe('counting');
+    await caller().inventory.cancelCountSession({
+      id: c3.id,
+      version: c3.version,
+      reason: 'Limpieza final tras rollback',
+    });
+  });
+
+  it('limpia a null las cinco columnas de valoración cuando la instantánea falla al guardar o al recontar', async () => {
+    // 1. Drift valuation pool before first save so trySnapshotCountValue fails
+    const driftOnSaveProd = await seedProduct({
+      name: 'Producto valor desviado al guardar',
+      onHand: 10,
+    });
+    const sessionA = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [driftOnSaveProd.id],
+    });
+    const lineA = sessionA.lines[0]!;
+
+    db.update(inventoryBalances)
+      .set({ onHand: 12, version: 3 })
+      .where(
+        and(
+          eq(inventoryBalances.tenantId, tenantId),
+          eq(inventoryBalances.siteId, siteId),
+          eq(inventoryBalances.productId, driftOnSaveProd.id)
+        )
+      )
+      .run();
+    db.update(products)
+      .set({ inventoryValueCents: 4000, cogsValueCents: 4000, valuationQuantity: 99 })
+      .where(and(eq(products.id, driftOnSaveProd.id), eq(products.tenantId, tenantId)))
+      .run();
+
+    const savedA = await caller().inventory.saveCountSession({
+      id: sessionA.id,
+      version: sessionA.version,
+      lines: [{ lineId: lineA.id, version: lineA.version, countedQuantity: 12 }],
+    });
+    const storedAfterSave = db
+      .select({
+        expectedQuantity: inventoryCountLines.expectedQuantity,
+        expectedBalanceVersion: inventoryCountLines.expectedBalanceVersion,
+        expectedValuationVersion: inventoryCountLines.expectedValuationVersion,
+        expectedValuationQuantity: inventoryCountLines.expectedValuationQuantity,
+        expectedInventoryValueCents: inventoryCountLines.expectedInventoryValueCents,
+        expectedCogsValueCents: inventoryCountLines.expectedCogsValueCents,
+        cogsUnitCostSnapshot: inventoryCountLines.cogsUnitCostSnapshot,
+      })
+      .from(inventoryCountLines)
+      .where(eq(inventoryCountLines.id, lineA.id))
+      .get();
+    expect(storedAfterSave).toEqual({
+      expectedQuantity: 12,
+      expectedBalanceVersion: 3,
+      expectedValuationVersion: null,
+      expectedValuationQuantity: null,
+      expectedInventoryValueCents: null,
+      expectedCogsValueCents: null,
+      cogsUnitCostSnapshot: null,
+    });
+    await caller().inventory.cancelCountSession({
+      id: savedA.id,
+      version: savedA.version,
+      reason: 'Limpieza tras verificación de guardado',
+    });
+
+    // 2. Drift valuation pool before approval so recount refresh nulls all 5 valuation columns
+    const healthyProd = await seedProduct({ name: 'Producto sano para reconteo', onHand: 10 });
+    const driftOnRecountProd = await seedProduct({
+      name: 'Producto valor desviado al aprobar',
+      onHand: 10,
+    });
+    const sessionB = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [healthyProd.id, driftOnRecountProd.id],
+    });
+    const savedB = await caller().inventory.saveCountSession({
+      id: sessionB.id,
+      version: sessionB.version,
+      lines: sessionB.lines.map(line => ({
+        lineId: line.id,
+        version: line.version,
+        countedQuantity: 9,
+      })),
+    });
+    const submittedB = await caller().inventory.submitCountSession({
+      id: savedB.id,
+      version: savedB.version,
+    });
+
+    db.update(inventoryBalances)
+      .set({ onHand: 11, version: 4 })
+      .where(
+        and(
+          eq(inventoryBalances.tenantId, tenantId),
+          eq(inventoryBalances.siteId, siteId),
+          eq(inventoryBalances.productId, driftOnRecountProd.id)
+        )
+      )
+      .run();
+    db.update(products)
+      .set({ inventoryValueCents: 4000, cogsValueCents: 4000, valuationQuantity: 77 })
+      .where(and(eq(products.id, driftOnRecountProd.id), eq(products.tenantId, tenantId)))
+      .run();
+
+    const partialB = await caller().inventory.approveCountSession({
+      id: submittedB.id,
+      version: submittedB.version,
+    });
+    expect(partialB).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 1,
+      recountLineCount: 1,
+    });
+    const recountLineB = partialB.lines.find(l => l.productId === driftOnRecountProd.id)!;
+    const storedAfterRecount = db
+      .select({
+        status: inventoryCountLines.status,
+        expectedQuantity: inventoryCountLines.expectedQuantity,
+        expectedBalanceVersion: inventoryCountLines.expectedBalanceVersion,
+        expectedValuationVersion: inventoryCountLines.expectedValuationVersion,
+        expectedValuationQuantity: inventoryCountLines.expectedValuationQuantity,
+        expectedInventoryValueCents: inventoryCountLines.expectedInventoryValueCents,
+        expectedCogsValueCents: inventoryCountLines.expectedCogsValueCents,
+        cogsUnitCostSnapshot: inventoryCountLines.cogsUnitCostSnapshot,
+      })
+      .from(inventoryCountLines)
+      .where(eq(inventoryCountLines.id, recountLineB.id))
+      .get();
+    expect(storedAfterRecount).toEqual({
+      status: 'recount_required',
+      expectedQuantity: 11,
+      expectedBalanceVersion: 4,
+      expectedValuationVersion: null,
+      expectedValuationQuantity: null,
+      expectedInventoryValueCents: null,
+      expectedCogsValueCents: null,
+      cogsUnitCostSnapshot: null,
+    });
+    await caller().inventory.cancelCountSession({
+      id: partialB.id,
+      version: partialB.version,
+      reason: 'Limpieza tras verificación de reconteo',
+    });
   });
 });

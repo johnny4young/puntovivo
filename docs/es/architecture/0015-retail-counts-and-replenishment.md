@@ -19,22 +19,43 @@ sin decisión humana. Ignorar órdenes abiertas duplicaría sugerencias ya plane
 
 ### Agregado de conteo físico
 
-- `inventory_count_sessions` conserva ciclo/actor por sede;
-  `inventory_count_lines` congela producto, unidad base, saldo firmado exacto,
-  revisión monotónica y costo inicial. Saldo firmado permite corregir negativos
-  históricos; observación física sigue no negativa.
-- Leer oculta esperado, diferencia y costo. Enviar exige cantidad contada no
-  negativa en todas las líneas y congela diferencias para revisión.
-- Sesión/líneas usan versiones CAS. `BEGIN IMMEDIATE` serializa crear para no
-  contar dos veces simultáneamente un mismo producto/sede sin terminar.
-- Todo escritor avanza `inventory_balances.version`, separado de `sync_version`
-  de transporte. Aprobar relee saldo/revisión bajo reserva. Diferencia contra
-  apertura, o producto/unidad base inactivo/incompatible, bloquea. Vender y
-  devolver invalida aun con saldo neto igual; nunca rebasa observación sobre libro nuevo.
-- Aprobar escribe un registro físico `initial_inventory` por línea. Solo
-  diferencia no nula cambia `inventory_balances` y escribe ajuste. Estado,
-  evidencia, auditoría, sync manual, resultado e idempotencia confirman juntos.
-  Rechazar conserva evidencia sin stock.
+- `inventory_count_sessions` conserva ciclo, actores y cancelación por sede;
+  `inventory_count_lines` inicializa producto, unidad base, saldo firmado
+  exacto, revisión monotónica y costo al crear, y actualiza la instantánea viva
+  de la sede cuando el operador guarda por primera vez esa línea (o guarda un
+  reconteo). Ediciones posteriores sobre una línea `pending` ya guardada nunca
+  reescriben su instantánea. La ventana física entre contar en estante y
+  digitar en pantalla queda documentada como límite operativo cubierto por
+  reconteo si ocurre un movimiento en ese lapso.
+- Cada línea mantiene su estado (`pending`, `approved`, `recount_required`,
+  `cancelled`). El modo ciego opera por línea: `counting`, `recount_required`
+  y `cancelled` ocultan esperado, diferencia, costo y series no escaneadas tanto
+  en API como en `sync_outbox`. Enviar opera solo sobre líneas activas
+  (`pending`/`recount_required`) y congela sus diferencias para revisión.
+- Sesión y líneas usan versiones CAS y el modal web serializa los autoguardados
+  en una sola cola sin bloquear campos ni pisar borradores; si el primer
+  autoguardado falla, Enviar queda bloqueado hasta reconfirmación explícita.
+  `BEGIN IMMEDIATE` serializa la creación; líneas ya aprobadas o canceladas
+  liberan de inmediato sus productos para nuevos conteos.
+- Todo escritor avanza `inventory_balances.version`, separado de `sync_version`.
+  Aprobar evalúa cada línea `pending` bajo su propio `SAVEPOINT` SQLite. Las
+  líneas válidas aprueban aplicando su entrada `initial_inventory` y ajuste con
+  valoración global viva en transacción (`readProductValuation` +
+  `applyProductValueDelta`), evitando que actividad o cambios de costo en otras
+  sedes bloqueen este conteo. Las líneas afectadas revierten solo su savepoint,
+  guardan evidencia previa en auditoría, pasan a `recount_required`
+  (reinstantaneando lotes/series elegibles) y devuelven la sesión a `counting`
+  sin perder las líneas ya aprobadas.
+- Cada línea aprobada escribe un registro `initial_inventory` físico; solo
+  diferencia no nula (o variación monetaria entre lotes) actualiza
+  `inventory_balances` y registra ajuste. Estado, evidencia, auditoría, sync
+  manual, resultado e idempotencia confirman juntos.
+- `inventory.cancelCountSession` cancela con motivo obligatorio las líneas
+  pendientes desde `counting` (o desde `submitted` cuando ya existen líneas
+  aprobadas). Sin líneas aprobadas cierra como `cancelled` manteniendo el modo
+  ciego; con aprobación parcial conserva las aprobadas, marca el resto como
+  `cancelled` y cierra como `approved`. Rechazar (`inventory.rejectCountSession`)
+  solo aplica a sesiones `submitted` sin líneas aprobadas.
 - Admite ordinarios e hijos de variante vendibles; excluye servicios, padres,
   lotes y series porque una cantidad no reconstruye identidades.
 

@@ -60,7 +60,7 @@
         "consumed": "Costo bloqueado: este lote ya registró salidas, traslados, devoluciones o ajustes de conteo.",
         "not_active": "Costo bloqueado: solo se pueden corregir lotes activos con existencias disponibles.",
         "recalled": "Costo bloqueado: este lote está en retiro sanitario.",
-        "active_count": "Costo bloqueado: hay un conteo físico activo para este lote. Finalícelo o rechácelo primero.",
+        "active_count": "Costo bloqueado: hay un conteo físico activo para este lote. Finalícelo, rechácelo o cancélelo primero.",
         "blended_lot": "Costo bloqueado: este lote agrupa múltiples recepciones.",
         "origin_not_verifiable": "Costo bloqueado: no fue posible verificar una recepción única intacta para este lote.",
         "legacy_valuation_unadopted": "Costo bloqueado: este lote tiene valoración histórica sin costo exacto congelado.",

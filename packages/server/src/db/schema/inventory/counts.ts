@@ -1,11 +1,13 @@
 import { inventoryValueChecks } from '../value-checks.js';
 /**
- * Blind physical-count sessions and their immutable stock snapshots.
+ * Blind physical-count sessions and their per-line stock snapshots.
  *
- * A count line snapshots the authoritative site balance when the session is
- * opened. While the session is `counting`, read models redact that snapshot;
- * it only becomes reviewable after submission. Approval re-checks every
- * balance under the SQLite writer reservation before applying discrepancies.
+ * Each line initializes its site-balance snapshot at session opening and
+ * refreshes it when first counted or recounted, freezing it once saved as
+ * `pending`. Read models redact each line independently while blind and reveal
+ * it on submission or approval. Approval validates pending lines under the
+ * SQLite writer reservation, applies valid lines in per-line savepoints using
+ * live global valuation, and returns affected lines to `recount_required`.
  *
  * @module db/schema/inventory/counts
  */
@@ -20,7 +22,13 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
-import { inventoryCountStatusEnum, nowIso, sqliteNow, syncStatusEnum } from '../base.js';
+import {
+  inventoryCountLineStatusEnum,
+  inventoryCountStatusEnum,
+  nowIso,
+  sqliteNow,
+  syncStatusEnum,
+} from '../base.js';
 import { sites, tenants, users } from '../auth.js';
 import { units } from '../catalogs.js';
 import { products } from '../products.js';
@@ -39,15 +47,18 @@ export const inventoryCountSessions = sqliteTable(
     isBlind: integer('is_blind', { mode: 'boolean' }).notNull().default(true),
     notes: text('notes'),
     rejectionReason: text('rejection_reason'),
+    cancellationReason: text('cancellation_reason'),
     createdBy: text('created_by')
       .notNull()
       .references(() => users.id),
     submittedBy: text('submitted_by').references(() => users.id),
     approvedBy: text('approved_by').references(() => users.id),
     rejectedBy: text('rejected_by').references(() => users.id),
+    cancelledBy: text('cancelled_by').references(() => users.id),
     submittedAt: text('submitted_at'),
     approvedAt: text('approved_at'),
     rejectedAt: text('rejected_at'),
+    cancelledAt: text('cancelled_at'),
     version: integer('version').notNull().default(0),
     syncStatus: text('sync_status', { enum: syncStatusEnum }).default('pending'),
     syncVersion: integer('sync_version').default(0),
@@ -91,7 +102,7 @@ export const inventoryCountLines = sqliteTable(
     countedQuantity: real('counted_quantity'),
     discrepancy: real('discrepancy'),
     unitCostSnapshot: real('unit_cost_snapshot').notNull().default(0),
-    /** Exact global basis observed at opening; null for historical and identity-owned counts. */
+    /** Global valuation basis observed at count snapshot or approval; null for historical, identity-owned, or drifted counts. */
     expectedValuationVersion: integer('expected_valuation_version'),
     expectedValuationQuantity: real('expected_valuation_quantity'),
     expectedInventoryValueCents: integer('expected_inventory_value_cents'),
@@ -99,6 +110,11 @@ export const inventoryCountLines = sqliteTable(
     cogsUnitCostSnapshot: real('cogs_unit_cost_snapshot'),
     countedBy: text('counted_by').references(() => users.id),
     countedAt: text('counted_at'),
+    status: text('status', { enum: inventoryCountLineStatusEnum }).notNull().default('pending'),
+    recountReasonCode: text('recount_reason_code'),
+    recountReason: text('recount_reason'),
+    approvedBy: text('approved_by').references(() => users.id),
+    approvedAt: text('approved_at'),
     version: integer('version').notNull().default(0),
     syncStatus: text('sync_status', { enum: syncStatusEnum }).default('pending'),
     syncVersion: integer('sync_version').default(0),

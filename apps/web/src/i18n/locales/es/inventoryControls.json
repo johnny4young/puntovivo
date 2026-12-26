@@ -36,6 +36,31 @@
     "rejectReason": "Motivo del rechazo",
     "rejectPlaceholder": "Explique qué se debe volver a contar",
     "rejectedReason": "Motivo del rechazo",
+    "cancel": "Cancelar conteo",
+    "cancelRemaining": "Cancelar líneas pendientes",
+    "cancelReason": "Motivo de cancelación",
+    "cancelPlaceholder": "Indique por qué cancela las líneas pendientes",
+    "cancelledReason": "Motivo de cancelación",
+    "recountPendingBadge_one": "{{count}} por recontar",
+    "recountPendingBadge_other": "{{count}} por recontar",
+    "recountBannerTitle_one": "{{count}} producto requiere reconteo",
+    "recountBannerTitle_other": "{{count}} productos requieren reconteo",
+    "reconfirmRequired": "El guardado inicial falló; reconfirme antes de enviar.",
+    "reconfirmAction": "Reconfirmar",
+    "lineStatuses": {
+      "pending": "Pendiente",
+      "approved": "Aprobada",
+      "recount_required": "Recontar",
+      "cancelled": "Cancelada"
+    },
+    "recountReason": {
+      "INVENTORY_COUNT_BALANCE_CHANGED": "El stock cambió en esta sede; recuente o cancele esta línea.",
+      "INVENTORY_COUNT_IDENTITY_CHANGED": "Los lotes o series cambiaron; recuente o cancele esta línea.",
+      "INVENTORY_COUNT_CATALOG_CHANGED": "Cambió el producto o su unidad base; revise el catálogo o cancele esta línea.",
+      "INVENTORY_COUNT_VALUE_CHANGED": "La base de valoración no coincide; revise existencias o cancele esta línea.",
+      "INVENTORY_COUNT_IDENTITY_TRACKING_REQUIRED": "Cambió el seguimiento del producto; cancele esta línea e inicie un conteo nuevo.",
+      "default": "Esta línea cambió durante el conteo; recuente o cancele esta línea."
+    },
     "loading": "Cargando conteos...",
     "empty": "Todavía no hay conteos para esta sede.",
     "open": "Abrir",
@@ -55,7 +80,8 @@
       "counting": "En conteo",
       "submitted": "Pendiente de aprobación",
       "approved": "Aprobado",
-      "rejected": "Rechazado"
+      "rejected": "Rechazado",
+      "cancelled": "Cancelado"
     },
     "toast": {
       "createSuccess": "Conteo ciego iniciado",
@@ -66,8 +92,13 @@
       "submitError": "No se pudo enviar el conteo",
       "approveSuccess": "Conteo aprobado y stock conciliado",
       "approveError": "No se pudo aprobar el conteo",
+      "partialApproveTitle": "Aprobación parcial aplicada",
+      "partialApproveDescription": "Aprobadas: {{approved}} · Por recontar: {{recount}}.",
       "rejectSuccess": "Conteo rechazado sin cambiar el stock",
-      "rejectError": "No se pudo rechazar el conteo"
+      "rejectError": "No se pudo rechazar el conteo",
+      "cancelSuccess": "Conteo cancelado sin cambiar el stock",
+      "cancelRemainingSuccess": "Líneas pendientes canceladas; las aprobadas se conservaron",
+      "cancelError": "No se pudo cancelar el conteo"
     },
     "identities": {
       "serialHelp": "Escanee o ingrese un número de serie por línea. Cuente solo existencias no reservadas de esta sede. Las unidades desconocidas requieren una recepción.",

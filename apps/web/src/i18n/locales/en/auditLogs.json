@@ -88,6 +88,7 @@
     "inventory.count.submit": "Blind count submitted",
     "inventory.count.approve": "Blind count approved",
     "inventory.count.reject": "Blind count rejected",
+    "inventory.count.cancel": "Blind count cancelled",
     "inventory.transformation.recipe.create": "Transformation recipe created",
     "inventory.transformation.recipe.update": "Transformation recipe updated",
     "inventory.transformation.execute": "Inventory transformation executed",

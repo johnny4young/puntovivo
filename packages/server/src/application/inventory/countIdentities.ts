@@ -8,12 +8,18 @@ import {
   toInventoryCents,
 } from '../../services/inventory-valuation.js';
 import type { InventoryValueDelta } from '../../services/product-valuation.js';
+import { TRPCError } from '@trpc/server';
 import { roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
-import { inventoryCountIdentities, inventoryLots, productSerials } from '../../db/schema.js';
-import { throwServerError } from '../../lib/errorCodes.js';
+import {
+  inventoryCountIdentities,
+  inventoryCountLines,
+  inventoryLots,
+  productSerials,
+} from '../../db/schema.js';
+import { ServerErrorWithCode, throwServerError } from '../../lib/errorCodes.js';
 import { normalizeSerialNumber } from '../../services/product-serials.js';
 import { writeInventoryLotEvent } from '../../services/pharmacy/lot-events.js';
 import { enqueueSyncInTransaction, type EnqueueSyncContext } from '../../services/sync/enqueue.js';
@@ -42,7 +48,69 @@ interface CountSource {
   stockStatusBeforeMissing: string | null;
 }
 const MAX_IDENTITIES = 10_000;
+const MAX_AUDIT_IDENTITY_OBSERVATIONS = 100;
 const EPSILON = 1e-9;
+
+function buildRedactedIdentityPayload(row: {
+  id: string;
+  tenantId: string;
+  lineId: string;
+  kind: 'lots' | 'serials';
+  sourceId: string;
+  code: string;
+  expectedCustodyVersion: number;
+  expiresAt: string | null;
+  countedQuantity: number | null;
+  syncStatus: 'pending' | 'synced' | 'conflict' | null;
+  syncVersion: number | null;
+  createdAt: string;
+  updatedAt: string;
+}) {
+  // Never ship expected quantities, custody statuses, unit costs, or expected
+  // values in sync_outbox while the line is blind.
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    lineId: row.lineId,
+    kind: row.kind,
+    sourceId: row.sourceId,
+    code: row.code,
+    expectedCustodyVersion: row.expectedCustodyVersion,
+    expiresAt: row.kind === 'lots' ? row.expiresAt : null,
+    countedQuantity: row.countedQuantity,
+    syncStatus: row.syncStatus,
+    syncVersion: row.syncVersion,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function countOtherSessionIdentities(
+  db: DatabaseInstance,
+  tenantId: string,
+  sessionId: string,
+  excludeLineId: string
+): number {
+  const row = db
+    .select({ count: sql<number>`count(*)` })
+    .from(inventoryCountIdentities)
+    .innerJoin(
+      inventoryCountLines,
+      and(
+        eq(inventoryCountIdentities.lineId, inventoryCountLines.id),
+        eq(inventoryCountLines.tenantId, tenantId)
+      )
+    )
+    .where(
+      and(
+        eq(inventoryCountIdentities.tenantId, tenantId),
+        eq(inventoryCountLines.sessionId, sessionId),
+        ne(inventoryCountIdentities.lineId, excludeLineId)
+      )
+    )
+    .get();
+  return row?.count ?? 0;
+}
 
 function invalidIdentities(): never {
   throwServerError({
@@ -212,14 +280,375 @@ export function snapshotCountIdentities(
       updatedAt: input.now,
     };
     db.insert(inventoryCountIdentities).values(row).run();
+    // Unscanned serials stay out of sync_outbox while blind; full identity
+    // rows are emitted once the line is submitted or approved.
+    if (input.mode === 'lots') {
+      enqueueSyncInTransaction(sync, {
+        entityType: 'inventory_count_identities',
+        entityId: row.id,
+        operation: 'create',
+        data: buildRedactedIdentityPayload(row),
+      });
+    }
+  }
+  return sources.length;
+}
+
+/**
+ * Refresh identity snapshots on a line's first save or recount save.
+ * Defers outbox emission for kept/inserted rows to `saveCountIdentities` so
+ * each row emits at most one final redacted payload per command.
+ */
+export function refreshCountIdentitiesForSave(
+  db: DatabaseInstance,
+  sync: EnqueueSyncContext,
+  input: {
+    sessionId: string;
+    lineId: string;
+    productId: string;
+    siteId: string;
+    mode: CountTrackingMode;
+    expectedQuantity: number;
+    now: string;
+  }
+): { refreshed: boolean; newlyInsertedIds: Set<string> } {
+  const newlyInsertedIds = new Set<string>();
+  if (input.mode === 'aggregate') return { refreshed: true, newlyInsertedIds };
+
+  let sources: CountSource[];
+  try {
+    sources = loadSources(db, sync.tenantId, input.siteId, input.productId, input.mode);
+  } catch (error) {
+    if (
+      error instanceof TRPCError &&
+      error.cause instanceof ServerErrorWithCode &&
+      error.cause.errorCode === 'INVENTORY_COUNT_IDENTITY_LIMIT'
+    ) {
+      throw error;
+    }
+    return { refreshed: false, newlyInsertedIds };
+  }
+
+  const total = sources.reduce((sum, row) => sum + row.expectedQuantity, 0);
+  if (Math.abs(total - input.expectedQuantity) > EPSILON) {
+    return { refreshed: false, newlyInsertedIds };
+  }
+
+  const existingRows = rowsForLine(db, sync.tenantId, input.lineId);
+
+  if (input.mode === 'lots') {
+    if (existingRows.length !== sources.length) {
+      return { refreshed: false, newlyInsertedIds };
+    }
+    const sourceById = new Map(sources.map(source => [source.sourceId, source]));
+    if (existingRows.some(row => !sourceById.has(row.sourceId))) {
+      return { refreshed: false, newlyInsertedIds };
+    }
+    for (const row of existingRows) {
+      const source = sourceById.get(row.sourceId)!;
+      db.update(inventoryCountIdentities)
+        .set({
+          code: source.code,
+          expectedQuantity: source.expectedQuantity,
+          expectedStatus: source.expectedStatus,
+          expectedCustodyVersion: source.expectedCustodyVersion,
+          expectedValueCents: source.expectedValueCents,
+          expiresAt: source.expiresAt,
+          unitCost: source.unitCost,
+          stockStatusBeforeMissing: source.stockStatusBeforeMissing,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(inventoryCountIdentities.id, row.id),
+            eq(inventoryCountIdentities.tenantId, sync.tenantId),
+            eq(inventoryCountIdentities.lineId, input.lineId)
+          )
+        )
+        .run();
+    }
+    return { refreshed: true, newlyInsertedIds };
+  }
+
+  // Serials: reconcile departed, kept, and newly received serials under the session cap.
+  const otherLineCount = countOtherSessionIdentities(
+    db,
+    sync.tenantId,
+    input.sessionId,
+    input.lineId
+  );
+  if (otherLineCount + sources.length > MAX_IDENTITIES) {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'INVENTORY_COUNT_IDENTITY_LIMIT',
+      message: 'Split this count into fewer products before capturing identities',
+    });
+  }
+
+  const existingBySource = new Map(existingRows.map(row => [row.sourceId, row]));
+  const sourceById = new Map(sources.map(source => [source.sourceId, source]));
+
+  for (const row of existingRows) {
+    if (!sourceById.has(row.sourceId)) {
+      db.delete(inventoryCountIdentities)
+        .where(
+          and(
+            eq(inventoryCountIdentities.id, row.id),
+            eq(inventoryCountIdentities.tenantId, sync.tenantId),
+            eq(inventoryCountIdentities.lineId, input.lineId)
+          )
+        )
+        .run();
+      enqueueSyncInTransaction(sync, {
+        entityType: 'inventory_count_identities',
+        entityId: row.id,
+        operation: 'delete',
+        data: { id: row.id, tenantId: sync.tenantId, lineId: input.lineId },
+      });
+    }
+  }
+
+  for (const source of sources) {
+    const existing = existingBySource.get(source.sourceId);
+    if (existing) {
+      db.update(inventoryCountIdentities)
+        .set({
+          code: source.code,
+          expectedQuantity: source.expectedQuantity,
+          expectedStatus: source.expectedStatus,
+          expectedCustodyVersion: source.expectedCustodyVersion,
+          expectedValueCents: source.expectedValueCents,
+          expiresAt: source.expiresAt,
+          unitCost: source.unitCost,
+          stockStatusBeforeMissing: source.stockStatusBeforeMissing,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(inventoryCountIdentities.id, existing.id),
+            eq(inventoryCountIdentities.tenantId, sync.tenantId),
+            eq(inventoryCountIdentities.lineId, input.lineId)
+          )
+        )
+        .run();
+    } else {
+      const id = nanoid();
+      db.insert(inventoryCountIdentities)
+        .values({
+          id,
+          tenantId: sync.tenantId,
+          lineId: input.lineId,
+          kind: 'serials',
+          ...source,
+          countedQuantity: null,
+          syncStatus: 'pending',
+          syncVersion: 1,
+          createdAt: input.now,
+          updatedAt: input.now,
+        })
+        .run();
+      newlyInsertedIds.add(id);
+    }
+  }
+
+  return { refreshed: true, newlyInsertedIds };
+}
+
+/**
+ * Rebuild or clear identity rows when approval returns a line for recount.
+ * Emits redacted payloads only (omitting unscanned serials while blind).
+ */
+export function resnapshotCountIdentitiesForRecount(
+  db: DatabaseInstance,
+  sync: EnqueueSyncContext,
+  input: {
+    sessionId: string;
+    lineId: string;
+    productId: string;
+    siteId: string;
+    mode: CountTrackingMode;
+    currentTrackingMode: CountTrackingMode | null;
+    catalogValid: boolean;
+    liveExpectedQuantity: number;
+    now: string;
+  }
+): { resnapshotted: boolean } {
+  if (input.mode === 'aggregate') return { resnapshotted: false };
+  const existingRows = rowsForLine(db, sync.tenantId, input.lineId);
+
+  let canResnapshot = input.catalogValid && input.currentTrackingMode === input.mode;
+  let sources: CountSource[] = [];
+  if (canResnapshot) {
+    try {
+      sources = loadSources(db, sync.tenantId, input.siteId, input.productId, input.mode);
+      const total = sources.reduce((sum, row) => sum + row.expectedQuantity, 0);
+      const otherLineCount = countOtherSessionIdentities(
+        db,
+        sync.tenantId,
+        input.sessionId,
+        input.lineId
+      );
+      if (
+        Math.abs(total - input.liveExpectedQuantity) > EPSILON ||
+        otherLineCount + sources.length > MAX_IDENTITIES
+      ) {
+        canResnapshot = false;
+      }
+    } catch {
+      canResnapshot = false;
+    }
+  }
+
+  if (canResnapshot) {
+    for (const row of existingRows) {
+      db.delete(inventoryCountIdentities)
+        .where(
+          and(
+            eq(inventoryCountIdentities.id, row.id),
+            eq(inventoryCountIdentities.tenantId, sync.tenantId),
+            eq(inventoryCountIdentities.lineId, input.lineId)
+          )
+        )
+        .run();
+      enqueueSyncInTransaction(sync, {
+        entityType: 'inventory_count_identities',
+        entityId: row.id,
+        operation: 'delete',
+        data: { id: row.id, tenantId: sync.tenantId, lineId: input.lineId },
+      });
+    }
+    for (const source of sources) {
+      const row = {
+        id: nanoid(),
+        tenantId: sync.tenantId,
+        lineId: input.lineId,
+        kind: input.mode,
+        ...source,
+        countedQuantity: null,
+        syncStatus: 'pending' as const,
+        syncVersion: 1,
+        createdAt: input.now,
+        updatedAt: input.now,
+      };
+      db.insert(inventoryCountIdentities).values(row).run();
+      if (input.mode === 'lots') {
+        enqueueSyncInTransaction(sync, {
+          entityType: 'inventory_count_identities',
+          entityId: row.id,
+          operation: 'create',
+          data: buildRedactedIdentityPayload(row),
+        });
+      }
+    }
+    return { resnapshotted: true };
+  }
+
+  // Fallback when resnapshot cannot run: clear prior counts so stale observations never re-hydrate.
+  for (const row of existingRows) {
+    const nextSyncVersion = (row.syncVersion ?? 0) + 1;
+    db.update(inventoryCountIdentities)
+      .set({
+        countedQuantity: null,
+        appliedValueBeforeCents: null,
+        appliedValueDeltaCents: null,
+        syncStatus: 'pending',
+        syncVersion: nextSyncVersion,
+        updatedAt: input.now,
+      })
+      .where(
+        and(
+          eq(inventoryCountIdentities.id, row.id),
+          eq(inventoryCountIdentities.tenantId, sync.tenantId),
+          eq(inventoryCountIdentities.lineId, input.lineId)
+        )
+      )
+      .run();
+    if (input.mode === 'lots' || row.countedQuantity === 1) {
+      enqueueSyncInTransaction(sync, {
+        entityType: 'inventory_count_identities',
+        entityId: row.id,
+        operation: 'update',
+        data: buildRedactedIdentityPayload({
+          ...row,
+          countedQuantity: null,
+          syncStatus: 'pending',
+          syncVersion: nextSyncVersion,
+          updatedAt: input.now,
+        }),
+      });
+    }
+  }
+  return { resnapshotted: false };
+}
+
+/** Emit full unredacted identity rows when a line leaves blind counting (submit). */
+export function emitRevealedCountIdentities(
+  db: DatabaseInstance,
+  sync: EnqueueSyncContext,
+  lineId: string,
+  now: string
+): void {
+  const rows = rowsForLine(db, sync.tenantId, lineId);
+  for (const row of rows) {
+    const nextSyncVersion = (row.syncVersion ?? 0) + 1;
+    const next = {
+      ...row,
+      syncStatus: 'pending' as const,
+      syncVersion: nextSyncVersion,
+      updatedAt: now,
+    };
+    db.update(inventoryCountIdentities)
+      .set({
+        syncStatus: 'pending',
+        syncVersion: nextSyncVersion,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(inventoryCountIdentities.id, row.id),
+          eq(inventoryCountIdentities.tenantId, sync.tenantId),
+          eq(inventoryCountIdentities.lineId, lineId)
+        )
+      )
+      .run();
     enqueueSyncInTransaction(sync, {
       entityType: 'inventory_count_identities',
       entityId: row.id,
-      operation: 'create',
-      data: row,
+      operation: 'update',
+      data: next,
     });
   }
-  return sources.length;
+}
+
+/** Capture bounded prior-round identity observations for audit evidence before recount clears them. */
+export function readCountIdentityObservationsForAudit(
+  db: DatabaseInstance,
+  tenantId: string,
+  lineId: string
+): {
+  identityObservations: Array<{
+    code: string;
+    expectedQuantity: number;
+    countedQuantity: number | null;
+  }>;
+  identityObservationCount: number;
+  identityObservationsTruncated: boolean;
+} {
+  const rows = rowsForLine(db, tenantId, lineId).filter(
+    row => row.kind === 'lots' || row.countedQuantity === 1
+  );
+  const identityObservationCount = rows.length;
+  const identityObservationsTruncated = rows.length > MAX_AUDIT_IDENTITY_OBSERVATIONS;
+  const identityObservations = rows.slice(0, MAX_AUDIT_IDENTITY_OBSERVATIONS).map(row => ({
+    code: row.code,
+    expectedQuantity: row.expectedQuantity,
+    countedQuantity: row.countedQuantity,
+  }));
+  return {
+    identityObservations,
+    identityObservationCount,
+    identityObservationsTruncated,
+  };
 }
 
 /** Blind serial counts show only identities actually scanned, never the expected inventory list. */
@@ -227,7 +656,7 @@ export function readCountIdentities(
   db: DatabaseInstance,
   tenantId: string,
   lineIds: string[],
-  reveal: boolean
+  reveal: boolean | Map<string, boolean>
 ) {
   const result = new Map<
     string,
@@ -252,13 +681,14 @@ export function readCountIdentities(
     .orderBy(inventoryCountIdentities.code)
     .all();
   for (const row of rows) {
-    if (!reveal && row.kind === 'serials' && row.countedQuantity !== 1) continue;
+    const revealLine = typeof reveal === 'boolean' ? reveal : (reveal.get(row.lineId) ?? false);
+    if (!revealLine && row.kind === 'serials' && row.countedQuantity !== 1) continue;
     const list = result.get(row.lineId) ?? [];
     list.push({
       code: row.code,
       countedQuantity: row.countedQuantity,
-      expectedQuantity: reveal ? row.expectedQuantity : null,
-      status: reveal ? row.expectedStatus : null,
+      expectedQuantity: revealLine ? row.expectedQuantity : null,
+      status: revealLine ? row.expectedStatus : null,
       expiresAt: row.kind === 'lots' ? row.expiresAt : null,
     });
     result.set(row.lineId, list);
@@ -275,6 +705,7 @@ export function saveCountIdentities(
     countedQuantity: number;
     identities?: CountIdentityObservation[] | undefined;
     now: string;
+    newlyInsertedIds?: Set<string> | undefined;
   }
 ): void {
   if (input.mode === 'aggregate') {
@@ -306,20 +737,23 @@ export function saveCountIdentities(
     invalidIdentities();
   const total = roundQuantity(observations.reduce((sum, row) => sum + row.quantity, 0));
   if (total !== roundQuantity(input.countedQuantity)) invalidIdentities();
+  const newlyInserted = input.newlyInsertedIds ?? new Set<string>();
   for (const row of rows) {
     const quantity = byCode.get(row.code) ?? 0;
+    const isNew = newlyInserted.has(row.id);
+    const nextSyncVersion = isNew ? (row.syncVersion ?? 1) : (row.syncVersion ?? 0) + 1;
     const next = {
       ...row,
       countedQuantity: quantity,
       syncStatus: 'pending' as const,
-      syncVersion: (row.syncVersion ?? 0) + 1,
+      syncVersion: nextSyncVersion,
       updatedAt: input.now,
     };
     db.update(inventoryCountIdentities)
       .set({
         countedQuantity: quantity,
         syncStatus: 'pending',
-        syncVersion: next.syncVersion,
+        syncVersion: nextSyncVersion,
         updatedAt: input.now,
       })
       .where(
@@ -330,17 +764,19 @@ export function saveCountIdentities(
         )
       )
       .run();
-    enqueueSyncInTransaction(sync, {
-      entityType: 'inventory_count_identities',
-      entityId: row.id,
-      operation: 'update',
-      data: next,
-    });
+    if (input.mode === 'lots' || quantity === 1 || row.countedQuantity === 1) {
+      enqueueSyncInTransaction(sync, {
+        entityType: 'inventory_count_identities',
+        entityId: row.id,
+        operation: isNew ? 'create' : 'update',
+        data: buildRedactedIdentityPayload(next),
+      });
+    }
   }
 }
 
 /** Validate the full identity set, not just a total: equal-quantity substitutions and ABA must fail. */
-export function assertCountIdentitiesUnchanged(
+export function checkCountIdentitiesUnchanged(
   db: DatabaseInstance,
   tenantId: string,
   input: {
@@ -350,11 +786,30 @@ export function assertCountIdentitiesUnchanged(
     productId: string;
     countedQuantity: number;
   }
-) {
-  if (input.mode === 'aggregate') return;
+): {
+  errorCode: 'INVENTORY_COUNT_IDENTITY_CHANGED' | 'INVENTORY_COUNT_IDENTITY_INVALID';
+  message: string;
+} | null {
+  if (input.mode === 'aggregate') return null;
   const rows = rowsForLine(db, tenantId, input.lineId);
-  const current = loadSources(db, tenantId, input.siteId, input.productId, input.mode);
-  if (rows.length !== current.length) changedIdentities();
+  let current: CountSource[];
+  try {
+    current = loadSources(db, tenantId, input.siteId, input.productId, input.mode);
+  } catch (error) {
+    if (error instanceof TRPCError && error.cause instanceof ServerErrorWithCode) {
+      return {
+        errorCode: 'INVENTORY_COUNT_IDENTITY_CHANGED',
+        message: error.cause.message,
+      };
+    }
+    throw error;
+  }
+  const changed = {
+    errorCode: 'INVENTORY_COUNT_IDENTITY_CHANGED' as const,
+    message:
+      'Physical custody changed after the count snapshot; recount or cancel the affected line',
+  };
+  if (rows.length !== current.length) return changed;
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index]!;
     const source = current[index]!;
@@ -371,13 +826,18 @@ export function assertCountIdentitiesUnchanged(
       row.expiresAt !== source.expiresAt ||
       row.stockStatusBeforeMissing !== source.stockStatusBeforeMissing
     )
-      changedIdentities();
+      return changed;
   }
   if (
     roundQuantity(rows.reduce((sum, row) => sum + (row.countedQuantity ?? 0), 0)) !==
     input.countedQuantity
-  )
-    invalidIdentities();
+  ) {
+    return {
+      errorCode: 'INVENTORY_COUNT_IDENTITY_INVALID',
+      message: 'Count each known identity once at this site; unknown stock requires a receipt',
+    };
+  }
+  return null;
 }
 
 /** Cost remains tied to the exact identity quantity, including zero-cost and legacy stock. */

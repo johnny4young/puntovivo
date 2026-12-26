@@ -108,6 +108,7 @@ export function getUntouchedLotBlockedReason(
   const countRows = db
     .select({
       sessionStatus: inventoryCountSessions.status,
+      lineStatus: inventoryCountLines.status,
       expectedQuantity: inventoryCountIdentities.expectedQuantity,
       countedQuantity: inventoryCountIdentities.countedQuantity,
       appliedValueDeltaCents: inventoryCountIdentities.appliedValueDeltaCents,
@@ -138,7 +139,7 @@ export function getUntouchedLotBlockedReason(
 
   const hasApprovedCountVariance = countRows.some(
     row =>
-      row.sessionStatus === 'approved' &&
+      row.lineStatus === 'approved' &&
       ((row.countedQuantity !== null &&
         Math.abs(row.countedQuantity - row.expectedQuantity) > QUANTITY_EPSILON) ||
         (row.appliedValueDeltaCents !== null && row.appliedValueDeltaCents !== 0))
@@ -165,7 +166,16 @@ export function getUntouchedLotBlockedReason(
 
   // Updating unit_cost advances custody_version via trigger, which would
   // invalidate an in-progress or submitted physical count on this lot.
-  if (countRows.some(row => row.sessionStatus !== 'approved' && row.sessionStatus !== 'rejected')) {
+  if (
+    countRows.some(
+      row =>
+        row.lineStatus !== 'approved' &&
+        row.lineStatus !== 'cancelled' &&
+        row.sessionStatus !== 'approved' &&
+        row.sessionStatus !== 'rejected' &&
+        row.sessionStatus !== 'cancelled'
+    )
+  ) {
     return 'active_count';
   }
   if (lot.status !== 'active' || !(lot.onHand > 0)) return 'not_active';

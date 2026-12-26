@@ -124,21 +124,26 @@ Aditiva, sin reescritura. Migración `0003_unit_dimension_standard_code`.
 ## Control minorista disponible
 
 1. **Conteos físicos ciegos.** `inventory_count_sessions` controla el flujo por
-   sede y `inventory_count_lines` congela unidad base, existencia contable
-   firmada, revisión de saldo y costo unitario al abrir. El valor inicial
-   firmado permite reparar un saldo negativo histórico; la cantidad física
-   observada sigue siendo no negativa, normalizada a `0.001`. La lectura del
-   contador muestra nombres/cantidades ingresadas y oculta esperados, diferencia
-   y costo hasta enviar. Sesiones/líneas tienen versiones optimistas; un solo
-   conteo sin terminar puede incluir un mismo producto/sede.
-2. **Aprobación cerrada ante inconsistencias.** Enviar calcula diferencia
-   congelada; aprobar reserva el escritor SQLite y exige saldo y revisión
-   monotónica idénticos a las instantáneas de apertura. También exige unidad base
-   activa y política originales. Venta, devolución, recepción, transferencia,
-   ajuste o cambio de identidad obliga a reiniciar, incluso con movimiento neto
-   cero. Escribe entrada `physical` por línea y movimiento de ajuste solo con
-   discrepancia no nula; saldo, auditoría, sincronización, resultado idempotente
-   y transición confirman juntos. Rechazar un conteo enviado no cambia stock.
+   sede e `inventory_count_lines` inicializa unidad base, existencia contable
+   firmada, revisión de saldo y costo unitario al abrir, refrescando la
+   instantánea viva de cada línea cuando se guarda por primera vez (o en un
+   reconteo) sin rebasar líneas `pending` ya guardadas. Cada línea tiene estado
+   propio (`pending`, `approved`, `recount_required`, `cancelled`); el modo
+   ciego opera por línea tanto en lectura como en `sync_outbox`. Solo una línea
+   sin terminar (`pending` o `recount_required`) puede incluir un mismo
+   producto/sede.
+2. **Aprobación parcial por línea y cancelación.** Enviar calcula diferencias en
+   líneas activas; aprobar reserva el escritor SQLite y evalúa cada línea
+   `pending` dentro de su propio `SAVEPOINT`. Las líneas válidas aprueban con
+   valoración global viva en transacción (evitando bloqueos por actividad o
+   cambios de costo en otras sedes), escribiendo entrada `physical` y ajuste
+   cuando hay diferencia. Las líneas afectadas revierten solo su savepoint,
+   dejan evidencia previa en auditoría, pasan a `recount_required` y devuelven
+   la sesión a `counting` sin perder lo ya aprobado. Se pueden cancelar líneas
+   pendientes desde `counting` (o `submitted` tras aprobación parcial) con
+   motivo; sin líneas aprobadas cierra como `cancelled` en modo ciego y con
+   aprobación parcial cierra como `approved`. Rechazar aplica solo a sesiones
+   `submitted` sin líneas aprobadas.
 3. **Identidad.** Admite productos estándar e hijos de variante vendibles.
    Excluye servicios, padres de variante, lotes y series porque un total no
    prueba identidad física. Conteos conscientes de lote/serie siguen separados,

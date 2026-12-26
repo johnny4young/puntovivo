@@ -93,13 +93,16 @@ export const inventoryQueryProcedures = {
             isBlind: inventoryCountSessions.isBlind,
             notes: inventoryCountSessions.notes,
             rejectionReason: inventoryCountSessions.rejectionReason,
+            cancellationReason: inventoryCountSessions.cancellationReason,
             createdBy: inventoryCountSessions.createdBy,
             submittedBy: inventoryCountSessions.submittedBy,
             approvedBy: inventoryCountSessions.approvedBy,
             rejectedBy: inventoryCountSessions.rejectedBy,
+            cancelledBy: inventoryCountSessions.cancelledBy,
             submittedAt: inventoryCountSessions.submittedAt,
             approvedAt: inventoryCountSessions.approvedAt,
             rejectedAt: inventoryCountSessions.rejectedAt,
+            cancelledAt: inventoryCountSessions.cancelledAt,
             version: inventoryCountSessions.version,
             createdAt: inventoryCountSessions.createdAt,
             updatedAt: inventoryCountSessions.updatedAt,
@@ -114,12 +117,49 @@ export const inventoryQueryProcedures = {
                 and ${inventoryCountLines.sessionId} = ${inventoryCountSessions.id}
                 and ${inventoryCountLines.countedQuantity} is not null
             )`,
+            approvedLineCount: sql<number>`(
+              select count(*) from ${inventoryCountLines}
+              where ${inventoryCountLines.tenantId} = ${ctx.tenantId}
+                and ${inventoryCountLines.sessionId} = ${inventoryCountSessions.id}
+                and ${inventoryCountLines.status} = 'approved'
+            )`,
+            recountLineCount: sql<number>`(
+              select count(*) from ${inventoryCountLines}
+              where ${inventoryCountLines.tenantId} = ${ctx.tenantId}
+                and ${inventoryCountLines.sessionId} = ${inventoryCountSessions.id}
+                and ${inventoryCountLines.status} = 'recount_required'
+            )`,
+            cancelledLineCount: sql<number>`(
+              select count(*) from ${inventoryCountLines}
+              where ${inventoryCountLines.tenantId} = ${ctx.tenantId}
+                and ${inventoryCountLines.sessionId} = ${inventoryCountSessions.id}
+                and ${inventoryCountLines.status} = 'cancelled'
+            )`,
             discrepancyLineCount: sql<number | null>`case
-              when ${inventoryCountSessions.status} = 'counting' then null
+              when not exists (
+                select 1 from ${inventoryCountLines}
+                where ${inventoryCountLines.tenantId} = ${ctx.tenantId}
+                  and ${inventoryCountLines.sessionId} = ${inventoryCountSessions.id}
+                  and (
+                    ${inventoryCountLines.status} = 'approved'
+                    or (
+                      ${inventoryCountLines.status} not in ('cancelled', 'recount_required')
+                      and ${inventoryCountSessions.status} not in ('counting', 'cancelled')
+                    )
+                  )
+              ) then null
               else (
                 select count(*) from ${inventoryCountLines}
                 where ${inventoryCountLines.tenantId} = ${ctx.tenantId}
                   and ${inventoryCountLines.sessionId} = ${inventoryCountSessions.id}
+                  and ${inventoryCountLines.status} != 'cancelled'
+                  and (
+                    ${inventoryCountLines.status} = 'approved'
+                    or (
+                      ${inventoryCountLines.status} != 'recount_required'
+                      and ${inventoryCountSessions.status} not in ('counting', 'cancelled')
+                    )
+                  )
                   and (coalesce(${inventoryCountLines.discrepancy}, 0) != 0 or exists (
                     select 1 from ${inventoryCountIdentities}
                     where ${inventoryCountIdentities.tenantId} = ${ctx.tenantId}

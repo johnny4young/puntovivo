@@ -124,6 +124,7 @@ export const AUDIT_REVIEW_CATEGORY_ACTIONS = {
     'inventory.count.submit',
     'inventory.count.approve',
     'inventory.count.reject',
+    'inventory.count.cancel',
     'inventory.serial.receive',
     'product.variant_matrix.create',
     'purchase.receive',

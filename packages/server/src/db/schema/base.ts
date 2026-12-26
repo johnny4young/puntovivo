@@ -178,8 +178,21 @@ export const movementTypeEnum = [
   'return',
   'transformation',
 ] as const;
-export const inventoryCountStatusEnum = ['counting', 'submitted', 'approved', 'rejected'] as const;
+export const inventoryCountStatusEnum = [
+  'counting',
+  'submitted',
+  'approved',
+  'rejected',
+  'cancelled',
+] as const;
 export type InventoryCountStatus = (typeof inventoryCountStatusEnum)[number];
+export const inventoryCountLineStatusEnum = [
+  'pending',
+  'approved',
+  'recount_required',
+  'cancelled',
+] as const;
+export type InventoryCountLineStatus = (typeof inventoryCountLineStatusEnum)[number];
 export const cashSessionStatusEnum = ['open', 'closed'] as const;
 export const cashMovementTypeEnum = [
   'sale',
@@ -318,6 +331,7 @@ export const auditLogActionEnum = [
   'inventory.count.submit',
   'inventory.count.approve',
   'inventory.count.reject',
+  'inventory.count.cancel',
   // completed stock receipts. The immutable snapshot correlates the purchase
   // number, received base units, provider, and site with the actor who accepted
   // the goods; direct purchases and receipts from an order share this action.

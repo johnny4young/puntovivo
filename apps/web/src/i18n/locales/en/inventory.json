@@ -60,7 +60,7 @@
         "consumed": "Cost locked: this lot already has sales, transfers, returns, or count variances.",
         "not_active": "Cost locked: only active lots with available stock can be adjusted.",
         "recalled": "Cost locked: this lot is under recall.",
-        "active_count": "Cost locked: a physical count is in progress for this lot. Finish or reject it first.",
+        "active_count": "Cost locked: a physical count is in progress for this lot. Finish, reject, or cancel it first.",
         "blended_lot": "Cost locked: this lot combines multiple receipts.",
         "origin_not_verifiable": "Cost locked: a single intact receipt could not be verified for this lot.",
         "legacy_valuation_unadopted": "Cost locked: this lot uses historical valuation without an exact frozen cost.",

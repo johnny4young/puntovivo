@@ -137,25 +137,29 @@ Additive, zero-rewrite. Migration `0003_unit_dimension_standard_code`.
 ## Retail stock control (SHIPPED)
 
 1. **Blind physical counts.** `inventory_count_sessions` owns one site-scoped
-   workflow and `inventory_count_lines` freezes the base unit, exact signed book
-   on-hand, balance revision, and unit cost when it opens. A signed opening
-   value allows the workflow to repair a historical negative balance; the
-   physical quantity entered by the operator remains non-negative and is
-   normalized to `0.001`. The counting read exposes names and entered
-   quantities but redacts expected stock, discrepancy, and cost until submit.
-   Sessions and lines use optimistic versions, and only one unfinished count may
-   include the same product at the same site.
-2. **Fail-closed approval.** Submit calculates the frozen variance; approval
-   acquires the SQLite writer reservation and requires every current site
-   balance and monotonic balance revision to equal their opening snapshots. It
-   also requires the original active base-unit identity and stock policy. Any
-   intervening sale, return, receipt, transfer, adjustment, or catalog identity
-   change makes the operator restart rather than silently rebasing the count,
-   even when intervening stock movements net to zero. Approval writes a
-   `physical` inventory entry for every
-   line and an adjustment movement only for non-zero discrepancies, with the
-   balance, audit, sync intent, idempotency result, and status transition in one
-   transaction. Rejecting a submitted count never changes stock.
+   workflow and `inventory_count_lines` initializes the base unit, exact signed
+   book on-hand, balance revision, and unit cost when opened, refreshing each
+   line's live site snapshot when the operator first saves that line (or saves a
+   recount) without rebasing already-saved `pending` lines. Each line has its
+   own status (`pending`, `approved`, `recount_required`, `cancelled`); blind
+   redaction applies per line so unapproved, recounting, and cancelled lines
+   hide expected stock, discrepancy, and cost in both reads and `sync_outbox`.
+   Only one unfinished line (`pending` or `recount_required`) may include the
+   same product at the same site.
+2. **Per-line partial approval and cancellation.** Submit calculates frozen
+   variances on active lines; approval acquires the SQLite writer reservation
+   and evaluates each `pending` line inside its own SQLite `SAVEPOINT`. Valid
+   lines approve under live transactional global valuation (so activity or cost
+   edits at other sites do not block this site's count), writing a `physical`
+   entry and adjustment movement for non-zero discrepancies. Affected lines roll
+   back only their savepoint, record prior-round evidence in audit metadata,
+   transition to `recount_required`, and return the session to `counting`
+   without losing already-approved lines. Operators can cancel unfinished lines
+   from `counting` (or from `submitted` after partial approval) with a reason;
+   cancelling with zero approved lines closes as `cancelled` while staying
+   blind, whereas cancelling after partial approval closes as `approved`.
+   Rejecting remains available only on `submitted` sessions with zero approved
+   lines.
 3. **Identity boundary.** The aggregate workflow accepts standard products and
    sellable variant children. Services, variant parents, lot-tracked products,
    and serial-tracked products are excluded because a total alone cannot prove

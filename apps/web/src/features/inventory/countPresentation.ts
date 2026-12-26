@@ -4,4 +4,5 @@ export const countStatusTone = {
   submitted: 'warning',
   approved: 'success',
   rejected: 'danger',
+  cancelled: 'neutral',
 } as const;

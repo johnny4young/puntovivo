@@ -22,7 +22,13 @@ export const movementTypeEnum = z.enum([
   'transformation',
 ]);
 export const initialInventoryModeEnum = z.enum(['initial', 'physical']);
-export const inventoryCountStatusEnum = z.enum(['counting', 'submitted', 'approved', 'rejected']);
+export const inventoryCountStatusEnum = z.enum([
+  'counting',
+  'submitted',
+  'approved',
+  'rejected',
+  'cancelled',
+]);
 
 // ============================================================================
 // Input Schemas
@@ -151,6 +157,10 @@ export const rejectInventoryCountInput = getInventoryCountInput.extend({
   version: z.number().int().nonnegative(),
   reason: z.string().trim().min(3, 'A rejection reason is required').max(500),
 });
+export const cancelInventoryCountInput = getInventoryCountInput.extend({
+  version: z.number().int().nonnegative(),
+  reason: z.string().trim().min(3, 'A cancellation reason is required').max(500),
+});
 
 export const listReplenishmentSuggestionsInput = paginationInput.extend({
   siteId: z.string().min(1, 'Site ID is required'),
@@ -209,6 +219,7 @@ export type SaveInventoryCountInput = z.infer<typeof saveInventoryCountInput>;
 export type SubmitInventoryCountInput = z.infer<typeof submitInventoryCountInput>;
 export type ApproveInventoryCountInput = z.infer<typeof approveInventoryCountInput>;
 export type RejectInventoryCountInput = z.infer<typeof rejectInventoryCountInput>;
+export type CancelInventoryCountInput = z.infer<typeof cancelInventoryCountInput>;
 export type ListReplenishmentSuggestionsInput = z.infer<typeof listReplenishmentSuggestionsInput>;
 export type ResolveMovementSourceInput = z.infer<typeof resolveMovementSourceInput>;
 export type UntouchedLotBlockedReason = z.infer<typeof untouchedLotBlockedReasonEnum>;
