@@ -178,4 +178,64 @@ describe('resetTenantBySlug', () => {
     const db = await initDatabase({ dbPath: ':memory:' });
     await expect(resetTenantBySlug(db, 'missing')).resolves.toBeNull();
   });
+
+  it('orders bridge-to-bridge blocking FKs and cyclic bridge cascades without FK errors', async () => {
+    const db = await initDatabase({ dbPath: ':memory:' });
+    const sqlite = (db as unknown as { $client: import('better-sqlite3').Database }).$client;
+
+    sqlite.exec(`
+      INSERT INTO tenants (id, name, slug) VALUES ('t-bridge', 'Bridge Tenant', 'bridge-tenant');
+
+      CREATE TABLE a_parent_t2 (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE
+      );
+      CREATE TABLE a_bridge_b2 (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL REFERENCES a_parent_t2(id) ON DELETE CASCADE
+      );
+      CREATE TABLE z_parent_t1 (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE
+      );
+      CREATE TABLE z_bridge_b1 (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL REFERENCES z_parent_t1(id) ON DELETE CASCADE,
+        other_bridge_id TEXT NOT NULL REFERENCES a_bridge_b2(id) ON DELETE RESTRICT
+      );
+
+      INSERT INTO a_parent_t2 (id, tenant_id) VALUES ('p2', 't-bridge');
+      INSERT INTO a_bridge_b2 (id, parent_id) VALUES ('b2', 'p2');
+      INSERT INTO z_parent_t1 (id, tenant_id) VALUES ('p1', 't-bridge');
+      INSERT INTO z_bridge_b1 (id, parent_id, other_bridge_id) VALUES ('b1', 'p1', 'b2');
+
+      CREATE TABLE c_parent_t (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE
+      );
+      CREATE TABLE c_bridge_1 (
+        id TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL REFERENCES c_parent_t(id) ON DELETE CASCADE,
+        peer_id TEXT REFERENCES c_bridge_2(id) ON DELETE CASCADE
+      );
+      CREATE TABLE c_bridge_2 (
+        id TEXT PRIMARY KEY,
+        peer_id TEXT REFERENCES c_bridge_1(id) ON DELETE CASCADE
+      );
+      CREATE TABLE z_tenant_cycle_child (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        bridge_id TEXT NOT NULL REFERENCES c_bridge_2(id) ON DELETE RESTRICT
+      );
+
+      INSERT INTO c_parent_t (id, tenant_id) VALUES ('cp', 't-bridge');
+      INSERT INTO c_bridge_1 (id, parent_id, peer_id) VALUES ('cb1', 'cp', NULL);
+      INSERT INTO c_bridge_2 (id, peer_id) VALUES ('cb2', 'cb1');
+      UPDATE c_bridge_1 SET peer_id = 'cb2' WHERE id = 'cb1';
+      INSERT INTO z_tenant_cycle_child (id, tenant_id, bridge_id) VALUES ('zc', 't-bridge', 'cb2');
+    `);
+
+    await expect(resetTenantBySlug(db, 'bridge-tenant')).resolves.toBe('t-bridge');
+    expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
 });

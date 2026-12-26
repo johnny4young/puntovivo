@@ -73,36 +73,40 @@ function getTenantTablesInDeleteOrder(sqlite: Database.Database): string[] {
 
   // Join/detail tables often omit tenant_id and are removed by a CASCADE from
   // their tenant-owned parent. Resolve each bridge's cascading tenant ancestors
-  // so both bridge->tenant blocking FKs and tenant->bridge FKs are deleted first.
-  const cascadingParentsByBridge = new Map<string, Set<string>>();
-  const resolveCascadingTenantParents = (
-    bridgeTable: string,
-    seen = new Set<string>()
-  ): Set<string> => {
-    const cached = cascadingParentsByBridge.get(bridgeTable);
-    if (cached) return cached;
+  // with an isolated BFS so bridge->tenant, bridge->bridge, and tenant->bridge
+  // blocking FKs are deleted first without cycle memoization bugs.
+  const resolveCascadingTenantParents = (startBridge: string): Set<string> => {
     const parents = new Set<string>();
-    if (seen.has(bridgeTable)) return parents;
-    seen.add(bridgeTable);
-    for (const key of foreignKeysByTable.get(bridgeTable) ?? []) {
-      if (key.on_delete.toUpperCase() !== 'CASCADE') continue;
-      if (tenantTableSet.has(key.table)) {
-        parents.add(key.table);
-      } else if (bridgeTableSet.has(key.table)) {
-        for (const ancestor of resolveCascadingTenantParents(key.table, seen)) {
-          parents.add(ancestor);
+    const visited = new Set<string>([startBridge]);
+    const queue = [startBridge];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const key of foreignKeysByTable.get(current) ?? []) {
+        if (key.on_delete.toUpperCase() !== 'CASCADE') continue;
+        if (tenantTableSet.has(key.table)) {
+          parents.add(key.table);
+        } else if (bridgeTableSet.has(key.table) && !visited.has(key.table)) {
+          visited.add(key.table);
+          queue.push(key.table);
         }
       }
     }
-    cascadingParentsByBridge.set(bridgeTable, parents);
     return parents;
   };
 
   for (const bridgeTable of bridgeTables) {
     const cascadingParents = resolveCascadingTenantParents(bridgeTable);
-    const blockingParents = (foreignKeysByTable.get(bridgeTable) ?? [])
-      .filter(key => key.on_delete.toUpperCase() !== 'CASCADE' && tenantTableSet.has(key.table))
-      .map(key => key.table);
+    const blockingParents = new Set<string>();
+    for (const key of foreignKeysByTable.get(bridgeTable) ?? []) {
+      if (key.on_delete.toUpperCase() === 'CASCADE') continue;
+      if (tenantTableSet.has(key.table)) {
+        blockingParents.add(key.table);
+      } else if (bridgeTableSet.has(key.table)) {
+        for (const ancestor of resolveCascadingTenantParents(key.table)) {
+          blockingParents.add(ancestor);
+        }
+      }
+    }
     for (const blockingParent of blockingParents) {
       for (const cascadingParent of cascadingParents) {
         if (blockingParent !== cascadingParent) {
