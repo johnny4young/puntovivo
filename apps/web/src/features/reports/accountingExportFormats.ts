@@ -133,20 +133,18 @@ export function accountingVoucherSign(voucher: AccountingVoucher): 1 | -1 {
   return voucher.kind === 'refund' || voucher.kind === 'void' ? -1 : 1;
 }
 
+const TRANSFER_DIFFERENCE_BANK_SIGN: Partial<Record<AccountingVoucher['kind'], 1 | -1>> = {
+  transfer_shortfall: -1,
+  transfer_surplus: 1,
+  transfer_shortfall_void: 1,
+};
+
 /**
  * Bank direction of a transfer difference: a shortfall takes money out of the
  * nominal tender, a surplus or a reversed shortfall puts it in. Null otherwise.
  */
 export function transferDifferenceBankSign(voucher: AccountingVoucher): 1 | -1 | null {
-  switch (voucher.kind) {
-    case 'transfer_shortfall':
-      return -1;
-    case 'transfer_surplus':
-    case 'transfer_shortfall_void':
-      return 1;
-    default:
-      return null;
-  }
+  return TRANSFER_DIFFERENCE_BANK_SIGN[voucher.kind] ?? null;
 }
 
 /** Signed period totals for the page summary. */

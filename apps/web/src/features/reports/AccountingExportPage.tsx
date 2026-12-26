@@ -47,18 +47,14 @@ function cloneAccounts(accounts: AccountingPucAccounts): AccountingPucAccounts {
 }
 
 /** An older server omits the newer accounts and rejects them on save; the journal uses defaults. */
-function knownLedgerKeys(accounts: AccountingPucAccounts) {
-  return LEDGER_ACCOUNT_KEYS.filter(key => accounts[key] !== undefined);
-}
-
 function accountsAreValid(
   accounts: AccountingPucAccounts | null
 ): accounts is AccountingPucAccounts {
   if (!accounts) return false;
   return [
     ...Object.values(accounts.paymentMethods),
-    ...knownLedgerKeys(accounts).map(key => accounts[key] ?? ''),
-  ].every(account => PUC_CODE_PATTERN.test(account));
+    ...LEDGER_ACCOUNT_KEYS.map(key => accounts[key]),
+  ].every(account => account === undefined || PUC_CODE_PATTERN.test(account));
 }
 
 /** Local calendar day as `YYYY-MM-DD` (what `<input type="date">` expects). */
@@ -108,7 +104,7 @@ const SIIGO_COLUMNS: ExportColumn<SiigoRow>[] = SIIGO_INVOICE_COLUMNS.map((heade
  * page never guesses another system's configuration.
  */
 export function AccountingExportPage() {
-  const { t } = useTranslation('reports');
+  const { t } = useTranslation('accountingExport');
 
   const [fromDate, setFromDate] = useState<string>(firstOfLastMonth);
   const [toDate, setToDate] = useState<string>(lastOfLastMonth);
@@ -451,7 +447,7 @@ export function AccountingExportPage() {
             <fieldset>
               <legend className="label">{t('accounting.settings.ledgerAccounts')}</legend>
               <div className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {knownLedgerKeys(accountsDraft).map(key => (
+                {LEDGER_ACCOUNT_KEYS.filter(key => accountsDraft[key] !== undefined).map(key => (
                   <label className="block" key={key}>
                     <span className="text-xs font-medium text-secondary-600">
                       {t(`accounting.settings.fields.${key}`)}
