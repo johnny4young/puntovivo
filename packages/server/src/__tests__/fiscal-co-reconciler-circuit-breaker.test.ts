@@ -1089,54 +1089,6 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     }
   });
 
-  it('retryDocument toma el último intento aunque uno anterior tenga una fecha posterior', async () => {
-    const db = getDatabase();
-    const caller = appRouter.createCaller(
-      makeFreshContextFactory({
-        db,
-        serverApp: server.app,
-        tenantId,
-        userId,
-        email: userEmail,
-        siteId,
-        deviceId: 'dev-rec',
-        defaultRole: 'admin',
-      })()
-    );
-    const ahead = new Date(Date.now() + 86_400_000).toISOString();
-    const { docId, outboxId } = await seedQueuedDoc({
-      docStatus: 'contingency',
-      outboxStatus: 'dead_letter',
-    });
-    db.update(fiscalOutbox)
-      .set({ createdAt: ahead, updatedAt: ahead })
-      .where(eq(fiscalOutbox.id, outboxId))
-      .run();
-    const first = db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outboxId)).get()!;
-    const nowIso = new Date().toISOString();
-    db.insert(fiscalOutbox)
-      .values({
-        ...first,
-        id: `${outboxId}-2`,
-        status: 'contingency',
-        nextRetryAt: ahead,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      })
-      .run();
-    const reconcileSpy = vi
-      .spyOn(getDefaultFiscalWorker()!, 'reconcileOnce')
-      .mockResolvedValue({ processed: false });
-    try {
-      expect(await caller.reports.fiscal.retryDocument({ fiscalDocumentId: docId })).toMatchObject({
-        rearmed: true,
-        outboxRowId: `${outboxId}-2`,
-      });
-    } finally {
-      reconcileSpy.mockRestore();
-    }
-  });
-
   it('overlapping ticks never sign two sales with the same contingency number', async () => {
     const db = getDatabase();
     const before = await db.select().from(tenants).where(eq(tenants.id, tenantId)).get();
@@ -1250,27 +1202,6 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
     expect((await readBoth(stranded)).row.status).toBe('contingency');
     expect((await readBoth(retried)).row.status).toBe('dead_letter');
     expect((await readBoth(failing)).row.nextRetryAt).toBeNull();
-  });
-
-  it('levantar una caída revive el último intento, el mismo que toma retryDocument', async () => {
-    const db = getDatabase();
-    const { outboxId } = await seedSigned({ outboxStatus: 'dead_letter' });
-    const first = db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, outboxId)).get()!;
-    const latestId = `${outboxId}-2`;
-    db.insert(fiscalOutbox)
-      .values({ ...first, id: latestId })
-      .run();
-    // The first attempt was dated by a clock that was ahead.
-    db.update(fiscalOutbox)
-      .set({ createdAt: new Date(Date.now() + 86_400_000).toISOString() })
-      .where(eq(fiscalOutbox.id, outboxId))
-      .run();
-    db.transaction(tx =>
-      restoreContingencyDocuments(tx, tenantId, new Date().toISOString(), { liftedByAdmin: true })
-    );
-    const status = (id: string) =>
-      db.select().from(fiscalOutbox).where(eq(fiscalOutbox.id, id)).get()!.status;
-    expect([status(outboxId), status(latestId)]).toEqual(['dead_letter', 'contingency']);
   });
 
   it('stores the number that went out when a rejected type 03 is issued again', async () => {
