@@ -981,6 +981,142 @@ describe('conversión fiscal KGM/GRM de la libra de 500 g, notas crédito y reci
     );
     expect(qtyMatch?.[1]).toBe('300');
     expect(Math.abs(Number(qtyMatch![1]) * Number(priceMatch![1]) - 1000000)).toBeLessThan(0.01);
+
+    // Un dígito real en el 6.º decimal (100.000001) no debe colapsar a 100.00
+    const xmlSixthDecimal = buildColombiaUbl21DraftXml(
+      {
+        tenantId,
+        source: 'sale',
+        sourceId: 'sale-ubl-6th-dec',
+        kind: 'DEE',
+        environment: '2',
+        issueDate: '2026-12-26',
+        issueTime: '10:00:00-05:00',
+        issuerNit: '900373115-3',
+        issuerName: 'Quesería Demo',
+        currencyCode: 'COP',
+        localeCode: 'es-CO',
+        resolution: {
+          id: resolutionId,
+          resolutionNumber: '18764000001234',
+          prefix: 'SETP',
+          technicalKey: 'tech-key-pound-test',
+          consecutive: 990000102,
+          documentNumber: 'SETP990000102',
+        },
+        buyer: {
+          taxId: '222222222222',
+          taxIdTypeCode: '13',
+          name: 'Consumidor final',
+          email: null,
+          address: null,
+          city: null,
+          department: null,
+          country: 'CO',
+        },
+        lines: [
+          {
+            lineNumber: 1,
+            productName: 'Granel 6 decimales',
+            productSku: 'GR6',
+            unitMeasureCode: 'KGM',
+            quantity: 1_000_000,
+            unitPrice: 100.000001,
+            discountAmount: 0,
+            taxCategoryCode: '01',
+            taxRate: 0,
+            taxAmount: 0,
+            lineTotal: 100_000_001,
+          },
+        ],
+        subtotal: 100_000_001,
+        ivaAmount: 0,
+        incAmount: 0,
+        icaAmount: 0,
+        discountAmount: 0,
+        totalAmount: 100_000_001,
+      },
+      'c'.repeat(96),
+      { mode: 'dian' }
+    );
+    const sixthMatch = xmlSixthDecimal.match(
+      /<cbc:PriceAmount currencyID="COP">([^<]+)<\/cbc:PriceAmount>/
+    );
+    expect(sixthMatch?.[1]).toBe('100.000001');
+  });
+
+  it('conserva el porcentaje exacto de descuento en recibo fiscal con unidad escalada (factor 700, 10 %)', async () => {
+    const { resolveSaleReceiptTemplateContext } =
+      await import('../services/receipt-renderer/sale-context.js');
+    const { createReceiptTemplate } = await import('../services/receipt-templates.js');
+    const caller = appRouter.createCaller(makeContext());
+    const db = getDatabase();
+    const now = new Date().toISOString();
+
+    createReceiptTemplate(db, {
+      tenantId,
+      kind: 'fiscal_dee',
+      name: 'Fiscal 80mm',
+      layout: {
+        paperWidth: '80mm',
+        blocks: [
+          { type: 'itemsTable', columns: ['name', 'qty', 'unitPrice', 'discount', 'total'] },
+        ],
+      },
+      isActive: true,
+      createdBy: userId,
+    });
+
+    const unit700kg = await caller.units.create({
+      name: 'Estiba 700 kg',
+      abbreviation: 'E700',
+      dimension: 'mass',
+      referenceFactor: 700_000,
+    });
+    const prodId = nanoid();
+    db.insert(products)
+      .values({
+        id: prodId,
+        tenantId,
+        sku: `SKU-E700-${nanoid(6)}`,
+        name: 'Azúcar 700 kg',
+        price: 10,
+        cost: 5,
+        vatRateId: vat0Id,
+        tracksStock: false,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(unitXProduct)
+      .values({
+        id: nanoid(),
+        productId: prodId,
+        unitId: unit700kg.id,
+        equivalence: 1,
+        price: 10,
+        isBase: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    const created = await caller.sales.create({
+      status: 'completed',
+      items: [
+        { productId: prodId, unitId: unit700kg.id, quantity: 1, unitPrice: 10, discount: 10 },
+      ],
+      payments: [{ method: 'cash', amount: 9 }],
+    });
+    const saleDetail = await caller.sales.getById({ id: created.id });
+    const receipt = await resolveSaleReceiptTemplateContext({
+      db,
+      tenantId,
+      fallbackSiteId: siteId,
+      sale: saleDetail,
+    });
+    expect(receipt?.data.sale.items[0]?.discount).toBe(10);
   });
 
   it('ignora intentos rechazados y documentos no originarios al resolver unit_measure_code heredado', () => {

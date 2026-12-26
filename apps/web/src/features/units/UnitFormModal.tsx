@@ -129,6 +129,7 @@ export function UnitFormModal({
       <form
         ref={formRef}
         className="grid gap-4"
+        noValidate
         onSubmit={submitWithoutUnhandledRejection}
         hidden={isExitConfirmationOpen}
         aria-hidden={isExitConfirmationOpen}

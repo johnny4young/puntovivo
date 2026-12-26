@@ -63,6 +63,8 @@
         "charge_exceeds_total": "The tip or the service charge is larger than the sale total. Void the sale and record it again with a smaller amount.",
         "clock_skew_exceeded": "The computer time does not match DIAN. Correct the computer date and time and press Check clock in Set up the business → Fiscal.",
         "invalid_discrepancy_response": "The correction concept is not valid for the original document.",
+        "line_quantity_underflow": "The converted fiscal quantity rounded to zero. Review the unit equivalence.",
+        "line_unit_price_invalid": "The converted fiscal unit price is invalid. Review the unit equivalence.",
         "FISCAL_INTENT_MATERIALIZATION_FAILED": "Document creation failed and remains safely queued."
       }
     },

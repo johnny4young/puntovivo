@@ -332,4 +332,23 @@ describe('UnitFormModal', () => {
     expect(await screen.findByText(/has no 500 g equivalence set yet/i)).toBeVisible();
     expect(screen.queryByText(/453\.592 g/)).not.toBeInTheDocument();
   });
+
+  it('usa noValidate y muestra el rango permitido cuando referenceFactor supera el máximo', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi
+      .fn<(values: UnitFormValues) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    renderModal({ onSubmit });
+
+    await user.type(await screen.findByLabelText('Unit Name'), 'Mega');
+    expect(document.querySelector('form')).toHaveAttribute('novalidate');
+    await user.type(screen.getByLabelText('Abbreviation'), 'MGX');
+    await user.click(screen.getByRole('button', { name: /Classification and e-invoicing/ }));
+    const factorInput = screen.getByLabelText(/Reference equivalence/i);
+    await user.type(factorInput, '2000000000');
+    await user.click(screen.getByRole('button', { name: 'Create Unit' }));
+
+    expect(await screen.findByText(/0\.000001.*1[.,]000[.,]000[.,]000/)).toBeVisible();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
 });

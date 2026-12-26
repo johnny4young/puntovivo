@@ -8,7 +8,6 @@
  * @module trpc/routers/products/queries
  */
 import { TRPCError } from '@trpc/server';
-import { roundQuantity } from '@puntovivo/shared/unit-math';
 import { and, desc, eq, gte, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 
@@ -704,9 +703,8 @@ export const productQueryProcedures = {
       // the scale's kilograms into the product's actual base unit, stripping
       // only binary floating-point noise so sub-minimum or unaligned weights
       // fail closed instead of silently altering billed mass.
-      suggestedQuantity = roundQuantity(
-        (parsed.weightKg * 1000) / explicitBaseUnit.unitReferenceFactor,
-        12
+      suggestedQuantity = Number(
+        ((parsed.weightKg * 1000) / explicitBaseUnit.unitReferenceFactor).toPrecision(12)
       );
       // Do not put a quantity in the cart that checkout is guaranteed to
       // reject. This preserves the translated whole/minimum/step error code.

@@ -232,7 +232,10 @@ export function UnitAdvancedFields({ form }: UnitAdvancedFieldsProps): React.Rea
                   parsed < REFERENCE_FACTOR_MIN ||
                   parsed > REFERENCE_FACTOR_MAX
                 ) {
-                  return t('units:referenceFactor.invalid');
+                  return t('units:referenceFactor.invalid', {
+                    min: REFERENCE_FACTOR_MIN.toFixed(6),
+                    max: new Intl.NumberFormat(localeContext.locale).format(REFERENCE_FACTOR_MAX),
+                  });
                 }
                 return true;
               },

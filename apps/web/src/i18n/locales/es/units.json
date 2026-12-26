@@ -5,7 +5,7 @@
     "labelWithUnit": "Equivalencia de referencia ({{unit}})",
     "placeholder": "Automática",
     "hint": "Cantidad en la unidad base (g para masa, ml para volumen, m para longitud). Se usa en básculas y etiquetas de peso.",
-    "invalid": "Ingrese un número positivo válido."
+    "invalid": "Ingrese un número entre {{min}} y {{max}}."
   },
   "legacyPound": {
     "bannerTitle": "{{name}} ({{abbreviation}}) está configurada con la libra inglesa de 453,592 g.",

@@ -930,6 +930,50 @@ describe('products.lookupByBarcode', () => {
         code: 'BAD_REQUEST',
         cause: { errorCode: 'SALE_FRACTION_POLICY_MISSING' },
       });
+
+      // Sin desbordamiento de precisión en cocientes grandes (16.001 kg en GR y 1.001 kg en factor 1e-6)
+      const pGramsLarge = await insertProduct({
+        tenantId,
+        barcode: '51007',
+        name: 'Granel en gramos',
+        sellByFraction: true,
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      });
+      await assignBaseUnit(pGramsLarge, gramUnitId);
+      const gramsLarge = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51007', '16001'),
+      });
+      expect(gramsLarge?.suggestedQuantity).toBe(16001);
+
+      const microUnitId = nanoid();
+      await db.insert(units).values({
+        id: microUnitId,
+        tenantId,
+        name: 'Microgramo',
+        abbreviation: 'UG',
+        dimension: 'mass',
+        referenceFactor: 1e-6,
+        isActive: true,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+      try {
+        const pMicroWhole = await insertProduct({
+          tenantId,
+          barcode: '51008',
+          name: 'Dosis entera',
+          sellByFraction: false,
+        });
+        await assignBaseUnit(pMicroWhole, microUnitId);
+        const microRes = await caller.products.lookupByBarcode({
+          barcode: buildWeightEan13('51008', '01001'),
+        });
+        expect(microRes?.suggestedQuantity).toBe(1_001_000_000);
+      } finally {
+        await db.delete(unitXProduct).where(eq(unitXProduct.unitId, microUnitId));
+        await db.delete(units).where(eq(units.id, microUnitId));
+      }
     } finally {
       for (const productId of createdProductIds) {
         await db.delete(unitXProduct).where(eq(unitXProduct.productId, productId));

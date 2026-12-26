@@ -5,7 +5,7 @@
     "labelWithUnit": "Reference equivalence ({{unit}})",
     "placeholder": "Automatic",
     "hint": "Amount in the base unit (g for mass, ml for volume, m for length). Used by scales and weight labels.",
-    "invalid": "Enter a valid positive number."
+    "invalid": "Enter a number between {{min}} and {{max}}."
   },
   "legacyPound": {
     "bannerTitle": "{{name}} ({{abbreviation}}) is set to the 453.592 g avoirdupois pound.",

@@ -351,7 +351,7 @@ function amount(value: number): string {
 function priceAmount(value: number): string {
   const rounded6 = roundQuantity(value, 6);
   const rounded2 = roundMoney(value);
-  if (Math.abs(rounded6 - rounded2) <= 1e-6) {
+  if (Math.abs(rounded6 - rounded2) < 1e-9) {
     return rounded2.toFixed(2);
   }
   return rounded6.toFixed(6).replace(/0+$/, '');
