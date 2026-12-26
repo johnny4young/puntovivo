@@ -481,22 +481,37 @@ describe('Band 6A — Restaurant operational closure', () => {
 
     const preview10 = await cashier().restaurantServices.getPrecheck({ tableId });
     expect(preview10.isFiscalDocument).toBe(false);
+    expect(preview10.countryCode).toBe('CO');
+    expect(preview10.maxSuggestedTipPercent).toBe(10);
     expect(preview10.baseTotal).toBe(50000);
     expect(preview10.tipPercent).toBe(10);
     expect(preview10.suggestedTipAmount).toBe(5000);
     expect(preview10.totalWithTip).toBe(55000);
     expect(preview10.voluntaryTipNoticeEs).toContain('Ley 1935 de 2018');
-    // The Colombian statute is cited only for Colombian tenants.
-    await db.insert(tenantLocaleSettings).values({ tenantId, countryCode: 'CL' });
-    const previewCl = await cashier().restaurantServices.getPrecheck({ tableId });
-    await db.delete(tenantLocaleSettings).where(eq(tenantLocaleSettings.tenantId, tenantId));
-    expect(previewCl.voluntaryTipNoticeEs).not.toContain('1935');
-    expect(previewCl.voluntaryTipNoticeEn).not.toContain('1935');
-    expect(previewCl.voluntaryTipNoticeEs).toContain('PROPINA VOLUNTARIA');
+    expect(preview10.voluntaryTipNoticeEs).toContain('10%');
+    expect(
+      preview10.escposDocument.lines.some(line => line.text.includes('Propina voluntaria (10%)'))
+    ).toBe(true);
 
-    const preview15 = await cashier().restaurantServices.getPrecheck({ tableId, tipPercent: 15 });
-    expect(preview15.suggestedTipAmount).toBe(7500);
-    expect(preview15.totalWithTip).toBe(57500);
+    const preview0 = await cashier().restaurantServices.getPrecheck({ tableId, tipPercent: 0 });
+    expect(preview0.tipPercent).toBe(0);
+    expect(preview0.suggestedTipAmount).toBe(0);
+    expect(preview0.totalWithTip).toBe(50000);
+    expect(preview0.voluntaryTipNoticeEs).toContain('Ley 1935 de 2018');
+    expect(preview0.voluntaryTipNoticeEs).toContain('0%');
+    expect(
+      preview0.escposDocument.lines.some(line => line.text.includes('Propina voluntaria (0%)'))
+    ).toBe(true);
+
+    // Colombian Law 1935/2018 caps establishment-suggested precheck tips at 10 % (even before rounding).
+    for (const invalidPercent of [10.01, 15, 40]) {
+      await expect(
+        cashier().restaurantServices.getPrecheck({ tableId, tipPercent: invalidPercent })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: expect.objectContaining({ errorCode: 'RESTAURANT_PRECHECK_TIP_EXCEEDS_LIMIT' }),
+      });
+    }
 
     // Register an active ESC/POS site printer so printPrecheck enqueues to hardware_outbox.
     const now = new Date().toISOString();
@@ -523,6 +538,66 @@ describe('Band 6A — Restaurant operational closure', () => {
       updatedAt: now,
     });
 
+    // Rejected printPrecheck (> 10 % in CO) must leave billRequestedAt null and enqueue 0 jobs.
+    for (const invalidPercent of [10.01, 15, 40]) {
+      await expect(
+        appRouter.createCaller(fresh({ role: 'cashier' })).restaurantServices.printPrecheck({
+          tableId,
+          tipPercent: invalidPercent,
+          markBillRequested: true,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: expect.objectContaining({ errorCode: 'RESTAURANT_PRECHECK_TIP_EXCEEDS_LIMIT' }),
+      });
+    }
+    const stateBeforePrint = await cashier().restaurantServices.getTableState({ tableId });
+    expect(stateBeforePrint.service?.billRequestedAt).toBeNull();
+    const outboxBeforePrint = db
+      .select()
+      .from(hardwareOutbox)
+      .where(eq(hardwareOutbox.tenantId, tenantId))
+      .all()
+      .filter(row => (row.payload as { isPrecheck?: boolean }).isPrecheck);
+    expect(outboxBeforePrint).toHaveLength(0);
+
+    // Non-Colombian tenants allow > 10 % suggested tips and omit the Colombian statute citation.
+    await db.insert(tenantLocaleSettings).values({ tenantId, countryCode: 'CL' });
+    try {
+      const previewCl15 = await cashier().restaurantServices.getPrecheck({
+        tableId,
+        tipPercent: 15,
+      });
+      expect(previewCl15.countryCode).toBe('CL');
+      expect(previewCl15.maxSuggestedTipPercent).toBe(100);
+      expect(previewCl15.suggestedTipAmount).toBe(7500);
+      expect(previewCl15.totalWithTip).toBe(57500);
+      expect(previewCl15.voluntaryTipNoticeEs).not.toContain('1935');
+      expect(previewCl15.voluntaryTipNoticeEn).not.toContain('1935');
+      expect(previewCl15.voluntaryTipNoticeEs).toContain('PROPINA VOLUNTARIA');
+
+      const previewCl40 = await cashier().restaurantServices.getPrecheck({
+        tableId,
+        tipPercent: 40,
+      });
+      expect(previewCl40.suggestedTipAmount).toBe(20000);
+      expect(previewCl40.totalWithTip).toBe(70000);
+
+      const printedCl = await appRouter
+        .createCaller(fresh({ role: 'cashier' }))
+        .restaurantServices.printPrecheck({
+          tableId,
+          tipPercent: 15,
+          markBillRequested: false,
+        });
+      expect(printedCl.precheck.tipPercent).toBe(15);
+      expect(printedCl.precheck.voluntaryTipNoticeEs).not.toContain('1935');
+      expect(printedCl.printedVia).toBe('hardware_outbox');
+    } finally {
+      await db.delete(tenantLocaleSettings).where(eq(tenantLocaleSettings.tenantId, tenantId));
+      await db.delete(hardwareOutbox).where(eq(hardwareOutbox.tenantId, tenantId));
+    }
+
     const printCtx = fresh({ role: 'cashier' });
     const printInput = { tableId, tipPercent: 10, markBillRequested: true };
     const printed = await appRouter
@@ -530,6 +605,12 @@ describe('Band 6A — Restaurant operational closure', () => {
       .restaurantServices.printPrecheck(printInput);
     expect(printed.printedVia).toBe('hardware_outbox');
     expect(printed.outboxId).toBeTruthy();
+    expect(printed.precheck.voluntaryTipNoticeEs).toContain('Ley 1935 de 2018');
+    expect(
+      printed.precheck.escposDocument.lines.some(line =>
+        line.text.includes('Propina voluntaria (10%)')
+      )
+    ).toBe(true);
     // A retried request replays the first print instead of queueing another.
     const replayed = await appRouter
       .createCaller(printCtx)
@@ -542,6 +623,13 @@ describe('Band 6A — Restaurant operational closure', () => {
       .all()
       .filter(row => (row.payload as { isPrecheck?: boolean }).isPrecheck);
     expect(precheckJobs).toHaveLength(1);
+
+    const printed0 = await appRouter
+      .createCaller(fresh({ role: 'cashier' }))
+      .restaurantServices.printPrecheck({ tableId, tipPercent: 0, markBillRequested: false });
+    expect(printed0.precheck.tipPercent).toBe(0);
+    expect(printed0.precheck.suggestedTipAmount).toBe(0);
+    expect(printed0.precheck.voluntaryTipNoticeEs).toContain('Ley 1935 de 2018');
 
     // Sale remains an open draft and sequential counter did NOT advance.
     const saleRow = db.select().from(sales).where(eq(sales.id, opened.id)).get()!;

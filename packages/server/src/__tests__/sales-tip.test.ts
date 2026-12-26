@@ -20,6 +20,7 @@ import {
   products,
   sales,
   sites,
+  tenantLocaleSettings,
   unitXProduct,
   units,
   users,
@@ -528,6 +529,50 @@ describe('completeSale tip support (fromDraft path)', () => {
     expect(persisted?.total).toBeCloseTo(100, 2);
     expect(persisted?.tipAmount).toBeCloseTo(10, 2);
     expect(persisted?.paymentStatus).toBe('partial');
+  });
+
+  it('permite en Colombia una propina voluntaria indicada por el cliente superior al 10 % al cobrar', async () => {
+    const db = getDatabase();
+    const productId = await seedTipProduct(10, 50000);
+    await db
+      .insert(tenantLocaleSettings)
+      .values({ tenantId, countryCode: 'CO' })
+      .onConflictDoNothing();
+
+    try {
+      const completed = await completeSale(buildContext(), {
+        mode: 'fresh',
+        customerId: null,
+        items: [
+          {
+            productId,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 50000,
+            discount: 0,
+            taxRate: 0,
+          },
+        ],
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        status: 'completed',
+        amountReceived: 60000,
+        discountAmount: 0,
+        tipAmount: 10000,
+        tipMethod: 'fixed',
+      });
+      const saleId = (completed.sale as { id: string }).id;
+      const persisted = await db
+        .select({ total: sales.total, tipAmount: sales.tipAmount, tipMethod: sales.tipMethod })
+        .from(sales)
+        .where(eq(sales.id, saleId))
+        .get();
+      expect(persisted?.tipAmount).toBeCloseTo(10000, 2);
+      expect(persisted?.tipMethod).toBe('fixed');
+      expect(persisted?.total).toBeCloseTo(60000, 2);
+    } finally {
+      await db.delete(tenantLocaleSettings).where(eq(tenantLocaleSettings.tenantId, tenantId));
+    }
   });
 });
 

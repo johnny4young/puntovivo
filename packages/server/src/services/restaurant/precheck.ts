@@ -7,6 +7,7 @@
  */
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
+import { DEFAULT_PRECHECK_TIP_PERCENT, getRestaurantTipPolicy } from '@puntovivo/shared';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   hardwareOutbox,
@@ -39,7 +40,7 @@ import {
   type ReceiptLine,
 } from '../peripherals/escpos/byte-builder.js';
 
-export const DEFAULT_PRECHECK_TIP_PERCENT = 10;
+export { DEFAULT_PRECHECK_TIP_PERCENT };
 
 export interface PrecheckLineItem {
   saleItemId: string;
@@ -67,6 +68,8 @@ export interface RestaurantPrecheckDocument {
   checkLabel: string | null;
   saleNumbers: string[];
   waiterName: string | null;
+  countryCode: string;
+  maxSuggestedTipPercent: number;
   currencyCode: string;
   generatedAt: string;
   items: PrecheckLineItem[];
@@ -174,7 +177,6 @@ export function buildRestaurantPrecheck(
       message: 'Restaurant table was not found at the active site',
     });
   }
-  const tipPercent = roundMoney(args.tipPercent ?? DEFAULT_PRECHECK_TIP_PERCENT);
   const table = db
     .select({
       id: restaurantTables.id,
@@ -198,6 +200,33 @@ export function buildRestaurantPrecheck(
       message: 'Restaurant table was not found for this tenant',
     });
   }
+
+  const countryCode =
+    db
+      .select({ countryCode: tenantLocaleSettings.countryCode })
+      .from(tenantLocaleSettings)
+      .where(eq(tenantLocaleSettings.tenantId, args.tenantId))
+      .get()?.countryCode ?? 'CO';
+  const tipPolicy = getRestaurantTipPolicy(countryCode);
+  const rawTipPercent = args.tipPercent ?? tipPolicy.defaultPrecheckTipPercent;
+  // Validate before rounding so values like 10.001 are rejected instead of silently clamping to 10.
+  if (
+    !Number.isFinite(rawTipPercent) ||
+    rawTipPercent < 0 ||
+    rawTipPercent > tipPolicy.maxSuggestedTipPercent
+  ) {
+    throwServerError({
+      trpcCode: 'BAD_REQUEST',
+      errorCode: 'RESTAURANT_PRECHECK_TIP_EXCEEDS_LIMIT',
+      message: `Suggested tip percentage cannot exceed ${tipPolicy.maxSuggestedTipPercent}%`,
+      details: {
+        tipPercent: rawTipPercent,
+        maxSuggestedTipPercent: tipPolicy.maxSuggestedTipPercent,
+        countryCode,
+      },
+    });
+  }
+  const tipPercent = roundMoney(rawTipPercent);
 
   const service = db
     .select()
@@ -392,12 +421,7 @@ export function buildRestaurantPrecheck(
   const currencyCode = checks[0]!.currencyCode ?? 'COP';
 
   // The statute is Colombian; other countries get the same disclosure without the citation.
-  const isColombia =
-    (db
-      .select({ countryCode: tenantLocaleSettings.countryCode })
-      .from(tenantLocaleSettings)
-      .where(eq(tenantLocaleSettings.tenantId, args.tenantId))
-      .get()?.countryCode ?? 'CO') === 'CO';
+  const isColombia = tipPolicy.citesColombianLaw1935;
   const tipText = formatMoneySimple(suggestedTipAmount, currencyCode);
   const voluntaryTipNoticeEs = `PROPINA VOLUNTARIA${isColombia ? ' (Ley 1935 de 2018)' : ''}: Se sugiere una propina voluntaria del ${tipPercent}% (${tipText}). Usted puede aceptarla, modificarla o rechazarla.`;
   const voluntaryTipNoticeEn = `VOLUNTARY TIP${isColombia ? ' (Law 1935 of 2018)' : ''}: A suggested voluntary tip of ${tipPercent}% (${tipText}) is shown. You may accept, adjust, or decline it.`;
@@ -412,6 +436,8 @@ export function buildRestaurantPrecheck(
     checkLabel: checks.length === 1 ? (checks[0]!.label ?? null) : null,
     saleNumbers: checks.map(c => c.saleNumber),
     waiterName: waiter?.name ?? null,
+    countryCode,
+    maxSuggestedTipPercent: tipPolicy.maxSuggestedTipPercent,
     currencyCode,
     generatedAt: new Date().toISOString(),
     items: lineRows.map(row => ({

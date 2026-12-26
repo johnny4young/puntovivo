@@ -352,6 +352,8 @@ export const SERVER_ERROR_CODES_B = {
   RESTAURANT_SPLIT_SINGLE_DINER: 'RESTAURANT_SPLIT_SINGLE_DINER',
   /** Lines cannot move between checks priced at different tiers or billed to different customers. */
   RESTAURANT_SPLIT_TERMS_DIFFER: 'RESTAURANT_SPLIT_TERMS_DIFFER',
+  /** Suggested precheck tip percentage exceeds the country legal ceiling (e.g. 10% in Colombia). */
+  RESTAURANT_PRECHECK_TIP_EXCEEDS_LIMIT: 'RESTAURANT_PRECHECK_TIP_EXCEEDS_LIMIT',
 
   // --- kitchen display ---
   /**

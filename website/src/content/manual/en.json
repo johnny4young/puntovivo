@@ -1278,6 +1278,11 @@
           "id": "restaurante-faq-propinas",
           "q": "Do tips and service charges inflate product margins in Profitability?",
           "a": "No. Both Profitability and Day close Profitability by payment method exclude taxes, tips, and service charges so margins reflect true food and beverage profit."
+        },
+        {
+          "id": "restaurante-faq-propina-precuenta",
+          "q": "What is the suggested tip limit on the precheck?",
+          "a": "In Colombia, the precheck and checkout presets suggest at most 10% (Law 1935 of 2018). If a guest wants to leave a higher voluntary amount at checkout, use the Customer-specified option."
         }
       ],
       "check": "In the Restaurant profile, cashiers land directly on POS Touch upon sign-in while that module is active. Verify whether VAT or consumption tax (INC) applies to your restaurant.",
