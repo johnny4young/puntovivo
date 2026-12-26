@@ -161,6 +161,8 @@
     "SALE_WITHOUT_ITEMS": "La venta no tiene ítems para procesar.",
     "SALE_REVERSAL_PRODUCT_MISSING": "No se encontró un producto de la venta al revertir el stock.",
     "SALE_DRAFT_REQUIRED": "Esta acción solo está disponible para ventas en borrador.",
+    "SALE_DISCARD_REASON_REQUIRED": "Indique un motivo de al menos 3 caracteres para descartar esta cuenta.",
+    "SALE_DISCARD_SITE_MISMATCH": "Esta cuenta es de otra sede. Cambie a la sede de la cuenta para descartarla.",
     "SALE_NOT_SUSPENDED": "Esta venta no está suspendida.",
     "SALE_SUSPEND_OWNERSHIP_REQUIRED": "Solo el cajero que creó o suspendió esta venta puede estacionarla, retomarla o descartarla.",
     "SALE_PRICE_TIER_MISMATCH": "La tarifa seleccionada ya no coincide con esta venta guardada. Reanúdela de nuevo antes de cobrar.",

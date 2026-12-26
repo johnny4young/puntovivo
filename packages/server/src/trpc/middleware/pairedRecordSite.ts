@@ -145,6 +145,7 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
       'sales.suspend',
       'sales.resume',
       'sales.discardDraft',
+      'sales.previewDiscard',
       'sales.carryOver',
       'sales.changeTable',
       'sales.quotePromotions',

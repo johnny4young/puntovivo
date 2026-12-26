@@ -16,6 +16,7 @@ test('manager approval actions publish the complete stable catalogue', () => {
     'sale_refund',
     'credit_sale',
     'sale_after_hours',
+    'sale_discard',
   ]);
 });
 
@@ -28,6 +29,7 @@ test('direct authority preserves the admin and manager boundary', () => {
   assert.equal(canRolePerformApprovalActionDirectly('manager', 'sale_void'), false);
   assert.equal(canRolePerformApprovalActionDirectly('manager', 'credit_override'), false);
   assert.equal(canRolePerformApprovalActionDirectly('manager', 'sale_refund'), true);
+  assert.equal(canRolePerformApprovalActionDirectly('manager', 'sale_discard'), true);
   assert.equal(canRolePerformApprovalActionDirectly('manager', 'sale_price_override'), true);
   assert.equal(canRolePerformApprovalActionDirectly('manager', 'cash_drawer_open'), true);
   assert.equal(requiredApprovalRole('sale_void'), 'admin');

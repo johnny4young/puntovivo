@@ -205,6 +205,8 @@ Additive, zero-rewrite. Migration `0003_unit_dimension_standard_code`.
    provenance; successive partial returns cannot exceed the original
    allocation. Full void/draft-discard reversals call `restoreLotsForSale`,
    which credits every consumed lot and clears the abandoned sale provenance.
+   A draft discard skips the lines the kitchen already prepared: they are booked
+   as waste, so their lots stay consumed and keep their provenance.
    Quantity restoration never releases a quarantined or expired lot; only a
    still-valid depleted lot becomes active again. `sale_items.costAtSale` is intentionally left as the
    `product.cost` snapshot for now — the precise per-lot COGS lives in

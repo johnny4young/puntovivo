@@ -190,6 +190,7 @@
       "actions": {
         "credit_override": "Excepción de crédito",
         "sale_void": "Anular venta",
+        "sale_discard": "Descartar cuenta",
         "sale_discount": "Descuento de venta",
         "sale_price_override": "Modificación de precio de venta",
         "sale_after_hours": "Cobro durante el horario bloqueado",
@@ -426,6 +427,7 @@
     "refundedSale": "Devolución de la venta {{number}}",
     "voidedSale": "Anulación de la venta {{number}}",
     "discardedDraft": "Borrador descartado {{number}}",
+    "discardedPrepared": "Pedido preparado descartado {{number}}: {{reason}}",
     "purchase": "Compra {{number}}",
     "purchaseAtSite": "Compra {{number}} · {{site}}",
     "purchaseForOrder": "Compra {{number}} · pedido {{order}}",

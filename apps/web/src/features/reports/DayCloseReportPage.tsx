@@ -579,6 +579,18 @@ export function DayCloseReportPage() {
                     count: report.adjustments.refunds.count,
                   })}
                 />
+                {report.adjustments.discards && (
+                  <Metric
+                    label={t('dayClose.metrics.discards')}
+                    value={formatReportMoney(
+                      report.adjustments.discards.amount,
+                      report.currencyCode
+                    )}
+                    detail={t('dayClose.metrics.events', {
+                      count: report.adjustments.discards.count,
+                    })}
+                  />
+                )}
               </div>
             </section>
 

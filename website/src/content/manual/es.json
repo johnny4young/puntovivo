@@ -1265,6 +1265,7 @@
           "steps": [
             "El equipo de cocina visualiza las rondas entrantes por estación y avanza su estado de preparación en pantalla.",
             "Para clientes sin mesa use el canal Para llevar en POS Táctil sin ocupar una mesa física del salón.",
+            "Si descarta una cuenta con platos ya preparados o con la precuenta impresa, indique el motivo; el cajero necesita además la aprobación de un gerente. Los platos preparados se registran como merma y lo demás vuelve al inventario.",
             "Al final de la jornada verifique que no queden cuentas de mesa abiertas ni pedidos suspendidos antes de firmar el Cierre del día."
           ]
         }

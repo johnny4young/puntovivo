@@ -12,6 +12,7 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import { restaurantChecks, restaurantServices, sales } from '../../db/schema.js';
+import { throwServerError } from '../../lib/errorCodes.js';
 
 /** A parked draft belongs to who parked it; legacy parks without one fall back to the creator. */
 export function parkedDraftOwnedBy(userId: string) {
@@ -47,6 +48,22 @@ export function ownsActiveDraftClaim(
     deviceId.length > 0 &&
     draft.resumedDeviceId === deviceId
   );
+}
+
+/** Who may discard a draft; the preview and the approval request ask it before the commit does. */
+export function assertCanDiscardDraft(
+  actor: { userId: string; role: string; deviceId: string | null | undefined },
+  draft: ActiveDraftClaim & { suspendedBy: string | null; createdBy: string }
+): void {
+  if (actor.role === 'manager' || actor.role === 'admin') return;
+  if (ownsActiveDraftClaim(draft, actor.userId, actor.deviceId)) return;
+  if (ownsParkedDraft(draft, actor.userId)) return;
+  throwServerError({
+    trpcCode: 'FORBIDDEN',
+    errorCode: 'SALE_SUSPEND_OWNERSHIP_REQUIRED',
+    message: 'Only the cashier who owns this draft can discard it',
+    details: { operation: 'discard' },
+  });
 }
 
 /**

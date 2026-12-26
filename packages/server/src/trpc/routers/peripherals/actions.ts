@@ -14,6 +14,7 @@ import {
   buildSaleReceiptDocument,
 } from '../../../services/peripherals/index.js';
 import { enqueueHardware } from '../../../services/peripherals/enqueue-hardware.js';
+import { leavesPaperInDoubt, markedPayload } from '../../../services/kds/comanda-paper.js';
 import type {
   CashDrawerAdapter,
   ReceiptPrinterAdapter,
@@ -354,7 +355,12 @@ export const peripheralsActionProcedures = {
     .input(retryHardwareOutboxInput)
     .mutation(async ({ ctx, input }) => {
       const existing = await ctx.db
-        .select({ id: hardwareOutbox.id, status: hardwareOutbox.status })
+        .select({
+          id: hardwareOutbox.id,
+          status: hardwareOutbox.status,
+          kind: hardwareOutbox.kind,
+          lastError: hardwareOutbox.lastError,
+        })
         .from(hardwareOutbox)
         .where(and(eq(hardwareOutbox.id, input.id), eq(hardwareOutbox.tenantId, ctx.tenantId)))
         .get();
@@ -378,6 +384,10 @@ export const peripheralsActionProcedures = {
           attempts: 0,
           nextRetryAt: null,
           lastError: null,
+          // The error cleared here may be the only trace that the comanda printed.
+          ...(existing.kind === 'print-kitchen-ticket' && leavesPaperInDoubt(existing.lastError)
+            ? { payload: markedPayload }
+            : {}),
           claimToken: null,
           lockedAt: null,
           updatedAt: now,

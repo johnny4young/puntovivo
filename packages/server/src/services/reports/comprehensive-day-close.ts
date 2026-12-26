@@ -752,6 +752,8 @@ export interface ComprehensiveDayCloseReport {
   adjustments: {
     voids: { count: number; amount: number };
     refunds: { count: number; amount: number };
+    /** Prepared or prechecked drafts discarded that day. They never were revenue. */
+    discards?: { count: number; amount: number };
   };
   anomalies: {
     total: number;
@@ -1030,6 +1032,24 @@ export async function computeComprehensiveDayCloseReport(
     )
     .get();
 
+  const discardRow = db
+    .select({
+      count: sql<number>`count(*)`,
+      amount: sumMoneySql(sales.total),
+    })
+    .from(auditLogs)
+    .leftJoin(sales, and(eq(auditLogs.resourceId, sales.id), eq(sales.tenantId, input.tenantId)))
+    .where(
+      and(
+        eq(auditLogs.tenantId, input.tenantId),
+        eq(auditLogs.action, 'sale.discard'),
+        sql`json_extract(${auditLogs.metadata}, '$.controlled') = 1`,
+        gte(auditLogs.createdAt, startIso),
+        lt(auditLogs.createdAt, endExclusiveIso)
+      )
+    )
+    .get();
+
   const anomalyTo = new Date(Date.parse(endExclusiveIso) - 1);
   const anomalyFrom = new Date(Date.parse(startIso) - (ANOMALY_BASELINE_DAYS - 1) * MS_PER_DAY);
   const anomalyResult = await detectAnomalies(db, {
@@ -1146,6 +1166,9 @@ export async function computeComprehensiveDayCloseReport(
     adjustments: {
       voids: { count: voidRow?.count ?? 0, amount: voidAmount },
       refunds: { count: returnRow?.count ?? 0, amount: refundAmount },
+      ...(discardRow && discardRow.count > 0
+        ? { discards: { count: discardRow.count, amount: roundMoney(discardRow.amount) } }
+        : {}),
     },
     anomalies: {
       total: dayAlerts.length,

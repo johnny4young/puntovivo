@@ -70,7 +70,8 @@ records atomically. Concurrent or repeated actions cannot silently overwrite
 later preparation. Whole-ticket ready is derived from non-voided line state.
 
 Recall reopens existing preparation; resend creates a notification event for the
-same ticket, not new food. The outbox uses the shared claim kernel with KDS-local
+same ticket, not new food. A recall does not erase the evidence that food was
+prepared, which a later discard of the check still reads. The outbox uses the shared claim kernel with KDS-local
 claim-token fencing around delivery/completion. A bounded worker recovers stale
 claims, isolates malformed payloads, yields between tenant batches and drains
 on shutdown. It starts only when the server listens, including the backend

@@ -754,6 +754,12 @@
       "success": "Credit sale recorded"
     }
   },
+  "discardDialog": {
+    "checking": "Checking this sale…",
+    "prepared": "These dishes were already prepared and are recorded as waste. Everything else returns to stock.",
+    "precheckOnly": "The precheck was already printed. The sale is cancelled and its items return to stock.",
+    "reason": "Reason"
+  },
   "approval": {
     "title": "Approval required",
     "help": "Approval covers only this exact action and its details.",
@@ -787,6 +793,7 @@
       "credit_sale": "Customer credit sale",
       "credit_override": "Credit-limit override",
       "sale_void": "Void sale",
+      "sale_discard": "Discard check",
       "sale_refund": "Refund sale",
       "cash_drawer_open": "Open cash drawer"
     },

@@ -190,6 +190,7 @@
       "actions": {
         "credit_override": "Credit override",
         "sale_void": "Void sale",
+        "sale_discard": "Discard check",
         "sale_discount": "Sale discount",
         "sale_price_override": "Sale price override",
         "sale_after_hours": "Checkout during blocked hours",
@@ -426,6 +427,7 @@
     "refundedSale": "Return of sale {{number}}",
     "voidedSale": "Voided sale {{number}}",
     "discardedDraft": "Discarded draft {{number}}",
+    "discardedPrepared": "Discarded prepared order {{number}}: {{reason}}",
     "purchase": "Purchase {{number}}",
     "purchaseAtSite": "Purchase {{number}} · {{site}}",
     "purchaseForOrder": "Purchase {{number}} · order {{order}}",

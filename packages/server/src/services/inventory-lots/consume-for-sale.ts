@@ -18,7 +18,7 @@
  * @module services/inventory-lots/consume-for-sale
  */
 
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import { inventoryLots, saleItemLots, saleItems } from '../../db/schema.js';
@@ -160,6 +160,8 @@ export interface RestoreLotsForSaleInput {
   businessDate?: string;
   /** Keep original allocations as immutable exposure/COGS history. */
   preserveProvenance?: boolean;
+  /** Restrict to these lines; omitted means every line of the sale. */
+  saleItemIds?: readonly string[] | undefined;
 }
 
 /**
@@ -183,6 +185,10 @@ export function restoreLotsForSale(
   db: DatabaseInstance,
   input: RestoreLotsForSaleInput
 ): RestoreLotsForSaleResult {
+  // An empty list means no line is restorable, never "every line".
+  if (input.saleItemIds !== undefined && input.saleItemIds.length === 0) {
+    return { restored: 0, lotIds: [] };
+  }
   const rows = db
     .select({
       id: saleItemLots.id,
@@ -194,7 +200,13 @@ export function restoreLotsForSale(
     })
     .from(saleItemLots)
     .innerJoin(saleItems, eq(saleItemLots.saleItemId, saleItems.id))
-    .where(and(eq(saleItemLots.tenantId, input.tenantId), eq(saleItems.saleId, input.saleId)))
+    .where(
+      and(
+        eq(saleItemLots.tenantId, input.tenantId),
+        eq(saleItems.saleId, input.saleId),
+        input.saleItemIds ? inArray(saleItems.id, [...input.saleItemIds]) : undefined
+      )
+    )
     .all();
 
   const lotIds = new Set<string>();

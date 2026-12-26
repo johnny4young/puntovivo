@@ -59,6 +59,7 @@ export const AUDIT_REVIEW_CATEGORY_ACTIONS = {
     'employment_contract.changed',
     'pricing.tax_mode.updated',
     'sale.void',
+    'sale.discard',
     'sale.return',
     'sale.price_override',
     'sale.credit_override',

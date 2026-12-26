@@ -405,6 +405,8 @@ export const auditLogActionEnum = [
   // tenants that consider park churn noise can suppress the rows.
   'sale.park',
   'sale.resume',
+  // A parked or active draft cancelled for good; older rows used `sale.park`.
+  'sale.discard',
   // A parked draft left for the next business day at the close.
   'sale.carry_over',
   // receipt reprint. One row per reprint invocation, metadata

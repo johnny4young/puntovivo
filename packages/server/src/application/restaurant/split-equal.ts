@@ -207,6 +207,12 @@ interface TargetCheckHandle {
   created: boolean;
 }
 
+/** Audited link that lets a later discard trace a fragment back to its kitchen line. */
+export interface SplitFragment {
+  saleItemId: string;
+  sourceSaleItemId: string;
+}
+
 /**
  * Fractionally split one `sale_items` row (plus its tax, bundle, modifier-BOM,
  * and restaurant metadata snapshots) across `targets` (targets[0] keeps the
@@ -225,7 +231,8 @@ function splitOneSaleItemAcrossTargets(
     lineIndex?: number;
     unitCents: number;
   }
-): void {
+): SplitFragment[] {
+  const fragments: SplitFragment[] = [];
   const parts = args.targets.length;
   const offset = args.lineIndex ?? 0;
   const weights = Array.from({ length: parts }, () => 1);
@@ -475,6 +482,7 @@ function splitOneSaleItemAcrossTargets(
   for (let i = 1; i < parts; i += 1) {
     const target = args.targets[i]!;
     const newSaleItemId = nanoid();
+    fragments.push({ saleItemId: newSaleItemId, sourceSaleItemId: args.sourceItem.id });
     tx.insert(saleItems)
       .values({
         ...args.sourceItem,
@@ -564,6 +572,7 @@ function splitOneSaleItemAcrossTargets(
         .run();
     }
   }
+  return fragments;
 }
 
 function recalculateDraftHeaderFromLines(
@@ -949,18 +958,21 @@ export function splitRestaurantCheckEqualInTransaction(
   }
 
   const unitCents = payableUnitCents(tx, tenantId, sourceSale.currencyCode);
+  const fragments: SplitFragment[] = [];
   for (const [lineIndex, item] of sourceItems.entries()) {
     const checkLine = checkLineBySaleItem.get(item.id)!;
-    splitOneSaleItemAcrossTargets(tx, {
-      tenantId,
-      siteId: table.siteId,
-      now,
-      sourceItem: item,
-      sourceCheckLine: checkLine,
-      targets,
-      lineIndex,
-      unitCents,
-    });
+    fragments.push(
+      ...splitOneSaleItemAcrossTargets(tx, {
+        tenantId,
+        siteId: table.siteId,
+        now,
+        sourceItem: item,
+        sourceCheckLine: checkLine,
+        targets,
+        lineIndex,
+        unitCents,
+      })
+    );
   }
 
   const targetGrossCents = targets.map(t => readDraftGrossCents(tx, t.saleId));
@@ -1059,7 +1071,7 @@ export function splitRestaurantCheckEqualInTransaction(
       parts: args.parts,
       checks: resultChecks.map(c => ({ checkId: c.checkId, saleId: c.saleId, total: c.total })),
     },
-    metadata: { tableId: table.id, tableName: table.name, siteId: table.siteId },
+    metadata: { tableId: table.id, tableName: table.name, siteId: table.siteId, fragments },
   });
 
   return { checks: resultChecks };
@@ -1378,7 +1390,7 @@ export function splitRestaurantSharedLineInTransaction(
   const unitCents = payableUnitCents(tx, tenantId, sourceEntry.sale.currencyCode);
   const preGrossBySale = new Map(targets.map(t => [t.saleId, readDraftGrossCents(tx, t.saleId)]));
   preGrossBySale.set(sourceEntry.sale.id, readDraftGrossCents(tx, sourceEntry.sale.id));
-  splitOneSaleItemAcrossTargets(tx, {
+  const fragments = splitOneSaleItemAcrossTargets(tx, {
     tenantId,
     siteId: table.siteId,
     now,
@@ -1531,7 +1543,7 @@ export function splitRestaurantSharedLineInTransaction(
       shares: targets.length,
       checks: resultChecks.map(c => ({ checkId: c.checkId, total: c.total })),
     },
-    metadata: { tableId: table.id, tableName: table.name, siteId: table.siteId },
+    metadata: { tableId: table.id, tableName: table.name, siteId: table.siteId, fragments },
   });
 
   return { checks: resultChecks };

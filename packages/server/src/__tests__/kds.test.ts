@@ -1027,7 +1027,10 @@ describe('KDS durable submissions and generation guards', () => {
       status: 'ready',
     });
     expect(cardFor(saleId).status).toBe('ready');
-    await cashier().sales.discardDraft({ saleId });
+    // Prepared food: only a manager may discard it directly, and must say why.
+    await appRouter
+      .createCaller(createContext(cashierId, 'manager', tenantId, primarySiteId))
+      .sales.discardDraft({ saleId, reason: 'Customer left' });
     const voided = linesFor(card.id)[0]!;
     expect(voided.status).toBe('voided');
     expect(() =>

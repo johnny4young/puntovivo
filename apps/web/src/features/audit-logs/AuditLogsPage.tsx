@@ -51,6 +51,7 @@ const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'sale.return',
   'sale.price_override',
   'sale.park',
+  'sale.discard',
   'sale.resume',
   'sale.changeTable',
   'sale.splitDraft',

@@ -568,6 +568,7 @@ export function printRestaurantPrecheck(
         after: {
           checkId: precheck.checkId,
           saleNumbers: precheck.saleNumbers,
+          saleItemIds: precheck.items.map(item => item.saleItemId),
           baseTotal: precheck.baseTotal,
           tipPercent: precheck.tipPercent,
           suggestedTipAmount: precheck.suggestedTipAmount,

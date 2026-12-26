@@ -56,6 +56,7 @@ const ACTION_NOUNS: Record<PushLanguage, Record<ManagerApprovalAction, string>> 
     sale_refund: 'devolución',
     credit_sale: 'venta a crédito',
     sale_after_hours: 'cobro fuera de horario',
+    sale_discard: 'descarte de cuenta',
   },
   en: {
     credit_override: 'credit exception',
@@ -66,6 +67,7 @@ const ACTION_NOUNS: Record<PushLanguage, Record<ManagerApprovalAction, string>> 
     sale_refund: 'refund',
     credit_sale: 'credit sale',
     sale_after_hours: 'after-hours sale',
+    sale_discard: 'check discard',
   },
 };
 

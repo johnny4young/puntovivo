@@ -580,10 +580,18 @@ export const listDraftsInput = z.object({
 export const discardDraftInput = z
   .object({
     saleId: z.string().min(1, 'Sale ID is required'),
+    reason: z.string().trim().max(500).optional(),
+    approvalRequestId: z.string().trim().min(1).max(128).optional(),
   })
   .strict();
 
-export const carryDraftOverInput = discardDraftInput;
+export const previewDiscardInput = z
+  .object({ saleId: z.string().min(1, 'Sale ID is required') })
+  .strict();
+
+export const carryDraftOverInput = z
+  .object({ saleId: z.string().min(1, 'Sale ID is required') })
+  .strict();
 
 /**
  * Input for `sales.completeDraft`. Transitions an existing
