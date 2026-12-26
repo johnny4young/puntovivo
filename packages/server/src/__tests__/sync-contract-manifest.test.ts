@@ -57,6 +57,7 @@ describe('sync contract manifest', () => {
       'inventory_balances',
       'inventory_lots',
       'inventory_lot_events',
+      'product_serial_events',
       'pharmacy_product_profiles',
       'pharmacy_professional_authorizations',
       'pharmacy_prescription_evidence',
@@ -70,6 +71,7 @@ describe('sync contract manifest', () => {
       'pharmacy_fne_ledger',
       'pharmacy_customer_allergies',
       'product_serials',
+      'product_serial_events',
       'transfer_orders',
       'transfer_order_items',
       'stock_adjustments',
@@ -83,6 +85,7 @@ describe('sync contract manifest', () => {
   it('keeps regulated pharmacy aggregates local-only until atomic encrypted sync exists', () => {
     const localOnly = [
       'inventory_lot_events',
+      'product_serial_events',
       'pharmacy_product_profiles',
       'pharmacy_professional_authorizations',
       'pharmacy_prescription_evidence',

@@ -285,6 +285,7 @@
     "product.delete": "Producto desactivado",
     "product.variant_matrix.create": "Matriz de variantes creada",
     "inventory.serial.receive": "Seriales recibidos en inventario",
+    "inventory.serial.mark_defective": "Serie marcada como defectuosa",
     "sync.conflict.resolve": "Conflicto de sincronización resuelto"
   },
   "resourceTypes": {

@@ -196,9 +196,9 @@ export function PurchasesPage() {
         documentType: values.documentType === '' ? undefined : values.documentType,
         documentNumber: values.documentNumber.trim() || undefined,
       });
-    } catch {
+    } catch (error) {
       stockReceiptMeasurement.recordValidationError();
-      setPurchaseError(t('toast.error'));
+      setPurchaseError(translateServerError(error, t, t('toast.error')));
     }
   };
 

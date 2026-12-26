@@ -235,6 +235,14 @@ export const productSerialStatusEnum = [
 ] as const;
 export type ProductSerialStatus = (typeof productSerialStatusEnum)[number];
 
+export const productSerialEventTypeEnum = [
+  'received',
+  'reactivated',
+  'returned_to_supplier',
+  'marked_defective',
+] as const;
+export type ProductSerialEventType = (typeof productSerialEventTypeEnum)[number];
+
 /**
  * Physical dimension of a measurement unit (Auditoría 2026-07 — units
  * foundation). Groups otherwise free-form tenant units so the app can
@@ -656,6 +664,7 @@ export const auditLogActionEnum = [
   'product.delete',
   'product.variant_matrix.create',
   'inventory.serial.receive',
+  'inventory.serial.mark_defective',
   'sync.conflict.resolve',
 ] as const;
 export type AuditLogAction = (typeof auditLogActionEnum)[number];

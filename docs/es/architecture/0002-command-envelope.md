@@ -132,6 +132,7 @@ Agregar uno exige ADR sustituto o modificación documentada aquí.
 - `inventory.adjustStock`
 - `inventory.createMovement` (solo ajuste manual positivo de compatibilidad; rechaza tipos de venta/compra/transferencia/devolución)
 - `inventoryLots.receive`
+- `productSerials.markDefective`
 - `inventory.createCountSession`
 - `inventory.saveCountSession`
 - `inventory.submitCountSession`

@@ -775,4 +775,86 @@ describe('server error copy never reaches the operator with raw placeholders', (
     expect(result).not.toContain('{{');
     expect(result).toBe('Insufficient stock for product "Arepa" at the active site.');
   });
+
+  it('traduce PRODUCT_SERIAL_DUPLICATE con serie y estado localizado en inglés y español', () => {
+    const makeNestedT = (bundle: Record<string, unknown>): TFunction =>
+      ((key: string, params?: Record<string, unknown>): string => {
+        const clean = key.startsWith('errors:') ? key.slice('errors:'.length) : key;
+        const value = clean
+          .split('.')
+          .reduce<unknown>(
+            (acc, part) =>
+              acc && typeof acc === 'object' ? (acc as Record<string, unknown>)[part] : undefined,
+            bundle
+          );
+        if (typeof value !== 'string') {
+          return typeof params?.defaultValue === 'string' ? params.defaultValue : key;
+        }
+        return value.replace(/\{\{(\w+)\}\}/g, (whole, name: string) =>
+          params && name in params ? String(params[name]) : whole
+        );
+      }) as unknown as TFunction;
+
+    const conflictError = {
+      data: {
+        code: 'CONFLICT',
+        errorCode: 'PRODUCT_SERIAL_DUPLICATE',
+        errorDetails: {
+          serialNumbers: ['EQUIPO-UNO', 'EQUIPO-DOS'],
+          conflicts: [
+            { serialNumber: 'EQUIPO-UNO', status: 'in_stock' },
+            { serialNumber: 'EQUIPO-DOS', status: 'defective' },
+          ],
+        },
+      },
+      message: 'Serial numbers already exist: EQUIPO-UNO (in_stock), EQUIPO-DOS (defective)',
+    };
+
+    const esResult = translateServerError(
+      conflictError,
+      makeNestedT(esErrors as Record<string, unknown>),
+      fallback
+    );
+    expect(esResult).toContain('EQUIPO-UNO (En stock)');
+    expect(esResult).toContain('EQUIPO-DOS (Defectuosa)');
+    expect(esResult).not.toContain('{{');
+
+    const enResult = translateServerError(
+      conflictError,
+      makeNestedT(enErrors as Record<string, unknown>),
+      fallback
+    );
+    expect(enResult).toContain('EQUIPO-UNO (In stock)');
+    expect(enResult).toContain('EQUIPO-DOS (Defective)');
+    expect(enResult).not.toContain('{{');
+
+    // Sin conflicts (duplicado dentro del lote), usa el mensaje genérico sin placeholders
+    const batchDup = {
+      data: { code: 'BAD_REQUEST', errorCode: 'PRODUCT_SERIAL_DUPLICATE' },
+      message: 'Serial numbers must be non-empty and unique within a receipt',
+    };
+    const esBatch = translateServerError(
+      batchDup,
+      makeNestedT(esErrors as Record<string, unknown>),
+      fallback
+    );
+    expect(esBatch).not.toContain('{{');
+    expect(esBatch).toBe((esErrors.server as Record<string, string>).PRODUCT_SERIAL_DUPLICATE);
+
+    // Paridad de PRODUCT_SERIAL_NOT_FOUND
+    expect(
+      translateServerError(
+        { data: { code: 'NOT_FOUND', errorCode: 'PRODUCT_SERIAL_NOT_FOUND' } },
+        makeNestedT(esErrors as Record<string, unknown>),
+        fallback
+      )
+    ).toBe((esErrors.server as Record<string, string>).PRODUCT_SERIAL_NOT_FOUND);
+    expect(
+      translateServerError(
+        { data: { code: 'NOT_FOUND', errorCode: 'PRODUCT_SERIAL_NOT_FOUND' } },
+        makeNestedT(enErrors as Record<string, unknown>),
+        fallback
+      )
+    ).toBe((enErrors.server as Record<string, string>).PRODUCT_SERIAL_NOT_FOUND);
+  });
 });

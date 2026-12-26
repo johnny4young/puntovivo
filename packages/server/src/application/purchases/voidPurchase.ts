@@ -239,6 +239,8 @@ export async function voidPurchase(ctx: CriticalPurchaseContext, input: VoidPurc
             purchaseItemId: item.id,
             productId: item.productId,
             quantity: normalizedQuantity,
+            reason: input.reason ?? `Voided purchase ${current.purchaseNumber}`,
+            actorId: ctx.user.id,
             onValue: value => {
               valueDelta = { inventoryValue: -value, cogsValue: -value };
             },

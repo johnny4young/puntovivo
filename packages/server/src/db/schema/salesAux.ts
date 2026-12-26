@@ -24,6 +24,7 @@ import {
   moneyTwoDecimalCheck,
   nowIso,
   paymentMethodEnum,
+  productSerialEventTypeEnum,
   productSerialStatusEnum,
   sqliteNow,
   syncStatusEnum,
@@ -251,8 +252,8 @@ export const productSerials = sqliteTable(
     productId: text('product_id')
       .notNull()
       .references(() => products.id, { onDelete: 'restrict' }),
-    // immutable receiving provenance when the unit entered through
-    // procurement. Legacy/manual inventory receipts remain null.
+    // Active procurement provenance for the current receipt cycle; updated or
+    // cleared on reactivation while product_serial_events keeps immutable history.
     sourcePurchaseItemId: text('source_purchase_item_id').references(() => purchaseItems.id, {
       onDelete: 'restrict',
     }),
@@ -314,6 +315,82 @@ export const productSerialsRelations = relations(productSerials, ({ one }) => ({
   saleItem: one(saleItems, {
     fields: [productSerials.saleItemId],
     references: [saleItems.id],
+  }),
+}));
+
+/** Append-only receipt, supplier return, reactivation and defect ledger per serial unit. */
+export const productSerialEvents = sqliteTable(
+  'product_serial_events',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id),
+    productSerialId: text('product_serial_id')
+      .notNull()
+      .references(() => productSerials.id, { onDelete: 'restrict' }),
+    productId: text('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'restrict' }),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    serialNumber: text('serial_number').notNull(),
+    eventType: text('event_type', { enum: productSerialEventTypeEnum }).notNull(),
+    previousStatus: text('previous_status', { enum: productSerialStatusEnum }),
+    nextStatus: text('next_status', { enum: productSerialStatusEnum }).notNull(),
+    unitCost: real('unit_cost').notNull().default(0),
+    purchaseItemId: text('purchase_item_id').references(() => purchaseItems.id, {
+      onDelete: 'restrict',
+    }),
+    reason: text('reason'),
+    actorId: text('actor_id').references(() => users.id),
+    occurredAt: text('occurred_at').notNull(),
+    createdAt: text('created_at').notNull().default(sqliteNow).$defaultFn(nowIso),
+  },
+  table => [
+    index('idx_product_serial_events_tenant_serial').on(
+      table.tenantId,
+      table.productSerialId,
+      table.occurredAt
+    ),
+    index('idx_product_serial_events_purchase_item').on(table.tenantId, table.purchaseItemId),
+    ...moneyPositiveChecks('product_serial_events_unit_cost', table.unitCost),
+    check(
+      'chk_product_serial_events_type',
+      sql`${table.eventType} IN ('received', 'reactivated', 'returned_to_supplier', 'marked_defective')`
+    ),
+    check(
+      'chk_product_serial_events_status',
+      sql`${table.nextStatus} IN ('in_stock', 'in_transit', 'reserved', 'sold', 'returned', 'returned_to_supplier', 'defective', 'missing') AND (${table.previousStatus} IS NULL OR ${table.previousStatus} IN ('in_stock', 'in_transit', 'reserved', 'sold', 'returned', 'returned_to_supplier', 'defective', 'missing'))`
+    ),
+  ]
+);
+
+export const productSerialEventsRelations = relations(productSerialEvents, ({ one }) => ({
+  tenant: one(tenants, {
+    fields: [productSerialEvents.tenantId],
+    references: [tenants.id],
+  }),
+  productSerial: one(productSerials, {
+    fields: [productSerialEvents.productSerialId],
+    references: [productSerials.id],
+  }),
+  product: one(products, {
+    fields: [productSerialEvents.productId],
+    references: [products.id],
+  }),
+  site: one(sites, {
+    fields: [productSerialEvents.siteId],
+    references: [sites.id],
+  }),
+  purchaseItem: one(purchaseItems, {
+    fields: [productSerialEvents.purchaseItemId],
+    references: [purchaseItems.id],
+  }),
+  actor: one(users, {
+    fields: [productSerialEvents.actorId],
+    references: [users.id],
   }),
 }));
 

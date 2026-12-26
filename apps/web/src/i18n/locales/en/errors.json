@@ -80,6 +80,7 @@
     "PRODUCT_SERIAL_TRACKING_REQUIRED": "Enable serial tracking on this product before receiving serial units.",
     "PRODUCT_SERIAL_TRACKING_HAS_SERIALS": "Serial tracking cannot be disabled after serial units have been recorded.",
     "PRODUCT_SERIAL_PRODUCT_NOT_FOUND": "The serialized product was not found.",
+    "PRODUCT_SERIAL_NOT_FOUND": "The serialized unit was not found.",
     "PRODUCT_SERIAL_TRACKING_CONFLICT": "Serial tracking cannot be combined with lot or fractional tracking.",
     "PRODUCT_SERIAL_UNIT_EQUIVALENCE_REQUIRED": "Every sale unit for a serialized product must represent exactly one base unit.",
     "PRODUCT_SERIAL_DUPLICATE": "One or more serial numbers already exist.",
@@ -350,5 +351,16 @@
     "PURCHASE_VOID_PAYABLE_LINKED": "This purchase is linked to a supplier payable invoice and cannot be voided.",
     "VAT_RATE_NAME_DUPLICATE": "A tax rate with that name already exists.",
     "PROFIT_REPORT_FORBIDDEN": "Only administrators can see profitability unless managers are enabled in Company settings."
+  },
+  "serialDuplicateWithStatus": "Serial numbers already exist: {{conflicts}}.",
+  "serialStatuses": {
+    "in_stock": "In stock",
+    "in_transit": "In transit",
+    "reserved": "Reserved",
+    "sold": "Sold",
+    "returned": "Returned",
+    "returned_to_supplier": "Returned to supplier",
+    "defective": "Defective",
+    "missing": "Missing"
   }
 }

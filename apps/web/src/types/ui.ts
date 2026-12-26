@@ -320,6 +320,7 @@ export type AuditLogAction =
   | 'product.delete'
   | 'product.variant_matrix.create'
   | 'inventory.serial.receive'
+  | 'inventory.serial.mark_defective'
   | 'sync.conflict.resolve';
 
 export type AuditLogResourceType =

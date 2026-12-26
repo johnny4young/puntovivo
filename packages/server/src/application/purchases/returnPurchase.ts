@@ -222,6 +222,8 @@ export async function returnPurchase(ctx: CriticalPurchaseContext, input: Return
               valueDelta = { inventoryValue: -value, cogsValue: -value };
             },
             quantity: item.normalizedQuantity,
+            reason: input.reason ?? null,
+            actorId: ctx.user.id,
             now,
             syncContext: { ...ctx, db: tx as unknown as typeof ctx.db },
           });

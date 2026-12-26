@@ -80,6 +80,7 @@
     "PRODUCT_SERIAL_TRACKING_REQUIRED": "Habilite el control de series en este producto antes de recibir unidades con serie.",
     "PRODUCT_SERIAL_TRACKING_HAS_SERIALS": "No puede deshabilitar el control de series después de registrar unidades con serie.",
     "PRODUCT_SERIAL_PRODUCT_NOT_FOUND": "No se encontró el producto con control de series.",
+    "PRODUCT_SERIAL_NOT_FOUND": "No se encontró la unidad con serie.",
     "PRODUCT_SERIAL_TRACKING_CONFLICT": "El control de series no puede combinarse con lotes ni venta fraccionada.",
     "PRODUCT_SERIAL_UNIT_EQUIVALENCE_REQUIRED": "Cada unidad de venta de un producto con series debe representar exactamente una unidad base.",
     "PRODUCT_SERIAL_DUPLICATE": "Uno o más números de serie ya existen.",
@@ -350,5 +351,16 @@
     "PURCHASE_VOID_PAYABLE_LINKED": "Esta compra está vinculada a una factura de proveedor por pagar y no puede anularse.",
     "VAT_RATE_NAME_DUPLICATE": "Ya existe una tarifa de impuesto con ese nombre.",
     "PROFIT_REPORT_FORBIDDEN": "Solo los administradores pueden ver la rentabilidad, salvo que se habilite para gerentes en la configuración de la empresa."
+  },
+  "serialDuplicateWithStatus": "Series ya existentes: {{conflicts}}.",
+  "serialStatuses": {
+    "in_stock": "En stock",
+    "in_transit": "En tránsito",
+    "reserved": "Reservada",
+    "sold": "Vendida",
+    "returned": "Devuelta",
+    "returned_to_supplier": "Devuelta al proveedor",
+    "defective": "Defectuosa",
+    "missing": "Faltante"
   }
 }

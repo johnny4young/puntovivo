@@ -125,6 +125,7 @@ export const AUDIT_REVIEW_CATEGORY_ACTIONS = {
     'inventory.count.approve',
     'inventory.count.reject',
     'inventory.serial.receive',
+    'inventory.serial.mark_defective',
     'product.variant_matrix.create',
     'purchase.receive',
     // The reverse of purchase.receive moves the same stock back out.

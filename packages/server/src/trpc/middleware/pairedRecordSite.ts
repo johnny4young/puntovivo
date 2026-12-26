@@ -25,6 +25,7 @@ import {
   pharmacyFneAuthorizations,
   pharmacyProfessionalAuthorizations,
   priceSuggestions,
+  productSerials,
   promotions,
   purchases,
   registerIncidents,
@@ -128,6 +129,13 @@ const siteOfHardwareJob: RecordSiteLookup = (db, tenantId, jobId) =>
     .where(and(eq(hardwareOutbox.id, jobId), eq(hardwareOutbox.tenantId, tenantId)))
     .get()?.siteId;
 
+const siteOfProductSerial: RecordSiteLookup = (db, tenantId, serialId) =>
+  db
+    .select({ siteId: productSerials.currentSiteId })
+    .from(productSerials)
+    .where(and(eq(productSerials.id, serialId), eq(productSerials.tenantId, tenantId)))
+    .get()?.siteId ?? null;
+
 const RECORD_SITE_GUARDS: ReadonlyArray<
   readonly [lookup: RecordSiteLookup, inputKey: string, paths: readonly string[]]
 > = [
@@ -222,6 +230,7 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
     ],
   ],
   [siteOf('inventoryLots'), 'sourceLotId', ['pharmacy.fractionateLot']],
+  [siteOfProductSerial, 'serialId', ['productSerials.markDefective']],
   [
     siteOf('priceSuggestions'),
     'suggestionId',

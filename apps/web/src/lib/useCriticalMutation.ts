@@ -100,6 +100,7 @@ export type CriticalCommandPath =
   | 'inventory.createMovement'
   | 'inventoryLots.receive'
   | 'inventoryLots.adjustUntouchedUnitCost'
+  | 'productSerials.markDefective'
   | 'inventory.createCountSession'
   | 'inventory.saveCountSession'
   | 'inventory.submitCountSession'

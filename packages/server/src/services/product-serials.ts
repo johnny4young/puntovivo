@@ -1,22 +1,31 @@
 import { assertSerialValueUnchanged, serialValueCents } from './serial-valuation.js';
 /** deterministic per-unit receipt, checkout, reversal and lookup. */
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 
 import type { DatabaseInstance } from '../db/index.js';
 import {
   customers,
   cashSessions,
+  inventoryBalances,
+  inventoryMovements,
+  productSerialEvents,
   productSerials,
   productSerialTransfers,
   products,
+  purchaseItems,
+  purchases,
   saleItemSerials,
   saleItems,
   sales,
   sites,
+  users,
+  type ProductSerialEventType,
   type ProductSerialStatus,
 } from '../db/schema.js';
 import { throwServerError } from '../lib/errorCodes.js';
+import { writeAuditLog } from './audit-logs.js';
+import { applyInventoryBalanceDelta, getProductStockTotal } from './inventory-balances.js';
 import { inventoryValueGuard } from './inventory-value-errors.js';
 import {
   fromInventoryCents,
@@ -111,6 +120,54 @@ function enqueueSaleItemSerialSnapshot(
   });
 }
 
+function insertProductSerialEvent(
+  db: SerialDb,
+  input: {
+    tenantId: string;
+    productSerialId: string;
+    productId: string;
+    siteId: string;
+    serialNumber: string;
+    eventType: ProductSerialEventType;
+    previousStatus: ProductSerialStatus | null;
+    nextStatus: ProductSerialStatus;
+    unitCost: number;
+    purchaseItemId: string | null;
+    reason: string | null;
+    actorId: string | null;
+    occurredAt: string;
+  },
+  syncContext?: EnqueueSyncContext | undefined
+) {
+  const row = {
+    id: nanoid(),
+    tenantId: input.tenantId,
+    productSerialId: input.productSerialId,
+    productId: input.productId,
+    siteId: input.siteId,
+    serialNumber: input.serialNumber,
+    eventType: input.eventType,
+    previousStatus: input.previousStatus,
+    nextStatus: input.nextStatus,
+    unitCost: roundMoney(input.unitCost),
+    purchaseItemId: input.purchaseItemId,
+    reason: input.reason,
+    actorId: input.actorId,
+    occurredAt: input.occurredAt,
+    createdAt: input.occurredAt,
+  };
+  db.insert(productSerialEvents).values(row).run();
+  if (syncContext) {
+    enqueueSyncInTransaction(syncContext, {
+      entityType: 'product_serial_events',
+      entityId: row.id,
+      operation: 'create',
+      data: row,
+    });
+  }
+  return row;
+}
+
 export function receiveProductSerialUnits(
   db: SerialDb,
   input: {
@@ -124,6 +181,7 @@ export function receiveProductSerialUnits(
     warrantyExpiresAt: string | null;
     notes: string | null;
     sourcePurchaseItemId?: string | null;
+    actorId?: string | null;
     now: string;
     syncContext?: EnqueueSyncContext | undefined;
   }
@@ -141,7 +199,7 @@ export function receiveProductSerialUnits(
   }
 
   const existing = db
-    .select({ serialNumber: productSerials.serialNumber })
+    .select()
     .from(productSerials)
     .where(
       and(
@@ -151,15 +209,27 @@ export function receiveProductSerialUnits(
       )
     )
     .all();
-  if (existing.length > 0) {
+
+  const conflicting = existing.filter(row => row.status !== 'returned_to_supplier');
+  if (conflicting.length > 0) {
+    const conflicts = conflicting.map(row => ({
+      serialNumber: row.serialNumber,
+      status: row.status,
+    }));
     throwServerError({
       trpcCode: 'CONFLICT',
       errorCode: 'PRODUCT_SERIAL_DUPLICATE',
-      message: 'One or more serial numbers already exist for this product',
-      details: { serialNumbers: existing.map(row => row.serialNumber) },
+      message: `Serial numbers already exist for this product: ${conflicts
+        .map(conflict => `${conflict.serialNumber} (${conflict.status})`)
+        .join(', ')}`,
+      details: {
+        serialNumbers: conflicting.map(row => row.serialNumber),
+        conflicts,
+      },
     });
   }
 
+  const reactivableByNumber = new Map(existing.map(row => [row.serialNumber, row]));
   const values =
     input.totalCost === undefined
       ? null
@@ -169,32 +239,126 @@ export function receiveProductSerialUnits(
             normalizedSerialNumbers.map(() => 1)
           )
         );
-  const rows = normalizedSerialNumbers.map((serialNumber, index) => ({
-    id: nanoid(),
-    tenantId: input.tenantId,
-    currentSiteId: input.siteId,
-    productId: input.productId,
-    sourcePurchaseItemId: input.sourcePurchaseItemId ?? null,
-    serialNumber,
-    status: 'in_stock' as const,
-    saleItemId: null,
-    unitCost: values?.[index] ?? roundMoney(input.unitCost),
-    warrantyExpiresAt: input.warrantyExpiresAt,
-    receivedAt: input.now,
-    soldAt: null,
-    returnedAt: null,
-    notes: input.notes,
-    syncStatus: 'pending' as const,
-    syncVersion: 1,
-    createdAt: input.now,
-    updatedAt: input.now,
-  }));
 
-  for (const row of rows) {
-    db.insert(productSerials).values(row).run();
-    enqueueSerialSnapshot(input.syncContext, row, 'create');
+  const result: Array<typeof productSerials.$inferSelect> = [];
+  for (let index = 0; index < normalizedSerialNumbers.length; index++) {
+    const serialNumber = normalizedSerialNumbers[index]!;
+    const resolvedUnitCost = values?.[index] ?? roundMoney(input.unitCost);
+    const prev = reactivableByNumber.get(serialNumber);
+
+    if (prev) {
+      const nextSyncVersion = (prev.syncVersion ?? 0) + 1;
+      const applied = db
+        .update(productSerials)
+        .set({
+          currentSiteId: input.siteId,
+          sourcePurchaseItemId: input.sourcePurchaseItemId ?? null,
+          status: 'in_stock',
+          stockStatusBeforeMissing: null,
+          saleItemId: null,
+          unitCost: resolvedUnitCost,
+          warrantyExpiresAt: input.warrantyExpiresAt,
+          receivedAt: input.now,
+          soldAt: null,
+          returnedAt: null,
+          notes: input.notes,
+          syncStatus: 'pending',
+          syncVersion: nextSyncVersion,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(productSerials.id, prev.id),
+            eq(productSerials.tenantId, input.tenantId),
+            eq(productSerials.productId, input.productId),
+            eq(productSerials.status, 'returned_to_supplier'),
+            eq(productSerials.custodyVersion, prev.custodyVersion)
+          )
+        )
+        .run();
+      if (applied.changes !== 1) {
+        throwServerError({
+          trpcCode: 'CONFLICT',
+          errorCode: 'PRODUCT_SERIAL_DUPLICATE',
+          message: `Serial number ${serialNumber} changed during reactivation`,
+          details: { serialNumbers: [serialNumber] },
+        });
+      }
+      // Re-read after UPDATE so the sync snapshot carries the trigger-bumped custodyVersion.
+      const updated = db
+        .select()
+        .from(productSerials)
+        .where(and(eq(productSerials.id, prev.id), eq(productSerials.tenantId, input.tenantId)))
+        .get()!;
+      insertProductSerialEvent(
+        db,
+        {
+          tenantId: input.tenantId,
+          productSerialId: updated.id,
+          productId: input.productId,
+          siteId: input.siteId,
+          serialNumber,
+          eventType: 'reactivated',
+          previousStatus: 'returned_to_supplier',
+          nextStatus: 'in_stock',
+          unitCost: resolvedUnitCost,
+          purchaseItemId: input.sourcePurchaseItemId ?? null,
+          reason: input.notes,
+          actorId: input.actorId ?? null,
+          occurredAt: input.now,
+        },
+        input.syncContext
+      );
+      enqueueSerialSnapshot(input.syncContext, updated, 'update');
+      result.push(updated);
+    } else {
+      const row = {
+        id: nanoid(),
+        tenantId: input.tenantId,
+        currentSiteId: input.siteId,
+        productId: input.productId,
+        sourcePurchaseItemId: input.sourcePurchaseItemId ?? null,
+        serialNumber,
+        status: 'in_stock' as const,
+        custodyVersion: 0,
+        stockStatusBeforeMissing: null,
+        saleItemId: null,
+        unitCost: resolvedUnitCost,
+        warrantyExpiresAt: input.warrantyExpiresAt,
+        receivedAt: input.now,
+        soldAt: null,
+        returnedAt: null,
+        notes: input.notes,
+        syncStatus: 'pending' as const,
+        syncVersion: 1,
+        createdAt: input.now,
+        updatedAt: input.now,
+      };
+      db.insert(productSerials).values(row).run();
+      insertProductSerialEvent(
+        db,
+        {
+          tenantId: input.tenantId,
+          productSerialId: row.id,
+          productId: input.productId,
+          siteId: input.siteId,
+          serialNumber,
+          eventType: 'received',
+          previousStatus: null,
+          nextStatus: 'in_stock',
+          unitCost: resolvedUnitCost,
+          purchaseItemId: input.sourcePurchaseItemId ?? null,
+          reason: input.notes,
+          actorId: input.actorId ?? null,
+          occurredAt: input.now,
+        },
+        input.syncContext
+      );
+      enqueueSerialSnapshot(input.syncContext, row, 'create');
+      result.push(row);
+    }
   }
-  return rows;
+  return result;
 }
 
 function enqueueSerialTransferSnapshot(
@@ -473,6 +637,8 @@ export function returnPurchasedProductSerials(
     productId: string;
     serialIds?: readonly string[] | undefined;
     quantity: number;
+    reason?: string | null;
+    actorId?: string | null;
     onValue?: (totalCost: number) => void;
     now: string;
     syncContext?: EnqueueSyncContext | undefined;
@@ -512,19 +678,13 @@ export function returnPurchasedProductSerials(
     });
   }
   for (const serial of rows) {
-    const next = {
-      ...serial,
-      status: 'returned_to_supplier' as const,
-      syncStatus: 'pending' as const,
-      syncVersion: (serial.syncVersion ?? 0) + 1,
-      updatedAt: input.now,
-    };
+    const nextSyncVersion = (serial.syncVersion ?? 0) + 1;
     const applied = db
       .update(productSerials)
       .set({
         status: 'returned_to_supplier',
         syncStatus: 'pending',
-        syncVersion: next.syncVersion,
+        syncVersion: nextSyncVersion,
         updatedAt: input.now,
       })
       .where(
@@ -534,6 +694,7 @@ export function returnPurchasedProductSerials(
           eq(productSerials.currentSiteId, input.siteId),
           eq(productSerials.productId, input.productId),
           eq(productSerials.sourcePurchaseItemId, input.purchaseItemId),
+          eq(productSerials.custodyVersion, serial.custodyVersion),
           or(eq(productSerials.status, 'in_stock'), eq(productSerials.status, 'returned'))
         )
       )
@@ -545,12 +706,245 @@ export function returnPurchasedProductSerials(
         message: 'A serialized unit changed while returning it to the supplier',
       });
     }
-    enqueueSerialSnapshot(input.syncContext, next, 'update');
+    const updated = db
+      .select()
+      .from(productSerials)
+      .where(and(eq(productSerials.id, serial.id), eq(productSerials.tenantId, input.tenantId)))
+      .get()!;
+    insertProductSerialEvent(
+      db,
+      {
+        tenantId: input.tenantId,
+        productSerialId: serial.id,
+        productId: input.productId,
+        siteId: input.siteId,
+        serialNumber: serial.serialNumber,
+        eventType: 'returned_to_supplier',
+        previousStatus: serial.status,
+        nextStatus: 'returned_to_supplier',
+        unitCost: serial.unitCost,
+        purchaseItemId: input.purchaseItemId,
+        reason: input.reason ?? null,
+        actorId: input.actorId ?? null,
+        occurredAt: input.now,
+      },
+      input.syncContext
+    );
+    enqueueSerialSnapshot(input.syncContext, updated, 'update');
   }
   input.onValue?.(
     inventoryValueGuard(() => addInventoryValues(...rows.map(row => roundMoney(row.unitCost))))
   );
   return rows.map(row => row.id);
+}
+
+export function markProductSerialDefective(
+  db: SerialDb,
+  input: {
+    tenantId: string;
+    serialId: string;
+    reason: string;
+    actorId: string;
+    operationId?: string | undefined;
+    now: string;
+    syncContext?: EnqueueSyncContext | undefined;
+  }
+) {
+  const serial = db
+    .select()
+    .from(productSerials)
+    .where(and(eq(productSerials.id, input.serialId), eq(productSerials.tenantId, input.tenantId)))
+    .get();
+  if (!serial) {
+    throwServerError({
+      trpcCode: 'NOT_FOUND',
+      errorCode: 'PRODUCT_SERIAL_NOT_FOUND',
+      message: 'Serial number not found for this tenant',
+      details: { serialId: input.serialId },
+    });
+  }
+
+  const site = db
+    .select({ id: sites.id, isActive: sites.isActive })
+    .from(sites)
+    .where(and(eq(sites.id, serial.currentSiteId), eq(sites.tenantId, input.tenantId)))
+    .get();
+  if (!site || site.isActive === false) {
+    throwServerError({
+      trpcCode: 'NOT_FOUND',
+      errorCode: 'AUTHORITY_SITE_NOT_FOUND',
+      message: 'Pairing site was not found for this tenant',
+      details: { siteId: serial.currentSiteId },
+    });
+  }
+
+  if (
+    (serial.status !== 'in_stock' && serial.status !== 'returned') ||
+    serial.saleItemId !== null
+  ) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PRODUCT_SERIAL_UNAVAILABLE',
+      message: `Serial number ${serial.serialNumber} cannot be marked defective from status ${serial.status}`,
+      details: { serialNumber: serial.serialNumber, status: serial.status },
+    });
+  }
+
+  // Read both balances before mutating stock so tenant-wide previousStock stays exact.
+  const siteBalance = db
+    .select({ onHand: inventoryBalances.onHand })
+    .from(inventoryBalances)
+    .where(
+      and(
+        eq(inventoryBalances.tenantId, input.tenantId),
+        eq(inventoryBalances.siteId, serial.currentSiteId),
+        eq(inventoryBalances.productId, serial.productId)
+      )
+    )
+    .get();
+  const siteOnHand = siteBalance?.onHand ?? 0;
+  const previousStock = getProductStockTotal(db, input.tenantId, serial.productId);
+  if (siteOnHand < 1 || previousStock < 1) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'INVENTORY_ADJUSTMENT_SITE_STOCK_INSUFFICIENT',
+      message: 'Site balance is insufficient to write off this serialized unit',
+      details: { siteId: serial.currentSiteId, productId: serial.productId, siteOnHand },
+    });
+  }
+
+  const nextSyncVersion = (serial.syncVersion ?? 0) + 1;
+  const applied = db
+    .update(productSerials)
+    .set({
+      status: 'defective',
+      notes: input.reason,
+      syncStatus: 'pending',
+      syncVersion: nextSyncVersion,
+      updatedAt: input.now,
+    })
+    .where(
+      and(
+        eq(productSerials.id, serial.id),
+        eq(productSerials.tenantId, input.tenantId),
+        eq(productSerials.currentSiteId, serial.currentSiteId),
+        eq(productSerials.productId, serial.productId),
+        eq(productSerials.custodyVersion, serial.custodyVersion),
+        or(eq(productSerials.status, 'in_stock'), eq(productSerials.status, 'returned'))
+      )
+    )
+    .run();
+  if (applied.changes !== 1) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PRODUCT_SERIAL_UNAVAILABLE',
+      message: `Serial number ${serial.serialNumber} changed while marking it defective`,
+      details: { serialNumber: serial.serialNumber, status: serial.status },
+    });
+  }
+
+  const updated = db
+    .select()
+    .from(productSerials)
+    .where(and(eq(productSerials.id, serial.id), eq(productSerials.tenantId, input.tenantId)))
+    .get()!;
+
+  applyInventoryBalanceDelta(db, {
+    tenantId: input.tenantId,
+    siteId: serial.currentSiteId,
+    productId: serial.productId,
+    delta: -1,
+    serialAware: true,
+    now: input.now,
+  });
+
+  const costCents = serialValueCents(serial.unitCost);
+  const valueDeltaCents = costCents === 0 ? 0 : -costCents;
+  const movementId = nanoid();
+  const movementRow = {
+    id: movementId,
+    tenantId: input.tenantId,
+    productId: serial.productId,
+    siteId: serial.currentSiteId,
+    type: 'adjustment' as const,
+    inventoryValueDeltaCents: valueDeltaCents,
+    cogsValueDeltaCents: valueDeltaCents,
+    quantity: 1,
+    previousStock,
+    newStock: previousStock - 1,
+    reference: `serial-defective:${serial.id}`,
+    notes: `Serial ${serial.serialNumber} defective: ${input.reason}`,
+    createdBy: input.actorId,
+    syncStatus: 'pending' as const,
+    syncVersion: 1,
+    createdAt: input.now,
+  };
+  db.insert(inventoryMovements).values(movementRow).run();
+
+  insertProductSerialEvent(
+    db,
+    {
+      tenantId: input.tenantId,
+      productSerialId: serial.id,
+      productId: serial.productId,
+      siteId: serial.currentSiteId,
+      serialNumber: serial.serialNumber,
+      eventType: 'marked_defective',
+      previousStatus: serial.status,
+      nextStatus: 'defective',
+      unitCost: serial.unitCost,
+      purchaseItemId: serial.sourcePurchaseItemId,
+      reason: input.reason,
+      actorId: input.actorId,
+      occurredAt: input.now,
+    },
+    input.syncContext
+  );
+
+  enqueueSerialSnapshot(input.syncContext, updated, 'update');
+  if (input.syncContext) {
+    enqueueSyncInTransaction(input.syncContext, {
+      entityType: 'inventory_movements',
+      entityId: movementId,
+      operation: 'create',
+      data: {
+        id: movementId,
+        productId: serial.productId,
+        quantity: 1,
+        inventoryValueDeltaCents: valueDeltaCents,
+        cogsValueDeltaCents: valueDeltaCents,
+      },
+    });
+  }
+
+  writeAuditLog({
+    tx: db,
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    action: 'inventory.serial.mark_defective',
+    resourceType: 'product',
+    resourceId: serial.productId,
+    before: {
+      serialId: serial.id,
+      serialNumber: serial.serialNumber,
+      siteId: serial.currentSiteId,
+      status: serial.status,
+    },
+    after: {
+      serialId: updated.id,
+      serialNumber: updated.serialNumber,
+      siteId: updated.currentSiteId,
+      status: updated.status,
+    },
+    metadata: {
+      reason: input.reason,
+      movementId,
+      unitCost: serial.unitCost,
+    },
+    ...(input.operationId ? { operationId: input.operationId } : {}),
+  });
+
+  return updated;
 }
 
 export function assignProductSerialsToSaleLine(
@@ -884,7 +1278,38 @@ export function lookupProductSerialWarranty(
       )
       .orderBy(sales.createdAt)
       .all();
-    return { ...registry, history };
+
+    const events = db
+      .select({
+        id: productSerialEvents.id,
+        eventType: productSerialEvents.eventType,
+        previousStatus: productSerialEvents.previousStatus,
+        nextStatus: productSerialEvents.nextStatus,
+        siteId: productSerialEvents.siteId,
+        siteName: sites.name,
+        unitCost: productSerialEvents.unitCost,
+        purchaseId: purchases.id,
+        purchaseNumber: purchases.purchaseNumber,
+        reason: productSerialEvents.reason,
+        actorId: productSerialEvents.actorId,
+        actorName: users.name,
+        occurredAt: productSerialEvents.occurredAt,
+      })
+      .from(productSerialEvents)
+      .leftJoin(sites, eq(productSerialEvents.siteId, sites.id))
+      .leftJoin(purchaseItems, eq(productSerialEvents.purchaseItemId, purchaseItems.id))
+      .leftJoin(purchases, eq(purchaseItems.purchaseId, purchases.id))
+      .leftJoin(users, eq(productSerialEvents.actorId, users.id))
+      .where(
+        and(
+          eq(productSerialEvents.tenantId, input.tenantId),
+          eq(productSerialEvents.productSerialId, registry.id)
+        )
+      )
+      .orderBy(asc(productSerialEvents.occurredAt), sql`product_serial_events.rowid ASC`)
+      .all();
+
+    return { ...registry, history, events };
   });
 }
 
