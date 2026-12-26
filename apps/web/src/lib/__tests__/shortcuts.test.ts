@@ -14,6 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   SHORTCUTS,
+  altChordLetter,
   ariaKeyshortcutsFor,
   ariaKeyshortcutsForRoute,
   formatKeysForAria,
@@ -220,5 +221,56 @@ describe('matchesShortcut', () => {
     const charge = getShortcutById('sales.charge')!;
     expect(matchesShortcut(event, charge, false)).toBe(true);
     expect(matchesShortcut(event, charge, true)).toBe(true);
+  });
+});
+
+describe('matchesShortcut — límites de respaldo por código físico', () => {
+  const paletteOpen = getShortcutById('palette.open')!;
+  const navDashboard = getShortcutById('nav.dashboard')!;
+  const logout = getShortcutById('app.logout')!;
+  const focusProduct = getShortcutById('sales.focusProduct')!;
+
+  it('coincide con la tecla etiquetada normal', () => {
+    expect(
+      matchesShortcut(buildKeyEvent({ key: '1', altKey: true, code: 'Digit1' }), navDashboard)
+    ).toBe(true);
+  });
+
+  it('rescata composiciones Alt de macOS mediante el código físico', () => {
+    expect(
+      matchesShortcut(buildKeyEvent({ key: '¡', altKey: true, code: 'Digit1' }), navDashboard)
+    ).toBe(true);
+    expect(
+      matchesShortcut(buildKeyEvent({ key: 'π', altKey: true, code: 'KeyP' }), focusProduct)
+    ).toBe(true);
+  });
+
+  it('nunca remapea una tecla imprimible por su posición física', () => {
+    expect(
+      matchesShortcut(buildKeyEvent({ key: 'a', altKey: true, code: 'KeyQ' }), logout)
+    ).toBe(false);
+  });
+
+  it('nunca aplica el respaldo físico a combinaciones sin Alt', () => {
+    expect(
+      matchesShortcut(buildKeyEvent({ key: 't', ctrlKey: true, code: 'KeyK' }), paletteOpen)
+    ).toBe(false);
+  });
+
+  it('ignora teclas de navegación del teclado numérico cuando NumLock está desactivado', () => {
+    expect(
+      matchesShortcut(buildKeyEvent({ key: 'End', altKey: true, code: 'Numpad1' }), navDashboard)
+    ).toBe(false);
+  });
+});
+
+describe('altChordLetter', () => {
+  it('prefiere la etiqueta imprimible de la tecla', () => {
+    expect(altChordLetter(buildKeyEvent({ key: 'a', altKey: true, code: 'KeyQ' }))).toBe('a');
+  });
+
+  it('recurre a la letra física para caracteres compuestos o teclas muertas', () => {
+    expect(altChordLetter(buildKeyEvent({ key: 'π', altKey: true, code: 'KeyP' }))).toBe('p');
+    expect(altChordLetter(buildKeyEvent({ key: 'Dead', altKey: true, code: 'KeyN' }))).toBe('n');
   });
 });
