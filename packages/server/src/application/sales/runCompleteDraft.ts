@@ -114,6 +114,8 @@ import {
   insertFiscalIntentInTransaction,
   prepareSaleFiscalIntent,
 } from '../../services/fiscal/orchestrator/intents.js';
+import { resolveFiscalLineDiscountAmount } from '../../services/fiscal/orchestrator/tax-lines.js';
+import { resolvePricingSettings } from '../../services/pricing-settings.js';
 import type { ResolvedLine } from '../../services/fiscal/orchestrator/types.js';
 import { linkPresentationToTender } from '../../services/payments/presentation.js';
 import {
@@ -485,11 +487,17 @@ export async function runCompleteDraft(
     group.push(component);
     persistedTaxComponentsByItem.set(component.saleItemId, group);
   }
+  const checkoutPricingSettings = await resolvePricingSettings(ctx.db, ctx.tenantId);
+  const priceIncludesTax = appliedPromotionQuote
+    ? checkoutPricingSettings.priceIncludesTax
+    : (existing.priceIncludesTax ?? checkoutPricingSettings.priceIncludesTax);
   const fiscalLines: ResolvedLine[] = draftApprovalItems.map((item, index) => {
     const promotionLine = promotionLineByItemId.get(item.id);
     const taxComponents =
       promotionLine?.taxComponents ?? persistedTaxComponentsByItem.get(item.id) ?? [];
-    const effectiveDiscountRate = promotionLine?.effectiveDiscountRate ?? item.discount;
+    const discountPercent = promotionLine
+      ? roundMoney(promotionLine.effectiveDiscountRate)
+      : item.discount;
     const lineTotal = promotionLine?.lineTotal ?? item.total;
     const taxAmount = promotionLine?.lineTax ?? item.taxAmount;
     return {
@@ -502,9 +510,15 @@ export async function runCompleteDraft(
       productSku: item.productSku,
       quantity: item.quantity,
       unitPrice: item.unitPrice,
-      discountAmount: roundMoney(
-        (roundMoney(item.unitPrice * item.quantity) * effectiveDiscountRate) / 100
-      ),
+      discountAmount: resolveFiscalLineDiscountAmount({
+        unitPrice: item.unitPrice,
+        quantity: item.quantity,
+        discountPercent,
+        lineTotal,
+        taxAmount,
+        priceIncludesTax,
+        hasPromotions: (promotionLine?.promotions.length ?? 0) > 0,
+      }),
       taxRate: item.taxRate,
       taxKind: item.taxKind,
       taxAmount,
@@ -854,6 +868,7 @@ export async function runCompleteDraft(
             taxAmount: draftTaxAmount,
             total,
             roundingAdjustment,
+            priceIncludesTax,
             ...checkoutTiming,
             syncStatus: 'pending',
             syncVersion: nextSyncVersion,
@@ -918,7 +933,7 @@ export async function runCompleteDraft(
               ...(promotionLine
                 ? {
                     manualDiscountRate: promotionLine.manualDiscountRate,
-                    discount: promotionLine.effectiveDiscountRate,
+                    discount: roundMoney(promotionLine.effectiveDiscountRate),
                     taxAmount: promotionLine.lineTax,
                     total: promotionLine.lineTotal,
                   }

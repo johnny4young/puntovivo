@@ -2354,7 +2354,7 @@
   {
     "path": "promotions.create",
     "kind": "mutation",
-    "input": "object{buyQuantity?:integer[min=2,max=100]|null,categoryId?:string[minLength=1]|null,combinable?:boolean=false,customerId?:string[minLength=1]|null,discountAmount?:number[max=1000000000,min>0]|null,discountPct?:number[max=100,min>0],endsAt?:string[format=date-time]|null,minQuantity?:number[max=1000000,min>0]=1,name:string[minLength=1,maxLength=120],payQuantity?:integer[min=1,max=99]|null,priority?:integer[min=-10000,max=10000]=0,productId?:string[minLength=1]|null,ruleKind?:enum(\"percentage\"|\"fixed_amount\"|\"nxm\"),scheduleDays?:array<integer[min=0,max=6]>[maxItems=7]|null,scheduleEndTime?:string|null,scheduleStartTime?:string|null,siteId?:string[minLength=1]|null,startsAt?:string[format=date-time]|null}",
+    "input": "object{buyQuantity?:integer[min=2,max=100]|null,categoryId?:string[minLength=1]|null,combinable?:boolean=false,combineCategoryProducts?:boolean=false,customerId?:string[minLength=1]|null,discountAmount?:number[max=1000000000,min>0]|null,discountPct?:number[max=100,min>0],endsAt?:string[format=date-time]|null,minQuantity?:number[max=1000000,min>0]=1,name:string[minLength=1,maxLength=120],payQuantity?:integer[min=1,max=99]|null,priority?:integer[min=-10000,max=10000]=0,productId?:string[minLength=1]|null,ruleKind?:enum(\"percentage\"|\"fixed_amount\"|\"nxm\"),scheduleDays?:array<integer[min=0,max=6]>[maxItems=7]|null,scheduleEndTime?:string|null,scheduleStartTime?:string|null,siteId?:string[minLength=1]|null,startsAt?:string[format=date-time]|null}",
     "output": "inferred"
   },
   {
@@ -2378,7 +2378,7 @@
   {
     "path": "promotions.update",
     "kind": "mutation",
-    "input": "object{buyQuantity?:integer[min=2,max=100]|null,categoryId?:string[minLength=1]|null,combinable?:boolean=false,customerId?:string[minLength=1]|null,discountAmount?:number[max=1000000000,min>0]|null,discountPct?:number[max=100,min>0],endsAt?:string[format=date-time]|null,id:string[minLength=1],minQuantity?:number[max=1000000,min>0]=1,name:string[minLength=1,maxLength=120],payQuantity?:integer[min=1,max=99]|null,priority?:integer[min=-10000,max=10000]=0,productId?:string[minLength=1]|null,ruleKind?:enum(\"percentage\"|\"fixed_amount\"|\"nxm\"),scheduleDays?:array<integer[min=0,max=6]>[maxItems=7]|null,scheduleEndTime?:string|null,scheduleStartTime?:string|null,siteId?:string[minLength=1]|null,startsAt?:string[format=date-time]|null,version:integer[max=9007199254740991,min>0]}",
+    "input": "object{buyQuantity?:integer[min=2,max=100]|null,categoryId?:string[minLength=1]|null,combinable?:boolean=false,combineCategoryProducts?:boolean=false,customerId?:string[minLength=1]|null,discountAmount?:number[max=1000000000,min>0]|null,discountPct?:number[max=100,min>0],endsAt?:string[format=date-time]|null,id:string[minLength=1],minQuantity?:number[max=1000000,min>0]=1,name:string[minLength=1,maxLength=120],payQuantity?:integer[min=1,max=99]|null,priority?:integer[min=-10000,max=10000]=0,productId?:string[minLength=1]|null,ruleKind?:enum(\"percentage\"|\"fixed_amount\"|\"nxm\"),scheduleDays?:array<integer[min=0,max=6]>[maxItems=7]|null,scheduleEndTime?:string|null,scheduleStartTime?:string|null,siteId?:string[minLength=1]|null,startsAt?:string[format=date-time]|null,version:integer[max=9007199254740991,min>0]}",
     "output": "inferred"
   },
   {

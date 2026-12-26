@@ -1,6 +1,7 @@
 /** Promotion quote adapters for the authoritative sale-item resolver. */
 import type { DatabaseInstance } from '../../db/index.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import { roundMoney } from '../../lib/money.js';
 import { resolvePricingSettings } from '../../services/pricing-settings.js';
 import {
   quotePromotions,
@@ -75,13 +76,14 @@ export function applyPromotionQuote(
   }
   return {
     productStocks: bundle.productStocks,
+    priceIncludesTax: bundle.priceIncludesTax,
     subtotal: quote.subtotal,
     taxAmount: quote.taxAmount,
     rows: bundle.rows.map((row, index) => {
       const priced = quote.lines[index]!;
       return {
         ...row,
-        discount: priced.effectiveDiscountRate,
+        discount: roundMoney(priced.effectiveDiscountRate),
         taxAmount: priced.lineTax,
         taxComponents: priced.taxComponents,
         total: priced.lineTotal,

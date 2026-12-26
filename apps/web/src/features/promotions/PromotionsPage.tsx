@@ -33,6 +33,7 @@ interface PromotionRecord {
   productName: string | null;
   categoryId: string | null;
   categoryName: string | null;
+  combineCategoryProducts?: boolean;
   customerId: string | null;
   customerName: string | null;
   minQuantity: number;
@@ -60,6 +61,7 @@ interface PromotionDraft {
   productId: string;
   productName: string;
   categoryId: string;
+  combineCategoryProducts: boolean;
   customerId: string;
   customerName: string;
   minQuantity: number;
@@ -84,6 +86,7 @@ const EMPTY_DRAFT: PromotionDraft = {
   productId: '',
   productName: '',
   categoryId: '',
+  combineCategoryProducts: false,
   customerId: '',
   customerName: '',
   minQuantity: 1,
@@ -118,6 +121,7 @@ function fromRecord(record: PromotionRecord): PromotionDraft {
     productId: record.productId ?? '',
     productName: record.productName ?? '',
     categoryId: record.categoryId ?? '',
+    combineCategoryProducts: Boolean(record.combineCategoryProducts),
     customerId: record.customerId ?? '',
     customerName: record.customerName ?? '',
     minQuantity: record.minQuantity,
@@ -280,6 +284,8 @@ export function PromotionsPage() {
       siteId: draft.siteId || null,
       productId: draft.targetKind === 'product' ? draft.productId : null,
       categoryId: draft.targetKind === 'category' ? draft.categoryId : null,
+      combineCategoryProducts:
+        draft.targetKind === 'category' ? draft.combineCategoryProducts : false,
       customerId: draft.customerId || null,
       minQuantity:
         draft.ruleKind === 'nxm'
@@ -376,6 +382,9 @@ export function PromotionsPage() {
                     </Badge>
                     {record.source === 'expiry' && (
                       <Badge variant="warning">{t('promotions:source.expiry')}</Badge>
+                    )}
+                    {record.combineCategoryProducts && record.categoryId && (
+                      <Badge variant="neutral">{t('promotions:combineCategoryBadge')}</Badge>
                     )}
                   </div>
                   <p className="mt-2 text-2xl font-semibold text-primary-700">
@@ -670,6 +679,7 @@ export function PromotionsPage() {
                   productId: '',
                   productName: '',
                   categoryId: '',
+                  combineCategoryProducts: false,
                 }))
               }
             >
@@ -720,23 +730,41 @@ export function PromotionsPage() {
             </div>
           )}
           {draft.targetKind === 'category' && (
-            <label className="sm:col-span-2">
-              <span className="label">{t('promotions:fields.category')}</span>
-              <select
-                className="input mt-1"
-                value={draft.categoryId}
-                onChange={event =>
-                  setDraft(current => ({ ...current, categoryId: event.target.value }))
-                }
-              >
-                <option value="">{t('promotions:form.chooseCategory')}</option>
-                {categories.map(category => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <label className="sm:col-span-2">
+                <span className="label">{t('promotions:fields.category')}</span>
+                <select
+                  className="input mt-1"
+                  value={draft.categoryId}
+                  onChange={event =>
+                    setDraft(current => ({ ...current, categoryId: event.target.value }))
+                  }
+                >
+                  <option value="">{t('promotions:form.chooseCategory')}</option>
+                  {categories.map(category => (
+                    <option key={category.id} value={category.id}>
+                      {category.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-3 rounded-xl border border-line p-3 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  data-testid="promotion-combine-category"
+                  checked={draft.combineCategoryProducts}
+                  onChange={event =>
+                    setDraft(current => ({
+                      ...current,
+                      combineCategoryProducts: event.target.checked,
+                    }))
+                  }
+                />
+                <span className="text-sm font-medium">
+                  {t('promotions:fields.combineCategoryProducts')}
+                </span>
+              </label>
+            </>
           )}
 
           <div className="relative sm:col-span-2">

@@ -19,8 +19,9 @@ const promotion = {
   siteName: null,
   productId: null,
   productName: null,
-  categoryId: null,
-  categoryName: null,
+  categoryId: null as string | null,
+  categoryName: null as string | null,
+  combineCategoryProducts: false,
   customerId: null,
   customerName: null,
   minQuantity: 1,
@@ -126,6 +127,7 @@ describe('PromotionsPage', () => {
         siteId: null,
         productId: null,
         categoryId: null,
+        combineCategoryProducts: false,
         customerId: null,
         minQuantity: 1,
         startsAt: null,
@@ -221,6 +223,80 @@ describe('PromotionsPage', () => {
     expect(listUseQuery).toHaveBeenLastCalledWith(
       { page: 1, perPage: 20, status: 'active' },
       expect.objectContaining({ placeholderData: expect.any(Function) })
+    );
+  });
+
+  it('permite combinar productos de una categoría al crear y editar, y limpia la opción al cambiar el alcance', async () => {
+    const user = userEvent.setup();
+    render(<PromotionsPage />);
+
+    await user.click(screen.getByRole('button', { name: 'Create promotion' }));
+    expect(screen.queryByTestId('promotion-combine-category')).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Promotion name'), 'Bebidas 2x1');
+    await user.selectOptions(screen.getByTestId('promotion-rule-kind'), 'nxm');
+    await user.selectOptions(screen.getByLabelText('Product scope'), 'category');
+    await user.selectOptions(screen.getByLabelText('Category'), 'cat-1');
+
+    const combineToggle = screen.getByTestId('promotion-combine-category');
+    expect(combineToggle).not.toBeChecked();
+    await user.click(combineToggle);
+    expect(combineToggle).toBeChecked();
+
+    // Cambiar alcance fuera de categoría oculta y reinicia el toggle.
+    await user.selectOptions(screen.getByLabelText('Product scope'), 'all');
+    expect(screen.queryByTestId('promotion-combine-category')).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Product scope'), 'category');
+    await user.selectOptions(screen.getByLabelText('Category'), 'cat-1');
+    expect(screen.getByTestId('promotion-combine-category')).not.toBeChecked();
+
+    await user.click(screen.getByTestId('promotion-combine-category'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(createMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Bebidas 2x1',
+          ruleKind: 'nxm',
+          categoryId: 'cat-1',
+          combineCategoryProducts: true,
+        })
+      )
+    );
+  });
+
+  it('hidrata combineCategoryProducts al editar una promoción existente de categoría y muestra la insignia', async () => {
+    const categoryPromo = {
+      ...promotion,
+      id: 'promo-cat',
+      name: 'Happy Bebidas',
+      categoryId: 'cat-1',
+      categoryName: 'Food',
+      combineCategoryProducts: true,
+    };
+    listUseQuery.mockReturnValueOnce({
+      data: { items: [categoryPromo], total: 1, page: 1, perPage: 20 },
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    const user = userEvent.setup();
+    render(<PromotionsPage />);
+
+    expect(screen.getByText('Combines category')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Edit promotion' }));
+    expect(screen.getByTestId('promotion-combine-category')).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(updateMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'promo-cat',
+          version: 1,
+          categoryId: 'cat-1',
+          combineCategoryProducts: true,
+        })
+      )
     );
   });
 });

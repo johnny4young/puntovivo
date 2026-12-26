@@ -43,6 +43,101 @@ export function taxCategoryCodeFor(kind: TaxKind): string {
   return kind === 'inc' ? '04' : '01';
 }
 
+export interface HistoricalSaleLinePricingRow {
+  unitPrice: number;
+  quantity: number;
+  discountPercent: number;
+  lineTotal: number;
+  taxAmount: number;
+  hasPromotions: boolean;
+  promotionDiscountAmount?: number | undefined;
+}
+
+/**
+ * Reconstruct the sale-time `priceIncludesTax` mode purely from persisted
+ * `sale_items` and `sale_item_promotions` columns so fiscal retries, void
+ * credit notes, and return credit notes remain immutable if tenant pricing
+ * settings are toggled later.
+ */
+export function inferHistoricalPriceIncludesTax(
+  lines: readonly HistoricalSaleLinePricingRow[]
+): boolean {
+  let unpromotedIncError = 0;
+  let unpromotedExcError = 0;
+  let hasUnpromotedTaxedLine = false;
+
+  let promotedIncError = 0;
+  let promotedExcError = 0;
+  let hasPromotedTaxedLine = false;
+
+  for (const line of lines) {
+    const taxAmount = roundMoney(line.taxAmount);
+    if (taxAmount <= 0) continue;
+
+    const gross = roundMoney(line.unitPrice * line.quantity);
+    const lineTotal = roundMoney(line.lineTotal);
+    const lineBase = roundMoney(lineTotal - taxAmount);
+    const splitTolerance = roundMoney(line.unitPrice * 1e-6) + 0.02;
+    const prePromoTotal = roundMoney(lineTotal + (line.promotionDiscountAmount ?? 0));
+
+    // Under tax-inclusive pricing, neither final total nor pre-promotion total
+    // can exceed catalog gross beyond 6-decimal splitEqual quantity rounding.
+    if (lineTotal > gross + splitTolerance || prePromoTotal > gross + splitTolerance) {
+      return false;
+    }
+
+    // Match splitLineTax's `gross * (discountPercent / 100)` evaluation order.
+    const expectedDiscounted = roundMoney(gross - roundMoney(gross * (line.discountPercent / 100)));
+    const errInc = Math.abs(lineTotal - expectedDiscounted);
+    const errExc = Math.abs(lineBase - expectedDiscounted);
+
+    if (!line.hasPromotions) {
+      hasUnpromotedTaxedLine = true;
+      unpromotedIncError += errInc;
+      unpromotedExcError += errExc;
+    } else {
+      hasPromotedTaxedLine = true;
+      promotedIncError += errInc;
+      promotedExcError += errExc;
+    }
+  }
+
+  if (hasUnpromotedTaxedLine && unpromotedIncError !== unpromotedExcError) {
+    return unpromotedIncError < unpromotedExcError;
+  }
+  if (hasPromotedTaxedLine && promotedIncError !== promotedExcError) {
+    return promotedIncError < promotedExcError;
+  }
+  return true;
+}
+
+/**
+ * Derive the exact monetary line discount for fiscal documents.
+ * Promoted lines store `sale_items.discount` rounded to 2 decimals to satisfy
+ * `chk_sale_items_discount_2dec`, so recomputing from that rate drifts on
+ * fractional rates (e.g. 3x2 or 7-way splits). Deriving from gross minus the
+ * post-discount line amount keeps fresh sales, draft completions, persisted
+ * snapshot retries, and returns identical to the cent.
+ */
+export function resolveFiscalLineDiscountAmount(args: {
+  unitPrice: number;
+  quantity: number;
+  discountPercent: number;
+  lineTotal: number;
+  taxAmount: number;
+  priceIncludesTax: boolean;
+  hasPromotions: boolean;
+}): number {
+  const gross = roundMoney(args.unitPrice * args.quantity);
+  if (!args.hasPromotions) {
+    return roundMoney((gross * args.discountPercent) / 100);
+  }
+  const discountedAmount = args.priceIncludesTax
+    ? roundMoney(args.lineTotal)
+    : roundMoney(args.lineTotal - args.taxAmount);
+  return roundMoney(Math.max(0, gross - discountedAmount));
+}
+
 /**
  * Narrow a line's sale-time description, or refuse.
  *

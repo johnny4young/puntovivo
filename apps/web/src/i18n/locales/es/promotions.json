@@ -1,7 +1,7 @@
 {
   "kicker": "Precios",
   "title": "Promociones",
-  "description": "Cree reglas de descuento explícitas, revise su alcance y actívelas solo cuando estén listas. El cobro siempre valida de nuevo la versión vigente.",
+  "description": "Reglas de descuento validadas al cobrar.",
   "create": "Crear promoción",
   "edit": "Editar promoción",
   "loading": "Cargando promociones…",
@@ -12,6 +12,7 @@
   "scheduleSummary": "{{days}}{{time}}",
   "scheduleEveryDay": "Todos los días",
   "window": "Desde {{start}} hasta {{end}}",
+  "combineCategoryBadge": "Combina categoría",
   "filter": {
     "label": "Filtrar promociones por estado",
     "all": "Todas",
@@ -31,7 +32,7 @@
   },
   "empty": {
     "title": "No hay promociones en esta vista",
-    "description": "Cree un borrador o elija otro estado. Los borradores no cambian los precios del cobro hasta que los active."
+    "description": "Cree un borrador o elija otro estado."
   },
   "targets": {
     "allProducts": "Todos los productos",
@@ -57,6 +58,7 @@
     "target": "Alcance de productos",
     "product": "Producto",
     "category": "Categoría",
+    "combineCategoryProducts": "Combinar productos de la categoría",
     "customer": "Alcance de clientes",
     "startsAt": "Inicia",
     "endsAt": "Finaliza",
@@ -75,7 +77,7 @@
     },
     "priority": "Prioridad",
     "combinable": "Se puede combinar",
-    "combinableHelp": "Solo se combina con otras reglas combinables que apliquen. La prioridad conserva el orden."
+    "combinableHelp": "Combina con otras reglas combinables según prioridad."
   },
   "form": {
     "createTitle": "Crear borrador de promoción",
@@ -84,7 +86,7 @@
     "chooseCategory": "Elija una categoría",
     "selectCustomerOrClear": "Elija un cliente de la lista, o vacíe el campo para aplicar a todos.",
     "allCustomers": "Deje vacío para todos los clientes o busque uno",
-    "expiryReadOnly": "Las ofertas por vencimiento nacen de sugerencias aprobadas por un administrador y no se pueden editar aquí."
+    "expiryReadOnly": "Las ofertas por vencimiento no se editan aquí."
   },
   "actions": {
     "activate": "Activar",

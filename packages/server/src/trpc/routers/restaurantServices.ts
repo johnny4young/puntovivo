@@ -39,6 +39,7 @@ import {
   splitRestaurantCheckEqualInTransaction,
   splitRestaurantSharedLineInTransaction,
 } from '../../application/restaurant/split-equal.js';
+import { resolveTenantBusinessClock } from '../../services/pharmacy/business-clock.js';
 import {
   buildRestaurantPrecheck,
   printRestaurantPrecheck,
@@ -184,22 +185,29 @@ export const restaurantServicesRouter = router({
     }),
 
   /** Non-fiscal precheck preview with an editable suggested voluntary tip. */
-  getPrecheck: restaurantStaffProcedure.input(getRestaurantPrecheckInput).query(({ ctx, input }) =>
-    buildRestaurantPrecheck(ctx.db, {
-      tenantId: ctx.tenantId,
-      callerSiteId: ctx.siteId,
-      actorId: ctx.user!.id,
-      tableId: input.tableId,
-      checkId: input.checkId,
-      tipPercent: input.tipPercent,
-    })
-  ),
+  getPrecheck: restaurantStaffProcedure
+    .input(getRestaurantPrecheckInput)
+    .query(async ({ ctx, input }) => {
+      const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
+      return buildRestaurantPrecheck(ctx.db, {
+        tenantId: ctx.tenantId,
+        callerSiteId: ctx.siteId,
+        actorId: ctx.user!.id,
+        tableId: input.tableId,
+        checkId: input.checkId,
+        tipPercent: input.tipPercent,
+        nowIso: clock.nowIso,
+        businessDate: clock.businessDate,
+        timezone: clock.timezone,
+      });
+    }),
 
   /** Print non-fiscal precheck without consuming a fiscal sequential or closing the sale. */
   printPrecheck: restaurantCommandProcedure
     .input(printRestaurantPrecheckInput)
-    .mutation(({ ctx, input }) => {
+    .mutation(async ({ ctx, input }) => {
       const command = asCriticalCommandContext(ctx);
+      const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
       const result = printRestaurantPrecheck(ctx.db, {
         tenantId: ctx.tenantId,
         callerSiteId: ctx.siteId,
@@ -208,6 +216,9 @@ export const restaurantServicesRouter = router({
         checkId: input.checkId,
         tipPercent: input.tipPercent,
         markBillRequested: input.markBillRequested,
+        nowIso: clock.nowIso,
+        businessDate: clock.businessDate,
+        timezone: clock.timezone,
         operationId: command.envelope.operationId,
         completeInTransaction: command.completeInTransaction,
       });

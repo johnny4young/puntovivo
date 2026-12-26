@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
+  "id": "0567ddb9-9abb-4ccc-878d-e1231bd7747b",
   "internal": {
     "indexes": {}
   },
-  "prevId": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
+  "prevId": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -25632,6 +25632,14 @@
           "primaryKey": false,
           "type": "integer"
         },
+        "combine_category_products": {
+          "autoincrement": false,
+          "default": false,
+          "name": "combine_category_products",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "integer"
+        },
         "created_at": {
           "autoincrement": false,
           "default": "(datetime('now'))",
@@ -35671,6 +35679,13 @@
           "notNull": true,
           "primaryKey": false,
           "type": "text"
+        },
+        "price_includes_tax": {
+          "autoincrement": false,
+          "name": "price_includes_tax",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "integer"
         },
         "price_tier": {
           "autoincrement": false,

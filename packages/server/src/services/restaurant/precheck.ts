@@ -31,6 +31,7 @@ import {
   assertDraftSessionAtTableSite,
   readCashSessionSites,
 } from '../../application/sales/draft-split.js';
+import { quoteRestaurantServicePromotions } from '../../application/sales/promotion-quote.js';
 import { writeAuditLog } from '../audit-logs.js';
 import {
   buildEscPosBytes,
@@ -47,6 +48,12 @@ export interface PrecheckLineItem {
   quantity: number;
   unitPrice: number;
   total: number;
+  promotionDiscountAmount: number;
+  promotions: Array<{
+    promotionId: string;
+    name: string;
+    discountAmount: number;
+  }>;
   seatNumber: number | null;
   modifiers: Array<{
     name: string;
@@ -72,6 +79,7 @@ export interface RestaurantPrecheckDocument {
   items: PrecheckLineItem[];
   subtotal: number;
   taxAmount: number;
+  promotionDiscountAmount: number;
   discountAmount: number;
   serviceChargeAmount: number;
   baseTotal: number;
@@ -122,6 +130,9 @@ export function buildPrecheckEscPosDocument(
       const prefix = mod.groupKind === 'without' ? 'sin ' : '+ ';
       lines.push({ text: `  ${prefix}${mod.quantity > 1 ? `${mod.quantity}x ` : ''}${mod.name}` });
     }
+    for (const promo of item.promotions) {
+      lines.push({ text: `  Promo: ${promo.name} (-${fmt(promo.discountAmount)} incluido)` });
+    }
     lines.push({ text: fmt(item.total), align: 'right' });
   }
 
@@ -147,6 +158,13 @@ export function buildPrecheckEscPosDocument(
     bold: true,
     doubleHeight: true,
   });
+  if (data.promotionDiscountAmount > 0) {
+    lines.push({ text: '--------------------------------' });
+    lines.push({
+      text: `Ahorro por promociones (ya incluido): ${fmt(data.promotionDiscountAmount)}`,
+      align: 'right',
+    });
+  }
   lines.push({ text: '' });
   lines.push({ text: data.voluntaryTipNoticeEs, align: 'center' });
   lines.push({ text: '' });
@@ -165,6 +183,9 @@ export function buildRestaurantPrecheck(
     tableId: string;
     checkId?: string | undefined;
     tipPercent?: number | undefined;
+    nowIso?: string | undefined;
+    businessDate?: string | undefined;
+    timezone?: string | undefined;
   }
 ): RestaurantPrecheckDocument {
   if (args.callerSiteId === null) {
@@ -233,6 +254,7 @@ export function buildRestaurantPrecheck(
       saleNumber: sales.saleNumber,
       status: sales.status,
       tableId: sales.tableId,
+      customerId: sales.customerId,
       cashSessionId: sales.cashSessionId,
       subtotal: sales.subtotal,
       taxAmount: sales.taxAmount,
@@ -381,11 +403,26 @@ export function buildRestaurantPrecheck(
     .where(and(eq(users.id, args.actorId), eq(users.tenantId, args.tenantId)))
     .get();
 
-  const subtotal = checks.reduce((s, c) => roundMoney(s + c.subtotal), 0);
-  const taxAmount = checks.reduce((s, c) => roundMoney(s + c.taxAmount), 0);
+  const nowIso = args.nowIso ?? new Date().toISOString();
+  const promotionQuote = quoteRestaurantServicePromotions(db, {
+    tenantId: args.tenantId,
+    siteId: table.siteId,
+    serviceId: service.id,
+    targetSaleIds: checks.map(c => c.saleId),
+    nowIso,
+    businessDate: args.businessDate,
+    timezone: args.timezone,
+  });
+  const quotedLineBySaleItemId = new Map(
+    promotionQuote.lines.map(line => [line.lineKey.replace(/^draft:/, ''), line])
+  );
+
+  const subtotal = promotionQuote.subtotal;
+  const taxAmount = promotionQuote.taxAmount;
+  const promotionDiscountAmount = promotionQuote.promotionDiscountAmount;
   const discountAmount = checks.reduce((s, c) => roundMoney(s + c.discountAmount), 0);
   const serviceChargeAmount = checks.reduce((s, c) => roundMoney(s + c.serviceChargeAmount), 0);
-  const tipBase = Math.max(0, roundMoney(subtotal + taxAmount - discountAmount));
+  const tipBase = roundMoney(subtotal + taxAmount - discountAmount);
   const baseTotal = roundMoney(tipBase + serviceChargeAmount);
   const suggestedTipAmount = roundMoney((tipBase * tipPercent) / 100);
   const totalWithTip = roundMoney(baseTotal + suggestedTipAmount);
@@ -413,19 +450,29 @@ export function buildRestaurantPrecheck(
     saleNumbers: checks.map(c => c.saleNumber),
     waiterName: waiter?.name ?? null,
     currencyCode,
-    generatedAt: new Date().toISOString(),
-    items: lineRows.map(row => ({
-      saleItemId: row.saleItemId,
-      productName: row.productNameSnapshot ?? row.currentProductName ?? row.saleItemId,
-      quantity: row.quantity,
-      unitPrice: row.unitPrice,
-      total: row.total,
-      seatNumber: row.dinerId ? (seatByDiner.get(row.dinerId) ?? null) : null,
-      modifiers: modsByLine.get(row.checkLineId) ?? [],
-      notes: row.notes,
-    })),
+    generatedAt: nowIso,
+    items: lineRows.map(row => {
+      const quoted = quotedLineBySaleItemId.get(row.saleItemId);
+      return {
+        saleItemId: row.saleItemId,
+        productName: row.productNameSnapshot ?? row.currentProductName ?? row.saleItemId,
+        quantity: row.quantity,
+        unitPrice: row.unitPrice,
+        total: quoted ? quoted.lineTotal : row.total,
+        promotionDiscountAmount: quoted?.promotionDiscountAmount ?? 0,
+        promotions: (quoted?.promotions ?? []).map(promo => ({
+          promotionId: promo.promotionId,
+          name: promo.name,
+          discountAmount: promo.discountAmount,
+        })),
+        seatNumber: row.dinerId ? (seatByDiner.get(row.dinerId) ?? null) : null,
+        modifiers: modsByLine.get(row.checkLineId) ?? [],
+        notes: row.notes,
+      };
+    }),
     subtotal,
     taxAmount,
+    promotionDiscountAmount,
     discountAmount,
     serviceChargeAmount,
     baseTotal,
@@ -456,6 +503,9 @@ export function printRestaurantPrecheck(
     checkId?: string | undefined;
     tipPercent?: number | undefined;
     markBillRequested?: boolean | undefined;
+    nowIso?: string | undefined;
+    businessDate?: string | undefined;
+    timezone?: string | undefined;
     operationId: string;
     completeInTransaction: (tx: DatabaseInstance, resultRef: unknown) => void;
   }

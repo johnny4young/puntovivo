@@ -209,6 +209,56 @@ export function getProductTaxComponents(
   return result;
 }
 
+/**
+ * Reconcile per-component rounded taxes to `lineTax` without creating negative
+ * rows. Negative remainders are subtracted in 1-cent steps from positive
+ * components ordered by descending rate, then position.
+ */
+export function distributeTaxComponentRemainder(
+  snapshots: readonly TaxComponentSnapshot[],
+  lineTax: number
+): TaxComponentSnapshot[] {
+  if (snapshots.length === 0) return [];
+  const adjusted = snapshots.map(snapshot => ({ ...snapshot }));
+  const allocated = adjusted.reduce((sum, component) => roundMoney(sum + component.taxAmount), 0);
+  const remainder = roundMoney(lineTax - allocated);
+  if (remainder === 0) return adjusted;
+
+  if (remainder > 0) {
+    let target = 0;
+    for (let index = 1; index < adjusted.length; index += 1) {
+      if (adjusted[index]!.taxRate > adjusted[target]!.taxRate) target = index;
+    }
+    adjusted[target] = {
+      ...adjusted[target]!,
+      taxAmount: roundMoney(adjusted[target]!.taxAmount + remainder),
+    };
+    return adjusted;
+  }
+
+  const order = adjusted
+    .map((snapshot, index) => ({ index, taxRate: snapshot.taxRate }))
+    .sort((a, b) => b.taxRate - a.taxRate || a.index - b.index)
+    .map(entry => entry.index);
+  let centsToRemove = Math.round(Math.abs(remainder) * 100);
+  while (centsToRemove > 0) {
+    let progressed = false;
+    for (const index of order) {
+      if (centsToRemove <= 0) break;
+      const current = adjusted[index]!;
+      if (current.taxAmount <= 0) continue;
+      adjusted[index] = {
+        ...current,
+        taxAmount: roundMoney(current.taxAmount - 0.01),
+      };
+      centsToRemove -= 1;
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
+  return adjusted;
+}
+
 export function calculateTaxComponentSnapshots(args: {
   components: readonly TaxComponentDefinition[];
   unitPrice: number;
@@ -232,25 +282,17 @@ export function calculateTaxComponentSnapshots(args: {
     priceIncludesTax: args.priceIncludesTax,
   });
 
-  const snapshots = args.components.map(component => ({
-    ...component,
-    taxableAmount: split.lineBase,
-    taxAmount: roundMoney(split.lineBase * (component.taxRate / 100)),
-  }));
-  const allocated = snapshots.reduce((sum, component) => roundMoney(sum + component.taxAmount), 0);
-  const remainder = roundMoney(split.lineTax - allocated);
-  if (remainder !== 0) {
-    let target = 0;
-    for (let index = 1; index < snapshots.length; index += 1) {
-      if (snapshots[index]!.taxRate > snapshots[target]!.taxRate) target = index;
-    }
-    snapshots[target] = {
-      ...snapshots[target]!,
-      taxAmount: roundMoney(snapshots[target]!.taxAmount + remainder),
-    };
-  }
+  const snapshots = distributeTaxComponentRemainder(
+    args.components.map(component => ({
+      ...component,
+      taxableAmount: split.lineBase,
+      taxAmount: roundMoney(split.lineBase * (component.taxRate / 100)),
+    })),
+    split.lineTax
+  );
 
-  if (snapshots.some(component => component.taxAmount < 0)) {
+  const reconciled = snapshots.reduce((sum, component) => roundMoney(sum + component.taxAmount), 0);
+  if (snapshots.some(component => component.taxAmount < 0) || reconciled !== split.lineTax) {
     throwServerError({
       trpcCode: 'CONFLICT',
       errorCode: 'TAX_COMPONENTS_INVALID',
