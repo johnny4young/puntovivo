@@ -908,4 +908,391 @@ describe('employee attendance and breaks', () => {
       cause: expect.objectContaining({ errorCode: 'EMPLOYEE_SHIFT_ATTENDANCE_SITE_NOT_FOUND' }),
     });
   });
+
+  describe('recorte de horas al periodo consultado', () => {
+    async function withColombiaLocale<T>(fn: () => Promise<T>): Promise<T> {
+      const previous = await db
+        .select()
+        .from(tenantLocaleSettings)
+        .where(eq(tenantLocaleSettings.tenantId, tenantId))
+        .get();
+      if (previous) {
+        db.update(tenantLocaleSettings)
+          .set({
+            countryCode: 'CO',
+            timezoneOverride: 'America/Bogota',
+            firstDayOfWeekOverride: 1,
+          })
+          .where(eq(tenantLocaleSettings.tenantId, tenantId))
+          .run();
+      } else {
+        db.insert(tenantLocaleSettings)
+          .values({
+            tenantId,
+            countryCode: 'CO',
+            timezoneOverride: 'America/Bogota',
+            firstDayOfWeekOverride: 1,
+          })
+          .run();
+      }
+      try {
+        return await fn();
+      } finally {
+        if (previous) {
+          db.update(tenantLocaleSettings)
+            .set({
+              countryCode: previous.countryCode,
+              timezoneOverride: previous.timezoneOverride,
+              firstDayOfWeekOverride: previous.firstDayOfWeekOverride,
+            })
+            .where(eq(tenantLocaleSettings.tenantId, tenantId))
+            .run();
+        } else {
+          db.delete(tenantLocaleSettings).where(eq(tenantLocaleSettings.tenantId, tenantId)).run();
+        }
+      }
+    }
+
+    it('recorta un turno que cruza el límite semanal en list y export sin perder la evidencia original', async () => {
+      await withColombiaLocale(async () => {
+        const manager = await createEmployee('manager');
+        const cashier = await createEmployee('cashier');
+        const clockedInAt = zonedWallTimeToIso('2026-07-19', '22:00', 'America/Bogota');
+        const clockedOutAt = zonedWallTimeToIso('2026-07-20', '06:00', 'America/Bogota');
+        const shiftId = insertClosedShift({ userId: cashier.id, clockedInAt, clockedOutAt });
+        const caller = appRouter.createCaller(manager.fresh()).employeeShifts.attendance;
+
+        const [week1List, week1Export, week2List, week2Export] = await Promise.all([
+          caller.list({ fromDate: '2026-07-13', toDate: '2026-07-20', userId: cashier.id }),
+          caller.export({ fromDate: '2026-07-13', toDate: '2026-07-20', userId: cashier.id }),
+          caller.list({ fromDate: '2026-07-20', toDate: '2026-07-27', userId: cashier.id }),
+          caller.export({ fromDate: '2026-07-20', toDate: '2026-07-27', userId: cashier.id }),
+        ]);
+
+        for (const report of [week1List, week1Export]) {
+          expect(report.rows).toHaveLength(1);
+          expect(report.rows[0]).toMatchObject({
+            id: shiftId,
+            clockedInAt,
+            clockedOutAt,
+            clipped: true,
+            elapsedSeconds: 2 * 3_600,
+            breakSeconds: 0,
+            workedSeconds: 2 * 3_600,
+            totalElapsedSeconds: 8 * 3_600,
+            totalBreakSeconds: 0,
+            totalWorkedSeconds: 8 * 3_600,
+            overtime: {
+              regularSeconds: 2 * 3_600,
+              overtimeSeconds: 0,
+            },
+          });
+        }
+
+        for (const report of [week2List, week2Export]) {
+          expect(report.rows).toHaveLength(1);
+          expect(report.rows[0]).toMatchObject({
+            id: shiftId,
+            clockedInAt,
+            clockedOutAt,
+            clipped: true,
+            elapsedSeconds: 6 * 3_600,
+            breakSeconds: 0,
+            workedSeconds: 6 * 3_600,
+            totalElapsedSeconds: 8 * 3_600,
+            totalBreakSeconds: 0,
+            totalWorkedSeconds: 8 * 3_600,
+            overtime: {
+              regularSeconds: 6 * 3_600,
+              overtimeSeconds: 0,
+            },
+          });
+        }
+      });
+    });
+
+    it('recorta duración, pausa y horas extra en rangos quincenales no alineados a la semana', async () => {
+      await withColombiaLocale(async () => {
+        const manager = await createEmployee('manager');
+        const cashier = await createEmployee('cashier');
+        // Lunes 27 a jueves 30 de julio: 4 días × 9h = 36h ordinarias.
+        for (const day of ['2026-07-27', '2026-07-28', '2026-07-29', '2026-07-30']) {
+          insertClosedShift({
+            userId: cashier.id,
+            clockedInAt: zonedWallTimeToIso(day, '08:00', 'America/Bogota'),
+            clockedOutAt: zonedWallTimeToIso(day, '17:00', 'America/Bogota'),
+          });
+        }
+        // Viernes 31 de julio 08:00–12:00: +4h = 40h ordinarias acumuladas.
+        insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: zonedWallTimeToIso('2026-07-31', '08:00', 'America/Bogota'),
+          clockedOutAt: zonedWallTimeToIso('2026-07-31', '12:00', 'America/Bogota'),
+        });
+        // Turno nocturno que cruza del 31 jul 22:00 al 1 ago 06:00 con pausa 23:30–00:30.
+        const crossingId = insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: zonedWallTimeToIso('2026-07-31', '22:00', 'America/Bogota'),
+          clockedOutAt: zonedWallTimeToIso('2026-08-01', '06:00', 'America/Bogota'),
+          breakStart: zonedWallTimeToIso('2026-07-31', '23:30', 'America/Bogota'),
+          breakEnd: zonedWallTimeToIso('2026-08-01', '00:30', 'America/Bogota'),
+        });
+
+        const caller = appRouter.createCaller(manager.fresh()).employeeShifts.attendance;
+        const q2July = await caller.export({
+          fromDate: '2026-07-16',
+          toDate: '2026-08-01',
+          userId: cashier.id,
+        });
+        const q1August = await caller.export({
+          fromDate: '2026-08-01',
+          toDate: '2026-08-16',
+          userId: cashier.id,
+        });
+
+        const rowJuly = q2July.rows.find(row => row.id === crossingId)!;
+        const rowAugust = q1August.rows.find(row => row.id === crossingId)!;
+
+        expect(rowJuly).toMatchObject({
+          clipped: true,
+          elapsedSeconds: 2 * 3_600,
+          breakSeconds: 30 * 60,
+          workedSeconds: 90 * 60,
+          totalElapsedSeconds: 8 * 3_600,
+          totalBreakSeconds: 60 * 60,
+          totalWorkedSeconds: 7 * 3_600,
+          overtime: {
+            regularSeconds: 90 * 60,
+            overtimeSeconds: 0,
+            premiums: [],
+          },
+        });
+        expect(rowAugust).toMatchObject({
+          clipped: true,
+          elapsedSeconds: 6 * 3_600,
+          breakSeconds: 30 * 60,
+          workedSeconds: 5.5 * 3_600,
+          totalElapsedSeconds: 8 * 3_600,
+          totalBreakSeconds: 60 * 60,
+          totalWorkedSeconds: 7 * 3_600,
+          overtime: {
+            regularSeconds: 30 * 60,
+            overtimeSeconds: 5 * 3_600,
+            premiums: [{ code: 'co_night_overtime', multiplier: 1.75, seconds: 5 * 3_600 }],
+          },
+        });
+        expect(rowJuly.workedSeconds).toBe(
+          rowJuly.overtime!.regularSeconds + rowJuly.overtime!.overtimeSeconds
+        );
+        expect(rowAugust.workedSeconds).toBe(
+          rowAugust.overtime!.regularSeconds + rowAugust.overtime!.overtimeSeconds
+        );
+      });
+    });
+
+    it('evita desfase de un segundo por milisegundos y conserva evidencia cruda e invariante en turnos de 0s', async () => {
+      await withColombiaLocale(async () => {
+        const manager = await createEmployee('manager');
+        const cashier = await createEmployee('cashier');
+        // 41h previas para forzar mezcla ordinaria + extra dentro del turno con milisegundos.
+        for (const day of ['2026-08-03', '2026-08-04', '2026-08-05', '2026-08-06']) {
+          insertClosedShift({
+            userId: cashier.id,
+            clockedInAt: zonedWallTimeToIso(day, '08:00', 'America/Bogota'),
+            clockedOutAt: zonedWallTimeToIso(day, '17:00', 'America/Bogota'),
+          });
+        }
+        insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: zonedWallTimeToIso('2026-08-07', '08:00', 'America/Bogota'),
+          clockedOutAt: zonedWallTimeToIso('2026-08-07', '13:00', 'America/Bogota'),
+        });
+
+        const rawIn = '2026-08-08T03:00:00.400Z';
+        const rawOut = '2026-08-08T07:00:00.900Z';
+        const subSecondShiftId = insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: rawIn,
+          clockedOutAt: rawOut,
+        });
+
+        // Turno que termina a from + 400ms (0s tras truncar a segundos enteros).
+        const tinyShiftId = insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: '2026-08-08T04:59:59.000Z',
+          clockedOutAt: '2026-08-08T05:00:00.400Z',
+        });
+
+        const caller = appRouter.createCaller(manager.fresh()).employeeShifts.attendance;
+        const dayAug8 = await caller.export({
+          fromDate: '2026-08-08',
+          toDate: '2026-08-09',
+          userId: cashier.id,
+        });
+
+        const subRow = dayAug8.rows.find(row => row.id === subSecondShiftId)!;
+        expect(subRow.clockedInAt).toBe(rawIn);
+        expect(subRow.clockedOutAt).toBe(rawOut);
+        expect(subRow.elapsedSeconds - subRow.breakSeconds).toBe(subRow.workedSeconds);
+        expect(subRow.workedSeconds).toBe(
+          subRow.overtime!.regularSeconds + subRow.overtime!.overtimeSeconds
+        );
+
+        const tinyRow = dayAug8.rows.find(row => row.id === tinyShiftId)!;
+        expect(tinyRow.workedSeconds).toBe(0);
+        expect(tinyRow.overtime).toEqual({
+          regularSeconds: 0,
+          overtimeSeconds: 0,
+          premiums: [],
+          policyIds: [],
+        });
+      });
+    });
+
+    it('mantiene sin cambios un turno contenido por completo en el periodo', async () => {
+      await withColombiaLocale(async () => {
+        const manager = await createEmployee('manager');
+        const cashier = await createEmployee('cashier');
+        const shiftId = insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: zonedWallTimeToIso('2026-08-11', '08:00', 'America/Bogota'),
+          clockedOutAt: zonedWallTimeToIso('2026-08-11', '16:30', 'America/Bogota'),
+          breakStart: zonedWallTimeToIso('2026-08-11', '12:00', 'America/Bogota'),
+          breakEnd: zonedWallTimeToIso('2026-08-11', '12:30', 'America/Bogota'),
+        });
+
+        const caller = appRouter.createCaller(manager.fresh()).employeeShifts.attendance;
+        const report = await caller.list({
+          fromDate: '2026-08-10',
+          toDate: '2026-08-17',
+          userId: cashier.id,
+        });
+
+        expect(report.rows).toHaveLength(1);
+        expect(report.rows[0]).toMatchObject({
+          id: shiftId,
+          clipped: false,
+          workedSeconds: 8 * 3_600,
+          totalWorkedSeconds: 8 * 3_600,
+        });
+      });
+    });
+
+    it('topa turnos activos al fin del periodo pasado y los excluye de periodos futuros y costos', async () => {
+      await withColombiaLocale(async () => {
+        const admin = await createEmployee('admin');
+        const cashier = await createEmployee('cashier');
+        const pastOpenId = nanoid();
+        const pastStart = zonedWallTimeToIso('2026-06-07', '22:00', 'America/Bogota');
+        db.insert(employeeShifts)
+          .values({
+            id: pastOpenId,
+            tenantId,
+            userId: cashier.id,
+            siteId,
+            clockedInAt: pastStart,
+            clockedOutAt: null,
+            createdAt: pastStart,
+            updatedAt: pastStart,
+          })
+          .run();
+
+        const caller = appRouter.createCaller(admin.fresh()).employeeShifts.attendance;
+        const pastWeek = await caller.export({
+          fromDate: '2026-06-01',
+          toDate: '2026-06-08',
+          userId: cashier.id,
+        });
+        expect(pastWeek.rows).toHaveLength(1);
+        expect(pastWeek.rows[0]).toMatchObject({
+          id: pastOpenId,
+          status: 'active',
+          clipped: true,
+          elapsedSeconds: 2 * 3_600,
+          workedSeconds: 2 * 3_600,
+          overtime: {
+            regularSeconds: 2 * 3_600,
+            overtimeSeconds: 0,
+          },
+        });
+        expect(pastWeek.rows[0]!.totalWorkedSeconds).toBeGreaterThan(2 * 3_600);
+
+        const futureRange = { fromDate: '2029-01-01', toDate: '2029-01-08', userId: cashier.id };
+        const futureList = await caller.list(futureRange);
+        const futureCosts = await caller.costs({
+          fromDate: '2029-01-01',
+          toDate: '2029-01-08',
+          userId: cashier.id,
+        });
+        expect(futureList.total).toBe(0);
+        expect(futureList.rows).toHaveLength(0);
+        expect(futureCosts.rows).toHaveLength(0);
+      });
+    });
+
+    it('recorta un turno corregido que cruza el límite y conserva la evidencia original intacta', async () => {
+      await withColombiaLocale(async () => {
+        const manager = await createEmployee('manager');
+        const cashier = await createEmployee('cashier');
+        const originalIn = zonedWallTimeToIso('2026-08-23', '21:00', 'America/Bogota');
+        const originalOut = zonedWallTimeToIso('2026-08-24', '05:00', 'America/Bogota');
+        const shiftId = insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: originalIn,
+          clockedOutAt: originalOut,
+        });
+
+        await appRouter.createCaller(manager.fresh()).employeeShifts.attendance.corrections.create({
+          employeeShiftId: shiftId,
+          expectedVersion: 0,
+          startDate: '2026-08-23',
+          startTime: '22:00',
+          endDate: '2026-08-24',
+          endTime: '06:00',
+          breaks: [],
+          reason: 'Ajuste verificado contra planilla firmada de turno nocturno.',
+        });
+
+        const caller = appRouter.createCaller(manager.fresh()).employeeShifts.attendance;
+        const week1 = await caller.export({
+          fromDate: '2026-08-17',
+          toDate: '2026-08-24',
+          userId: cashier.id,
+        });
+        expect(week1.rows).toHaveLength(1);
+        expect(week1.rows[0]).toMatchObject({
+          id: shiftId,
+          clipped: true,
+          workedSeconds: 2 * 3_600,
+          totalWorkedSeconds: 8 * 3_600,
+          original: {
+            clockedInAt: originalIn,
+            clockedOutAt: originalOut,
+          },
+        });
+      });
+    });
+
+    it('alinea workedSeconds entre attendance.export y attendance.costs en turnos con milisegundos', async () => {
+      await withColombiaLocale(async () => {
+        const admin = await createEmployee('admin');
+        const cashier = await createEmployee('cashier');
+        insertClosedShift({
+          userId: cashier.id,
+          clockedInAt: '2026-08-12T13:00:00.800Z',
+          clockedOutAt: '2026-08-12T14:00:00.200Z',
+        });
+
+        const caller = appRouter.createCaller(admin.fresh()).employeeShifts.attendance;
+        const range = { fromDate: '2026-08-10', toDate: '2026-08-17', userId: cashier.id };
+        const exported = await caller.export(range);
+        const costs = await caller.costs(range);
+
+        expect(exported.rows).toHaveLength(1);
+        expect(costs.rows).toHaveLength(1);
+        expect(exported.rows[0]!.workedSeconds).toBe(3_600);
+        expect(costs.rows[0]!.workedSeconds).toBe(exported.rows[0]!.workedSeconds);
+      });
+    });
+  });
 });

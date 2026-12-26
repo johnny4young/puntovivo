@@ -17,8 +17,7 @@ admitidos. `overtime-calculator.ts` resta descansos auditados, divide trabajo
 por zona horaria del negocio y asigna tiempo ordinario antes de extra sin
 contar los mismos segundos bajo reglas diarias y semanales.
 
-Incluye todos los turnos del empleado en el negocio y la semana laboral completa.
-Filtrar sede solo cambia filas visibles; no oculta horas de otra sede ante el
+Incluye todos los turnos del empleado en el negocio y la semana laboral completa, mientras que las duraciones y las horas extra reportadas se recortan al periodo local consultado para no contar dos veces turnos que cruzan un límite. Filtrar sede solo cambia filas visibles; no oculta horas de otra sede ante el
 umbral semanal. Los resultados siguen siendo orientativos porque aún faltan
 horas contractuales, acuerdos colectivos, festivos/descansos sustituidos y algunos horarios autorizados.
 
