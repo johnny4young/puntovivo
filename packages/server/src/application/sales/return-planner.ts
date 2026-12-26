@@ -229,6 +229,22 @@ function returnError(
   throwServerError({ trpcCode: 'BAD_REQUEST', errorCode, message, details });
 }
 
+export function assertReturnExternalReferences(plan: Pick<ReturnPlan, 'allocations'>): void {
+  const missing = plan.allocations.find(
+    allocation =>
+      allocation.destination === 'external' &&
+      allocation.amount > 0 &&
+      !allocation.externalReference
+  );
+  if (missing) {
+    returnError(
+      'SALE_RETURN_EXTERNAL_REFERENCE_REQUIRED',
+      'An external refund reference is required for card, transfer and other tenders',
+      { salePaymentId: missing.salePaymentId, method: missing.originalMethod }
+    );
+  }
+}
+
 function sumMoney(values: number[]): number {
   return values.reduce((sum, value) => roundMoney(sum + value), 0);
 }
@@ -1194,25 +1210,66 @@ export function buildReturnPlan(
     const prior = priorByPayment.get(source.id ?? `legacy:${source.method}`) ?? 0;
     return Math.round(roundMoney(source.amount - prior) * 100);
   });
+  const totalRemainingTenderCents = remainingTenderCents.reduce((sum, value) => sum + value, 0);
+  if (
+    remainingTenderCents.some(value => value < 0) ||
+    totalRemainingTenderCents !== Math.round(remainingSaleAmount * 100)
+  ) {
+    returnError(
+      'SALE_RETURN_PAYMENT_ALLOCATION_MISMATCH',
+      'The original tender balance cannot fund this return'
+    );
+  }
+  // Cancel unreceived transfer balances across the sale before allocating any
+  // refundable tender so partial returns never pay out cash or credit while an
+  // unreceived transfer balance remains open.
+  const unreceivedTransferCents = paymentSources.map((source, index) => {
+    if (source.method !== 'transfer' || source.id === null) return 0;
+    const receiptState = transferReceiptStates.get(source.id);
+    if (!receiptState) return 0;
+    const priorCancelled = priorCancelledByPayment.get(source.id) ?? 0;
+    const remainingUnreceived = roundMoney(
+      Math.max(0, roundMoney(source.amount - receiptState.receivedAmount) - priorCancelled)
+    );
+    return Math.min(remainingTenderCents[index]!, Math.round(remainingUnreceived * 100));
+  });
+  const totalUnreceivedTransferCents = unreceivedTransferCents.reduce(
+    (sum, value) => sum + value,
+    0
+  );
   // Split in whole payable units when every balance allows it, so a peso
   // refund never hands back fractions of a peso on one tender.
   const unitCents = 10 ** (2 - Math.min(2, payableDecimals(sale.currencyCode)));
   const refundCents = Math.round(refundAmount * 100);
-  const allocationUnit = [refundCents, ...remainingTenderCents].every(
-    value => value % unitCents === 0
-  )
-    ? unitCents
-    : 1;
-  const allocationCents =
-    allocateReturnTenderCents(
-      refundCents / allocationUnit,
-      remainingTenderCents.map(value => value / allocationUnit)
-    )?.map(value => value * allocationUnit) ?? null;
-  if (
-    allocationCents === null ||
-    remainingTenderCents.reduce((sum, value) => sum + value, 0) !==
-      Math.round(remainingSaleAmount * 100)
-  ) {
+  const allocateStageCents = (targetCents: number, capacitiesCents: readonly number[]) => {
+    if (targetCents === 0) return capacitiesCents.map(() => 0);
+    const stageUnit = [targetCents, ...capacitiesCents].every(value => value % unitCents === 0)
+      ? unitCents
+      : 1;
+    return (
+      allocateReturnTenderCents(
+        targetCents / stageUnit,
+        capacitiesCents.map(value => value / stageUnit)
+      )?.map(value => value * stageUnit) ?? null
+    );
+  };
+  const cancelledTargetCents = Math.min(refundCents, totalUnreceivedTransferCents);
+  const cancelledAllocationCents = allocateStageCents(
+    cancelledTargetCents,
+    unreceivedTransferCents
+  );
+  const remainingRefundCents = refundCents - cancelledTargetCents;
+  const refundableCapacityCents =
+    cancelledAllocationCents === null
+      ? []
+      : remainingTenderCents.map(
+          (remaining, index) => remaining - cancelledAllocationCents[index]!
+        );
+  const refundableAllocationCents =
+    cancelledAllocationCents === null
+      ? null
+      : allocateStageCents(remainingRefundCents, refundableCapacityCents);
+  if (cancelledAllocationCents === null || refundableAllocationCents === null) {
     returnError(
       'SALE_RETURN_PAYMENT_ALLOCATION_MISMATCH',
       'The original tender balance cannot fund this return'
@@ -1231,9 +1288,21 @@ export function buildReturnPlan(
   for (const [index, source] of paymentSources.entries()) {
     const key = source.id ?? `legacy:${source.method}`;
     const prior = priorByPayment.get(key) ?? 0;
-    const amount = roundMoney(allocationCents[index]! / 100);
-    const target = roundMoney(prior + amount);
+    const cancelledPart = roundMoney(cancelledAllocationCents[index]! / 100);
+    const amount = roundMoney(refundableAllocationCents[index]! / 100);
+    if (cancelledPart > 0) {
+      allocations.push({
+        salePaymentId: source.id,
+        originalMethod: 'transfer',
+        destination: 'cancelled_transfer',
+        amount: cancelledPart,
+        loyaltyPoints: null,
+        externalReference: null,
+        affectsCustomerLedger: false,
+      });
+    }
     if (amount <= 0) continue;
+    const target = roundMoney(prior + cancelledPart + amount);
     // Cap receivable cancellation at what the customer still owes; any already-paid
     // credit portion becomes store credit instead of pushing the debt ledger negative.
     if (
@@ -1268,58 +1337,6 @@ export function buildReturnPlan(
       }
       continue;
     }
-    // Cancel unreceived transfer balance first; only actually received money can
-    // be refunded to the customer as external or store credit.
-    if (source.method === 'transfer' && source.id !== null) {
-      const receiptState = transferReceiptStates.get(source.id);
-      if (receiptState) {
-        const priorCancelled = priorCancelledByPayment.get(source.id) ?? 0;
-        const remainingUnreceived = roundMoney(
-          Math.max(0, roundMoney(source.amount - receiptState.receivedAmount) - priorCancelled)
-        );
-        const cancelledPart = roundMoney(Math.min(amount, remainingUnreceived));
-        const refundablePart = roundMoney(amount - cancelledPart);
-        if (cancelledPart > 0) {
-          allocations.push({
-            salePaymentId: source.id,
-            originalMethod: 'transfer',
-            destination: 'cancelled_transfer',
-            amount: cancelledPart,
-            loyaltyPoints: null,
-            externalReference: null,
-            affectsCustomerLedger: false,
-          });
-        }
-        if (refundablePart > 0) {
-          const refundDestination =
-            input.destination === 'store_credit'
-              ? ('store_credit' as const)
-              : ('external' as const);
-          const externalReference = references.get(referenceKey(source.id, source.method)) ?? null;
-          if (
-            refundDestination === 'external' &&
-            !externalReference &&
-            input.requireExternalReferences !== false
-          ) {
-            returnError(
-              'SALE_RETURN_EXTERNAL_REFERENCE_REQUIRED',
-              'An external refund reference is required for card, transfer and other tenders',
-              { salePaymentId: source.id, method: source.method }
-            );
-          }
-          allocations.push({
-            salePaymentId: source.id,
-            originalMethod: 'transfer',
-            destination: refundDestination,
-            amount: refundablePart,
-            loyaltyPoints: null,
-            externalReference: refundDestination === 'external' ? externalReference : null,
-            affectsCustomerLedger: false,
-          });
-        }
-        continue;
-      }
-    }
     const allocationDestination =
       source.method === 'credit'
         ? ('receivable' as const)
@@ -1333,17 +1350,6 @@ export function buildReturnPlan(
                 ? ('cash' as const)
                 : ('external' as const);
     const externalReference = references.get(referenceKey(source.id, source.method)) ?? null;
-    if (
-      allocationDestination === 'external' &&
-      !externalReference &&
-      input.requireExternalReferences !== false
-    ) {
-      returnError(
-        'SALE_RETURN_EXTERNAL_REFERENCE_REQUIRED',
-        'An external refund reference is required for card, transfer and other tenders',
-        { salePaymentId: source.id, method: source.method }
-      );
-    }
     allocations.push({
       salePaymentId: source.id,
       originalMethod: source.method,
@@ -1354,9 +1360,12 @@ export function buildReturnPlan(
           ? Math.floor(source.loyaltyPoints * Math.min(1, Math.max(0, target / source.amount))) -
             Math.floor(source.loyaltyPoints * Math.min(1, Math.max(0, prior / source.amount)))
           : null,
-      externalReference,
+      externalReference: allocationDestination === 'external' ? externalReference : null,
       affectsCustomerLedger: source.affectsCustomerLedger,
     });
+  }
+  if (input.requireExternalReferences !== false) {
+    assertReturnExternalReferences({ allocations });
   }
   const allocationTotal = sumMoney(allocations.map(allocation => allocation.amount));
   if (allocationTotal !== refundAmount) {

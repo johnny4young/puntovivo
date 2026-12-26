@@ -75,6 +75,7 @@ import {
   recordShiftLossPreventionTrigger,
 } from '../../services/loss-prevention/index.js';
 import {
+  assertReturnExternalReferences,
   buildReturnPlan,
   type ReturnDestination,
   type ReturnExternalReferenceInput,
@@ -820,6 +821,28 @@ function enqueueReturnStateInTransaction(
   };
 }
 
+function assertExpectedSettlementMatches(
+  expectedSettlement: ReturnSaleInput['expectedSettlement'],
+  plan: ReturnPlan
+): void {
+  if (!expectedSettlement) return;
+  if (
+    roundMoney(expectedSettlement.customerLedgerReceivableAmount) !==
+      plan.customerLedgerReceivableAmount ||
+    roundMoney(expectedSettlement.storeCreditIssueAmount) !== plan.storeCreditIssueAmount ||
+    (expectedSettlement.cancelledTransferAmount !== undefined &&
+      roundMoney(expectedSettlement.cancelledTransferAmount) !== plan.cancelledTransferAmount) ||
+    (expectedSettlement.externalAmount !== undefined &&
+      roundMoney(expectedSettlement.externalAmount) !== plan.externalAmount)
+  ) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'SALE_RETURN_CHANGED',
+      message: 'The customer balance changed since the return was previewed',
+    });
+  }
+}
+
 export async function returnSale(
   ctx: CompleteSaleContext,
   input: ReturnSaleInput
@@ -843,8 +866,13 @@ export async function returnSale(
     items: input.items,
     destination,
     externalReferences: input.externalReferences,
+    // Validate expectedSettlement before requiring external references so a deposit
+    // landing after preview surfaces SALE_RETURN_CHANGED instead of a missing-ref 400.
+    requireExternalReferences: false,
   };
   const previewPlan = buildReturnPlan(ctx.db, ctx.tenantId, existing, planInput);
+  assertExpectedSettlementMatches(input.expectedSettlement, previewPlan);
+  assertReturnExternalReferences(previewPlan);
   const originalSaleSession = existing.cashSessionId
     ? await ctx.db
         .select({ id: cashSessions.id, status: cashSessions.status, siteId: cashSessions.siteId })
@@ -1018,24 +1046,8 @@ export async function returnSale(
             message: 'The returnable balance changed while the return was being prepared',
           });
         }
-        if (
-          input.expectedSettlement &&
-          (roundMoney(input.expectedSettlement.customerLedgerReceivableAmount) !==
-            committedPlan.customerLedgerReceivableAmount ||
-            roundMoney(input.expectedSettlement.storeCreditIssueAmount) !==
-              committedPlan.storeCreditIssueAmount ||
-            (input.expectedSettlement.cancelledTransferAmount !== undefined &&
-              roundMoney(input.expectedSettlement.cancelledTransferAmount) !==
-                committedPlan.cancelledTransferAmount) ||
-            (input.expectedSettlement.externalAmount !== undefined &&
-              roundMoney(input.expectedSettlement.externalAmount) !== committedPlan.externalAmount))
-        ) {
-          throwServerError({
-            trpcCode: 'CONFLICT',
-            errorCode: 'SALE_RETURN_CHANGED',
-            message: 'The customer balance changed since the return was previewed',
-          });
-        }
+        assertExpectedSettlementMatches(input.expectedSettlement, committedPlan);
+        assertReturnExternalReferences(committedPlan);
         if (committedPlan.cashAmount > 0) {
           if (!refundCashSession) {
             throwServerError({

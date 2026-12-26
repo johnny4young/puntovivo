@@ -36,6 +36,7 @@ import {
 import { computeComprehensiveDayCloseReport } from '../services/reports/comprehensive-day-close.js';
 import { calendarDayInTimeZone } from '../services/reports/day-window.js';
 import { resolveTenantLocale } from '../services/tenant-locale.js';
+import { readCustomerBalance } from '../services/credit-limit.js';
 import { ServerErrorWithCode } from '../lib/errorCodes.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 
@@ -119,7 +120,7 @@ describe('devoluciones con transferencias no recibidas o parciales', () => {
     return id;
   }
 
-  async function seedCustomer(name: string) {
+  async function seedCustomer(name: string, creditLimit?: number) {
     const db = getDatabase();
     const id = nanoid();
     const now = new Date().toISOString();
@@ -128,6 +129,7 @@ describe('devoluciones con transferencias no recibidas o parciales', () => {
       tenantId,
       name,
       email: `${id}@ejemplo.local`,
+      ...(creditLimit !== undefined ? { creditLimit } : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -145,7 +147,12 @@ describe('devoluciones con transferencias no recibidas o parciales', () => {
     productId: string;
     quantity: number;
     unitPrice: number;
-    payments: Array<{ method: 'cash' | 'transfer'; amount: number; reference?: string }>;
+    payments: Array<{
+      method: 'cash' | 'transfer' | 'credit';
+      amount: number;
+      reference?: string;
+    }>;
+    paymentStatus?: 'paid' | 'partial' | 'pending';
   }) {
     const completed = await completeSale(context(), {
       mode: 'fresh',
@@ -160,7 +167,7 @@ describe('devoluciones con transferencias no recibidas o parciales', () => {
         },
       ],
       paymentMethod: args.payments[0]?.method ?? 'transfer',
-      paymentStatus: 'paid',
+      paymentStatus: args.paymentStatus ?? 'paid',
       status: 'completed',
       discountAmount: 0,
       payments: args.payments,
@@ -1087,5 +1094,480 @@ describe('devoluciones con transferencias no recibidas o parciales', () => {
       .all();
     expect(allocsThisTenant).toHaveLength(1);
     expect(allocsThisTenant[0]?.destination).toBe('cancelled_transfer');
+  });
+
+  it('rechaza con SALE_RETURN_CHANGED en devolución a medio original sin referencia externa si llega un depósito antes de confirmar', async () => {
+    const db = getDatabase();
+    const productId = await seedProduct('Escritorio', 100000);
+    const sale = await createSale({
+      productId,
+      quantity: 1,
+      unitPrice: 100000,
+      payments: [{ method: 'transfer', amount: 100000 }],
+    });
+    const saleId = sale.id;
+    const transfer = transferPaymentRow(saleId);
+
+    const preview = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      destination: 'original',
+    });
+    expect(preview.cancelledTransferAmount).toBe(100000);
+    expect(preview.externalAmount).toBe(0);
+
+    // Llega un depósito antes de confirmar la devolución
+    registerManualDeposit(db, {
+      tenantId,
+      siteId,
+      actorId: userId,
+      saleId,
+      salePaymentId: transfer.id,
+      verifiedAmount: 40000,
+      reference: 'abono-carrera-original',
+      valueDate: null,
+      note: null,
+    });
+
+    await expect(
+      returnSale(context(), {
+        id: saleId,
+        destination: 'original',
+        reason: 'other',
+        expectedSettlement: {
+          customerLedgerReceivableAmount: preview.customerLedgerReceivableAmount,
+          storeCreditIssueAmount: preview.storeCreditIssueAmount,
+          cancelledTransferAmount: preview.cancelledTransferAmount,
+          externalAmount: preview.externalAmount,
+        },
+      })
+    ).rejects.toSatisfy(err => errorCodeOf(err) === 'SALE_RETURN_CHANGED');
+
+    // Cuando expectedSettlement coincide con el nuevo estado (o se omite),
+    // sigue exigiendo referencia externa para el monto efectivamente recibido.
+    const refreshed = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      destination: 'original',
+    });
+    expect(refreshed.cancelledTransferAmount).toBe(60000);
+    expect(refreshed.externalAmount).toBe(40000);
+
+    await expect(
+      returnSale(context(), {
+        id: saleId,
+        destination: 'original',
+        reason: 'other',
+        expectedSettlement: {
+          customerLedgerReceivableAmount: refreshed.customerLedgerReceivableAmount,
+          storeCreditIssueAmount: refreshed.storeCreditIssueAmount,
+          cancelledTransferAmount: refreshed.cancelledTransferAmount,
+          externalAmount: refreshed.externalAmount,
+        },
+      })
+    ).rejects.toSatisfy(err => errorCodeOf(err) === 'SALE_RETURN_EXTERNAL_REFERENCE_REQUIRED');
+
+    await expect(
+      returnSale(context(), {
+        id: saleId,
+        destination: 'original',
+        reason: 'other',
+      })
+    ).rejects.toSatisfy(err => errorCodeOf(err) === 'SALE_RETURN_EXTERNAL_REFERENCE_REQUIRED');
+  });
+
+  it('en devolución parcial de pago mixto cancela primero la transferencia pendiente antes de devolver efectivo', async () => {
+    const db = getDatabase();
+    const productId = await seedProduct('Camiseta técnica', 50000);
+    const sale = await createSale({
+      productId,
+      quantity: 2,
+      unitPrice: 50000,
+      payments: [
+        { method: 'cash', amount: 40000 },
+        { method: 'transfer', amount: 60000 },
+      ],
+    });
+    const saleId = sale.id;
+    const item = firstSaleItem(saleId);
+    const transfer = transferPaymentRow(saleId);
+
+    // Devolución parcial 1 ($50k): debe cancelar $50k de la transferencia y devolver $0 efectivo
+    const preview1 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'original',
+    });
+    expect(preview1.refundAmount).toBe(50000);
+    expect(preview1.cancelledTransferAmount).toBe(50000);
+    expect(preview1.cashAmount).toBe(0);
+    expect(preview1.externalAmount).toBe(0);
+
+    await returnSale(context(), {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'original',
+      reason: 'other',
+      expectedSettlement: {
+        customerLedgerReceivableAmount: preview1.customerLedgerReceivableAmount,
+        storeCreditIssueAmount: preview1.storeCreditIssueAmount,
+        cancelledTransferAmount: preview1.cancelledTransferAmount,
+        externalAmount: preview1.externalAmount,
+      },
+    });
+    expect(transferPaymentRow(saleId).confirmationStatus).toBe('pending');
+    expect(
+      listPendingTransfers(db, { tenantId, siteId }).find(row => row.salePaymentId === transfer.id)
+    ).toMatchObject({ amount: 10000, cancelledAmount: 50000 });
+
+    // Devolución parcial 2 ($50k): cancela los $10k restantes y devuelve $40k en efectivo
+    const preview2 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'original',
+    });
+    expect(preview2.refundAmount).toBe(50000);
+    expect(preview2.cancelledTransferAmount).toBe(10000);
+    expect(preview2.cashAmount).toBe(40000);
+    expect(preview2.externalAmount).toBe(0);
+
+    await returnSale(context(), {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'original',
+      reason: 'other',
+      expectedSettlement: {
+        customerLedgerReceivableAmount: preview2.customerLedgerReceivableAmount,
+        storeCreditIssueAmount: preview2.storeCreditIssueAmount,
+        cancelledTransferAmount: preview2.cancelledTransferAmount,
+        externalAmount: preview2.externalAmount,
+      },
+    });
+    expect(transferPaymentRow(saleId).confirmationStatus).toBe('cancelled');
+
+    const allAllocs = db
+      .select({
+        destination: saleReturnPaymentAllocations.destination,
+        amount: saleReturnPaymentAllocations.amount,
+      })
+      .from(saleReturnPaymentAllocations)
+      .innerJoin(saleReturns, eq(saleReturnPaymentAllocations.saleReturnId, saleReturns.id))
+      .where(and(eq(saleReturns.tenantId, tenantId), eq(saleReturns.saleId, saleId)))
+      .all();
+    const totalCancelled = allAllocs
+      .filter(a => a.destination === 'cancelled_transfer')
+      .reduce((sum, a) => sum + a.amount, 0);
+    const totalCash = allAllocs
+      .filter(a => a.destination === 'cash')
+      .reduce((sum, a) => sum + a.amount, 0);
+    expect(totalCancelled).toBe(60000);
+    expect(totalCash).toBe(40000);
+  });
+
+  it('en devolución parcial a saldo a favor de pago mixto cancela primero la transferencia pendiente antes de emitir crédito', async () => {
+    const db = getDatabase();
+    const freshCustomer = await seedCustomer('Cliente parcial saldo favor');
+    const productId = await seedProduct('Pantalón lino', 50000);
+    const sale = await createSale({
+      customerId: freshCustomer,
+      productId,
+      quantity: 2,
+      unitPrice: 50000,
+      payments: [
+        { method: 'cash', amount: 40000 },
+        { method: 'transfer', amount: 60000 },
+      ],
+    });
+    const saleId = sale.id;
+    const item = firstSaleItem(saleId);
+
+    // Devolución parcial 1 ($50k): $50k cancelados, $0 saldo a favor emitido
+    const preview1 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'store_credit',
+    });
+    expect(preview1.cancelledTransferAmount).toBe(50000);
+    expect(preview1.storeCreditIssueAmount).toBe(0);
+
+    await returnSale(context(), {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'store_credit',
+      reason: 'other',
+      expectedSettlement: {
+        customerLedgerReceivableAmount: preview1.customerLedgerReceivableAmount,
+        storeCreditIssueAmount: preview1.storeCreditIssueAmount,
+        cancelledTransferAmount: preview1.cancelledTransferAmount,
+        externalAmount: preview1.externalAmount,
+      },
+    });
+    const accountAfter1 = db
+      .select()
+      .from(storeCreditAccounts)
+      .where(
+        and(
+          eq(storeCreditAccounts.tenantId, tenantId),
+          eq(storeCreditAccounts.customerId, freshCustomer)
+        )
+      )
+      .get();
+    expect(accountAfter1?.balance ?? 0).toBe(0);
+    expect(transferPaymentRow(saleId).confirmationStatus).toBe('pending');
+
+    // Devolución parcial 2 ($50k): cancela $10k y emite $40k de saldo a favor
+    const preview2 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'store_credit',
+    });
+    expect(preview2.cancelledTransferAmount).toBe(10000);
+    expect(preview2.storeCreditIssueAmount).toBe(40000);
+
+    await returnSale(context(), {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'store_credit',
+      reason: 'other',
+    });
+    const accountAfter2 = db
+      .select()
+      .from(storeCreditAccounts)
+      .where(
+        and(
+          eq(storeCreditAccounts.tenantId, tenantId),
+          eq(storeCreditAccounts.customerId, freshCustomer)
+        )
+      )
+      .get();
+    expect(accountAfter2?.balance).toBe(40000);
+    expect(transferPaymentRow(saleId).confirmationStatus).toBe('cancelled');
+  });
+
+  it('distribuye proporcionalmente sin deriva la cancelación entre múltiples transferencias pendientes antes de devolver efectivo', async () => {
+    const db = getDatabase();
+    const productId = await seedProduct('Morral doble transferencia', 50000);
+    const sale = await createSale({
+      productId,
+      quantity: 2,
+      unitPrice: 50000,
+      payments: [
+        { method: 'transfer', amount: 20000 },
+        { method: 'transfer', amount: 40000 },
+        { method: 'cash', amount: 40000 },
+      ],
+    });
+    const saleId = sale.id;
+    const item = firstSaleItem(saleId);
+    const transferRows = db
+      .select()
+      .from(salePayments)
+      .where(
+        and(
+          eq(salePayments.tenantId, tenantId),
+          eq(salePayments.saleId, saleId),
+          eq(salePayments.method, 'transfer')
+        )
+      )
+      .orderBy(salePayments.createdAt, salePayments.id)
+      .all();
+    expect(transferRows).toHaveLength(2);
+    const smallTransfer = transferRows.find(t => t.amount === 20000)!;
+    const largeTransfer = transferRows.find(t => t.amount === 40000)!;
+
+    const preview1 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'original',
+    });
+    expect(preview1.cancelledTransferAmount).toBe(50000);
+    expect(preview1.cashAmount).toBe(0);
+    expect(preview1.allocations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          salePaymentId: smallTransfer.id,
+          destination: 'cancelled_transfer',
+          amount: 16667,
+        }),
+        expect.objectContaining({
+          salePaymentId: largeTransfer.id,
+          destination: 'cancelled_transfer',
+          amount: 33333,
+        }),
+      ])
+    );
+
+    await returnSale(context(), {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'original',
+      reason: 'other',
+    });
+
+    const preview2 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'original',
+    });
+    expect(preview2.cancelledTransferAmount).toBe(10000);
+    expect(preview2.cashAmount).toBe(40000);
+    expect(preview2.allocations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          salePaymentId: smallTransfer.id,
+          destination: 'cancelled_transfer',
+          amount: 3333,
+        }),
+        expect.objectContaining({
+          salePaymentId: largeTransfer.id,
+          destination: 'cancelled_transfer',
+          amount: 6667,
+        }),
+        expect.objectContaining({
+          originalMethod: 'cash',
+          destination: 'cash',
+          amount: 40000,
+        }),
+      ])
+    );
+
+    await returnSale(context(), {
+      id: saleId,
+      items: [{ saleItemId: item.id, quantity: 1 }],
+      destination: 'original',
+      reason: 'other',
+    });
+
+    const refreshedTransfers = db
+      .select()
+      .from(salePayments)
+      .where(
+        and(
+          eq(salePayments.tenantId, tenantId),
+          eq(salePayments.saleId, saleId),
+          eq(salePayments.method, 'transfer')
+        )
+      )
+      .all();
+    expect(refreshedTransfers.every(t => t.confirmationStatus === 'cancelled')).toBe(true);
+  });
+
+  it('cancela transferencia no recibida antes de dividir entre crédito y efectivo, y antes de reembolsar efectivo más transferencia abonada', async () => {
+    const db = getDatabase();
+    // Escenario A: transferencia pendiente ($40k) + crédito ($40k) + efectivo ($20k)
+    const creditCustomer = await seedCustomer('Cliente crédito mixto', 100000);
+    const productA = await seedProduct('Reloj mixto', 50000);
+    const saleA = await createSale({
+      customerId: creditCustomer,
+      productId: productA,
+      quantity: 2,
+      unitPrice: 50000,
+      paymentStatus: 'partial',
+      payments: [
+        { method: 'transfer', amount: 40000 },
+        { method: 'credit', amount: 40000 },
+        { method: 'cash', amount: 20000 },
+      ],
+    });
+    const itemA = firstSaleItem(saleA.id);
+
+    // Devolución 1 ($50k): cancela $40k de transferencia; los $10k restantes se reparten entre crédito ($6667) y efectivo ($3333)
+    const previewA1 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleA.id,
+      items: [{ saleItemId: itemA.id, quantity: 1 }],
+      destination: 'original',
+    });
+    expect(previewA1.cancelledTransferAmount).toBe(40000);
+    expect(previewA1.customerLedgerReceivableAmount).toBe(6667);
+    expect(previewA1.cashAmount).toBe(3333);
+    expect(previewA1.refundAmount).toBe(50000);
+
+    await returnSale(context(), {
+      id: saleA.id,
+      items: [{ saleItemId: itemA.id, quantity: 1 }],
+      destination: 'original',
+      reason: 'other',
+    });
+    expect(transferPaymentRow(saleA.id).confirmationStatus).toBe('cancelled');
+    expect(readCustomerBalance(db, tenantId, creditCustomer)).toBe(33333);
+
+    // Devolución 2 ($50k): liquida el resto exacto ($33333 crédito + $16667 efectivo)
+    const previewA2 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleA.id,
+      items: [{ saleItemId: itemA.id, quantity: 1 }],
+      destination: 'original',
+    });
+    expect(previewA2.cancelledTransferAmount).toBe(0);
+    expect(previewA2.customerLedgerReceivableAmount).toBe(33333);
+    expect(previewA2.cashAmount).toBe(16667);
+
+    await returnSale(context(), {
+      id: saleA.id,
+      items: [{ saleItemId: itemA.id, quantity: 1 }],
+      destination: 'original',
+      reason: 'other',
+    });
+    expect(readCustomerBalance(db, tenantId, creditCustomer)).toBe(0);
+
+    // Escenario B: transferencia con abono parcial ($60k nominal, $20k abonados) + efectivo ($40k)
+    const productB = await seedProduct('Bota mixta', 50000);
+    const saleB = await createSale({
+      productId: productB,
+      quantity: 2,
+      unitPrice: 50000,
+      payments: [
+        { method: 'transfer', amount: 60000 },
+        { method: 'cash', amount: 40000 },
+      ],
+    });
+    const itemB = firstSaleItem(saleB.id);
+    const transferB = transferPaymentRow(saleB.id);
+    registerManualDeposit(db, {
+      tenantId,
+      siteId,
+      actorId: userId,
+      saleId: saleB.id,
+      salePaymentId: transferB.id,
+      verifiedAmount: 20000,
+      reference: 'abono-mixto-20k',
+      valueDate: null,
+      note: null,
+    });
+
+    // Devolución 1 ($50k): cancela $40k no recibidos primero; reparte $10k entre $20k abonados ($3333) y $40k efectivo ($6667)
+    const previewB1 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleB.id,
+      items: [{ saleItemId: itemB.id, quantity: 1 }],
+      destination: 'original',
+    });
+    expect(previewB1.cancelledTransferAmount).toBe(40000);
+    expect(previewB1.externalAmount).toBe(3333);
+    expect(previewB1.cashAmount).toBe(6667);
+    expect(previewB1.refundAmount).toBe(50000);
+
+    await returnSale(context(), {
+      id: saleB.id,
+      items: [{ saleItemId: itemB.id, quantity: 1 }],
+      destination: 'original',
+      reason: 'other',
+      externalReferences: [{ salePaymentId: transferB.id, reference: 'devolucion-mixta-b1' }],
+    });
+    expect(transferPaymentRow(saleB.id).confirmationStatus).toBe('manual_confirmed');
+
+    // Devolución 2 ($50k): devuelve los $16667 restantes de transferencia + $33333 de efectivo
+    const previewB2 = await previewSaleReturn(db, tenantId, siteId, {
+      id: saleB.id,
+      items: [{ saleItemId: itemB.id, quantity: 1 }],
+      destination: 'original',
+    });
+    expect(previewB2.cancelledTransferAmount).toBe(0);
+    expect(previewB2.externalAmount).toBe(16667);
+    expect(previewB2.cashAmount).toBe(33333);
+
+    await returnSale(context(), {
+      id: saleB.id,
+      items: [{ saleItemId: itemB.id, quantity: 1 }],
+      destination: 'original',
+      reason: 'other',
+      externalReferences: [{ salePaymentId: transferB.id, reference: 'devolucion-mixta-b2' }],
+    });
   });
 });
