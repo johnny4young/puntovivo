@@ -38,6 +38,8 @@
       "title_other": "{{amount}} sold without a recorded cost ({{count}} products); margin cannot be calculated and is excluded from the percentage. Updating costs in Products applies only to new sales.",
       "returnsOnly_one": "Returns of {{amount}} in this period belong to sales without a recorded cost ({{count}} product) and are excluded from margin.",
       "returnsOnly_other": "Returns of {{amount}} in this period belong to sales without a recorded cost ({{count}} products) and are excluded from margin.",
+      "zeroNet_one": "Uncosted sales and returns offset to zero ({{count}} product) and are excluded from margin.",
+      "zeroNet_other": "Uncosted sales and returns offset to zero ({{count}} products) and are excluded from margin.",
       "viewInReport": "View in report ({{count}})",
       "viewInCatalog": "View uncosted products in catalog"
     },

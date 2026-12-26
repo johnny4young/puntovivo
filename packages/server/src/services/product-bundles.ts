@@ -41,6 +41,7 @@ export interface BundleComponentDetail {
   quantity: number;
   tracksStock: boolean;
   unitCost: number;
+  zeroCostConfirmed: boolean;
 }
 
 /** Keeps a combo stockless and its components free of lot or serial custody. */
@@ -524,17 +525,25 @@ export function deductBundleComponentsInTransaction(args: {
   for (const row of args.rows) {
     const comps = defsByBundle.get(row.productId);
     if (!comps || comps.length === 0) continue;
-    const allZeroConfirmed = comps.every(
+    const value = lineValue.get(row.id);
+    const hasConfirmedZeroComponent = comps.some(
       comp => roundMoney(comp.unitCost) === 0 && Boolean(comp.zeroCostConfirmed)
     );
-    const value = lineValue.get(row.id);
+    const hasUnconfirmedZeroComponent = comps.some(
+      comp => roundMoney(comp.unitCost) === 0 && !comp.zeroCostConfirmed
+    );
+    const allZeroComponents = comps.every(comp => roundMoney(comp.unitCost) === 0);
+    const zeroCostConfirmed =
+      hasConfirmedZeroComponent &&
+      !hasUnconfirmedZeroComponent &&
+      (allZeroComponents || !value || value.cogsCents > 0);
     args.tx
       .update(saleItems)
       .set({
         ...(value
           ? { inventoryCostCents: value.inventoryCents, cogsCostCents: value.cogsCents }
           : {}),
-        zeroCostConfirmed: allZeroConfirmed,
+        zeroCostConfirmed,
       })
       .where(eq(saleItems.id, row.id))
       .run();

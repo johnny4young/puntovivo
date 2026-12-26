@@ -755,4 +755,59 @@ describe('ProfitMarginReportPage', () => {
     view.unmount();
     await i18n.changeLanguage('en');
   });
+
+  it('muestra margen sin costo y aviso sin monto $0 cuando ventas y devoluciones sin costo se compensan en cero', async () => {
+    await i18n.changeLanguage('es');
+    const zeroNetRow = {
+      productId: 'p-net0',
+      name: 'Panela Compensada',
+      sku: 'pan-net0',
+      quantity: 0,
+      revenue: 0,
+      costedRevenue: 0,
+      uncostedRevenue: 0,
+      uncostedLineCount: 1,
+      cogs: 0,
+      grossProfit: 0,
+      grossMarginPct: null,
+    };
+    mockData = makeData({
+      summary: {
+        revenue: 0,
+        costedRevenue: 0,
+        uncostedRevenue: 0,
+        uncostedLineCount: 1,
+        uncostedProductCount: 1,
+        cogs: 0,
+        cogsFromLots: 0,
+        cogsFromSnapshot: 0,
+        grossProfit: 0,
+        grossMarginPct: 0,
+        fees: 0,
+        costedFees: 0,
+        netProfit: 0,
+        netMarginPct: 0,
+        salesCount: 1,
+        lineCount: 1,
+      } as never,
+      products: [zeroNetRow] as never,
+      productCount: 1,
+      uncostedProducts: [zeroNetRow],
+      uncostedProductCount: 1,
+    } as never);
+
+    const view = render(<ProfitMarginReportPage />);
+
+    const summaryGrid = screen.getByTestId('margin-summary');
+    expect(summaryGrid).toHaveTextContent('Sin costo');
+    expect(summaryGrid).not.toHaveTextContent(/0[.,]0\s*%/);
+
+    const notice = screen.getByTestId('margin-uncosted-notice');
+    expect(notice).toBeInTheDocument();
+    expect(notice).not.toHaveTextContent(/\$0\b|0\s+vendidos sin costo registrado/i);
+    expect(notice).toHaveTextContent(/se compensan/i);
+
+    view.unmount();
+    await i18n.changeLanguage('en');
+  });
 });

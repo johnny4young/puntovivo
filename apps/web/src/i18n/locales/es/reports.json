@@ -38,6 +38,8 @@
       "title_other": "{{amount}} vendidos sin costo registrado ({{count}} productos); no se puede calcular su margen y se excluyen del porcentaje. Actualizar costos en Productos aplica solo a ventas nuevas.",
       "returnsOnly_one": "Las devoluciones por {{amount}} en este período corresponden a ventas sin costo registrado ({{count}} producto) y se excluyen del margen.",
       "returnsOnly_other": "Las devoluciones por {{amount}} en este período corresponden a ventas sin costo registrado ({{count}} productos) y se excluyen del margen.",
+      "zeroNet_one": "Las ventas y devoluciones sin costo registrado se compensan en cero ({{count}} producto) y se excluyen del margen.",
+      "zeroNet_other": "Las ventas y devoluciones sin costo registrado se compensan en cero ({{count}} productos) y se excluyen del margen.",
       "viewInReport": "Ver en el reporte ({{count}})",
       "viewInCatalog": "Ver productos sin costo en catálogo"
     },

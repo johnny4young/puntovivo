@@ -158,8 +158,13 @@ export function isPurelyUncostedRow(row: {
   costedRevenue: number;
   cogs: number;
   uncostedRevenue: number;
+  uncostedLineCount?: number;
 }): boolean {
-  return row.costedRevenue === 0 && row.cogs === 0 && row.uncostedRevenue !== 0;
+  return (
+    row.costedRevenue === 0 &&
+    row.cogs === 0 &&
+    (row.uncostedRevenue !== 0 || (row.uncostedLineCount ?? 0) > 0)
+  );
 }
 
 function marginPct(profit: number, revenue: number): number {
@@ -668,6 +673,13 @@ function accumulateSales(
         where ${saleItemBundleComponents.tenantId} = ${tenantId}
           and ${saleItemBundleComponents.saleItemId} = ${saleItems.id}
       )`,
+      hasUncostedBundleComponent: sql<number>`exists (
+        select 1 from ${saleItemBundleComponents}
+        where ${saleItemBundleComponents.tenantId} = ${tenantId}
+          and ${saleItemBundleComponents.saleItemId} = ${saleItems.id}
+          and round(${saleItemBundleComponents.unitCostAtSale}, 2) = 0
+          and coalesce(${saleItemBundleComponents.cogsCostCents}, 0) = 0
+      )`,
     })
     .from(batch)
     .crossJoin(sales)
@@ -805,18 +817,19 @@ function accumulateSales(
           : roundMoney(line.costAtSale * quantity);
     const isUncosted =
       !line.zeroCostConfirmed &&
-      originalCogs === 0 &&
       originalGrossRevenue > 0 &&
-      (lotCostByItem.has(line.saleItemId) ||
-        Boolean(line.tracksSerials) ||
-        Boolean(line.isBundle) ||
-        roundMoney(line.costAtSale) === 0);
+      (Boolean(line.hasUncostedBundleComponent) ||
+        (originalCogs === 0 &&
+          (lotCostByItem.has(line.saleItemId) ||
+            Boolean(line.tracksSerials) ||
+            Boolean(line.isBundle) ||
+            roundMoney(line.costAtSale) === 0)));
     isUncostedByItem.set(line.saleItemId, isUncosted);
     const closing = {
       quantity,
       gross: line.total,
       revenue: originalGrossRevenue,
-      cogs: originalCogs,
+      cogs: isUncosted ? 0 : originalCogs,
     };
     const existedAtOpening = line.completedAt < fromDate;
     positions.set(line.saleItemId, {
@@ -843,11 +856,14 @@ function accumulateSales(
     const position = positions.get(returned.saleItemId);
     const ticket = tickets.get(returned.saleId);
     if (!position || !ticket) continue;
+    const lineUncosted = isUncostedByItem.get(returned.saleItemId) ?? false;
     const subtract = (value: Position) => {
       value.quantity = roundQuantity(value.quantity - returned.baseQuantity);
       value.gross = roundMoney(value.gross - returned.total);
       value.revenue = roundMoney(value.revenue - roundMoney(returned.total - returned.taxAmount));
-      value.cogs = roundMoney(value.cogs - returned.costAmount);
+      if (!lineUncosted) {
+        value.cogs = roundMoney(value.cogs - returned.costAmount);
+      }
     };
     subtract(position.closing);
     if (returned.createdAt < fromDate) subtract(position.opening);
@@ -1126,7 +1142,8 @@ function accumulateSales(
         costedRevDelta !== 0 ||
         uncostedRevDelta !== 0 ||
         cogsDelta !== 0 ||
-        feeDelta !== 0
+        feeDelta !== 0 ||
+        costedFeeDelta !== 0
       ) {
         const bucket = getChannelBucket(meta);
         bucket.revenue = roundMoney(bucket.revenue + revDelta);
@@ -1440,8 +1457,11 @@ function finalizeCommercialProfitMarginReport(
     if (
       bucket.salesIds.size === 0 &&
       bucket.revenue === 0 &&
+      bucket.costedRevenue === 0 &&
+      bucket.uncostedRevenue === 0 &&
       bucket.cogs === 0 &&
-      bucket.fees === 0
+      bucket.fees === 0 &&
+      bucket.costedFees === 0
     ) {
       continue;
     }
@@ -1500,8 +1520,11 @@ function finalizeCommercialProfitMarginReport(
     if (
       rollup.salesIds.size === 0 &&
       rollup.revenue === 0 &&
+      rollup.costedRevenue === 0 &&
+      rollup.uncostedRevenue === 0 &&
       rollup.cogs === 0 &&
-      rollup.fees === 0
+      rollup.fees === 0 &&
+      rollup.costedFees === 0
     ) {
       continue;
     }

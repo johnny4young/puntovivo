@@ -309,6 +309,7 @@ describe('store-sized operational profile', () => {
       ready: operationalBudget.launchImport.rows,
       duplicates: 0,
       invalid: 0,
+      missingCost: 0,
     });
     expect(previewElapsedMs).toBeLessThanOrEqual(
       operationalBudget.launchImport.previewElapsedMs * tolerance

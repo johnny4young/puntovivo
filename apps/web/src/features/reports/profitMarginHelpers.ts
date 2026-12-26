@@ -3,6 +3,11 @@ export function isPurelyUncostedRow(row: {
   costedRevenue?: number;
   cogs: number;
   uncostedRevenue?: number;
+  uncostedLineCount?: number;
 }): boolean {
-  return (row.costedRevenue ?? 0) === 0 && row.cogs === 0 && (row.uncostedRevenue ?? 0) !== 0;
+  return (
+    (row.costedRevenue ?? 0) === 0 &&
+    row.cogs === 0 &&
+    ((row.uncostedRevenue ?? 0) !== 0 || (row.uncostedLineCount ?? 0) > 0)
+  );
 }

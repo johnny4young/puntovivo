@@ -158,6 +158,7 @@ function enqueueProductUpdate(tx: DatabaseInstance, product: typeof products.$in
         price2: product.price2,
         price3: product.price3,
         cost: product.cost,
+        zeroCostConfirmed: product.zeroCostConfirmed,
         marginPercent1: product.marginPercent1,
         marginPercent2: product.marginPercent2,
         marginPercent3: product.marginPercent3,

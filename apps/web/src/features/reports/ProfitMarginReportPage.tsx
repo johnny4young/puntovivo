@@ -440,7 +440,9 @@ export function ProfitMarginReportPage() {
                 title={t(
                   (summary.uncostedRevenue ?? 0) < 0
                     ? 'margin.uncostedNotice.returnsOnly'
-                    : 'margin.uncostedNotice.title',
+                    : (summary.uncostedRevenue ?? 0) === 0
+                      ? 'margin.uncostedNotice.zeroNet'
+                      : 'margin.uncostedNotice.title',
                   {
                     amount: formatCurrency(Math.abs(summary.uncostedRevenue ?? 0)),
                     count: uncostedProductCount || summary.uncostedProductCount || 1,
@@ -615,7 +617,8 @@ export function ProfitMarginReportPage() {
                           ) : (
                             <span className="inline-flex items-center justify-end gap-1.5">
                               <span>{formatPercent(row.grossMarginPct)}</span>
-                              {(row.uncostedRevenue ?? 0) !== 0 && (
+                              {((row.uncostedRevenue ?? 0) !== 0 ||
+                                (row.uncostedLineCount ?? 0) > 0) && (
                                 <Badge variant="warning">
                                   {t('margin.byProduct.partialNoCost')}
                                 </Badge>

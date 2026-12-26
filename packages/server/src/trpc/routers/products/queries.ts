@@ -354,7 +354,11 @@ export const productQueryProcedures = {
   getBundleComponents: tenantProcedure.input(getBundleComponentsInput).query(({ ctx, input }) => {
     const components = getBundleComponents(ctx.db, ctx.tenantId, input.productId);
     if (canViewProductCost(ctx.user?.role)) return components;
-    return components.map(component => ({ ...component, unitCost: null as number | null }));
+    return components.map(component => ({
+      ...component,
+      unitCost: null as number | null,
+      zeroCostConfirmed: null as boolean | null,
+    }));
   }),
 
   /**

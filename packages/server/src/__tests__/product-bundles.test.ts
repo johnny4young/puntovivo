@@ -553,4 +553,45 @@ describe('Product bundles (combos/kits) and returnable containers', () => {
       frozenTotal
     );
   });
+
+  it('oculta unitCost y zeroCostConfirmed en getBundleComponents para roles sin visibilidad de costo', async () => {
+    const adminCaller = appRouter.createCaller(fresh());
+    const confirmedZero = await adminCaller.products.create({
+      name: 'Muestra Combo Cero',
+      sku: `MUE-${nanoid(5)}`,
+      price: 1000,
+      cost: 0,
+      zeroCostConfirmed: true,
+      stock: 5,
+    });
+    const combo = await adminCaller.products.create({
+      name: 'Combo Con Muestra',
+      sku: `CBM-${nanoid(5)}`,
+      price: 2000,
+      cost: 0,
+      tracksStock: false,
+      stock: 0,
+    });
+    await adminCaller.products.setBundleComponents({
+      productId: combo.id,
+      components: [{ componentProductId: confirmedZero.id, quantity: 1 }],
+    });
+
+    const adminView = await adminCaller.products.getBundleComponents({ productId: combo.id });
+    expect(adminView).toHaveLength(1);
+    expect(adminView[0]).toMatchObject({
+      componentProductId: confirmedZero.id,
+      unitCost: 0,
+      zeroCostConfirmed: true,
+    });
+
+    const cashierCaller = appRouter.createCaller(fresh({ role: 'cashier' }));
+    const cashierView = await cashierCaller.products.getBundleComponents({ productId: combo.id });
+    expect(cashierView).toHaveLength(1);
+    expect(cashierView[0]).toMatchObject({
+      componentProductId: confirmedZero.id,
+      unitCost: null,
+      zeroCostConfirmed: null,
+    });
+  });
 });
