@@ -241,4 +241,19 @@ test('valida que la confirmación de retorno alto coincida con el par efectivo e
     ),
     false
   );
+  // Valores fuera de rango o no finitos en next nunca deben coincidir
+  assert.equal(
+    matchesConfirmedLoyaltyRates(
+      { pointsPerUnit: Number.POSITIVE_INFINITY, valuePerPoint: 10 },
+      { pointsPerUnit: 1, valuePerPoint: 10 }
+    ),
+    false
+  );
+  assert.equal(
+    matchesConfirmedLoyaltyRates(
+      { pointsPerUnit: 0.001, valuePerPoint: MAX_VALUE_PER_POINT + 0.004 },
+      { pointsPerUnit: 0.001, valuePerPoint: MAX_VALUE_PER_POINT }
+    ),
+    false
+  );
 });

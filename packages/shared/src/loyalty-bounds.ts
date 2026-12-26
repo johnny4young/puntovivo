@@ -92,6 +92,8 @@ export function matchesConfirmedLoyaltyRates(
   if (
     !confirmed ||
     next.valuePerPoint === null ||
+    !isValidPointsPerUnit(next.pointsPerUnit) ||
+    !isValidValuePerPoint(next.valuePerPoint) ||
     !isValidPointsPerUnit(confirmed.pointsPerUnit) ||
     !isValidValuePerPoint(confirmed.valuePerPoint)
   ) {

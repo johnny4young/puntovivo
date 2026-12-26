@@ -367,4 +367,45 @@ describe('CompanyLoyaltySettingsCard', () => {
     expect(preview).toHaveTextContent('Devuelve el 20 % de cada compra.');
     expect(preview.className).toContain('bg-warning-50');
   });
+
+  it('preserva precisión subcéntimo en compra por punto para pointsPerUnit > 1 en vista previa y estado modificado', async () => {
+    const user = userEvent.setup();
+    mockSettings = {
+      enabled: true,
+      pointsPerUnit: 80, // 1 / 80 = 0.0125 por punto ganado
+      redemptionEnabled: true,
+      valuePerPoint: 0.01, // 80 % de retorno
+    };
+    render(<CompanyLoyaltySettingsCard />);
+
+    const rateInput = screen.getByTestId('loyalty-rate-input');
+    expect(rateInput).toHaveValue(0.0125);
+    expect(screen.getByTestId('loyalty-rate-preview')).toHaveTextContent('4000000 puntos');
+    expect(screen.getByTestId('loyalty-return-preview')).toHaveTextContent(
+      'Devuelve el 80 % de cada compra.'
+    );
+
+    // Cambiar de 0.0125 a 0.01 (pointsPerUnit = 100) debe habilitar Guardar
+    await user.clear(rateInput);
+    await user.type(rateInput, '0.01');
+    expect(screen.getByTestId('loyalty-save-rate')).toBeEnabled();
+  });
+
+  it('muestra mensaje de rango válido cuando la compra por punto o el valor de redención superan el máximo', async () => {
+    const user = userEvent.setup();
+    render(<CompanyLoyaltySettingsCard />);
+
+    const rateInput = screen.getByTestId('loyalty-rate-input');
+    await user.clear(rateInput);
+    await user.type(rateInput, '2000000000');
+    expect(rateInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByTestId('loyalty-rate-preview')).toHaveTextContent(
+      /0\.01.*1[.,]000[.,]000[.,]000/
+    );
+
+    const redemptionInput = screen.getByTestId('loyalty-redemption-value-input');
+    await user.type(redemptionInput, '2000000000');
+    expect(redemptionInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getAllByText(/0\.01.*1[.,]000[.,]000[.,]000/).length).toBeGreaterThanOrEqual(2);
+  });
 });

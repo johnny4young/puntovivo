@@ -59,7 +59,7 @@ interface PendingConfirmation {
 /** Server rate (points per currency unit) → operator rate (currency per point). */
 function toCurrencyPerPoint(pointsPerUnit: number): number {
   if (!isValidPointsPerUnit(pointsPerUnit)) return 1000;
-  return Number((1 / pointsPerUnit).toFixed(2));
+  return Number((1 / pointsPerUnit).toPrecision(12));
 }
 
 /** Operator rate → server rate. */
@@ -173,7 +173,12 @@ export function CompanyLoyaltySettingsCard() {
   const rateIsValid = isValidCurrencyPerPoint(draftRate);
   const rateIsDirty = lastPersistedRate !== null && draftRate !== lastPersistedRate;
   const canSaveRate = rateIsValid && rateIsDirty && !disabled;
-  const previewPoints = rateIsValid ? Math.floor(PREVIEW_SALE_TOTAL / draftRate) : 0;
+  const draftPointsPerUnit = rateIsValid
+    ? !rateIsDirty && persisted !== undefined
+      ? persisted.pointsPerUnit
+      : toPointsPerUnit(draftRate)
+    : Number.NaN;
+  const previewPoints = rateIsValid ? Math.floor(PREVIEW_SALE_TOTAL * draftPointsPerUnit) : 0;
 
   const trimmedRedemptionValue = draftRedemptionValue.trim();
   const redemptionValueHasInput = trimmedRedemptionValue !== '';
@@ -191,11 +196,6 @@ export function CompanyLoyaltySettingsCard() {
     persisted !== undefined && !redemptionEnabled && persisted.valuePerPoint === null;
   const redemptionToggleDisabled = disabled || redemptionRequiresValue;
 
-  const draftPointsPerUnit = rateIsValid
-    ? !rateIsDirty && persisted !== undefined
-      ? persisted.pointsPerUnit
-      : toPointsPerUnit(draftRate)
-    : Number.NaN;
   const draftReturnPercent =
     rateIsValid && normalizedRedemptionValue !== null
       ? calculateLoyaltyReturnPercent(draftPointsPerUnit, normalizedRedemptionValue)
@@ -361,7 +361,10 @@ export function CompanyLoyaltySettingsCard() {
                 total: formatCurrency(PREVIEW_SALE_TOTAL),
                 count: previewPoints,
               })
-            : t('loyaltySettings:rateInvalid', { min: MIN_CURRENCY_PER_POINT })}
+            : t('loyaltySettings:rateInvalid', {
+                min: MIN_CURRENCY_PER_POINT,
+                max: new Intl.NumberFormat(i18n.language).format(MAX_CURRENCY_PER_POINT),
+              })}
         </p>
 
         <button
@@ -427,7 +430,10 @@ export function CompanyLoyaltySettingsCard() {
           </p>
         ) : redemptionValueHasInput ? (
           <p className="mt-2 text-[12.5px] text-danger-700">
-            {t('loyaltySettings:redemptionValueInvalid', { min: MIN_VALUE_PER_POINT })}
+            {t('loyaltySettings:redemptionValueInvalid', {
+              min: MIN_VALUE_PER_POINT,
+              max: new Intl.NumberFormat(i18n.language).format(MAX_VALUE_PER_POINT),
+            })}
           </p>
         ) : null}
 
