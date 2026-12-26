@@ -6,7 +6,7 @@
  *
  * @module services/fiscal/orchestrator/helpers
  */
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   fiscalDocuments,
@@ -19,7 +19,8 @@ import {
 } from '../../../db/schema.js';
 import type { FiscalAdapterIssueInput, FiscalBuyerProfile } from '../adapter.js';
 import { colombianDay, validityBoundaryMs } from '../numbering/day-boundary.js';
-import { contingencyType } from '../ordinary-number.js';
+import { contingencyType, signedAttemptFirst } from '../ordinary-number.js';
+import { declaredDueDate } from '../packs/co/ubl21-xml.js';
 
 /**
  * Wall-clock `YYYY-MM-DD` + `HH:mm:ss±HH:MM` pair for the emission
@@ -276,6 +277,8 @@ export interface OriginalSaleFiscalDocument {
   providerId: string | null;
   status: string;
   issueDate: string | undefined;
+  /** Due date a note repeats: the one the original declared for its credit part. */
+  creditDueDate: string | undefined;
   isIssuerContingency: boolean;
   buyerProfile: FiscalBuyerProfile;
 }
@@ -321,10 +324,14 @@ export function resolveOriginalSaleFiscalDocument(
   if (!row) return undefined;
   const { id, emittedAt, contingencyType: originalContingencyType, ...document } = row;
   const frozen = readFrozenIssueInput(tx, tenantId, id);
+  // The frozen input holds the date in the XML; only a synchronous document has none.
+  const issueDate = frozen?.issueDate ?? colombianDay(emittedAt) ?? undefined;
   return {
     ...document,
-    // The frozen input holds the date in the XML; only a synchronous document has none.
-    issueDate: frozen?.issueDate ?? colombianDay(emittedAt) ?? undefined,
+    issueDate,
+    creditDueDate:
+      issueDate &&
+      declaredDueDate({ source: 'sale', issueDate, creditDueDate: frozen?.creditDueDate }),
     isIssuerContingency: originalContingencyType === '03',
     buyerProfile: {
       personType: frozen?.buyer?.personType,
@@ -333,7 +340,7 @@ export function resolveOriginalSaleFiscalDocument(
   };
 }
 
-/** Issue input frozen when the document took its number. */
+/** Issue input of the signed attempt: a requeued document leaves rows with dates never signed. */
 function readFrozenIssueInput(
   tx: DatabaseInstance,
   tenantId: string,
@@ -342,10 +349,17 @@ function readFrozenIssueInput(
   const row = tx
     .select({ payload: fiscalOutbox.payload })
     .from(fiscalOutbox)
+    .innerJoin(
+      fiscalDocuments,
+      and(
+        eq(fiscalDocuments.id, fiscalOutbox.fiscalDocumentId),
+        eq(fiscalDocuments.tenantId, fiscalOutbox.tenantId)
+      )
+    )
     .where(
       and(eq(fiscalOutbox.tenantId, tenantId), eq(fiscalOutbox.fiscalDocumentId, fiscalDocumentId))
     )
-    .orderBy(asc(fiscalOutbox.createdAt))
+    .orderBy(...signedAttemptFirst)
     .get();
   const input = isPlainRecord(row?.payload) ? row.payload.adapterInput : undefined;
   return isPlainRecord(input) ? input : undefined;

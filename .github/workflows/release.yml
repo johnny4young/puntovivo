@@ -46,13 +46,10 @@ env:
   GIT_CONFIG_KEY_1: advice.detachedHead
   GIT_CONFIG_VALUE_1: 'false'
 
-# contents: upload installers to the Release. pages + id-token: the publish-feed
-# job deploys the auto-update feed to GitHub Pages. Each job narrows to what it
-# needs via its own permissions block.
+# Read-only by default; each job that uploads to the Release or deploys the feed
+# to GitHub Pages raises only what it needs.
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 jobs:
   # ============================================================================
@@ -74,6 +71,8 @@ jobs:
     name: Release Web
     needs: e2e-web
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -125,6 +124,8 @@ jobs:
     name: Release Desktop (${{ matrix.platform }})
     needs: e2e-web
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     # native:ensure:electron verifies the bundled Node-API addon before
     # electron-builder packages and target-prunes it. The headroom covers verification plus
     # macOS notarization (a few minutes round-trip).

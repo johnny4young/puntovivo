@@ -103,7 +103,7 @@ const statusLabels = t('ai.roadmap.items');
                   ))}
                 </div>
                 <div class="foot">
-                  <span class="src">openai · gpt-4.1-mini</span>
+                  <span class="src">openai · gpt-6-luna</span>
                   <span class="mono">{s.data.meta.rows}</span>
                   <span class="mono">·</span>
                   <span class="mono">{s.data.meta.cost}</span>
@@ -196,7 +196,7 @@ const statusLabels = t('ai.roadmap.items');
           {
             scenarios.map(s => (
               <span data-scenario-index={s.index} hidden={s.index !== 0}>
-                openai / gpt-4.1-mini · {s.data.meta.rows} · {s.data.meta.cost}
+                openai / gpt-6-luna · {s.data.meta.rows} · {s.data.meta.cost}
               </span>
             ))
           }

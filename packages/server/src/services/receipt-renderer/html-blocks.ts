@@ -59,6 +59,7 @@ export function renderFiscalEvidenceHtml(
         status: 'Status',
         maturity: 'Maturity',
         resolution: 'Resolution',
+        dueDate: 'Due date',
         identifier: document.identifierLabel ?? 'Fiscal identifier',
       };
       const rows = [
@@ -73,6 +74,9 @@ export function renderFiscalEvidenceHtml(
           : '',
         document.resolution
           ? `<div class="fiscal-evidence-row"><span>${escapeHtml(evidenceLabels.resolution)}</span><strong>${escapeHtml(document.resolution)}</strong></div>`
+          : '',
+        document.creditDueDate
+          ? `<div class="fiscal-evidence-row"><span>${escapeHtml(evidenceLabels.dueDate)}</span><strong>${escapeHtml(document.creditDueDate)}</strong></div>`
           : '',
         document.cufe
           ? `<div class="fiscal-evidence-identifier"><span>${escapeHtml(evidenceLabels.identifier)}</span><code>${escapeHtml(document.cufe)}</code></div>`
