@@ -55,6 +55,10 @@ on:
         type: boolean
         default: false
 
+# Validates and packages only: artifacts stay in the run and nothing is published.
+permissions:
+  contents: read
+
 env:
   # Baseline for scripts/verify-safe-storage-upgrade.mjs, which fails closed if
   # neither Electron nor apps/desktop/src/main/db-key-store.ts differs from it.

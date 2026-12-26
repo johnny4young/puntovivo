@@ -106,6 +106,8 @@ export interface RenderFiscal {
   /** Authority verification legend printed alongside the certified QR code. */
   verificationLegend?: string | null;
   resolution?: string | null;
+  /** `YYYY-MM-DD` declared for the credit part, printed as is so it matches the XML. */
+  creditDueDate?: string | null;
   documentNumber?: string | null;
   /**
    * Raw fiscal document status from the outbox lifecycle
@@ -141,6 +143,7 @@ export interface RenderFiscal {
     status: string;
     maturity: string;
     resolution: string;
+    dueDate: string;
     identifier: string;
   };
 }
