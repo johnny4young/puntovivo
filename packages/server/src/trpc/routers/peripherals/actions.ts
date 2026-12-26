@@ -5,7 +5,7 @@
  *
  * @module trpc/routers/peripherals/actions
  */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { hardwareOutbox, sitePeripherals, tenants } from '../../../db/schema.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 import {
@@ -347,7 +347,7 @@ export const peripheralsActionProcedures = {
    * (`retrying` / `dead_letter` / `failed`) reset `attempts=0`,
    * clear `lastError`, move status back to `queued`, and clear
    * `nextRetryAt`/`claimToken`/`lockedAt`.
-   * `queued` / `submitting` / `printed` are no-ops so a drained
+   * `queued` / `submitting` / `printed` / `cancelled` are no-ops so a drained
    * row cannot be accidentally replayed. Admin-only — mirrors
    * `sync.retry` and `reports.fiscal.retryDocument`.
    */
@@ -392,7 +392,14 @@ export const peripheralsActionProcedures = {
           lockedAt: null,
           updatedAt: now,
         })
-        .where(and(eq(hardwareOutbox.id, input.id), eq(hardwareOutbox.tenantId, ctx.tenantId)));
+        .where(
+          and(
+            eq(hardwareOutbox.id, input.id),
+            eq(hardwareOutbox.tenantId, ctx.tenantId),
+            // The worker may have claimed the row since the read; its result must stand.
+            inArray(hardwareOutbox.status, RETRYABLE)
+          )
+        );
       // Mirror of `sync.retry`: no fire-and-forget tick —
       // the next periodic worker tick (30s default) drains the
       // requeued row. Avoids re-failing the row immediately when

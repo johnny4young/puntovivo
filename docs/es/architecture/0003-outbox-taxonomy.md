@@ -44,7 +44,7 @@ interface OutboxRow<TPayload, TStatus extends string = string> {
 | `fiscal_outbox`   | Comunicación de proveedor de un documento inmutable; mock/borrador local no certifica autoridad.                                                     | `queued`, `submitting`, `awaiting_confirmation`, `accepted`, `rejected`, `contingency`, `retrying`, `dead_letter`.         |
 | `payment_outbox`  | Intención de medio de pago y conciliación; el contrato no homologa terminal ni proveedor real.                                                       | `queued`, `submitting`, `approved`, `declined`, `timeout`, `retrying`, `settled`, `dead_letter`.                           |
 | `webhook_outbox`  | Eventos salientes firmados a receptor HTTPS aprovisionado; el worker HTTP está implementado.                                                         | `queued`, `submitting`, `delivered`, `failed`, `retrying`, `dead_letter`.                                                  |
-| `hardware_outbox` | Efectos recuperables de recibo/cajón tras la transacción; no implica USB/serie directo.                                                              | `queued`, `submitting`, `printed`, `failed`, `retrying`, `dead_letter`.                                                    |
+| `hardware_outbox` | Efectos recuperables de recibo/cajón tras la transacción; no implica USB/serie directo.                                                              | `queued`, `submitting`, `printed`, `failed`, `retrying`, `dead_letter` y terminal `cancelled` para una comanda anulada.    |
 | `kds_outbox`      | Invalidación de cocina de un evento ya persistido, nunca otra venta o preparación.                                                                   | `queued`, `submitting`, `delivered`, `retrying`, `dead_letter`.                                                            |
 
 KDS usa worker propio protegido por claim y no agrega un tipo al enum genérico
@@ -125,7 +125,8 @@ sin crear otra preparación. Consulta [ADR-0021](0021-durable-kitchen-preparatio
   `packages/server/src/services/peripherals/enqueue-hardware.ts` devuelve
   `{deduped: true}` al repetir sobre; trabajos heredados sin clave siguen independientes.
   `peripherals.printReceipt` y `peripherals.kickCashDrawer` lo usan al encolar en servidor.
-- `services/peripherals/hardware-worker.ts` conserva bytes en cola al reintentar.
+- `services/peripherals/hardware-worker.ts` conserva bytes en cola al reintentar,
+  salvo en una comanda de cocina con líneas anuladas o que se imprime tarde.
   Cambiar ruta no completa silenciosamente un ESC/POS como impresión Sistema.
 - `operation_events`, `operation_effects` y `operation_errors` ofrecen
   observabilidad en `packages/server/src/services/operation-journal/`; no sustituyen
