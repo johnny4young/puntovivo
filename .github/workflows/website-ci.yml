@@ -4,7 +4,7 @@ name: Website CI
 # deploys and needs neither Cloudflare secrets nor write permissions.
 on:
   pull_request:
-    branches: [main, 'codex/**']
+    branches: [main, 'codex/**', 'feat/**', 'fix/**', 'dependabot/**']
     paths:
       - '.nvmrc'
       - 'CHANGELOG.md'
@@ -49,6 +49,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
 
       # website/pnpm-workspace.yaml makes the site its own workspace root, so a
       # plain install from website/ applies its settings (overrides included);

@@ -18,10 +18,13 @@ export default defineConfig({
     maxWorkers: 4,
     coverage: {
       provider: 'v8',
-      // `lcov` is the machine-readable format uploaded as a CI artifact;
-      // the others stay for local developer ergonomics (text in the
-      // terminal, json for programmatic checks, html for drill-down).
-      reporter: ['text', 'text-summary', 'json', 'html', 'lcov'],
+      // `lcov` is the machine-readable format uploaded as a CI artifact and
+      // `text-summary` prints the floor counters. The verbose `text`/`json`/`html`
+      // reporters stay enabled locally for developer drill-down but are skipped on
+      // CI to avoid writing 1,000+ HTML files per run.
+      reporter: process.env.CI
+        ? ['text-summary', 'lcov']
+        : ['text', 'text-summary', 'json', 'html', 'lcov'],
       exclude: ['node_modules/', 'src/test/', '**/*.d.ts', '**/*.config.*', '**/types/**'],
       // Native feature, auth, export, pricing and checkout tests support these floors.
       // Removing obsolete tests must not lower them without a documented rationale.
