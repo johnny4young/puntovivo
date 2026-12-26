@@ -11,7 +11,7 @@ Puntovivo derives overtime as effective-dated, country-specific evidence from im
 
 The reviewed baseline lives in `packages/server/src/services/labor/overtime-policy.ts`. Each profile carries a stable id, effective date, statutory daily and weekly thresholds where they can be proven, official sources, and explicit limitations; the same catalogue defines the supported premium categories. `overtime-calculator.ts` subtracts audited breaks, splits work in the tenant timezone, and allocates regular time before overtime without counting the same seconds under both daily and weekly rules.
 
-Calculations cover all of an employee's shifts inside the tenant and complete labor week. A site filter changes only which evidence rows are displayed; it cannot hide hours worked at another tenant site from the weekly threshold. Results remain advisory because employee contract hours, collective agreements, holiday/substituted-rest calendars, and some authorised schedule types are not yet modeled.
+Calculations cover all of an employee's shifts inside the tenant and complete labor week, while reported shift durations and overtime allocations are clipped to the queried local period so boundary-crossing shifts are never double-counted. A site filter changes only which evidence rows are displayed; it cannot hide hours worked at another tenant site from the weekly threshold. Results remain advisory because employee contract hours, collective agreements, holiday/substituted-rest calendars, and some authorised schedule types are not yet modeled.
 
 ## Alternatives Rejected
 

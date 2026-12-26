@@ -63,6 +63,10 @@ function reportFixture(): AttendanceExportReport {
         elapsedSeconds: 9 * 3_600,
         breakSeconds: 30 * 60,
         workedSeconds: 8.5 * 3_600,
+        totalElapsedSeconds: 9 * 3_600,
+        totalBreakSeconds: 30 * 60,
+        totalWorkedSeconds: 8.5 * 3_600,
+        clipped: false,
         overtime: {
           regularSeconds: 7.5 * 3_600,
           overtimeSeconds: 3_600,
@@ -121,14 +125,18 @@ describe('attendance payroll and accounting exports', () => {
       fgColor: { argb: 'FFF8FAFC' },
     });
     const evidence = workbook.getWorksheet('Evidence')!;
-    expect(evidence.getCell('Q2').value).toBe(2);
-    expect(evidence.getCell('R2').value).toBe('@Verified against signed evidence');
+    expect(evidence.getCell('M1').value).toBe('Full shift duration');
+    expect(evidence.getCell('M2').value).toBe(8.5);
+    expect(evidence.getCell('R2').value).toBe(2);
+    expect(evidence.getCell('S2').value).toBe('@Verified against signed evidence');
     const premiums = workbook.getWorksheet('Premiums')!;
     expect(premiums.getCell('E2').value).toBe('co_day_overtime');
     expect(premiums.getCell('F2').value).toBe(1.25);
-    expect(workbook.getWorksheet('Read me')!.getCell('B9').value).toContain(
-      'not a payroll calculation'
-    );
+    const readme = workbook.getWorksheet('Read me')!;
+    expect(readme.getCell('B9').value).toContain('not a payroll calculation');
+    expect(readme.getCell('B10').value).toContain('earlier of the generated-at instant');
+    expect(readme.getCell('A11').value).toBe('Period clipping');
+    expect(readme.getCell('B11').value).toContain('Full shift duration');
   });
 
   it('localizes workbook sheets and headers in neutral Spanish', async () => {
@@ -150,8 +158,77 @@ describe('attendance payroll and accounting exports', () => {
       'Léame',
     ]);
     expect(workbook.getWorksheet('Resumen')!.getCell('B1').value).toBe('Empleado');
+    expect(workbook.getWorksheet('Evidencia')!.getCell('M1').value).toBe(
+      'Duración total del turno'
+    );
     expect(workbook.getWorksheet('Léame')!.getCell('B9').value).toContain(
       'no es un cálculo de nómina'
     );
+    expect(workbook.getWorksheet('Léame')!.getCell('B10').value).toContain('fin del periodo');
+    expect(workbook.getWorksheet('Léame')!.getCell('A11').value).toBe('Recorte por periodo');
+  });
+
+  it('exporta horas recortadas al periodo y duración total del turno separado en CSV y XLSX', async () => {
+    const report = reportFixture();
+    report.rows = [
+      {
+        ...report.rows[0]!,
+        id: 'crossing-1',
+        clockedInAt: '2026-07-20T03:00:00.000Z',
+        clockedOutAt: '2026-07-20T11:00:00.000Z',
+        elapsedSeconds: 2 * 3_600,
+        breakSeconds: 30 * 60,
+        workedSeconds: 1.5 * 3_600,
+        totalElapsedSeconds: 8 * 3_600,
+        totalBreakSeconds: 60 * 60,
+        totalWorkedSeconds: 7 * 3_600,
+        clipped: true,
+        overtime: {
+          regularSeconds: 1.5 * 3_600,
+          overtimeSeconds: 0,
+          premiums: [],
+          policyIds: ['CO-2026-42H'],
+        },
+      },
+    ];
+
+    const csv = buildAttendancePayrollCsv(report, '2026-07-13', '2026-07-20');
+    const [headerLine, dataLine] = csv.slice(1).split('\r\n');
+    const headers = headerLine!.split(',').map(cell => cell.slice(1, -1));
+    const values = dataLine!.split(',').map(cell => cell.slice(1, -1));
+    const byHeader = Object.fromEntries(headers.map((h, idx) => [h, values[idx]]));
+
+    expect(headers.at(-1)).toBe('shift_total_worked_hours');
+    expect(byHeader.clock_in_utc).toBe('2026-07-20T03:00:00.000Z');
+    expect(byHeader.clock_out_utc).toBe('2026-07-20T11:00:00.000Z');
+    expect(byHeader.elapsed_hours).toBe('2');
+    expect(byHeader.break_hours).toBe('0.5');
+    expect(byHeader.worked_hours).toBe('1.5');
+    expect(byHeader.regular_hours).toBe('1.5');
+    expect(byHeader.overtime_hours).toBe('0');
+    expect(byHeader.shift_total_worked_hours).toBe('7');
+
+    const bytes = await buildAttendanceAccountingWorkbook(
+      report,
+      '2026-07-13',
+      '2026-07-20',
+      i18n.t.bind(i18n)
+    );
+    const { default: ExcelJS } = await import('exceljs/dist/exceljs.bare.min.js');
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes as never);
+
+    const summary = workbook.getWorksheet('Summary')!;
+    expect(summary.getCell('G2').value).toBe(2);
+    expect(summary.getCell('H2').value).toBe(0.5);
+    expect(summary.getCell('I2').value).toBe(1.5);
+    expect(summary.getCell('J2').value).toBe(1.5);
+    expect(summary.getCell('K2').value).toBe(0);
+    // Summary must NOT carry full-shift hours column.
+    expect(summary.columnCount).toBe(12);
+
+    const evidence = workbook.getWorksheet('Evidence')!;
+    expect(evidence.getCell('L2').value).toBe(1.5);
+    expect(evidence.getCell('M2').value).toBe(7);
   });
 });

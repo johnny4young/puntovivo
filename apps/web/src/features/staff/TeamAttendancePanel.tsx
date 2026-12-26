@@ -39,13 +39,20 @@ import {
   formatDuration,
 } from './attendanceFormat';
 import { buildAttendanceAccountingWorkbook, buildAttendancePayrollCsv } from './attendanceExport';
+import { addCalendarDays, quincenaRange, stepQuincena } from './scheduleDate';
 export type AttendanceRow =
   inferRouterOutputs<AppRouter>['employeeShifts']['attendance']['list']['rows'][number];
+export type AttendanceRangeMode = 'week' | 'semimonthly';
 interface TeamAttendancePanelProps {
   fromDate: string;
   toDate: string;
   siteId: string;
   enabled: boolean;
+  rangeMode?: AttendanceRangeMode;
+  onRangeModeChange?: (mode: AttendanceRangeMode) => void;
+  semimonthlyFromDate?: string | null;
+  onSemimonthlyFromDateChange?: (fromDate: string | null) => void;
+  anchorDate?: string;
 }
 const PAGE_SIZE = 10;
 type AttendanceExportFormat = 'csv' | 'xlsx';
@@ -83,6 +90,19 @@ function AttendanceCard({
           <p className="mt-1 text-xs text-secondary-500">{row.siteName}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {row.clipped && (
+            <span
+              className="rounded-full bg-primary-100 px-2.5 py-1 text-xs font-semibold text-primary-900"
+              data-testid="attendance-clipped-badge"
+            >
+              {t(
+                row.status === 'active'
+                  ? 'attendance.labels.clippedActiveShift'
+                  : 'attendance.labels.clippedShift',
+                { total: formatDuration(row.totalWorkedSeconds) }
+              )}
+            </span>
+          )}
           {row.correction && (
             <span className="rounded-full bg-warning-100 px-2.5 py-1 text-xs font-semibold text-warning-900">
               {t('attendance.correction.badge', {
@@ -170,9 +190,14 @@ function AttendanceCard({
       {row.breaks.length > 0 && (
         <details className="mt-4 border-t border-secondary-200 pt-3">
           <summary className="cursor-pointer text-xs font-semibold text-secondary-700">
-            {t('attendance.labels.breakDetails', {
-              count: row.breaks.length,
-            })}
+            {t(
+              row.clipped
+                ? 'attendance.labels.breakDetailsFullShift'
+                : 'attendance.labels.breakDetails',
+              {
+                count: row.breaks.length,
+              }
+            )}
           </summary>
           <ul className="mt-2 space-y-2">
             {row.breaks.map(item => (
@@ -283,18 +308,54 @@ export function TeamAttendancePanel({
   toDate,
   siteId,
   enabled,
+  rangeMode: controlledRangeMode,
+  onRangeModeChange,
+  semimonthlyFromDate: controlledSemimonthlyFromDate,
+  onSemimonthlyFromDateChange,
+  anchorDate,
 }: TeamAttendancePanelProps) {
   const { t, i18n } = useTranslation(['schedule', 'common', 'errors']);
   const locale = useResolvedLocale();
   const toast = useToast();
   const utils = trpc.useUtils();
+  const [uncontrolledRangeMode, setUncontrolledRangeMode] = useState<AttendanceRangeMode>('week');
+  const [uncontrolledSemimonthlyFromDate, setUncontrolledSemimonthlyFromDate] = useState<
+    string | null
+  >(null);
   const [page, setPage] = useState(1);
   const [correctingRow, setCorrectingRow] = useState<AttendanceRow | null>(null);
   const [exporting, setExporting] = useState<AttendanceExportFormat | null>(null);
+  const effectiveRangeMode = controlledRangeMode ?? uncontrolledRangeMode;
+  const effectiveSemimonthlyFromDate =
+    controlledSemimonthlyFromDate !== undefined
+      ? controlledSemimonthlyFromDate
+      : uncontrolledSemimonthlyFromDate;
+  const activeRange =
+    effectiveRangeMode === 'semimonthly'
+      ? quincenaRange(effectiveSemimonthlyFromDate ?? anchorDate ?? fromDate)
+      : { fromDate, toDate };
+  const handleRangeModeSelect = (nextMode: AttendanceRangeMode) => {
+    setPage(1);
+    if (onRangeModeChange) {
+      onRangeModeChange(nextMode);
+    } else {
+      setUncontrolledRangeMode(nextMode);
+      if (nextMode === 'week') setUncontrolledSemimonthlyFromDate(null);
+    }
+  };
+  const handleStepQuincena = (direction: -1 | 1) => {
+    const next = stepQuincena(activeRange.fromDate, direction);
+    setPage(1);
+    if (onSemimonthlyFromDateChange) {
+      onSemimonthlyFromDateChange(next.fromDate);
+    } else {
+      setUncontrolledSemimonthlyFromDate(next.fromDate);
+    }
+  };
   const query = trpc.employeeShifts.attendance.list.useQuery(
     {
-      fromDate,
-      toDate,
+      fromDate: activeRange.fromDate,
+      toDate: activeRange.toDate,
       page,
       perPage: PAGE_SIZE,
       ...(siteId
@@ -316,6 +377,10 @@ export function TeamAttendancePanel({
   const rangeStart = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const rangeEnd = Math.min(page * PAGE_SIZE, total);
   const policy = result?.overtimePolicy;
+  const periodLabel = t('schedule:attendance.range.period', {
+    start: formatAttendanceDate(activeRange.fromDate, activeLocale),
+    end: formatAttendanceDate(addCalendarDays(activeRange.toDate, -1), activeLocale),
+  });
   const correctionMutation = useCriticalMutation('employeeShifts.attendance.corrections.create', {
     onSuccess: async () => {
       await utils.employeeShifts.attendance.list.invalidate();
@@ -330,8 +395,8 @@ export function TeamAttendancePanel({
   });
   const exportQuery = trpc.employeeShifts.attendance.export.useQuery(
     {
-      fromDate,
-      toDate,
+      fromDate: activeRange.fromDate,
+      toDate: activeRange.toDate,
       ...(siteId
         ? {
             siteId,
@@ -355,19 +420,24 @@ export function TeamAttendancePanel({
         {
           kind: 'report',
           name: format === 'csv' ? 'payroll-attendance' : 'accounting-attendance-handoff',
-          date: `${fromDate}-${toDate}`,
+          date: `${activeRange.fromDate}-${activeRange.toDate}`,
         },
         format
       );
       if (format === 'csv') {
         downloadFile(
-          new Blob([buildAttendancePayrollCsv(report, fromDate, toDate)], {
+          new Blob([buildAttendancePayrollCsv(report, activeRange.fromDate, activeRange.toDate)], {
             type: mimeTypeForExtension('csv'),
           }),
           filename
         );
       } else {
-        const bytes = await buildAttendanceAccountingWorkbook(report, fromDate, toDate, t);
+        const bytes = await buildAttendanceAccountingWorkbook(
+          report,
+          activeRange.fromDate,
+          activeRange.toDate,
+          t
+        );
         const payload = bytes.buffer.slice(
           bytes.byteOffset,
           bytes.byteOffset + bytes.byteLength
@@ -407,7 +477,7 @@ export function TeamAttendancePanel({
     <>
       <section className="card space-y-4 p-4 sm:p-5" data-testid="team-attendance-panel">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-          <div>
+          <div className="min-w-0">
             <p className="pv-kicker">{t('schedule:attendance.kicker')}</p>
             <h2 className="text-lg font-semibold text-secondary-950">
               {t('schedule:attendance.title')}
@@ -423,7 +493,7 @@ export function TeamAttendancePanel({
               </p>
             )}
           </div>
-          <div className="flex flex-wrap gap-2 lg:justify-end">
+          <div className="flex flex-wrap gap-2 lg:shrink-0 lg:justify-end">
             <Button
               type="button"
               disabled={query.isPending || total === 0 || exporting !== null}
@@ -466,6 +536,63 @@ export function TeamAttendancePanel({
               <RefreshCw className={query.isFetching ? 'animate-spin' : ''} aria-hidden="true" />
               {t('common:actions.refresh')}
             </Button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-secondary-200 bg-secondary-50/50 px-3 py-2">
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label={t('schedule:attendance.range.label')}
+          >
+            <Button
+              type="button"
+              variant={effectiveRangeMode === 'week' ? 'primary' : 'outline'}
+              size="compact"
+              aria-pressed={effectiveRangeMode === 'week'}
+              onClick={() => handleRangeModeSelect('week')}
+            >
+              {t('schedule:attendance.range.week')}
+            </Button>
+            <Button
+              type="button"
+              variant={effectiveRangeMode === 'semimonthly' ? 'primary' : 'outline'}
+              size="compact"
+              aria-pressed={effectiveRangeMode === 'semimonthly'}
+              onClick={() => handleRangeModeSelect('semimonthly')}
+            >
+              {t('schedule:attendance.range.semimonthly')}
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {effectiveRangeMode === 'semimonthly' && (
+              <Button
+                type="button"
+                aria-label={t('schedule:attendance.range.previousSemimonthly')}
+                onClick={() => handleStepQuincena(-1)}
+                variant="outline"
+                size="compact"
+              >
+                <ChevronLeft aria-hidden="true" />
+              </Button>
+            )}
+            <span
+              className="text-xs font-semibold text-secondary-900"
+              data-testid="attendance-period-label"
+            >
+              {periodLabel}
+            </span>
+            {effectiveRangeMode === 'semimonthly' && (
+              <Button
+                type="button"
+                aria-label={t('schedule:attendance.range.nextSemimonthly')}
+                onClick={() => handleStepQuincena(1)}
+                variant="outline"
+                size="compact"
+              >
+                <ChevronRight aria-hidden="true" />
+              </Button>
+            )}
           </div>
         </div>
 

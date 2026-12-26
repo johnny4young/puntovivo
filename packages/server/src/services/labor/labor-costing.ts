@@ -5,6 +5,7 @@ import { employmentContracts } from '../../db/schema.js';
 import { roundMoney, tryRoundMoneyToSafeCents } from '../../lib/money.js';
 import type { ListLaborCostInput } from '../../trpc/schemas/employeeShifts.js';
 import { exportEmployeeAttendance } from './attendance-report.js';
+import { clipIntervalToWindow } from './attendance-window.js';
 import { estimateRegularLaborCost, type EmploymentContractTerms } from './employment-contract.js';
 import { zonedWallTimeToIso } from './timezone.js';
 
@@ -56,17 +57,6 @@ export interface OperationalCostWindow {
   observedAt: string;
 }
 
-function overlapSeconds(
-  start: string,
-  end: string,
-  intervalStart: string,
-  intervalEnd: string
-): number {
-  const from = Math.max(Date.parse(start), Date.parse(intervalStart));
-  const to = Math.min(Date.parse(end), Date.parse(intervalEnd));
-  return Math.max(0, Math.floor((to - from) / 1_000));
-}
-
 function contractTerms(row: OperationalCostContract): EmploymentContractTerms {
   return {
     userId: row.userId,
@@ -97,28 +87,18 @@ export function estimateOperationalShiftCost(
   window: OperationalCostWindow
 ) {
   const observedEnd = row.clockedOutAt ?? window.observedAt;
-  const effectiveStartMs = Math.max(Date.parse(row.clockedInAt), Date.parse(window.startsAt));
-  const effectiveEndMs = Math.min(Date.parse(observedEnd), Date.parse(window.endsAt));
-  const effectiveStart = new Date(effectiveStartMs).toISOString();
-  const effectiveEnd = new Date(Math.max(effectiveStartMs, effectiveEndMs)).toISOString();
-  const workedSeconds =
-    effectiveEnd <= effectiveStart
-      ? 0
-      : Math.max(
-          0,
-          overlapSeconds(effectiveStart, effectiveEnd, effectiveStart, effectiveEnd) -
-            row.breaks.reduce(
-              (sum, item) =>
-                sum +
-                overlapSeconds(
-                  item.startedAt,
-                  item.endedAt ?? observedEnd,
-                  effectiveStart,
-                  effectiveEnd
-                ),
-              0
-            )
-        );
+  const clippedWindow = clipIntervalToWindow({
+    startedAt: row.clockedInAt,
+    endedAt: observedEnd,
+    breaks: row.breaks,
+    windowStart: window.startsAt,
+    windowEnd: window.endsAt,
+  });
+  const effectiveStart = clippedWindow.effectiveStart;
+  const effectiveEnd = clippedWindow.effectiveEnd;
+  const effectiveStartMs = Date.parse(effectiveStart);
+  const effectiveEndMs = Date.parse(effectiveEnd);
+  const workedSeconds = clippedWindow.workedSeconds;
   const components = new Map<string, number>();
   const reasons = new Set<LaborCostUnavailableReason>();
   let pricedSeconds = 0;
@@ -178,13 +158,13 @@ export function estimateOperationalShiftCost(
   }
 
   for (const { contract, startsAt: segmentStart, endsAt: segmentEnd } of windows) {
-    const elapsedSeconds = overlapSeconds(segmentStart, segmentEnd, segmentStart, segmentEnd);
-    const breakSeconds = row.breaks.reduce(
-      (sum, item) =>
-        sum + overlapSeconds(item.startedAt, item.endedAt ?? observedEnd, segmentStart, segmentEnd),
-      0
-    );
-    const workedSeconds = Math.max(0, elapsedSeconds - breakSeconds);
+    const workedSeconds = clipIntervalToWindow({
+      startedAt: row.clockedInAt,
+      endedAt: observedEnd,
+      breaks: row.breaks,
+      windowStart: segmentStart,
+      windowEnd: segmentEnd,
+    }).workedSeconds;
     coveredSeconds += workedSeconds;
     let cost: ReturnType<typeof estimateRegularLaborCost>;
     try {

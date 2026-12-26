@@ -159,8 +159,16 @@
   "attendance": {
     "kicker": "Attendance evidence",
     "title": "Actual attendance",
-    "description": "Compare clocked time, explicit breaks, and worked time for this schedule week.",
+    "description": "Compare clocked time, explicit breaks, and worked time for the selected period.",
     "timezone": "Attendance timezone: {{timeZone}}",
+    "range": {
+      "label": "Attendance period",
+      "week": "Week",
+      "semimonthly": "Twice monthly",
+      "previousSemimonthly": "Previous half-month",
+      "nextSemimonthly": "Next half-month",
+      "period": "{{start}} – {{end}}"
+    },
     "policy": {
       "title": "Overtime baseline · {{countryCode}}",
       "baseline": "{{hours}} regular hours per week · effective {{date}} · {{policyId}}",
@@ -172,7 +180,7 @@
     },
     "loading": "Loading attendance…",
     "error": "Attendance could not be loaded.",
-    "emptyTitle": "No attendance in this week",
+    "emptyTitle": "No attendance in this period",
     "emptyDescription": "Clocked shifts will appear here as employees register their time.",
     "status": {
       "active": "Active shift",
@@ -190,6 +198,10 @@
       "notClassified": "Not classified",
       "breakDetails_one": "Break detail ({{count}})",
       "breakDetails_other": "Break details ({{count}})",
+      "breakDetailsFullShift_one": "View 1 full-shift break",
+      "breakDetailsFullShift_other": "View {{count}} full-shift breaks",
+      "clippedShift": "Partial in period · full shift {{total}}",
+      "clippedActiveShift": "Partial in period · {{total}} so far",
       "activeBreak": "Active"
     },
     "premiums": {
@@ -214,7 +226,7 @@
       "successXlsx": "Accounting workbook downloaded",
       "error": "Attendance could not be exported.",
       "noticeTitle": "Payroll and accounting handoff",
-      "notice": "Exports use the complete effective evidence for this date range, not only the visible page. The workbook is provider-neutral and does not calculate wages, taxes, holidays, or contract-specific adjustments.",
+      "notice": "Exports use the complete effective evidence clipped to this period, not only the visible page. The workbook is provider-neutral and does not calculate wages, taxes, holidays, or contract-specific adjustments.",
       "limitations": {
         "contracted_schedule": "The employee's contracted schedule may change the result",
         "holiday_calendar": "Holiday and rest-day calendars are not applied",
@@ -245,6 +257,7 @@
           "elapsedHours": "Elapsed hours",
           "breakHours": "Break hours",
           "workedHours": "Worked hours",
+          "shiftTotalWorkedHours": "Full shift duration",
           "regularHours": "Regular hours",
           "overtimeHours": "Overtime hours",
           "premiumCodes": "Premium codes",
@@ -274,7 +287,9 @@
           "handoff": "Provider-neutral handoff",
           "handoffValue": "This workbook is an evidence handoff, not a payroll calculation or an official Alegra, Siigo, World Office, or fiscal-provider import.",
           "activeRows": "Active shifts",
-          "activeRowsValue": "Active shifts are included and measured at the generated-at instant. Re-export after clock-out before final payroll processing."
+          "activeRowsValue": "Active shifts are included and measured up to the earlier of the generated-at instant and the period end. Re-export after clock-out before final payroll processing.",
+          "periodClipping": "Period clipping",
+          "periodClippingValue": "Elapsed, break, worked, regular, and overtime hours are clipped to the local period [from, to). Shifts that cross a boundary keep their original UTC clock-in and clock-out timestamps as evidence, and their full worked duration appears in the Full shift duration column."
         }
       }
     },

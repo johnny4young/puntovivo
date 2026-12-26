@@ -9,6 +9,7 @@ import type {
 } from '../../trpc/schemas/employeeShifts.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import { loadEffectiveAttendanceRows } from './attendance-evidence.js';
+import { measureAttendanceForWindow } from './attendance-window.js';
 import { managerCanTarget, MAX_LIST_DAYS } from './scheduled-shift-policy.js';
 import {
   calculateOvertime,
@@ -80,8 +81,8 @@ async function assertAttendanceFilters(
   }
 }
 
-function durationSeconds(start: string, end: string): number {
-  return Math.max(0, Math.floor((Date.parse(end) - Date.parse(start)) / 1_000));
+function truncateToWholeSecond(iso: string): string {
+  return new Date(Math.floor(Date.parse(iso) / 1_000) * 1_000).toISOString();
 }
 
 function profilesInRange(
@@ -108,14 +109,26 @@ async function buildEmployeeAttendanceReport(
   await assertAttendanceFilters(db, tenantId, actorRole, input);
   const locale = await resolveTenantLocale(db, tenantId);
   const generatedAt = new Date().toISOString();
+  const normalizedGeneratedAt = truncateToWholeSecond(generatedAt);
   const from = zonedWallTimeToIso(input.fromDate, '00:00', locale.timezone);
   const to = zonedWallTimeToIso(input.toDate, '00:00', locale.timezone);
-  const effectiveRows = await loadEffectiveAttendanceRows(db, tenantId, actorRole, {
+  const fromMs = Date.parse(from);
+  const generatedAtMs = Date.parse(generatedAt);
+  const loadedRows = await loadEffectiveAttendanceRows(db, tenantId, actorRole, {
     from,
     to,
     ...(input.siteId ? { siteId: input.siteId } : {}),
     ...(input.userId ? { userId: input.userId } : {}),
   });
+  // Exclude active shifts started earlier that have not yet reached a future queried period.
+  const effectiveRows = loadedRows.filter(
+    row =>
+      !(
+        row.clockedOutAt === null &&
+        Date.parse(row.clockedInAt) < fromMs &&
+        generatedAtMs <= fromMs
+      )
+  );
   const total = effectiveRows.length;
   const rows = pagination
     ? effectiveRows.slice(
@@ -134,6 +147,8 @@ async function buildEmployeeAttendanceReport(
   );
   const calculationFrom = zonedWallTimeToIso(calculationFromDate, '00:00', locale.timezone);
   const calculationTo = zonedWallTimeToIso(calculationToDate, '00:00', locale.timezone);
+  const calculationFromMs = Date.parse(calculationFrom);
+  const calculationToMs = Date.parse(calculationTo);
   const calculationRows =
     supportedCountry && visibleUserIds.length > 0
       ? await loadEffectiveAttendanceRows(db, tenantId, actorRole, {
@@ -143,23 +158,21 @@ async function buildEmployeeAttendanceReport(
         })
       : [];
 
-  const overtimeShifts: OvertimeShiftInput[] = calculationRows.flatMap(row => {
-    const startedAt = row.clockedInAt < calculationFrom ? calculationFrom : row.clockedInAt;
-    const observedEnd = row.clockedOutAt ?? generatedAt;
-    const endedAt = observedEnd > calculationTo ? calculationTo : observedEnd;
-    if (endedAt <= startedAt) return [];
-    return [
-      {
-        id: row.id,
-        userId: row.userId,
-        startedAt,
-        endedAt,
-        breaks: row.breaks.map(item => ({
-          startedAt: item.startedAt,
-          endedAt: item.endedAt,
-        })),
-      },
-    ];
+  // Truncate calculation inputs once to whole seconds so workedSeconds and overtime buckets match.
+  const overtimeShifts: OvertimeShiftInput[] = calculationRows.map(row => {
+    const startMs = Math.max(Date.parse(truncateToWholeSecond(row.clockedInAt)), calculationFromMs);
+    const observedEnd = truncateToWholeSecond(row.clockedOutAt ?? normalizedGeneratedAt);
+    const endMs = Math.min(Date.parse(observedEnd), calculationToMs);
+    return {
+      id: row.id,
+      userId: row.userId,
+      startedAt: new Date(startMs).toISOString(),
+      endedAt: new Date(Math.max(startMs, endMs)).toISOString(),
+      breaks: row.breaks.map(item => ({
+        startedAt: truncateToWholeSecond(item.startedAt),
+        endedAt: item.endedAt ? truncateToWholeSecond(item.endedAt) : null,
+      })),
+    };
   });
   const overtimeByShift = overtimeCountry
     ? calculateOvertime({
@@ -167,6 +180,7 @@ async function buildEmployeeAttendanceReport(
         timeZone: locale.timezone,
         firstDayOfWeek: locale.firstDayOfWeek,
         shifts: overtimeShifts,
+        reportWindow: { from, to },
       })
     : new Map<string, OvertimeShiftAllocation>();
   const policyProfiles = profilesInRange(
@@ -194,19 +208,27 @@ async function buildEmployeeAttendanceReport(
     ...(pagination ? { page: pagination.page, perPage: pagination.perPage } : {}),
     total,
     rows: rows.map(row => {
-      const observedEnd = row.clockedOutAt ?? generatedAt;
-      const breakSeconds = row.breaks.reduce(
-        (sum, breakRow) =>
-          sum + durationSeconds(breakRow.startedAt, breakRow.endedAt ?? observedEnd),
-        0
-      );
-      const elapsedSeconds = durationSeconds(row.clockedInAt, observedEnd);
+      const measured = measureAttendanceForWindow({
+        clockedInAt: truncateToWholeSecond(row.clockedInAt),
+        clockedOutAt: row.clockedOutAt ? truncateToWholeSecond(row.clockedOutAt) : null,
+        breaks: row.breaks.map(breakRow => ({
+          startedAt: truncateToWholeSecond(breakRow.startedAt),
+          endedAt: breakRow.endedAt ? truncateToWholeSecond(breakRow.endedAt) : null,
+        })),
+        windowStart: from,
+        windowEnd: to,
+        observedAt: normalizedGeneratedAt,
+      });
       return {
         ...row,
         status: row.clockedOutAt ? ('closed' as const) : ('active' as const),
-        elapsedSeconds,
-        breakSeconds,
-        workedSeconds: Math.max(0, elapsedSeconds - breakSeconds),
+        elapsedSeconds: measured.elapsedSeconds,
+        breakSeconds: measured.breakSeconds,
+        workedSeconds: measured.workedSeconds,
+        totalElapsedSeconds: measured.totalElapsedSeconds,
+        totalBreakSeconds: measured.totalBreakSeconds,
+        totalWorkedSeconds: measured.totalWorkedSeconds,
+        clipped: measured.clipped,
         overtime: overtimeByShift.get(row.id) ?? null,
       };
     }),
