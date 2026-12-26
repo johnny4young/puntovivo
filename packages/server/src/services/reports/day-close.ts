@@ -27,7 +27,7 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { roundMoney } from '../../lib/money.js';
 import { evaluateCashierClosingNoteEligibility } from '../../application/cash-sessions/cashierClosingNoteEligibility.js';
 import { DAY_CLOSE_BALANCED_EPSILON } from './day-close-constants.js';
-import { computeProfitMarginReport } from './profit-margin.js';
+import { computeProfitMarginReport, isPurelyUncostedRow } from './profit-margin.js';
 import { windowReturnedAmountSql } from './net-sales.js';
 import { buildProductRevenueQuery } from './product-revenue.js';
 
@@ -92,7 +92,11 @@ export interface DayCloseSummary {
    */
   previousWeek: { revenue: number } | null;
   topProducts: DayCloseTopProduct[];
-  margin: { grossProfit: number; grossMarginPct: number } | null;
+  margin: {
+    grossProfit: number | null;
+    grossMarginPct: number | null;
+    uncostedRevenue: number;
+  } | null;
   streakDays: number;
 }
 
@@ -255,13 +259,20 @@ export function computeDayCloseSummary(
       name: row.name,
       sku: row.sku,
       revenue: row.revenue,
-      grossProfit: row.grossProfit,
+      grossProfit: isPurelyUncostedRow(row) ? null : row.grossProfit,
       grossMarginPct: row.grossMarginPct,
     }));
-    margin = {
-      grossProfit: profitReport.summary.grossProfit,
-      grossMarginPct: profitReport.summary.grossMarginPct,
-    };
+    margin = isPurelyUncostedRow(profitReport.summary)
+      ? {
+          grossProfit: null,
+          grossMarginPct: null,
+          uncostedRevenue: profitReport.summary.uncostedRevenue,
+        }
+      : {
+          grossProfit: profitReport.summary.grossProfit,
+          grossMarginPct: profitReport.summary.grossMarginPct,
+          uncostedRevenue: profitReport.summary.uncostedRevenue,
+        };
 
     // owner pulse compares identical UTC calendar windows. This
     // intentionally follows the existing day-close/dashboard boundary until

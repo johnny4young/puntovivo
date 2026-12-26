@@ -695,6 +695,7 @@ export function executeInventoryTransformation(
           .set({
             cost: resultingProductCost,
             initialCost: resultingProductInitialCost,
+            ...(resultingProductCost > 0 ? { zeroCostConfirmed: false } : {}),
             version: sql`${products.version} + CASE WHEN ${products.cost} IS NOT ${resultingProductCost} OR ${products.initialCost} IS NOT ${resultingProductInitialCost} THEN 1 ELSE 0 END`,
             syncStatus: 'pending',
             syncVersion: resultingProductSyncVersion,

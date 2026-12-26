@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { ImportCommitGuard } from './ImportCommitGuard';
 import type { LaunchImportDataMode, ProductImportIssue, ProductImportPreview } from './types';
-import { Button } from '@/components/ui';
+import { Button, StatusStrip } from '@/components/ui';
 interface ProductImportPreviewProps {
   preview: ProductImportPreview;
   confirmedRealData: boolean;
@@ -35,6 +35,7 @@ export function ProductImportPreviewPanel({
 }: ProductImportPreviewProps) {
   const { t } = useTranslation('dataImport');
   const hasIssues = preview.summary.duplicates + preview.summary.invalid > 0;
+  const missingCostCount = preview.summary.missingCost ?? 0;
   const [onlyIssues, setOnlyIssues] = useState(false);
   const visibleRows =
     hasIssues && onlyIssues ? preview.rows.filter(row => row.status !== 'ready') : preview.rows;
@@ -92,6 +93,16 @@ export function ProductImportPreviewPanel({
         ))}
       </div>
 
+      {missingCostCount > 0 ? (
+        <div data-testid="data-import-missing-cost-notice">
+          <StatusStrip
+            tone="warning"
+            icon={AlertTriangle}
+            title={t('steps.preview.missingCostNotice', { count: missingCostCount })}
+          />
+        </div>
+      ) : null}
+
       {hasIssues ? (
         <label className="flex w-fit items-center gap-2 text-sm text-secondary-800">
           <input
@@ -145,11 +156,18 @@ export function ProductImportPreviewPanel({
                   </span>
                 </td>
                 <td className="min-w-56 max-w-xs px-4 py-3 text-xs text-secondary-600">
-                  {row.issues.length === 0
-                    ? t('table.noIssues')
-                    : row.issues
+                  {row.issues.length > 0
+                    ? row.issues
                         .map(issue => `${t(`fields.${issue.field}`)}: ${t(issueKey(issue))}`)
-                        .join(' · ')}
+                        .join(' · ')
+                    : (row.warnings?.length ?? 0) > 0
+                      ? row.warnings
+                          .map(
+                            warning =>
+                              `${t(`fields.${warning.field}`)}: ${t(`warnings.${warning.code}`)}`
+                          )
+                          .join(' · ')
+                      : t('table.noIssues')}
                 </td>
                 {(['cost', 'price', 'price2', 'price3'] as const).map(field => (
                   <td key={field} className="px-4 py-3 tabular-nums text-secondary-700">

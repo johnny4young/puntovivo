@@ -308,6 +308,10 @@ export async function updateProduct(ctx: ProductMutationContext, input: UpdatePr
     price2: normalizedPricing.price2,
     price3: normalizedPricing.price3,
     cost: normalizedPricing.cost,
+    zeroCostConfirmed:
+      normalizedPricing.cost > 0
+        ? false
+        : (updates.zeroCostConfirmed ?? existing.zeroCostConfirmed),
     marginPercent1: normalizedPricing.marginPercent1,
     marginPercent2: normalizedPricing.marginPercent2,
     marginPercent3: normalizedPricing.marginPercent3,

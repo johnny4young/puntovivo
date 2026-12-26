@@ -119,6 +119,8 @@ export const listProductsInput = paginationInput.extend({
   lowStock: z.boolean().optional(),
   // Catalog margin from price and cost; ignored for roles that cannot see cost.
   maxMarginPercent: z.number().min(0).max(100).optional(),
+  // Unconfirmed zero-cost products; ignored for roles that cannot see cost.
+  missingCost: z.boolean().optional(),
 });
 
 export const topSellingProductsInput = z.object({
@@ -143,6 +145,7 @@ export const createProductInput = z
     price2: z.number().min(0, 'Price 2 must be non-negative').default(0),
     price3: z.number().min(0, 'Price 3 must be non-negative').default(0),
     cost: z.number().min(0, 'Cost must be non-negative').default(0),
+    zeroCostConfirmed: z.boolean().default(false),
     marginPercent1: z.number().min(0).default(0),
     marginPercent2: z.number().min(0).default(0),
     marginPercent3: z.number().min(0).default(0),
@@ -231,6 +234,7 @@ export const updateProductInput = z
     price2: z.number().min(0).optional(),
     price3: z.number().min(0).optional(),
     cost: z.number().min(0).optional(),
+    zeroCostConfirmed: z.boolean().optional(),
     marginPercent1: z.number().min(0).optional(),
     marginPercent2: z.number().min(0).optional(),
     marginPercent3: z.number().min(0).optional(),

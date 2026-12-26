@@ -21,7 +21,16 @@ interface ProductPricingTabProps {
 
 export function ProductPricingTab({ formBundle }: ProductPricingTabProps) {
   const { t } = useTranslation('products');
-  const { form, costField, initialCostField, syncAllTiersFromCost, syncTier } = formBundle;
+  const {
+    form,
+    costField,
+    zeroCostConfirmedField,
+    watchedCost,
+    initialCostField,
+    syncAllTiersFromCost,
+    syncTier,
+  } = formBundle;
+  const showZeroCostConfirmation = parseNumber(String(watchedCost ?? 0)) === 0;
   return (
     <div id="product-tabpanel-pricing" role="tabpanel" aria-labelledby="product-tab-pricing">
       <div className="grid gap-4 md:grid-cols-2">
@@ -41,6 +50,21 @@ export function ProductPricingTab({ formBundle }: ProductPricingTabProps) {
               syncAllTiersFromCost(parseNumber(event.target.value));
             }}
           />
+          {showZeroCostConfirmation && (
+            <label
+              htmlFor="product-zero-cost-confirmed"
+              className="mt-2 flex items-start gap-2 text-xs text-secondary-700"
+            >
+              <input
+                id="product-zero-cost-confirmed"
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0"
+                data-testid="product-zero-cost-confirmed"
+                {...zeroCostConfirmedField}
+              />
+              <span>{t('form.fields.zeroCostConfirmed')}</span>
+            </label>
+          )}
         </div>
         <div className="pv-field">
           <label htmlFor="product-initial-cost" className="label">

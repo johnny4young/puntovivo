@@ -61,6 +61,8 @@ export interface UseProductFormReturn {
     'id'
   >;
   costField: UseFormRegisterReturn<'cost'>;
+  zeroCostConfirmedField: UseFormRegisterReturn<'zeroCostConfirmed'>;
+  watchedCost: number;
   initialCostField: UseFormRegisterReturn<'initialCost'>;
   taxRateField: UseFormRegisterReturn<'taxRate'>;
   stockField: UseFormRegisterReturn<'stock'>;
@@ -215,6 +217,9 @@ export function useProductForm({
 
   const syncAllTiersFromCost = (cost: number) => {
     form.setValue('cost', cost, { shouldDirty: true, shouldValidate: true });
+    if (cost > 0 && form.getValues('zeroCostConfirmed')) {
+      form.setValue('zeroCostConfirmed', false, { shouldDirty: true });
+    }
     // A new product values its opening stock at cost until initial cost is typed apart.
     // The cost input stores its value before calling here, so compare with the last mirror.
     if (mode === 'create' && (form.getValues('initialCost') || 0) === mirroredInitialCost.current) {
@@ -258,6 +263,11 @@ export function useProductForm({
   };
 
   const costField = form.register('cost', { min: 0, valueAsNumber: true });
+  const zeroCostConfirmedField = form.register('zeroCostConfirmed');
+  const watchedCost = useWatch({
+    control: form.control,
+    name: 'cost',
+  });
   const initialCostField = form.register('initialCost', { min: 0, valueAsNumber: true });
   const taxRateField = form.register('taxRate', { min: 0, max: 100, valueAsNumber: true });
   const stockField = form.register('stock', {
@@ -351,6 +361,8 @@ export function useProductForm({
     unitAssignmentsFieldArray,
     providerAssignmentsFieldArray,
     costField,
+    zeroCostConfirmedField,
+    watchedCost,
     initialCostField,
     taxRateField,
     stockField,

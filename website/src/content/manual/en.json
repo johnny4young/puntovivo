@@ -296,10 +296,10 @@
           "intro": "Add 5 to 10 representative products first and run a test sale to confirm taxes, units, and costs before importing your entire catalog.",
           "steps": [
             "Create a product with a clear name, SKU or barcode, and base unit. Turn off stock tracking only for services (such as cutting, installation, or delivery fees).",
-            "Set selling price, unit cost, and applicable tax rate (checking whether catalog prices include tax under Manage business → General).",
+            "Set selling price, unit cost, and applicable tax rate (checking whether catalog prices include tax under Manage business → General). If an item has an intentional $0 cost (for example, a free sample or zero-cost service), check the confirmation in the Pricing tab so it counts toward full margin on new sales only.",
             "If you sell by box, dozen, meter, or kilogram, add alternate selling units with conversion factors (each presentation can carry its own barcode) and turn on Allow fractional sales when needed; counter-scale and GS1 label reading are set up under Devices.",
             "If you serve wholesale or contractor accounts, fill in up to three price tiers. At checkout, a customer's price tier is applied explicitly to the ticket rather than silently changing an open cart.",
-            "For bulk uploads open Import data (migration guide): upload a CSV or Excel file (up to 2,000 products per file with up to three price tiers) or use Paste cells directly from Excel, Google Sheets, LibreOffice, or Numbers, map columns, review the preview, and confirm."
+            "For bulk uploads open Import data (migration guide): upload a CSV or Excel file (up to 2,000 products per file with up to three price tiers) or use Paste cells directly from Excel, Google Sheets, LibreOffice, or Numbers, map columns, review the preview, and confirm. If any row has a blank or zero cost, the preview warns you without blocking the import."
           ],
           "check": "Product cost is frozen on each sale to compute true profitability; updating catalog cost later never rewrites historical profit. Never use price edits to correct inventory counts.",
           "screenshot": {
@@ -649,7 +649,8 @@
             "Review the top KPI cards (net product revenue, COGS split by lots vs frozen product cost, gross profit, fees, and margin) alongside the By payment method table.",
             "Click any row in By payment method (for example, Cash, Card, or a transfer account): both the summary totals above and the By product table below immediately filter to products sold via that method.",
             "Click Export CSV on By payment method or By product to download spreadsheet-ready files for bookkeeping or margin analysis.",
-            "To see each product's margin next to the catalog, open Products and click Show margin (30d): the column loads only when you ask for it."
+            "When the period includes sales without a recorded cost, Profitability and Day close exclude them from margin percentages so margins are never inflated and show a warning with the affected total. Use No cost (N) to inspect the products sold without cost in that range, or View uncosted products in catalog to open Products filtered to items still missing a cost (catalog cost edits apply to new sales only).",
+            "To see each product's margin next to the catalog, open Products and click Show margin (30d): the column loads only when you ask for it and badges items sold without a recorded cost as No cost."
           ],
           "check": "COGS always reflects the lots consumed or the product cost frozen at sale time—never today's catalog cost. Taxes, tips, and service charges are excluded so margins reflect actual merchandise profit.",
           "screenshot": {

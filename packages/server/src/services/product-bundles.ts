@@ -21,6 +21,7 @@ import {
   saleReturnItems,
 } from '../db/schema.js';
 import { throwServerError } from '../lib/errorCodes.js';
+import { roundMoney } from '../lib/money.js';
 import { QUANTITY_EPSILON } from '../lib/quantity.js';
 import { writeAuditLog } from './audit-logs.js';
 import { applyInventoryBalanceDelta, getProductStockTotals } from './inventory-balances.js';
@@ -40,6 +41,7 @@ export interface BundleComponentDetail {
   quantity: number;
   tracksStock: boolean;
   unitCost: number;
+  zeroCostConfirmed: boolean;
 }
 
 /** Keeps a combo stockless and its components free of lot or serial custody. */
@@ -110,6 +112,7 @@ export function getBundleComponents(
       quantity: productBundleComponents.quantity,
       tracksStock: products.tracksStock,
       unitCost: products.cost,
+      zeroCostConfirmed: products.zeroCostConfirmed,
     })
     .from(productBundleComponents)
     .innerJoin(
@@ -351,6 +354,7 @@ export function deductBundleComponentsInTransaction(args: {
       componentName: products.name,
       tracksStock: products.tracksStock,
       unitCost: products.cost,
+      zeroCostConfirmed: products.zeroCostConfirmed,
     })
     .from(productBundleComponents)
     .innerJoin(
@@ -431,12 +435,18 @@ export function deductBundleComponentsInTransaction(args: {
 
   const movementIds: string[] = [];
   const lineValue = new Map<string, { inventoryCents: number; cogsCents: number }>();
+  const missingCostRows = new Set<string>();
   for (const row of args.rows) {
     const comps = defsByBundle.get(row.productId);
     if (!comps) continue;
     for (const comp of comps) {
       // A snapshot row is the proof of a debit; reversal credits exactly these.
-      if (!comp.tracksStock) continue;
+      if (!comp.tracksStock) {
+        if (roundMoney(comp.unitCost) === 0 && !comp.zeroCostConfirmed) {
+          missingCostRows.add(row.id);
+        }
+        continue;
+      }
       const totalDeducted = roundQuantity(comp.quantity * row.normalizedQuantity, 12);
       const snapshotId = nanoid();
       args.tx
@@ -479,6 +489,7 @@ export function deductBundleComponentsInTransaction(args: {
         .run();
       movementIds.push(movementId);
 
+      let compCogsCents = 0;
       applyInventoryBalanceDelta(args.tx, {
         tenantId: args.tenantId,
         siteId: args.siteId,
@@ -488,6 +499,7 @@ export function deductBundleComponentsInTransaction(args: {
           if (!value) return;
           const inventoryCents = toInventoryCents(-value.inventoryValue);
           const cogsCents = toInventoryCents(-value.cogsValue);
+          compCogsCents = cogsCents;
           args.tx
             .update(saleItemBundleComponents)
             .set({ inventoryCostCents: inventoryCents, cogsCostCents: cogsCents })
@@ -513,15 +525,45 @@ export function deductBundleComponentsInTransaction(args: {
         },
         now: args.now,
       });
+      if (roundMoney(comp.unitCost) === 0 && compCogsCents === 0 && !comp.zeroCostConfirmed) {
+        missingCostRows.add(row.id);
+      }
     }
   }
 
-  // The combo line carries no stock of its own; its COGS is what its components cost.
-  for (const [saleItemId, value] of lineValue) {
+  // The combo line carries no stock of its own; its COGS and zero-cost confirmation
+  // come from its components (including service-only combos without stock movements).
+  for (const row of args.rows) {
+    const comps = defsByBundle.get(row.productId);
+    if (!comps || comps.length === 0) continue;
+    const value = lineValue.get(row.id);
+    if (missingCostRows.has(row.id)) {
+      args.tx
+        .update(saleItems)
+        .set({
+          ...(value ? { inventoryCostCents: value.inventoryCents, cogsCostCents: 0 } : {}),
+          costAtSale: 0,
+          zeroCostConfirmed: false,
+        })
+        .where(eq(saleItems.id, row.id))
+        .run();
+      continue;
+    }
+    const hasConfirmedZeroComponent = comps.some(
+      comp => roundMoney(comp.unitCost) === 0 && Boolean(comp.zeroCostConfirmed)
+    );
+    const allZeroComponents = comps.every(comp => roundMoney(comp.unitCost) === 0);
+    const zeroCostConfirmed =
+      hasConfirmedZeroComponent && (allZeroComponents || !value || value.cogsCents > 0);
     args.tx
       .update(saleItems)
-      .set({ inventoryCostCents: value.inventoryCents, cogsCostCents: value.cogsCents })
-      .where(eq(saleItems.id, saleItemId))
+      .set({
+        ...(value
+          ? { inventoryCostCents: value.inventoryCents, cogsCostCents: value.cogsCents }
+          : {}),
+        zeroCostConfirmed,
+      })
+      .where(eq(saleItems.id, row.id))
       .run();
   }
 

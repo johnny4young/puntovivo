@@ -27,8 +27,21 @@
       "cogsSplit": "Lotes {{lots}} · Costo de producto {{snapshot}}",
       "grossProfit": "Ganancia bruta",
       "grossMargin": "Margen bruto",
+      "costedBase": "Sobre {{costed}} con costo",
       "netProfitContext": "Comisiones {{fees}} · Neta {{net}} ({{margin}})",
+      "costedFeesContext": "Comisiones de ventas con costo: {{costedFees}}",
+      "feesOnlyContext": "Comisiones {{fees}}",
       "salesLines": "{{sales}} ventas · {{lines}} líneas"
+    },
+    "uncostedNotice": {
+      "title_one": "{{amount}} vendidos sin costo registrado ({{count}} producto); no se puede calcular su margen y se excluyen del porcentaje. Actualizar costos en Productos aplica solo a ventas nuevas.",
+      "title_other": "{{amount}} vendidos sin costo registrado ({{count}} productos); no se puede calcular su margen y se excluyen del porcentaje. Actualizar costos en Productos aplica solo a ventas nuevas.",
+      "returnsOnly_one": "Las devoluciones por {{amount}} en este período corresponden a ventas sin costo registrado ({{count}} producto) y se excluyen del margen.",
+      "returnsOnly_other": "Las devoluciones por {{amount}} en este período corresponden a ventas sin costo registrado ({{count}} productos) y se excluyen del margen.",
+      "zeroNet_one": "Las ventas y devoluciones sin costo registrado se compensan en cero ({{count}} producto) y se excluyen del margen.",
+      "zeroNet_other": "Las ventas y devoluciones sin costo registrado se compensan en cero ({{count}} productos) y se excluyen del margen.",
+      "viewInReport": "Ver en el reporte ({{count}})",
+      "viewInCatalog": "Ver productos sin costo en catálogo"
     },
     "byPaymentMethod": {
       "title": "Por medio de pago",
@@ -40,13 +53,16 @@
       "filterActive": "Filtrado por {{method}}",
       "exportCsv": "Exportar CSV",
       "filename": "rentabilidad-medios",
+      "costedFeesShort": "Con costo: {{amount}}",
       "columns": {
         "method": "Medio de pago",
         "sales": "Ventas",
         "revenue": "Ingresos netos",
+        "uncostedRevenue": "Ingresos sin costo",
         "cogs": "Costo",
         "grossProfit": "Ganancia bruta",
         "fees": "Comisiones",
+        "costedFees": "Comisiones con costo",
         "netProfit": "Ganancia neta",
         "margin": "Margen"
       }
@@ -56,7 +72,11 @@
       "exportCsv": "Exportar CSV",
       "showingTop": "Los {{shown}} que más ganan, de {{total}} productos vendidos.",
       "showingLosses": "Los {{shown}} que más pierden, de {{total}} productos a pérdida.",
+      "showingUncosted": "Mostrando {{shown}} de {{total}} productos con ventas sin costo.",
       "onlyLosses": "A pérdida ({{total}})",
+      "onlyUncosted": "Sin costo ({{total}})",
+      "noCost": "Sin costo",
+      "partialNoCost": "Parte sin costo",
       "filename": "rentabilidad-productos",
       "skuHeader": "SKU",
       "emptyTitle": "Sin ventas en este rango",
@@ -65,6 +85,7 @@
         "product": "Producto",
         "quantity": "Cantidad",
         "revenue": "Ingresos netos",
+        "uncostedRevenue": "Ingresos sin costo",
         "cogs": "Costo",
         "grossProfit": "Ganancia bruta",
         "margin": "Margen"

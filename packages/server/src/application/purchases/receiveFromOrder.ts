@@ -300,6 +300,7 @@ export async function createPurchaseFromOrder(
           .set({
             cost: row.baseUnitCost,
             initialCost: row.baseUnitCost,
+            ...(row.baseUnitCost > 0 ? { zeroCostConfirmed: false } : {}),
             // Catalog forms must reject prices read before this receipt changed the basis.
             version: sql`${products.version} + CASE WHEN ${products.cost} IS NOT ${row.baseUnitCost} OR ${products.initialCost} IS NOT ${row.baseUnitCost} THEN 1 ELSE 0 END`,
             syncStatus: 'pending',

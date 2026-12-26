@@ -18,6 +18,7 @@ export interface Product {
   price3: number;
   /** Redacted to `null` by the server for roles without cost visibility. */
   cost: number | null;
+  zeroCostConfirmed?: boolean | null | undefined;
   marginPercent1: number | null;
   marginPercent2: number | null;
   marginPercent3: number | null;

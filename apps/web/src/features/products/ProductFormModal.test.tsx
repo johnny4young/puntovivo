@@ -883,4 +883,42 @@ describe('ProductFormModal — AI category suggestion', () => {
     ).toBeVisible();
     expect(onSubmitMock).not.toHaveBeenCalled();
   });
+
+  it('muestra la casilla de costo cero intencional con costo 0 o vacío y la reinicia si el costo sube', async () => {
+    renderModal({
+      mode: 'edit',
+      product: createMockProduct({ cost: 0 }),
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Pricing' }));
+    });
+    const checkbox = screen.getByTestId('product-zero-cost-confirmed');
+    expect(checkbox).toBeInTheDocument();
+    expect(checkbox).not.toBeChecked();
+
+    await act(async () => {
+      fireEvent.click(checkbox);
+    });
+    expect(checkbox).toBeChecked();
+
+    // Limpiar el campo numérico (NaN) mantiene visible la casilla sin reiniciarla
+    const costInput = screen.getByLabelText('Cost');
+    await act(async () => {
+      fireEvent.change(costInput, { target: { value: '' } });
+    });
+    expect(screen.getByTestId('product-zero-cost-confirmed')).toBeChecked();
+
+    // Escribir un costo mayor a cero oculta y reinicia la confirmación
+    await act(async () => {
+      fireEvent.change(costInput, { target: { value: '500' } });
+    });
+    expect(screen.queryByTestId('product-zero-cost-confirmed')).not.toBeInTheDocument();
+
+    // Volver a 0 deja la casilla desmarcada
+    await act(async () => {
+      fireEvent.change(costInput, { target: { value: '0' } });
+    });
+    expect(screen.getByTestId('product-zero-cost-confirmed')).not.toBeChecked();
+  });
 });

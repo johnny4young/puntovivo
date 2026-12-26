@@ -3,6 +3,7 @@
 // normalizing the provider list (legacy single providerId + the multi-provider
 // assignments) through normalizeProductProviders.
 
+import { parseNumber } from './productForm.helpers';
 import { normalizeProductProviders } from './providerState';
 import type { ProductFormValues } from './ProductFormModal';
 
@@ -80,6 +81,8 @@ export async function buildProductPayload(
     barcode: values.barcode || null,
     imageUrl: values.imageUrl || null,
     cost: values.cost,
+    zeroCostConfirmed:
+      parseNumber(String(values.cost ?? 0)) === 0 ? Boolean(values.zeroCostConfirmed) : false,
     initialCost: values.initialCost,
     price: values.price,
     price2: values.price2,

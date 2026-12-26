@@ -42,6 +42,7 @@ export const productSelection = {
   price2: products.price2,
   price3: products.price3,
   cost: products.cost,
+  zeroCostConfirmed: products.zeroCostConfirmed,
   marginPercent1: products.marginPercent1,
   marginPercent2: products.marginPercent2,
   marginPercent3: products.marginPercent3,
@@ -111,6 +112,7 @@ export const productSelection = {
  */
 export interface ProductCostFields {
   cost: number | null;
+  zeroCostConfirmed: boolean | null;
   initialCost: number | null;
   marginPercent1: number | null;
   marginPercent2: number | null;
@@ -139,6 +141,7 @@ export function maskProductCostFields<T extends ProductCostFields>(
   return {
     ...product,
     cost: null,
+    zeroCostConfirmed: null,
     initialCost: null,
     marginPercent1: null,
     marginPercent2: null,

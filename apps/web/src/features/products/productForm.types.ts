@@ -35,6 +35,7 @@ export interface ProductFormValues {
   barcode: string;
   imageUrl: string;
   cost: number;
+  zeroCostConfirmed: boolean;
   initialCost: number;
   price: number;
   price2: number;

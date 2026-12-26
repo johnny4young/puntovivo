@@ -59,4 +59,24 @@ describe('buildDayPulseText', () => {
     expect(url).toContain(encodeURIComponent('↑25%'));
     expect(url).not.toContain(' ');
   });
+
+  it('omite el porcentaje numérico cuando todas las ventas del día carecen de costo y advierte en días mixtos', () => {
+    const uncostedText = buildDayPulseText(
+      makeSummary({
+        margin: { grossProfit: null, grossMarginPct: null, uncostedRevenue: 10000 } as never,
+      }),
+      i18n.t
+    );
+    expect(uncostedText).not.toContain('0.0%');
+    expect(uncostedText).toMatch(/no cost|sin costo/i);
+
+    const mixedText = buildDayPulseText(
+      makeSummary({
+        margin: { grossProfit: 2000, grossMarginPct: 20, uncostedRevenue: 10000 } as never,
+      }),
+      i18n.t
+    );
+    expect(mixedText).toContain('20.0%');
+    expect(mixedText).toMatch(/without cost|sin costo/i);
+  });
 });

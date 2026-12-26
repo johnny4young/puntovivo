@@ -308,10 +308,10 @@
           "intro": "Cargue primero entre 5 y 10 productos representativos y realice una venta de prueba para validar impuestos, unidades y costos antes de importar todo su catálogo.",
           "steps": [
             "Cree el producto con nombre claro, SKU o código de barras y unidad base. Desactive el control de existencias solo para servicios (como instalación, corte o domicilio).",
-            "Defina precio de venta, costo de compra y el impuesto aplicable (verificando si sus precios ya incluyen impuesto en Configurar el negocio → General).",
+            "Defina precio de venta, costo de compra y el impuesto aplicable (verificando si sus precios ya incluyen impuesto en Configurar el negocio → General). Si un producto tiene costo $0 intencional (por ejemplo, una muestra gratis o un servicio sin costo), marque la confirmación en la pestaña Precios para que cuente con margen completo solo en ventas nuevas.",
             "Si vende por caja, docena, metro o kilogramo, agregue unidades alternativas con su factor de conversión (cada presentación puede llevar su propio código de barras) y active Permitir venta fraccionada si aplica; la lectura de báscula y de etiquetas GS1 se configura en Dispositivos.",
             "Si maneja listas para mayoristas o contratistas, complete hasta tres niveles de precio. En caja, el nivel de precio de un cliente se aplica expresamente al ticket para no alterar precios en silencio.",
-            "Para cargas masivas abra Importar datos (guía de migración): puede subir un archivo CSV o Excel (hasta 2.000 productos por archivo con hasta tres niveles de precio) o usar Pegar celdas directamente desde Excel, Google Sheets, LibreOffice o Numbers, mapear columnas, revisar la vista previa y confirmar."
+            "Para cargas masivas abra Importar datos (guía de migración): puede subir un archivo CSV o Excel (hasta 2.000 productos por archivo con hasta tres niveles de precio) o usar Pegar celdas directamente desde Excel, Google Sheets, LibreOffice o Numbers, mapear columnas, revisar la vista previa y confirmar. Si alguna fila viene con costo vacío o en cero, la vista previa lo advierte sin bloquear la importación."
           ],
           "check": "El costo del producto queda congelado en cada venta para calcular su rentabilidad real; cambiar el costo en el catálogo después no reescribe el historial pasado. No use cambios de precio para corregir diferencias de inventario.",
           "screenshot": {
@@ -657,7 +657,8 @@
             "Revise las tarjetas superiores (ingresos netos por productos, costo de lo vendido con detalle de lotes vs costo congelado, ganancia bruta, comisiones y margen) junto con la tabla Por medio de pago.",
             "Haga clic sobre cualquier fila de la tabla Por medio de pago (por ejemplo, Efectivo, Tarjeta o Nequi Caja): los totales superiores y la tabla Por producto de abajo se filtran al instante para mostrar solo lo vendido con ese medio.",
             "Use el botón Exportar CSV en la tabla Por medio de pago o en Por producto para descargar los datos listos para hoja de cálculo o revisión contable.",
-            "Para ver el margen de cada producto junto al catálogo, abra Productos y pulse Ver margen (30 días): la columna se carga solo cuando la solicita."
+            "Si en el período hubo ventas sin costo registrado, el reporte y el Cierre del día las excluyen del porcentaje de margen para no inflarlo y muestran un aviso con el total afectado. Use Sin costo (N) para ver qué productos se vendieron sin costo en ese rango, o Ver productos sin costo en catálogo para abrir Productos filtrado por artículos aún sin costo (actualizar un costo en catálogo aplica solo a ventas nuevas).",
+            "Para ver el margen de cada producto junto al catálogo, abra Productos y pulse Ver margen (30 días): la columna se carga solo cuando la solicita y marca como Sin costo los artículos vendidos sin costo registrado."
           ],
           "check": "El costo siempre refleja los lotes consumidos o el costo del producto congelado en el momento de la venta, nunca el costo actual del catálogo. Los impuestos, propinas y cargos de servicio se excluyen para medir la ganancia real de mercancía.",
           "screenshot": {

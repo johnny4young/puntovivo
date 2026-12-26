@@ -634,4 +634,274 @@ describe('ProfitMarginReportPage', () => {
       /^(rentabilidad-mermas|profitability-shrinkage)-/
     );
   });
+
+  it('muestra aviso sin costo, filtra productos sin costo, protege KPIs y formatea ambos CSV', async () => {
+    await i18n.changeLanguage('es');
+    const uncostedRow = {
+      productId: 'p-panela',
+      name: 'Panela Sin Costo',
+      sku: 'pan-500',
+      quantity: 10,
+      revenue: 10_000,
+      costedRevenue: 0,
+      uncostedRevenue: 10_000,
+      uncostedLineCount: 1,
+      cogs: 0,
+      grossProfit: 0,
+      grossMarginPct: null,
+    };
+    const costedRow = {
+      productId: 'p-arroz',
+      name: 'Arroz Costeado',
+      sku: 'arr-500',
+      quantity: 10,
+      revenue: 10_000,
+      costedRevenue: 10_000,
+      uncostedRevenue: 0,
+      uncostedLineCount: 0,
+      cogs: 8_000,
+      grossProfit: 2_000,
+      grossMarginPct: 20,
+    };
+    mockData = makeData({
+      summary: {
+        revenue: 20_000,
+        costedRevenue: 10_000,
+        uncostedRevenue: 10_000,
+        uncostedLineCount: 1,
+        uncostedProductCount: 1,
+        cogs: 8_000,
+        cogsFromLots: 0,
+        cogsFromSnapshot: 8_000,
+        grossProfit: 2_000,
+        grossMarginPct: 20,
+        fees: 600,
+        costedFees: 300,
+        netProfit: 1_700,
+        netMarginPct: 17,
+        salesCount: 1,
+        lineCount: 2,
+      } as never,
+      products: [costedRow, uncostedRow] as never,
+      productCount: 2,
+      uncostedProducts: [uncostedRow],
+      uncostedProductCount: 1,
+      byPaymentMethod: [
+        {
+          method: 'card',
+          salesCount: 1,
+          revenue: 20_000,
+          costedRevenue: 10_000,
+          uncostedRevenue: 10_000,
+          cogs: 8_000,
+          grossProfit: 2_000,
+          grossMarginPct: 20,
+          fees: 600,
+          costedFees: 300,
+          netProfit: 1_700,
+          netMarginPct: 17,
+        },
+        {
+          method: 'cash',
+          salesCount: 1,
+          revenue: 5_000,
+          costedRevenue: 0,
+          uncostedRevenue: 5_000,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+      ] as never,
+    } as never);
+
+    const view = render(<ProfitMarginReportPage />);
+
+    const notice = screen.getByTestId('margin-uncosted-notice');
+    expect(notice).toBeInTheDocument();
+    expect(notice.querySelector('a[href="/products?missingCost=1"]')).not.toBeNull();
+    expect(screen.getByTestId('payment-method-row-cash')).toHaveTextContent('Sin costo');
+
+    const onlyUncostedBtn = screen.getByTestId('margin-only-uncosted');
+    fireEvent.click(onlyUncostedBtn);
+    expect(onlyUncostedBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Panela Sin Costo')).toBeInTheDocument();
+    expect(screen.queryByText('Arroz Costeado')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('margin-export-products-csv'));
+    const exportedProducts = exportToCSVMock.mock.calls.at(-1)?.[0] as Array<
+      Record<string, unknown>
+    >;
+    expect(exportedProducts[0]).toMatchObject({
+      productId: 'p-panela',
+      grossProfit: '—',
+      grossMarginPct: 'Sin costo',
+      uncostedRevenue: 10_000,
+    });
+
+    fireEvent.click(screen.getByTestId('margin-export-methods-csv'));
+    const exportedMethods = exportToCSVMock.mock.calls.at(-1)?.[0] as Array<
+      Record<string, unknown>
+    >;
+    expect(exportedMethods[1]).toMatchObject({
+      grossProfit: '—',
+      netProfit: '—',
+      marginPct: 'Sin costo',
+      uncostedRevenue: 5_000,
+    });
+    view.unmount();
+    await i18n.changeLanguage('en');
+  });
+
+  it('muestra margen sin costo y aviso sin monto $0 cuando ventas y devoluciones sin costo se compensan en cero', async () => {
+    await i18n.changeLanguage('es');
+    const zeroNetRow = {
+      productId: 'p-net0',
+      name: 'Panela Compensada',
+      sku: 'pan-net0',
+      quantity: 0,
+      revenue: 0,
+      costedRevenue: 0,
+      uncostedRevenue: 0,
+      uncostedLineCount: 1,
+      cogs: 0,
+      grossProfit: 0,
+      grossMarginPct: null,
+    };
+    mockData = makeData({
+      summary: {
+        revenue: 0,
+        costedRevenue: 0,
+        uncostedRevenue: 0,
+        uncostedLineCount: 1,
+        uncostedProductCount: 1,
+        cogs: 0,
+        cogsFromLots: 0,
+        cogsFromSnapshot: 0,
+        grossProfit: 0,
+        grossMarginPct: 0,
+        fees: 0,
+        costedFees: 0,
+        netProfit: 0,
+        netMarginPct: 0,
+        salesCount: 1,
+        lineCount: 1,
+      } as never,
+      products: [zeroNetRow] as never,
+      productCount: 1,
+      uncostedProducts: [zeroNetRow],
+      uncostedProductCount: 1,
+      byPaymentMethod: [
+        {
+          method: 'cash',
+          salesCount: 1,
+          revenue: 0,
+          costedRevenue: 0,
+          uncostedRevenue: 0,
+          uncostedLineCount: 2,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+        {
+          method: 'transfer',
+          salesCount: 1,
+          revenue: 0,
+          costedRevenue: 0,
+          uncostedRevenue: 0,
+          uncostedLineCount: 2,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+      ] as never,
+      byPaymentChannel: [
+        {
+          channelKey: 'cash',
+          method: 'cash',
+          channelLabel: null,
+          transferDestinationId: null,
+          salesCount: 1,
+          revenue: 0,
+          costedRevenue: 0,
+          uncostedRevenue: 0,
+          uncostedLineCount: 2,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+        {
+          channelKey: 'transfer:dest:nequi',
+          method: 'transfer',
+          channelLabel: 'Nequi',
+          transferDestinationId: 'dest-nequi',
+          salesCount: 1,
+          revenue: 0,
+          costedRevenue: 0,
+          uncostedRevenue: 0,
+          uncostedLineCount: 2,
+          cogs: 0,
+          grossProfit: 0,
+          grossMarginPct: 0,
+          fees: 0,
+          costedFees: 0,
+          netProfit: 0,
+          netMarginPct: 0,
+        },
+      ] as never,
+    } as never);
+
+    const view = render(<ProfitMarginReportPage />);
+
+    const summaryGrid = screen.getByTestId('margin-summary');
+    expect(summaryGrid).toHaveTextContent('Sin costo');
+    expect(summaryGrid).not.toHaveTextContent(/0[.,]0\s*%/);
+
+    const notice = screen.getByTestId('margin-uncosted-notice');
+    expect(notice).toBeInTheDocument();
+    expect(notice).not.toHaveTextContent(/\$0\b|0\s+vendidos sin costo registrado/i);
+    expect(notice).toHaveTextContent(/se compensan/i);
+
+    for (const testId of [
+      'payment-method-row-cash',
+      'payment-method-row-transfer',
+      'payment-channel-row-transfer:dest:nequi',
+    ]) {
+      const row = screen.getByTestId(testId);
+      expect(row).toHaveTextContent('—');
+      expect(row).toHaveTextContent('Sin costo');
+      expect(row).not.toHaveTextContent(/0[.,]0\s*%/);
+    }
+
+    fireEvent.click(screen.getByTestId('margin-export-methods-csv'));
+    const exportedMethods = exportToCSVMock.mock.calls.at(-1)?.[0] as Array<
+      Record<string, unknown>
+    >;
+    expect(exportedMethods).toHaveLength(3);
+    for (const exported of exportedMethods) {
+      expect(exported).toMatchObject({
+        grossProfit: '—',
+        netProfit: '—',
+        marginPct: 'Sin costo',
+      });
+    }
+
+    view.unmount();
+    await i18n.changeLanguage('en');
+  });
 });

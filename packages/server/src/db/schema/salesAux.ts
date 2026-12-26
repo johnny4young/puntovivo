@@ -95,6 +95,7 @@ export const saleItems = sqliteTable(
     taxKind: text('tax_kind', { enum: taxKindEnum }).notNull().default('iva'),
     taxAmount: real('tax_amount').notNull().default(0),
     costAtSale: real('cost_at_sale').notNull().default(0),
+    zeroCostConfirmed: integer('zero_cost_confirmed', { mode: 'boolean' }).notNull().default(false),
     /** Frozen exact debits; null retains legacy unit-cost interpretation. */
     inventoryCostCents: integer('inventory_cost_cents'),
     cogsCostCents: integer('cogs_cost_cents'),

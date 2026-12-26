@@ -234,6 +234,8 @@ async function persistProduct(
           price2: normalizedPricing.price2,
           price3: normalizedPricing.price3,
           cost: normalizedPricing.cost,
+          zeroCostConfirmed:
+            normalizedPricing.cost === 0 ? Boolean(input.zeroCostConfirmed) : false,
           marginPercent1: normalizedPricing.marginPercent1,
           marginPercent2: normalizedPricing.marginPercent2,
           marginPercent3: normalizedPricing.marginPercent3,

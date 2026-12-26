@@ -61,6 +61,8 @@
     "marginLoading": "Cargando margen...",
     "marginTooltip": "Margen bruto realizado, últimos 30 días",
     "marginNoSales": "Sin ventas en los últimos 30 días",
+    "marginNoCost": "Sin costo",
+    "marginNoCostTooltip": "Vendido sin costo registrado en los últimos 30 días",
     "marginUnavailable": "No se pudieron cargar los datos de margen. La gestión de productos sigue disponible.",
     "matrixParent": "Matriz de variantes",
     "service": "Servicio"
@@ -193,6 +195,7 @@
       "imageUrl": "URL de imagen",
       "isActive": "Producto activo",
       "cost": "Costo",
+      "zeroCostConfirmed": "Este producto tiene costo $0 intencional (ej. muestra gratis o servicio sin costo). Aplica solo a ventas nuevas.",
       "initialCost": "Costo inicial",
       "priceTier1": "Tarifa de precio 1",
       "priceTier2": "Tarifa de precio 2",
@@ -333,7 +336,8 @@
     "active": "Activos",
     "inactive": "Inactivos",
     "lowStock": "Stock bajo",
-    "lowMargin": "Margen menor a {{percent}} %"
+    "lowMargin": "Margen menor a {{percent}} %",
+    "missingCost": "Sin costo"
   },
   "bulk": {
     "label": "Acciones masivas",

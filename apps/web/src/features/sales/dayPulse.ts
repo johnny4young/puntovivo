@@ -11,8 +11,23 @@ export interface DayPulseSummary {
   session: { registerName: string };
   day: { date: string; salesCount: number; revenue: number };
   previousWeek: { revenue: number } | null;
-  margin: { grossProfit: number; grossMarginPct: number } | null;
+  margin: {
+    grossProfit: number | null;
+    grossMarginPct: number | null;
+    uncostedRevenue?: number;
+  } | null;
   streakDays: number;
+}
+
+export function formatDayCloseMarginNote(
+  uncostedRevenue: number | undefined,
+  t: TFunction
+): string {
+  return uncostedRevenue
+    ? ` · ${t('sales:cashSession.dayClose.marginUncostedNote', {
+        amount: formatCurrency(Math.abs(uncostedRevenue)),
+      })}`
+    : '';
 }
 
 /**
@@ -44,12 +59,23 @@ export function buildDayPulseText(summary: DayPulseSummary, t: TFunction): strin
     );
   }
   if (summary.margin) {
-    lines.push(
-      t('sales:cashSession.dayClose.pulse.margin', {
-        amount: formatCurrency(summary.margin.grossProfit),
-        percent: summary.margin.grossMarginPct.toFixed(1),
-      })
-    );
+    if (summary.margin.grossMarginPct === null || summary.margin.grossProfit === null) {
+      lines.push(t('sales:cashSession.dayClose.pulse.marginNoCost'));
+    } else {
+      lines.push(
+        t('sales:cashSession.dayClose.pulse.margin', {
+          amount: formatCurrency(summary.margin.grossProfit),
+          percent: summary.margin.grossMarginPct.toFixed(1),
+        })
+      );
+      if ((summary.margin.uncostedRevenue ?? 0) !== 0) {
+        lines.push(
+          t('sales:cashSession.dayClose.pulse.marginUncostedNote', {
+            amount: formatCurrency(Math.abs(summary.margin.uncostedRevenue ?? 0)),
+          })
+        );
+      }
+    }
   }
   if (summary.previousWeek && summary.previousWeek.revenue > 0) {
     const deltaPct = Math.round(

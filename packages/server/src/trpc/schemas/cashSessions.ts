@@ -165,8 +165,9 @@ export const dayCloseSummaryOutput = z.object({
   ),
   margin: z
     .object({
-      grossProfit: z.number(),
-      grossMarginPct: z.number(),
+      grossProfit: z.number().nullable(),
+      grossMarginPct: z.number().nullable(),
+      uncostedRevenue: z.number(),
     })
     .nullable(),
   streakDays: z.number().int().min(0),
