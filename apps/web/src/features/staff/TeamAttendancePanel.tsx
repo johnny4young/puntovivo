@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
 import {
@@ -301,6 +302,8 @@ export function TeamAttendancePanel({
   enabled,
 }: TeamAttendancePanelProps) {
   const { t, i18n } = useTranslation(['schedule', 'common', 'errors']);
+  const location = useLocation();
+  const sectionRef = useRef<HTMLElement | null>(null);
   const { user: currentUser } = useAuth();
   const locale = useResolvedLocale();
   const toast = useToast();
@@ -309,6 +312,11 @@ export function TeamAttendancePanel({
   const [correctingRow, setCorrectingRow] = useState<AttendanceRow | null>(null);
   const [closingRow, setClosingRow] = useState<AttendanceRow | null>(null);
   const [exporting, setExporting] = useState<AttendanceExportFormat | null>(null);
+  useEffect(() => {
+    if (location.hash === '#attendance') {
+      sectionRef.current?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [location.hash, location.key]);
   const query = trpc.employeeShifts.attendance.list.useQuery(
     {
       fromDate,
@@ -454,7 +462,12 @@ export function TeamAttendancePanel({
   };
   return (
     <>
-      <section className="card space-y-4 p-4 sm:p-5" data-testid="team-attendance-panel">
+      <section
+        id="attendance"
+        ref={sectionRef}
+        className="card space-y-4 p-4 sm:p-5"
+        data-testid="team-attendance-panel"
+      >
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div>
             <p className="pv-kicker">{t('schedule:attendance.kicker')}</p>

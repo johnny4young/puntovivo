@@ -72,7 +72,8 @@ export const usersRouter = router({
     const openShiftsByUser = getOpenShiftSummariesForUsers(
       ctx.db,
       ctx.tenantId,
-      items.map(item => item.id)
+      items.map(item => item.id),
+      { pairedSiteId: ctx.pairedSiteId }
     );
 
     return {
@@ -318,7 +319,10 @@ export const usersRouter = router({
 
     return {
       ...updated,
-      openShift: getOpenShiftSummariesForUsers(ctx.db, ctx.tenantId, [id]).get(id) ?? null,
+      openShift:
+        getOpenShiftSummariesForUsers(ctx.db, ctx.tenantId, [id], {
+          pairedSiteId: ctx.pairedSiteId,
+        }).get(id) ?? null,
     };
   }),
 

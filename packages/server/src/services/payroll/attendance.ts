@@ -404,6 +404,8 @@ export function loadPayrollAttendanceForUsers(
         Date.parse(effectiveEnd) - Date.parse(effectiveStart) > MAX_SHIFT_DURATION_MS
       ) {
         uncorrectedOverlongShiftIds.push(row.id);
+        blockers.add('attendance_shift_exceeds_max_duration');
+        continue;
       }
       const clipped = clippedSeconds(
         effectiveStart,

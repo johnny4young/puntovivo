@@ -243,6 +243,7 @@ export const employeeShiftsRouter = router({
           tenantId: criticalCtx.tenantId,
           actor: { id: criticalCtx.user.id, role: criticalCtx.user.role },
           operationId: criticalCtx.envelope.operationId,
+          completeInTransaction: criticalCtx.completeInTransaction,
         },
         input
       );

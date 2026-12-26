@@ -262,6 +262,7 @@ export function prepareRegularPayrollRunAuthority(
           : {
               workedSeconds: attendance.workedSeconds,
               blockers: attendance.blockers,
+              uncorrectedOverlongShiftIds: attendance.uncorrectedOverlongShiftIds,
               sources: attendance.sources.map(source => ({
                 kind: source.kind,
                 sourceId: source.sourceId,

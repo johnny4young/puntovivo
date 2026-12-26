@@ -567,6 +567,9 @@ function prepareEmployee(
   );
 
   const additionalBlockers = new Set(attendance.blockers);
+  if (attendance.uncorrectedOverlongShiftIds.length > 0) {
+    additionalBlockers.add('attendance_shift_exceeds_max_duration');
+  }
   if (
     run.kind === 'regular' &&
     contractEvidence.terms.pay.basis === 'hourly' &&

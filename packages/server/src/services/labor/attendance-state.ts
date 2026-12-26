@@ -346,25 +346,29 @@ export function getShiftCloseBoundsByShiftIds(
 export function getOpenShiftSummariesForUsers(
   db: DatabaseInstance,
   tenantId: string,
-  userIds: readonly string[]
+  userIds: readonly string[],
+  options?: { pairedSiteId?: string | null | undefined }
 ): Map<string, OpenShiftSummary> {
   const result = new Map<string, OpenShiftSummary>();
   const uniqueUserIds = [...new Set(userIds)];
   if (uniqueUserIds.length === 0) return result;
+  const pairedSiteId = options?.pairedSiteId ?? null;
 
   const openShifts: Array<ReturnType<typeof getOpenEmployeeShift>> = [];
   for (const userChunk of chunkItems(uniqueUserIds, BULK_CHUNK_SIZE)) {
+    const conditions = [
+      eq(employeeShifts.tenantId, tenantId),
+      inArray(employeeShifts.userId, userChunk),
+      isNull(employeeShifts.clockedOutAt),
+    ];
+    if (pairedSiteId) {
+      conditions.push(eq(employeeShifts.siteId, pairedSiteId));
+    }
     const rows = db
       .select(employeeShiftSelection)
       .from(employeeShifts)
       .innerJoin(sites, and(eq(employeeShifts.siteId, sites.id), eq(sites.tenantId, tenantId)))
-      .where(
-        and(
-          eq(employeeShifts.tenantId, tenantId),
-          inArray(employeeShifts.userId, userChunk),
-          isNull(employeeShifts.clockedOutAt)
-        )
-      )
+      .where(and(...conditions))
       .orderBy(desc(employeeShifts.clockedInAt))
       .all();
     openShifts.push(...rows);

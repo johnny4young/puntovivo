@@ -76,15 +76,16 @@ export function TeamSchedulePage() {
     | 'availability'
     | 'plans'
     | 'exchanges';
-  const [viewState, setViewState] = useState<{ view: ScheduleView; locationKey: string }>({
-    view: 'schedule',
-    locationKey: location.key,
-  });
-  const view: ScheduleView =
-    location.hash === '#attendance' && viewState.locationKey !== location.key
-      ? 'schedule'
-      : viewState.view;
-  const setView = (next: ScheduleView) => setViewState({ view: next, locationKey: location.key });
+  const [view, setView] = useState<ScheduleView>('schedule');
+  const [handledAttendanceKey, setHandledAttendanceKey] = useState<string | null>(
+    location.hash === '#attendance' ? location.key : null
+  );
+  if (location.hash === '#attendance' && handledAttendanceKey !== location.key) {
+    setHandledAttendanceKey(location.key);
+    if (view !== 'schedule') {
+      setView('schedule');
+    }
+  }
   return (
     <div className="space-y-5">
       <nav className="flex flex-wrap gap-2" aria-label={t('views.label')}>

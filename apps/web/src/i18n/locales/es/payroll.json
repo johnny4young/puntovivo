@@ -198,6 +198,7 @@
       "attendance_evidence_incomplete": "La asistencia contiene un registro abierto, superpuesto o incompleto",
       "attendance_evidence_overlaps": "Los intervalos corregidos de asistencia se superponen y contarían tiempo dos veces",
       "attendance_evidence_limit_exceeded": "La evidencia de asistencia supera el límite acotado de revisión",
+      "attendance_shift_exceeds_max_duration": "La asistencia incluye un turno sin corregir que supera las 24 horas",
       "attendance_seconds_mismatch": "Las horas revisadas no coinciden con la asistencia autoritativa",
       "adjustment_requires_zero_automatic_base": "Un ajuste debe mantener la base automática en cero",
       "adjustment_manual_concept_required": "Un ajuste necesita un concepto manual revisado distinto de cero",

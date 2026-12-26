@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase, type DatabaseInstance } from '../db/index.js';
 import {
@@ -13,13 +13,15 @@ import {
   employeeShifts,
   employmentContracts,
   payrollEmployeeProfiles,
+  payrollRunRevisions,
   sites,
   tenantLocaleSettings,
   tenants,
   users,
 } from '../db/schema.js';
 import { registerDevice } from '../services/devices/devicesService.js';
-import { resolveTenantLocale } from '../services/tenant-locale.js';
+import * as tenantLocaleService from '../services/tenant-locale.js';
+import { TRANSACTIONAL_COMPLETION_REQUIRED_KINDS } from '../trpc/middleware/commandEnvelope.js';
 import { appRouter } from '../trpc/router.js';
 import {
   freshCriticalContext,
@@ -141,6 +143,7 @@ function insertRawShift(params: {
 function insertRawBreak(params: {
   shiftId: string;
   userId: string;
+  targetTenantId?: string;
   startedAt: string;
   endedAt?: string | null;
   endedByUserId?: string | null;
@@ -149,7 +152,7 @@ function insertRawBreak(params: {
   db.insert(employeeShiftBreaks)
     .values({
       id,
-      tenantId,
+      tenantId: params.targetTenantId ?? tenantId,
       employeeShiftId: params.shiftId,
       userId: params.userId,
       startedAt: params.startedAt,
@@ -268,7 +271,7 @@ describe('cierre administrativo de turnos de empleados (employeeShifts.closeForE
         set: { countryCode: 'CO', timezoneOverride: 'America/Bogota' },
       })
       .run();
-    const locale = await resolveTenantLocale(db, tenantId);
+    const locale = await tenantLocaleService.resolveTenantLocale(db, tenantId);
     tenantTimeZone = locale.timezone;
 
     const seededSite = await db
@@ -464,7 +467,7 @@ describe('cierre administrativo de turnos de empleados (employeeShifts.closeForE
           holidayCalendarReviewed: true,
           employeeRestDayReviewed: true,
           contributionExemption: 'does_not_apply' as const,
-          contributionBaseAmount: 2_000_000,
+          contributionBaseAmount: (emp.derivedWorkedSeconds ?? 0) > 0 ? 80_000 : 0,
           transportAssistance: 'does_not_apply' as const,
           withholding: {
             status: 'complete' as const,
@@ -771,6 +774,53 @@ describe('cierre administrativo de turnos de empleados (employeeShifts.closeForE
       .workforce.payroll.runs.preparation({ runId: run.id });
     const empBefore = prepBeforeCorrection.employees.find(e => e.userId === cashier.id);
     expect(empBefore?.uncorrectedOverlongShiftIds).toEqual([shiftId]);
+    expect(empBefore?.attendanceBlockers).toContain('attendance_shift_exceeds_max_duration');
+    expect(empBefore?.derivedWorkedSeconds).toBe(0);
+
+    // El recalculo directo en servidor produce revision bloqueada antes de corregir
+    const recalcBeforeCorrection = await appRouter
+      .createCaller(admin.fresh())
+      .workforce.payroll.runs.recalculate({
+        runId: run.id,
+        expectedVersion: run.version,
+        authorityToken: prepBeforeCorrection.authorityToken,
+        policyAcknowledged: true,
+        reason: 'Recalculo directo con turno mayor a 24 horas sin corregir',
+        employees: prepBeforeCorrection.employees.map(emp => ({
+          userId: emp.userId,
+          payrollDays: null,
+          ordinaryWorkedSeconds: emp.derivedWorkedSeconds ?? 0,
+          employeeClassification: 'private_cst' as const,
+          holidayCalendarReviewed: true,
+          employeeRestDayReviewed: true,
+          contributionExemption: 'does_not_apply' as const,
+          contributionBaseAmount: (emp.derivedWorkedSeconds ?? 0) > 0 ? 80_000 : 0,
+          transportAssistance: 'does_not_apply' as const,
+          withholding: {
+            status: 'complete' as const,
+            amount: 0,
+            reason: 'Revision completa de retencion para el periodo',
+          },
+          benefitsReviewed: true,
+          reviewReason: 'Evidencia de asistencia con turno mayor a 24 horas pendiente',
+          manualConcepts: [],
+        })),
+      });
+    const blockedRevision = db
+      .select()
+      .from(payrollRunRevisions)
+      .where(
+        and(
+          eq(payrollRunRevisions.tenantId, tenantId),
+          eq(payrollRunRevisions.runId, run.id),
+          eq(payrollRunRevisions.revision, recalcBeforeCorrection.currentRevision)
+        )
+      )
+      .get();
+    expect(blockedRevision).toMatchObject({
+      status: 'blocked',
+      blockers: expect.arrayContaining(['attendance_shift_exceeds_max_duration']),
+    });
 
     // Corregir el turno a 8 horas reales
     const startWall = wallParts(startIso, tenantTimeZone);
@@ -791,7 +841,53 @@ describe('cierre administrativo de turnos de empleados (employeeShifts.closeForE
       .workforce.payroll.runs.preparation({ runId: run.id });
     const empAfter = prepAfterCorrection.employees.find(e => e.userId === cashier.id);
     expect(empAfter?.uncorrectedOverlongShiftIds).toEqual([]);
+    expect(empAfter?.attendanceBlockers).toEqual([]);
     expect(empAfter?.derivedWorkedSeconds).toBe(8 * 3600);
+
+    // Tras la correccion el recalculo se completa
+    const recalcAfterCorrection = await appRouter
+      .createCaller(admin.fresh())
+      .workforce.payroll.runs.recalculate({
+        runId: run.id,
+        expectedVersion: recalcBeforeCorrection.version,
+        authorityToken: prepAfterCorrection.authorityToken,
+        policyAcknowledged: true,
+        reason: 'Recalculo tras corregir el turno mayor a 24 horas',
+        employees: prepAfterCorrection.employees.map(emp => ({
+          userId: emp.userId,
+          payrollDays: null,
+          ordinaryWorkedSeconds: emp.derivedWorkedSeconds ?? 0,
+          employeeClassification: 'private_cst' as const,
+          holidayCalendarReviewed: true,
+          employeeRestDayReviewed: true,
+          contributionExemption: 'does_not_apply' as const,
+          contributionBaseAmount: (emp.derivedWorkedSeconds ?? 0) > 0 ? 80_000 : 0,
+          transportAssistance: 'does_not_apply' as const,
+          withholding: {
+            status: 'complete' as const,
+            amount: 0,
+            reason: 'Revision completa de retencion para el periodo',
+          },
+          benefitsReviewed: true,
+          reviewReason: 'Evidencia de asistencia corregida a ocho horas reales',
+          manualConcepts: [],
+        })),
+      });
+    const completedRevision = db
+      .select()
+      .from(payrollRunRevisions)
+      .where(
+        and(
+          eq(payrollRunRevisions.tenantId, tenantId),
+          eq(payrollRunRevisions.runId, run.id),
+          eq(payrollRunRevisions.revision, recalcAfterCorrection.currentRevision)
+        )
+      )
+      .get();
+    expect(completedRevision).toMatchObject({
+      status: 'complete',
+      blockers: [],
+    });
 
     // Caso de pausa ABIERTA iniciada a +30 h -> tambien permite rescate en earliestLegalCloseAt
     const cashierOpenBreak = await createActor('cashier');
@@ -1054,5 +1150,261 @@ describe('cierre administrativo de turnos de empleados (employeeShifts.closeForE
       earliestLegalCloseAt: new Date(Date.parse(activeShiftStart) + 1).toISOString(),
     });
     expect(randomUUID()).toBeTruthy();
+  });
+
+  it('resuelve correctamente la hora repetida de cambio de horario DST en rescate >24h y cierres normales', async () => {
+    const nyTenantId = nanoid();
+    const nyCompanyId = nanoid();
+    const nySiteId = nanoid();
+    const now = new Date().toISOString();
+    db.insert(tenants)
+      .values({
+        id: nyTenantId,
+        name: 'NY DST Tenant',
+        slug: `ny-dst-${nyTenantId.slice(0, 6)}`,
+        settings: {},
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(companies)
+      .values({
+        id: nyCompanyId,
+        tenantId: nyTenantId,
+        name: 'NY DST Co',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(sites)
+      .values({
+        id: nySiteId,
+        tenantId: nyTenantId,
+        companyId: nyCompanyId,
+        name: 'Sede NY',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.insert(tenantLocaleSettings)
+      .values({
+        tenantId: nyTenantId,
+        countryCode: 'US',
+        localeOverride: 'en-US',
+        timezoneOverride: 'America/New_York',
+        currencyOverride: 'USD',
+        version: 1,
+        updatedAt: now,
+      })
+      .run();
+
+    const nyAdmin = await createActor('admin', {
+      targetTenantId: nyTenantId,
+      targetSiteId: nySiteId,
+    });
+    const nyCashier1 = await createActor('cashier', {
+      targetTenantId: nyTenantId,
+      targetSiteId: nySiteId,
+    });
+    const nyCashier2 = await createActor('cashier', {
+      targetTenantId: nyTenantId,
+      targetSiteId: nySiteId,
+    });
+    const nyCashier3 = await createActor('cashier', {
+      targetTenantId: nyTenantId,
+      targetSiteId: nySiteId,
+    });
+
+    // 1. Escape hatch >24h con earliestLegalCloseAt en el segundo paso de la hora repetida (01:30:20 EST = 06:30:20Z)
+    const overlongShiftId = insertRawShift({
+      userId: nyCashier1.id,
+      targetTenantId: nyTenantId,
+      targetSiteId: nySiteId,
+      clockedInAt: '2026-10-30T14:00:00.000Z',
+    });
+    const fold1BreakEndIso = '2026-11-01T06:30:20.000Z';
+    insertRawBreak({
+      shiftId: overlongShiftId,
+      userId: nyCashier1.id,
+      targetTenantId: nyTenantId,
+      startedAt: '2026-11-01T06:00:00.000Z',
+      endedAt: fold1BreakEndIso,
+    });
+    const rescued = await appRouter.createCaller(nyAdmin.fresh()).employeeShifts.closeForEmployee({
+      employeeShiftId: overlongShiftId,
+      endDate: '2026-11-01',
+      endTime: '01:30',
+      reason: 'Cierre de rescate en segunda hora repetida de cambio de horario DST.',
+    });
+    expect(rescued.clockedOutAt).toBe(fold1BreakEndIso);
+    expect(rescued.requiresCorrection).toBe(true);
+
+    // 2. Turno normal iniciado en fold 0 (01:45 EDT = 05:45Z) y cerrado en fold 1 (01:15 EST = 06:15Z)
+    const normalFoldShiftId = insertRawShift({
+      userId: nyCashier2.id,
+      targetTenantId: nyTenantId,
+      targetSiteId: nySiteId,
+      clockedInAt: '2026-11-01T05:45:00.000Z',
+    });
+    const closedNormal = await appRouter
+      .createCaller(nyAdmin.fresh())
+      .employeeShifts.closeForEmployee({
+        employeeShiftId: normalFoldShiftId,
+        endDate: '2026-11-01',
+        endTime: '01:15',
+        reason: 'Cierre normal cruzando de 01:45 EDT a 01:15 EST en cambio de horario.',
+      });
+    expect(closedNormal.clockedOutAt).toBe('2026-11-01T06:15:00.000Z');
+    expect(closedNormal.requiresCorrection).toBe(false);
+
+    // 3. Turno normal con pausa en fold 0 (01:50 EDT = 05:50Z) cerrado en fold 1 (01:15 EST = 06:15Z)
+    const breakFoldShiftId = insertRawShift({
+      userId: nyCashier3.id,
+      targetTenantId: nyTenantId,
+      targetSiteId: nySiteId,
+      clockedInAt: '2026-11-01T04:00:00.000Z',
+    });
+    insertRawBreak({
+      shiftId: breakFoldShiftId,
+      userId: nyCashier3.id,
+      targetTenantId: nyTenantId,
+      startedAt: '2026-11-01T05:30:00.000Z',
+      endedAt: '2026-11-01T05:50:00.000Z',
+    });
+    const closedAfterFold0Break = await appRouter
+      .createCaller(nyAdmin.fresh())
+      .employeeShifts.closeForEmployee({
+        employeeShiftId: breakFoldShiftId,
+        endDate: '2026-11-01',
+        endTime: '01:15',
+        reason: 'Cierre en 01:15 EST tras pausa completada a las 01:50 EDT.',
+      });
+    expect(closedAfterFold0Break.clockedOutAt).toBe('2026-11-01T06:15:00.000Z');
+  });
+
+  it('completa la idempotencia en transaccion y revierte si cambia la identidad del actor o dispositivo', async () => {
+    expect(TRANSACTIONAL_COMPLETION_REQUIRED_KINDS.has('employeeShifts.closeForEmployee')).toBe(
+      true
+    );
+
+    const manager = await createActor('manager');
+    const cashier = await createActor('cashier');
+    db.update(devices)
+      .set({ activeUserId: manager.id, identityVersion: 1 })
+      .where(and(eq(devices.id, manager.deviceId), eq(devices.tenantId, tenantId)))
+      .run();
+
+    const startIso = '2026-08-21T13:00:00.000Z';
+    const closeWall = wallParts('2026-08-21T21:00:00.000Z', tenantTimeZone);
+    const shiftId = insertRawShift({ userId: cashier.id, clockedInAt: startIso });
+    const breakId = insertRawBreak({
+      shiftId,
+      userId: cashier.id,
+      startedAt: '2026-08-21T16:00:00.000Z',
+    });
+
+    // Cambio de identityVersion del dispositivo durante resolveTenantLocale -> revierte todo
+    const origResolve = tenantLocaleService.resolveTenantLocale;
+    const spy = vi
+      .spyOn(tenantLocaleService, 'resolveTenantLocale')
+      .mockImplementationOnce(async (...args) => {
+        const result = await origResolve(...args);
+        db.update(devices)
+          .set({ identityVersion: 2 })
+          .where(and(eq(devices.id, manager.deviceId), eq(devices.tenantId, tenantId)))
+          .run();
+        return result;
+      });
+    try {
+      await expect(
+        appRouter
+          .createCaller(manager.fresh({ sessionVersion: 1 }))
+          .employeeShifts.closeForEmployee({
+            employeeShiftId: shiftId,
+            endDate: closeWall.date,
+            endTime: closeWall.time,
+            reason: 'Intento que debe revertirse al cambiar identityVersion del dispositivo.',
+          })
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({ errorCode: 'AUTH_IDENTITY_CHANGED' }),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Turno y pausa deben seguir abiertos tras el rollback
+    const shiftAfterAbort = db
+      .select()
+      .from(employeeShifts)
+      .where(eq(employeeShifts.id, shiftId))
+      .get();
+    const breakAfterAbort = db
+      .select()
+      .from(employeeShiftBreaks)
+      .where(eq(employeeShiftBreaks.id, breakId))
+      .get();
+    expect(shiftAfterAbort?.clockedOutAt).toBeNull();
+    expect(breakAfterAbort?.endedAt).toBeNull();
+
+    // Replay con el mismo sobre devuelve el resultado cacheado en lugar de ALREADY_CLOSED
+    const sharedEnvelope = {
+      operationId: randomUUID(),
+      idempotencyKey: randomUUID(),
+      clientCreatedAt: new Date().toISOString(),
+    };
+    const first = await appRouter
+      .createCaller(manager.fresh({ sessionVersion: 1, envelope: sharedEnvelope }))
+      .employeeShifts.closeForEmployee({
+        employeeShiftId: shiftId,
+        endDate: closeWall.date,
+        endTime: closeWall.time,
+        reason: 'Cierre administrativo con reintento idempotente del mismo sobre.',
+      });
+    const replay = await appRouter
+      .createCaller(manager.fresh({ sessionVersion: 1, envelope: sharedEnvelope }))
+      .employeeShifts.closeForEmployee({
+        employeeShiftId: shiftId,
+        endDate: closeWall.date,
+        endTime: closeWall.time,
+        reason: 'Cierre administrativo con reintento idempotente del mismo sobre.',
+      });
+    expect(replay).toEqual(first);
+  });
+
+  it('oculta turnos abiertos de otras sedes en users.list y users.update para terminales emparejadas', async () => {
+    const unpairedAdmin = await createActor('admin');
+    const pairedAdminA = await createActor('admin', { pairedSiteId: siteId });
+    const cashierSiteB = await createActor('cashier', { targetSiteId: secondSiteId });
+
+    insertRawShift({
+      userId: cashierSiteB.id,
+      targetSiteId: secondSiteId,
+      clockedInAt: '2026-08-22T13:00:00.000Z',
+    });
+
+    // Admin sin sede emparejada si ve el turno de la sede B
+    const listedUnpaired = await appRouter.createCaller(unpairedAdmin.fresh()).users.list({
+      page: 1,
+      perPage: 50,
+      search: cashierSiteB.email,
+    });
+    expect(listedUnpaired.items[0]?.openShift?.siteId).toBe(secondSiteId);
+
+    // Terminal emparejada a sede A recibe openShift: null tanto en users.list como en users.update
+    const listedPaired = await appRouter.createCaller(pairedAdminA.fresh()).users.list({
+      page: 1,
+      perPage: 50,
+      search: cashierSiteB.email,
+    });
+    expect(listedPaired.items[0]?.openShift).toBeNull();
+
+    const updatedPaired = await appRouter.createCaller(pairedAdminA.fresh()).users.update({
+      id: cashierSiteB.id,
+      isActive: false,
+    });
+    expect(updatedPaired.isActive).toBe(false);
+    expect(updatedPaired.openShift).toBeNull();
   });
 });

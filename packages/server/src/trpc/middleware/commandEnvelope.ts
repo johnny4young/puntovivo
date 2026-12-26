@@ -89,6 +89,7 @@ export const TRANSACTIONAL_COMPLETION_REQUIRED_KINDS = new Set([
   'workforce.availability.void',
   'workforce.timeOff.create',
   'workforce.timeOff.advance',
+  'employeeShifts.closeForEmployee',
   'employeeShifts.schedule.create',
   'employeeShifts.schedule.update',
   'employeeShifts.schedule.cancel',

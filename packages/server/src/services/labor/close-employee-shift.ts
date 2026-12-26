@@ -1,4 +1,4 @@
-import type { UserRole } from '@puntovivo/shared/roles';
+import { MANAGER_OR_ADMIN_ROLES, type UserRole } from '@puntovivo/shared/roles';
 import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
@@ -6,9 +6,11 @@ import {
   employeeShiftBreaks,
   employeeShifts,
   sites,
+  tenants,
   users,
 } from '../../db/schema.js';
 import { throwServerError } from '../../lib/errorCodes.js';
+import type { CriticalCommandContext } from '../../trpc/middleware/commandEnvelope.js';
 import type { CloseEmployeeShiftForEmployeeInput } from '../../trpc/schemas/employeeShifts.js';
 import { writeAuditLog } from '../audit-logs.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
@@ -19,13 +21,14 @@ import {
   throwCashSessionOpen,
 } from './attendance-state.js';
 import { managerCanTarget, MAX_SHIFT_DURATION_MS } from './scheduled-shift-policy.js';
-import { zonedWallTimeToIso } from './timezone.js';
+import { zonedWallTimeCandidatesMs } from './timezone.js';
 
 interface AdminCloseContext {
   db: DatabaseInstance;
   tenantId: string;
   actor: { id: string; role: UserRole };
   operationId: string;
+  completeInTransaction: CriticalCommandContext['completeInTransaction'];
 }
 
 const targetShiftSelection = {
@@ -39,12 +42,17 @@ const targetShiftSelection = {
   clockedOutAt: employeeShifts.clockedOutAt,
 } as const;
 
-function resolveCloseMinuteStartMs(endDate: string, endTime: string, timeZone: string): number {
+function resolveCloseMinuteCandidatesMs(
+  endDate: string,
+  endTime: string,
+  timeZone: string
+): number[] {
   try {
-    const iso = zonedWallTimeToIso(endDate, endTime, timeZone);
-    const ms = Date.parse(iso);
-    if (!Number.isFinite(ms)) throw new Error('Invalid instant');
-    return ms;
+    const candidates = zonedWallTimeCandidatesMs(endDate, endTime, timeZone);
+    if (candidates.length === 0 || candidates.some(ms => !Number.isFinite(ms))) {
+      throw new Error('Invalid instant');
+    }
+    return candidates;
   } catch {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
@@ -52,6 +60,49 @@ function resolveCloseMinuteStartMs(endDate: string, endTime: string, timeZone: s
       message: 'The shift close date and time are not valid in the business time zone.',
     });
   }
+}
+
+/**
+ * Pick the earliest legal UTC close instant among wall-time candidates (one on
+ * ordinary minutes, two on DST fall-back repeated minutes), applying exact
+ * sub-minute clamping when `earliestLegalCloseMs` falls inside a candidate minute.
+ */
+function selectCloseInstantMs(
+  candidatesMs: readonly number[],
+  bounds: {
+    clockedInMs: number;
+    nowMs: number;
+    earliestLegalCloseMs: number;
+  }
+): number {
+  const { clockedInMs, nowMs, earliestLegalCloseMs } = bounds;
+  const maxStandardCloseMs = clockedInMs + MAX_SHIFT_DURATION_MS;
+  const isOverlongEscape = earliestLegalCloseMs > maxStandardCloseMs;
+
+  const effectiveCandidates = candidatesMs.map(minuteStartMs =>
+    minuteStartMs <= earliestLegalCloseMs &&
+    earliestLegalCloseMs <= minuteStartMs + 59_999 &&
+    earliestLegalCloseMs <= nowMs
+      ? earliestLegalCloseMs
+      : minuteStartMs
+  );
+
+  for (const candidateMs of effectiveCandidates) {
+    if (
+      candidateMs > clockedInMs &&
+      candidateMs <= nowMs &&
+      candidateMs >= earliestLegalCloseMs &&
+      (candidateMs - clockedInMs <= MAX_SHIFT_DURATION_MS ||
+        (isOverlongEscape && candidateMs === earliestLegalCloseMs))
+    ) {
+      return candidateMs;
+    }
+  }
+
+  return (
+    effectiveCandidates.find(candidateMs => candidateMs > clockedInMs && candidateMs <= nowMs) ??
+    effectiveCandidates[0]!
+  );
 }
 
 function throwShiftNotFound(): never {
@@ -87,18 +138,45 @@ export async function closeEmployeeShiftForEmployee(
   input: CloseEmployeeShiftForEmployeeInput
 ) {
   const locale = await resolveTenantLocale(context.db, context.tenantId);
-  const minuteStartMs = resolveCloseMinuteStartMs(input.endDate, input.endTime, locale.timezone);
+  const candidateMinutesMs = resolveCloseMinuteCandidatesMs(
+    input.endDate,
+    input.endTime,
+    locale.timezone
+  );
   const reason = input.reason.trim();
 
-  let outcome: {
-    shiftId: string;
-    closedBreakId: string | null;
-    requiresCorrection: boolean;
-  };
-
   try {
-    outcome = context.db.transaction(
+    return context.db.transaction(
       tx => {
+        const actorRow = tx
+          .select({ role: users.role })
+          .from(users)
+          .where(
+            and(
+              eq(users.tenantId, context.tenantId),
+              eq(users.id, context.actor.id),
+              eq(users.isActive, true)
+            )
+          )
+          .get();
+        const tenantRow = tx
+          .select({ id: tenants.id })
+          .from(tenants)
+          .where(and(eq(tenants.id, context.tenantId), eq(tenants.isActive, true)))
+          .get();
+        if (
+          !tenantRow ||
+          !actorRow ||
+          actorRow.role !== context.actor.role ||
+          !MANAGER_OR_ADMIN_ROLES.some(role => role === actorRow.role)
+        ) {
+          throwServerError({
+            trpcCode: 'UNAUTHORIZED',
+            errorCode: 'AUTH_IDENTITY_CHANGED',
+            message: 'The authenticated user or device changed while this command was running',
+          });
+        }
+
         const shift = tx
           .select(targetShiftSelection)
           .from(employeeShifts)
@@ -196,15 +274,11 @@ export async function closeEmployeeShiftForEmployee(
           latestCashSessionClosedAt,
         });
 
-        // Sub-minute clamp: align to the exact earliest legal instant only when it
-        // falls inside the chosen minute and is not in the future, avoiding pushing
-        // a valid < 24 h close past MAX_SHIFT_DURATION_MS.
-        const clockedOutMs =
-          minuteStartMs <= earliestLegalCloseMs &&
-          earliestLegalCloseMs <= minuteStartMs + 59_999 &&
-          earliestLegalCloseMs <= nowMs
-            ? earliestLegalCloseMs
-            : minuteStartMs;
+        const clockedOutMs = selectCloseInstantMs(candidateMinutesMs, {
+          clockedInMs,
+          nowMs,
+          earliestLegalCloseMs,
+        });
 
         if (clockedOutMs <= clockedInMs || clockedOutMs > nowMs) {
           throwWindowInvalid('The shift close time must be after clock-in and not in the future.');
@@ -357,11 +431,33 @@ export async function closeEmployeeShiftForEmployee(
           operationId: context.operationId,
         });
 
-        return {
-          shiftId: shift.id,
+        const closed = tx
+          .select(employeeShiftSelection)
+          .from(employeeShifts)
+          .innerJoin(
+            sites,
+            and(eq(employeeShifts.siteId, sites.id), eq(sites.tenantId, context.tenantId))
+          )
+          .where(
+            and(eq(employeeShifts.id, shift.id), eq(employeeShifts.tenantId, context.tenantId))
+          )
+          .get();
+        if (!closed?.clockedOutAt) {
+          throwServerError({
+            trpcCode: 'INTERNAL_SERVER_ERROR',
+            errorCode: 'EMPLOYEE_SHIFT_PERSIST_FAILED',
+            message: 'The closed shift record could not be reloaded.',
+            details: { shiftId: shift.id, operation: 'admin_close' },
+          });
+        }
+
+        const response = {
+          ...closed,
           closedBreakId: openBreak?.id ?? null,
           requiresCorrection: exceededMaxDurationException,
         };
+        context.completeInTransaction(tx as unknown as DatabaseInstance, response);
+        return response;
       },
       { behavior: 'immediate' }
     );
@@ -385,30 +481,4 @@ export async function closeEmployeeShiftForEmployee(
     }
     throw error;
   }
-
-  const closed = context.db
-    .select(employeeShiftSelection)
-    .from(employeeShifts)
-    .innerJoin(
-      sites,
-      and(eq(employeeShifts.siteId, sites.id), eq(sites.tenantId, context.tenantId))
-    )
-    .where(
-      and(eq(employeeShifts.id, outcome.shiftId), eq(employeeShifts.tenantId, context.tenantId))
-    )
-    .get();
-  if (!closed?.clockedOutAt) {
-    throwServerError({
-      trpcCode: 'INTERNAL_SERVER_ERROR',
-      errorCode: 'EMPLOYEE_SHIFT_PERSIST_FAILED',
-      message: 'The closed shift record could not be reloaded.',
-      details: { shiftId: outcome.shiftId, operation: 'admin_close' },
-    });
-  }
-
-  return {
-    ...closed,
-    closedBreakId: outcome.closedBreakId,
-    requiresCorrection: outcome.requiresCorrection,
-  };
 }

@@ -198,6 +198,7 @@
       "attendance_evidence_incomplete": "Attendance contains an open, overlapping or incomplete record",
       "attendance_evidence_overlaps": "Corrected attendance intervals overlap and would count time twice",
       "attendance_evidence_limit_exceeded": "Attendance evidence exceeds the bounded review limit",
+      "attendance_shift_exceeds_max_duration": "Attendance includes an uncorrected shift exceeding 24 hours",
       "attendance_seconds_mismatch": "Reviewed hours do not match authoritative attendance",
       "adjustment_requires_zero_automatic_base": "An adjustment must keep the automatic base at zero",
       "adjustment_manual_concept_required": "An adjustment needs a nonzero reviewed manual concept",

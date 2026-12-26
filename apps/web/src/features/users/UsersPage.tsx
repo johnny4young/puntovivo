@@ -453,6 +453,8 @@ export function UsersPage() {
   });
   const updateMutation = useCriticalMutation('users.update', {
     onSuccess: async (data, variables) => {
+      const previousUser = users.find(item => item.id === variables.id);
+      const wasDeactivated = previousUser?.isActive === true && variables.isActive === false;
       await utils.users.list.invalidate();
       await utils.auth.recoveryCodeStatus.invalidate();
       setIsUserModalOpen(false);
@@ -469,13 +471,13 @@ export function UsersPage() {
         await logout();
         return;
       }
-      if (variables.isActive === false && data.openShift !== null) {
+      if (wasDeactivated && data.openShift !== null) {
         if (data.openShift.hasOpenCashSession) {
           toast.warning({
             title: t('schedule:attendance.adminClose.usersDeactivatedCashSession'),
           });
         } else {
-          const targetName = users.find(item => item.id === variables.id)?.name ?? data.name ?? '';
+          const targetName = data.name ?? previousUser?.name ?? '';
           toast.warning({
             title: t('schedule:attendance.adminClose.usersDeactivatedOpenShift'),
           });

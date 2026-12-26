@@ -21,7 +21,7 @@ const idleMutation = {
 };
 let updateOptions: {
   onSuccess?: (
-    data: { openShift: Record<string, unknown> | null },
+    data: { name?: string; openShift: Record<string, unknown> | null },
     variables: { id: string; isActive?: boolean }
   ) => Promise<void> | void;
 } | null = null;
@@ -289,5 +289,76 @@ describe('UsersPage', () => {
     });
     expect(toastMocks.warning).toHaveBeenCalled();
     expect(screen.queryByText(/Cerrar turno · Ana Caja/)).not.toBeInTheDocument();
+  });
+
+  it('no dispara aviso de desactivacion ni abre el modal al editar un usuario ya inactivo con turno abierto', async () => {
+    usersItems = [
+      {
+        id: 'cashier-1',
+        name: 'Ana Caja',
+        email: 'ana@example.com',
+        role: 'cashier',
+        isActive: false,
+        hasPin: false,
+        openShift: {
+          id: 'shift-1',
+          siteId: 'site-1',
+          siteName: 'Sede Centro',
+          clockedInAt: '2026-08-10T13:00:00.000Z',
+          hasOpenBreak: false,
+          openBreakStartedAt: null,
+          hasOpenCashSession: false,
+          earliestLegalCloseAt: '2026-08-10T13:00:00.001Z',
+        },
+      },
+    ];
+
+    render(<UsersPage />);
+
+    await act(async () => {
+      await updateOptions?.onSuccess?.(
+        { name: 'Ana Editada', openShift: usersItems[0]!.openShift as Record<string, unknown> },
+        { id: 'cashier-1', isActive: false }
+      );
+    });
+
+    expect(toastMocks.success).toHaveBeenCalled();
+    expect(toastMocks.warning).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Cerrar turno ·/)).not.toBeInTheDocument();
+  });
+
+  it('usa el nombre actualizado devuelto por el servidor al abrir el modal tras desactivar y renombrar', async () => {
+    usersItems = [
+      {
+        id: 'cashier-1',
+        name: 'Ana Caja',
+        email: 'ana@example.com',
+        role: 'cashier',
+        isActive: true,
+        hasPin: false,
+        openShift: {
+          id: 'shift-1',
+          siteId: 'site-1',
+          siteName: 'Sede Centro',
+          clockedInAt: '2026-08-10T13:00:00.000Z',
+          hasOpenBreak: false,
+          openBreakStartedAt: null,
+          hasOpenCashSession: false,
+          earliestLegalCloseAt: '2026-08-10T13:00:00.001Z',
+        },
+      },
+    ];
+
+    render(<UsersPage />);
+
+    await act(async () => {
+      await updateOptions?.onSuccess?.(
+        { name: 'Ana Renombrada', openShift: usersItems[0]!.openShift as Record<string, unknown> },
+        { id: 'cashier-1', isActive: false }
+      );
+    });
+
+    expect(toastMocks.warning).toHaveBeenCalled();
+    expect(await screen.findByText(/Cerrar turno · Ana Renombrada/)).toBeInTheDocument();
   });
 });
