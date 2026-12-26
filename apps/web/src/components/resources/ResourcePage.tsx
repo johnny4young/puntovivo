@@ -17,6 +17,8 @@ interface ResourcePageProps<TData extends RowData> {
    * pasarla puntualmente.
    */
   description?: string;
+  /** Optional contextual notice rendered between the page header and table card. */
+  notice?: ReactNode;
   action: ReactNode;
   columns: DataTableColumnDef<TData>[];
   data: TData[];
@@ -62,6 +64,7 @@ export function ResourcePage<TData extends RowData>({
   title,
   headingLevel = 1,
   description,
+  notice,
   action,
   columns,
   data,
@@ -94,6 +97,8 @@ export function ResourcePage<TData extends RowData>({
         </div>
         <div className="page-header-actions">{action}</div>
       </div>
+
+      {notice}
 
       <div className="card p-6">
         {isLoading && <TableLoadingState message={loadingMessage} />}

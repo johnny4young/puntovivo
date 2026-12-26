@@ -61,4 +61,9 @@ export interface ResolvedLine {
    * predates the units foundation and carries no code.
    */
   unitStandardCode: string | null;
+  /**
+   * Frozen scaling factor into `unitStandardCode` (e.g. 0.5 when a 500 g
+   * commercial pound emits `KGM`). Null/undefined means unscaled (factor 1).
+   */
+  unitFiscalFactor?: number | null | undefined;
 }

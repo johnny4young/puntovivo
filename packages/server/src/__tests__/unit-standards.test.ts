@@ -3,11 +3,14 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+  AVOIRDUPOIS_POUND_GRAMS,
   DEFAULT_UNIT_STANDARD_CODE,
+  METRIC_POUND_GRAMS,
   dimensionsAreCoherent,
   inferUnitDimension,
   lookupUnitStandard,
   normalizeUnitKey,
+  resolveFiscalUnitForLine,
   resolveUnitStandardCode,
 } from '../services/units/unit-standards.js';
 
@@ -87,5 +90,39 @@ describe('dimensionsAreCoherent', () => {
   it('rejects mixing incompatible physical dimensions (mass + length)', () => {
     expect(dimensionsAreCoherent(['mass', 'length'])).toBe(false);
     expect(dimensionsAreCoherent(['volume', 'mass'])).toBe(false);
+  });
+});
+
+describe('estándar de libra según país y resolución fiscal', () => {
+  it('resuelve LB a 500 g sin código LBR en Colombia y en respaldo COP, y a 453.59237 g fuera de Colombia', () => {
+    expect(lookupUnitStandard('LB', { countryCode: 'CO' })).toEqual({
+      dimension: 'mass',
+      standardCode: null,
+      referenceFactor: METRIC_POUND_GRAMS,
+    });
+    expect(
+      lookupUnitStandard('LIBRA', { countryCode: 'US', currency: 'COP', isFallback: true })
+    ).toEqual({
+      dimension: 'mass',
+      standardCode: null,
+      referenceFactor: METRIC_POUND_GRAMS,
+    });
+    expect(lookupUnitStandard('LB', { countryCode: 'MX' })).toEqual({
+      dimension: 'mass',
+      standardCode: 'LBR',
+      referenceFactor: AVOIRDUPOIS_POUND_GRAMS,
+    });
+    expect(lookupUnitStandard('LBI', { countryCode: 'CO' })).toEqual({
+      dimension: 'mass',
+      standardCode: 'LBR',
+      referenceFactor: AVOIRDUPOIS_POUND_GRAMS,
+    });
+  });
+
+  it('convierte la libra de 500 g a 0.5 KGM y mantiene resolveUnitStandardCode neutral', () => {
+    expect(
+      resolveFiscalUnitForLine({ dimension: 'mass', standardCode: null, referenceFactor: 500 })
+    ).toEqual({ standardCode: 'KGM', fiscalFactor: 0.5 });
+    expect(resolveUnitStandardCode({ abbreviation: 'LB', standardCode: null })).toBe('LBR');
   });
 });

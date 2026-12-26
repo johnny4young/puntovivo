@@ -42,6 +42,8 @@ export interface RenderSaleItem {
   name: string;
   sku?: string | null;
   qty: number;
+  /** Optional UN/ECE unit code from fiscal_document_items for physical measure suffixes. */
+  unitCode?: string | null;
   unitPrice: number;
   taxPercent: number;
   discount: number;

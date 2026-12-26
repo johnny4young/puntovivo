@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { dianIdentifierName } from '@puntovivo/shared/dian-identifier';
+import { roundQuantity } from '@puntovivo/shared/unit-math';
 import { roundMoney } from '../../../../lib/money.js';
 import {
   DIAN_DEE_NC_CORRECTION_CONCEPTS,
@@ -341,6 +342,19 @@ function escapeXml(value: unknown): string {
 
 function amount(value: number): string {
   return roundMoney(value).toFixed(2);
+}
+
+/**
+ * Format unit `PriceAmount` to 2 decimals when cent-clean, or up to 6 trimmed
+ * decimals when scaled unit factors produce repeating decimals (DIAN UBL 2.1).
+ */
+function priceAmount(value: number): string {
+  const rounded6 = roundQuantity(value, 6);
+  const rounded2 = roundMoney(value);
+  if (Math.abs(rounded6 - rounded2) < 1e-9) {
+    return rounded2.toFixed(2);
+  }
+  return rounded6.toFixed(6).replace(/0+$/, '');
 }
 
 function taxName(code: string): string {
@@ -937,7 +951,7 @@ export function buildColombiaUbl21DraftXml(
     .map(line => {
       const lineExtension = roundMoney(line.lineTotal - line.taxAmount);
       const baseUnitPrice =
-        line.quantity > 0 ? roundMoney((lineExtension + line.discountAmount) / line.quantity) : 0;
+        line.quantity > 0 ? (lineExtension + line.discountAmount) / line.quantity : 0;
       const allowance =
         line.discountAmount > 0
           ? `<cac:AllowanceCharge><cbc:ID>1</cbc:ID><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:Amount currencyID="${currency}">${amount(line.discountAmount)}</cbc:Amount></cac:AllowanceCharge>`
@@ -946,7 +960,7 @@ export function buildColombiaUbl21DraftXml(
       // The UBL schema orders these two differently on invoice and note lines.
       const allowanceAndTax =
         shape.line === 'InvoiceLine' ? allowance + taxTotal : taxTotal + allowance;
-      return `<cac:${shape.line}><cbc:ID>${line.lineNumber}</cbc:ID><cbc:${shape.quantity} unitCode="${escapeXml(line.unitMeasureCode)}">${escapeXml(line.quantity)}</cbc:${shape.quantity}><cbc:LineExtensionAmount currencyID="${currency}">${amount(lineExtension)}</cbc:LineExtensionAmount>${allowanceAndTax}<cac:Item><cbc:Description>${escapeXml(line.productName)}</cbc:Description>${line.productSku ? `<cac:SellersItemIdentification><cbc:ID>${escapeXml(line.productSku)}</cbc:ID></cac:SellersItemIdentification>` : ''}</cac:Item><cac:Price><cbc:PriceAmount currencyID="${currency}">${amount(baseUnitPrice)}</cbc:PriceAmount><cbc:BaseQuantity unitCode="${escapeXml(line.unitMeasureCode)}">1</cbc:BaseQuantity></cac:Price></cac:${shape.line}>`;
+      return `<cac:${shape.line}><cbc:ID>${line.lineNumber}</cbc:ID><cbc:${shape.quantity} unitCode="${escapeXml(line.unitMeasureCode)}">${escapeXml(line.quantity)}</cbc:${shape.quantity}><cbc:LineExtensionAmount currencyID="${currency}">${amount(lineExtension)}</cbc:LineExtensionAmount>${allowanceAndTax}<cac:Item><cbc:Description>${escapeXml(line.productName)}</cbc:Description>${line.productSku ? `<cac:SellersItemIdentification><cbc:ID>${escapeXml(line.productSku)}</cbc:ID></cac:SellersItemIdentification>` : ''}</cac:Item><cac:Price><cbc:PriceAmount currencyID="${currency}">${priceAmount(baseUnitPrice)}</cbc:PriceAmount><cbc:BaseQuantity unitCode="${escapeXml(line.unitMeasureCode)}">1</cbc:BaseQuantity></cac:Price></cac:${shape.line}>`;
     })
     .join('');
 

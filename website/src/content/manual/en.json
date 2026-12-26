@@ -1500,6 +1500,11 @@
           "id": "carniceria-faq-lotes-vencidos",
           "q": "What happens if a customer returns a perishable item or a lot expires?",
           "a": "Expired or blocked lots are never returned to sellable inventory through a return, preventing unsafe merchandise from re-entering checkout."
+        },
+        {
+          "id": "carniceria-faq-libra-500g",
+          "q": "How many grams is a pound in Colombia and how does it appear on electronic invoices?",
+          "a": "In Colombia the commercial pound is 500 g (Law 33 of 1905). You can inspect or edit any unit's equivalence under Settings → Units (in the advanced Reference equivalence field). To comply with DIAN's UN/ECE Rec 20 catalog, electronic invoices and fiscal receipts declare kilograms (0.5 KGM per 500 g pound) while keeping the exact line total charged. If you need the 453.592 g international pound, create or keep it as Libra inglesa (LBI). After switching an existing pound from 453.592 g to 500 g, review prices, stock, and per-product unit equivalences (for example, 0.5 for LB on KG-based products)."
         }
       ],
       "check": "Test real printed labels from your scale before opening a shift, and verify transformation recipes with a sample batch first.",

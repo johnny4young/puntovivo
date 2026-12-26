@@ -1516,6 +1516,11 @@
           "id": "carniceria-faq-lotes-vencidos",
           "q": "¿Qué sucede si un cliente devuelve un producto perecedero o un lote ya venció?",
           "a": "Los lotes vencidos o bloqueados no vuelven a estar disponibles para venta mediante una devolución, evitando que mercancía no apta regrese al mostrador."
+        },
+        {
+          "id": "carniceria-faq-libra-500g",
+          "q": "¿Cuánto equivale una libra en Colombia y cómo aparece en la factura electrónica?",
+          "a": "En Colombia la libra comercial equivale a 500 g (Ley 33 de 1905). Puede revisar o editar la equivalencia en Configuración → Unidades (opción avanzada Equivalencia de referencia). Para cumplir con el catálogo UN/ECE Rec 20 exigido por la DIAN, las facturas electrónicas y los recibos fiscales declaran kilogramos (0,5 KGM por cada libra de 500 g) conservando el mismo total cobrado. Si necesita la libra internacional de 453,592 g, créela o consérvela como Libra inglesa (LBI). Si actualiza una libra existente de 453,592 g a 500 g, revise después los precios, existencias y equivalencias por producto (por ejemplo, 0,5 para LB en productos cuya unidad base es KG)."
         }
       ],
       "check": "Confirme el formato real de códigos impresos por su balanza con varias pruebas antes de abrir turno. Las recetas y unidades deben probarse con un movimiento de ejemplo.",

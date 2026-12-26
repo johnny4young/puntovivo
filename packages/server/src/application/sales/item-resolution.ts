@@ -54,6 +54,7 @@ import {
   summarizeTaxComponents,
   type TaxComponentSnapshot,
 } from '../../services/tax-components.js';
+import { resolveFiscalUnitForLine } from '../../services/units/unit-standards.js';
 import { resolveTenantLocale } from '../../services/tenant-locale.js';
 
 /** One priced, stock-validated cart line ready for persistence. */
@@ -72,6 +73,8 @@ export interface ResolvedSaleItem {
   catalogUnitPrices: { price: number; price2: number; price3: number };
   /** UN/ECE code of the unit at sale time, frozen onto the line. */
   unitStandardCode: string | null;
+  /** Sale-time fiscal scaling factor (e.g. 0.5 for 500 g LB -> KGM), null when unscaled. */
+  unitFiscalFactor: number | null;
   productName: string;
   productSku: string;
   categoryId: string | null;
@@ -312,6 +315,8 @@ export async function resolveSaleItems(
       // Frozen onto the sale line so later catalog edits never
       // change what an emitted document (or its credit note) declares.
       standardCode: units.standardCode,
+      unitDimension: units.dimension,
+      unitReferenceFactor: units.referenceFactor,
       unitName: units.name,
       unitAbbreviation: units.abbreviation,
       isActive: units.isActive,
@@ -529,6 +534,12 @@ export async function resolveSaleItems(
       ),
     };
 
+    const fiscalUnit = resolveFiscalUnitForLine({
+      dimension: assignment.unitDimension,
+      standardCode: assignment.standardCode,
+      referenceFactor: assignment.unitReferenceFactor,
+    });
+
     rows.push({
       id: nanoid(),
       productId: item.productId,
@@ -556,7 +567,8 @@ export async function resolveSaleItems(
       // discount - so the detector tolerates both prices.
       retailUnitPrice: roundMoney(assignment.price + modifierAmount),
       catalogUnitPrices,
-      unitStandardCode: assignment.standardCode ?? null,
+      unitStandardCode: fiscalUnit.standardCode,
+      unitFiscalFactor: fiscalUnit.fiscalFactor === 1 ? null : fiscalUnit.fiscalFactor,
       productName: product.name,
       productSku: product.sku,
       categoryId: product.categoryId,
