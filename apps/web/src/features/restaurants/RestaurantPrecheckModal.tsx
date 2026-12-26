@@ -37,6 +37,7 @@ interface PrecheckPrintDoc {
     total: number;
     promotionDiscountAmount?: number;
     promotions?: Array<{
+      promotionId?: string;
       name: string;
       discountAmount: number;
     }>;
@@ -261,7 +262,7 @@ export function RestaurantPrecheckModal({
                       </p>
                     )}
                     {(item.promotions ?? []).map(promo => (
-                      <p key={promo.name} className="text-xs font-medium text-success-700">
+                      <p key={promo.promotionId} className="text-xs font-medium text-success-700">
                         {t('restaurants:precheck.itemPromo', {
                           name: promo.name,
                           amount: formatCurrency(promo.discountAmount),

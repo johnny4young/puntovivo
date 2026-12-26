@@ -1248,26 +1248,41 @@ export function quotePromotions(
       (firstFefoLot !== null &&
         (lotRemainders.get(firstFefoLot.id) ?? 0) + 1e-9 >= line.normalizedQuantity);
 
-    baseCandidates[i] = sortedRules.filter(rule => {
-      if (!isRuleActiveAt(rule, lineInstant, timezone)) return false;
-      if (rule.customerId && rule.customerId !== lineCustomerId) return false;
-      if (rule.productId && rule.productId !== line.productId) return false;
-      if (rule.categoryId && rule.categoryId !== line.categoryId) return false;
-      if (rule.ruleKind === 'nxm') {
-        if (!rule.buyQuantity || !rule.payQuantity || rule.buyQuantity <= rule.payQuantity) {
-          return false;
-        }
-      }
-      if (rule.ruleKind === 'fixed_amount' && !(rule.discountAmount && rule.discountAmount > 0)) {
-        return false;
-      }
-      if (rule.source === 'expiry') {
-        if (pharmacyProductIds.has(line.productId)) return false;
-        if (!line.tracksLots || !rule.sourceLotId) return false;
-        if (!firstLotCoversLine || qualifyingLotId !== rule.sourceLotId) return false;
-      }
-      return true;
-    });
+    const manualRate = normalizeRate(line.manualDiscountRate);
+    const payableBase =
+      line.frozenDraftTotals !== undefined
+        ? line.frozenDraftTotals.lineTotal
+        : roundMoney(roundMoney(line.unitPrice * line.quantity) * (1 - manualRate / 100));
+    const isPayableLine =
+      line.quantity > 0 && line.unitPrice > 0 && manualRate < 100 && payableBase > 0;
+
+    // Exclude complimentary/zero-payable lines from promotion pools so they
+    // neither steal cheapest-unit NxM slots nor satisfy minQuantity thresholds.
+    baseCandidates[i] = isPayableLine
+      ? sortedRules.filter(rule => {
+          if (!isRuleActiveAt(rule, lineInstant, timezone)) return false;
+          if (rule.customerId && rule.customerId !== lineCustomerId) return false;
+          if (rule.productId && rule.productId !== line.productId) return false;
+          if (rule.categoryId && rule.categoryId !== line.categoryId) return false;
+          if (rule.ruleKind === 'nxm') {
+            if (!rule.buyQuantity || !rule.payQuantity || rule.buyQuantity <= rule.payQuantity) {
+              return false;
+            }
+          }
+          if (
+            rule.ruleKind === 'fixed_amount' &&
+            !(rule.discountAmount && rule.discountAmount > 0)
+          ) {
+            return false;
+          }
+          if (rule.source === 'expiry') {
+            if (pharmacyProductIds.has(line.productId)) return false;
+            if (!line.tracksLots || !rule.sourceLotId) return false;
+            if (!firstLotCoversLine || qualifyingLotId !== rule.sourceLotId) return false;
+          }
+          return true;
+        })
+      : [];
 
     // Advance the same virtual FEFO cursor the sale transaction will use so a
     // second line cannot reuse one lot's promotional stock.
@@ -1381,7 +1396,7 @@ export function quotePromotions(
   type OpenLineState = {
     settled: false;
     selectedIds: Set<string>;
-    hasSplitResidue: boolean;
+    usesExactTargetTotal: boolean;
     effectiveDiscountRate: number;
     before: {
       lineBase: number;
@@ -1443,7 +1458,7 @@ export function quotePromotions(
     return {
       settled: false,
       selectedIds: new Set(selected.map(rule => rule.id)),
-      hasSplitResidue,
+      usesExactTargetTotal: hasSplitResidue,
       effectiveDiscountRate: manualRate,
       before,
       applications: [],
@@ -1507,7 +1522,8 @@ export function quotePromotions(
     const nextRate = normalizeRate(
       100 - ((100 - state.effectiveDiscountRate) * (100 - ruleRatePct)) / 100
     );
-    const after = state.hasSplitResidue
+    const useExactTarget = state.usesExactTargetTotal || exactTargetOff !== undefined;
+    const after = useExactTarget
       ? scaleLineToTargetTotal(
           line.taxComponents,
           exactTargetOff !== undefined
@@ -1521,6 +1537,9 @@ export function quotePromotions(
           discountPercent: nextRate,
           priceIncludesTax: args.priceIncludesTax,
         });
+    if (exactTargetOff !== undefined) {
+      state.usesExactTargetTotal = true;
+    }
     const discountAmount = roundMoney(Math.max(0, state.before.lineTotal - after.lineTotal));
     if (discountAmount > 0) {
       const snapshotPct =

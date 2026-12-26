@@ -2,7 +2,6 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
-  cashSessions,
   inventoryLots,
   products,
   restaurantCheckLines,
@@ -34,6 +33,7 @@ import {
   type ResolvedSaleCustomer,
 } from './item-resolution.js';
 import { quoteResolvedSalePromotions } from './promotion-pricing.js';
+import { resolveDraftSiteEvidence } from './draft-site.js';
 import { resolveTenantBusinessClock } from '../../services/pharmacy/business-clock.js';
 
 export interface PromotionQuoteContext {
@@ -99,6 +99,7 @@ interface QuoteSaleScopeEntry {
   settled: boolean;
   includeInOutput: boolean;
   customerId: string | null;
+  discountAmount?: number | undefined;
 }
 
 function quotePersistedSalesScope(
@@ -424,7 +425,7 @@ function quotePersistedSalesScope(
     }
   }
 
-  return quotePromotions(db, {
+  const quote = quotePromotions(db, {
     tenantId: args.tenantId,
     siteId: args.siteId,
     customerId: args.primaryCustomerId,
@@ -435,6 +436,42 @@ function quotePersistedSalesScope(
     ...(args.businessDate ? { businessDate: args.businessDate } : {}),
     ...(args.timezone ? { timezone: args.timezone } : {}),
   });
+
+  // In multi-check prechecks, ensure no individual open check has a header
+  // discount exceeding its post-promotion total (which completeDraft rejects).
+  const targetEntriesWithHeaderDiscount = args.entries.filter(
+    entry => entry.includeInOutput && (entry.discountAmount ?? 0) > 0
+  );
+  if (
+    targetEntriesWithHeaderDiscount.length > 0 &&
+    args.entries.filter(e => e.includeInOutput).length > 1
+  ) {
+    const saleIdByLineKey = new Map<string, string>();
+    for (const entry of args.entries) {
+      if (!entry.includeInOutput) continue;
+      for (const row of rowsBySaleId.get(entry.saleId) ?? []) {
+        saleIdByLineKey.set(`draft:${row.id}`, entry.saleId);
+      }
+    }
+    const totalBySaleId = new Map<string, number>();
+    for (const line of quote.lines) {
+      const sid = saleIdByLineKey.get(line.lineKey);
+      if (!sid) continue;
+      totalBySaleId.set(sid, roundMoney((totalBySaleId.get(sid) ?? 0) + line.lineTotal));
+    }
+    for (const entry of targetEntriesWithHeaderDiscount) {
+      const checkTotal = totalBySaleId.get(entry.saleId) ?? 0;
+      if (roundMoney(checkTotal - (entry.discountAmount ?? 0)) < 0) {
+        throwServerError({
+          trpcCode: 'CONFLICT',
+          errorCode: 'PROMOTION_STATE_INVALID',
+          message: 'Discounts exceed the quoted checkout total',
+        });
+      }
+    }
+  }
+
+  return quote;
 }
 
 function loadRestaurantServiceScopeEntries(
@@ -452,6 +489,7 @@ function loadRestaurantServiceScopeEntries(
       saleId: sales.id,
       saleStatus: sales.status,
       customerId: sales.customerId,
+      discountAmount: sales.discountAmount,
       returnState: sales.returnState,
     })
     .from(restaurantChecks)
@@ -479,6 +517,7 @@ function loadRestaurantServiceScopeEntries(
         customerId: args.customerIdOverrides?.has(row.saleId)
           ? (args.customerIdOverrides.get(row.saleId) ?? null)
           : row.customerId,
+        discountAmount: row.discountAmount,
       });
       continue;
     }
@@ -520,12 +559,16 @@ export function quoteRestaurantServicePromotions(
   const targetEntries = entries.filter(entry => entry.includeInOutput);
   const primaryCustomerId =
     targetEntries.length === 1 ? (targetEntries[0]!.customerId ?? null) : null;
+  const headerDiscountAmount = targetEntries.reduce(
+    (sum, entry) => roundMoney(sum + (entry.discountAmount ?? 0)),
+    0
+  );
   return quotePersistedSalesScope(db, {
     tenantId: args.tenantId,
     siteId: args.siteId,
     primaryCustomerId,
     entries,
-    headerDiscountAmount: 0,
+    headerDiscountAmount,
     allowEmptyTarget: true,
     loadRestaurantOrderTimes: true,
     nowIso: args.nowIso,
@@ -552,16 +595,12 @@ export function quotePersistedDraftPromotions(
     .where(and(eq(sales.tenantId, args.tenantId), eq(sales.id, args.saleId)))
     .get();
   requireDraft(sale);
-  const sourceSession = sale.cashSessionId
-    ? db
-        .select({ siteId: cashSessions.siteId })
-        .from(cashSessions)
-        .where(
-          and(eq(cashSessions.tenantId, args.tenantId), eq(cashSessions.id, sale.cashSessionId))
-        )
-        .get()
-    : null;
-  const siteId = sourceSession?.siteId ?? args.siteId;
+  const draftSite = resolveDraftSiteEvidence(db, args.tenantId, {
+    saleId: sale.id,
+    cashSessionId: sale.cashSessionId,
+    tableId: sale.tableId,
+  });
+  const siteId = draftSite.siteId ?? args.siteId;
   if (siteId !== args.siteId) {
     throwServerError({
       trpcCode: 'CONFLICT',
@@ -571,22 +610,10 @@ export function quotePersistedDraftPromotions(
     });
   }
 
-  const restaurantCheck = db
-    .select({ serviceId: restaurantChecks.serviceId })
-    .from(restaurantChecks)
-    .where(
-      and(
-        eq(restaurantChecks.tenantId, args.tenantId),
-        eq(restaurantChecks.saleId, sale.id),
-        eq(restaurantChecks.status, 'open')
-      )
-    )
-    .get();
-
-  if (restaurantCheck) {
+  if (draftSite.restaurant) {
     const entries = loadRestaurantServiceScopeEntries(db, {
       tenantId: args.tenantId,
-      serviceId: restaurantCheck.serviceId,
+      serviceId: draftSite.restaurant.serviceId,
       targetSaleIds: new Set([sale.id]),
       customerIdOverrides: new Map([[sale.id, args.customerId]]),
     });

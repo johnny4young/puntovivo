@@ -212,7 +212,7 @@ describe('RestaurantPrecheckModal', () => {
             unitPrice: 8000,
             total: 4000,
             promotionDiscountAmount: 4000,
-            promotions: [{ name: 'Cerveza 2x1', discountAmount: 4000 }],
+            promotions: [{ promotionId: 'promo-1', name: 'Cerveza 2x1', discountAmount: 4000 }],
             seatNumber: 1,
             modifiers: [],
             notes: null,
@@ -224,7 +224,7 @@ describe('RestaurantPrecheckModal', () => {
             unitPrice: 8000,
             total: 4000,
             promotionDiscountAmount: 4000,
-            promotions: [{ name: 'Cerveza 2x1', discountAmount: 4000 }],
+            promotions: [{ promotionId: 'promo-1', name: 'Cerveza 2x1', discountAmount: 4000 }],
             seatNumber: 1,
             modifiers: [],
             notes: null,
@@ -266,5 +266,69 @@ describe('RestaurantPrecheckModal', () => {
     const html = opts.buildHtml({ autoPrint: false });
     expect(html).toContain('Promo: Cerveza 2x1');
     expect(html).toContain('Ahorro por promociones (ya incluido)');
+  });
+
+  it('usa promotionId como clave React cuando dos promociones combinables tienen el mismo nombre', async () => {
+    await i18n.changeLanguage('es');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      h.getPrecheck.mockReturnValue({
+        isLoading: false,
+        isError: false,
+        data: {
+          isFiscalDocument: false,
+          tenantName: 'Restaurante Demo',
+          siteName: 'Sede Norte',
+          tableId: 't-1',
+          tableName: 'Mesa 5',
+          checkId: 'c-1',
+          checkLabel: null,
+          saleNumbers: ['POS-022'],
+          waiterName: 'Mesero',
+          currencyCode: 'COP',
+          generatedAt: '2026-11-26T20:00:00.000Z',
+          items: [
+            {
+              saleItemId: 'si-1',
+              productName: 'Bandeja',
+              quantity: 1,
+              unitPrice: 10000,
+              total: 8550,
+              promotionDiscountAmount: 1450,
+              promotions: [
+                { promotionId: 'promo-a', name: 'Descuento Especial', discountAmount: 1000 },
+                { promotionId: 'promo-b', name: 'Descuento Especial', discountAmount: 450 },
+              ],
+              seatNumber: 1,
+              modifiers: [],
+              notes: null,
+            },
+          ],
+          subtotal: 8550,
+          taxAmount: 0,
+          promotionDiscountAmount: 1450,
+          discountAmount: 0,
+          serviceChargeAmount: 0,
+          baseTotal: 8550,
+          tipPercent: 10,
+          suggestedTipAmount: 855,
+          totalWithTip: 9405,
+          voluntaryTipNoticeEs: 'PROPINA VOLUNTARIA (Ley 1935 de 2018)',
+          voluntaryTipNoticeEn: 'VOLUNTARY TIP (Law 1935 of 2018)',
+          escposDocument: { lines: [] },
+        },
+      });
+
+      render(<RestaurantPrecheckModal tableId="t-1" tableName="Mesa 5" onClose={vi.fn()} />);
+
+      const promoRows = screen.getAllByText(/Promo: Descuento Especial/);
+      expect(promoRows).toHaveLength(2);
+      const duplicateKeyCalls = errorSpy.mock.calls.filter(args =>
+        args.some(arg => typeof arg === 'string' && arg.includes('same key'))
+      );
+      expect(duplicateKeyCalls).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

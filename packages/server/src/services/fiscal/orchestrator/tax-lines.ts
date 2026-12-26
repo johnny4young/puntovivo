@@ -44,6 +44,33 @@ export function taxCategoryCodeFor(kind: TaxKind): string {
 }
 
 /**
+ * Derive the exact monetary line discount for fiscal documents.
+ * Promoted lines store `sale_items.discount` rounded to 2 decimals to satisfy
+ * `chk_sale_items_discount_2dec`, so recomputing from that rate drifts on
+ * fractional rates (e.g. 3x2 or 7-way splits). Deriving from gross minus the
+ * post-discount line amount keeps fresh sales, draft completions, and persisted
+ * snapshot retries identical to the cent.
+ */
+export function resolveFiscalLineDiscountAmount(args: {
+  unitPrice: number;
+  quantity: number;
+  discountPercent: number;
+  lineTotal: number;
+  taxAmount: number;
+  priceIncludesTax: boolean;
+  hasPromotions: boolean;
+}): number {
+  const gross = roundMoney(args.unitPrice * args.quantity);
+  if (!args.hasPromotions) {
+    return roundMoney((gross * args.discountPercent) / 100);
+  }
+  const discountedAmount = args.priceIncludesTax
+    ? roundMoney(args.lineTotal)
+    : roundMoney(args.lineTotal - args.taxAmount);
+  return roundMoney(Math.max(0, gross - discountedAmount));
+}
+
+/**
  * Narrow a line's sale-time description, or refuse.
  *
  * The two document boundaries below are the only places a `ResolvedLine`

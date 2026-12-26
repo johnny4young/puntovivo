@@ -8,7 +8,10 @@ import { getDatabase, type DatabaseInstance } from '../db/index.js';
 import {
   cashSessions,
   categories,
+  companies,
   customers,
+  fiscalEmissionIntents,
+  fiscalNumberingResolutions,
   inventoryBalances,
   products,
   restaurantChecks,
@@ -18,6 +21,7 @@ import {
   saleItems,
   sales,
   sites,
+  tenantLocaleSettings,
   tenants,
   unitXProduct,
   units,
@@ -37,6 +41,9 @@ import {
 import { legacyComponent } from '../services/tax-components.js';
 import { quotePersistedDraftPromotions } from '../application/sales/promotion-quote.js';
 import { buildRestaurantPrecheck } from '../services/restaurant/precheck.js';
+import { resolveLines } from '../services/fiscal/orchestrator/snapshots.js';
+import { buildColombiaUbl21DraftXml } from '../services/fiscal/packs/co/ubl21-xml.js';
+import { toAdapterLines } from '../services/fiscal/orchestrator/tax-lines.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
 
 let server: PuntovivoServer;
@@ -1175,7 +1182,7 @@ describe('Promociones en mesas (rondas, horario por ronda, combinación por cate
     pausePromo(ruleC);
   });
 
-  it('cubre precuenta multi-cliente, cuenta vacía y descuento de encabezado grande sin lanzar error', async () => {
+  it('cubre precuenta multi-cliente, cuenta vacía y rechaza descuento de encabezado mayor al total', async () => {
     const cust1 = await createCustomer('Cliente VIP Uno');
     const cust2 = await createCustomer('Cliente VIP Dos');
     const dishId = await createProduct({ name: 'Filete', price: 30000 });
@@ -1246,14 +1253,15 @@ describe('Promociones en mesas (rondas, horario por ronda, combinación por cate
     expect(precheckAll.baseTotal).toBe(51000);
     expect(precheckAll.suggestedTipAmount).toBe(5100);
 
-    // Descuento de encabezado mayor que el subtotal promocionado → acota base a 0 sin lanzar error.
+    // Descuento de encabezado mayor que el subtotal promocionado → precuenta y cotización de cobro rechazan igual.
     db.update(sales).set({ discountAmount: 100000 }).where(eq(sales.id, opened.id)).run();
-    const precheckClamped = await cashier().restaurantServices.getPrecheck({
-      tableId,
-      tipPercent: 10,
-    });
-    expect(precheckClamped.baseTotal).toBe(0);
-    expect(precheckClamped.suggestedTipAmount).toBe(0);
+    await expect(
+      cashier().restaurantServices.getPrecheck({
+        tableId,
+        tipPercent: 10,
+      })
+    ).rejects.toThrow(/Discounts exceed the quoted checkout total/i);
+    db.update(sales).set({ discountAmount: 0 }).where(eq(sales.id, opened.id)).run();
 
     // Cuenta vacía en servicio abierto → precuenta válida en cero.
     const emptyTable = await createTable(`Mesa Vacia ${nanoid(4)}`);
@@ -2005,5 +2013,787 @@ describe('Promociones en mesas (rondas, horario por ronda, combinación por cate
     await manager().sales.discardDraft({ saleId: openedIso.id });
     await manager().sales.discardDraft({ saleId: splitIso.created.id });
     pausePromo(custPromo);
+  });
+
+  it('mantiene paridad fiscal exacta en venta directa, borrador y snapshots con tasas fraccionarias (3x2 y monto fijo)', async () => {
+    const tenantBefore = db.select().from(tenants).where(eq(tenants.id, tenantId)).get()!;
+    const prevSettings = (tenantBefore.settings ?? {}) as Record<string, unknown>;
+    const now = new Date().toISOString();
+    const resId = nanoid();
+    const prevLocale = db
+      .select()
+      .from(tenantLocaleSettings)
+      .where(eq(tenantLocaleSettings.tenantId, tenantId))
+      .get();
+    if (!prevLocale) {
+      db.insert(tenantLocaleSettings).values({ tenantId, countryCode: 'CO', updatedAt: now }).run();
+    }
+    db.insert(fiscalNumberingResolutions)
+      .values({
+        id: resId,
+        tenantId,
+        siteId,
+        kind: 'DEE',
+        resolutionNumber: '18760000999',
+        prefix: 'PRFX',
+        fromNumber: 1,
+        toNumber: 10000,
+        currentNumber: 0,
+        technicalKey: 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c',
+        validFrom: new Date(Date.parse(now) - 86_400_000).toISOString(),
+        validUntil: new Date(Date.parse(now) + 365 * 86_400_000).toISOString(),
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    db.update(tenants)
+      .set({
+        settings: {
+          ...prevSettings,
+          fiscal_dian_enabled: true,
+          fiscal: {
+            co: { nit: '900373115-3', softwareId: 'sw-test', softwarePin: '12301' },
+          },
+        },
+      })
+      .where(eq(tenants.id, tenantId))
+      .run();
+
+    const prod3x2 = await createProduct({ name: 'Empanada 3x2', price: 10000, taxRate: 0 });
+    const promo3x2 = activatePromo({
+      name: '3x2 Exacto Fiscal',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 3,
+      payQuantity: 2,
+      productId: prod3x2,
+    });
+    const prodFixed = await createProduct({ name: 'Combo 700', price: 700, taxRate: 0 });
+    const promoFixed = activatePromo({
+      name: 'Fijo 100 en 700',
+      ruleKind: 'fixed_amount',
+      discountPct: 0,
+      discountAmount: 100,
+      productId: prodFixed,
+    });
+    const prodExcl = await createProduct({ name: 'Plato Excluido 3x2', price: 10000, taxRate: 19 });
+    const promoExcl = activatePromo({
+      name: '3x2 Excluido IVA',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 3,
+      payQuantity: 2,
+      productId: prodExcl,
+    });
+
+    try {
+      // 1. Venta directa 3x2 (3 x 10.000 -> tasa efectiva 33.333333%, guardada como 33.33).
+      const freshQuote = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          {
+            productId: prod3x2,
+            unitId: baseUnitId,
+            quantity: 3,
+            unitPrice: 10000,
+            discount: 0,
+          },
+        ],
+      });
+      const freshSale = await cashier().sales.create({
+        items: [
+          {
+            productId: prod3x2,
+            unitId: baseUnitId,
+            quantity: 3,
+            unitPrice: 10000,
+            discount: 0,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: freshQuote.total,
+        promotionFingerprint: freshQuote.fingerprint,
+      });
+
+      const freshItem = db
+        .select()
+        .from(saleItems)
+        .where(eq(saleItems.saleId, freshSale.id))
+        .get()!;
+      expect(freshItem.discount).toBe(33.33);
+
+      const freshIntent = db
+        .select()
+        .from(fiscalEmissionIntents)
+        .where(eq(fiscalEmissionIntents.saleId, freshSale.id))
+        .get()!;
+      const freshPayload = freshIntent.payload as {
+        lines: Array<{ discountAmount: number; lineTotal: number }>;
+      };
+      expect(freshPayload.lines[0]?.discountAmount).toBe(10000);
+
+      const freshResolved = await resolveLines(db, tenantId, freshSale.id);
+      expect(freshResolved[0]?.discountAmount).toBe(10000);
+
+      const xml = buildColombiaUbl21DraftXml(
+        {
+          tenantId,
+          source: 'sale',
+          sourceId: freshSale.id,
+          kind: 'DEE',
+          environment: '2',
+          issuerNit: '900373115',
+          issuerName: 'Restaurante Fiscal',
+          issueDate: '2026-11-26',
+          issueTime: '12:00:00-05:00',
+          currencyCode: 'COP',
+          localeCode: 'es-CO',
+          resolution: {
+            id: resId,
+            resolutionNumber: '18760000999',
+            prefix: 'PRFX',
+            consecutive: 1,
+            documentNumber: 'PRFX1',
+            technicalKey: 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c',
+          },
+          buyer: {
+            taxId: '222222222222',
+            taxIdTypeCode: '13',
+            name: 'Consumidor Final',
+            email: null,
+            address: null,
+            city: null,
+            department: null,
+            country: 'CO',
+          },
+          paymentMethod: 'cash',
+          subtotal: 20000,
+          ivaAmount: 0,
+          incAmount: 0,
+          icaAmount: 0,
+          discountAmount: 0,
+          totalAmount: 20000,
+          lines: toAdapterLines(freshResolved),
+        },
+        '0'.repeat(96)
+      );
+      expect(xml).toContain('<cbc:PriceAmount currencyID="COP">10000.00</cbc:PriceAmount>');
+
+      // 2. Borrador completado con 3x2: intent y snapshots.ts deben coincidir en 10000.00.
+      const table3x2 = await createTable(`Mesa 3x2 Fiscal ${nanoid(4)}`);
+      const draft3x2 = await cashier().restaurantServices.openCheck({
+        tableId: table3x2,
+        guestCount: 2,
+        priceTier: 1,
+        diners: [],
+        items: [
+          {
+            productId: prod3x2,
+            unitId: baseUnitId,
+            quantity: 3,
+            unitPrice: 10000,
+            discount: 0,
+            taxRate: 0,
+            courseKey: 'main',
+            modifiers: [],
+          },
+        ],
+      });
+      await cashier().sales.resume({ saleId: draft3x2.id });
+      const draftQuote = await cashier().sales.quotePromotions({
+        mode: 'fromDraft',
+        saleId: draft3x2.id,
+      });
+      await cashier().sales.completeDraft({
+        saleId: draft3x2.id,
+        paymentMethod: 'cash',
+        amountReceived: draftQuote.total,
+        promotionFingerprint: draftQuote.fingerprint,
+      });
+      const draftItem = db.select().from(saleItems).where(eq(saleItems.saleId, draft3x2.id)).get()!;
+      expect(draftItem.discount).toBe(33.33);
+      const draftIntent = db
+        .select()
+        .from(fiscalEmissionIntents)
+        .where(eq(fiscalEmissionIntents.saleId, draft3x2.id))
+        .get()!;
+      const draftPayload = draftIntent.payload as {
+        lines: Array<{ discountAmount: number }>;
+      };
+      expect(draftPayload.lines[0]?.discountAmount).toBe(10000);
+      const draftResolved = await resolveLines(db, tenantId, draft3x2.id);
+      expect(draftResolved[0]?.discountAmount).toBe(10000);
+
+      // 3. Monto fijo 100 sobre 700 (14.285714% -> guardado 14.29): exacto 100.00 en intent y snapshots.
+      const fixedQuote = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          {
+            productId: prodFixed,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 700,
+            discount: 0,
+          },
+        ],
+      });
+      const fixedSale = await cashier().sales.create({
+        items: [
+          {
+            productId: prodFixed,
+            unitId: baseUnitId,
+            quantity: 1,
+            unitPrice: 700,
+            discount: 0,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: fixedQuote.total,
+        promotionFingerprint: fixedQuote.fingerprint,
+      });
+      const fixedItem = db
+        .select()
+        .from(saleItems)
+        .where(eq(saleItems.saleId, fixedSale.id))
+        .get()!;
+      expect(fixedItem.discount).toBe(14.29);
+      const fixedIntent = db
+        .select()
+        .from(fiscalEmissionIntents)
+        .where(eq(fiscalEmissionIntents.saleId, fixedSale.id))
+        .get()!;
+      expect(
+        (fixedIntent.payload as { lines: Array<{ discountAmount: number }> }).lines[0]
+          ?.discountAmount
+      ).toBe(100);
+      expect((await resolveLines(db, tenantId, fixedSale.id))[0]?.discountAmount).toBe(100);
+
+      // 4. priceIncludesTax: false con 19% IVA y 3x2 -> discountAmount pre-impuesto exacto 10000.00.
+      db.update(tenants)
+        .set({
+          settings: {
+            ...prevSettings,
+            pricing: { priceIncludesTax: false },
+            fiscal_dian_enabled: true,
+            fiscal: {
+              co: { nit: '900373115-3', softwareId: 'sw-test', softwarePin: '12301' },
+            },
+          },
+        })
+        .where(eq(tenants.id, tenantId))
+        .run();
+      const exclQuote = await cashier().sales.quotePromotions({
+        mode: 'fresh',
+        items: [
+          {
+            productId: prodExcl,
+            unitId: baseUnitId,
+            quantity: 3,
+            unitPrice: 10000,
+            discount: 0,
+          },
+        ],
+      });
+      const exclSale = await cashier().sales.create({
+        items: [
+          {
+            productId: prodExcl,
+            unitId: baseUnitId,
+            quantity: 3,
+            unitPrice: 10000,
+            discount: 0,
+          },
+        ],
+        paymentMethod: 'cash',
+        amountReceived: exclQuote.total,
+        promotionFingerprint: exclQuote.fingerprint,
+      });
+      const exclIntent = db
+        .select()
+        .from(fiscalEmissionIntents)
+        .where(eq(fiscalEmissionIntents.saleId, exclSale.id))
+        .get()!;
+      expect(
+        (exclIntent.payload as { lines: Array<{ discountAmount: number }> }).lines[0]
+          ?.discountAmount
+      ).toBe(10000);
+      const exclResolved = await resolveLines(db, tenantId, exclSale.id);
+      expect(exclResolved[0]?.discountAmount).toBe(10000);
+    } finally {
+      pausePromo(promo3x2);
+      pausePromo(promoFixed);
+      pausePromo(promoExcl);
+      db.update(tenants).set({ settings: prevSettings }).where(eq(tenants.id, tenantId)).run();
+      if (!prevLocale) {
+        db.delete(tenantLocaleSettings).where(eq(tenantLocaleSettings.tenantId, tenantId)).run();
+      }
+      db.update(fiscalNumberingResolutions)
+        .set({ isActive: false })
+        .where(eq(fiscalNumberingResolutions.id, resId))
+        .run();
+    }
+  });
+
+  it('excluye líneas cortesía o con base pagable en cero de pools NxM y minQuantity', async () => {
+    const beerId = await createProduct({ name: 'Cerveza Cortesia', price: 10000 });
+    const promo2x1 = activatePromo({
+      name: '2x1 Sin Cortesia',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 2,
+      payQuantity: 1,
+      productId: beerId,
+    });
+
+    try {
+      // 2 cervezas pagas + 1 cortesía (100% descuento manual): la cortesía no ocupa el cupo gratis.
+      const qManual100 = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: true,
+        lines: [
+          makePricingLine({ lineKey: 'paid:1', productId: beerId, unitPrice: 10000, quantity: 1 }),
+          makePricingLine({ lineKey: 'paid:2', productId: beerId, unitPrice: 10000, quantity: 1 }),
+          makePricingLine({
+            lineKey: 'comp:1',
+            productId: beerId,
+            unitPrice: 10000,
+            quantity: 1,
+            manualDiscountRate: 100,
+          }),
+        ],
+      });
+      expect(qManual100.promotionDiscountAmount).toBe(10000);
+      expect(qManual100.total).toBe(10000);
+
+      // 2 cervezas pagas + 1 cortesía con precio unitario 0: mismo resultado exacto.
+      const qUnitZero = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: true,
+        lines: [
+          makePricingLine({ lineKey: 'paid:1', productId: beerId, unitPrice: 10000, quantity: 1 }),
+          makePricingLine({ lineKey: 'paid:2', productId: beerId, unitPrice: 10000, quantity: 1 }),
+          makePricingLine({ lineKey: 'comp:0', productId: beerId, unitPrice: 0, quantity: 1 }),
+        ],
+      });
+      expect(qUnitZero.promotionDiscountAmount).toBe(10000);
+      expect(qUnitZero.total).toBe(10000);
+    } finally {
+      pausePromo(promo2x1);
+    }
+
+    const promoMinQty = activatePromo({
+      name: '20% Desde 2 Unidades',
+      ruleKind: 'percentage',
+      discountPct: 20,
+      minQuantity: 2,
+      productId: beerId,
+    });
+    try {
+      // 1 paga + 1 cortesía (100% manual) NO alcanza minQuantity = 2.
+      const qMin = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: true,
+        lines: [
+          makePricingLine({ lineKey: 'paid:1', productId: beerId, unitPrice: 10000, quantity: 1 }),
+          makePricingLine({
+            lineKey: 'comp:1',
+            productId: beerId,
+            unitPrice: 10000,
+            quantity: 1,
+            manualDiscountRate: 100,
+          }),
+        ],
+      });
+      expect(qMin.promotionDiscountAmount).toBe(0);
+      expect(qMin.total).toBe(10000);
+    } finally {
+      pausePromo(promoMinQty);
+    }
+  });
+
+  it('conserva centavos e invarianza de orden en NxM con precios mixtos e impuesto excluido', async () => {
+    const catId = await createCategory(`Cat Excluido ${nanoid(4)}`);
+    const p1 = await createProduct({
+      name: 'Item 11.11',
+      price: 11.11,
+      categoryId: catId,
+      taxRate: 19,
+    });
+    const p2 = await createProduct({
+      name: 'Item 14.29',
+      price: 14.29,
+      categoryId: catId,
+      taxRate: 19,
+    });
+    const p3 = await createProduct({
+      name: 'Item 23.81',
+      price: 23.81,
+      categoryId: catId,
+      taxRate: 8,
+    });
+    const p4 = await createProduct({
+      name: 'Item 10.01',
+      price: 10.01,
+      categoryId: catId,
+      taxRate: 0,
+    });
+    const p5 = await createProduct({
+      name: 'Item 14.28',
+      price: 14.28,
+      categoryId: catId,
+      taxRate: 8,
+    });
+
+    const promoCat2x1 = activatePromo({
+      name: 'Categoria 2x1 Excluido',
+      ruleKind: 'nxm',
+      discountPct: 0,
+      buyQuantity: 2,
+      payQuantity: 1,
+      categoryId: catId,
+      combineCategoryProducts: true,
+    });
+
+    try {
+      // Caso A: 11.11 (19% IVA), 14.29 (19% IVA), 23.81 (8% INC) -> cuota mesa completa = liquidación secuencial.
+      const lineDefs = [
+        makePricingLine({
+          lineKey: 'l1',
+          productId: p1,
+          categoryId: catId,
+          unitPrice: 11.11,
+          quantity: 1,
+          taxComponents: [legacyComponent({ vatRateId: null, taxKind: 'iva', taxRate: 19 })],
+        }),
+        makePricingLine({
+          lineKey: 'l2',
+          productId: p2,
+          categoryId: catId,
+          unitPrice: 14.29,
+          quantity: 1,
+          taxComponents: [legacyComponent({ vatRateId: null, taxKind: 'iva', taxRate: 19 })],
+        }),
+        makePricingLine({
+          lineKey: 'l3',
+          productId: p3,
+          categoryId: catId,
+          unitPrice: 23.81,
+          quantity: 1,
+          taxComponents: [legacyComponent({ vatRateId: null, taxKind: 'inc', taxRate: 8 })],
+        }),
+      ];
+
+      const whole = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: false,
+        lines: lineDefs,
+      });
+      expect(whole.promotionDiscountAmount).toBe(13.22);
+      expect(whole.total).toBe(42.72);
+
+      // Liquidar línea 2 primero y recalcular el resto: las líneas abiertas conservan su total exacto.
+      const settledLine2 = whole.lines[1]!;
+      const initialOpen0 = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: false,
+        lines: [
+          { ...lineDefs[0]!, includeInOutput: true },
+          { ...lineDefs[1]!, includeInOutput: false },
+          { ...lineDefs[2]!, includeInOutput: false },
+        ],
+      });
+      const afterSettle2Open0 = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: false,
+        lines: [
+          { ...lineDefs[0]!, includeInOutput: true },
+          {
+            ...lineDefs[1]!,
+            settled: true,
+            includeInOutput: false,
+            settledPrePromoTotal: 17.01,
+            settledPromotions: settledLine2.promotions.map(p => ({
+              promotionId: p.promotionId,
+              discountAmount: p.discountAmount,
+              combinable: p.combinable,
+            })),
+          },
+          { ...lineDefs[2]!, includeInOutput: false },
+        ],
+      });
+      expect(afterSettle2Open0.total).toBe(initialOpen0.total);
+      expect(afterSettle2Open0.fingerprint).toBe(initialOpen0.fingerprint);
+
+      const afterSettle2AllOpen = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: false,
+        lines: [
+          { ...lineDefs[0]!, includeInOutput: true },
+          {
+            ...lineDefs[1]!,
+            settled: true,
+            includeInOutput: false,
+            settledPrePromoTotal: 17.01,
+            settledPromotions: settledLine2.promotions.map(p => ({
+              promotionId: p.promotionId,
+              discountAmount: p.discountAmount,
+              combinable: p.combinable,
+            })),
+          },
+          { ...lineDefs[2]!, includeInOutput: true },
+        ],
+      });
+      expect(Number((settledLine2.lineTotal + afterSettle2AllOpen.total).toFixed(2))).toBe(
+        whole.total
+      );
+
+      // Caso B: 10.01 (0%), 11.11 (19% IVA), 14.28 (8% INC) -> descuento exacto igual a unidad más barata (10.01).
+      const caseB = quotePromotions(db, {
+        tenantId,
+        siteId,
+        customerId: null,
+        priceIncludesTax: false,
+        lines: [
+          makePricingLine({
+            lineKey: 'b1',
+            productId: p4,
+            categoryId: catId,
+            unitPrice: 10.01,
+            quantity: 1,
+            taxComponents: [legacyComponent({ vatRateId: null, taxKind: 'iva', taxRate: 0 })],
+          }),
+          makePricingLine({
+            lineKey: 'b2',
+            productId: p1,
+            categoryId: catId,
+            unitPrice: 11.11,
+            quantity: 1,
+            taxComponents: [legacyComponent({ vatRateId: null, taxKind: 'iva', taxRate: 19 })],
+          }),
+          makePricingLine({
+            lineKey: 'b3',
+            productId: p5,
+            categoryId: catId,
+            unitPrice: 14.28,
+            quantity: 1,
+            taxComponents: [legacyComponent({ vatRateId: null, taxKind: 'inc', taxRate: 8 })],
+          }),
+        ],
+      });
+      expect(caseB.promotionDiscountAmount).toBe(10.01);
+    } finally {
+      pausePromo(promoCat2x1);
+    }
+  });
+
+  it('mantiene paridad entre precuenta y completeDraft cuando el descuento de encabezado supera el total promocionado', async () => {
+    const dishId = await createProduct({ name: 'Plato Header Discount', price: 10000 });
+    const tableId = await createTable(`Mesa Header ${nanoid(4)}`);
+    const opened = await cashier().restaurantServices.openCheck({
+      tableId,
+      guestCount: 2,
+      priceTier: 1,
+      diners: [],
+      items: [
+        {
+          productId: dishId,
+          unitId: baseUnitId,
+          quantity: 1,
+          unitPrice: 10000,
+          discount: 0,
+          taxRate: 0,
+          courseKey: 'main',
+          modifiers: [],
+        },
+      ],
+    });
+    db.update(sales).set({ discountAmount: 8000 }).where(eq(sales.id, opened.id)).run();
+    const promo50 = activatePromo({
+      name: '50% Plato Header',
+      ruleKind: 'percentage',
+      discountPct: 50,
+      productId: dishId,
+    });
+
+    try {
+      expect(() =>
+        buildRestaurantPrecheck(db, {
+          tenantId,
+          callerSiteId: siteId,
+          actorId: adminId,
+          tableId,
+        })
+      ).toThrow(/Discounts exceed the quoted checkout total/i);
+
+      await cashier().sales.resume({ saleId: opened.id });
+      expect(() =>
+        quotePersistedDraftPromotions(db, {
+          tenantId,
+          siteId,
+          saleId: opened.id,
+          customerId: null,
+          nowIso: new Date().toISOString(),
+        })
+      ).toThrow(/Discounts exceed the quoted checkout total/i);
+
+      // Si el descuento de encabezado cabe dentro del total promocionado, ambos coinciden exactamente.
+      db.update(sales).set({ discountAmount: 2000 }).where(eq(sales.id, opened.id)).run();
+      const precheckOk = buildRestaurantPrecheck(db, {
+        tenantId,
+        callerSiteId: siteId,
+        actorId: adminId,
+        tableId,
+      });
+      const quoteOk = quotePersistedDraftPromotions(db, {
+        tenantId,
+        siteId,
+        saleId: opened.id,
+        customerId: null,
+        nowIso: new Date().toISOString(),
+      });
+      expect(precheckOk.baseTotal).toBe(3000);
+      expect(quoteOk.total).toBe(3000);
+    } finally {
+      pausePromo(promo50);
+      await manager().sales.discardDraft({ saleId: opened.id });
+    }
+  });
+
+  it('bloquea fuga de promociones de otra sede en borradores de restaurante sin cashSessionId', async () => {
+    const company = db.select().from(companies).where(eq(companies.tenantId, tenantId)).get()!;
+    const siteBId = nanoid();
+    const now = new Date().toISOString();
+    db.insert(sites)
+      .values({
+        id: siteBId,
+        tenantId,
+        companyId: company.id,
+        name: `Sede B ${nanoid(4)}`,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+
+    const dishId = await createProduct({ name: 'Plato Sede A', price: 10000 });
+    const promoSiteB = activatePromo({
+      name: 'Solo Sede B 50%',
+      ruleKind: 'percentage',
+      discountPct: 50,
+      siteId: siteBId,
+      productId: dishId,
+    });
+    const tableA = await createTable(`Mesa Sede A ${nanoid(4)}`);
+    const openedA = await cashier().restaurantServices.openCheck({
+      tableId: tableA,
+      guestCount: 2,
+      priceTier: 1,
+      diners: [],
+      items: [
+        {
+          productId: dishId,
+          unitId: baseUnitId,
+          quantity: 1,
+          unitPrice: 10000,
+          discount: 0,
+          taxRate: 0,
+          courseKey: 'main',
+          modifiers: [],
+        },
+      ],
+    });
+    // Simula un borrador de mesa reanudado sin cashSessionId asignado todavía.
+    db.update(sales)
+      .set({ cashSessionId: null, suspendedAt: null })
+      .where(eq(sales.id, openedA.id))
+      .run();
+
+    try {
+      expect(() =>
+        quotePersistedDraftPromotions(db, {
+          tenantId,
+          siteId: siteBId,
+          saleId: openedA.id,
+          customerId: null,
+          nowIso: now,
+        })
+      ).toThrow(/Complete the draft at the site where its inventory was reserved/i);
+    } finally {
+      pausePromo(promoSiteB);
+      await manager().sales.discardDraft({ saleId: openedA.id });
+    }
+  });
+
+  it('expone promotionId único en cada promoción de la precuenta cuando dos reglas combinables comparten nombre', async () => {
+    const dishId = await createProduct({ name: 'Plato Doble Promo', price: 10000 });
+    const sharedName = `Promo Especial ${nanoid(4)}`;
+    const promo1 = activatePromo({
+      name: sharedName,
+      ruleKind: 'percentage',
+      discountPct: 10,
+      priority: 20,
+      combinable: true,
+      productId: dishId,
+    });
+    const promo2 = activatePromo({
+      name: sharedName,
+      ruleKind: 'percentage',
+      discountPct: 5,
+      priority: 10,
+      combinable: true,
+      productId: dishId,
+    });
+    const tableId = await createTable(`Mesa Clave Unica ${nanoid(4)}`);
+    const opened = await cashier().restaurantServices.openCheck({
+      tableId,
+      guestCount: 2,
+      priceTier: 1,
+      diners: [],
+      items: [
+        {
+          productId: dishId,
+          unitId: baseUnitId,
+          quantity: 1,
+          unitPrice: 10000,
+          discount: 0,
+          taxRate: 0,
+          courseKey: 'main',
+          modifiers: [],
+        },
+      ],
+    });
+
+    try {
+      const precheck = buildRestaurantPrecheck(db, {
+        tenantId,
+        callerSiteId: siteId,
+        actorId: adminId,
+        tableId,
+      });
+      const itemPromos = precheck.items[0]!.promotions;
+      expect(itemPromos).toHaveLength(2);
+      expect(itemPromos.map(p => p.name)).toEqual([sharedName, sharedName]);
+      expect(new Set(itemPromos.map(p => p.promotionId)).size).toBe(2);
+      expect(itemPromos.map(p => p.promotionId)).toEqual([promo1.id, promo2.id]);
+    } finally {
+      pausePromo(promo1);
+      pausePromo(promo2);
+      await manager().sales.discardDraft({ saleId: opened.id });
+    }
   });
 });

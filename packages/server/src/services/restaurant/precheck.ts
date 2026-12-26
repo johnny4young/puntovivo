@@ -50,6 +50,7 @@ export interface PrecheckLineItem {
   total: number;
   promotionDiscountAmount: number;
   promotions: Array<{
+    promotionId: string;
     name: string;
     discountAmount: number;
   }>;
@@ -421,7 +422,7 @@ export function buildRestaurantPrecheck(
   const promotionDiscountAmount = promotionQuote.promotionDiscountAmount;
   const discountAmount = checks.reduce((s, c) => roundMoney(s + c.discountAmount), 0);
   const serviceChargeAmount = checks.reduce((s, c) => roundMoney(s + c.serviceChargeAmount), 0);
-  const tipBase = Math.max(0, roundMoney(subtotal + taxAmount - discountAmount));
+  const tipBase = roundMoney(subtotal + taxAmount - discountAmount);
   const baseTotal = roundMoney(tipBase + serviceChargeAmount);
   const suggestedTipAmount = roundMoney((tipBase * tipPercent) / 100);
   const totalWithTip = roundMoney(baseTotal + suggestedTipAmount);
@@ -460,6 +461,7 @@ export function buildRestaurantPrecheck(
         total: quoted ? quoted.lineTotal : row.total,
         promotionDiscountAmount: quoted?.promotionDiscountAmount ?? 0,
         promotions: (quoted?.promotions ?? []).map(promo => ({
+          promotionId: promo.promotionId,
           name: promo.name,
           discountAmount: promo.discountAmount,
         })),
