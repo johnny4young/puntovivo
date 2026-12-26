@@ -1,5 +1,5 @@
 import { useFieldArray, useForm } from 'react-hook-form';
-import { Info, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Info, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Modal, ModalButton } from '@/components/form-controls/Modal';
 import { StatusStrip, Button } from '@/components/ui';
@@ -26,6 +26,9 @@ export interface AttendanceCorrectionFormValues {
 interface AttendanceCorrectionModalProps {
   isOpen: boolean;
   isSaving: boolean;
+  isSoleAdminSelfCorrection?: boolean;
+  error?: string | null;
+  maxDate: string;
   employeeName: string;
   clockedInAt: string;
   clockedOutAt: string;
@@ -69,6 +72,9 @@ function defaultValues(
 export function AttendanceCorrectionModal({
   isOpen,
   isSaving,
+  isSoleAdminSelfCorrection = false,
+  error,
+  maxDate,
   employeeName,
   clockedInAt,
   clockedOutAt,
@@ -87,6 +93,9 @@ export function AttendanceCorrectionModal({
     keyName: 'fieldKey',
   });
   const required = t('attendance.correction.required');
+  const handleClose = () => {
+    if (!isSaving) onClose();
+  };
   const addBreak = () => {
     const start = new Date(clockedInAt);
     start.setTime(start.getTime() + 60 * 60_000);
@@ -103,14 +112,17 @@ export function AttendanceCorrectionModal({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleClose}
+      closeOnEsc={!isSaving}
+      closeOnBackdrop={!isSaving}
+      showCloseButton={!isSaving}
       title={t('attendance.correction.title', {
         employee: employeeName,
       })}
       size="lg"
       footer={
         <>
-          <ModalButton onClick={onClose} disabled={isSaving}>
+          <ModalButton onClick={handleClose} disabled={isSaving}>
             {t('attendance.correction.cancel')}
           </ModalButton>
           <ModalButton
@@ -123,7 +135,22 @@ export function AttendanceCorrectionModal({
         </>
       }
     >
-      <form className="space-y-5" onSubmit={event => void form.handleSubmit(onSubmit)(event)}>
+      <form
+        noValidate
+        className="space-y-5"
+        onSubmit={event => void form.handleSubmit(onSubmit)(event)}
+      >
+        {error && <StatusStrip tone="danger" icon={AlertTriangle} title={error} role="alert" />}
+
+        {isSoleAdminSelfCorrection && (
+          <StatusStrip
+            tone="warning"
+            icon={AlertTriangle}
+            title={t('attendance.correction.soleAdminSelfNotice')}
+            role="note"
+          />
+        )}
+
         <StatusStrip
           tone="info"
           icon={Info}
@@ -139,6 +166,7 @@ export function AttendanceCorrectionModal({
             <span className="label">{t('attendance.correction.startDate')}</span>
             <input
               type="date"
+              max={maxDate}
               className="input mt-1"
               {...form.register('startDate', {
                 required,
@@ -159,6 +187,7 @@ export function AttendanceCorrectionModal({
             <span className="label">{t('attendance.correction.endDate')}</span>
             <input
               type="date"
+              max={maxDate}
               className="input mt-1"
               {...form.register('endDate', {
                 required,
@@ -201,6 +230,7 @@ export function AttendanceCorrectionModal({
                     <span className="label">{t('attendance.correction.breakStartDate')}</span>
                     <input
                       type="date"
+                      max={maxDate}
                       className="input mt-1"
                       {...form.register(`breaks.${index}.startDate`, {
                         required,
@@ -221,6 +251,7 @@ export function AttendanceCorrectionModal({
                     <span className="label">{t('attendance.correction.breakEndDate')}</span>
                     <input
                       type="date"
+                      max={maxDate}
                       className="input mt-1"
                       {...form.register(`breaks.${index}.endDate`, {
                         required,

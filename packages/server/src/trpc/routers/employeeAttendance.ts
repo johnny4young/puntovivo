@@ -32,7 +32,14 @@ import {
 export const employeeAttendanceRouter = router({
   list: managerOrAdminProcedure
     .input(listEmployeeAttendanceInput)
-    .query(({ ctx, input }) => listEmployeeAttendance(ctx.db, ctx.tenantId, ctx.user!.role, input)),
+    .query(({ ctx, input }) =>
+      listEmployeeAttendance(
+        ctx.db,
+        ctx.tenantId,
+        { id: ctx.user!.id, role: ctx.user!.role },
+        input
+      )
+    ),
 
   export: managerOrAdminProcedure
     .input(exportEmployeeAttendanceInput)

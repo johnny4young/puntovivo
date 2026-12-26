@@ -27,6 +27,8 @@ export const LEGACY_HASH_MAP = {
 export const SEARCH_SYNONYMS = {
   'admin-recovery':
     'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia touch id windows hello biometria huella',
+  'attendance-corrections':
+    'asistencia turno correccion corregir marcacion entrada salida pausa horas extra traslape cruce autocorreccion auditoria attendance shift correction overlap',
   'forgot-admin-password':
     'clave contrasena password olvide recupere recuperar acceso reset cli consola emergencia touch id windows hello biometria huella',
   'password-policy':
@@ -68,5 +70,6 @@ export const SEARCH_SYNONYMS = {
   'configure-commissions': 'datafono comision comisiones porcentaje gerente tarjeta',
   printing: 'impresora termica usb tcp ticket recibo factura',
   'printer-not-printing': 'impresora termica usb tcp ticket recibo factura',
-  'sync-change-failed': 'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
+  'sync-change-failed':
+    'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
 };

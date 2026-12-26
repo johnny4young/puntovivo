@@ -1,5 +1,5 @@
 import type { UserRole } from '@puntovivo/shared/roles';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
@@ -18,18 +18,59 @@ import type {
 import { writeAuditLog } from '../audit-logs.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
 import { managerCanTarget, MAX_SHIFT_DURATION_MS } from './scheduled-shift-policy.js';
-import { zonedWallTimeToIso } from './timezone.js';
+import { wallTimeInTimeZone, zonedWallTimeCandidatesToIso } from './timezone.js';
 
 interface CorrectionActor {
   id: string;
   role: UserRole;
 }
 
+export type AttendanceCorrectionPermission =
+  'allowed' | 'sole_admin_self' | 'self_forbidden' | 'not_found';
+
 interface CorrectionCommandContext {
   db: DatabaseInstance;
   tenantId: string;
   actor: CorrectionActor;
   operationId: string;
+  now?: () => Date;
+}
+
+export function hasOtherActiveAdmin(
+  db: DatabaseInstance,
+  tenantId: string,
+  actorId: string
+): boolean {
+  return (
+    db
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        and(
+          eq(users.tenantId, tenantId),
+          eq(users.role, 'admin'),
+          eq(users.isActive, true),
+          ne(users.id, actorId)
+        )
+      )
+      .get() !== undefined
+  );
+}
+
+/**
+ * Segregation-of-duties rule for attendance corrections.
+ * Only a sole active admin in the tenant may self-correct (managers cannot target admins).
+ */
+export function resolveAttendanceCorrectionPermission(args: {
+  actor: CorrectionActor;
+  targetUserId: string;
+  targetUserRole: UserRole;
+  hasOtherActiveAdmin: boolean;
+}): AttendanceCorrectionPermission {
+  if (!managerCanTarget(args.actor.role, args.targetUserRole)) return 'not_found';
+  if (args.targetUserId !== args.actor.id) return 'allowed';
+  if (args.actor.role === 'admin' && !args.hasOtherActiveAdmin) return 'sole_admin_self';
+  return 'self_forbidden';
 }
 
 const shiftSelection = {
@@ -118,19 +159,139 @@ function throwStaleCorrection(suppliedVersion: number): never {
   });
 }
 
+const ONE_DAY_MS = 24 * 60 * 60_000;
+
+function sameUtcMinute(leftMs: number, rightMs: number): boolean {
+  return (
+    Number.isFinite(leftMs) &&
+    Number.isFinite(rightMs) &&
+    Math.floor(leftMs / 60_000) === Math.floor(rightMs / 60_000)
+  );
+}
+
+function matchesExistingWallTime(
+  existingIso: string | undefined,
+  date: string,
+  time: string,
+  timeZone: string
+): existingIso is string {
+  if (!existingIso || !Number.isFinite(Date.parse(existingIso))) return false;
+  const existingWall = wallTimeInTimeZone(existingIso, timeZone);
+  return existingWall.date === date && existingWall.time === time;
+}
+
+function utcOffsetMsAt(instantMs: number, timeZone: string): number {
+  const wall = wallTimeInTimeZone(new Date(instantMs).toISOString(), timeZone);
+  const [year, month, day] = wall.date.split('-').map(Number);
+  const [hour, minute] = wall.time.split(':').map(Number);
+  const wallMinuteMs = Date.UTC(year!, month! - 1, day!, hour!, minute!);
+  return wallMinuteMs - Math.floor(instantMs / 60_000) * 60_000;
+}
+
+/**
+ * When a repeated DST fall-back minute yields multiple valid UTC candidates, keep
+ * the existing endpoint's offset if the edit stays within 24 hours.
+ */
+function pickMatchingOffsetCandidate(
+  candidates: ReadonlyArray<string>,
+  timeZone: string,
+  existingIso: string | undefined
+): string | undefined {
+  if (candidates.length <= 1 || !existingIso) return undefined;
+  const existingMs = Date.parse(existingIso);
+  if (!Number.isFinite(existingMs)) return undefined;
+  const existingOffset = utcOffsetMsAt(existingMs, timeZone);
+  return candidates.find(candidate => {
+    const candidateMs = Date.parse(candidate);
+    return (
+      Math.abs(candidateMs - existingMs) <= ONE_DAY_MS &&
+      utcOffsetMsAt(candidateMs, timeZone) === existingOffset
+    );
+  });
+}
+
+function pickStartCandidate(
+  candidates: ReadonlyArray<string>,
+  timeZone: string,
+  existingStartIso: string | undefined,
+  endDate: string,
+  endTime: string,
+  existingEndIso: string | undefined
+): string | undefined {
+  const matched = pickMatchingOffsetCandidate(candidates, timeZone, existingStartIso);
+  if (!matched) return candidates[0];
+  if (matchesExistingWallTime(existingEndIso, endDate, endTime, timeZone)) return matched;
+  const endCandidates = zonedWallTimeCandidatesToIso(endDate, endTime, timeZone);
+  const maxEndMs = Math.max(...endCandidates.map(candidate => Date.parse(candidate)));
+  return Date.parse(matched) < maxEndMs ? matched : candidates[0];
+}
+
+/**
+ * Match untouched HH:mm inputs against the stored instant in tenant local time
+ * before converting, so repeated DST fall-back hours and sub-minute seconds stay intact.
+ */
+function resolveEndpointInstant(
+  date: string,
+  time: string,
+  timeZone: string,
+  existingIso: string | undefined,
+  pickCandidate?: (candidates: ReadonlyArray<string>) => string | undefined
+): { iso: string; preserved: boolean } {
+  if (matchesExistingWallTime(existingIso, date, time, timeZone)) {
+    return { iso: existingIso, preserved: true };
+  }
+  const candidates = zonedWallTimeCandidatesToIso(date, time, timeZone);
+  return { iso: pickCandidate?.(candidates) ?? candidates[0]!, preserved: false };
+}
+
 function resolveWindow(
   input: Pick<
     CreateEmployeeAttendanceCorrectionInput,
     'startDate' | 'startTime' | 'endDate' | 'endTime'
   >,
-  timeZone: string
+  timeZone: string,
+  existingWindow: { clockedInAt: string; clockedOutAt: string }
 ) {
   try {
-    const clockedInAt = zonedWallTimeToIso(input.startDate, input.startTime, timeZone);
-    const clockedOutAt = zonedWallTimeToIso(input.endDate, input.endTime, timeZone);
-    const duration = Date.parse(clockedOutAt) - Date.parse(clockedInAt);
-    if (duration <= 0 || duration > MAX_SHIFT_DURATION_MS) throw new Error('Invalid duration');
-    return { clockedInAt, clockedOutAt };
+    const start = resolveEndpointInstant(
+      input.startDate,
+      input.startTime,
+      timeZone,
+      existingWindow.clockedInAt,
+      candidates =>
+        pickStartCandidate(
+          candidates,
+          timeZone,
+          existingWindow.clockedInAt,
+          input.endDate,
+          input.endTime,
+          existingWindow.clockedOutAt
+        )
+    );
+    const startMs = Date.parse(start.iso);
+    const end = resolveEndpointInstant(
+      input.endDate,
+      input.endTime,
+      timeZone,
+      existingWindow.clockedOutAt,
+      candidates => {
+        const afterStart = candidates.filter(candidate => Date.parse(candidate) > startMs);
+        return (
+          pickMatchingOffsetCandidate(afterStart, timeZone, existingWindow.clockedOutAt) ??
+          afterStart[0]
+        );
+      }
+    );
+    const endMs = Date.parse(end.iso);
+    const duration = endMs - startMs;
+    if (
+      duration <= 0 ||
+      duration > MAX_SHIFT_DURATION_MS ||
+      ((!start.preserved || !end.preserved) && sameUtcMinute(startMs, endMs))
+    ) {
+      throw new Error('Invalid duration');
+    }
+    return { clockedInAt: start.iso, clockedOutAt: end.iso };
   } catch {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
@@ -144,34 +305,108 @@ function resolveBreaks(
   input: CreateEmployeeAttendanceCorrectionInput,
   timeZone: string,
   window: { clockedInAt: string; clockedOutAt: string },
-  allowedIds: Set<string>
+  existingBreaks: ReadonlyArray<EmployeeShiftCorrectionBreak>
 ): EmployeeShiftCorrectionBreak[] {
+  const existingById = new Map(existingBreaks.map(item => [item.id, item] as const));
+  const windowStartMs = Date.parse(window.clockedInAt);
+  const windowEndMs = Date.parse(window.clockedOutAt);
   try {
     const breaks = input.breaks.map(item => {
-      const startedAt = zonedWallTimeToIso(item.startDate, item.startTime, timeZone);
-      const endedAt = zonedWallTimeToIso(item.endDate, item.endTime, timeZone);
-      if (startedAt < window.clockedInAt || endedAt > window.clockedOutAt || endedAt <= startedAt) {
+      const existing = item.id ? existingById.get(item.id) : undefined;
+      const start = resolveEndpointInstant(
+        item.startDate,
+        item.startTime,
+        timeZone,
+        existing?.startedAt,
+        candidates => {
+          const valid = candidates.filter(candidate => {
+            const candidateMs = Date.parse(candidate);
+            return (
+              (candidateMs >= windowStartMs || sameUtcMinute(candidateMs, windowStartMs)) &&
+              candidateMs < windowEndMs
+            );
+          });
+          return pickStartCandidate(
+            valid,
+            timeZone,
+            existing?.startedAt,
+            item.endDate,
+            item.endTime,
+            existing?.endedAt
+          );
+        }
+      );
+      let startedAt = start.iso;
+      let startMs = Date.parse(startedAt);
+
+      // Align same-minute sub-minute collisions to the shift window without mutating the window.
+      if (!start.preserved && startMs < windowStartMs && sameUtcMinute(startMs, windowStartMs)) {
+        startedAt = window.clockedInAt;
+        startMs = windowStartMs;
+      }
+      const end = resolveEndpointInstant(
+        item.endDate,
+        item.endTime,
+        timeZone,
+        existing?.endedAt,
+        candidates => {
+          const valid = candidates.filter(candidate => {
+            const candidateMs = Date.parse(candidate);
+            return candidateMs > startMs && candidateMs <= windowEndMs;
+          });
+          return pickMatchingOffsetCandidate(valid, timeZone, existing?.endedAt) ?? valid[0];
+        }
+      );
+      let endedAt = end.iso;
+      let endMs = Date.parse(endedAt);
+
+      if (endMs > windowEndMs && sameUtcMinute(endMs, windowEndMs)) {
+        endedAt = window.clockedOutAt;
+        endMs = windowEndMs;
+      }
+      if (
+        startMs < windowStartMs ||
+        endMs > windowEndMs ||
+        endMs <= startMs ||
+        ((!start.preserved || !end.preserved) && sameUtcMinute(startMs, endMs))
+      ) {
         throw new Error('Break outside shift');
       }
       return {
-        id: item.id && allowedIds.has(item.id) ? item.id : nanoid(),
+        id: existing ? existing.id : nanoid(),
         startedAt,
         endedAt,
+        startMs,
+        endMs,
+        startedPreserved: start.preserved,
       };
     });
-    breaks.sort(
-      (left, right) =>
-        left.startedAt.localeCompare(right.startedAt) || left.id.localeCompare(right.id)
-    );
     if (new Set(breaks.map(item => item.id)).size !== breaks.length) {
       throw new Error('Duplicate break id');
     }
+    breaks.sort(
+      (left, right) =>
+        Math.floor(left.startMs / 60_000) - Math.floor(right.startMs / 60_000) ||
+        left.endMs - right.endMs ||
+        left.startMs - right.startMs ||
+        left.id.localeCompare(right.id)
+    );
     for (let index = 1; index < breaks.length; index += 1) {
-      if (breaks[index]!.startedAt < breaks[index - 1]!.endedAt) {
+      const previous = breaks[index - 1]!;
+      const current = breaks[index]!;
+      if (
+        !current.startedPreserved &&
+        current.startMs < previous.endMs &&
+        sameUtcMinute(current.startMs, previous.endMs)
+      ) {
+        current.startedAt = previous.endedAt;
+        current.startMs = previous.endMs;
+      }
+      if (current.endMs <= current.startMs || current.startMs < previous.endMs) {
         throw new Error('Overlapping breaks');
       }
     }
-    return breaks;
+    return breaks.map(({ id, startedAt, endedAt }) => ({ id, startedAt, endedAt }));
   } catch {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
@@ -179,6 +414,137 @@ function resolveBreaks(
       message: 'Corrected breaks must be valid, non-overlapping intervals inside the shift.',
     });
   }
+}
+
+interface OverlappingShiftConflict {
+  id: string;
+  clockedInAt: string;
+  clockedOutAt: string | null;
+}
+
+/**
+ * Synchronous effective-interval overlap check for BEGIN IMMEDIATE transactions.
+ * Evaluates each candidate shift's latest correction (or raw interval) across all tenant sites.
+ */
+function findOverlappingEffectiveShift(
+  tx: DatabaseInstance,
+  args: {
+    tenantId: string;
+    userId: string;
+    excludeShiftId: string;
+    clockedInAt: string;
+    clockedOutAt: string;
+  }
+): OverlappingShiftConflict | null {
+  const rawCandidates = tx
+    .select({ id: employeeShifts.id })
+    .from(employeeShifts)
+    .where(
+      and(
+        eq(employeeShifts.tenantId, args.tenantId),
+        eq(employeeShifts.userId, args.userId),
+        ne(employeeShifts.id, args.excludeShiftId),
+        lt(employeeShifts.clockedInAt, args.clockedOutAt),
+        or(isNull(employeeShifts.clockedOutAt), gt(employeeShifts.clockedOutAt, args.clockedInAt))!
+      )
+    )
+    .all();
+
+  const correctionCandidates = tx
+    .select({ id: employeeShiftCorrections.employeeShiftId })
+    .from(employeeShiftCorrections)
+    .innerJoin(
+      employeeShifts,
+      and(
+        eq(employeeShiftCorrections.employeeShiftId, employeeShifts.id),
+        eq(employeeShifts.tenantId, args.tenantId)
+      )
+    )
+    .where(
+      and(
+        eq(employeeShiftCorrections.tenantId, args.tenantId),
+        eq(employeeShifts.tenantId, args.tenantId),
+        eq(employeeShifts.userId, args.userId),
+        ne(employeeShifts.id, args.excludeShiftId),
+        lt(employeeShiftCorrections.clockedInAt, args.clockedOutAt),
+        gt(employeeShiftCorrections.clockedOutAt, args.clockedInAt)
+      )
+    )
+    .all();
+
+  const candidateIds = [
+    ...new Set([...rawCandidates.map(row => row.id), ...correctionCandidates.map(row => row.id)]),
+  ];
+  if (candidateIds.length === 0) return null;
+
+  const rawRows = tx
+    .select({
+      id: employeeShifts.id,
+      clockedInAt: employeeShifts.clockedInAt,
+      clockedOutAt: employeeShifts.clockedOutAt,
+    })
+    .from(employeeShifts)
+    .where(
+      and(
+        eq(employeeShifts.tenantId, args.tenantId),
+        eq(employeeShifts.userId, args.userId),
+        inArray(employeeShifts.id, candidateIds)
+      )
+    )
+    .all();
+
+  const corrections = tx
+    .select({
+      employeeShiftId: employeeShiftCorrections.employeeShiftId,
+      version: employeeShiftCorrections.version,
+      clockedInAt: employeeShiftCorrections.clockedInAt,
+      clockedOutAt: employeeShiftCorrections.clockedOutAt,
+    })
+    .from(employeeShiftCorrections)
+    .where(
+      and(
+        eq(employeeShiftCorrections.tenantId, args.tenantId),
+        inArray(employeeShiftCorrections.employeeShiftId, candidateIds)
+      )
+    )
+    .orderBy(asc(employeeShiftCorrections.employeeShiftId), desc(employeeShiftCorrections.version))
+    .all();
+
+  const latestByShift = new Map<string, (typeof corrections)[number]>();
+  for (const correction of corrections) {
+    if (!latestByShift.has(correction.employeeShiftId)) {
+      latestByShift.set(correction.employeeShiftId, correction);
+    }
+  }
+
+  const targetStartMs = Date.parse(args.clockedInAt);
+  const targetEndMs = Date.parse(args.clockedOutAt);
+  const conflicts: OverlappingShiftConflict[] = [];
+
+  for (const raw of rawRows) {
+    const latest = latestByShift.get(raw.id);
+    const effectiveIn = latest?.clockedInAt ?? raw.clockedInAt;
+    const effectiveOut = latest?.clockedOutAt ?? raw.clockedOutAt;
+    const effectiveStartMs = Date.parse(effectiveIn);
+    const effectiveEndMs = effectiveOut === null ? null : Date.parse(effectiveOut);
+    if (
+      effectiveStartMs < targetEndMs &&
+      (effectiveEndMs === null || effectiveEndMs > targetStartMs)
+    ) {
+      conflicts.push({
+        id: raw.id,
+        clockedInAt: effectiveIn,
+        clockedOutAt: effectiveOut,
+      });
+    }
+  }
+
+  conflicts.sort(
+    (left, right) =>
+      Date.parse(left.clockedInAt) - Date.parse(right.clockedInAt) ||
+      left.id.localeCompare(right.id)
+  );
+  return conflicts[0] ?? null;
 }
 
 function isVersionConstraint(error: unknown): boolean {
@@ -195,7 +561,6 @@ export async function createEmployeeAttendanceCorrection(
   input: CreateEmployeeAttendanceCorrectionInput
 ) {
   const locale = await resolveTenantLocale(context.db, context.tenantId);
-  const window = resolveWindow(input, locale.timezone);
   const reason = input.reason.trim();
   const correctionId = nanoid();
   let createdVersion = 0;
@@ -209,6 +574,25 @@ export async function createEmployeeAttendanceCorrection(
           context.actor.role,
           input.employeeShiftId
         );
+        const otherActiveAdmin =
+          shift.userId === context.actor.id && context.actor.role === 'admin'
+            ? hasOtherActiveAdmin(tx, context.tenantId, context.actor.id)
+            : false;
+        const permission = resolveAttendanceCorrectionPermission({
+          actor: context.actor,
+          targetUserId: shift.userId,
+          targetUserRole: shift.userRole,
+          hasOtherActiveAdmin: otherActiveAdmin,
+        });
+        if (permission === 'self_forbidden') {
+          throwServerError({
+            trpcCode: 'FORBIDDEN',
+            errorCode: 'EMPLOYEE_SHIFT_CORRECTION_SELF_FORBIDDEN',
+            message: 'You cannot correct your own attendance shift.',
+          });
+        }
+        if (permission === 'not_found') throwCorrectionNotFound();
+
         if (!shift.clockedOutAt) {
           throwServerError({
             trpcCode: 'CONFLICT',
@@ -219,20 +603,50 @@ export async function createEmployeeAttendanceCorrection(
         const current = latestCorrection(tx, context.tenantId, shift.id);
         const currentVersion = current?.version ?? 0;
         if (currentVersion !== input.expectedVersion) throwStaleCorrection(input.expectedVersion);
+
+        const existingWindow = {
+          clockedInAt: current?.clockedInAt ?? shift.clockedInAt,
+          clockedOutAt: current?.clockedOutAt ?? shift.clockedOutAt,
+        };
+        const window = resolveWindow(input, locale.timezone, existingWindow);
+        const now = (context.now ?? (() => new Date()))();
+        if (Date.parse(window.clockedOutAt) > now.getTime()) {
+          throwServerError({
+            trpcCode: 'BAD_REQUEST',
+            errorCode: 'EMPLOYEE_SHIFT_CORRECTION_FUTURE',
+            message: 'An attendance correction cannot end in the future.',
+          });
+        }
+
+        const conflict = findOverlappingEffectiveShift(tx, {
+          tenantId: context.tenantId,
+          userId: shift.userId,
+          excludeShiftId: shift.id,
+          clockedInAt: window.clockedInAt,
+          clockedOutAt: window.clockedOutAt,
+        });
+        if (conflict) {
+          throwServerError({
+            trpcCode: 'CONFLICT',
+            errorCode: 'EMPLOYEE_SHIFT_CORRECTION_OVERLAP',
+            message: 'The corrected shift overlaps another attendance shift for the same employee.',
+            details: {
+              conflictingShiftId: conflict.id,
+              conflictingClockedInAt: conflict.clockedInAt,
+              conflictingClockedOutAt: conflict.clockedOutAt,
+            },
+          });
+        }
+
         const originalBreakRows = rawBreaks(tx, context.tenantId, shift.id);
         const currentBreaks =
           current?.breaks ??
           originalBreakRows.flatMap(item =>
             item.endedAt ? [{ id: item.id, startedAt: item.startedAt, endedAt: item.endedAt }] : []
           );
-        const breaks = resolveBreaks(
-          input,
-          locale.timezone,
-          window,
-          new Set(currentBreaks.map(item => item.id))
-        );
+        const breaks = resolveBreaks(input, locale.timezone, window, currentBreaks);
         createdVersion = currentVersion + 1;
-        const createdAt = new Date().toISOString();
+        const createdAt = now.toISOString();
 
         tx.insert(employeeShiftCorrections)
           .values({
@@ -256,8 +670,8 @@ export async function createEmployeeAttendanceCorrection(
           resourceId: shift.id,
           before: {
             version: currentVersion,
-            clockedInAt: current?.clockedInAt ?? shift.clockedInAt,
-            clockedOutAt: current?.clockedOutAt ?? shift.clockedOutAt,
+            clockedInAt: existingWindow.clockedInAt,
+            clockedOutAt: existingWindow.clockedOutAt,
             breaks: currentBreaks,
           },
           after: { version: createdVersion, ...window, breaks, reason },
@@ -266,6 +680,9 @@ export async function createEmployeeAttendanceCorrection(
             employeeName: shift.userName,
             siteId: shift.siteId,
             siteName: shift.siteName,
+            ...(permission === 'sole_admin_self'
+              ? { selfCorrection: true, soleAdminException: true }
+              : {}),
           },
           operationId: context.operationId,
         });

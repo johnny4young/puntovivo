@@ -8,6 +8,10 @@ import type {
   ListEmployeeAttendanceInput,
 } from '../../trpc/schemas/employeeShifts.js';
 import { resolveTenantLocale } from '../tenant-locale.js';
+import {
+  hasOtherActiveAdmin,
+  resolveAttendanceCorrectionPermission,
+} from './attendance-corrections.js';
 import { loadEffectiveAttendanceRows } from './attendance-evidence.js';
 import { managerCanTarget, MAX_LIST_DAYS } from './scheduled-shift-policy.js';
 import {
@@ -217,13 +221,34 @@ async function buildEmployeeAttendanceReport(
 export async function listEmployeeAttendance(
   db: DatabaseInstance,
   tenantId: string,
-  actorRole: UserRole,
+  actor: { id: string; role: UserRole },
   input: ListEmployeeAttendanceInput
 ) {
-  return buildEmployeeAttendanceReport(db, tenantId, actorRole, input, {
+  const report = await buildEmployeeAttendanceReport(db, tenantId, actor.role, input, {
     page: input.page,
     perPage: input.perPage,
   });
+  const otherActiveAdmin =
+    actor.role === 'admin' ? hasOtherActiveAdmin(db, tenantId, actor.id) : false;
+  return {
+    ...report,
+    rows: report.rows.map(row => {
+      const isClosed = row.clockedOutAt !== null;
+      const permission = isClosed
+        ? resolveAttendanceCorrectionPermission({
+            actor,
+            targetUserId: row.userId,
+            targetUserRole: row.userRole,
+            hasOtherActiveAdmin: otherActiveAdmin,
+          })
+        : 'not_found';
+      return {
+        ...row,
+        canCorrect: isClosed && (permission === 'allowed' || permission === 'sole_admin_self'),
+        soleAdminSelfCorrection: isClosed && permission === 'sole_admin_self',
+      };
+    }),
+  };
 }
 
 /**
