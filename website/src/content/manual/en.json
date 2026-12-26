@@ -649,6 +649,7 @@
             "Review the top KPI cards (net product revenue, COGS split by lots vs frozen product cost, gross profit, fees, and margin) alongside the By payment method table.",
             "Click any row in By payment method (for example, Cash, Card, or a transfer account): both the summary totals above and the By product table below immediately filter to products sold via that method.",
             "Click Export CSV on By payment method or By product to download spreadsheet-ready files for bookkeeping or margin analysis.",
+            "Review the shrinkage, write-offs and expiry section to also inspect inter-site transfer shortages dated at receipt; when filtering by site they are attributed to the origin site while showing the destination in the detail.",
             "To see each product's margin next to the catalog, open Products and click Show margin (30d): the column loads only when you ask for it."
           ],
           "check": "COGS always reflects the lots consumed or the product cost frozen at sale time—never today's catalog cost. Taxes, tips, and service charges are excluded so margins reflect actual merchandise profit.",

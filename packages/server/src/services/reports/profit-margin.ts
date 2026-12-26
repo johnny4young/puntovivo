@@ -42,6 +42,7 @@ import {
   type InventoryShrinkageProductRow,
   type InventoryShrinkageReason,
   type InventoryShrinkageReasonRow,
+  type InventoryShrinkageTransferRow,
   type ProfitMarginInventoryShrinkage,
 } from './profit-shrinkage.js';
 
@@ -49,6 +50,7 @@ export type {
   InventoryShrinkageProductRow,
   InventoryShrinkageReason,
   InventoryShrinkageReasonRow,
+  InventoryShrinkageTransferRow,
   ProfitMarginInventoryShrinkage,
 };
 

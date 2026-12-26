@@ -73,12 +73,13 @@
     "shrinkage": {
       "title": "Mermas, bajas y vencimientos del período",
       "periodRange": "{{from}} – {{to}}",
-      "emptyLine": "No se registraron mermas, daños ni bajas por vencimiento valoradas en este período.",
+      "emptyLine": "No se registraron mermas, daños, bajas por vencimiento ni faltantes en traslados en este período.",
       "exportCsv": "Exportar CSV",
       "filename": "rentabilidad-mermas",
       "viewMovements": "Ver movimientos",
       "unvaluedNotice_one": "{{count}} movimiento no tiene costo congelado y se excluye del total monetario.",
       "unvaluedNotice_other": "{{count}} movimientos no tienen costo congelado y se excluyen del total monetario.",
+      "unvaluedCost": "Sin costo",
       "bridge": {
         "commercialGross": "Utilidad bruta en ventas",
         "commercialGrossAllMethods": "Utilidad bruta en ventas (todos los medios de pago)",
@@ -90,7 +91,8 @@
       "reasons": {
         "expiry": "Vencimiento de lote",
         "damage": "Rotura / daño en tienda",
-        "shrinkage": "Merma operativa"
+        "shrinkage": "Merma operativa",
+        "transfer_shortage": "Faltante en traslado"
       },
       "columns": {
         "reason": "Motivo",
@@ -98,10 +100,14 @@
         "quantity": "Unidades base",
         "cost": "Costo valorado",
         "product": "Producto",
+        "route": "Origen → destino",
+        "receivedAt": "Recepción",
         "section": "Sección",
         "label": "Concepto"
       },
       "topProductsTitle": "Principales productos afectados",
+      "transferShortagesTitle": "Faltantes en traslados",
+      "transferShortagesTitleTruncated": "Faltantes en traslados ({{shown}} de {{total}})",
       "csvSections": {
         "bridge": "Reconciliación",
         "byReason": "Por motivo",

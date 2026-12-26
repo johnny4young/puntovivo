@@ -11,7 +11,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Badge, Button, KpiTile } from '@/components/ui';
-import { formatCurrency, formatNumber, formatPercent } from '@/lib/utils';
+import { formatCurrency, formatDate, formatNumber, formatPercent } from '@/lib/utils';
 import { exportToCSV } from '@/services/export/exportService';
 
 type ProfitMarginShrinkage =
@@ -45,6 +45,16 @@ export function ProfitMarginShrinkageSection({
       : 'margin.shrinkage.bridge.commercialGross'
   );
   const hasMovements = shrinkage.totalMovements > 0;
+  const transferReasonRow = shrinkage.byReason.find(row => row.reason === 'transfer_shortage');
+  const totalTransferShortages =
+    transferReasonRow?.movementCount ?? shrinkage.transferShortages.length;
+  const isTransferShortagesTruncated = totalTransferShortages > shrinkage.transferShortages.length;
+  const transferShortagesHeading = isTransferShortagesTruncated
+    ? t('margin.shrinkage.transferShortagesTitleTruncated', {
+        shown: shrinkage.transferShortages.length,
+        total: totalTransferShortages,
+      })
+    : t('margin.shrinkage.transferShortagesTitle');
 
   const handleExportShrinkageCsv = () => {
     if (!hasMovements) return;
@@ -53,7 +63,7 @@ export function ProfitMarginShrinkageSection({
       label: string;
       movements: number | string;
       quantity: number | string;
-      amount: number;
+      amount: number | string;
     }> = [
       {
         section: t('margin.shrinkage.csvSections.bridge'),
@@ -95,6 +105,16 @@ export function ProfitMarginShrinkageSection({
         movements: item.movementCount,
         quantity: formatBaseQuantity(item.quantity, item.unitAbbreviation),
         amount: item.cost,
+      });
+    }
+
+    for (const item of shrinkage.transferShortages) {
+      rows.push({
+        section: transferShortagesHeading,
+        label: `${formatDate(item.receivedAt)} · ${item.fromSiteName} → ${item.toSiteName} · ${item.productName} (${item.productSku})`,
+        movements: 1,
+        quantity: formatBaseQuantity(item.quantity, item.unitAbbreviation),
+        amount: item.unvalued ? t('margin.shrinkage.unvaluedCost') : item.cost,
       });
     }
 
@@ -251,6 +271,47 @@ export function ProfitMarginShrinkageSection({
                           {formatBaseQuantity(item.quantity, item.unitAbbreviation)}
                         </td>
                         <td className="num">{formatCurrency(item.cost)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {shrinkage.transferShortages.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="pv-kicker">{transferShortagesHeading}</h3>
+              <div className="overflow-x-auto">
+                <table className="pv-table" data-testid="margin-shrinkage-transfers">
+                  <thead>
+                    <tr>
+                      <th>{t('margin.shrinkage.columns.route')}</th>
+                      <th>{t('margin.shrinkage.columns.product')}</th>
+                      <th>{t('margin.shrinkage.columns.receivedAt')}</th>
+                      <th className="num">{t('margin.shrinkage.columns.quantity')}</th>
+                      <th className="num">{t('margin.shrinkage.columns.cost')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shrinkage.transferShortages.map(item => (
+                      <tr key={item.transferItemId}>
+                        <td className="font-medium">
+                          {item.fromSiteName} → {item.toSiteName}
+                        </td>
+                        <td className="pname">
+                          {item.productName}
+                          <span className="muted"> · {item.productSku}</span>
+                        </td>
+                        <td>{formatDate(item.receivedAt)}</td>
+                        <td className="num">
+                          {formatBaseQuantity(item.quantity, item.unitAbbreviation)}
+                        </td>
+                        <td className="num">
+                          {item.unvalued
+                            ? t('margin.shrinkage.unvaluedCost')
+                            : formatCurrency(item.cost)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

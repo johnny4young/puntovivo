@@ -4,19 +4,22 @@
  */
 
 import { roundQuantity } from '@puntovivo/shared/unit-math';
-import { and, eq, gte, inArray, lt, lte, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNotNull, lt, lte, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   initialInventory,
   inventoryMovements,
   products,
+  sites,
+  transferOrderItems,
+  transferOrders,
   unitXProduct,
   units,
 } from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
 import { fromInventoryCents } from '../inventory-valuation.js';
 
-export type InventoryShrinkageReason = 'expiry' | 'damage' | 'shrinkage';
+export type InventoryShrinkageReason = 'expiry' | 'damage' | 'shrinkage' | 'transfer_shortage';
 
 export interface InventoryShrinkageReasonRow {
   reason: InventoryShrinkageReason;
@@ -38,6 +41,23 @@ export interface InventoryShrinkageProductRow {
   primaryReason: InventoryShrinkageReason;
 }
 
+export interface InventoryShrinkageTransferRow {
+  transferItemId: string;
+  transferId: string;
+  receivedAt: string;
+  fromSiteId: string;
+  fromSiteName: string;
+  toSiteId: string;
+  toSiteName: string;
+  productId: string;
+  productName: string;
+  productSku: string;
+  unitAbbreviation: string | null;
+  quantity: number;
+  cost: number;
+  unvalued: boolean;
+}
+
 export interface ProfitMarginInventoryShrinkage {
   totalCost: number;
   totalMovements: number;
@@ -48,6 +68,7 @@ export interface ProfitMarginInventoryShrinkage {
   netMerchandiseMarginPct: number;
   byReason: InventoryShrinkageReasonRow[];
   topProducts: InventoryShrinkageProductRow[];
+  transferShortages: InventoryShrinkageTransferRow[];
 }
 
 export interface ComputeInventoryShrinkageInput {
@@ -60,8 +81,14 @@ export interface ComputeInventoryShrinkageInput {
   commercialGrossProfit: number;
 }
 
-const REASON_ORDER: readonly InventoryShrinkageReason[] = ['expiry', 'damage', 'shrinkage'];
+const REASON_ORDER: readonly InventoryShrinkageReason[] = [
+  'expiry',
+  'damage',
+  'shrinkage',
+  'transfer_shortage',
+];
 const TOP_PRODUCTS_LIMIT = 10;
+const TOP_TRANSFER_SHORTAGES_LIMIT = 20;
 
 // Word-start anchors keep everyday words (ciudadano, protocolo, por defecto) out of a reason.
 const EXPIRY_PATTERN = /\b(?:vencid|vencim|caducad|caducid|expir)/i;
@@ -94,9 +121,11 @@ function isExcludedAdjustment(row: {
 }
 
 /**
- * Compute valued inventory shrinkage and expiry write-offs for the report range.
- * Uses `idx_inventory_movements_tenant_site_created` when `siteId` is supplied
- * and `idx_inventory_movements_tenant_created` otherwise.
+ * Compute valued inventory shrinkage, expiry write-offs, and inter-site transfer
+ * shortages for the report range. Uses `idx_inventory_movements_tenant_site_created`
+ * when `siteId` is supplied and `idx_inventory_movements_tenant_created` otherwise.
+ * Transfer shortages are dated by `received_at` and attributed to the origin site
+ * (`from_site_id`) when `siteId` filters the report.
  */
 export function computeProfitInventoryShrinkage(
   db: Pick<DatabaseInstance, 'select'>,
@@ -142,6 +171,51 @@ export function computeProfitInventoryShrinkage(
     .where(and(...conditions))
     .all();
 
+  const transferUpperBound = input.toDateExclusive
+    ? lt(transferOrders.receivedAt, input.toDate)
+    : lte(transferOrders.receivedAt, input.toDate);
+
+  const transferConditions = [
+    eq(transferOrders.tenantId, input.tenantId),
+    ...(input.siteId ? [eq(transferOrders.fromSiteId, input.siteId)] : []),
+    inArray(transferOrders.status, ['completed', 'void']),
+    isNotNull(transferOrders.receivedAt),
+    gte(transferOrders.receivedAt, input.fromDate),
+    transferUpperBound,
+    isNotNull(transferOrderItems.receivedQuantity),
+    sql`${transferOrderItems.receivedQuantity} < ${transferOrderItems.quantity}`,
+  ];
+
+  const transferRows = db
+    .select({
+      transferItemId: transferOrderItems.id,
+      transferId: transferOrders.id,
+      receivedAt: transferOrders.receivedAt,
+      fromSiteId: transferOrders.fromSiteId,
+      toSiteId: transferOrders.toSiteId,
+      productId: transferOrderItems.productId,
+      productName: products.name,
+      productSku: products.sku,
+      quantity: transferOrderItems.quantity,
+      receivedQuantity: transferOrderItems.receivedQuantity,
+      shippedCogsValueCents: transferOrderItems.shippedCogsValueCents,
+      receivedCogsValueCents: transferOrderItems.receivedCogsValueCents,
+    })
+    .from(transferOrderItems)
+    .innerJoin(
+      transferOrders,
+      and(
+        eq(transferOrders.id, transferOrderItems.transferOrderId),
+        eq(transferOrders.tenantId, input.tenantId)
+      )
+    )
+    .innerJoin(
+      products,
+      and(eq(products.id, transferOrderItems.productId), eq(products.tenantId, input.tenantId))
+    )
+    .where(and(...transferConditions))
+    .all();
+
   const reasonBuckets = new Map<
     InventoryShrinkageReason,
     {
@@ -171,6 +245,63 @@ export function computeProfitInventoryShrinkage(
   let totalMovements = 0;
   let unvaluedMovementCount = 0;
 
+  function recordLoss(entry: {
+    productId: string;
+    productName: string;
+    productSku: string;
+    reason: InventoryShrinkageReason;
+    lostQty: number;
+    lossCents: number;
+    isUnvalued: boolean;
+  }): void {
+    totalMovements += 1;
+    totalCostCents += entry.lossCents;
+    if (entry.isUnvalued) unvaluedMovementCount += 1;
+
+    let reasonBucket = reasonBuckets.get(entry.reason);
+    if (!reasonBucket) {
+      reasonBucket = {
+        movementCount: 0,
+        unvaluedMovementCount: 0,
+        quantity: 0,
+        costCents: 0,
+      };
+      reasonBuckets.set(entry.reason, reasonBucket);
+    }
+    reasonBucket.movementCount += 1;
+    if (entry.isUnvalued) reasonBucket.unvaluedMovementCount += 1;
+    reasonBucket.quantity = roundQuantity(reasonBucket.quantity + entry.lostQty);
+    reasonBucket.costCents += entry.lossCents;
+
+    let productBucket = productBuckets.get(entry.productId);
+    if (!productBucket) {
+      productBucket = {
+        productId: entry.productId,
+        name: entry.productName,
+        sku: entry.productSku,
+        movementCount: 0,
+        unvaluedMovementCount: 0,
+        quantity: 0,
+        costCents: 0,
+        reasonCostCents: new Map(),
+        reasonCount: new Map(),
+      };
+      productBuckets.set(entry.productId, productBucket);
+    }
+    productBucket.movementCount += 1;
+    if (entry.isUnvalued) productBucket.unvaluedMovementCount += 1;
+    productBucket.quantity = roundQuantity(productBucket.quantity + entry.lostQty);
+    productBucket.costCents += entry.lossCents;
+    productBucket.reasonCostCents.set(
+      entry.reason,
+      (productBucket.reasonCostCents.get(entry.reason) ?? 0) + entry.lossCents
+    );
+    productBucket.reasonCount.set(
+      entry.reason,
+      (productBucket.reasonCount.get(entry.reason) ?? 0) + 1
+    );
+  }
+
   for (const row of rows) {
     if (isExcludedAdjustment(row)) continue;
 
@@ -184,49 +315,64 @@ export function computeProfitInventoryShrinkage(
         ? -row.cogsValueDeltaCents
         : 0;
 
-    totalMovements += 1;
-    totalCostCents += lossCents;
-    if (isUnvalued) unvaluedMovementCount += 1;
-
-    let reasonBucket = reasonBuckets.get(reason);
-    if (!reasonBucket) {
-      reasonBucket = {
-        movementCount: 0,
-        unvaluedMovementCount: 0,
-        quantity: 0,
-        costCents: 0,
-      };
-      reasonBuckets.set(reason, reasonBucket);
-    }
-    reasonBucket.movementCount += 1;
-    if (isUnvalued) reasonBucket.unvaluedMovementCount += 1;
-    reasonBucket.quantity = roundQuantity(reasonBucket.quantity + lostQty);
-    reasonBucket.costCents += lossCents;
-
-    let productBucket = productBuckets.get(row.productId);
-    if (!productBucket) {
-      productBucket = {
-        productId: row.productId,
-        name: row.productName,
-        sku: row.productSku,
-        movementCount: 0,
-        unvaluedMovementCount: 0,
-        quantity: 0,
-        costCents: 0,
-        reasonCostCents: new Map(),
-        reasonCount: new Map(),
-      };
-      productBuckets.set(row.productId, productBucket);
-    }
-    productBucket.movementCount += 1;
-    if (isUnvalued) productBucket.unvaluedMovementCount += 1;
-    productBucket.quantity = roundQuantity(productBucket.quantity + lostQty);
-    productBucket.costCents += lossCents;
-    productBucket.reasonCostCents.set(
+    recordLoss({
+      productId: row.productId,
+      productName: row.productName,
+      productSku: row.productSku,
       reason,
-      (productBucket.reasonCostCents.get(reason) ?? 0) + lossCents
-    );
-    productBucket.reasonCount.set(reason, (productBucket.reasonCount.get(reason) ?? 0) + 1);
+      lostQty,
+      lossCents,
+      isUnvalued,
+    });
+  }
+
+  const transferShortageCandidates: Array<{
+    transferItemId: string;
+    transferId: string;
+    receivedAt: string;
+    fromSiteId: string;
+    toSiteId: string;
+    productId: string;
+    productName: string;
+    productSku: string;
+    quantity: number;
+    costCents: number;
+    unvalued: boolean;
+  }> = [];
+
+  for (const row of transferRows) {
+    if (row.receivedAt === null || row.receivedQuantity === null) continue;
+    const lostQty = roundQuantity(row.quantity - row.receivedQuantity);
+    const isUnvalued = row.shippedCogsValueCents === null || row.receivedCogsValueCents === null;
+    const lossCents =
+      !isUnvalued && row.shippedCogsValueCents! > row.receivedCogsValueCents!
+        ? row.shippedCogsValueCents! - row.receivedCogsValueCents!
+        : 0;
+    if (lostQty <= 0 && lossCents <= 0) continue;
+
+    recordLoss({
+      productId: row.productId,
+      productName: row.productName,
+      productSku: row.productSku,
+      reason: 'transfer_shortage',
+      lostQty,
+      lossCents,
+      isUnvalued,
+    });
+
+    transferShortageCandidates.push({
+      transferItemId: row.transferItemId,
+      transferId: row.transferId,
+      receivedAt: row.receivedAt,
+      fromSiteId: row.fromSiteId,
+      toSiteId: row.toSiteId,
+      productId: row.productId,
+      productName: row.productName,
+      productSku: row.productSku,
+      quantity: lostQty,
+      costCents: lossCents,
+      unvalued: isUnvalued,
+    });
   }
 
   const byReason: InventoryShrinkageReasonRow[] = [];
@@ -249,8 +395,24 @@ export function computeProfitInventoryShrinkage(
     )
     .slice(0, TOP_PRODUCTS_LIMIT);
 
+  const rankedTransferShortages = transferShortageCandidates
+    .sort(
+      (a, b) =>
+        b.costCents - a.costCents ||
+        b.receivedAt.localeCompare(a.receivedAt) ||
+        a.productSku.localeCompare(b.productSku) ||
+        a.transferItemId.localeCompare(b.transferItemId)
+    )
+    .slice(0, TOP_TRANSFER_SHORTAGES_LIMIT);
+
+  const productIdsForUnits = [
+    ...new Set([
+      ...rankedProducts.map(item => item.productId),
+      ...rankedTransferShortages.map(item => item.productId),
+    ]),
+  ];
   const unitAbbrByProduct = new Map<string, string>();
-  if (rankedProducts.length > 0) {
+  if (productIdsForUnits.length > 0) {
     const unitRows = db
       .select({
         productId: unitXProduct.productId,
@@ -259,19 +421,28 @@ export function computeProfitInventoryShrinkage(
       .from(unitXProduct)
       .innerJoin(units, and(eq(units.id, unitXProduct.unitId), eq(units.tenantId, input.tenantId)))
       .where(
-        and(
-          inArray(
-            unitXProduct.productId,
-            rankedProducts.map(item => item.productId)
-          ),
-          eq(unitXProduct.isBase, true)
-        )
+        and(inArray(unitXProduct.productId, productIdsForUnits), eq(unitXProduct.isBase, true))
       )
       .all();
     for (const unitRow of unitRows) {
       if (unitRow.abbreviation) {
         unitAbbrByProduct.set(unitRow.productId, unitRow.abbreviation);
       }
+    }
+  }
+
+  const siteNameById = new Map<string, string>();
+  if (rankedTransferShortages.length > 0) {
+    const siteIds = [
+      ...new Set(rankedTransferShortages.flatMap(item => [item.fromSiteId, item.toSiteId])),
+    ];
+    const siteRows = db
+      .select({ id: sites.id, name: sites.name })
+      .from(sites)
+      .where(and(eq(sites.tenantId, input.tenantId), inArray(sites.id, siteIds)))
+      .all();
+    for (const siteRow of siteRows) {
+      siteNameById.set(siteRow.id, siteRow.name);
     }
   }
 
@@ -302,6 +473,23 @@ export function computeProfitInventoryShrinkage(
     };
   });
 
+  const transferShortages: InventoryShrinkageTransferRow[] = rankedTransferShortages.map(item => ({
+    transferItemId: item.transferItemId,
+    transferId: item.transferId,
+    receivedAt: item.receivedAt,
+    fromSiteId: item.fromSiteId,
+    fromSiteName: siteNameById.get(item.fromSiteId) ?? item.fromSiteId,
+    toSiteId: item.toSiteId,
+    toSiteName: siteNameById.get(item.toSiteId) ?? item.toSiteId,
+    productId: item.productId,
+    productName: item.productName,
+    productSku: item.productSku,
+    unitAbbreviation: unitAbbrByProduct.get(item.productId) ?? null,
+    quantity: item.quantity,
+    cost: fromInventoryCents(item.costCents),
+    unvalued: item.unvalued,
+  }));
+
   const totalCost = fromInventoryCents(totalCostCents);
   const netMerchandiseProfit = roundMoney(input.commercialGrossProfit - totalCost);
 
@@ -315,5 +503,6 @@ export function computeProfitInventoryShrinkage(
     netMerchandiseMarginPct: marginPct(netMerchandiseProfit, input.commercialRevenue),
     byReason,
     topProducts,
+    transferShortages,
   };
 }

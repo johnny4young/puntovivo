@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@/test/utils';
 import { ProfitMarginReportPage } from './ProfitMarginReportPage';
 import i18n from '@/i18n';
-import { formatNumber } from '@/lib/utils';
+import { formatDate, formatNumber } from '@/lib/utils';
 
 interface MockSummary {
   revenue: number;
@@ -45,7 +45,7 @@ interface MockShrinkage {
   netMerchandiseProfit: number;
   netMerchandiseMarginPct: number;
   byReason: Array<{
-    reason: 'expiry' | 'damage' | 'shrinkage';
+    reason: 'expiry' | 'damage' | 'shrinkage' | 'transfer_shortage';
     movementCount: number;
     unvaluedMovementCount: number;
     quantity: number;
@@ -60,7 +60,23 @@ interface MockShrinkage {
     unvaluedMovementCount: number;
     quantity: number;
     cost: number;
-    primaryReason: 'expiry' | 'damage' | 'shrinkage';
+    primaryReason: 'expiry' | 'damage' | 'shrinkage' | 'transfer_shortage';
+  }>;
+  transferShortages: Array<{
+    transferItemId: string;
+    transferId: string;
+    receivedAt: string;
+    fromSiteId: string;
+    fromSiteName: string;
+    toSiteId: string;
+    toSiteName: string;
+    productId: string;
+    productName: string;
+    productSku: string;
+    unitAbbreviation: string | null;
+    quantity: number;
+    cost: number;
+    unvalued: boolean;
   }>;
 }
 
@@ -191,6 +207,7 @@ function makeData(overrides: Partial<MockData> = {}): MockData {
       netMerchandiseMarginPct: overrides.summary?.grossMarginPct ?? 0,
       byReason: [],
       topProducts: [],
+      transferShortages: [],
     },
     ...overrides,
   };
@@ -541,6 +558,7 @@ describe('ProfitMarginReportPage', () => {
           },
         ],
         topProducts: [],
+        transferShortages: [],
       },
     });
     render(<ProfitMarginReportPage />);
@@ -604,6 +622,7 @@ describe('ProfitMarginReportPage', () => {
             primaryReason: 'expiry',
           },
         ],
+        transferShortages: [],
       },
     });
     render(<ProfitMarginReportPage />);
@@ -632,6 +651,213 @@ describe('ProfitMarginReportPage', () => {
     expect(exportToCSVMock).toHaveBeenCalledTimes(1);
     expect(exportToCSVMock.mock.calls[0]?.[2]).toMatch(
       /^(rentabilidad-mermas|profitability-shrinkage)-/
+    );
+  });
+
+  it('oculta la tabla de faltantes en traslados cuando transferShortages está vacío', () => {
+    mockData = makeData({
+      inventoryShrinkage: {
+        totalCost: 10_000,
+        totalMovements: 1,
+        unvaluedMovementCount: 0,
+        commercialGrossProfit: 100_000,
+        commercialGrossMarginPct: 40,
+        netMerchandiseProfit: 90_000,
+        netMerchandiseMarginPct: 36,
+        byReason: [
+          {
+            reason: 'shrinkage',
+            movementCount: 1,
+            unvaluedMovementCount: 0,
+            quantity: 2,
+            cost: 10_000,
+          },
+        ],
+        topProducts: [],
+        transferShortages: [],
+      },
+    });
+    render(<ProfitMarginReportPage />);
+    expect(screen.queryByTestId('margin-shrinkage-transfers')).not.toBeInTheDocument();
+  });
+
+  it('muestra el motivo de faltante en traslado, la tabla de ruta y costo sin valorar, y los incluye en el CSV', () => {
+    const receivedValued = '2026-04-12T14:30:00.000Z';
+    const receivedUnvalued = '2026-04-10T10:00:00.000Z';
+    mockData = makeData({
+      inventoryShrinkage: {
+        totalCost: 12_000,
+        totalMovements: 2,
+        unvaluedMovementCount: 1,
+        commercialGrossProfit: 200_000,
+        commercialGrossMarginPct: 40,
+        netMerchandiseProfit: 188_000,
+        netMerchandiseMarginPct: 37.6,
+        byReason: [
+          {
+            reason: 'transfer_shortage',
+            movementCount: 2,
+            unvaluedMovementCount: 1,
+            quantity: 6,
+            cost: 12_000,
+          },
+        ],
+        topProducts: [
+          {
+            productId: 'p-arroz',
+            name: 'Arroz blanco',
+            sku: 'tr-arroz',
+            unitAbbreviation: 'KG',
+            movementCount: 2,
+            unvaluedMovementCount: 1,
+            quantity: 6,
+            cost: 12_000,
+            primaryReason: 'transfer_shortage',
+          },
+        ],
+        transferShortages: [
+          {
+            transferItemId: 'ti-1',
+            transferId: 'tr-1',
+            receivedAt: receivedValued,
+            fromSiteId: 's-1',
+            fromSiteName: 'Sede Principal',
+            toSiteId: 's-2',
+            toSiteName: 'Sede Norte',
+            productId: 'p-arroz',
+            productName: 'Arroz blanco',
+            productSku: 'tr-arroz',
+            unitAbbreviation: 'KG',
+            quantity: 4,
+            cost: 12_000,
+            unvalued: false,
+          },
+          {
+            transferItemId: 'ti-2',
+            transferId: 'tr-2',
+            receivedAt: receivedUnvalued,
+            fromSiteId: 's-2',
+            fromSiteName: 'Sede Norte',
+            toSiteId: 's-1',
+            toSiteName: 'Sede Principal',
+            productId: 'p-aceite',
+            productName: 'Aceite vegetal',
+            productSku: 'tr-aceite',
+            unitAbbreviation: null,
+            quantity: 2,
+            cost: 0,
+            unvalued: true,
+          },
+        ],
+      },
+    });
+    render(<ProfitMarginReportPage />);
+
+    expect(screen.getByTestId('margin-shrinkage-reasons')).toHaveTextContent(
+      /Faltante en traslado|Transfer shortage/i
+    );
+    expect(screen.getByTestId('margin-shrinkage-products')).toHaveTextContent(
+      /Faltante en traslado|Transfer shortage/i
+    );
+
+    const table = screen.getByTestId('margin-shrinkage-transfers');
+    expect(table).toHaveTextContent('Sede Principal → Sede Norte');
+    expect(table).toHaveTextContent('Sede Norte → Sede Principal');
+    expect(table).toHaveTextContent('Arroz blanco');
+    expect(table).toHaveTextContent('Aceite vegetal');
+    expect(table).toHaveTextContent(formatDate(receivedValued));
+    expect(table).toHaveTextContent(`${formatNumber(4)} KG`);
+    expect(table).toHaveTextContent(/Sin costo|Unvalued/i);
+
+    fireEvent.click(screen.getByTestId('margin-export-shrinkage-csv'));
+    expect(exportToCSVMock).toHaveBeenCalledTimes(1);
+    const csvRows = exportToCSVMock.mock.calls[0]?.[0] as Array<{
+      section: string;
+      label: string;
+      movements: number | string;
+      quantity: number | string;
+      amount: number | string;
+    }>;
+    const valuedCsvRow = csvRows.find(
+      r =>
+        /Faltantes en traslados|Transfer shortages/i.test(r.section) &&
+        r.label.includes('Arroz blanco (tr-arroz)')
+    );
+    const unvaluedCsvRow = csvRows.find(
+      r =>
+        /Faltantes en traslados|Transfer shortages/i.test(r.section) &&
+        r.label.includes('Aceite vegetal (tr-aceite)')
+    );
+    expect(valuedCsvRow).toEqual(
+      expect.objectContaining({
+        movements: 1,
+        amount: 12_000,
+      })
+    );
+    expect(valuedCsvRow?.label).toContain(formatDate(receivedValued));
+    expect(valuedCsvRow?.label).toContain('Sede Principal → Sede Norte');
+    expect(unvaluedCsvRow).toEqual(
+      expect.objectContaining({
+        movements: 1,
+        amount: expect.stringMatching(/Sin costo|Unvalued/i),
+      })
+    );
+  });
+
+  it('indica el recorte en el título y en el CSV cuando hay más faltantes en traslados que el límite mostrado', () => {
+    mockData = makeData({
+      inventoryShrinkage: {
+        totalCost: 50_000,
+        totalMovements: 25,
+        unvaluedMovementCount: 0,
+        commercialGrossProfit: 200_000,
+        commercialGrossMarginPct: 40,
+        netMerchandiseProfit: 150_000,
+        netMerchandiseMarginPct: 30,
+        byReason: [
+          {
+            reason: 'transfer_shortage',
+            movementCount: 25,
+            unvaluedMovementCount: 0,
+            quantity: 25,
+            cost: 50_000,
+          },
+        ],
+        topProducts: [],
+        transferShortages: [
+          {
+            transferItemId: 'ti-top',
+            transferId: 'tr-top',
+            receivedAt: '2026-04-12T14:30:00.000Z',
+            fromSiteId: 's-1',
+            fromSiteName: 'Sede Principal',
+            toSiteId: 's-2',
+            toSiteName: 'Sede Norte',
+            productId: 'p-1',
+            productName: 'Café molido',
+            productSku: 'tr-cafe',
+            unitAbbreviation: 'KG',
+            quantity: 1,
+            cost: 5_000,
+            unvalued: false,
+          },
+        ],
+      },
+    });
+    render(<ProfitMarginReportPage />);
+
+    expect(screen.getByTestId('margin-inventory-shrinkage')).toHaveTextContent(
+      /Faltantes en traslados \(1 de 25\)|Transfer shortages \(1 of 25\)/i
+    );
+
+    fireEvent.click(screen.getByTestId('margin-export-shrinkage-csv'));
+    const csvRows = exportToCSVMock.mock.calls[0]?.[0] as Array<{
+      section: string;
+      label: string;
+    }>;
+    const transferRow = csvRows.find(r => r.label.includes('Café molido'));
+    expect(transferRow?.section).toMatch(
+      /Faltantes en traslados \(1 de 25\)|Transfer shortages \(1 of 25\)/i
     );
   });
 });

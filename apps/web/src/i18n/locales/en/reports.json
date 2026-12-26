@@ -73,12 +73,13 @@
     "shrinkage": {
       "title": "Inventory shrinkage, write-offs and expiry",
       "periodRange": "{{from}} – {{to}}",
-      "emptyLine": "No valued inventory shrinkage, damage or expiry write-offs recorded in this period.",
+      "emptyLine": "No shrinkage, damage, expiry write-offs or transfer shortages recorded in this period.",
       "exportCsv": "Export CSV",
       "filename": "profitability-shrinkage",
       "viewMovements": "View movements",
       "unvaluedNotice_one": "{{count}} movement has no frozen cost and is excluded from the monetary total.",
       "unvaluedNotice_other": "{{count}} movements have no frozen cost and are excluded from the monetary total.",
+      "unvaluedCost": "Unvalued",
       "bridge": {
         "commercialGross": "Commercial gross profit",
         "commercialGrossAllMethods": "Commercial gross profit (all payment methods)",
@@ -90,7 +91,8 @@
       "reasons": {
         "expiry": "Lot expiry",
         "damage": "Breakage / damage",
-        "shrinkage": "Operational shrinkage"
+        "shrinkage": "Operational shrinkage",
+        "transfer_shortage": "Transfer shortage"
       },
       "columns": {
         "reason": "Reason",
@@ -98,10 +100,14 @@
         "quantity": "Base units",
         "cost": "Valued cost",
         "product": "Product",
+        "route": "Origin → destination",
+        "receivedAt": "Received",
         "section": "Section",
         "label": "Item"
       },
       "topProductsTitle": "Top affected products",
+      "transferShortagesTitle": "Transfer shortages",
+      "transferShortagesTitleTruncated": "Transfer shortages ({{shown}} of {{total}})",
       "csvSections": {
         "bridge": "Reconciliation",
         "byReason": "By reason",
