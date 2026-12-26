@@ -530,6 +530,8 @@ export interface PayrollSettlementReviewSnapshot {
   contributionExemption: 'applies' | 'does_not_apply' | 'review_required';
   contributionBaseAmount: number | null;
   transportAssistance: 'applies' | 'does_not_apply' | 'review_required';
+  /** Absent in snapshots frozen before hourly transport was paid by day. */
+  transportAssistanceDays?: number | null;
   withholding:
     { status: 'review_required' } | { status: 'complete'; amount: number; reason: string };
   benefitsReviewed: boolean;

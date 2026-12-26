@@ -1,6 +1,7 @@
 /** End-to-end private pre-payroll run qualification without HTTP or external providers. */
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
+import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   approvePayrollRun,
@@ -21,6 +22,7 @@ import {
   payrollRuns,
 } from '../db/schema.js';
 import type { PayrollEmployeeSettlementInput } from '../trpc/schemas/payroll.js';
+import { loadSettledPayrollDays } from '../services/payroll/payable-days.js';
 import { getPayrollRunPreparation } from '../services/payroll/preparation.js';
 
 function sqlite() {
@@ -47,7 +49,7 @@ function seedWorker(
   userId: string,
   basis: 'monthly' | 'hourly',
   amount: number,
-  window: { from?: string; until?: string | null } = {}
+  window: { from?: string; until?: string | null; transport?: boolean; integral?: boolean } = {}
 ): void {
   const effectiveFrom = window.from ?? '2026-01-01';
   const effectiveUntil = window.until ?? null;
@@ -73,10 +75,18 @@ function seedWorker(
         identification_number,contributor_type,contract_kind,integral_salary,
         arl_risk_class,transport_assistance_eligible,payment_method,
         effective_from,effective_until,created_by_user_id,updated_by_user_id
-      ) VALUES (?, 'tenant', ?, 'site', 'CO', 'CC', ?, '01', 'indefinite', 0,
-        1, 0, 'cash', ?, ?, 'admin', 'admin')`
+      ) VALUES (?, 'tenant', ?, 'site', 'CO', 'CC', ?, '01', 'indefinite', ?,
+        1, ?, 'cash', ?, ?, 'admin', 'admin')`
     )
-    .run(`profile-${userId}`, userId, `1000${userId}`, effectiveFrom, effectiveUntil);
+    .run(
+      `profile-${userId}`,
+      userId,
+      `1000${userId}`,
+      window.integral ? 1 : 0,
+      window.transport ? 1 : 0,
+      effectiveFrom,
+      effectiveUntil
+    );
 }
 
 function settlement(
@@ -93,6 +103,7 @@ function settlement(
     contributionExemption: 'does_not_apply',
     contributionBaseAmount: 2_000_000,
     transportAssistance: 'does_not_apply',
+    transportAssistanceDays: null,
     withholding: {
       status: 'complete',
       amount: 0,
@@ -153,6 +164,185 @@ async function approveRun(
     expectedVersion: reviewed.version,
     expectedRevision: reviewed.currentRevision,
     reason: 'Approved exact reviewed payroll revision',
+  });
+}
+
+type ConceptLine = typeof payrollConceptLines.$inferSelect;
+
+/** Append the current revision again as an older version of the app would have frozen it. */
+function appendLegacyRevision(
+  runId: string,
+  editLine: (line: ConceptLine) => ConceptLine,
+  options: { dropContractSource?: boolean; contributionBaseAmount?: number } = {}
+): void {
+  const db = getDatabase();
+  const run = db.select().from(payrollRuns).where(eq(payrollRuns.id, runId)).get()!;
+  const revision = db
+    .select()
+    .from(payrollRunRevisions)
+    .where(
+      and(
+        eq(payrollRunRevisions.runId, runId),
+        eq(payrollRunRevisions.revision, run.currentRevision)
+      )
+    )
+    .get()!;
+  const revisionId = randomUUID();
+  db.insert(payrollRunRevisions)
+    .values({ ...revision, id: revisionId, revision: revision.revision + 1 })
+    .run();
+  const results = db
+    .select()
+    .from(payrollEmployeeResults)
+    .where(eq(payrollEmployeeResults.revisionId, revision.id))
+    .all();
+  for (const row of results) {
+    const employeeResultId = randomUUID();
+    db.insert(payrollEmployeeResults)
+      .values({
+        ...row,
+        id: employeeResultId,
+        revisionId,
+        sourceSnapshot: {
+          ...row.sourceSnapshot,
+          settlementReview: {
+            ...row.sourceSnapshot.settlementReview,
+            ...(options.contributionBaseAmount !== undefined && {
+              contributionBaseAmount: options.contributionBaseAmount,
+            }),
+          },
+        },
+      })
+      .run();
+    for (const source of db
+      .select()
+      .from(payrollResultSources)
+      .where(eq(payrollResultSources.employeeResultId, row.id))
+      .all()) {
+      if (options.dropContractSource && source.kind === 'employment_contract') continue;
+      db.insert(payrollResultSources)
+        .values({ ...source, id: randomUUID(), employeeResultId })
+        .run();
+    }
+    for (const line of db
+      .select()
+      .from(payrollConceptLines)
+      .where(eq(payrollConceptLines.employeeResultId, row.id))
+      .all()) {
+      db.insert(payrollConceptLines)
+        .values({ ...editLine(line), id: randomUUID(), employeeResultId })
+        .run();
+    }
+  }
+  db.update(payrollRuns)
+    .set({ currentRevision: run.currentRevision + 1, version: run.version + 1 })
+    .where(eq(payrollRuns.id, runId))
+    .run();
+}
+
+/** Move a run forward in storage, without the review checks of the current version. */
+function advanceStored(runId: string, status: 'reviewed' | 'approved'): void {
+  const db = getDatabase();
+  const run = db.select().from(payrollRuns).where(eq(payrollRuns.id, runId)).get()!;
+  const at = '2026-08-20T12:00:00.000Z';
+  db.update(payrollRuns)
+    .set({
+      status,
+      version: run.version + 1,
+      ...(status === 'reviewed'
+        ? { reviewedRevision: run.currentRevision, reviewedByUserId: 'admin', reviewedAt: at }
+        : { approvedRevision: run.currentRevision, approvedByUserId: 'admin', approvedAt: at }),
+    })
+    .where(eq(payrollRuns.id, runId))
+    .run();
+}
+
+const fullMonthSalary = (line: ConceptLine): ConceptLine =>
+  line.code === 'base_salary' ? { ...line, quantity: 30, amount: 2_000_000 } : line;
+const fullMonthTransport = (line: ConceptLine): ConceptLine =>
+  line.code === 'transport_assistance'
+    ? { ...line, unit: 'amount', quantity: null, rate: null, amount: 249_095 }
+    : line;
+
+async function preparedEmployee(runId: string) {
+  const preparation = await getPayrollRunPreparation(getDatabase(), 'tenant', runId);
+  return { token: preparation.authorityToken, employee: preparation.employees[0]! };
+}
+
+async function calculate(
+  run: { id: string; version: number },
+  employees: PayrollEmployeeSettlementInput[]
+) {
+  return recalculatePayrollRun(context(), {
+    runId: run.id,
+    expectedVersion: run.version,
+    authorityToken: await authorityToken(run.id),
+    policyAcknowledged: true,
+    employees,
+    reason: 'Calculated reviewed payroll employee evidence',
+  });
+}
+
+async function review(runId: string) {
+  const run = getDatabase().select().from(payrollRuns).where(eq(payrollRuns.id, runId)).get()!;
+  return reviewPayrollRun(context(), {
+    runId,
+    expectedVersion: run.version,
+    expectedRevision: run.currentRevision,
+    reason: 'Reviewed exact complete payroll revision',
+  });
+}
+
+function conceptLines(code: string): ConceptLine[] {
+  return getDatabase()
+    .select()
+    .from(payrollConceptLines)
+    .all()
+    .filter(line => line.code === code);
+}
+
+function lastRevision() {
+  return getDatabase().select().from(payrollRunRevisions).all().at(-1)!;
+}
+
+function insertShift(id: string, userId: string, from: string, until: string): void {
+  sqlite()
+    .prepare(
+      `INSERT INTO employee_shifts(id,tenant_id,user_id,site_id,clocked_in_at,clocked_out_at)
+       VALUES (?,'tenant',?,'site',?,?)`
+    )
+    .run(id, userId, from, until);
+}
+
+/** End the seeded contract on August 31 and start another one the same day. */
+function continueContractOnDay31(
+  userId: string,
+  basis: 'monthly' | 'hourly',
+  predecessorId: string | null
+): void {
+  sqlite()
+    .prepare(
+      `UPDATE employment_contracts SET effective_until='2026-08-31', version=version+1 WHERE id=?`
+    )
+    .run(`contract-${userId}`);
+  sqlite()
+    .prepare(
+      `INSERT INTO employment_contracts(
+        id,tenant_id,user_id,site_id,position,effective_from,time_zone,currency_code,
+        pay_basis,pay_amount,version,predecessor_id,created_by_user_id,updated_by_user_id
+      ) VALUES ('contract-next','tenant',?,'site','Operator','2026-08-31',
+        'America/Bogota','COP',?,?,1,?,'admin','admin')`
+    )
+    .run(userId, basis, basis === 'monthly' ? 2_500_000 : 12_000, predecessorId);
+}
+
+function hourly(userId: string, seconds: number, transportAssistanceDays: number | null) {
+  return settlement(userId, {
+    payrollDays: null,
+    ordinaryWorkedSeconds: seconds,
+    contributionBaseAmount: 80_000,
+    transportAssistance: 'applies',
+    transportAssistanceDays,
   });
 }
 
@@ -623,7 +813,12 @@ describe('payroll run application service', () => {
       kind: 'adjustment',
       ready: true,
       employees: [
-        expect.objectContaining({ userId: 'monthly-a', userActive: false, payBasis: 'monthly' }),
+        expect.objectContaining({
+          userId: 'monthly-a',
+          userActive: false,
+          payBasis: 'monthly',
+          payableDays: null,
+        }),
       ],
     });
     const unsafe = await recalculatePayrollRun(context(), {
@@ -739,5 +934,322 @@ describe('payroll run application service', () => {
         reason: 'Manager must not mutate private payroll',
       })
     ).rejects.toMatchObject({ cause: { errorCode: 'AUTH_IDENTITY_CHANGED' } });
+  });
+});
+
+describe('límite de días pagables por periodo', () => {
+  const FIRST = ['2026-08-01', '2026-08-16', '2026-08-20'] as const;
+  const SECOND = ['2026-08-16', '2026-09-01', '2026-09-05'] as const;
+
+  it('paga un solo salario mensual en dos quincenas con los días propuestos', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    for (const dates of [FIRST, SECOND]) {
+      const run = await regularRun((await period(...dates)).id);
+      const { employee } = await preparedEmployee(run.id);
+      expect(employee.payableDays).toEqual({
+        periodDays: 15,
+        maxPayrollDays: 15,
+        maxTransportDays: 15,
+        proposedTransportDays: null,
+      });
+      await approveRun(run, [
+        settlement('monthly-a', {
+          payrollDays: employee.payableDays!.maxPayrollDays,
+          contributionBaseAmount: 1_000_000,
+        }),
+      ]);
+    }
+    const salaries = conceptLines('base_salary');
+    expect(salaries.map(line => line.quantity)).toEqual([15, 15]);
+    expect(salaries.reduce((sum, line) => sum + line.amount, 0)).toBe(2_000_000);
+  });
+
+  it('bloquea un mes completo dentro de una quincena y no deja revisarlo', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    const run = await regularRun((await period(...FIRST)).id);
+    await calculate(run, [settlement('monthly-a', { payrollDays: 30 })]);
+    expect(lastRevision()).toMatchObject({
+      status: 'blocked',
+      grossAmount: 0,
+      blockers: ['payroll_days_exceed_available'],
+    });
+    await expect(review(run.id)).rejects.toMatchObject({ reason: 'blocked' });
+  });
+
+  it('propone el transporte por hora según los días asistidos, sin repetir un turno nocturno', async () => {
+    seedWorker('hourly-a', 'hourly', 10_000, { transport: true });
+    insertShift('s1', 'hourly-a', '2026-08-03T13:00:00.000Z', '2026-08-03T17:00:00.000Z');
+    insertShift('s2', 'hourly-a', '2026-08-03T18:00:00.000Z', '2026-08-03T22:00:00.000Z');
+    // 10 p. m. on August 15 to 6 a. m. on August 16 in Bogota, across the cut.
+    insertShift('night', 'hourly-a', '2026-08-16T03:00:00.000Z', '2026-08-16T11:00:00.000Z');
+    insertShift('s3', 'hourly-a', '2026-08-20T13:00:00.000Z', '2026-08-20T21:00:00.000Z');
+    const proposed: Array<number | null> = [];
+    for (const dates of [FIRST, SECOND]) {
+      const run = await regularRun((await period(...dates)).id);
+      const { employee } = await preparedEmployee(run.id);
+      proposed.push(employee.payableDays!.proposedTransportDays);
+      await approveRun(run, [
+        hourly(
+          'hourly-a',
+          employee.derivedWorkedSeconds!,
+          employee.payableDays!.proposedTransportDays
+        ),
+      ]);
+    }
+    expect(proposed).toEqual([2, 1]);
+    const transport = conceptLines('transport_assistance');
+    expect(transport.map(line => line.quantity)).toEqual([2, 1]);
+    expect(transport.map(line => line.amount)).toEqual([16_606.33, 8_303.17]);
+  });
+
+  it('nunca paga más de un auxilio de transporte mensual por hora', async () => {
+    seedWorker('hourly-a', 'hourly', 10_000, { transport: true });
+    insertShift('s1', 'hourly-a', '2026-08-03T13:00:00.000Z', '2026-08-03T21:00:00.000Z');
+    insertShift('s2', 'hourly-a', '2026-08-20T13:00:00.000Z', '2026-08-20T21:00:00.000Z');
+    for (const dates of [FIRST, SECOND]) {
+      const run = await regularRun((await period(...dates)).id);
+      const excessive = await calculate(run, [hourly('hourly-a', 28_800, 16)]);
+      expect(lastRevision().blockers).toEqual(['transport_days_exceed_available']);
+      await approveRun({ ...run, version: excessive.version }, [hourly('hourly-a', 28_800, 15)]);
+    }
+    const paid = conceptLines('transport_assistance').reduce((sum, line) => sum + line.amount, 0);
+    expect(paid).toBe(249_095);
+  });
+
+  it.each([
+    [
+      'agosto',
+      ['2026-08-01', '2026-08-08', '2026-08-15', '2026-08-22', '2026-08-29', '2026-09-01'],
+    ],
+    ['febrero', ['2026-02-01', '2026-02-08', '2026-02-15', '2026-02-22', '2026-03-01']],
+  ])('paga 30 días en las corridas semanales de %s', async (_month, cuts) => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    for (const [index, from] of cuts.slice(0, -1).entries()) {
+      const until = cuts[index + 1]!;
+      const run = await regularRun((await period(from, until, until)).id);
+      const { employee } = await preparedEmployee(run.id);
+      const days = employee.payableDays!;
+      expect(days.maxPayrollDays).toBe(days.periodDays);
+      await approveRun(run, [
+        settlement('monthly-a', {
+          payrollDays: days.maxPayrollDays,
+          contributionBaseAmount: 100_000,
+        }),
+      ]);
+    }
+    expect(conceptLines('base_salary').reduce((sum, line) => sum + line.quantity!, 0)).toBe(30);
+  });
+
+  it.each([
+    ['un reemplazo de condiciones', 'contract-monthly-a'],
+    ['un contrato nuevo sin interrupción', null],
+  ])('no reconoce el día 31 como ingreso tras %s', async (_case, predecessorId) => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    const settle = async (from: string, until: string, payrollDays?: number) => {
+      const run = await regularRun((await period(from, until, until)).id);
+      const { employee } = await preparedEmployee(run.id);
+      const days = payrollDays ?? employee.payableDays!.maxPayrollDays;
+      await approveRun(run, [
+        settlement('monthly-a', { payrollDays: days, contributionBaseAmount: 100_000 }),
+      ]);
+      return days;
+    };
+    await settle('2026-08-01', '2026-08-16');
+    // One unpaid absence leaves a day of August free.
+    await settle('2026-08-16', '2026-08-31', 14);
+    continueContractOnDay31('monthly-a', 'monthly', predecessorId);
+    expect(await settle('2026-08-31', '2026-09-16')).toBe(15);
+    expect(await settle('2026-09-16', '2026-10-01')).toBe(15);
+  });
+
+  it.each([
+    ['paga el día a quien pasa de hora a salario mensual', 'monthly', 16],
+    ['no suma transporte a quien sigue por hora', 'hourly', 15],
+  ] as const)('con un contrato nuevo el día 31, %s', async (_case, basis, max) => {
+    seedWorker('hourly-a', 'hourly', 10_000, { transport: true });
+    insertShift('s1', 'hourly-a', '2026-08-03T13:00:00.000Z', '2026-08-03T21:00:00.000Z');
+    const august = await regularRun((await period('2026-08-01', '2026-08-31', '2026-08-31')).id);
+    await approveRun(august, [hourly('hourly-a', 8 * 3_600, 1)]);
+    continueContractOnDay31('hourly-a', basis, 'contract-hourly-a');
+    const next = await regularRun((await period('2026-08-31', '2026-09-16', '2026-09-16')).id);
+
+    const { employee } = await preparedEmployee(next.id);
+    await approveRun(next, [
+      basis === 'monthly'
+        ? settlement('hourly-a', { payrollDays: max, contributionBaseAmount: 1_000_000 })
+        : { ...hourly('hourly-a', 0, max), contributionBaseAmount: 0 },
+    ]);
+
+    expect(employee.payableDays).toMatchObject({ maxPayrollDays: max, maxTransportDays: max });
+  });
+
+  it('reconoce el día 31 a quien ingresa ese día y permite revisar la corrida', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000, { from: '2026-08-31' });
+    for (const [from, until, days] of [
+      ['2026-08-31', '2026-09-16', 16],
+      ['2026-09-16', '2026-10-01', 15],
+    ] as const) {
+      const run = await regularRun((await period(from, until, until)).id);
+      const { employee } = await preparedEmployee(run.id);
+      expect(employee.payableDays!.maxPayrollDays).toBe(days);
+      await approveRun(run, [
+        settlement('monthly-a', { payrollDays: days, contributionBaseAmount: 100_000 }),
+      ]);
+    }
+  });
+
+  it('descuenta el mes ya pagado por una quincena mensual aprobada antes del límite', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    const first = await regularRun((await period(...FIRST)).id);
+    await calculate(first, [
+      settlement('monthly-a', { payrollDays: 15, contributionBaseAmount: 1_000_000 }),
+    ]);
+    const second = await regularRun((await period(...SECOND)).id);
+    const { token } = await preparedEmployee(second.id);
+    appendLegacyRevision(first.id, fullMonthSalary);
+    advanceStored(first.id, 'reviewed');
+
+    const after = await preparedEmployee(second.id);
+    expect(after.employee.payableDays).toMatchObject({ periodDays: 15, maxPayrollDays: 0 });
+    expect(after.token).not.toBe(token);
+    // Approval stays reachable: a reviewed run has no way back to draft.
+    const stored = getDatabase()
+      .select()
+      .from(payrollRuns)
+      .where(eq(payrollRuns.id, first.id))
+      .get()!;
+    await expect(
+      approvePayrollRun(context(), {
+        runId: first.id,
+        expectedVersion: stored.version,
+        expectedRevision: stored.currentRevision,
+        reason: 'Approved exact reviewed payroll revision',
+      })
+    ).resolves.toMatchObject({ status: 'approved' });
+    await calculate(second, [
+      settlement('monthly-a', { payrollDays: 0, contributionBaseAmount: 0 }),
+    ]);
+    expect(lastRevision()).toMatchObject({ status: 'complete', grossAmount: 0 });
+  });
+
+  it('carga al mes de ingreso los días de una corrida anterior que cruza dos meses', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000, { from: '2026-08-01' });
+    const first = await regularRun((await period('2026-07-16', '2026-08-16', '2026-08-20')).id);
+    await calculate(first, [
+      settlement('monthly-a', { payrollDays: 15, contributionBaseAmount: 1_000_000 }),
+    ]);
+    appendLegacyRevision(first.id, fullMonthSalary);
+    advanceStored(first.id, 'reviewed');
+    const next = await regularRun((await period('2026-08-16', '2026-09-16', '2026-09-20')).id);
+    // August is already paid in full, so only the 15 days of September are left.
+    const { employee } = await preparedEmployee(next.id);
+    expect(employee.payableDays).toMatchObject({ periodDays: 30, maxPayrollDays: 15 });
+  });
+
+  it('descuenta el auxilio mensual pagado por una quincena por hora sin cantidad de días', async () => {
+    seedWorker('hourly-a', 'hourly', 10_000, { until: '2026-08-16', transport: true });
+    insertShift('s1', 'hourly-a', '2026-08-03T13:00:00.000Z', '2026-08-03T21:00:00.000Z');
+    const first = await regularRun((await period(...FIRST)).id);
+    await calculate(first, [hourly('hourly-a', 28_800, 1)]);
+    appendLegacyRevision(first.id, fullMonthTransport);
+    advanceStored(first.id, 'reviewed');
+    advanceStored(first.id, 'approved');
+    // The same worker moves to a monthly salary on the second quincena.
+    sqlite().exec(`
+      INSERT INTO employment_contracts(
+        id,tenant_id,user_id,site_id,position,effective_from,time_zone,currency_code,
+        pay_basis,pay_amount,version,created_by_user_id,updated_by_user_id
+      ) VALUES ('contract-next','tenant','hourly-a','site','Operator','2026-08-16',
+        'America/Bogota','COP','monthly',2000000,1,'admin','admin');
+      INSERT INTO payroll_employee_profiles(
+        id,tenant_id,user_id,site_id,country_code,identification_type,identification_number,
+        contributor_type,contract_kind,integral_salary,arl_risk_class,
+        transport_assistance_eligible,payment_method,effective_from,
+        created_by_user_id,updated_by_user_id
+      ) VALUES ('profile-next','tenant','hourly-a','site','CO','CC','1000hourly-a','01',
+        'indefinite',0,1,1,'cash','2026-08-16','admin','admin');
+    `);
+    const second = await regularRun((await period(...SECOND)).id);
+    const { employee } = await preparedEmployee(second.id);
+    expect(employee.payableDays).toMatchObject({ maxPayrollDays: 15, maxTransportDays: 0 });
+    const reviewed = { payrollDays: 15, contributionBaseAmount: 1_000_000 };
+    const blocked = await calculate(second, [
+      settlement('hourly-a', { ...reviewed, transportAssistance: 'applies' }),
+    ]);
+    expect(lastRevision().blockers).toEqual(['transport_days_exceed_available']);
+    await calculate({ id: second.id, version: blocked.version }, [
+      settlement('hourly-a', reviewed),
+    ]);
+    expect(lastRevision()).toMatchObject({ status: 'complete', grossAmount: 1_000_000 });
+  });
+
+  it('no deja revisar un borrador mensual calculado antes del límite', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    const run = await regularRun((await period(...FIRST)).id);
+    await calculate(run, [
+      settlement('monthly-a', { payrollDays: 15, contributionBaseAmount: 1_000_000 }),
+    ]);
+    appendLegacyRevision(run.id, fullMonthSalary);
+    await expect(review(run.id)).rejects.toMatchObject({ reason: 'blocked' });
+  });
+
+  it('no deja revisar un borrador por hora con un auxilio mensual completo', async () => {
+    seedWorker('hourly-a', 'hourly', 10_000, { transport: true });
+    insertShift('s1', 'hourly-a', '2026-08-03T13:00:00.000Z', '2026-08-03T21:00:00.000Z');
+    const run = await regularRun((await period(...FIRST)).id);
+    await calculate(run, [hourly('hourly-a', 28_800, 1)]);
+    appendLegacyRevision(run.id, fullMonthTransport);
+    await expect(review(run.id)).rejects.toMatchObject({ reason: 'blocked' });
+  });
+
+  it('no deja revisar un salario integral con la base del mes completo en una quincena', async () => {
+    seedWorker('monthly-a', 'monthly', 25_000_000, { integral: true });
+    const run = await regularRun((await period(...FIRST)).id);
+    await calculate(run, [
+      settlement('monthly-a', { payrollDays: 15, contributionBaseAmount: 8_750_000 }),
+    ]);
+    expect(lastRevision().status).toBe('complete');
+    appendLegacyRevision(run.id, line => line, { contributionBaseAmount: 17_500_000 });
+    await expect(review(run.id)).rejects.toMatchObject({ reason: 'blocked' });
+    appendLegacyRevision(run.id, line => line, { contributionBaseAmount: 8_750_000 });
+    await expect(review(run.id)).resolves.toMatchObject({ status: 'reviewed' });
+  });
+
+  it('no deja revisar un borrador si otra corrida del mes cubrió sus días después', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    const reviewed = { payrollDays: 15, contributionBaseAmount: 1_000_000 };
+    const first = await regularRun((await period(...FIRST)).id);
+    const second = await regularRun((await period(...SECOND)).id);
+    await calculate(first, [settlement('monthly-a', reviewed)]);
+    await calculate(second, [settlement('monthly-a', reviewed)]);
+    appendLegacyRevision(first.id, fullMonthSalary);
+    advanceStored(first.id, 'reviewed');
+    await expect(review(second.id)).rejects.toMatchObject({ reason: 'blocked' });
+  });
+
+  it('responde con un bloqueo cuando falta la evidencia congelada del contrato', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    const run = await regularRun((await period()).id);
+    await calculate(run, [settlement('monthly-a')]);
+    appendLegacyRevision(run.id, line => line, { dropContractSource: true });
+    await expect(review(run.id)).rejects.toMatchObject({ reason: 'blocked' });
+  });
+
+  it('solo cuenta corridas del mismo tenant', async () => {
+    seedWorker('monthly-a', 'monthly', 2_000_000);
+    const run = await regularRun((await period(...FIRST)).id);
+    await approveRun(run, [
+      settlement('monthly-a', { payrollDays: 15, contributionBaseAmount: 1_000_000 }),
+    ]);
+    const scope = {
+      excludeRunId: 'other-run',
+      fromDate: SECOND[0],
+      untilDate: SECOND[1],
+      userIds: ['monthly-a'],
+    };
+    expect(loadSettledPayrollDays(getDatabase(), 'tenant', scope).get('monthly-a')).toEqual([
+      { fromDate: FIRST[0], untilDate: FIRST[1], salaryDays: 15, transportDays: 0 },
+    ]);
+    expect(loadSettledPayrollDays(getDatabase(), 'foreign', scope).size).toBe(0);
   });
 });

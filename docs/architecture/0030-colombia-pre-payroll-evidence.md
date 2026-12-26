@@ -41,6 +41,39 @@ Monthly amounts, reviewed contribution bases, withholding, benefit review, and
 manual concepts remain explicit operator inputs. Monetary intermediates use the
 shared two-decimal `roundMoney` contract.
 
+Payable days follow a commercial 30-day month: every calendar month adds up to
+exactly 30 days, whether it is settled monthly, by fortnight, or weekly. Day 31
+adds nothing, except for someone hired on it: a contract that continues an
+earlier one, by replacement or back to back, does not count as a hire. Moving
+from hourly to monthly pay on day 31 does count, because the hourly contract
+never paid that day. If hourly runs already used the 30 transport days of that
+month, transport for day 31 is above the maximum: settle one day less and add
+day 31 as manual concepts.
+Preparation gives each employee a maximum for salary and another for transport
+assistance: the days of the common active interval, capped at 30 per run and per
+calendar month after subtracting what other reviewed or approved regular runs
+already settled in the employee's active interval of each run. The form proposes that maximum for monthly salaries and, for
+hourly transport assistance, the days on which an attended shift started. An
+administrator can lower or correct the proposal; anything above the maximum
+blocks the revision. The check runs again when a run is marked as reviewed, not
+at approval, because a reviewed run cannot return to draft. Approved runs are
+never recalculated. How transport assistance accrues for part-time hourly work
+still needs accounting review.
+
+While the recalculation form is open, a change in the pay basis,
+attendance-derived hours, maximum salary days, or proposed transport days clears
+the contribution base, the withholding amount, and any typed day count. Manual
+concepts, review checks, and the other answers are kept. A change that leaves
+those four values equal, such as a new pay amount or payroll profile, clears
+nothing, and the form does not announce it. The administrator must review what
+was typed before calculating.
+
+For an integral salary, the contribution base is prorated by the payroll days,
+while the solidarity pension bracket and the 25-minimum-wage cap come from the
+full monthly base. Fortnightly and weekly runs therefore keep the monthly rate.
+Marking a run as reviewed checks that base again, so a draft calculated with the
+full-month base for a shorter period must be recalculated.
+
 Preparation returns a deterministic authority token over the exact run,
 employee, profile, contract, attendance, correction, reconciliation, and policy
 evidence shown to the administrator. Recalculation recomputes that token inside

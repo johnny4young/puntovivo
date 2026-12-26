@@ -198,6 +198,7 @@ const payrollEmployeeSettlementInput = z
     contributionExemption: z.enum(['applies', 'does_not_apply', 'review_required']),
     contributionBaseAmount: money.nullable(),
     transportAssistance: z.enum(['applies', 'does_not_apply', 'review_required']),
+    transportAssistanceDays: z.number().int().min(0).max(30).nullable().default(null),
     withholding: z.discriminatedUnion('status', [
       z.object({ status: z.literal('review_required') }).strict(),
       z.object({ status: z.literal('complete'), amount: money, reason }).strict(),
