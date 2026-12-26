@@ -383,13 +383,15 @@ export function createOperationalAlertWorker(
         if (shouldPruneEvidence) pruneOperationalAlertEvidence(db, tenant.id, tickNow);
       }
       if (shouldPruneEvidence) lastEvidencePruneAt = tickNow.getTime();
+      alertKernel.realignAfterClockStep(db, tickNow.toISOString());
       const queuedTenants = await db
         .selectDistinct({ tenantId: operationalAlertDeliveries.tenantId })
         .from(operationalAlertDeliveries)
         .where(
           or(
             eq(operationalAlertDeliveries.status, 'queued'),
-            eq(operationalAlertDeliveries.status, 'retrying')
+            eq(operationalAlertDeliveries.status, 'retrying'),
+            eq(operationalAlertDeliveries.status, 'submitting')
           )
         )
         .all();

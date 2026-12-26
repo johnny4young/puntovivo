@@ -34,6 +34,9 @@ export function listQuotations(
   const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
 
   const conditions = [eq(quotations.tenantId, tenantId)];
+  if (options.siteId) {
+    conditions.push(eq(quotations.siteId, options.siteId));
+  }
   if (options.status) {
     conditions.push(eq(quotations.status, options.status));
   }

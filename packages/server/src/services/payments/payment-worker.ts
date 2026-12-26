@@ -421,6 +421,39 @@ export function createPaymentWorker(opts: PaymentWorkerOptions): PaymentWorker {
     }
   }
 
+  let housekeepingInFlight = false;
+  let statementImportInFlight = false;
+
+  function runPeriodicHousekeeping(): void {
+    if (housekeepingInFlight) return;
+    housekeepingInFlight = true;
+    const run = activity.tryRun(async () => {
+      try {
+        await periodicHousekeeping();
+      } finally {
+        housekeepingInFlight = false;
+      }
+    });
+    if (!run) {
+      housekeepingInFlight = false;
+    }
+  }
+
+  function runPeriodicStatementImport(): void {
+    if (statementImportInFlight) return;
+    statementImportInFlight = true;
+    const run = activity.tryRun(async signal => {
+      try {
+        await periodicStatementImport(signal);
+      } finally {
+        statementImportInFlight = false;
+      }
+    });
+    if (!run) {
+      statementImportInFlight = false;
+    }
+  }
+
   function start(): void {
     if (outboxHandle || importHandle) return;
     activity.reopen();
@@ -430,10 +463,10 @@ export function createPaymentWorker(opts: PaymentWorkerOptions): PaymentWorker {
     // crash does not leave wedged rows for one full interval.
     void activity.tryRun(sweepStaleClaims);
     outboxHandle = setInterval(() => {
-      void activity.tryRun(periodicHousekeeping);
+      runPeriodicHousekeeping();
     }, outboxTickMs);
     importHandle = setInterval(() => {
-      void activity.tryRun(periodicStatementImport);
+      runPeriodicStatementImport();
     }, importTickMs);
     if (typeof outboxHandle.unref === 'function') outboxHandle.unref();
     if (typeof importHandle.unref === 'function') importHandle.unref();

@@ -74,6 +74,7 @@ export const listQuotationsInput = z
     limit: z.number().int().positive().max(200).optional(),
     status: quotationStatusSchema.optional(),
     customerId: z.string().min(1).optional(),
+    siteId: z.string().min(1).optional(),
   })
   .optional();
 

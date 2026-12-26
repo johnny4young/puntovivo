@@ -143,4 +143,29 @@ describe('las colas reales tras corregir un reloj adelantado un día', () => {
     await cycle();
     expect(read('webhook_outbox', 'interrupted').status).not.toBe('submitting');
   });
+
+  it('una alerta operativa interrumpida vuelve a la cola aunque sea la única fila', async () => {
+    const cycle = workers.operational_alert_deliveries!();
+    db().run(sql`DELETE FROM operational_alert_deliveries`);
+    vi.setSystemTime(start + DAY);
+    seed('operational_alert_deliveries', 'warm-up-alert', waiting(start + DAY));
+    await cycle();
+    db().run(sql`DELETE FROM operational_alert_deliveries`);
+    seed('operational_alert_deliveries', 'interrupted-alert', {
+      status: 'submitting',
+      claim_token: 'dead-process',
+      locked_at: at(start + DAY),
+      created_at: at(start + DAY),
+      updated_at: at(start + DAY),
+    });
+    vi.setSystemTime(start);
+    await cycle();
+    expect(read('operational_alert_deliveries', 'interrupted-alert')).toMatchObject({
+      status: 'submitting',
+      lockedAt: at(start),
+    });
+    vi.setSystemTime(start + 5 * 60_000);
+    await cycle();
+    expect(read('operational_alert_deliveries', 'interrupted-alert').status).not.toBe('submitting');
+  });
 });

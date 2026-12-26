@@ -28,6 +28,7 @@ import {
   products,
   providers,
   purchases,
+  quotations,
   sales,
   sequentials,
   sites,
@@ -1036,7 +1037,7 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
   it('forces a decision for every procedure that takes a record id without a site', () => {
     // Shared by every site of the business, or checked in the router itself.
     const wholeRouters =
-      /^(auth|companies|countries|identificationTypes|personTypes|regimeTypes|clientTypes|commercialActivities|departments|cities|logos|providers|units|vatRates|categories|products|customers|locations|sites|sync|quotations|receiptTemplates|auditLogs|users|ai|fiscalSettings|modules|registerZones|events|authority|paymentSettings|whatsNew|operations|managerApprovals|transfers|reports\.fiscal|workforce\.(shiftSwaps|availability|payroll))\./;
+      /^(auth|companies|countries|identificationTypes|personTypes|regimeTypes|clientTypes|commercialActivities|departments|cities|logos|providers|units|vatRates|categories|products|customers|locations|sites|sync|receiptTemplates|auditLogs|users|ai|fiscalSettings|modules|registerZones|events|authority|paymentSettings|whatsNew|operations|managerApprovals|transfers|reports\.fiscal|workforce\.(shiftSwaps|availability|payroll))\./;
     const single = new Set([
       'externalOrders.receive',
       'pharmacy.affectedSales',
@@ -1294,5 +1295,60 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     expect(received.get('site-a')).toContain('sale-a');
     expect(received.get('site-b')).not.toContain('sale-a');
     expect(received.get('owner')).not.toContain(siteAId);
+  });
+
+  it('confinamiento de cotizaciones en terminales emparejadas impide ver o mutar otra sede', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+
+    const quoteAId = nanoid();
+    const quoteBId = nanoid();
+    db.insert(quotations)
+      .values([
+        {
+          id: quoteAId,
+          tenantId,
+          siteId: siteAId,
+          quotationNumber: `COT-A-${quoteAId.slice(0, 6)}`,
+          status: 'draft',
+          subtotal: 1000,
+          taxAmount: 0,
+          discountAmount: 0,
+          total: 1000,
+          createdBy: userId,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: quoteBId,
+          tenantId,
+          siteId: siteBId,
+          quotationNumber: `COT-B-${quoteBId.slice(0, 6)}`,
+          status: 'draft',
+          subtotal: 2000,
+          taxAmount: 0,
+          discountAmount: 0,
+          total: 2000,
+          createdBy: userId,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ])
+      .run();
+
+    const pairedA = appRouter.createCaller(
+      await makeContext({ deviceIdHeader: pairedDeviceAId, siteIdHeader: siteAId })
+    );
+    const refused = { cause: { errorCode: 'DEVICE_PAIRED_SITE_MISMATCH' } };
+
+    const listed = await pairedA.quotations.list();
+    expect(listed.items.map(item => item.id)).toContain(quoteAId);
+    expect(listed.items.map(item => item.id)).not.toContain(quoteBId);
+
+    await expect(pairedA.quotations.getById({ id: quoteBId })).rejects.toMatchObject(refused);
+    await expect(
+      pairedA.quotations.updateStatus({ id: quoteBId, status: 'sent' })
+    ).rejects.toMatchObject(refused);
+    await expect(pairedA.quotations.delete({ id: quoteBId })).rejects.toMatchObject(refused);
   });
 });

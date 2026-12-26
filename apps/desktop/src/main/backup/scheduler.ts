@@ -412,7 +412,9 @@ export function createBackupScheduler(deps: BackupSchedulerDeps): BackupSchedule
       if (!stopped) return;
       stopped = false;
       await republishStatus();
+      if (stopped) return;
       await tick();
+      if (stopped) return;
       timer = setInterval(() => {
         void tick().catch(error => {
           deps.log.warn({ err: error }, 'backup scheduler tick failed');
