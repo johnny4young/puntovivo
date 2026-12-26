@@ -1,15 +1,6 @@
 /**
- * Resolve original emitted `unit_measure_code` values for pre-snapshot legacy
- * `sale_items` rows whose `unit_standard_code` is NULL.
- *
- * `fiscal_document_items` has no `sale_item_id` FK and `runFreshSale` numbers
- * lines by input order while `snapshots.ts` orders by `sale_items.id`. Matching
- * by `(productId, quantity, unitPrice, lineTotal)` within rounding tolerance
- * and accepting the code only when every match agrees preserves credit-note
- * parity even when lines were reordered or the same product was sold in two
- * different units.
- *
- * @module services/fiscal/orchestrator/legacy-unit-code
+ * Value-matched fallback for pre-snapshot `sale_items` whose `unit_standard_code` is NULL.
+ * Recovers the original emitted `unit_measure_code` only when every matching fiscal line agrees.
  */
 
 import { and, asc, eq } from 'drizzle-orm';
