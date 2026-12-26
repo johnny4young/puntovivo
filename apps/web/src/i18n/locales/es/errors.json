@@ -178,6 +178,7 @@
     "AI_BUDGET_EXCEEDED": "El presupuesto mensual de IA no está disponible: se alcanzó el límite configurado o una llamada anterior con costo desconocido lo mantiene reservado. Un administrador puede registrar el costo facturado en la configuración de IA para liberarlo.",
     "AI_BUDGET_BUSY": "Hay otra solicitud de IA en curso para esta organización. Intente de nuevo en un momento.",
     "AI_PROVIDER_ERROR": "El proveedor de IA no está disponible o devolvió un error. Revise la configuración del proveedor e intente de nuevo.",
+    "AI_OLLAMA_CLOUD_MODEL_REFUSED": "El modelo de Ollama {{model}} se ejecuta en la nube y está bloqueado porque Ollama está configurado solo para ejecución local. Elija un modelo local en Empresa → Configuración de IA.",
     "AI_COPILOT_SQL_REJECTED": "El co-pilot no pudo ejecutar ese análisis de forma segura. Haga una pregunta más simple o reduzca los filtros.",
     "AI_COPILOT_QUERY_LIMIT_EXCEEDED": "Ese análisis cubre demasiados datos. Reduzca el rango de fechas o seleccione una sede e intente de nuevo.",
     "AI_VISION_NOT_AVAILABLE": "El proveedor de IA actual no admite lectura de imágenes. Cambie el proveedor en Empresa → Configuración de IA.",

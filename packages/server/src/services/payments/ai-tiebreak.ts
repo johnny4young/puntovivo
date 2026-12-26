@@ -27,7 +27,11 @@ import type { DatabaseInstance } from '../../db/index.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { currentMonthSpend, recordCall } from '../ai/auditLog.js';
 import { resolveAISettings, toBillableTokenUsage } from '../ai/client.js';
-import { summarizeProviderError } from '../ai/provider-error.js';
+import {
+  isOllamaCloudRefusal,
+  serverErrorCodeFrom,
+  summarizeProviderError,
+} from '../ai/provider-error.js';
 import { getProvider } from '../ai/providers/registry.js';
 
 const log = createModuleLogger('services/payments/ai-tiebreak');
@@ -137,12 +141,16 @@ export async function aiTiebreak(
   const startedAt = Date.now();
 
   const userPrompt = buildUserPrompt(input);
+  let dispatched = false;
   try {
     await provider.ensureReady?.();
+    await provider.verifyModel?.(modelId, { retryTransient: true });
     const { generateObject } = await import('ai');
     const providerOptions = provider.cacheControlForSystemPrompt();
+    const model = provider.languageModel(modelId);
+    dispatched = true;
     const result = await generateObject({
-      model: provider.languageModel(modelId),
+      model,
       instructions: SYSTEM_PROMPT,
       schema: TiebreakSchema,
       prompt: userPrompt,
@@ -194,17 +202,20 @@ export async function aiTiebreak(
     };
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    log.warn(
-      // Provider errors carry the prompt (statement and tender data) and the
-      // response body as enumerable fields; log only a bounded summary.
-      {
-        provider: summarizeProviderError(error),
-        tenantId: ctx.tenantId,
-        providerId: provider.id,
-        modelId,
-      },
-      'payment AI tie-break provider call failed'
-    );
+    const cloudRefused = isOllamaCloudRefusal(error);
+    if (!cloudRefused) {
+      log.warn(
+        // Provider errors carry the prompt (statement and tender data) and the
+        // response body as enumerable fields; log only a bounded summary.
+        {
+          provider: summarizeProviderError(error),
+          tenantId: ctx.tenantId,
+          providerId: provider.id,
+          modelId,
+        },
+        'payment AI tie-break provider call failed'
+      );
+    }
     let auditLogId: string | null = null;
     try {
       const recorded = await recordCall(ctx.db, {
@@ -219,8 +230,9 @@ export async function aiTiebreak(
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         costUsd: 0,
+        ...(dispatched && !cloudRefused ? {} : { costState: 'not_incurred' as const }),
         durationMs,
-        errorCode: 'PAYMENT_RECONCILIATION_AI_DEGRADED',
+        errorCode: serverErrorCodeFrom(error, 'PAYMENT_RECONCILIATION_AI_DEGRADED'),
       });
       auditLogId = recorded.id;
     } catch (recordErr) {

@@ -9,6 +9,7 @@
  *
  * @module services/ai/client
  */
+import { isOllamaCloudModelName } from '@puntovivo/shared/ollama-model';
 import type { ProviderOptions } from '@ai-sdk/provider-utils';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
@@ -19,10 +20,19 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { writeAuditLog } from '../audit-logs.js';
 
+import { recordCall } from './auditLog.js';
 import { reserveAiBudget, settleAiBudget } from './budget.js';
 import { AI_CALL_DEADLINE_MS } from './deadline.js';
 import { isDefinitiveProviderRejection } from './provider-rejection.js';
-import { logProviderFailure } from './provider-error.js';
+import {
+  extractDomainServerError,
+  isCallerAbort,
+  isDomainServerError,
+  isOllamaCloudRefusal,
+  logProviderFailure,
+  serverErrorCodeFrom,
+} from './provider-error.js';
+import { clearOllamaTagsCache, throwOllamaCloudModelRefused } from './providers/ollama-locality.js';
 import { availableModelIds, getProvider, isRetiredModel } from './providers/registry.js';
 import type { AIProvider, TokenUsage } from './providers/types.js';
 import type {
@@ -312,8 +322,27 @@ export async function writeAISettings(
     });
   }
 
+  const nextEnabled = patch.enabled ?? current.enabled;
+
+  // Refuse introducing, changing, or re-enabling AI with an Ollama cloud model,
+  // while still letting admins disable AI or adjust budget on a legacy stored id.
+  if (nextProviderId === 'ollama') {
+    const introducesOrEnablesOllamaCloud =
+      current.providerId !== 'ollama' ||
+      nextModelId !== current.modelId ||
+      (!current.enabled && nextEnabled);
+    if (
+      nextModelId !== null &&
+      isOllamaCloudModelName(nextModelId) &&
+      introducesOrEnablesOllamaCloud
+    ) {
+      throwOllamaCloudModelRefused(nextModelId);
+    }
+    clearOllamaTagsCache();
+  }
+
   const next: AISettings = {
-    enabled: patch.enabled ?? current.enabled,
+    enabled: nextEnabled,
     monthlyBudgetUsd:
       patch.monthlyBudgetUsd !== undefined ? patch.monthlyBudgetUsd : current.monthlyBudgetUsd,
     providerId: nextProviderId,
@@ -504,6 +533,44 @@ export function toBillableTokenUsage(usage: UsageForPricing): TokenUsage {
 }
 
 /**
+ * Runs the provider's model check before admission. A failed check sent
+ * nothing, so it leaves one `not_incurred` audit row and no budget hold.
+ */
+export async function verifyModelOrRecord(
+  ctx: Pick<AIInvocationContext, 'db' | 'tenantId' | 'siteId' | 'userId'> & {
+    abortSignal?: AbortSignal | undefined;
+  },
+  provider: AIProvider,
+  modelId: string,
+  feature: string
+): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    await provider.verifyModel?.(modelId, { signal: ctx.abortSignal });
+  } catch (error) {
+    if (!isCallerAbort(ctx.abortSignal, error)) {
+      await recordCall(ctx.db, {
+        tenantId: ctx.tenantId,
+        siteId: ctx.siteId,
+        userId: ctx.userId,
+        feature,
+        providerId: provider.id,
+        modelId,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        costState: 'not_incurred',
+        durationMs: Date.now() - startedAt,
+        errorCode: serverErrorCodeFrom(error),
+      });
+    }
+    throw error;
+  }
+}
+
+/**
  * Run a single completion against the configured provider. Throws via
  * `throwServerError` for every gating failure (`AI_DISABLED`,
  * `AI_BUDGET_EXCEEDED`, `AI_PROVIDER_ERROR`); successful calls return
@@ -559,9 +626,13 @@ export async function completeAI(
   let providerOptions: ReturnType<AIProvider['cacheControlForSystemPrompt']>;
   try {
     await provider.ensureReady?.();
+    await verifyModelOrRecord(ctx, provider, modelId, input.feature);
     model = provider.languageModel(modelId);
     providerOptions = provider.cacheControlForSystemPrompt();
   } catch (error) {
+    if (isCallerAbort(ctx.abortSignal, error) || isDomainServerError(error)) {
+      throw error;
+    }
     logProviderFailure(error, {
       tenantId: ctx.tenantId,
       feature: input.feature,
@@ -604,18 +675,23 @@ export async function completeAI(
     });
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    logProviderFailure(error, {
-      tenantId: ctx.tenantId,
-      feature: input.feature,
-      providerId: provider.id,
-      modelId,
-      errorCode: 'AI_PROVIDER_ERROR',
-    });
+    const domainError = extractDomainServerError(error);
+    const errorCode = serverErrorCodeFrom(error);
+    const cloudRefused = isOllamaCloudRefusal(error);
+    if (!domainError) {
+      logProviderFailure(error, {
+        tenantId: ctx.tenantId,
+        feature: input.feature,
+        providerId: provider.id,
+        modelId,
+        errorCode: 'AI_PROVIDER_ERROR',
+      });
+    }
     // The SDK may have sent this request before failure or our deadline;
     // zero is not evidence of a free provider call. A definitive provider
     // rejection (pre-inference 4xx answer) or a connection that was never
     // established proves no billable work and releases the hold.
-    const notIncurred = isDefinitiveProviderRejection(error);
+    const notIncurred = cloudRefused || isDefinitiveProviderRejection(error);
     const uncertainRemoteCost = provider.id !== 'ollama' && !notIncurred;
     settleCompletion(
       ctx.db,
@@ -627,13 +703,21 @@ export async function completeAI(
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         costUsd: 0,
-        costState:
-          provider.id === 'ollama' ? 'local_zero' : notIncurred ? 'not_incurred' : 'unknown',
+        costState: cloudRefused
+          ? 'not_incurred'
+          : provider.id === 'ollama'
+            ? 'local_zero'
+            : notIncurred
+              ? 'not_incurred'
+              : 'unknown',
         durationMs,
-        errorCode: 'AI_PROVIDER_ERROR',
+        errorCode,
       },
       uncertainRemoteCost
     );
+    if (domainError) {
+      throw domainError;
+    }
     throwServerError({
       trpcCode: 'BAD_GATEWAY',
       errorCode: 'AI_PROVIDER_ERROR',

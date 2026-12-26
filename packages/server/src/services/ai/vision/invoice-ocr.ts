@@ -20,7 +20,7 @@ import type { ProviderOptions } from '@ai-sdk/provider-utils';
 import { z } from 'zod';
 
 import type { DatabaseInstance } from '../../../db/index.js';
-import { throwServerError } from '../../../lib/errorCodes.js';
+import { throwServerError, type ServerErrorCode } from '../../../lib/errorCodes.js';
 
 import { reserveAiBudget } from '../budget.js';
 import { isDefinitiveProviderRejection } from '../provider-rejection.js';
@@ -30,8 +30,15 @@ import {
   settleCompletion,
   tokenCount,
   toBillableTokenUsage,
+  verifyModelOrRecord,
 } from '../client.js';
-import { logProviderFailure } from '../provider-error.js';
+import {
+  extractDomainServerError,
+  isCallerAbort,
+  isDomainServerError,
+  isOllamaCloudRefusal,
+  logProviderFailure,
+} from '../provider-error.js';
 import { getProvider } from '../providers/registry.js';
 import type { AIProvider } from '../providers/types.js';
 
@@ -217,9 +224,13 @@ export async function extractInvoiceFromImage(
   let providerOptions: ReturnType<AIProvider['cacheControlForSystemPrompt']>;
   try {
     await provider.ensureReady?.();
+    await verifyModelOrRecord(ctx, provider, modelId, 'invoiceOcr');
     model = provider.visionModel(modelId);
     providerOptions = provider.cacheControlForSystemPrompt();
   } catch (error) {
+    if (isCallerAbort(ctx.abortSignal, error) || isDomainServerError(error)) {
+      throw error;
+    }
     logProviderFailure(error, {
       tenantId: ctx.tenantId,
       feature: 'invoiceOcr',
@@ -255,7 +266,7 @@ export async function extractInvoiceFromImage(
     costState: 'estimated' | 'unknown' | 'not_incurred' | 'local_zero',
     costUsd: number,
     usage: LanguageModelUsage | undefined,
-    errorCode: 'AI_VISION_PARSE_FAILED' | 'AI_PROVIDER_ERROR' | null
+    errorCode: ServerErrorCode | null
   ) =>
     settleCompletion(
       ctx.db,
@@ -317,6 +328,12 @@ export async function extractInvoiceFromImage(
         : {}),
     });
   } catch (error) {
+    const domainError = extractDomainServerError(error);
+    if (domainError && isOllamaCloudRefusal(domainError)) {
+      settle('not_incurred', 0, undefined, 'AI_OLLAMA_CLOUD_MODEL_REFUSED');
+      throw domainError;
+    }
+
     // Identify schema-validation failures by SDK error class rather
     // than substring matching, which would misclassify provider HTTP
     // 4xx bodies containing the words "validation" / "parse" / etc as

@@ -37,7 +37,15 @@
  */
 import type { EmbeddingModelV4, LanguageModelV4 } from '@ai-sdk/provider';
 
-import type { AIProvider, ProviderPricing, TokenUsage } from './types.js';
+import {
+  assertOllamaLocalConfig,
+  classifyOllamaModelInTags,
+  clearOllamaTagsCache,
+  createGuardedOllamaFetch,
+  TAGS_RETRY_DELAYS_MS,
+  verifyOllamaModelLocality,
+} from './ollama-locality.js';
+import type { AIProvider, ProviderPricing, TokenUsage, VerifyModelOptions } from './types.js';
 
 let loadedOllamaSdk: typeof import('ollama-ai-provider-v2') | null = null;
 let ollamaSdkPromise: Promise<typeof import('ollama-ai-provider-v2')> | null = null;
@@ -87,18 +95,21 @@ function resolveBaseUrl(): string {
   return override && override.length > 0 ? override : DEFAULT_OLLAMA_BASE_URL;
 }
 
-function buildClient() {
+function buildClient(modelId: string) {
   if (!loadedOllamaSdk) {
     throw new Error('Ollama SDK not loaded; await provider.ensureReady() first');
   }
+  const baseUrl = assertOllamaLocalConfig(modelId, resolveBaseUrl());
   // The Ollama REST API lives at `<baseURL>/api/<endpoint>`. The
   // `ollama-ai-provider-v2` SDK uses the configured `baseURL` verbatim
   // and appends bare endpoint paths (`/chat`, `/generate`, ...) onto
   // it — it does NOT add `/api` automatically. We MUST include the
   // `/api` suffix here, otherwise every request lands at
-  // `<baseURL>/chat` and 404s. The trailing-slash strip keeps the
-  // concatenation stable when the operator's env var carries one.
-  return loadedOllamaSdk.createOllama({ baseURL: `${resolveBaseUrl().replace(/\/$/, '')}/api` });
+  // `<baseURL>/chat` and 404s.
+  return loadedOllamaSdk.createOllama({
+    baseURL: `${baseUrl}/api`,
+    fetch: createGuardedOllamaFetch(baseUrl, modelId),
+  });
 }
 
 export const ollamaProvider: AIProvider = {
@@ -120,8 +131,16 @@ export const ollamaProvider: AIProvider = {
     return ensureOllamaSdk();
   },
 
+  verifyModel(modelId: string, options: VerifyModelOptions = {}): Promise<void> {
+    return verifyOllamaModelLocality(modelId, {
+      baseUrl: resolveBaseUrl(),
+      signal: options.signal,
+      retryDelaysMs: options.retryTransient ? TAGS_RETRY_DELAYS_MS : undefined,
+    });
+  },
+
   languageModel(modelId: string): LanguageModelV4 {
-    return buildClient()(modelId);
+    return buildClient(modelId)(modelId.trim());
   },
 
   // vision capability advertised. The model id picks which
@@ -130,7 +149,7 @@ export const ollamaProvider: AIProvider = {
   // operator choices. Same factory as `languageModel` because Ollama
   // does not split chat and vision builders.
   visionModel(modelId: string): LanguageModelV4 {
-    return buildClient()(modelId);
+    return buildClient(modelId)(modelId.trim());
   },
 
   // slice 2 — embeddings capability advertised. Routes through
@@ -145,7 +164,7 @@ export const ollamaProvider: AIProvider = {
   // `FALLBACK_EMBEDDING_MODEL_ID` JSDoc for the dimension-drift
   // caveat).
   embeddingModel(modelId: string): EmbeddingModelV4 {
-    return buildClient().embedding(modelId);
+    return buildClient(modelId).embedding(modelId.trim());
   },
 
   cacheControlForSystemPrompt(): undefined {
@@ -163,4 +182,7 @@ export const __ollamaInternals = {
   DEFAULT_OLLAMA_BASE_URL,
   FALLBACK_MODEL_ID,
   FALLBACK_EMBEDDING_MODEL_ID,
+  clearOllamaTagsCache,
+  verifyOllamaModelLocality,
+  classifyOllamaModelInTags,
 };

@@ -167,3 +167,8 @@ export {
   type AccountRecoveryPolicy,
   type RecoveryCodesFileArgs,
 } from './account-recovery.js';
+export {
+  canonicalOllamaModelName,
+  isOllamaCloudHost,
+  isOllamaCloudModelName,
+} from './ollama-model.js';

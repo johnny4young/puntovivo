@@ -9,6 +9,7 @@
  * The provider selector renders every registered provider and its
  * default model. Registry entries are all callable implementations.
  */
+import { isOllamaCloudModelName } from '@puntovivo/shared/ollama-model';
 import { useMemo, useState } from 'react';
 import { ChevronDown, Mic, MicOff, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -85,6 +86,8 @@ export function CompanyAISettingsCard() {
     selectedProviderEntry?.defaultModelId ?? data?.defaultModelId ?? data?.effectiveModelId ?? '';
   const supportedModelIds = selectedProviderEntry?.supportedModelIds ?? [];
   const effectiveModelId = modelOverride.trim() || defaultModelId;
+  const ollamaCloudModelRefused =
+    providerId === 'ollama' && isOllamaCloudModelName(effectiveModelId);
   const retiringModels = selectedProviderEntry?.retiringModels;
   const retiringDate =
     retiringModels && Object.hasOwn(retiringModels, effectiveModelId)
@@ -215,6 +218,17 @@ export function CompanyAISettingsCard() {
             </datalist>
           )}
           <p className="help">{t('aiSettings:card.modelHint')}</p>
+          {ollamaCloudModelRefused && (
+            <div
+              className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900"
+              role="alert"
+              data-testid="ai-ollama-cloud-warning"
+            >
+              {t('aiSettings:card.ollamaCloudModelWarning', {
+                model: effectiveModelId,
+              })}
+            </div>
+          )}
           {retiringDate !== null && (
             <div
               className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs text-warning-900"

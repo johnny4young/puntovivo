@@ -86,6 +86,11 @@ valor conserva el predeterminado.
 | `AWS_REGION`                                    | `us-east-1`              | Región con la que se calcula el precio del OCR de facturas con Textract. Si no está definida, se lee `AWS_DEFAULT_REGION`.                   |
 | `PUNTOVIVO_TEXTRACT_ANALYZE_EXPENSE_PRICES_USD` | Sin definir              | Mapa JSON de región de AWS a USD por página. El OCR de facturas con Textract se rechaza hasta que la región actual tenga un precio positivo. |
 
+Puntovivo envía las solicitudes de Ollama al servidor de `OLLAMA_BASE_URL`, que puede ser otro equipo
+suyo. No comprueba dónde está ese servidor. Rechaza los hosts `ollama.com` y `ollama.ai`, las
+etiquetas `:cloud` y `-cloud`, y cualquier modelo que `/api/tags` marque como remoto o no incluya. Definir `OLLAMA_NO_CLOUD=1` en el
+servicio de Ollama bloquea también allí sus modelos en la nube.
+
 ### Telemetría
 
 | Variable                              | Valor predeterminado | Propósito                                                                                                            |
