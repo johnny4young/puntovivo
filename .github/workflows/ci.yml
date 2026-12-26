@@ -322,6 +322,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -355,6 +356,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -416,6 +418,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -473,6 +476,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: ${{ runner.os != 'Windows' && 'pnpm' || '' }}
 
       # pnpm/action-setup v6's Windows launcher triggers Node 24 DEP0190.
       - name: Setup pnpm (Windows)
@@ -521,9 +525,16 @@ jobs:
           sudo apt-get install -y xvfb dbus-x11 libgtk-3-0 libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libxshmfence1 libxss1 xdg-utils
           sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2
 
+      - name: Cache Electron release archive
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/electron-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ hashFiles('apps/desktop/package.json') }}
+
       # Electron 42+ no longer downloads its runtime during package installation.
-      # Fetch the exact release zip and extract it with the OS-native tool
-      # (unzip on Linux, Expand-Archive on Windows), set path.txt, then verify it.
+      # Fetch the exact release zip (or reuse the cached archive) and extract it
+      # with the OS-native tool (unzip on Linux, Expand-Archive on Windows), set
+      # path.txt, then verify it.
       - name: Ensure Electron runtime
         shell: bash
         run: |
@@ -536,15 +547,19 @@ jobs:
             darwin) ZIP="electron-v${EV}-darwin-${ARCH}.zip"; BIN="Electron.app/Contents/MacOS/Electron" ;;
             win32)  ZIP="electron-v${EV}-win32-${ARCH}.zip";  BIN="electron.exe" ;;
           esac
+          CACHE_DIR="${RUNNER_TEMP}/electron-cache"
+          ARCHIVE="${CACHE_DIR}/${ZIP}"
           rm -rf node_modules/electron/dist node_modules/electron/path.txt
-          mkdir -p node_modules/electron/dist
-          curl -fSL --retry 3 "https://github.com/electron/electron/releases/download/v${EV}/${ZIP}" -o "${RUNNER_TEMP}/${ZIP}"
+          mkdir -p node_modules/electron/dist "$CACHE_DIR"
+          if [ ! -f "$ARCHIVE" ]; then
+            curl -fSL --retry 3 "https://github.com/electron/electron/releases/download/v${EV}/${ZIP}" -o "$ARCHIVE"
+          fi
           case "$PLAT" in
-            darwin) ditto -x -k "${RUNNER_TEMP}/${ZIP}" node_modules/electron/dist
+            darwin) ditto -x -k "$ARCHIVE" node_modules/electron/dist
                     codesign --force --deep --sign - node_modules/electron/dist/Electron.app ;;
-            win32)  ZW=$(cygpath -w "${RUNNER_TEMP}/${ZIP}"); DW=$(cygpath -w "$PWD/node_modules/electron/dist")
+            win32)  ZW=$(cygpath -w "$ARCHIVE"); DW=$(cygpath -w "$PWD/node_modules/electron/dist")
                     powershell -NoProfile -Command "Expand-Archive -LiteralPath '$ZW' -DestinationPath '$DW' -Force" ;;
-            *)      unzip -q -o "${RUNNER_TEMP}/${ZIP}" -d node_modules/electron/dist ;;
+            *)      unzip -q -o "$ARCHIVE" -d node_modules/electron/dist ;;
           esac
           printf '%s' "$BIN" > node_modules/electron/path.txt
           node -e "const p=require('electron'),fs=require('fs');if(typeof p!=='string'||!fs.existsSync(p)){console.error('electron runtime missing:',p);process.exit(1)}console.log('electron runtime OK:',p)"
@@ -598,6 +613,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -631,6 +647,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -672,6 +689,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

@@ -221,7 +221,6 @@ jobs:
       - name: Prove safeStorage survives the Electron upgrade
         if: ${{ !inputs.validate_only }}
         run: |
-          sudo apt-get install -y gnome-keyring
           git fetch --depth=1 origin "refs/tags/${{ env.PREVIOUS_RELEASE }}:refs/tags/${{ env.PREVIOUS_RELEASE }}"
           xvfb-run -a dbus-run-session -- bash -c "printf proof | gnome-keyring-daemon --unlock --components=secrets > /dev/null && node scripts/verify-safe-storage-upgrade.mjs --from '${{ env.PREVIOUS_ELECTRON }}' --from-ref '${{ env.PREVIOUS_RELEASE }}' --output 'apps/desktop/out-builder/safe-storage-upgrade-${{ needs.verify-candidate.outputs.short_sha }}.json'"
 
