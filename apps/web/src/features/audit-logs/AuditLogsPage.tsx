@@ -22,6 +22,7 @@ const ACTION_OPTIONS: readonly AuditLogAction[] = [
   'inventory.count.submit',
   'inventory.count.approve',
   'inventory.count.reject',
+  'inventory.count.cancel',
   'inventory.transformation.recipe.create',
   'inventory.transformation.recipe.update',
   'inventory.transformation.execute',

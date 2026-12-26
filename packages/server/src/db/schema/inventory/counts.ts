@@ -20,7 +20,13 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
-import { inventoryCountStatusEnum, nowIso, sqliteNow, syncStatusEnum } from '../base.js';
+import {
+  inventoryCountLineStatusEnum,
+  inventoryCountStatusEnum,
+  nowIso,
+  sqliteNow,
+  syncStatusEnum,
+} from '../base.js';
 import { sites, tenants, users } from '../auth.js';
 import { units } from '../catalogs.js';
 import { products } from '../products.js';
@@ -39,15 +45,18 @@ export const inventoryCountSessions = sqliteTable(
     isBlind: integer('is_blind', { mode: 'boolean' }).notNull().default(true),
     notes: text('notes'),
     rejectionReason: text('rejection_reason'),
+    cancellationReason: text('cancellation_reason'),
     createdBy: text('created_by')
       .notNull()
       .references(() => users.id),
     submittedBy: text('submitted_by').references(() => users.id),
     approvedBy: text('approved_by').references(() => users.id),
     rejectedBy: text('rejected_by').references(() => users.id),
+    cancelledBy: text('cancelled_by').references(() => users.id),
     submittedAt: text('submitted_at'),
     approvedAt: text('approved_at'),
     rejectedAt: text('rejected_at'),
+    cancelledAt: text('cancelled_at'),
     version: integer('version').notNull().default(0),
     syncStatus: text('sync_status', { enum: syncStatusEnum }).default('pending'),
     syncVersion: integer('sync_version').default(0),
@@ -99,6 +108,11 @@ export const inventoryCountLines = sqliteTable(
     cogsUnitCostSnapshot: real('cogs_unit_cost_snapshot'),
     countedBy: text('counted_by').references(() => users.id),
     countedAt: text('counted_at'),
+    status: text('status', { enum: inventoryCountLineStatusEnum }).notNull().default('pending'),
+    recountReasonCode: text('recount_reason_code'),
+    recountReason: text('recount_reason'),
+    approvedBy: text('approved_by').references(() => users.id),
+    approvedAt: text('approved_at'),
     version: integer('version').notNull().default(0),
     syncStatus: text('sync_status', { enum: syncStatusEnum }).default('pending'),
     syncVersion: integer('sync_version').default(0),

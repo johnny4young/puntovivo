@@ -208,26 +208,30 @@ conserva la pantalla activa.
   autorizada; la migración rellena solo relaciones demostrables de venta,
   compra, devolución e inventario inicial, dejando sin atribuir ajustes o
   transferencias históricas realmente ambiguos.
-- Un conteo físico a ciegas es una sesión propia de una sede con instantáneas
-  inmutables y exactas del saldo contable con signo, revisión del saldo, unidad
-  base y costo. Las lecturas de conteo ocultan esos campos hasta el envío. Cada
+- Un conteo físico a ciegas es una sesión propia de una sede cuyas líneas
+  capturan saldo contable con signo, revisión del saldo, unidad base y costo al
+  abrir y refrescan su instantánea viva al guardarse por primera vez (o al
+  recontar) sin rebasar líneas ya guardadas. La ocultación ciega opera por línea
+  en lecturas y `sync_outbox` hasta el envío o aprobación de la línea. Cada
   escritor de saldo activo avanza una revisión comercial independiente de los
-  metadatos del transporte de sincronización. La aprobación se ejecuta bajo un
-  escritor SQLite reservado, rechaza cambios de cantidad, revisión, unidad base
-  o política de seguimiento en lugar de recalcular la base, y confirma
-  atómicamente evidencia del conteo, movimientos de discrepancia, cambios de
-  saldo, auditoría, intención de sincronización y resultado del comando. Los
-  conteos agregados no pueden modificar identidades de lote o serial. Las líneas
-  conscientes de identidad congelan un modo de seguimiento e instantáneas
-  normalizadas de identidades propias de negocio/sede/producto. Las revisiones
-  de custodia de lotes/seriales pertenecen a triggers y son independientes de
-  reconocimientos de sincronización; comparar el conjunto completo rechaza
-  sustituciones y ABA antes de escribir. Los seriales faltantes conservan su
-  estado anterior en stock/devuelto; los lotes redescubiertos con stock cero
-  requieren cuarentena, mientras retiro/vencimiento/cuarentena sobreviven a
-  todos los ajustes. Los conteos nunca fabrican procedencia de recepción. Las
-  observaciones de seriales son a ciegas: los códigos esperados no escaneados
-  no aparecen en la respuesta. Todo el conteo se limita a 10,000 identidades;
+  metadatos de sincronización. La aprobación corre bajo un escritor SQLite
+  reservado, aísla cada línea pendiente en un `SAVEPOINT`, aplica las líneas
+  válidas con valoración global viva en transacción (evitando bloqueos por
+  actividad o cambios de costo en otras sedes) y devuelve solo las líneas con
+  cambios a `recount_required` conservando lo ya aprobado. Las líneas pendientes
+  pueden cancelarse con motivo desde `counting` (o desde `submitted` tras
+  aprobación parcial) sin revelar saldos ciegos. Los conteos agregados no pueden
+  modificar identidades de lote o serial. Las líneas conscientes de identidad
+  congelan un modo de seguimiento e instantáneas normalizadas de identidades
+  propias de negocio/sede/producto. Las revisiones de custodia de lotes/seriales
+  pertenecen a triggers y son independientes de reconocimientos de
+  sincronización; comparar el conjunto completo rechaza sustituciones y ABA
+  antes de escribir. Los seriales faltantes conservan su estado anterior en
+  stock/devuelto; los lotes redescubiertos con stock cero requieren cuarentena,
+  mientras retiro/vencimiento/cuarentena sobreviven a todos los ajustes. Los
+  conteos nunca fabrican procedencia de recepción. Las observaciones de seriales
+  son a ciegas: los códigos esperados no escaneados no aparecen en respuestas ni
+  en filas ciegas del outbox. Todo el conteo se limita a 10,000 identidades;
   excederlo falla de forma segura sin truncar. Los registros de sincronización
   de sesión, línea e identidad permanecen solo locales, incluidos los pendientes
   históricos adoptados, hasta que exista un transporte consciente del agregado.

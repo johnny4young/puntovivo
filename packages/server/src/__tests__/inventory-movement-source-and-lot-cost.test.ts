@@ -223,8 +223,13 @@ async function returnToSupplier(purchaseId: string, baseQuantity = 1) {
 
 function insertCount(
   { productId, lot }: BoughtLot,
-  status: 'counting' | 'approved',
-  countedQuantity: number | null
+  status: 'counting' | 'approved' | 'cancelled',
+  countedQuantity: number | null,
+  lineStatus: 'pending' | 'approved' | 'recount_required' | 'cancelled' = status === 'approved'
+    ? 'approved'
+    : status === 'cancelled'
+      ? 'cancelled'
+      : 'pending'
 ) {
   const db = getDatabase();
   const sessionId = nanoid();
@@ -237,6 +242,9 @@ function insertCount(
       status,
       createdBy: userId,
       ...(status === 'approved' ? { approvedBy: userId, approvedAt: now } : {}),
+      ...(status === 'cancelled'
+        ? { cancelledBy: userId, cancelledAt: now, cancellationReason: 'Cancelado en prueba' }
+        : {}),
     })
     .run();
   db.insert(inventoryCountLines)
@@ -247,8 +255,10 @@ function insertCount(
       productId,
       unitId,
       trackingMode: 'lots',
+      status: lineStatus,
       expectedQuantity: 5,
       unitCostSnapshot: 10,
+      ...(lineStatus === 'approved' ? { approvedBy: userId, approvedAt: now } : {}),
     })
     .run();
   db.insert(inventoryCountIdentities)
@@ -772,6 +782,11 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
       },
     ],
     ['counted with a variance', 'consumed', bought => insertCount(bought, 'approved', 4)],
+    [
+      'con variación en línea aprobada de una sesión parcialmente aprobada',
+      'consumed',
+      bought => insertCount(bought, 'counting', 4, 'approved'),
+    ],
     ['under an open count', 'active_count', bought => insertCount(bought, 'counting', null)],
     [
       'recalled',
@@ -894,6 +909,18 @@ describe('inventoryLots.adjustUntouchedUnitCost', () => {
       }[blockedReason] ?? 'LOT_UNIT_COST_ADJUSTMENT_BLOCKED';
     await expect(adjust(bought.lot.id, 99)).rejects.toMatchObject(failsWith(errorCode));
     expect(readLot(bought.lot.id).unitCost).toBe(10);
+  });
+
+  it('permite ajustar costo cuando el conteo fue cancelado o la línea del lote se canceló tras aprobación parcial', async () => {
+    const cancelledSessionLot = await buyLot();
+    insertCount(cancelledSessionLot, 'cancelled', null, 'cancelled');
+    expect((await resolve(cancelledSessionLot.movement.id)).lots[0]?.blockedReason).toBeNull();
+
+    const cancelledLineInApprovedLot = await buyLot();
+    insertCount(cancelledLineInApprovedLot, 'approved', 4, 'cancelled');
+    expect(
+      (await resolve(cancelledLineInApprovedLot.movement.id)).lots[0]?.blockedReason
+    ).toBeNull();
   });
 
   it('rejects a lot of another site from a paired terminal and a lot of another tenant', async () => {

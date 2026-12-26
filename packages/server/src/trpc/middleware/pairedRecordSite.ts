@@ -202,6 +202,7 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
       'inventory.submitCountSession',
       'inventory.approveCountSession',
       'inventory.rejectCountSession',
+      'inventory.cancelCountSession',
     ],
   ],
   [

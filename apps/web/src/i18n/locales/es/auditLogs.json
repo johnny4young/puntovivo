@@ -88,6 +88,7 @@
     "inventory.count.submit": "Conteo ciego enviado",
     "inventory.count.approve": "Conteo ciego aprobado",
     "inventory.count.reject": "Conteo ciego rechazado",
+    "inventory.count.cancel": "Conteo ciego cancelado",
     "inventory.transformation.recipe.create": "Receta de transformación creada",
     "inventory.transformation.recipe.update": "Receta de transformación actualizada",
     "inventory.transformation.execute": "Transformación de inventario ejecutada",

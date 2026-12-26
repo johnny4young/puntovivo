@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
+  "id": "0768da2d-7e76-47b4-960c-44ecc67f47e9",
   "internal": {
     "indexes": {}
   },
-  "prevId": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
+  "prevId": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -11746,6 +11746,20 @@
         }
       },
       "columns": {
+        "approved_at": {
+          "autoincrement": false,
+          "name": "approved_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "approved_by": {
+          "autoincrement": false,
+          "name": "approved_by",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "cogs_unit_cost_snapshot": {
           "autoincrement": false,
           "name": "cogs_unit_cost_snapshot",
@@ -11846,9 +11860,31 @@
           "primaryKey": false,
           "type": "text"
         },
+        "recount_reason": {
+          "autoincrement": false,
+          "name": "recount_reason",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "recount_reason_code": {
+          "autoincrement": false,
+          "name": "recount_reason_code",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "session_id": {
           "autoincrement": false,
           "name": "session_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "status": {
+          "autoincrement": false,
+          "default": "'pending'",
+          "name": "status",
           "notNull": true,
           "primaryKey": false,
           "type": "text"
@@ -11918,6 +11954,19 @@
       },
       "compositePrimaryKeys": {},
       "foreignKeys": {
+        "inventory_count_lines_approved_by_users_id_fk": {
+          "columnsFrom": [
+            "approved_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "inventory_count_lines_approved_by_users_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "inventory_count_lines",
+          "tableTo": "users"
+        },
         "inventory_count_lines_counted_by_users_id_fk": {
           "columnsFrom": [
             "counted_by"
@@ -12026,6 +12075,27 @@
         "approved_by": {
           "autoincrement": false,
           "name": "approved_by",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "cancellation_reason": {
+          "autoincrement": false,
+          "name": "cancellation_reason",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "cancelled_at": {
+          "autoincrement": false,
+          "name": "cancelled_at",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "cancelled_by": {
+          "autoincrement": false,
+          "name": "cancelled_by",
           "notNull": false,
           "primaryKey": false,
           "type": "text"
@@ -12167,6 +12237,19 @@
             "id"
           ],
           "name": "inventory_count_sessions_approved_by_users_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "inventory_count_sessions",
+          "tableTo": "users"
+        },
+        "inventory_count_sessions_cancelled_by_users_id_fk": {
+          "columnsFrom": [
+            "cancelled_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "inventory_count_sessions_cancelled_by_users_id_fk",
           "onDelete": "no action",
           "onUpdate": "no action",
           "tableFrom": "inventory_count_sessions",

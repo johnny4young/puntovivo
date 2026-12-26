@@ -137,6 +137,7 @@ Agregar uno exige ADR sustituto o modificación documentada aquí.
 - `inventory.submitCountSession`
 - `inventory.approveCountSession`
 - `inventory.rejectCountSession`
+- `inventory.cancelCountSession`
 - `transfers.create`
 - `transfers.receive`
 - `transfers.void`

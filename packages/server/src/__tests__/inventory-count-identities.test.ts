@@ -12,6 +12,7 @@ import {
   inventoryMovements,
   inventoryCountSessions,
   inventoryLotEvents,
+  syncOutbox,
   users,
   sites,
   units,
@@ -350,24 +351,27 @@ describe('exact identity physical counts', () => {
         .set({ carryingValueCents: cents })
         .where(eq(inventoryLots.id, a.id))
         .run();
-    await expect(
-      caller().inventory.approveCountSession({ id: submitted.id, version: submitted.version })
-    ).rejects.toMatchObject({ cause: { errorCode: 'INVENTORY_COUNT_IDENTITY_CHANGED' } });
+    const returned = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(returned).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 0,
+      recountLineCount: 1,
+    });
+    expect(returned.lines[0]).toMatchObject({
+      status: 'recount_required',
+      recountReasonCode: 'INVENTORY_COUNT_IDENTITY_CHANGED',
+    });
     expect(balance(id)).toBe(3.001);
-    expect(
-      db
-        .select()
-        .from(inventoryCountIdentities)
-        .where(eq(inventoryCountIdentities.id, snapshot.id))
-        .get()
-    ).toEqual(snapshot);
     expect(
       db
         .select()
         .from(inventoryCountSessions)
         .where(eq(inventoryCountSessions.id, submitted.id))
         .get()?.status
-    ).toBe('submitted');
+    ).toBe('counting');
   });
 
   it('keeps serial counts blind and preserves exact returned provenance through missing and found', async () => {
@@ -486,9 +490,18 @@ describe('exact identity physical counts', () => {
     const submitted = await submit(id, [{ code: a.lotNumber, quantity: 2 }]);
     db.update(inventoryLots).set({ status: 'quarantined' }).where(eq(inventoryLots.id, a.id)).run();
     db.update(inventoryLots).set({ status: 'active' }).where(eq(inventoryLots.id, a.id)).run();
-    await expect(
-      caller().inventory.approveCountSession({ id: submitted.id, version: submitted.version })
-    ).rejects.toMatchObject({ cause: { errorCode: 'INVENTORY_COUNT_IDENTITY_CHANGED' } });
+    const returned = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(returned).toMatchObject({
+      status: 'counting',
+      recountLineCount: 1,
+    });
+    expect(returned.lines[0]).toMatchObject({
+      status: 'recount_required',
+      recountReasonCode: 'INVENTORY_COUNT_IDENTITY_CHANGED',
+    });
     expect(balance(id)).toBe(3);
     const id2 = await product('lots', 3);
     const b = await lot(id2, 3);
@@ -606,5 +619,153 @@ describe('exact identity physical counts', () => {
         .where(eq(inventoryCountIdentities.lineId, submitted.lines[0]!.id))
         .get()!.countedQuantity
     ).toBe(0);
+  });
+
+  it('reconcilia series vendidas y recibidas antes del primer guardado sin filtrar códigos en sync_outbox', async () => {
+    const id = await product('serials', 2);
+    const soldBeforeSave = await serial(id);
+    const kept = await serial(id);
+    const created = await caller().inventory.createCountSession({ siteId, productIds: [id] });
+
+    // No unscanned serials leaked into sync_outbox on create
+    const outboxOnCreate = db
+      .select()
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, tenantId),
+          eq(syncOutbox.entityType, 'inventory_count_identities')
+        )
+      )
+      .all();
+    expect(JSON.stringify(outboxOnCreate)).not.toContain(soldBeforeSave.serialNumber);
+    expect(JSON.stringify(outboxOnCreate)).not.toContain(kept.serialNumber);
+
+    // Between session open and first save: 1 serial sold, 1 new serial received
+    db.update(productSerials)
+      .set({ status: 'sold' })
+      .where(eq(productSerials.id, soldBeforeSave.id))
+      .run();
+    const receivedBeforeSave = await serial(id);
+    db.update(inventoryBalances)
+      .set({ onHand: 2, version: 1 })
+      .where(and(eq(inventoryBalances.productId, id), eq(inventoryBalances.siteId, siteId)))
+      .run();
+
+    // First save counts kept + receivedBeforeSave (departed serial excluded cleanly)
+    const saved = await caller().inventory.saveCountSession({
+      id: created.id,
+      version: created.version,
+      lines: [
+        {
+          lineId: created.lines[0]!.id,
+          version: created.lines[0]!.version,
+          countedQuantity: 2,
+          identities: [
+            { code: kept.serialNumber, quantity: 1 },
+            { code: receivedBeforeSave.serialNumber, quantity: 1 },
+          ],
+        },
+      ],
+    });
+
+    // Check sync_outbox: departed serial has delete without code; scanned rows are redacted with final countedQuantity
+    const lineIdentityRows = db
+      .select()
+      .from(inventoryCountIdentities)
+      .where(eq(inventoryCountIdentities.lineId, created.lines[0]!.id))
+      .all();
+    const receivedRow = lineIdentityRows.find(r => r.sourceId === receivedBeforeSave.id)!;
+    const receivedOutbox = db
+      .select()
+      .from(syncOutbox)
+      .where(
+        and(
+          eq(syncOutbox.tenantId, tenantId),
+          eq(syncOutbox.entityType, 'inventory_count_identities'),
+          eq(syncOutbox.entityId, receivedRow.id)
+        )
+      )
+      .all();
+    expect(receivedOutbox).toHaveLength(1);
+    expect(receivedOutbox[0]!.operation).toBe('create');
+    expect(receivedOutbox[0]!.payload).toMatchObject({
+      code: receivedBeforeSave.serialNumber,
+      countedQuantity: 1,
+    });
+    expect(receivedOutbox[0]!.payload).not.toHaveProperty('expectedQuantity');
+    expect(receivedOutbox[0]!.payload).not.toHaveProperty('expectedValueCents');
+
+    const submitted = await caller().inventory.submitCountSession({
+      id: saved.id,
+      version: saved.version,
+    });
+    const approved = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(approved.status).toBe('approved');
+    expect(balance(id)).toBe(2);
+  });
+
+  it('reinstantanea lotes en reconteo cuando llega un lote nuevo sin bloquear otras líneas válidas', async () => {
+    const validProd = await product('lots', 3);
+    const validLot = await lot(validProd, 3);
+    const movingProd = await product('lots', 4);
+    const lotA = await lot(movingProd, 4);
+
+    const created = await caller().inventory.createCountSession({
+      siteId,
+      productIds: [validProd, movingProd],
+    });
+    const validLine = created.lines.find(l => l.productId === validProd)!;
+    const movingLine = created.lines.find(l => l.productId === movingProd)!;
+
+    // A new lot arrives on movingProd before first save
+    const lotB = await lot(movingProd, 2);
+    db.update(inventoryBalances)
+      .set({ onHand: 6, version: 1 })
+      .where(and(eq(inventoryBalances.productId, movingProd), eq(inventoryBalances.siteId, siteId)))
+      .run();
+
+    const saved = await caller().inventory.saveCountSession({
+      id: created.id,
+      version: created.version,
+      lines: [
+        {
+          lineId: validLine.id,
+          version: validLine.version,
+          countedQuantity: 2,
+          identities: [{ code: validLot.lotNumber, quantity: 2 }],
+        },
+        {
+          lineId: movingLine.id,
+          version: movingLine.version,
+          countedQuantity: 4,
+          identities: [{ code: lotA.lotNumber, quantity: 4 }],
+        },
+      ],
+    });
+    const submitted = await caller().inventory.submitCountSession({
+      id: saved.id,
+      version: saved.version,
+    });
+    const partial = await caller().inventory.approveCountSession({
+      id: submitted.id,
+      version: submitted.version,
+    });
+    expect(partial).toMatchObject({
+      status: 'counting',
+      approvedLineCount: 1,
+      recountLineCount: 1,
+    });
+    expect(balance(validProd)).toBe(2);
+    const recountLine = partial.lines.find(l => l.productId === movingProd)!;
+    expect(recountLine.status).toBe('recount_required');
+    // Resnapshotted lots now include both lotA and lotB, still blind
+    expect(recountLine.identities.map(row => row.code).sort()).toEqual(
+      [lotA.lotNumber, lotB.lotNumber].sort()
+    );
+    expect(recountLine.identities.every(row => row.expectedQuantity === null)).toBe(true);
   });
 });

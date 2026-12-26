@@ -434,9 +434,18 @@ function SiteInventoryControlPanel({ currentSite }: { currentSite: InventorySite
                   <tr key={session.id}>
                     <td className="px-4 py-3">{formatDateTime(session.createdAt)}</td>
                     <td className="px-4 py-3">
-                      <Badge variant={countStatusTone[session.status]}>
-                        {t(`inventoryControls:count.statuses.${session.status}`)}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={countStatusTone[session.status]}>
+                          {t(`inventoryControls:count.statuses.${session.status}`)}
+                        </Badge>
+                        {session.status === 'counting' && session.recountLineCount > 0 && (
+                          <Badge variant="warning">
+                            {t('inventoryControls:count.recountPendingBadge', {
+                              count: session.recountLineCount,
+                            })}
+                          </Badge>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums">
                       {session.countedLineCount}/{session.lineCount}

@@ -7,6 +7,7 @@ export { createInventoryTransfer } from './createInventoryTransfer.js';
 export { executeInventoryTransformation } from './executeInventoryTransformation.js';
 export {
   approveInventoryCount,
+  cancelInventoryCount,
   createInventoryCount,
   getInventoryCountRecord,
   rejectInventoryCount,

@@ -20,6 +20,7 @@ export interface CountIdentityEditorProps {
   onLotChange: (code: string, value: string) => void;
   onSerialChange: (value: string) => void;
   onEmptyConfirmed: (value: boolean) => void;
+  onCommit?: () => void;
 }
 
 /** Enter physical observations without exposing expected serial identities or book quantities. */
@@ -34,6 +35,9 @@ export function CountIdentityEditor(props: CountIdentityEditorProps) {
           aria-label={t('count.identities.serialsFor', { name: props.name })}
           value={props.serialText}
           onChange={event => props.onSerialChange(event.target.value)}
+          onBlur={() => {
+            if (props.serialText.trim() !== '') props.onCommit?.();
+          }}
           disabled={props.disabled}
           autoCapitalize="characters"
           autoCorrect="off"
@@ -45,7 +49,10 @@ export function CountIdentityEditor(props: CountIdentityEditorProps) {
               type="checkbox"
               checked={props.emptyConfirmed}
               disabled={props.disabled}
-              onChange={event => props.onEmptyConfirmed(event.target.checked)}
+              onChange={event => {
+                props.onEmptyConfirmed(event.target.checked);
+                if (event.target.checked) props.onCommit?.();
+              }}
             />
             {t('count.identities.confirmEmpty', { name: props.name })}
           </label>
@@ -53,6 +60,16 @@ export function CountIdentityEditor(props: CountIdentityEditorProps) {
       </div>
     );
   }
+  const allLotsFilled = (nextOverrides?: Record<string, string>) => {
+    const merged = { ...props.lotQuantities, ...nextOverrides };
+    return (
+      props.identities.length > 0 &&
+      props.identities.every(identity => {
+        const raw = merged[identity.code] ?? '';
+        return raw.trim() !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0;
+      })
+    );
+  };
   return (
     <div className="min-w-64 space-y-3 text-left">
       <p className="text-xs text-secondary-600">{t('count.identities.lotHelp')}</p>
@@ -77,6 +94,9 @@ export function CountIdentityEditor(props: CountIdentityEditorProps) {
             value={props.lotQuantities[identity.code] ?? ''}
             disabled={props.disabled}
             onChange={event => props.onLotChange(identity.code, event.target.value)}
+            onBlur={() => {
+              if (allLotsFilled()) props.onCommit?.();
+            }}
           />
         </label>
       ))}

@@ -9,6 +9,7 @@
 import {
   approveInventoryCount,
   adjustInventoryStock,
+  cancelInventoryCount,
   createInventoryCount,
   createInventoryMovement,
   recordInventoryEntry,
@@ -22,6 +23,7 @@ import { managerOrAdminProcedure } from '../../middleware/roles.js';
 import {
   adjustStockInput,
   approveInventoryCountInput,
+  cancelInventoryCountInput,
   createInventoryCountInput,
   createMovementInput,
   recordEntryInput,
@@ -50,6 +52,10 @@ export const inventoryMutationProcedures = {
   rejectCountSession: criticalCommandManagerOrAdminProcedure
     .input(rejectInventoryCountInput)
     .mutation(({ ctx, input }) => rejectInventoryCount(asCriticalCommandContext(ctx), input)),
+
+  cancelCountSession: criticalCommandManagerOrAdminProcedure
+    .input(cancelInventoryCountInput)
+    .mutation(({ ctx, input }) => cancelInventoryCount(asCriticalCommandContext(ctx), input)),
 
   recordEntry: managerOrAdminProcedure
     .input(recordEntryInput)

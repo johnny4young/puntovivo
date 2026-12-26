@@ -91,6 +91,7 @@ export type AuditLogAction =
   | 'inventory.count.submit'
   | 'inventory.count.approve'
   | 'inventory.count.reject'
+  | 'inventory.count.cancel'
   | 'purchase.receive'
   | 'purchase.return'
   | 'purchase.document_updated'

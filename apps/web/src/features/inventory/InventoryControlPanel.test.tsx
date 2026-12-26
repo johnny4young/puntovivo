@@ -48,22 +48,25 @@ const {
 }));
 
 const now = '2026-08-31T10:00:00.000Z';
-const countingSession = {
+const baseCountingSession = {
   id: 'count-1',
   tenantId: 'tenant-1',
   siteId: 'site-1',
   siteName: 'Main Store',
-  status: 'counting' as const,
+  status: 'counting' as 'counting' | 'submitted' | 'approved' | 'rejected' | 'cancelled',
   isBlind: true,
   notes: null,
   rejectionReason: null,
+  cancellationReason: null as string | null,
   createdBy: 'user-1',
   submittedBy: null,
   approvedBy: null,
   rejectedBy: null,
+  cancelledBy: null,
   submittedAt: null,
   approvedAt: null,
   rejectedAt: null,
+  cancelledAt: null,
   version: 0,
   syncStatus: 'pending' as const,
   syncVersion: 1,
@@ -71,7 +74,10 @@ const countingSession = {
   updatedAt: now,
   lineCount: 2,
   countedLineCount: 0,
-  discrepancyLineCount: null,
+  approvedLineCount: 0,
+  recountLineCount: 0,
+  cancelledLineCount: 0,
+  discrepancyLineCount: null as number | null,
   lines: [
     {
       id: 'line-standard',
@@ -83,15 +89,22 @@ const countingSession = {
       unitId: 'unit-1',
       unitName: 'Unit',
       unitAbbreviation: 'UND',
-      expectedQuantity: null,
-      countedQuantity: null,
-      discrepancy: null,
-      unitCostSnapshot: null,
-      countedBy: null,
-      countedAt: null,
+      trackingMode: 'aggregate' as const,
+      status: 'pending' as 'pending' | 'approved' | 'recount_required' | 'cancelled',
+      recountReasonCode: null as string | null,
+      recountReason: null as string | null,
+      approvedBy: null as string | null,
+      approvedAt: null as string | null,
+      expectedQuantity: null as number | null,
+      countedQuantity: null as number | null,
+      discrepancy: null as number | null,
+      unitCostSnapshot: null as number | null,
+      countedBy: null as string | null,
+      countedAt: null as string | null,
       version: 0,
       createdAt: now,
       updatedAt: now,
+      identities: [],
     },
     {
       id: 'line-variant',
@@ -103,25 +116,28 @@ const countingSession = {
       unitId: 'unit-1',
       unitName: 'Unit',
       unitAbbreviation: 'UND',
-      expectedQuantity: null,
-      countedQuantity: null,
-      discrepancy: null,
-      unitCostSnapshot: null,
-      countedBy: null,
-      countedAt: null,
+      trackingMode: 'aggregate' as const,
+      status: 'pending' as 'pending' | 'approved' | 'recount_required' | 'cancelled',
+      recountReasonCode: null as string | null,
+      recountReason: null as string | null,
+      approvedBy: null as string | null,
+      approvedAt: null as string | null,
+      expectedQuantity: null as number | null,
+      countedQuantity: null as number | null,
+      discrepancy: null as number | null,
+      unitCostSnapshot: null as number | null,
+      countedBy: null as string | null,
+      countedAt: null as string | null,
       version: 0,
       createdAt: now,
       updatedAt: now,
+      identities: [],
     },
   ],
 };
 
-const savedSession = {
-  ...countingSession,
-  version: 1,
-  countedLineCount: 2,
-  lines: countingSession.lines.map(line => ({ ...line, countedQuantity: 8, version: 1 })),
-};
+let activeCountSession = structuredClone(baseCountingSession);
+let customSaveHandler: ((input: unknown) => Promise<unknown>) | null = null;
 
 const balances = [
   {
@@ -205,10 +221,59 @@ const suggestions = [
 ];
 
 function mutationResult(key: string, input: unknown) {
-  if (key === 'inventory.createCountSession') return countingSession;
-  if (key === 'inventory.saveCountSession') return savedSession;
+  if (key === 'inventory.createCountSession') return activeCountSession;
+  if (key === 'inventory.saveCountSession') {
+    const payload = input as {
+      id: string;
+      version: number;
+      lines: Array<{ lineId: string; countedQuantity: number; version: number }>;
+    };
+    const byId = new Map(payload.lines.map(line => [line.lineId, line]));
+    activeCountSession = {
+      ...activeCountSession,
+      version: payload.version + 1,
+      lines: activeCountSession.lines.map(line => {
+        const update = byId.get(line.id);
+        if (!update) return line;
+        return {
+          ...line,
+          status: 'pending',
+          recountReasonCode: null,
+          recountReason: null,
+          countedQuantity: update.countedQuantity,
+          version: update.version + 1,
+        };
+      }),
+    };
+    activeCountSession.countedLineCount = activeCountSession.lines.filter(
+      line => line.countedQuantity !== null
+    ).length;
+    activeCountSession.recountLineCount = activeCountSession.lines.filter(
+      line => line.status === 'recount_required'
+    ).length;
+    return activeCountSession;
+  }
   if (key === 'inventory.submitCountSession') {
-    return { ...savedSession, status: 'submitted', version: 2 };
+    const payload = input as { id: string; version: number };
+    activeCountSession = {
+      ...activeCountSession,
+      status: 'submitted',
+      version: payload.version + 1,
+    };
+    return activeCountSession;
+  }
+  if (key === 'inventory.cancelCountSession') {
+    const payload = input as { id: string; version: number; reason: string };
+    activeCountSession = {
+      ...activeCountSession,
+      status: activeCountSession.approvedLineCount > 0 ? 'approved' : 'cancelled',
+      cancellationReason: payload.reason,
+      version: payload.version + 1,
+      lines: activeCountSession.lines.map(line =>
+        line.status === 'approved' ? line : { ...line, status: 'cancelled', discrepancy: null }
+      ),
+    };
+    return activeCountSession;
   }
   if (key === 'orders.create') {
     return { id: 'order-draft-1', orderNumber: 'PED-000010', status: 'draft' };
@@ -217,7 +282,7 @@ function mutationResult(key: string, input: unknown) {
 }
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
-  useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+  useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
 }));
 
 vi.mock('@/lib/useCriticalMutation', () => ({
@@ -288,7 +353,7 @@ vi.mock('@/lib/trpc', () => ({
       },
       getCountSession: {
         useQuery: () => ({
-          data: countingSession,
+          data: activeCountSession,
           isLoading: false,
           error: null,
         }),
@@ -316,6 +381,8 @@ describe('InventoryControlPanel', () => {
     queryErrors.sessions = null;
     queryErrors.suggestions = null;
     queryErrors.providers = null;
+    activeCountSession = structuredClone(baseCountingSession);
+    customSaveHandler = null;
     balanceItems = balances;
     queryInputs.balances.length = 0;
     queryInputs.sessions.length = 0;
@@ -343,6 +410,11 @@ describe('InventoryControlPanel', () => {
         };
         const mutateAsync = vi.fn(async (input: unknown) => {
           mutationCalls[key]!.push(input);
+          if (key === 'inventory.saveCountSession' && customSaveHandler) {
+            const data = await customSaveHandler(input);
+            await state.options?.onSuccess?.(data);
+            return data;
+          }
           const data = mutationResult(key, input);
           await state.options?.onSuccess?.(data);
           return data;
@@ -396,14 +468,18 @@ describe('InventoryControlPanel', () => {
         {
           id: 'count-1',
           version: 0,
-          lines: [
-            { lineId: 'line-standard', countedQuantity: 8, version: 0 },
-            { lineId: 'line-variant', countedQuantity: 6, version: 0 },
-          ],
+          lines: [{ lineId: 'line-standard', countedQuantity: 8, version: 0 }],
+        },
+        {
+          id: 'count-1',
+          version: 1,
+          lines: [{ lineId: 'line-variant', countedQuantity: 6, version: 0 }],
         },
       ])
     );
-    expect(mutationCalls['inventory.submitCountSession']).toEqual([{ id: 'count-1', version: 1 }]);
+    await waitFor(() =>
+      expect(mutationCalls['inventory.submitCountSession']).toEqual([{ id: 'count-1', version: 2 }])
+    );
   });
 
   it('bounds the count selector DOM and lets search reach products beyond the first page', async () => {
@@ -582,5 +658,146 @@ describe('InventoryControlPanel', () => {
     expect(
       screen.getByText('Unable to load stock-tracked products for this site.')
     ).toBeInTheDocument();
+  });
+
+  it('serializa autoguardados rápidos sin deshabilitar campos ni perder borradores y envía sin versión obsoleta', async () => {
+    let releaseFirstSave!: () => void;
+    const firstSaveGate = new Promise<void>(resolve => {
+      releaseFirstSave = resolve;
+    });
+    let saveCalls = 0;
+    customSaveHandler = async input => {
+      saveCalls += 1;
+      if (saveCalls === 1) await firstSaveGate;
+      return mutationResult('inventory.saveCountSession', input);
+    };
+    const user = userEvent.setup();
+    render(<InventoryControlPanel currentSite={{ id: 'site-1', name: 'Main Store' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'New count' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Rice' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Blue shirt M' }));
+    await user.click(screen.getByRole('button', { name: 'Start count' }));
+
+    const riceInput = await screen.findByLabelText('Counted quantity for Rice');
+    const shirtInput = screen.getByLabelText('Counted quantity for Blue shirt M');
+    await user.type(riceInput, '8');
+    // Tabbing to second input starts first autosave in flight, yet second input remains enabled
+    await user.click(shirtInput);
+    expect(shirtInput).toBeEnabled();
+    await user.type(shirtInput, '6');
+    const submitPromise = user.click(screen.getByRole('button', { name: 'Submit for review' }));
+
+    // Release first in-flight save; queued second save runs with version 1, then submit runs with version 2
+    releaseFirstSave();
+    await submitPromise;
+
+    await waitFor(() =>
+      expect(mutationCalls['inventory.saveCountSession']).toEqual([
+        {
+          id: 'count-1',
+          version: 0,
+          lines: [{ lineId: 'line-standard', countedQuantity: 8, version: 0 }],
+        },
+        {
+          id: 'count-1',
+          version: 1,
+          lines: [{ lineId: 'line-variant', countedQuantity: 6, version: 0 }],
+        },
+      ])
+    );
+    await waitFor(() =>
+      expect(mutationCalls['inventory.submitCountSession']).toEqual([{ id: 'count-1', version: 2 }])
+    );
+  });
+
+  it('bloquea el envío cuando falla el primer autoguardado hasta que el operador reconfirme la línea', async () => {
+    let shouldFail = true;
+    customSaveHandler = async input => {
+      if (shouldFail) {
+        shouldFail = false;
+        throw new Error('Fallo temporal');
+      }
+      return mutationResult('inventory.saveCountSession', input);
+    };
+    const user = userEvent.setup();
+    render(<InventoryControlPanel currentSite={{ id: 'site-1', name: 'Main Store' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'New count' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Rice' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Blue shirt M' }));
+    await user.click(screen.getByRole('button', { name: 'Start count' }));
+
+    await user.type(await screen.findByLabelText('Counted quantity for Rice'), '8');
+    await user.type(screen.getByLabelText('Counted quantity for Blue shirt M'), '6');
+
+    expect(
+      await screen.findByText('Initial save failed; reconfirm before submitting.')
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit for review' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Reconfirm' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Submit for review' })).toBeEnabled()
+    );
+  });
+
+  it('muestra líneas aprobadas reveladas y mantiene ciegas las líneas en reconteo con motivo y cancelación', async () => {
+    activeCountSession = {
+      ...structuredClone(baseCountingSession),
+      status: 'counting',
+      version: 3,
+      countedLineCount: 1,
+      approvedLineCount: 1,
+      recountLineCount: 1,
+      discrepancyLineCount: 1,
+      lines: [
+        {
+          ...structuredClone(baseCountingSession.lines[0]!),
+          status: 'approved',
+          expectedQuantity: 10,
+          countedQuantity: 8,
+          discrepancy: -2,
+          version: 2,
+        },
+        {
+          ...structuredClone(baseCountingSession.lines[1]!),
+          status: 'recount_required',
+          recountReasonCode: 'INVENTORY_COUNT_BALANCE_CHANGED',
+          recountReason: 'Site stock changed',
+          expectedQuantity: null,
+          countedQuantity: null,
+          discrepancy: null,
+          version: 2,
+        },
+      ],
+    };
+    const user = userEvent.setup();
+    render(<InventoryControlPanel currentSite={{ id: 'site-1', name: 'Main Store' }} />);
+
+    await user.click(screen.getByRole('button', { name: 'New count' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select Rice' }));
+    await user.click(screen.getByRole('button', { name: 'Start count' }));
+
+    expect(await screen.findByText('1 product requires recount')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Stock changed at this site; recount or cancel this line\./)
+    ).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Expected' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Counted quantity for Rice')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Counted quantity for Blue shirt M')).toBeEnabled();
+
+    // Cancel remaining lines requires a reason >= 3 chars
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel remaining lines' });
+    expect(cancelBtn).toBeDisabled();
+    await user.type(screen.getByLabelText('Cancellation reason'), 'Pendiente para mañana');
+    expect(cancelBtn).toBeEnabled();
+    await user.click(cancelBtn);
+
+    await waitFor(() =>
+      expect(mutationCalls['inventory.cancelCountSession']).toEqual([
+        { id: 'count-1', version: 3, reason: 'Pendiente para mañana' },
+      ])
+    );
   });
 });

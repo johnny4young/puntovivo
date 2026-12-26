@@ -125,6 +125,7 @@ export const TRANSACTIONAL_COMPLETION_REQUIRED_KINDS = new Set([
   'inventory.submitCountSession',
   'inventory.approveCountSession',
   'inventory.rejectCountSession',
+  'inventory.cancelCountSession',
   'inventoryLots.receive',
   'inventoryLots.adjustUntouchedUnitCost',
   'inventoryTransformations.createRecipe',

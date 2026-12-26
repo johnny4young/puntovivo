@@ -189,25 +189,30 @@ display.
   writers always provide the authoritative site; migration backfills only
   provable sale, purchase, return, and initial-inventory relationships, leaving
   genuinely ambiguous historical adjustments or transfers unattributed.
-- A blind physical count is a site-owned session with immutable exact signed
-  book-balance, balance-revision, base-unit, and cost snapshots. Counting reads
-  redact those fields until submission. Every live balance writer advances a
-  business revision independently from sync transport metadata. Approval runs
-  under a reserved SQLite writer, rejects quantity, revision, base-unit, or
-  tracking-policy drift instead of rebasing, and commits physical-count
-  evidence, discrepancy movements, balance changes, audit, sync intent, and the
-  command result atomically. Aggregate counts cannot mutate lot or serial
-  identity. Identity-aware lines freeze a tracking mode and normalized
+- A blind physical count is a site-owned session whose lines snapshot exact
+  signed book balance, balance revision, base unit, and cost at creation and
+  refresh each line's live site snapshot when first saved (or recounted) without
+  rebasing already-saved lines. Blind redaction applies per line in reads and
+  `sync_outbox` until submission or line approval. Every live balance writer
+  advances a business revision independently from sync transport metadata.
+  Approval runs under a reserved SQLite writer, isolates each pending line in a
+  per-line `SAVEPOINT`, applies valid lines under live transactional global
+  valuation (so other-site activity or catalog cost changes never block this
+  site), and returns only drifted lines to `recount_required` while keeping
+  approved lines committed. Unfinished lines can be cancelled with a reason
+  from `counting` (or from `submitted` after partial approval) without leaking
+  blind quantities. Aggregate counts cannot mutate lot or serial identity.
+  Identity-aware lines freeze a tracking mode and normalized
   tenant/site/product-owned identity snapshots. Lot/serial custody revisions
   are trigger-owned and independent of sync acknowledgements; full-set comparison
   rejects substitutions and ABA before any writes. Missing serials preserve their
   former in-stock/returned state; rediscovered zero-stock lots require quarantine,
   while recall/expiry/quarantine survive all adjustments. Counts never manufacture
   receiving provenance. Serial observations are blind: unscanned expected codes
-  are absent from the response. The entire count is bounded to 10,000 identities;
-  excess fails closed rather than truncating. Session, line and identity sync
-  records remain local-only, including adopted historical pending records, until
-  an aggregate-aware transport exists.
+  are absent from responses and blind outbox rows. The entire count is bounded
+  to 10,000 identities; excess fails closed rather than truncating. Session,
+  line and identity sync records remain local-only, including adopted historical
+  pending records, until an aggregate-aware transport exists.
 - Replenishment is a read projection, not an automatic stock writer. It compares
   minimum stock with available site stock plus still-unreceived quantities from
   draft, submitted, or partially received orders. An accepted suggestion creates

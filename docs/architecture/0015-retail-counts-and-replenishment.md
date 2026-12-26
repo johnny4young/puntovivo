@@ -24,29 +24,53 @@ duplicate suggestions after the operator already planned replenishment.
 ### Physical-count aggregate
 
 - A count is a normalized site-owned aggregate: `inventory_count_sessions`
-  stores lifecycle and actor evidence; `inventory_count_lines` freezes product,
-  base unit, exact signed site on-hand, monotonic balance revision, and unit cost
-  at creation. The signed book snapshot lets an operator reconcile historical
-  negative stock while the physical quantity itself remains non-negative.
-- The counting read redacts expected quantity, variance, and cost. Submit is
-  allowed only after every line has a non-negative counted quantity and then
-  freezes each discrepancy for review.
-- Session and line mutations use compare-and-swap versions. `BEGIN IMMEDIATE`
-  serializes creation so the same site/product cannot enter two unfinished
-  sessions concurrently.
+  stores lifecycle and actor evidence (including cancellation metadata);
+  `inventory_count_lines` initializes product, base unit, exact signed site
+  on-hand, monotonic balance revision, and unit cost at creation, and refreshes
+  each line's live site snapshot when the operator first saves that line (or
+  saves a recount). Subsequent edits to an already-saved `pending` line never
+  rebase its snapshot. The remaining physical shelf-to-entry window between
+  counting an item on the shelf and entering it in the form is a known
+  operational boundary handled by recounting if stock moves in that window.
+- Each line carries its own status (`pending`, `approved`, `recount_required`,
+  `cancelled`). Blind redaction is per line: `counting`, `recount_required`,
+  and `cancelled` lines never expose expected stock, discrepancy, cost, or
+  unscanned serials in API responses or `sync_outbox`. Submit operates only on
+  active (`pending`/`recount_required`) lines and freezes their discrepancies
+  for review.
+- Session and line mutations use compare-and-swap versions, and the web modal
+  serializes per-line autosaves through a single queue so rapid entry never
+  races or overwrites dirty drafts; if a line's first autosave fails, Submit
+  stays blocked until the operator explicitly reconfirms that line.
+  `BEGIN IMMEDIATE` serializes creation so the same site/product cannot enter
+  two unfinished lines concurrently; already-approved and cancelled lines
+  release their products immediately.
 - Every runtime balance writer advances `inventory_balances.version`; this
   business revision is independent from `sync_version`, which remains transport
-  metadata. Approval re-reads every authoritative site balance and its revision
-  under the writer reservation. If either differs from the opening snapshot, or
-  the product/base unit changed into an inactive or incompatible stock identity,
-  the operation fails closed. A sale followed by a return therefore invalidates
-  the count even when the net balance is unchanged. It never rebases a physical
-  observation onto newer book stock.
+  metadata. Approval runs under the SQLite writer reservation and evaluates each
+  `pending` line individually inside its own SQLite `SAVEPOINT`. Valid lines
+  approve and apply their `initial_inventory` entry and adjustment movement
+  using live transactional global valuation (`readProductValuation` +
+  `applyProductValueDelta`), so sales, receipts, transfers, or catalog cost
+  updates at other sites no longer block this site's count. Affected lines
+  (site balance/revision drift, custody change, catalog change, or corrupted
+  valuation basis) roll back only their own savepoint, record prior-round
+  evidence in the approval audit log, transition to `recount_required`, and
+  return the session to `counting` (resnapshotting eligible lot/serial rows for
+  recount) without discarding the already-approved lines.
 - An approved line writes one `initial_inventory` physical-count record. Only a
-  non-zero discrepancy changes `inventory_balances` and writes an adjustment
-  movement. The status transition, evidence rows, audit record, manual-policy
-  sync outbox, canonical command result, and idempotency completion commit in
-  the same transaction. Rejection writes evidence but no stock.
+  non-zero discrepancy (or opposite-lot value delta) changes
+  `inventory_balances` and writes an adjustment movement. The status
+  transition, evidence rows, audit record, manual-policy sync outbox, canonical
+  command result, and idempotency completion commit in the same transaction.
+- `inventory.cancelCountSession` cancels remaining unfinished lines from
+  `counting` (or from `submitted` once at least one line is already approved),
+  with a required reason. Cancelling with zero approved lines closes the
+  session as `cancelled` while keeping all lines blind; cancelling after
+  partial approval preserves approved lines, marks remaining lines `cancelled`
+  (clearing discrepancies), and closes the session as `approved`. Rejection
+  (`inventory.rejectCountSession`) remains available only on `submitted`
+  sessions with zero approved lines.
 - Aggregate counting accepts ordinary products and sellable variant children.
   It excludes services, variant parents, lots, and serials because a scalar
   quantity cannot reconstruct their required identities.
