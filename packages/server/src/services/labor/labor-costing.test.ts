@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   aggregateOperationalCostTotals,
@@ -176,9 +176,9 @@ describe('operational labor cost projection', () => {
     });
   });
 
-  it('partitions arbitrary attendance and breaks across report windows exactly once', () => {
+  it('partitions arbitrary attendance and breaks across report windows exactly once', async () => {
     const base = Date.parse('2026-03-01T00:00:00.000Z');
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 86_399 }),
         fc.integer({ min: 1, max: 5 * 86_400 }),

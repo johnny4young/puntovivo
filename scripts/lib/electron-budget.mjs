@@ -137,7 +137,8 @@ export function minSamples(rounds) {
 /**
  * Command and arguments for the measured launches. A launch that fails is
  * skipped, and `minSamples` decides whether the rest still count. Linux CI
- * needs a display and no SUID sandbox.
+ * needs a display and no SUID sandbox; Playwright adds that switch itself, and
+ * the kit refuses it from callers.
  */
 export function buildMeasureInvocation({
   cli,
@@ -168,10 +169,7 @@ export function buildMeasureInvocation({
   if (workload) args.push('--workload', workload);
   if (beforeRound) args.push('--before-round', beforeRound);
   for (const [key, value] of Object.entries(env)) args.push('--env', `${key}=${value}`);
-  if (platform === 'linux') {
-    args.push('--arg', '--no-sandbox');
-    return { command: 'xvfb-run', args: ['-a', nodePath, ...args] };
-  }
+  if (platform === 'linux') return { command: 'xvfb-run', args: ['-a', nodePath, ...args] };
   return { command: nodePath, args };
 }
 
