@@ -29,6 +29,7 @@ function makeFiscalRow(overrides: Partial<SaleFiscalDocumentRow> = {}): SaleFisc
     qrPayload: 'https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=aaaa',
     xmlRef: null,
     resolution: 'DIAN 18764000001',
+    creditDueDate: null,
     emittedAt: '2026-12-14T10:00:00.000Z',
     countryCode: 'CO',
     ...overrides,
@@ -150,6 +151,42 @@ describe('fiscal receipt evidence parity (direct ESC/POS vs template)', () => {
       expect(plainText).toContain(`${expectedLabel}: ${row.cufe}`);
       expect(plainText).toContain(row.qrPayload!);
       expect(plainText).toContain('Verifique en DIAN');
+    }
+  });
+
+  it('imprime el vencimiento del crédito en todas las salidas, y nada si no lo hay', () => {
+    const outputs = (creditDueDate: string | null, language: string) => {
+      const row = makeFiscalRow({ creditDueDate });
+      const localized = localizeRenderFiscal(row, language);
+      const data = {
+        ...buildPreviewData('fiscal_dee'),
+        fiscal: localized,
+        fiscalDocuments: [localized],
+      };
+      const rendered = renderReceipt(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS);
+      return {
+        html: rendered.html,
+        text: [
+          decodeAscii(rendered.escpos),
+          renderReceiptPlainText(layoutWithoutQr, data, DEFAULT_RECEIPT_RENDER_LABELS),
+        ],
+        direct: decodeAscii(directReceiptBytes(row)),
+      };
+    };
+    for (const [language, label] of [
+      ['es', 'Vencimiento'],
+      ['en', 'Due date'],
+    ] as const) {
+      const dated = outputs('2027-01-24', language);
+      expect(dated.html).toContain(`<span>${label}</span><strong>2027-01-24</strong>`);
+      for (const text of dated.text) expect(text).toContain(`${label}: 2027-01-24`);
+      // The receipt printed without a template is always in Spanish.
+      expect(dated.direct).toContain('Vencimiento: 2027-01-24');
+
+      const undated = outputs(null, language);
+      for (const output of [undated.html, ...undated.text, undated.direct]) {
+        expect(output).not.toMatch(/Vencimiento|Due date/);
+      }
     }
   });
 

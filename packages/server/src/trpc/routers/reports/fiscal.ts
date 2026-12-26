@@ -583,7 +583,9 @@ export const fiscalReportsRouter = router({
           eq(fiscalOutbox.fiscalDocumentId, input.fiscalDocumentId)
         )
       )
-      .orderBy(desc(fiscalOutbox.updatedAt), desc(fiscalOutbox.createdAt), desc(fiscalOutbox.id))
+      // Insertion order: each attempt copies the one before it, and a corrected clock
+      // can leave an older attempt with the latest timestamps.
+      .orderBy(sql`${fiscalOutbox}.rowid DESC`)
       .get();
     if (!doc || !row) {
       throwServerError({

@@ -5,14 +5,20 @@ import type { ReactElement } from 'react';
 import { render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '@/components/feedback/ToastProvider';
+import { AuthContext, type AuthContextType } from '@/features/auth/AuthContext';
+import { createMockUser } from '@/test/utils';
+import type { UserRole } from '@/types';
 import { CompanySyncCard } from '../CompanySyncCard';
 
-const { pullQuery, pushMutation, resolveMutation, attentionInvalidate } = vi.hoisted(() => ({
-  pullQuery: vi.fn(),
-  pushMutation: vi.fn(),
-  resolveMutation: vi.fn(),
-  attentionInvalidate: vi.fn(async () => undefined),
-}));
+const { pullQuery, pushMutation, resolveMutation, retryMutation, attentionInvalidate } = vi.hoisted(
+  () => ({
+    pullQuery: vi.fn(),
+    pushMutation: vi.fn(),
+    resolveMutation: vi.fn(),
+    retryMutation: vi.fn(),
+    attentionInvalidate: vi.fn(async () => undefined),
+  })
+);
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
@@ -25,6 +31,7 @@ vi.mock('@/lib/trpc', () => ({
       pull: { query: pullQuery },
       push: { mutate: pushMutation },
       resolve: { mutate: resolveMutation },
+      retry: { mutate: retryMutation },
     },
   },
 }));
@@ -89,6 +96,7 @@ describe('CompanySyncCard', () => {
       processedIds: ['queue-1', 'queue-2'],
       conflictIds: [],
       errors: [],
+      deadLettered: [],
       pendingCount: 0,
       retryingCount: 0,
       failedCount: 0,
@@ -133,6 +141,22 @@ describe('CompanySyncCard', () => {
       expect(pushMutation).toHaveBeenCalledWith({ limit: 50 });
       expect(attentionInvalidate).toHaveBeenCalled();
     });
+  });
+
+  it('avisa cuando procesar la cola deja un cambio como fallido', async () => {
+    const user = userEvent.setup();
+    pushMutation.mockResolvedValue({
+      success: true,
+      synced: 0,
+      errors: [],
+      deadLettered: ['Unsupported sync entity type: purchase_items'],
+    });
+    renderWithProviders(<CompanySyncCard />);
+    await screen.findByText(/product change waiting to sync/i);
+
+    await user.click(screen.getByRole('button', { name: /process queue/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cannot be synced yet/i);
   });
 
   it('pulls a fresh snapshot on demand', async () => {
@@ -259,6 +283,70 @@ describe('CompanySyncCard', () => {
       expect(resolveMutation).not.toHaveBeenCalled();
     }
   );
+
+  describe('filas fallidas', () => {
+    const renderAs = (role: UserRole) => {
+      pullQuery.mockResolvedValue({
+        pendingCount: 1,
+        failedCount: 1,
+        conflictsCount: 0,
+        queue: [
+          {
+            id: 'pending-1',
+            entityType: 'products',
+            entityId: 'product-1',
+            operation: 'update',
+            createdAt: '2026-04-08T10:01:00.000Z',
+            attempts: 2,
+            lastError: null,
+          },
+        ],
+        deadLetters: [
+          {
+            id: 'dead-1',
+            entityType: 'purchase_items',
+            entityId: 'item-1',
+            operation: 'update',
+            createdAt: '2026-04-08T10:00:00.000Z',
+            attempts: 1,
+            lastError: {
+              kind: 'UNSUPPORTED_ENTITY',
+              message: 'Unsupported sync entity type: purchase_items',
+            },
+          },
+        ],
+        conflicts: [],
+      });
+      const auth = { user: createMockUser({ role }) } as AuthContextType;
+      renderWithProviders(
+        <AuthContext.Provider value={auth}>
+          <CompanySyncCard />
+        </AuthContext.Provider>
+      );
+    };
+
+    it('un administrador reintenta solo la fila fallida', async () => {
+      const user = userEvent.setup();
+      retryMutation.mockResolvedValue({ ok: true, id: 'dead-1' });
+      renderAs('admin');
+
+      expect(await screen.findByText(/cannot be synced yet/i)).toBeInTheDocument();
+      expect(screen.getByText('Failed')).toBeInTheDocument();
+      expect(screen.getAllByText(/retry attempt/i)).toHaveLength(1);
+      const loads = pullQuery.mock.calls.length;
+      await user.click(screen.getByRole('button', { name: 'Retry' }));
+
+      await waitFor(() => expect(retryMutation).toHaveBeenCalledWith({ id: 'dead-1' }));
+      await waitFor(() => expect(pullQuery.mock.calls.length).toBeGreaterThan(loads));
+    });
+
+    it('un gerente ve la fila fallida sin poder reintentarla', async () => {
+      renderAs('manager');
+
+      expect(await screen.findByText(/cannot be synced yet/i)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    });
+  });
 
   it('only offers discard for missing-local conflicts', async () => {
     const user = userEvent.setup();

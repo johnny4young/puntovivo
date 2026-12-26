@@ -365,6 +365,7 @@
         "itemTitle": "Cambio de {{entity}} pendiente de sincronización",
         "queued": "En cola {{date}}",
         "retryAttempt": "Intento de reintento {{count}}",
+        "retry": "Reintentar",
         "errorLocalMissing": "El registro local ya no existe. Descarte el cambio local obsoleto para continuar la sincronización.",
         "errorConflictBlocked": "Este cambio está esperando que se resuelva un conflicto.",
         "errorUnsupportedEntity": "Este tipo de cambio todavía no puede sincronizarse.",

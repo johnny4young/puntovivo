@@ -24,6 +24,7 @@ import { and, count, eq, inArray, isNotNull, isNull, lt, notInArray, or } from '
 import type { DatabaseInstance } from '../db/index.js';
 import { aiAuditLog, auditLogs, syncOutbox, tenants, type AuditLogAction } from '../db/schema.js';
 import { redactAuditLogPayloads } from './audit-logs.js';
+import { SETTLED_STATUSES } from './sync/process-outbox.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -212,7 +213,7 @@ export async function previewDataRetention(
       .where(
         and(
           eq(syncOutbox.tenantId, tenantId),
-          inArray(syncOutbox.status, ['synced', 'local_only']),
+          inArray(syncOutbox.status, [...SETTLED_STATUSES]),
           lt(syncOutbox.updatedAt, syncCutoff)
         )
       )
@@ -310,7 +311,7 @@ export async function runDataRetentionSweep(
           .where(
             and(
               eq(syncOutbox.tenantId, tenantId),
-              inArray(syncOutbox.status, ['synced', 'local_only']),
+              inArray(syncOutbox.status, [...SETTLED_STATUSES]),
               lt(syncOutbox.updatedAt, preview.syncedOutboxRows.cutoff)
             )
           )

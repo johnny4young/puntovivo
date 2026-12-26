@@ -698,7 +698,7 @@
           "intro": "The Receivables block shows how much your customers owe, how much of it is already overdue and whom to collect from first. It appears only when some customer has an open balance.",
           "steps": [
             "Set a term for each customer who buys on credit: in Customers, edit the customer, open Billing, address, and credit and enter Credit term (days), for example 15 or 30. Leave the field empty when the customer has no term.",
-            "Each new credit sale for that customer falls due that many days after the sale date. Changing the term does not move the due date of sales already recorded.",
+            "Each new credit sale for that customer falls due that many days after the sale date. Changing the term does not move the due date of sales already recorded. In Colombia, the electronic document and its receipt show that same date.",
             "On Today, review Total receivable, Overdue and Largest overdue balance. The collection priority table lists up to five customers by overdue amount and shows the days overdue of their oldest overdue charge.",
             "Use Record payment to take a payment without leaving Today; the block refreshes when you confirm.",
             "Use WhatsApp to prepare a reminder: review and edit the text, copy it or open it in WhatsApp. Puntovivo never sends messages on its own."
@@ -997,7 +997,7 @@
           "intro": "Enable only the optional modules you intend to configure. This manual documents shipped software behavior and is not a legal or fiscal certification.",
           "steps": [
             "For restaurant service, configure tables, kitchen stations, and modifiers after turning on the modules; KDS tracks local prep status and does not certify physical paper output.",
-            "For AI features, configure provider and credentials in Manage business before enabling them. External providers may receive configured context data and incur charges on your provider account.",
+            "For AI features, configure provider and credentials in Manage business before enabling them. External providers may receive configured context data and incur charges on your provider account. If the chosen AI model reaches a retirement date that your app version knows, the default one is used and a notice appears in AI settings. Keep the app updated to receive new retirements.",
             "For Customer display, enable the module and open the second window from checkout: it mirrors the local cart and is not a certified pole-display hardware driver.",
             "For Live tracking (Companion), enable the module and sign in with admin, manager, or viewer; it hides operational data while offline so stale figures are never mistaken for live balances.",
             "To connect a till to a Store Hub with several sites, an admin creates a code in Operations → Connected devices and you type it when you sign in on that till: this pairs it with the site of the code. To move it to another site, change the site configured on the computer and use a code for the new one. From then on it only reads and operates that site, although it can ship transfers to the others. Day close, receivables, payroll, and site changes are done from the main computer, and a site cannot be deactivated while it has active paired tills.",
@@ -1843,6 +1843,12 @@
           "featured": false,
           "q": "I cannot restore a backup—what does Puntovivo require?",
           "a": "Confirm you are on the desktop app signed in as an admin, the package belongs to the target business, and you have the passphrase or original key. If integrity checks fail, never force the restore—keep the original files intact and contact support with redacted diagnostics."
+        },
+        {
+          "id": "sync-change-failed",
+          "featured": false,
+          "q": "A change shows as Failed in the sync center—did I lose data?",
+          "a": "No. The record is still saved on your computer; it just stopped retrying. An admin can open Manage business → Data and use Retry. If the message says this kind of change cannot be synced yet, it will fail again until you update to a version that supports it."
         }
       ]
     }

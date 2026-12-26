@@ -367,6 +367,7 @@ export interface SaleReceiptInput {
         maturity: 'mock' | 'draft' | 'certified';
         identifier: string;
         resolution: string | null;
+        creditDueDate: string | null;
         qrPayload: string | null;
         countryCode: string;
       }>
@@ -472,6 +473,9 @@ export function buildSaleReceiptDocument(
     }
     if (fiscal.resolution) {
       lines.push({ text: `Resolución: ${fiscal.resolution}` });
+    }
+    if (fiscal.creditDueDate) {
+      lines.push({ text: `Vencimiento: ${fiscal.creditDueDate}` });
     }
     if (evidence.identifierValue) {
       lines.push({ text: `${evidence.identifierLabel}: ${evidence.identifierValue}` });

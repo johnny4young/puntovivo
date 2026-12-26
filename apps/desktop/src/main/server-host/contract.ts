@@ -128,11 +128,13 @@ export interface DesktopSyncStatusResult {
   conflicts: number;
 }
 
-/** Outcome of draining the local sync queue once. */
+/** Outcome of one time-bounded pass over the local sync queue. */
 export interface DesktopSyncTriggerResult extends DesktopSyncStatusResult {
   success: boolean;
   synced: number;
   errors: string[];
+  /** Healthy rows are still pending, so another pass will make progress. */
+  hasMore: boolean;
 }
 
 /** Every operation main may ask of the server. */

@@ -80,7 +80,8 @@ not something proved by unit tests alone.
 `effectData` from operation journals and outboxes at the export boundary.
 `sanitizePayload`/`sanitizeRows` recursively replace sensitive-key values with
 `[REDACTED]` and record stripped key names in `redactedKeysByTable`; the manifest
-marks `sanitized: true`.
+marks `sanitized: true`. Finished sync rows (`synced`, `local_only`) are exported
+without payload.
 
 `isSensitiveKey()` normalizes case/separators and uses anchored `SENSITIVE_KEYS`
 membership in `packages/server/src/services/diagnostics/sanitize.ts`. It does

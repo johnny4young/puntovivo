@@ -2,6 +2,7 @@
  * DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups.
  */
 import { describe, expect, it, vi } from 'vitest';
+import { paymentMethodEnum } from '../db/schema.js';
 import type { FiscalAdapterIssueInput } from '../services/fiscal/adapter.js';
 import {
   buildColombiaUbl21DraftXml,
@@ -261,39 +262,38 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
     expect(normalizeDianTaxLevelCode(' ; ')).toBeNull();
   });
 
-  it('maps payment methods to DIAN Table 13.3.4.2 PaymentMeansCode and credit PaymentDueDate', () => {
-    expect(mapPaymentMethodToDianPaymentMeans('cash')).toEqual({
-      paymentFormId: '1',
-      paymentMeansCode: '10',
+  it('asigna a cada medio que una venta puede guardar su código de la tabla 13.3.4.2', () => {
+    const declared = Object.fromEntries(
+      paymentMethodEnum.map(method => {
+        const { paymentFormId, paymentMeansCode } = mapPaymentMethodToDianPaymentMeans(method);
+        return [method, [paymentFormId, paymentMeansCode]];
+      })
+    );
+    expect(declared).toEqual({
+      cash: ['1', '10'],
+      card: ['1', '48'],
+      transfer: ['1', '47'],
+      credit: ['2', 'ZZZ'],
+      loyalty: ['1', 'ZZZ'],
+      store_credit: ['1', 'ZZZ'],
+      other: ['1', 'ZZZ'],
     });
-    expect(mapPaymentMethodToDianPaymentMeans('card')).toEqual({
-      paymentFormId: '1',
-      paymentMeansCode: '48',
-    });
-    expect(mapPaymentMethodToDianPaymentMeans('debit_card')).toEqual({
-      paymentFormId: '1',
-      paymentMeansCode: '49',
-    });
-    expect(mapPaymentMethodToDianPaymentMeans('transfer')).toEqual({
-      paymentFormId: '1',
-      paymentMeansCode: '47',
-    });
-    expect(mapPaymentMethodToDianPaymentMeans('nequi')).toEqual({
-      paymentFormId: '1',
-      paymentMeansCode: '42',
-    });
-    expect(mapPaymentMethodToDianPaymentMeans('credit')).toEqual({
-      paymentFormId: '2',
-      paymentMeansCode: 'ZZZ',
-    });
+  });
 
+  it.each([
+    ['el vencimiento acordado de una venta', 'sale', '2026-12-26', '2026-12-26'],
+    // Payloads frozen before the field existed keep what they always declared.
+    ['la emisión si no hay vencimiento congelado', 'sale', undefined, '2026-11-26'],
+    ['la emisión de una venta emitida después del plazo', 'sale', '2026-10-31', '2026-11-26'],
+    ['el vencimiento ya pasado que repite una nota', 'void', '2026-10-31', '2026-10-31'],
+  ] as const)('declara %s', (_label, source, creditDueDate, declared) => {
     const creditXml = buildColombiaUbl21DraftXml(
-      makeInput({ paymentMethod: 'credit' }),
+      makeInput({ source, paymentMethod: 'credit', creditDueDate }),
       'd'.repeat(96),
       { mode: 'dian' }
     );
     expect(creditXml).toContain(
-      '<cac:PaymentMeans><cbc:ID>2</cbc:ID><cbc:PaymentMeansCode>ZZZ</cbc:PaymentMeansCode><cbc:PaymentDueDate>2026-11-26</cbc:PaymentDueDate></cac:PaymentMeans>'
+      `<cac:PaymentMeans><cbc:ID>2</cbc:ID><cbc:PaymentMeansCode>ZZZ</cbc:PaymentMeansCode><cbc:PaymentDueDate>${declared}</cbc:PaymentDueDate></cac:PaymentMeans>`
     );
   });
 

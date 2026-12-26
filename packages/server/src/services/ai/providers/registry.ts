@@ -46,6 +46,22 @@ export function getProvider(id?: AIProviderId | null): AIProvider {
   return provider;
 }
 
+/** A retiring model counts as retired from its announced date, in UTC. */
+export function isRetiredModel(provider: AIProvider, modelId: string, now: Date): boolean {
+  if (provider.retiredModelIds?.includes(modelId)) return true;
+  const { retiringModels } = provider;
+  return (
+    retiringModels !== undefined &&
+    Object.hasOwn(retiringModels, modelId) &&
+    retiringModels[modelId]! <= now.toISOString().slice(0, 10)
+  );
+}
+
+/** Model ids usable at `now`; undefined when the provider has no list (Ollama). */
+export function availableModelIds(provider: AIProvider, now: Date): readonly string[] | undefined {
+  return provider.supportedModelIds?.filter(id => !isRetiredModel(provider, id, now));
+}
+
 export interface ProviderListing {
   id: AIProviderId;
   defaultModelId: string;
@@ -53,14 +69,18 @@ export interface ProviderListing {
   retiringModels?: Readonly<Record<string, string>> | undefined;
 }
 
-export function listProviders(): ReadonlyArray<ProviderListing> {
+export function listProviders(now: Date = new Date()): ReadonlyArray<ProviderListing> {
   return (Object.keys(PROVIDERS) as AIProviderId[]).map(id => {
     const provider = PROVIDERS[id];
+    const supportedModelIds = availableModelIds(provider, now);
+    const retiring = Object.entries(provider.retiringModels ?? {}).filter(([modelId]) =>
+      supportedModelIds?.includes(modelId)
+    );
     return {
       id,
       defaultModelId: provider.defaultModelId,
-      ...(provider.supportedModelIds ? { supportedModelIds: provider.supportedModelIds } : {}),
-      ...(provider.retiringModels ? { retiringModels: provider.retiringModels } : {}),
+      ...(supportedModelIds ? { supportedModelIds } : {}),
+      ...(retiring.length > 0 ? { retiringModels: Object.fromEntries(retiring) } : {}),
     };
   });
 }

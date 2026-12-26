@@ -1,4 +1,4 @@
-import { and, count, eq, gte, lte } from 'drizzle-orm';
+import { and, asc, count, eq, getTableColumns, gte, lte } from 'drizzle-orm';
 import {
   fiscalOutbox,
   hardwareOutbox,
@@ -15,8 +15,10 @@ import { buildDiagnosticZipFilename } from '../../../../services/exports/envelop
 import {
   ROW_LIMIT,
   SCHEMA_VERSION,
+  exportedSyncPayload,
   gatedAdmin,
   isDefaultIncludeAll,
+  isSettledSyncRow,
   projectRuntimeForManifest,
 } from './helpers.js';
 import { assertNotPairedDeviceForTenantWideAction } from '../../../middleware/tenantSite.js';
@@ -73,7 +75,10 @@ export const exportProcedures = {
 
     const sync = includeSync
       ? await ctx.db
-          .select()
+          .select({
+            ...getTableColumns(syncOutbox),
+            payload: exportedSyncPayload,
+          })
           .from(syncOutbox)
           .where(
             and(
@@ -82,6 +87,7 @@ export const exportProcedures = {
               lte(syncOutbox.createdAt, toDate)
             )
           )
+          .orderBy(isSettledSyncRow, asc(syncOutbox.createdAt))
           .limit(ROW_LIMIT)
           .all()
       : [];

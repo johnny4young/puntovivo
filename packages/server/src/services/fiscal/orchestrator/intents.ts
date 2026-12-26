@@ -56,12 +56,17 @@ import {
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
 } from './helpers.js';
-import { findColombiaTotalsDefect, resolveDianDiscrepancyResponse } from '../packs/co/ubl21-xml.js';
+import {
+  declaresCredit,
+  findColombiaTotalsDefect,
+  resolveDianDiscrepancyResponse,
+} from '../packs/co/ubl21-xml.js';
 import { readCoFiscalSettings } from '../packs/co/settings.js';
 import { clockSkewBlockDetails, evaluateCoClockSkew } from '../packs/co/clock-skew.js';
 import {
   distinctPaymentMethods,
   resolveBuyer,
+  resolveCreditDueDate,
   resolvePaymentMethods,
   resolvePosRegister,
   type FiscalMonetarySnapshot,
@@ -443,6 +448,19 @@ export function insertFiscalIntentInTransaction(
     .get();
   if (existing) return existing.id;
 
+  const { adapterInput } = intent.payload;
+  // Read here because the receivable is written after the intent is prepared.
+  const payload: FiscalEmissionIntentPayloadV1 =
+    intent.source === 'sale' && declaresCredit(adapterInput)
+      ? {
+          ...intent.payload,
+          adapterInput: {
+            ...adapterInput,
+            creditDueDate: resolveCreditDueDate(tx, intent.tenantId, intent.saleId),
+          },
+        }
+      : intent.payload;
+
   tx.insert(fiscalEmissionIntents)
     .values({
       id: intent.id,
@@ -453,7 +471,7 @@ export function insertFiscalIntentInTransaction(
       kind: intent.kind,
       requestedByUserId: intent.requestedByUserId,
       status: intent.status,
-      payload: intent.payload as unknown as Record<string, unknown>,
+      payload: payload as unknown as Record<string, unknown>,
       payloadVersion: INTENT_PAYLOAD_VERSION,
       fiscalDocumentId: null,
       attempts: 0,
@@ -878,6 +896,9 @@ function materializeClaimedIntent(
               originalDocumentNumber: originalDocument.documentNumber,
               originalIssueDate: originalDocument.issueDate,
               originalIsIssuerContingency: originalDocument.isIssuerContingency,
+              creditDueDate: declaresCredit(hydratedAdapterInput)
+                ? originalDocument.creditDueDate
+                : undefined,
             }
           : {}),
         // A credit note references immutable fiscal evidence, never a customer's

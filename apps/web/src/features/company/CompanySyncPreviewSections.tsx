@@ -34,8 +34,18 @@ interface SyncConflictItem {
 interface CompanySyncQueuePreviewProps {
   isLoading: boolean;
   items: SyncQueueItem[];
+  deadLetters: SyncQueueItem[];
+  isRetrying: boolean;
+  /** Absent when the user may not retry failed rows. */
+  onRetry?: ((id: string) => void) | undefined;
 }
-export function CompanySyncQueuePreview({ isLoading, items }: CompanySyncQueuePreviewProps) {
+export function CompanySyncQueuePreview({
+  isLoading,
+  items,
+  deadLetters,
+  isRetrying,
+  onRetry,
+}: CompanySyncQueuePreviewProps) {
   const { t } = useTranslation('settings');
   return (
     <div className="space-y-3">
@@ -48,50 +58,84 @@ export function CompanySyncQueuePreview({ isLoading, items }: CompanySyncQueuePr
 
       {isLoading ? (
         <p className="text-sm text-secondary-500">{t('company.sync.queue.loading')}</p>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && deadLetters.length === 0 ? (
         <p className="surface-panel-muted text-sm text-secondary-600">
           {t('company.sync.queue.empty')}
         </p>
       ) : (
         <div className="space-y-3">
-          {items.map(item => {
-            const entityLabel = getSyncEntityLabel(t, item.entityType);
-            const operationLabel = getSyncOperationLabel(t, item.operation);
-            const issueMessage = getSyncQueueIssueMessage(t, item.lastError);
-            return (
-              <div key={item.id} className="surface-panel">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="neutral">{entityLabel}</Badge>
-                  <Badge variant="primary">{operationLabel}</Badge>
-                </div>
-                <p className="mt-3 text-sm font-medium text-secondary-900">
-                  {t('company.sync.queue.itemTitle', {
-                    entity: entityLabel,
-                  })}
-                </p>
-                <p className="mt-1 text-xs text-secondary-500">
-                  {t('company.sync.queue.queued', {
-                    date: formatDateTime(item.createdAt),
-                  })}
-                </p>
-                {(item.attempts ?? 0) > 0 && (
-                  <p className="mt-2 text-xs font-medium uppercase tracking-wide text-warning-700">
-                    {t('company.sync.queue.retryAttempt', {
-                      count: item.attempts,
-                    })}
-                  </p>
-                )}
-                {issueMessage && <p className="mt-2 text-sm text-danger-600">{issueMessage}</p>}
-                <SyncTechnicalDetails
-                  entityType={item.entityType}
-                  entityId={item.entityId}
-                  operation={item.operation}
-                  lastError={item.lastError}
-                />
-              </div>
-            );
-          })}
+          {items.map(item => (
+            <SyncQueueCard key={item.id} item={item} />
+          ))}
+          {deadLetters.map(item => (
+            <SyncQueueCard
+              key={item.id}
+              item={item}
+              failed
+              isRetrying={isRetrying}
+              onRetry={onRetry}
+            />
+          ))}
         </div>
+      )}
+    </div>
+  );
+}
+interface SyncQueueCardProps {
+  item: SyncQueueItem;
+  failed?: boolean;
+  isRetrying?: boolean;
+  onRetry?: ((id: string) => void) | undefined;
+}
+function SyncQueueCard({ item, failed = false, isRetrying = false, onRetry }: SyncQueueCardProps) {
+  const { t } = useTranslation('settings');
+  const entityLabel = getSyncEntityLabel(t, item.entityType);
+  const operationLabel = getSyncOperationLabel(t, item.operation);
+  const issueMessage = getSyncQueueIssueMessage(t, item.lastError);
+  return (
+    <div className="surface-panel">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="neutral">{entityLabel}</Badge>
+        <Badge variant="primary">{operationLabel}</Badge>
+        {failed && (
+          <Badge variant="danger">{t('common:offlineGrid.syncQueue.status.failed')}</Badge>
+        )}
+      </div>
+      {!failed && (
+        <p className="mt-3 text-sm font-medium text-secondary-900">
+          {t('company.sync.queue.itemTitle', {
+            entity: entityLabel,
+          })}
+        </p>
+      )}
+      <p className="mt-1 text-xs text-secondary-500">
+        {t('company.sync.queue.queued', {
+          date: formatDateTime(item.createdAt),
+        })}
+      </p>
+      {!failed && (item.attempts ?? 0) > 0 && (
+        <p className="mt-2 text-xs font-medium uppercase tracking-wide text-warning-700">
+          {t('company.sync.queue.retryAttempt', {
+            count: item.attempts,
+          })}
+        </p>
+      )}
+      {issueMessage && <p className="mt-2 text-sm text-danger-600">{issueMessage}</p>}
+      <SyncTechnicalDetails
+        entityType={item.entityType}
+        entityId={item.entityId}
+        operation={item.operation}
+        lastError={item.lastError}
+      />
+      {failed && onRetry && (
+        <Button
+          variant="outline"
+          className="mt-3"
+          disabled={isRetrying}
+          onClick={() => onRetry(item.id)}
+        >
+          {t('company.sync.queue.retry')}
+        </Button>
       )}
     </div>
   );
