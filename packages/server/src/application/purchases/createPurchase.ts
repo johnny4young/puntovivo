@@ -147,6 +147,7 @@ export async function createPurchase(ctx: CriticalPurchaseContext, input: Create
             warrantyExpiresAt: null,
             notes: `Purchase ${purchaseNumber}`,
             sourcePurchaseItemId: row.id,
+            actorId: ctx.user.id,
             now,
             syncContext: { ...ctx, db: tx as unknown as typeof ctx.db },
           });

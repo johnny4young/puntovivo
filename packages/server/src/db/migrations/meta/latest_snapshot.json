@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
+  "id": "d1a8d293-8657-45f5-8c5e-a7115866b243",
   "internal": {
     "indexes": {}
   },
-  "prevId": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
+  "prevId": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -24189,6 +24189,237 @@
         }
       },
       "name": "product_bundle_components",
+      "uniqueConstraints": {}
+    },
+    "product_serial_events": {
+      "checkConstraints": {
+        "chk_product_serial_events_status": {
+          "name": "chk_product_serial_events_status",
+          "value": "\"product_serial_events\".\"next_status\" IN ('in_stock', 'in_transit', 'reserved', 'sold', 'returned', 'returned_to_supplier', 'defective', 'missing') AND (\"product_serial_events\".\"previous_status\" IS NULL OR \"product_serial_events\".\"previous_status\" IN ('in_stock', 'in_transit', 'reserved', 'sold', 'returned', 'returned_to_supplier', 'defective', 'missing'))"
+        },
+        "chk_product_serial_events_type": {
+          "name": "chk_product_serial_events_type",
+          "value": "\"product_serial_events\".\"event_type\" IN ('received', 'reactivated', 'returned_to_supplier', 'marked_defective')"
+        },
+        "chk_product_serial_events_unit_cost_2dec": {
+          "name": "chk_product_serial_events_unit_cost_2dec",
+          "value": "round(\"product_serial_events\".\"unit_cost\", 2) = \"product_serial_events\".\"unit_cost\""
+        },
+        "chk_product_serial_events_unit_cost_nonneg": {
+          "name": "chk_product_serial_events_unit_cost_nonneg",
+          "value": "\"product_serial_events\".\"unit_cost\" >= 0"
+        }
+      },
+      "columns": {
+        "actor_id": {
+          "autoincrement": false,
+          "name": "actor_id",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "created_at": {
+          "autoincrement": false,
+          "default": "(datetime('now'))",
+          "name": "created_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "event_type": {
+          "autoincrement": false,
+          "name": "event_type",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "id": {
+          "autoincrement": false,
+          "name": "id",
+          "notNull": true,
+          "primaryKey": true,
+          "type": "text"
+        },
+        "next_status": {
+          "autoincrement": false,
+          "name": "next_status",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "occurred_at": {
+          "autoincrement": false,
+          "name": "occurred_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "previous_status": {
+          "autoincrement": false,
+          "name": "previous_status",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "product_id": {
+          "autoincrement": false,
+          "name": "product_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "product_serial_id": {
+          "autoincrement": false,
+          "name": "product_serial_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "purchase_item_id": {
+          "autoincrement": false,
+          "name": "purchase_item_id",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "reason": {
+          "autoincrement": false,
+          "name": "reason",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "serial_number": {
+          "autoincrement": false,
+          "name": "serial_number",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "site_id": {
+          "autoincrement": false,
+          "name": "site_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "tenant_id": {
+          "autoincrement": false,
+          "name": "tenant_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "unit_cost": {
+          "autoincrement": false,
+          "default": 0,
+          "name": "unit_cost",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "real"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "product_serial_events_actor_id_users_id_fk": {
+          "columnsFrom": [
+            "actor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_serial_events_actor_id_users_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "product_serial_events",
+          "tableTo": "users"
+        },
+        "product_serial_events_product_id_products_id_fk": {
+          "columnsFrom": [
+            "product_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_serial_events_product_id_products_id_fk",
+          "onDelete": "restrict",
+          "onUpdate": "no action",
+          "tableFrom": "product_serial_events",
+          "tableTo": "products"
+        },
+        "product_serial_events_product_serial_id_product_serials_id_fk": {
+          "columnsFrom": [
+            "product_serial_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_serial_events_product_serial_id_product_serials_id_fk",
+          "onDelete": "restrict",
+          "onUpdate": "no action",
+          "tableFrom": "product_serial_events",
+          "tableTo": "product_serials"
+        },
+        "product_serial_events_purchase_item_id_purchase_items_id_fk": {
+          "columnsFrom": [
+            "purchase_item_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_serial_events_purchase_item_id_purchase_items_id_fk",
+          "onDelete": "restrict",
+          "onUpdate": "no action",
+          "tableFrom": "product_serial_events",
+          "tableTo": "purchase_items"
+        },
+        "product_serial_events_site_id_sites_id_fk": {
+          "columnsFrom": [
+            "site_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_serial_events_site_id_sites_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "product_serial_events",
+          "tableTo": "sites"
+        },
+        "product_serial_events_tenant_id_tenants_id_fk": {
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "product_serial_events_tenant_id_tenants_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "product_serial_events",
+          "tableTo": "tenants"
+        }
+      },
+      "indexes": {
+        "idx_product_serial_events_purchase_item": {
+          "columns": [
+            "tenant_id",
+            "purchase_item_id"
+          ],
+          "isUnique": false,
+          "name": "idx_product_serial_events_purchase_item"
+        },
+        "idx_product_serial_events_tenant_serial": {
+          "columns": [
+            "tenant_id",
+            "product_serial_id",
+            "occurred_at"
+          ],
+          "isUnique": false,
+          "name": "idx_product_serial_events_tenant_serial"
+        }
+      },
+      "name": "product_serial_events",
       "uniqueConstraints": {}
     },
     "product_serial_transfers": {

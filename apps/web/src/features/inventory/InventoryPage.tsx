@@ -30,6 +30,7 @@ import {
 } from '@/features/inventory/inventoryViews';
 import { getMovementDelta } from '@/features/inventory/inventoryMovementDelta';
 import { trpc } from '@/lib/trpc';
+import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { cn } from '@/lib/utils';
@@ -148,7 +149,7 @@ function getSearchDialogCopy(
 }
 
 export function InventoryPage() {
-  const { t } = useTranslation('inventory');
+  const { t } = useTranslation(['inventory', 'errors']);
   const { user, tenant } = useAuth();
   const { currentSite } = useTenant();
   const toast = useToast();
@@ -389,14 +390,18 @@ export function InventoryPage() {
 
     if (entrySelection.product.tracksSerials) {
       if (!currentSite?.id) return;
-      await receiveSerialsMutation.mutateAsync({
-        siteId: currentSite.id,
-        productId: entrySelection.product.id,
-        serialNumbers: parseSerialNumbers(values.serialNumbers),
-        unitCost: values.cost,
-        warrantyExpiresAt: values.warrantyExpiresAt || null,
-        notes: values.notes || undefined,
-      });
+      try {
+        await receiveSerialsMutation.mutateAsync({
+          siteId: currentSite.id,
+          productId: entrySelection.product.id,
+          serialNumbers: parseSerialNumbers(values.serialNumbers),
+          unitCost: values.cost,
+          warrantyExpiresAt: values.warrantyExpiresAt || null,
+          notes: values.notes || undefined,
+        });
+      } catch {
+        // Error surfaced via onErrorToast and InventoryEntryModal error prop.
+      }
       return;
     }
 
@@ -681,7 +686,9 @@ export function InventoryPage() {
             }
             error={
               entrySelection.product.tracksSerials
-                ? (receiveSerialsMutation.error?.message ?? null)
+                ? receiveSerialsMutation.error
+                  ? translateServerError(receiveSerialsMutation.error, t, t('toast.serialError'))
+                  : null
                 : entrySelection.product.tracksLots
                   ? (receiveLotMutation.error?.message ?? null)
                   : (recordEntryMutation.error?.message ?? null)

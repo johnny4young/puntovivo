@@ -13,6 +13,7 @@ import {
 import {
   listProductSerialUnits,
   lookupProductSerialWarranty,
+  markProductSerialDefective,
   receiveProductSerialUnits,
 } from '../../services/product-serials.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
@@ -26,6 +27,7 @@ import { managerOrAdminProcedure } from '../middleware/roles.js';
 import {
   listProductSerialsInput,
   lookupProductSerialInput,
+  markProductSerialDefectiveInput,
   receiveProductSerialsInput,
 } from '../schemas/productSerials.js';
 
@@ -72,79 +74,105 @@ export const productSerialsRouter = router({
 
       const now = new Date().toISOString();
       const movementId = nanoid();
-      const result = ctx.db.transaction(tx => {
-        const syncContext = { ...ctx, db: tx as unknown as typeof ctx.db };
-        const previousStock = getProductStockTotal(tx, ctx.tenantId, input.productId);
-        const rows = receiveProductSerialUnits(tx as unknown as typeof ctx.db, {
-          tenantId: ctx.tenantId,
-          siteId: input.siteId,
-          productId: input.productId,
-          serialNumbers: input.serialNumbers,
-          unitCost: input.unitCost,
-          warrantyExpiresAt: input.warrantyExpiresAt ?? null,
-          notes: input.notes ?? null,
-          now,
-          syncContext,
-        });
-        applyInventoryBalanceDelta(tx, {
-          tenantId: ctx.tenantId,
-          siteId: input.siteId,
-          productId: input.productId,
-          delta: rows.length,
-          initialOnHandIfMissing: 0,
-          serialAware: true,
-          now,
-        });
-        const receivedCents = inventoryValueGuard(() =>
-          toInventoryCents(rows.reduce((total, row) => addInventoryValues(total, row.unitCost), 0))
-        );
-        const movementValue = {
-          inventoryValueDeltaCents: receivedCents,
-          cogsValueDeltaCents: receivedCents,
-        };
-        tx.insert(inventoryMovements)
-          .values({
-            id: movementId,
+      const result = ctx.db.transaction(
+        tx => {
+          const syncContext = { ...ctx, db: tx as unknown as typeof ctx.db };
+          const previousStock = getProductStockTotal(tx, ctx.tenantId, input.productId);
+          const rows = receiveProductSerialUnits(tx as unknown as typeof ctx.db, {
             tenantId: ctx.tenantId,
-            productId: input.productId,
             siteId: input.siteId,
-            type: 'purchase',
-            ...movementValue,
-            quantity: rows.length,
-            previousStock,
-            newStock: previousStock + rows.length,
-            reference: rows[0]!.id,
-            notes: input.notes ?? `Serial receipt · ${rows.length} units`,
-            createdBy: ctx.user!.id,
-            syncStatus: 'pending',
-            syncVersion: 1,
-            createdAt: now,
-          })
-          .run();
-        enqueueSyncInTransaction(syncContext, {
-          entityType: 'inventory_movements',
-          entityId: movementId,
-          operation: 'create',
-          data: {
-            ...movementValue,
-            id: movementId,
             productId: input.productId,
-            quantity: rows.length,
-          },
-        });
-        writeAuditLog({
-          tx,
-          tenantId: ctx.tenantId,
-          actorId: ctx.user!.id,
-          action: 'inventory.serial.receive',
-          resourceType: 'product',
-          resourceId: input.productId,
-          after: { siteId: input.siteId, count: rows.length, unitCost: input.unitCost },
-          metadata: { movementId },
-        });
-        return { items: rows };
-      });
+            serialNumbers: input.serialNumbers,
+            unitCost: input.unitCost,
+            warrantyExpiresAt: input.warrantyExpiresAt ?? null,
+            notes: input.notes ?? null,
+            actorId: ctx.user!.id,
+            now,
+            syncContext,
+          });
+          applyInventoryBalanceDelta(tx, {
+            tenantId: ctx.tenantId,
+            siteId: input.siteId,
+            productId: input.productId,
+            delta: rows.length,
+            initialOnHandIfMissing: 0,
+            serialAware: true,
+            now,
+          });
+          const receivedCents = inventoryValueGuard(() =>
+            toInventoryCents(
+              rows.reduce((total, row) => addInventoryValues(total, row.unitCost), 0)
+            )
+          );
+          const movementValue = {
+            inventoryValueDeltaCents: receivedCents,
+            cogsValueDeltaCents: receivedCents,
+          };
+          tx.insert(inventoryMovements)
+            .values({
+              id: movementId,
+              tenantId: ctx.tenantId,
+              productId: input.productId,
+              siteId: input.siteId,
+              type: 'purchase',
+              ...movementValue,
+              quantity: rows.length,
+              previousStock,
+              newStock: previousStock + rows.length,
+              reference: rows[0]!.id,
+              notes: input.notes ?? `Serial receipt · ${rows.length} units`,
+              createdBy: ctx.user!.id,
+              syncStatus: 'pending',
+              syncVersion: 1,
+              createdAt: now,
+            })
+            .run();
+          enqueueSyncInTransaction(syncContext, {
+            entityType: 'inventory_movements',
+            entityId: movementId,
+            operation: 'create',
+            data: {
+              ...movementValue,
+              id: movementId,
+              productId: input.productId,
+              quantity: rows.length,
+            },
+          });
+          writeAuditLog({
+            tx,
+            tenantId: ctx.tenantId,
+            actorId: ctx.user!.id,
+            action: 'inventory.serial.receive',
+            resourceType: 'product',
+            resourceId: input.productId,
+            after: { siteId: input.siteId, count: rows.length, unitCost: input.unitCost },
+            metadata: { movementId },
+          });
+          return { items: rows };
+        },
+        { behavior: 'immediate' }
+      );
       return { ...result, count: result.items.length };
+    }),
+
+  markDefective: managerOrAdminProcedure
+    .input(markProductSerialDefectiveInput)
+    .mutation(({ ctx, input }) => {
+      const now = new Date().toISOString();
+      return ctx.db.transaction(
+        tx => {
+          const syncContext = { ...ctx, db: tx as unknown as typeof ctx.db };
+          return markProductSerialDefective(tx as unknown as typeof ctx.db, {
+            tenantId: ctx.tenantId,
+            serialId: input.serialId,
+            reason: input.reason,
+            actorId: ctx.user!.id,
+            now,
+            syncContext,
+          });
+        },
+        { behavior: 'immediate' }
+      );
     }),
 
   list: tenantProcedure.input(listProductSerialsInput).query(async ({ ctx, input }) => {
@@ -169,10 +197,25 @@ export const productSerialsRouter = router({
         .get() !== undefined,
   })),
 
-  lookup: tenantProcedure.input(lookupProductSerialInput).query(({ ctx, input }) => ({
-    items: lookupProductSerialWarranty(ctx.db, {
+  lookup: tenantProcedure.input(lookupProductSerialInput).query(({ ctx, input }) => {
+    const canManageSerials = canViewProductCost(ctx.user?.role);
+    const items = lookupProductSerialWarranty(ctx.db, {
       tenantId: ctx.tenantId,
       serialNumber: input.serialNumber,
-    }),
-  })),
+    }).map(item => ({
+      ...item,
+      events: !canManageSerials
+        ? []
+        : item.events.map(event =>
+            ctx.pairedSiteId && event.siteId !== ctx.pairedSiteId
+              ? { ...event, purchaseId: null, purchaseNumber: null, reason: null }
+              : event
+          ),
+      canMarkDefective:
+        canManageSerials &&
+        (item.status === 'in_stock' || item.status === 'returned') &&
+        (!ctx.pairedSiteId || ctx.pairedSiteId === item.currentSiteId),
+    }));
+    return { items };
+  }),
 });

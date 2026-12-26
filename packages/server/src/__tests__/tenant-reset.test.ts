@@ -101,6 +101,22 @@ describe('resetTenantBySlug', () => {
         'reset-product-serial',
         'RESET-SERIAL-1'
       );
+    sqlite
+      .prepare(
+        `INSERT INTO product_serial_events
+          (id, tenant_id, product_serial_id, product_id, site_id, serial_number, event_type, next_status, unit_cost, occurred_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'received', 'in_stock', 10, ?, ?)`
+      )
+      .run(
+        'reset-serial-event',
+        seeded.tenantId,
+        'reset-product-serial',
+        serializedSaleLine!.product_id,
+        serializedSaleLine!.site_id,
+        'RESET-SERIAL-1',
+        '2026-07-14T00:00:00.000Z',
+        '2026-07-14T00:00:00.000Z'
+      );
 
     await expect(resetTenantBySlug(db, DEV_TENANT_SLUG)).resolves.toBe(seeded.tenantId);
 

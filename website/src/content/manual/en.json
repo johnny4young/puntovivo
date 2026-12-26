@@ -514,7 +514,8 @@
           "intro": "Inventory belongs to a single site. Holding stock in another warehouse or branch does not increase sellable quantity at the active site.",
           "steps": [
             "Confirm the active site in the header before checking balances, inspecting movements, or receiving merchandise. Searching a product at the register (product search or the Incident sheet) also shows the other site with the most stock, to guide transfers.",
-            "Record incoming stock via a purchase or order reception. Capture exact lot numbers and expiration dates for lot-tracked items, and exact serials for serialized goods.",
+            "Record incoming stock via a purchase or order reception. Capture exact lot numbers and expiration dates for lot-tracked items, and exact serials for serialized goods. If a serial was returned to the supplier or came from a voided purchase, you can receive it again with its new cost and site while preserving previous purchase history.",
+            "To remove a damaged serialized unit from sellable stock, look it up in Warranty lookup under Stock, choose Mark as defective, and enter a reason; the system debits the unit's current site balance, records the damage write-off, and keeps full traceability.",
             "Use Transfers to move stock between sites, recording sent quantities, destination receipts, and variances; never fake a transfer as a $0 sale.",
             "Run a physical count to compare shelves against system balances. Enter counted quantities, lots, or serials and submit while the baseline stays current.",
             "Check stock movements (sales, returns, receptions, transfers) to diagnose discrepancies before approving adjustments. Opening a movement's details lets you click its reference to inspect the originating sale, purchase, or transfer directly.",

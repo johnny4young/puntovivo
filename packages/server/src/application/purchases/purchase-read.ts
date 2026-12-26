@@ -19,6 +19,7 @@ import {
   inventoryLots,
   orders,
   products,
+  productSerialEvents,
   productSerials,
   providers,
   purchaseItemLots,
@@ -119,7 +120,8 @@ export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purcha
     .all();
   const itemProductIds = [...new Set(items.map(item => item.productId))];
 
-  const serialRows = items.length
+  const itemIds = items.map(item => item.id);
+  const currentSerialRows = items.length
     ? db
         .select({
           id: productSerials.id,
@@ -139,15 +141,89 @@ export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purcha
         .where(
           and(
             eq(productSerials.tenantId, tenantId),
-            inArray(
-              productSerials.sourcePurchaseItemId,
-              items.map(item => item.id)
-            )
+            inArray(productSerials.sourcePurchaseItemId, itemIds)
           )
         )
         .orderBy(asc(productSerials.serialNumber))
         .all()
     : [];
+
+  const historicalSerialEventRows = items.length
+    ? db
+        .select({
+          id: productSerials.id,
+          purchaseItemId: productSerialEvents.purchaseItemId,
+          serialNumber: productSerials.serialNumber,
+          liveStatus: productSerials.status,
+          liveSiteId: productSerials.currentSiteId,
+          currentSourcePurchaseItemId: productSerials.sourcePurchaseItemId,
+          eventSiteId: productSerialEvents.siteId,
+        })
+        .from(productSerialEvents)
+        .innerJoin(
+          productSerials,
+          and(
+            eq(productSerialEvents.productSerialId, productSerials.id),
+            eq(productSerials.tenantId, tenantId)
+          )
+        )
+        .innerJoin(
+          purchaseItems,
+          and(
+            eq(productSerialEvents.purchaseItemId, purchaseItems.id),
+            eq(productSerials.productId, purchaseItems.productId)
+          )
+        )
+        .where(
+          and(
+            eq(productSerialEvents.tenantId, tenantId),
+            inArray(productSerialEvents.purchaseItemId, itemIds),
+            inArray(productSerialEvents.eventType, ['received', 'reactivated'])
+          )
+        )
+        .orderBy(asc(productSerials.serialNumber))
+        .all()
+    : [];
+
+  const serialRowsByKey = new Map<
+    string,
+    {
+      id: string;
+      sourcePurchaseItemId: string;
+      serialNumber: string;
+      status: (typeof productSerials.$inferSelect)['status'];
+      currentSiteId: string;
+      isCurrentPurchaseOwner: boolean;
+    }
+  >();
+  for (const serial of currentSerialRows) {
+    if (!serial.sourcePurchaseItemId) continue;
+    serialRowsByKey.set(`${serial.sourcePurchaseItemId}:${serial.id}`, {
+      id: serial.id,
+      sourcePurchaseItemId: serial.sourcePurchaseItemId,
+      serialNumber: serial.serialNumber,
+      status: serial.status,
+      currentSiteId: serial.currentSiteId,
+      isCurrentPurchaseOwner: true,
+    });
+  }
+  for (const event of historicalSerialEventRows) {
+    if (!event.purchaseItemId) continue;
+    const key = `${event.purchaseItemId}:${event.id}`;
+    if (serialRowsByKey.has(key)) continue;
+    const isCurrentPurchaseOwner = event.currentSourcePurchaseItemId === event.purchaseItemId;
+    serialRowsByKey.set(key, {
+      id: event.id,
+      sourcePurchaseItemId: event.purchaseItemId,
+      serialNumber: event.serialNumber,
+      status: isCurrentPurchaseOwner ? event.liveStatus : 'returned_to_supplier',
+      currentSiteId: isCurrentPurchaseOwner ? event.liveSiteId : event.eventSiteId,
+      isCurrentPurchaseOwner,
+    });
+  }
+  const serialRows = [...serialRowsByKey.values()].sort((a, b) =>
+    a.serialNumber.localeCompare(b.serialNumber)
+  );
 
   // A purchase line's remaining entitlement and the quantity that can
   // physically leave the receiving site are different facts. Read the site
@@ -367,7 +443,10 @@ export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purcha
       const { catalogType, tracksStock, ...publicItem } = item;
       const returnedQuantity = returnedQuantityByItem.get(item.id) ?? 0;
       const remainingQuantity = Math.max(0, roundQuantity(item.quantity - returnedQuantity, 12));
-      const serials = serialsByPurchaseItemId.get(item.id) ?? [];
+      const rawSerials = serialsByPurchaseItemId.get(item.id) ?? [];
+      const serials = rawSerials.map(
+        ({ isCurrentPurchaseOwner: _owner, ...publicSerial }) => publicSerial
+      );
       const rawLots = (lotsByPurchaseItemId.get(item.id) ?? []).map(lot => {
         const {
           currentProductId,
@@ -408,8 +487,9 @@ export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purcha
       const provenanceReturnableBaseQuantity = !trackingMatchesProvenance
         ? 0
         : item.tracksSerials
-          ? serials.filter(
+          ? rawSerials.filter(
               serial =>
+                serial.isCurrentPurchaseOwner &&
                 serial.currentSiteId === purchase.siteId &&
                 (serial.status === 'in_stock' || serial.status === 'returned')
             ).length

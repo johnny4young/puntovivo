@@ -12,6 +12,7 @@ const {
   listStockUseQuery,
   pharmacyContextUseQuery,
   serialCatalogState,
+  receiveSerialsMutationState,
   criticalMutationUse,
   productStockFetch,
 } = vi.hoisted(() => ({
@@ -28,6 +29,7 @@ const {
   listStockUseQuery: vi.fn(),
   pharmacyContextUseQuery: vi.fn(),
   serialCatalogState: { hasTrackedProducts: false },
+  receiveSerialsMutationState: { error: null as unknown },
   criticalMutationUse: vi.fn(),
   productStockFetch: vi.fn(),
 }));
@@ -92,7 +94,9 @@ vi.mock('@/lib/trpc', () => ({
     },
     inventoryLots: { receive: { useMutation: () => mutation } },
     productSerials: {
-      receive: { useMutation: () => mutation },
+      receive: {
+        useMutation: () => ({ ...mutation, error: receiveSerialsMutationState.error }),
+      },
       hasTrackedProducts: { useQuery: () => ({ data: { ...serialCatalogState } }) },
     },
     pharmacy: { context: { useQuery: pharmacyContextUseQuery } },
@@ -103,15 +107,25 @@ vi.mock('@/features/inventory/InventoryHeader', () => ({
   InventoryHeader: ({
     showPharmacy,
     onViewChange,
+    onNewEntry,
   }: {
     showPharmacy: boolean;
     onViewChange: (view: 'pharmacy') => void;
-  }) =>
-    showPharmacy ? (
-      <button type="button" onClick={() => onViewChange('pharmacy')}>
-        Pharmacy safety
-      </button>
-    ) : null,
+    onNewEntry?: () => void;
+  }) => (
+    <div>
+      {showPharmacy ? (
+        <button type="button" onClick={() => onViewChange('pharmacy')}>
+          Pharmacy safety
+        </button>
+      ) : null}
+      {onNewEntry ? (
+        <button type="button" onClick={onNewEntry}>
+          Open entry
+        </button>
+      ) : null}
+    </div>
+  ),
 }));
 vi.mock('@/features/inventory/InventorySummaryCards', () => ({
   InventorySummaryCards: ({ totalUnits }: { totalUnits: number }) => (
@@ -153,13 +167,29 @@ vi.mock('@/features/inventory/SerialWarrantyLookup', () => ({
 }));
 vi.mock('@/components/dialogs/ProductSearchDialog', () => ({
   ProductSearchDialog: ({ onSelect }: { onSelect: (selection: unknown) => void }) => (
-    <button
-      type="button"
-      onClick={() => onSelect({ product: { id: 'rice', name: 'Rice', sku: 'R', stock: 42 } })}
-    >
-      Pick product
-    </button>
+    <div>
+      <button
+        type="button"
+        onClick={() => onSelect({ product: { id: 'rice', name: 'Rice', sku: 'R', stock: 42 } })}
+      >
+        Pick product
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          onSelect({
+            product: { id: 'drill', name: 'Taladro', sku: 'TAL-1', stock: 1, tracksSerials: true },
+          })
+        }
+      >
+        Pick serialized product
+      </button>
+    </div>
   ),
+}));
+vi.mock('@/features/inventory/InventoryEntryModal', () => ({
+  InventoryEntryModal: ({ error }: { error?: string | null }) =>
+    error ? <output aria-label="Entry modal error">{error}</output> : null,
 }));
 vi.mock('@/features/inventory/InventoryAdjustmentModal', () => ({
   InventoryAdjustmentModal: ({ product }: { product: { stock: number } | null }) =>
@@ -187,6 +217,7 @@ describe('InventoryPage', () => {
     };
     currentSiteState.value = { id: 'site-main', name: 'Main Store' };
     serialCatalogState.hasTrackedProducts = false;
+    receiveSerialsMutationState.error = null;
     listStockUseQuery.mockReset();
     listStockUseQuery.mockReturnValue(emptyQuery);
     listMovementsUseQuery.mockReset();
@@ -392,5 +423,28 @@ describe('InventoryPage', () => {
       expect.objectContaining({ enabled: true })
     );
     expect(screen.getByRole('combobox', { name: /movement site/i })).toHaveValue('all');
+  });
+
+  it('traduce el error PRODUCT_SERIAL_DUPLICATE con serie y estado localizado dentro de InventoryEntryModal', async () => {
+    await i18n.changeLanguage('es');
+    receiveSerialsMutationState.error = {
+      data: {
+        code: 'CONFLICT',
+        errorCode: 'PRODUCT_SERIAL_DUPLICATE',
+        errorDetails: {
+          serialNumbers: ['EQUIPO-STOCK-1'],
+          conflicts: [{ serialNumber: 'EQUIPO-STOCK-1', status: 'in_stock' }],
+        },
+      },
+      message: 'Serial numbers already exist for this product: EQUIPO-STOCK-1 (in_stock)',
+    };
+
+    render(<InventoryPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open entry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Pick serialized product' }));
+
+    const modalError = await screen.findByLabelText('Entry modal error');
+    expect(modalError).toHaveTextContent('EQUIPO-STOCK-1 (En stock)');
+    expect(modalError).not.toHaveTextContent('Serial numbers already exist');
   });
 });

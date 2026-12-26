@@ -116,6 +116,7 @@ export const SYNC_ENTITY_TYPES = [
   'inventory_transformations',
   'inventory_transformation_recipes',
   'product_serials',
+  'product_serial_events',
   'product_serial_transfers',
   // expiry-radar discount suggestions. Registered so the entity
   // carries a conflict policy from day one; enqueue wiring rides a later
@@ -234,6 +235,7 @@ export const SYNC_CONFLICT_POLICY: Record<SyncEntityType, SyncConflictPolicy> = 
   inventory_transformations: 'manual',
   inventory_transformation_recipes: 'manual',
   product_serials: 'manual',
+  product_serial_events: 'manual',
   product_serial_transfers: 'manual',
   price_suggestions: 'manual',
   promotions: 'manual',
@@ -315,6 +317,7 @@ const INVENTORY_OPERATOR_BLOCKED_ENTITY_TYPES = new Set<string>([
   'inventory_balances',
   'inventory_lots',
   'product_serials',
+  'product_serial_events',
   'product_serial_transfers',
   'initial_inventory',
   'stock_adjustments',
@@ -413,6 +416,7 @@ const REMOTE_SYNC_APPLY_BLOCKED_ENTITY_TYPES = new Set<string>([
   'pharmacy_fne_ledger',
   'pharmacy_customer_allergies',
   'inventory_lot_events',
+  'product_serial_events',
   'inventory_transformations',
   'inventory_transformation_recipes',
   'transfer_orders',
@@ -446,6 +450,7 @@ const LOCAL_ONLY_SYNC_ENTITY_TYPES = [
   'pharmacy_fne_ledger',
   'pharmacy_customer_allergies',
   'inventory_lot_events',
+  'product_serial_events',
 ] as const satisfies readonly SyncEntityType[];
 
 const localOnlySyncEntityTypes = new Set<string>(LOCAL_ONLY_SYNC_ENTITY_TYPES);

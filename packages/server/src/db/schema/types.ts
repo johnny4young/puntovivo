@@ -50,6 +50,7 @@ import {
 import { sales } from './sales.js';
 import {
   paymentOutbox,
+  productSerialEvents,
   productSerials,
   productSerialTransfers,
   saleItemSerials,
@@ -175,6 +176,8 @@ export type NewSaleReturn = typeof saleReturns.$inferInsert;
 
 export type ProductSerial = typeof productSerials.$inferSelect;
 export type NewProductSerial = typeof productSerials.$inferInsert;
+export type ProductSerialEvent = typeof productSerialEvents.$inferSelect;
+export type NewProductSerialEvent = typeof productSerialEvents.$inferInsert;
 export type ProductSerialTransfer = typeof productSerialTransfers.$inferSelect;
 export type NewProductSerialTransfer = typeof productSerialTransfers.$inferInsert;
 export type SaleItemSerial = typeof saleItemSerials.$inferSelect;

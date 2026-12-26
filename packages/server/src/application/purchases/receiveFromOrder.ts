@@ -251,6 +251,7 @@ export async function createPurchaseFromOrder(
             warrantyExpiresAt: null,
             notes: `Purchase ${purchaseNumber} · order ${orderRecord.orderNumber}`,
             sourcePurchaseItemId: row.id,
+            actorId: ctx.user.id,
             now,
             syncContext: { ...ctx, db: tx as unknown as typeof ctx.db },
           });

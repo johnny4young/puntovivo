@@ -48,3 +48,8 @@ export const lookupProductSerialInput = z.object({
     .max(120)
     .transform(value => value.normalize('NFKC').toLocaleUpperCase('en-US')),
 });
+
+export const markProductSerialDefectiveInput = z.object({
+  serialId: z.string().trim().min(1, 'Serial is required'),
+  reason: z.string().trim().min(1, 'Reason is required').max(500),
+});

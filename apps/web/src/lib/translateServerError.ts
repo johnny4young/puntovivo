@@ -192,6 +192,7 @@ export const KNOWN_SERVER_ERROR_CODES = [
   'PRODUCT_SERIAL_TRACKING_REQUIRED',
   'PRODUCT_SERIAL_TRACKING_HAS_SERIALS',
   'PRODUCT_SERIAL_PRODUCT_NOT_FOUND',
+  'PRODUCT_SERIAL_NOT_FOUND',
   'PRODUCT_SERIAL_TRACKING_CONFLICT',
   'PRODUCT_SERVICE_TRACKING_CONFLICT',
   'PRODUCT_SERVICE_REQUIRES_ZERO_STOCK',
@@ -899,6 +900,38 @@ export function extractDesktopIpcSessionErrorCode(
 export function translateServerError(error: unknown, t: TFunction, fallback: string): string {
   const code = extractServerErrorCode(error);
   if (code) {
+    const details = extractServerErrorDetails(error);
+    if (
+      code === 'PRODUCT_SERIAL_DUPLICATE' &&
+      Array.isArray(details?.conflicts) &&
+      details.conflicts.length > 0
+    ) {
+      const formattedConflicts = details.conflicts
+        .filter(
+          (item): item is { serialNumber: string; status: string } =>
+            !!item &&
+            typeof item === 'object' &&
+            typeof (item as { serialNumber?: unknown }).serialNumber === 'string' &&
+            typeof (item as { status?: unknown }).status === 'string'
+        )
+        .map(conflict => {
+          const statusLabel = t(`errors:serialStatuses.${conflict.status}`, {
+            defaultValue: conflict.status,
+          });
+          return `${conflict.serialNumber} (${statusLabel})`;
+        });
+      if (formattedConflicts.length > 0) {
+        const conflictKey = 'errors:server.PRODUCT_SERIAL_DUPLICATE_WITH_STATUS';
+        const translated = t(conflictKey, { conflicts: formattedConflicts.join(', ') });
+        if (
+          typeof translated === 'string' &&
+          translated !== conflictKey &&
+          !hasPlaceholder(translated)
+        ) {
+          return translated;
+        }
+      }
+    }
     // Force-resolve from the `errors` namespace regardless of the caller's
     // default namespace, and hand i18next the server's structured details so
     // copy carrying placeholders renders values instead of the raw template.
@@ -906,7 +939,7 @@ export function translateServerError(error: unknown, t: TFunction, fallback: str
     // lock deliberately carry the same safe operator action, while retaining
     // distinct keys so the canonical server-code/i18n parity remains exact.
     for (const translationKey of serverErrorTranslationKeys(code)) {
-      const translated = t(translationKey, extractServerErrorDetails(error) ?? {});
+      const translated = t(translationKey, details ?? {});
       // An unresolved placeholder means the server omitted a value the copy
       // needs. Showing "{{productName}}" to a cashier is worse than falling
       // through to the server's English sentence, so treat it as untranslated.

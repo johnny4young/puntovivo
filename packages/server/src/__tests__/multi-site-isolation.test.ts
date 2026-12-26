@@ -1295,4 +1295,121 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     expect(received.get('site-b')).not.toContain('sale-a');
     expect(received.get('owner')).not.toContain(siteAId);
   });
+
+  it('restringe productSerials.markDefective y enmascara eventos de otra sede para terminales emparejadas', async () => {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const baseUnit = db
+      .select()
+      .from(units)
+      .where(and(eq(units.tenantId, tenantId), eq(units.abbreviation, 'UND')))
+      .get()!;
+    const providerId = nanoid();
+    db.insert(providers)
+      .values({
+        id: providerId,
+        tenantId,
+        name: 'Proveedor Sede Norte',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    const hasSiteBPurchaseSeq = db
+      .select()
+      .from(sequentials)
+      .where(
+        and(
+          eq(sequentials.tenantId, tenantId),
+          eq(sequentials.siteId, siteBId),
+          eq(sequentials.documentType, 'purchase')
+        )
+      )
+      .get();
+    if (!hasSiteBPurchaseSeq) {
+      db.insert(sequentials)
+        .values({
+          id: nanoid(),
+          tenantId,
+          siteId: siteBId,
+          documentType: 'purchase',
+          prefix: 'CMP-NORTE-',
+          currentValue: 0,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+    }
+
+    const adminSiteBCtx = await makeContext({
+      siteIdHeader: siteBId,
+      deviceIdHeader: unpairedDeviceId,
+    });
+    const adminSiteB = appRouter.createCaller(adminSiteBCtx);
+    const product = await adminSiteB.products.create({
+      name: 'Equipo serializado sucursal norte',
+      sku: `SER-NORTE-${nanoid(6)}`,
+      cost: 120,
+      initialCost: 120,
+      price: 200,
+      price2: 200,
+      price3: 200,
+      tracksSerials: true,
+      unitAssignments: [{ unitId: baseUnit.id, equivalence: 1, price: 200, isBase: true }],
+    });
+    const purchaseCtx = await makeContext({
+      siteIdHeader: siteBId,
+      deviceIdHeader: unpairedDeviceId,
+    });
+    (purchaseCtx.req.headers as Record<string, string>)['x-puntovivo-envelope'] = JSON.stringify({
+      operationId: randomUUID(),
+      idempotencyKey: randomUUID(),
+      clientCreatedAt: new Date().toISOString(),
+    });
+    const purchase = await appRouter.createCaller(purchaseCtx).purchases.create({
+      providerId,
+      items: [
+        {
+          productId: product.id,
+          unitId: baseUnit.id,
+          quantity: 1,
+          costPerUnit: 120,
+          serialNumbers: ['Norte-Serie-Uno'],
+        },
+      ],
+    });
+    const serialId = purchase.items[0]!.serials[0]!.id;
+
+    const pairedSiteA = appRouter.createCaller(
+      await makeContext({ siteIdHeader: siteAId, deviceIdHeader: pairedDeviceAId })
+    );
+
+    // Terminal emparejada en sede A no puede marcar defectuosa una serie de sede B
+    await expect(
+      pairedSiteA.productSerials.markDefective({
+        serialId,
+        reason: 'Intento desde otra sede',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Serie inexistente sigue devolviendo PRODUCT_SERIAL_NOT_FOUND
+    await expect(
+      pairedSiteA.productSerials.markDefective({
+        serialId: 'serial-inexistente-id',
+        reason: 'Serie que no existe',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'PRODUCT_SERIAL_NOT_FOUND' } });
+
+    // Lookup desde terminal emparejada en sede A enmascara compra y motivo de sede B y deshabilita acción
+    const lookup = await pairedSiteA.productSerials.lookup({ serialNumber: 'Norte-Serie-Uno' });
+    expect(lookup.items).toHaveLength(1);
+    const entry = lookup.items[0]!;
+    expect(entry.canMarkDefective).toBe(false);
+    expect(entry.events.length).toBeGreaterThanOrEqual(1);
+    for (const event of entry.events) {
+      expect(event.purchaseId).toBeNull();
+      expect(event.purchaseNumber).toBeNull();
+      expect(event.reason).toBeNull();
+    }
+    expect(JSON.stringify(lookup)).not.toContain(purchase.purchaseNumber);
+  });
 });

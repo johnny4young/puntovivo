@@ -10,11 +10,16 @@ import type { CompleteSaleContext } from '../application/sales/types.js';
 import { voidSale } from '../application/sales/voidSale.js';
 import { getDatabase } from '../db/index.js';
 import {
+  auditLogs,
   companies,
+  inventoryBalances,
+  inventoryMovements,
   productSerials,
   products,
+  providers,
   saleItemSerials,
   sales,
+  sequentials,
   sites,
   syncOutbox,
   tenants,
@@ -26,6 +31,9 @@ import {
   applyInventoryBalanceDelta,
   getProductStockTotal,
 } from '../services/inventory-balances.js';
+import { productInventoryValueAt } from '../services/inventory-balances/derive.js';
+import { receiveProductSerialUnits } from '../services/product-serials.js';
+import { computeProfitInventoryShrinkage } from '../services/reports/profit-shrinkage.js';
 import { registerDevice as registerDeviceService } from '../services/devices/devicesService.js';
 import { appRouter } from '../trpc/router.js';
 import { makeFreshContextFactory } from './utils/criticalCommandFixture.js';
@@ -581,5 +589,650 @@ describe('serialized sale lifecycle', () => {
         .where(eq(sales.id, missingHistoryDraftId))
         .get()
     ).toMatchObject({ status: 'draft' });
+  });
+});
+
+describe('reactivación de series devueltas al proveedor y marcación como defectuosas', () => {
+  async function createProviderAndSecondSite() {
+    const db = getDatabase();
+    const now = new Date().toISOString();
+    const providerId = nanoid();
+    db.insert(providers)
+      .values({
+        id: providerId,
+        tenantId,
+        name: `Proveedor ${nanoid(4)}`,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    const company = db.select().from(companies).where(eq(companies.tenantId, tenantId)).get()!;
+    const secondSiteId = nanoid();
+    db.insert(sites)
+      .values({
+        id: secondSiteId,
+        tenantId,
+        companyId: company.id,
+        name: `Sucursal Dos ${nanoid(4)}`,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    const suffix = nanoid(4).toUpperCase();
+    db.insert(sequentials)
+      .values([
+        {
+          id: nanoid(),
+          tenantId,
+          siteId: secondSiteId,
+          documentType: 'purchase',
+          prefix: `CMP-${suffix}-`,
+          currentValue: 0,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: nanoid(),
+          tenantId,
+          siteId: secondSiteId,
+          documentType: 'order',
+          prefix: `ORD-${suffix}-`,
+          currentValue: 0,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ])
+      .run();
+    return { providerId, secondSiteId };
+  }
+
+  it('reactiva una serie tras anular una compra en otra sede y costo, preservando ambas compras', async () => {
+    const { providerId, secondSiteId } = await createProviderAndSecondSite();
+    const product = await createTrackedProduct('reactiva-anulacion');
+    const firstPurchase = await caller().purchases.create({
+      providerId,
+      items: [
+        {
+          productId: product.id,
+          unitId: baseUnitId,
+          quantity: 1,
+          costPerUnit: 80,
+          serialNumbers: ['Equipo-Anul-1'],
+        },
+      ],
+    });
+    const originalSerial = getDatabase()
+      .select()
+      .from(productSerials)
+      .where(eq(productSerials.productId, product.id))
+      .get()!;
+    expect(originalSerial.status).toBe('in_stock');
+
+    await caller().purchases.void({ id: firstPurchase.id, reason: 'Error de costo inicial' });
+    const afterVoid = getDatabase()
+      .select()
+      .from(productSerials)
+      .where(eq(productSerials.id, originalSerial.id))
+      .get()!;
+    expect(afterVoid.status).toBe('returned_to_supplier');
+    expect(getProductStockTotal(getDatabase(), tenantId, product.id)).toBe(0);
+
+    // Re-compra en otra sede mezclando serie reactivada y serie nueva con costo impar
+    const secondSiteCaller = appRouter.createCaller(fresh({ siteId: secondSiteId }));
+    const secondPurchase = await secondSiteCaller.purchases.create({
+      providerId,
+      items: [
+        {
+          productId: product.id,
+          unitId: baseUnitId,
+          quantity: 2,
+          costPerUnit: 50.005,
+          serialNumbers: ['equipo-anul-1', 'Equipo-Anul-2'],
+        },
+      ],
+    });
+
+    const reactivated = getDatabase()
+      .select()
+      .from(productSerials)
+      .where(eq(productSerials.id, originalSerial.id))
+      .get()!;
+    expect(reactivated.id).toBe(originalSerial.id);
+    expect(reactivated.status).toBe('in_stock');
+    expect(reactivated.currentSiteId).toBe(secondSiteId);
+    expect(reactivated.sourcePurchaseItemId).toBe(secondPurchase.items[0]!.id);
+    expect(reactivated.custodyVersion).toBeGreaterThan(afterVoid.custodyVersion);
+    expect(reactivated.syncVersion).toBeGreaterThan(afterVoid.syncVersion ?? 0);
+    expect(getProductStockTotal(getDatabase(), tenantId, product.id)).toBe(2);
+    expect(
+      getDatabase()
+        .select({ value: productInventoryValueAt(secondSiteId) })
+        .from(products)
+        .where(eq(products.id, product.id))
+        .get()!.value
+    ).toBe(100.02);
+    expect(
+      getDatabase()
+        .select({ value: productInventoryValueAt(siteId) })
+        .from(products)
+        .where(eq(products.id, product.id))
+        .get()!.value
+    ).toBe(0);
+
+    // Distribución de centavos sobrantes con totalCost impar en lote mixto reactivada + nueva
+    const remProduct = await createTrackedProduct('reactiva-centavos');
+    const remFirst = await caller().purchases.create({
+      providerId,
+      items: [
+        {
+          productId: remProduct.id,
+          unitId: baseUnitId,
+          quantity: 1,
+          costPerUnit: 40,
+          serialNumbers: ['Centavo-Uno'],
+        },
+      ],
+    });
+    await caller().purchases.void({ id: remFirst.id, reason: 'Corrección de costo' });
+    const remRows = receiveProductSerialUnits(getDatabase(), {
+      tenantId,
+      siteId: secondSiteId,
+      productId: remProduct.id,
+      serialNumbers: ['Centavo-Uno', 'Centavo-Dos'],
+      unitCost: 50,
+      totalCost: 100.01,
+      warrantyExpiresAt: null,
+      notes: 'Lote con centavo residual',
+      actorId: userId,
+      now: new Date().toISOString(),
+    });
+    expect(remRows.map(r => r.unitCost)).toEqual([50.01, 50]);
+
+    const lookup = await caller().productSerials.lookup({ serialNumber: 'Equipo-Anul-1' });
+    const events =
+      (lookup.items[0] as { events?: Array<{ eventType: string; purchaseNumber: string | null }> })
+        .events ?? [];
+    expect(events.map(e => e.eventType)).toEqual([
+      'received',
+      'returned_to_supplier',
+      'reactivated',
+    ]);
+    expect(events[0]?.purchaseNumber).toBe(firstPurchase.purchaseNumber);
+    expect(events[2]?.purchaseNumber).toBe(secondPurchase.purchaseNumber);
+  });
+
+  it('reactiva series tras devolución al proveedor por compra, orden y entrada directa preservando historial', async () => {
+    const { providerId, secondSiteId } = await createProviderAndSecondSite();
+    const product = await createTrackedProduct('reactiva-devolucion');
+    const firstPurchase = await caller().purchases.create({
+      providerId,
+      items: [
+        {
+          productId: product.id,
+          unitId: baseUnitId,
+          quantity: 3,
+          costPerUnit: 60,
+          serialNumbers: ['Unidad-Dev-1', 'Unidad-Dev-2', 'Unidad-Dev-3'],
+        },
+      ],
+    });
+    const serialRows = getDatabase()
+      .select()
+      .from(productSerials)
+      .where(eq(productSerials.productId, product.id))
+      .all();
+    const s1 = serialRows.find(s => s.serialNumber === 'UNIDAD-DEV-1')!;
+    const s2 = serialRows.find(s => s.serialNumber === 'UNIDAD-DEV-2')!;
+    const s3 = serialRows.find(s => s.serialNumber === 'UNIDAD-DEV-3')!;
+
+    await caller().purchases.returnPurchase({
+      id: firstPurchase.id,
+      items: [
+        {
+          purchaseItemId: firstPurchase.items[0]!.id,
+          quantity: 2,
+          serialIds: [s1.id, s2.id],
+        },
+      ],
+      reason: 'Cambio en garantía de proveedor',
+    });
+
+    // Reactivación 1: mediante orden de compra en otra sede
+    const secondSiteCaller = appRouter.createCaller(fresh({ siteId: secondSiteId }));
+    const order = await secondSiteCaller.orders.create({
+      providerId,
+      items: [{ productId: product.id, unitId: baseUnitId, quantity: 1, costPerUnit: 75 }],
+    });
+    const orderPurchase = await secondSiteCaller.purchases.createFromOrder({
+      orderId: order.id,
+      items: [
+        {
+          orderItemId: order.items[0]!.id,
+          quantity: 1,
+          serialNumbers: ['Unidad-Dev-1'],
+        },
+      ],
+    });
+    expect(orderPurchase.items[0]!.serials).toHaveLength(1);
+
+    // Reactivación 2: mediante entrada directa limpia sourcePurchaseItemId
+    await caller().productSerials.receive({
+      siteId,
+      productId: product.id,
+      serialNumbers: ['Unidad-Dev-2'],
+      unitCost: 70,
+      notes: 'Reingreso directo',
+    });
+    const directReactivated = getDatabase()
+      .select()
+      .from(productSerials)
+      .where(eq(productSerials.id, s2.id))
+      .get()!;
+    expect(directReactivated.sourcePurchaseItemId).toBeNull();
+    expect(directReactivated.status).toBe('in_stock');
+
+    // La compra original conserva las 3 series en historial, s1 y s2 como returned_to_supplier
+    // en su sede original, y returnableQuantity = 1 (solo s3)
+    const originalRead = await caller().purchases.getById({ id: firstPurchase.id });
+    const item = originalRead.items[0]!;
+    expect(item.returnableQuantity).toBe(1);
+    expect(item.serials).toHaveLength(3);
+    const readS1 = item.serials.find(s => s.id === s1.id)!;
+    const readS2 = item.serials.find(s => s.id === s2.id)!;
+    const readS3 = item.serials.find(s => s.id === s3.id)!;
+    expect(readS1).toMatchObject({ status: 'returned_to_supplier', currentSiteId: siteId });
+    expect(readS2).toMatchObject({ status: 'returned_to_supplier', currentSiteId: siteId });
+    expect(readS3).toMatchObject({ status: 'in_stock', currentSiteId: siteId });
+
+    // No se puede devolver una serie reactivada contra la compra anterior
+    await expect(
+      caller().purchases.returnPurchase({
+        id: firstPurchase.id,
+        items: [
+          {
+            purchaseItemId: firstPurchase.items[0]!.id,
+            quantity: 1,
+            serialIds: [s1.id],
+          },
+        ],
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'PRODUCT_SERIAL_UNAVAILABLE' } });
+  });
+
+  it('rechaza cualquier estado distinto de returned_to_supplier con serie y estado en detalles y revierte lotes mixtos', async () => {
+    const product = await createTrackedProduct('conflictos-estado');
+    const statuses = [
+      'in_stock',
+      'in_transit',
+      'reserved',
+      'sold',
+      'returned',
+      'defective',
+      'missing',
+    ] as const;
+    const received = await receiveSerials(
+      product.id,
+      statuses.map((_s, idx) => `Conflicto-${idx + 1}`),
+      35
+    );
+    for (let idx = 0; idx < statuses.length; idx++) {
+      const targetStatus = statuses[idx]!;
+      if (targetStatus !== 'in_stock') {
+        getDatabase()
+          .update(productSerials)
+          .set({ status: targetStatus })
+          .where(eq(productSerials.id, received.items[idx]!.id))
+          .run();
+      }
+      await expect(receiveSerials(product.id, [`Conflicto-${idx + 1}`], 40)).rejects.toMatchObject({
+        cause: {
+          errorCode: 'PRODUCT_SERIAL_DUPLICATE',
+          details: {
+            serialNumbers: [`CONFLICTO-${idx + 1}`],
+            conflicts: [{ serialNumber: `CONFLICTO-${idx + 1}`, status: targetStatus }],
+          },
+        },
+        message: expect.stringContaining(`CONFLICTO-${idx + 1} (${targetStatus})`),
+      });
+    }
+
+    // Lote mixto: una serie reactivable + una serie en stock revierte todo
+    const returnedUnit = await receiveSerials(product.id, ['Mixta-Devuelta'], 30);
+    getDatabase()
+      .update(productSerials)
+      .set({ status: 'returned_to_supplier' })
+      .where(eq(productSerials.id, returnedUnit.items[0]!.id))
+      .run();
+    const stockBefore = getProductStockTotal(getDatabase(), tenantId, product.id);
+    await expect(
+      receiveSerials(product.id, ['Mixta-Devuelta', 'Conflicto-1'], 50)
+    ).rejects.toMatchObject({
+      cause: { errorCode: 'PRODUCT_SERIAL_DUPLICATE' },
+    });
+    expect(
+      getDatabase()
+        .select({ status: productSerials.status })
+        .from(productSerials)
+        .where(eq(productSerials.id, returnedUnit.items[0]!.id))
+        .get()
+    ).toEqual({ status: 'returned_to_supplier' });
+    expect(getProductStockTotal(getDatabase(), tenantId, product.id)).toBe(stockBefore);
+  });
+
+  it('marca unidades in_stock y returned como defectuosas, rebaja stock y valor, registra merma damage y audita', async () => {
+    const { secondSiteId } = await createProviderAndSecondSite();
+    const product = await createTrackedProduct('defectuosas-flujo');
+    const firstBatch = await receiveSerials(
+      product.id,
+      ['Defecto-Uno', 'Defecto-Dos', 'Defecto-Sano'],
+      45
+    );
+    const secondSiteCaller = appRouter.createCaller(fresh({ siteId: secondSiteId }));
+    await secondSiteCaller.productSerials.receive({
+      siteId: secondSiteId,
+      productId: product.id,
+      serialNumbers: ['Defecto-Sede-Dos'],
+      unitCost: 45,
+      notes: 'Stock en segunda sede',
+    });
+    // Unidad de costo cero para validar que no produce -0
+    const zeroCostUnit = await receiveSerials(product.id, ['Defecto-Costo-Cero'], 0);
+    // Vender y devolver una unidad para probar estado returned -> defective
+    const sale = await createFreshSale({
+      productId: product.id,
+      serialIds: [firstBatch.items[1]!.id],
+      status: 'completed',
+    });
+    const saleId = (sale.sale as { id: string }).id;
+    await returnSale(buildSaleContext(), {
+      id: saleId,
+      reason: 'Cliente reporta falla de fábrica',
+    });
+
+    // Total de stock en tenant: 5 (4 en siteId, 1 en secondSiteId)
+    expect(getProductStockTotal(getDatabase(), tenantId, product.id)).toBe(5);
+    const beforeValue = getDatabase()
+      .select({ value: productInventoryValueAt(siteId) })
+      .from(products)
+      .where(eq(products.id, product.id))
+      .get()!.value;
+    expect(beforeValue).toBe(135);
+
+    // Marcar in_stock como defectuosa
+    const marked = await caller().productSerials.markDefective({
+      serialId: firstBatch.items[0]!.id,
+      reason: 'Pantalla fracturada en bodega',
+    });
+    expect(marked.status).toBe('defective');
+
+    const siteBalance = getDatabase()
+      .select({ onHand: inventoryBalances.onHand })
+      .from(inventoryBalances)
+      .where(
+        and(
+          eq(inventoryBalances.tenantId, tenantId),
+          eq(inventoryBalances.siteId, siteId),
+          eq(inventoryBalances.productId, product.id)
+        )
+      )
+      .get()!;
+    expect(siteBalance.onHand).toBe(3);
+    expect(getProductStockTotal(getDatabase(), tenantId, product.id)).toBe(4);
+    expect(
+      getDatabase()
+        .select({ value: productInventoryValueAt(siteId) })
+        .from(products)
+        .where(eq(products.id, product.id))
+        .get()!.value
+    ).toBe(90);
+
+    const defectMovement = getDatabase()
+      .select()
+      .from(inventoryMovements)
+      .where(
+        and(
+          eq(inventoryMovements.tenantId, tenantId),
+          eq(inventoryMovements.reference, `serial-defective:${firstBatch.items[0]!.id}`)
+        )
+      )
+      .get()!;
+    expect(defectMovement).toMatchObject({
+      type: 'adjustment',
+      quantity: 1,
+      previousStock: 5,
+      newStock: 4,
+      inventoryValueDeltaCents: -4500,
+      cogsValueDeltaCents: -4500,
+    });
+
+    // Verificar clasificación determinística como merma 'damage'
+    const shrinkage = computeProfitInventoryShrinkage(getDatabase(), {
+      tenantId,
+      fromDate: '2000-01-01T00:00:00.000Z',
+      toDate: '2099-12-31T23:59:59.999Z',
+      siteId,
+      commercialRevenue: 1000,
+      commercialGrossProfit: 500,
+    });
+    const damageRow = shrinkage.byReason.find(row => row.reason === 'damage');
+    expect(damageRow?.cost).toBeGreaterThanOrEqual(45);
+
+    // Verificar audit log
+    const audit = getDatabase()
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.action, 'inventory.serial.mark_defective'),
+          eq(auditLogs.resourceId, product.id)
+        )
+      )
+      .get();
+    expect(audit).toBeDefined();
+
+    // Marcar unidad returned y unidad con costo 0 (sin -0)
+    await caller().productSerials.markDefective({
+      serialId: firstBatch.items[1]!.id,
+      reason: 'Confirmada falla al revisar devolución',
+    });
+    await caller().productSerials.markDefective({
+      serialId: zeroCostUnit.items[0]!.id,
+      reason: 'Muestra sin costo dañada',
+    });
+    const zeroMovement = getDatabase()
+      .select()
+      .from(inventoryMovements)
+      .where(eq(inventoryMovements.reference, `serial-defective:${zeroCostUnit.items[0]!.id}`))
+      .get()!;
+    expect(Object.is(zeroMovement.inventoryValueDeltaCents, -0)).toBe(false);
+    expect(zeroMovement.inventoryValueDeltaCents).toBe(0);
+
+    // Unidad defectuosa no se puede marcar de nuevo, vender ni re-recibir
+    await expect(
+      caller().productSerials.markDefective({
+        serialId: firstBatch.items[0]!.id,
+        reason: 'Segundo intento',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'PRODUCT_SERIAL_UNAVAILABLE' } });
+    await expect(receiveSerials(product.id, ['Defecto-Uno'], 45)).rejects.toMatchObject({
+      cause: {
+        errorCode: 'PRODUCT_SERIAL_DUPLICATE',
+        details: { conflicts: [{ serialNumber: 'DEFECTO-UNO', status: 'defective' }] },
+      },
+    });
+    await expect(
+      createFreshSale({
+        productId: product.id,
+        serialIds: [firstBatch.items[0]!.id],
+        status: 'completed',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'PRODUCT_SERIAL_UNAVAILABLE' } });
+
+    // Validación de permisos, serie inexistente y motivo vacío
+    const cashier = appRouter.createCaller(fresh({ role: 'cashier' }));
+    await expect(
+      cashier.productSerials.markDefective({
+        serialId: firstBatch.items[0]!.id,
+        reason: 'Intento de cajero',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller().productSerials.markDefective({
+        serialId: 'no-existe',
+        reason: 'Motivo válido',
+      })
+    ).rejects.toMatchObject({ cause: { errorCode: 'PRODUCT_SERIAL_NOT_FOUND' } });
+    await expect(
+      caller().productSerials.markDefective({
+        serialId: firstBatch.items[0]!.id,
+        reason: '   ',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    // RBAC en lookup: cajero recibe events vacíos y canMarkDefective false
+    const cashierLookup = await cashier.productSerials.lookup({ serialNumber: 'Defecto-Sede-Dos' });
+    expect(cashierLookup.items[0]).toMatchObject({
+      events: [],
+      canMarkDefective: false,
+    });
+    const adminLookup = await caller().productSerials.lookup({ serialNumber: 'Defecto-Sede-Dos' });
+    expect(adminLookup.items[0]).toMatchObject({
+      canMarkDefective: true,
+    });
+    expect((adminLookup.items[0] as { events: unknown[] }).events.length).toBeGreaterThanOrEqual(1);
+
+    // El conteo físico concilia el on_hand sin exigir las series marcadas como defectuosas
+    const countSession = await caller().inventory.createCountSession({
+      siteId,
+      notes: 'Conteo posterior a marcación defectuosa',
+      productIds: [product.id],
+    });
+    const line = countSession.lines.find(l => l.productId === product.id)!;
+    expect(line.trackingMode).toBe('serials');
+    const savedCount = await caller().inventory.saveCountSession({
+      id: countSession.id,
+      version: countSession.version,
+      lines: [
+        {
+          lineId: line.id,
+          version: 0,
+          countedQuantity: 1,
+          identities: [{ code: 'DEFECTO-SANO', quantity: 1 }],
+        },
+      ],
+    });
+    const submittedCount = await caller().inventory.submitCountSession({
+      id: savedCount.id,
+      version: savedCount.version,
+    });
+    expect(submittedCount.lines[0]!.expectedQuantity).toBe(1);
+    expect(submittedCount.lines[0]!.discrepancy).toBe(0);
+    await caller().inventory.approveCountSession({
+      id: submittedCount.id,
+      version: submittedCount.version,
+    });
+  });
+
+  it('garantiza concurrencia segura, protección CAS por custody_version e inmutabilidad de eventos', async () => {
+    const { providerId } = await createProviderAndSecondSite();
+    const product = await createTrackedProduct('cas-concurrencia');
+    const purchase = await caller().purchases.create({
+      providerId,
+      items: [
+        {
+          productId: product.id,
+          unitId: baseUnitId,
+          quantity: 2,
+          costPerUnit: 50,
+          serialNumbers: ['Carrera-Uno', 'Carrera-Dos'],
+        },
+      ],
+    });
+    await caller().purchases.void({ id: purchase.id, reason: 'Anulación para prueba concurrente' });
+
+    // Confirmar que returnPurchasedProductSerials encoló custodyVersion post-trigger
+    const serialOne = getDatabase()
+      .select()
+      .from(productSerials)
+      .where(
+        and(
+          eq(productSerials.productId, product.id),
+          eq(productSerials.serialNumber, 'CARRERA-UNO')
+        )
+      )
+      .get()!;
+    const outboxSnapshots = getDatabase()
+      .select({ payload: syncOutbox.payload })
+      .from(syncOutbox)
+      .where(
+        and(eq(syncOutbox.entityType, 'product_serials'), eq(syncOutbox.entityId, serialOne.id))
+      )
+      .all();
+    const lastSnapshot = outboxSnapshots.at(-1)!.payload as { custodyVersion: number };
+    expect(lastSnapshot.custodyVersion).toBe(serialOne.custodyVersion);
+
+    // 1. Dos recepciones simultáneas vía Promise.allSettled solo activan una y dejan stock = 1
+    const [a, b] = await Promise.allSettled([
+      receiveSerials(product.id, ['Carrera-Uno'], 60),
+      receiveSerials(product.id, ['Carrera-Uno'], 65),
+    ]);
+    expect([a, b].filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect([a, b].filter(r => r.status === 'rejected')).toHaveLength(1);
+    expect(getProductStockTotal(getDatabase(), tenantId, product.id)).toBe(1);
+
+    // 2. Interceptor que avanza custody_version entre SELECT y UPDATE dispara el CAS (changes !== 1)
+    const db = getDatabase();
+    const rawSqlite = (db as unknown as { $client: import('better-sqlite3').Database }).$client;
+    const serialTwo = db
+      .select()
+      .from(productSerials)
+      .where(
+        and(
+          eq(productSerials.productId, product.id),
+          eq(productSerials.serialNumber, 'CARRERA-DOS')
+        )
+      )
+      .get()!;
+    let bumped = false;
+    const interceptedDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'update') {
+          return (table: unknown) => {
+            if (!bumped && table === productSerials) {
+              bumped = true;
+              rawSqlite
+                .prepare(
+                  'UPDATE product_serials SET custody_version = custody_version + 1 WHERE id = ?'
+                )
+                .run(serialTwo.id);
+            }
+            return target.update(table as never);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(() =>
+      receiveProductSerialUnits(interceptedDb, {
+        tenantId,
+        siteId,
+        productId: product.id,
+        serialNumbers: ['Carrera-Dos'],
+        unitCost: 70,
+        warrantyExpiresAt: null,
+        notes: 'Reactivación con versión desactualizada',
+        now: new Date().toISOString(),
+      })
+    ).toThrow(/changed during reactivation/);
+    expect(getProductStockTotal(db, tenantId, product.id)).toBe(1);
+
+    // 3. El trigger BEFORE UPDATE impide modificar product_serial_events
+    expect(() =>
+      rawSqlite
+        .prepare("UPDATE product_serial_events SET reason = 'alterado' WHERE product_serial_id = ?")
+        .run(serialOne.id)
+    ).toThrow(/product_serial_events is immutable/);
   });
 });

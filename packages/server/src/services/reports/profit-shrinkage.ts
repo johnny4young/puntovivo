@@ -79,6 +79,7 @@ function classifyShrinkageReason(
 ): InventoryShrinkageReason {
   // References carry generated ids, so only the server-owned prefix is read from them.
   if (reference?.startsWith('inventory-count:')) return 'shrinkage';
+  if (reference?.startsWith('serial-defective:')) return 'damage';
   const text = notes ?? '';
   if (EXPIRY_PATTERN.test(text)) return 'expiry';
   if (DAMAGE_PATTERN.test(text)) return 'damage';
