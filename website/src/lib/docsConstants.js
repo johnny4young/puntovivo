@@ -58,7 +58,8 @@ export const SEARCH_SYNONYMS = {
   'paste-excel-import': 'pegar celdas portapapeles excel google sheets libreoffice csv importar',
   'payment-profitability':
     'ganancia utilidad nequi bancolombia daviplata transferencia tarjeta efectivo',
-  'profitability-report': 'ganancia utilidad margen csv reporte productos nequi bancolombia',
+  'profitability-report':
+    'ganancia utilidad margen csv reporte productos nequi bancolombia mermas faltantes traslado',
   'negative-balances': 'saldo negativo favor anticipo abono devolucion anulacion cartera credito',
   'overdue-receivables':
     'cartera vencida mora plazo dias credito fiado cobrar deudor abono whatsapp recordatorio overdue receivables',
@@ -68,5 +69,6 @@ export const SEARCH_SYNONYMS = {
   'configure-commissions': 'datafono comision comisiones porcentaje gerente tarjeta',
   printing: 'impresora termica usb tcp ticket recibo factura',
   'printer-not-printing': 'impresora termica usb tcp ticket recibo factura',
-  'sync-change-failed': 'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
+  'sync-change-failed':
+    'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
 };

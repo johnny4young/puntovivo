@@ -328,6 +328,7 @@ beforeEach(() => {
       netMerchandiseMarginPct: 33.33,
       byReason: [],
       topProducts: [],
+      transferShortages: [],
     },
   };
   mockProfitPending = false;

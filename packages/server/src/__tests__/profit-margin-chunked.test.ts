@@ -14,6 +14,8 @@ import {
   saleReturns,
   sales,
   sites,
+  transferOrderItems,
+  transferOrders,
   users,
 } from '../db/schema.js';
 import {
@@ -340,6 +342,90 @@ describe('computeProfitMarginReportChunked', () => {
     expect((await caller.reports.profit.margin(input)).summary.salesCount).toBe(
       before.summary.salesCount + 1
     );
+  });
+
+  it('coincide con el reporte en una transacción al incluir faltantes en traslados valorados y sin costo', async () => {
+    const tenantId = admin.tenantId;
+    const originSite = db.select().from(sites).where(eq(sites.tenantId, tenantId)).get()!;
+    const destSiteId = nanoid();
+    db.insert(sites)
+      .values({
+        id: destSiteId,
+        tenantId,
+        companyId: originSite.companyId,
+        name: 'Sede Destino Chunked',
+        isActive: true,
+        createdAt: '2025-01-01T00:00:00.000Z',
+        updatedAt: '2025-01-01T00:00:00.000Z',
+      })
+      .run();
+
+    const valuedTransferId = nanoid();
+    const unvaluedTransferId = nanoid();
+    db.insert(transferOrders)
+      .values([
+        {
+          id: valuedTransferId,
+          tenantId,
+          fromSiteId: originSite.id,
+          toSiteId: destSiteId,
+          status: 'completed',
+          createdBy: admin.id,
+          receivedBy: admin.id,
+          createdAt: '2025-02-15T10:00:00.000Z',
+          receivedAt: '2025-02-16T10:00:00.000Z',
+          updatedAt: '2025-02-16T10:00:00.000Z',
+        },
+        {
+          id: unvaluedTransferId,
+          tenantId,
+          fromSiteId: originSite.id,
+          toSiteId: destSiteId,
+          status: 'completed',
+          createdBy: admin.id,
+          receivedBy: admin.id,
+          createdAt: '2025-03-10T10:00:00.000Z',
+          receivedAt: '2025-03-11T10:00:00.000Z',
+          updatedAt: '2025-03-11T10:00:00.000Z',
+        },
+      ])
+      .run();
+    db.insert(transferOrderItems)
+      .values([
+        {
+          id: nanoid(),
+          transferOrderId: valuedTransferId,
+          productId: productIds[0]!,
+          quantity: 10,
+          receivedQuantity: 7,
+          shippedInventoryValueCents: 111_100,
+          shippedCogsValueCents: 111_100,
+          receivedInventoryValueCents: 77_770,
+          receivedCogsValueCents: 77_770,
+          createdAt: '2025-02-15T10:00:00.000Z',
+        },
+        {
+          id: nanoid(),
+          transferOrderId: unvaluedTransferId,
+          productId: productIds[1]!,
+          quantity: 4,
+          receivedQuantity: 2,
+          shippedInventoryValueCents: null,
+          shippedCogsValueCents: null,
+          receivedInventoryValueCents: null,
+          receivedCogsValueCents: null,
+          createdAt: '2025-03-10T10:00:00.000Z',
+        },
+      ])
+      .run();
+
+    const input = { tenantId, ...range };
+    const syncReport = computeProfitMarginReport(db, input);
+    const chunkedReport = await computeProfitMarginReportChunked(db, input);
+
+    expect(chunkedReport.inventoryShrinkage.transferShortages.length).toBeGreaterThan(0);
+    expect(chunkedReport.inventoryShrinkage.unvaluedMovementCount).toBeGreaterThan(0);
+    expect(chunkedReport).toEqual(syncReport);
   });
 
   it('still counts a sale voided or returned while the report runs', async () => {
