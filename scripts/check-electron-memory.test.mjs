@@ -130,7 +130,7 @@ test('one cold kit run skips failed launches and passes the workload, round modu
   assert.ok(!invocation.args.includes('--strict'));
 });
 
-test('Linux runs under xvfb-run without the SUID sandbox', () => {
+test('Linux runs under xvfb-run and leaves the sandbox switch to Playwright', () => {
   const invocation = buildMeasureInvocation({
     cli: '/kit/cli.js',
     budgetPath: '/b',
@@ -142,7 +142,7 @@ test('Linux runs under xvfb-run without the SUID sandbox', () => {
   });
   assert.equal(invocation.command, 'xvfb-run');
   assert.deepEqual(invocation.args.slice(0, 3), ['-a', '/bin/node', '/kit/cli.js']);
-  assert.deepEqual(invocation.args.slice(-2), ['--arg', '--no-sandbox']);
+  assert.ok(!invocation.args.includes('--no-sandbox'));
 });
 
 const mainThreadBudget = buildKitBudget(perfBudget, 'main-thread');

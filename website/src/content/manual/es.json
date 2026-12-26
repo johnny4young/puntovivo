@@ -1859,6 +1859,12 @@
           "featured": false,
           "q": "No puedo restaurar un respaldo, ¿qué exige el sistema?",
           "a": "Confirme que está operando desde la app de escritorio con rol administrador, que el archivo pertenece al negocio correcto y que cuenta con la frase de protección o clave de origen. Si falla la verificación de integridad, no fuerce la restauración, conserve los archivos originales y contacte soporte con diagnósticos redactados."
+        },
+        {
+          "id": "sync-change-failed",
+          "featured": false,
+          "q": "Un cambio aparece como Falló en el Centro de sincronización, ¿perdí información?",
+          "a": "No. El registro sigue guardado en su equipo; solo dejó de reintentarse. Un administrador puede abrir Configurar el negocio → Datos y usar Reintentar. Si el mensaje dice que este tipo de cambio todavía no puede sincronizarse, volverá a fallar hasta que actualice a una versión que lo admita."
         }
       ]
     }

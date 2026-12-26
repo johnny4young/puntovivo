@@ -12,7 +12,7 @@
  * - weightedAverageUnitCost is the rounded blend of the plan.
  */
 import { describe, expect, it } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import {
   orderLotsFefo,
   selectLotsFefo,
@@ -57,8 +57,8 @@ const quantityArb = fc.oneof(
 const RUNS = { numRuns: 500 };
 
 describe('selectLotsFefo properties', () => {
-  it('conserves quantity: Σ allocations + shortfall === requested', () => {
-    fc.assert(
+  it('conserves quantity: Σ allocations + shortfall === requested', async () => {
+    await fc.assert(
       fc.property(lotsArb, quantityArb, (lots, quantity) => {
         const { allocations, shortfall } = selectLotsFefo(lots, quantity);
         const allocated = allocations.reduce((sum, a) => sum + a.quantity, 0);
@@ -74,8 +74,8 @@ describe('selectLotsFefo properties', () => {
     );
   });
 
-  it('never draws more than a lot has on hand', () => {
-    fc.assert(
+  it('never draws more than a lot has on hand', async () => {
+    await fc.assert(
       fc.property(lotsArb, quantityArb, (lots, quantity) => {
         const byId = new Map(lots.map(lot => [lot.id, lot]));
         for (const allocation of selectLotsFefo(lots, quantity).allocations) {
@@ -88,8 +88,8 @@ describe('selectLotsFefo properties', () => {
     );
   });
 
-  it('respects FEFO order and exhausts every non-final lot it draws from', () => {
-    fc.assert(
+  it('respects FEFO order and exhausts every non-final lot it draws from', async () => {
+    await fc.assert(
       fc.property(lotsArb, quantityArb, (lots, quantity) => {
         const { allocations } = selectLotsFefo(lots, quantity);
         const fefoIndex = new Map(orderLotsFefo(lots).map((lot, i) => [lot.id, i]));
@@ -111,8 +111,8 @@ describe('selectLotsFefo properties', () => {
     );
   });
 
-  it('prices the plan exactly: per-line and total COGS use roundMoney', () => {
-    fc.assert(
+  it('prices the plan exactly: per-line and total COGS use roundMoney', async () => {
+    await fc.assert(
       fc.property(lotsArb, quantityArb, (lots, quantity) => {
         const selection = selectLotsFefo(lots, quantity);
         let expectedTotal = 0;
@@ -126,8 +126,8 @@ describe('selectLotsFefo properties', () => {
     );
   });
 
-  it('blends the weighted-average unit cost as roundMoney(total / qty)', () => {
-    fc.assert(
+  it('blends the weighted-average unit cost as roundMoney(total / qty)', async () => {
+    await fc.assert(
       fc.property(lotsArb, quantityArb, (lots, quantity) => {
         const selection = selectLotsFefo(lots, quantity);
         const totalQty = selection.allocations.reduce((sum, a) => sum + a.quantity, 0);

@@ -14,6 +14,7 @@ import {
   ROW_LIMIT,
   SCHEMA_VERSION,
   gatedAdmin,
+  isSettledSyncRow,
   projectRuntimeForManifest,
 } from './helpers.js';
 import { assertNotPairedDeviceForTenantWideAction } from '../../../middleware/tenantSite.js';
@@ -94,7 +95,9 @@ export const previewProcedures = {
     // Best-effort payload size — SUM(LENGTH(payload)) for outboxes,
     // fixed estimate for events/effects.
     const syncSizeRow = await ctx.db
-      .select({ value: sql<number>`COALESCE(SUM(LENGTH(${syncOutbox.payload})), 0)` })
+      .select({
+        value: sql<number>`COALESCE(SUM(CASE WHEN ${isSettledSyncRow} THEN 0 ELSE LENGTH(${syncOutbox.payload}) END), 0)`,
+      })
       .from(syncOutbox)
       .where(
         and(
