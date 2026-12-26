@@ -174,6 +174,20 @@ describe('OfflineSyncQueueList', () => {
     );
   });
 
+  it('solo ofrece reintentar mientras quede alguna fila que un envío pueda procesar', () => {
+    const dead = makeRow({ id: 'dead', status: 'dead_letter', attempts: 1 });
+    mockRows = [dead];
+    const { unmount } = render(<OfflineSyncQueueList />);
+    expect(screen.queryByTestId('offline-sync-queue-retry')).not.toBeInTheDocument();
+    expect(screen.queryByText(/automatically/i)).not.toBeInTheDocument();
+
+    mockRows = [makeRow({ id: 'live', status: 'retrying', attempts: 5 }), dead];
+    unmount();
+    render(<OfflineSyncQueueList />);
+    expect(screen.getByTestId('offline-sync-queue-retry')).toBeEnabled();
+    expect(screen.getByText(/automatically/i)).toBeInTheDocument();
+  });
+
   it('formats elapsed time using i18next pluralization', () => {
     const now = new Date('2026-05-18T18:00:00Z');
     mockRows = [
