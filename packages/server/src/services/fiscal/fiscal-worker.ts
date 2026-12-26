@@ -29,6 +29,7 @@ import {
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   fiscalDocuments,
+  fiscalNumberingResolutions,
   fiscalOutbox,
   tenants,
   type FiscalOutboxStatus,
@@ -76,6 +77,7 @@ import {
 } from './packs/co/clock-skew.js';
 import { DIAN_SOAP_ENDPOINTS, probeDianServerClock } from './packs/co/dian-soap-client.js';
 import { getFiscalAdapter } from './registry.js';
+import { validityBoundaryMs } from './numbering/day-boundary.js';
 import { firstFreeFiscalNumber, fiscalDocumentNumberTaken } from './numbering/select.js';
 import { resolveFiscalHashEnvironment, withLiveFiscalSecrets } from './issuer-context.js';
 import { enqueueWebhook } from '../events/enqueue-webhook.js';
@@ -116,6 +118,14 @@ const NEVER_SUBMITTED_CODES = new Set<unknown>([
   'CIRCUIT_OPEN',
   'FISCAL_CLOCK_SKEW_EXCEEDED',
   'CLOCK_UNCONFIRMED',
+  'CONTINGENCY_NUMBER_TAKEN',
+  'NUMBERING_NOT_EFFECTIVE',
+]);
+/** The adapter raises these before signing, so that attempt sent nothing; an earlier one may have. */
+const PRE_SEND_CODES = new Set<unknown>([
+  'MISSING_CERTIFICATE',
+  'MISSING_SOFTWARE',
+  'INCOMPLETE_ISSUER_FISCAL_PROFILE',
 ]);
 
 type FiscalRow = OutboxRow<FiscalOutboxPayload, FiscalOutboxStatus>;
@@ -402,6 +412,28 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     } catch (err) {
       log.warn({ err }, 'fiscal worker stale-claim sweep failed');
     }
+  }
+
+  /** First instant the range that numbered the document is in force, NaN when unknown. */
+  function numberingStartMs(row: FiscalRow): number {
+    const range = db
+      .select({ validFrom: fiscalNumberingResolutions.validFrom })
+      .from(fiscalDocuments)
+      .innerJoin(
+        fiscalNumberingResolutions,
+        and(
+          eq(fiscalNumberingResolutions.id, fiscalDocuments.resolutionId),
+          eq(fiscalNumberingResolutions.tenantId, row.tenantId)
+        )
+      )
+      .where(
+        and(
+          eq(fiscalDocuments.id, row.payload.fiscalDocumentId),
+          eq(fiscalDocuments.tenantId, row.tenantId)
+        )
+      )
+      .get();
+    return range ? validityBoundaryMs(range.validFrom, 'start') : Number.NaN;
   }
 
   function readDocument(tenantId: string, fiscalDocumentId: string) {
@@ -721,7 +753,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     const outageDeclared =
       payload.countryCode === 'CO' && readCoFiscalSettings(liveTenantSettings).dianOutageDeclared;
     const submissionUnconfirmed =
-      row.lastError !== null && !NEVER_SUBMITTED_CODES.has(row.lastError.details?.providerCode);
+      row.lastError !== null &&
+      row.lastError.details?.neverSubmitted !== true &&
+      !NEVER_SUBMITTED_CODES.has(row.lastError.details?.providerCode);
 
     // Dated by a clock that has since moved back, or read by one that is wrong now: signed now,
     // its two dates would not match.
@@ -810,6 +844,21 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
                   'FISCAL_CLOCK_SKEW_EXCEEDED',
                   'Local clock skew exceeds DIAN threshold; synchronize system clock before signing'
                 ),
+        };
+      }
+      const rangeStartMs = datedAhead ? numberingStartMs(row) : Number.NaN;
+      if (rangeStartMs > now()) {
+        // Its number is not authorized on the corrected date.
+        return {
+          ok: 'defer',
+          status: 'retrying',
+          nextRetryAt: new Date(rangeStartMs).toISOString(),
+          error:
+            row.lastError ??
+            waitingError(
+              'NUMBERING_NOT_EFFECTIVE',
+              'The numbering range of the document is not in force yet'
+            ),
         };
       }
       // Past the gate the clock is good enough to sign, so it is good enough to date the document.
@@ -943,6 +992,9 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
       return { ok: true, persist };
     } catch (err) {
       const failure = normalizeFiscalError(err, adapter.providerId);
+      if (!submissionUnconfirmed && PRE_SEND_CODES.has(failure.providerCode)) {
+        failure.details = { ...failure.details, neverSubmitted: true };
+      }
       // Nothing was sent, so this is not a new failure of the provider.
       if (offline && failure.recoverable) return waitForProvider();
       const nextProbeAt = offline ? null : noteFailure(row, adapter, err, failure);

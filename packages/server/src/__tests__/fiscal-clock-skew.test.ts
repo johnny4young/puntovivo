@@ -445,7 +445,7 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       toNumber: 1000,
       currentNumber: 0,
       technicalKey: null,
-      validFrom: new Date(Date.now() - 86_400_000).toISOString(),
+      validFrom: new Date(Date.now() - 365 * 86_400_000).toISOString(),
       validUntil: new Date(Date.now() + 365 * 86_400_000).toISOString(),
       status: 'active',
       isActive: true,
@@ -1947,6 +1947,73 @@ describe('CO clock skew end-to-end orchestration, recovery & settings router', (
       expect(issuedAt(inputs[1]!)).toBe(Math.floor(Date.now() / 1_000) * 1_000);
       expect(documentStatus(documentId)).toBe('accepted');
       expect(worker.getCircuitSnapshot(h.tenantId, 'mock-co').state).toBe('closed');
+    });
+
+    it.each([
+      { first: 'INCOMPLETE_ISSUER_FISCAL_PROFILE', sentBefore: false },
+      { first: 'INCOMPLETE_ISSUER_FISCAL_PROFILE', sentBefore: true },
+      { first: 'CONTINGENCY_NUMBER_TAKEN', sentBefore: false },
+    ])(
+      'un fallo local ($first) solo permite otra fecha si no hubo un envío antes ($sentBefore)',
+      async ({ first, sentBefore }) => {
+        const codes = [...(sentBefore ? ['SUBMISSION_UNCONFIRMED'] : []), first];
+        const inputs: FiscalAdapterIssueInput[] = [];
+        const pc = computer(async input => {
+          inputs.push(input);
+          const providerCode = codes[inputs.length - 1];
+          if (!providerCode) return accepted(input);
+          throw new FiscalProviderError('UNKNOWN', { message: 'not now', providerCode });
+        });
+        const h = await seedTenant();
+        pc.setAhead(24 * HOUR);
+        const documentId = await enqueueSale(h, 'CS-STEP-LOCAL');
+        const worker = pc.start();
+        for (const _ of codes) {
+          makeDue(documentId);
+          await pc.cycles(worker, h.tenantId, 1);
+        }
+        expect(inputs).toHaveLength(codes.length);
+
+        pc.setAhead(0);
+        makeDue(documentId);
+        await pc.cycles(worker, h.tenantId, 1);
+        if (sentBefore) {
+          expect(inputs).toHaveLength(codes.length);
+          expect(Date.parse(outboxRow(documentId).nextRetryAt!)).toBe(issuedAt(inputs[0]!));
+          return;
+        }
+        expect(inputs[1]!.submissionUnconfirmed).toBe(false);
+        expect(issuedAt(inputs[1]!)).toBe(Math.floor(Date.now() / 1_000) * 1_000);
+        expect(documentStatus(documentId)).toBe('accepted');
+      }
+    );
+
+    it('un documento con número de un rango que aún no rige espera el inicio del rango', async () => {
+      const inputs: FiscalAdapterIssueInput[] = [];
+      const pc = computer(async input => {
+        inputs.push(input);
+        return accepted(input);
+      });
+      const h = await seedTenant();
+      const validFrom = new Date(Date.now() + 10 * HOUR).toISOString();
+      getDatabase()
+        .update(fiscalNumberingResolutions)
+        .set({ validFrom })
+        .where(eq(fiscalNumberingResolutions.tenantId, h.tenantId))
+        .run();
+      pc.setAhead(12 * HOUR);
+      const documentId = await enqueueSale(h, 'CS-STEP-RANGE');
+      const worker = pc.start();
+
+      pc.setAhead(0);
+      await pc.cycles(worker, h.tenantId, 3);
+      expect(inputs).toHaveLength(0);
+      expect(outboxRow(documentId)).toMatchObject({ status: 'retrying', nextRetryAt: validFrom });
+
+      pc.skip(10 * HOUR);
+      await pc.cycles(worker, h.tenantId, 1);
+      expect(documentStatus(documentId)).toBe('accepted');
+      expect(issuedAt(inputs[0]!)).toBe(Math.floor(Date.now() / 1_000) * 1_000);
     });
 
     it('un envío sin confirmar espera la fecha que ya lleva y no la cambia', async () => {

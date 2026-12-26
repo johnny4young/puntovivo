@@ -193,7 +193,9 @@ conserva la pantalla activa.
   nunca se envió y una medición de la DIAN del último minuto confirma el reloj;
   si no, conserva su fecha y espera. Esa espera termina a más tardar en esa
   fecha, salvo que una medición guardada bloquee el reloj: entonces dura hasta
-  que termine el bloqueo, que tras un desfase excesivo exige una medición nueva.
+  que termine el bloqueo, que tras un desfase excesivo exige una medición nueva. Un
+  documento cuyo rango de numeración empieza después de la fecha corregida espera
+  ese inicio.
 - Las mutaciones de stock de compras y órdenes de inventario completan sus
   filas comerciales por negocio/sede, evidencia de auditoría, filas de outbox
   de sincronización, resultado canónico de repetición y éxito de idempotencia

@@ -178,7 +178,8 @@ display.
   measurement from the last minute confirms the clock; otherwise it keeps its
   date and waits. That wait ends at that date at the latest, unless a stored
   measurement blocks the clock: then it lasts until the block clears, which
-  after an excessive skew takes a new measurement.
+  after an excessive skew takes a new measurement. A document whose numbering
+  range starts after the corrected date waits for that start instead.
 - Purchase and inventory-order stock mutations finish their tenant/site-scoped
   business rows, audit evidence, sync outbox rows, canonical replay result, and
   idempotency success in one `BEGIN IMMEDIATE` transaction. A crash or replay
