@@ -23,6 +23,10 @@ describe(' product import report rows', () => {
       vatRateId: null,
       tracksStock: true,
       tracksLots: false,
+      sellByFraction: false,
+      sellByFractionSource: 'default' as const,
+      fractionStep: null,
+      fractionMinimum: null,
     };
     const preview = {
       dataMode: 'real',
@@ -90,6 +94,101 @@ describe(' product import report rows', () => {
       expect.objectContaining({ rowNumber: 4, status: 'skipped' }),
       expect.objectContaining({ rowNumber: 5, status: 'invalid' }),
       expect.objectContaining({ rowNumber: 6, status: 'failed' }),
+    ]);
+  });
+
+  it('marca como importada con novedades las advertencias de stock decimal y fraccionada sin unidad', () => {
+    const normalized = {
+      name: 'Tomate',
+      sku: 'tom-1',
+      description: null,
+      barcode: null,
+      unit: null,
+      unitId: null,
+      price: 4500,
+      price2: 0,
+      price3: 0,
+      cost: 3000,
+      stock: 12.5,
+      minStock: 0,
+      taxName: null,
+      taxRate: 0,
+      vatRateId: null,
+      tracksStock: true,
+      tracksLots: false,
+      sellByFraction: false,
+      sellByFractionSource: 'default' as const,
+      fractionStep: null,
+      fractionMinimum: null,
+    };
+    const preview = {
+      dataMode: 'real',
+      previewHash: 'hash',
+      summary: { total: 2, ready: 2, duplicates: 0, invalid: 0 },
+      rows: [
+        {
+          rowNumber: 2,
+          status: 'ready',
+          normalized: { ...normalized, sku: 'arr-und' },
+          issues: [{ code: 'decimal_stock_whole_unit', field: 'stock' }],
+        },
+        {
+          rowNumber: 3,
+          status: 'ready',
+          normalized: {
+            ...normalized,
+            sku: 'loy-peso',
+            sellByFraction: true,
+            sellByFractionSource: 'explicit',
+            fractionStep: 0.001,
+            fractionMinimum: 0.001,
+          },
+          issues: [{ code: 'fractional_without_unit', field: 'unit' }],
+        },
+      ],
+    } satisfies ProductImportPreview;
+    const report = {
+      dataMode: 'real',
+      importId: 'import-warn',
+      completedAt: '2026-07-15T12:00:00.000Z',
+      summary: {
+        total: 2,
+        imported: 2,
+        stockInitialized: 2,
+        skipped: 0,
+        invalid: 0,
+        failed: 0,
+        warnings: 2,
+      },
+      importedRows: [
+        {
+          rowNumber: 2,
+          productId: 'p-arr',
+          stockInitialized: true,
+          issues: [{ code: 'decimal_stock_whole_unit', field: 'stock' }],
+        },
+        {
+          rowNumber: 3,
+          productId: 'p-loy',
+          stockInitialized: true,
+          issues: [{ code: 'fractional_without_unit', field: 'unit' }],
+        },
+      ],
+      skippedRows: [],
+      failedRows: [],
+    } satisfies ProductImportReport;
+
+    expect(buildProductImportReportRows(preview, report)).toEqual([
+      expect.objectContaining({
+        rowNumber: 2,
+        status: 'importedWithWarnings',
+        issue: { code: 'decimal_stock_whole_unit', field: 'stock' },
+      }),
+      expect.objectContaining({
+        rowNumber: 3,
+        status: 'importedWithWarnings',
+        issue: { code: 'fractional_without_unit', field: 'unit' },
+      }),
     ]);
   });
 });

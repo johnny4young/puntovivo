@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   exportToCSV: vi.fn(),
   previewPending: false,
   importPending: false,
+  previewFailNext: false,
 }));
 
 const preview = {
@@ -35,11 +36,23 @@ const preview = {
         sku: 'IMP-001',
         description: null,
         barcode: null,
+        unit: null,
+        unitId: null,
         price: 12.5,
+        price2: 0,
+        price3: 0,
         cost: 8,
         stock: 4,
         minStock: 1,
+        taxName: null,
         taxRate: 19,
+        vatRateId: null,
+        tracksStock: true,
+        tracksLots: false,
+        sellByFraction: false,
+        sellByFractionSource: 'default' as const,
+        fractionStep: null,
+        fractionMinimum: null,
       },
       issues: [],
     },
@@ -51,11 +64,23 @@ const preview = {
         sku: '',
         description: null,
         barcode: null,
+        unit: null,
+        unitId: null,
         price: 0,
+        price2: 0,
+        price3: 0,
         cost: 0,
         stock: 0,
         minStock: 0,
+        taxName: null,
         taxRate: 0,
+        vatRateId: null,
+        tracksStock: true,
+        tracksLots: false,
+        sellByFraction: false,
+        sellByFractionSource: 'default' as const,
+        fractionStep: null,
+        fractionMinimum: null,
       },
       issues: [{ code: 'required' as const, field: 'sku' as const }],
     },
@@ -67,11 +92,23 @@ const preview = {
         sku: 'imp-001',
         description: null,
         barcode: null,
+        unit: null,
+        unitId: null,
         price: 10,
+        price2: 0,
+        price3: 0,
         cost: 6,
         stock: 0,
         minStock: 0,
+        taxName: null,
         taxRate: 0,
+        vatRateId: null,
+        tracksStock: true,
+        tracksLots: false,
+        sellByFraction: false,
+        sellByFractionSource: 'default' as const,
+        fractionStep: null,
+        fractionMinimum: null,
       },
       issues: [{ code: 'duplicate_file_sku' as const, field: 'sku' as const }],
     },
@@ -101,9 +138,17 @@ vi.mock('@/lib/trpc', () => ({
     }),
     launchMigration: {
       previewProducts: {
-        useMutation: (options: { onSuccess: (result: typeof preview) => void }) => ({
+        useMutation: (options: {
+          onSuccess: (result: typeof preview) => void;
+          onError?: (error: unknown) => void;
+        }) => ({
           mutate: (input: unknown) => {
             mocks.previewMutate(input);
+            if (mocks.previewFailNext) {
+              mocks.previewFailNext = false;
+              options.onError?.(new Error('Preview failed'));
+              return;
+            }
             options.onSuccess(preview);
           },
           isPending: mocks.previewPending,
@@ -198,6 +243,7 @@ describe(' through  DataImportPage', () => {
     vi.clearAllMocks();
     mocks.previewPending = false;
     mocks.importPending = false;
+    mocks.previewFailNext = false;
     for (const invalidate of [
       mocks.invalidateProducts,
       mocks.invalidateStock,
@@ -520,5 +566,50 @@ describe(' through  DataImportPage', () => {
 
     await user.upload(screen.getByLabelText('Choose CSV or Excel'), sameCsv);
     expect(await screen.findByText('repeat.csv')).toBeInTheDocument();
+  });
+
+  it('reinicia la confirmación real al cambiar venta fraccionada y revierte el cambio si falla la nueva vista previa', async () => {
+    const user = userEvent.setup();
+    render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Real business data/ }));
+
+    const file = new File(
+      ['Name,SKU,Price\nLaunch coffee,IMP-001,12.50\n'],
+      'fraction-toggle.csv',
+      {
+        type: 'text/csv',
+      }
+    );
+    await user.upload(screen.getByLabelText('Choose CSV or Excel'), file);
+    await user.click(screen.getByRole('button', { name: 'Validate and preview' }));
+
+    const confirmCheckbox = screen.getByLabelText(
+      /I confirm that this file contains real business data/
+    );
+    await user.click(confirmCheckbox);
+    expect(confirmCheckbox).toBeChecked();
+
+    // Failing re-preview rolls back overrides and resets confirmation
+    mocks.previewFailNext = true;
+    const row2Toggle = within(screen.getByTestId('data-import-preview-row-2')).getByRole(
+      'checkbox'
+    );
+    await user.click(row2Toggle);
+    expect(confirmCheckbox).not.toBeChecked();
+    expect(mocks.toastError).toHaveBeenCalledOnce();
+
+    // Confirming and importing after rollback must send the original un-overridden rows
+    await user.click(confirmCheckbox);
+    await user.click(screen.getByRole('button', { name: 'Import 1 ready row' }));
+    expect(mocks.importMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        rows: [
+          {
+            rowNumber: 2,
+            values: { name: 'Launch coffee', sku: 'IMP-001', price: '12.50' },
+          },
+        ],
+      })
+    );
   });
 });

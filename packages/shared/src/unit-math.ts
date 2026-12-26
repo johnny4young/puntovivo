@@ -9,6 +9,27 @@ const DEFAULT_QUANTITY_DECIMALS = 3;
  */
 export const MIN_OPERATIONAL_QUANTITY = 0.001;
 
+/** Floating-point alignment tolerance; accepts 0.1+0.2 drift while rejecting out-of-step quantities. */
+export const FRACTION_EPSILON = 1e-9;
+
+/** True when a finite quantity represents a whole number within floating-point tolerance. */
+export function isWholeQuantity(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value - Math.round(value)) < FRACTION_EPSILON;
+}
+
+/** True when a finite quantity is an integer multiple of a finite positive step. */
+export function isFractionStepAligned(value: number, step: number): boolean {
+  if (!Number.isFinite(value) || !Number.isFinite(step) || step <= 0) {
+    return false;
+  }
+  const ratio = value / step;
+  if (!Number.isFinite(ratio)) {
+    return false;
+  }
+  const tolerance = Math.max(FRACTION_EPSILON, Math.abs(ratio) * 64 * Number.EPSILON);
+  return Math.abs(ratio - Math.round(ratio)) < tolerance;
+}
+
 /**
  * Resolve a sold/received quantity into its base-unit stock quantity.
  * Domain callers translate the RangeError into their transport-specific code.

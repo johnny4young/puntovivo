@@ -1,11 +1,9 @@
+import {
+  FRACTION_EPSILON,
+  isFractionStepAligned,
+  isWholeQuantity,
+} from '@puntovivo/shared/unit-math';
 import { throwServerError } from '../lib/errorCodes.js';
-
-/**
- * Epsilon used to compare floating-point fraction alignment. Chosen so that
- * `0.1 + 0.2` style drift (~1e-16) always compares equal while genuinely
- * out-of-step values (>= 1e-6 of a unit) are rejected.
- */
-const FRACTION_EPSILON = 1e-9;
 
 export interface FractionPolicy {
   sellByFraction: boolean;
@@ -23,15 +21,6 @@ export interface FractionPolicyInput {
 
 interface QuantityPolicyProduct extends FractionPolicy {
   name: string;
-}
-
-function isStepAligned(quantity: number, step: number): boolean {
-  const ratio = quantity / step;
-  return Math.abs(ratio - Math.round(ratio)) < FRACTION_EPSILON;
-}
-
-function isWholeQuantity(quantity: number): boolean {
-  return Math.abs(quantity - Math.round(quantity)) < FRACTION_EPSILON;
 }
 
 function isPositiveFinite(value: number | null | undefined): value is number {
@@ -95,7 +84,7 @@ export function resolveFractionPolicy(
     });
   }
 
-  if (!isStepAligned(fractionMinimum, fractionStep)) {
+  if (!isFractionStepAligned(fractionMinimum, fractionStep)) {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
       errorCode: 'PRODUCT_FRACTION_MINIMUM_NOT_ALIGNED',
@@ -123,7 +112,7 @@ export function assertSaleQuantityAllowed(quantity: number, product: QuantityPol
   }
 
   if (!product.sellByFraction) {
-    if (!isWholeQuantity(quantity)) {
+    if (quantity < 1 - FRACTION_EPSILON || !isWholeQuantity(quantity)) {
       throwServerError({
         trpcCode: 'BAD_REQUEST',
         errorCode: 'SALE_QUANTITY_NOT_WHOLE',
@@ -145,7 +134,8 @@ export function assertSaleQuantityAllowed(quantity: number, product: QuantityPol
     });
   }
 
-  if (quantity + FRACTION_EPSILON < fractionMinimum) {
+  const minEps = Math.min(FRACTION_EPSILON, fractionMinimum * 1e-6, fractionStep * 1e-6);
+  if (quantity + minEps < fractionMinimum) {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
       errorCode: 'SALE_QUANTITY_BELOW_MINIMUM',
@@ -154,7 +144,7 @@ export function assertSaleQuantityAllowed(quantity: number, product: QuantityPol
     });
   }
 
-  if (!isStepAligned(quantity, fractionStep)) {
+  if (!isFractionStepAligned(quantity, fractionStep)) {
     throwServerError({
       trpcCode: 'BAD_REQUEST',
       errorCode: 'SALE_QUANTITY_NOT_ALIGNED',

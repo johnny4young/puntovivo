@@ -27,6 +27,7 @@ const CASES: Array<{
       stock: '18',
       minStock: '4',
       tracksStock: 'Y',
+      sellByFraction: 'N',
     },
   },
   {
@@ -134,5 +135,21 @@ describe('product import source profiles', () => {
       sku: 'SKU',
       price: 'Price',
     });
+  });
+
+  it('mapea filas mixtas de Loyverse con Sold by weight en Y y N', async () => {
+    const csv = [
+      'Handle,SKU,Name,Price,Cost,Barcode,Sold by weight,Track stock,In stock,Low stock',
+      'tomate,loy-tom-a,Tomate chonto,4500,3000,7701234567897,Y,Y,12.5,2',
+      'arroz,loy-arr-b,Arroz bolsa,3200,2200,,N,Y,10,2',
+    ].join('\n');
+    const parsed = await parseImportFile(new File([csv], 'loyverse-mix.csv', { type: 'text/csv' }));
+    expect(detectProductImportProfile(parsed.headers)).toBe('loyverse-items-en-v1');
+    const mapping = buildProductImportProfileMapping(parsed.headers, 'loyverse-items-en-v1');
+    expect(mapping.sellByFraction).toBe('Sold by weight');
+
+    const rows = mapProductImportRows(parsed, mapping);
+    expect(rows[0]?.values.sellByFraction).toBe('Y');
+    expect(rows[1]?.values.sellByFraction).toBe('N');
   });
 });

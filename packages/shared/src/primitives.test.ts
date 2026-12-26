@@ -8,7 +8,14 @@ import {
   SALES_ROLES,
   USER_ROLES,
 } from './roles.ts';
-import { formatQuantity, normalizedQuantity, roundQuantity } from './unit-math.ts';
+import {
+  FRACTION_EPSILON,
+  formatQuantity,
+  isFractionStepAligned,
+  isWholeQuantity,
+  normalizedQuantity,
+  roundQuantity,
+} from './unit-math.ts';
 import { UNIT_DIMENSIONS } from './units.ts';
 
 function referenceRoundMoney(value: number): number {
@@ -90,6 +97,22 @@ describe('shared unit contract', () => {
       'time',
       'other',
     ]);
+  });
+
+  it('valida cantidades enteras y alineación de pasos fraccionados con tolerancia flotante', () => {
+    assert.equal(FRACTION_EPSILON, 1e-9);
+    assert.equal(isWholeQuantity(3), true);
+    assert.equal(isWholeQuantity(0.1 + 0.2 + 0.7), true);
+    assert.equal(isWholeQuantity(12.5), false);
+    assert.equal(isWholeQuantity(Number.NaN), false);
+    assert.equal(isWholeQuantity(Number.POSITIVE_INFINITY), false);
+
+    assert.equal(isFractionStepAligned(0.3, 0.1), true);
+    assert.equal(isFractionStepAligned(0.1 + 0.2, 0.1), true);
+    assert.equal(isFractionStepAligned(0.3, 0.25), false);
+    assert.equal(isFractionStepAligned(0.5, 0), false);
+    assert.equal(isFractionStepAligned(Number.NaN, 0.1), false);
+    assert.equal(isFractionStepAligned(0.5, Number.POSITIVE_INFINITY), false);
   });
 });
 

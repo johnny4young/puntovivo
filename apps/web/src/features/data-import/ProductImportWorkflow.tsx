@@ -57,7 +57,28 @@ const TEMPLATE_KEYS = [
   'taxRate',
   'tracksStock',
   'tracksLots',
+  'sellByFraction',
 ] as const;
+
+type MappedProductRow = ReturnType<typeof mapProductImportRows>[number];
+
+function applyFractionOverrides(
+  rows: MappedProductRow[],
+  overrides: Record<number, boolean>
+): MappedProductRow[] {
+  if (Object.keys(overrides).length === 0) return rows;
+  return rows.map(row => {
+    const override = overrides[row.rowNumber];
+    if (override === undefined) return row;
+    return {
+      ...row,
+      values: {
+        ...row.values,
+        sellByFraction: override ? 'true' : 'false',
+      },
+    };
+  });
+}
 interface ProductImportWorkflowProps {
   dataMode: LaunchImportDataMode;
   onBusyChange?: (busy: boolean) => void;
@@ -77,18 +98,34 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
   const [isParsing, setIsParsing] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [confirmedRealData, setConfirmedRealData] = useState(false);
+  const [sellByFractionOverrides, setSellByFractionOverrides] = useState<Record<number, boolean>>(
+    {}
+  );
+  const previousOverridesRef = useRef<Record<number, boolean> | null>(null);
   const mappedRows = useMemo(
     () => (file && mapping ? mapProductImportRows(file, mapping) : []),
     [file, mapping]
   );
+  const effectiveRows = useMemo(
+    () => applyFractionOverrides(mappedRows, sellByFractionOverrides),
+    [mappedRows, sellByFractionOverrides]
+  );
+  const showPreviewError = onErrorToast(toast, t, {
+    titleKey: 'dataImport:toast.previewError',
+  });
   const previewMutation = trpc.launchMigration.previewProducts.useMutation({
     onSuccess: result => {
+      previousOverridesRef.current = null;
       setPreview(result);
       setReport(null);
     },
-    onError: onErrorToast(toast, t, {
-      titleKey: 'dataImport:toast.previewError',
-    }),
+    onError: error => {
+      if (previousOverridesRef.current !== null) {
+        setSellByFractionOverrides(previousOverridesRef.current);
+        previousOverridesRef.current = null;
+      }
+      showPreviewError(error);
+    },
   });
   const importMutation = trpc.launchMigration.importProducts.useMutation({
     onSuccess: async result => {
@@ -118,6 +155,8 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
     setPreview(null);
     setReport(null);
     setConfirmedRealData(false);
+    setSellByFractionOverrides({});
+    previousOverridesRef.current = null;
     previewMutation.reset();
     importMutation.reset();
   };
@@ -151,12 +190,38 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
   };
   const handlePreview = () => {
     if (!file || !mapping || !hasRequiredProductMapping(mapping)) return;
+    previousOverridesRef.current = null;
     previewMutation.mutate({
       dataMode,
       sourceName: file.sourceName,
       decimalFormat,
-      rows: mappedRows,
+      rows: effectiveRows,
     });
+  };
+  const submitFractionOverrides = (nextOverrides: Record<number, boolean>) => {
+    if (!file || !mapping || !hasRequiredProductMapping(mapping) || isBusy) return;
+    previousOverridesRef.current = sellByFractionOverrides;
+    setSellByFractionOverrides(nextOverrides);
+    setConfirmedRealData(false);
+    previewMutation.mutate({
+      dataMode,
+      sourceName: file.sourceName,
+      decimalFormat,
+      rows: applyFractionOverrides(mappedRows, nextOverrides),
+    });
+  };
+  const handleToggleSellByFraction = (rowNumber: number, sellByFraction: boolean) => {
+    submitFractionOverrides({ ...sellByFractionOverrides, [rowNumber]: sellByFraction });
+  };
+  const handleDisableInferredFractions = () => {
+    if (!preview) return;
+    const nextOverrides: Record<number, boolean> = { ...sellByFractionOverrides };
+    for (const row of preview.rows) {
+      if (row.normalized.sellByFraction && row.normalized.sellByFractionSource === 'inferred') {
+        nextOverrides[row.rowNumber] = false;
+      }
+    }
+    submitFractionOverrides(nextOverrides);
   };
   const handleImport = () => {
     if (!file || !preview || dataMode !== 'real' || !confirmedRealData) return;
@@ -165,7 +230,7 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
       dataMode,
       sourceName: file.sourceName,
       decimalFormat,
-      rows: mappedRows,
+      rows: effectiveRows,
       previewHash: preview.previewHash,
     });
   };
@@ -294,6 +359,7 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
           taxRate: '19',
           tracksStock: t('dataImport:boolean.yes'),
           tracksLots: t('dataImport:boolean.no'),
+          sellByFraction: t('dataImport:boolean.no'),
         },
       ],
       columns,
@@ -389,10 +455,13 @@ export function ProductImportWorkflow({ dataMode, onBusyChange }: ProductImportW
           confirmedRealData={confirmedRealData}
           dataMode={dataMode}
           importing={importMutation.isPending}
+          updating={previewMutation.isPending}
           completed={Boolean(report)}
           onImport={handleImport}
           onDownloadIssues={handleDownloadIssues}
           onConfirmRealData={setConfirmedRealData}
+          onToggleSellByFraction={handleToggleSellByFraction}
+          onDisableInferredFractions={handleDisableInferredFractions}
         />
       ) : null}
 

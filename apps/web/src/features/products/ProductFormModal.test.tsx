@@ -883,4 +883,33 @@ describe('ProductFormModal — AI category suggestion', () => {
     ).toBeVisible();
     expect(onSubmitMock).not.toHaveBeenCalled();
   });
+
+  it('mantiene visible la sección de venta fraccionada al desmarcar y volver a marcar en un producto sin seguimiento de inventario', async () => {
+    renderModal({
+      mode: 'edit',
+      templateVertical: null,
+      product: createMockProduct({
+        tracksStock: false,
+        stock: 0,
+        sellByFraction: true,
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      }),
+    });
+
+    const fractionToggle = screen.getByRole('checkbox', { name: 'Allow fractional sales' });
+    expect(fractionToggle).toBeChecked();
+
+    await act(async () => {
+      fireEvent.click(fractionToggle);
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('checkbox', { name: 'Allow fractional sales' })).not.toBeChecked();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Allow fractional sales' }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('checkbox', { name: 'Allow fractional sales' })).toBeChecked();
+  });
 });

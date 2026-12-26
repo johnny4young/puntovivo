@@ -18,6 +18,7 @@ export const PRODUCT_IMPORT_FIELDS = [
   'taxRate',
   'tracksStock',
   'tracksLots',
+  'sellByFraction',
 ] as const;
 
 export type ProductImportField = (typeof PRODUCT_IMPORT_FIELDS)[number];
@@ -65,6 +66,18 @@ const HEADER_ALIASES: Record<ProductImportField, readonly string[]> = {
     'controlar lotes',
     'controlar lotes y vencimientos',
     'lotes',
+  ],
+  sellByFraction: [
+    'sold by weight',
+    'sell by weight',
+    'sell by fraction',
+    'fractional sales',
+    'se vende por peso',
+    'venta por peso',
+    'por peso',
+    'venta fraccionada',
+    'permitir venta fraccionada',
+    'fraccionable',
   ],
 };
 

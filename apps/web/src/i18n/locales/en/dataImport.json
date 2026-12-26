@@ -1,7 +1,7 @@
 {
   "kicker": "Launch migration",
   "title": "Import data",
-  "description": "Bring initial products, customers, suppliers, customer receivables, register opening cash, and fiscal profiles into Puntovivo with reviewable imports isolated to your business.",
+  "description": "Import products, customers, suppliers, receivables, register opening cash, and fiscal profiles with preview, isolated to your business.",
   "safety": {
     "kicker": "Import safety",
     "title": "Choose how this file will be used",
@@ -25,7 +25,7 @@
     "realConfirmation": "I confirm that this file contains real business data and that I have a current restore point.",
     "rollback": {
       "title": "Create a restore point before importing",
-      "description": "In the Desktop app, create an encrypted database backup before committing real data. Keep the final report and import ID so the batch remains traceable in the audit log.",
+      "description": "In Desktop, create an encrypted backup before committing real data and keep the report and import ID for audit.",
       "scopeWarning": "There is no one-click batch undo. Restoring the backup replaces the whole local database and also removes every sale, setting, or other change made after that restore point.",
       "openBackup": "Open backup settings",
       "openAudit": "Open audit log"
@@ -62,7 +62,10 @@
       "kicker": "Step 3",
       "title": "Review before importing",
       "description": "Puntovivo revalidates every row on the server and skips existing or repeated SKUs and barcodes.",
-      "onlyIssues": "Show only rows with problems ({{count}})"
+      "onlyIssues": "Show only rows with problems ({{count}})",
+      "onlyInferredFractions": "Proposed only ({{count}})",
+      "fractionProposalBanner": "Proposed (0.001): {{count}}. Keep packaged goods or price-encoded barcode items as whole units.",
+      "disableInferredFractions": "Set whole units"
     }
   },
   "fields": {
@@ -80,7 +83,8 @@
     "taxName": "Tax name",
     "taxRate": "Tax rate",
     "tracksStock": "Tracks inventory",
-    "tracksLots": "Track lots and expiry"
+    "tracksLots": "Track lots and expiry",
+    "sellByFraction": "Sold by weight"
   },
   "decimalFormats": {
     "auto": "Detect automatically",
@@ -127,6 +131,8 @@
     "service_requires_zero_stock": "A service item cannot carry opening stock",
     "service_tracking_conflict": "A service item cannot track lots or expiry",
     "lot_tracking_requires_zero_stock": "Opening stock must be zero when lot tracking is enabled; receive the first lot after import",
+    "decimal_stock_whole_unit": "Decimal stock on whole units",
+    "fractional_without_unit": "No unit of measure; assign weight for scales or weight barcodes",
     "duplicate_file_sku": "SKU is repeated in this file",
     "duplicate_existing_sku": "SKU already exists in this business",
     "duplicate_file_barcode": "Barcode is repeated in this file",
@@ -149,7 +155,9 @@
     "noIssues": "No issues",
     "emptyValue": "—",
     "issueFormat": "{{field}}: {{issue}}",
-    "previewLimit": "Showing the first 100 of {{count}} rows. The summary and import include every row."
+    "previewLimit": "Showing the first 100 of {{count}} rows. The summary and import include every row.",
+    "fractionProposed": "Proposed",
+    "fractionWhole": "Whole"
   },
   "report": {
     "kicker": "Completed",
@@ -441,7 +449,7 @@
     "label": "Source format",
     "detected": "Tested header profile detected",
     "reviewRequired": "Manual review required",
-    "boundary": "The committed redacted fixtures are UTF-8 CSV files. CSV or XLSX files with the same tested headers use the same mapping. Profiles do not connect to, synchronize with, or certify any third-party platform. If required headers change, use the generic mapping and review every column.",
+    "boundary": "Profiles only map known headers (they do not connect or sync external platforms). If headers change, use the generic mapping.",
     "options": {
       "generic": "Generic CSV or Excel — manual mapping",
       "loyverse-items-en-v1": "Loyverse items CSV — English headers v1",

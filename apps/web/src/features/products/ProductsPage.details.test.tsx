@@ -190,26 +190,27 @@ vi.mock('@/lib/trpc', async () => ({
       },
       create: { useMutation: () => ({ mutateAsync: vi.fn(), reset: vi.fn() }) },
       update: {
-        useMutation: (options: {
+        useMutation: (options?: {
           onSuccess?: (data: unknown, variables: { id: string }) => Promise<void>;
         }) => {
-          updateMutationOptionsRef.current = options;
+          if (options) updateMutationOptionsRef.current = options;
           return { mutateAsync: vi.fn(), reset: vi.fn() };
         },
       },
       delete: {
-        useMutation: (options: {
+        useMutation: (options?: {
           onSuccess?: (data: unknown, variables: { id: string }) => Promise<void>;
           onError?: (error: unknown) => void;
         }) => {
-          deleteMutationOptionsRef.current = options;
+          if (options) deleteMutationOptionsRef.current = options;
           return {
             isPending: false,
+            mutateAsync: vi.fn(),
             // Mirrors TanStack's mutate: failures reach onError, never the caller.
             mutate: (variables: { id: string }) => {
               void Promise.resolve(deleteResultMock(variables)).then(
-                () => options.onSuccess?.(undefined, variables),
-                error => options.onError?.(error)
+                () => options?.onSuccess?.(undefined, variables),
+                error => options?.onError?.(error)
               );
             },
           };
@@ -943,5 +944,101 @@ describe('ProductsPage default column set', () => {
     fireEvent.click(toggle);
     fireEvent.click(toggle);
     expect(profitMarginUseQueryMock).toHaveBeenLastCalledWith(openedWindow, expect.anything());
+  });
+
+  it('deshabilita la selección mientras hay placeholderData y no monta la barra con 0 seleccionados tras desactivar una fila', async () => {
+    const user = userEvent.setup();
+    productsListUseQueryMock.mockReturnValue({
+      data: { items: [product], page: 1, perPage: 50, totalItems: 1, totalPages: 1 },
+      isSuccess: true,
+      isLoading: false,
+      isPlaceholderData: true,
+      error: null,
+    });
+    const view = render(<ProductsPage />);
+
+    expect(screen.getByTestId('products-select-all-page')).toBeDisabled();
+    expect(screen.getByTestId(`products-select-${product.sku}`)).toBeDisabled();
+
+    productsListUseQueryMock.mockReturnValue({
+      data: { items: [product], page: 1, perPage: 50, totalItems: 1, totalPages: 1 },
+      isSuccess: true,
+      isLoading: false,
+      isPlaceholderData: false,
+      error: null,
+    });
+    view.rerender(<ProductsPage />);
+
+    await user.click(screen.getByTestId(`products-select-${product.sku}`));
+    expect(screen.getByTestId('products-bulk-count')).toHaveTextContent('1 selected');
+
+    // Single-row archive prunes the deleted ID from selection
+    await act(async () => {
+      await deleteMutationOptionsRef.current?.onSuccess?.(undefined, { id: product.id });
+    });
+    expect(screen.queryByTestId('products-bulk-bar')).not.toBeInTheDocument();
+  });
+
+  it('usa displayProducts para la barra masiva en modo de búsqueda semántica', async () => {
+    const user = userEvent.setup();
+    const semanticOnlyProduct = {
+      ...product,
+      id: 'p-sem-99',
+      name: 'Café Molido Especial',
+      sku: 'SEM-099',
+      similarity: 0.92,
+    };
+    useIsModuleActiveMock.mockReturnValue(true);
+    useModulesSnapshotMock.mockReturnValue({
+      modules: { 'semantic-search': true },
+      isLoading: false,
+      isPlaceholder: false,
+    });
+    semanticSearchUseQueryMock.mockReturnValue({
+      data: { mode: 'semantic', results: [semanticOnlyProduct] },
+      isFetching: false,
+    });
+    productsListUseQueryMock.mockReturnValue({
+      data: { items: [product], page: 1, perPage: 50, totalItems: 1, totalPages: 1 },
+      isSuccess: true,
+      isLoading: false,
+      isPlaceholderData: false,
+      error: null,
+    });
+
+    render(<ProductsPage />);
+    fireEvent.click(screen.getByRole('switch', { name: 'Smart search' }));
+    fireEvent.change(
+      screen.getByPlaceholderText('Combine text and meaning (e.g. coffee for brewing)'),
+      { target: { value: 'molido' } }
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId(`products-select-${semanticOnlyProduct.sku}`)).toBeInTheDocument()
+    );
+
+    await user.click(screen.getByTestId(`products-select-${semanticOnlyProduct.sku}`));
+    expect(screen.getByTestId('products-bulk-count')).toHaveTextContent('1 selected');
+  });
+
+  it('limpia la selección al retroceder de página cuando page supera lastPage', async () => {
+    const user = userEvent.setup();
+    let total = 65;
+    productsListUseQueryMock.mockImplementation(({ page }: { page: number }) => ({
+      data: cataloguePage(total, page),
+      isSuccess: true,
+      isFetching: false,
+      isPlaceholderData: false,
+      isLoading: false,
+      error: null,
+    }));
+    const view = render(<ProductsPage />);
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    await user.click(screen.getByTestId('products-select-CAT-050'));
+    expect(screen.getByTestId('products-bulk-count')).toHaveTextContent('1 selected');
+
+    total = 10;
+    view.rerender(<ProductsPage />);
+    expect(screen.queryByTestId('products-bulk-bar')).not.toBeInTheDocument();
   });
 });

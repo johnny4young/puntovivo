@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { nanoid } from 'nanoid';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
-import { users } from '../db/schema.js';
+import { tenants, units, users } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 
@@ -183,5 +184,59 @@ describe('Units tRPC Router', () => {
         details: { abbreviation: 'UCF' },
       },
     });
+  });
+
+  it('infiere dimensión de longitud y código MTR al crear MT y respeta un override explícito', async () => {
+    const db = getDatabase();
+    const freshTenantId = nanoid();
+    const freshTenantId2 = nanoid();
+    await db.insert(tenants).values([
+      {
+        id: freshTenantId,
+        name: 'Tenant MT default',
+        slug: `mt-default-${freshTenantId}`,
+        defaultCurrencyCode: 'COP',
+        isActive: true,
+      },
+      {
+        id: freshTenantId2,
+        name: 'Tenant MT override',
+        slug: `mt-override-${freshTenantId2}`,
+        defaultCurrencyCode: 'COP',
+        isActive: true,
+      },
+    ]);
+
+    try {
+      const baseCtx = createTestContext();
+      const caller1 = appRouter.createCaller({
+        ...baseCtx,
+        tenantId: freshTenantId,
+        user: { ...baseCtx.user!, tenantId: freshTenantId },
+      });
+      const mt = await caller1.units.create({
+        name: 'Metro lineal',
+        abbreviation: 'MT',
+        isActive: true,
+      });
+      expect(mt.dimension).toBe('length');
+      expect(mt.standardCode).toBe('MTR');
+
+      const caller2 = appRouter.createCaller({
+        ...baseCtx,
+        tenantId: freshTenantId2,
+        user: { ...baseCtx.user!, tenantId: freshTenantId2 },
+      });
+      const mtOverride = await caller2.units.create({
+        name: 'Modulo tecnico',
+        abbreviation: 'MT',
+        dimension: 'count',
+        isActive: true,
+      });
+      expect(mtOverride.dimension).toBe('count');
+    } finally {
+      await db.delete(units).where(eq(units.tenantId, freshTenantId)).run();
+      await db.delete(units).where(eq(units.tenantId, freshTenantId2)).run();
+    }
   });
 });

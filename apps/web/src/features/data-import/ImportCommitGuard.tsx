@@ -7,6 +7,7 @@ interface ImportCommitGuardProps {
   confirmed: boolean;
   dataMode: LaunchImportDataMode;
   importing: boolean;
+  updating?: boolean;
   onConfirm: (confirmed: boolean) => void;
   onImport: () => void;
   ready: number;
@@ -16,6 +17,7 @@ export function ImportCommitGuard({
   confirmed,
   dataMode,
   importing,
+  updating = false,
   onConfirm,
   onImport,
   ready,
@@ -40,7 +42,7 @@ export function ImportCommitGuard({
           type="checkbox"
           className="mt-1 h-4 w-4 rounded border-warning-400 text-primary-600 focus:ring-primary-500"
           checked={confirmed}
-          disabled={importing || completed || ready === 0}
+          disabled={importing || updating || completed || ready === 0}
           onChange={event => onConfirm(event.target.checked)}
         />
         <span>{t('safety.realConfirmation')}</span>
@@ -48,7 +50,7 @@ export function ImportCommitGuard({
       <Button
         type="button"
         className="ml-auto"
-        disabled={!confirmed || importing || completed || ready === 0}
+        disabled={!confirmed || importing || updating || completed || ready === 0}
         onClick={onImport}
         variant="primary"
       >

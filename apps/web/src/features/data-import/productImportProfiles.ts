@@ -48,6 +48,7 @@ export const PRODUCT_IMPORT_PROFILES: readonly ProductImportProfile[] = [
       stock: 'In stock',
       minStock: 'Low stock',
       tracksStock: 'Track stock',
+      sellByFraction: 'Sold by weight',
     },
   },
   {

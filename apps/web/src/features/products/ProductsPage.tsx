@@ -150,6 +150,7 @@ export function ProductsPage() {
     page > lastPage
   ) {
     setPageSelection({ search, mode, page: lastPage });
+    setSelectedIds(new Set());
   }
 
   const categoriesQuery = trpc.categories.tree.useQuery();
@@ -227,6 +228,12 @@ export function ProductsPage() {
         utils.products.list.invalidate(),
         utils.products.getById.invalidate({ id }),
       ]);
+      setSelectedIds(current => {
+        if (!current.has(id)) return current;
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
       setProductToDelete(null);
       toast.success({ title: t('toast.deactivated') });
     },
@@ -370,13 +377,52 @@ export function ProductsPage() {
     setDeleteOpener(opener);
     setProductToDelete(product);
   }, []);
-  const toggleSelected = useCallback((id: string) => {
+  const isSelectionBusy = !semantic.semanticIsActive && Boolean(productsQuery.isPlaceholderData);
+  const toggleSelected = useCallback(
+    (id: string) => {
+      if (isSelectionBusy) return;
+      setSelectedIds(current => {
+        const next = new Set(current);
+        if (!next.delete(id)) next.add(id);
+        return next;
+      });
+    },
+    [isSelectionBusy]
+  );
+  const selectableProducts = useMemo(
+    () => products.filter(product => product.catalogType !== 'variant_parent'),
+    [products]
+  );
+  const selectedProducts = useMemo(
+    () =>
+      displayProducts.filter(
+        product => product.catalogType !== 'variant_parent' && selectedIds.has(product.id)
+      ),
+    [displayProducts, selectedIds]
+  );
+  const selectedSelectableCount = useMemo(
+    () => selectableProducts.filter(product => selectedIds.has(product.id)).length,
+    [selectableProducts, selectedIds]
+  );
+  const allPageSelected =
+    selectableProducts.length > 0 && selectedSelectableCount === selectableProducts.length;
+  const somePageSelected = selectedSelectableCount > 0 && !allPageSelected;
+  const toggleAllPage = useCallback(() => {
+    if (isSelectionBusy) return;
     setSelectedIds(current => {
       const next = new Set(current);
-      if (!next.delete(id)) next.add(id);
+      if (allPageSelected) {
+        for (const product of selectableProducts) {
+          next.delete(product.id);
+        }
+      } else {
+        for (const product of selectableProducts) {
+          next.add(product.id);
+        }
+      }
       return next;
     });
-  }, []);
+  }, [allPageSelected, isSelectionBusy, selectableProducts]);
   const columns = useMemo(
     () =>
       productsColumns(
@@ -387,7 +433,21 @@ export function ProductsPage() {
         canDelete,
         semantic.semanticIsActive,
         marginByProduct,
-        canManage ? { selectedIds, onToggle: toggleSelected } : null
+        canManage
+          ? {
+              selectedIds,
+              onToggle: toggleSelected,
+              selectionDisabled: isSelectionBusy,
+              ...(semantic.semanticIsActive
+                ? {}
+                : {
+                    allPageSelected,
+                    somePageSelected,
+                    selectAllDisabled: isSelectionBusy || selectableProducts.length === 0,
+                    onToggleAllPage: toggleAllPage,
+                  }),
+            }
+          : null
       ),
     [
       handleOpenDetails,
@@ -399,6 +459,11 @@ export function ProductsPage() {
       marginByProduct,
       selectedIds,
       toggleSelected,
+      isSelectionBusy,
+      allPageSelected,
+      somePageSelected,
+      selectableProducts.length,
+      toggleAllPage,
     ]
   );
   const handleCloseDetails = () => setDetailsProduct(null);
@@ -516,14 +581,12 @@ export function ProductsPage() {
                 }}
               />
             )}
-            {canManage && selectedIds.size > 0 && (
+            {canManage && !isSelectionBusy && selectedProducts.length > 0 && (
               <ProductBulkBar
-                selected={products.filter(product => selectedIds.has(product.id))}
+                selected={selectedProducts}
                 categories={categoriesQuery.data?.items ?? []}
                 canArchive={canDelete}
-                onPrintLabels={() =>
-                  setLabelsProducts(products.filter(product => selectedIds.has(product.id)))
-                }
+                onPrintLabels={() => setLabelsProducts(selectedProducts)}
                 onDone={() => setSelectedIds(new Set())}
               />
             )}

@@ -344,11 +344,30 @@
     "archive": "Archive",
     "clear": "Clear",
     "selectRow": "Select {{name}}",
+    "selectAllPage": "Select all on this page",
     "done_one": "{{count}} product updated",
     "done_other": "{{count}} products updated",
+    "doneWithSkipped_one": "{{count}} product updated ({{skipped}} skipped because fractional sales are already enabled)",
+    "doneWithSkipped_other": "{{count}} products updated ({{skipped}} skipped because fractional sales are already enabled)",
     "partial": "{{done}} updated, {{failed}} could not change. Refresh and try again.",
     "archiveTitle_one": "Archive {{count}} product?",
     "archiveTitle_other": "Archive {{count}} products?",
-    "archiveMessage": "They stop appearing in sales. Their history stays."
+    "archiveMessage": "They stop appearing in sales. Their history stays.",
+    "fraction": {
+      "button": "Fractional sales",
+      "modalTitle_one": "Fractional sales ({{count}} product)",
+      "modalTitle_other": "Fractional sales ({{count}} products)",
+      "modeLabel": "Fractional sales mode",
+      "modeEnable": "Enable fractional sales",
+      "modeDisable": "Whole units only",
+      "confirm": "Apply",
+      "disableMessage": "Selected products will return to whole-unit sales only.",
+      "skippedExisting_one": "{{count}} product already allows fractional sales and will be skipped to preserve its current policy.",
+      "skippedExisting_other": "{{count}} products already allow fractional sales and will be skipped to preserve their current policy.",
+      "allAlreadyFractional": "Every selected product already allows fractional sales.",
+      "errorStep": "Step must be at least {{min}}.",
+      "errorMinimumBelowStep": "Minimum must be greater than or equal to the step.",
+      "errorMinimumNotAligned": "Minimum must be an exact multiple of the step."
+    }
   }
 }
