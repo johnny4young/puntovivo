@@ -26,7 +26,7 @@ const AI_FEATURES = [
 const AI_PROVIDERS = ['anthropic', 'openai', 'ollama'] as const;
 const AI_MODELS = {
   anthropic: 'claude-haiku-4-5',
-  openai: 'gpt-4o-mini',
+  openai: 'gpt-6-luna',
   ollama: 'llama3.1:8b',
 } as const;
 

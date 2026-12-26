@@ -42,7 +42,6 @@
     "showing": "Mostrando {{rangeStart}}-{{rangeEnd}} de {{total}}",
     "of": "de",
     "rows": "filas",
-    "rowsPerPage": "Filas por página",
     "next": "Página siguiente",
     "previous": "Página anterior",
     "first": "Primera página",

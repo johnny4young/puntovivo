@@ -17,6 +17,33 @@ export const ordinaryDocumentNumber = sql<string | null>`NULLIF((
   LIMIT 1
 ), ${fiscalDocuments.documentNumber})`;
 
+/**
+ * Orders the attempts of a document, signed one first, then the last one inserted,
+ * which is what a retry copies: a corrected clock leaves their dates out of order.
+ */
+export const signedAttemptFirst = [
+  sql`${fiscalOutbox.cufe} IS ${fiscalDocuments.cufe} DESC`,
+  sql`${fiscalOutbox}.rowid DESC`,
+];
+
+/**
+ * Due date the signed attempt of a sale document declares, null when it froze none:
+ * `declaredDueDate` in SQL. Select it from `fiscal_documents`.
+ */
+export const creditDueDate = sql<string | null>`(
+  SELECT MAX(
+    json_extract(${fiscalOutbox.payload}, '$.adapterInput.creditDueDate'),
+    json_extract(${fiscalOutbox.payload}, '$.adapterInput.issueDate')
+  )
+  FROM ${fiscalOutbox}
+  WHERE ${and(
+    eq(fiscalOutbox.fiscalDocumentId, fiscalDocuments.id),
+    eq(fiscalOutbox.tenantId, fiscalDocuments.tenantId)
+  )}
+  ORDER BY ${sql.join(signedAttemptFirst, sql`, `)}
+  LIMIT 1
+)`;
+
 /** DIAN contingency type (`03`, `04` or `08`) the document was signed under; null for an ordinary one. */
 export const contingencyType = sql<
   string | null

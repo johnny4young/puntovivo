@@ -42,7 +42,6 @@
     "showing": "Showing {{rangeStart}}-{{rangeEnd}} of {{total}}",
     "of": "of",
     "rows": "rows",
-    "rowsPerPage": "Rows per page",
     "next": "Next page",
     "previous": "Previous page",
     "first": "First page",

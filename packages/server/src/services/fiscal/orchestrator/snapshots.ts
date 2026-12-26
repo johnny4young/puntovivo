@@ -7,10 +7,11 @@
  *
  * @module services/fiscal/orchestrator/snapshots
  */
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   cashSessions,
+  customerLedgerEntries,
   customers,
   fiscalIdentificationTypes,
   identificationTypes,
@@ -199,6 +200,30 @@ export function resolvePaymentMethods(
       .orderBy(salePayments.createdAt, salePayments.id)
       .all()
   );
+}
+
+/** Due date the sale's receivable took, or undefined when the customer had no credit term. */
+export function resolveCreditDueDate(
+  tx: DatabaseInstance,
+  tenantId: string,
+  saleId: string
+): string | undefined {
+  const row = tx
+    .select({ dueDate: customerLedgerEntries.dueDate })
+    .from(sales)
+    .innerJoin(
+      customerLedgerEntries,
+      and(
+        eq(customerLedgerEntries.tenantId, tenantId),
+        eq(customerLedgerEntries.customerId, sales.customerId),
+        eq(customerLedgerEntries.referenceSaleId, sales.id),
+        // The unary plus keeps SQLite on the customer index, with or without statistics.
+        sql`+${customerLedgerEntries.kind} = 'sale'`
+      )
+    )
+    .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
+    .get();
+  return row?.dueDate ?? undefined;
 }
 
 /** Drawer, cashier and site that rang the sale, or undefined for a sale without a drawer. */

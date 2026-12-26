@@ -727,7 +727,7 @@ export function DataTable<TData extends RowData>({
                 })}
           </div>
           {table.getPageCount() > 0 && (
-            <div className="flex items-center space-x-2">
+            <div className="flex items-center gap-2">
               <Button
                 variant="outline"
                 size="icon"

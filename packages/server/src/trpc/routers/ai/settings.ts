@@ -34,7 +34,8 @@ export const settingsRouter = router({
   ),
 
   get: managerOrAdminProcedure.query(async ({ ctx }) => {
-    const settings = await resolveAISettings(ctx.db, ctx.tenantId);
+    const now = new Date();
+    const settings = await resolveAISettings(ctx.db, ctx.tenantId, now);
     const provider = getProvider(settings.providerId);
     const costSummary = await currentMonthCostSummary(ctx.db, ctx.tenantId);
     // per-site quota projection. When the request has no
@@ -59,7 +60,7 @@ export const settingsRouter = router({
       providerConfigured: provider.isConfigured(),
       currentMonthSpendUsd: costSummary.knownSpendUsd,
       currentMonthUnknownCostCalls: costSummary.unknownCostCalls,
-      availableProviders: listProviders(),
+      availableProviders: listProviders(now),
       // Capability hint for the AI settings UI.
       // True when the active provider implements Whisper-style audio
       // transcription (OpenAI today). The "Probar transcripción"

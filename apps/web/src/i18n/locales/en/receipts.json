@@ -13,6 +13,7 @@
     "tedLabel": "TED",
     "cufePlaceholder": "Pending acceptance",
     "resolution": "Resolution",
+    "dueDate": "Due date",
     "qrCaption": "Scan to verify on {{authority}}",
     "verifyLink": "Verify on {{authority}}",
     "viewXml": "View XML",

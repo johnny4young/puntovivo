@@ -20,7 +20,6 @@ export function TableExportActions<T extends object>({
 }: TableExportActionsProps<T>) {
   const {
     error,
-    exportFormat,
     handleExportCSV,
     handleExportExcel,
     handleExportPDF,
@@ -46,7 +45,6 @@ export function TableExportActions<T extends object>({
         onToggleColumn={toggleColumnVisibility}
         onShowAllColumns={showAllColumns}
         isExporting={isExporting}
-        exportFormat={exportFormat}
         onExportCSV={() => handleExportCSV(data)}
         onExportExcel={() => void handleExportExcel(data)}
         onExportPDF={() => void handleExportPDF(data)}

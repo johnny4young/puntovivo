@@ -154,4 +154,44 @@ describe('server worker drain', () => {
       assert.equal(exit?.error.message, 'SERVER_WORKER_TEST_CRASH');
     }
   );
+
+  it(
+    'never starts a second worker while a native call delays the first one ending',
+    { timeout: 10_000 },
+    async t => {
+      // spawnSync holds the thread in native code, where terminate() cannot
+      // interrupt it, for longer than the supervisor's own 2 s default.
+      const blockedOnStop = asModule(`
+        import { spawnSync } from 'node:child_process';
+        import { parentPort } from 'node:worker_threads';
+        parentPort.on('message', message => {
+          if (message.type === 'start')
+            parentPort.postMessage({ type: 'started', info: { url: 'http://127.0.0.1:9' } });
+          if (message.type === 'stop')
+            spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 3000)']);
+        });
+      `);
+      const alive = new Set<Worker>();
+      const aliveAtLaunch: number[] = [];
+      const supervisor = createServerWorkerHost({
+        transport: workerThreadTransport({
+          entry: '/synthetic/server-worker.ts',
+          createWorker: () => {
+            aliveAtLaunch.push(alive.size);
+            const worker = new Worker(new URL(blockedOnStop));
+            alive.add(worker);
+            worker.once('exit', () => alive.delete(worker));
+            return worker;
+          },
+        }),
+        payload: async () => ({ serverOptions: { dbPath: ':memory:' } }),
+        stopGraceMs: 50,
+      });
+      t.after(() => Promise.all([...alive].map(worker => worker.terminate())));
+      await supervisor.start();
+      await assert.rejects(supervisor.stop(), { code: 'HOST_STOP_TIMEOUT' });
+      await supervisor.start();
+      assert.deepEqual(aliveAtLaunch, [0, 0]);
+    }
+  );
 });

@@ -201,6 +201,8 @@ export async function ensureLanguage(page: Page, language: 'en' | 'es') {
       const labels = await listbox.getByRole('option').allTextContents();
       const targetIndex = labels.findIndex(label => label.trim() === targetLabel);
       expect(targetIndex).toBeGreaterThanOrEqual(0);
+      // The listbox opens on the current option, so count from the first one.
+      await languageTrigger.press('Home');
       for (let index = 0; index < targetIndex; index += 1) {
         await languageTrigger.press('ArrowDown');
       }
