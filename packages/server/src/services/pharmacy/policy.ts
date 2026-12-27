@@ -1,7 +1,8 @@
 import type { PharmacyClassification } from '../../db/schema.js';
 
 export type PharmacyPolicyErrorCode =
-  'PHARMACY_POLICY_UNAVAILABLE' | 'PHARMACY_CONTROLLED_NOT_ENABLED';
+  | 'PHARMACY_POLICY_UNAVAILABLE'
+  | 'PHARMACY_CONTROLLED_NOT_ENABLED';
 
 export type PharmacyEvidenceField = 'prescriberName' | 'prescriberCredential' | 'buyerDocument';
 

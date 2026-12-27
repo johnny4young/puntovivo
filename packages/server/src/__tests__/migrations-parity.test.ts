@@ -64,7 +64,8 @@ function listIndices(sqlite: Database.Database): string[] {
 
 function countRows(sqlite: Database.Database, tableName: string): number {
   const row = sqlite.prepare(`SELECT COUNT(*) AS count FROM ${tableName}`).get() as
-    CountRow | undefined;
+    | CountRow
+    | undefined;
   return row?.count ?? 0;
 }
 

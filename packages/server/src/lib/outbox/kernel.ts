@@ -367,7 +367,8 @@ export function createOutboxKernel<TStatus extends string, TPayload>(
       return db.transaction(
         tx => {
           const row = selectAll(tx).from(table).where(owned(args)).get() as
-            Record<string, unknown> | undefined;
+            | Record<string, unknown>
+            | undefined;
           if (!row) return { applied: false as const };
           const nowIso = args.nowIso ?? new Date().toISOString();
           const attempts = (row.attempts as number | null) ?? 0;

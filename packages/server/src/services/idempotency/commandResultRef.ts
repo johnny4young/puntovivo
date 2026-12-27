@@ -51,7 +51,10 @@ interface SaleSplitPayload {
 
 /** Every versioned sale reference that can be hydrated after commit. */
 type DeferredCommandResultPayload =
-  SaleCompletionPayload | SaleReturnPayload | SaleResourcePayload | SaleSplitPayload;
+  | SaleCompletionPayload
+  | SaleReturnPayload
+  | SaleResourcePayload
+  | SaleSplitPayload;
 
 /** Marker object persisted when a completion response needs post-commit hydration. */
 export interface SaleCompletionCommandResultRef {

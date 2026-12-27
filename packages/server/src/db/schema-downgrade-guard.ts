@@ -87,7 +87,8 @@ export function assertSchemaNotNewerThanApp(
   let applied: number;
   try {
     const row = sqlite.prepare('SELECT COUNT(*) AS n FROM __drizzle_migrations').get() as
-      { n?: number } | undefined;
+      | { n?: number }
+      | undefined;
     applied = row?.n ?? 0;
   } catch {
     // Fresh DB: the tracking table does not exist until the first migrate.
@@ -121,7 +122,8 @@ export function assertSchemaMatchesApp(sqlite: SqliteLike, migrationsFolder: str
   let applied: number;
   try {
     const row = sqlite.prepare('SELECT COUNT(*) AS n FROM __drizzle_migrations').get() as
-      { n?: number } | undefined;
+      | { n?: number }
+      | undefined;
     applied = row?.n ?? 0;
   } catch {
     applied = 0;

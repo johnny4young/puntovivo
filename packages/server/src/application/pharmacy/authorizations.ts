@@ -30,10 +30,12 @@ export interface EffectivePharmacyAuthorization {
 }
 
 export type PharmacyApprovalCapabilityErrorCode =
-  'PHARMACY_AUTHORIZATION_INVALID' | 'PHARMACY_EVIDENCE_KEY_UNAVAILABLE';
+  | 'PHARMACY_AUTHORIZATION_INVALID'
+  | 'PHARMACY_EVIDENCE_KEY_UNAVAILABLE';
 
 export type PharmacyAuthorizationUsabilityErrorCode =
-  PharmacyApprovalCapabilityErrorCode | 'PHARMACY_AUTHORIZATION_NOT_EFFECTIVE';
+  | PharmacyApprovalCapabilityErrorCode
+  | 'PHARMACY_AUTHORIZATION_NOT_EFFECTIVE';
 
 export interface PharmacyAuthorizationSnapshot {
   id: string;

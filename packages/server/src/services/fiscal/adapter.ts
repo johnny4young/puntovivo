@@ -75,7 +75,8 @@ export const DIAN_ND_CORRECTION_CONCEPTS = {
 export type DianFevNcCorrectionConceptCode = keyof typeof DIAN_FEV_NC_CORRECTION_CONCEPTS;
 export type DianDeeNcCorrectionConceptCode = keyof typeof DIAN_DEE_NC_CORRECTION_CONCEPTS;
 export type DianNcCorrectionConceptCode =
-  DianFevNcCorrectionConceptCode | DianDeeNcCorrectionConceptCode;
+  | DianFevNcCorrectionConceptCode
+  | DianDeeNcCorrectionConceptCode;
 export type DianNdCorrectionConceptCode = keyof typeof DIAN_ND_CORRECTION_CONCEPTS;
 export type DianCorrectionConceptCode = DianNcCorrectionConceptCode | DianNdCorrectionConceptCode;
 
@@ -180,7 +181,8 @@ export interface FiscalAdapterIssueInput {
   submissionUnconfirmed?: boolean | undefined;
   /** An outage another document already proved: sign in contingency without trying the network. */
   knownOutage?:
-    { cause: DianContingencyCause; reasonCode: string; startedAtIso: string } | undefined;
+    | { cause: DianContingencyCause; reasonCode: string; startedAtIso: string }
+    | undefined;
   /** Header totals — already computed by the orchestrator. */
   subtotal: number;
   ivaAmount: number;

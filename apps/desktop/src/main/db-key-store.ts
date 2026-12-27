@@ -68,7 +68,12 @@ export interface SafeStorageLike {
   encryptStringAsync(plain: string): Promise<Buffer>;
   decryptStringAsync(sealed: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }>;
   getSelectedStorageBackend?: () =>
-    'basic_text' | 'gnome_libsecret' | 'kwallet' | 'kwallet5' | 'kwallet6' | 'unknown';
+    | 'basic_text'
+    | 'gnome_libsecret'
+    | 'kwallet'
+    | 'kwallet5'
+    | 'kwallet6'
+    | 'unknown';
 }
 
 /**

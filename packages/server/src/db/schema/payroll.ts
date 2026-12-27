@@ -531,7 +531,8 @@ export interface PayrollSettlementReviewSnapshot {
   contributionBaseAmount: number | null;
   transportAssistance: 'applies' | 'does_not_apply' | 'review_required';
   withholding:
-    { status: 'review_required' } | { status: 'complete'; amount: number; reason: string };
+    | { status: 'review_required' }
+    | { status: 'complete'; amount: number; reason: string };
   benefitsReviewed: boolean;
   reviewReason: string;
   manualConcepts: Array<{

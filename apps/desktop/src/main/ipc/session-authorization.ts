@@ -29,7 +29,8 @@ export type DesktopIpcSessionErrorCode = 'SESSION_NOT_REGISTERED' | 'SESSION_ROL
  * preload unwraps it back into a normal rejected Promise for renderer callers.
  */
 export type DesktopIpcSessionResult<T> =
-  { ok: true; value: T } | { ok: false; errorCode: DesktopIpcSessionErrorCode };
+  | { ok: true; value: T }
+  | { ok: false; errorCode: DesktopIpcSessionErrorCode };
 
 function getDesktopIpcSessionErrorCode(error: unknown): DesktopIpcSessionErrorCode | null {
   if (!(error instanceof Error)) return null;

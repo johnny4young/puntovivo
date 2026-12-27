@@ -27,7 +27,8 @@ export type ScaleErrorCode =
   | 'SCALE_UNSUPPORTED_UNIT';
 
 export type ScaleReadResult =
-  { status: 'ok'; kilograms: number } | { status: 'error'; code: ScaleErrorCode };
+  | { status: 'ok'; kilograms: number }
+  | { status: 'error'; code: ScaleErrorCode };
 
 export type ScaleFrame =
   | { kind: 'weight'; kilograms: number; stable: boolean | null }

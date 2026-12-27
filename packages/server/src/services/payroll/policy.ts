@@ -20,7 +20,8 @@ export const colombiaPayrollLimitationCodes = [
 export const PROVISIONAL_ANNUAL_DECREE_LIMITATION = 'annual_decree_values_provisional' as const;
 /** Missing legal or employee evidence that prevents a payroll-final result. */
 export type ColombiaPayrollLimitationCode =
-  (typeof colombiaPayrollLimitationCodes)[number] | typeof PROVISIONAL_ANNUAL_DECREE_LIMITATION;
+  | (typeof colombiaPayrollLimitationCodes)[number]
+  | typeof PROVISIONAL_ANNUAL_DECREE_LIMITATION;
 
 /** Admin-confirmed annual wage & transport overrides keyed by 4-digit year string (e.g. '2027'). */
 export type PayrollAnnualOverrideMap = Readonly<Record<string, PayrollAnnualParameterOverride>>;

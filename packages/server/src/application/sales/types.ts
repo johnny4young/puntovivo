@@ -32,7 +32,13 @@ import type { OpenRestaurantCheckInput } from '../restaurant/service-lifecycle.j
 export type CompleteSaleLogger = Pick<PuntovivoLogger, 'warn' | 'info' | 'debug' | 'error'>;
 
 export type SalePaymentMethod =
-  'cash' | 'card' | 'transfer' | 'credit' | 'loyalty' | 'store_credit' | 'other';
+  | 'cash'
+  | 'card'
+  | 'transfer'
+  | 'credit'
+  | 'loyalty'
+  | 'store_credit'
+  | 'other';
 export type SalePaymentStatus = 'pending' | 'paid' | 'partial' | 'partially_refunded' | 'refunded';
 /** Return axis, separate from collection state. Null until the ticket is returned. */
 export type SaleReturnState = 'partially_refunded' | 'refunded';

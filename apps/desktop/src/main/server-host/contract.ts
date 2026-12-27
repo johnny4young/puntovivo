@@ -90,7 +90,8 @@ export interface VerifiedAccessToken {
 
 /** Only a stable error code (plus optional password policy) ever reaches the renderer. */
 export type OwnerRecoveryResult =
-  { ok: true } | { ok: false; errorCode: string; passwordPolicy?: OwnerRecoveryPasswordPolicy };
+  | { ok: true }
+  | { ok: false; errorCode: string; passwordPolicy?: OwnerRecoveryPasswordPolicy };
 
 /** Local-CLI emergency recovery code result (main-only, never exposed via IPC). */
 export type EmergencyRecoveryResult =
@@ -118,7 +119,8 @@ export interface OwnerRecoveryStatus {
 }
 
 export type OsAuthRecoveryServerStatus =
-  { enabled: false } | { enabled: true; passwordPolicy: OwnerRecoveryPasswordPolicy };
+  | { enabled: false }
+  | { enabled: true; passwordPolicy: OwnerRecoveryPasswordPolicy };
 
 /** Pending sync work and conflicts for the desktop status badge. */
 export interface DesktopSyncStatusResult {

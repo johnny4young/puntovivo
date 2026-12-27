@@ -21,7 +21,8 @@ interface SetupClaimDependencies extends MainFrameTrust {
 
 /** Safe renderer result: no transport detail or internal capability crosses this boundary. */
 export type InstallationClaimResult =
-  { ok: true; recoveryCodes?: string[] } | { ok: false; errorCode: string };
+  | { ok: true; recoveryCodes?: string[] }
+  | { ok: false; errorCode: string };
 
 /** True only for the local main window's top frame on the packaged (or dev) origin. */
 export function isTrustedMainFrame(event: SetupEvent, options: MainFrameTrust): boolean {

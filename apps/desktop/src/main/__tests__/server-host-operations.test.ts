@@ -145,7 +145,8 @@ describe('server host operations', () => {
     const row = sqlite()
       .prepare('select action, resource_type, chain_hash from audit_logs where action = ?')
       .get('security.db_key_rotation') as
-      { action: string; resource_type: string; chain_hash: string | null } | undefined;
+      | { action: string; resource_type: string; chain_hash: string | null }
+      | undefined;
     assert.equal(row?.resource_type, 'backup_key');
     assert.ok(row?.chain_hash);
 

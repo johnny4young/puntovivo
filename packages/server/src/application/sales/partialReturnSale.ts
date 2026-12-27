@@ -134,7 +134,8 @@ export interface ReturnSaleInput {
   externalReferences?: ReturnExternalReferenceInput[] | undefined;
   /** Receivable/store-credit split the operator confirmed in the preview. */
   expectedSettlement?:
-    { customerLedgerReceivableAmount: number; storeCreditIssueAmount: number } | undefined;
+    | { customerLedgerReceivableAmount: number; storeCreditIssueAmount: number }
+    | undefined;
 }
 
 /** The pre-commit fiscal payload is built from the same immutable return plan. */

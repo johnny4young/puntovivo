@@ -280,7 +280,8 @@ interface JournalLike {
 function readAppliedMigrationCount(sqlite: Database.Database): number {
   try {
     const row = sqlite.prepare('SELECT COUNT(*) AS n FROM __drizzle_migrations').get() as
-      { n?: number } | undefined;
+      | { n?: number }
+      | undefined;
     return typeof row?.n === 'number' && Number.isSafeInteger(row.n) ? row.n : 0;
   } catch {
     return 0;

@@ -175,7 +175,8 @@ export const modulesRouter = router({
           const beforeBlob =
             beforeRow?.settings && typeof beforeRow.settings === 'object'
               ? ((beforeRow.settings as Record<string, unknown>).modules as
-                  Record<string, unknown> | undefined)
+                  | Record<string, unknown>
+                  | undefined)
               : undefined;
           const beforeEffective = resolveConfiguredModulesState(beforeBlob);
           const beforeEnabled = beforeEffective[moduleId as ModuleId];

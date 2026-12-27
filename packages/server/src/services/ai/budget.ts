@@ -91,7 +91,8 @@ function expireOrphanedHolds(tx: WriteTx, tenantId: string, now: Date): number {
     .where(eq(tenants.id, tenantId))
     .get();
   const ai = ((tenant?.settings ?? {}) as Record<string, unknown>).ai as
-    Record<string, unknown> | undefined;
+    | Record<string, unknown>
+    | undefined;
   const providerId = typeof ai?.providerId === 'string' ? ai.providerId : 'unknown';
   for (const row of orphaned) {
     const auditLogId = nanoid();

@@ -227,7 +227,8 @@ describe('FK onDelete cascade behaviour', () => {
     db().prepare('DELETE FROM devices WHERE id = ?').run(deviceId);
 
     const row = db().prepare('SELECT device_id FROM sync_outbox WHERE id = ?').get(outboxId) as
-      { device_id: string | null } | undefined;
+      | { device_id: string | null }
+      | undefined;
     expect(row).toBeDefined();
     expect(row?.device_id).toBeNull();
   });
