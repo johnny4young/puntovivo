@@ -34,6 +34,22 @@ export const updateVatRateInput = z.object({
   rate: z.number().min(0).max(100).optional(),
   kind: z.enum(taxKindEnum).optional(),
   isActive: z.boolean().optional(),
+  // Products keep the percentage they were saved with. The administrator
+  // decides, after seeing how many use the rate, whether they change too.
+  applyToProducts: z.boolean().default(false),
+});
+
+export const vatRateProductUsageInput = z.object({
+  id: z.string().min(1, 'ID is required'),
+  // Matches product name, SKU or category name.
+  search: z.string().trim().max(100).optional(),
+  limit: z.number().int().min(1).max(200).default(200),
+});
+
+export const moveVatRateProductsInput = z.object({
+  fromVatRateId: z.string().min(1, 'ID is required'),
+  toVatRateId: z.string().min(1, 'ID is required'),
+  productIds: z.array(z.string().min(1)).min(1).max(200),
 });
 
 export const deleteVatRateInput = z.object({
@@ -47,5 +63,7 @@ export const searchVatRatesInput = z.object({
 
 export type ListVatRatesInput = z.infer<typeof listVatRatesInput>;
 export type CreateVatRateInput = z.infer<typeof createVatRateInput>;
+export type VatRateProductUsageInput = z.infer<typeof vatRateProductUsageInput>;
+export type MoveVatRateProductsInput = z.infer<typeof moveVatRateProductsInput>;
 export type UpdateVatRateInput = z.infer<typeof updateVatRateInput>;
 export type SearchVatRatesInput = z.infer<typeof searchVatRatesInput>;

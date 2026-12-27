@@ -3474,6 +3474,18 @@
     "output": "inferred"
   },
   {
+    "path": "vatRates.moveProducts",
+    "kind": "mutation",
+    "input": "object{fromVatRateId:string[minLength=1],productIds:array<string[minLength=1]>[minItems=1,maxItems=200],toVatRateId:string[minLength=1]}",
+    "output": "inferred"
+  },
+  {
+    "path": "vatRates.productUsage",
+    "kind": "query",
+    "input": "object{id:string[minLength=1],limit?:integer[min=1,max=200]=200,search?:string[maxLength=100]}",
+    "output": "inferred"
+  },
+  {
     "path": "vatRates.search",
     "kind": "query",
     "input": "object{limit?:integer[min=1,max=50]=20,q:string[minLength=1]}",
@@ -3482,7 +3494,7 @@
   {
     "path": "vatRates.update",
     "kind": "mutation",
-    "input": "object{id:string[minLength=1],isActive?:boolean,kind?:enum(\"iva\"|\"inc\"),name?:string[minLength=1,maxLength=255],rate?:number[min=0,max=100]}",
+    "input": "object{applyToProducts?:boolean=false,id:string[minLength=1],isActive?:boolean,kind?:enum(\"iva\"|\"inc\"),name?:string[minLength=1,maxLength=255],rate?:number[min=0,max=100]}",
     "output": "inferred"
   },
   {

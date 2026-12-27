@@ -10,6 +10,8 @@
  * - vatRates.update
  * - vatRates.delete
  * - vatRates.search
+ * - vatRates.productUsage
+ * - vatRates.moveProducts
  *
  * @module trpc/routers/vatRates
  */
@@ -25,14 +27,20 @@ import { throwServerError } from '../../lib/errorCodes.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import type { DatabaseInstance } from '../../db/index.js';
+import {
+  getVatRateProductUsage,
+  retaxProductsInTransaction,
+} from '../../application/products/index.js';
 import { paginatedList } from '../lib/paginatedList.js';
 import {
   createVatRateInput,
   deleteVatRateInput,
   getVatRateInput,
   listVatRatesInput,
+  moveVatRateProductsInput,
   searchVatRatesInput,
   updateVatRateInput,
+  vatRateProductUsageInput,
 } from '../schemas/vatRates.js';
 
 function findTenantVatRate(db: DatabaseInstance, tenantId: string, id: string) {
@@ -148,7 +156,7 @@ export const vatRatesRouter = router({
   }),
 
   update: adminProcedure.input(updateVatRateInput).mutation(({ ctx, input }) => {
-    const { id, ...updates } = input;
+    const { id, applyToProducts, ...updates } = input;
     const now = new Date().toISOString();
     const updateData: Record<string, unknown> = { updatedAt: now };
 
@@ -173,8 +181,8 @@ export const vatRatesRouter = router({
           .run();
 
         // The kind is denormalized onto products at pick time, so correcting
-        // a rate's kind must re-stamp every product still pointing at it; the
-        // rate number deliberately does not propagate.
+        // a rate's kind must re-stamp every product still pointing at it. The
+        // rate number only propagates when the administrator asks for it below.
         if (updates.kind !== undefined && updates.kind !== existing.kind) {
           tx.update(products)
             .set({ taxKind: updates.kind, updatedAt: now })
@@ -202,6 +210,13 @@ export const vatRatesRouter = router({
         );
 
         const updated = findTenantVatRate(tx, ctx.tenantId, id)!;
+        const productsUpdated = applyToProducts
+          ? retaxProductsInTransaction({ ...ctx, user: ctx.user! }, tx, {
+              fromVatRateId: id,
+              target: updated,
+              now,
+            })
+          : 0;
         writeAuditLog({
           tx,
           tenantId: ctx.tenantId,
@@ -211,8 +226,9 @@ export const vatRatesRouter = router({
           resourceId: id,
           before: vatRateAuditSnapshot(existing),
           after: vatRateAuditSnapshot(updated),
+          ...(applyToProducts ? { metadata: { productsUpdated } } : {}),
         });
-        return updated;
+        return { ...updated, productsUpdated };
       },
       { behavior: 'immediate' }
     );
@@ -266,4 +282,42 @@ export const vatRatesRouter = router({
 
     return { items };
   }),
+
+  /** Which products charge a rate, so its effect is visible before changing it. */
+  productUsage: adminProcedure.input(vatRateProductUsageInput).query(({ ctx, input }) => {
+    const rate = findTenantVatRate(ctx.db, ctx.tenantId, input.id);
+    if (!rate) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'VAT rate not found' });
+    }
+    return getVatRateProductUsage(ctx.db, ctx.tenantId, {
+      rate,
+      search: input.search,
+      limit: input.limit,
+    });
+  }),
+
+  /** Moves the selected products from one rate to another without touching prices. */
+  moveProducts: adminProcedure.input(moveVatRateProductsInput).mutation(({ ctx, input }) =>
+    ctx.db.transaction(
+      tx => {
+        const target = findTenantVatRate(tx, ctx.tenantId, input.toVatRateId);
+        if (!target || target.isActive === false) {
+          throwServerError({
+            trpcCode: 'BAD_REQUEST',
+            errorCode: 'TAX_COMPONENTS_INVALID',
+            message: 'Selected tax component was not found or is inactive',
+            details: { vatRateId: input.toVatRateId },
+          });
+        }
+        const productsUpdated = retaxProductsInTransaction({ ...ctx, user: ctx.user! }, tx, {
+          fromVatRateId: input.fromVatRateId,
+          target,
+          productIds: input.productIds,
+          now: new Date().toISOString(),
+        });
+        return { productsUpdated };
+      },
+      { behavior: 'immediate' }
+    )
+  ),
 });

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import type { DataTableColumnDef } from '@/components/tables/DataTable';
-import { BadgePercent, LoaderCircle, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowRightLeft, BadgePercent, LoaderCircle, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmModal, Modal } from '@/components/form-controls/Modal';
@@ -18,6 +18,15 @@ const VatRateFormModal = lazy(() =>
   import('./VatRateFormModal').then(module => ({ default: module.VatRateFormModal }))
 );
 
+const MoveVatRateProductsModal = lazy(() =>
+  import('./MoveVatRateProductsModal').then(module => ({
+    default: module.MoveVatRateProductsModal,
+  }))
+);
+
+/** Enough products to recognize the effect without turning the form into a catalog. */
+const USAGE_SAMPLE_SIZE = 3;
+
 function canManageVatRates(role: UserRole | undefined): boolean {
   return role === 'admin';
 }
@@ -32,7 +41,13 @@ export function VatRatesPage() {
   const [editingVatRate, setEditingVatRate] = useState<VatRate | null>(null);
   const [vatRateToDelete, setVatRateToDelete] = useState<VatRate | null>(null);
 
+  const [vatRateToMove, setVatRateToMove] = useState<VatRate | null>(null);
+
   const vatRatesQuery = trpc.vatRates.list.useQuery({ page: 1, perPage: 50 });
+  const usageQuery = trpc.vatRates.productUsage.useQuery(
+    { id: editingVatRate?.id ?? '', limit: USAGE_SAMPLE_SIZE },
+    { enabled: editingVatRate !== null }
+  );
   const createMutation = trpc.vatRates.create.useMutation({
     onSuccess: async () => {
       await utils.vatRates.list.invalidate();
@@ -42,10 +57,19 @@ export function VatRatesPage() {
     onError: onErrorToast(toast, t, { titleKey: 'vatRates:toast.createError' }),
   });
   const updateMutation = trpc.vatRates.update.useMutation({
-    onSuccess: async () => {
-      await invalidateGroups(utils, [...CATALOG_METADATA_INVALIDATIONS, u => u.vatRates.list]);
+    onSuccess: async result => {
+      await invalidateGroups(utils, [
+        ...CATALOG_METADATA_INVALIDATIONS,
+        u => u.vatRates.list,
+        u => u.vatRates.productUsage,
+      ]);
       handleCloseModal();
-      toast.success({ title: t('toast.updated') });
+      toast.success({
+        title:
+          result.productsUpdated > 0
+            ? t('toast.productsUpdated', { count: result.productsUpdated })
+            : t('toast.updated'),
+      });
     },
     onError: onErrorToast(toast, t, { titleKey: 'vatRates:toast.updateError' }),
   });
@@ -89,7 +113,11 @@ export function VatRatesPage() {
     };
 
     if (editingVatRate) {
-      await updateMutation.mutateAsync({ id: editingVatRate.id, ...payload });
+      await updateMutation.mutateAsync({
+        id: editingVatRate.id,
+        ...payload,
+        applyToProducts: values.applyToProducts,
+      });
       return;
     }
     await createMutation.mutateAsync(payload);
@@ -139,7 +167,7 @@ export function VatRatesPage() {
     },
     {
       id: 'actions',
-      size: 80,
+      size: 120,
       cell: ({ row }) => (
         <div className="flex items-center gap-1">
           <button
@@ -151,6 +179,16 @@ export function VatRatesPage() {
           >
             <Pencil className="h-4 w-4" aria-hidden="true" />
           </button>
+          {canManage ? (
+            <button
+              className="btn-ghost btn-icon h-8 w-8"
+              onClick={() => setVatRateToMove(row.original)}
+              aria-label={t('move.action')}
+              title={t('move.action')}
+            >
+              <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
+          ) : null}
           {canManage ? (
             <button
               className="btn-ghost btn-icon h-8 w-8 text-danger-500 hover:text-danger-700"
@@ -228,10 +266,22 @@ export function VatRatesPage() {
             key={`${editingVatRate?.id ?? 'new-vat-rate'}-${modalInstanceKey}`}
             isOpen
             vatRate={editingVatRate}
+            usage={usageQuery.data}
             isSaving={createMutation.isPending || updateMutation.isPending}
             error={createMutation.error?.message ?? updateMutation.error?.message ?? null}
             onClose={handleCloseModal}
             onSubmit={handleSubmit}
+          />
+        </Suspense>
+      ) : null}
+
+      {vatRateToMove ? (
+        <Suspense fallback={null}>
+          <MoveVatRateProductsModal
+            key={vatRateToMove.id}
+            from={vatRateToMove}
+            vatRates={vatRates}
+            onClose={() => setVatRateToMove(null)}
           />
         </Suspense>
       ) : null}
