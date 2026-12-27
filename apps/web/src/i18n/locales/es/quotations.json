@@ -16,6 +16,8 @@
       "customer": "Cliente",
       "site": "Sede",
       "items": "Ítems",
+      "subtotal": "Subtotal",
+      "tax": "Impuestos",
       "total": "Total",
       "validUntil": "Válida hasta",
       "status": "Estado",

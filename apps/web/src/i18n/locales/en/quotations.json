@@ -16,6 +16,8 @@
       "customer": "Customer",
       "site": "Site",
       "items": "Items",
+      "subtotal": "Subtotal",
+      "tax": "Tax",
       "total": "Total",
       "validUntil": "Valid until",
       "status": "Status",

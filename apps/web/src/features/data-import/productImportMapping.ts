@@ -1,5 +1,6 @@
 /** Product import column mapping and server-payload helpers. */
 import type { ParsedImportFile } from './fileParser';
+import { stripCurrencySymbol } from '@/lib/utils';
 import { normalizeImportHeader } from './mappingUtils';
 
 export const PRODUCT_IMPORT_FIELDS = [
@@ -38,13 +39,15 @@ const HEADER_ALIASES: Record<ProductImportField, readonly string[]> = {
     'price 1',
     'precio 1',
     'precio1',
+    'tarifa 1',
+    'tier 1',
     'p1',
   ],
-  price2: ['price 2', 'price2', 'precio 2', 'precio2', 'p2'],
-  price3: ['price 3', 'price3', 'precio 3', 'precio3', 'p3'],
+  price2: ['price 2', 'price2', 'precio 2', 'precio2', 'tarifa 2', 'tier 2', 'p2'],
+  price3: ['price 3', 'price3', 'precio 3', 'precio3', 'tarifa 3', 'tier 3', 'p3'],
   cost: ['cost', 'costo', 'precio compra', 'purchase price'],
   stock: ['stock', 'existencia', 'cantidad', 'opening stock', 'stock inicial', 'stock de apertura'],
-  minStock: ['min stock', 'minimum stock', 'stock minimo', 'minimo'],
+  minStock: ['min stock', 'minimum stock', 'stock minimo', 'stock min', 'minimo'],
   taxName: ['tax name', 'nombre impuesto', 'nombre del impuesto'],
   taxRate: ['tax rate', 'vat', 'iva', 'impuesto', 'tasa impuesto', 'tasa de impuesto'],
   tracksStock: [
@@ -68,6 +71,14 @@ const HEADER_ALIASES: Record<ProductImportField, readonly string[]> = {
   ],
 };
 
+// Exports write money with the tenant's symbol, and the server rejects those with letters (S/, US$).
+const MONEY_FIELDS: ReadonlySet<ProductImportField> = new Set([
+  'price',
+  'price2',
+  'price3',
+  'cost',
+]);
+
 export function autoMapProductHeaders(headers: string[]): ProductImportMapping {
   const byNormalized = new Map(headers.map(header => [normalizeImportHeader(header), header]));
   return Object.fromEntries(
@@ -86,7 +97,9 @@ export function mapProductImportRows(file: ParsedImportFile, mapping: ProductImp
     values: Object.fromEntries(
       PRODUCT_IMPORT_FIELDS.flatMap(field => {
         const source = mapping[field];
-        return source ? [[field, row.values[source] ?? '']] : [];
+        if (!source) return [];
+        const value = row.values[source] ?? '';
+        return [[field, MONEY_FIELDS.has(field) ? stripCurrencySymbol(value) : value]];
       })
     ) as Partial<Record<ProductImportField, string>>,
   }));

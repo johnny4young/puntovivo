@@ -288,6 +288,7 @@
     "countedQty": "Cant. contada",
     "normalized": "Normalizado",
     "cost": "Costo",
+    "previousStock": "Stock anterior",
     "stockAfter": "Stock después",
     "notes": "Notas",
     "date": "Fecha",

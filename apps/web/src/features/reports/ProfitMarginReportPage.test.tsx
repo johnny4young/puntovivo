@@ -634,4 +634,43 @@ describe('ProfitMarginReportPage', () => {
       /^(rentabilidad-mermas|profitability-shrinkage)-/
     );
   });
+
+  it('pluraliza ventas y líneas en singular y plural en español e inglés', async () => {
+    mockData = makeData({
+      summary: {
+        revenue: 40_200,
+        cogs: 26_900,
+        cogsFromLots: 0,
+        cogsFromSnapshot: 26_900,
+        grossProfit: 13_300,
+        grossMarginPct: 33.1,
+        fees: 0,
+        netProfit: 13_300,
+        netMarginPct: 33.1,
+        salesCount: 1,
+        lineCount: 2,
+      },
+    });
+    await act(async () => {
+      await i18n.changeLanguage('es');
+    });
+    const { rerender } = render(<ProfitMarginReportPage />);
+    expect(screen.getByText('1 venta · 2 líneas')).toBeInTheDocument();
+
+    mockData = makeData({
+      summary: {
+        ...mockData.summary,
+        salesCount: 1,
+        lineCount: 1,
+      },
+    });
+    rerender(<ProfitMarginReportPage />);
+    expect(screen.getByText('1 venta · 1 línea')).toBeInTheDocument();
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    rerender(<ProfitMarginReportPage />);
+    expect(screen.getByText('1 sale · 1 line')).toBeInTheDocument();
+  });
 });

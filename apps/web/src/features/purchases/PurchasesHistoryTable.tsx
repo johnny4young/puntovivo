@@ -7,7 +7,7 @@ import { TableErrorState } from '@/components/tables/TableErrorState';
 import { TableLoadingState } from '@/components/tables/TableLoadingState';
 import { TableExportActions } from '@/components/tables/TableExportActions';
 import { Badge, type BadgeVariant } from '@/components/ui';
-import { purchaseHistoryExportColumns } from '@/features/purchases/purchaseHistoryExport';
+import { getPurchaseHistoryExportColumns } from '@/features/purchases/purchaseHistoryExport';
 import { formatCurrency } from '@/lib/utils';
 import type { Purchase } from '@/types';
 
@@ -39,6 +39,7 @@ export function PurchasesHistoryTable({
   onReturn,
 }: PurchasesHistoryTableProps) {
   const { t } = useTranslation('purchases');
+  const exportColumns = useMemo(() => getPurchaseHistoryExportColumns(t), [t]);
 
   const columns = useMemo<DataTableColumnDef<Purchase>[]>(
     () => [
@@ -125,7 +126,7 @@ export function PurchasesHistoryTable({
         <div className="space-y-4">
           <TableExportActions
             data={purchases}
-            columns={purchaseHistoryExportColumns}
+            columns={exportColumns}
             filename="purchase-history"
             title={t('table.exportTitle')}
           />

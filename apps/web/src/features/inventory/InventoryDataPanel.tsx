@@ -2,7 +2,7 @@
 // their loading / error / export states + the stock-filter slot, extracted from
 // InventoryPage.tsx ( slice 33).
 
-import { type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DataTable } from '@/components/tables/DataTable';
 import { TableErrorState } from '@/components/tables/TableErrorState';
@@ -12,9 +12,9 @@ import { getStockColumns } from '@/features/inventory/inventoryStockColumns';
 import { getMovementColumns } from '@/features/inventory/inventoryMovementColumns';
 import { getEntryColumns } from '@/features/inventory/inventoryEntryColumns';
 import {
-  inventoryEntryExportColumns,
-  inventoryMovementExportColumns,
-  inventoryStockExportColumns,
+  getInventoryEntryExportColumns,
+  getInventoryMovementExportColumns,
+  getInventoryStockExportColumns,
 } from '@/features/inventory/inventoryExport';
 import { type InventoryView } from '@/features/inventory/inventoryViews';
 import type { InitialInventoryEntry, InventoryMovement, InventoryStockItem } from '@/types';
@@ -71,6 +71,9 @@ export function InventoryDataPanel({
   stockFilters,
 }: InventoryDataPanelProps) {
   const { t } = useTranslation('inventory');
+  const movementExportColumns = useMemo(() => getInventoryMovementExportColumns(t), [t]);
+  const stockExportColumns = useMemo(() => getInventoryStockExportColumns(t), [t]);
+  const entryExportColumns = useMemo(() => getInventoryEntryExportColumns(t), [t]);
   return (
     <div className="card p-6">
       {activeView === 'movements' && (
@@ -89,7 +92,7 @@ export function InventoryDataPanel({
               <TableExportActions
                 key="inventory-movements-export"
                 data={movements}
-                columns={inventoryMovementExportColumns}
+                columns={movementExportColumns}
                 filename="inventory-movements"
                 title={t('movements.exportTitle')}
               />
@@ -121,7 +124,7 @@ export function InventoryDataPanel({
               <TableExportActions
                 key="inventory-stock-export"
                 data={stockItems}
-                columns={inventoryStockExportColumns}
+                columns={stockExportColumns}
                 filename="inventory-stock"
                 title={t('stock.exportTitle')}
               />
@@ -155,7 +158,7 @@ export function InventoryDataPanel({
               <TableExportActions
                 key="inventory-entries-export"
                 data={entries}
-                columns={inventoryEntryExportColumns}
+                columns={entryExportColumns}
                 filename="inventory-entries"
                 title={t('entries.exportTitle')}
               />

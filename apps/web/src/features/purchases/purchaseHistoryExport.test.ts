@@ -1,18 +1,24 @@
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import i18n from '@/i18n';
 import type { Purchase } from '@/types';
-import { purchaseHistoryExportColumns } from './purchaseHistoryExport';
+import { getPurchaseHistoryExportColumns } from './purchaseHistoryExport';
 
 function findColumn(key: string) {
-  const col = purchaseHistoryExportColumns.find(c => c.key === key);
+  const col = getPurchaseHistoryExportColumns(i18n.t.bind(i18n)).find(c => c.key === key);
   if (!col) throw new Error(`Column ${key} not found`);
   return col;
 }
 
 const fixtureRow: Purchase = {} as Purchase;
 
-describe('purchaseHistoryExportColumns', () => {
-  it('exposes the expected columns in the documented order', () => {
-    expect(purchaseHistoryExportColumns.map(c => c.key)).toEqual([
+describe('getPurchaseHistoryExportColumns', () => {
+  beforeEach(async () => {
+    await i18n.loadNamespaces('purchases');
+    await i18n.changeLanguage('en');
+  });
+
+  it('expone las columnas esperadas en el orden documentado', () => {
+    expect(getPurchaseHistoryExportColumns(i18n.t.bind(i18n)).map(c => c.key)).toEqual([
       'purchaseNumber',
       'status',
       'createdAt',
@@ -28,7 +34,25 @@ describe('purchaseHistoryExportColumns', () => {
     ]);
   });
 
-  it('status replaces underscores with spaces (e.g. "partially_returned" → "partially returned")', () => {
+  it('localiza los encabezados al cambiar el idioma a español', async () => {
+    await i18n.changeLanguage('es');
+    expect(getPurchaseHistoryExportColumns(i18n.t.bind(i18n)).map(c => c.header)).toEqual([
+      'Recibo #',
+      'Estado',
+      'Fecha',
+      'Proveedor',
+      'Sede',
+      'Subtotal',
+      'Total',
+      'Monto devuelto',
+      'Última devolución',
+      'Nota de última devolución',
+      'Última devolución por',
+      'Notas',
+    ]);
+  });
+
+  it('reemplaza guiones bajos por espacios en el estado', () => {
     const fmt = findColumn('status').formatter!;
     expect(fmt('partially_returned', fixtureRow)).toBe('partially returned');
     expect(fmt('completed', fixtureRow)).toBe('completed');
@@ -36,7 +60,7 @@ describe('purchaseHistoryExportColumns', () => {
     expect(fmt(undefined, fixtureRow)).toBe('');
   });
 
-  it('providerName / siteName fall back to "-" when missing or empty', () => {
+  it('usa "-" cuando falta proveedor o sede', () => {
     for (const key of ['providerName', 'siteName']) {
       const fmt = findColumn(key).formatter!;
       expect(fmt('Provider X', fixtureRow)).toBe('Provider X');
@@ -47,7 +71,7 @@ describe('purchaseHistoryExportColumns', () => {
     }
   });
 
-  it('subtotal, total, returnedAmount format as currency and coerce nullish to 0', () => {
+  it('formatea subtotal, total y monto devuelto como moneda', () => {
     for (const key of ['subtotal', 'total', 'returnedAmount']) {
       const fmt = findColumn(key).formatter!;
       const zero = fmt(null, fixtureRow);
@@ -57,7 +81,7 @@ describe('purchaseHistoryExportColumns', () => {
     }
   });
 
-  it('returnedAt formats only when a value is present (otherwise emits "-")', () => {
+  it('formatea returnedAt solo cuando existe valor', () => {
     const fmt = findColumn('returnedAt').formatter!;
     expect(fmt(null, fixtureRow)).toBe('-');
     expect(fmt(undefined, fixtureRow)).toBe('-');
@@ -68,7 +92,7 @@ describe('purchaseHistoryExportColumns', () => {
     expect(out.length).toBeGreaterThan(0);
   });
 
-  it('latestReturnReason / latestReturnCreatedByName / notes fall back to "-" when missing or empty', () => {
+  it('usa "-" cuando faltan notas o datos de devolución', () => {
     for (const key of ['latestReturnReason', 'latestReturnCreatedByName', 'notes']) {
       const fmt = findColumn(key).formatter!;
       expect(fmt('something', fixtureRow)).toBe('something');

@@ -1,11 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   autoMapProductHeaders,
   hasRequiredProductMapping,
   mapProductImportRows,
 } from './productImportMapping';
-import { productExportColumns } from '@/features/products/productExport';
+import { parseImportFile } from './fileParser';
+import i18n from '@/i18n';
+import { getInventoryStockExportColumns } from '@/features/inventory/inventoryExport';
+import { getProductExportColumns } from '@/features/products/productExport';
+import { setActiveTenantLocale } from '@/lib/utils';
+import { buildCSVBlob } from '@/services/export/exportService/csv';
+import type { Product } from '@/types';
+
+afterEach(() => setActiveTenantLocale(null));
 
 describe(' product import mapping', () => {
   it('auto-maps neutral English and accented Spanish aliases', () => {
@@ -100,34 +108,79 @@ describe(' product import mapping', () => {
     });
   });
 
-  it('maps the stock-tracking column emitted by product catalog exports', () => {
-    const nameColumn = productExportColumns.find(column => column.key === 'name');
-    const skuColumn = productExportColumns.find(column => column.key === 'sku');
-    const tracksStockColumn = productExportColumns.find(column => column.key === 'tracksStock');
-    expect(nameColumn && skuColumn && tracksStockColumn).toBeTruthy();
+  it.each([
+    ['en', 'es-CO', 'COP', 0, ['12.500', '9.800', '0']],
+    ['es', 'es-CO', 'COP', 0, ['12.500', '9.800', '0']],
+    ['es', 'es-PE', 'PEN', 2, ['12,500.00', '9,800.00', '0.00']],
+    ['es', 'es-CO', 'USD', 2, ['12.500,00', '9.800,00', '0,00']],
+    ['es', 'es-PY', 'PYG', 0, ['12.500', '9.800', '0']],
+  ] as const)(
+    'reimporta el CSV de productos exportado en %s con %s y %s',
+    async (language, locale, currency, displayDecimals, [price, price2, price3]) => {
+      await i18n.loadNamespaces('products');
+      await i18n.changeLanguage(language);
+      setActiveTenantLocale({
+        locale,
+        currency,
+        displayDecimals,
+        timezone: 'America/Bogota',
+        dateFormatShort: 'dd/MM/yyyy',
+      });
+      const product = {
+        name: 'Instalación',
+        sku: 'SVC-1',
+        price: 12500,
+        price2: 9800,
+        price3: 0,
+        stock: 0,
+        minStock: 3,
+        tracksStock: false,
+        isActive: true,
+      } as Product;
+      const csv = buildCSVBlob([product], getProductExportColumns(i18n.t.bind(i18n)));
+      const file = await parseImportFile(new File([csv], 'products.csv', { type: 'text/csv' }));
 
-    const service = { name: 'Installation', sku: 'SVC-1', tracksStock: false };
-    const file = {
-      sourceName: 'products.csv',
-      headers: [nameColumn!.header, skuColumn!.header, tracksStockColumn!.header],
-      rows: [
-        {
-          rowNumber: 2,
-          values: {
-            [nameColumn!.header]: service.name,
-            [skuColumn!.header]: service.sku,
-            [tracksStockColumn!.header]: tracksStockColumn!.formatter!(
-              service.tracksStock,
-              service as never
-            ),
-          },
-        },
-      ],
-    };
-    const mapping = autoMapProductHeaders(file.headers);
+      expect(mapProductImportRows(file, autoMapProductHeaders(file.headers))[0]?.values).toEqual({
+        name: 'Instalación',
+        sku: 'SVC-1',
+        price,
+        price2,
+        price3,
+        stock: '0',
+        minStock: '3',
+        tracksStock: 'No',
+      });
+    }
+  );
 
-    expect(mapping.tracksStock).toBe(tracksStockColumn!.header);
-    expect(mapProductImportRows(file, mapping)[0]?.values.tracksStock).toBe('No');
+  it.each(['en', 'es'])('reconoce el stock mínimo de la exportación en %s', async language => {
+    await i18n.loadNamespaces('inventory');
+    await i18n.changeLanguage(language);
+    const columns = getInventoryStockExportColumns(i18n.t.bind(i18n));
+    const minStock = columns.find(column => column.key === 'minStock')?.header;
+
+    expect(minStock).toBeTruthy();
+    expect(autoMapProductHeaders(columns.map(column => column.header)).minStock).toBe(minStock);
+  });
+
+  it('no altera importes con texto o símbolos que no son la moneda del negocio', () => {
+    setActiveTenantLocale({
+      locale: 'es-MX',
+      currency: 'MXN',
+      displayDecimals: 2,
+      timezone: 'America/Mexico_City',
+      dateFormatShort: 'dd/MM/yyyy',
+    });
+    const headers = ['Precio 1', 'Precio 2', 'Precio 3', 'Costo'];
+    const values = { 'Precio 1': 'abc12', 'Precio 2': '=1+1', 'Precio 3': '$$5', Costo: 'S/ 12' };
+    const file = { sourceName: 'p.csv', headers, rows: [{ rowNumber: 2, values }] };
+
+    expect(mapProductImportRows(file, autoMapProductHeaders(headers))[0]?.values).toEqual({
+      price: 'abc12',
+      price2: '=1+1',
+      price3: '$$5',
+      cost: 'S/ 12',
+    });
   });
 
   it('maps only selected columns and preserves spreadsheet row numbers', () => {
