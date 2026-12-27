@@ -79,7 +79,7 @@ test('shows what a rate change does and moves only the chosen products', async (
   await row.getByRole('button', { name: 'Editar', exact: true }).click();
   const editDialog = page.getByRole('dialog', { name: 'Editar tarifa de IVA' });
   await expect(editDialog.getByTestId('vat-rate-products-notice')).toBeHidden();
-  await editDialog.getByLabel('Porcentaje').fill('19');
+  await editDialog.getByLabel('Porcentaje', { exact: true }).fill('19');
   const notice = editDialog.getByTestId('vat-rate-products-notice');
   await expect(notice).toContainText('2 productos usan esta tarifa. No cambian por sí solos');
   await expect(notice.getByLabel('Cambiar también los 2 productos al 19%')).not.toBeChecked();
