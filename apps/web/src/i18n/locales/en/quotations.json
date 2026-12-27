@@ -17,7 +17,7 @@
       "site": "Site",
       "items": "Items",
       "subtotal": "Subtotal",
-      "vat": "VAT",
+      "tax": "Tax",
       "total": "Total",
       "validUntil": "Valid until",
       "status": "Status",

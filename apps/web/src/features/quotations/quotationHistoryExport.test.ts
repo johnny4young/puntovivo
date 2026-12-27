@@ -41,7 +41,7 @@ describe('getQuotationHistoryExportColumns', () => {
       'Sede',
       'Ítems',
       'Subtotal',
-      'IVA',
+      'Impuestos',
       'Total',
       'Válida hasta',
       'Estado',
@@ -64,7 +64,7 @@ describe('getQuotationHistoryExportColumns', () => {
     expect(fmt(0 as unknown, fixtureRow)).toBe('Walk-in');
   });
 
-  it('formatea subtotal, IVA y total como moneda', () => {
+  it('formatea subtotal, impuestos y total como moneda', () => {
     for (const key of ['subtotal', 'taxAmount', 'total']) {
       const fmt = findColumn(key).formatter!;
       expect(fmt(null, fixtureRow)).toMatch(/0/);

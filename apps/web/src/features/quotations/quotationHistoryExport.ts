@@ -3,9 +3,7 @@ import type { ExportColumn } from '@/services/export/exportService';
 import { formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
 import type { QuotationListEntry } from '@/types';
 
-export function getQuotationHistoryExportColumns(
-  t: TFunction
-): ExportColumn<QuotationListEntry>[] {
+export function getQuotationHistoryExportColumns(t: TFunction): ExportColumn<QuotationListEntry>[] {
   return [
     { key: 'quotationNumber', header: t('quotations:history.columns.number') },
     {
@@ -17,7 +15,9 @@ export function getQuotationHistoryExportColumns(
       key: 'customerName',
       header: t('quotations:history.columns.customer'),
       formatter: value =>
-        typeof value === 'string' && value.length > 0 ? value : t('quotations:history.customerNone'),
+        typeof value === 'string' && value.length > 0
+          ? value
+          : t('quotations:history.customerNone'),
     },
     { key: 'siteName', header: t('quotations:history.columns.site') },
     { key: 'itemCount', header: t('quotations:history.columns.items') },
@@ -28,7 +28,7 @@ export function getQuotationHistoryExportColumns(
     },
     {
       key: 'taxAmount',
-      header: t('quotations:history.columns.vat'),
+      header: t('quotations:history.columns.tax'),
       formatter: value => formatCurrency(Number(value ?? 0)),
     },
     {

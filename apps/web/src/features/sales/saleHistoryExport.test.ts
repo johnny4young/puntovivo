@@ -40,9 +40,9 @@ describe('getSaleHistoryExportColumns', () => {
       'Fecha',
       'Cliente',
       'Subtotal',
-      'IVA',
+      'Impuestos',
       'Total',
-      'Método de pago',
+      'Forma de pago',
       'Estado de pago',
       'Estado',
     ]);
@@ -64,7 +64,7 @@ describe('getSaleHistoryExportColumns', () => {
     expect(fmt(123 as unknown, fixtureRow)).toBe('Walk-in');
   });
 
-  it('formatea subtotal, IVA y total como moneda convirtiendo nulos en 0', () => {
+  it('formatea subtotal, impuestos y total como moneda convirtiendo nulos en 0', () => {
     const subtotal = findColumn('subtotal').formatter!;
     const tax = findColumn('taxAmount').formatter!;
     const total = findColumn('total').formatter!;

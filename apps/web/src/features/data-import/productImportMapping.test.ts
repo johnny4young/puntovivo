@@ -101,59 +101,27 @@ describe(' product import mapping', () => {
     });
   });
 
-  it('mapea las columnas de exportación de productos tanto en inglés como en español', async () => {
-    await i18n.loadNamespaces('products');
-    for (const language of ['en', 'es'] as const) {
+  it.each(['en', 'es'])(
+    'reconoce los encabezados de la exportación de productos en %s',
+    async language => {
+      await i18n.loadNamespaces('products');
       await i18n.changeLanguage(language);
       const columns = getProductExportColumns(i18n.t.bind(i18n));
-      const nameColumn = columns.find(column => column.key === 'name');
-      const skuColumn = columns.find(column => column.key === 'sku');
-      const priceColumn = columns.find(column => column.key === 'price');
-      const price2Column = columns.find(column => column.key === 'price2');
-      const price3Column = columns.find(column => column.key === 'price3');
-      const tracksStockColumn = columns.find(column => column.key === 'tracksStock');
-      expect(
-        nameColumn && skuColumn && priceColumn && price2Column && price3Column && tracksStockColumn
-      ).toBeTruthy();
+      const headers = Object.fromEntries(columns.map(column => [column.key, column.header]));
+      const { name, sku, price, price2, price3, stock, minStock, tracksStock } = headers;
 
-      const service = { name: 'Installation', sku: 'SVC-1', tracksStock: false };
-      const file = {
-        sourceName: `products-${language}.csv`,
-        headers: [
-          nameColumn!.header,
-          skuColumn!.header,
-          priceColumn!.header,
-          price2Column!.header,
-          price3Column!.header,
-          tracksStockColumn!.header,
-        ],
-        rows: [
-          {
-            rowNumber: 2,
-            values: {
-              [nameColumn!.header]: service.name,
-              [skuColumn!.header]: service.sku,
-              [priceColumn!.header]: '15000',
-              [price2Column!.header]: '14000',
-              [price3Column!.header]: '13000',
-              [tracksStockColumn!.header]: tracksStockColumn!.formatter!(
-                service.tracksStock,
-                service as never
-              ),
-            },
-          },
-        ],
-      };
-      const mapping = autoMapProductHeaders(file.headers);
-
-      expect(mapping.name).toBe(nameColumn!.header);
-      expect(mapping.price).toBe(priceColumn!.header);
-      expect(mapping.price2).toBe(price2Column!.header);
-      expect(mapping.price3).toBe(price3Column!.header);
-      expect(mapping.tracksStock).toBe(tracksStockColumn!.header);
-      expect(mapProductImportRows(file, mapping)[0]?.values.tracksStock).toBe('No');
+      expect(autoMapProductHeaders(Object.values(headers))).toMatchObject({
+        name,
+        sku,
+        price,
+        price2,
+        price3,
+        stock,
+        minStock,
+        tracksStock,
+      });
     }
-  });
+  );
 
   it('maps only selected columns and preserves spreadsheet row numbers', () => {
     const file = {

@@ -24,7 +24,7 @@ export function getSaleHistoryExportColumns(t: TFunction): ExportColumn<Sale>[] 
     },
     {
       key: 'taxAmount',
-      header: t('sales:history.columns.vat'),
+      header: t('sales:history.columns.tax'),
       formatter: value => formatCurrency(Number(value ?? 0)),
     },
     {

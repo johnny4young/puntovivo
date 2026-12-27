@@ -4,9 +4,7 @@ import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { getMovementDelta } from './inventoryMovementDelta';
 import type { InitialInventoryEntry, InventoryMovement, InventoryStockItem } from '@/types';
 
-export function getInventoryMovementExportColumns(
-  t: TFunction
-): ExportColumn<InventoryMovement>[] {
+export function getInventoryMovementExportColumns(t: TFunction): ExportColumn<InventoryMovement>[] {
   return [
     {
       key: 'createdAt',

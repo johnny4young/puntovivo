@@ -415,7 +415,7 @@
       "date": "Date",
       "customer": "Customer",
       "subtotal": "Subtotal",
-      "vat": "VAT",
+      "tax": "Tax",
       "total": "Total",
       "payment": "Payment",
       "paymentMethod": "Payment Method",

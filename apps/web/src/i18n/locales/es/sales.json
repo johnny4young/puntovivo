@@ -415,10 +415,10 @@
       "date": "Fecha",
       "customer": "Cliente",
       "subtotal": "Subtotal",
-      "vat": "IVA",
+      "tax": "Impuestos",
       "total": "Total",
       "payment": "Pago",
-      "paymentMethod": "Método de pago",
+      "paymentMethod": "Forma de pago",
       "paymentStatus": "Estado de pago",
       "status": "Estado"
     }

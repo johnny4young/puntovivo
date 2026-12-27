@@ -27,7 +27,7 @@ export type DisplayProduct = Product & {
 // an at-a-glance catalog scan (name+SKU, category, lead price, stock,
 // status). Provider, location, and the tier-2 / tier-3 prices are secondary
 // metadata moved behind the row-detail Drawer (`onViewDetails`) so the row
-// stays narrow. Every trimmed field is still exported (productExportColumns)
+// stays narrow. Every trimmed field is still exported (getProductExportColumns)
 // and still shown in the Drawer.
 // margin traffic-light thresholds (gross margin %, last 30 days).
 // Exported constants so a future tenant-level setting can replace them
