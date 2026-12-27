@@ -1,0 +1,125 @@
+{
+  "server": {
+    "PURCHASE_PROVIDER_IS_ELECTRONIC_INVOICER": "This provider is marked as an electronic invoicer. Request their electronic invoice XML instead of issuing a Support Document.",
+    "PURCHASE_PROVIDER_TAX_ID_INVALID": "The provider tax identification is not valid for issuing an Electronic Support Document.",
+    "PURCHASE_PROVIDER_ADDRESS_INCOMPLETE": "Complete the provider fiscal address (street address, postal code, and city/department with valid DANE codes) before issuing the Support Document.",
+    "PURCHASE_DSE_UNSUPPORTED_COUNTRY": "Electronic Support Documents are only available for companies configured in Colombia (DIAN).",
+    "PURCHASE_DSE_IMMUTABLE": "The supporting document cannot be modified because this purchase already has an accepted Electronic Support Document.",
+    "PURCHASE_XML_INVALID": "The supplier XML file is not a valid UBL 2.1 electronic invoice or failed security validation.",
+    "PURCHASE_SUPPLIER_CUFE_DUPLICATE": "An active purchase with this supplier electronic invoice CUFE already exists."
+  },
+  "numbering": {
+    "kindDse": "Electronic Support Document (DSE)"
+  },
+  "fiscalDocs": {
+    "kind": {
+      "DSE": "Support Document (DSE)",
+      "NADS": "DSE Adjustment Note (NADS)"
+    },
+    "source": {
+      "purchase": "Purchase",
+      "purchase_return": "Purchase return"
+    }
+  },
+  "provider": {
+    "sectionTitle": "DIAN Fiscal Details (Support Document)",
+    "isElectronicInvoicer": "Electronic invoicing",
+    "invoicerUnset": "Not set",
+    "invoicerYes": "Electronic invoicer (issues XML invoice)",
+    "invoicerNo": "Non-obligated supplier (requires DSE)",
+    "taxIdTypeCode": "DIAN document type",
+    "taxIdTypeSelect": "Select type",
+    "taxIdTypes": {
+      "31": "31 — NIT",
+      "13": "13 — CC",
+      "22": "22 — CE",
+      "41": "41 — Passport",
+      "42": "42 — Foreign document",
+      "50": "50 — Foreign country tax ID"
+    },
+    "taxIdCheckDigit": "Check digit (DV)",
+    "personType": "Person type",
+    "personTypeUnset": "Not set",
+    "personNatural": "Natural person",
+    "personLegal": "Legal entity",
+    "isNonResident": "Non-resident supplier (outside Colombia)",
+    "postalCode": "Postal code",
+    "countryCode": "Country code (ISO-2)"
+  },
+  "history": {
+    "column": "Fiscal support",
+    "filterLabel": "Filter by fiscal support",
+    "filterAll": "All fiscal statuses",
+    "filterNone": "No fiscal support",
+    "filterDsePending": "DSE pending",
+    "filterDseAccepted": "DSE accepted",
+    "filterDseRejected": "DSE rejected",
+    "filterXmlReceived": "XML received",
+    "badgeNone": "No DSE",
+    "badgeDsePending": "DSE pending",
+    "badgeDseAccepted": "DSE accepted",
+    "badgeDseRejected": "DSE rejected",
+    "badgeXmlReceived": "XML received"
+  },
+  "panel": {
+    "title": "Electronic Support Document (DSE) & XML",
+    "dseNumber": "DSE Number",
+    "cuds": "CUDS",
+    "cufe": "Received CUFE",
+    "status": "DIAN status",
+    "emitButton": "Emit DSE",
+    "emitting": "Emitting…",
+    "refreshButton": "Refresh DIAN status",
+    "refreshing": "Refreshing…",
+    "viewDseXml": "View DSE XML",
+    "viewSupplierXml": "View received XML",
+    "downloadXml": "Download XML",
+    "closeXml": "Close",
+    "xmlModalTitle": "Fiscal document XML",
+    "pendingIntent": "Emission queued or awaiting resolution",
+    "electronicInvoicerHint": "Electronic invoicer supplier: record their XML invoice.",
+    "nadsTitle": "Adjustment notes (NADS)",
+    "toast": {
+      "emitSuccess": "Support Document queued for emission",
+      "emitError": "Could not emit Support Document",
+      "refreshSuccess": "DIAN status refresh requested",
+      "refreshError": "Could not refresh DIAN status",
+      "xmlError": "Could not load XML file"
+    }
+  },
+  "xmlImport": {
+    "triggerButton": "Import XML",
+    "modalTitle": "Import supplier electronic invoice XML",
+    "uploadLabel": "Upload .xml file",
+    "pasteLabel": "Or paste UBL 2.1 XML content",
+    "pastePlaceholder": "Paste AttachedDocument or Invoice XML here…",
+    "parseButton": "Parse XML",
+    "parsing": "Parsing…",
+    "applyButton": "Load into purchase draft",
+    "cancelButton": "Cancel",
+    "supplierLabel": "Supplier in XML",
+    "matchedProvider": "Catalog match",
+    "unmatchedProvider": "No automatic match (select provider at checkout)",
+    "invoiceNumber": "Invoice",
+    "cufeLabel": "CUFE",
+    "subtotalNet": "Net subtotal",
+    "ivaTotal": "VAT",
+    "grossTotal": "Invoice total",
+    "warningNitMismatch": "The acquirer NIT in the XML does not match your company NIT.",
+    "warningCurrency": "XML currency ({{currency}}) differs from COP.",
+    "warningDuplicate": "This CUFE is already recorded on purchase {{number}}.",
+    "warningUnmatchedLines": "{{count}} lines did not match existing products; add missing items manually.",
+    "linesTitle": "Detected lines (net tax-exclusive unit cost)",
+    "colDescription": "Description",
+    "colQty": "Qty",
+    "colNetUnit": "Net unit cost",
+    "colIva": "VAT",
+    "colMatch": "Product",
+    "matched": "Matched",
+    "unmatched": "Unmatched",
+    "attachedBanner": "Supplier XML attached ({{invoice}}) — CUFE will be verified on save.",
+    "clearAttached": "Remove XML",
+    "parseError": "Could not parse supplier XML",
+    "fileTooLarge": "The XML file exceeds the 2 MiB size limit. Select a smaller file."
+  }
+}

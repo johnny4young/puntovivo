@@ -7,6 +7,7 @@ import { z } from 'zod';
 
 import { createCustomer } from '../customers/index.js';
 import { createProvider } from '../providers/index.js';
+import { canonicalProviderTaxId } from '../providers/tax-id.js';
 import { cities, customers, providers } from '../../db/schema.js';
 import { createModuleLogger } from '../../logging/logger.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
@@ -271,14 +272,9 @@ async function loadProviderReferenceData(
       : [],
     taxIds.length
       ? ctx.db
-          .select({ value: providers.taxId })
+          .select({ value: providers.taxId, taxIdTypeCode: providers.taxIdTypeCode })
           .from(providers)
-          .where(
-            and(
-              eq(providers.tenantId, ctx.tenantId),
-              inArray(sql<string>`lower(trim(${providers.taxId}))`, taxIds)
-            )
-          )
+          .where(eq(providers.tenantId, ctx.tenantId))
           .all()
       : [],
     emails.length
@@ -309,7 +305,9 @@ async function loadProviderReferenceData(
   ]);
   return {
     names: new Set(nameRows.map(row => normalizedKey(row.value)).filter(Boolean)),
-    taxIds: new Set(taxIdRows.map(row => normalizedKey(row.value)).filter(Boolean)),
+    taxIds: new Set(
+      taxIdRows.map(row => canonicalProviderTaxId(row.value, row.taxIdTypeCode)).filter(Boolean)
+    ),
     emails: new Set(emailRows.map(row => normalizedKey(row.value)).filter(Boolean)),
     cityIdsByCode: new Map(cityRows.map(row => [normalizedKey(row.code)!, row.id])),
   };
@@ -333,7 +331,7 @@ export async function previewLaunchProviderImport(
   const rows: ProviderImportPreviewRow[] = normalizedRows.map(row => {
     const issues = [...row.issues];
     const name = normalizedKey(row.normalized.name);
-    const taxId = normalizedKey(row.normalized.taxId);
+    const taxId = canonicalProviderTaxId(row.normalized.taxId);
     const email = normalizedKey(row.normalized.email);
     const cityCode = normalizedKey(row.normalized.cityCode);
     if (name) {

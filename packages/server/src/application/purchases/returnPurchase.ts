@@ -27,7 +27,11 @@ import {
   purchaseReturnItems,
   purchaseReturns,
   purchases,
+  units,
 } from '../../db/schema.js';
+import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
+import { loadPurchaseFiscalPreconditions } from '../../services/fiscal/orchestrator.js';
+import { handlePurchaseDseOnReturnOrVoidInTx } from './supportDocument.js';
 import { QUANTITY_EPSILON, settleDebitedBalance } from '../../lib/quantity.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import {
@@ -83,7 +87,9 @@ export async function returnPurchase(ctx: CriticalPurchaseContext, input: Return
   const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
   const now = clock.nowIso;
   const purchaseReturnId = nanoid();
-  return ctx.db.transaction(
+  const fiscalPreconditions = await loadPurchaseFiscalPreconditions(ctx.db, ctx.tenantId);
+  let wakeFiscalWorker = false;
+  const result = ctx.db.transaction(
     tx => {
       assertTenantBusinessClockCurrent(tx, ctx.tenantId, clock);
       // Re-read every mutable input while holding the SQLite writer
@@ -119,11 +125,20 @@ export async function returnPurchase(ctx: CriticalPurchaseContext, input: Return
       const resolvedReturn = resolvePurchaseReturnItems(tx, ctx.tenantId, input.id, input.items);
       const productIds = [...new Set(resolvedReturn.rows.map(item => item.productId))];
       const currentProducts = tx
-        .select({ id: products.id, name: products.name })
+        .select({ id: products.id, name: products.name, sku: products.sku })
         .from(products)
         .where(and(eq(products.tenantId, ctx.tenantId), inArray(products.id, productIds)))
         .all();
       const productById = new Map(currentProducts.map(product => [product.id, product]));
+      const unitIds = [...new Set(resolvedReturn.rows.map(item => item.unitId))];
+      const currentUnits = unitIds.length
+        ? tx
+            .select({ id: units.id, standardCode: units.standardCode })
+            .from(units)
+            .where(and(eq(units.tenantId, ctx.tenantId), inArray(units.id, unitIds)))
+            .all()
+        : [];
+      const unitById = new Map(currentUnits.map(unit => [unit.id, unit]));
       // Read stock after acquiring the writer reservation. The mutable maps
       // keep repeated products coherent within this return.
       const tenantStockState = getProductStockTotals(tx, ctx.tenantId, productIds);
@@ -415,10 +430,45 @@ export async function returnPurchase(ctx: CriticalPurchaseContext, input: Return
         source: 'supplier_return',
       });
 
+      const dseOutcome = handlePurchaseDseOnReturnOrVoidInTx(tx, {
+        preconditions: fiscalPreconditions,
+        tenantId: ctx.tenantId,
+        userId: ctx.user.id,
+        purchaseId: input.id,
+        siteId: current.siteId,
+        providerId: current.providerId,
+        mode:
+          current.status === 'completed' && nextStatus === 'returned'
+            ? 'full_return'
+            : 'partial_return',
+        sourceId: purchaseReturnId,
+        reason: input.reason,
+        requestedAt: now,
+        items: resolvedReturn.rows.map(item => ({
+          productId: item.productId,
+          productName: productById.get(item.productId)?.name ?? item.productId,
+          productSku: productById.get(item.productId)?.sku ?? null,
+          unitStandardCode: unitById.get(item.unitId)?.standardCode ?? null,
+          quantity: item.quantity,
+          costPerUnit: item.costPerUnit,
+          total: item.total,
+        })),
+      });
+      wakeFiscalWorker = dseOutcome.wakeWorker;
+
       const result = getPurchaseRecord(tx as unknown as typeof ctx.db, ctx.tenantId, input.id);
       ctx.completeInTransaction(tx as unknown as typeof ctx.db, result);
       return result;
     },
     { behavior: 'immediate' }
   );
+
+  if (wakeFiscalWorker) {
+    getDefaultFiscalWorker()
+      ?.tickOnce(ctx.tenantId)
+      .catch(() => {
+        /* swallow */
+      });
+  }
+  return result;
 }

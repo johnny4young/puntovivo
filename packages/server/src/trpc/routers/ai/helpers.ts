@@ -9,12 +9,9 @@
  */
 
 import { and, eq } from 'drizzle-orm';
+import { canonicalProviderTaxId } from '../../../application/providers/tax-id.js';
 import { providers } from '../../../db/schema.js';
 import type { DatabaseInstance } from '../../../db/index.js';
-
-function normalizeTaxId(value: string | null | undefined): string {
-  return (value ?? '').replace(/\D/g, '');
-}
 
 export async function findProviderIdForInvoice(
   db: DatabaseInstance,
@@ -22,13 +19,20 @@ export async function findProviderIdForInvoice(
   supplier: { name: string; nit: string | null }
 ): Promise<string | null> {
   const rows = await db
-    .select({ id: providers.id, name: providers.name, taxId: providers.taxId })
+    .select({
+      id: providers.id,
+      name: providers.name,
+      taxId: providers.taxId,
+      taxIdTypeCode: providers.taxIdTypeCode,
+    })
     .from(providers)
     .where(and(eq(providers.tenantId, tenantId), eq(providers.isActive, true)))
     .all();
-  const targetNit = normalizeTaxId(supplier.nit);
+  const targetNit = canonicalProviderTaxId(supplier.nit, '31');
   if (targetNit) {
-    const byNit = rows.find(row => normalizeTaxId(row.taxId) === targetNit);
+    const byNit = rows.find(
+      row => canonicalProviderTaxId(row.taxId, row.taxIdTypeCode) === targetNit
+    );
     if (byNit) return byNit.id;
   }
 

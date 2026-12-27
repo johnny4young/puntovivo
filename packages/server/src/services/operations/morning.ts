@@ -20,7 +20,7 @@ import {
 import { resolveTenantBusinessClock } from '../pharmacy/business-clock.js';
 import {
   countFiscalInProgress,
-  fiscalDocumentsInWindow,
+  salesFiscalDocumentsInWindow,
   zeroFiscalStatusCounts,
 } from '../reports/comprehensive-day-close.js';
 import {
@@ -79,7 +79,7 @@ function fiscalCounts(
   const rows = db
     .select({ status: fiscalDocuments.status, count: sql<number>`count(*)` })
     .from(fiscalDocuments)
-    .where(fiscalDocumentsInWindow(tenantId, window.startIso, window.endExclusiveIso))
+    .where(salesFiscalDocumentsInWindow(tenantId, window.startIso, window.endExclusiveIso))
     .groupBy(fiscalDocuments.status)
     .all();
   for (const row of rows) counts[row.status] = row.count;

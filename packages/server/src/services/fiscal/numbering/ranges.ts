@@ -6,8 +6,7 @@
  *
  * @module services/fiscal/numbering/ranges
  */
-import { and, asc, count, desc, eq, gte, inArray, lt, min, sql } from 'drizzle-orm';
-import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
+import { and, asc, count, desc, eq, gte, inArray, min } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
@@ -26,16 +25,25 @@ import {
   isCountryFiscalEnabled,
   isDianFlagOn,
 } from '../orchestrator/helpers.js';
-import { readCoFiscalSettings, type CoFiscalSettings } from '../packs/co/settings.js';
+import type { CoFiscalSettings } from '../packs/co/settings.js';
 import { colombianDay, toColombianDayBoundary, validityBoundaryMs } from './day-boundary.js';
+import {
+  claimedInterval,
+  contingencyInterval,
+  firstSharedNumber,
+  issuedDocumentNumberInRange,
+  tenantContingencyInterval,
+  unissuedInterval,
+  type PrefixedInterval,
+} from './overlap.js';
 import {
   numberingEnvironmentFromSettings,
   readTenantNumberingEnvironment,
   type NumberingRange,
 } from './select.js';
 
-/** Kinds that need a DIAN authorization; credit and debit notes number internally. */
-export const AUTHORIZED_NUMBERING_KINDS = ['DEE', 'FEV'] as const;
+/** Kinds that need a DIAN authorization; credit, debit and NADS adjustment notes number internally. */
+export const AUTHORIZED_NUMBERING_KINDS = ['DEE', 'FEV', 'DSE'] as const;
 export type AuthorizedNumberingKind = (typeof AUTHORIZED_NUMBERING_KINDS)[number];
 
 export const NUMBERING_PREFIX_PATTERN = /^[A-Z0-9]{1,4}$/u;
@@ -208,22 +216,6 @@ function countActiveSites(db: DatabaseInstance, tenantId: string): number {
   );
 }
 
-/** Numbers a range has issued or may still issue; closed ranges keep only what they issued. */
-function claimedInterval(range: {
-  status: FiscalNumberingStatus;
-  fromNumber: number;
-  toNumber: number;
-  currentNumber: number;
-}): [number, number] | null {
-  if (range.status === 'active' || range.status === 'scheduled') {
-    return [range.fromNumber, range.toNumber];
-  }
-  return range.currentNumber >= range.fromNumber ? [range.fromNumber, range.currentNumber] : null;
-}
-
-// The registry holds DIAN resolutions, so its numbers follow the Colombian format.
-const REGISTRY_COUNTRY = 'CO';
-
 function rangeOverlap(details: Record<string, unknown>): never {
   throwServerError({
     trpcCode: 'CONFLICT',
@@ -231,61 +223,6 @@ function rangeOverlap(details: Record<string, unknown>): never {
     message: 'The range shares document numbers with another registered range',
     details,
   });
-}
-
-type PrefixedInterval = { prefix: string; interval: [number, number] };
-
-/**
- * First document number both ranges can issue when `long`'s prefix extends
- * `short`'s with digits: `P` + 11 and `P1` + 1 both read `P11`.
- */
-function sharedDocumentNumber(short: PrefixedInterval, long: PrefixedInterval): string | null {
-  if (long.prefix.length <= short.prefix.length || !long.prefix.startsWith(short.prefix)) {
-    return null;
-  }
-  const extra = long.prefix.slice(short.prefix.length);
-  // A consecutive never starts with zero, so only a digit run from 1 to 9 can be read into it.
-  if (!/^[1-9][0-9]*$/u.test(extra)) return null;
-  const head = Number(extra);
-  const [shortFrom, shortTo] = short.interval;
-  const [longFrom, longTo] = long.interval;
-  for (let scale = 10; head * scale <= shortTo; scale *= 10) {
-    const offset = head * scale;
-    const low = Math.max(longFrom, scale / 10, shortFrom - offset);
-    const high = Math.min(longTo, scale - 1, shortTo - offset);
-    if (low > high) continue;
-    return formatFiscalDocumentNumber(long.prefix, low, REGISTRY_COUNTRY);
-  }
-  return null;
-}
-
-function firstSharedNumber(a: PrefixedInterval, b: PrefixedInterval): string | null {
-  return sharedDocumentNumber(a, b) ?? sharedDocumentNumber(b, a);
-}
-
-function unissued(from: number, to: number, current: number): [number, number] | null {
-  const next = Math.max(from, current + 1);
-  return next <= to ? [next, to] : null;
-}
-
-/** The numbers the DIAN contingency range in tenant settings can still issue. */
-function contingencyInterval(co: CoFiscalSettings): PrefixedInterval | null {
-  const { contingencyPrefix: prefix, contingencyRangeFrom: from, contingencyRangeTo: to } = co;
-  if (!co.contingencyResolutionNumber || !prefix || from === null || to === null) return null;
-  const interval = unissued(from, to, co.contingencyCurrentNumber ?? 0);
-  return interval && { prefix, interval };
-}
-
-function tenantContingencyInterval(
-  tx: DatabaseInstance,
-  tenantId: string
-): PrefixedInterval | null {
-  const settings = tx
-    .select({ settings: tenants.settings })
-    .from(tenants)
-    .where(eq(tenants.id, tenantId))
-    .get()?.settings;
-  return contingencyInterval(readCoFiscalSettings((settings ?? {}) as Record<string, unknown>));
 }
 
 /** Refuses a contingency range whose remaining numbers the registry or a stored document repeats. */
@@ -296,43 +233,6 @@ export function assertContingencyRangeFree(
 ): void {
   const contingency = contingencyInterval(co);
   if (contingency) assertRegistryFree(tx, tenantId, contingency);
-}
-
-/** A stored document of the tenant whose unpadded number the new range would print again. */
-function issuedDocumentNumberInRange(
-  tx: DatabaseInstance,
-  tenantId: string,
-  prefix: string,
-  [from, to]: [number, number]
-): string | null {
-  const start = prefix.length + 1;
-  const tail = sql`substr(${fiscalDocuments.documentNumber}, ${start})`;
-  const rows = tx
-    .select({ documentNumber: fiscalDocuments.documentNumber })
-    .from(fiscalDocuments)
-    .where(
-      and(
-        eq(fiscalDocuments.tenantId, tenantId),
-        // Byte bounds for prefix plus a leading digit, so the (tenant, number) index narrows the scan.
-        gte(fiscalDocuments.documentNumber, `${prefix}1`),
-        lt(fiscalDocuments.documentNumber, `${prefix}:`),
-        sql`substr(${fiscalDocuments.documentNumber}, 1, ${prefix.length}) = ${prefix}`,
-        sql`${tail} GLOB '[1-9]*'`,
-        sql`${tail} NOT GLOB '*[^0-9]*'`,
-        sql`CAST(${tail} AS INTEGER) BETWEEN ${from} AND ${to}`
-      )
-    )
-    .limit(20)
-    .all();
-  const match = rows.find(
-    row =>
-      formatFiscalDocumentNumber(
-        prefix,
-        Number(row.documentNumber.slice(prefix.length)),
-        REGISTRY_COUNTRY
-      ) === row.documentNumber
-  );
-  return match?.documentNumber ?? null;
 }
 
 /** Refuses numbers a registered range can still issue or a stored document already carries. */
@@ -362,7 +262,7 @@ function assertRegistryFree(tx: DatabaseInstance, tenantId: string, ours: Prefix
     // Numbers already issued are judged by the stored documents below.
     const open =
       peer.status === 'active' || peer.status === 'scheduled'
-        ? unissued(peer.fromNumber, peer.toNumber, peer.currentNumber)
+        ? unissuedInterval(peer.fromNumber, peer.toNumber, peer.currentNumber)
         : null;
     const shared = open && firstSharedNumber(ours, { prefix: peer.prefix, interval: open });
     if (shared) rangeOverlap({ conflictingRangeId: peer.id, documentNumber: shared });

@@ -18,8 +18,8 @@ import { FiscalDocumentDetailsDrawer } from './FiscalDocumentDetailsDrawer';
 import { FiscalReadinessStrip } from './FiscalReadinessStrip';
 import { fiscalIdentifierLabelKey } from './identifierLabel';
 
-type FiscalKind = 'DEE' | 'FEV' | 'NC' | 'ND';
-type FiscalSource = 'sale' | 'void' | 'return';
+type FiscalKind = 'DEE' | 'FEV' | 'NC' | 'ND' | 'DSE' | 'NADS';
+type FiscalSource = 'sale' | 'void' | 'return' | 'purchase' | 'purchase_return';
 
 // server-side page size. The list page used to fetch a fixed
 // 50-row window (`limit: 50, offset: 0`) and paginate it client-side, so a
@@ -28,7 +28,7 @@ type FiscalSource = 'sale' | 'void' | 'return';
 // fully browsable.
 const FISCAL_PAGE_SIZE = 20;
 
-const KIND_OPTIONS: readonly FiscalKind[] = ['DEE', 'FEV', 'NC', 'ND'];
+const KIND_OPTIONS: readonly FiscalKind[] = ['DEE', 'FEV', 'NC', 'ND', 'DSE', 'NADS'];
 const STATUS_OPTIONS: readonly FiscalDocumentStatus[] = [
   'pending',
   'sent',
@@ -39,7 +39,13 @@ const STATUS_OPTIONS: readonly FiscalDocumentStatus[] = [
   'notified_correction',
   'partial_send',
 ];
-const SOURCE_OPTIONS: readonly FiscalSource[] = ['sale', 'void', 'return'];
+const SOURCE_OPTIONS: readonly FiscalSource[] = [
+  'sale',
+  'void',
+  'return',
+  'purchase',
+  'purchase_return',
+];
 
 /**
  * estado actual — read-only admin list of emitted fiscal documents.
@@ -52,7 +58,15 @@ const SOURCE_OPTIONS: readonly FiscalSource[] = ['sale', 'void', 'return'];
  * retry actions.
  */
 export function FiscalDocumentListPage() {
-  const { t } = useTranslation(['fiscal', 'receipts']);
+  const { t } = useTranslation(['fiscal', 'receipts', 'purchaseFiscal']);
+  const kindLabel = (value: FiscalKind) =>
+    value === 'DSE' || value === 'NADS'
+      ? t(`purchaseFiscal:fiscalDocs.kind.${value}`)
+      : t(`kind.${value}`);
+  const sourceLabel = (value: FiscalSource) =>
+    value === 'purchase' || value === 'purchase_return'
+      ? t(`purchaseFiscal:fiscalDocs.source.${value}`)
+      : t(`source.${value}`);
   const tenantCountryCode = trpc.tenantLocale.get.useQuery().data?.countryCode;
 
   const [kind, setKind] = useState<FiscalKind | ''>('');
@@ -140,7 +154,7 @@ export function FiscalDocumentListPage() {
               <option value="">{t('filters.all')}</option>
               {KIND_OPTIONS.map(option => (
                 <option key={option} value={option}>
-                  {t(`kind.${option}`)}
+                  {kindLabel(option)}
                 </option>
               ))}
             </select>
@@ -178,7 +192,7 @@ export function FiscalDocumentListPage() {
               <option value="">{t('filters.all')}</option>
               {SOURCE_OPTIONS.map(option => (
                 <option key={option} value={option}>
-                  {t(`source.${option}`)}
+                  {sourceLabel(option)}
                 </option>
               ))}
             </select>
@@ -223,7 +237,7 @@ export function FiscalDocumentListPage() {
                       {formatDateTime(row.emittedAt)}
                     </td>
                     <td className="py-2 pr-4 text-secondary-800">
-                      {t(`kind.${row.kind as FiscalKind}`)}
+                      {kindLabel(row.kind as FiscalKind)}
                     </td>
                     <td className="py-2 pr-4 text-secondary-800">
                       <div className="flex flex-wrap items-center gap-1.5">

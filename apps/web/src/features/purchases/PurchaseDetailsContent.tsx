@@ -1,9 +1,12 @@
+import { lazy, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatSystemNote } from '@/lib/systemNotes';
 import { formatLotExpiryDate } from '@/features/inventory/lotForm';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { PurchaseDocumentPanel } from './PurchaseDocumentPanel';
 import type { Purchase } from '@/types';
+
+const LazyPurchaseSupportDocumentPanel = lazy(() => import('./PurchaseSupportDocumentPanel'));
 
 interface PurchaseDetailsContentProps {
   purchase: Purchase;
@@ -59,6 +62,10 @@ export function PurchaseDetailsContent({
       )}
 
       <PurchaseDocumentPanel purchase={purchase} />
+
+      <Suspense fallback={null}>
+        <LazyPurchaseSupportDocumentPanel purchase={purchase} />
+      </Suspense>
 
       {purchase.returnCount ? (
         <div className="rounded-xl border border-warning-200 bg-warning-50 px-4 py-4">

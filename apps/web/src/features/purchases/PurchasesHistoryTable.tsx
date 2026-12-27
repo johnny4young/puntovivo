@@ -19,12 +19,17 @@ const purchaseStatusTones: Record<Purchase['status'], BadgeVariant> = {
   voided: 'warning',
 };
 
+export type PurchaseFiscalStatusFilter =
+  '' | 'none' | 'dse_pending' | 'dse_accepted' | 'dse_rejected' | 'xml_received';
+
 interface PurchasesHistoryTableProps {
   purchases: Purchase[];
   isLoading: boolean;
   error: string | null;
   onRetry: () => void;
   canManageReturns: boolean;
+  fiscalStatusFilter?: PurchaseFiscalStatusFilter;
+  onFiscalStatusFilterChange?: (value: PurchaseFiscalStatusFilter) => void;
   onView: (purchaseId: string) => void;
   onReturn: (purchaseId: string) => void;
 }
@@ -35,10 +40,12 @@ export function PurchasesHistoryTable({
   error,
   onRetry,
   canManageReturns,
+  fiscalStatusFilter = '',
+  onFiscalStatusFilterChange,
   onView,
   onReturn,
 }: PurchasesHistoryTableProps) {
-  const { t } = useTranslation('purchases');
+  const { t } = useTranslation(['purchases', 'purchaseFiscal']);
 
   const columns = useMemo<DataTableColumnDef<Purchase>[]>(
     () => [
@@ -71,6 +78,27 @@ export function PurchasesHistoryTable({
             {t(`status.${row.original.status}`)}
           </Badge>
         ),
+      },
+      {
+        id: 'fiscalSupport',
+        header: t('purchaseFiscal:history.column'),
+        size: 140,
+        cell: ({ row }) => {
+          const summary = row.original.fiscalSummary;
+          if (summary?.hasSupplierXml || summary?.supplierCufe) {
+            return <Badge variant="info">{t('purchaseFiscal:history.badgeXmlReceived')}</Badge>;
+          }
+          if (summary?.dseStatus === 'accepted') {
+            return <Badge variant="success">{t('purchaseFiscal:history.badgeDseAccepted')}</Badge>;
+          }
+          if (summary?.dseStatus === 'rejected') {
+            return <Badge variant="danger">{t('purchaseFiscal:history.badgeDseRejected')}</Badge>;
+          }
+          if (summary?.dseStatus || summary?.hasPendingIntent) {
+            return <Badge variant="warning">{t('purchaseFiscal:history.badgeDsePending')}</Badge>;
+          }
+          return <Badge variant="neutral">{t('purchaseFiscal:history.badgeNone')}</Badge>;
+        },
       },
       {
         accessorKey: 'total',
@@ -123,12 +151,43 @@ export function PurchasesHistoryTable({
       {error && <TableErrorState title={t('table.loadError')} message={error} onRetry={onRetry} />}
       {!isLoading && !error && (
         <div className="space-y-4">
-          <TableExportActions
-            data={purchases}
-            columns={purchaseHistoryExportColumns}
-            filename="purchase-history"
-            title={t('table.exportTitle')}
-          />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {onFiscalStatusFilterChange && (
+              <label className="flex items-center gap-2 text-sm text-secondary-600">
+                <span className="sr-only">{t('purchaseFiscal:history.filterLabel')}</span>
+                <select
+                  className="input h-9 w-auto min-w-[190px]"
+                  aria-label={t('purchaseFiscal:history.filterLabel')}
+                  value={fiscalStatusFilter}
+                  onChange={event =>
+                    onFiscalStatusFilterChange(event.target.value as PurchaseFiscalStatusFilter)
+                  }
+                  data-testid="purchases-fiscal-status-filter"
+                >
+                  <option value="">{t('purchaseFiscal:history.filterAll')}</option>
+                  <option value="none">{t('purchaseFiscal:history.filterNone')}</option>
+                  <option value="dse_pending">
+                    {t('purchaseFiscal:history.filterDsePending')}
+                  </option>
+                  <option value="dse_accepted">
+                    {t('purchaseFiscal:history.filterDseAccepted')}
+                  </option>
+                  <option value="dse_rejected">
+                    {t('purchaseFiscal:history.filterDseRejected')}
+                  </option>
+                  <option value="xml_received">
+                    {t('purchaseFiscal:history.filterXmlReceived')}
+                  </option>
+                </select>
+              </label>
+            )}
+            <TableExportActions
+              data={purchases}
+              columns={purchaseHistoryExportColumns}
+              filename="purchase-history"
+              title={t('table.exportTitle')}
+            />
+          </div>
           <DataTable
             columns={columns}
             data={purchases}

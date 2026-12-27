@@ -9,6 +9,7 @@
  */
 import { and, asc, eq, ne } from 'drizzle-orm';
 import { formatFiscalDocumentNumber } from '@puntovivo/shared/fiscal-numbering';
+import { nanoid } from 'nanoid';
 import type { DatabaseInstance } from '../../../db/index.js';
 import {
   fiscalDocuments,
@@ -21,7 +22,8 @@ import { throwServerError } from '../../../lib/errorCodes.js';
 import { writeAuditLog } from '../../audit-logs.js';
 import { checkResolutionUsable } from '../orchestrator/helpers.js';
 import { readCoFiscalSettings } from '../packs/co/settings.js';
-import { validityBoundaryMs } from './day-boundary.js';
+import { colombianDay, toColombianDayBoundary, validityBoundaryMs } from './day-boundary.js';
+import { isPrefixFreeForTenant } from './overlap.js';
 
 /** A full `fiscal_numbering_resolutions` row. */
 export type NumberingRange = typeof fiscalNumberingResolutions.$inferSelect;
@@ -30,7 +32,8 @@ export type NumberingRange = typeof fiscalNumberingResolutions.$inferSelect;
 export type NumberingUnavailableReason =
   | 'numbering_resolution_missing'
   | 'numbering_resolution_exhausted'
-  | 'numbering_resolution_not_effective';
+  | 'numbering_resolution_not_effective'
+  | 'nads_prefix_exhausted';
 
 /**
  * Outcome of a range lookup. `relievedRangeId` is set when the active range
@@ -148,7 +151,13 @@ function plan(db: DatabaseInstance, lookup: NumberingLookup): Plan {
     .find(
       candidate => !missesTechnicalKey(candidate) && checkResolutionUsable(candidate, lookup.at).ok
     );
-  if (!successor) return { selection: failure, retire: null, promote: null };
+  if (!successor) {
+    return {
+      selection: failure,
+      retire: active && terminal ? { range: active, status: terminal } : null,
+      promote: null,
+    };
+  }
   return {
     selection: {
       ok: true,
@@ -168,6 +177,96 @@ export function peekNumberingRange(
   return plan(db, lookup).selection;
 }
 
+const NADS_PREFIX_CANDIDATES: readonly string[] = [
+  'NA',
+  ...Array.from({ length: 26 }, (_, i) => `NA${String.fromCharCode(65 + i)}`),
+];
+const NADS_RANGE_FROM = 1;
+const NADS_RANGE_TO = 99_999_999;
+
+function autoProvisionNadsRange(
+  tx: DatabaseInstance,
+  lookup: NumberingLookup & { actorId: string },
+  retire: Plan['retire']
+): NumberingSelection {
+  const now = new Date().toISOString();
+  if (retire) {
+    const closed = tx
+      .update(fiscalNumberingResolutions)
+      .set({ status: retire.status, isActive: false, updatedAt: now })
+      .where(
+        and(
+          eq(fiscalNumberingResolutions.id, retire.range.id),
+          eq(fiscalNumberingResolutions.tenantId, lookup.tenantId),
+          eq(fiscalNumberingResolutions.status, 'active')
+        )
+      )
+      .run();
+    if (closed.changes !== 1) relievedConcurrently(retire.range.id);
+  }
+
+  const chosenPrefix = NADS_PREFIX_CANDIDATES.find(candidate =>
+    isPrefixFreeForTenant(tx, lookup.tenantId, candidate, [NADS_RANGE_FROM, NADS_RANGE_TO])
+  );
+  if (!chosenPrefix) {
+    return {
+      ok: false,
+      reason: 'nads_prefix_exhausted',
+      details: {
+        siteId: lookup.siteId,
+        kind: lookup.kind,
+        environment: lookup.environment,
+        candidatesTried: NADS_PREFIX_CANDIDATES.length,
+      },
+      range: null,
+    };
+  }
+
+  // Backdate internal NADS validFrom so older pending NADS intents are never blocked.
+  const refDay = colombianDay(lookup.at) ?? colombianDay(now) ?? now.slice(0, 10);
+  const endDay = `${Number(refDay.slice(0, 4)) + 10}${refDay.slice(4)}`;
+  const validFrom = toColombianDayBoundary('2000-01-01', 'start') ?? '2000-01-01T00:00:00-05:00';
+  const validUntil = toColombianDayBoundary(endDay, 'end') ?? `${endDay}T23:59:59-05:00`;
+  const resolutionDate = toColombianDayBoundary(refDay, 'start') ?? validFrom;
+  const siteShort =
+    lookup.siteId
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 8)
+      .toUpperCase() || 'SITE';
+
+  const inserted: NumberingRange = {
+    id: nanoid(),
+    tenantId: lookup.tenantId,
+    siteId: lookup.siteId,
+    kind: 'NADS',
+    resolutionNumber: `NADS-INTERNAL-${siteShort}`,
+    resolutionDate,
+    prefix: chosenPrefix,
+    fromNumber: NADS_RANGE_FROM,
+    toNumber: NADS_RANGE_TO,
+    currentNumber: 0,
+    technicalKey: null,
+    environment: lookup.environment,
+    validFrom,
+    validUntil,
+    status: 'active',
+    isActive: true,
+    createdBy: lookup.actorId,
+    retiredBy: null,
+    retiredAt: null,
+    retireReason: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  tx.insert(fiscalNumberingResolutions).values(inserted).run();
+
+  return {
+    ok: true,
+    range: inserted,
+    relievedRangeId: retire?.range.id ?? null,
+  };
+}
+
 /**
  * Pick the range for the next consecutive and apply any relief: the spent
  * range is closed and its successor promoted in `tx`, with an audit row. Call
@@ -179,6 +278,12 @@ export function selectNumberingRange(
   lookup: NumberingLookup & { actorId: string }
 ): NumberingSelection {
   const { selection, retire, promote } = plan(tx, lookup);
+  if (!selection.ok && lookup.kind === 'NADS') {
+    // Auto-provision or renew internal NADS range when missing, expired, or exhausted.
+    if (selection.range === null || retire !== null) {
+      return autoProvisionNadsRange(tx, lookup, retire);
+    }
+  }
   if (!selection.ok || !promote) return selection;
 
   const now = new Date().toISOString();

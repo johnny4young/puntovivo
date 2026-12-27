@@ -36,7 +36,7 @@ const BOGOTA = 'America/Bogota';
 
 /** Registration form values, kept as strings until submit. */
 interface RangeDraft {
-  kind: 'DEE' | 'FEV';
+  kind: 'DEE' | 'FEV' | 'DSE';
   siteId: string;
   resolutionNumber: string;
   resolutionDate: string;
@@ -70,7 +70,7 @@ function daysUntil(iso: string): number {
 }
 
 export function CompanyCoNumberingCard() {
-  const { t, i18n } = useTranslation(['fiscal', 'errors', 'common']);
+  const { t, i18n } = useTranslation(['fiscal', 'errors', 'common', 'purchaseFiscal']);
   const toast = useToast();
   const utils = trpc.useUtils();
   const rangesQuery = trpc.fiscalNumbering.list.useQuery();
@@ -190,7 +190,7 @@ export function CompanyCoNumberingCard() {
     Number(draft.toNumber) >= Number(draft.fromNumber) &&
     draft.validFrom !== '' &&
     draft.validUntil !== '' &&
-    (draft.kind === 'DEE' || draft.technicalKey.trim() !== '');
+    (draft.kind !== 'FEV' || draft.technicalKey.trim() !== '');
 
   return (
     <section className="card space-y-5 p-6" data-testid="fiscal-co-numbering">
@@ -264,7 +264,9 @@ export function CompanyCoNumberingCard() {
                     <tr key={range.id} data-testid={`numbering-row-${range.id}`}>
                       <td className="px-3 py-2 align-top">
                         <div className="font-medium text-secondary-900">
-                          {t(`fiscal:numbering.kind.${range.kind}`)}
+                          {range.kind === 'DSE'
+                            ? t('purchaseFiscal:numbering.kindDse')
+                            : t(`fiscal:numbering.kind.${range.kind}`)}
                         </div>
                         <div className="text-xs text-secondary-500">
                           {t(`fiscal:numbering.environment.${range.environment}`)}
@@ -426,6 +428,7 @@ export function CompanyCoNumberingCard() {
               >
                 <option value="DEE">{t('fiscal:numbering.kind.DEE')}</option>
                 <option value="FEV">{t('fiscal:numbering.kind.FEV')}</option>
+                <option value="DSE">{t('purchaseFiscal:numbering.kindDse')}</option>
               </select>
             </SimpleFormField>
             <SimpleFormField label={t('fiscal:numbering.form.site')} htmlFor="numbering-site">

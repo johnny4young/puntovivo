@@ -6,7 +6,7 @@
  * manager/admin procedure. Every query carries tenant scope explicitly.
  */
 
-import { and, asc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
@@ -676,6 +676,19 @@ export function fiscalDocumentsInWindow(
   );
 }
 
+/** Sales-origin fiscal documents only, so purchase DSE/NADS never distort day-close sales reconciliation. */
+export function salesFiscalDocumentsInWindow(
+  tenantId: string,
+  startIso: string,
+  endExclusiveIso: string
+) {
+  return and(
+    fiscalDocumentsInWindow(tenantId, startIso, endExclusiveIso),
+    inArray(fiscalDocuments.source, ['sale', 'void', 'return']),
+    isNull(fiscalDocuments.purchaseId)
+  );
+}
+
 const ANOMALY_KINDS: readonly AnomalyKind[] = [
   'ticketsPerHourSpike',
   'voidRate',
@@ -996,7 +1009,7 @@ export async function computeComprehensiveDayCloseReport(
       amount: sql<number>`coalesce(sum(${fiscalDocuments.totalAmount}), 0)`,
     })
     .from(fiscalDocuments)
-    .where(fiscalDocumentsInWindow(input.tenantId, startIso, endExclusiveIso))
+    .where(salesFiscalDocumentsInWindow(input.tenantId, startIso, endExclusiveIso))
     .groupBy(fiscalDocuments.status, fiscalDocuments.source)
     .all();
 

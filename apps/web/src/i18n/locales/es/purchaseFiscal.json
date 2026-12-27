@@ -1,0 +1,125 @@
+{
+  "server": {
+    "PURCHASE_PROVIDER_IS_ELECTRONIC_INVOICER": "Este proveedor está marcado como facturador electrónico. Solicite su factura electrónica XML en lugar de emitir Documento Soporte.",
+    "PURCHASE_PROVIDER_TAX_ID_INVALID": "El documento de identificación del proveedor no es válido para emitir Documento Soporte Electrónico.",
+    "PURCHASE_PROVIDER_ADDRESS_INCOMPLETE": "Complete la dirección fiscal del proveedor (dirección, código postal y ciudad/departamento con código DANE válido) antes de emitir el Documento Soporte.",
+    "PURCHASE_DSE_UNSUPPORTED_COUNTRY": "El Documento Soporte Electrónico solo está disponible para empresas configuradas en Colombia (DIAN).",
+    "PURCHASE_DSE_IMMUTABLE": "No se puede modificar el soporte de esta compra porque ya tiene un Documento Soporte Electrónico aceptado.",
+    "PURCHASE_XML_INVALID": "El archivo XML del proveedor no es un comprobante UBL 2.1 válido o no pasó la validación de seguridad.",
+    "PURCHASE_SUPPLIER_CUFE_DUPLICATE": "Ya existe una compra activa registrada con este mismo CUFE de factura electrónica del proveedor."
+  },
+  "numbering": {
+    "kindDse": "Documento Soporte Electrónico (DSE)"
+  },
+  "fiscalDocs": {
+    "kind": {
+      "DSE": "Documento Soporte (DSE)",
+      "NADS": "Nota de Ajuste DSE (NADS)"
+    },
+    "source": {
+      "purchase": "Compra",
+      "purchase_return": "Devolución de compra"
+    }
+  },
+  "provider": {
+    "sectionTitle": "Datos fiscales DIAN (Documento Soporte)",
+    "isElectronicInvoicer": "Facturación electrónica",
+    "invoicerUnset": "Sin definir",
+    "invoicerYes": "Facturador electrónico (emite factura XML)",
+    "invoicerNo": "No obligado a facturar (requiere DSE)",
+    "taxIdTypeCode": "Tipo de documento DIAN",
+    "taxIdTypeSelect": "Seleccione tipo",
+    "taxIdTypes": {
+      "31": "31 — NIT",
+      "13": "13 — CC",
+      "22": "22 — CE",
+      "41": "41 — Pasaporte",
+      "42": "42 — Documento extranjero",
+      "50": "50 — NIT de otro país"
+    },
+    "taxIdCheckDigit": "Dígito de verificación (DV)",
+    "personType": "Tipo de persona",
+    "personTypeUnset": "Sin definir",
+    "personNatural": "Persona natural",
+    "personLegal": "Persona jurídica",
+    "isNonResident": "Proveedor no residente en Colombia",
+    "postalCode": "Código postal",
+    "countryCode": "Código de país (ISO-2)"
+  },
+  "history": {
+    "column": "Soporte fiscal",
+    "filterLabel": "Filtrar por soporte fiscal",
+    "filterAll": "Todos los estados fiscales",
+    "filterNone": "Sin soporte fiscal",
+    "filterDsePending": "DSE en proceso",
+    "filterDseAccepted": "DSE aceptado",
+    "filterDseRejected": "DSE rechazado",
+    "filterXmlReceived": "XML recibido",
+    "badgeNone": "Sin DSE",
+    "badgeDsePending": "DSE pendiente",
+    "badgeDseAccepted": "DSE aceptado",
+    "badgeDseRejected": "DSE rechazado",
+    "badgeXmlReceived": "XML recibido"
+  },
+  "panel": {
+    "title": "Documento Soporte Electrónico (DSE) y XML",
+    "dseNumber": "Número DSE",
+    "cuds": "CUDS",
+    "cufe": "CUFE recibido",
+    "status": "Estado DIAN",
+    "emitButton": "Emitir DSE",
+    "emitting": "Emitiendo…",
+    "refreshButton": "Actualizar estado DIAN",
+    "refreshing": "Consultando…",
+    "viewDseXml": "Ver XML DSE",
+    "viewSupplierXml": "Ver XML recibido",
+    "downloadXml": "Descargar XML",
+    "closeXml": "Cerrar",
+    "xmlModalTitle": "XML del documento fiscal",
+    "pendingIntent": "Emisión en cola o pendiente de resolución",
+    "electronicInvoicerHint": "Proveedor facturador electrónico: registre su factura XML.",
+    "nadsTitle": "Notas de ajuste (NADS)",
+    "toast": {
+      "emitSuccess": "Documento Soporte en cola para emisión",
+      "emitError": "No se pudo emitir el Documento Soporte",
+      "refreshSuccess": "Actualización de estado DIAN solicitada",
+      "refreshError": "No se pudo consultar el estado DIAN",
+      "xmlError": "No se pudo cargar el archivo XML"
+    }
+  },
+  "xmlImport": {
+    "triggerButton": "Importar XML",
+    "modalTitle": "Importar factura electrónica XML del proveedor",
+    "uploadLabel": "Cargar archivo .xml",
+    "pasteLabel": "O pegue el contenido XML UBL 2.1",
+    "pastePlaceholder": "Pegue aquí el XML AttachedDocument o Invoice…",
+    "parseButton": "Analizar XML",
+    "parsing": "Analizando…",
+    "applyButton": "Cargar al borrador de compra",
+    "cancelButton": "Cancelar",
+    "supplierLabel": "Proveedor en XML",
+    "matchedProvider": "Coincidencia en catálogo",
+    "unmatchedProvider": "Sin coincidencia automática (seleccione el proveedor al finalizar)",
+    "invoiceNumber": "Factura",
+    "cufeLabel": "CUFE",
+    "subtotalNet": "Subtotal neto",
+    "ivaTotal": "IVA",
+    "grossTotal": "Total factura",
+    "warningNitMismatch": "El NIT del adquirente en el XML no coincide con el NIT configurado de su empresa.",
+    "warningCurrency": "La moneda del XML ({{currency}}) difiere de COP.",
+    "warningDuplicate": "Este CUFE ya está registrado en la compra {{number}}.",
+    "warningUnmatchedLines": "{{count}} líneas no coincidieron con productos existentes; seleccione los faltantes en la compra.",
+    "linesTitle": "Líneas detectadas (costo unitario neto sin IVA)",
+    "colDescription": "Descripción",
+    "colQty": "Cant.",
+    "colNetUnit": "Costo neto",
+    "colIva": "IVA",
+    "colMatch": "Producto",
+    "matched": "Coincide",
+    "unmatched": "Sin asociar",
+    "attachedBanner": "XML del proveedor adjunto ({{invoice}}) — CUFE verificado al guardar.",
+    "clearAttached": "Quitar XML",
+    "parseError": "No se pudo analizar el XML del proveedor",
+    "fileTooLarge": "El archivo XML supera el límite de 2 MiB. Seleccione un comprobante más pequeño."
+  }
+}

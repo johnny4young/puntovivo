@@ -6,11 +6,11 @@
   },
   "dialect": "sqlite",
   "enums": {},
-  "id": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
+  "id": "3613c0bb-00ee-4bfd-8016-b605bbd2939d",
   "internal": {
     "indexes": {}
   },
-  "prevId": "cf0fb7f1-4def-4c97-ad6a-28237c1ae29f",
+  "prevId": "0e81eab4-5ea8-4dd6-81b2-e383a3cee5bc",
   "tables": {
     "account_recovery_codes": {
       "checkConstraints": {
@@ -9681,6 +9681,13 @@
           "primaryKey": false,
           "type": "text"
         },
+        "purchase_id": {
+          "autoincrement": false,
+          "name": "purchase_id",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "reason_code": {
           "autoincrement": false,
           "name": "reason_code",
@@ -9828,6 +9835,19 @@
           "tableFrom": "fiscal_documents",
           "tableTo": "users"
         },
+        "fiscal_documents_purchase_id_purchases_id_fk": {
+          "columnsFrom": [
+            "purchase_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "fiscal_documents_purchase_id_purchases_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "fiscal_documents",
+          "tableTo": "purchases"
+        },
         "fiscal_documents_resolution_id_fiscal_numbering_resolutions_id_fk": {
           "columnsFrom": [
             "resolution_id"
@@ -9862,6 +9882,14 @@
           ],
           "isUnique": true,
           "name": "idx_fiscal_documents_cufe"
+        },
+        "idx_fiscal_documents_purchase": {
+          "columns": [
+            "tenant_id",
+            "purchase_id"
+          ],
+          "isUnique": false,
+          "name": "idx_fiscal_documents_purchase"
         },
         "idx_fiscal_documents_source": {
           "columns": [
@@ -9898,7 +9926,12 @@
       "uniqueConstraints": {}
     },
     "fiscal_emission_intents": {
-      "checkConstraints": {},
+      "checkConstraints": {
+        "chk_fiscal_intents_origin_xor": {
+          "name": "chk_fiscal_intents_origin_xor",
+          "value": "(\"fiscal_emission_intents\".\"sale_id\" IS NOT NULL AND \"fiscal_emission_intents\".\"purchase_id\" IS NULL) OR (\"fiscal_emission_intents\".\"sale_id\" IS NULL AND \"fiscal_emission_intents\".\"purchase_id\" IS NOT NULL)"
+        }
+      },
       "columns": {
         "attempts": {
           "autoincrement": false,
@@ -9980,6 +10013,13 @@
           "primaryKey": false,
           "type": "integer"
         },
+        "purchase_id": {
+          "autoincrement": false,
+          "name": "purchase_id",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "requested_by_user_id": {
           "autoincrement": false,
           "name": "requested_by_user_id",
@@ -9990,7 +10030,7 @@
         "sale_id": {
           "autoincrement": false,
           "name": "sale_id",
-          "notNull": true,
+          "notNull": false,
           "primaryKey": false,
           "type": "text"
         },
@@ -10047,6 +10087,19 @@
           "tableFrom": "fiscal_emission_intents",
           "tableTo": "fiscal_documents"
         },
+        "fiscal_emission_intents_purchase_id_purchases_id_fk": {
+          "columnsFrom": [
+            "purchase_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "fiscal_emission_intents_purchase_id_purchases_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "fiscal_emission_intents",
+          "tableTo": "purchases"
+        },
         "fiscal_emission_intents_requested_by_user_id_users_id_fk": {
           "columnsFrom": [
             "requested_by_user_id"
@@ -10081,6 +10134,14 @@
           ],
           "isUnique": false,
           "name": "idx_fiscal_intents_document"
+        },
+        "idx_fiscal_intents_purchase": {
+          "columns": [
+            "tenant_id",
+            "purchase_id"
+          ],
+          "isUnique": false,
+          "name": "idx_fiscal_intents_purchase"
         },
         "idx_fiscal_intents_source": {
           "columns": [
@@ -26942,6 +27003,13 @@
           "primaryKey": false,
           "type": "text"
         },
+        "country_code": {
+          "autoincrement": false,
+          "name": "country_code",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "created_at": {
           "autoincrement": false,
           "default": "(datetime('now'))",
@@ -26972,10 +27040,32 @@
           "primaryKey": false,
           "type": "integer"
         },
+        "is_electronic_invoicer": {
+          "autoincrement": false,
+          "name": "is_electronic_invoicer",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "integer"
+        },
+        "is_non_resident": {
+          "autoincrement": false,
+          "default": false,
+          "name": "is_non_resident",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "integer"
+        },
         "name": {
           "autoincrement": false,
           "name": "name",
           "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "person_type": {
+          "autoincrement": false,
+          "name": "person_type",
+          "notNull": false,
           "primaryKey": false,
           "type": "text"
         },
@@ -26986,9 +27076,30 @@
           "primaryKey": false,
           "type": "text"
         },
+        "postal_code": {
+          "autoincrement": false,
+          "name": "postal_code",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
         "tax_id": {
           "autoincrement": false,
           "name": "tax_id",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "tax_id_check_digit": {
+          "autoincrement": false,
+          "name": "tax_id_check_digit",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "tax_id_type_code": {
+          "autoincrement": false,
+          "name": "tax_id_type_code",
           "notNull": false,
           "primaryKey": false,
           "type": "text"
@@ -28086,6 +28197,129 @@
       "name": "purchase_returns",
       "uniqueConstraints": {}
     },
+    "purchase_supplier_xmls": {
+      "checkConstraints": {},
+      "columns": {
+        "created_at": {
+          "autoincrement": false,
+          "default": "(datetime('now'))",
+          "name": "created_at",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "cufe": {
+          "autoincrement": false,
+          "name": "cufe",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "id": {
+          "autoincrement": false,
+          "name": "id",
+          "notNull": true,
+          "primaryKey": true,
+          "type": "text"
+        },
+        "payload": {
+          "autoincrement": false,
+          "name": "payload",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "blob"
+        },
+        "payload_hash": {
+          "autoincrement": false,
+          "name": "payload_hash",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "purchase_id": {
+          "autoincrement": false,
+          "name": "purchase_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "size_bytes": {
+          "autoincrement": false,
+          "name": "size_bytes",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "integer"
+        },
+        "tenant_id": {
+          "autoincrement": false,
+          "name": "tenant_id",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        },
+        "uploaded_by": {
+          "autoincrement": false,
+          "name": "uploaded_by",
+          "notNull": true,
+          "primaryKey": false,
+          "type": "text"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "purchase_supplier_xmls_purchase_id_purchases_id_fk": {
+          "columnsFrom": [
+            "purchase_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "purchase_supplier_xmls_purchase_id_purchases_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "purchase_supplier_xmls",
+          "tableTo": "purchases"
+        },
+        "purchase_supplier_xmls_tenant_id_tenants_id_fk": {
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "purchase_supplier_xmls_tenant_id_tenants_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "purchase_supplier_xmls",
+          "tableTo": "tenants"
+        },
+        "purchase_supplier_xmls_uploaded_by_users_id_fk": {
+          "columnsFrom": [
+            "uploaded_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "name": "purchase_supplier_xmls_uploaded_by_users_id_fk",
+          "onDelete": "no action",
+          "onUpdate": "no action",
+          "tableFrom": "purchase_supplier_xmls",
+          "tableTo": "users"
+        }
+      },
+      "indexes": {
+        "idx_purchase_supplier_xmls_tenant_purchase": {
+          "columns": [
+            "tenant_id",
+            "purchase_id"
+          ],
+          "isUnique": true,
+          "name": "idx_purchase_supplier_xmls_tenant_purchase"
+        }
+      },
+      "name": "purchase_supplier_xmls",
+      "uniqueConstraints": {}
+    },
     "purchases": {
       "checkConstraints": {
         "chk_purchases_subtotal_2dec": {
@@ -28206,6 +28440,13 @@
           "notNull": true,
           "primaryKey": false,
           "type": "real"
+        },
+        "supplier_cufe": {
+          "autoincrement": false,
+          "name": "supplier_cufe",
+          "notNull": false,
+          "primaryKey": false,
+          "type": "text"
         },
         "sync_status": {
           "autoincrement": false,
@@ -28367,6 +28608,15 @@
           "isUnique": true,
           "name": "idx_purchases_tenant_ocr_extract",
           "where": "ocr_extract_audit_id IS NOT NULL"
+        },
+        "idx_purchases_tenant_supplier_cufe": {
+          "columns": [
+            "tenant_id",
+            "supplier_cufe"
+          ],
+          "isUnique": true,
+          "name": "idx_purchases_tenant_supplier_cufe",
+          "where": "supplier_cufe IS NOT NULL AND status != 'voided'"
         }
       },
       "name": "purchases",

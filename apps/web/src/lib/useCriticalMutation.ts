@@ -114,6 +114,7 @@ export type CriticalCommandPath =
   | 'inventoryTransformations.void'
   | 'purchases.create'
   | 'purchases.createFromOrder'
+  | 'purchases.emitSupportDocument'
   | 'purchases.returnPurchase'
   | 'purchases.void'
   | 'orders.create'

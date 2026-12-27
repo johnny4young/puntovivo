@@ -1924,8 +1924,7 @@ describe('Versioned Drizzle migrations', () => {
       )?.count ?? 0;
     // `dian_identification_types` renamed to
     // `fiscal_identification_types` in migration 0038. The catalog now
-    // carries CO + MX + PE + CL rows; CO still owns the 10 DIAN rows
-    // verbatim post-rename.
+    // carries CO (11 rows, including DIAN code 50 NITE) + MX + PE + CL rows.
     const fiscalIdentCount =
       (
         liveDb.$client
@@ -1943,7 +1942,7 @@ describe('Versioned Drizzle migrations', () => {
 
     expect(currencyCount).toBeGreaterThanOrEqual(18);
     expect(countryCount).toBeGreaterThanOrEqual(21);
-    expect(fiscalIdentCount).toBe(23);
-    expect(fiscalIdentCoCount).toBe(10);
+    expect(fiscalIdentCount).toBe(24);
+    expect(fiscalIdentCoCount).toBe(11);
   });
 });

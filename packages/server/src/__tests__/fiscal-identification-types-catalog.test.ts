@@ -31,16 +31,16 @@ function liveClient(): Database.Database {
 
 describe('fiscal identification catalog', () => {
   describe('seed', () => {
-    it('seeds 23 rows total across CO / MX / PE / CL', async () => {
+    it('seeds 24 rows total across CO / MX / PE / CL', async () => {
       await initDatabase({ dbPath: ':memory:', seedData: false });
       const c = liveClient();
       const row = c.prepare('SELECT COUNT(*) AS count FROM fiscal_identification_types').get() as {
         count: number;
       };
-      expect(row.count).toBe(23);
+      expect(row.count).toBe(24);
     });
 
-    it('seeds 10 Colombia rows back-filled from the legacy DIAN catalog', async () => {
+    it('seeds 11 Colombia rows including DIAN code 50 for foreign tax IDs', async () => {
       await initDatabase({ dbPath: ':memory:', seedData: false });
       const c = liveClient();
       const row = c
@@ -48,7 +48,18 @@ describe('fiscal identification catalog', () => {
           "SELECT COUNT(*) AS count FROM fiscal_identification_types WHERE country_code = 'CO'"
         )
         .get() as { count: number };
-      expect(row.count).toBe(10);
+      expect(row.count).toBe(11);
+      const foreignNit = c
+        .prepare(
+          "SELECT abbr, name_es, name_en, natural_person FROM fiscal_identification_types WHERE country_code = 'CO' AND code = '50'"
+        )
+        .get() as { abbr: string; name_es: string; name_en: string; natural_person: number };
+      expect(foreignNit).toEqual({
+        abbr: 'NITE',
+        name_es: 'NIT de otro país',
+        name_en: 'Foreign country tax ID',
+        natural_person: 0,
+      });
     });
 
     it('seeds the minimal SAT México subset (4 rows)', async () => {
@@ -114,7 +125,7 @@ describe('fiscal identification catalog', () => {
       const row = c.prepare('SELECT COUNT(*) AS count FROM fiscal_identification_types').get() as {
         count: number;
       };
-      expect(row.count).toBe(23);
+      expect(row.count).toBe(24);
     });
   });
 

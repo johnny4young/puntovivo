@@ -33,6 +33,7 @@ import {
   users,
 } from '../../db/schema.js';
 import { roundMoney } from '../../lib/money.js';
+import { getPurchaseFiscalSummaryMap } from './supportDocument.js';
 
 export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purchaseId: string) {
   const purchase = db
@@ -42,6 +43,7 @@ export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purcha
       purchaseNumber: purchases.purchaseNumber,
       providerId: purchases.providerId,
       providerName: providers.name,
+      providerIsElectronicInvoicer: providers.isElectronicInvoicer,
       orderId: purchases.orderId,
       sourceOrderNumber: orders.orderNumber,
       siteId: purchases.siteId,
@@ -52,6 +54,7 @@ export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purcha
       notes: purchases.notes,
       documentType: purchases.documentType,
       documentNumber: purchases.documentNumber,
+      supplierCufe: purchases.supplierCufe,
       createdBy: purchases.createdBy,
       syncStatus: purchases.syncStatus,
       syncVersion: purchases.syncVersion,
@@ -71,6 +74,14 @@ export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purcha
   if (!purchase) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Purchase not found' });
   }
+
+  const fiscalSummary = getPurchaseFiscalSummaryMap(db, tenantId, [
+    {
+      id: purchase.id,
+      supplierCufe: purchase.supplierCufe ?? null,
+      providerIsElectronicInvoicer: purchase.providerIsElectronicInvoicer ?? null,
+    },
+  ]).get(purchase.id)!;
 
   // Metadata only: the payload never leaves this record. The details panel
   // uses it to know whether a paper exists; the bytes are fetched on demand
@@ -357,6 +368,7 @@ export function getPurchaseRecord(db: DatabaseInstance, tenantId: string, purcha
   return {
     ...purchase,
     document: document ?? null,
+    fiscalSummary,
     returnedAmount,
     returnedAt,
     latestReturnReason,

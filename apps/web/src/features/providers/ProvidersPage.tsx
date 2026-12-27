@@ -151,6 +151,18 @@ export function ProvidersPage() {
       name: values.name.trim(),
       contactName: values.contactName.trim() || null,
       taxId: values.taxId.trim() || null,
+      isElectronicInvoicer:
+        values.isElectronicInvoicer === 'true'
+          ? true
+          : values.isElectronicInvoicer === 'false'
+            ? false
+            : null,
+      taxIdTypeCode: values.taxIdTypeCode.trim() || null,
+      taxIdCheckDigit: values.taxIdCheckDigit.trim() || null,
+      isNonResident: values.isNonResident,
+      personType: values.personType === '' ? null : values.personType,
+      postalCode: values.postalCode.trim() || null,
+      countryCode: values.countryCode.trim().toUpperCase() || null,
       email: values.email.trim() || null,
       phone: values.phone.trim() || null,
       address: values.address.trim() || null,

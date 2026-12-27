@@ -72,10 +72,23 @@ export const DIAN_ND_CORRECTION_CONCEPTS = {
   '4': 'Otros',
 } as const;
 
+/**
+ * Official DIAN Anexo Técnico Documento Soporte v1.1 (Res. 000167/2021) —
+ * Adjustment Note (`NADS`, TypeCode `95`) correction concepts.
+ */
+export const DIAN_NADS_CORRECTION_CONCEPTS = {
+  '1': 'Devolución parcial de los bienes y/o no aceptación parcial del servicio',
+  '2': 'Anulación del documento soporte en adquisiciones efectuadas a sujetos no obligados a expedir factura de venta o documento equivalente',
+  '3': 'Rebaja o descuento parcial o total',
+  '4': 'Ajuste de precio',
+  '5': 'Otros',
+} as const;
+
 export type DianFevNcCorrectionConceptCode = keyof typeof DIAN_FEV_NC_CORRECTION_CONCEPTS;
 export type DianDeeNcCorrectionConceptCode = keyof typeof DIAN_DEE_NC_CORRECTION_CONCEPTS;
+export type DianNadsCorrectionConceptCode = keyof typeof DIAN_NADS_CORRECTION_CONCEPTS;
 export type DianNcCorrectionConceptCode =
-  DianFevNcCorrectionConceptCode | DianDeeNcCorrectionConceptCode;
+  DianFevNcCorrectionConceptCode | DianDeeNcCorrectionConceptCode | DianNadsCorrectionConceptCode;
 export type DianNdCorrectionConceptCode = keyof typeof DIAN_ND_CORRECTION_CONCEPTS;
 export type DianCorrectionConceptCode = DianNcCorrectionConceptCode | DianNdCorrectionConceptCode;
 
@@ -105,10 +118,15 @@ export interface FiscalAdapterLine {
   lineTotal: number;
 }
 
-/** What the customer record states; a pack falls back to the id type when it is absent. */
+/** What the customer or supplier record states; a pack falls back to the id type when absent. */
 export interface FiscalBuyerProfile {
   personType?: 'natural' | 'legal' | undefined;
   vatResponsible?: boolean | undefined;
+  isNonResident?: boolean | undefined;
+  postalCode?: string | null | undefined;
+  municipalityCode?: string | null | undefined;
+  departmentCode?: string | null | undefined;
+  countryCode?: string | null | undefined;
 }
 
 /** Frozen buyer identity for the emission. */
@@ -132,6 +150,10 @@ export interface FiscalAdapterResolution {
   technicalKey: string | null;
   consecutive: number;
   documentNumber: string;
+  validFrom?: string | undefined;
+  validUntil?: string | undefined;
+  fromNumber?: number | undefined;
+  toNumber?: number | undefined;
 }
 
 /** Drawer that rang a sale. */

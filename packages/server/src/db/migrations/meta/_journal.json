@@ -897,6 +897,13 @@
       "when": 1797966530999,
       "tag": "0127_cash_session_cashier_note",
       "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "6",
+      "when": 1798335094334,
+      "tag": "0128_fiscal_dse_purchases",
+      "breakpoints": true
     }
   ]
 }

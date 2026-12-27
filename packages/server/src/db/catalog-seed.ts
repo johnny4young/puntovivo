@@ -185,7 +185,7 @@ function seedFiscalIdentificationTypes(client: Database.Database): void {
   );
   // prettier-ignore
   const rows: Array<[string, string, string, string, string, number]> = [
-    // Colombia — DIAN (10 codes, regulated)
+    // Colombia — DIAN (11 codes, regulated; code 50 for foreign non-resident DSE suppliers)
     ['CO', '11', 'RC', 'Registro civil', 'Civil registry', 1],
     ['CO', '12', 'TI', 'Tarjeta de identidad', 'Identity card', 1],
     ['CO', '13', 'CC', 'Cédula de ciudadanía', 'Citizenship ID', 1],
@@ -195,6 +195,7 @@ function seedFiscalIdentificationTypes(client: Database.Database): void {
     ['CO', '41', 'PA', 'Pasaporte', 'Passport', 1],
     ['CO', '42', 'TDE', 'Tipo de documento extranjero', 'Foreign document type', 1],
     ['CO', '47', 'PEP', 'Permiso especial de permanencia', 'Special stay permit', 1],
+    ['CO', '50', 'NITE', 'NIT de otro país', 'Foreign country tax ID', 0],
     ['CO', '91', 'NUIP', 'Número único de identificación personal', 'Unique personal identification number', 1],
     // México — SAT (4 codes, minimal viable set)
     ['MX', 'RFC', 'RFC', 'Registro Federal de Contribuyentes', 'Federal taxpayer registry', 0],

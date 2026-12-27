@@ -155,6 +155,7 @@ export const TRANSACTIONAL_COMPLETION_REQUIRED_KINDS = new Set([
   'providerPayables.recordCredit',
   'purchases.create',
   'purchases.createFromOrder',
+  'purchases.emitSupportDocument',
   'purchases.returnPurchase',
   'purchases.void',
   'restaurantServices.openCheck',

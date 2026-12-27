@@ -43,7 +43,6 @@ import {
   sales,
   tenants,
   units,
-  type FiscalDocumentKind,
   type FiscalDocumentSource,
   type FiscalDocumentStatus,
 } from '../../db/schema.js';
@@ -718,8 +717,8 @@ export type CompleteSaleSaleRecord = Awaited<ReturnType<typeof getSaleRecord>>;
 
 export interface SaleFiscalDocumentRow {
   id: string;
-  source: FiscalDocumentSource;
-  kind: FiscalDocumentKind;
+  source: 'sale' | 'void' | 'return';
+  kind: 'DEE' | 'FEV' | 'NC' | 'ND';
   cufe: string;
   documentNumber: string;
   /** Number before the document left under a contingency one; null when it never changed. */
@@ -845,8 +844,8 @@ async function loadFiscalDocumentsForSale(
     const maturity = provider?.maturity ?? 'mock';
     return {
       id: doc.id,
-      source: doc.source,
-      kind: doc.kind,
+      source: doc.source as 'sale' | 'void' | 'return',
+      kind: doc.kind as 'DEE' | 'FEV' | 'NC' | 'ND',
       cufe: doc.cufe,
       documentNumber: doc.documentNumber,
       ordinaryDocumentNumber: doc.ordinaryDocumentNumber,

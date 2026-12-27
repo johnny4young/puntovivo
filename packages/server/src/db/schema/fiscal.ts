@@ -9,6 +9,7 @@
  * @module db/schema/fiscal
  */
 import {
+  check,
   foreignKey,
   index,
   integer,
@@ -22,6 +23,7 @@ import { moneyPositiveChecks, nowIso, sqliteNow } from './base.js';
 import { sites, tenants, users } from './auth.js';
 import { customers } from './customers.js';
 import { countryCatalog, fiscalIdentificationTypes } from './config.js';
+import { purchases } from './purchasing.js';
 
 // ============================================================================
 // FISCAL DOCUMENTS ( current — Colombia DIAN MVP)
@@ -48,8 +50,8 @@ import { countryCatalog, fiscalIdentificationTypes } from './config.js';
 // - `fiscal_documents` — one row per emitted fiscal event.
 // - `fiscal_document_items` — line snapshot; frozen product name/sku.
 
-/** Kinds of fiscal documents DIAN recognises for POS / e-invoicing. */
-export const fiscalDocumentKindEnum = ['DEE', 'FEV', 'NC', 'ND'] as const;
+/** Kinds of fiscal documents DIAN recognises for POS / e-invoicing / support documents. */
+export const fiscalDocumentKindEnum = ['DEE', 'FEV', 'NC', 'ND', 'DSE', 'NADS'] as const;
 export type FiscalDocumentKind = (typeof fiscalDocumentKindEnum)[number];
 
 /**
@@ -86,7 +88,13 @@ export const fiscalDocumentStatusEnum = [
 export type FiscalDocumentStatus = (typeof fiscalDocumentStatusEnum)[number];
 
 /** Source event that triggered the document. */
-export const fiscalDocumentSourceEnum = ['sale', 'void', 'return'] as const;
+export const fiscalDocumentSourceEnum = [
+  'sale',
+  'void',
+  'return',
+  'purchase',
+  'purchase_return',
+] as const;
 export type FiscalDocumentSource = (typeof fiscalDocumentSourceEnum)[number];
 
 /**
@@ -202,8 +210,10 @@ export const fiscalDocuments = sqliteTable(
     cufe: text('cufe').notNull(),
     status: text('status', { enum: fiscalDocumentStatusEnum }).notNull().default('pending'),
     // --- Buyer snapshot (frozen at emission) ---------------------------------
-    /** null when consumidor final; otherwise the source customer id. */
+    /** null when consumidor final or purchase DSE/NADS; otherwise the source customer id. */
     customerId: text('customer_id').references(() => customers.id),
+    /** Linked purchase when source is 'purchase' or 'purchase_return'. */
+    purchaseId: text('purchase_id').references(() => purchases.id),
     buyerTaxId: text('buyer_tax_id').notNull(),
     /**
      * country whose authority issued the buyer's
@@ -261,6 +271,7 @@ export const fiscalDocuments = sqliteTable(
   table => [
     index('idx_fiscal_documents_tenant').on(table.tenantId),
     index('idx_fiscal_documents_source').on(table.source, table.sourceId),
+    index('idx_fiscal_documents_purchase').on(table.tenantId, table.purchaseId),
     uniqueIndex('idx_fiscal_documents_cufe').on(table.cufe),
     uniqueIndex('idx_fiscal_documents_tenant_doc').on(table.tenantId, table.documentNumber),
     index('idx_fiscal_documents_status').on(table.status),
@@ -349,6 +360,10 @@ export const fiscalDocumentsRelations = relations(fiscalDocuments, ({ one, many 
     fields: [fiscalDocuments.emittedByUserId],
     references: [users.id],
   }),
+  purchase: one(purchases, {
+    fields: [fiscalDocuments.purchaseId],
+    references: [purchases.id],
+  }),
   items: many(fiscalDocumentItems),
 }));
 
@@ -391,7 +406,8 @@ export const fiscalEmissionIntents = sqliteTable(
       .references(() => tenants.id, { onDelete: 'cascade' }),
     source: text('source', { enum: fiscalDocumentSourceEnum }).notNull(),
     sourceId: text('source_id').notNull(),
-    saleId: text('sale_id').notNull(),
+    saleId: text('sale_id'),
+    purchaseId: text('purchase_id').references(() => purchases.id),
     kind: text('kind', { enum: fiscalDocumentKindEnum }).notNull(),
     requestedByUserId: text('requested_by_user_id')
       .notNull()
@@ -424,6 +440,11 @@ export const fiscalEmissionIntents = sqliteTable(
       table.nextRetryAt
     ),
     index('idx_fiscal_intents_document').on(table.fiscalDocumentId),
+    index('idx_fiscal_intents_purchase').on(table.tenantId, table.purchaseId),
+    check(
+      'chk_fiscal_intents_origin_xor',
+      sql`(${table.saleId} IS NOT NULL AND ${table.purchaseId} IS NULL) OR (${table.saleId} IS NULL AND ${table.purchaseId} IS NOT NULL)`
+    ),
   ]
 );
 
@@ -439,6 +460,10 @@ export const fiscalEmissionIntentsRelations = relations(fiscalEmissionIntents, (
   fiscalDocument: one(fiscalDocuments, {
     fields: [fiscalEmissionIntents.fiscalDocumentId],
     references: [fiscalDocuments.id],
+  }),
+  purchase: one(purchases, {
+    fields: [fiscalEmissionIntents.purchaseId],
+    references: [purchases.id],
   }),
 }));
 

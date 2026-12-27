@@ -24,9 +24,11 @@ import type {
   FiscalStatusContext,
 } from '../../adapter.js';
 import { computeCude } from '../../cude.js';
+import { computeCuds } from '../../cuds.js';
 import { computeCufe, type DianDocumentHashFields, type FiscalEnvironment } from '../../cufe.js';
 import { FiscalProviderError } from '../../errors.js';
 import { resolveFiscalIssuerTaxId } from '../../issuer-context.js';
+import { splitIssueTimestamp } from '../../orchestrator/helpers.js';
 import {
   DianSoapClient,
   type DianSoapCredentials,
@@ -158,10 +160,17 @@ function normalizeBuyerId(taxIdTypeCode: string, taxId: string): string {
 function xmlFileNameFor(
   kind: FiscalAdapterIssueInput['kind'],
   consecutive: number,
-  issuerNit: string
+  issuerNit: string,
+  issueDate?: string
 ): string {
-  const prefixMap = { FEV: 'fv', DEE: 'de', NC: 'nc', ND: 'nd' } as const;
   const nitPadded = issuerNit.replace(/\D/g, '').padStart(10, '0');
+  if (kind === 'DSE' || kind === 'NADS') {
+    const prefix = kind === 'DSE' ? 'ds' : 'nas';
+    const yy = (issueDate ?? '').slice(2, 4).replace(/\D/g, '').padStart(2, '0');
+    const seqHex = Math.max(0, consecutive).toString(16).padStart(8, '0');
+    return `${prefix}${nitPadded}000${yy}${seqHex}.xml`;
+  }
+  const prefixMap = { FEV: 'fv', DEE: 'de', NC: 'nc', ND: 'nd' } as const;
   const seqPadded = String(consecutive).padStart(8, '0');
   return `${prefixMap[kind]}${nitPadded}${seqPadded}.xml`;
 }
@@ -388,7 +397,17 @@ export class ColombiaDianAdapter implements FiscalAdapter {
       }
     }
     if (
-      (input.kind === 'NC' || input.kind === 'ND') &&
+      (input.kind === 'DSE' || input.kind === 'NADS') &&
+      (roundMoney(input.incAmount) !== 0 || roundMoney(input.icaAmount) !== 0)
+    ) {
+      throw new FiscalProviderError('MALFORMED_REQUEST', {
+        message: 'DIAN DSE/NADS supports only tax scheme 01 (IVA); INC and ICA must be zero',
+        providerCode: 'DSE_UNSUPPORTED_TAX',
+        details: { incAmount: input.incAmount, icaAmount: input.icaAmount },
+      });
+    }
+    if (
+      (input.kind === 'NC' || input.kind === 'ND' || input.kind === 'NADS') &&
       (!input.originalCufe || !input.originalDocumentNumber)
     ) {
       throw new FiscalProviderError('MALFORMED_REQUEST', {
@@ -396,7 +415,7 @@ export class ColombiaDianAdapter implements FiscalAdapter {
         providerCode: 'MISSING_BILLING_REFERENCE',
       });
     }
-    if (input.kind === 'NC' || input.kind === 'ND') {
+    if (input.kind === 'NC' || input.kind === 'ND' || input.kind === 'NADS') {
       const discrepancy = resolveDianDiscrepancyResponse(input);
       if (!discrepancy.ok) {
         throw new FiscalProviderError('MALFORMED_REQUEST', {
@@ -407,7 +426,20 @@ export class ColombiaDianAdapter implements FiscalAdapter {
     }
 
     let cufe: string;
-    if (input.kind === 'FEV') {
+    if (input.kind === 'DSE' || input.kind === 'NADS') {
+      cufe = computeCuds({
+        documentNumber: input.resolution.documentNumber,
+        issueDate: input.issueDate,
+        issueTime: input.issueTime,
+        subtotal: input.subtotal,
+        ivaAmount: input.ivaAmount,
+        totalAmount: input.totalAmount,
+        supplierIdNumber: buyerIdNumber,
+        acquirerNit: issuerNit,
+        softwarePin: settings.softwarePin,
+        environment,
+      });
+    } else if (input.kind === 'FEV') {
       if (!input.resolution.technicalKey) {
         throw new FiscalProviderError('MALFORMED_REQUEST', {
           message: 'DIAN technical key is missing',
@@ -457,16 +489,30 @@ export class ColombiaDianAdapter implements FiscalAdapter {
       });
     }
 
-    const unsignedXml = buildColombiaUbl21DraftXml(normalizedInput, cufe, { mode: 'dian' });
+    const signingInstant = this.now();
+    const bogotaSigning = splitIssueTimestamp(signingInstant, 'America/Bogota');
+    const signingTimeIso =
+      input.kind === 'DSE'
+        ? `${bogotaSigning.issueDate}T${bogotaSigning.issueTime}`
+        : signingInstant.toISOString();
+    const unsignedXml = buildColombiaUbl21DraftXml(normalizedInput, cufe, {
+      mode: 'dian',
+      ...(input.kind === 'DSE' ? { dsePeriodDate: bogotaSigning.issueDate } : {}),
+    });
     const signed = signDianUblXml({
       xml: unsignedXml,
       certificatePem: credentials.certificatePem,
       privateKeyPem: credentials.privateKeyPem,
-      signingTimeIso: this.now().toISOString(),
+      signingTimeIso,
     });
 
     const client = this.createClient(environment, credentials, input.onClockSkewMeasured);
-    const fileName = xmlFileNameFor(input.kind, input.resolution.consecutive, issuerNit);
+    const fileName = xmlFileNameFor(
+      input.kind,
+      input.resolution.consecutive,
+      issuerNit,
+      input.issueDate
+    );
     const useTestSet = environment === '2' && Boolean(this.options.testSetId);
 
     let response: DianSoapResponse;

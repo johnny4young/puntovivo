@@ -60,7 +60,7 @@ export function FiscalDocumentDetailsDrawer({
   onViewXml,
   countryCode = 'CO',
 }: FiscalDocumentDetailsDrawerProps) {
-  const { t } = useTranslation(['fiscal', 'receipts']);
+  const { t } = useTranslation(['fiscal', 'receipts', 'purchaseFiscal']);
 
   const footer = item ? (
     <div className="flex justify-end gap-2">
@@ -96,7 +96,14 @@ export function FiscalDocumentDetailsDrawer({
               label={t('list.columns.emittedAt')}
               value={formatDateTime(item.emittedAt)}
             />
-            <DetailField label={t('list.columns.kind')} value={t(`kind.${item.kind}`)} />
+            <DetailField
+              label={t('list.columns.kind')}
+              value={
+                item.kind === 'DSE' || item.kind === 'NADS'
+                  ? t(`purchaseFiscal:fiscalDocs.kind.${item.kind}`)
+                  : t(`kind.${item.kind}`)
+              }
+            />
             <DetailField
               label={t('list.columns.status')}
               value={

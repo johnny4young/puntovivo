@@ -29,7 +29,11 @@ import {
   purchaseItemLots,
   purchaseItems,
   purchases,
+  units,
 } from '../../db/schema.js';
+import { getDefaultFiscalWorker } from '../../services/fiscal/fiscal-worker.js';
+import { loadPurchaseFiscalPreconditions } from '../../services/fiscal/orchestrator.js';
+import { handlePurchaseDseOnReturnOrVoidInTx } from './supportDocument.js';
 import { findLinkedPayableInvoiceId } from '../provider-payables/findLinkedPayableInvoiceId.js';
 import { throwServerError } from '../../lib/errorCodes.js';
 import { QUANTITY_EPSILON, settleDebitedBalance } from '../../lib/quantity.js';
@@ -83,8 +87,10 @@ export async function voidPurchase(ctx: CriticalPurchaseContext, input: VoidPurc
 
   const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
   const now = clock.nowIso;
+  const fiscalPreconditions = await loadPurchaseFiscalPreconditions(ctx.db, ctx.tenantId);
+  let wakeFiscalWorker = false;
 
-  return ctx.db.transaction(
+  const result = ctx.db.transaction(
     tx => {
       assertTenantBusinessClockCurrent(tx, ctx.tenantId, clock);
       // Serialize the status and stock snapshot with every competing return,
@@ -122,8 +128,11 @@ export async function voidPurchase(ctx: CriticalPurchaseContext, input: VoidPurc
         .select({
           id: purchaseItems.id,
           productId: purchaseItems.productId,
+          unitId: purchaseItems.unitId,
           quantity: purchaseItems.quantity,
           unitEquivalence: purchaseItems.unitEquivalence,
+          costPerUnit: purchaseItems.costPerUnit,
+          total: purchaseItems.total,
           inventoryValueCents: purchaseItems.inventoryValueCents,
           cogsValueCents: purchaseItems.cogsValueCents,
         })
@@ -142,6 +151,7 @@ export async function voidPurchase(ctx: CriticalPurchaseContext, input: VoidPurc
         .select({
           id: products.id,
           name: products.name,
+          sku: products.sku,
           tracksLots: products.tracksLots,
           tracksSerials: products.tracksSerials,
           catalogType: products.catalogType,
@@ -150,6 +160,15 @@ export async function voidPurchase(ctx: CriticalPurchaseContext, input: VoidPurc
         .where(and(eq(products.tenantId, ctx.tenantId), inArray(products.id, productIds)))
         .all();
       const productById = new Map(currentProducts.map(product => [product.id, product]));
+      const unitIds = [...new Set(purchaseLineItems.map(item => item.unitId))];
+      const currentUnits = unitIds.length
+        ? tx
+            .select({ id: units.id, standardCode: units.standardCode })
+            .from(units)
+            .where(and(eq(units.tenantId, ctx.tenantId), inArray(units.id, unitIds)))
+            .all()
+        : [];
+      const unitById = new Map(currentUnits.map(unit => [unit.id, unit]));
       const purchaseItemIds = purchaseLineItems.map(item => item.id);
       const lotProvenanceItemIds = new Set(
         tx
@@ -477,10 +496,42 @@ export async function voidPurchase(ctx: CriticalPurchaseContext, input: VoidPurc
         { purchaseId: input.id, source: 'purchase_void' }
       );
 
+      const dseOutcome = handlePurchaseDseOnReturnOrVoidInTx(tx, {
+        preconditions: fiscalPreconditions,
+        tenantId: ctx.tenantId,
+        userId: ctx.user.id,
+        purchaseId: input.id,
+        siteId: current.siteId,
+        providerId: current.providerId,
+        mode: 'void',
+        sourceId: input.id,
+        reason: input.reason,
+        requestedAt: now,
+        items: purchaseLineItems.map(item => ({
+          productId: item.productId,
+          productName: productById.get(item.productId)?.name ?? item.productId,
+          productSku: productById.get(item.productId)?.sku ?? null,
+          unitStandardCode: unitById.get(item.unitId)?.standardCode ?? null,
+          quantity: item.quantity,
+          costPerUnit: item.costPerUnit,
+          total: item.total,
+        })),
+      });
+      wakeFiscalWorker = dseOutcome.wakeWorker;
+
       const result = getPurchaseRecord(tx as unknown as typeof ctx.db, ctx.tenantId, input.id);
       ctx.completeInTransaction(tx as unknown as typeof ctx.db, result);
       return result;
     },
     { behavior: 'immediate' }
   );
+
+  if (wakeFiscalWorker) {
+    getDefaultFiscalWorker()
+      ?.tickOnce(ctx.tenantId)
+      .catch(() => {
+        /* swallow */
+      });
+  }
+  return result;
 }

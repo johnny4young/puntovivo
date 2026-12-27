@@ -18,4 +18,9 @@ describe('fiscalIdentifierLabelKey', () => {
     expect(fiscalIdentifierLabelKey('MX', 'DEE', null)).toBe('receipts:fiscal.uuidLabel');
     expect(fiscalIdentifierLabelKey('CL', 'FEV', null)).toBe('receipts:fiscal.tedLabel');
   });
+
+  it('asigna CUDS al documento soporte y su nota de ajuste en Colombia', () => {
+    expect(fiscalIdentifierLabelKey('CO', 'DSE', null)).toBe('receipts:fiscal.cudsLabel');
+    expect(fiscalIdentifierLabelKey('CO', 'NADS', null)).toBe('receipts:fiscal.cudsLabel');
+  });
 });

@@ -12,6 +12,7 @@
 
 import type { FiscalDocumentStatus } from '../../../../db/schema.js';
 import { throwServerError } from '../../../../lib/errorCodes.js';
+import { FiscalProviderError } from '../../errors.js';
 import type {
   FiscalAdapter,
   FiscalAdapterCapabilities,
@@ -135,6 +136,17 @@ export class MexicoCFDIAdapter implements FiscalAdapter {
    * para el operator.
    */
   async issue(input: FiscalAdapterIssueInput): Promise<FiscalAdapterIssueResult> {
+    if (
+      input.kind === 'DSE' ||
+      input.kind === 'NADS' ||
+      input.source === 'purchase' ||
+      input.source === 'purchase_return'
+    ) {
+      throw new FiscalProviderError('MALFORMED_REQUEST', {
+        message: 'Colombia DSE/NADS support documents are not supported by the Mexico CFDI pack',
+        providerCode: 'UNSUPPORTED_DOCUMENT_KIND',
+      });
+    }
     const settings = readMxFiscalSettings(input.tenantSettings ?? null);
 
     if (

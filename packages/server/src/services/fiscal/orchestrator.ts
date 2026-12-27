@@ -13,8 +13,10 @@ export type { EmitFiscalDocumentResult } from './orchestrator/types.js';
 export { enqueueFiscalEmission } from './orchestrator/enqueue.js';
 export { safelyEmitFiscalDocument } from './orchestrator/safely.js';
 export {
+  buildPurchaseFiscalIntentInTx,
   findSaleFiscalIntentId,
   insertFiscalIntentInTransaction,
+  loadPurchaseFiscalPreconditions,
   materializeFiscalEmissionIntent,
   materializeNextFiscalEmissionIntent,
   prepareSaleFiscalIntent,
@@ -25,7 +27,10 @@ export {
   sweepStaleFiscalIntentClaims,
 } from './orchestrator/intents.js';
 export type {
+  BuildPurchaseFiscalIntentArgs,
   FiscalEmissionIntentPayloadV1,
   PreparedSaleFiscalIntent,
   PrepareSaleFiscalIntentArgs,
+  PurchaseFiscalPreconditions,
+  PurchaseSellerSnapshot,
 } from './orchestrator/intents.js';

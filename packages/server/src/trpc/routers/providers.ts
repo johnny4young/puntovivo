@@ -10,6 +10,7 @@ import { TRPCError } from '@trpc/server';
 import { and, asc, eq, inArray, like, or, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { createProvider } from '../../application/providers/index.js';
+import { normalizeProviderTaxIdOnSave } from '../../application/providers/tax-id.js';
 import type { DatabaseInstance } from '../../db/index.js';
 import { assertVersionedWriteApplied } from '../../lib/optimisticVersion.js';
 import {
@@ -60,12 +61,21 @@ function buildProviderSelection() {
     tenantId: providers.tenantId,
     name: providers.name,
     taxId: providers.taxId,
+    isElectronicInvoicer: providers.isElectronicInvoicer,
+    taxIdTypeCode: providers.taxIdTypeCode,
+    taxIdCheckDigit: providers.taxIdCheckDigit,
+    isNonResident: providers.isNonResident,
+    postalCode: providers.postalCode,
+    countryCode: providers.countryCode,
+    personType: providers.personType,
     phone: providers.phone,
     email: providers.email,
     address: providers.address,
     cityId: providers.cityId,
     cityName: cities.name,
+    cityCode: cities.code,
     departmentName: departments.name,
+    departmentCode: departments.code,
     countryName: countries.name,
     contactName: providers.contactName,
     isActive: providers.isActive,
@@ -187,7 +197,7 @@ export const providersRouter = router({
 
   update: adminProcedure.input(updateProviderInput).mutation(async ({ ctx, input }) => {
     const { id, ...updates } = input;
-    await ensureTenantProvider(ctx.db, ctx.tenantId, id);
+    const existing = await ensureTenantProvider(ctx.db, ctx.tenantId, id);
 
     const now = new Date().toISOString();
     // optimistic-concurrency bump (see the versioned WHERE below).
@@ -200,8 +210,40 @@ export const providersRouter = router({
         ? await ensureCityExists(ctx.db, ctx.tenantId, updates.cityId)
         : undefined;
 
+    const effectiveTaxIdTypeCode =
+      updates.taxIdTypeCode !== undefined ? updates.taxIdTypeCode : existing.taxIdTypeCode;
+    if (
+      updates.taxId !== undefined ||
+      updates.taxIdTypeCode !== undefined ||
+      updates.taxIdCheckDigit !== undefined
+    ) {
+      const normalizedTax = normalizeProviderTaxIdOnSave({
+        taxId: updates.taxId !== undefined ? updates.taxId : existing.taxId,
+        taxIdTypeCode: effectiveTaxIdTypeCode,
+        taxIdCheckDigit:
+          updates.taxIdCheckDigit !== undefined
+            ? updates.taxIdCheckDigit
+            : updates.taxId !== undefined
+              ? null
+              : existing.taxIdCheckDigit,
+      });
+      if (normalizedTax.taxId !== undefined) updateData.taxId = normalizedTax.taxId;
+      if (normalizedTax.taxIdCheckDigit !== undefined) {
+        updateData.taxIdCheckDigit = normalizedTax.taxIdCheckDigit;
+      }
+    }
+
     if (updates.name !== undefined) updateData.name = updates.name;
-    if (updates.taxId !== undefined) updateData.taxId = updates.taxId;
+    if (updates.isElectronicInvoicer !== undefined) {
+      updateData.isElectronicInvoicer = updates.isElectronicInvoicer;
+    }
+    if (updates.taxIdTypeCode !== undefined) updateData.taxIdTypeCode = updates.taxIdTypeCode;
+    if (updates.isNonResident !== undefined) updateData.isNonResident = updates.isNonResident;
+    if (updates.postalCode !== undefined) updateData.postalCode = updates.postalCode;
+    if (updates.countryCode !== undefined) {
+      updateData.countryCode = updates.countryCode ? updates.countryCode.toUpperCase() : null;
+    }
+    if (updates.personType !== undefined) updateData.personType = updates.personType;
     if (updates.phone !== undefined) updateData.phone = updates.phone;
     if (updates.email !== undefined) updateData.email = updates.email;
     if (updates.address !== undefined) updateData.address = updates.address;
