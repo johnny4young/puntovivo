@@ -106,4 +106,41 @@ describe('useCalendarToday', () => {
     rerender({ tz: 'UTC' });
     expect(result.current).toBe('2026-09-26');
   });
+
+  it('comparte un único temporizador entre instancias y no cambia en re-renders mientras la pestaña está oculta', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-26T04:59:30.000Z'));
+    let hidden = true;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const setIntervalSpy = vi.spyOn(window, 'setInterval');
+    const clearIntervalSpy = vi.spyOn(window, 'clearInterval');
+
+    const first = renderHook(() => useCalendarToday('America/Bogota'));
+    const second = renderHook(() => useCalendarToday('America/Bogota'));
+
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(first.result.current).toBe('2026-09-25');
+    expect(second.result.current).toBe('2026-09-25');
+
+    // Cross midnight while tab is hidden; an unrelated rerender must keep the stored snapshot
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    first.rerender();
+    expect(first.result.current).toBe('2026-09-25');
+    expect(second.result.current).toBe('2026-09-25');
+
+    // Becoming visible updates both subscribers together
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(first.result.current).toBe('2026-09-26');
+    expect(second.result.current).toBe('2026-09-26');
+
+    first.unmount();
+    expect(clearIntervalSpy).not.toHaveBeenCalled();
+    second.unmount();
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+  });
 });

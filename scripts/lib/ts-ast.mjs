@@ -84,22 +84,25 @@ export function withTsApi(fn, createApi = () => new API()) {
     primaryFailed = true;
     throw error;
   } finally {
-    let firstDisposeError;
-    try {
-      for (const handle of retained) {
-        try {
-          handle.dispose();
-        } catch (error) {
-          if (firstDisposeError === undefined) {
-            firstDisposeError = error;
-          }
+    let firstCleanupError;
+    for (const handle of retained) {
+      try {
+        handle.dispose();
+      } catch (error) {
+        if (firstCleanupError === undefined) {
+          firstCleanupError = error;
         }
       }
-    } finally {
-      api.close();
     }
-    if (!primaryFailed && firstDisposeError !== undefined) {
-      throw firstDisposeError;
+    try {
+      api.close();
+    } catch (error) {
+      if (firstCleanupError === undefined) {
+        firstCleanupError = error;
+      }
+    }
+    if (!primaryFailed && firstCleanupError !== undefined) {
+      throw firstCleanupError;
     }
   }
 }

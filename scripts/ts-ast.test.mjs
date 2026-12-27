@@ -156,4 +156,58 @@ describe('helper AST de TypeScript 7 (scripts/lib/ts-ast.mjs)', () => {
 
     assert.deepEqual(events, ['dispose:a.ts', 'dispose:b.ts', 'close']);
   });
+
+  it('no enmascara el error principal ni el primer error de dispose si api.close() también falla', () => {
+    const primaryError = new Error('error principal');
+    const disposeError = new Error('primer error de dispose');
+    const closeError = new Error('error al cerrar api');
+
+    const makeFakeApi = failDispose => ({
+      createSourceFile() {
+        return {
+          sourceFile: {},
+          dispose() {
+            if (failDispose) throw disposeError;
+          },
+        };
+      },
+      close() {
+        throw closeError;
+      },
+    });
+
+    assert.throws(
+      () =>
+        withTsApi(
+          session => {
+            session.parseFile('a.ts', 'export const a = 1;');
+            throw primaryError;
+          },
+          () => makeFakeApi(true)
+        ),
+      error => error === primaryError
+    );
+
+    assert.throws(
+      () =>
+        withTsApi(
+          session => {
+            session.parseFile('a.ts', 'export const a = 1;');
+          },
+          () => makeFakeApi(true)
+        ),
+      error => error === disposeError
+    );
+
+    assert.throws(
+      () =>
+        withTsApi(
+          session => {
+            session.parseFile('a.ts', 'export const a = 1;');
+          },
+          () => makeFakeApi(false)
+        ),
+      error => error === closeError
+    );
+  });
 });
