@@ -237,6 +237,9 @@ export function hydrateLegacyHeaderCharges<
   if (adapterInput.tipAmount !== undefined || adapterInput.serviceChargeAmount !== undefined) {
     return adapterInput;
   }
+  if (adapterInput.source === 'purchase' || adapterInput.source === 'purchase_return') {
+    return { ...adapterInput, tipAmount: 0, serviceChargeAmount: 0 };
+  }
   const chargesAreLines =
     adapterInput.source === 'return' &&
     adapterInput.lines.some(line =>
@@ -363,6 +366,67 @@ function readFrozenIssueInput(
     .get();
   const input = isPlainRecord(row?.payload) ? row.payload.adapterInput : undefined;
   return isPlainRecord(input) ? input : undefined;
+}
+
+/** Look up the original purchase's DSE document referenced by a `NADS`. */
+export function resolveOriginalPurchaseFiscalDocument(
+  tx: DatabaseInstance,
+  tenantId: string,
+  purchaseId: string
+): OriginalSaleFiscalDocument | undefined {
+  const row = tx
+    .select({
+      id: fiscalDocuments.id,
+      emittedAt: fiscalDocuments.emittedAt,
+      contingencyType,
+      cufe: fiscalDocuments.cufe,
+      kind: fiscalDocuments.kind,
+      documentNumber: fiscalDocuments.documentNumber,
+      customerId: fiscalDocuments.customerId,
+      buyerTaxId: fiscalDocuments.buyerTaxId,
+      buyerTaxIdTypeCode: fiscalDocuments.buyerTaxIdTypeCode,
+      buyerName: fiscalDocuments.buyerName,
+      buyerEmail: fiscalDocuments.buyerEmail,
+      buyerAddress: fiscalDocuments.buyerAddress,
+      buyerCity: fiscalDocuments.buyerCity,
+      buyerDepartment: fiscalDocuments.buyerDepartment,
+      buyerCountry: fiscalDocuments.buyerCountry,
+      currencyCode: fiscalDocuments.currencyCode,
+      localeCode: fiscalDocuments.localeCode,
+      providerId: fiscalDocuments.providerId,
+      status: fiscalDocuments.status,
+    })
+    .from(fiscalDocuments)
+    .where(
+      and(
+        eq(fiscalDocuments.tenantId, tenantId),
+        eq(fiscalDocuments.source, 'purchase'),
+        eq(fiscalDocuments.sourceId, purchaseId),
+        eq(fiscalDocuments.kind, 'DSE')
+      )
+    )
+    .get();
+  if (!row) return undefined;
+  const { id, emittedAt, contingencyType: originalContingencyType, ...document } = row;
+  const frozen = readFrozenIssueInput(tx, tenantId, id);
+  const issueDate = frozen?.issueDate ?? colombianDay(emittedAt) ?? undefined;
+  return {
+    ...document,
+    issueDate,
+    creditDueDate:
+      issueDate &&
+      declaredDueDate({ source: 'purchase', issueDate, creditDueDate: frozen?.creditDueDate }),
+    isIssuerContingency: originalContingencyType === '03',
+    buyerProfile: {
+      personType: frozen?.buyer?.personType,
+      vatResponsible: frozen?.buyer?.vatResponsible,
+      isNonResident: frozen?.buyer?.isNonResident,
+      postalCode: frozen?.buyer?.postalCode,
+      municipalityCode: frozen?.buyer?.municipalityCode,
+      departmentCode: frozen?.buyer?.departmentCode,
+      countryCode: frozen?.buyer?.countryCode,
+    },
+  };
 }
 
 /** Origin kind, falling back to the sale's intent while its document is still pending. */

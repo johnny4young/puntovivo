@@ -14,9 +14,10 @@ export function fiscalIdentifierLabelKey(
       return 'receipts:fiscal.uuidLabel';
     case 'CL':
       return 'receipts:fiscal.tedLabel';
-    default:
-      return dianIdentifierName(kind, contingencyType) === 'CUFE'
-        ? 'receipts:fiscal.cufeLabel'
-        : 'receipts:fiscal.cudeLabel';
+    default: {
+      const name = dianIdentifierName(kind, contingencyType);
+      if (name === 'CUDS') return 'receipts:fiscal.cudsLabel';
+      return name === 'CUFE' ? 'receipts:fiscal.cufeLabel' : 'receipts:fiscal.cudeLabel';
+    }
   }
 }

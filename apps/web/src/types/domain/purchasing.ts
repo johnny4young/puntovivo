@@ -3,6 +3,28 @@
 import type { PurchaseDocumentType } from '@puntovivo/shared/purchase-documents';
 import type { OrderStatus, PurchaseStatus, SyncStatus } from '../ui';
 
+export interface PurchaseFiscalSummary {
+  dseStatus:
+    | 'pending'
+    | 'sent'
+    | 'accepted'
+    | 'rejected'
+    | 'contingency'
+    | 'voided'
+    | 'notified_correction'
+    | 'partial_send'
+    | null;
+  dseDocumentId: string | null;
+  dseDocumentNumber: string | null;
+  dseCuds: string | null;
+  hasXml: boolean;
+  supplierCufe: string | null;
+  hasSupplierXml: boolean;
+  adjustmentNoteCount: number;
+  hasPendingIntent: boolean;
+  providerIsElectronicInvoicer: boolean | null;
+}
+
 export interface Purchase {
   id: string;
   tenantId: string;
@@ -26,6 +48,8 @@ export interface Purchase {
   notes?: string | null;
   documentType?: PurchaseDocumentType | null;
   documentNumber?: string | null;
+  supplierCufe?: string | null;
+  fiscalSummary?: PurchaseFiscalSummary;
   document?: {
     fileName: string | null;
     mimeType: string;

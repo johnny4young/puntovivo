@@ -16,11 +16,20 @@ import { prepareProductReceipt } from '../../services/rebase-product-valuation.j
  *
  * @module application/purchases/createPurchase
  */
-import { and, eq, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { roundQuantity } from '@puntovivo/shared/unit-math';
 
-import { inventoryMovements, products, purchaseItems, purchases } from '../../db/schema.js';
+import {
+  inventoryMovements,
+  products,
+  purchaseItems,
+  purchases,
+  purchaseSupplierXmls,
+} from '../../db/schema.js';
+import { throwServerError } from '../../lib/errorCodes.js';
+import { parseColombiaSupplierXml } from '../../services/fiscal/packs/co/supplier-xml-parser.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import {
   applyInventoryBalanceDelta,
@@ -48,6 +57,12 @@ import {
 
 export async function createPurchase(ctx: CriticalPurchaseContext, input: CreatePurchaseInput) {
   await validateProvider(ctx.db, ctx.tenantId, input.providerId);
+
+  const parsedSupplierXml = input.supplierXml ? parseColombiaSupplierXml(input.supplierXml) : null;
+  const supplierXmlBuffer = input.supplierXml ? Buffer.from(input.supplierXml, 'utf8') : null;
+  const supplierXmlHash = supplierXmlBuffer
+    ? createHash('sha256').update(supplierXmlBuffer).digest('hex')
+    : null;
 
   const clock = await resolveTenantBusinessClock(ctx.db, ctx.tenantId);
   const now = clock.nowIso;
@@ -86,6 +101,32 @@ export async function createPurchase(ctx: CriticalPurchaseContext, input: Create
         productIds
       );
 
+      if (parsedSupplierXml) {
+        const duplicate = tx
+          .select({ id: purchases.id, purchaseNumber: purchases.purchaseNumber })
+          .from(purchases)
+          .where(
+            and(
+              eq(purchases.tenantId, ctx.tenantId),
+              eq(purchases.supplierCufe, parsedSupplierXml.cufe),
+              ne(purchases.status, 'voided')
+            )
+          )
+          .get();
+        if (duplicate) {
+          throwServerError({
+            trpcCode: 'CONFLICT',
+            errorCode: 'PURCHASE_SUPPLIER_CUFE_DUPLICATE',
+            message: 'An active purchase with this supplier CUFE already exists',
+            details: {
+              cufe: parsedSupplierXml.cufe,
+              existingPurchaseId: duplicate.id,
+              existingPurchaseNumber: duplicate.purchaseNumber,
+            },
+          });
+        }
+      }
+
       const purchaseNumber = allocateNextSequential(tx, {
         tenantId: ctx.tenantId,
         sequentialId: sequentialContext.id,
@@ -104,8 +145,9 @@ export async function createPurchase(ctx: CriticalPurchaseContext, input: Create
           subtotal,
           total,
           notes: input.notes,
-          documentType: input.documentType ?? null,
-          documentNumber: input.documentNumber ?? null,
+          documentType: input.documentType ?? (parsedSupplierXml ? 'invoice' : null),
+          documentNumber: input.documentNumber ?? parsedSupplierXml?.invoiceNumber ?? null,
+          supplierCufe: parsedSupplierXml?.cufe ?? null,
           createdBy: ctx.user!.id,
           syncStatus: 'pending',
           syncVersion: 1,
@@ -113,6 +155,22 @@ export async function createPurchase(ctx: CriticalPurchaseContext, input: Create
           updatedAt: now,
         })
         .run();
+
+      if (parsedSupplierXml && supplierXmlBuffer && supplierXmlHash) {
+        tx.insert(purchaseSupplierXmls)
+          .values({
+            id: nanoid(),
+            tenantId: ctx.tenantId,
+            purchaseId,
+            cufe: parsedSupplierXml.cufe,
+            payload: supplierXmlBuffer,
+            payloadHash: supplierXmlHash,
+            sizeBytes: supplierXmlBuffer.length,
+            uploadedBy: ctx.user.id,
+            createdAt: now,
+          })
+          .run();
+      }
 
       const mutatedLotIds: string[] = [];
       for (const row of resolvedItems.rows) {

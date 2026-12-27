@@ -18,6 +18,15 @@ export {
   getPurchaseDocument,
   setPurchaseDocument,
 } from './purchase-documents.js';
+export {
+  emitSupportDocument,
+  getPurchaseFiscalSummaryMap,
+  getSupplierXml,
+  parseSupplierXmlForTenant,
+  querySupportDocumentStatus,
+  refreshSupportDocumentStatus,
+  type PurchaseFiscalSummary,
+} from './supportDocument.js';
 export type {
   PurchaseContext,
   CriticalPurchaseContext,

@@ -11,7 +11,8 @@ import { and, eq, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { nanoid } from 'nanoid';
 
-import { purchases, purchaseDocuments } from '../../db/schema.js';
+import { fiscalDocuments, purchases, purchaseDocuments } from '../../db/schema.js';
+import { throwServerError } from '../../lib/errorCodes.js';
 import { writeAuditLog } from '../../services/audit-logs.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import {
@@ -99,6 +100,27 @@ export function setPurchaseDocument(ctx: PurchaseDocumentContext, input: SetPurc
   return ctx.db.transaction(
     tx => {
       requirePurchase(tx, ctx.tenantId, input.purchaseId);
+
+      const acceptedDse = tx
+        .select({ id: fiscalDocuments.id, documentNumber: fiscalDocuments.documentNumber })
+        .from(fiscalDocuments)
+        .where(
+          and(
+            eq(fiscalDocuments.tenantId, ctx.tenantId),
+            eq(fiscalDocuments.purchaseId, input.purchaseId),
+            eq(fiscalDocuments.kind, 'DSE'),
+            eq(fiscalDocuments.status, 'accepted')
+          )
+        )
+        .get();
+      if (acceptedDse) {
+        throwServerError({
+          trpcCode: 'CONFLICT',
+          errorCode: 'PURCHASE_DSE_IMMUTABLE',
+          message: 'Cannot modify document identity after a Support Document (DSE) is accepted',
+          details: { purchaseId: input.purchaseId, dseDocumentId: acceptedDse.id },
+        });
+      }
 
       const before = tx
         .select({

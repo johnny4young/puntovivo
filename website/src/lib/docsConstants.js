@@ -52,7 +52,7 @@ export const SEARCH_SYNONYMS = {
   sales: 'cobrar fiar credito abono abonar cuenta cliente f9 novedad qr transferencia whatsapp',
   returns: 'devolucion devoluciones recibo f9 novedad cambio reembolso anular aprobacion',
   purchasing:
-    'compra compras proveedor orden imprimir remision factura adjuntar foto consolidar pagar cotizacion whatsapp copiar',
+    'compra compras proveedor orden imprimir remision factura adjuntar foto consolidar pagar cotizacion whatsapp copiar dse documento soporte electronico nads nota ajuste cuds xml cufe ubl',
   products: 'producto importar pegar celdas excel google sheets csv empaque bascula gs1',
   'customer-abono-register': 'abono abonar fiado fiar credito cartera deuda cuenta cliente caja',
   'paste-excel-import': 'pegar celdas portapapeles excel google sheets libreoffice csv importar',
@@ -68,5 +68,6 @@ export const SEARCH_SYNONYMS = {
   'configure-commissions': 'datafono comision comisiones porcentaje gerente tarjeta',
   printing: 'impresora termica usb tcp ticket recibo factura',
   'printer-not-printing': 'impresora termica usb tcp ticket recibo factura',
-  'sync-change-failed': 'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
+  'sync-change-failed':
+    'sincronizacion sincronizar cola pendiente fallo error reintentar sync retry',
 };

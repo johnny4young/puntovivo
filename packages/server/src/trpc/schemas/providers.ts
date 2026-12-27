@@ -7,7 +7,10 @@
  */
 
 import { z } from 'zod';
+import { providerPersonTypeEnum } from '../../db/schema.js';
 import { emailField, paginationInput } from './common.js';
+
+export const providerPersonTypeSchema = z.enum(providerPersonTypeEnum);
 
 export const listProvidersInput = paginationInput.extend({
   search: z.string().optional(),
@@ -21,6 +24,13 @@ export const getProviderInput = z.object({
 export const createProviderInput = z.object({
   name: z.string().min(1, 'Name is required').max(255),
   taxId: z.string().optional(),
+  isElectronicInvoicer: z.boolean().nullable().optional(),
+  taxIdTypeCode: z.string().trim().max(10).nullable().optional(),
+  taxIdCheckDigit: z.string().trim().max(2).nullable().optional(),
+  isNonResident: z.boolean().optional(),
+  postalCode: z.string().trim().max(20).nullable().optional(),
+  countryCode: z.string().trim().max(4).nullable().optional(),
+  personType: providerPersonTypeSchema.nullable().optional(),
   phone: z.string().optional(),
   // normalise (trim + lowercase) at the boundary.
   email: emailField('Invalid email address').optional(),
@@ -36,6 +46,13 @@ export const updateProviderInput = z.object({
   version: z.number().int().nonnegative(),
   name: z.string().min(1).max(255).optional(),
   taxId: z.string().nullable().optional(),
+  isElectronicInvoicer: z.boolean().nullable().optional(),
+  taxIdTypeCode: z.string().trim().max(10).nullable().optional(),
+  taxIdCheckDigit: z.string().trim().max(2).nullable().optional(),
+  isNonResident: z.boolean().optional(),
+  postalCode: z.string().trim().max(20).nullable().optional(),
+  countryCode: z.string().trim().max(4).nullable().optional(),
+  personType: providerPersonTypeSchema.nullable().optional(),
   phone: z.string().nullable().optional(),
   email: emailField().nullable().optional(),
   address: z.string().nullable().optional(),

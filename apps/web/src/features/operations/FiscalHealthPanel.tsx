@@ -167,7 +167,9 @@ export function FiscalHealthPanel() {
                   return (
                     <tr key={intent.id}>
                       <td>
-                        <div className="pname">{intent.saleNumber}</div>
+                        <div className="pname">
+                          {intent.purchaseNumber ?? intent.saleNumber ?? intent.sourceId}
+                        </div>
                         <div className="sku">{intent.kind}</div>
                       </td>
                       <td>{t(`fiscal.intent.status.${intent.status}`)}</td>

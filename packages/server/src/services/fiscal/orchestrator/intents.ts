@@ -20,6 +20,8 @@ import {
   fiscalDocuments,
   fiscalEmissionIntents,
   fiscalOutbox,
+  providerPayableInvoicePurchases,
+  providerPayableInvoices,
   tenants,
   type FiscalDocumentKind,
   type FiscalDocumentSource,
@@ -53,6 +55,7 @@ import {
   isDianEnabled,
   isPlainRecord,
   readLiveTenantSettings,
+  resolveOriginalPurchaseFiscalDocument,
   resolveOriginalSaleDocumentKind,
   resolveOriginalSaleFiscalDocument,
   splitIssueTimestamp,
@@ -118,13 +121,353 @@ export interface PreparedSaleFiscalIntent {
   tenantId: string;
   source: FiscalDocumentSource;
   sourceId: string;
-  saleId: string;
+  saleId: string | null;
+  purchaseId?: string | null | undefined;
   kind: FiscalDocumentKind;
   requestedByUserId: string;
   status: 'queued' | 'blocked';
   payload: FiscalEmissionIntentPayloadV1;
   lastError: Record<string, unknown> | null;
   createdAt: string;
+}
+
+export interface PurchaseFiscalPreconditions {
+  enabled: boolean;
+  countryCode: string;
+  currency: string;
+  locale: string;
+  timezone: string;
+  tenantSettings: Record<string, unknown>;
+  frozenSettings: Record<string, unknown>;
+  companyName: string | undefined;
+  providerId: string;
+  adapterValidationOk: boolean;
+  adapterValidationIssues: unknown;
+}
+
+/**
+ * Pre-load all async metadata needed to build a purchase DSE/NADS intent
+ * before opening a synchronous SQLite `better-sqlite3` write transaction.
+ */
+export async function loadPurchaseFiscalPreconditions(
+  db: DatabaseInstance,
+  tenantId: string,
+  log?: Pick<PuntovivoLogger, 'warn' | 'debug'>
+): Promise<PurchaseFiscalPreconditions | null> {
+  if (!(await isDianEnabled(db, tenantId))) return null;
+  const locale = await resolveTenantLocale(db, tenantId);
+  if (locale.countryCode !== 'CO' || !isSupportedFiscalCountry(locale.countryCode)) return null;
+
+  const tenantRow = await db
+    .select({ settings: tenants.settings })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .get();
+  const tenantSettings = (tenantRow?.settings ?? {}) as Record<string, unknown>;
+  if (!isCountryFiscalEnabled(tenantSettings, locale.countryCode)) return null;
+
+  const companyRow = await db
+    .select({ name: companies.name })
+    .from(companies)
+    .where(eq(companies.tenantId, tenantId))
+    .limit(1)
+    .get();
+
+  const adapter = getFiscalAdapter(locale.countryCode);
+  const frozenSettings = freezeFiscalSettings(tenantSettings, locale.countryCode);
+  let adapterValidationOk: boolean;
+  let adapterValidationIssues: unknown;
+  try {
+    const validation = await adapter.validateConfig({
+      tenantId,
+      countryCode: adapter.countryCode,
+      settings: withLiveFiscalSecrets(frozenSettings, tenantSettings) ?? frozenSettings,
+    });
+    adapterValidationOk = validation.ok;
+    if (!validation.ok) adapterValidationIssues = validation.issues;
+  } catch (error) {
+    adapterValidationOk = false;
+    adapterValidationIssues = 'adapter_configuration_validation_failed';
+    log?.warn(
+      { err: error, tenantId, countryCode: adapter.countryCode },
+      'purchase fiscal intent configuration validation failed'
+    );
+  }
+
+  return {
+    enabled: true,
+    countryCode: locale.countryCode,
+    currency: locale.currency,
+    locale: locale.locale,
+    timezone: locale.timezone,
+    tenantSettings,
+    frozenSettings,
+    companyName: companyRow?.name ?? undefined,
+    providerId: adapter.providerId,
+    adapterValidationOk,
+    adapterValidationIssues,
+  };
+}
+
+export interface PurchaseSellerSnapshot {
+  taxId: string;
+  taxIdTypeCode: string;
+  name: string;
+  email: string | null;
+  address: string | null;
+  city: string | null;
+  department: string | null;
+  country: string | null;
+  personType?: 'natural' | 'legal' | undefined;
+  isNonResident?: boolean | undefined;
+  postalCode?: string | null | undefined;
+  municipalityCode?: string | null | undefined;
+  departmentCode?: string | null | undefined;
+  countryCode?: string | null | undefined;
+}
+
+export interface BuildPurchaseFiscalIntentArgs {
+  preconditions: PurchaseFiscalPreconditions;
+  tenantId: string;
+  userId: string;
+  purchaseId: string;
+  siteId: string;
+  source: 'purchase' | 'purchase_return' | 'void';
+  sourceId: string;
+  kind: 'DSE' | 'NADS';
+  seller: PurchaseSellerSnapshot;
+  amounts: FiscalMonetarySnapshot;
+  lines: ResolvedLine[];
+  requestedAt: string;
+  originalCufe?: string | undefined;
+  correctionConceptCode?: string | undefined;
+  correctionDescription?: string | undefined;
+  reasonCode?: string | undefined;
+}
+
+function resolvePurchaseCreditDueDate(
+  tx: DatabaseInstance,
+  tenantId: string,
+  purchaseId: string
+): string | undefined {
+  const joined = tx
+    .select({
+      dueAt: providerPayableInvoices.dueAt,
+    })
+    .from(providerPayableInvoicePurchases)
+    .innerJoin(
+      providerPayableInvoices,
+      and(
+        eq(providerPayableInvoices.id, providerPayableInvoicePurchases.invoiceId),
+        eq(providerPayableInvoices.tenantId, tenantId)
+      )
+    )
+    .where(
+      and(
+        eq(providerPayableInvoicePurchases.tenantId, tenantId),
+        eq(providerPayableInvoicePurchases.purchaseId, purchaseId)
+      )
+    )
+    .all()
+    .find(row => Boolean(row.dueAt));
+  if (joined?.dueAt) return joined.dueAt.slice(0, 10);
+
+  const direct = tx
+    .select({ dueAt: providerPayableInvoices.dueAt })
+    .from(providerPayableInvoices)
+    .where(
+      and(
+        eq(providerPayableInvoices.tenantId, tenantId),
+        eq(providerPayableInvoices.purchaseId, purchaseId)
+      )
+    )
+    .get();
+  return direct?.dueAt ? direct.dueAt.slice(0, 10) : undefined;
+}
+
+/**
+ * Synchronous in-tx builder for purchase DSE / NADS emission intents.
+ * For `NADS`, a missing numbering range stays `queued` with `resolution: null`
+ * so `selectNumberingRange` auto-provisions an internal range at materialization.
+ */
+export function buildPurchaseFiscalIntentInTx(
+  tx: DatabaseInstance,
+  args: BuildPurchaseFiscalIntentArgs
+): PreparedSaleFiscalIntent {
+  const { preconditions, tenantId, userId, purchaseId, siteId, source, sourceId, kind, seller } =
+    args;
+  const numbering = peekNumberingRange(tx, {
+    tenantId,
+    siteId,
+    kind,
+    environment: numberingEnvironmentFromSettings(preconditions.tenantSettings),
+    at: args.requestedAt,
+  });
+  const resolution = numbering.ok ? numbering.range : null;
+  const { issueDate, issueTime } = splitIssueTimestamp(
+    new Date(args.requestedAt),
+    preconditions.timezone
+  );
+  const creditDueDate = resolvePurchaseCreditDueDate(tx, tenantId, purchaseId);
+  const paymentMethod = creditDueDate ? 'credit' : 'cash';
+  const paymentMethods = [paymentMethod];
+  const headerTaxTotals = sumTaxTotals(args.lines);
+  const unnamedLine = args.lines.find(line => line.productName === null);
+
+  const adapterInput: FiscalAdapterInputTemplate = {
+    tenantId,
+    source,
+    sourceId,
+    kind,
+    issueDate,
+    issueTime,
+    environment: resolveFiscalHashEnvironment(
+      preconditions.countryCode,
+      preconditions.tenantSettings
+    ),
+    issuerNit: resolveFiscalIssuerTaxId(
+      preconditions.countryCode,
+      preconditions.tenantSettings,
+      tenantId
+    ),
+    issuerName: preconditions.companyName,
+    tenantSettings: preconditions.frozenSettings,
+    currencyCode: preconditions.currency,
+    localeCode: preconditions.locale,
+    paymentMethod,
+    paymentMethods,
+    ...(creditDueDate ? { creditDueDate } : {}),
+    buyer: {
+      taxId: seller.taxId,
+      taxIdTypeCode: seller.taxIdTypeCode,
+      name: seller.name,
+      email: seller.email,
+      address: seller.address,
+      city: seller.city,
+      department: seller.department,
+      country: seller.country,
+      personType: seller.personType,
+      isNonResident: seller.isNonResident,
+      postalCode: seller.postalCode,
+      municipalityCode: seller.municipalityCode,
+      departmentCode: seller.departmentCode,
+      countryCode: seller.countryCode,
+    },
+    subtotal: args.amounts.subtotal,
+    ivaAmount: headerTaxTotals.ivaAmount,
+    incAmount: 0,
+    icaAmount: 0,
+    discountAmount: args.amounts.discountAmount,
+    tipAmount: 0,
+    serviceChargeAmount: 0,
+    totalAmount: args.amounts.total,
+    lines: unnamedLine === undefined ? toAdapterLines(args.lines) : [],
+    originalCufe:
+      args.originalCufe && !args.originalCufe.startsWith('pending-')
+        ? args.originalCufe
+        : undefined,
+    ...(kind === 'NADS' ? { originalKind: 'DSE' as const } : {}),
+    correctionConceptCode: args.correctionConceptCode,
+    correctionDescription: args.correctionDescription,
+    reasonCode: args.reasonCode,
+  };
+
+  let status: PreparedSaleFiscalIntent['status'] = 'queued';
+  let lastError: Record<string, unknown> | null = null;
+
+  // NADS auto-provisions its internal range on materialization; DSE needs an authorized range.
+  if (!numbering.ok && kind !== 'NADS') {
+    status = 'blocked';
+    lastError = blockedError(numbering.reason, numbering.details);
+  } else if (args.lines.length === 0) {
+    status = 'blocked';
+    lastError = blockedError('purchase_lines_missing');
+  } else if (unnamedLine !== undefined) {
+    status = 'blocked';
+    lastError = blockedError('line_snapshot_unknown', {
+      lineNumber: unnamedLine.lineNumber,
+      productId: unnamedLine.productId,
+    });
+  } else {
+    const defect = findColombiaTotalsDefect(adapterInput);
+    if (defect) {
+      status = 'blocked';
+      lastError = blockedError(defect.reason, { message: defect.message, ...defect.details });
+    }
+  }
+
+  if (status === 'queued' && kind === 'NADS') {
+    const existingOrigin = resolveOriginalPurchaseFiscalDocument(tx, tenantId, purchaseId);
+    const discrepancy = resolveDianDiscrepancyResponse({
+      kind: 'NADS',
+      originalKind: 'DSE',
+      source,
+      originalDocumentNumber: existingOrigin?.documentNumber ?? 'PENDING',
+      correctionConceptCode: args.correctionConceptCode,
+      correctionDescription: args.correctionDescription,
+      reasonCode: args.reasonCode,
+    });
+    if (!discrepancy.ok) {
+      status = 'blocked';
+      lastError = blockedError('invalid_discrepancy_response', { reason: discrepancy.reason });
+    }
+  }
+
+  if (status === 'queued') {
+    const coSettings = readCoFiscalSettings(preconditions.tenantSettings);
+    const clockEval = evaluateCoClockSkew(coSettings, Date.parse(args.requestedAt));
+    if (clockEval.state === 'blocked') {
+      status = 'blocked';
+      lastError = blockedError('clock_skew_exceeded', clockSkewBlockDetails(coSettings, clockEval));
+    }
+  }
+
+  if (status === 'queued' && !preconditions.adapterValidationOk) {
+    status = 'blocked';
+    lastError =
+      preconditions.adapterValidationIssues === 'adapter_configuration_validation_failed'
+        ? blockedError('adapter_configuration_validation_failed')
+        : blockedError('adapter_configuration_invalid', preconditions.adapterValidationIssues);
+  }
+
+  const resolutionSnapshot: FiscalIntentResolutionSnapshot | null = resolution
+    ? {
+        id: resolution.id,
+        resolutionNumber: resolution.resolutionNumber,
+        prefix: resolution.prefix,
+        technicalKey: resolution.technicalKey,
+        fromNumber: resolution.fromNumber,
+        toNumber: resolution.toNumber,
+        validFrom: resolution.validFrom,
+        validUntil: resolution.validUntil,
+      }
+    : null;
+
+  return {
+    id: nanoid(),
+    tenantId,
+    source,
+    sourceId,
+    saleId: null,
+    purchaseId,
+    kind,
+    requestedByUserId: userId,
+    status,
+    payload: {
+      version: 1,
+      requestedAt: args.requestedAt,
+      countryCode: preconditions.countryCode,
+      providerId: preconditions.providerId,
+      siteId,
+      buyerCustomerId: null,
+      resolution: resolutionSnapshot,
+      adapterInput,
+      amounts: args.amounts,
+      lines: args.lines,
+    },
+    lastError,
+    createdAt: args.requestedAt,
+  };
 }
 
 export interface PrepareSaleFiscalIntentArgs {
@@ -452,7 +795,7 @@ export function insertFiscalIntentInTransaction(
   const { adapterInput } = intent.payload;
   // Read here because the receivable is written after the intent is prepared.
   const payload: FiscalEmissionIntentPayloadV1 =
-    intent.source === 'sale' && declaresCredit(adapterInput)
+    intent.source === 'sale' && intent.saleId && declaresCredit(adapterInput)
       ? {
           ...intent.payload,
           adapterInput: {
@@ -469,6 +812,7 @@ export function insertFiscalIntentInTransaction(
       source: intent.source,
       sourceId: intent.sourceId,
       saleId: intent.saleId,
+      purchaseId: intent.purchaseId ?? null,
       kind: intent.kind,
       requestedByUserId: intent.requestedByUserId,
       status: intent.status,
@@ -846,8 +1190,14 @@ function materializeClaimedIntent(
       const { consecutive, documentNumber } = next;
       const originalDocument =
         row.kind === 'NC' || row.kind === 'ND'
-          ? resolveOriginalSaleFiscalDocument(tx, row.tenantId, row.saleId)
-          : undefined;
+          ? row.saleId
+            ? resolveOriginalSaleFiscalDocument(tx, row.tenantId, row.saleId)
+            : undefined
+          : row.kind === 'NADS'
+            ? row.purchaseId
+              ? resolveOriginalPurchaseFiscalDocument(tx, row.tenantId, row.purchaseId)
+              : undefined
+            : undefined;
       let originalCufe = payload.adapterInput.originalCufe;
       if (row.kind === 'NC' || row.kind === 'ND') {
         if (!originalDocument || originalDocument.cufe.startsWith('pending-')) {
@@ -880,6 +1230,39 @@ function materializeClaimedIntent(
           });
         }
         originalCufe = originalDocument.cufe;
+      } else if (row.kind === 'NADS') {
+        if (originalDocument?.status === 'rejected') {
+          throw new FiscalIntentBlockedError('original_dse_rejected', {
+            purchaseId: row.purchaseId,
+          });
+        }
+        if (!originalDocument || originalDocument.cufe.startsWith('pending-')) {
+          throw new FiscalIntentDependencyPendingError('original_dse_not_accepted');
+        }
+        const originalProvider = originalDocument.providerId
+          ? describeFiscalProvider(originalDocument.providerId)
+          : null;
+        const localDraft =
+          originalProvider &&
+          originalProvider.maturity !== 'certified' &&
+          (originalDocument.status === 'sent' || originalDocument.status === 'pending');
+        if (originalDocument.status !== 'accepted' && !localDraft) {
+          throw new FiscalIntentDependencyPendingError('original_dse_not_accepted');
+        }
+        if (originalCufe && originalCufe !== originalDocument.cufe) {
+          throw new FiscalIntentBlockedError('original_dse_changed', {
+            purchaseId: row.purchaseId,
+          });
+        }
+        if (
+          (originalProvider && originalProvider.countryCode !== payload.countryCode) ||
+          originalDocument.providerId !== payload.providerId
+        ) {
+          throw new FiscalIntentBlockedError('original_dse_contract_changed', {
+            purchaseId: row.purchaseId,
+          });
+        }
+        originalCufe = originalDocument.cufe;
       }
       const hydratedAdapterInput = hydrateLegacyHeaderCharges(
         tx,
@@ -889,7 +1272,9 @@ function materializeClaimedIntent(
       const adapterInput: FiscalAdapterIssueInput = {
         ...hydratedAdapterInput,
         posRegister:
-          row.kind === 'DEE' ? resolvePosRegister(tx, row.tenantId, row.saleId) : undefined,
+          row.kind === 'DEE' && row.saleId
+            ? resolvePosRegister(tx, row.tenantId, row.saleId)
+            : undefined,
         originalCufe,
         ...(originalDocument
           ? {
@@ -902,7 +1287,7 @@ function materializeClaimedIntent(
                 : undefined,
             }
           : {}),
-        // A credit note references immutable fiscal evidence, never a customer's
+        // A credit/adjustment note references immutable fiscal evidence, never a
         // current catalog record or a later tenant currency change.
         buyer: originalDocument
           ? {
@@ -926,6 +1311,10 @@ function materializeClaimedIntent(
           technicalKey: resolution.technicalKey,
           consecutive,
           documentNumber,
+          validFrom: resolution.validFrom,
+          validUntil: resolution.validUntil,
+          fromNumber: resolution.fromNumber,
+          toNumber: resolution.toNumber,
         },
       };
       // Intents prepared before their origin existed, or re-armed by an operator,
@@ -977,6 +1366,7 @@ function materializeClaimedIntent(
           cufe: placeholderCufe,
           status: 'pending',
           customerId: originalDocument ? originalDocument.customerId : payload.buyerCustomerId,
+          purchaseId: row.purchaseId ?? null,
           buyerTaxId: buyer.taxId,
           buyerTaxIdTypeCode: buyer.taxIdTypeCode,
           buyerName: buyer.name,

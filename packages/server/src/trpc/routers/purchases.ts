@@ -10,7 +10,7 @@
  *
  * @module trpc/routers/purchases
  */
-import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, not, sql } from 'drizzle-orm';
 import { router } from '../init.js';
 import { managerOrAdminProcedure } from '../middleware/roles.js';
 import {
@@ -19,7 +19,16 @@ import {
 } from '../middleware/criticalCommand.js';
 import { asCriticalCommandContext } from '../middleware/commandEnvelope.js';
 import { roundMoney } from '../../lib/money.js';
-import { orders, providers, purchaseReturns, purchases, sites, users } from '../../db/schema.js';
+import {
+  fiscalDocuments,
+  fiscalEmissionIntents,
+  orders,
+  providers,
+  purchaseReturns,
+  purchases,
+  sites,
+  users,
+} from '../../db/schema.js';
 import {
   attachPurchaseDocumentInput,
   createPurchaseFromOrderInput,
@@ -27,6 +36,8 @@ import {
   getPurchaseDocumentInput,
   getPurchaseInput,
   listPurchasesInput,
+  parseSupplierXmlInput,
+  purchaseSupportDocumentInput,
   returnPurchaseInput,
   setPurchaseDocumentInput,
   voidPurchaseInput,
@@ -35,8 +46,14 @@ import {
   attachPurchaseDocument,
   createPurchase,
   createPurchaseFromOrder,
+  emitSupportDocument,
   getPurchaseDocument,
+  getPurchaseFiscalSummaryMap,
   getPurchaseRecord,
+  getSupplierXml,
+  parseSupplierXmlForTenant,
+  querySupportDocumentStatus,
+  refreshSupportDocumentStatus,
   returnPurchase,
   setPurchaseDocument,
   voidPurchase,
@@ -45,7 +62,7 @@ import {
 
 export const purchasesRouter = router({
   list: managerOrAdminProcedure.input(listPurchasesInput).query(async ({ ctx, input }) => {
-    const { page, perPage, providerId, status, fromDate, toDate } = input;
+    const { page, perPage, providerId, status, fiscalStatus, fromDate, toDate } = input;
     const offset = (page - 1) * perPage;
     const conditions = [eq(purchases.tenantId, ctx.tenantId)];
     if (ctx.pairedSiteId) conditions.push(eq(purchases.siteId, ctx.pairedSiteId));
@@ -54,6 +71,31 @@ export const purchasesRouter = router({
     if (status) conditions.push(eq(purchases.status, status));
     if (fromDate) conditions.push(gte(purchases.createdAt, fromDate));
     if (toDate) conditions.push(lte(purchases.createdAt, toDate));
+    if (fiscalStatus === 'xml_received') {
+      conditions.push(isNotNull(purchases.supplierCufe));
+    } else if (fiscalStatus === 'dse_accepted') {
+      conditions.push(
+        sql`EXISTS (SELECT 1 FROM ${fiscalDocuments} fd WHERE fd.tenant_id = ${ctx.tenantId} AND fd.purchase_id = ${purchases.id} AND fd.kind = 'DSE' AND fd.status = 'accepted')`
+      );
+    } else if (fiscalStatus === 'dse_rejected') {
+      conditions.push(
+        sql`EXISTS (SELECT 1 FROM ${fiscalDocuments} fd WHERE fd.tenant_id = ${ctx.tenantId} AND fd.purchase_id = ${purchases.id} AND fd.kind = 'DSE' AND fd.status = 'rejected')`
+      );
+    } else if (fiscalStatus === 'dse_pending') {
+      conditions.push(
+        sql`(EXISTS (SELECT 1 FROM ${fiscalDocuments} fd WHERE fd.tenant_id = ${ctx.tenantId} AND fd.purchase_id = ${purchases.id} AND fd.kind = 'DSE' AND fd.status IN ('pending', 'sent', 'contingency', 'notified_correction', 'partial_send')) OR EXISTS (SELECT 1 FROM ${fiscalEmissionIntents} fi WHERE fi.tenant_id = ${ctx.tenantId} AND fi.purchase_id = ${purchases.id} AND fi.kind = 'DSE' AND fi.status != 'materialized'))`
+      );
+    } else if (fiscalStatus === 'none') {
+      conditions.push(
+        isNull(purchases.supplierCufe),
+        not(
+          sql`EXISTS (SELECT 1 FROM ${fiscalDocuments} fd WHERE fd.tenant_id = ${ctx.tenantId} AND fd.purchase_id = ${purchases.id} AND fd.kind = 'DSE')`
+        ),
+        not(
+          sql`EXISTS (SELECT 1 FROM ${fiscalEmissionIntents} fi WHERE fi.tenant_id = ${ctx.tenantId} AND fi.purchase_id = ${purchases.id} AND fi.kind = 'DSE')`
+        )
+      );
+    }
 
     const where = and(...conditions);
 
@@ -65,6 +107,7 @@ export const purchasesRouter = router({
           purchaseNumber: purchases.purchaseNumber,
           providerId: purchases.providerId,
           providerName: providers.name,
+          providerIsElectronicInvoicer: providers.isElectronicInvoicer,
           orderId: purchases.orderId,
           sourceOrderNumber: orders.orderNumber,
           siteId: purchases.siteId,
@@ -73,6 +116,7 @@ export const purchasesRouter = router({
           subtotal: purchases.subtotal,
           total: purchases.total,
           notes: purchases.notes,
+          supplierCufe: purchases.supplierCufe,
           createdBy: purchases.createdBy,
           syncStatus: purchases.syncStatus,
           syncVersion: purchases.syncVersion,
@@ -154,10 +198,20 @@ export const purchasesRouter = router({
     }
 
     const totalItems = countResult?.count ?? 0;
+    const fiscalSummaryByPurchaseId = getPurchaseFiscalSummaryMap(
+      ctx.db,
+      ctx.tenantId,
+      items.map(item => ({
+        id: item.id,
+        supplierCufe: item.supplierCufe ?? null,
+        providerIsElectronicInvoicer: item.providerIsElectronicInvoicer ?? null,
+      }))
+    );
 
     return {
       items: items.map(item => ({
         ...item,
+        fiscalSummary: fiscalSummaryByPurchaseId.get(item.id)!,
         returnedAmount: returnSummaryByPurchaseId.get(item.id)?.returnedAmount ?? 0,
         returnedAt: returnSummaryByPurchaseId.get(item.id)?.returnedAt ?? null,
         latestReturnReason: returnSummaryByPurchaseId.get(item.id)?.latestReturnReason ?? null,
@@ -192,6 +246,55 @@ export const purchasesRouter = router({
     .input(getPurchaseDocumentInput)
     .query(async ({ ctx, input }) => {
       return getPurchaseDocument({ db: ctx.db, tenantId: ctx.tenantId, user: ctx.user! }, input);
+    }),
+
+  emitSupportDocument: criticalCommandManagerOrAdminProcedure
+    .input(purchaseSupportDocumentInput)
+    .mutation(async ({ ctx, input }) => {
+      const critical = asCriticalCommandContext(ctx);
+      const purchaseCtx: CriticalPurchaseContext = {
+        db: critical.db,
+        tenantId: critical.tenantId,
+        siteId: critical.siteId,
+        user: { id: critical.user.id, role: critical.user.role },
+        envelope: critical.envelope,
+        deviceId: critical.deviceId,
+        completeInTransaction: critical.completeInTransaction,
+      };
+      return emitSupportDocument(purchaseCtx, input);
+    }),
+
+  querySupportDocumentStatus: managerOrAdminProcedure
+    .input(purchaseSupportDocumentInput)
+    .query(async ({ ctx, input }) => {
+      return querySupportDocumentStatus(
+        { db: ctx.db, tenantId: ctx.tenantId, siteId: ctx.siteId, user: ctx.user! },
+        input
+      );
+    }),
+
+  refreshSupportDocumentStatus: managerOrAdminProcedure
+    .input(purchaseSupportDocumentInput)
+    .mutation(async ({ ctx, input }) => {
+      return refreshSupportDocumentStatus(
+        { db: ctx.db, tenantId: ctx.tenantId, siteId: ctx.siteId, user: ctx.user! },
+        input
+      );
+    }),
+
+  parseSupplierXml: managerOrAdminProcedure
+    .input(parseSupplierXmlInput)
+    .mutation(async ({ ctx, input }) => {
+      return parseSupplierXmlForTenant(ctx.db, ctx.tenantId, input.xml);
+    }),
+
+  getSupplierXml: managerOrAdminProcedure
+    .input(purchaseSupportDocumentInput)
+    .query(async ({ ctx, input }) => {
+      return getSupplierXml(
+        { db: ctx.db, tenantId: ctx.tenantId, siteId: ctx.siteId, user: ctx.user! },
+        input
+      );
     }),
 
   create: criticalCommandManagerOrAdminProcedure

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { ScanLine, Search } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { FileCode2, ScanLine, Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ProductSearchDialog } from '@/components/dialogs/ProductSearchDialog';
 import { useToast } from '@/components/feedback/ToastProvider';
@@ -13,7 +13,15 @@ import {
   PurchaseFinalizeModal,
   type PurchaseFinalizeValues,
 } from '@/features/purchases/PurchaseFinalizeModal';
-import { PurchasesHistoryTable } from '@/features/purchases/PurchasesHistoryTable';
+import {
+  PurchasesHistoryTable,
+  type PurchaseFiscalStatusFilter,
+} from '@/features/purchases/PurchasesHistoryTable';
+import type { SupplierXmlImportResult } from '@/features/purchases/SupplierXmlImportModal';
+
+const LazySupplierXmlImportModal = lazy(
+  () => import('@/features/purchases/SupplierXmlImportModal')
+);
 import {
   getPurchaseCartSummary,
   hasCompletePurchaseSerials,
@@ -40,16 +48,23 @@ interface PurchaseDialogState {
 }
 
 export function PurchasesPage() {
-  const { t } = useTranslation(['purchases', 'errors']);
+  const { t } = useTranslation(['purchases', 'errors', 'purchaseFiscal']);
   const utils = trpc.useUtils();
   const toast = useToast();
   const { user } = useAuth();
   const { currentSite } = useTenant();
   const stockReceiptMeasurement = useTaskMeasurementController();
   const [activeTab, setActiveTab] = useState<'history' | 'new'>('history');
+  const [fiscalStatusFilter, setFiscalStatusFilter] = useState<PurchaseFiscalStatusFilter>('');
   const [cartItems, setCartItems] = useState<PurchaseCartItem[]>([]);
   const [isProductSearchOpen, setIsProductSearchOpen] = useState(false);
   const [isInvoiceOcrV2Open, setIsInvoiceOcrV2Open] = useState(false);
+  const [isXmlImportOpen, setIsXmlImportOpen] = useState(false);
+  const [attachedXml, setAttachedXml] = useState<{
+    rawXml: string;
+    invoiceNumber: string;
+    providerId?: string | undefined;
+  } | null>(null);
   const invoiceOcrV2 = useAiFeatureFlag('invoiceOcr');
   const [isFinalizeModalOpen, setIsFinalizeModalOpen] = useState(false);
   const [finalizeModalKey, setFinalizeModalKey] = useState(0);
@@ -63,7 +78,11 @@ export function PurchasesPage() {
     stockReceiptMeasurement.markUsableControl();
   }, [stockReceiptMeasurement]);
 
-  const purchasesQuery = trpc.purchases.list.useQuery({ page: 1, perPage: 50 });
+  const purchasesQuery = trpc.purchases.list.useQuery({
+    page: 1,
+    perPage: 50,
+    ...(fiscalStatusFilter ? { fiscalStatus: fiscalStatusFilter } : {}),
+  });
   const providersQuery = trpc.providers.list.useQuery({ page: 1, perPage: 100 });
   const categoriesQuery = trpc.categories.tree.useQuery();
 
@@ -82,6 +101,7 @@ export function PurchasesPage() {
         u => u.inventoryLots.expiring,
       ]);
       setCartItems([]);
+      setAttachedXml(null);
       setPurchaseError(null);
       setIsFinalizeModalOpen(false);
       stockReceiptMeasurement.finish('success');
@@ -168,6 +188,46 @@ export function PurchasesPage() {
       stockReceiptMeasurement.recordBacktrack();
     }
     setCartItems([]);
+    setAttachedXml(null);
+  };
+
+  const handleApplySupplierXml = ({ rawXml, parsed }: SupplierXmlImportResult) => {
+    const byKey = new Map<string, PurchaseCartItem>();
+    for (const line of parsed.lines) {
+      if (!line.matchedProduct || !line.matchedUnit) continue;
+      const key = `${line.matchedProduct.id}:${line.matchedUnit.id}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        byKey.set(key, {
+          ...existing,
+          quantity: existing.quantity + line.quantity,
+        });
+      } else {
+        byKey.set(key, {
+          key,
+          productId: line.matchedProduct.id,
+          productName: line.matchedProduct.name,
+          productSku: line.matchedProduct.sku ?? '',
+          unitId: line.matchedUnit.id,
+          unitName: line.matchedUnit.abbreviation || line.matchedUnit.name,
+          unitEquivalence: 1,
+          quantity: line.quantity,
+          costPerUnit: line.netUnitPrice,
+          currentStock: 0,
+          tracksLots: false,
+          tracksSerials: false,
+          serialNumbers: '',
+        });
+      }
+    }
+    setCartItems(Array.from(byKey.values()));
+    setAttachedXml({
+      rawXml,
+      invoiceNumber: parsed.invoiceNumber,
+      providerId: parsed.matchedProvider?.id,
+    });
+    setActiveTab('new');
+    setPurchaseError(null);
   };
 
   const handleOpenFinalizeModal = () => {
@@ -195,6 +255,7 @@ export function PurchasesPage() {
         notes: values.notes || undefined,
         documentType: values.documentType === '' ? undefined : values.documentType,
         documentNumber: values.documentNumber.trim() || undefined,
+        ...(attachedXml ? { supplierXml: attachedXml.rawXml } : {}),
       });
     } catch {
       stockReceiptMeasurement.recordValidationError();
@@ -264,6 +325,17 @@ export function PurchasesPage() {
               <Search className="h-4 w-4" aria-hidden="true" />
               {t('checkout.addProduct')}
             </button>
+            {canManageReturns && (
+              <button
+                type="button"
+                className="btn-outline flex items-center gap-2"
+                onClick={() => setIsXmlImportOpen(true)}
+                data-testid="purchases-open-xml-import"
+              >
+                <FileCode2 className="h-4 w-4" aria-hidden="true" />
+                <span>{t('purchaseFiscal:xmlImport.triggerButton')}</span>
+              </button>
+            )}
             {canManageReturns && invoiceOcrV2.enabled && (
               <button
                 type="button"
@@ -332,6 +404,23 @@ export function PurchasesPage() {
                   </button>
                 </div>
 
+                {attachedXml && (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-200 bg-primary-50 px-4 py-2.5 text-sm text-primary-800">
+                    <span>
+                      {t('purchaseFiscal:xmlImport.attachedBanner', {
+                        invoice: attachedXml.invoiceNumber,
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-ghost text-xs"
+                      onClick={() => setAttachedXml(null)}
+                    >
+                      {t('purchaseFiscal:xmlImport.clearAttached')}
+                    </button>
+                  </div>
+                )}
+
                 <PurchaseCartTable
                   items={cartItems}
                   onQuantityChange={handleQuantityChange}
@@ -367,6 +456,8 @@ export function PurchasesPage() {
                 void purchasesQuery.refetch();
               }}
               canManageReturns={canManageReturns}
+              fiscalStatusFilter={fiscalStatusFilter}
+              onFiscalStatusFilterChange={setFiscalStatusFilter}
               onView={handleOpenPurchaseDetails}
               onReturn={handleOpenPurchaseReturn}
             />
@@ -392,12 +483,25 @@ export function PurchasesPage() {
         total={draftSummary.total}
         providers={providers}
         items={cartItems}
+        initialProviderId={attachedXml?.providerId}
+        initialDocumentType={attachedXml ? 'invoice' : undefined}
+        initialDocumentNumber={attachedXml?.invoiceNumber}
         isSaving={createMutation.isPending}
         error={purchaseError}
         onClose={() => setIsFinalizeModalOpen(false)}
         onSubmit={handleFinalize}
         onInvalid={() => stockReceiptMeasurement.recordValidationError()}
       />
+
+      {isXmlImportOpen && (
+        <Suspense fallback={null}>
+          <LazySupplierXmlImportModal
+            isOpen={isXmlImportOpen}
+            onClose={() => setIsXmlImportOpen(false)}
+            onApply={handleApplySupplierXml}
+          />
+        </Suspense>
+      )}
 
       <PurchaseDetailsModal
         key={

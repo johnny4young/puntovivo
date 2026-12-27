@@ -73,6 +73,8 @@ export const purchases = sqliteTable(
     // A remisión travels with the goods; the final invoice may arrive later.
     documentType: text('document_type', { enum: PURCHASE_DOCUMENT_TYPES }),
     documentNumber: text('document_number'),
+    /** Server-derived CUFE of a supplier electronic invoice XML attached at purchase creation. */
+    supplierCufe: text('supplier_cufe'),
     createdBy: text('created_by')
       .notNull()
       .references(() => users.id),
@@ -91,6 +93,9 @@ export const purchases = sqliteTable(
     uniqueIndex('idx_purchases_tenant_ocr_extract')
       .on(table.tenantId, table.ocrExtractAuditId)
       .where(sql`ocr_extract_audit_id IS NOT NULL`),
+    uniqueIndex('idx_purchases_tenant_supplier_cufe')
+      .on(table.tenantId, table.supplierCufe)
+      .where(sql`supplier_cufe IS NOT NULL AND status != 'voided'`),
     // purchase totals are always positive (a refund creates a
     // separate purchase_returns row, never a negative purchase).
     ...moneyPositiveChecks('purchases_subtotal', table.subtotal),
@@ -181,6 +186,46 @@ export const purchaseDocuments = sqliteTable(
     uniqueIndex('idx_purchase_documents_tenant_purchase').on(table.tenantId, table.purchaseId),
   ]
 );
+
+/** Received supplier electronic invoice UBL XML stored separately from scanned paper attachments. */
+export const purchaseSupplierXmls = sqliteTable(
+  'purchase_supplier_xmls',
+  {
+    id: text('id').primaryKey(),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id),
+    purchaseId: text('purchase_id')
+      .notNull()
+      .references(() => purchases.id),
+    cufe: text('cufe').notNull(),
+    payload: blob('payload', { mode: 'buffer' }).notNull(),
+    payloadHash: text('payload_hash').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    uploadedBy: text('uploaded_by')
+      .notNull()
+      .references(() => users.id),
+    createdAt: text('created_at').notNull().default(sqliteNow).$defaultFn(nowIso),
+  },
+  table => [
+    uniqueIndex('idx_purchase_supplier_xmls_tenant_purchase').on(table.tenantId, table.purchaseId),
+  ]
+);
+
+export const purchaseSupplierXmlsRelations = relations(purchaseSupplierXmls, ({ one }) => ({
+  tenant: one(tenants, {
+    fields: [purchaseSupplierXmls.tenantId],
+    references: [tenants.id],
+  }),
+  purchase: one(purchases, {
+    fields: [purchaseSupplierXmls.purchaseId],
+    references: [purchases.id],
+  }),
+  uploadedByUser: one(users, {
+    fields: [purchaseSupplierXmls.uploadedBy],
+    references: [users.id],
+  }),
+}));
 
 export const invoiceUploadsRelations = relations(invoiceUploads, ({ one }) => ({
   tenant: one(tenants, {

@@ -27,6 +27,8 @@
 
 import { computeCufe, type DianDocumentHashFields, type FiscalEnvironment } from '../../cufe.js';
 import { computeCude } from '../../cude.js';
+import { computeCuds } from '../../cuds.js';
+import { roundMoney } from '../../../../lib/money.js';
 import { FiscalProviderError } from '../../errors.js';
 import { resolveFiscalIssuerTaxId } from '../../issuer-context.js';
 import type {
@@ -99,7 +101,17 @@ export class ColombiaMockAdapter implements FiscalAdapter {
       throw thrown;
     }
     if (
-      (input.kind === 'NC' || input.kind === 'ND') &&
+      (input.kind === 'DSE' || input.kind === 'NADS') &&
+      (roundMoney(input.incAmount) !== 0 || roundMoney(input.icaAmount) !== 0)
+    ) {
+      throw new FiscalProviderError('MALFORMED_REQUEST', {
+        message: 'DIAN DSE/NADS supports only tax scheme 01 (IVA); INC and ICA must be zero',
+        providerCode: 'DSE_UNSUPPORTED_TAX',
+        details: { incAmount: input.incAmount, icaAmount: input.icaAmount },
+      });
+    }
+    if (
+      (input.kind === 'NC' || input.kind === 'ND' || input.kind === 'NADS') &&
       (!input.originalCufe || !input.originalDocumentNumber)
     ) {
       throw new FiscalProviderError('MALFORMED_REQUEST', {
@@ -107,7 +119,7 @@ export class ColombiaMockAdapter implements FiscalAdapter {
         providerCode: 'MISSING_BILLING_REFERENCE',
       });
     }
-    if (input.kind === 'NC' || input.kind === 'ND') {
+    if (input.kind === 'NC' || input.kind === 'ND' || input.kind === 'NADS') {
       const discrepancy = resolveDianDiscrepancyResponse(input);
       if (!discrepancy.ok) {
         throw new FiscalProviderError('MALFORMED_REQUEST', {
@@ -144,7 +156,26 @@ export class ColombiaMockAdapter implements FiscalAdapter {
     // was validated: refuse rather than persist a code DIAN cannot verify.
     const softwarePin = settings.softwarePin;
     let cufe: string;
-    if (input.kind === 'FEV') {
+    if (input.kind === 'DSE' || input.kind === 'NADS') {
+      if (!softwarePin) {
+        throw new FiscalProviderError('MALFORMED_REQUEST', {
+          message: 'DIAN software PIN is missing',
+          providerCode: 'MISSING_SOFTWARE',
+        });
+      }
+      cufe = computeCuds({
+        documentNumber: fields.documentNumber,
+        issueDate: fields.issueDate,
+        issueTime: fields.issueTime,
+        subtotal: fields.subtotal,
+        ivaAmount: fields.ivaAmount,
+        totalAmount: fields.totalAmount,
+        supplierIdNumber: fields.buyerIdNumber,
+        acquirerNit: fields.issuerNit,
+        softwarePin,
+        environment: fields.environment,
+      });
+    } else if (input.kind === 'FEV') {
       const technicalKey = input.resolution.technicalKey;
       if (!technicalKey) {
         throw new FiscalProviderError('MALFORMED_REQUEST', {

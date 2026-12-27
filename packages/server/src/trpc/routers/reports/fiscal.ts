@@ -26,7 +26,7 @@
  * @module trpc/routers/reports/fiscal
  */
 
-import { and, asc, count, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { router } from '../../init.js';
 import { adminProcedure, managerOrAdminProcedure } from '../../middleware/roles.js';
@@ -39,6 +39,7 @@ import {
   fiscalNumberingResolutions,
   fiscalOutbox,
   cashSessions,
+  purchases,
   sales,
   tenants,
 } from '../../../db/schema.js';
@@ -151,6 +152,7 @@ const LIST_SELECT_COLUMNS = {
   id: fiscalDocuments.id,
   source: fiscalDocuments.source,
   sourceId: fiscalDocuments.sourceId,
+  purchaseId: fiscalDocuments.purchaseId,
   kind: fiscalDocuments.kind,
   documentNumber: fiscalDocuments.documentNumber,
   ordinaryDocumentNumber,
@@ -191,7 +193,9 @@ export const fiscalReportsRouter = router({
       const conditions = [
         eq(fiscalEmissionIntents.tenantId, ctx.tenantId),
         inArray(fiscalEmissionIntents.status, statuses),
-        ...(ctx.pairedSiteId ? [eq(cashSessions.siteId, ctx.pairedSiteId)] : []),
+        ...(ctx.pairedSiteId
+          ? [or(eq(cashSessions.siteId, ctx.pairedSiteId), eq(purchases.siteId, ctx.pairedSiteId))!]
+          : []),
       ];
       const baseFrom = ctx.db
         .select({
@@ -200,6 +204,8 @@ export const fiscalReportsRouter = router({
           sourceId: fiscalEmissionIntents.sourceId,
           saleId: fiscalEmissionIntents.saleId,
           saleNumber: sales.saleNumber,
+          purchaseId: fiscalEmissionIntents.purchaseId,
+          purchaseNumber: purchases.purchaseNumber,
           kind: fiscalEmissionIntents.kind,
           status: fiscalEmissionIntents.status,
           attempts: fiscalEmissionIntents.attempts,
@@ -208,16 +214,23 @@ export const fiscalReportsRouter = router({
           updatedAt: fiscalEmissionIntents.updatedAt,
         })
         .from(fiscalEmissionIntents)
-        .innerJoin(
+        .leftJoin(
           sales,
           and(
             eq(sales.id, fiscalEmissionIntents.saleId),
             eq(sales.tenantId, fiscalEmissionIntents.tenantId)
           )
+        )
+        .leftJoin(
+          purchases,
+          and(
+            eq(purchases.id, fiscalEmissionIntents.purchaseId),
+            eq(purchases.tenantId, fiscalEmissionIntents.tenantId)
+          )
         );
       const rows = (
         ctx.pairedSiteId
-          ? baseFrom.innerJoin(
+          ? baseFrom.leftJoin(
               cashSessions,
               and(eq(sales.cashSessionId, cashSessions.id), eq(cashSessions.tenantId, ctx.tenantId))
             )
@@ -232,18 +245,25 @@ export const fiscalReportsRouter = router({
       const totalRow = (
         ctx.pairedSiteId
           ? totalQuery
-              .innerJoin(
+              .leftJoin(
                 sales,
                 and(
                   eq(sales.id, fiscalEmissionIntents.saleId),
                   eq(sales.tenantId, fiscalEmissionIntents.tenantId)
                 )
               )
-              .innerJoin(
+              .leftJoin(
                 cashSessions,
                 and(
                   eq(sales.cashSessionId, cashSessions.id),
                   eq(cashSessions.tenantId, ctx.tenantId)
+                )
+              )
+              .leftJoin(
+                purchases,
+                and(
+                  eq(purchases.id, fiscalEmissionIntents.purchaseId),
+                  eq(purchases.tenantId, fiscalEmissionIntents.tenantId)
                 )
               )
           : totalQuery
@@ -783,7 +803,8 @@ export const fiscalReportsRouter = router({
             attempts: fiscalEmissionIntents.attempts,
             payload: fiscalEmissionIntents.payload,
             lastError: fiscalEmissionIntents.lastError,
-            siteId: cashSessions.siteId,
+            saleSiteId: cashSessions.siteId,
+            purchaseSiteId: purchases.siteId,
           })
           .from(fiscalEmissionIntents)
           .leftJoin(
@@ -793,6 +814,13 @@ export const fiscalReportsRouter = router({
           .leftJoin(
             cashSessions,
             and(eq(cashSessions.id, sales.cashSessionId), eq(cashSessions.tenantId, ctx.tenantId))
+          )
+          .leftJoin(
+            purchases,
+            and(
+              eq(purchases.id, fiscalEmissionIntents.purchaseId),
+              eq(purchases.tenantId, ctx.tenantId)
+            )
           )
           .where(
             and(
@@ -808,7 +836,7 @@ export const fiscalReportsRouter = router({
             message: 'Fiscal emission intent not found',
           });
         }
-        assertPairedDeviceRecordSite(ctx, row.siteId);
+        assertPairedDeviceRecordSite(ctx, row.saleSiteId ?? row.purchaseSiteId);
         if (row.status === 'materialized' || row.status === 'materializing') {
           return { rearmed: false as const, status: row.status };
         }

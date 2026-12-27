@@ -81,6 +81,15 @@
     {
       "namespace": "aiSettings",
       "prefixes": ["AI_MODEL_"]
+    },
+    {
+      "namespace": "purchaseFiscal",
+      "prefixes": [
+        "PURCHASE_PROVIDER_",
+        "PURCHASE_DSE_",
+        "PURCHASE_XML_",
+        "PURCHASE_SUPPLIER_CUFE_"
+      ]
     }
   ]
 }

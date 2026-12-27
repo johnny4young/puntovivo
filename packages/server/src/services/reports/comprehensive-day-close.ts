@@ -676,6 +676,18 @@ export function fiscalDocumentsInWindow(
   );
 }
 
+/** Sales-origin fiscal documents only, so purchase DSE/NADS never distort day-close sales reconciliation. */
+export function salesFiscalDocumentsInWindow(
+  tenantId: string,
+  startIso: string,
+  endExclusiveIso: string
+) {
+  return and(
+    fiscalDocumentsInWindow(tenantId, startIso, endExclusiveIso),
+    inArray(fiscalDocuments.source, ['sale', 'void', 'return'])
+  );
+}
+
 const ANOMALY_KINDS: readonly AnomalyKind[] = [
   'ticketsPerHourSpike',
   'voidRate',
@@ -996,7 +1008,7 @@ export async function computeComprehensiveDayCloseReport(
       amount: sql<number>`coalesce(sum(${fiscalDocuments.totalAmount}), 0)`,
     })
     .from(fiscalDocuments)
-    .where(fiscalDocumentsInWindow(input.tenantId, startIso, endExclusiveIso))
+    .where(salesFiscalDocumentsInWindow(input.tenantId, startIso, endExclusiveIso))
     .groupBy(fiscalDocuments.status, fiscalDocuments.source)
     .all();
 

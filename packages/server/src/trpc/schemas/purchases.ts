@@ -63,9 +63,18 @@ export const receiveOrderItemInput = z.object({
   lotReceipts: z.array(purchaseLotReceiptInput).min(1).max(50).optional(),
 });
 
+export const purchaseFiscalStatusFilterEnum = z.enum([
+  'none',
+  'dse_pending',
+  'dse_accepted',
+  'dse_rejected',
+  'xml_received',
+]);
+
 export const listPurchasesInput = paginationInput.extend({
   providerId: z.string().optional(),
   status: purchaseStatusEnum.optional(),
+  fiscalStatus: purchaseFiscalStatusFilterEnum.optional(),
   fromDate: z.string().optional(),
   toDate: z.string().optional(),
 });
@@ -81,6 +90,23 @@ export const createPurchaseInput = z.object({
   notes: z.string().max(2000).optional(),
   documentType: purchaseDocumentTypeInput,
   documentNumber: purchaseDocumentNumberInput,
+  /** Optional raw supplier UBL 2.1 XML; validated and CUFE-derived server-side. */
+  supplierXml: z
+    .string()
+    .min(1)
+    .max(2 * 1024 * 1024 + 1024)
+    .optional(),
+});
+
+export const purchaseSupportDocumentInput = z.object({
+  purchaseId: z.string().min(1, 'Purchase ID is required'),
+});
+
+export const parseSupplierXmlInput = z.object({
+  xml: z
+    .string()
+    .min(1, 'XML content is required')
+    .max(2 * 1024 * 1024 + 1024),
 });
 
 export const createPurchaseFromOrderInput = z.object({

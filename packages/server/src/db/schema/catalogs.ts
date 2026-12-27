@@ -138,6 +138,9 @@ export const citiesRelations = relations(cities, ({ one, many }) => ({
 // PROVIDERS
 // ============================================================================
 
+export const providerPersonTypeEnum = ['natural', 'legal'] as const;
+export type ProviderPersonType = (typeof providerPersonTypeEnum)[number];
+
 /** A provider is a supplier from whom the business purchases products or inventory. */
 export const providers = sqliteTable(
   'providers',
@@ -148,6 +151,13 @@ export const providers = sqliteTable(
       .references(() => tenants.id),
     name: text('name').notNull(),
     taxId: text('tax_id'),
+    isElectronicInvoicer: integer('is_electronic_invoicer', { mode: 'boolean' }),
+    taxIdTypeCode: text('tax_id_type_code'),
+    taxIdCheckDigit: text('tax_id_check_digit'),
+    isNonResident: integer('is_non_resident', { mode: 'boolean' }).notNull().default(false),
+    postalCode: text('postal_code'),
+    countryCode: text('country_code'),
+    personType: text('person_type', { enum: providerPersonTypeEnum }),
     phone: text('phone'),
     email: text('email'),
     address: text('address'),

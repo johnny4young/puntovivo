@@ -8,6 +8,7 @@
     "sourceLabel": "Origen",
     "cufeLabel": "CUFE",
     "cudeLabel": "CUDE",
+    "cudsLabel": "CUDS",
     "localIdentifierLabel": "Identificador fiscal local",
     "uuidLabel": "Folio fiscal (UUID)",
     "tedLabel": "TED",

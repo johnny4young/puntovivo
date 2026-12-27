@@ -35,9 +35,7 @@ export function ProviderEssentialSection({
             {...form.register('name', { required: t('providers.form.fields.nameRequired') })}
           />
           {form.formState.errors.name ? (
-            <p className="mt-1 text-sm text-danger-500">
-              {form.formState.errors.name.message}
-            </p>
+            <p className="mt-1 text-sm text-danger-500">{form.formState.errors.name.message}</p>
           ) : null}
         </div>
 
@@ -83,9 +81,7 @@ export function ProviderEssentialSection({
             })}
           />
           {form.formState.errors.email ? (
-            <p className="mt-1 text-sm text-danger-500">
-              {form.formState.errors.email.message}
-            </p>
+            <p className="mt-1 text-sm text-danger-500">{form.formState.errors.email.message}</p>
           ) : null}
         </div>
       </div>
@@ -102,7 +98,7 @@ export function ProviderAdvancedFields({
   form,
   cities,
 }: ProviderAdvancedFieldsProps): React.ReactElement {
-  const { t } = useTranslation('settings');
+  const { t } = useTranslation(['settings', 'purchaseFiscal']);
 
   return (
     <>
@@ -146,6 +142,107 @@ export function ProviderAdvancedFields({
             {...form.register('address')}
           />
         </div>
+      </fieldset>
+
+      <fieldset className="grid gap-4 rounded-xl border border-line bg-card p-4">
+        <legend className="px-1 text-sm font-semibold text-secondary-900">
+          {t('purchaseFiscal:provider.sectionTitle')}
+        </legend>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="provider-electronic-invoicer" className="label">
+              {t('purchaseFiscal:provider.isElectronicInvoicer')}
+            </label>
+            <select
+              id="provider-electronic-invoicer"
+              className="input mt-1"
+              {...form.register('isElectronicInvoicer')}
+            >
+              <option value="">{t('purchaseFiscal:provider.invoicerUnset')}</option>
+              <option value="true">{t('purchaseFiscal:provider.invoicerYes')}</option>
+              <option value="false">{t('purchaseFiscal:provider.invoicerNo')}</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="provider-tax-id-type" className="label">
+              {t('purchaseFiscal:provider.taxIdTypeCode')}
+            </label>
+            <select
+              id="provider-tax-id-type"
+              className="input mt-1"
+              {...form.register('taxIdTypeCode')}
+            >
+              <option value="">{t('purchaseFiscal:provider.taxIdTypeSelect')}</option>
+              <option value="31">31 — NIT</option>
+              <option value="13">13 — CC</option>
+              <option value="22">22 — CE</option>
+              <option value="41">41 — Pasaporte</option>
+              <option value="42">42 — Documento extranjero</option>
+              <option value="50">50 — NIT de otro país</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="provider-tax-id-dv" className="label">
+              {t('purchaseFiscal:provider.taxIdCheckDigit')}
+            </label>
+            <input
+              id="provider-tax-id-dv"
+              className="input mt-1"
+              maxLength={2}
+              {...form.register('taxIdCheckDigit')}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="provider-person-type" className="label">
+              {t('purchaseFiscal:provider.personType')}
+            </label>
+            <select
+              id="provider-person-type"
+              className="input mt-1"
+              {...form.register('personType')}
+            >
+              <option value="">{t('purchaseFiscal:provider.personTypeUnset')}</option>
+              <option value="natural">{t('purchaseFiscal:provider.personNatural')}</option>
+              <option value="legal">{t('purchaseFiscal:provider.personLegal')}</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="provider-postal-code" className="label">
+              {t('purchaseFiscal:provider.postalCode')}
+            </label>
+            <input
+              id="provider-postal-code"
+              className="input mt-1"
+              maxLength={20}
+              {...form.register('postalCode')}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="provider-country-code" className="label">
+              {t('purchaseFiscal:provider.countryCode')}
+            </label>
+            <input
+              id="provider-country-code"
+              className="input mt-1 uppercase"
+              maxLength={4}
+              {...form.register('countryCode')}
+            />
+          </div>
+        </div>
+
+        <label className="flex items-center gap-3 text-sm text-secondary-700">
+          <input
+            type="checkbox"
+            className="h-4 w-4 rounded border-secondary-300"
+            {...form.register('isNonResident')}
+          />
+          {t('purchaseFiscal:provider.isNonResident')}
+        </label>
       </fieldset>
 
       <fieldset className="rounded-xl border border-line bg-card p-4">

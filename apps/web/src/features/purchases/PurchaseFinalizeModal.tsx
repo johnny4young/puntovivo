@@ -30,6 +30,9 @@ interface PurchaseFinalizeModalProps {
   total: number;
   providers: Provider[];
   items: PurchaseCartItem[];
+  initialProviderId?: string | undefined;
+  initialDocumentType?: '' | PurchaseDocumentType | undefined;
+  initialDocumentNumber?: string | undefined;
   isSaving: boolean;
   error: string | null;
   onClose: () => void;
@@ -42,6 +45,9 @@ export function PurchaseFinalizeModal({
   total,
   providers,
   items,
+  initialProviderId = '',
+  initialDocumentType = '',
+  initialDocumentNumber = '',
   isSaving,
   error,
   onClose,
@@ -51,10 +57,10 @@ export function PurchaseFinalizeModal({
   const { t } = useTranslation(['purchases', 'common', 'inventory']);
   const form = useForm<PurchaseFinalizeValues>({
     defaultValues: {
-      providerId: '',
+      providerId: initialProviderId,
       notes: '',
-      documentType: '',
-      documentNumber: '',
+      documentType: initialDocumentType,
+      documentNumber: initialDocumentNumber,
       lotReceiptsByItemKey: {},
     },
   });

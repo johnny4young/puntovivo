@@ -631,6 +631,10 @@ export const auditLogActionEnum = [
   'fiscal_numbering.retire',
   'fiscal_numbering.delete',
   'fiscal_numbering.relieve',
+  'fiscal.dse.requested',
+  'fiscal.dse.intent_cancelled',
+  'fiscal.dse.status_refresh_requested',
+  'purchase.xml.parsed',
   // Where a site receives transfers. Snapshots carry the account shown to customers.
   'transfer_destination.create',
   'transfer_destination.update',

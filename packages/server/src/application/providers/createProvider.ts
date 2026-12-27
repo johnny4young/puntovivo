@@ -6,12 +6,18 @@ import { providers } from '../../db/schema.js';
 import { ensureCityExists } from '../../services/geography/city-validation.js';
 import { enqueueSyncInTransaction } from '../../services/sync/enqueue.js';
 import type { CreateProviderInput } from '../../trpc/schemas/providers.js';
+import { normalizeProviderTaxIdOnSave } from './tax-id.js';
 import type { ProviderMutationContext } from './types.js';
 
 export async function createProvider(ctx: ProviderMutationContext, input: CreateProviderInput) {
   const now = new Date().toISOString();
   const id = nanoid();
   const cityId = await ensureCityExists(ctx.db, ctx.tenantId, input.cityId ?? null);
+  const normalizedTax = normalizeProviderTaxIdOnSave({
+    taxId: input.taxId,
+    taxIdTypeCode: input.taxIdTypeCode ?? null,
+    taxIdCheckDigit: input.taxIdCheckDigit ?? null,
+  });
 
   return ctx.db.transaction(
     tx => {
@@ -20,7 +26,14 @@ export async function createProvider(ctx: ProviderMutationContext, input: Create
           id,
           tenantId: ctx.tenantId,
           name: input.name,
-          taxId: input.taxId,
+          taxId: normalizedTax.taxId ?? null,
+          isElectronicInvoicer: input.isElectronicInvoicer ?? null,
+          taxIdTypeCode: input.taxIdTypeCode ?? null,
+          taxIdCheckDigit: normalizedTax.taxIdCheckDigit ?? null,
+          isNonResident: input.isNonResident ?? false,
+          postalCode: input.postalCode ?? null,
+          countryCode: input.countryCode?.toUpperCase() ?? null,
+          personType: input.personType ?? null,
           phone: input.phone,
           email: input.email,
           address: input.address,
@@ -38,7 +51,13 @@ export async function createProvider(ctx: ProviderMutationContext, input: Create
           entityType: 'providers',
           entityId: id,
           operation: 'create',
-          data: { id, ...input, cityId },
+          data: {
+            id,
+            ...input,
+            taxId: normalizedTax.taxId ?? null,
+            taxIdCheckDigit: normalizedTax.taxIdCheckDigit ?? null,
+            cityId,
+          },
         }
       );
 
