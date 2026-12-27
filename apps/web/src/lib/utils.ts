@@ -166,6 +166,15 @@ export function formatCurrency(
   ).format(amount);
 }
 
+/** Drops the symbol `formatCurrency` writes for this tenant; anything else returns unchanged. */
+export function stripCurrencySymbol(value: string): string {
+  const symbol = formatCurrency(0)
+    .replace(/0(?:[.,]0+)?/, '')
+    .trim();
+  const amount = value.trim().replace(symbol, '').trim();
+  return /^\d[\d.,\s]*$/.test(amount) ? amount : value;
+}
+
 /** A rounded figure for a glance, such as an expected day: $7,9 M. */
 export function formatCurrencyCompact(amount: number): string {
   const currency = activeTenantLocale?.currency ?? 'USD';
