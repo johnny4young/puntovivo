@@ -145,4 +145,38 @@ describe('carrito de compras desde XML de proveedor', () => {
     expect(summary.total).toBe(5 * 10000 + 1 * 15000 + 500000);
     expect(summary.normalizedUnits).toBe(6 * 12 + 1);
   });
+
+  it('redondea cantidades decimales al combinar líneas repetidas para evitar deriva IEEE-754', () => {
+    const items = buildPurchaseCartItemsFromSupplierXml([
+      {
+        lineNumber: 1,
+        quantity: 0.1,
+        netUnitPrice: 2000,
+        matchedProduct: {
+          id: 'prod-kg',
+          name: 'Harina',
+          sku: 'HAR-1',
+          tracksLots: false,
+          tracksSerials: false,
+        },
+        matchedUnit: { id: 'unit-kg', name: 'Kilogramo', abbreviation: 'kg', equivalence: 1 },
+      },
+      {
+        lineNumber: 2,
+        quantity: 0.2,
+        netUnitPrice: 2000,
+        matchedProduct: {
+          id: 'prod-kg',
+          name: 'Harina',
+          sku: 'HAR-1',
+          tracksLots: false,
+          tracksSerials: false,
+        },
+        matchedUnit: { id: 'unit-kg', name: 'Kilogramo', abbreviation: 'kg', equivalence: 1 },
+      },
+    ]);
+
+    expect(items).toHaveLength(1);
+    expect(items[0]?.quantity).toBe(0.3);
+  });
 });

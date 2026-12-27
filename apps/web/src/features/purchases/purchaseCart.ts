@@ -1,3 +1,4 @@
+import { roundQuantity } from '@puntovivo/shared/unit-math';
 import { roundMoney } from '@/lib/money';
 import type { ProductSearchSelection } from '@/types';
 import {
@@ -171,7 +172,7 @@ export function buildPurchaseCartItemsFromSupplierXml(
       const existing = result[existingIndex]!;
       result[existingIndex] = {
         ...existing,
-        quantity: existing.quantity + line.quantity,
+        quantity: roundQuantity(existing.quantity + line.quantity),
       };
       continue;
     }

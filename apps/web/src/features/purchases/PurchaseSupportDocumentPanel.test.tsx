@@ -8,6 +8,8 @@ const { mockStatusState } = vi.hoisted(() => ({
   mockStatusState: {
     dseStatus: 'accepted' as 'accepted' | 'sent' | 'pending' | 'rejected',
     nadsStatus: 'accepted' as 'accepted' | 'sent' | 'pending' | 'rejected',
+    hasDse: true,
+    supplierCufe: null as string | null,
   },
 }));
 
@@ -33,43 +35,47 @@ vi.mock('@/lib/trpc', () => ({
         useQuery: () => ({
           data: {
             purchaseId: 'pur-1',
-            dseDocument: {
-              id: 'doc-dse-1',
-              purchaseId: 'pur-1',
-              kind: 'DSE',
-              documentNumber: 'DSE16',
-              cufe: 'a'.repeat(96),
-              status: mockStatusState.dseStatus,
-              subtotal: 250000,
-              taxAmount: 0,
-              totalAmount: 250000,
-              currencyCode: 'COP',
-              emittedAt: '2026-11-26T20:00:00Z',
-              retries: 0,
-              hasXml: true,
-            },
-            adjustmentNotes: [
-              {
-                id: 'doc-nads-1',
-                purchaseId: 'pur-1',
-                source: 'purchase_return',
-                sourceId: 'ret-1',
-                kind: 'NADS',
-                documentNumber: 'NA1',
-                cufe: 'b'.repeat(96),
-                status: mockStatusState.nadsStatus,
-                originalCufe: 'a'.repeat(96),
-                subtotal: 50000,
-                taxAmount: 0,
-                totalAmount: 50000,
-                currencyCode: 'COP',
-                emittedAt: '2026-11-26T21:00:00Z',
-                retries: 0,
-                hasXml: true,
-              },
-            ],
+            dseDocument: mockStatusState.hasDse
+              ? {
+                  id: 'doc-dse-1',
+                  purchaseId: 'pur-1',
+                  kind: 'DSE',
+                  documentNumber: 'DSE16',
+                  cufe: 'a'.repeat(96),
+                  status: mockStatusState.dseStatus,
+                  subtotal: 250000,
+                  taxAmount: 0,
+                  totalAmount: 250000,
+                  currencyCode: 'COP',
+                  emittedAt: '2026-11-26T20:00:00Z',
+                  retries: 0,
+                  hasXml: true,
+                }
+              : null,
+            adjustmentNotes: mockStatusState.hasDse
+              ? [
+                  {
+                    id: 'doc-nads-1',
+                    purchaseId: 'pur-1',
+                    source: 'purchase_return',
+                    sourceId: 'ret-1',
+                    kind: 'NADS',
+                    documentNumber: 'NA1',
+                    cufe: 'b'.repeat(96),
+                    status: mockStatusState.nadsStatus,
+                    originalCufe: 'a'.repeat(96),
+                    subtotal: 50000,
+                    taxAmount: 0,
+                    totalAmount: 50000,
+                    currencyCode: 'COP',
+                    emittedAt: '2026-11-26T21:00:00Z',
+                    retries: 0,
+                    hasXml: true,
+                  },
+                ]
+              : [],
             activeIntents: [],
-            supplierCufe: null,
+            supplierCufe: mockStatusState.supplierCufe,
             hasSupplierXml: false,
           },
         }),
@@ -127,6 +133,8 @@ describe('PurchaseSupportDocumentPanel', () => {
   beforeEach(() => {
     mockStatusState.dseStatus = 'accepted';
     mockStatusState.nadsStatus = 'accepted';
+    mockStatusState.hasDse = true;
+    mockStatusState.supplierCufe = null;
   });
 
   it('muestra el número DSE, CUDS, botón Ver XML y las notas de ajuste NADS', () => {
@@ -144,5 +152,28 @@ describe('PurchaseSupportDocumentPanel', () => {
     mockStatusState.nadsStatus = 'sent';
     render(<PurchaseSupportDocumentPanel purchase={samplePurchase} />);
     expect(screen.getByTestId('refresh-dse-status-button')).toBeInTheDocument();
+  });
+
+  it('oculta Emitir DSE cuando la compra ya tiene supplierCufe aunque no tenga XML local almacenado', () => {
+    mockStatusState.hasDse = false;
+    mockStatusState.supplierCufe = 'c'.repeat(96);
+    render(
+      <PurchaseSupportDocumentPanel
+        purchase={{
+          ...samplePurchase,
+          fiscalSummary: {
+            ...samplePurchase.fiscalSummary!,
+            dseStatus: null,
+            dseDocumentId: null,
+            dseDocumentNumber: null,
+            dseCuds: null,
+            hasXml: false,
+            supplierCufe: 'c'.repeat(96),
+            hasSupplierXml: false,
+          },
+        }}
+      />
+    );
+    expect(screen.queryByTestId('emit-dse-button')).not.toBeInTheDocument();
   });
 });

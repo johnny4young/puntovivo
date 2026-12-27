@@ -29,53 +29,51 @@ export function SupplierXmlImportModal({ isOpen, onClose, onApply }: SupplierXml
   const [rawXml, setRawXml] = useState('');
   const [parsed, setParsed] = useState<ParsedXmlOutput | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isParsing, setIsParsing] = useState(false);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   const generationRef = useRef(0);
-  const inFlightRef = useRef<{ generation: number; xml: string } | null>(null);
+
+  if (prevIsOpen !== isOpen) {
+    setPrevIsOpen(isOpen);
+    if (!isOpen) {
+      setIsParsing(false);
+    }
+  }
 
   const invalidateInFlight = () => {
     generationRef.current += 1;
-    inFlightRef.current = null;
+    setIsParsing(false);
   };
 
   useEffect(() => {
     if (!isOpen) {
-      invalidateInFlight();
+      generationRef.current += 1;
     }
   }, [isOpen]);
 
-  const parseMutation = trpc.purchases.parseSupplierXml.useMutation({
-    onSuccess: (data, variables) => {
-      const inFlight = inFlightRef.current;
-      if (
-        !inFlight ||
-        inFlight.generation !== generationRef.current ||
-        (variables?.xml !== undefined && variables.xml !== inFlight.xml)
-      ) {
-        return;
-      }
-      inFlightRef.current = null;
-      setParsed(data);
-      setErrorMsg(null);
-    },
-    onError: (error, variables) => {
-      const inFlight = inFlightRef.current;
-      if (
-        !inFlight ||
-        inFlight.generation !== generationRef.current ||
-        (variables?.xml !== undefined && variables.xml !== inFlight.xml)
-      ) {
-        return;
-      }
-      inFlightRef.current = null;
-      setParsed(null);
-      setErrorMsg(translateServerError(error, t, t('purchaseFiscal:xmlImport.parseError')));
-    },
-  });
+  const parseMutation = trpc.purchases.parseSupplierXml.useMutation();
 
   const triggerParse = (xml: string) => {
-    generationRef.current += 1;
-    inFlightRef.current = { generation: generationRef.current, xml };
-    parseMutation.mutate({ xml });
+    const reqGen = generationRef.current + 1;
+    generationRef.current = reqGen;
+    setIsParsing(true);
+    parseMutation.mutate(
+      { xml },
+      {
+        onSuccess: data => {
+          if (reqGen !== generationRef.current) return;
+          setIsParsing(false);
+          setParsed(data);
+          setErrorMsg(null);
+        },
+        onError: error => {
+          if (reqGen !== generationRef.current) return;
+          setIsParsing(false);
+          setParsed(null);
+          setErrorMsg(translateServerError(error, t, t('purchaseFiscal:xmlImport.parseError')));
+        },
+      }
+    );
   };
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -120,7 +118,9 @@ export function SupplierXmlImportModal({ isOpen, onClose, onApply }: SupplierXml
     onClose();
   };
 
-  const unmatchedCount = parsed ? parsed.lines.filter(line => !line.matchedProduct).length : 0;
+  const isLineMatched = (line: ParsedXmlOutput['lines'][number]) =>
+    Boolean(line.matchedProduct && line.matchedUnit);
+  const unmatchedCount = parsed ? parsed.lines.filter(line => !isLineMatched(line)).length : 0;
 
   return (
     <Modal
@@ -148,11 +148,11 @@ export function SupplierXmlImportModal({ isOpen, onClose, onApply }: SupplierXml
           ) : (
             <ModalButton
               variant="primary"
-              disabled={!rawXml.trim() || parseMutation.isPending}
+              disabled={!rawXml.trim() || isParsing}
               onClick={handleParse}
               data-testid="supplier-xml-parse-button"
             >
-              {parseMutation.isPending
+              {isParsing
                 ? t('purchaseFiscal:xmlImport.parsing')
                 : t('purchaseFiscal:xmlImport.parseButton')}
             </ModalButton>
@@ -347,8 +347,8 @@ export function SupplierXmlImportModal({ isOpen, onClose, onApply }: SupplierXml
                             : '0%'}
                         </td>
                         <td className="px-3 py-2">
-                          {line.matchedProduct ? (
-                            <Badge variant="success">{line.matchedProduct.name}</Badge>
+                          {isLineMatched(line) ? (
+                            <Badge variant="success">{line.matchedProduct!.name}</Badge>
                           ) : (
                             <Badge variant="warning">
                               {t('purchaseFiscal:xmlImport.unmatched')}

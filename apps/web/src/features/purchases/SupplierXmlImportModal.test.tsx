@@ -5,8 +5,14 @@ import { SupplierXmlImportModal } from './SupplierXmlImportModal';
 const { mockParseMutate, mockParseState } = vi.hoisted(() => ({
   mockParseMutate: vi.fn(),
   mockParseState: {
-    onSuccess: null as ((data: unknown) => void) | null,
-    onError: null as ((err: unknown) => void) | null,
+    onSuccess: null as ((data: unknown, variables?: unknown) => void) | null,
+    onError: null as ((err: unknown, variables?: unknown) => void) | null,
+    calls: [] as Array<{
+      input: unknown;
+      onSuccess?: (data: unknown) => void;
+      onError?: (err: unknown) => void;
+    }>,
+    isPending: false,
   },
 }));
 
@@ -15,14 +21,31 @@ vi.mock('@/lib/trpc', () => ({
     purchases: {
       parseSupplierXml: {
         useMutation: (opts?: {
-          onSuccess?: (d: unknown) => void;
-          onError?: (e: unknown) => void;
+          onSuccess?: (d: unknown, v?: unknown) => void;
+          onError?: (e: unknown, v?: unknown) => void;
         }) => {
           mockParseState.onSuccess = opts?.onSuccess ?? null;
           mockParseState.onError = opts?.onError ?? null;
           return {
-            mutate: (input: unknown) => mockParseMutate(input),
-            isPending: false,
+            mutate: (
+              input: unknown,
+              callOpts?: { onSuccess?: (d: unknown) => void; onError?: (e: unknown) => void }
+            ) => {
+              const entry = {
+                input,
+                onSuccess: (d: unknown) => {
+                  opts?.onSuccess?.(d, input);
+                  callOpts?.onSuccess?.(d);
+                },
+                onError: (e: unknown) => {
+                  opts?.onError?.(e, input);
+                  callOpts?.onError?.(e);
+                },
+              };
+              mockParseState.calls.push(entry);
+              mockParseMutate(input, entry);
+            },
+            isPending: mockParseState.isPending,
           };
         },
       },
@@ -33,6 +56,8 @@ vi.mock('@/lib/trpc', () => ({
 describe('SupplierXmlImportModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockParseState.calls = [];
+    mockParseState.isPending = false;
   });
 
   it('muestra vista previa con costo neto, advertencias y permite aplicar el borrador al carrito', () => {
@@ -83,8 +108,8 @@ describe('SupplierXmlImportModal', () => {
       ],
     };
 
-    mockParseMutate.mockImplementation(() => {
-      mockParseState.onSuccess?.(parsedPayload);
+    mockParseMutate.mockImplementation((_input, entry) => {
+      entry?.onSuccess?.(parsedPayload);
     });
 
     render(<SupplierXmlImportModal isOpen onClose={onClose} onApply={onApply} />);
@@ -109,8 +134,8 @@ describe('SupplierXmlImportModal', () => {
   });
 
   it('bloquea aplicar cuando el CUFE del proveedor ya está registrado en una compra activa', () => {
-    mockParseMutate.mockImplementation(() => {
-      mockParseState.onSuccess?.({
+    mockParseMutate.mockImplementation((_input, entry) => {
+      entry?.onSuccess?.({
         documentType: 'Invoice',
         invoiceNumber: 'FE-DUP',
         issueDate: '2026-04-01',
@@ -179,7 +204,7 @@ describe('SupplierXmlImportModal', () => {
 
     // Llega la respuesta obsoleta de FE-OLD
     act(() => {
-      mockParseState.onSuccess?.({
+      mockParseState.calls[0]?.onSuccess?.({
         invoiceNumber: 'FE-OLD',
         issueDate: '2026-04-01',
         currency: 'COP',
@@ -229,5 +254,76 @@ describe('SupplierXmlImportModal', () => {
     fireEvent.change(fileInput, { target: { files: [sameFile] } });
     expect(mockParseMutate).toHaveBeenCalledTimes(2);
     readAsTextSpy.mockRestore();
+  });
+
+  it('descarta respuestas viejas del mismo XML en secuencia A-B-A y marca sin coincidencia si falta matchedUnit', () => {
+    mockParseMutate.mockImplementation(() => {});
+    const makePayload = (invoiceNumber: string, matchedUnit: unknown) => ({
+      documentType: 'Invoice' as const,
+      invoiceNumber,
+      issueDate: '2026-04-01',
+      currency: 'COP',
+      cufe: 'c3'.repeat(48),
+      supplier: { name: 'Proveedor SAS', taxId: '900123456', taxIdTypeCode: '31' },
+      customer: { name: 'Mi Comercio', taxId: '900373115' },
+      subtotal: 10000,
+      taxAmount: 0,
+      total: 10000,
+      matchedProvider: null,
+      customerNitMismatch: false,
+      currencyMismatch: false,
+      isDuplicateCufe: false,
+      duplicatePurchaseId: null,
+      duplicatePurchaseNumber: null,
+      lines: [
+        {
+          lineNumber: '1',
+          sku: 'SKU-1',
+          description: 'Producto sin unidad activa',
+          quantity: 1,
+          netUnitPrice: 10000,
+          lineExtensionAmount: 10000,
+          taxAmount: 0,
+          taxRate: 0,
+          matchedProduct: { id: 'p-1', name: 'Producto sin unidad activa', sku: 'SKU-1' },
+          matchedUnit,
+        },
+      ],
+    });
+
+    render(<SupplierXmlImportModal isOpen onClose={vi.fn()} onApply={vi.fn()} />);
+
+    // Request 1 with XML A
+    fireEvent.change(screen.getByTestId('supplier-xml-textarea'), {
+      target: { value: '<Invoice>A</Invoice>' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Parse XML|Analizar XML/i }));
+    expect(mockParseState.calls).toHaveLength(1);
+
+    // Edit to B then back to A and submit Request 2 while Request 1 is still in flight
+    fireEvent.change(screen.getByTestId('supplier-xml-textarea'), {
+      target: { value: '<Invoice>B</Invoice>' },
+    });
+    fireEvent.change(screen.getByTestId('supplier-xml-textarea'), {
+      target: { value: '<Invoice>A</Invoice>' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Parse XML|Analizar XML/i }));
+    expect(mockParseState.calls).toHaveLength(2);
+
+    // Stale Request 1 resolves first -> must be ignored
+    act(() => {
+      mockParseState.calls[0]?.onSuccess?.(makePayload('FE-STALE-1', { id: 'u1', name: 'U' }));
+    });
+    expect(screen.queryByTestId('supplier-xml-preview')).not.toBeInTheDocument();
+
+    // Fresh Request 2 resolves with matchedProduct != null but matchedUnit === null -> must show unmatched
+    act(() => {
+      mockParseState.calls[1]?.onSuccess?.(makePayload('FE-FRESH-2', null));
+    });
+    expect(screen.getByText('FE-FRESH-2')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Producto sin unidad activa', { selector: 'span' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Unmatched|Sin coincidencia/i)).toBeInTheDocument();
   });
 });

@@ -69,7 +69,8 @@ export function PurchaseSupportDocumentPanel({ purchase }: PurchaseSupportDocume
     !dseDoc &&
     activeIntents.length === 0 &&
     !isElectronicInvoicer &&
-    !hasSupplierXml;
+    !hasSupplierXml &&
+    !supplierCufe;
   const hasPendingAdjustmentNote = adjustmentNotes.some(note => note.status !== 'accepted');
   const canRefresh = Boolean((dseDoc && dseDoc.status !== 'accepted') || hasPendingAdjustmentNote);
 
